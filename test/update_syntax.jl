@@ -16881,7 +16881,9 @@ end
     @test_throws unnamed("raises_what_is_lent!", "raise!", "lent(p)", "p") build(:raises_what_is_lent!)
     @test_throws "`raises_one_of_two!` calls `raise!` with `$(shown("reverse((p, q))[1]"))`, and `raise!` writes what it is " *
         "told there. The value of" build(:raises_one_of_two!)
-    @test_throws unnamed("raises_one_of_many!", "raise!", shown("ntuple(i -> p, 2)[1]"), "p") build(:raises_one_of_many!)
+    # The build knows no type for this one, so it names none of the text's named tuples.
+    @test_throws "`raises_one_of_many!` calls `raise!` with `$(shown("ntuple(i -> p, 2)[1]"))`, and `raise!` writes what it is " *
+        "told there. The value of" build(:raises_one_of_many!)
     h = (; mean=[1.0, 2.0], count=2)
     given(name) = compile_state_transition(UpdateSyntax.told_a_value, name, (; h=deepcopy(h), x=1.5); outputs=(:h, :x),
         bindings=(; same=v -> v, scaled=v -> (; mean=5 .* v.mean, v.count), made=x -> (; mean=[x, x], count=2),
@@ -17135,8 +17137,7 @@ end
             (:by_a_sum!, "sum((x,))", "`x`", "`x` itself"), (:by_fill!, "fill(x, 2)[1]", "`x`", "`x` itself"),
             (:by_a_function!, "(v -> v)(x)", "`x`", "`x` itself"),
             (:by_a_held_function!, "lent(v)", "`x`", "`x` itself"), (:by_a_chosen_call!, "lent(v)", "`x`", "`x` itself"),
-            (:by_two_calls!, "lent(v)", "`x`", "`x` itself"), (:by_what_is_called!, "lent(x)", "`x`", "`x` itself"),
-            (:by_a_constant!, "Returns(x)(1)", "`x`", "`x` itself"),
+            (:by_two_calls!, "lent(v)", "`x`", "`x` itself"),
             (:by_a_composed_one!, "v", "`x` or `y`", "one of them itself"),
             (:by_two_arguments!, "(lent ∘ ((p, q) -> q))(2 .* x, x)", "`x`", "`x` itself"),
             (:by_a_running_one!, "a", "`x` or `y`", "one of them itself"),
@@ -17161,6 +17162,14 @@ end
         end
         @test startswith(said, "`$name` writes into $place in `")
         @test occursin("where `$(ReactiveKernelMethods._statement_said(Meta.parse(part)))` can be $is", said)
+    end
+    # The build computes no function from a value, and says so before it asks what the line writes.
+    @testset "no function from a value: $name" for (name, call) in (
+            (:by_what_is_called!, "(v -> copy)(sort!(lent(x)))(y)"), (:by_a_constant!, "Returns(x)(1)"))
+        state, update, inputs = handed(name)
+        @test_throws "the function that `$(ReactiveKernelMethods._statement_said(Meta.parse(call)))` calls is computed from " *
+            "`x`, a value of the method here." compile_state_transition(state, update, inputs; outputs=(:y, :t),
+                bindings=(; doubled_if_three), fixed...)
     end
     # The author has not written the argument, so the message shows the line alone.
     @testset "refused without a part to show" begin
@@ -17307,7 +17316,7 @@ end
     # for its entry: now the build has none, and stops there.
     @testset "an entry that the build picks: $name" for (name, line, value) in (
             (:sorted_part!, "y = sort!(parts[place.at])", sort(x)),
-            (:part_before_a_draw!, "y = mul!(parts[place.at], A, draw)", A * normals))
+            (:part_before_a_draw!, "y = mul!(parts[place.at], A, randn(rng, length(y)))", A * normals))
         given = (; y=zeros(3), A, rng=random_stream(7))
         s = compile_state_transition(S.picks_a_part, name, (; given..., parts=x, place=(; at=order)); outputs=(:y,))
         @test isapprox_values(values(run!(s)), (value,))

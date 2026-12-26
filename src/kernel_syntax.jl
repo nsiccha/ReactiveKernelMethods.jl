@@ -431,7 +431,9 @@ function _own_arguments(body, fresh, counting, known, caller)
     isempty(fresh) && return body
     said = _values_said!(Dict{Symbol,Any}(), body, fresh)
     told(n) = haskey(said, n) ? (said[n], _value_ways(said[n], counting, known, caller), _asked_value(said[n], caller)) : nothing
-    _own_statements(body, setdiff(fresh, named), chosen, told, caller)
+    # A name that the pass made is no part of what the author wrote, on the left side either.
+    shown(x) = _put_back(Meta.isexpr(x, :(=)) && haskey(said, first(x.args)) ? last(x.args) : x, said)
+    _own_statements(body, setdiff(fresh, named), chosen, told, shown, caller)
 end
 # The value of each name in `fresh`, in the author's words. Where the lowering put `argument = p` and `argument = q` into the
 # branches of an `if`, that is `c ? p : q` again.
@@ -496,8 +498,8 @@ end
 # that writes into such a name follows one that asks the build (`_kernel_picks_no_field`). `told` gives, for a name,
 # its value as the author wrote it, the places of the text that it can be, and the text of a call that it can come from.
 # The call of an update that is told such a name follows a question too: the build knows whether the update writes there
-# (`_kernel_tells_no_part`).
-function _own_statements(x, made, chosen, told, caller)
+# (`_kernel_tells_no_part`). `shown` puts the author's words back into a statement, in the place of the names of this pass.
+function _own_statements(x, made, chosen, told, shown, caller)
     x isa Expr || return x
     if x.head in (:call, :kr_call)
         call = x.head === :call ? x : last(x.args)
@@ -513,13 +515,13 @@ function _own_statements(x, made, chosen, told, caller)
     end
     assigns = x.head in (:(=), :.=) || haskey(_kr_updates, x.head)
     assigns || x.head in (:if, :elseif) ||
-        return Expr(x.head, Any[_own_statements(a, made, chosen, told, caller) for a in x.args]...)
+        return Expr(x.head, Any[_own_statements(a, made, chosen, told, shown, caller) for a in x.args]...)
     value = assigns ? last(x.args) : first(x.args)
     given = _own_writes(value, made, caller)
     statement = assigns ? Expr(x.head, first(x.args), given) :
-        Expr(x.head, given, Any[_own_statements(a, made, chosen, told, caller) for a in x.args[2:end]]...)
+        Expr(x.head, given, Any[_own_statements(a, made, chosen, told, shown, caller) for a in x.args[2:end]]...)
     asked = Any[Expr(:kr_picks, last(field.args), QuoteNode(field),
-        QuoteNode(_replace_node(assigns ? x : value, n, field))) for n in _owned_names!(Symbol[], given)
+        QuoteNode(shown(_replace_node(assigns ? x : value, n, field)))) for n in _owned_names!(Symbol[], given)
         for field in unique(get(Vector{Any}, chosen, n))]
     isempty(asked) ? statement : Expr(:block, asked..., statement)
 end
