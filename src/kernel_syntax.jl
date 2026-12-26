@@ -749,18 +749,20 @@ function _check_write(updates, caller, update, known, x, said, line)
     isempty(names) && return
     part, places = something(_part_to_copy(behind, x, caller), (nothing, names))
     _through_entries(x, part) &&
-        _refuse_write(update, places, said, part, line; is="can hold", copied=:deepcopy)
+        _refuse_write(update, places, said, part, line; is="can be or hold", copied=:deepcopy)
     _refuse_write(update, places, said, part, line)
 end
 # Whether what `x` writes into is an entry of `part`: in `sort!(part[1])`, and where a function gets each entry, as in
 # `map(sort!, part)`, `sort!.(part)` and `sum(sort!(v)[1] for v in part)`. A `copy` of `part` has the same entries. But
-# `part[1] = 0.0` and `part[1:2] .= 0.0` write into `part` itself. `part[1] .= 0.0` writes into the array that is the entry.
+# `part[1] = 0.0` and `part[1:2] .= 0.0` write into `part` itself. `part[1] .= 0.0` writes into the array that is the entry,
+# and `part.a .= 0.0` into that of the field. So does `part[i] .= 0.0` where `i` is a number, which the text does not say.
 function _through_entries(x, part)
     x isa Expr && x.head ∉ (:quote, :inert) || return false
     _reads_entry(x, part) && return true
     if (x.head in (:(=), :.=) || haskey(_kr_updates, x.head)) && any(t -> _reads_entry(t, part), _targets(first(x.args)))
         target = first(x.args)
-        return startswith(String(x.head), ".") && Meta.isexpr(target, :ref) && !_names_several(target.args[2:end])
+        several = Meta.isexpr(target, :ref) && any(i -> _names_several((i,)), target.args[2:end])
+        return startswith(String(x.head), ".") && !several
     end
     given = _is_dotted_call(x) ? last(x.args).args :
         x.head === :call && _called_name(first(x.args)) in _CALLING ? x.args[2:end] :

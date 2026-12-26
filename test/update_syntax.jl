@@ -17528,18 +17528,24 @@ end
     @testset "copied with its arrays: $line" for line in ("y = map(sort!, [f][1])[1]", "y = map(v -> sort!(v), [f][1])[1]",
             "y = sort!.([f][1])[1]", "t = sum(v -> sum(sort!(v)), [f][1])", "t = sum(sum(sort!(v)) for v in [f][1])",
             "y = sort!([f][1][1])", "y = sort!(first([f][1]))", "y = begin; [f][1][1] .= 0.0; 2 .* x; end",
-            "y = begin; [f][1][1] .+= 1.0; 2 .* x; end")
-        said = in_update(Expr(:block, :(f = [x, w]), Meta.parse(line)))
+            "y = begin; [f][1][1] .+= 1.0; 2 .* x; end", "y = begin; getindex([f][1], 1) .= 0.0; 2 .* x; end",
+            # Whether the index is a number, and so names one entry, the text does not say.
+            "y = begin; [f][1][maximum(at)] .= 0.0; 2 .* x; end",
+            # Here `f` is a named tuple. Julia has no `copy` of one.
+            "y = begin; [f][1].low .= 0.0; 2 .* x; end")
+        said = in_update(Expr(:block, startswith(line, "y = begin; [f][1].low") ? :(f = (; low=x, high=w)) : :(f = [x, w]),
+            Meta.parse(line)))
         @test startswith(said, "`go!` writes into `f` in `")
-        @test occursin("where `$(shown("[f][1]"))` can hold `f` itself. ", said)
+        @test occursin("where `$(shown("[f][1]"))` can be or hold `f` itself. ", said)
         @test occursin("Write into a copy, `deepcopy($(shown("[f][1]")))`, and assign `f`", said)
     end
     # Here the line writes into the array itself.
-    @testset "copied: $line" for line in ("y = begin; [x][1][1] = 0.0; 2 .* x; end", "y = begin; [x][1][1:2] .= 0.0; 2 .* x; end",
-            "y = begin; [x][1][1] += 1.0; 2 .* x; end")
+    @testset "copied: $line" for (line, name) in (("y = begin; [x][1][1] = 0.0; 2 .* x; end", "x"),
+            ("y = begin; [x][1][1:2] .= 0.0; 2 .* x; end", "x"), ("y = begin; [x][1][1] += 1.0; 2 .* x; end", "x"),
+            ("y = begin; [A][1][1, :] .= 0.0; 2 .* x; end", "A"), ("y = begin; [A][1][1:2, 1] .= 0.0; 2 .* x; end", "A"))
         said = in_update(Meta.parse(line))
-        @test occursin("where `$(shown("[x][1]"))` can be `x` itself. ", said)
-        @test occursin("Write into a copy, `copy($(shown("[x][1]")))`, and assign `x`", said)
+        @test occursin("where `$(shown("[$name][1]"))` can be `$name` itself. ", said)
+        @test occursin("Write into a copy, `copy($(shown("[$name][1]")))`, and assign `$name`", said)
     end
     # The write is made, also where the line reads the other entry.
     @test in_update(:(t = (sum(sort!(float(x))), 1.0)[2])) ==
