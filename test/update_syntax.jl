@@ -4372,6 +4372,183 @@ end
     (; summed!, handed!, beside_a_call!)[update]()
     x
 end
+# The target of a copy whose second argument has a step. Julia takes the array of `w` before the step and writes into it
+# after the step.
+const COPIED_ONTO = quote
+    next!() = begin
+        n = n + 1
+        return 2 .* v
+    end
+    poke!() = begin
+        w[1] = 50.0
+        return 2 .* v
+    end
+    renew!() = begin
+        w = 0 .* w
+        return 2 .* v
+    end
+    plain!() = begin
+        copy!(w, next!())
+    end
+    by_copyto!() = begin
+        copyto!(w, next!())
+    end
+    computed!() = begin
+        copy!(w, next!() .* n)
+    end
+    reads_it!() = begin
+        copy!(w, w .+ next!())
+    end
+    reads_it_after!() = begin
+        copy!(w, next!() .+ w)
+    end
+    two_steps!() = begin
+        copy!(w, next!() .+ next!())
+    end
+    of_choice!() = begin
+        copy!(w, flag ? next!() : v)
+    end
+    in_branch!() = begin
+        if flag
+            copy!(w, next!())
+        end
+    end
+    in_loop!() = begin
+        for i in 1:3
+            copy!(w, w .+ i .* next!())
+        end
+    end
+    own_name!() = begin
+        u = copy(w)
+        copy!(u, next!())
+        x = sum(u)
+    end
+    own_name_in_loop!() = begin
+        for i in 1:3
+            u = copy(w)
+            copy!(u, i .* next!())
+            x = x + u[1]
+        end
+    end
+    poked!() = begin
+        copy!(w, poke!())
+    end
+    renewed!() = begin
+        copy!(w, renew!())
+    end
+    then_read!() = begin
+        copy!(w, next!())
+        x = sum(w)
+    end
+end
+@eval @kernel copied_onto(w, v, n, x, flag) = begin
+    $(COPIED_ONTO.args...)
+end
+@eval function julia_copied_onto(update, w, v, n, x, flag)
+    $(COPIED_ONTO.args...)
+    (; plain!, by_copyto!, computed!, reads_it!, reads_it_after!, two_steps!, of_choice!, in_branch!, in_loop!, own_name!,
+        own_name_in_loop!, poked!, renewed!, then_read!)[update]()
+    (x, w, n)
+end
+# The same with a field of a record as the target, also through the argument of an update.
+const COPIED_ONTO_FIELD = quote
+    next!() = begin
+        m.n = m.n + 1
+        return 2 .* m.v
+    end
+    poke!() = begin
+        m.w[1] = 50.0
+        return 2 .* m.v
+    end
+    renew!() = begin
+        m.w = 0 .* m.w
+        return 2 .* m.v
+    end
+    onto!(p) = begin
+        copy!(p.w, next!())
+    end
+    onto_it!(p, c) = begin
+        copy!(p.w, c)
+    end
+    plain!() = begin
+        copy!(m.w, next!())
+    end
+    reads_it!() = begin
+        copy!(m.w, m.w .+ next!())
+    end
+    poked!() = begin
+        copy!(m.w, poke!())
+    end
+    renewed!() = begin
+        copy!(m.w, renew!())
+    end
+    told!() = begin
+        onto!(m)
+    end
+    told_a_step!() = begin
+        onto_it!(m, next!())
+    end
+end
+@eval @kernel copied_onto_field(m) = begin
+    $(COPIED_ONTO_FIELD.args...)
+end
+@eval function julia_copied_onto_field(update, m)
+    $(COPIED_ONTO_FIELD.args...)
+    (; plain!, reads_it!, poked!, renewed!, told!, told_a_step!)[update]()
+    (m.n, m.w)
+end
+# The same with a draw as the step.
+const COPIED_DRAWS = quote
+    plain!() = begin
+        copy!(w, randn(rng, length(w)))
+    end
+    reads_it!() = begin
+        copy!(w, w .+ randn(rng, length(w)))
+    end
+    in_loop!() = begin
+        for i in 1:3
+            copy!(w, w ./ 2 .+ randn(rng, length(w)))
+        end
+    end
+end
+@eval @kernel copied_draws(rng, w) = begin
+    $(COPIED_DRAWS.args...)
+end
+@eval function julia_copied_draws(update, rng, w)
+    at = rng.counter
+    randn(_, n) = (at += n; ReactiveKernels.random_normals(rng.key, at - n, n))
+    $(COPIED_DRAWS.args...)
+    (; plain!, reads_it!, in_loop!)[update]()
+    (w, at)
+end
+# An equation of the state reads the target after the copy.
+@kernel copied_onto_read(w, v, n, x) = begin
+    total = sum(w)
+    next!() = begin
+        n = n + 1
+        return 2 .* v
+    end
+    go!() = begin
+        copy!(w, next!())
+        x = total
+    end
+end
+# The step is an update of a state that this one holds, and the target an array of this state or of the held one.
+@kernel copied_from_held(n, w) = begin
+    next!(v) = begin
+        n = n + 1
+        return n .* v
+    end
+end
+@kernel copied_onto_holder(w, v) = begin
+    inner = copied_from_held()
+    own!() = begin
+        copy!(w, next!(inner, v))
+    end
+    held!() = begin
+        copy!(inner.w, next!(inner, v))
+    end
+end
 # An array before a later step, handed to an update that writes into it. An array is handed to an update in a copy, so
 # the write is not the caller's, with a step beside the name or without one.
 @kernel beside_put(w, n) = begin
@@ -16699,6 +16876,68 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         rng = random_stream(3, 2)
         @test S.julia_two_draws(update, rng, old, 0.0, zeroed) == expected
         both_give((expected,), owned(S.two_draws, update, (; rng, w=old, x=0.0, drawn=zeroed), (:x,)))
+    end
+    # The target of a copy is written and not read, so no step before the write takes it from its name. The values are those
+    # of the same text in plain Julia: `x`, `w` and `n`. 0.1.96 has them too, by its source, except in `renewed!`, where it
+    # copies into the new array. A held copy of `w` took the write in every other text but `poked!`, and `w` kept `old`.
+    copied = (; w=old, v=[10.0, 20.0], n=1.0, x=0.0)
+    @testset "copied_onto_$(chop(string(update)))_$flag" for (update, x, w, n) in ((:plain!, 0.0, [20.0, 40.0], 2.0),
+            (:by_copyto!, 0.0, [20.0, 40.0], 2.0), (:computed!, 0.0, [40.0, 80.0], 2.0), (:reads_it!, 0.0, [21.0, 42.0], 2.0),
+            (:reads_it_after!, 0.0, [21.0, 42.0], 2.0), (:two_steps!, 0.0, [40.0, 80.0], 3.0), (:of_choice!, 0.0, [20.0, 40.0], 2.0),
+            (:in_branch!, 0.0, [20.0, 40.0], 2.0), (:in_loop!, 0.0, [121.0, 242.0], 4.0), (:own_name!, 60.0, old, 2.0),
+            (:own_name_in_loop!, 120.0, old, 4.0), (:poked!, 0.0, [20.0, 40.0], 1.0), (:renewed!, 0.0, zeroed, 1.0),
+            (:then_read!, 60.0, [20.0, 40.0], 2.0)), flag in (update in (:of_choice!, :in_branch!) ? (true, false) : (true,))
+        expected = flag ? (x, w, n) : (0.0, update === :of_choice! ? copied.v : old, 1.0)
+        @test S.julia_copied_onto(update, copy(old), copied.v, 1.0, 0.0, flag) == expected
+        both_give(expected, owned(S.copied_onto, update, (; copied..., flag), (:x, :w, :n)))
+    end
+    @testset "copied_onto_field_$(chop(string(update)))" for (update, n, w) in ((:plain!, 2.0, [20.0, 40.0]),
+            (:reads_it!, 2.0, [21.0, 42.0]), (:poked!, 1.0, [20.0, 40.0]), (:renewed!, 1.0, zeroed), (:told!, 2.0, [20.0, 40.0]),
+            (:told_a_step!, 2.0, [20.0, 40.0]))
+        @test S.julia_copied_onto_field(update, S.BesideFields(1.0, copy(old), copied.v)) == (n, w)
+        s = owned(S.copied_onto_field, update, (; m=(; n=1.0, w=old, v=copied.v)), (:m,))
+        for out in (run!(s), transition!(prepare_julia(s)))
+            @test (out.m.n, out.m.w) == (n, w)
+        end
+    end
+    @testset "copied_draws_$(chop(string(update)))" for (update, count) in ((:plain!, 2), (:reads_it!, 2), (:in_loop!, 6))
+        rng = random_stream(3, 2)
+        w, at = S.julia_copied_draws(update, rng, copy(old))
+        @test at == 2 + count
+        s = owned(S.copied_draws, update, (; rng, w=old), (:w, :rng))
+        for out in (run!(s), transition!(prepare_julia(s)))
+            @test out.w ≈ w
+            @test out.rng == random_stream(3, at)
+        end
+    end
+    @testset "a copy onto an array counts for an equation, and for a held state" begin
+        both_give((60.0, [20.0, 40.0]), owned(S.copied_onto_read, :go!, copied, (:x, :w)))
+        for (update, w, inner_w) in ((:own!, [20.0, 40.0], [7.0, 7.0]), (:held!, old, [20.0, 40.0]))
+            s = owned(S.copied_onto_holder, update, (; w=old, v=copied.v, inner_n=1.0, inner_w=[7.0, 7.0]), (:w, :inner_w, :inner_n))
+            both_give((w, inner_w, 2.0), s)
+        end
+    end
+    @testset "a copy beside a step that gives its target another value on some paths is refused" begin
+        # Julia writes the array of before, which `w` has where `flag` is false and has no longer where it is true.
+        text(line) = :(@kernel copied_onto_some(w, v, flag) = begin
+            renew_if!() = begin
+                if flag
+                    w = 0 .* w
+                end
+                return 2 .* v
+            end
+            go!() = begin
+                $line
+            end
+        end)
+        @test_throws "a kernel update cannot use `w` before a later step of `copy!(w, renew_if!())` that gives it another value " *
+            "on some of its paths; give the step's result a name in a statement before the copy, which then writes into what " *
+            "`w` holds after the step" macroexpand(S, text(:(copy!(w, renew_if!()))))
+        # The way out that the message names.
+        @test macroexpand(S, text(:(begin
+            made = renew_if!()
+            copy!(w, made)
+        end))) isa Expr
     end
     @testset "the names whose value an expression can be itself" begin
         scope = ReactiveKernelMethods._SyntaxScope(S, Symbol[])

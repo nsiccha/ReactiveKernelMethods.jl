@@ -2435,6 +2435,21 @@ function _name_beside!(s, out, a, later, x, tip::Bool, keep::Bool, writes::Bool=
     _note_beside!(s, a, found, held === a ? :no : held in s.kept ? :name : :copy, found.given || (found.what === :maybe && writes))
     held
 end
+# The name `a` that the copy `x` writes, as `w` in `copy!(w, step!(z))`. Julia takes the value of the name before the step
+# and writes into it after it. A step that leaves the name alone or writes into its value changes nothing about that, so
+# the name stands as it is: a held copy would take the write, and the name would keep what it had. Where every path
+# through the steps gives the name another value, the copy goes into the old one, which no name has any longer, and so it
+# goes into a held one here. Where only some paths do, no one statement is right.
+function _copied_onto!(s, out, a, later, x)
+    found = _beside(s, a, later, x)
+    found.plain === :maybe && _refuse("`$a` before a later step of `$(_text_said(x))` that gives it another value on some " *
+        "of its paths", "give the step's result a name in a statement before the copy, which then writes into what `$a` " *
+        "holds after the step")
+    held = found.plain === :before ? _hold!(s, out, a, later) : a
+    # What an equation computes from the step's writes is overwritten here: `:name`, and not `:no`.
+    _note_beside!(s, a, found, held === a ? :name : :copy, found.given)
+    held
+end
 # A name that this pass added holds a value of its own, which no step reaches. Julia hands on `w` itself where the name
 # holds `w` before an inner step, as in `f((w, look!()), poke!())`, or a choice with a step in one arm, as
 # `flag ? w : renewed!()`, and no statement of the pass gives the call both.
@@ -2896,7 +2911,9 @@ function _method_call!(s, out, x)
         else
             Meta.isexpr(a, :...) && _refuse("splatted arguments in $(first(x.args))", "name each argument")
             formal = isnothing(text) ? nothing : get(text.positional, length(positional) + 1, nothing)
-            push!(positional, argument(a, :argument, _read_when(x, a) === :now ? after : Any[], formal))
+            onto = isempty(positional) && first(x.args) in _COPIES && length(x.args) == 3 && _is_dotted_name(a)
+            push!(positional, onto ? _copied_onto!(s, out, a, after, x) :
+                argument(a, :argument, _read_when(x, a) === :now ? after : Any[], formal))
             _unheld_at!(s, out, unheld)
         end
     end

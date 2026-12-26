@@ -5817,6 +5817,23 @@ tests, its examples and its pages had before it.
     Julia. With `c = poke!()` and then `read!(v, c)` in `go!(v)`, the call
     `go!(w)` reads the `w` of before `poke!`. In one line,
     `go!(v) = read!(v, poke!())`, it is refused, see below.
+- **The target of a copy is no such name:** in `copy!(w, step!())` Julia
+  writes into the array that `w` holds before the step. The same for
+  `copyto!`, `copy!!`, and a field such as `copy!(m.w, step!())`.
+  - Where the step leaves `w` alone or writes into its array, `w` has the
+    copied values after the line, as in 0.1.96. What the second argument
+    reads of `w` is from before the copy, as in
+    `copy!(w, w .+ randn(rng, length(w)))`.
+  - **Breaking: where the step gives `w` another value,** as `w = 0 .* w`
+    does, that value stays, and the copy goes into the old array. 0.1.96
+    copied into the new one. Read in its source, and not run.
+  - **Breaking: where only some paths of the step do so,** the text is
+    refused where it is defined. Give the step's result a name in a
+    statement before the copy, which then writes into what `w` holds after
+    the step.
+  - **Tested,** and not run yet: each of these against plain Julia, also in a
+    loop, in a branch, through the argument of an update, with a draw as the
+    step, and beside an update of a held state.
 - **Breaking: where no value of the name is Julia's, the text is refused.**
   Give the value a name in a statement before the call, as in `before = w`,
   or write the step in a statement before it.
