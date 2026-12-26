@@ -126,6 +126,11 @@ this file. An entry that breaks something a dependant relies on says
     `y = sort!(mine(copy(x)))`.
   - A line that writes into the call itself is asked the same, as
     `y = begin mine(x)[1] = 0.0; sum(x) end`.
+  - A condition says that the value is new only where the build decides it:
+    that of a statement, and that of `c ? a : b`. An `if` without `else`, `&&`
+    and `||` inside a right side are decided by the run, and so is a condition
+    on a name, as on `n` after `n = length(x)`. There the line is refused if
+    any case hands on such an array.
 
   An assignment is no such line: `y = mine(x)` gives `y` a value of its own.
 - **Repaired: a function of the module let `sort!` write into `x` itself.** By

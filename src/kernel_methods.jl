@@ -1456,6 +1456,8 @@ function _kr_lift_calls!(eqs, callees, x; top=false)
     x.head in (:if,:&&,:||,:->,:generator) && return x
     # The call in front of a `do` stays there, and what it is given can take names.
     x.head === :do && return Expr(:do,_kr_lift_calls!(eqs,callees,first(x.args);top=true),last(x.args))
+    # What `f(x)[1] = b` writes is the call's value, and a name for it would be an input of the equation, which writes none.
+    _writes_left(x) && return Expr(x.head,first(x.args),_kr_lift_calls!(eqs,callees,last(x.args)))
     if x.head === :call
         f, args... = x.args
         call = Expr(:call,f,(_kr_lift_calls!(eqs,callees,a) for a in args)...)
@@ -1469,6 +1471,9 @@ function _kr_lift_calls!(eqs, callees, x; top=false)
     end
     Expr(x.head,(_kr_lift_calls!(eqs,callees,a) for a in x.args)...)
 end
+
+# Whether `x` is an assignment inside a larger expression, as `x[1] = b`, `x .+= b` or `a, b = c`.
+_writes_left(x) = x isa Expr && (x.head in (:(=),:.=) || haskey(_kr_updates,x.head))
 
 # Lifting a short-circuited operand would make the callback eager. A dotted
 # call and a higher-order reduction need a mapped callable on both backends.
@@ -1487,7 +1492,8 @@ function _kr_unsupported_bindings!(names,x,lazy=false)
     elseif x.head === :. && first(x.args) isa Symbol && Meta.isexpr(last(x.args),:tuple)
         push!(names,first(x.args))
     end
-    foreach(a -> _kr_unsupported_bindings!(names,a,lazy),x.args)
+    # A call on the left side of an assignment inside of `x` is not lifted either.
+    foreach(((i,a),) -> _kr_unsupported_bindings!(names,a,lazy || (i == 1 && _writes_left(x))),enumerate(x.args))
     nothing
 end
 
@@ -2833,7 +2839,7 @@ function _kr_routine(def, line, caller; free=false, changes=true, methods=Set{Sy
             for (n,block) in defaults)...)),QuoteNode(unpacked),QuoteNode(read_first),nothing,QuoteNode(own_arguments),
         QuoteNode(written),
         isempty(values) ? nothing : _kr_call(:_ReturnedValues,caller,QuoteNode(values),QuoteNode(Pair{Symbol,Any}[
-            n => _value_in!(_TextValues(caller,_ -> true),x) for (n,x) in stated])))
+            n => _value_in!(_TextValues(caller,_ -> true,_choices(x)),x) for (n,x) in stated])))
 end
 
 # The argument that the body's first statement stores, as in `z.momentum = momentum`,

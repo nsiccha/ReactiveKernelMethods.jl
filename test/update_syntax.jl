@@ -366,6 +366,44 @@ end
     by_name!() = begin
         y = sort!(lent(values[family.scale]))
     end
+    # The run answers these conditions, and a method built with three entries runs with four.
+    in_an_if!() = begin
+        y = begin
+            if length(x) == 4
+                sort!(lent(x))
+            end
+            2 .* x
+        end
+    end
+    behind_an_and!() = begin
+        y = begin
+            length(x) == 4 && sort!(lent(x))
+            2 .* x
+        end
+    end
+    counted(v) = begin
+        n = length(v)
+        if n == 4
+            return v
+        end
+        return 2 .* v
+    end
+    by_its_count!() = begin
+        y = sort!(counted(x))
+    end
+    picked(v, n) = begin
+        if n == 4
+            return v
+        end
+        return 2 .* v
+    end
+    by_a_count!() = begin
+        y = sort!(picked(x, length(x)))
+    end
+    # The build decides this one, and the method takes no `x` with four entries.
+    for_four!() = begin
+        y = length(x) == 4 && t > 0 ? sort!(lent(x)) : 2 .* x
+    end
     # Both entries are new.
     new_ones!() = begin
         t = sum(v -> maximum(sort!(lent(v))), (2 .* x, 3 .* x))
@@ -5816,7 +5854,9 @@ end
             (:in_a_loop!, "found(x)", "`x`", "`x` itself"), (:one_of_two!, "lent(v)", "`x`", "`x` itself"),
             (:last_of_two!, "lent((2 .* x, x)[end])", "`x`", "`x` itself"),
             (:by_size!, "lent(length(v) == 3 ? 2 .* v : v)", "`x` or `y`", "one of them itself"),
-            (:by_kernel!, "doubled_if_three(x)", "`x`", "`x` itself"), (:by_entry!, "lent(x)", "`x`", "`x` itself"))
+            (:by_kernel!, "doubled_if_three(x)", "`x`", "`x` itself"), (:by_entry!, "lent(x)", "`x`", "`x` itself"),
+            (:in_an_if!, "lent(x)", "`x`", "`x` itself"), (:behind_an_and!, "lent(x)", "`x`", "`x` itself"),
+            (:by_its_count!, "counted(x)", "`x`", "`x` itself"), (:by_a_count!, "picked(x, length(x))", "`x`", "`x` itself"))
         state, update, inputs = handed(name)
         said = try
             compile_state_transition(state, update, inputs; outputs=(:y, :t), bindings=(; doubled_if_three), fixed...)
@@ -5831,6 +5871,9 @@ end
     s = compile_state_transition(handed(:new_ones!)...; outputs=(:t, :x), fixed...)
     @test isapprox_values(values(run!(s)), (15.0, x))
     @test isapprox_values(values(transition!(prepare_julia(s))), (15.0, x))
+    s = compile_state_transition(handed(:for_four!)...; outputs=(:y, :x), fixed...)
+    @test isapprox_values(values(run!(s)), (2 .* x, x))
+    @test isapprox_values(values(transition!(prepare_julia(s))), (2 .* x, x))
     @test in_update(:(y = lmul!(2.0, Bidiagonal(x, w, :U)))) ==
         refusal("`go!`", "y = lmul!(2.0, Bidiagonal(x, w, :U))", "Bidiagonal(x, w, :U)", ["x", "w"])
     @test in_update(:(if sum(sort!(float(x))) > 0; t = 1.0; end)) ==

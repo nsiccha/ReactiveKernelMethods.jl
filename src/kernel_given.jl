@@ -24,7 +24,7 @@
 # assigned, so the value of `b` after `b = vec(x)` is `vec(x)`. Two forms stand for what no expression says:
 #   Expr(:kr_of, parts...)    a value of which nothing is known but the parts that it can hold
 #   Expr(:kr_new, T)          a value of the type `T` that holds nothing of the text
-# and one stands for a condition of a text that is run as it stands, such as the body of a function:
+# and one stands for a condition that the run answers, and not the build (`_by_build`):
 #   Expr(:kr_run, c)
 struct _TextValues
     caller::Module
@@ -34,15 +34,55 @@ struct _TextValues
     path::Vector{Any}            # the conditions around the statement that is read, each with whether it holds
     taken::Vector{Pair{Symbol,Any}}  # every value that a name was given
     visit::Any                   # is told each call and each read of an entry or a field, with its value
-    runs::Bool                   # whether the text is run as it stands, so that the build decides no branch of it
+    decided::Union{Nothing,Vector{Any}}  # the choices that the build can decide, or nothing in the statements of a method
 end
-_TextValues(caller, owns, names=Dict{Symbol,Any}(), visit=(x, value) -> nothing; runs=false) =
-    _TextValues(caller, owns, names, Any[], Any[], Pair{Symbol,Any}[], visit, runs)
+_TextValues(caller, owns, decided, names=Dict{Symbol,Any}(), visit=(x, value) -> nothing) =
+    _TextValues(caller, owns, names, Any[], Any[], Pair{Symbol,Any}[], visit, decided)
+# The same reading in `x`, which stands for a value in a statement, or for its condition.
+_as_value(t::_TextValues, x, condition=false) = isnothing(t.decided) ?
+    _TextValues(t.caller, t.owns, t.names, t.returned, t.path, t.taken, t.visit, _choices(x, condition)) : t
+
+# The build decides the branch of a statement of a method, and `c ? a : b` with both arms in a right side, where it looks at
+# three such places (`_kr_find_choice`). It keeps the sizes that it decided by. All else is run as it stands: an `if` without
+# `else`, `&&` and `||` in a right side, and what a function, a generator or an equation of a kernel holds. So is a condition
+# on a name that the text assigns, which has a value of the run.
+function _by_build(t::_TextValues, x)
+    isnothing(t.decided) || any(choice -> choice === x, t.decided) || return false
+    !any(n -> get(t.names, n, n) !== n, _syntax_names!(Set{Symbol}(), first(x.args)))
+end
+# The choices of `x` that the build looks at, and each `a && b` of their conditions, of which it knows one part by itself.
+# `condition` says that `x` is such a condition.
+function _choices(x, condition=false)
+    found, places = Any[], 0
+    function joined!(c)
+        c = _strip_block(c)
+        Meta.isexpr(c, (:&&, :||)) && push!(found, c)
+        (Meta.isexpr(c, (:&&, :||)) || (Meta.isexpr(c, :call, 2) && first(c.args) === :!)) && foreach(joined!, c.args)
+    end
+    function look!(x)
+        x isa Expr && x.head ∉ (:->, :comprehension, :typed_comprehension, :generator, :quote, :kr_map) || return
+        if places < 3 && ((x.head in (:if, :elseif) && length(x.args) == 3) || _is_choice_of_field(x))
+            places += 1
+            push!(found, x)
+            x.head === :ref || joined!(first(x.args))
+        end
+        foreach(look!, x.args)
+    end
+    condition && joined!(x)
+    look!(x)
+    found
+end
+# The condition of `x`, with a mark where the run answers it.
+function _condition_in!(t::_TextValues, x)
+    c, built = first(x.args), _by_build(t, x)
+    value = _value_in!(_as_value(t, c, built), c)
+    built ? value : Expr(:kr_run, value)
+end
 
 # The value of `x`, after which `t` has what the names stand for behind it.
 function _value_in!(t::_TextValues, x)
     value(a) = _value_in!(t, a)
-    condition(a) = t.runs ? Expr(:kr_run, value(a)) : value(a)
+    right(a) = _value_in!(_as_value(t, a), a)
     x isa Symbol && return get(t.names, x, x)
     x isa LineNumberNode && return nothing
     x isa Expr || return x
@@ -57,17 +97,17 @@ function _value_in!(t::_TextValues, x)
         resize!(t.path, depth)
         return last_one
     elseif head === :return
-        given = isempty(args) ? nothing : value(only(args))
+        given = isempty(args) ? nothing : right(only(args))
         push!(t.returned, foldr(((c, holds), v) -> _where(c, holds, v), t.path; init=given))
         return nothing
     elseif head === :local
         foreach(a -> Meta.isexpr(a, :(=)) && value(a), args)
         return nothing
     elseif head in (:(=), :.=) || haskey(_kr_updates, head)
-        given, target = value(last(args)), first(args)
+        given, target = right(last(args)), first(args)
         # `mine(x)[1] = b` writes into what the call returns, and so does `mine(x) .= b`.
         for a in _targets(target)
-            Meta.isexpr(a, (:ref, :.)) ? foreach(value, a.args) : Meta.isexpr(a, :call) && value(a)
+            Meta.isexpr(a, (:ref, :.)) ? foreach(right, a.args) : Meta.isexpr(a, :call) && right(a)
         end
         # `a .= b` and `a .+= b` write numbers into the array that `a` is.
         (head === :.= || startswith(String(head), ".")) && return nothing
@@ -75,7 +115,7 @@ function _value_in!(t::_TextValues, x)
         _takes_value!(t, target, given)
         return given
     elseif head in (:if, :elseif)
-        c, before, depth = condition(first(args)), copy(t.names), length(t.path)
+        c, before, depth = _condition_in!(t, x), copy(t.names), length(t.path)
         values, after, left = Any[], Any[], Any[]
         for (i, arm) in enumerate(args[2:end])
             copy!(t.names, before)
@@ -90,7 +130,7 @@ function _value_in!(t::_TextValues, x)
         _is_short(c, 12) && append!(t.path, left)
         return length(values) == 2 ? Expr(:if, c, values...) : nothing
     elseif head in (:&&, :||)
-        c, before, depth = condition(first(args)), copy(t.names), length(t.path)
+        c, before, depth = _condition_in!(t, x), copy(t.names), length(t.path)
         _is_short(c, 12) && push!(t.path, (c, head === :&&))
         rest = value(last(args))
         resize!(t.path, depth)
@@ -105,6 +145,8 @@ function _value_in!(t::_TextValues, x)
     elseif head === :let
         foreach(value, Meta.isexpr(first(args), :block) ? first(args).args : args[1:1])
         return value(last(args))
+    elseif isnothing(t.decided)
+        return right(x)
     elseif head === :do
         f, given... = first(args).args
         return _value_of_call!(t, x, f, Any[last(args); given])
@@ -162,7 +204,7 @@ const _SOME_INDEX = Expr(:kr_new, Int)
 # value for each of them. With nothing given they stand for themselves.
 function _value_of_function(t::_TextValues, x, given)
     header, body = x.args
-    inner = _TextValues(t.caller, n -> true, copy(t.names), t.visit; runs=true)
+    inner = _TextValues(t.caller, n -> true, Any[], copy(t.names), t.visit)
     parameters = Meta.isexpr(header, (:tuple, :block)) ? header.args : Any[header]
     for (i, p) in enumerate(filter(p -> !(p isa LineNumberNode), parameters))
         one = given isa Vector ? get(given, i, nothing) : given
@@ -175,7 +217,7 @@ end
 function _value_of_generator(t::_TextValues, x)
     term, ranges... = x.args
     x.head === :flatten && return _value_in!(t, term)
-    inner = _TextValues(t.caller, n -> true, copy(t.names), t.visit; runs=true)
+    inner = _TextValues(t.caller, n -> true, Any[], copy(t.names), t.visit)
     for range in ranges, r in (Meta.isexpr(range, (:filter, :block)) ? Iterators.reverse(range.args) : (range,))
         Meta.isexpr(r, :(=)) && _takes_entry!(inner, r.args[1], _value_in!(inner, r.args[2]))
     end
@@ -241,7 +283,7 @@ function _value_of_loop!(t::_TextValues, x)
         foreach(n -> t.names[n] = Expr(:kr_of, held[n]...), carried)
         if x.head === :for
             for r in (Meta.isexpr(first(x.args), :block) ? first(x.args).args : x.args[1:1])
-                Meta.isexpr(r, :(=)) && _takes_entry!(t, r.args[1], _value_in!(t, r.args[2]))
+                Meta.isexpr(r, :(=)) && _takes_entry!(t, r.args[1], _value_in!(_as_value(t, r.args[2]), r.args[2]))
             end
         else
             _value_in!(t, first(x.args))
@@ -361,7 +403,10 @@ function _ask_given(updates, caller, counting, x)
     asked = if head in (:return, :local)
         Any[q for a in args for q in questions(Meta.isexpr(a, :(=)) ? last(a.args) : a, a)]
     elseif head in (:if, :elseif, :while, :for)
-        questions(first(args), _strip_block(first(args)))
+        c = _strip_block(first(args))
+        _given_questions(updates, caller, counting, first(args), c, _choices(c, head in (:if, :elseif)))
+    elseif head in (:&&, :||)
+        _given_questions(updates, caller, counting, x, x, nothing)
     else
         questions(head in (:(=), :.=) || haskey(_kr_updates, head) ? last(args) : x, x)
     end
@@ -370,7 +415,8 @@ function _ask_given(updates, caller, counting, x)
     head === :elseif && (statement = Expr(:if, statement.args...))
     Expr(:block, asked..., statement)
 end
-function _given_questions(updates, caller, counting, x, said)
+# `decided` has the choices of `x` that the build can decide, or nothing where `x` is a statement, as `flag && sort!(mine(x))`.
+function _given_questions(updates, caller, counting, x, said, decided=_choices(x))
     x isa Expr && (_has_write(x) || any(_is_writing_name, _syntax_names!(Set{Symbol}(), x))) || return Any[]
     # Each call, and each read of an entry or a field, the innermost first.
     nodes = Pair{Any,Any}[]
@@ -379,7 +425,8 @@ function _given_questions(updates, caller, counting, x, said)
         k = findfirst(p -> first(p) === node, nodes)
         isnothing(k) ? push!(nodes, node => value) : (nodes[k] = node => value)
     end
-    _value_in!(_TextValues(caller, n -> true, Dict{Symbol,Any}(), visit), x)
+    text, own = _TextValues(caller, n -> true, decided, Dict{Symbol,Any}(), visit), keys(_assignments!(Dict{Symbol,Int}(), x))
+    _value_in!(text, x)
     asked, parts = Any[], Any[]
     for (k, (call, its)) in enumerate(nodes)
         Meta.isexpr(call, (:call, :do)) && Meta.isexpr(its, :call) && _is_asked(its, caller) || continue
@@ -393,31 +440,37 @@ function _given_questions(updates, caller, counting, x, said)
         reads = _spelled_out(_without_updates(updates, _replace_node(x, part, entry)), caller)
         entry in _written_names(reads, caller, (entry,), counting) || continue
         push!(parts, part)
-        push!(asked, Expr(:kr_given, QuoteNode(something(_where_reached(x, part, value))), QuoteNode(part), QuoteNode(said)))
+        reached = something(_where_reached(text, own, x, part, value))
+        push!(asked, Expr(:kr_given, QuoteNode(reached), QuoteNode(part), QuoteNode(said)))
     end
     asked
 end
 _reads_entry(x, part) = (Meta.isexpr(x, (:ref, :.)) && first(x.args) === part) || (Meta.isexpr(x, :call) && length(x.args) > 1 &&
     x.args[2] === part && _called_name(first(x.args)) in (:first, :last, :only, :getindex, :getfield, :getproperty))
 # `value` where the choices of `x` lead to its `part`, and no value where they do not; or nothing if `x` has no such part.
-# A choice inside a function or a generator is made in each of its calls, and says nothing here.
-function _where_reached(x, part, value, within=false)
+# A choice inside a function or a generator is made in each of its calls, and says nothing here. `t` has read the text, and
+# `own` are the names that it assigns: of these nothing is known here.
+function _where_reached(t::_TextValues, own, x, part, value, within=false)
     x === part && return Some(value)
     x isa Expr || return nothing
     within = within || x.head in (:->, :generator)
+    choice = !within && x.head in (:if, :elseif, :&&, :||)
     for (i, a) in enumerate(x.args)
-        found = _where_reached(a, part, value, within)
+        # The second part of the statement `a && b` is a statement.
+        inner = choice && i > 1 && x.head in (:&&, :||) ? t : _as_value(t, a, choice && i == 1)
+        found = _where_reached(inner, own, a, part, value, within)
         isnothing(found) && continue
-        !within && x.head in (:if, :elseif, :&&, :||) && i > 1 || return found
+        choice && i > 1 || return found
         holds = x.head === :|| ? false : x.head === :&& || i == 2
-        return Some(_where(first(x.args), holds, something(found)))
+        c = isdisjoint(own, _syntax_names!(Set{Symbol}(), first(x.args))) ? _condition_in!(t, x) : true
+        return Some(_where(c, holds, something(found)))
     end
     nothing
 end
 
 # The value of `x`, which an update is told, if the build has to ask about a call that it can come from; or nothing.
 function _asked_value(x, caller)
-    value = _value_in!(_TextValues(caller, n -> true), x)
+    value = _value_in!(_TextValues(caller, n -> true, _choices(x)), x)
     leads(a) = a isa Expr && (_is_asked(a, caller) ? !isempty(_held_names(a, caller)) : any(leads, _parts_of(a, caller)))
     leads(value) ? value : nothing
 end
@@ -431,7 +484,7 @@ end
 # `body` is the text of an update with its `return`s. `owns` says of a name that it assigns whether it is the
 # update's own.
 function _returned_values(caller, formals, owns, body, arity)
-    t = _TextValues(caller, owns, Dict{Symbol,Any}(n => n for n in formals))
+    t = _TextValues(caller, owns, nothing, Dict{Symbol,Any}(n => n for n in formals))
     _value_in!(t, body)
     isempty(t.returned) && return Any[]
     each = Any[arity == 1 ? Any[v] : Meta.isexpr(v, :tuple, arity) ? v.args : Any[Expr(:ref, v, i) for i in 1:arity]
@@ -474,7 +527,7 @@ Base.@nospecializeinfer function _followed(t::_HeldText, @nospecialize(x))
     head, args = x.head, x.args
     if head in (:if, :elseif) && length(args) == 3
         # `true` stands for a condition that the text does not have (`_one_of`).
-        known = first(args) === true ? _not_built : _decided(t.scope, _followed(t, first(args)))
+        known = first(args) === true ? _not_built : _decided(t.scope, _followed(_in_condition(t), first(args)))
         known isa Bool && return _followed(t, args[known ? 2 : 3])
         return Expr(:if, true, _followed(t, args[2]), _followed(t, args[3]))
     elseif head === :. && last(args) isa QuoteNode
@@ -489,6 +542,16 @@ Base.@nospecializeinfer function _followed(t::_HeldText, @nospecialize(x))
         return Expr(:macrocall, args[1:end-1]..., _followed(t, last(args)))
     end
     Expr(head, Any[_followed(t, a) for a in args]...)
+end
+# What a call computes for an argument, as the `n` of `pick(x, length(x))`, is a value of the run for the update, and no
+# condition on `n` is decided by the example.
+_in_condition(t::_HeldText) = _HeldText(t.scope, t.caller, Dict{Symbol,Any}(n => _of_the_run(v) for (n, v) in t.names), t.within,
+    t.active, t.closed)
+Base.@nospecializeinfer function _of_the_run(@nospecialize(x))
+    x isa Expr || return x
+    # The entries of a written-out named tuple, each by itself.
+    x.head in (:tuple, :parameters) && return Expr(x.head, Any[_of_the_run(a) for a in x.args]...)
+    x.head === :kw ? Expr(:kw, first(x.args), _of_the_run(last(x.args))) : Expr(:kr_run, x)
 end
 function _followed_name(t::_HeldText, n::Symbol)
     haskey(t.names, n) && return t.names[n]
@@ -616,7 +679,7 @@ Base.@nospecializeinfer function _followed_kernel(t::_HeldText, @nospecialize(sp
         value = Expr(:kr_of, inputs...)
         if r.source isa Union{Symbol,Expr,Number} && !_is_portcall(r)
             caller = _recipe_module(r)
-            text = _value_in!(_TextValues(caller, n -> true; runs=true), r.source)
+            text = _value_in!(_TextValues(caller, n -> true, Any[]), r.source)
             read = Dict{Symbol,Any}(zip(_recipe_parameters(r), inputs))
             value = _followed(_HeldText(t.scope, caller, read, t.within, t.active, true), text)
         end
