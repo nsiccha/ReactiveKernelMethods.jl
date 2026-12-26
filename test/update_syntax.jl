@@ -6690,6 +6690,19 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         end
         @test only(all_ways(:([handed_back(a) for a in w]))).calls == [(:collect, nothing, nothing, 1), (:handed_back, false, nothing, 1)]
     end
+    @testset "a function that the line itself defines is looked for nowhere else" begin
+        unbound(x) = ReactiveKernelMethods._kr_unbound!(Any[], x, S)
+        for x in (:(let pick(i) = w; pick(1) end), :(let pick = () -> w; pick() end), :(begin pick(i) = w; pick(1) end),
+                :(let pick(i) = w; map(pick, 1:2) end), :(let pick(i) = w; pick.(1:2) end), :(let pick(i=2) = i; pick() end),
+                :(let; pick() = other(); other() = w; pick() end), :(begin pick() = other(); other() = w; pick() end),
+                :(sum(let pick(i) = w; pick(a) end for a in 1:2)))
+            @test isempty(unbound(x))
+        end
+        @test unbound(:(let pick(i) = nowhere(i); pick(1) end)) == [:nowhere]
+        @test unbound(:(let pick(i=nowhere()) = i; pick() end)) == [:nowhere]
+        # Outside the `let` the name is not the line's.
+        @test unbound(:(let pick(i) = w; pick(1) end + pick(2))) == [:pick]
+    end
     @testset "the arguments that an update can return" begin
         # `hand_on`: whether each call that the build looks up hands on what it is given.
         function gives(name, arguments, body; keywords=Symbol[], defaults=Pair{Symbol,Any}[], free=true, hand_on=true)

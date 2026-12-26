@@ -262,7 +262,7 @@ this file. An entry that breaks something a dependant relies on says
     | The call | Built | Refused |
     | :-- | :-- | :-- |
     | a method of the state, an update | its text makes a new value, as `fresh(p) = 2 .* p`, itself or by another one that it calls | its text can return an argument or a quantity of the state, as `same(p) = p` and `own() = w` |
-    | a function that the line itself writes out or names | it is given no such value and makes a new one, as `let twice(i) = 2 .* w; twice(1) end` | it is given one, or can return one that it reads, as `(i -> r)(1)` and `let pick(i) = r; pick(1) end` |
+    | a function that the line itself writes out or names | none before such a step: the build knows no shape for the call | every one that reads a quantity, as `(i -> r)(1)` and `(i -> 2 .* w)(1)`. Write the function's text in its place, or call a function of the module |
     | a kernel, of the module or of `bindings` | its equations make a new value, as `doubled = 2 .* v` | an equation can hand on the input, as `out = v` |
     | any other function of Julia or of `bindings` | the build knows the result as a number, or as several in a tuple | everything else |
 
@@ -374,12 +374,16 @@ this file. An entry that breaks something a dependant relies on says
     `n = 3.0`, `u = 1.0`, a `w` of two entries and a `p` that is not there,
     `x = let n = 2u; isnothing(p) ? n + 1.0 : 0.0 end` is 3.0, and
     `x = let w = 2u; length(w) == 2 ? 1.0 : w end` is 2.0. 0.1.96 gives 4.0
-    and 1.0, by its pass run alone as above. The same holds for a name that a
-    loop or a named function inside the expression has, as in
-    `x = begin g(n) = isnothing(p) ? 2n : n; g(u) end`, which is 2.0 and was
-    6.0, and for the equations of a state, as in
-    `total = let w = 2u; length(w) == 2 ? 1.0 : w end`. For such an equation
-    the search for the choice was read in the source of 0.1.96, and not run.
+    and 1.0, by its pass run alone as above. The same holds for the equations
+    of a state, as in `total = let w = 2u; length(w) == 2 ? 1.0 : w end`. For
+    such an equation the search for the choice was read in the source of
+    0.1.96, and not run.
+  - A name that a loop or a named function inside the expression has is read
+    in the same way, as `n` in
+    `x = begin g(n) = isnothing(p) ? 2n : n; g(u) end`. The build of 0.1.96
+    stops at such a function, because it looks for a `g` in the module: "nothing
+    in its reach defines `g`". Read in its source, and not run. That question
+    now leaves out the functions that the line defines itself.
   - **Breaking: an assignment in such an arm inside a `let` is refused if its
     name is outside the `let`,** as in
     `x = let w = 2u; w + (isnothing(p) ? (n += 1.0; 2.0) : 3.0) end`. 0.1.96
@@ -415,7 +419,6 @@ this file. An entry that breaks something a dependant relies on says
     | Text | Julia: `x`, `n` | 0.1.96 |
     | :-- | :-- | :-- |
     | `x = let n = 2u; plus(n) end` | 3.0, 3.0 | 4.0, 3.0 |
-    | `x = begin g(n) = plus(n); g(u) end` | 2.0, 3.0 | 4.0, 3.0 |
     | `x = let n = 2u; tick!() + n end` | 10.0, 4.0 | 9.0, 3.0 |
     | `x = let n = tick!(); n + u end` | 9.0, 4.0 | 5.0, 4.0 |
 
@@ -423,6 +426,9 @@ this file. An entry that breaks something a dependant relies on says
     statements were run as plain Julia. How its build takes a `let` was read,
     and no method was built. Of an update in a `while` inside an expression
     that pass makes one call in front of the line, and the loop does not end.
+    Of `x = begin g(n) = plus(n); g(u) end` it makes a call of `plus` on the
+    state's `n` too, and the build then stops at `g`, which it looks for in the
+    module.
   - **The last text of the table is built now,** and has Julia's value.
   - **What to write.** The refusal says it with the names of the line: `n = 2u`
     on a line before, under a name that the state does not have, as in

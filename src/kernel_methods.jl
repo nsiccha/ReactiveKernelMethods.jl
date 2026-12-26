@@ -1857,7 +1857,7 @@ function _kr_module(x, caller::Module)
     x isa Module ? x : nothing
 end
 # The names that the calls in `x` call and that `caller` does not bind now: `f` as a symbol, and `M.f` as it is
-# written. `own` are the names of the anonymous functions and generators around `x` (`_kr_expr`). The function that
+# written. `own` are the names that the functions, generators and `let`s around `x` bind. The function that
 # a reduction is given, as in `sum(f, x)`, is no called name: a text whose module has no `f` reads a quantity there.
 function _kr_unbound!(names::Vector{Any}, x, caller::Module, own=())
     x isa Expr && x.head !== :quote && !_src_splice(x) || return names
@@ -1868,6 +1868,13 @@ function _kr_unbound!(names::Vector{Any}, x, caller::Module, own=())
         return _kr_unbound!(names,last(x.args),caller,(own...,_kr_own_names(first(x.args))...))
     elseif x.head === :generator
         _walk_generator((part,bound) -> (_kr_unbound!(names,part,caller,(own...,bound...)); part),x)
+        return names
+    elseif _binds_names(x)
+        # What a `let` or a loop binds, and a function that the line itself defines, as `pick` in
+        # `let pick(i) = r; pick(1) end`. A function of a block can call one that stands below it.
+        around = collect(Symbol,own)
+        x.head === :block && foreach(a -> _defines(a) && append!(around,_let_targets(a)),x.args)
+        foreach(((part,bound),) -> _kr_unbound!(names,part,caller,bound),_parts_with_names(x,around))
         return names
     end
     if x.head === :call || (x.head === :. && Meta.isexpr(last(x.args),:tuple))
