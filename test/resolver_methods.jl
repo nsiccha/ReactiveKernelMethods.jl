@@ -24,7 +24,7 @@ const R = ReactiveKernelMethods
             @test cached || first(sites) == ()
             @test map(first, last(sites)) == (:while_body, :while_body)
             @test first(last(sites)) == (:while_body => :expanding)
-            for depth in (0, 1, 3)
+            for depth in (1, 3)
                 q = zeros(T, 2)
                 key = (T[1, 0.5], Bool[true, false, true], zeros(T, 7), zeros(T, 3))
                 mass = metric === :dense ? Matrix{T}(I, 2, 2) : ones(T, 2)
@@ -135,14 +135,18 @@ end
         @test isequal(got, want)
     end
     # DynamicHMC's rule with a diagonal metric: the chain state, the controls,
-    # the arrays of the runs that wait, which a slice write fills, and the two
-    # sums of a half, which a loop writes and the text reads after it. The
-    # docstring of `nuts_inputs` and the changelog name this list.
+    # and the arrays of the runs that wait, which a slice write fills. The
+    # docstring of `nuts_inputs` and the changelog name this list. The two
+    # sums of a half were on it up to 0.1.96: a loop writes them and the text
+    # reads them after it. The text that seeds a tree assigns both now.
     m = reactive_nuts_method(; value_and_gradient=target, rule=:dynamichmc)
     cold = (:key, :position, :inverse_mass, :control, :step_size, :max_depth, :divergence_threshold,
-        :pending_first, :pending_last, :pending_rho, :half_weight, :half_accept)
+        :pending_first, :pending_last, :pending_rho)
     @test nuts_inputs(m) == (cold..., :logdensity, :gradient)
     @test nuts_inputs(m; cached=false) == cold
+    # A caller who still lists the two as `valid` has them taken: they are sources of the method, and the
+    # program reads neither (the loop over every source above holds that for each of them).
+    @test (:half_weight, :half_accept) ⊆ sources(m)
     # A dense metric keeps the velocities at the ends of the runs that wait.
     dense = reactive_nuts_method(; value_and_gradient=target, rule=:dynamichmc, metric=:dense)
     @test Tuple(setdiff(nuts_inputs(dense), nuts_inputs(m))) == (:pending_v_first, :pending_v_last)
@@ -224,8 +228,8 @@ end
     # one: first one of the list, then one of the scratch.
     made = Dict{Symbol,Any}(pairs(reactive_nuts_prototypes(m; at(:diagonal)..., key=UInt64(97))))
     lacking(name) = delete!(copy(made), name)
-    @test_throws "this method has the input `half_weight`" R._all_values(m, lacking(:half_weight), (;), nuts_outputs(m))
-    @test R._all_values(m, lacking(:half_weight), (; half_weight=0.5), nuts_outputs(m)).half_weight === 0.5
+    @test_throws "this method has the input `step_size`" R._all_values(m, lacking(:step_size), (;), nuts_outputs(m))
+    @test R._all_values(m, lacking(:step_size), (; step_size=0.5), nuts_outputs(m)).step_size === 0.5
     # One that this entry does not take is not asked for. An entry made for
     # other outputs may take it, so a value given for it is kept, and the
     # refusal of a name that is no such input names it among them.
@@ -253,10 +257,12 @@ end
     @test_throws "expected a method from nuts_advance_method" nuts_advance_inputs(m)
     # An entry whose type or size decided a branch when the method was built
     # stays in the list though no step reads it: every way of running the
-    # program asks it at entry. No shipped NUTS text has such a branch, so the
-    # list is read here for a small state that has one.
+    # program asks it at entry. No shipped NUTS text has such a branch: its
+    # methods ask the range of the depth limit alone, which their steps read
+    # too. So the list is read here for a small state that has one.
     held = compile_state_transition(decided, :absent!, (; a=1.0, part=nothing); outputs=(:a,))
-    @test !isempty(held.method.graph.conditions) && all(isempty(x.graph.conditions) for x in (m, dense))
+    @test !isempty(held.method.graph.conditions)
+    @test all(map(R._entry_text, x.graph.conditions) == ["max_depth in 1:62"] for x in (m, dense))
     @test R._nuts_entry_list(held.method, (:a,), false) == (:a, :part) == held.program.inputs
     # The lists asked last are kept, and no more: a method that is asked
     # again after many others gets the same list.

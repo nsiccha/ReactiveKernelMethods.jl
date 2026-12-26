@@ -8,7 +8,9 @@ A position-dependent metric couples the position and momentum updates. The gener
 
 ## The reversal check
 
-Run the implicit integrator backward from the proposal with negated momentum. The maximum absolute error combines the return-position error and the return-momentum error relative to the negated initial momentum. When that error is at most the reverse tolerance, use the change in Hamiltonian to decide whether to accept.
+Run the implicit integrator backward from the proposal with negated momentum. The maximum absolute error combines the return-position error and the return-momentum error relative to the negated initial momentum. When that error is at most the reverse tolerance, use the change in Hamiltonian to decide whether to accept, by the rule that [Hamiltonian Monte Carlo](hmc.md) has.
+
+A trajectory stops at the first position whose log density is not finite, and its proposal is refused. A start at NaN or `Inf`, or with a gradient that is not finite, is refused with an `ArgumentError`. From a start at `-Inf` a trajectory goes on, and its proposal is taken without the reversal check: the way back stops at the start, and a place of probability 0 has no balance to keep.
 
 ```@eval kernels
 comparison("Reverse the trajectory and test acceptance";
@@ -18,12 +20,12 @@ comparison("Reverse the trajectory and test acceptance";
     ],
     julia = [
         excerpt("generated/samplers/julia/riemannian.jl";
-            from=r"^\s*reverse_error = .*compute_reverse_error\(", to=r"^\s*accepted = log\(uniform\)"),
+            from=r"^\s*reverse_error = .*compute_reverse_error\(", to=r"^\s*accepted = log\(uniform\)", limit=10),
         "Complete generated Julia transition" => "generated/samplers/julia/riemannian.jl",
     ],
     jax = [
         excerpt("generated/samplers/jax/riemannian.py";
-            from=r"^\s*def when_reversible\(", to=r"^\s*accepted\w* = _kernel_accepted\(uniform"),
+            from=r"^\s*def when_comparable\(", to=r"^\s*accepted\w* = _kernel_accepted\(uniform"),
         "Complete generated JAX module" => "generated/samplers/jax/riemannian.py",
     ])
 ```

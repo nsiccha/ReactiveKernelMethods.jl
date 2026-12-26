@@ -6,9 +6,9 @@
 # every name that a store has reached into the name's own storage
 # (`_julia_own!`). Most of those questions have one answer at every call: the
 # value is a bank that the driver has just filled, an entry input that is not
-# lent, or a copy of such a name. A NUTS transition asked 122 of them at a
-# call and kept nothing (24 December 2026). This pass reads the finished code
-# and leaves a question only where the value may be one of the lent arrays.
+# lent, or a copy of such a name. This pass reads the finished code and leaves
+# a question only where the value may be one of the lent arrays.
+# `test/claims_samplers.jl` counts the places that still ask in five drivers.
 #
 # A name may hold a lent array
 #   * if it is a lent entry input;

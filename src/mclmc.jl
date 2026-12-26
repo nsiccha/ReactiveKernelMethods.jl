@@ -246,16 +246,18 @@ end
 # by carry^q. Written with logarithms and the largest term taken out, the sum
 # does not overflow, and with a scale that is left the carry is exactly 1.
 #
-# The scale is an estimate, and of positions that are not independent: after
-# 100 steps the scale of the one narrow coordinate of a Gaussian was 0.3 of its
-# standard deviation in one run of a hundred, and the size carried over was then
-# three times too large. That multiplies the variance of the energy error by
-# 3^6, and MCLMC has no accept step to remove the bias. So the rule goes on for
-# the last fifth of the stage, and the size that the stage returns was tried at
-# the new scale. An estimate that is too large counts with its q-th power, so a
-# few steps bring such a size down. The steps are the stage's own: no call of
-# the target is added. BlackJAX 1.7.1 does this with steps of its own, a third
-# of the stage's number, and leaves the step size as it was.
+# The scale is an estimate, and of positions that are not independent: after a
+# short stage the scale of a narrow coordinate can be a fraction of its standard
+# deviation, and the size carried over is then too large by the inverse of that
+# fraction. A size `c` times too large multiplies the variance of the energy
+# error by c^6, and MCLMC has no accept step to remove the bias. So the rule
+# goes on for the last fifth of the stage, and the size that the stage returns
+# was tried at the new scale (test/mclmc.jl, "the second stage tries the step
+# size at the scale it sets"). An estimate that is too large counts with its
+# q-th power, so a few steps bring such a size down. The steps are the stage's
+# own: no call of the target is added. BlackJAX 1.7.1 does this with steps of
+# its own, a third of the stage's number, and leaves the step size as it was
+# (read in its source, not run).
 #
 # The step that sets the scale is one of the loop's, and the loop is one. With a
 # loop for each part the program would hold the step twice.
@@ -265,8 +267,9 @@ end
 # coordinate half of its move from the one to the other, which is near zero for
 # a coordinate that the direction hardly points along, and at that scale the
 # coordinate hardly moves again. Ten is the count from which the standard
-# deviation of `n` independent normal draws is above half of the true one 98
-# times in 100; for two draws it is 48 times, for five 87.
+# deviation of `n` independent normal draws (divisor `n`) is above half of the
+# true one 98 times in 100, by the chi-square distribution; for two draws it is
+# 48 times, for five 87.
 # The positions of a chain are not independent, so ten is a lower bound for a
 # stage that estimates anything, and no length to choose.
 #
@@ -328,7 +331,7 @@ end
 # no size for values that never change, so the two agree. Neither goes by the
 # variance: copies of one number can have one by rounding. The mean of sixty
 # copies of 0.3 comes out 4e-16 above 0.3, and the variance is 1.5e-31 where
-# it should be 0.
+# it should be 0 (test/mclmc.jl has such a coordinate).
 #
 # Positions that differ in their last places only are counted, and rounding
 # sets their size: of sixty copies of 0.3 with one a last place up it is
@@ -377,8 +380,9 @@ end
 #
 # The time passed stands for step_size n, since the step size still adapts;
 # a step that was not taken adds none. The mean is the one of the authors'
-# code (BlackJAX 1.7.1, `make_adaptation_L`). arXiv:2212.08549, eq. 33, as
-# printed has L = 0.4 step_size n / mean(n_eff): the harmonic mean of the same
+# code (BlackJAX 1.7.1, `make_adaptation_L`; read, not run).
+# arXiv:2212.08549, eq. 33, as printed has
+# L = 0.4 step_size n / mean(n_eff): the harmonic mean of the same
 # numbers of steps, which the coordinate that forgets fastest sets, where the
 # length has to serve the slow ones. The paper asks for a stage of more than
 # ten of these lengths. Without an estimate the decoherence length stays as
@@ -422,9 +426,8 @@ end
 #
 # Up to 0.1.95 the two reads stood here for the schedule alone, because the
 # scheduler then answered such a loop by setting its first round apart, and
-# copied the later stages into both of its exits: with the read of the log
-# density alone the program called the target at 19 places, which is nine steps
-# for the three of this text (test/mclmc.jl counts the places).
+# copied the later stages into both of its exits. test/mclmc.jl counts the
+# places at which the program calls the target: seven.
 @kernel mclmc_tune!(z; rng, step_size, decoherence_length, kicks, drifts, order, energy_error_target, n_averaged,
         trust, n_step_size, n_scale, n_length, trace, direction = randn(rng, length(z.position))) = begin
     z.direction = direction ./ sqrt(dot(direction, direction))
@@ -790,12 +793,11 @@ with the same estimates.
 
 - With `n_length=0` the returned size is the one that the second stage ends
   with, and the returned length is `sqrt(d)`: a caller who samples with that
-  length needs no third stage. On four Gaussians of 5 and 50 coordinates the
-  size was between 0.5 and 1.4 times the one that the rule settles at with
-  that scale, in 98 of 100 runs with a second stage of 100 or 300 steps, and
-  between 0.5 and 1.8 times it with one of 15 to 30 steps.
-- Once settled, the size varies from run to run by 5% to 11%, as one standard
-  deviation, on Gaussians of 5 to 300 coordinates. `n_averaged` sets that
+  length needs no third stage. `test/mclmc.jl` holds that size between a
+  quarter of the one that the rule settles at with that scale and three times
+  it, on a Gaussian of five coordinates with a narrow one, for 200 streams each
+  at a second stage of 100 and of 300 steps.
+- Once settled, the size still varies from run to run. `n_averaged` sets that
   spread, and longer stages do not lower it further.
 - A tuning of fewer than `n_averaged` steps in all has only its own few
   estimates. An energy error is a random number and its square one estimate,
@@ -859,7 +861,8 @@ side end together.
 
 Where the papers and the authors' code (BlackJAX 1.7.1,
 `mclmc_find_L_and_step_size`) differ, this follows the papers, with two
-exceptions, the weight of an estimate and the mean in the decoherence length:
+exceptions, the weight of an estimate and the mean in the decoherence length.
+What is said here of the code was read in its source and not run:
 
 - The step-size rule is appendix E of arXiv:2412.08876 with its average over
   50 steps (`n_averaged`) and nothing added to the estimate; the code averages

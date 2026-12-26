@@ -27,8 +27,9 @@ using Preferences: @load_preference
 # an image no method could ever take one of them.
 #
 # Where it runs. The block makes the build of the image several times as long
-# and the image several times as large, so a build runs it only where a user
-# gains from it. The package's preference `nuts_workload` decides: `true` runs
+# and the image several times as large
+# (benchmark/nuts/receipts/precompile-workload), so a build runs it only where
+# a user gains from it. The package's preference `nuts_workload` decides: `true` runs
 # it, `false` leaves it out. Where no environment sets the preference, an
 # installed package runs the block and a git checkout does not: whoever edits
 # the source builds the image after every change. A first use timed in a

@@ -18,10 +18,12 @@
         gradient = args[9]
         velocity = (velocity_buffer .= inverse_mass .* momentum)
         energy = dot(momentum, velocity) / 2 - logdensity
-        (z0_position, z0_logdensity, z0_gradient, z0_energy) = (_julia_store!(z0_position_buffer, position), logdensity, _julia_store!(z0_gradient_buffer, gradient), energy)
+        (z0_position, z0_logdensity, z0_gradient) = (_julia_store!(z0_position_buffer, position), logdensity, _julia_store!(z0_gradient_buffer, gradient))
+        finite_gradient = _julia_store!(nothing, ws.kernels.compute_finite_gradient(gradient))
+        energy0 = _from_usable_point(energy, logdensity, finite_gradient)
         let count = _repeat_count(n_steps)
             if iszero(count)
-                energy_error = energy - z0_energy
+                energy_error = energy - energy0
             else
                 momentum = (momentum_buffer .= momentum .+ (step_size / 2) .* gradient)
                 velocity = (velocity_buffer .= inverse_mass .* momentum)
@@ -40,10 +42,10 @@
                 velocity = (velocity_buffer .= inverse_mass .* momentum)
                 logdensity = joint10[1]
                 energy = dot(momentum, velocity) / 2 - logdensity
-                energy_error = energy - z0_energy
+                energy_error = energy - energy0
             end
         end
-        log_acceptance = ifelse(isfinite(energy_error), min(zero(energy_error), -energy_error), oftype(energy_error, -Inf))
+        log_acceptance = _proposal_log_acceptance(-energy_error, logdensity)
         accepted = log(uniform) < log_acceptance
         if accepted
         else

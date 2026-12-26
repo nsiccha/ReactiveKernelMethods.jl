@@ -108,7 +108,7 @@ end
     ctx = RKM.MethodSource(; inputs, hints=(value=0.0, slope=0.0))
     method = RKM.kernel_method(ctx, joint_fields, :step!; bindings=(;target))
     # The joint result is a quantity with a name that the lowering gives it, and the build keeps that name.
-    @test [String(first(split(String(n), '#'; keepempty=false))) for n in ctx.build.scratch] == ["joint"]
+    @test [String(first(split(String(n), '#'; keepempty=false))) for n in keys(ctx.build.scratch)] == ["joint"]
     sampler = RKM._sampler_transition(method,RKM.method_prototypes(ctx),keys(inputs),(:y,))
     @test !isempty(RKM.jax_source(sampler))
     @test calls[] == 0

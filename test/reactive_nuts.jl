@@ -48,23 +48,35 @@ end
         @test read!(warm, :gradient) == -read!(warm, :position)
         @test read!(warm, :logdensity) == first(_nuts_gaussian(read!(warm, :position), ()))
         @test q == zeros(T, 2) && p == T[1, 0.5]
-        # A zero-trip transition keeps the supplied cache, even if it differs
-        # from an oracle recomputation. Reset the previously populated tape.
-        assign!(warm, :max_depth, 0)
+        # A depth limit out of range is refused before the first step, and the state keeps its values.
+        last_position = read!(warm, :position)
+        for limit in (0, -1, 63)
+            assign!(warm, :max_depth, limit)
+            calls[] = 0
+            @test_throws ArgumentError run!(warm, m)
+            @test_throws "max_depth must be in 1:62" run!(warm, m)
+            @test calls[] == 0 && read!(warm, :position) == last_position
+        end
+        # A transition keeps the supplied cache, even if it differs from an
+        # oracle recomputation. Reset the previously populated tape.
+        assign!(warm, :max_depth, 1)
         assign!(warm, (:position, :logdensity, :gradient), (q, T(7), T[4, 3]))
-        calls[] = 0
-        run!(warm, m)
-        @test calls[] == read!(warm, :depth) == read!(warm, :n_states) == 0
-        @test read!(warm, :logdensity) == 7
-        @test read!(warm, :leaf_weights) == T[1, 0, 0, 0, 0, 0, 0, 0]
-        @test sum(weights) ≈ one(T)  # a retained tape from the preceding transition
         # The target's joint result has not been computed for the assigned point.
         @test !Base.isvalid(warm, only(dependencies(m.graph, :logdensity)))
-        @test isnan(read!(warm, :acceptance_rate))
-        assign!(warm, :control, ())
+        calls[] = 0
         run!(warm, m)
-        @test calls[] == 1
-        @test read!(warm, :logdensity) == first(_nuts_gaussian(q, ()))
+        @test calls[] == read!(warm, :n_states) == 1
+        # The start has the log density 7 that it was given, so the one step loses about 7.
+        @test read!(warm, :energy_errors)[2] < -6
+        @test all(iszero, read!(warm, :leaf_weights)[3:end])
+        @test sum(weights) ≈ one(T)  # a retained tape from the preceding transition
+        # A new control drops the cache: the start is evaluated again.
+        assign!(warm, (:position, :logdensity, :gradient), (q, T(7), T[4, 3]))
+        assign!(warm, :control, ())
+        calls[] = 0
+        run!(warm, m)
+        @test calls[] == 2
+        @test abs(read!(warm, :energy_errors)[2]) < 1
     end
 
     for rule in (:blackjax, :dynamichmc)
@@ -106,6 +118,26 @@ end
     @test read!(s, :depth) == 2
     @test read!(s, :leaf_weights) == [1.0, 0.0, 0.0, 0.0]
 
+end
+
+@testset "a known gradient that is the target's own array" begin
+    # The target fills and returns one gradient array at every call, and the caller hands that array to the
+    # state as the known gradient of the start. The state keeps its own copy of it.
+    buffer = zeros(2)
+    joint(q, control) = (buffer .= .-q; (-dot(q, q) / 2, buffer))
+    m = reactive_nuts_method(; value_and_gradient=_nuts_test_target(joint), rule=:dynamichmc)
+    q = [0.3, -0.2]
+    args = (; key=UInt64(17), position=q, control=(), step_size=0.25, inverse_mass=ones(2), max_depth=5)
+    logdensity, gradient = joint(q, ())
+    @test gradient === buffer
+    given = reactive_nuts_state(m; args..., logdensity, gradient)
+    copied = reactive_nuts_state(m; args..., logdensity, gradient=copy(gradient))
+    # The target's next call fills its array, as its call at the first leaf of the tree does.
+    joint([2.0, 2.0], ())
+    @test read!(given, :gradient) == -q
+    run!(given, m)
+    run!(copied, m)
+    @test all(n -> isequal(read!(given, n), read!(copied, n)), nuts_outputs(m))
 end
 
 # In the funnel, v and x*exp(-v/2) are independent standard normals. Checking
