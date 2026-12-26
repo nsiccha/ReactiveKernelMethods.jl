@@ -6735,6 +6735,42 @@ end
         out = sum(made.mu) + b
     end
 end
+# No equation of the state gives `kept` or reads it. Where one build has several of these methods, they read and write the
+# same value.
+@kernel keeps_moments(x, out) = begin
+    first!() = begin
+        kept = moments_of(x)
+    end
+    drawn!() = begin
+        kept = opaque(x)
+    end
+    number!() = begin
+        kept = x + 1.0
+    end
+    clear!() = begin
+        kept = (; mu=0.0, n=x)
+    end
+    clear_named!() = begin
+        new = (; mu=0.0, n=x)
+        kept = new
+    end
+    clear_if!() = begin
+        if x > 0
+            kept = (; mu=0.0, n=x)
+        end
+    end
+    see!() = begin
+        out = kept.mu
+    end
+    see_and_clear!() = begin
+        out = kept.mu
+        kept = (; mu=0.0, n=x)
+    end
+    # Other fields than those of `kept`.
+    fewer!() = begin
+        kept = (; mu=0.0)
+    end
+end
 # No equation reads `kept`. The line `m = ...` gives it to the state that this one holds, and a method of that one reads it.
 @kernel sees_mean(a) = begin
     see!() = begin
@@ -11746,6 +11782,48 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         @test out_after(:clear_a!, :see_b!) == 0.0
         @test out_after(:see_and_clear!) == 2.0
         @test out_after(:see_and_clear!, :see_and_clear!) == 0.0
+    end
+    # The same where only the methods of the build give the name and read it. `in_turn` gives `out` after the methods `called`
+    # have run on one state, one after the other. The values are those of plain Julia. By reading its source, 0.1.96 let the
+    # name stand for a named tuple of its own from `clear!` on, and a method built before it read the value of `first!`.
+    known_kept = (; hints=(; kept=(; mu=0.0, n=0.0)))
+    keeps(entries; bindings=(;), kw...) = ReactiveKernelMethods.kernel_method(ReactiveKernelMethods.MethodSource(;
+        inputs=(; x=1.0, out=5.0), kw...), S.keeps_moments, entries; bindings)
+    function in_turn(built, called...)
+        graph = first(built).graph
+        kept_state = MethodState(graph, Any[nothing for _ in graph.quantities], falses(length(graph.quantities)))
+        assign!(kept_state, (:x, :out), (1.0, 5.0))
+        foreach(name -> run!(kept_state, built[name]), called)
+        read!(kept_state, :out)
+    end
+    of_opaque_kept = (; known_kept..., bindings=(; opaque=u -> (; mu=u + 1.0, n=u)))
+    @testset "methods of one build share a name that no equation has: $gives, $clears, $kw" for (gives, kw) in
+            ((:first!, (;)), (:first!, known_kept), (:drawn!, of_opaque_kept)), clears in (:clear!, :clear_named!, :clear_if!)
+        # The order in which the methods are built says nothing of the order in which they run.
+        for entries in ((gives, clears, :see!), (gives, :see!, clears), (:see!, gives, clears))
+            built = keeps(entries; kw...)
+            @test in_turn(built, gives, :see!) == 2.0
+            @test in_turn(built, gives, clears, :see!) == 0.0
+            @test in_turn(built, gives, clears, gives, :see!) == 2.0
+        end
+        built = keeps((gives, :see_and_clear!); kw...)
+        @test in_turn(built, gives, :see_and_clear!) == 2.0
+        @test in_turn(built, gives, :see_and_clear!, :see_and_clear!) == 0.0
+    end
+    # A name that has a named tuple from its first line on is built as before.
+    @testset "a name that only takes named tuples: $entries" for entries in
+            ((:clear!, :see!), (:clear_named!, :see!), (:clear!, :clear_named!, :see!))
+        @test in_turn(keeps(entries), first(entries), :see!) == 0.0
+    end
+    @testset "a name that an earlier method of the build has as another value" begin
+        @test_throws part("kept", "fewer!", "(:mu,)", stays) keeps((:first!, :see!, :fewer!))
+        @test_throws part("kept", "fewer!", "(:mu,)", stays) keeps((:first!, :fewer!); known_kept...)
+        @test_throws "`kept = ...` in `clear!` gives a named tuple with the fields (:mu, :n) to `kept`, which holds no named " *
+            "tuple. Another method of this build gives or reads `kept` as one value, so `kept` cannot come to stand for one. " *
+            "Give the named tuple a name of its own" keeps((:number!, :clear!))
+        # The build cannot ask a function of `bindings`. With the `hints` that the words ask for the methods are built above.
+        @test_throws "Say which fields `kept` has with `hints`, as in `hints=(; kept=(; field=0.0))`" keeps((:drawn!, :clear!);
+            of_opaque_kept.bindings)
     end
     # The line gives `kept` to a held state, which reads it by a name of its own.
     @testset "a name that is given to a held state" begin
