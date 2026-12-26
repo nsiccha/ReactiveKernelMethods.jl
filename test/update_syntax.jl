@@ -3296,6 +3296,17 @@ end
         y += 1
         y > 1 && dotted(v)
     end
+    # The rounds have no name, and `_` is none that the method writes.
+    in_rounds(x) = begin
+        for _ in 1:2
+            x += 1
+        end
+        return x
+    end
+    in_rounds!() = begin
+        in_rounds(y)
+        y += 1
+    end
     through() = begin
         clear()
         kept = y
@@ -12483,10 +12494,10 @@ end))
             sprint(showerror, err)
         end
         # An operator with a dot, a name of the state's, the method of a held state, a function of the module, the short
-        # form of an `if`, and a method that calls such a one. Then a call that changes nothing under a test: one that the
-        # build does not know, where it reads both arms, and one that it knows and takes.
+        # form of an `if`, rounds without a name, and a method that calls such a one. Then a call that changes nothing under
+        # a test: one that the build does not know, where it reads both arms, and one that it knows and takes.
         @testset "$update" for (update, method) in (:dotted! => :dotted, :clear! => :clear, :reset! => :reset, :plain! => :plain,
-                :short! => :dotted, :nested! => :clear, :above! => :above, :plain_if! => :plain_if)
+                :short! => :dotted, :in_rounds! => :in_rounds, :nested! => :clear, :above! => :above, :plain_if! => :plain_if)
             text = said(update)
             @test occursin(Regex("`$method\\(\\.\\.\\.\\)` stands alone as a statement \\(at [^)]*update_syntax\\.jl:[0-9]+\\) and " *
                 "changes nothing: a method without `!` owns every name"), text)

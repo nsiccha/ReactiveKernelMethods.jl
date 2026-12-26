@@ -3906,7 +3906,8 @@ function _kr_effects(x, env, writes, caller)
     elseif x.head === :(=) || x.head === :(.=) || haskey(_kr_updates,x.head)
         fields = first(x.args)
         names = Meta.isexpr(fields,:tuple) ? fields.args : (fields,)
-        calls = map(names) do field
+        # `_` is no name: `for _ in 1:n` counts its rounds in it, and that writes nothing.
+        calls = map(filter(name -> name !== :_,names)) do field
             field = _kr_bank(field)
             root = Meta.isexpr(field,:ref) ? first(field.args) : field
             _kr_call(:_kernel_write!,writes,_kr_member(root,env))
