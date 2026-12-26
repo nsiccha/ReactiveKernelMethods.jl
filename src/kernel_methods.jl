@@ -2253,37 +2253,25 @@ _kernel_inner_entry(what) = throw(ArgumentError(
     "$what reads the field of an entry inside a function, a generator, a loop or a `let`; read the entries in a loop of a method, as in " *
     "`entry = rows[i]` there"))
 
-# A field that a right side reads of a name which it gives a value itself, as `r.b` in `let r = (; b=y); sum(r.b) end`, or
-# nothing. An equation has the fields of quantities alone (`_kr_expr`), so this one would be the field of the state's `r`.
-# `own` are the arguments of the functions and the generators around `x`, whose fields stay as they are written, and `bound`
-# the other names that the text around `x` gives a value.
+# A field that a right side reads of a name which it gives a value itself by an assignment, as `r.b` in
+# `v -> (r = (; b=v); sum(r.b))`, or nothing. An equation has the fields of quantities alone (`_kr_expr`), so this one would
+# be the field of the state's `r`. `own` are the names that the functions, generators, loops and `let`s around `x` bind, whose
+# fields stay as they are written, and `bound` the other names that the text around `x` gives a value.
 function _kr_field_of_own(x, bound=_kr_assigned!(Set{Symbol}(),x), own=())
     x isa Expr && x.head ∉ (:quote,:inert,:$) || return nothing
     head, args = x.head, x.args
-    look(part; bound=bound, own=own) = _kr_field_of_own(part,_kr_assigned!(copy(bound),part),own)
+    look(part; own=own) = _kr_field_of_own(part,_kr_assigned!(copy(bound),part),own)
     if head === :call || (head === :. && Meta.isexpr(last(args),:tuple))
         # The function that a call calls stays as it is written.
         return _first_found(look,args[2:end])
     elseif head in (:.,:kr_at) && _kr_root(x) in bound && _kr_root(x) ∉ own
         return x
     elseif head === :->
-        return look(last(args); own=(own...,_kr_own_names(first(args))...))
-    elseif head === :generator
+        return look(last(args); own=(own...,_arrow_names(x)...))
+    elseif head === :generator || _binds_names(x)
         found = Any[]
-        _walk_generator((part,names) -> (push!(found,look(part; own=(own...,names...))); part),x)
+        (head === :generator ? _walk_generator : _walk_names)((part,names) -> (push!(found,look(part; own=(own...,names...))); part),x)
         return _first_found(identity,found)
-    elseif head === :function || (head === :(=) && Meta.isexpr(first(args),(:call,:where)))
-        return look(last(args); bound=_syntax_names!(copy(bound),first(args)))
-    elseif head in (:let,:for)
-        # A name of the head has its value in what follows it.
-        bound = copy(bound)
-        for given in (Meta.isexpr(first(args),:block) ? first(args).args : args[1:1])
-            Meta.isexpr(given,:(=)) || continue
-            found = look(last(given.args); bound)
-            isnothing(found) || return found
-            _kr_names_given!(bound,first(given.args))
-        end
-        return look(last(args); bound)
     end
     _first_found(look,args)
 end
@@ -2294,9 +2282,9 @@ function _first_found(look, parts)
     end
     nothing
 end
-# The names that `x` gives a value, without those of a function, a loop or a `let` inside it.
+# The names that `x` gives a value, without those of a part of it that has names of its own (`_binds_names`).
 function _kr_assigned!(names, x)
-    x isa Expr && x.head ∉ (:quote,:inert,:$,:->,:function,:generator,:let,:for,:while) || return names
+    x isa Expr && x.head ∉ (:quote,:inert,:$,:->,:generator) && !_binds_names(x) || return names
     if x.head in (:tuple,:parameters)
         # `=` names a field here.
         foreach(a -> _kr_assigned!(names,Meta.isexpr(a,(:(=),:kw)) ? last(a.args) : a),x.args)

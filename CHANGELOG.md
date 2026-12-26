@@ -4043,13 +4043,16 @@ a = x + (let n = 2x; n + 1 end)
 - What stays as it was: the build finds no shape for the value of a `let`.
   Where no other line of an update says it, start the result from a value whose
   shape is known, as in `b = zero(x)` before `b = x + (let k = 2x; k end)`.
+- What stays as it was: a line that writes into an array which its own `let`
+  makes, as `let a = copy(y); a[1] = 0.0; sum(a) end`, is refused. Define a
+  function of `y` that does it, and call that.
 - None of these refusals meets a text. No text of a state or of an update has a
-  `let`, or a loop, a named function or a `try` inside an expression, but for the
-  tests of this change, by Julia's parser over the source, the manual, the
-  examples, the benchmarks and the tests of this package and over PreWarmupHMC.
-  Five kernels without a method have a loop there, four of the benchmarks and one
-  of the tests. ReactiveKernels reads such a text, and this change does not touch
-  it.
+  `let`, or a loop, a named function or a `try` inside an expression, but for
+  tests that this version adds, by Julia's parser over the source, the manual,
+  the examples, the benchmarks and the tests of this package and over
+  PreWarmupHMC. Five kernels without a method have a loop there, four of the
+  benchmarks and one of the tests. ReactiveKernels reads such a text, and this
+  change does not touch it.
 
 ### The manual page on code added to a sampler: what four texts of an observer meet
 
@@ -5073,18 +5076,17 @@ tests, its examples and its pages had before it.
   its source, 0.1.96 stops there with a `TypeError` if a method of the state
   writes a field of `p`. The last form needs an example of `r` in `hints`,
   like every choice that the run makes.
-- **Breaking: a field of a name that the same right side gives a value is
-  refused** where the method is built, as `r.b` in
-  `t = let r = (; b=y); sum(r.b) end`. The build knows the fields of the
-  state's quantities alone, and would read the field of a state's `r`.
+- **Breaking: a field of a name that the same right side assigns is refused**
+  where the method is built, as `r.b` in
+  `t = sum(map(v -> (r = (; b=v); sum(r.b)), (x, y)))`. The build knows the
+  fields of the state's quantities alone, and would read the field of a
+  state's `r`.
   - By its source, 0.1.96 stops there too, with a `TypeError` or with a shape
-    that it does not know. One form it builds, if the state has an `r` with a
-    field `b`: `map(function (r) sum(r.b) end, records)` reads the state's.
-  - **What to change:** in an update, give the value a name that the state
-    does not have, in a line of its own before: `s = (; b=y)`, then
-    `t = sum(s.b)`. A line `r = (; b=y)` writes into the state's `r`. Or write
-    the work as a function of the module. The argument of `r -> sum(r.b)` and
-    the variable of a generator are read as in Julia, as before.
+    that it does not know.
+  - **What to change:** give `r` its value by a `let`, as in
+    `v -> let r = (; b=v); sum(r.b) end`, or write the work as a function of the
+    module. A name that a `let`, a loop or a function binds is read as in Julia
+    ("A name that a line binds for itself is the line's own").
 - **Repaired: a write into `values[family.scale]`, if `constants` fixes
   `family.scale` as the name of a field.** The entry is then the field of
   `values` itself, and the line is refused where the method is built. By its

@@ -18290,22 +18290,23 @@ end
     # Of two writes in a line, the refusal has the name and the part of one.
     two(e) = Symbol[n for (n, list) in ((:y, "f"), (:x, "g")) if !occursin(Regex("copy\\(+\\[$list\\]"), string(e))]
     @test ReactiveKernelMethods._part_to_copy(two, :(sum(sort!([f][1][1])) + sum(sort!([g][1][1]))), S) == (:([f][1][1]), [:y])
-    # A right side gives `r` a value and reads a field of it, and the state has an `r` with such a field. The build would read
-    # that one.
+    # A right side gives `r` a value by an assignment and reads a field of it, and the state has an `r` with such a field. The
+    # build would read that one.
     r = (; b=[9.0, 9.0, 9.0])
-    @testset "refused with a field of a name of its own: $line" for line in (:(t = let r = (; b=y); sum(r.b) end),
+    @testset "refused with a field of a name of its own: $line" for line in (
             :(t = sum(map(v -> (r = (; a=2 .* v, b=v); sum(r.b)), (x, x)))),
-            :(t = sum(map(v -> (r = (; b=y); sum(sort!(r.b))), (x, x)))),
-            :(t = let u = 0.0; for r in ((; b=x), (; b=y)); u += sum(r.b); end; u end),
-            :(t = sum(map(function (r) sum(r.b) end, ((; b=x), (; b=y))))), :(y .= let r = (; b=x); 2 .* r.b end))
+            :(t = sum(map(v -> (r = (; b=y); sum(sort!(r.b))), (x, x)))))
         for said in (refused_alone(line; r), refused_alone(line))
             @test startswith(said, "`go!` reads `r.b` in `") && occursin("`, which gives `r` a value itself\n", said)
         end
     end
-    # These read the argument of a function, and the state's `r` outside of the function that has one of its own.
+    # These read a name that a function, a loop or a `let` binds, and the state's `r` outside of the function that has one of
+    # its own.
     @testset "built with a name of its own: $line" for line in (:(t = sum(map(r -> sum(r.b), ((; b=x), (; b=2 .* x))))),
             :(t = sum(sum(r.b) for r in ((; b=x), (; b=2 .* x)))), :(t = sum(map(v -> (r = 2 .* v; sum(r)), (x, x))) + sum(r.b)),
-            :(t = let r = r.b; sum(r) end))
+            :(t = let r = r.b; sum(r) end), :(t = let r = (; b=y); sum(r.b) end), :(y .= let r = (; b=x); 2 .* r.b end),
+            :(t = let u = 0.0; for r in ((; b=x), (; b=y)); u += sum(r.b); end; u end),
+            :(t = sum(map(function (r) sum(r.b) end, ((; b=x), (; b=y))))), :(t = sum(map(v -> let r = (; b=v); sum(r.b) end, (x, x)))))
         @test refused_alone(line; r) == "a method was built"
     end
     @testset "refused with `values`: $name" for name in (:by_name!, :by_fields!)
