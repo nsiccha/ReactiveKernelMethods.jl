@@ -276,6 +276,9 @@ end
 # for all that is made of its value: the build asks what the call is given (`_given_places!`).
 function _held_beyond(parts, x, caller)
     known = IdDict{Any,Bool}()
+    # A part that can be anything that is held in it, as `a...` gives, stands for its own parts.
+    each_of(p) = Meta.isexpr(p, :kr_of) ? mapreduce(each_of, vcat, p.args; init=Any[]) : Any[p]
+    parts = mapreduce(each_of, vcat, parts; init=Any[])
     all_held(a) = all(is_held, _held_parts(a, caller))
     # `q` with something else in the place of what can be anything that is held.
     is_like(p, q) = p == q || (Meta.isexpr(q, :kr_of) ? all_held(p) : p isa Expr && q isa Expr && p.head === q.head &&
@@ -302,14 +305,13 @@ end
 # Puts these into `held`, an `Expr(:kr_of, ...)`, and says whether there is one.
 # This comes to an end: the names of a call stand for a long one, and for one more where a few have the same names.
 function _hold_parts!(held::Expr, x, caller)
-    parts, beyond = held.args, _held_beyond(held.args, x, caller)
-    new = !isempty(beyond)
-    for p in beyond
+    parts, before = held.args, length(held.args)
+    for p in _held_beyond(parts, x, caller)
         names = _held_names(p, caller)
         many = !_is_short(p) || count(q -> !Meta.isexpr(q, :kr_gives) && issetequal(_held_names(q, caller), names), parts) > 2
         many ? append!(parts, setdiff(names, parts)) : push!(parts, p)
     end
-    new
+    length(parts) > before
 end
 # The same, with each function that `x` can hold.
 function _hold_more!(held::Expr, x, caller)

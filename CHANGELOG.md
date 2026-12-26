@@ -159,12 +159,13 @@ this file. An entry that breaks something a dependant relies on says
   stay as it is. Refused in the same way are
   - an entry, as in `put_field!(rows[i], 2.0)`. Write `row = rows[i]`,
     `put_field!(row, 2.0)` and `rows[i] = row`; and
-  - what a function of your own returns, as in `put_field!(mine(m), 2.0)`, if
-    it can be `m` or a named tuple inside of `m`. The value has no name, so
-    nothing reads the write after the call. By its source, 0.1.96 builds this
-    line, and where `mine` returns its argument, `m` stays as it was. Call
-    the update with `m`, or give the value a name first, `r = mine(m)`, and
-    call it with `r`.
+  - what a function of your own returns, as in `put_field!(mine(m), 2.0)`, or
+    what one of Julia's own makes of it, as in
+    `put_field!(ntuple(i -> m, 2)[1], 2.0)`, if it can be `m` or a named tuple
+    inside of `m`. The value has no name, so nothing reads the write after the
+    call. By its source, 0.1.96 builds the first line, and where `mine`
+    returns its argument, `m` stays as it was. Call the update with `m`, or
+    give the value a name first, `r = mine(m)`, and call it with `r`.
 
   A method of a state writes its argument also where it assigns the name:
 

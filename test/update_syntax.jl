@@ -472,8 +472,7 @@ end
         t = applied(v -> sum(sort!(lent(v[1]))), collect(eachcol(reshape(x, 3, 1))))
     end
     by_a_later_round!() = begin
-        t = begin
-            v, u = (2 .* x, 2 .* x), 0.0
+        t = let v = (2 .* x, 2 .* x), u = 0.0
             for i in 1:2
                 u += sum(sort!(lent(v[1])))
                 v = ntuple(j -> x, 2)
@@ -526,6 +525,9 @@ end
     end
     held_function!() = begin
         t = applied_in((; f=v -> sum(sort!(lent(v)))), 2 .* x)
+    end
+    by_a_composed_call!() = begin
+        t = applied(lent(v -> sum(sort!(lent(v)))) ∘ (v -> copy(v)), x)
     end
     given_a_sum!() = begin
         t = applied(v -> sum(sort!(lent(v))), map((a, b) -> a + b, x, 2 .* x))
@@ -1973,6 +1975,9 @@ end
     # Each entry of the new tuple is `p` or `q`.
     raises_one_of_two!() = begin
         raise!(reverse((p, q))[1], 2.0)
+    end
+    raises_one_of_many!() = begin
+        raise!(ntuple(i -> p, 2)[1], 2.0)
     end
     # What `lent` returns can be `p`, by its type.
     raises_what_is_lent!() = begin
@@ -5775,6 +5780,7 @@ end
     @test_throws unnamed("raises_what_is_lent!", "raise!", "lent(p)", "p") build(:raises_what_is_lent!)
     @test_throws "`raises_one_of_two!` calls `raise!` with `$(shown("reverse((p, q))[1]"))`, and `raise!` writes what it is " *
         "told there. The value of" build(:raises_one_of_two!)
+    @test_throws unnamed("raises_one_of_many!", "raise!", shown("ntuple(i -> p, 2)[1]"), "p") build(:raises_one_of_many!)
     h = (; mean=[1.0, 2.0], count=2)
     given(name) = compile_state_transition(UpdateSyntax.told_a_value, name, (; h=deepcopy(h), x=1.5); outputs=(:h, :x),
         bindings=(; same=v -> v, scaled=v -> (; mean=5 .* v.mean, v.count), made=x -> (; mean=[x, x], count=2),
@@ -5968,8 +5974,11 @@ end
             end
         end)) == refusal("an equation", line, part, places)
     end
-    # The reading of a text ends where a loop defines a function anew in each round.
-    @test in_update(Meta.parse("t = begin; s = x; for i in 1:2; g(a) = 2 .* a; s = g(s); end; sum(s); end")) == "taken"
+    # The reading of a text ends where a loop defines a function anew in each round, and where one hands on what is held.
+    for line in ("t = let s = x; for i in 1:2; g(a) = 2 .* a; s = g(s); end; sum(sort!(2 .* s)); end",
+            "t = let b = flag ? lent(x) : length(x) > 3 ? same(x) : x; for i in 1:2; b = (x, w)[1]; end; sum(sort!(2 .* b)); end")
+        @test in_update(Meta.parse(line)) == "taken"
+    end
     # The value of a function can be what it is given. The build knows its type, and what a method and a kernel return.
     built(state, name, inputs; more...) = try
         compile_state_transition(state, name, inputs; bindings, more...)
@@ -6001,6 +6010,7 @@ end
             (:by_a_constant!, "Returns(x)(1)", "`x`", "`x` itself"),
             (:by_a_typed_call!, "lent(v[1])", "`x`", "`x` itself"), (:by_the_columns!, "lent(v[1])", "`x`", "`x` itself"),
             (:by_a_later_round!, "lent(v[1])", "`x`", "`x` itself"), (:by_a_definition!, "lent(a)", "`x`", "`x` itself"),
+            (:by_a_composed_call!, "lent(v)", "`x`", "`x` itself"),
             (:by_the_first_function!, "lent(mapreduce(Returns(x), (a, b) -> a, (2 .* x, 2 .* y)))", "`x`", "`x` itself"),
             (:by_a_dotted_call!, "lent(v)", "`x` or `y`", "one of them itself"),
             ((n, p, "`x` or `y`", "one of them itself") for (n, p) in ((:by_a_list!, "collect((x, y))[1]"),
