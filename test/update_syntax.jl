@@ -1721,12 +1721,12 @@ end
 # beside a value, `vec`, `'` and a view, and the array that `identity`, `something`, `dropdims` and `selectdim` are given.
 # Each has its own state, so that a refusal costs one text.
 const BESIDE_HANDED = (; chosen=:(x = total_with(flag ? w : v, STEP)), entry=:(x = total_first((w, 2.0), STEP)),
-    as_vector=:(x = total_with(vec(w), STEP)), turned=:(x = total_with(w', STEP)), viewed=:(x = total_with(view(w, 1:1), STEP)),
+    as_vector=:(x = total_with(vec(w), STEP)), turned=:(x = total_with(adjoint(w), STEP)), viewed=:(x = total_with(view(w, 1:1), STEP)),
     either=:(x = total_with(ifelse(flag, w, v), STEP)), itself=:(x = total_with(identity(w), STEP)),
     first_given=:(x = total_with(something(w, v), STEP)), slice=:(x = total_with(selectdim(w, 1, 1:1), STEP)),
     without_axis=:(x = total_with(dropdims(reshape(w, (1, 2)); dims=1), STEP)),
-    chosen_by_update=:(read_total!(flag ? w : v, STEP)), chosen_in_tuple=quote
-        r = (; a=(flag ? w : v), b=STEP)
+    either_by_update=:(read_total!(ifelse(flag, w, v), STEP)), either_in_tuple=quote
+        r = (; a=ifelse(flag, w, v), b=STEP)
         x = sum(r.a) + r.b
     end)
 beside_handed(text, step) = quote
@@ -2028,6 +2028,162 @@ end
     (; identity_of_it!, either_of_them!, first_given!, number_first!, array_first!, put_beside_an_arm!, read_it!, read_other!,
         held_before_two!, two_statements!)[update]()
     (x, m.n, q.n)
+end
+# What a call returns can be what the call was given, and a later step of the line can write into that. The line is built
+# where a text shows that the value is a new one: that of a method of the state, that of an update, and the equations of
+# a kernel. Each line has a state of its own, so that a refusal costs one of them.
+mutable struct BesideNumbers
+    n::Float64
+    k::Float64
+end
+@traceable handed_back(v) = v
+@traceable twice_as_much(v) = 2 .* v
+@traceable half_the_sum(v) = sum(v) / 2
+@traceable both_numbers(p) = (p.n, p.k)
+@traceable one_more(p) = (; n=p.n + 1, k=p.k)
+@kernel same_array(v) = begin
+    out = v
+end
+@kernel twice_inside(v) = begin
+    made = twice_of(v)
+    out = vec(made)
+end
+@kernel same_inside(v) = begin
+    taken = same_array(v)
+    out = vec(taken)
+end
+@kernel twice_outside!(v) = begin
+    out = 2 .* v
+    return out
+end
+@kernel same_outside!(v) = begin
+    c = sum(v)
+    return v
+end
+const LENT_METHODS = quote
+    poke!() = begin
+        w[1] = 5.0
+        return 1.0
+    end
+    renew!() = begin
+        w = 0 .* w
+        return 1.0
+    end
+    nudge!(p) = begin
+        p.n += 1
+        return 1.0
+    end
+    same(p) = p
+    through(p) = same(p)
+    fresh(p) = 2 .* p
+    moved(p) = (; n=p.n + 1, w=p.w)
+    own_array() = w
+end
+# The line, and `x` after it.
+const LENT_BUILT = (;
+    method_array=(:(x = total_with(fresh(w), poke!())), 7.0), method_record=(:(x = count_with(moved(m), nudge!(m))), 3.0),
+    method_before_another_write=(:(x = total_with(own_array(), nudge!(m))), 4.0),
+    method_before_a_new_value=(:(x = total_with(own_array(), renew!())), 4.0),
+    kernel=(:(x = total_with(twice_of(w), poke!())), 7.0), kernel_inside=(:(x = total_with(twice_inside(w), poke!())), 7.0),
+    update=(:(x = total_with(twice_outside!(w), poke!())), 7.0),
+    numbers=(:(x = total_first(both_numbers(r), nudge!(r))), 4.0),
+    of_a_new_array=(:(x = total_with(same_array(2 .* w), poke!())), 7.0),
+    copied=(:(x = total_with(copy(same_array(w)), poke!())), 4.0), copied_record=(:(x = count_with(copy(same(m)), nudge!(m))), 2.0),
+    step_before=(:(c = poke!(); x = total_with(handed_back(w), c)), 8.0),
+    step_before_record=(:(c = nudge!(m); x = count_with(same(m), c)), 3.0),
+    arm_not_built=(:(x = total_with(isnothing(part) ? 2 .* w : handed_back(part), poke!())), 7.0),
+    name_in_an_arm=(:(x = total_with(isnothing(part) ? w : 2 .* part, poke!())), 8.0),
+    number_in_an_arm=(:(x = total_with(isnothing(part) ? 0.0 : half_the_sum(part), poke!())), 1.0),
+    numbers_copied=(:(x = count_with(copy(handed_back(r)), nudge!(r))), 2.0),
+    entry=(:(x = total_with((w, v)[1], poke!())), 8.0), other_entry=(:(x = total_with((; a=w, b=v).b, poke!())), 8.0),
+    entry_before_a_new_value=(:(x = total_with((w, v)[1], renew!())), 4.0))
+# The line, the call in it, the name whose value the call can return, and the step. `one_more(r)` is a new record in Julia,
+# and the build has no text of the function.
+const LENT_REFUSED = (;
+    method_argument=(:(x = count_with(same(m), nudge!(m))), "same(m)", "m", "nudge!"),
+    method_of_a_method=(:(x = count_with(through(m), nudge!(m))), "through(m)", "m", "nudge!"),
+    method_array_argument=(:(x = total_with(same(w), poke!())), "same(w)", "w", "poke!"),
+    method_quantity=(:(x = total_with(own_array(), poke!())), "own_array()", "w", "poke!"),
+    kernel=(:(x = total_with(same_array(w), poke!())), "same_array(w)", "w", "poke!"),
+    kernel_inside=(:(x = total_with(same_inside(w), poke!())), "same_inside(w)", "w", "poke!"),
+    update=(:(x = total_with(same_outside!(w), poke!())), "same_outside!(w)", "w", "poke!"),
+    function_argument=(:(x = count_with(handed_back(r), nudge!(r))), "handed_back(r)", "r", "nudge!"),
+    function_new_record=(:(x = count_with(one_more(r), nudge!(r))), "one_more(r)", "r", "nudge!"))
+# The same for calls whose result has no shape for the build, so that a copy of it would have none either.
+const LENT_WITHOUT_SHAPE = (;
+    argument=(:(x = total_with(handed_back(w), poke!())), "handed_back(w)", "w", "poke!"),
+    new_array=(:(x = total_with(twice_as_much(w), poke!())), "twice_as_much(w)", "w", "poke!"),
+    number=(:(x = total_with(half_the_sum(w), poke!())), "half_the_sum(w)", "w", "poke!"),
+    of_base=(:(x = total_with(first((w, v)), poke!())), "first((w, v))", "w", "poke!"),
+    of_a_record=(:(x = count_with(handed_back(m), nudge!(m))), "handed_back(m)", "m", "nudge!"),
+    arm=(:(x = total_with(isnothing(part) ? handed_back(w) : 2 .* part, poke!())), "handed_back(w)", "w", "poke!"))
+for (rows, before) in ((LENT_BUILT, :lent_), (LENT_REFUSED, :lent_refused_), (LENT_WITHOUT_SHAPE, :lent_without_shape_)),
+        (name, row) in pairs(rows)
+    @eval @kernel $(Symbol(before, name))(w, v, m, r, part, x) = begin
+        $(LENT_METHODS.args...)
+        go!() = begin
+            $(first(row))
+        end
+    end
+    @eval function $(Symbol(:julia_, before, name))(w, v, m, r, part, x)
+        $(LENT_METHODS.args...)
+        copy(p::BesideNumbers) = BesideNumbers(p.n, p.k)
+        copy(p::BesideFields) = BesideFields(p.n, Base.copy(p.w), Base.copy(p.v))
+        copy(p) = Base.copy(p)
+        twice_of(v) = 2 .* v
+        twice_inside(v) = 2 .* v
+        twice_outside!(v) = 2 .* v
+        same_array(v) = v
+        same_inside(v) = v
+        same_outside!(v) = Base.copy(v)       # an update takes an array as its own copy
+        go!() = begin
+            $(first(row))
+        end
+        go!()
+        x
+    end
+end
+@kernel counting_gate(n) = begin
+    move!() = begin
+        n += 1
+        return n
+    end
+end
+@kernel lent_state(n, x) = begin
+    gate = counting_gate(n)
+    go!() = begin
+        x = count_with(handed_back(gate), move!(gate))
+    end
+end
+# Two draws of one line are two steps, and what each returns is a value of its own.
+const TWO_DRAWS = quote
+    take_three!(a, b, c) = begin
+        x = sum(a) + 10 * sum(b) + 100 * c
+    end
+    summed!() = begin
+        drawn = randn(rng, length(w)) .+ 10 .* randn(rng, length(w))
+        x = sum(drawn)
+    end
+    handed!() = begin
+        drawn = randn(rng, length(w))
+        take_three!(drawn, randn(rng, length(w)), rand(rng))
+    end
+    beside_a_call!() = begin
+        x = total_with(same_array(randn(rng, length(w))), rand(rng))
+    end
+end
+@eval @kernel two_draws(rng, w, x, drawn) = begin
+    $(TWO_DRAWS.args...)
+end
+@eval function julia_two_draws(update, rng, w, x, drawn)
+    at = rng.counter
+    step(n) = (at += n; at - n)
+    randn(_, n) = ReactiveKernels.random_normals(rng.key, step(n), n)
+    rand(_) = ReactiveKernels.random_uniform(rng.key, step(1))
+    same_array(v) = v
+    $(TWO_DRAWS.args...)
+    (; summed!, handed!, beside_a_call!)[update]()
+    x
 end
 # An array before a later step, handed to an update that writes into it. An array is handed to an update in a copy, so
 # the write is not the caller's, with a step beside the name or without one.
@@ -6269,13 +6425,13 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         end
     end
     @testset "beside_handed_$(name)_$ending" for (name, in_place, anew) in ((:chosen, 8.0, 4.0), (:entry, 10.0, 6.0),
-            (:as_vector, 8.0, 4.0), (:turned, 8.0, 4.0), (:viewed, 6.0, 2.0), (:chosen_by_update, 8.0, 4.0),
-            (:chosen_in_tuple, 8.0, 4.0), (:either, 8.0, 4.0), (:itself, 8.0, 4.0), (:first_given, 8.0, 4.0),
+            (:as_vector, 8.0, 4.0), (:turned, 8.0, 4.0), (:viewed, 6.0, 2.0), (:either_by_update, 8.0, 4.0),
+            (:either_in_tuple, 8.0, 4.0), (:either, 8.0, 4.0), (:itself, 8.0, 4.0), (:first_given, 8.0, 4.0),
             (:slice, 6.0, 2.0), (:without_axis, 8.0, 4.0)), (ending, x) in ((:in_place, in_place), (:anew, anew))
         kernel, julia = Symbol(name, :_, ending), Symbol(:julia_, name, :_, ending)
         @test getfield(S, julia)(copy(old), [3.0, 4.0], 0.0, true) == x
-        # The build holds the value of before the step and knows no shape for these four calls of an array.
-        if ending === :anew && name in (:itself, :first_given, :slice, :without_axis)
+        # The build holds the value of before the step and knows no shape for these six expressions with an array.
+        if ending === :anew && name in (:chosen, :viewed, :itself, :first_given, :slice, :without_axis)
             @test_throws "the build knows no shape for" owned(getfield(S, kernel), :go!,
                 (; w=old, v=[3.0, 4.0], x=0.0, flag=true), (:x,))
             continue
@@ -6307,7 +6463,11 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         @test handed(:(ifelse(flag, w, v))) == handed(:(something(w, v))) == handed(:(flag ? w : v)) == [:w, :v]
         # Whether `oftype` hands on what it was given is not known here, so it is found by itself.
         @test isempty(handed(:(oftype(v, w))))
-        @test ReactiveKernelMethods._conversions(S, :(flag ? (oftype(v, w), 1.0) : v)) == [:(oftype(v, w))]
+        others = []
+        ReactiveKernelMethods._each_handed(identity, y -> (push!(others, y); y), S, :(flag ? (oftype(v, w), 1.0) : v))
+        @test :(oftype(v, w)) in others
+        # An entry of a written tuple is one of its parts.
+        @test handed(:((w, v)[1])) == handed(:((; a=w, b=v).b)) == [:w, :v]
         # What copies, and a function of the module.
         @test all(x -> isempty(handed(x)), (:(Diagonal(w)), :(copy(w)), :(w .+ 1), :(total_with(w, 1.0)), :(vec(w...))))
         # What stands beside the array is held where a step can change it. `end` belongs to the array.
@@ -6327,6 +6487,7 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
     @testset "beside_more_$(chop(string(update)))_$part" for (update, part, expected) in (
             (:identity_of_it!, nothing, (3.0, 2.0, 1.0)), (:either_of_them!, nothing, (3.0, 2.0, 1.0)),
             (:first_given!, nothing, (3.0, 2.0, 1.0)), (:number_first!, nothing, (4.0, 1.0, 1.0)),
+            (:array_first!, nothing, (7.0, 1.0, 1.0)),
             (:put_beside_an_arm!, 1.0, (3.0, 20.0, 1.0)), (:read_it!, 1.0, (2.0, 1.0, 1.0)), (:read_other!, nothing, (6.0, 5.0, 1.0)),
             (:held_before_two!, nothing, (5.0, 1.0, 1.0)), (:two_statements!, nothing, (9.0, 1.0, 1.0)))
         @test S.julia_beside_more(update, copy(old), object(), object(), 0.0, true, part) == expected
@@ -6353,11 +6514,74 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
             (:put_beside_an_arm!, "`m` is read before the later step `m = q` of the same statement, which gives the name another " *
                 "value, and `m` holds a named tuple, a stream or a state here; " * advice("m")),
             (:read_it!, "`p` is read before the later step `m.n = 5.0` of the same statement, which can write into it or give the " *
-                "name another value; " * advice("p")),
-            (:array_first!, "`twice_of(w)` is computed before the later step `poke!(...)` of the same statement, which can write " *
-                "into `w`, and what `twice_of(w)` gives can be the value of `w` itself; write it and the step in two statements, " *
-                "in the order that you mean"))
+                "name another value; " * advice("p")))
         @test_throws words more(update, nothing)
+    end
+    # What a call returns, before a step that can write into it.
+    lent(kernel) = owned(getfield(S, kernel), :go!,
+        (; w=old, v=[3.0, 4.0], m=fields, r=(; n=1.0, k=2.0), part=nothing, x=0.0), (:x,))
+    lent_julia(name) = getfield(S, Symbol(:julia_lent_, name))(copy(old), [3.0, 4.0], object(), S.BesideNumbers(1.0, 2.0), nothing, 0.0)
+    can_be_without_copy(call, name, step) = "`$call` is computed before the later step `$step(...)` of the same statement, " *
+        "which can write into `$name`, and what `$call` gives can be the value of `$name` itself, where Julia's call sees the " *
+        "write; write the step in a statement before this one"
+    can_be(call, name, step) = can_be_without_copy(call, name, step) * ", or `copy($call)` for the value from before the step"
+    message(kernel) = try lent(kernel); "a method was built" catch err; err isa ArgumentError ? err.msg : rethrow() end
+    @testset "lent_$name" for (name, (_, x)) in pairs(S.LENT_BUILT)
+        @test lent_julia(name) == x
+        built((x,), lent(Symbol(:lent_, name)))
+    end
+    @testset "lent_refused_$name" for (name, (_, call, held, step)) in pairs(S.LENT_REFUSED)
+        @test message(Symbol(:lent_refused_, name)) == can_be(call, held, step)
+    end
+    @testset "lent_without_shape_$name" for (name, (_, call, held, step)) in pairs(S.LENT_WITHOUT_SHAPE)
+        @test message(Symbol(:lent_without_shape_, name)) == can_be_without_copy(call, held, step)
+    end
+    # What Julia gives there is not the value from before the step, except where an update or a function returns a new value.
+    @testset "lent_$(name)_julia" for (name, x) in ((:refused_method_argument, 3.0), (:refused_method_quantity, 8.0),
+            (:refused_kernel, 8.0), (:refused_function_argument, 3.0), (:without_shape_argument, 8.0), (:without_shape_of_base, 8.0),
+            (:without_shape_of_a_record, 3.0), (:refused_update, 4.0), (:refused_function_new_record, 3.0),
+            (:without_shape_new_array, 7.0), (:without_shape_number, 2.5))
+        @test lent_julia(name) == x
+    end
+    @test_throws can_be("handed_back(gate)", "gate", "move!") owned(S.lent_state, :go!, (; n=1.0, x=0.0), (:x,))
+    @testset "two_draws_$(chop(string(update)))" for update in (:summed!, :handed!, :beside_a_call!)
+        normals(at) = ReactiveKernels.random_normals(3, at, 2)
+        uniform(at) = ReactiveKernels.random_uniform(3, at)
+        expected = update === :summed! ? sum(normals(2) .+ 10 .* normals(4)) : update === :handed! ?
+            sum(normals(2)) + 10 * sum(normals(4)) + 100 * uniform(6) : sum(normals(2)) + uniform(4)
+        rng = random_stream(3, 2)
+        @test S.julia_two_draws(update, rng, old, 0.0, zeroed) == expected
+        built((expected,), owned(S.two_draws, update, (; rng, w=old, x=0.0, drawn=zeroed), (:x,)))
+    end
+    @testset "the names whose value an expression can be itself" begin
+        scope = ReactiveKernelMethods._SyntaxScope(S, Symbol[])
+        ways(x) = unique(Any[w.name for w in ReactiveKernelMethods._ways(scope, x)])
+        for x in (:(handed_back(w)), :(w'), :(+w), :(==(w)), :(float(w)), :(collect((w, 1.0))), :(map(a -> w, 1:2)), :(let t = w; t end),
+                :((v, w)[2]), :((; a=w, b=v).a), :(handed_back((; a=w).a)), :(sum((w,))), :(let (a, b) = (v, w); b end), :(@view w[1:2]))
+            @test ways(x) == [:w]
+        end
+        @test ways(:(m.w)) == [:(m.w)]
+        @test ways(:(first((w, v)))) == ways(:(flag ? w : v)) == ways(:([w, v])) == [:w, :v]
+        for x in (:(2 .* w), :(-w), :(w[1:2]), :(copy(w)), :(handed_back(w .+ 1)), :([handed_back(a) for a in w]), :(sqrt.(w)),
+                :(randn(rng, length(w))), :(w == v), :(let w = 2 .* v; w end), :((; a=w, b=2 .* v).b))
+            @test isempty(ways(x))
+        end
+        # Where `w` is a tuple, `map` can hand on its entries. The build knows what `w` is.
+        @test only(ReactiveKernelMethods._ways(scope, :(map(a -> 2a, w)))).calls == [(:map, nothing, nothing, 2)]
+    end
+    @testset "the arguments that an update can return" begin
+        gives(name, arguments, body; keywords=Symbol[], defaults=Pair{Symbol,Any}[], free=true) = ReactiveKernelMethods._returned_arguments(
+            S, name, arguments, keywords, body, defaults; methods=Set{Symbol}(), pure=Set{Symbol}(),
+            state=ReactiveKernelMethods._StateTexts(), free)
+        @test gives(:f!, [:a, :b], :(begin c = a; return c, 2 .* b end)) == (:a,)
+        @test gives(:f!, [:a], :(begin return b end); keywords=[:b], defaults=Pair{Symbol,Any}[:b => :a]) == (:b, :a)
+        @test gives(:f!, [:a], :(begin return w end); free=false) == (:__self__,)
+        @test isempty(gives(:f!, [:a], :(begin return w end)))
+        # A path that comes to no `return` gives the last line.
+        @test gives(:f!, [:a, :b], :(begin if b.n > 0 return a end; b end)) == (:b, :a)
+        # A record that holds itself again in every round of a loop: the reading ends.
+        @test gives(:f!, [:a, :b], :(begin for i in 1:3 a = (; a, b) end; return a end)) == (:a, :b)
+        @test gives(:f!, [:a], :(begin while a.n > 0 a = a.next end; return a end)) == (:a,)
     end
     # The step is an argument of the method, so what it does to `w` is known where the method is built, and there not
     # whether it writes into `w` or gives the name another array.
@@ -7701,7 +7925,8 @@ end
 
 # What a line holds of the methods of the state is moved in front of it. Out of a `let`, a loop or a function in the line
 # it can only be moved where it reads no name that is bound there, and an update only where Julia runs it once and before
-# everything else: as the first value of a `let`. Every text has Julia's `x` and `n`, and `plus(a) = a + 1.0`.
+# everything else: as the first value of a `let`. Every text has Julia's `x` and `n`, `plus(a) = a + 1.0` and
+# `raised(a; n) = a + n`.
 const _MOVED_OUT = "with a method, a draw or the field of an entry, inside"
 const STEP_REFUSED = (
     # The method would read the state's `n`.
@@ -7735,6 +7960,8 @@ const STEP_BUILT = (
     # As the first message says to write it.
     ("a line before", (3.0, 3.0), quote m = 2u; x = plus(m) end),
     ("a method of another name, inside a `let`", (4.0, 3.0), :(x = let n = 2u; n + plus(u) end)),
+    # The keyword has the name that the `let` binds, and the call does not read it.
+    ("a method with a keyword of that name, inside a `let`", (4.0, 3.0), :(x = let n = 2u; n + raised(u; n=u) end)),
     ("an update as the first value of a `let`", (9.0, 4.0), :(x = let n = tick!(); n + u end)),
     ("the same, after a value of the line", (15.0, 4.0), :(x = 2n + let n = tick!(); n + u end)),
 )
@@ -7742,9 +7969,9 @@ const STEP_BUILT = (
 # no assignments.
 const STEP_TAKEN = (:(x = let x = 0.0; for i in 1:2 x += plus(n) end; x end), :(x = let x = 1.0; x = x + plus(n); x end),
     :(x = let u = tick!() + n, w = n; u + w + plus(n) end), :(x = begin tick!(); g(a) = a + n; g(u) end),
-    :(x = sum((n=u, u=tick!()))), :(x = u + (a=n, b=tick!()).b))
+    :(x = sum((n=u, u=tick!()))), :(x = u + (a=n, b=tick!()).b), :(x = let n = 2u; n + plus(sum((n=u, m=u))) end))
 @testset "a method inside a `let`, a loop or a function of an expression" begin
-    parts(statement) = (:(plus(a) = a + 1.0), :(go!() = $statement))
+    parts(statement) = (:(plus(a) = a + 1.0), :(raised(a; n=0.0) = a + n), :(go!() = $statement))
     @testset "$statement" for (statement, expected, said) in STEP_REFUSED
         @test first(julia_within(parts(statement)), 2) == expected
         @test refused_within(parts(statement)) == said

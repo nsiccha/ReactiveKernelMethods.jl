@@ -20,11 +20,15 @@ struct _KernelRoutine{F,W}
     # For such a method, the names of its arguments into which its text writes, as in `x.a = 1` and `copy!(x, y)`
     # (`_check_given_argument`). Empty for every other routine.
     written::Tuple
+    # The names of its arguments that its value can be or hold, as `v` for `same(v) = v`, and `:__self__` where that can
+    # be a quantity of its state (`_returned_arguments`).
+    gives::Tuple
 end
 _KernelRoutine(name, positional, keywords, locals, returns, build, writes!, defaults, unpacked, read_first) =
-    _KernelRoutine(name, positional, keywords, locals, returns, build, writes!, defaults, unpacked, read_first, nothing, (), ())
+    _KernelRoutine(name, positional, keywords, locals, returns, build, writes!, defaults, unpacked, read_first, nothing, (), (),
+        (:__self__, positional..., keywords...))
 _routine_with(r::_KernelRoutine, other) = _KernelRoutine(r.name, r.positional, r.keywords, r.locals, r.returns,
-    r.build, r.writes!, r.defaults, r.unpacked, r.read_first, other, r.assigned, r.written)
+    r.build, r.writes!, r.defaults, r.unpacked, r.read_first, other, r.assigned, r.written, r.gives)
 # A routine's type holds the types of its two closures, so every routine is of a type of its own, and a method
 # has a routine for every update. The builder reads a routine's fields wherever it inlines one, mostly of a
 # value it has taken unspecialized, and Julia would compile `getproperty` once for each routine it meets.
@@ -2409,17 +2413,31 @@ end
 function _kr_beside(step, asked, said, made, env, caller)
     writes = gensym(:writes)
     questions = Any[]
+    named(x) = _kr_call(:_kernel_other,env,QuoteNode.(_name_parts(x))...)
     for a in asked
-        # The value of the name, and those of what holds it.
-        values, x = Any[_kr_member(a.name,env)], a.name
+        # The value of the name, and those of what holds it. One that a call can return is a name of that method's text,
+        # and can be one that this build does not have.
+        value(x) = isnothing(a.result) ? _kr_member(x,env) : named(x)
+        values, x = Any[value(a.name)], a.name
         while x isa Expr
             x = first(x.args)
-            push!(values,_kr_member(x,env))
+            push!(values,value(x))
         end
-        push!(questions,_kr_call(:_kernel_beside,env,writes,QuoteNode(a.name),Expr(:tuple,values...),QuoteNode(a.held),
+        question = _kr_call(:_kernel_beside,env,writes,QuoteNode(a.name),Expr(:tuple,values...),QuoteNode(a.held),
             a.unread,a.as_own,a.through,a.assigned,
-            Expr(:tuple,(_kr_call(:_kernel_other,env,QuoteNode.(_name_parts(o))...) for o in a.others)...),said,
-            (isnothing(a.result) ? () : (_kr_member(a.result,env),a.call))...))
+            Expr(:tuple,(named(o) for o in a.others)...),said,
+            (isnothing(a.result) ? () : (_kr_member(a.result,env),a.call))...)
+        # No question is left where a call returns a new value, and where the build does not take the arm.
+        for (f,update,on,at) in reverse(a.calls)
+            on = on isa Symbol ? QuoteNode(on) : on isa Expr ? _kr_call(:_kernel_receiver,named(on)) : nothing
+            hands_on = isnothing(update) ? _kr_call(:_kernel_has_entries,env,first(values)) :
+                _kr_call(:_kernel_hands_on,env,caller,QuoteNode(f),QuoteNode(update),update === false ? nothing : _kr_outer(f,caller),on,QuoteNode(at))
+            question = :($hands_on && $question)
+        end
+        for (condition,taken) in reverse(a.within)
+            question = :($(_kr_static(condition,env)) === $(!taken) || $question)
+        end
+        push!(questions,question)
     end
     :(let $writes = $(_kr_call(:_no_writes))
         $(_kr_effects(step,env,writes,caller))
@@ -2884,6 +2902,7 @@ function _kr_routine(def, line, caller; free=false, changes=true, methods=Set{Sy
     body, returns, added, early, kept, texts = _lower_method(caller,name,[pos;kw],body; methods,pure,state)
     unread, lost = _kr_unread(name,[pos;kw],authored,caller,line)
     read_first = _kr_read_first(body,[pos;kw],returns,defaults)
+    gives = _returned_arguments(caller,name,pos,kw,authored,defaults; methods,pure,state,free)
     env, writes = gensym.((:scope,:writes))
     locals = Symbol[]
     _kernel_locals!(locals, body)
@@ -2956,7 +2975,7 @@ function _kr_routine(def, line, caller; free=false, changes=true, methods=Set{Sy
                 isnothing(block) ? _kr_call(:_kernel_absent!,env,QuoteNode(n)) :
                     _kr_before(later[n],env,_kr_told_written(stated_texts[n],env,_kr_block(block,env,line,caller,false)),name,n))))
             for (n,block) in defaults)...)),QuoteNode(unpacked),QuoteNode(read_first),nothing,QuoteNode(own_arguments),
-        QuoteNode(written))
+        QuoteNode(written),QuoteNode(gives))
 end
 
 # The argument that the body's first statement stores, as in `z.momentum = momentum`,

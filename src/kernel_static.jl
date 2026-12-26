@@ -1572,7 +1572,8 @@ equation. A record that the call has as itself is right where the step leaves on
 computes another anew from what the step writes outside the record, and a state always. Anything else is refused.
 
 With `held === :result` the call does not get the name's value but `result`, which holds what `call` returned for it, as
-`keep(m)` does. That can be the value itself. A number is one of its own, and anything else is refused.
+`keep(m)` does. That can be the value itself. A number is one of its own, and so are several numbers in a tuple. Anything
+else is refused.
 """
 Base.@nospecializeinfer function _kernel_beside(s, writes::Set{Symbol}, @nospecialize(name), @nospecialize(values::Tuple),
         held::Symbol, unread::Bool, as_own::Bool, through::Bool, assigned::Bool, @nospecialize(others::Tuple), step::String,
@@ -1589,7 +1590,9 @@ Base.@nospecializeinfer function _kernel_beside(s, writes::Set{Symbol}, @nospeci
     assigned && (held === :no || !is_of_run()) && throw(ArgumentError(words * "gives the name another value, and `$name` " *
         "holds a named tuple, a stream or a state here; " * _say_which(name)))
     # A state, this one or one that it holds, is given no other value: what a step writes, the call sees through it.
-    held !== :copy && (value === :self || value isa _KernelWhole || _on_held_state(s, (value,))) && return nothing
+    held in (:no, :name) && (value === :self || value isa _KernelWhole || _on_held_state(s, (value,))) && return nothing
+    # What the build fixed is no value of the name.
+    held === :result && result isa _Built && return nothing
     slots, whole = Set{Symbol}(), _wholes(s.source)
     _kernel_write!(slots, value isa _KernelWhole ? value.scope.groups : value === :self ? s.groups : value)
     counts = unread || as_own && _on_held_state(s, values) ? writes : _written_as(writes, others, slots, whole)
@@ -1607,22 +1610,25 @@ Base.@nospecializeinfer function _kernel_beside(s, writes::Set{Symbol}, @nospeci
     beyond = setdiff(counts, slots)
     computed = (!copied || through) &&
         any(slot -> !written(slot) && _kernel_affected(s.source, slot, beyond, whole), slots)
-    computed || any(written, slots) || return nothing
+    # A result that can be any quantity of the state, for which the name is the state itself.
+    any_quantity = held === :result && (value === :self || value isa _KernelWhole)
+    computed || any_quantity || any(written, slots) || return nothing
     # An assignment gives a record all its fields. A step that leaves one of them alone writes into the record, and the
     # call, which has the record itself, sees that.
     !computed && !copied && _kernel_keeps(s, value) && !all(assigned_anew, slots) && return nothing
     if held === :result
         words = "`$call` is computed before the later step `$step` of the same statement, which can write into `$name`, and " *
-            "what `$call` gives can be the value of `$name` itself; write it and the step in two statements, in the order " *
-            "that you mean"
-        asked = result
+            "what `$call` gives can be the value of `$name` itself, where Julia's call sees the write; write the step in a " *
+            "statement before this one"
+        asked, or_copied = (result, value), ", or `copy($call)` for the value from before the step"
     else
         words *= "can write into it or give the name another value; " * _say_which(name)
-        asked = copied && of_run ? value : nothing
+        asked, or_copied = copied && of_run ? (value,) : (), ""
     end
-    asked isa Symbol || throw(ArgumentError(words))
-    # Whether it is a number is known with the layouts.
-    _layout_rule!(_BesideRule(words), s.source, (), (asked,))
+    asked = filter(x -> x isa Symbol && x !== :self, asked)
+    isempty(asked) && throw(ArgumentError(words * or_copied))
+    # Whether one of them is a number is known with the layouts.
+    _layout_rule!(_BesideRule(words, or_copied), s.source, (), asked)
 end
 # The quantity `slot`, and the named tuples that it is a field of, one in the other.
 function _slot_and_holders(whole::Dict{Symbol,Symbol}, slot::Symbol)
@@ -1683,8 +1689,74 @@ Base.@nospecializeinfer function _on_held_state(s, @nospecialize(values::Tuple))
 end
 struct _BesideRule <: Function
     words::String
+    or_copied::String      # what else can be written where the build knows a shape for the result of a call
 end
-(r::_BesideRule)(examples) = only(examples) isa Number ? () : throw(ArgumentError(r.words))
+(r::_BesideRule)(examples) = any(_only_numbers, examples) ? () :
+    throw(ArgumentError(all(_layout_known, examples) ? r.words * r.or_copied : r.words))
+# What a function of Julia returns for an array has no layout. Where a later step can write into that array, this is said
+# before the missing layout is: a line with the step in front of it needs none.
+function _ask_before_the_stop(layouts, missing::Vector{Int})
+    known(n) = haskey(layouts.values, n)
+    for (i, rule) in enumerate(layouts.rules)
+        rule.infer isa _BesideRule && !isempty(rule.infer.or_copied) && !iszero(missing[i]) && all(known, rule.inputs[2:end]) || continue
+        rule.infer(Any[known(n) ? layouts.values[n] : _unknown_layout for n in rule.inputs])
+    end
+end
+_only_numbers(@nospecialize(x)) = x isa Number || x isa Tuple && all(_only_numbers, x)
+
+"""
+Whether the call of `name`, an update or, with `update === false`, a function, can return what it is given at `at`, a place
+or a keyword, or hold it. An update has its text read where it is defined, and a kernel of the module has its equations. Of
+any other function nobody has the text here, so it can. `on` is the first argument of an update: on a state that this one
+holds, the call runs that state's update, for which the first argument is the state itself. With `update === :held` no other
+update counts: the syntax pass has read the text of this state's own.
+"""
+Base.@nospecializeinfer function _kernel_hands_on(s, caller::Module, name::Symbol, update::Union{Bool,Symbol}, @nospecialize(outer),
+        @nospecialize(on), @nospecialize(at))
+    update === false && return _equations_hand_on(_kernel_of_module(s, caller, name), at)
+    f = _kernel_callee(s, name, outer, on)
+    f isa _MemberMethod || return update === true && _routine_hands_on(f, at)
+    _routine_hands_on(f.routine, at === 1 ? :__self__ : at isa Int ? at - 1 : at)
+end
+# Whether `x`, what a name stands for, is a tuple or a named tuple, whose entries a function can hand on.
+Base.@nospecializeinfer _kernel_has_entries(s, @nospecialize(x)) = !(x isa Symbol) || x === :self || !isnothing(_whole_type(s.source, x))
+Base.@nospecializeinfer function _routine_hands_on(@nospecialize(f), @nospecialize(at))
+    f isa _KernelRoutine || return true
+    name = at isa Int ? get(f.positional, at, nothing) : at
+    # A text that calls `next` is read in two ways, and which one runs is not asked here.
+    isnothing(name) || name in f.gives || (f.layered isa _KernelRoutine && name in f.layered.gives)
+end
+# The same for a kernel of ReactiveKernels, whose plan has its equations in their order: an equation hands on an input
+# that its text can give back, and its results can then be that input.
+function _equations_hand_on(@nospecialize(f), @nospecialize(at))
+    equations = isnothing(f) ? nothing : _kernel_equations(f)
+    isnothing(equations) && return true
+    place = at isa Int ? at : findfirst(h -> first(h) === at, equations.have)
+    place isa Int && place in eachindex(equations.have) || return true
+    plan = equations.plan()
+    id(v) = ReactiveKernels.canon_id(plan.graph, v.id)
+    can_be = Set{Any}([id(last(equations.have[place]))])
+    for r in plan.recipes
+        given = Symbol[n for (n, v) in zip(_recipe_parameters(r), r.inputs) if id(v) in can_be]
+        !isempty(given) && _equation_hands_on(r, given) && union!(can_be, Any[id(v) for v in r.outputs])
+    end
+    any(v -> id(v) in can_be, plan.want)
+end
+# `given` are the names in the text that stand for the input. A `plate` and a scan make new arrays.
+function _equation_hands_on(recipe, given::Vector{Symbol})
+    isnothing(_recipe_cell(recipe)) || return false
+    text, place = _asked_text(recipe), _asked_place(recipe)
+    text isa Union{Expr,Symbol} || return !(text isa Number)
+    author = place.author
+    # Of a bare call, as `y = sum(v)`, ReactiveKernels keeps the function and not the module of the text.
+    if !_is_equation(recipe.op)
+        f = Meta.isexpr(text, :call) ? first(text.args) : nothing
+        f isa Symbol && any(m -> isdefined(m, f) && getglobal(m, f) === recipe.op, (Base, LinearAlgebra)) || return true
+        author = LinearAlgebra
+    end
+    s = _SyntaxScope(author, [_recipe_parameters(recipe); collect(Symbol, keys(place.held))])
+    any(w -> first(_name_parts(w.name)) in given && all(call -> _module_hands_on(s, call), w.calls), _ways(s, text))
+end
 
 # A parameter that the call leaves out and whose default is `nothing`: the name is `nothing` in that
 # update, until the update assigns it (`_kernel_target`).

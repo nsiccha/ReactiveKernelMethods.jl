@@ -134,7 +134,10 @@ function _resolve_layouts!(s)
         _more_layouts!(s, waiting, missing, ready)
         filter!(n -> !haskey(layouts.values, n), absent)
     end
-    isempty(absent) || _refuse_absent(layouts.rules, missing, absent)
+    if !isempty(absent)
+        _ask_before_the_stop(layouts, missing)
+        _refuse_absent(layouts.rules, missing, absent)
+    end
     # A rule without a result asks something of its operands and gives no layout (`_IdentityRule`). Every quantity has a
     # layout by now, so each such rule was asked, unless an operand of it is no quantity any more. It is asked without
     # the layout of that one, so that none stays silent.

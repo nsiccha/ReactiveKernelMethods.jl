@@ -200,8 +200,8 @@ this file. An entry that breaks something a dependant relies on says
     `reshape(w, 2, 1)`, `view(w, 1:2)`, `selectdim(w, 1, 2)`,
     `dropdims(w; dims=1)`, `identity(w)`, and the matrix in `Symmetric`,
     `Hermitian` and the four triangular types. What is computed from the
-    array, as `sum(w)`, `w[1]` or `w .+ 1`, is computed where it stands. An
-    update returns a copy.
+    array, as `sum(w)`, `w[1]` or `w .+ 1`, is computed where it stands. So
+    is `w` itself as an entry of a tuple that the line writes, `(w, v)[1]`.
   - `oftype(v, w)` hands on `w` itself where `w` has the type of `v`, and a
     new array otherwise. Before a step that writes into `w` it is refused.
   - The build holds the result of any other function in a name of its own.
@@ -209,6 +209,20 @@ this file. An entry that breaks something a dependant relies on says
     `Diagonal(w)`, `eachrow(w)` and a function of your own that returns the
     array that it was given. Where a later step can write into what such a
     function was given, see the refusals below.
+  - **What a call returns can be what it was given.** With `same(p) = p`,
+    `same(m)` is `m` itself in Julia, so in
+    `x = count_with(same(m), nudge!(m))`, where `nudge!` adds one to `m.n`,
+    the call sees the new `n`. In 0.1.96 it got the one of before the step,
+    without a word. The pass of 0.1.96 that reads the updates was run alone:
+    it makes `value = same(m)` a statement in front of the step. That the
+    build stores there what `m` holds then was read, and no method was built.
+    The line is refused now where the call can return what the step writes
+    into, and built where a text shows that the value is a new one, as
+    `fresh(p) = 2 .* p` does. See the refusals below.
+  - Two draws in one line are built as before, as in
+    `randn(rng, length(w)) .+ randn(rng, length(w))`: what a draw returns is
+    a value of its own. So is what a method of the state returns that only
+    reads `rng` and draws.
   - Two names of one value are followed: `__self__.w` is `w`, and with the
     equation `near = m` a step that writes `m.w[1]` writes into `near.w`.
   - A step that the state has no text of, such as an update defined outside
@@ -242,13 +256,36 @@ this file. An entry that breaks something a dependant relies on says
     expression, and a step after that expression writes into the array:
     `total((w, look!()), poke!())`. Write the inner step as a statement
     before the line, `a = look!()` and then `total((w, a), poke!())`.
-  - Where the method is built, if a function of your own or a kernel of the
-    module is given the name, a later step can write into the array or the
-    record, and the result is no number: `total(twice_of(w), poke!())`. The
-    result can be the array itself, as with `keep(v) = v`, where Julia's call
-    sees the write. So the text is refused also where the result is a new
-    array. Write the call and the step in two statements, in the order that
-    you mean.
+  - Where the method is built, if a call stands before a step that can write
+    into what the call was given, and the call can return that:
+
+    | The call | Built | Refused |
+    | :-- | :-- | :-- |
+    | a method of the state, an update | its text makes a new value, as `fresh(p) = 2 .* p` | its text can return an argument or a quantity of the state, as `same(p) = p` and `own() = w` |
+    | a kernel of the module | its equations make a new value, as `doubled = 2 .* v` | an equation can hand on the input, as `out = v` |
+    | a function of Julia | the build knows the result as a number, or as several in a tuple | everything else |
+
+    Of the functions of Base and LinearAlgebra, those that make a new value
+    are known by name, as `sum`, `copy`, `exp`, `sort` and the operators.
+    Of a function of your own the build knows that where it is given numbers,
+    or named tuples and tuples of numbers.
+  - **So a function of Julia is refused there also where it returns a new
+    value, and the text is right.** With `moved(p) = (; n=p.n + 1)` and a
+    quantity `r = (; n=1.0)`, the smallest text is
+    `x = count_with(moved(r), nudge!(r))`. The build has no text of the
+    function, and with `keep(p) = p` in its place Julia's call sees the
+    write. Write the step on the line before, `c = nudge!(r)` and then
+    `x = count_with(moved(r), c)`: that has Julia's value for both functions.
+    Or write `copy(moved(r))` for the value of before the step. The pass of
+    0.1.96 was run alone: it makes `value = moved(r)` a statement in front of
+    the step. That the text was built there with this value was read, and no
+    method was built.
+  - With a function that is given an array nothing is refused that was built
+    before. The build knows no shape for its result, so 0.1.96 stopped at
+    `x = total(twice_as_much(w), poke!())` for that. Read in its source, and
+    not run. The refusal says now to write the step on the line before, and
+    `x = total(twice_as_much(w), c)` is built, since the result needs no name
+    there.
   - Where the method is built, if an update that writes into a record is
     given its name before a step that gives the name another value under a
     condition: `put!(m, renew_if!())`. The write is the caller's on one path
@@ -277,8 +314,9 @@ this file. An entry that breaks something a dependant relies on says
   update got the new one. Read in the source of 0.1.96, and not run.
 - No update of this package has one of these texts, and none of PreWarmupHMC:
   the pass that reads the updates makes the same statements of each of them
-  with this rule and without it, and refuses none by it. The tests of this
-  entry have the texts.
+  with this rule and without it, and refuses none by it. In none of them, and
+  in none of the examples, does a call before such a step stand where the
+  build has to ask what it returns. The tests of this entry have the texts.
 - **Breaking: a method that changes the state, or a draw, in a chained
   comparison is refused** where the text is read, as in `a < step!() < b`.
   So is an assignment there, in an arm of a choice that the build decides.
@@ -391,7 +429,11 @@ this file. An entry that breaks something a dependant relies on says
   an assignment to the state's `n` of the first field and gave 5.0. With a `;`
   in front, as in `(; a=x, b=step!())`, it was right.
 - A name that the `let` itself binds can be given another value beside a
-  method: `x = let v = 0.0; for i in 1:2 v += plus(n) end; v end`.
+  method. The pass that reads the updates takes such a text, as
+  `x = let v = 0.0; for i in 1:2 v += plus(n) end; v end`. This entry does not
+  change for which `let` the build knows a shape.
+- The name of a keyword is no read of a name: in
+  `x = let n = 2u; n + raised(u; n=u) end` the method `raised` is given `u`.
 
 ### `===` and `!==` have Julia's meaning, and the build decides them where it knows both sides
 
