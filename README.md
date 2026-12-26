@@ -29,7 +29,8 @@ using ReactiveKernelMethods
 ```
 
 This lists the unregistered transitive dependency OutputSignatures explicitly;
-`Pkg.instantiate()` alone does not discover its source from ReactiveKernels.
+with the Pkg of Julia 1.12 or older, `Pkg.instantiate()` alone does not
+discover its source from ReactiveKernels.
 ReactiveKernelsCpp is ReactiveKernels' C++ back end, a package in the same
 repository; it is named at the commit of ReactiveKernels.
 The resulting Manifest records the resolved versions.
