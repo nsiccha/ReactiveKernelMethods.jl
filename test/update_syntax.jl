@@ -5429,6 +5429,20 @@ end
         r.factors .= 2 .* A
         out = t + sum(diag(F.factors))
     end
+    # The default of `q` names `r`, which is the factor of the call, and the step stands between the two.
+    writes_second_name!(r; t=anew!(), q=r) = begin
+        q.factors .= 2 .* A
+        out = t + sum(diag(F.factors))
+    end
+    writes_second_default!(; r=F, t=anew!(), q=r) = begin
+        q.factors .= 2 .* A
+        out = t + sum(diag(F.factors))
+    end
+    # Built where the call leaves `r` out: `r` and `q` name the new factor.
+    writes_both_after!(; t=anew!(), r=F, q=r) = begin
+        q.factors .= 2 .* A
+        out = t + sum(diag(F.factors))
+    end
     # `F` follows from `A`, and `r` is the factor of the call.
     follows!(r) = begin
         r.factors .= 2 .* A
@@ -5487,6 +5501,18 @@ end
     end
     defaulted_after!() = begin
         writes_after_default!()
+    end
+    second_named!() = begin
+        writes_second_name!(F)
+    end
+    second_defaulted!() = begin
+        writes_second_default!()
+    end
+    both_given!() = begin
+        writes_both_after!(; r=F)
+    end
+    both_after!() = begin
+        writes_both_after!()
     end
     followed!() = begin
         follows!(F)
@@ -11020,6 +11046,7 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
                 (:moved_on_after!, 2 * sum(diag(spd)) + logdet(Symmetric(2 * spd))),
                 (:followed_after!, 2 * sum(diag(spd)) + logdet(Symmetric(3 * spd))),
                 (:defaulted_after!, logdet(Symmetric(2 * spd)) + 2 * sum(diag(spd))),
+                (:both_after!, logdet(Symmetric(2 * spd)) + 2 * sum(diag(spd))),
                 (:read_and_moved_on!, logdet(Symmetric(spd)) + logdet(Symmetric(2 * spd))),
                 (:moved_on_and_read!, once + logdet(Symmetric(2 * spd))),
                 (:plain_apart!, 3 * once)),
@@ -11042,9 +11069,9 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
     # The other factor goes to `F`, for which `r` stands. In Julia `r.factors` is still the matrix that was written, with
     # 14.0 for its trace, where the new factor has 5.17. By reading its source, 0.1.96 has 14.0: `r` was a copy there.
     # `moved_on_after!` above is the form that the words advise.
-    moved_on(update, name="F") = "`$update` writes a field of its argument `r` and gives `$name` another value. `r` stands " *
-        "for `$name` in the whole update, so it would be the new one too, and what was written would be lost. Give " *
-        "`$name` its new value after the call of `$update`"
+    moved_on(update, r="r") = "`$update` writes a field of its argument `$r` and gives `F` another value. `$r` stands for " *
+        "`F` in the whole update, so it would be the new one too, and what was written would be lost. Give `F` its new " *
+        "value after the call of `$update`"
     @testset "an update writes a field of a factor and gives the state another one: $update, with `hints` for $(keys(kw))" for
             (update, at) in ((:moved_on!, "moves_on!"), (:moved_on_left_out!, "moves_on_left_out!"),
                 (:moved_on_first!, "moves_on_first!"), (:moved_on_below!, "moves_on_below!"),
@@ -11053,6 +11080,13 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
                 (:defaulted_before!, "writes_before_default!"), (:defaulted_given!, "writes_after_default!")),
             kw in ((;), (; F_factors=zeros(2, 2)), (; F=cholesky(Symmetric(spd))))
         @test_throws moved_on(at) writes_field(update; kw...)
+    end
+    # Where the update leaves `r` out too, both arguments stand for `F`, and the words name the first one.
+    @testset "the default of the argument names another one: $update, with `hints` for $(keys(kw))" for
+            (update, at, argument) in ((:second_named!, "writes_second_name!", "q"),
+                (:second_defaulted!, "writes_second_default!", "r"), (:both_given!, "writes_both_after!", "q")),
+            kw in ((;), (; F_factors=zeros(2, 2)), (; F=cholesky(Symmetric(spd))))
+        @test_throws moved_on(at, argument) writes_field(update; kw...)
     end
     # `A` changes, from which `F` follows, so `F` is another factor and `r` is not. With the write before that, the trace of
     # `r.factors` is 14.0 in Julia, and that of the new `F.factors` is 6.34. With the write after it, the write would land in
