@@ -2068,9 +2068,19 @@ each with what to write. No default of a keyword changes.
     method, as they are for a call that gives every argument by position.
     `(; low, high) = parted(x; rate=0.25)` takes them by their names,
     `low, high = parted(x; rate=0.25)` by their place, and
-    `y = parted(x; rate=0.25).high` takes one of them.
+    `y = parted(x; rate=0.25).high` takes one of them. A kernel of another
+    module is called through its module, as in `low, high = M.parted(x)`.
+  - **Among the equations of a state** such a call can stand inside a larger
+    right side, and `low, high = parted(x; rate=0.25)` takes the results by
+    their place. By its source, 0.1.96 found no shape for that line there,
+    also with every argument by position. `p = parted(x, rate)` alone makes a
+    phase point there, as before: it takes the name of a quantity for every
+    input, and no other argument.
   - **Also in an arm of `c ? a : b`, in a loop and in a function of the
     statement.** There a keyword stopped the run that came to the call.
+  - **A keyword that is given twice** has its later value, as in Julia, where
+    a splat gives one of the two: `mine(x; rate=0.5, more...)` takes the
+    `rate` of `more`. `mine(x; :rate => 0.25)` is `mine(x; rate=0.25)`.
   - **The build finds the shape of the result itself,** also where the
     default that is left out is a number, as `rate=0.5` and `last=length(x)`.
     It runs no default, and the type that Julia infers for one says nothing
@@ -2085,13 +2095,15 @@ each with what to write. No default of a keyword changes.
     above the text.
   - **What is still refused,** in words of this package, is a keyword or a
     splat in a call of a function of `bindings`, and in a call of a kernel
-    that is given one.
+    that is given one. Such a kernel takes every argument too: for
+    `@kernel g(x, f, n=3)`, a call `g(x, f)` that hands it a function is
+    refused with "g takes the arguments (:x, :f, :n); the call gives 2".
 - **Fixed: `y = f(both...)` for a function `f` of Julia, and the same with
   other arguments before the splat.** The build of 0.1.96 made a line of its
   own from each argument that is no name, and `both...` alone is no line of
-  Julia, so the text stopped where it is defined. That is read from the
-  source of 0.1.96; no run of it is on record. Inside a larger right side, as
-  in `y = x .+ f(both...)`, no such line was made.
+  Julia, so the text stopped where it is defined, also with the call inside a
+  larger right side. That is read from the source of 0.1.96; no run of it is
+  on record.
 - **Breaking: a call that the kernel cannot take is refused where the text is
   defined, wherever the call stands.** That is a keyword that the kernel
   takes by position or does not have, and another number of arguments than
@@ -2105,13 +2117,15 @@ each with what to write. No default of a keyword changes.
     as you wrote it: "`mine(v = x)` gives the keyword `v`, but the kernel
     `mine` takes `v` by position: write `mine(x)`".
   - The text is read before a method is built from it, so a call has to fit
-    the kernel of the module also where `bindings` give a function under the
-    kernel's name. With `@kernel mine(v) = ...` above it, `y = mine(x, k)`
-    for two numbers was built with `bindings=(; mine=(x, k) -> k * x)`. Give
-    one of the two another name.
+    the kernel of the module also where its name stands for another function.
+    With `@kernel mine(v) = ...` above it, `y = mine(x, k)` for two numbers
+    was built with `bindings=(; mine=(x, k) -> k * x)`. So was the same line
+    in an update `relax!(mine, x)` that is handed a function of `bindings` in
+    the place of its argument `mine`. Give one of the two another name.
   - A call of a kernel that is defined below the text is asked where the
-    method is built. So is, as before, a kernel that a comprehension calls
-    for each slice and whose results the text reads by name.
+    method is built, in every place of a statement that the build takes. So
+    is, as before, a kernel that a comprehension calls for each slice and
+    whose results the text reads by name.
   - It meets one text of this package, its tests included: an update of a
     test that calls a kernel with too few arguments and is refused where the
     method is built. The kernel stands below that text now.

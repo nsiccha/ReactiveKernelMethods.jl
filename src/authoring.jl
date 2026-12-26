@@ -150,7 +150,7 @@ end
 # The layouts of an equation's values. Its fields have the same types for every
 # equation, where a closure would carry the types of its ports and expressions.
 # `later` are the functions that it calls and that the module of the text did
-# not have when the text was read (`_kr_unbound!`).
+# not have when the text was read (`_kr_below`).
 struct _MathLayout <: _EquationLayout
     ports::Vector{Symbol}
     expressions::Vector{Any}
@@ -345,7 +345,11 @@ end
 # The functions that `rhs` calls and that `caller` does not have now, as the last argument of the two functions that
 # write an equation. No argument where there is none.
 function _src_later(rhs, caller::Module)
-    later = _kr_unbound!(Any[],rhs,caller)
+    later = Any[]
+    _kr_each_call(rhs) do call
+        f = first(call.args)
+        _kr_below(f,caller) && f ∉ later && push!(later,f)
+    end
     isempty(later) ? () : (QuoteNode(Tuple(later)),)
 end
 
@@ -402,7 +406,9 @@ function _src_assignment(ctx,lhs,rhs,derived,line,caller)
     qualified = Meta.isexpr(callee,:.,2)
     module_call = qualified && first(callee.args) isa Symbol && isdefined(caller,first(callee.args)) &&
         getfield(caller,first(callee.args)) isa Module
-    if (qualified && !module_call) || _src_splice(callee)
+    # `a.f(x)` for a value `a` in the scope of the text. A call with a keyword or a splat is one of a function of a module
+    # that is defined below the text, and an equation as any other.
+    if (qualified && !module_call && !any(_kr_spread,rhs.args)) || _src_splice(callee)
         kernel=_src_splice(callee) ? only(callee.args) : callee
         return _src_call(:_source_recipe,ctx,derived,dest,kernel,Expr(:tuple,_src_name.(rhs.args[2:end])...))
     end

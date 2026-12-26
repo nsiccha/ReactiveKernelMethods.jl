@@ -3650,10 +3650,18 @@ end
 end
 # A kernel that an update calls by name, and a function it is given.
 along(x, f; shift=0.0) = x + shift
+@kernel tangent_or_default(x, curve, rate=1.5) = begin
+    r = curve(x, rate)
+    line = r.value + r.slope * (1 - x)
+end
 @kernel called(x, rate, y) = begin
     # The kernel stands below this text. A call of one above it is refused where the text is defined.
     too_few!() = begin
         y = tangent_below(x, curve)
+    end
+    # ReactiveKernels takes this call, and the build makes it itself, since it hands over a function.
+    default_beside_a_function!() = begin
+        y = tangent_or_default(x, curve)
     end
     two_names!() = begin
         line, height = tangent(x, rate, curve)
@@ -9076,7 +9084,14 @@ end
 @kernel slanted(v; slopes=[0.5, 2.0, 1.0]) = begin
     slant = v .* slopes
 end
+@kernel apart(v; rate=0.5) = begin
+    low = rate .* v
+    high = v .- low
+    return low, high
 end
+end
+# A function of Julia with a keyword.
+raised(v; by=1.0) = v + by
 end
 # What a refusal says is the message of the error itself. Around that of a macro Julia puts the place of the text.
 argument_text(text::Expr) = try
@@ -9207,6 +9222,76 @@ const ARGUMENT_TEXTS = (;
             total = low .+ 2 .* high
         end
     end)),
+    # A line before gives the name its shape, so nothing but the call itself is left to ask.
+    started_keyword_of_a_kernel_below=argument_text(:(@kernel started_keyword_of_a_kernel_below(x) = begin
+        go!() = begin
+            total = zero(x)
+            total = times_below(v=x)
+        end
+    end)),
+    keyword_below_in_an_arm=argument_text(:(@kernel keyword_below_in_an_arm(x) = begin
+        go!() = begin
+            total = zero(x)
+            total = sum(x) > 0 ? x : times_below(v=x)
+        end
+    end)),
+    # The module is defined below the text, with its kernels.
+    several_of_a_module_below=argument_text(:(@kernel several_of_a_module_below(x) = begin
+        go!() = begin
+            total = Below.apart(x).high
+        end
+    end)),
+    keyword_of_a_module_below=argument_text(:(@kernel keyword_of_a_module_below(x) = begin
+        go!() = begin
+            total = zero(x)
+            total = Below.lowered(v=x)
+        end
+    end)),
+    # Among the equations of a state: two results by their place, by a keyword, by position, with a default left out and
+    # through a module; and one result inside an expression. (`r = parted(x)` alone makes a phase point there.)
+    state_by_keyword=argument_text(:(@kernel state_by_keyword(x) = begin
+        low, high = parted_by(x; rate=0.25)
+        go!() = begin
+            total = low .+ 2 .* high
+        end
+    end)),
+    state_by_position=argument_text(:(@kernel state_by_position(x) = begin
+        low, high = parted(x, 0.25)
+        go!() = begin
+            total = low .+ 2 .* high
+        end
+    end)),
+    state_default=argument_text(:(@kernel state_default(x) = begin
+        low, high = parted(x)
+        go!() = begin
+            total = low .+ 2 .* high
+        end
+    end)),
+    state_through_a_module=argument_text(:(@kernel state_through_a_module(x) = begin
+        low, high = Within.apart(x; rate=0.25)
+        go!() = begin
+            total = low .+ 2 .* high
+        end
+    end)),
+    state_inside_a_sum=argument_text(:(@kernel state_inside_a_sum(x) = begin
+        moved = x .+ stretches(x; factor=3.0)
+        go!() = begin
+            total = 2 .* moved
+        end
+    end)),
+    # Three names for two results, and a default without a shape.
+    state_with_three_names=argument_text(:(@kernel state_with_three_names(x) = begin
+        low, high, rest = parted(x)
+        go!() = begin
+            total = low .+ 2 .* high
+        end
+    end)),
+    state_array_left_out=argument_text(:(@kernel state_array_left_out(x) = begin
+        low, high = bent_parts(x)
+        go!() = begin
+            total = low .+ high
+        end
+    end)),
     # The build computes no default, and an array's type does not say its size. The third hands the array over.
     array_left_out=argument_text(:(@kernel array_left_out(x) = begin
         go!() = begin
@@ -9247,6 +9332,17 @@ argument_text(:(@kernel parted_below(v; rate=0.5) = begin
     high = v .- low
     return low, high
 end))
+argument_text(:(module Below
+using ReactiveKernelMethods: @kernel
+@kernel lowered(v) = begin
+    lower = v .* 2
+end
+@kernel apart(v; rate=0.5) = begin
+    low = rate .* v
+    high = v .- low
+    return low, high
+end
+end))
 # The kernels of `KernelArguments` as functions of Julia, with the same names, arguments and defaults.
 module JuliaArguments
 weighs(r, y) = r * y
@@ -9255,8 +9351,10 @@ shifted(v, by=1.5) = v .+ by
 ranged(v; low=length(v), high=low + 1) = v .* low .+ high
 parted(v, rate=0.5) = (; low=rate .* v, high=v .- rate .* v)
 parted_by(v; rate=0.5) = parted(v, rate)
+raised(v; by=1.0) = v + by
 module Within
 grown(x; factor=2.0) = factor .* x
+apart(v; rate=0.5) = (; low=rate .* v, high=v .- rate .* v)
 end
 end
 # The calls that a kernel takes as a function of Julia does: `name => (statements, inputs, total)`. The statements are
@@ -9285,6 +9383,13 @@ const TAKEN_CALLS = let x = [1.0, 2.0, 5.0], y = [0.5, 0.5, 1.0]
     splat_inside_a_sum=(:(total = y .+ weighs(both...)), (; y, both=(2.0, y)), [1.5, 1.5, 3.0]),
     splat_and_default=(:(total = shifted(alone...)), (; alone=(x,)), [2.5, 3.5, 6.5]),
     splat_of_keywords=(:(total = stretches(x; more...)), (; x, more=(; factor=3.0)), [3.0, 6.0, 15.0]),
+    # A keyword that a splat gives too: the later one of the two counts. And a keyword as a pair behind the `;`.
+    keyword_before_a_splat=(:(total = stretches(x; factor=2.5, more...)), (; x, more=(; factor=3.0)), [3.0, 6.0, 15.0]),
+    keyword_after_a_splat=(:(total = stretches(x; more..., factor=3.0)), (; x, more=(; factor=2.5)), [3.0, 6.0, 15.0]),
+    keyword_among_the_arguments=(:(total = stretches(x, factor=2.5; more...)), (; x, more=(; factor=3.0)), [3.0, 6.0, 15.0]),
+    keyword_as_a_pair=(:(total = stretches(x; :factor => 3.0)), (; x), [3.0, 6.0, 15.0]),
+    keywords_as_pairs=(:(total = ranged(x; :high => 0, :low => 2)), (; x), [2.0, 4.0, 10.0]),
+    keyword_before_a_pair=(:(total = stretches(x; factor=2.5, :factor => 3.0)), (; x), [3.0, 6.0, 15.0]),
     # Where a call is made when the run comes to it: an arm, a loop, a function. The build has no shape for a choice, so
     # the line before starts the name.
     keyword_in_an_arm=(:(total = zero(x); total = sum(x) > 0 ? stretches(x; factor=3.0) : x), (; x), [3.0, 6.0, 15.0]),
@@ -9311,11 +9416,18 @@ const TAKEN_CALLS = let x = [1.0, 2.0, 5.0], y = [0.5, 0.5, 1.0]
     # A kernel of another module, by the name of the module.
     keyword_through_a_module=(:(total = Within.grown(x; factor=3.0)), (; x), [3.0, 6.0, 15.0]),
     default_through_a_module=(:(total = y .+ Within.grown(x) ./ 2), (; x, y), [1.5, 2.5, 6.0]),
+    several_through_a_module=(:(r = Within.apart(x; rate=0.25); total = r.low .+ 2 .* r.high), (; x), [1.75, 3.5, 8.75]),
+    several_by_place_through_a_module=(:((low, high) = Within.apart(x; rate=0.25); total = low .+ 2 .* high), (; x),
+        [1.75, 3.5, 8.75]),
+    several_default_by_place_through_a_module=(:((low, high) = Within.apart(x); total = low .+ 2 .* high), (; x),
+        [1.5, 3.0, 7.5]),
     # A function of Julia with a splat. The build has no length for an array's entries, so a line starts the last.
     julia_splat=(:(total = muladd(given...)), (; given=(2.0, 3.0, 0.5)), 6.5),
     julia_splat_inside_a_sum=(:(total = y .+ muladd(given...)), (; y, given=(2.0, 3.0, 0.5)), [7.0, 7.0, 7.5]),
     julia_splat_behind=(:(total = muladd(2.0, given...)), (; given=(3.0, 0.5)), 6.5),
-    julia_splat_of_an_array=(:(total = 0.0; total = max(x...)), (; x), 5.0))
+    julia_splat_of_an_array=(:(total = 0.0; total = max(x...)), (; x), 5.0),
+    julia_keyword_before_a_splat=(:(total = raised(first; by=0.5, more...)), (; first=2.0, more=(; by=0.25)), 2.25),
+    julia_keyword_as_a_pair=(:(total = raised(first; :by => 0.25)), (; first=2.0), 2.25))
 end
 statements_of(x) = Meta.isexpr(x, (:block, :toplevel)) ? x.args : Any[x]
 taken_name(name) = Symbol(:taken_, name)
@@ -12823,7 +12935,8 @@ const REFUSED_ARGUMENT_TEXTS = (;
         # A kernel that an update calls by name, and the function it is given.
         called(update; more...) = compile_state_transition(S.called, update, (; x=0.5, rate=1.5, y=0.0);
             bindings=(; curve), outputs=(:y,), more...)
-        @test_throws "tangent_below takes the arguments (:x, :rate, :curve); the call gives 2" called(:too_few!)
+        @test_throws "nested KernelSpec call has 2 argument(s), but its default HAVE boundary has 3 port(s)" called(:too_few!)
+        @test_throws "tangent_or_default takes the arguments (:x, :curve, :rate); the call gives 2" called(:default_beside_a_function!)
         @test_throws "tangent returns line, but the call assigns 2 names" called(:two_names!)
         @test_throws "curve returns the record (; value, slope), which a record with the fields (:value, :other) cannot take" called(
             :other_record!)
@@ -13283,7 +13396,15 @@ end
 
     # A kernel that is defined below the text is called when the method runs. The build asks ReactiveKernels for the call
     # too, in the same words. Its several results have names only in a call that gives every argument by position.
-    @test last(built(:keyword_of_a_kernel_below, (; x))) == placed("times_below(v = x)", "times_below(x)", "v", "times_below")
+    # It asks every such call: also after a line that gave the name its shape, and in an arm that a run may not come to.
+    below = placed("times_below(v = x)", "times_below(x)", "v", "times_below")
+    @test last(built(:keyword_of_a_kernel_below, (; x))) == below
+    @test last(built(:started_keyword_of_a_kernel_below, (; x))) == below
+    @test last(built(:keyword_below_in_an_arm, (; x))) == below
+    @test last(built(:keyword_of_a_module_below, (; x))) == placed("Below.lowered(v = x)", "Below.lowered(x)", "v", "Below.lowered")
+    @test last(built(:several_of_a_module_below, (; x))) == no_shape("total", "total = (Below.apart(x)).high") * "The kernel " *
+        "`Below.apart` has several results and is defined below the text, so ReactiveKernels did not find their names where " *
+        "it read this call. Define `Below.apart` above the text"
     @test all(==([2.0, 4.0, 10.0]), both_ways(first(built(:default_of_a_kernel_below, (; x)))))
     @test last(built(:several_of_a_kernel_below, (; x))) == no_shape("r, r.low, r.high, total",
         "r = parted_below(x; rate = 0.25)") * "The kernel `parted_below` has several results and is defined below the text, so " *
@@ -13291,6 +13412,24 @@ end
     @test last(built(:several_left_out_below, (; x))) == "ArgumentError: parted_below takes the arguments (:v, :rate); the " *
         "call gives 1. An argument with a default can be left out where `parted_below` is defined above the text that calls it"
     @test all(==([1.75, 3.5, 8.75]), both_ways(first(built(:several_by_place_below, (; x)))))
+
+    # The equations of a state take the results of a kernel by their place, as an update does: a quarter of x and the rest
+    # of it, and two halves for the default of `parted`.
+    quarters = [1.75, 3.5, 8.75]
+    @testset "`$name` among the equations of a state" for (name, expected) in pairs((; state_by_keyword=quarters,
+            state_by_position=quarters, state_default=[1.5, 3.0, 7.5], state_through_a_module=quarters,
+            state_inside_a_sum=[8.0, 16.0, 40.0]))
+        s, why = built(name, (; x))
+        @test why == ""
+        isnothing(s) || @test all(==(expected), both_ways(s))
+    end
+    @test last(built(:state_with_three_names, (; x))) == "ArgumentError: parted returns the record (; low, high); give it a " *
+        "name of its own, as in `r = parted(...)`, or name its results, as in `(; low, high) = parted(...)`"
+    @test occursin(left_out("bent_parts(x)", "bent_parts(x; slopes = value)") * "Where the function that builds the method " *
+        "takes `hints`, an example of each result does it: `hints=(; bent_parts=(; low=value, high=value))`",
+        last(built(:state_array_left_out, (; x))))
+    # The second result is what the first leaves of x, so the two add up to x.
+    @test all(==(x), both_ways(hinted(:state_array_left_out, (; bent_parts=(; low=x, high=x)))))
 
     python = get(ENV, "RK_JAX_PYTHON", "")
     if isempty(python)

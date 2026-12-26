@@ -1002,8 +1002,8 @@ end
 
 # What the name `op` of a call stands for in a text of the module `author`. A
 # name that the module gives a value itself is never Base's, also where it is
-# no constant, as the name of a kernel is not. Then there is no answer here,
-# and a kernel is asked for its own layout (`_layout_call_more`).
+# no constant, as the name of a kernel is not. Then there is no answer here.
+# A kernel is asked for its own layout before that (`_layout_expr`).
 function _layout_callee(author, op)
     if isdefined(author, op)
         isconst(author, op) ? getglobal(author, op) : nothing
@@ -1149,10 +1149,12 @@ end
 # their order, and the first input that the call leaves out and that has no example,
 # or 0. ReactiveKernels says which argument goes to which input, as it does for the
 # equation, and refuses a call that the kernel cannot take: a splat has a length here.
+# There are no examples where it cannot say so before the run.
 Base.@nospecializeinfer function _kernel_inputs(@nospecialize(spec::ReactiveKernels.KernelSpec), @nospecialize(f),
         operands::Vector{Any}, env, author)
     call = Expr(:call, f, operands...)
-    bound, _ = ReactiveKernels._kernel_bind_call(call, spec, call, true)
+    bound, placed = ReactiveKernels._kernel_bind_call(call, spec, call, true)
+    placed || return nothing, 0
     inputs, lacking = Any[], 0
     for a in bound.args[2:end]
         left_out = a isa ReactiveKernels._KernelOmittedArgument
@@ -1180,31 +1182,51 @@ _default_of(@nospecialize(T)) = Base.issingletontype(T) ? T.instance :
 
 # The arguments of a call with each splat written out, as `both[1]` and `both[2]` for
 # `both...`, or as `s = more.s` for a keyword of `more...`. `nothing` where the build
-# does not know how many values there are, as for an array.
-_has_splat(operands) = any(a -> Meta.isexpr(a, :..., 1) || Meta.isexpr(a, :parameters) && _has_splat(a.args), operands)
-function _without_splats(operands, env, author; keywords::Bool=false)
-    written = Any[]
+# does not know how many values there are, as for an array, or what a keyword is
+# called, as for `name => v` behind the `;`.
+_has_splat(operands) = any(a -> Meta.isexpr(a, :..., 1) || Meta.isexpr(a, :parameters) &&
+    any(k -> !Meta.isexpr(k, :kw), a.args), operands)
+function _without_splats(operands, env, author)
+    # Julia reads a keyword among the arguments before those behind the `;`.
+    written, keywords, behind = Any[], Any[], nothing
     for a in operands
         if Meta.isexpr(a, :parameters)
-            named = _without_splats(a.args, env, author; keywords=true)
-            isnothing(named) && return nothing
-            push!(written, Expr(:parameters, named...))
+            behind = a.args
+        elseif Meta.isexpr(a, :kw)
+            push!(keywords, a)
         elseif !Meta.isexpr(a, :..., 1)
             push!(written, a)
-        elseif !keywords && Meta.isexpr(only(a.args), :tuple) && !_is_record(only(a.args))
+        elseif Meta.isexpr(only(a.args), :tuple) && !_is_record(only(a.args))
             values = _without_splats(only(a.args).args, env, author)
             isnothing(values) && return nothing
             append!(written, values)
         else
             whole = _layout_expr(only(a.args), env, author)
-            whole isa NamedTuple || whole isa Tuple && !keywords || return nothing
+            whole isa Union{Tuple,NamedTuple} || return nothing
             for k in keys(whole)
-                value = k isa Symbol ? Expr(:., only(a.args), QuoteNode(k)) : Expr(:ref, only(a.args), k)
-                push!(written, keywords ? Expr(:kw, k, value) : value)
+                push!(written, k isa Symbol ? Expr(:., only(a.args), QuoteNode(k)) : Expr(:ref, only(a.args), k))
             end
         end
     end
-    written
+    isnothing(behind) && return append!(written, keywords)
+    keywords = _keywords_written(append!(keywords, behind), env, author)
+    isnothing(keywords) ? nothing : pushfirst!(written, Expr(:parameters, keywords...))
+end
+# The keywords of a call, with those of a splat by their names (`_give_keyword!`).
+function _keywords_written(keywords::Vector{Any}, env, author)
+    given = Any[]
+    for a in keywords
+        if Meta.isexpr(a, :kw, 2)
+            _give_keyword!(given, first(a.args), a, false)
+        elseif Meta.isexpr(a, :..., 1)
+            whole = _layout_expr(only(a.args), env, author)
+            whole isa NamedTuple || return nothing
+            foreach(k -> _give_keyword!(given, k, Expr(:kw, k, Expr(:., only(a.args), QuoteNode(k))), true), keys(whole))
+        else
+            return nothing
+        end
+    end
+    Any[a for (_, a, _) in given]
 end
 
 # The first call of a kernel in `x` that leaves out an argument whose default has no
@@ -1526,8 +1548,11 @@ function _layout_expr(@nospecialize(x), env::Dict{Symbol,Any}, author::Module)
     if !dotted && haskey(env, _SECOND_PASS) && isdefined(scope, f)
         # `_layout_callee` has no answer for a kernel, whose name is no constant of its module.
         kernel = getglobal(scope, f)
-        kernel isa ReactiveKernels.KernelSpec && return _without_names(kernel, first(x.args), env) ? _unknown_layout :
-            _kernel_example(kernel, first(_kernel_inputs(kernel, f, operands, env, author)))
+        if kernel isa ReactiveKernels.KernelSpec
+            _without_names(kernel, first(x.args), env) && return _unknown_layout
+            inputs, _ = _kernel_inputs(kernel, f, operands, env, author)
+            return isnothing(inputs) ? _unknown_layout : _kernel_example(kernel, inputs)
+        end
     end
     if !dotted && f in (:map,:sum,:prod,:maximum,:minimum) && length(operands) >= 2 && Meta.isexpr(first(operands),:->) &&
             isdefined(scope, f) && getglobal(scope, f) === getglobal(Base, f)
