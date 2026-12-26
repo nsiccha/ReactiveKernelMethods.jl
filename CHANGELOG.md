@@ -61,6 +61,10 @@ In the text of a kernel or of a state:
 - **A name of a state that an equation makes or reads has one place.** A line
   that gives it a named tuple writes the fields of the value there, and is
   refused where that value has other fields or the build finds none for it.
+  So has a name that several methods of one `kernel_method` give or read.
+- **A field of a Cholesky factor that an update was given is the caller's.** An
+  update that writes one gives its argument no other value and changes nothing
+  that the factor comes from, and a method without `!` writes none.
 - **An entry of a bank goes into a name as any other named tuple does,** and
   is refused where that one is.
 - **A copy between two named tuples of values takes the same fields,** and
@@ -2599,7 +2603,7 @@ it. This version gives the line one meaning in both forms.
 - What stays as it was: a name of a method without `!`, and a name that only
   methods with `!` give and read. Such a name comes to stand for the new named
   tuple in the method that has the line.
-- **Fixed: several methods that `kernel_method` builds together read one value
+- **Breaking: the methods that `kernel_method` builds together have one value
   under such a name.** With `kept = moments_of(x)` in `first!`,
   `kept = (; mu=0.0, n=x)` in `clear!` and `out = kept.mu` in `see!`, a method
   that was built before `clear!` read the value of `first!`, without a word. A
@@ -2609,7 +2613,18 @@ it. This version gives the line one meaning in both forms.
     an array: "Another method of this build gives or reads `kept` as one value,
     so `kept` cannot come to stand for one". Give the named tuple a name of its
     own. The same for other fields, and for a value of which nothing says the
-    fields, where `hints=(; kept=(; mu=0.0, n=0.0))` says them.
+    fields, where `hints=(; kept=(; mu=0.0, n=0.0))` says them. By reading its
+    source, 0.1.96 built these, with two values under the one name.
+  - The order in which the methods are named counts. `(:first!, :clear!, :see!)`
+    is built. `(:clear!, :first!, :see!)` is refused at `kept = moments_of(x)`,
+    since `kept` holds a named tuple from its first line on (see "A name that
+    holds a named tuple takes no one value"). Name the method first that gives
+    the result of the function.
+  - **Not repaired:** `see_and_clear!`, with `out = kept.mu` and
+    `kept = (; mu=0.0, n=x)` after it, reads the old value in its next call
+    where the caller gives `kept` its first value by `assign!` and no method
+    before it in the list has the name. By reading its source, 0.1.96 does the
+    same. Name a method first that gives `kept` or reads it.
   - `compile_state_transition` builds one update, so nothing changes there. The
     warmup chain is the one build of several methods in this repository, and
     none of its lines gives such a name a named tuple.
@@ -3135,6 +3150,9 @@ own, as in `made = stream_at(n)`.
   - A method without `!` can make such a stream and draw from it, and so can the
     text of an extension. Such a draw leaves every other stream where it is.
   - A free update can too. There 0.1.96 refused the draw with `hints` as well.
+    Not repaired: where such a stream has more fields than `key` and `counter`,
+    a free update that reads one of them after the draw is refused with "has no
+    field". Read it before the draw.
 - **The words are new where the build cannot know what the value is,** as for a
   function of `bindings`. They name the value and what `hints` takes: "the build
   does not know what `made` holds. Say that it is one with `hints`, as in
