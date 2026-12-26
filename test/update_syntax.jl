@@ -13481,6 +13481,84 @@ end
         go!(k)
     end
 end
+# The same where the change comes through a further update, in a loop, under a condition, as a whole value or by a dot, and
+# from the state that `m` is. Two states hold it: one gives it a named tuple, and the other carries one as `k_stats`.
+@kernel tells_mean(stats, out, flag) = begin
+    m = moves_mean(stats)
+    nudge_then_read!(p, before) = begin
+        nudge!(p)
+        out = mean_of(before)
+    end
+    onward!(p, before) = nudge_then_read!(p, before)
+    looped!(p, before) = begin
+        for i in 1:2
+            nudge!(p)
+        end
+        out = mean_of(before)
+    end
+    under_if!(p, before) = begin
+        if flag
+            nudge!(p)
+        end
+        out = mean_of(before)
+    end
+    replaced!(p, before) = begin
+        replace!(p)
+        out = mean_of(before)
+    end
+    by_dot!(p, before) = begin
+        p.a.mu += 1.0
+        out = before.mu
+    end
+    of_state!(before) = begin
+        nudge!(m)
+        out = mean_of(before)
+    end
+    tell_onward!() = onward!(m, stats)
+    tell_looped!() = looped!(m, stats)
+    tell_under_if!() = under_if!(m, stats)
+    tell_replaced!() = replaced!(m, stats)
+    tell_by_dot!() = by_dot!(m, stats)
+    tell_of_state!() = of_state!(stats)
+    tell_part!() = onward!(m, m.a)
+end
+const TELLS_MEAN = quote
+    onward!() = tell_onward!(k)
+    looped!() = tell_looped!(k)
+    under_if!() = tell_under_if!(k)
+    replaced!() = tell_replaced!(k)
+    by_dot!() = tell_by_dot!(k)
+    of_state!() = tell_of_state!(k)
+    part!() = tell_part!(k)
+end
+@eval @kernel holds_tells_mean(stats, out, flag) = begin
+    k = tells_mean(stats, out, flag)
+    $(TELLS_MEAN.args...)
+end
+@eval @kernel carries_tells_mean(out, flag) = begin
+    k = tells_mean(; out, flag)
+    $(TELLS_MEAN.args...)
+end
+# A held state gives the name of its input what a function makes of it, and the holder reads both ways.
+@kernel shifts_mean(a) = begin
+    shift!() = begin
+        a = moved_mean(a)
+    end
+end
+@kernel holds_shifted(stats, out) = begin
+    m = shifts_mean(stats)
+    go!() = begin
+        shift!(m)
+        out = mean_of(stats) + 10 * m.a.mu
+    end
+end
+@kernel carries_shifted(out) = begin
+    m = shifts_mean()
+    go!() = begin
+        shift!(m)
+        out = mean_of(m.a) + 10 * m.a.mu
+    end
+end
 # A write into an array inside the named tuple.
 @traceable scaled_sum(a) = a.scale * sum(a.v)
 @kernel writes_entries(a, w) = begin
@@ -16696,6 +16774,16 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
             # Told whole as `before`, it stays the value of the call.
             ("carried_told_whole", () -> owned(S.holds_keeps_mean, :go!, (; stats=(; mu=1.0, n=3), out=0.0), (:out, :stats)),
                 (1.0, (; mu=2.0, n=3))),
+            (("$(name)_told_$(chop(string(update)))", () -> owned(state, update, given, outputs), (1.0, (; mu, n=3)))
+                for (name, state, given, outputs) in (
+                    ("given", S.holds_tells_mean, (; stats=(; mu=1.0, n=3), out=0.0, flag=true), (:out, :stats)),
+                    ("carried", S.carries_tells_mean, (; k_stats=(; mu=1.0, n=3), out=0.0, flag=true), (:out, :k_stats)))
+                for (update, mu) in ((:onward!, 2.0), (:looped!, 3.0), (:under_if!, 2.0), (:replaced!, 3.0), (:by_dot!, 2.0),
+                    (:of_state!, 2.0), (:part!, 2.0)))...,
+            ("given_shifted", () -> owned(S.holds_shifted, :go!, (; stats=(; mu=1.0, n=3), out=0.0), (:out, :stats)),
+                (55.0, (; mu=5.0, n=3))),
+            ("carried_shifted", () -> owned(S.carries_shifted, :go!, (; m_a=(; mu=1.0, n=3), out=0.0), (:out, :m_a)),
+                (55.0, (; mu=5.0, n=3))),
             ("carried_entry", () -> entries(:marked!), (24.0, (; v=[10.0, 2.0], scale=2.0))),
             ("carried_array", () -> entries(:taken!), (14.0, (; v=[3.0, 4.0], scale=2.0))),
             ("carried_only_read", () -> means(:only_read!), (2.0, (; mu=1.0, n=3), (; mu=9.0, n=8))),
