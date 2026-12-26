@@ -9360,6 +9360,19 @@ const BY_POSITION_OF_ITS_OWN = argument_text(:(@kernel by_position_of_its_own(x)
     end
 end))
 
+# Two calls, the second from the results of the first, on the interpreter and as compiled Julia.
+function two_calls(state, update, inputs, outputs; kw...)
+    s = compile_state_transition(state, update, inputs; outputs, kw...)
+    named(x) = NamedTuple{outputs}(Tuple(values(x)))
+    one = named(run!(s))
+    two = named(run!(s; one...))
+    p = prepare_julia(s)
+    first_call = named(transition!(p))
+    @test (first_call, named(transition!(p; first_call...))) == (one, two)
+    (Tuple(one), Tuple(two))
+end
+two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
+
 @testset "Updates and states take ordinary Julia" begin
     S, P = UpdateSyntax, UpdateSyntaxPlain
     q, p, h = [0.25, -0.5], [1.0, 0.5], 0.125
@@ -11031,9 +11044,9 @@ end))
     end
     # A read of the fields alone needs no other field.
     @testset "the fields of such a value are read after a write of one" begin
-        s = shared(:parts_of_opaque!; bindings, hints=told_fields)
+        s = shared(:parts_of_opaque!; of_opaque..., hints=told_fields)
         @test values(run!(s)) == (3.0,)
-        @test values(run!(shared(:parts_of_opaque!; bindings))) == (3.0,)
+        @test values(run!(shared(:parts_of_opaque!; of_opaque...))) == (3.0,)
     end
     # With `hints` the update of the state writes the caller's value. The free update is then refused in the words that
     # it has for a named tuple, which advise the same.
@@ -11389,8 +11402,9 @@ end))
         end
         @testset "$update" for (update, go) in ((:by_place!, walk), (:by_sum!, walk), (:by_whole!, walk),
                 (:by_rounds!, three_rounds))
-            @test two_calls(S.walks_by_place, update, (; node=(; next=1, mu=0.0), out=0.0), (:node, :out)) ==
-                two_plain_calls(go, (; next=1, mu=0.0), 0.0)
+            # The build knows no shape for a number that a function makes of a named tuple.
+            @test two_calls(S.walks_by_place, update, (; node=(; next=1, mu=0.0), out=0.0), (:node, :out);
+                hints=(; whole=1)) == two_plain_calls(go, (; next=1, mu=0.0), 0.0)
         end
         @test two_calls(S.walks_by_field, :by_field!, (; next=2, mu=0.0, out=0.0), (:next, :mu, :out)) ==
             ((1, 7.0, 7.0), (2, 5.0, 5.0))
@@ -13841,18 +13855,6 @@ end
 # Up to 0.1.96 a state had no field for a name that its text assigns by `(; a, b) = pair`, in a tuple inside a tuple or
 # as the variable `(; a, b)` of a loop. In the text of a state that another one holds, such a line then wrote the value
 # that the holder has under that name, without a word. A free update did not own the names of a tuple inside a tuple.
-# Two calls, the second from the results of the first, on the interpreter and as compiled Julia.
-function two_calls(state, update, inputs, outputs)
-    s = compile_state_transition(state, update, inputs; outputs)
-    named(x) = NamedTuple{outputs}(Tuple(values(x)))
-    one = named(run!(s))
-    two = named(run!(s; one...))
-    p = prepare_julia(s)
-    first_call = named(transition!(p))
-    @test (first_call, named(transition!(p; first_call...))) == (one, two)
-    (Tuple(one), Tuple(two))
-end
-two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
 @testset "a held state that takes a value apart by names writes its own fields" begin
     S = UpdateSyntax
     fields(state) = getfield(state, :fields)
