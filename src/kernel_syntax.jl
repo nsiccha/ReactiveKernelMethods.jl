@@ -472,7 +472,7 @@ end
 # order of evaluation.
 function _lift!(s, out, x)
     _holds_step(s, x) || return x
-    x.head === :let && _check_moved(s, x)
+    _binds_names(x) && _check_moved(s, x)
     if x.head in (:&&, :||)
         name = _save!(s, out, _lift!(s, out, x.args[1]), :holds; text=x)
         rest = Any[]
@@ -660,91 +660,148 @@ function _generator_names(x::Expr)
 end
 
 # The generator with `walk(part, names)` in the place of each part, where
-# `names` are the names the generator binds for that part: none for a range.
+# `names` are the names the generator binds for that part: none for a range. A
+# `local` in the term is the term's own too.
 function _walk_generator(walk, x::Expr)
     term, condition, variables, ranges = _generator_parts(x)
     names, none, clauses = _generator_names(x), Symbol[], Any[]
     for i in eachindex(variables)
         push!(clauses, Expr(:(=), variables[i], walk(ranges[i], none)))
     end
-    term = walk(term, names)
+    term = walk(term, _declared_names!(copy(names), term))
     isnothing(condition) && return Expr(:generator, term, clauses...)
     Expr(:generator, term, Expr(:filter, walk(condition, names), clauses...))
 end
-# The same for a `let`, in the order in which its parts run: each value that its head gives, with the names that the head
-# has bound before it, and the body with all of them. A `local` among the statements of the body makes a name of the
-# `let` too. Such a name is gone with the `let`, so it is none of the method's or of the state's, which may have one that
-# is called the same. What stands on the left in the head stays as it is written, and a function that the head defines,
-# as `f(u) = 2u`, is one part.
-function _walk_let(walk, x::Expr)
+# Whether the expression `x` binds names for its own parts: a `let`, a loop, a function that it defines, as `f(u) = 2u`, or
+# a `try`. Such a name is gone with it, so it is none of the method's or of the state's, which may have one that is
+# called the same. A generator and `u -> 2u` have their own walks.
+_binds_names(x) = x isa Expr && (x.head in (:let, :for, :while, :try) || Meta.isexpr(x, :function, 2) || _kr_method(x))
+# Such an expression with `walk(part, names)` in the place of each part, in the order in which the parts run. A value of
+# the head has the names that the head has bound before it: a value of a `let`, a range, or the default of an argument.
+# The body has all of them, and those that it declares. What stands on the left in the head stays as it is written.
+function _walk_names(walk, x::Expr)
+    block(names, body) = walk(body, _declared_names!(names, body))
+    # The name behind `catch` is read in the block that it begins. A part that the text leaves out is `false`.
+    x.head === :try && return Expr(:try, Any[i == 2 || a === false ? a :
+        block(i == 3 && x.args[2] isa Symbol ? Symbol[x.args[2]] : Symbol[], a) for (i, a) in enumerate(x.args)]...)
     head, body = x.args
     names = Symbol[]
-    bind(target) = for place in _left_places(target)
-        name = Meta.isexpr(place, :(::), 2) ? first(place.args) : place
-        name isa Symbol && push!(names, name)
-    end
-    function line(a)
-        method = _kr_method(a)
-        made = method ? walk(a, copy(names)) :
-            Meta.isexpr(a, :(=), 2) ? Expr(:(=), first(a.args), walk(last(a.args), copy(names))) : a
-        bind(method ? first(_kr_signature_call(first(a.args)).args) : Meta.isexpr(a, :(=), 2) ? first(a.args) : a)
+    function bound(a)
+        Meta.isexpr(a, (:block, :parameters)) && return Expr(a.head, Any[bound(b) for b in a.args]...)
+        made = _kr_method(a) ? walk(a, copy(names)) : Meta.isexpr(a, (:(=), :kw), 2) ?
+            Expr(a.head, first(a.args), walk(last(a.args), copy(names))) : a
+        _bound_names!(names, a)
         made
     end
-    head = Meta.isexpr(head, :block) ? Expr(:block, Any[line(a) for a in head.args]...) : line(head)
-    for a in _statements(body)
-        Meta.isexpr(a, :local) && foreach(d -> bind(Meta.isexpr(d, :(=)) ? first(d.args) : d), a.args)
+    if x.head in (:let, :for)
+        head = bound(head)
+    elseif x.head === :while
+        head = walk(head, copy(names))
+    else
+        call = _kr_signature_call(head)
+        arguments = copy(call.args)
+        # The defaults of the keywords come last. The parser puts them first.
+        for i in sort(eachindex(arguments); by=i -> Meta.isexpr(arguments[i], :parameters))
+            arguments[i] = bound(arguments[i])
+        end
+        _bound_types!(names, head)
+        head = _replace_node(head, call, Expr(call.head, arguments...))
     end
-    Expr(:let, head, walk(body, names))
+    Expr(x.head, head, block(names, body))
 end
+# The names that the target or the argument `t` binds: `a`, `a::T`, `a, b`, `(; a, b)`, `a...`, and `a` with a value. Of
+# a function that is defined it is the function's. `::T` binds none, and `outer a` is a name that is bound already.
+function _bound_names!(names, t)
+    t isa Symbol && push!(names, t)
+    t isa Expr || return names
+    if t.head in (:tuple, :parameters)
+        foreach(a -> _bound_names!(names, a), t.args)
+    elseif t.head in (:(=), :kw, :..., :call, :where, :<:) || Meta.isexpr(t, :(::), 2)
+        _bound_names!(names, first(t.args))
+    elseif t.head !== :(::) && t.head !== :outer
+        throw(ArgumentError("an expression of a kernel cannot give a value to `$t` where a name begins; write a plain name " *
+            "there, or plain names in a tuple"))
+    end
+    names
+end
+# The parameters of a method, as the `T` of `f(x::T) where T<:Real`.
+function _bound_types!(names, header)
+    Meta.isexpr(header, (:where, :(::))) || return names
+    header.head === :where && foreach(t -> _bound_names!(names, t), header.args[2:end])
+    _bound_types!(names, first(header.args))
+end
+# The names that the body `x` declares for the whole of it: by a `local`, also in a block and in an arm, which bind none
+# themselves, and by the definition of a function.
+function _declared_names!(names, x)
+    x isa Expr && x.head ∉ (:->, :generator, :quote) || return names
+    if x.head === :local
+        foreach(a -> _bound_names!(names, a), x.args)
+    elseif _binds_names(x)
+        _kr_method(x) && _bound_names!(names, first(x.args))
+    else
+        foreach(a -> _declared_names!(names, a), x.args)
+    end
+    names
+end
+# The names of the body of `x`, an anonymous function: its arguments, and what the body declares.
+_arrow_names(x::Expr) = _declared_names!(_kr_own_names(first(x.args)), last(x.args))
 # These parts, each with its names, for whoever collects something of them.
-function _let_parts(x::Expr)
+function _named_parts(x::Expr)
     parts = Pair{Any,Vector{Symbol}}[]
-    _walk_let((part, names) -> (push!(parts, part => names); part), x)
+    _walk_names((part, names) -> (push!(parts, part => names); part), x)
     parts
 end
-# Whether `x` reads one of `names`. What a function, a generator or a `let` in it binds is its own, and the name of a
-# keyword or of a field, as in `f(x; n=y)` and `(; n=y)`, is none that it reads.
+# Whether `x` reads one of `names`. What a function, a generator, a loop or a `let` in it binds is its own, and the name
+# of a keyword or of a field, as in `f(x; n=y)` and `(; n=y)`, is none that it reads.
 function _reads_any(x, names)
     x isa Symbol && return x in names
     x isa Expr && !isempty(names) || return false
     inside(part, bound) = _reads_any(part, setdiff(names, bound))
-    x.head === :-> && return inside(last(x.args), _kr_own_names(first(x.args)))
+    x.head === :-> && return inside(last(x.args), _arrow_names(x))
     if x.head === :generator
         found = false
         _walk_generator((part, bound) -> (found |= inside(part, bound); part), x)
         return found
     end
-    x.head === :let && return any(((part, bound),) -> inside(part, bound), _let_parts(x))
+    _binds_names(x) && return any(((part, bound),) -> inside(part, bound), _named_parts(x))
     x.head === :kw && return _reads_any(last(x.args), names)
     any(a -> _reads_any(x.head === :tuple && Meta.isexpr(a, :(=), 2) ? last(a.args) : a, names), x.args)
 end
-# The first part of `x` that `_lift!` would move in front of the line and that reads one of `own`, the names of the `let`s
-# around it: a call, an entry's field, or a condition with one of them in it. In front of the line the state's quantity of
-# that name would be read.
+# The first part of `x` that `_lift!` would move in front of the line and that reads one of `own`, the names that a `let`,
+# a loop or a function around it binds: a call, an entry's field, or a condition with one of them in it. In front of the
+# line the state's quantity of that name would be read.
 function _moved_read(s, x, own=())
     _holds_step(s, x) || return nothing
     (_is_method_call(s, x) || _is_entry_field(x) || x.head in (:if, :elseif, :&&, :||)) && _reads_any(x, own) && return x
-    for (part, names) in (x.head === :let ? _let_parts(x) : Any[a => () for a in x.args])
+    for (part, names) in (_binds_names(x) ? _named_parts(x) : Any[a => () for a in x.args])
         found = _moved_read(s, part, (own..., names...))
         isnothing(found) || return found
     end
     nothing
 end
-# Refuses it. The words quote what the head of the outer `let` gives, which is to stand before the line; what a `local`
-# or a function of the `let` gives cannot be quoted as such a line.
+# Refuses it, for the outermost `let`, loop or function `x`: what that binds has to be written first. The words quote what
+# the head of a `let` gives, which is to stand before the line. What a `local` of the `let` gives, or a function that it
+# defines, cannot be quoted as such a line.
 function _check_moved(s, x)
     found = _moved_read(s, x)
     isnothing(found) && return nothing
     said(y) = _statement_said(_as_written(s, y))
-    head, bound = first(x.args), last(last(_let_parts(x)))
+    what = "`$(said(found))`, with a method, a draw or the field of an entry, inside"
+    x.head in (:for, :while) && _refuse("$what a loop of an expression", "write the loop as a statement before the line")
+    x.head === :try && _refuse("$what a `try` of an expression", "write what it is given as a line before this one, under a " *
+        "name that the state does not have")
+    x.head === :let || _refuse("$what a function of an expression", "make the function a method of the state")
+    head, body = x.args
     lines = filter(a -> !(a isa LineNumberNode), Meta.isexpr(head, :block) ? head.args : Any[head])
-    heads = ["`$(said(a))`" for a in lines if Meta.isexpr(a, :(=), 2) && !_kr_method(a)]
-    quoted = length(heads) == length(lines) > 0 && issubset(bound, _target_names!(Symbol[], Expr(:tuple, (first(a.args) for a in lines)...)))
-    before = quoted ? join(heads, ", ", " and ") : "what the `let` binds"
+    values = filter(a -> Meta.isexpr(a, :(=), 2) && !_kr_method(a), lines)
+    bound = last(last(_named_parts(x)))
+    quoted = !isempty(lines) && length(values) == length(lines) &&
+        issubset(bound, foldl(_target_names!, (first(a.args) for a in values); init=Symbol[]))
+    before = quoted ? join(("`$(said(a))`" for a in values), ", ", " and ") : "what the `let` binds"
     under = quoted && length(bound) == 1 ? "a name" : "names"
-    _refuse("`$(said(found))`, with a method, a draw or the field of an entry, inside `let " *
-        "$(isempty(heads) ? "" : join((said(a) for a in lines), ", ") * " ")... end`",
-        "write $before before the line, under $under that the state does not have, and the line without the `let`")
+    made = any(_kr_method, [lines; _statements(body)]) ? "a function as a method of the state, " : ""
+    _refuse("$what `let $(isempty(lines) ? "" : join(map(said, lines), ", ") * " ")... end`",
+        "write $before before the line, under $under that the state does not have, $(made)and the line without the `let`")
 end
 
 # ---- Comprehensions ------------------------------------------------------

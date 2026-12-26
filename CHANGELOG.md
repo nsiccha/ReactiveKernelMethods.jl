@@ -81,11 +81,12 @@ In the text of a kernel or of a state:
   of the module returned, or a number.
 - **A value whose fields no line says is not read whole after a write of one
   of them, nor spread,** where only an input that shares its name has fields.
-- **A function of `bindings` that is called with a name which a `let` of the
-  line binds is refused,** and so is the field of an entry at such a name in an
-  equation of a state.
+- **A function of `bindings` that is called with a name which its line binds for
+  itself is refused,** by a `let`, a loop or a function in an expression, and so
+  is the field of an entry at such a name in an equation of a state. A loop of
+  an expression whose variable is an entry or a field is refused.
 - **A method, a draw or the field of an entry that an update gives a name which
-  a `let` of the line binds is refused,** and so is a choice at such a name with
+  its line binds for itself is refused,** and so is a choice at such a name with
   one of them in an arm.
 - **A call whose function is read out of a value of the method is refused,**
   as in `model.scale(x)` for an input `model`, and in `(y -> y * n)(2.0)` for
@@ -230,9 +231,9 @@ What each of the last fourteen of the same list meets is counted in its section.
     the name, the line, and both ways out: name the method with `!`, or give
     its own value another name.
     - **Not counted:** an argument of the method, the variable of a `for`, a
-      name that a `let` binds, and a name inside an anonymous function or a
-      generator. These are the method's already, whatever the state has under
-      the name.
+      name that an expression binds for itself, as by a `let`, and a name inside
+      an anonymous function or a generator. These are the method's already,
+      whatever the state has under the name.
     - **Refused too, in words of its own:** `local best = x` in such a
       method, and `local best` with an assignment below it. In Julia the
       declaration makes a `best` of the method's own, which hides the state's
@@ -3879,11 +3880,11 @@ the write, and `var` is gone without a word. The same for a spread, as in
   tests assigns a name that is an input of a state which calls it. In the tests
   of 0.1.96 nine states have such an input, and none of them is a named tuple.
 
-### A name that a `let` binds is the `let`'s own
+### A name that a line binds for itself is the line's own
 
 The build looked up every name in an expression among the values of the method
-and of its state. It did so with a name that a `let` in the expression binds.
-Here `n` is an input of the state too:
+and of its state. It did so with a name that the expression itself binds, by a
+`let`, a loop or a function. Here `n` is an input of the state too:
 
 ```julia
 a = x + (let n = 2x; n + 1 end)
@@ -3895,6 +3896,21 @@ a = x + (let n = 2x; n + 1 end)
   from the state, and so was a field, as in `let pair = other; pair.mu end`.
   Only a bare `n`, as in `let n = 2x; n end`, was the `let`'s. Each of them is
   the `let`'s now, as in Julia, in an update and in an equation of a state.
+  - **The same is fixed for each other name that an expression binds:** the
+    variable of a loop, as `n` in
+    `let s = 0.0; for n in 1:4; s += n * x; end; s end`; an argument of a
+    function that the expression defines, as `n` in `let f(n) = n + 1; f(x) end`,
+    of the long form `function f(n) ... end` and of `function (n) ... end`; the
+    names of a left side, as the `b` of `(n, b...) = w` and those of
+    `(; mu, n) = pair`; what a `local` declares in the body of a `let` or of a
+    loop, also inside a block or an arm there, in an anonymous function and in
+    the term of a generator; the parameter of a type, as the `T` of
+    `f(v::T) where T`; and the name behind a `catch`.
+  - A method without `!` counts none of these names among its own, so the state's
+    `n` can be read beside them.
+  - A range, the default of an argument and a value in the head of a `let` are
+    read before the name is bound, so they still have the state's: `1:n` in
+    `for n in 1:n`, and `x` in `f(u; x=x)`.
 - **Built now, where it was refused:** a name of a `let` that the state does not
   have, as in `let k = 2x; k end`. It was refused in the words "cannot infer
   sampler layout for k". In an update, a `let` that binds the name of an
@@ -3907,7 +3923,9 @@ a = x + (let n = 2x; n + 1 end)
   the `let` has bound nothing, so 0.1.96 gave them the state's `n` and `k`,
   without a word. Write `m = 2x` and `s = scale(m)` as lines before. One such
   text is right in 0.1.96: a `let` that gives a name its own value, as
-  `let n = n; scale(n) end`. Write `scale(n)`.
+  `let n = n; scale(n) end`. Write `scale(n)`. The same holds for the variable
+  of a loop and the argument of a function. Read the entries in a loop of a
+  method there, as in `entry = rows[i]`.
 - **Breaking: in an update, a method of the state, a draw or the field of an
   entry that reads a name of the `let` is refused** where the update is defined,
   as `twice(n)` in `let n = 2x; twice(n) end`, `randn(rng, length(v))` below
@@ -3921,13 +3939,22 @@ a = x + (let n = 2x; n + 1 end)
   as before, as `twice(x)` in `let n = 2x; twice(x) * n end`.
 - **Breaking: one text of this kind is right in 0.1.96,** a `let` that gives a
   name its own value, as `let n = n; twice(n) end`. Write `twice(n)`.
-- A `local` among the statements of its body makes a name of the `let` too.
+- **Breaking: the same is refused in a loop and in a function of an expression,**
+  as `twice(n)` in `for n in 1:2` and in `f(n) = twice(n)`. Write the loop as a
+  statement before the line, and the function as a method of the state.
+- **Breaking: a loop of an expression whose variable is an entry or a field is
+  refused,** as `for w[1] in 1:3`, which Julia takes as a write. The build cannot
+  say what such a line binds. Write a plain name there.
 - What stays as it was: the build finds no shape for the value of a `let`.
   Where no other line of an update says it, start the result from a value whose
   shape is known, as in `b = zero(x)` before `b = x + (let k = 2x; k end)`.
-- None of these refusals meets a text: no text has a `let`, but for the tests
-  of this change. Julia's parser finds none under `@kernel` in this package, its
-  other tests and its manual, or in PreWarmupHMC.
+- None of these refusals meets a text. No text of a state or of an update has a
+  `let`, or a loop, a named function or a `try` inside an expression, but for the
+  tests of this change, by Julia's parser over the source, the manual, the
+  examples, the benchmarks and the tests of this package and over PreWarmupHMC.
+  Five kernels without a method have a loop there, four of the benchmarks and one
+  of the tests. ReactiveKernels reads such a text, and this change does not touch
+  it.
 
 ### The manual page on code added to a sampler: what four texts of an observer meet
 

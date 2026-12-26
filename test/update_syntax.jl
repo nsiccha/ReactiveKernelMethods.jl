@@ -3338,6 +3338,68 @@ end
         m = 2x
         a = x + twice(m)
     end
+    # So are the variable of a loop and the arguments of a function in an expression. The range and the default of a
+    # keyword are read outside: they have the state's `n`, `pair` and `x`.
+    counted!() = begin
+        a = x + (let s = 0.0; for n in 1:4 s += n * x end; s end)
+    end
+    over!() = begin
+        a = x + (let s = 0.0; for pair in (other, pair) s += pair.mu end; s end)
+    end
+    given_one!() = begin
+        a = x + (let first_of(pair) = pair.mu; first_of(other) end)
+    end
+    given_two!() = begin
+        a = x + (let; function times(u; n=x) u * n end; times(n) end)
+    end
+    looped(u) = begin
+        b = zero(u)
+        b = u + (let s = 0.0; for n in 1:n s += n * u end; s end)
+        return b
+    end
+    looped!() = begin
+        a = looped(x)
+    end
+    # The `m` of the function is no read of the method's own, which is assigned below.
+    defined(u) = begin
+        b = zero(u)
+        b = u + (let abs(m) = 2m; abs(u) end)
+        m = b + 1
+        return m * b
+    end
+    defined!() = begin
+        a = defined(x)
+    end
+    # The names of a left side that has a `;` or a `...`, and a `local` in an arm, which is the `let`'s too.
+    taken!() = begin
+        a = x + (let (; mu, n) = other; mu * n end)
+    end
+    rest!() = begin
+        a = x + (let (n, m...) = (x, 2x, 3x); n + sum(m) * m[1] end)
+    end
+    armed!() = begin
+        a = x + (let k = 2x; if k > 1; local n = k + 1; n * k else 0.0 end end)
+    end
+    # A `local` in an anonymous function and in the term of a generator.
+    mapped!() = begin
+        a = x + sum(map(u -> (local n = 2u; n + 1), (x, 2x)))
+    end
+    summed!() = begin
+        a = x + sum((local n = 2u; n + 1) for u in (x, 2x))
+    end
+    # In a method without `!` the `n` at the end is the state's, and it is no name of the method.
+    named(u) = begin
+        b = zero(u)
+        b = u + sum(map(n -> (n += 1; n), (u, 2u))) + sum(map(v -> (local n = 2v; n + 1), (u, 2u))) + n
+        return b
+    end
+    named!() = begin
+        a = named(x)
+    end
+    # The block behind `catch` reads the name there.
+    caught!() = begin
+        a = x + (try sqrt(-n) catch n; n.val end)
+    end
 end
 # The same in an equation of a state. The `a` that takes its value says its shape.
 @kernel let_equation(x, n, pair, other, a) = begin
@@ -13885,7 +13947,7 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
                     total = sum(randn(rng) * v[k] for k in eachindex(v); init=0.0)
                 end
             end)),
-        "the field of an entry in a generator of an equation" => ("`(rows[k]).weight` reads the field of an entry inside a function or a generator; " *
+        "the field of an entry in a generator of an equation" => ("`(rows[k]).weight` reads the field of an entry inside a function, a generator, a loop or a `let`; " *
             "read the entries in a loop of a method, as in `entry = rows[i]` there",
             :(@kernel entries_summed(rows) = begin
                 energy = sum(rows[k].weight for k in 1:2; init=0.0)
@@ -14031,6 +14093,25 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
                     a = x + (let n = 2x; n > 1 ? twice(x) : 0.0 end)
                 end
             end)),
+        "a method given the variable of a loop in an expression" => ("cannot use `twice(n)`, with a method, a draw or the field of an " *
+                "entry, inside a loop of an expression; write the loop as a statement before the line",
+            :(@kernel let_loop(x, n, a) = begin
+                twice(u) = begin return 2u end
+                step!() = begin
+                    a = x + begin
+                        for n in 1:2 twice(n) end
+                        x
+                    end
+                end
+            end)),
+        "a method given the argument of a function in a `let`" => (" ... end`; write what the `let` binds before the line, under " *
+                "names that the state does not have, a function as a method of the state, and the line without the `let`",
+            :(@kernel let_function(x, n, a) = begin
+                twice(u) = begin return 2u end
+                step!() = begin
+                    a = x + (let abs(n) = twice(n); abs(x) end)
+                end
+            end)),
         "a draw at a `let`'s name" => ("cannot use `randn(rng, length(v))`, with a method,",
             :(@kernel let_draw(v, rng, a) = begin
                 step!() = begin
@@ -14041,6 +14122,21 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
             :(@kernel let_index(x, k, rows, a) = begin
                 step!() = begin
                     a = x + (let k = 2; rows[k].mu end)
+                end
+            end)),
+        "an entry at the variable of a loop, in an equation" => (" reads the field of an entry at a name that a loop or a function " *
+                "around it binds; read the entries in a loop of a method, as in `entry = rows[i]` there",
+            :(@kernel let_entries(x, k, rows) = begin
+                y = x + (let s = 0.0; for k in 1:2 s += rows[k].mu end; s end)
+                step!() = begin
+                    x = y
+                end
+            end)),
+        "a loop of an expression over an entry" => ("an expression of a kernel cannot give a value to `x[1]` where a name begins; write a " *
+                "plain name there, or plain names in a tuple",
+            :(@kernel let_target(x, a) = begin
+                step!() = begin
+                    a = let s = 0.0; for x[1] in 1:2 s += x[1] end; s end
                 end
             end)),
         "a `let`'s name returned" => ("returns m, which is not one of its local values or arguments",
@@ -14493,7 +14589,10 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
     let_inputs = (; x=1.5, n=2.0, pair=(; mu=1.0, n=3.0), other=(; mu=7.0, n=11.0), a=0.0)
     @testset "a name that a `let` binds is its own: $update" for (update, expected) in ((:around!, 5.0), (:alone!, 3.0),
             (:repeated!, 8.0), (:stepped!, 2.5), (:declared!, 3.0), (:later!, 7.0), (:whole!, 8.5), (:made!, 4.5), (:told!, 7.0),
-            (:here!, 8.5), (:unknown!, 13.5), (:used!, 13.5), (:given!, 22.5), (:bound!, 9.0), (:beside!, 10.5), (:made_before!, 7.5))
+            (:here!, 8.5), (:unknown!, 13.5), (:used!, 13.5), (:given!, 22.5), (:bound!, 9.0), (:beside!, 10.5), (:made_before!, 7.5),
+            (:counted!, 16.5), (:over!, 9.5), (:given_one!, 8.5), (:given_two!, 4.5), (:looped!, 6.0), (:defined!, 24.75), (:taken!, 78.5),
+            (:rest!, 25.5), (:armed!, 13.5), (:mapped!, 12.5), (:summed!, 12.5),
+            (:named!, 21.0), (:caught!, -0.5))
         state = update === :given! ? S.let_equation : S.let_names
         s = compile_state_transition(state, update, let_inputs; outputs=(:a,), bindings=(; scale=u -> 3u))
         @test only(values(run!(s))) == expected
