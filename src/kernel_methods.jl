@@ -4262,7 +4262,7 @@ end
 _left_places(lhs) = Meta.isexpr(lhs,(:tuple,:parameters)) ? Any[p for t in lhs.args for p in _left_places(t)] : Any[lhs]
 function _kernel_locals!(names, x, inside=false)
     x isa Expr && x.head !== :generator || return
-    # The variable of a loop among the statements is a name of the method.
+    # The variable of a loop among the statements is a name of the method, and that of a loop inside an expression is not.
     if x.head === :let || Meta.isexpr(x,:function,2) || _kr_method(x) || inside && _binds_names(x)
         for (part,own) in _named_parts(x)
             inner = Symbol[]
@@ -4284,9 +4284,12 @@ function _kernel_locals!(names, x, inside=false)
     elseif x.head === :kr_call
         append!(names,(t for t in first(x.args) if t isa Symbol))
     end
-    foreach(a -> _kernel_locals!(names,a,inside), x.args)
+    foreach(((i,a),) -> _kernel_locals!(names,a,inside || _is_value_part(x,i)), enumerate(x.args))
     nothing
 end
+# Whether the part `i` of the statement `x` is read as a value: what is assigned, a condition, and what a call is given.
+_is_value_part(x::Expr, i) = x.head in (:call,:.,:ref,:tuple,:comparison,:return,:kr_call) ||
+    i == 1 && x.head in (:if,:elseif,:while) || i == 2 && (x.head in (:(=),:.=) || haskey(_kr_updates,x.head))
 
 # The names of `arguments` into which the lowered text `x` writes itself: it assigns a field or an entry of one, or
 # copies into it, also with `r .= q`. What an update that it calls writes is not among them.
@@ -4750,9 +4753,11 @@ end
 struct _OwnReached
     some::Set{Symbol}
     every::Set{Symbol}
-    within::Bool    # inside a `let`, where the variable of a loop is none of the method's
+    within::Bool    # inside an expression, where the variable of a loop is none of the method's
 end
 Base.copy(r::_OwnReached, within=r.within) = _OwnReached(copy(r.some), copy(r.every), within)
+# The same sets, for a part that is read as a value (`_is_value_part`).
+_inside_value(r::_OwnReached) = _OwnReached(r.some, r.every, true)
 _reach!(r::_OwnReached, name::Symbol) = (push!(r.some, name); push!(r.every, name); nothing)
 # What the walk finds, in the order of the text: the names read where no assignment has reached them, and every name
 # read where one may not have, with the line of the read.
@@ -4765,8 +4770,9 @@ end
 # of either arm, and on every path those of both; after a loop those of its body, and on every path none of them,
 # since it may run no pass. Each arm starts from what stood before the branch, and a loop's body is read as its first
 # pass. A read in a closure or a generator is no early one, since it can stand for a name of the closure's own. A `let`
-# runs where it stands, so a read in it counts, but for the names that it binds, which are its own. A form that this
-# does not know is read as a sequence of its parts, so it can add no name but by an assignment inside it.
+# runs where it stands, so a read in it counts, but for the names that it binds, which are its own. So it is with a loop
+# and a `try` inside an expression. A form that this does not know is read as a sequence of its parts, so it can add no
+# name but by an assignment inside it.
 function _kr_own_reads!(found::_OwnReads, reached::_OwnReached, x)
     if x isa Symbol
         x in reached.some || push!(found.early, x)
@@ -4775,7 +4781,7 @@ function _kr_own_reads!(found::_OwnReads, reached::_OwnReached, x)
     elseif x isa LineNumberNode
         found.line[] = x
     elseif x isa Pair                           # a field of `kr_record`: its name => its value
-        _kr_own_reads!(found, reached, last(x))
+        _kr_own_reads!(found, _inside_value(reached), last(x))
     elseif x isa Union{Tuple,AbstractVector}    # the targets of `kr_call` are not read here (see there)
         foreach(a -> _kr_own_reads!(found, reached, a), x)
     elseif x isa Expr
@@ -4785,6 +4791,7 @@ function _kr_own_reads!(found::_OwnReads, reached::_OwnReached, x)
 end
 function _kr_own_expr!(found::_OwnReads, reached::_OwnReached, x::Expr)
     reads(a) = _kr_own_reads!(found, reached, a)
+    part(i) = _kr_own_reads!(found, _is_value_part(x, i) ? _inside_value(reached) : reached, x.args[i])
     # A target: a name is assigned. Of a field or an entry the name that holds it is read.
     assigns(t) = t isa Symbol ? _reach!(reached, t) : Meta.isexpr(t, (:tuple, :parameters)) ? foreach(assigns, t.args) : reads(t)
     # An arm or a body, on its own copy of what was assigned before it.
@@ -4821,25 +4828,34 @@ function _kr_own_expr!(found::_OwnReads, reached::_OwnReached, x::Expr)
         end
         union!(reached.some, setdiff(inner.some, own))
         union!(reached.every, setdiff(inner.every, own))
+    elseif head === :try                        # each part on its own copy, since any of them may stop half way
+        arms = map(_named_parts(x)) do (part, names)
+            inner = copy(reached)
+            foreach(n -> _reach!(inner, n), names)
+            _kr_own_reads!(found, inner, part)
+            union!(reached.some, setdiff(inner.some, names))
+            setdiff(inner.every, names)
+        end
+        length(arms) == 2 && union!(reached.every, intersect(arms...))
     elseif head === :kr_map                     # its arguments are names; the cell and its results are none
         reads(args[2])
     elseif head === :(=)
-        reads(args[2])
+        part(2)
         assigns(args[1])
     elseif haskey(_kr_updates, head)            # `a += b` reads `a`
         reads(args[1])
-        reads(args[2])
+        part(2)
         assigns(args[1])
     elseif head === :kr_call
-        reads(args[2])
+        part(2)
         foreach(assigns, args[1])
     elseif head in (:if, :elseif)
-        reads(args[1])
+        part(1)
         arms = [apart(arm) for arm in args[2:end]]
         foreach(arm -> union!(reached.some, arm.some), arms)
         length(arms) == 2 && union!(reached.every, intersect(arms[1].every, arms[2].every))
     elseif head === :while
-        reads(args[1])
+        part(1)
         union!(reached.some, apart(args[2]).some)
     elseif head === :kr_while                   # the test runs before each check of the flag
         reads(args[1])
@@ -4849,21 +4865,20 @@ function _kr_own_expr!(found::_OwnReads, reached::_OwnReached, x::Expr)
         inner = copy(reached)
         for h in (Meta.isexpr(args[1], :block) ? args[1].args : (args[1],))
             Meta.isexpr(h, :(=), 2) || continue
-            _kr_own_reads!(found, inner, h.args[2])
+            _kr_own_reads!(found, _inside_value(inner), h.args[2])
             h.args[1] isa Symbol ? _reach!(inner, h.args[1]) : _kr_own_reads!(found, inner, h.args[1])
         end
         _kr_own_reads!(found, inner, args[2])
         union!(reached.some, reached.within ? setdiff(inner.some, last(last(_named_parts(x)))) : inner.some)
     elseif head === :call || (head === :. && length(args) == 2 && !(args[2] isa QuoteNode))
         # The function's name is no value that the method reads; `r.f(x)` reads `r`.
-        args[1] isa Symbol || reads(args[1])
-        foreach(reads, args[2:end])
+        foreach(i -> i == 1 && args[1] isa Symbol || part(i), eachindex(args))
     elseif head === :.                          # `a.b` reads `a`
         reads(args[1])
     elseif head === :kw                         # `f(; a=b)` reads `b`
         reads(args[2])
     else
-        foreach(reads, args)
+        foreach(part, eachindex(args))
     end
     nothing
 end

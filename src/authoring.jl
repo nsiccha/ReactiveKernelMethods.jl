@@ -266,10 +266,10 @@ end
 # equations. Keep the names of those functions and modules available there.
 function _src_globals!(used, x)
     x isa Expr && !_src_splice(x) || return
-    # A port must not take the name of an anonymous function's argument, nor of
-    # a generator's variable, nor one that a `let`, a loop or a function binds.
+    # A port must not take a name that a part of `x` binds: an anonymous function
+    # or a generator, with what it declares, a `let`, a loop or a function.
     x.head === :-> && union!(used, _arrow_names(x))
-    x.head === :generator && union!(used, _generator_names(x))
+    x.head === :generator && _walk_generator((part, names) -> (union!(used, names); part), x)
     _binds_names(x) && foreach(part -> union!(used, last(part)), _named_parts(x))
     if x.head === :call || (x.head === :. && Meta.isexpr(last(x.args), :tuple))
         f = first(x.args)

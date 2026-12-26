@@ -3396,6 +3396,20 @@ end
     named!() = begin
         a = named(x)
     end
+    # So is the variable of a loop in an expression that no `let` is around, and the name of a `try`.
+    passed(u) = begin
+        b = zero(u)
+        b = u + n + (begin; for n in 1:2; sin(n); end; u end)
+        b += abs(begin; for n in 1:2; sin(n); end; u end) + (try; local n = 1.0; n catch; 2.0 end) + n
+        return b
+    end
+    passed!() = begin
+        a = passed(x)
+    end
+    # What the term of a generator declares, beside a field of the same name.
+    beside_field!() = begin
+        a = x + sum((local n = 2u; n + other.n) for u in (x, 2x))
+    end
     # The block behind `catch` reads the name there.
     caught!() = begin
         a = x + (try sqrt(-n) catch n; n.val end)
@@ -14592,7 +14606,7 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
             (:here!, 8.5), (:unknown!, 13.5), (:used!, 13.5), (:given!, 22.5), (:bound!, 9.0), (:beside!, 10.5), (:made_before!, 7.5),
             (:counted!, 16.5), (:over!, 9.5), (:given_one!, 8.5), (:given_two!, 4.5), (:looped!, 6.0), (:defined!, 24.75), (:taken!, 78.5),
             (:rest!, 25.5), (:armed!, 13.5), (:mapped!, 12.5), (:summed!, 12.5),
-            (:named!, 21.0), (:caught!, -0.5))
+            (:named!, 21.0), (:passed!, 9.5), (:beside_field!, 32.5), (:caught!, -0.5))
         state = update === :given! ? S.let_equation : S.let_names
         s = compile_state_transition(state, update, let_inputs; outputs=(:a,), bindings=(; scale=u -> 3u))
         @test only(values(run!(s))) == expected

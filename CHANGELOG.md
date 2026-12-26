@@ -3907,7 +3907,8 @@ a = x + (let n = 2x; n + 1 end)
     the term of a generator; the parameter of a type, as the `T` of
     `f(v::T) where T`; and the name behind a `catch`.
   - A method without `!` counts none of these names among its own, so the state's
-    `n` can be read beside them.
+    `n` can be read beside them, as in `x + n + (begin; for n in 1:2; f(n); end; x end)`.
+    The variable of a loop among its statements is the method's own.
   - A range, the default of an argument and a value in the head of a `let` are
     read before the name is bound, so they still have the state's: `1:n` in
     `for n in 1:n`, and `x` in `f(u; x=x)`.
