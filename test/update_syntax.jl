@@ -3594,6 +3594,16 @@ end
             a += i
         end
     end
+    # A condition on the size of what the round reads.
+    asked!() = begin
+        for c in eachcol(X)
+            if length(c) > 2
+                a += c[3]
+            else
+                a += c[1]
+            end
+        end
+    end
     # The author's name may be assigned in a round, and the next round has its own number.
     reassigned!() = begin
         for k in eachindex(x)
@@ -9583,7 +9593,7 @@ end))
         # Loops of a state with inputs named `count` and `index`.
         ("round_$name" => (owned(S.round_names, Symbol(name, :!), rounds, (:a,)), (expected,), 0) for (name, expected) in
             (("entries", 14.0), ("columns", 5.0), ("numbered", 14.0), ("plain", 6.0), ("parts", 12.0),
-                ("reassigned", 12.0), ("left", 3.0)))...,
+                ("asked", 3.0), ("reassigned", 12.0), ("left", 3.0)))...,
         # `&=` on a field and on an entry, `.&=` and `.|=` on a whole array.
         "narrowed_field" => (owned(S.nests, :narrowed_field!, nested, (:a,)), (0.0,), 0),
         "narrowed_entries" => (owned(S.narrowed, :entries!, flagged, (:flags,)), ([true, false, false],), 0),
@@ -11697,6 +11707,8 @@ end))
             startswith(name, "own_names_") || startswith(name, "own_draws_") || continue
         @test check_program(s) === s
     end
+    # A condition on the size of what a round reads is the run's to decide, so the method takes a matrix of another size.
+    @test values(run!(first(Dict(cases)["round_asked"]); X=[1.0 2.0 3.0; 3.0 4.0 5.0; 5.0 6.0 7.0])) == (18.0,)
     # A round counts with the author's name where that is the number of the round, and nothing copies it.
     @testset "round_$update counts with `$name`" for (update, name) in (("entries", "k"), ("columns", "j"), ("numbered", "i"))
         s = first(Dict(cases)["round_$update"])
