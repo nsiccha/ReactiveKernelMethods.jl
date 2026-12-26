@@ -223,6 +223,7 @@ end
 # copy where the line calls a function of `bindings`, and a draw, a choice of the build and a method's value always.
 @traceable width!(ends) = ends[2] - ends[1]
 @traceable lent(v) = v
+@traceable applied(f, v) = f(v)
 @kernel into_its_own(x, y, t, A, rng, w, order) = begin
     doubled_x() = begin
         return 2 .* x
@@ -425,6 +426,26 @@ end
     by_fields!() = begin
         y = sort!(collect(values)[1])
     end
+    # The parser puts the keywords after a `;` in front of the other arguments.
+    by_a_fold!() = begin
+        t = foldl((a, b) -> a + maximum(sort!(lent(b))), (x, y); init=0.0)
+    end
+    by_its_start!() = begin
+        y = sort!(reduce((a, b) -> b, (x, y); init=nothing))
+    end
+    by_two_functions!() = begin
+        y = sort!(mapreduce(v -> v, (a, b) -> b, (x, y); init=nothing))
+    end
+    by_a_function!() = begin
+        y = sort!((v -> v)(x))
+    end
+    by_dots!() = begin
+        y = sort!(max((x, y)...))
+    end
+    # `bindings` has a function of this name of Julia's.
+    by_a_bound_name!() = begin
+        y = sort!(diff(x))
+    end
     # The build decides this one, and the method takes no `x` with four entries.
     for_four!() = begin
         y = length(x) == 4 && t > 0 ? sort!(lent(x)) : 2 .* x
@@ -436,6 +457,27 @@ end
     # A sum of two arrays is new, and so is what this function returns for each.
     new_entries!() = begin
         t = sum(sort!(sum((x, 2 .* x)))) + sort!(map(v -> 2 .* v, (x, x))[1])[1]
+    end
+    # Nothing is known of the type of what `s` is after the loop, and of what `applied` gives its function. `.+` makes a new
+    # array of it.
+    grown(v) = begin
+        s = v
+        for i in 1:2
+            s = 2 .* s
+        end
+        return s
+    end
+    after_a_loop!() = begin
+        y = sort!(grown(x) .+ 1)
+    end
+    of_no_type!() = begin
+        t = applied(v -> sum(sort!(v .+ 1)), x)
+    end
+    folded!() = begin
+        t = foldl((a, b) -> a + maximum(sort!(copy(b))), (x, 2 .* x); init=0.0)
+    end
+    joined!() = begin
+        y = sort!(+((x, 2 .* x)...))
     end
 end
 # `parts[place.at]` is a field of `parts` where the build knows the name `place.at`, one entry where it is a whole number,
@@ -5854,6 +5896,7 @@ end
             ("(x, w)[1]", ["x"]), ("[x, w][2]", ["w"]), ("(; a=x, b=w).b", ["w"]), ("convert(Vector{Float64}, x)", ["x"]),
             ("float(x)", ["x"]), ("real(x)", ["x"]), ("conj(x)", ["x"]), ("values(x)", ["x"]), ("something(w, x)", ["w", "x"]),
             ("coalesce(w, x)", ["w", "x"]), ("max(x, w)", ["x", "w"]), ("first((x, w))", ["x", "w"]), ("last(w)", ["w"]),
+            ("repeat(x)", ["x"]),
             ("getindex(w, 1)", ["w"]), ("get(w, 1, x)", ["w", "x"]), ("promote(w, x)[2]", ["x"]), ("reim(x)[1]", ["x"]),
             ("minmax(x, w)[1]", ["x", "w"]), ("x |> identity", ["x"]),
             ("dropdims(A; dims=1)", ["A"]), ("Base.float(x)", ["x"]), ("permutedims(x)", ["x"]))
@@ -5893,7 +5936,10 @@ end
             (:in_an_if!, "lent(x)", "`x`", "`x` itself"), (:behind_an_and!, "lent(x)", "`x`", "`x` itself"),
             (:by_its_count!, "counted(x)", "`x`", "`x` itself"), (:by_a_count!, "picked(x, length(x))", "`x`", "`x` itself"),
             (:by_a_sum!, "sum((x,))", "`x`", "`x` itself"), (:by_fill!, "fill(x, 2)[1]", "`x`", "`x` itself"),
+            (:by_a_function!, "(v -> v)(x)", "`x`", "`x` itself"),
             ((n, p, "`x` or `y`", "one of them itself") for (n, p) in ((:by_a_list!, "collect((x, y))[1]"),
+                (:by_a_fold!, "lent(b)"), (:by_its_start!, "reduce((a, b) -> b, (x, y); init=nothing)"),
+                (:by_two_functions!, "mapreduce(v -> v, (a, b) -> b, (x, y); init=nothing)"), (:by_dots!, "max((x, y)...)"),
                 (:by_reverse!, "reverse((x, y))[1]"), (:by_a_map!, "map(v -> v, (x, y))[1]"),
                 (:by_a_dot!, "lent.((x, y))[1]"), (:by_reduce!, "reduce((a, b) -> b, (x, y))")))...)
         state, update, inputs = handed(name)
@@ -5909,6 +5955,14 @@ end
     @testset "refused with `values`: $name" for name in (:by_name!, :by_fields!)
         @test_throws "`$name` writes into `values" compile_state_transition(handed(name)...; outputs=(:y,), fixed...)
     end
+    @test_throws "where `diff(x)` can be `x` itself" compile_state_transition(handed(:by_a_bound_name!)...; outputs=(:y,),
+        bindings=(; diff=v -> v), hints=(; diff=x), fixed...)
+    @testset "built where the value is new: $name" for (name, want, value) in ((:after_a_loop!, :y, 4 .* sort(x) .+ 1),
+            (:of_no_type!, :t, sum(x) + 3), (:folded!, :t, 3 * maximum(x)), (:joined!, :y, 3 .* sort(x)))
+        s = compile_state_transition(handed(name)...; outputs=(want, :x), fixed...)
+        @test isapprox_values(values(run!(s)), (value, x))
+        @test isapprox_values(values(transition!(prepare_julia(s))), (value, x))
+    end
     s = compile_state_transition(handed(:new_ones!)...; outputs=(:t, :x), fixed...)
     @test isapprox_values(values(run!(s)), (15.0, x))
     @test isapprox_values(values(transition!(prepare_julia(s))), (15.0, x))
@@ -5922,6 +5976,9 @@ end
         refusal("`go!`", "y = lmul!(2.0, Bidiagonal(x, w, :U))", "Bidiagonal(x, w, :U)", ["x", "w"])
     @test in_update(:(if sum(sort!(float(x))) > 0; t = 1.0; end)) ==
         refusal("`go!`", "sum(sort!(float(x))) > 0", "float(x)", ["x"])
+    # The write is made, also where the line reads the other entry.
+    @test in_update(:(t = (sum(sort!(float(x))), 1.0)[2])) ==
+        refusal("`go!`", "t = (sum(sort!(float(x))), 1.0)[2]", "float(x)", ["x"])
     # The part to copy is named, also beside another one that Julia can hand on.
     @test in_update(:(y = lmul!(maximum(x), float(x)))) == refusal("`go!`", "y = lmul!(maximum(x), float(x))", "float(x)", ["x"])
     # A field is one also where Base has a function of its name.

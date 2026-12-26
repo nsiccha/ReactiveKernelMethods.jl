@@ -2839,7 +2839,7 @@ function _kr_routine(def, line, caller; free=false, changes=true, methods=Set{Sy
             for (n,block) in defaults)...)),QuoteNode(unpacked),QuoteNode(read_first),nothing,QuoteNode(own_arguments),
         QuoteNode(written),
         isempty(values) ? nothing : _kr_call(:_ReturnedValues,caller,QuoteNode(values),QuoteNode(Pair{Symbol,Any}[
-            n => _value_in!(_TextValues(caller,_ -> true,_choices(x)),x) for (n,x) in stated])))
+            n => _as_followed(_value_in!(_TextValues(caller,_ -> true,_choices(x)),x)) for (n,x) in stated])))
 end
 
 # The argument that the body's first statement stores, as in `z.momentum = momentum`,

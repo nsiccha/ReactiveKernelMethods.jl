@@ -24,7 +24,8 @@
 # assigned, so the value of `b` after `b = vec(x)` is `vec(x)`. Three forms stand for what no expression says:
 #   Expr(:kr_of, parts...)    a value of which nothing is known but the parts that it can hold
 #   Expr(:kr_new, T)          a value of the type `T` that holds nothing of the text
-#   Expr(:kr_gives, v)        a function that the text writes out, which returns `v` where it is called
+#   Expr(:kr_gives, v)        a function that the text writes out, which returns `v` where it is called. While the text is
+#                             read, the function itself follows (`_WrittenFunction`)
 # and one stands for a condition that the run answers, and not the build (`_by_build`):
 #   Expr(:kr_run, c)
 struct _TextValues
@@ -36,12 +37,19 @@ struct _TextValues
     taken::Vector{Pair{Symbol,Any}}  # every value that a name was given
     visit::Any                   # is told each call and each read of an entry or a field, with its value
     decided::Union{Nothing,Vector{Any}}  # the choices that the build can decide, or nothing in the statements of a method
+    reading::Vector{Any}         # the functions of the text whose call is being read
 end
-_TextValues(caller, owns, decided, names=Dict{Symbol,Any}(), visit=(x, value) -> nothing) =
-    _TextValues(caller, owns, names, Any[], Any[], Pair{Symbol,Any}[], visit, decided)
+_TextValues(caller, owns, decided, names=Dict{Symbol,Any}(), visit=(x, value) -> nothing, reading=Any[]) =
+    _TextValues(caller, owns, names, Any[], Any[], Pair{Symbol,Any}[], visit, decided, reading)
 # The same reading in `x`, which stands for a value in a statement, or for its condition.
 _as_value(t::_TextValues, x, condition=false) = isnothing(t.decided) ?
-    _TextValues(t.caller, t.owns, t.names, t.returned, t.path, t.taken, t.visit, _choices(x, condition)) : t
+    _TextValues(t.caller, t.owns, t.names, t.returned, t.path, t.taken, t.visit, _choices(x, condition), t.reading) : t
+# The function `arguments -> body` of a text. It is read at each call of it, with the arguments of the call, and with the
+# names of the text `around` it as they are there.
+struct _WrittenFunction
+    text::Expr
+    around::_TextValues
+end
 
 # The build decides the branch of a statement of a method, and `c ? a : b` with both arms in a right side, where it looks at
 # three such places (`_kr_find_choice`). It keeps the sizes that it decided by. All else is run as it stands: an `if` without
@@ -104,6 +112,10 @@ function _value_in!(t::_TextValues, x)
     elseif head === :local
         foreach(a -> Meta.isexpr(a, :(=)) && value(a), args)
         return nothing
+    elseif head === :(=) && !isnothing(_named_function(x))
+        name, text = _named_function(x)
+        _takes_value!(t, name, right(text))
+        return nothing
     elseif head in (:(=), :.=) || haskey(_kr_updates, head)
         given, target = right(last(args)), first(args)
         # `mine(x)[1] = b` writes into what the call returns, and so does `mine(x) .= b`.
@@ -157,7 +169,13 @@ function _value_in!(t::_TextValues, x)
             name === :invokelatest && length(args) > 1 ? args[2:end] : args
         return _value_of_call!(t, x, first(called), called[2:end])
     elseif head === :->
-        return _value_of_function(t, x, Any[])
+        return Expr(:kr_gives, _value_of_function(t, x, nothing), _WrittenFunction(x, t))
+    elseif head === :function
+        name, text = something(_named_function(x), (nothing, x))
+        text === x && return x
+        found = value(text)
+        isnothing(name) || _takes_value!(t, name, found)
+        return found
     elseif head in (:generator, :flatten, :filter)
         return _value_of_generator(t, x)
     elseif head === :tuple
@@ -185,56 +203,137 @@ function _value_in!(t::_TextValues, x)
     head in (:ref, :.) && t.visit(x, found)
     found
 end
-# The value of `x`, the call of `f` with the arguments `args`. A function among them that the text writes out is called by a
-# function of Julia's own on the entries of the others, as in `sum(c -> f(c), eachcol(A))`, and by any other on what it likes.
-function _value_of_call!(t::_TextValues, x, f, args)
-    isfunction(a) = Meta.isexpr(a, :->)
-    given = Any[isfunction(a) ? nothing : _value_in!(t, a) for a in args]
-    others = Any[v for (a, v) in zip(args, given) if !isfunction(a) && !Meta.isexpr(a, (:kw, :parameters))]
-    name = _julias_name(f, t.caller)
-    # A function that is given by its name in front of the values has none.
-    named = count(a -> !isfunction(a), args[1:min(end, name in _MAP_REDUCING ? 2 : name in _REDUCING ? 1 : 0)])
-    entries = Any[_entry_of(v) for v in others[named+1:end]]
-    start = Any[last(v.args) for v in given if Meta.isexpr(v, :kw) && first(v.args) === :init]
-    for (i, a) in enumerate(args)
-        isfunction(a) || continue
-        takes = isnothing(name) ? Expr(:kr_of, others...) : name in _ENTRYWISE && i == 1 ? entries :
-            # The second function of `mapreduce(f, op, x)` is given what the first returns.
-            i == 2 && name in _MAP_REDUCING ? _one_of(Any[Meta.isexpr(first(given), :kr_gives) ? only(first(given).args) :
-                Expr(:call, first(args), entries...); start]) :
-            isempty(entries) ? Expr(:kr_of) : _one_of(Any[entries; start])
-        given[i] = Expr(:kr_gives, _value_of_function(t, a, takes))
+# The function that `x` writes out as `name(arguments) = body` or with `function`, as its name, or nothing, and
+# `arguments -> body`. Nothing where `x` is no such definition.
+function _named_function(x)
+    Meta.isexpr(x, (:(=), :function), 2) || return nothing
+    header = first(x.args)
+    while Meta.isexpr(header, (:where, :(::)))
+        header = first(header.args)
     end
-    # A name of the text's own that is called holds a function, and nothing else is known of it.
-    held = f isa Symbol && get(t.names, f, f) !== f
-    found = held ? Expr(:kr_of, given...) : Expr(:call, f, given...)
+    Meta.isexpr(header, :call) && first(header.args) isa Symbol &&
+        return first(header.args), Expr(:->, Expr(:tuple, header.args[2:end]...), last(x.args))
+    x.head === :function && Meta.isexpr(header, :tuple) ? (nothing, Expr(:->, header, last(x.args))) : nothing
+end
+_is_written(v) = Meta.isexpr(v, :kr_gives) || (Meta.isexpr(v, :if, 3) && _is_written(v.args[2]) && _is_written(v.args[3]))
+_is_keyword(a) = Meta.isexpr(a, (:kw, :parameters))
+# The value that the keyword `name` has among the arguments `given`, as the only entry of a list, or none.
+_keyword(given, name) = Any[last(a.args) for g in given for a in (Meta.isexpr(g, :parameters) ? g.args : (g,))
+    if Meta.isexpr(a, :kw) && first(a.args) === name]
+# Each of the arguments `given`, with an entry of `a` for `a...`.
+_each_given(given) = Any[Meta.isexpr(a, :...) ? Expr(:ref, only(a.args), _SOME_INDEX) : a for a in given]
+_any_of(values) = isempty(values) ? Expr(:kr_of) : _one_of(values)
+
+# The value of `x`, the call of `f` with the arguments `args`.
+function _value_of_call!(t::_TextValues, x, f, args)
+    own(n) = n isa Symbol && get(t.names, n, n) !== n
+    is_name(f) = !(f isa Expr) || _is_dotted_name(f) || f.head in (:curly, :$)
+    called = own(f) || own(_kr_root(f)) || !is_name(f) ? _value_in!(t, f) : f
+    # A function that stands in the call of another is read with what that one gives it, and not by itself.
+    given = Any[is_name(called) && Meta.isexpr(a, :->) ? Expr(:kr_gives, nothing, _WrittenFunction(a, t)) : _value_in!(t, a)
+        for a in args]
+    # `f((a, b)...)` is `f(a, b)`.
+    written(a) = Meta.isexpr(a, :...) && Meta.isexpr(only(a.args), :tuple) &&
+        !any(b -> Meta.isexpr(b, (:parameters, :...)), only(a.args).args)
+    given = Any[b for a in given for b in (written(a) ? only(a.args).args : (a,))]
+    returned(f) = Meta.isexpr(f, :kr_gives, 2) ? _value_of_written(last(f.args), given) :
+        Meta.isexpr(f, :if, 3) ? Expr(:if, first(f.args), returned(f.args[2]), returned(f.args[3])) :
+        is_name(f) ? Expr(:call, f, _with_functions(t, f, given)...) :
+        # Nothing is known of the function but what it can hold.
+        Expr(:kr_of, f, _each_given(given)...)
+    found = returned(called)
     t.visit(x, found)
     found
 end
+function _value_of_written(f::_WrittenFunction, given)
+    reading = f.around.reading
+    # Where a function calls itself, it is read once more, for arguments of which nothing is known.
+    around = count(x -> x === f.text, reading)
+    closed = around > 0 || length(reading) > 8
+    push!(reading, f.text)
+    found = around > 1 ? nothing : _value_of_function(f.around, f.text, closed ? nothing : given)
+    pop!(reading)
+    closed ? Expr(:kr_of, found, (given isa Vector ? _each_given(given) : Any[given])...) : found
+end
+# The arguments `given` of a call of `f`, with the value of each function among them that the text writes out. A function of
+# Julia's own calls it on the entries of the others, as in `sum(c -> f(c), eachcol(A))`, and any other on what it likes.
+function _with_functions(t::_TextValues, f, given)
+    name, places = _julias_name(f, t.caller), findall(!_is_keyword, given)
+    # `reduce(op, x)` and `mapreduce(f, op, x)` have functions in front, which can be names.
+    front = name in _MAP_REDUCING ? 2 : name in _REDUCING ? 1 : 0
+    values = Any[given[i] for (k, i) in enumerate(places) if k > front && !_is_written(given[i])]
+    entries, start = Any[_entry_of(v) for v in values], _keyword(given, :init)
+    others = Expr(:kr_of, _each_given(Any[given[i] for i in places if !_is_written(given[i])])...)
+    read(v, takes) = Meta.isexpr(v, :if) ? Expr(:if, first(v.args), read(v.args[2], takes), read(v.args[3], takes)) :
+        Expr(:kr_gives, _value_of_written(last(v.args), takes))
+    returned(v) = Meta.isexpr(v, :if) ? Expr(:if, first(v.args), returned(v.args[2]), returned(v.args[3])) : first(v.args)
+    # Such a function can be given again what it returned.
+    again(v, takes) = read(v, _one_of(Any[takes, returned(read(v, takes))]))
+    given = copy(given)
+    for (k, i) in enumerate(places)
+        v = given[i]
+        _is_written(v) || continue
+        given[i] = isnothing(name) ? read(v, others) :
+            k == 1 && name in (_ENTRYWISE..., _MAP_REDUCING...) ?
+                read(v, any(a -> Meta.isexpr(a, :...), values) ? _any_of(entries) : entries) :
+            k == 2 && name in _MAP_REDUCING ? (one = given[first(places)];
+                again(v, _any_of(Any[_is_written(one) ? returned(one) : Expr(:call, one, entries...); start]))) :
+            again(v, _any_of(Any[entries; start]))
+    end
+    keyword(a) = Meta.isexpr(a, :parameters) ? Expr(:parameters, Any[keyword(b) for b in a.args]...) :
+        Meta.isexpr(a, :kw) && _is_written(last(a.args)) ?
+            Expr(:kw, first(a.args), read(last(a.args), isnothing(name) ? others : _any_of(entries))) : a
+    Any[_is_keyword(a) ? keyword(a) : a for a in given]
+end
 const _ENTRYWISE = (:foreach, :map, :broadcast, :sum, :prod, :maximum, :minimum, :extrema, :any, :all, :count, :filter)
 # One entry of what `range` runs over: a number for `1:n` and `eachindex(x)`. Nothing is known of which one it is.
-_entry_of(range) = Meta.isexpr(range, :call) && _called_name(first(range.args)) in (:(:), :eachindex, :axes) ? _SOME_INDEX :
+_entry_of(range) = Meta.isexpr(range, :...) ? _entry_of(only(_each_given((range,)))) :
+    Meta.isexpr(range, :call) && _called_name(first(range.args)) in (:(:), :eachindex, :axes) ? _SOME_INDEX :
     Expr(:ref, range, _SOME_INDEX)
 const _SOME_INDEX = Expr(:kr_new, Int)
-# What a function that the text writes out can return, where `given` has what its parameters stand for, one by one, or one
-# value for each of them. With nothing given they stand for themselves.
+_keyword_parameters(header) = header isa Expr ?
+    Any[p for ps in header.args if Meta.isexpr(ps, :parameters) for p in ps.args] : Any[]
+# What the function `x`, `arguments -> body`, can return. `given` has the arguments of a call, or one value that each of them
+# can be, or nothing where no call is known.
 function _value_of_function(t::_TextValues, x, given)
     header, body = x.args
-    inner = _TextValues(t.caller, n -> true, Any[], copy(t.names), t.visit)
-    parameters = Meta.isexpr(header, (:tuple, :block)) ? header.args : Any[header]
-    for (i, p) in enumerate(filter(p -> !(p isa LineNumberNode), parameters))
-        one = given isa Vector ? get(given, i, nothing) : given
-        Meta.isexpr(p, :tuple) && !isnothing(one) && (_takes_value!(inner, p, one); continue)
-        for n in _kr_own_names(p)
-            inner.names[n] = isnothing(one) ? n : one
+    # The parser reads `(v; by=w) -> body` as a block.
+    if Meta.isexpr(header, :block)
+        one, keywords... = filter(a -> !(a isa LineNumberNode), header.args)
+        header = Expr(:tuple, Expr(:parameters, keywords...), one)
+    end
+    inner = _TextValues(t.caller, n -> true, Any[], copy(t.names), t.visit, t.reading)
+    in_turn = given isa Vector && !any(a -> Meta.isexpr(a, :...), given)
+    places = in_turn ? filter(!_is_keyword, given) : Any[]
+    any_one = isnothing(given) || in_turn ? Expr(:kr_of) : given isa Vector ? Expr(:kr_of, _each_given(given)...) : given
+    function takes!(p, value)
+        Meta.isexpr(p, (:(=), :kw), 2) || return _takes_value!(inner, p, something(value, any_one))
+        value = isnothing(value) ? _value_in!(inner, last(p.args)) : value      # its default
+        takes!(first(p.args), in_turn ? value : _one_of(Any[any_one, value]))
+    end
+    k = 0
+    for p in (Meta.isexpr(header, :tuple) ? header.args : Any[header])
+        if Meta.isexpr(p, :...)
+            _takes_value!(inner, only(p.args), in_turn ? Expr(:tuple, places[k+1:end]...) : Expr(:kr_of, any_one))
+        elseif !Meta.isexpr(p, :parameters)
+            takes!(p, get(places, k += 1, nothing))
         end
     end
-    Expr(:kr_of, _value_in!(inner, body), inner.returned...)
+    # The parser puts the keywords in front, and their defaults can name the other arguments.
+    given_there = in_turn ? filter(_is_keyword, given) : Any[]
+    for p in _keyword_parameters(header)
+        name = Meta.isexpr(p, (:(=), :kw)) ? first(p.args) : p
+        name = Meta.isexpr(name, :(::)) ? first(name.args) : name
+        Meta.isexpr(p, :...) ? _takes_value!(inner, only(p.args), Expr(:kr_of, any_one, given_there...)) :
+            takes!(p, get(_keyword(given_there, name), 1, nothing))
+    end
+    last_one = _value_in!(inner, body)
+    _one_of(Any[inner.returned; last_one])
 end
 function _value_of_generator(t::_TextValues, x)
     term, ranges... = x.args
     x.head === :flatten && return _value_in!(t, term)
-    inner = _TextValues(t.caller, n -> true, Any[], copy(t.names), t.visit)
+    inner = _TextValues(t.caller, n -> true, Any[], copy(t.names), t.visit, t.reading)
     for range in ranges, r in (Meta.isexpr(range, (:filter, :block)) ? Iterators.reverse(range.args) : (range,))
         Meta.isexpr(r, :(=)) && _takes_entry!(inner, r.args[1], _value_in!(inner, r.args[2]))
     end
@@ -268,7 +367,10 @@ function _takes_value!(t::_TextValues, target, value)
         end
         whole = Meta.isexpr(value, :tuple) && length(value.args) == length(target.args) &&
             !any(a -> Meta.isexpr(a, (:parameters, :...)), value.args)
-        foreach((i, a) -> _takes_value!(t, a, whole ? value.args[i] : Expr(:ref, value, i)), eachindex(target.args), target.args)
+        foreach(eachindex(target.args), target.args) do i, a
+            Meta.isexpr(a, :...) ? _takes_value!(t, only(a.args), Expr(:kr_of, value)) :       # `a, rest... = value`
+                _takes_value!(t, a, whole ? value.args[i] : Expr(:ref, value, i))
+        end
     elseif Meta.isexpr(target, (:ref, :.))
         # A value inside one that has a name of the text's own. A part of an argument is the caller's, and stays what it is.
         name = _kr_root(target)
@@ -322,12 +424,16 @@ end
 # A value in few words: a text that uses each name twice would double its value in every line.
 function _shortened(value, caller)
     _is_short(value) && return value
+    Meta.isexpr(value, :kr_gives, 2) && return Expr(:kr_gives, _shortened(first(value.args), caller), last(value.args))
     parts = _held_parts(value, caller)
     short = Expr(:kr_of, parts...)
     _is_short(short) ? short : Expr(:kr_of, _held_names(value, caller)...)
 end
 _is_short(x, most=60) = _words(x, 0, most) <= most
 _words(x, n, most) = n > most ? n : x isa Expr ? foldl((m, a) -> _words(a, m, most), x.args; init=n + 1) : n + 1
+# The value `x` for the build, without the texts of its functions.
+_as_followed(x) = !(x isa Expr) ? x : Meta.isexpr(x, :kr_gives) ? Expr(:kr_gives, _as_followed(first(x.args))) :
+    x.head in (:quote, :inert) ? x : Expr(x.head, Any[_as_followed(a) for a in x.args]...)
 # `value` where `c` holds, or with `holds` false where it does not, and no value elsewhere.
 _where(c, holds, value) = (none = Expr(:kr_new, Union{}); Expr(:if, c, holds ? value : none, holds ? none : value))
 
@@ -343,7 +449,8 @@ function _parts_of(x::Expr, caller)
     place = _viewed_place(x)
     isnothing(place) || return Any[args[place]]
     head in (:if, :elseif) && return args[2:end]
-    head in (:tuple, :vect, :parameters, :kr_of, :kr_gives) && return args
+    head in (:tuple, :vect, :parameters, :kr_of) && return args
+    head === :kr_gives && return args[1:1]
     head in (:kw, :(=), :..., :block) && return args[end:end]
     head in (:generator, :comprehension, :flatten, :ref) && return args[1:1]
     head === :typed_comprehension && return args[2:2]
@@ -357,22 +464,48 @@ const _HOLDS_ALL = (:tuple, :Ref, :Some, :Pair, :zip, :enumerate, :pairs, :fill)
 # Whether the value of `x`, a call of a function of Julia's own, can hold an entry of a tuple or of an array of arrays that it
 # is given, as `collect((v, w))`, or what a function returns that it calls, as `map(mine, (v, w))`. The build answers by the
 # types (`_entry_parts`). Most of Julia's functions can: some fifty of those that Base exports gave back an entry when each was
-# called with such arguments. So the ones are named that make a new value of the entries too.
-const _NEW_OF_ENTRIES = (:deepcopy, :similar, :zero, :one, :stack, :diff, :mean, :median, :var, :std)
+# called with such arguments. So the ones are named whose value is new, or holds no array, whatever they are given. That
+# also says it of a value whose type is not known, as after a loop. Each was held against Julia 1.10, 1.11 and 1.13.
+const _NEW_OF_ENTRIES = Set{Symbol}([:deepcopy, :similar, :zero, :one, :zeros, :ones, :trues, :falses, :stack, :diff,
+    :mean, :median, :var, :std, :cor, :cov, :quantile, :length, :size, :axes, :eachindex, :ndims, :firstindex, :lastindex,
+    :eltype, :typeof, :sortperm, :findfirst, :findlast, :findall, :searchsortedfirst, :searchsortedlast, :searchsorted,
+    :count, :any, :all, :+, :-, :*, :/, :\, :^, :÷, :%, :div, :rem, :mod, :mod1, :fld, :cld, :divrem, :fldmod, :muladd, :fma,
+    :|, :&, :xor, :⊻, :~, :!, :<<, :>>, :>>>, :<, :>, :<=, :>=, :≤, :≥, :(==), :(!=), :≠, :(===), :(!==), :≈, :in, :∈,
+    :∉, :isequal, :isapprox, :isless, :isnothing, :ismissing, :isnan, :isinf, :isfinite, :iszero, :isone, :isodd, :iseven,
+    :isempty, :issorted, :signbit, :abs, :abs2, :sign, :sqrt, :cbrt, :exp, :exp2, :exp10, :expm1, :log, :log2, :log10, :log1p,
+    :hypot, :sin, :cos, :tan, :asin, :acos, :atan, :sinh, :cosh, :tanh, :asinh, :acosh, :atanh, :sinpi, :cospi, :sincos, :floor,
+    :ceil, :round, :trunc, :imag, :angle, :dot, :norm, :normalize, :opnorm, :det, :logdet, :logabsdet, :tr, :rank, :cond, :inv, :pinv,
+    :kron, :cross, :diag, :diagm, :triu, :tril, :cholesky, :lu, :qr, :svd, :svdvals, :eigen, :eigvals])
+# Of one argument, `+D` is `D` itself for a diagonal matrix, and `==(x)` is a function that holds `x`.
+const _NEW_OF_TWO = (:+, :*, :<, :>, :<=, :>=, :≤, :≥, :(==), :(!=), :≠, :≈, :in, :∈, :∉, :isequal, :isapprox)
+function _is_new(name, given)
+    given = filter(!_is_keyword, given)
+    name in _NEW_OF_ENTRIES && !(name in _NEW_OF_TWO && (length(given) == 1 || any(a -> Meta.isexpr(a, :...), given)))
+end
 function _can_hold_entries(x, caller)
     Meta.isexpr(x, (:comprehension, :typed_comprehension)) && return true
     dotted = Meta.isexpr(x, :., 2) && Meta.isexpr(last(x.args), :tuple)
     dotted || (Meta.isexpr(x, :call) && _makes_values(first(x.args), caller)) || return false
-    name, given = _called_name(first(x.args)), dotted ? last(x.args).args : x.args[2:end]
-    (name in _DRAW_FUNCTIONS || (!dotted && name in _NEW_OF_ENTRIES) || any(a -> Meta.isexpr(a, :...), given)) && return false
+    f, given = first(x.args), _given_in(x)
+    name = _called_name(f)
+    name isa Symbol && (name = _kr_undotted(name))
+    # These join the arrays that they are given.
+    joins = name in (:vcat, :hcat, :cat) && any(a -> Meta.isexpr(a, :...), given)
+    makes_new = _is_new(name, given) && (!dotted || _makes_values(f, caller))
+    (joins || makes_new || name in _DRAW_FUNCTIONS) && return false
     # A quantity is no array of arrays, and of the others Julia has no `copy`.
     any(a -> a isa Union{Symbol,Expr} && !(name === :copy && _is_dotted_name(a)), given)
 end
+# Whether `x` calls such a function by a name that `bindings` can have for another one: the build looks there first.
+_can_be_bound(x) = Meta.isexpr(x, :call) && first(x.args) isa Symbol && first(x.args) in _NEW_OF_ENTRIES &&
+    Base.isidentifier(first(x.args)) && any(a -> a isa Union{Symbol,Expr}, _given_in(x))
+# What the call `x` is given, also `f.(a, b)`.
+_given_in(x) = x.head === :. ? last(x.args).args : x.head === :call ? x.args[2:end] : x.args
 # The same where the text writes such a tuple or array out in the call, which needs no type.
 function _shows_entries(x, caller)
     _can_hold_entries(x, caller) || return false
     written(a) = a isa Expr && (a.head in (:tuple, :vect, :generator, :comprehension) || any(written, a.args))
-    any(written, x.head === :. ? last(x.args).args : x.head === :call ? x.args[2:end] : x.args)
+    any(written, _given_in(x))
 end
 # Whether the build has to ask what the value of the call `x` can hold. Julia's own functions and those of ReactiveKernels
 # are known: a value that they hand on is one of the parts above.
@@ -412,7 +545,7 @@ function _held_names!(names, x, caller, asked)
         x in names || push!(names, x)
     elseif x isa Expr
         parts = _is_asked(x, caller) ? asked(x) : _parts_of(x, caller)
-        isempty(parts) && _shows_entries(x, caller) && (parts = x.args)
+        isempty(parts) && _shows_entries(x, caller) && (parts = _given_in(x))
         foreach(a -> _held_names!(names, a, caller, asked), parts)
     end
     names
@@ -469,8 +602,10 @@ function _given_questions(updates, caller, counting, x, said, decided=_choices(x
     _value_in!(text, x)
     asked, parts = Any[], Any[]
     for (k, (call, its)) in enumerate(nodes)
-        (Meta.isexpr(call, (:call, :do)) && Meta.isexpr(its, :call) && _is_asked(its, caller)) ||
-            _can_hold_entries(its, caller) || continue
+        # The value of a function that the text writes out is what it returns, and no call.
+        asked_of = Meta.isexpr(call, (:call, :do)) &&
+            (Meta.isexpr(its, :call) ? _is_asked(its, caller) : !isempty(_held_names(its, caller)))
+        asked_of || _can_hold_entries(its, caller) || _can_be_bound(its) || continue
         # What is written can be one entry of the value, as in `sort!(pair(x)[1])`.
         part, value = call, its
         for (node, read) in nodes[k+1:end]
@@ -482,7 +617,7 @@ function _given_questions(updates, caller, counting, x, said, decided=_choices(x
         entry in _written_names(reads, caller, (entry,), counting) || continue
         push!(parts, part)
         reached = something(_where_reached(text, own, x, part, value))
-        push!(asked, Expr(:kr_given, QuoteNode(reached), QuoteNode(part), QuoteNode(said)))
+        push!(asked, Expr(:kr_given, QuoteNode(_as_followed(reached)), QuoteNode(part), QuoteNode(said)))
     end
     asked
 end
@@ -512,9 +647,9 @@ end
 # The value of `x`, which an update is told, if the build has to ask about a call that it can come from; or nothing.
 function _asked_value(x, caller)
     value = _value_in!(_TextValues(caller, n -> true, _choices(x)), x)
-    leads(a) = a isa Expr && (_is_asked(a, caller) || _shows_entries(a, caller) ? !isempty(_held_names(a, caller)) :
-        any(leads, _parts_of(a, caller)))
-    leads(value) ? value : nothing
+    leads(a) = a isa Expr && (_is_asked(a, caller) || _shows_entries(a, caller) || a.head === :kr_of ?
+        !isempty(_held_names(a, caller)) : any(leads, _parts_of(a, caller)))
+    leads(value) ? _as_followed(value) : nothing
 end
 
 # The values of an update, which the build puts in for its call.
@@ -531,7 +666,8 @@ function _returned_values(caller, formals, owns, body, arity)
     isempty(t.returned) && return Any[]
     each = Any[arity == 1 ? Any[v] : Meta.isexpr(v, :tuple, arity) ? v.args : Any[Expr(:ref, v, i) for i in 1:arity]
         for v in t.returned]
-    Any[foldr((a, b) -> a == b ? b : _shortened(Expr(:if, true, a, b), caller), Any[v[i] for v in each]) for i in 1:arity]
+    Any[_as_followed(foldr((a, b) -> a == b ? b : _shortened(Expr(:if, true, a, b), caller), Any[v[i] for v in each]))
+        for i in 1:arity]
 end
 
 # ---- What the names stand for ---------------------------------------------
@@ -632,15 +768,18 @@ function _followed_call(t::_HeldText, f, args)
     for a in args, b in (Meta.isexpr(a, :parameters) ? a.args : (a,))
         Meta.isexpr(b, :kw) ? push!(keywords, first(b.args) => _followed(t, last(b.args))) : push!(given, _followed(t, b))
     end
-    all_given() = Expr(:kr_of, given..., last.(keywords)...)
-    any(a -> Meta.isexpr(a, :...), given) && return all_given()
+    all_given() = Expr(:kr_of, _each_given(given)..., last.(keywords)...)
+    # Which argument of a function takes which entry of `a...` is not known.
+    open = any(a -> Meta.isexpr(a, :...), given)
+    returned(s, actual, @nospecialize(found), given=given, t=t) =
+        open ? all_given() : _followed_value(t, s, actual, found, given, keywords)
     s, name = t.scope, f isa Symbol ? f : nothing
     named = findfirst(a -> !Meta.isexpr(a, (:parameters, :kw)), args)
     if !isnothing(name) && haskey(t.names, name)
         # An argument that is called: the function that the call of the update gave.
         found = t.names[name]
         found = found isa GlobalRef ? getglobal(found.mod, found.name) : found isa QuoteNode ? found.value : nothing
-        return _followed_value(t, s, nothing, found, given, keywords)
+        return returned(s, nothing, found)
     elseif !isnothing(name) && !t.closed
         # The update of a state that this one holds, which is called on it.
         receiver = isempty(given) ? nothing : first(given)
@@ -648,21 +787,22 @@ function _followed_call(t::_HeldText, f, args)
             _kernel_member(s, args[named]) : _kernel_member(s, _kernel_receiver(receiver.of))
         if !isnothing(member) && isdefined(getfield(member.state, :methods), name)
             inner = _HeldText(member.scope, t.caller, t.names, receiver.said, t.active, false)
-            return _followed_value(inner, member.scope, nothing, getfield(getfield(member.state, :methods), name), given[2:end], keywords)
+            return returned(member.scope, nothing, getfield(getfield(member.state, :methods), name), given[2:end], inner)
         end
         isdefined(s.methods, name) && !haskey(s.arguments, name) &&
-            return _followed_value(t, s, nothing, getfield(s.methods, name), given, keywords)
+            return returned(s, nothing, getfield(s.methods, name))
         actual = _kernel_called(s, name)
-        isnothing(actual) || return _followed_value(t, s, actual, getfield(s.bindings, actual), given, keywords)
+        isnothing(actual) || return returned(s, actual, getfield(s.bindings, actual))
         name === :next && return all_given()
     end
     if _makes_values(f, t.caller)
-        name in _DRAW_FUNCTIONS && !isempty(given) && first(given) isa _HeldPlace && return Expr(:kr_new, _draw_type(given))
+        name in _DRAW_FUNCTIONS && !isempty(given) && first(given) isa _HeldPlace &&
+            return Expr(:kr_new, open ? Any : _draw_type(given))
         name isa Symbol && _kr_undotted(name) !== name &&
             return Expr(:., GlobalRef(t.caller, _kr_undotted(name)), Expr(:tuple, given...))
         return Expr(:call, _global(t.caller, f), given..., (Expr(:kw, k, v) for (k, v) in keywords)...)
     end
-    _followed_value(t, s, nothing, _function_named(f, t.caller), given, keywords)
+    returned(s, nothing, _function_named(f, t.caller))
 end
 # One number, `rand(rng, Bool)`, `rand(rng, 1:n)`, or an array with `rand(rng, n)`.
 function _draw_type(given)
@@ -876,8 +1016,11 @@ end
 # given and that its value can be.
 Base.@nospecializeinfer function _given_places!(places::Vector{Any}, ctx, @nospecialize(x), @nospecialize(can))
     again(@nospecialize(a)) = _given_places!(places, ctx, a, can)
-    Meta.isexpr(x, :kr_gives) && return again(only(x.args))
+    Meta.isexpr(x, :kr_gives) && return again(first(x.args))
     x isa Union{_HeldPlace,_HeldCall,Expr} && can(_held_type(ctx, x)) || return places
+    # Julia compares no array with a number.
+    Meta.isexpr(x, :call) && _called_name(first(x.args)) in _HANDS_ON_LARGEST &&
+        any(a -> _held_type(ctx, a) <: Number, x.args[2:end]) && return places
     if x isa _HeldPlace
         any(p -> p.said == x.said, places) || push!(places, x)
     elseif x isa _HeldCall
@@ -895,13 +1038,18 @@ end
 Base.@nospecializeinfer function _entry_parts(ctx, x::Expr, @nospecialize(can))
     dotted = Meta.isexpr(x, :., 2) && Meta.isexpr(last(x.args), :tuple)
     dotted || Meta.isexpr(x, :call) || return Any[]
-    f, all_given = first(x.args), dotted ? last(x.args).args : x.args[2:end]
-    given = Any[a for a in all_given if !Meta.isexpr(a, (:kw, :parameters))]
-    start = Any[last(a.args) for a in all_given if Meta.isexpr(a, :kw) && first(a.args) === :init]
+    f, all_given = first(x.args), _given_in(x)
+    given, start = filter(!_is_keyword, all_given), _keyword(all_given, :init)
     entries(values) = Any[Expr(:ref, a, _SOME_INDEX) for a in values]
+    if any(a -> Meta.isexpr(a, :...), given)
+        called(way) = dotted ? Expr(:., f, Expr(:tuple, way...)) : Expr(:call, f, way..., filter(_is_keyword, all_given)...)
+        return Any[called(way) for way in _ways_given(ctx, given)]
+    end
     dotted && return Any[_applied(f, entries(given))]
     name, n = _called_name(f), length(given)
-    name in _NEW_OF_ENTRIES && return Any[]
+    _is_new(name, given) && return Any[]
+    # Julia has `+D` and `*(A)` as `D` and `A` themselves, but for `+x` of an `Array`.
+    n == 1 && name in (:+, :*) && return name === :+ && _held_type(ctx, only(given)) <: Array ? Any[] : given
     # The way out that a refusal names, `copy(mine(x))`, is built whatever the type of `mine(x)`.
     known(a) = name !== :copy || _held_type(ctx, a) !== Any
     holding(values) = Any[a for a in values if Meta.isexpr(a, :kr_gives) || (_has_entry(ctx, a, can) && known(a))]
@@ -916,11 +1064,28 @@ Base.@nospecializeinfer function _entry_parts(ctx, x::Expr, @nospecialize(can))
     end
     Any[holding(name === :filter ? given[end:end] : given); start]
 end
+# The arguments `given` without the `...` of `f(a...)`: each entry of a tuple whose type is known, and otherwise once with one
+# entry of it and once with two.
+Base.@nospecializeinfer function _ways_given(ctx, given)
+    ways = Any[Any[]]
+    for a in given
+        if Meta.isexpr(a, :...)
+            v, T = only(a.args), _held_type(ctx, only(a.args))
+            known = T <: Union{Tuple,NamedTuple} && isconcretetype(T)
+            each = known ? Any[Any[Expr(:ref, v, i) for i in 1:fieldcount(T)]] :
+                Any[Any[Expr(:ref, v, _SOME_INDEX) for _ in 1:n] for n in 1:2]
+            ways = Any[Any[w; e] for w in ways for e in each]
+        else
+            foreach(w -> push!(w, a), ways)
+        end
+    end
+    ways
+end
 const _MAP_REDUCING = (:mapreduce, :mapfoldl, :mapfoldr)
 const _REDUCING = (:reduce, :foldl, :foldr, _MAP_REDUCING...)
 # The value of the function `f`, which a call is given, for the arguments `given`.
 Base.@nospecializeinfer function _applied(@nospecialize(f), given)
-    Meta.isexpr(f, :kr_gives) && return only(f.args)
+    Meta.isexpr(f, :kr_gives) && return first(f.args)
     found = f isa GlobalRef && isdefined(f.mod, f.name) ? getglobal(f.mod, f.name) : f isa QuoteNode ? f.value : f
     found isa Union{Function,Type} || return Expr(:kr_of, given...)
     _makes_values(found, Base) ? Expr(:call, GlobalRef(parentmodule(found), nameof(found)), given...) :
@@ -980,7 +1145,7 @@ Base.@nospecializeinfer function _kernel_asks_given(s, caller::Module, @nospecia
         isempty(places) && return
         several = T <: Union{Tuple,NamedTuple}
         # One column of a matrix is not the matrix, and an array of a named tuple is not the named tuple.
-        whole = all(p -> (other = _place_type(ctx, p.of); T === Any || other === Any || T === other), places)
+        whole = all(p -> (other = _place_type(ctx, p.of); T === Any || other === Any || other <: T), places)
         # `copy` takes an array, and `deepcopy` a tuple of arrays too.
         _refuse_write(isnothing(f) ? nothing : f.name, Any[p.said for p in places], said, part, line;
             is=several ? "can hold" : whole ? "can be" : "can share memory with", copied=several ? :deepcopy : :copy)

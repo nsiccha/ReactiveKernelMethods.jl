@@ -411,13 +411,13 @@ end
 # The list was held against the functions that Base, LinearAlgebra, Random and Statistics of Julia 1.10.12 export, but for
 # those of files, tasks and printing: each was called with arrays in 38 forms, and asked whether the result is an
 # argument, or changes one when it is written into. Left out are the views that ReactiveKernels follows itself
-# (`_VIEWS`); those that hand on an entry of a tuple or of an array of arrays, or the value of a function that they are
-# given, which the build answers by the types (`_can_hold_entries`); and calls that do nothing, as `repeat(x)`.
+# (`_VIEWS`), and those that hand on an entry of a tuple or of an array of arrays, or the value of a function that they are
+# given, which the build answers by the types (`_can_hold_entries`).
 #
 # The refusal goes by the call, not by the types: `float(x)` of whole numbers and `permutedims(A)` of a matrix are arrays
 # of their own in Julia, and are refused with the others.
 const _HANDS_ON_LAST = (:oftype, :convert)
-const _HANDS_ON_ONLY = (:float, :real, :conj, :values, :dropdims, :permutedims, :UpperHessenberg)
+const _HANDS_ON_ONLY = (:float, :real, :conj, :values, :dropdims, :permutedims, :UpperHessenberg, :htol, :ltoh)
 const _HANDS_ON_ANY = (:something, :coalesce, :Bidiagonal, :Tridiagonal, :SymTridiagonal)
 # Those of numbers, and of an array of numbers. They hand on an array only where a function of Julia's writes into it: a
 # function `f!` of the author can take a number first, as in `scale!(maximum(x), copy(y))`.
@@ -455,6 +455,7 @@ function _spelled_out(x, caller, julias=false)
         called === :ifelse && n == 3 ? Expr(:if, given...) :
         called in _HANDS_ON_LAST && n == 2 ? last(given) :
         called in _HANDS_ON_ONLY && n == 1 ? only(given) :
+        called === :repeat && length(x.args) == 2 ? only(given) :        # with nothing said of how often
         called in _HANDS_ON_ANY || (julias && called in _HANDS_ON_LARGEST) ? _one_of(given) :
         called in _HANDS_ON_ENTRY && n == 1 ? _entry_spelled_out(only(given), [], julias ? Expr(:ref, only(given), 1) : whole) :
         called === :getindex && n > 1 ? _entry_spelled_out(first(given), given[2:end], Expr(:ref, given...)) :
@@ -471,7 +472,8 @@ _one_of(parts) = foldr((a, b) -> Expr(:if, true, a, b), parts)
 function _entry_spelled_out(all, at, whole)
     Meta.isexpr(all, (:tuple, :vect)) && !isempty(all.args) && length(at) < 2 || return whole
     entries = Meta.isexpr(first(all.args), :parameters) ? first(all.args).args : all.args
-    any(a -> Meta.isexpr(a, :...), entries) && return whole
+    # The other entries are not read, but a write in one of them is made.
+    any(a -> Meta.isexpr(a, :...) || _has_write(a), entries) && return whole
     named(a) = Meta.isexpr(a, (:kw, :(=))) ? first(a.args) : a
     value(a) = Meta.isexpr(a, (:kw, :(=))) ? last(a.args) : a
     i = isempty(at) ? nothing : only(at)
