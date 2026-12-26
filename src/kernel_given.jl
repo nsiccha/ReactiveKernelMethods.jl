@@ -952,9 +952,14 @@ function _given_questions(updates, caller, counting, x, said, choices=_choices)
             whole ? ask!(body, r.name, its) : isempty(places) || ask!(body, r.name, _any_of(entries[places]))
             continue
         end
-        # For ReactiveKernels `parts[1:2]` is an array of its own, also where `parts` is a tuple of arrays.
-        of_several = Meta.isexpr(call, :ref) && Meta.isexpr(first(call.args), :ref) &&
-            !all(i -> _is_one_index(i, counting), first(call.args).args[2:end])
+        # For ReactiveKernels `parts[1:2]` is an array of its own, also where `parts` is a tuple of arrays, and a name for
+        # such a range, or for a list that the text writes out, holds no array of the text.
+        of_a_range(e) = Meta.isexpr(e, :ref) && Meta.isexpr(first(e.args), :ref) &&
+            !all(i -> _is_one_index(i, counting), first(e.args).args[2:end])
+        of_a_list = Meta.isexpr(call, :ref) && first(call.args) isa Symbol && Meta.isexpr(its, :ref) &&
+            Meta.isexpr(first(its.args), (:tuple, :vect, :if, :kr_of))
+        of_several = of_a_range(call) ||
+            (Meta.isexpr(call, :ref) && !_names_several(call.args[2:end]) && (of_a_range(its) || of_a_list))
         # The value of a function that the text writes out is what it returns, and no call.
         asked_of = of_several ? !isempty(_held_names(its, caller)) :
             Meta.isexpr(its, :call) ? call.head in (:call, :do) && _is_asked(its, caller) :
@@ -1484,10 +1489,10 @@ function _takes_entries(ctx, x)
     end
     several && !_type_has_arrays(_type_held(ctx, first(x.args)))
 end
-# Whether a value of the type `T` is known to have entries that can hold an array.
+# Whether a value of the type `T` can have entries that hold an array. One of a type that is not known can.
 Base.@nospecializeinfer function _type_has_arrays(@nospecialize(T))
     T isa Union && return _type_has_arrays(T.a) || _type_has_arrays(T.b)
-    T <: Union{Tuple,NamedTuple} ? !_holds_no_array(T) : eltype(T) !== Any && !_holds_no_array(eltype(T))
+    T <: Union{Tuple,NamedTuple} ? !_holds_no_array(T) : !_holds_no_array(eltype(T))
 end
 
 # ---- The answer ------------------------------------------------------------
