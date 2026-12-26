@@ -10335,11 +10335,11 @@ end))
     @testset "an assignment between a state and a value with other fields: $update" for (update, to, from) in (
             (:fewer!, "gate", "ruled"), (:more!, "ruled", "gate"), (:onto_values!, "lone", "gate"),
             (:from_values!, "gate", "lone"))
-        build() = compile_state_transition(S.assigns_states, update, (; a=1.0, b=2.0); outputs=(:a, :b),
+        assign_between() = compile_state_transition(S.assigns_states, update, (; a=1.0, b=2.0); outputs=(:a, :b),
             constants=(; fast=true, rule=(; on=true)))
-        @test_throws "`$to = $from` in `$update` is between a state and a value with other fields: `$to` has" build()
+        @test_throws "`$to = $from` in `$update` is between a state and a value with other fields: `$to` has" assign_between()
         @test_throws "An assignment gives a name the whole of the other value. To copy the fields that both have, " *
-            "write `copy!($to, $from)`" build()
+            "write `copy!($to, $from)`" assign_between()
     end
     # Where one side of a copy is a state, the copy takes the fields that both have. What an equation of the target
     # gives follows the copy: `twice` is 6.0 before it and 30.0 after. Another input of the target keeps its value.
@@ -10540,10 +10540,11 @@ end))
     # before. By reading its source, 0.1.96 builds that where no input shares the name.
     @testset "an update that leaves out an argument is told what its default names: $(length(input)) inputs of its name" for
             (state, input) in ((S.resets_by_default, (; result=(; mu=2.0, n=3.0))), (S.resets_left_out, (;)))
-        left_out(; kw...) = compile_state_transition(state, :go!, (; input..., x=1.0, out=0.0); outputs=(:out,), kw...)
+        left_to_default(; kw...) = compile_state_transition(state, :go!, (; input..., x=1.0, out=0.0);
+            outputs=(:out,), kw...)
         @test_throws "`r = ...` in `reset!` gives a named tuple with the fields (:mu, :n) to `r`, an argument that was told " *
-            "`made`. The build does not know that the value there is a named tuple with these fields" left_out()
-        s = left_out(; hints=(; made=(; mu=0.0, n=0.0)))
+            "`made`. The build does not know that the value there is a named tuple with these fields" left_to_default()
+        s = left_to_default(; hints=(; made=(; mu=0.0, n=0.0)))
         @test values(run!(s)) == (0.0,)
         @test values(transition!(prepare_julia(s))) == (0.0,)
     end
@@ -10728,8 +10729,8 @@ end))
     # Without a shape for either value the end of the build refuses the text in its older words.
     @testset "`copy!` between two values without a shape: $update" for update in (:opaque_both!, :arrays_unshaped!)
         @test_throws "cannot infer sampler layout" copying(update)
-        hints = update === :opaque_both! ? both.hints : (; made=[0.0, 0.0], spare=[0.0, 0.0])
-        s = copying(update; hints)
+        examples = update === :opaque_both! ? both.hints : (; made=[0.0, 0.0], spare=[0.0, 0.0])
+        s = copying(update; hints=examples)
         expected = update === :opaque_both! ? 8.0 : 12.0
         @test values(run!(s)) == (expected,)
         @test values(transition!(prepare_julia(s))) == (expected,)
@@ -11351,14 +11352,15 @@ end))
         walk(node, out) = (node = rows[node.next+1]; (node, node.mu))
         walked = two_plain_calls(walk, (; next=1, mu=0.0), 0.0)
         @test walked == (((; next=0, mu=7.0), 7.0), ((; next=1, mu=5.0), 5.0))
-        function rounds(node, out)
+        function three_rounds(node, out)
             for _ in 1:3
                 node = rows[node.next+1]
                 out = 10 * out + node.mu
             end
             node, out
         end
-        @testset "$update" for (update, go) in ((:by_place!, walk), (:by_sum!, walk), (:by_whole!, walk), (:by_rounds!, rounds))
+        @testset "$update" for (update, go) in ((:by_place!, walk), (:by_sum!, walk), (:by_whole!, walk),
+                (:by_rounds!, three_rounds))
             @test two_calls(S.walks_by_place, update, (; node=(; next=1, mu=0.0), out=0.0), (:node, :out)) ==
                 two_plain_calls(go, (; next=1, mu=0.0), 0.0)
         end
@@ -12599,20 +12601,20 @@ end))
         nothing_changes = "A method without `!` assigns names of its own, one set for each call, may draw from a stream, and " *
             "returns values. It changes nothing else: it writes no field of the state, no part of one and no argument, also " *
             "not through a routine that it calls."
-        refused(update) = owned(S.own_writes, update, (; v=[1.0, 2.0], w=[0.0, 0.0], rng=random_stream(3)), (:w,))
+        writes_own(update) = owned(S.own_writes, update, (; v=[1.0, 2.0], w=[0.0, 0.0], rng=random_stream(3)), (:w,))
         @test_throws "the method `zeroed` writes `v`. $nothing_changes Name it `zeroed!` if it is to change `v`, or return the " *
-            "new value and let its caller assign it" refused(:state!)
+            "new value and let its caller assign it" writes_own(:state!)
         # `v` is a plain value. With a `!` alone `cleared` would change its copy of it.
         @test_throws "the method `cleared` writes `v`, which this call gives it as `u`. $nothing_changes Return the new value " *
             "and let its caller assign it; or name the method `cleared!`, hand it the state that holds the value, and write " *
-            "through a dot, as in `s.u[i] = ...`" refused(:argument!)
-        @test_throws "the method `through` writes `v`. $nothing_changes" refused(:routine!)
+            "through a dot, as in `s.u[i] = ...`" writes_own(:argument!)
+        @test_throws "the method `through` writes `v`. $nothing_changes" writes_own(:routine!)
         # A draw moves the stream on, and nothing else may write it. An update is handed a stream whole and
         # changes it, so there the `!` is enough. The text itself writes into the argument, which holds a stream, so the
         # words are those of that rule (`_check_given_argument`).
         @test_throws "the method `restarted` writes into its argument `stream`, which holds a named tuple or a stream. A " *
             "method without `!` changes nothing that it is given. Give the new value a name of its own, as in " *
-            "`mine = (; stream..., field=value)`, and use that from there on; or name the method `restarted!`" refused(:restart!)
+            "`mine = (; stream..., field=value)`, and use that from there on; or name the method `restarted!`" writes_own(:restart!)
         # The name of an argument that holds a stream or a named tuple is not assigned: a draw before that would move
         # the caller's stream and one after it the new one. The same words where the build holds it as one value
         # (`own_draws`) and as a record.
