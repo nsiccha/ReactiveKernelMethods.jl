@@ -2498,32 +2498,70 @@ function _spare_parts_said(ctx, x::Symbol)
         "with the same name. $(_name_or_hint_said(x))"
 end
 # The type of `x`, a value of which nothing but the example of an input with its name says anything (`_parts_by_spare`), as
-# Julia infers it from the call that gives it. It is `Any` where Julia infers none, and where two lines give two types. A
-# field that the value has by this type has storage of its own, and any other property is computed.
-function _made_type(ctx, x::Symbol, seen::Set{Symbol}=Set{Symbol}())
+# Julia infers it from the lines that give it. It is `Any` where Julia infers none, and no concrete type where two lines
+# give two. A field that the value has by this type has storage of its own, and any other property is computed.
+# `held` has the values that are being asked for, each with its type so far, and `again` those of them that a line reads: a
+# round can make `x` from the `x` of the round before. Such a value is asked for again until its type stays.
+function _made_type(ctx, x::Symbol, held::Dict{Symbol,Any}=Dict{Symbol,Any}(), again::Set{Symbol}=Set{Symbol}())
     found = _layout_found(ctx, x; again=true, spare=false)
     isnothing(found) || return typeof(something(found))
-    x in seen && return Any
-    push!(seen, x)
+    haskey(held, x) && (push!(again, x); return held[x])
     of = findfirst(==(x), ctx.projections)
     if !isnothing(of)
-        T = _made_type(ctx, first(of), seen)
+        T = _made_type(ctx, first(of), held, again)
+        T === Union{} && return T
         return isconcretetype(T) && hasfield(T, last(of)) ? fieldtype(T, last(of)) : Any
     end
     # The rule from a copy back to what is copied gives nothing.
-    types = Any[_given_type(ctx, rule, x, seen) for rule in ctx.layouts.rules if x in rule.outputs && rule.infer !== _layout_back]
-    isempty(types) || any(!=(first(types)), types) ? Any : first(types)
+    lines = [rule for rule in ctx.layouts.rules if x in rule.outputs && rule.infer !== _layout_back]
+    given() = Union{Any[_given_type(ctx, rule, x, held, again) for rule in lines]...}
+    held[x] = Union{}
+    T = given()
+    while x in again && isconcretetype(T) && T !== held[x]
+        held[x] = T
+        T = given()
+    end
+    delete!(held, x)
+    delete!(again, x)
+    T === Union{} && isempty(held) ? Any : T
 end
-# The type that the equation or the copy `rule` gives its output `x`.
-function _given_type(ctx, rule::_LayoutRule, x::Symbol, seen::Set{Symbol})
-    rule.infer === only && return _made_type(ctx, only(rule.inputs), seen)
-    rule.infer isa _CallLayout || return Any
-    own = rule.infer.own
-    own isa Union{_EquationLayout,_CallableLayout} || (own = _own_layout(own))
-    own isa _CallableLayout || return Any
-    T = _inferred(own.callable, Any[_made_type(ctx, n, seen) for n in rule.inputs])
+# The type that the equation or the copy `rule` gives its output `x`. It is `Union{}` while that of an input is.
+function _given_type(ctx, rule::_LayoutRule, x::Symbol, held::Dict{Symbol,Any}, again::Set{Symbol})
+    types = Any[_made_type(ctx, n, held, again) for n in rule.inputs]
+    any(==(Union{}), types) && return Union{}
+    infer, k = rule.infer, findfirst(==(x), rule.outputs)
+    infer === only && return only(types)
+    if infer isa _MathLayout
+        several = length(infer.expressions) == length(rule.outputs)
+        T = _type_held(ctx, _typed_text(infer.expressions[several ? k : 1], Dict{Symbol,Any}(zip(infer.ports, types)), infer.author))
+        several && return T
+    else
+        infer isa _CallLayout || return Any
+        own = infer.own isa Union{_EquationLayout,_CallableLayout} ? infer.own : _own_layout(infer.own)
+        own isa _CallableLayout || return Any
+        T = _inferred(own.callable, types)
+    end
     length(rule.outputs) == 1 && return T
-    T <: Tuple && isconcretetype(T) && fieldcount(T) == length(rule.outputs) ? fieldtype(T, findfirst(==(x), rule.outputs)) : Any
+    T <: Tuple && isconcretetype(T) && fieldcount(T) == length(rule.outputs) ? fieldtype(T, k) : Any
+end
+# The expression `x` of an equation with the type of each value in the place of its name, as `_type_held` reads it.
+function _typed_text(@nospecialize(x), types::Dict{Symbol,Any}, author::Module)
+    x isa Symbol && return haskey(types, x) ? Expr(:kr_new, types[x]) : GlobalRef(author, x)
+    x isa Expr || return x
+    typed(@nospecialize(a)) = _typed_text(a, types, author)
+    head, args = x.head, x.args
+    head === :kw && return Expr(:kw, first(args), typed(last(args)))
+    head === :block && (lines = filter(a -> !(a isa LineNumberNode), args); length(lines) == 1 && return typed(only(lines)))
+    if head === :call && Meta.isexpr(get(args, 2, nothing), :parameters)
+        return typed(Expr(:call, first(args), args[3:end]..., args[2].args...))
+    elseif head === :call && first(args) isa Symbol && startswith(String(first(args)), '.') && Base.isoperator(first(args))
+        # `2 .* A` is a call of `.*`, and `f.(A)` is none.
+        return Expr(:., GlobalRef(author, Symbol(String(first(args))[2:end])), Expr(:tuple, Any[typed(a) for a in args[2:end]]...))
+    elseif head === :. && first(args) isa Symbol && last(args) isa QuoteNode && !haskey(types, first(args)) &&
+            isdefined(author, first(args)) && getglobal(author, first(args)) isa Module
+        return GlobalRef(getglobal(author, first(args)), last(args).value)
+    end
+    Expr(head, Any[typed(a) for a in args]...)
 end
 # Whether two fields of a `T` that is no named tuple can be one array, by their types: the array of one is in the other, as
 # in `H` of a Hessenberg factor, which holds its `factors`. Two arrays of one type are taken for two, as in a named tuple.

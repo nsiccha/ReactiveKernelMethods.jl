@@ -6918,6 +6918,11 @@ end
     lent.Vt .= 2 .* s.A
     s.out = sum(diag(lent.Vt))
 end
+@kernel writes_opaque_svd!(s) = begin
+    lent = opaque_factor(s.A)
+    lent.U .= 2 .* lent.U
+    s.out = sum(diag(lent.Vt))
+end
 # The build sees `n` in an arm that no run takes.
 @kernel writes_opaque_arm!(s) = begin
     lent = opaque_factor(s.A)
@@ -7083,6 +7088,9 @@ end
     opaque_vt!() = begin
         writes_opaque_vt!(__self__)
     end
+    opaque_svd!() = begin
+        writes_opaque_svd!(__self__)
+    end
     # Built: what the refusals of the updates above say to write.
     by_field!() = begin
         F.factors .= 2 .* F.factors
@@ -7123,6 +7131,65 @@ end
     end
     drawn_reversed!() = begin
         reads_drawn_view!(__self__)
+    end
+end
+# An ordinary named tuple from a function of this module, and from one of `bindings`, under the name of an input.
+stats_of(A; n=1.0) = (; mu=copy(A), n)
+stats_after(r) = (; mu=2 .* r.mu, r.n)
+stats_of_matrix(x, y) = y isa Matrix ? stats_of(x) : nothing
+@kernel stats_by_module!(s) = begin
+    lent = stats_of(s.A)
+    lent.mu .= 2 .* lent.mu
+    s.out = sum(diag(lent.mu)) + lent.n
+end
+@kernel stats_by_keyword!(s) = begin
+    lent = stats_of(s.A; n=2.0)
+    lent.mu .= 2 .* lent.mu
+    s.out = sum(diag(lent.mu)) + lent.n
+end
+@kernel stats_by_choice!(s) = begin
+    lent = s.out > 0 ? stats_of(s.A) : stats_of(2 .* s.A)
+    lent.mu .= 2 .* lent.mu
+    s.out = sum(diag(lent.mu)) + lent.n
+end
+@kernel stats_after_rounds!(s) = begin
+    lent = stats_of(s.A)
+    for k in 1:3
+        lent = stats_after(lent)
+    end
+    lent.mu .= 2 .* lent.mu
+    s.out = sum(diag(lent.mu)) + lent.n
+end
+# `held` is the name of an input as well, and the call takes it twice.
+@kernel stats_by_binding!(s) = begin
+    held = opaque_copy(s.A)
+    lent = opaque_stats(held, held)
+    lent.mu .= 2 .* lent.mu
+    s.out = sum(diag(lent.mu)) + lent.n
+end
+@kernel stats_or_factor!(s) = begin
+    lent = s.out > 0 ? stats_of(s.A) : cholesky(Symmetric(s.A))
+    lent.mu .= 2 .* s.A
+    s.out = sum(diag(lent.mu))
+end
+@kernel gives_stats(A, out, lent, held) = begin
+    by_module!() = begin
+        stats_by_module!(__self__)
+    end
+    by_keyword!() = begin
+        stats_by_keyword!(__self__)
+    end
+    by_choice!() = begin
+        stats_by_choice!(__self__)
+    end
+    after_rounds!() = begin
+        stats_after_rounds!(__self__)
+    end
+    by_binding!() = begin
+        stats_by_binding!(__self__)
+    end
+    or_factor!() = begin
+        stats_or_factor!(__self__)
     end
 end
 # What a method returns has the name `result` in the build.
@@ -13181,7 +13248,8 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         s = writes_view(:opaque_h_alone!; lent, opaque_factor=hessenberg)
         @test only(values(run!(s))) ≈ 2 * sum(diag(spd))
     end
-    # The shape of a field that is read before the write is that of the example.
+    # The shape of a field that is read before the write is that of the example. Compiled Julia holds the whole value
+    # against that example, so it takes only one of the value's own type, and it takes no SVD.
     @testset "the fields of a value whose type Julia infers are written: $update, $(typeof(lent))" for
             (update, lent, opaque_factor, expected) in (
                 (:opaque_by_field!, cholesky(Symmetric(spd)), A -> cholesky(Symmetric(A)), 2 * sum(diag(spd))),
@@ -13190,11 +13258,27 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
                 (:opaque_vt!, svd(spd), svd, 2 * sum(diag(spd))), (:opaque_vt!, pair_of(spd), svd, 2 * sum(diag(spd))),
                 (:opaque!, pair_of(spd), pair_of, 3 * sum(diag(spd))),
                 (:opaque_reversed!, pair_of(spd), pair_of, 2 * sum(diag(spd))),
+                (:opaque_svd!, (; U=copy(spd), Vt=copy(spd)), svd, sum(diag(svd(spd).Vt))),
                 (:opaque_u!, 0.0, A -> (; U=copy(A), n=1.0), 2 * sum(diag(spd)) + 5),
+                (:opaque_u!, (; U=copy(spd), n=1.0), A -> (; U=copy(A), n=1.0), 2 * sum(diag(spd)) + 5),
                 (:opaque_u!, pair_of(spd), A -> (; U=copy(A), n=1.0), 2 * sum(diag(spd)) + 5))
         s = writes_view(update; lent, opaque_factor)
         @test only(values(run!(s))) ≈ expected
+        typeof(lent) === typeof(opaque_factor(spd)) && !(lent isa SVD) || continue
         @test only(values(transition!(prepare_julia(s)))) ≈ expected
+    end
+    gives_stats(update) = compile_state_transition(S.gives_stats, update,
+        (; A=spd, out=0.0, lent=S.stats_of(spd), held=copy(spd)); outputs=(:out,),
+        bindings=(; opaque_copy=A -> copy(A), opaque_stats=S.stats_of_matrix))
+    # Built before as now.
+    @testset "the fields of a named tuple that a function gives under the name of an input: $update" for (update, expected) in (
+            (:by_module!, 15.0), (:by_keyword!, 16.0), (:by_choice!, 29.0), (:after_rounds!, 113.0), (:by_binding!, 15.0))
+        s = gives_stats(update)
+        @test only(values(run!(s))) ≈ expected
+        @test only(values(transition!(prepare_julia(s)))) ≈ expected
+    end
+    @testset "a value that can be of two types" begin
+        @test_throws "the method writes `.mu` of `lent`, and the build does not know what `lent` is" gives_stats(:or_factor!)
     end
     # Julia infers nothing for a function that is called so.
     hidden(f) = A -> Base.invokelatest(f, A)

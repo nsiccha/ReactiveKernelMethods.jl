@@ -3400,37 +3400,49 @@ caller's factor holds.
     matrix, and the factor reads one triangle of it, here the upper one: the
     line above changes the other one too.
   - Refused as well: an update that writes `F.U` and reads nothing but `F.U`
-    after it.
+    after it, and a write into a part of it, as `F.U.data .= v`.
   - No text has the form. Julia's parser finds no line outside the tests that
     writes `.U`, `.L` or `.UL`.
 - **Breaking: the same holds for a value of which only the name is that of an
-  input.** This is a value that a function `f` of `bindings` gives, without an
-  example in `hints`. In an update that is written outside the state that is
-  `r = f(s.A)`, where the caller has an input `r`. What a method without `!`
-  returns, as `gives(A) = f(A)` does, has the name `result`. The example of the
-  input says nothing of the value, so the build asks Julia for the type that `f`
-  returns. A write is built to a field that this type has, and refused:
+  input.** This is a value that a function `f` gives, one of `bindings` or of
+  your own, without an example in `hints`. In an update that is written outside
+  the state that is `r = f(s.A)`, where the caller has an input `r`. What a
+  method without `!` returns, as `gives(A) = f(A)` does, has the name `result`.
+  The example of the input says nothing of the value, so the build asks Julia for
+  the type that `f` returns. A write is built to a field that this type has, and
+  refused:
   - to a property that is no field, as `r.U` of a Cholesky factor, `r.V` of an
     SVD or `r.p` of a pivoted Cholesky factor, or into a part of one, as
     `r.U.data`;
-  - to one of two fields that can share memory by their types, where the update
-    uses the other too, as `H` and `factors` of a Hessenberg factor ("whose two
-    fields can share memory");
-  - to any property, where Julia infers no type for what `f` returns ("the build
-    does not know what `r` is").
+  - to one of two fields of which one has a type that holds the array type of the
+    other, where the update uses both, as `H` and `factors` of a Hessenberg
+    factor ("whose two fields can share memory"). Any other two fields are taken
+    for separate arrays, as all fields of a named tuple are;
+  - to any property, where Julia infers no type for what gives `r`, or where two
+    lines or the arms of a choice give it two types ("the build does not know
+    what `r` is").
   - 0.1.96 built these where the example of the input has such fields, and
     refused them else. For a factor it lost the write, and so it did where a
     field is written and the property is read after it. **Make such results
-    again.** For a named tuple its result was right.
+    again.** For a named tuple of separate arrays its result was right.
   - What to change: for a factor, write its fields and read them. Where Julia
     infers no type, write `f` so that it does, as with
-    `f(A) = g(A)::typeof(svd(A))`. For a named tuple an example does as well: give
-    the value a name that no input has, and `hints` an example by that name, as in
+    `const Factor = typeof(svd(zeros(2, 2)))` and `f(A) = g(A)::Factor`. For a
+    named tuple an example does as well: give the value a name that no input has,
+    and `hints` an example by that name, as in
     `hints=(; drawn=(; U=zeros(2, 2), factors=zeros(2, 2)))`, or give an example of
     what the function returns, `hints=(; f=...)`.
+  - `prepare_julia` holds the whole value against the example, by its source. So
+    it needs an example of the value's own type, as 0.1.96 did.
+  - Not refused: three forms that, by the source, lose a write as in 0.1.96. A
+    function can return another type for an input of another type in a later
+    `run!`, since the build asks for the type at the examples. Two fields of a
+    `struct` of your own can be views of one matrix, as an `UpperTriangular` and a
+    `LowerTriangular` of it. And a `getproperty` of your own can compute a name
+    that is a field as well.
   - No text has the form. Julia's parser finds one kernel outside the tests that
-    writes a field of what a call gave, `y = copy(x)` in `src/metropolis.jl`, and
-    `copy` is no function of `bindings`.
+    writes a field of what a call gave, `y = copy(x)` in `src/metropolis.jl`,
+    where `x` is a state.
 - **New: the build knows the shape of a field of a factor.** `F.factors` needs
   no `hints` any more, and neither does the field of a copy that an update has
   of a factor, which no hint could name.
