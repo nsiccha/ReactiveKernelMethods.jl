@@ -26,30 +26,35 @@ using Preferences: @load_preference
 # vectors of its method, which are of the process that built the image, so in
 # an image no method could ever take one of them.
 #
-# Where it runs. The block makes the build of the image several times as long
-# and the image several times as large
-# (benchmark/nuts/receipts/precompile-workload), so a build runs it only where
-# a user gains from it. The package's preference `nuts_workload` decides: `true` runs
-# it, `false` leaves it out. Where no environment sets the preference, an
-# installed package runs the block and a git checkout does not: whoever edits
-# the source builds the image after every change. A first use timed in a
-# checkout is therefore slower than a user's. The workload below is not this
-# preference's: it runs wherever PrecompileTools runs workloads, whose own
-# preference `precompile_workload` switches off every workload of a package.
+# Installed copies precompile Julia sampling. Generating JAX text accounts
+# for most of the build's memory and needs an explicit opt-in. A checkout
+# or unpacked source tree may rebuild on every edit or job, so it defaults
+# to the small driver below. PrecompileTools' `precompile_workload = false`
+# skips both blocks, even with `nuts_workload = true`.
 
-"""Whether this image was built with the NUTS workload of `src/precompile.jl`."""
+"""Whether this image ran the Julia sampler workload."""
 const _NUTS_WORKLOAD = Ref(false)
+"""Whether the sampler workload also generated JAX code."""
+const _NUTS_JAX_WORKLOAD = Ref(false)
 
 """The package's preference `nuts_workload`, or `nothing` where no environment sets it."""
 _nuts_preference() = @load_preference("nuts_workload", nothing)
 
-function _precompile_nuts(setting, checkout::Bool)
-    setting === nothing && return !checkout
-    setting isa Bool || throw(ArgumentError(
+function _precompile_nuts(setting, root, depots=DEPOT_PATH)
+    setting === true && return :full
+    setting === false && return :none
+    setting === nothing || throw(ArgumentError(
         "the preference `nuts_workload` of ReactiveKernelMethods is `true` or `false`, not $(repr(setting))"))
-    setting
+    ispath(joinpath(root, ".git")) && return :none
+    # Julia looks for a five-character version slug (four in older depots).
+    # Compare directories by identity so relative and symlinked depots work.
+    root = abspath(root)
+    occursin(r"^[A-Za-z0-9]{4,5}\z", basename(root)) || return :none
+    for depot in depots
+        samefile(dirname(root), joinpath(depot, "packages", "ReactiveKernelMethods")) && return :julia
+    end
+    :none
 end
-_precompile_nuts() = _precompile_nuts(_nuts_preference(), ispath(joinpath(dirname(@__DIR__), ".git")))
 
 @kernel _precompile_gaussian(position, control) = begin
     logdensity = -dot(position, control .* position) / 2
@@ -65,9 +70,8 @@ _precompile_destination(x::AbstractArray) = similar(x)
 _precompile_destination(x::Union{Tuple,NamedTuple}) = map(_precompile_destination, x)
 _precompile_destination(x) = nothing
 
-@setup_workload begin
-    if _precompile_nuts()
-        # A block of its own: PrecompileTools before 1.3 gives the setup no scope.
+@setup_workload let workload = _precompile_nuts(_nuts_preference(), dirname(@__DIR__))
+    if workload !== :none
         let q = [-0.4, 0.1, 0.3], d = length(q), value = -sum(abs2, q) / 2,
                 black_box = BlackBoxKernel(:eval; native=NativeBinding((q, control) -> (-sum(abs2, q) / 2, -q)),
                     jax=JAXBinding("rkm_nuts", "value_gradient"))
@@ -111,8 +115,10 @@ _precompile_destination(x) = nothing
                     transition!(workspace, destinations, bound; inputs=resolved_inputs(template,
                         (; key=UInt64(98), position=q, logdensity=value, gradient=-q)))
                 end
-                for metric in (:diagonal, :dense)
-                    jax_nuts_source(reactive_nuts_method(; value_and_gradient=black_box, rule=:blackjax, metric))
+                if workload === :full
+                    for metric in (:diagonal, :dense)
+                        jax_nuts_source(reactive_nuts_method(; value_and_gradient=black_box, rule=:blackjax, metric))
+                    end
                 end
                 let target = PureKernel(_precompile_gaussian; have=(:position, :control),
                         want=(:logdensity, :gradient))
@@ -127,20 +133,21 @@ _precompile_destination(x) = nothing
                     transition!(workspace, map(n -> _precompile_destination(prototypes[n]), results), nothing;
                         inputs=map(n -> prototypes[n], inputs))
                 end
-                let prototype = warmuphmc_prototype(Float64, d; n_draws=1000, segment_evaluations=256,
+                if workload === :full
+                    prototype = warmuphmc_prototype(Float64, d; n_draws=1000, segment_evaluations=256,
                         segment_length=64, max_tree_depth=8)
                     warmup = warmuphmc_method(; prototype, value_and_gradient=BlackBoxKernel(:value_and_gradient;
                         native=NativeBinding((q, control) -> (-sum(abs2, q) / 2, -q))))
                     jax_source(warmup, warmuphmc_carried(warmup))
+                    _NUTS_JAX_WORKLOAD[] = true
                 end
             end
         end
         # `nuts_variates` keeps its prepared kernel: a session makes it again at
         # its first call.
         _NUTS_VARIATES[] = nothing
-        # The lists of inputs asked above are kept with their schedules: those of
-        # the two transitions, of the two JAX texts and of the segment. No method
-        # of a session is one of theirs.
+        # Drop the schedules of the two transitions, the segment and any JAX
+        # texts. No method of a session is one of theirs.
         lock(() -> empty!(_NUTS_ENTRIES), _NUTS_ENTRIES_LOCK)
         _NUTS_WORKLOAD[] = true
     end

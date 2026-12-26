@@ -200,6 +200,9 @@ In fits from Python:
 
 In the environment:
 
+- **Precompilation now leaves JAX generation to first use.** A copy
+  installed by `Pkg.add` still precompiles Julia sampling. An unpacked
+  source tree now builds only the small driver, like a git checkout.
 - **The package needs ReactiveKernels 0.2.373 or later,** where it needed
   0.2.267. A kernel of your own meets what ReactiveKernels changed between
   the two; six of its changes can reach a text written for this package.
@@ -213,6 +216,24 @@ tests where an item does not say otherwise, and for a refusal where the
 definition is read by this version's reading of each text. No method was
 built for a count. No refusal of the first five meets a text of PreWarmupHMC.
 What each of the last fourteen of the same list meets is counted in its section.
+
+### What the package precompiles
+
+**Breaking:** Generating JAX code can take minutes on first use in each
+process. In a trial with 100 coordinates, loading the package and generating
+the warm-up code took about four minutes altogether. To include JAX
+generation and Julia sampling in the package image in any copy, add these
+lines to the active project that names ReactiveKernelMethods.
+
+```toml
+[preferences.ReactiveKernelMethods]
+nuts_workload = true
+```
+
+With neither preference set, only an installed copy in Julia's package
+store precompiles Julia sampling. A checkout or an unpacked path builds
+the small driver alone. `nuts_workload = false` selects that smaller build
+everywhere. `precompile_workload = false` still disables both workloads.
 
 ### A method without `!` owns the names that it assigns
 

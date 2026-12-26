@@ -1,13 +1,8 @@
 # Run with julia --startup-file=no --project=<resolved RKM environment> test/precompile_consumer/runtests.jl
 #
-# This is the one check that builds the package image with the NUTS precompile
-# workload on. A git checkout builds without it (`src/precompile.jl`), and so does
-# every other test. The processes below that need the workload start with a load
-# path whose first environment sets the package's preference `nuts_workload`
-# to `true`: Julia reads a package's preferences from every environment on the load
-# path that names the package, the first one first, and keeps one image per value.
-# A source state whose image with the workload is not in the depot is built here,
-# which takes minutes on one core.
+# The full workload includes JAX. Its checks put an environment setting
+# `nuts_workload = true` first on the load path. Building that image takes
+# minutes on one core. defaults.jl also checks the original environment.
 using Serialization: deserialize
 using Test
 
@@ -35,12 +30,10 @@ end
 const IMAGE_SAYS = raw"""
 import ReactiveKernelMethods as RKM
 println("WORKLOAD\t", RKM._NUTS_WORKLOAD[])
+println("JAX\t", RKM._NUTS_JAX_WORKLOAD[])
 println("KEPT_LISTS\t", length(RKM._NUTS_ENTRIES))
-println("CHECKOUT\t", ispath(joinpath(pkgdir(RKM), ".git")))
+println("KEPT_VARIATES\t", RKM._NUTS_VARIATES[] !== nothing)
 println("PREFERENCE\t", something(RKM._nuts_preference(), "unset"))
-println("RULE\t", join((RKM._precompile_nuts(nothing, true), RKM._precompile_nuts(nothing, false),
-    RKM._precompile_nuts(true, true), RKM._precompile_nuts(false, false)), ' '))
-println("NOT_A_BOOL\t", try RKM._precompile_nuts("true", false) catch e; e isa ArgumentError ? "refused" : "other error" end)
 """
 
 # A first NUTS: its method, program, driver and JAX text. The call is the documented one,
@@ -86,20 +79,18 @@ println("WORKLOAD\t", ReactiveKernelMethods._NUTS_WORKLOAD[])
 println("STATES\t", result.n_states, ' ', calls[])
 """
 
-# A fresh process with `run_with`'s load path: what its image says, and with `nuts`
-# how many functions of this package a first NUTS still compiles.
-function fresh_process(run_with, dir, label; nuts::Bool)
-    trace = joinpath(dir, label * ".trace")
+# What a first NUTS still compiles with the full image.
+function fresh_process(run_with, dir)
+    trace = joinpath(dir, "with.trace")
     said = Dict{String,String}()
     started = time()
-    for line in eachline(run_with(`$JULIA --trace-compile=$trace -e $(nuts ? IMAGE_SAYS * FIRST_NUTS : IMAGE_SAYS)`))
+    for line in eachline(run_with(`$JULIA --trace-compile=$trace -e $(IMAGE_SAYS * FIRST_NUTS)`))
         fields = split(line, '\t')
         length(fields) == 2 && (said[fields[1]] = fields[2])
     end
     compiled = count(line -> occursin("ReactiveKernelMethods", line), eachline(trace))
-    println("=== IMAGE ", label, " workload=", get(said, "WORKLOAD", "?"), " preference=",
-        get(said, "PREFERENCE", "?"), " checkout=", get(said, "CHECKOUT", "?"),
-        nuts ? " first_nuts_compiled=$compiled" : "", " secs=", round(time() - started; digits=1))
+    println("=== IMAGE with workload=", get(said, "WORKLOAD", "?"), " jax=", get(said, "JAX", "?"),
+        " first_nuts_compiled=$compiled secs=", round(time() - started; digits=1))
     (; said, compiled)
 end
 
@@ -110,13 +101,10 @@ mktempdir() do dir
     # One set, so that a failure in one part still runs the others.
     @testset "the image with the precompile workload" begin
         @testset "the precompile workload runs where the rule says" begin
-            with = fresh_process(on, dir, "with"; nuts=true)
+            with = fresh_process(on, dir)
             @test with.said["PREFERENCE"] == "true"
             @test with.said["WORKLOAD"] == "true"
-            # Unset: a checkout builds without, an installed package with; a set preference
-            # decides, and a value that is neither `true` nor `false` stops the build.
-            @test with.said["RULE"] == "false true true false"
-            @test with.said["NOT_A_BOOL"] == "refused"
+            @test with.said["JAX"] == "true"
             # The image with the workload holds the builders: a first method, program,
             # driver and JAX text compiled 18 functions of this package on the day this
             # was written, and 1022 with the image of a checkout.
@@ -128,10 +116,8 @@ mktempdir() do dir
             # workload empties the table where it ends: right after loading, before
             # the first call, the image holds none.
             @test with.said["KEPT_LISTS"] == "0"
-            as_is = fresh_process(identity, dir, "as_is"; nuts=false)
-            checkout, preference = as_is.said["CHECKOUT"] == "true", as_is.said["PREFERENCE"]
-            expected = preference == "true" || (preference == "unset" && !checkout)
-            @test as_is.said["WORKLOAD"] == string(expected)
+            @test with.said["KEPT_VARIATES"] == "false"
+            @test success(pipeline(`$JULIA $(joinpath(@__DIR__, "defaults.jl"))`; stdout, stderr))
         end
 
         @testset "the image with the workload holds the transition that a bound target runs" begin
