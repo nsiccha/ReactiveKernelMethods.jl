@@ -261,7 +261,8 @@ this file. An entry that breaks something a dependant relies on says
 
     | The call | Built | Refused |
     | :-- | :-- | :-- |
-    | a method of the state, an update | its text makes a new value, as `fresh(p) = 2 .* p` | its text can return an argument or a quantity of the state, as `same(p) = p` and `own() = w` |
+    | a method of the state, an update | its text makes a new value, as `fresh(p) = 2 .* p`, itself or by another one that it calls | its text can return an argument or a quantity of the state, as `same(p) = p` and `own() = w` |
+    | a function that the line itself writes out or names | it is given no such value and makes a new one, as `let twice(i) = 2 .* w; twice(1) end` | it is given one, or can return one that it reads, as `(i -> r)(1)` and `let pick(i) = r; pick(1) end` |
     | a kernel, of the module or of `bindings` | its equations make a new value, as `doubled = 2 .* v` | an equation can hand on the input, as `out = v` |
     | any other function of Julia or of `bindings` | the build knows the result as a number, or as several in a tuple | everything else |
 

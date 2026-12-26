@@ -2073,6 +2073,15 @@ end
     out = doubled(v)
     return out
 end
+# The text of the first shows that its value is a new one, and the second hands that on.
+@kernel double_up!(v) = begin
+    out = 2 .* v
+    return out
+end
+@kernel by_an_update!(v) = begin
+    out = double_up!(v)
+    return out
+end
 const LENT_METHODS = quote
     poke!() = begin
         w[1] = 5.0
@@ -2091,6 +2100,10 @@ const LENT_METHODS = quote
     fresh(p) = 2 .* p
     moved(p) = (; n=p.n + 1, w=p.w)
     own_array() = w
+    by_a_method!(p) = begin
+        out = fresh(p)
+        return out
+    end
 end
 # The line, and `x` after it.
 const LENT_BUILT = (;
@@ -2100,6 +2113,8 @@ const LENT_BUILT = (;
     kernel=(:(x = total_with(twice_of(w), poke!())), 7.0), kernel_inside=(:(x = total_with(twice_inside(w), poke!())), 7.0),
     update=(:(x = total_with(twice_outside!(w), poke!())), 7.0),
     update_later_kernel=(:(x = total_with(by_a_later_kernel!(w), poke!())), 7.0),
+    update_of_an_update=(:(x = total_with(by_an_update!(w), poke!())), 7.0),
+    update_of_a_method=(:(x = total_with(by_a_method!(w), poke!())), 7.0),
     dotted_line=(:(x = total_with((@. 2 * w), poke!())), 7.0), qualified=(:(x = total_with(Base.copy(w), poke!())), 4.0),
     places_of_a_view=(:(x = total_with(vec(w)[order], poke!())), 4.0),
     numbers=(:(x = total_first(both_numbers(r), nudge!(r))), 4.0),
@@ -2135,7 +2150,15 @@ const LENT_WITHOUT_SHAPE = (;
     do_block=(:(x = total_with(given_to(w) do a
         a
     end, poke!())), "given_to((a->a), w)", "w", "poke!"),
-    arm=(:(x = total_with(isnothing(part) ? handed_back(w) : 2 .* part, poke!())), "handed_back(w)", "w", "poke!"))
+    arm=(:(x = total_with(isnothing(part) ? handed_back(w) : 2 .* part, poke!())), "handed_back(w)", "w", "poke!"),
+    # A function that the text writes out or gives a name can hand on what it reads itself, and a tuple with a name what is in it.
+    function_in_place=(:(x = count_with((i -> r)(1), nudge!(r))), "((i->r))(1)", "r", "nudge!"),
+    function_with_a_name=(:(x = count_with(let pick(i) = r; pick(1) end, nudge!(r))),
+        "let pick(i) = begin r end pick(1) end", "r", "nudge!"),
+    function_for_each=(:(x = total_with(let pick(i) = w; first(map(pick, 1:2)) end, poke!())),
+        "let pick(i) = begin w end first(map(pick, 1:2)) end", "w", "poke!"),
+    tuple_with_a_name=(:(x = total_with(let t = (w, v); first(collect(t)) end, poke!())),
+        "let t = (w, v) first(collect(t)) end", "w", "poke!"))
 # What `bindings` gives is called in place of what the module or Julia has under the name. The line, `bindings`, and what
 # Julia gives.
 const LENT_BOUND = (;
@@ -2174,6 +2197,7 @@ for (rows, before) in ((LENT_BUILT, :lent_), (LENT_REFUSED, :lent_refused_), (LE
         same_outside!(v) = Base.copy(v)       # an update takes an array as its own copy
         by_a_later_kernel!(v) = 2 .* v
         doubled_outside!(v) = doubled(Base.copy(v))
+        by_an_update!(v) = 2 .* v
         $((:($f(v) = $value) for (f, value) in around)...)
         go!() = begin
             $(first(row))
@@ -2192,6 +2216,33 @@ end
     gate = counting_gate(n)
     go!() = begin
         x = count_with(handed_back(gate), move!(gate))
+    end
+end
+# The update that `by_an_update!` calls is found by its first argument. On a state with an update of that name, that one runs.
+@kernel keeping_gate(v) = begin
+    double_up!() = begin
+        return v
+    end
+    poke_gate!() = begin
+        v[1] = 5.0
+        return 1.0
+    end
+end
+@kernel lent_by_name(w, x) = begin
+    gate = keeping_gate(w)
+    go!() = begin
+        x = total_with(by_an_update!(gate), poke_gate!(gate))
+    end
+end
+# A tuple that an equation of the state makes holds the array itself.
+@kernel lent_in_a_tuple(w, v, x) = begin
+    pair = (w, v)
+    poke!() = begin
+        w[1] = 5.0
+        return 1.0
+    end
+    go!() = begin
+        x = total_with(first(collect(pair)), poke!())
     end
 end
 # Two draws of one line are two steps, and what each returns is a value of its own.
@@ -6590,10 +6641,15 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
     @testset "lent_$(name)_julia" for (name, x) in ((:refused_method_argument, 3.0), (:refused_method_quantity, 8.0),
             (:refused_kernel, 8.0), (:refused_function_argument, 3.0), (:without_shape_argument, 8.0), (:without_shape_of_base, 8.0),
             (:without_shape_of_a_record, 3.0), (:refused_update, 4.0), (:refused_function_new_record, 3.0),
-            (:without_shape_new_array, 7.0), (:without_shape_number, 2.5), (:without_shape_do_block, 8.0))
+            (:without_shape_new_array, 7.0), (:without_shape_number, 2.5), (:without_shape_do_block, 8.0),
+            (:without_shape_function_in_place, 3.0), (:without_shape_function_with_a_name, 3.0),
+            (:without_shape_function_for_each, 8.0), (:without_shape_tuple_with_a_name, 8.0))
         @test lent_julia(name) == x
     end
     @test_throws can_be("handed_back(gate)", "gate", "move!") owned(S.lent_state, :go!, (; n=1.0, x=0.0), (:x,))
+    @test_throws can_be_without_copy("by_an_update!(gate)", "gate", "poke_gate!") owned(S.lent_by_name, :go!, (; w=old, x=0.0), (:x,))
+    @test_throws "`first(collect(pair))` is computed before the later step `poke!(...)` of the same statement" owned(S.lent_in_a_tuple,
+        :go!, (; w=old, v=[3.0, 4.0], x=0.0), (:x,))
     @testset "two_draws_$(chop(string(update)))" for update in (:summed!, :handed!, :beside_a_call!)
         normals(at) = ReactiveKernels.random_normals(3, at, 2)
         uniform(at) = ReactiveKernels.random_uniform(3, at)
@@ -6607,17 +6663,24 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         scope = ReactiveKernelMethods._SyntaxScope(S, Symbol[])
         # A name of Julia can be that of a function in `bindings`, which the build asks for (`:bound`).
         all_ways(x) = ReactiveKernelMethods._ways(scope, x)
-        ways(x) = unique(Any[w.name for w in all_ways(x) if !any(c -> c isa Tuple && c[2] === :bound, w.calls)])
+        ways(x) = unique(Any[w.name for w in all_ways(x) if !any(c -> c isa Tuple && c[2] in (:bound, nothing), w.calls)])
         for x in (:(handed_back(w)), :(w'), :(+w), :(==(w)), :(float(w)), :(collect((w, 1.0))), :(map(a -> w, 1:2)), :(let t = w; t end),
                 :((v, w)[2]), :((; a=w, b=v).a), :(handed_back((; a=w).a)), :(sum((w,))), :(let (a, b) = (v, w); b end), :(@view w[1:2]),
-                :(Base.vec(w)), :(handed_back(w)::Vector{Float64}), :(given_to(w) do a; a end), :(given_to(2 .* w) do a; w end))
+                :(Base.vec(w)), :(handed_back(w)::Vector{Float64}), :(given_to(w) do a; a end), :(given_to(2 .* w) do a; w end),
+                # What a function holds comes back from a call of it, and with it what holds the function.
+                :((i -> w)(1)), :(((i=w) -> i)()), :((i -> (j -> w))(1)(2)), :((i -> w).(1:2)), :(let pick = () -> w; pick() end),
+                :(let pick(i) = w; pick(1) end), :(let pick(i=w) = i; pick() end), :(let; pick() = other(); other() = w; pick() end),
+                :(begin pick(i) = w; pick(1) end), :(let pick(i) = w; map(pick, 1:2) end), :(let pick(i) = w; pick.(1:2) end),
+                :(let pick(i) = w; given_to(pick, 1) end), :(let t = (; pick=() -> w); t.pick() end),
+                :(let t = (w, 1.0); collect(t) end), :(let t = (w, 1.0); [a for a in t] end), :(let t = (w, 1.0); identity.(t) end))
             @test ways(x) == [:w]
         end
         @test ways(:(m.w)) == [:(m.w)]
         @test ways(:(first((w, v)))) == ways(:(flag ? w : v)) == ways(:([w, v])) == [:w, :v]
         for x in (:(2 .* w), :(-w), :(w[1:2]), :(copy(w)), :(handed_back(w .+ 1)), :([handed_back(a) for a in w]), :(sqrt.(w)),
                 :(randn(rng, length(w))), :(w == v), :(let w = 2 .* v; w end), :((; a=w, b=2 .* v).b), :(Base.copy(w)),
-                :(@. handed_back(w)), :(vec(w)[order]), :(w'[1, :]))
+                :(@. handed_back(w)), :(vec(w)[order]), :(w'[1, :]), :((i -> 2 .* w)(1)), :(let pick(i) = 2 .* w; pick(1) end),
+                :(let pick(a) = 2a; pick.(w) end), :(let t = (w, v); length(t) end), :(let t = 2 .* w; sum(t) end))
             @test isempty(ways(x))
         end
         @test only(all_ways(:(copy(w)))).calls == [(:copy, :bound, nothing, 1)]
@@ -6625,6 +6688,7 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         for x in (:(map(a -> 2a, w)), :(map(w) do a; 2a end))
             @test [w.calls for w in all_ways(x)] == [[(:map, nothing, nothing, 2)], [(:map, :bound, nothing, 2)]]
         end
+        @test only(all_ways(:([handed_back(a) for a in w]))).calls == [(:collect, nothing, nothing, 1), (:handed_back, false, nothing, 1)]
     end
     @testset "the arguments that an update can return" begin
         # `hand_on`: whether each call that the build looks up hands on what it is given.
@@ -6637,6 +6701,11 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         @test gives(:f!, [:a], :(begin return b end); keywords=[:b], defaults=Pair{Symbol,Any}[:b => :a]) == (:b, :a)
         @test gives(:f!, [:a], :(begin return w end); free=false) == (:__self__,)
         @test isempty(gives(:f!, [:a], :(begin return w end)))
+        # An update that it calls is looked up by the build, also where that can be the update of a state, `a`. A function that
+        # it is given can be anything, and can hand on what it holds.
+        @test gives(:f!, [:a], :(begin c = g!(a); return c end)) == (:a,)
+        @test isempty(gives(:f!, [:a], :(begin c = g!(a); return c end); hand_on=false))
+        @test gives(:f!, [:g, :a], :(begin return g(a) end); hand_on=false) == (:a, :g)
         # A path that comes to no `return` gives the last line.
         @test gives(:f!, [:a, :b], :(begin if b.n > 0 return a end; b end)) == (:b, :a)
         # A record that holds itself again in every round of a loop: the reading ends.

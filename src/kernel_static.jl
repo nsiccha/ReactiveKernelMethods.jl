@@ -1727,11 +1727,18 @@ Base.@nospecializeinfer function _kernel_hands_on(s, caller::Module, name::Symbo
             _kernel_of_module(s, caller, name), at, asked)
     end
     f = _kernel_callee(s, name, outer, on)
-    f isa _MemberMethod || return update === true && _routine_hands_on(s, f, at, asked)
-    _routine_hands_on(f.scope, f.routine, at === 1 ? :__self__ : at isa Int ? at - 1 : at, asked)
+    f isa _MemberMethod ? _member_hands_on(f, at, asked) : update === true && _routine_hands_on(s, f, at, asked)
 end
+# An update of a held state has the state itself in the place of its first argument.
+_member_hands_on(f::_MemberMethod, @nospecialize(at), asked::Vector{Any}) =
+    _routine_hands_on(f.scope, f.routine, at === 1 ? :__self__ : at isa Int ? at - 1 : at, asked)
 # Whether `x`, what a name stands for, is a tuple or a named tuple, whose entries a function can hand on.
-Base.@nospecializeinfer _kernel_has_entries(s, @nospecialize(x)) = !(x isa Symbol) || x === :self || !isnothing(_whole_type(s.source, x))
+Base.@nospecializeinfer function _kernel_has_entries(s, @nospecialize(x))
+    x isa Symbol && x !== :self || return true
+    haskey(s.source.types, x) && return s.source.types[x] <: Union{Tuple,NamedTuple}
+    found = _declared(s.source, x) ? _layout_found(s.source, x) : nothing
+    !isnothing(found) && something(found) isa Union{Tuple,NamedTuple}
+end
 Base.@nospecializeinfer function _routine_hands_on(s, @nospecialize(f), @nospecialize(at), asked::Vector{Any})
     f isa _KernelRoutine || return true
     name = at isa Int ? get(f.positional, at, nothing) : at
@@ -1748,9 +1755,20 @@ Base.@nospecializeinfer function _gives_back(s, gives::_Gives, name::Symbol, ask
     push!(asked, (gives, name))
     inside = isempty(gives.calls) ? s : _kernel_subscope(s, Dict{Symbol,Any}())
     answer = _comes_back(gives.table, at, function (i)
-        f, update, place = gives.calls[i]
-        update === true || return _kernel_hands_on(inside, gives.caller, f, update, nothing, nothing, place, asked)
-        _routine_hands_on(inside, _routine_by_name(inside, f, _kernel_outer(gives.caller, f)), place, asked)
+        f, update, on, place = gives.calls[i]
+        update in (true, :held) || return _kernel_hands_on(inside, gives.caller, f, update, nothing, nothing, place, asked)
+        # What `on` stands for depends on the call of this update. It can be any state that one of the method holds, and an
+        # update `f` of that state then runs.
+        of_state = false
+        for (_, member) in (isnothing(on) ? () : s.source.build.held_states)
+            methods = getfield(member.state, :methods)
+            isdefined(methods, f) || continue
+            of_state = true
+            _member_hands_on(_MemberMethod(member.scope, getfield(methods, f)), place, asked) && return true
+        end
+        update === true || return false
+        other = _routine_by_name(inside, f, _kernel_outer(gives.caller, f))
+        isnothing(other) ? !of_state : _routine_hands_on(inside, other, place, asked)
     end)
     pop!(asked)
     answer
