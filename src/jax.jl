@@ -298,8 +298,17 @@ function _pure_jax_source(kernel::PureKernel; rk_options...)
     ReactiveKernels.jax_source(kernel.spec; have=kernel.have, want=kernel.want, types, rk_options...)
 end
 
+# The kernel as a method calls it. One result is handed to the method as it is, whether `want` names it alone or in a
+# tuple, as in Julia (`_procedure_results`). For a `want` that is a tuple ReactiveKernels writes a JAX function that
+# returns a tuple, also with one entry, so the function of one result is written for its name alone.
+function _method_jax_source(kernel::PureKernel; rk_options...)
+    want = getfield(kernel, :want)
+    want isa Tuple{Symbol} && (kernel = PureKernel(getfield(kernel, :spec), getfield(kernel, :prepared),
+        getfield(kernel, :have), only(want), getfield(kernel, :types)))
+    _pure_jax_source(kernel; rk_options...)
+end
 function _emit_kernel(out, kernel::PureKernel, id; rk_options...)
-    _emit_pure_jax_source(out, _pure_jax_source(kernel; rk_options...), id)
+    _emit_pure_jax_source(out, _method_jax_source(kernel; rk_options...), id)
 end
 
 function _emit_pure_jax_source(out, ::Nothing, id)
@@ -377,7 +386,8 @@ function jax_kernels(kernels::NamedTuple; float_type=_kernels_precision(values(k
         while "_kernel_$i" in names || "_build_kernel_$i" in names
             i += 1
         end
-        _emit_kernel(out, kernel, i; float_type, runtime_checks)
+        # A caller in Python takes the results as `want` has them.
+        _emit_pure_jax_source(out, _pure_jax_source(kernel; float_type, runtime_checks), i)
         println(out, "$name = ", checkify ? "rkm_checks.collected(_kernel_$i)" : "_kernel_$i", "\n")
     end
     _python_source(out)

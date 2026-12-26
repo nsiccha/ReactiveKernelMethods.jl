@@ -1002,6 +1002,16 @@ read from its source and was not run.
   `hints` had an example of the result. It builds now, and so does a call of
   a function that is given with `want=(:value,)`: one result has the shape
   that it has under its name alone.
+- **Fixed: a wrong shape under JAX.** The JAX module of a method took the one
+  result of a function in a tuple with one entry, where the interpreter,
+  compiled Julia, C++ and C take the result itself. So `x .+ r.value` with
+  `r = f(x)` in an update, which 0.1.96 built with an example in `hints`, had
+  the shape `(1, 2)` for two entries, `r.value` alone was that tuple, and a
+  loop that carries the value stopped in JAX. The same holds for a function
+  that is given with `want=(:value,)`, also in a method that is written as
+  instructions. Now the module takes the result itself. The equation
+  `r = f(x)` was right in the module of 0.1.96, and is now. `jax_kernels` is
+  as it was: for `want=(:value,)` its function returns a tuple to Python.
 - **`a, b = f(x)` among the equations of a state takes the results by their
   place,** in the order in which `f` names them, as the same line in an
   update does. It was always refused, with "inconsistent sampler layout for
@@ -1016,8 +1026,11 @@ read from its source and was not run.
   equation and in an update, and two results by their place, as one kernel,
   as C++ text and under JAX too; two results in both orders; the whole
   message for fewer names than results and for more; and the stop of a name
-  without a shape for `a, b = f(x)` with its way out. No test had a function
-  with one named result in these places.
+  without a shape for `a, b = f(x)` with its way out. The JAX module of one
+  result, an array and a number, in an equation, in an update and in a loop
+  with a branch, is held to that of the function that is given with
+  `want=:value`, as text. No test had a function with one named result in
+  these places.
 
 ### A named tuple without a `;`, in two more places
 
