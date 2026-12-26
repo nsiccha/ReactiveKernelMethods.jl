@@ -755,6 +755,8 @@ What each of the last fourteen of the same list meets is counted in its section.
   JAX code with "kernel must return a tuple of 2 outputs". C++ code reads each
   value by its place, as before. Where a name on the left has no shape, the
   build still stops.
+  - A named tuple that a binding (`NativeBinding`) returns for several names is
+    refused as before. Its fields can have another order than the names.
   - JAX code has one statement more for every line that takes the parts of one
     result so, a tuple's too.
   - **Tested** on the interpreter and as compiled Julia, with shapes from lines

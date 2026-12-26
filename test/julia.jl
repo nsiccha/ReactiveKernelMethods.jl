@@ -456,6 +456,19 @@ end
     @test_throws "no reachable gradient call in this workspace" bind_julia_oracle(prepare_julia(method, proto), bound)
 end
 
+# Its fields can have another order than the names on the left, so neither run takes them by their places. One result of
+# a kernel is taken so: `left, right = f(x)` in update_syntax.jl.
+@testset "a named tuple that a binding returns for two names is refused" begin
+    swapped = box(:swapped, x -> (; gradient=-x, value=sum(x)))
+    proto = (; x=[1., 2.], value=0., gradient=zeros(2))
+    spec = MethodSpec(sources(keys(proto)...), Transition((:value, :gradient), swapped, (:x,)))
+    @test_throws MethodError run!(MethodState(spec.graph; proto...), spec)
+    method = resolve_method(spec; valid=keys(proto), outputs=(:value, :gradient))
+    @test_throws MethodError run_resolved(method, (proto[n] for n in method.inputs)...)
+    @test_throws DimensionMismatch transition!(prepare_julia(method, proto), (nothing, zeros(2)), nothing;
+        inputs=Tuple(proto[n] for n in method.inputs))
+end
+
 @testset "the target is handed each scalar in its prototype's type, as a function and bound" begin
     kernel = box(:eval, identity)
     q = [3.]

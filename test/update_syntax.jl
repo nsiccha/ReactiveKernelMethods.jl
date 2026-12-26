@@ -2079,6 +2079,8 @@ end
 # which a function of `bindings` takes, so a text that has a function of the module alone is read the same way.
 @traceable gap_of(ends, scale) = scale * (ends.high - ends.low)
 @traceable widened(ends, by) = (; low=ends.low - by, high=ends.high + by)
+# Two branches, which JAX code writes as a `jax.lax.cond`.
+@traceable widened_if(ends, by) = by > 0 ? (; low=ends.low - by, high=ends.high + by) : (; low=ends.low, high=ends.high)
 @kernel record_calls(low, high, scale) = begin
     gap!() = begin
         scale = gap_of((; low=low, high=high), scale)
@@ -2112,6 +2114,12 @@ end
         left = zero(scale)
         right = zero(scale)
         left, right = widened((; low=low, high=high), scale)
+        scale = right - left
+    end
+    widen_by_branch!() = begin
+        left = zero(scale)
+        right = zero(scale)
+        left, right = widened_if((; low=low, high=high), scale)
         scale = right - left
     end
     # The names on the left have their shape from lines below, which the build reads after it has asked for the
@@ -14631,8 +14639,11 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         # `_` on the left drops that result: the value exp(rate x), then the slope rate exp(rate x).
         "dropped_second" => (traced(:second!; state=S.dropped), (exp(0.75),), 0),
         "dropped_first" => (traced(:first!; state=S.dropped), (1.5 * exp(0.75),), 0),
-        # Two names take the values of a named tuple by their place.
+        # Two names take the values of a named tuple by their place. JAX sorts the names of a dictionary that a
+        # `jax.lax.cond` gives back, and `high` comes before `low` there: taken in that order, the value is -6.5.
         "named_by_place" => (owned(S.record_calls, :widen_started!, (; low=1.0, high=3.5, scale=2.0), (:scale,)), (6.5,), 0),
+        "named_by_branch" => (owned(S.record_calls, :widen_by_branch!, (; low=1.0, high=3.5, scale=2.0), (:scale,)), (6.5,), 0),
+        "named_by_other_branch" => (owned(S.record_calls, :widen_by_branch!, (; low=1.0, high=3.5, scale=-2.0), (:scale,)), (2.5,), 0),
         "build_longer" => (longer, (5.0,), 0),
         "build_sliced" => (sliced, (6.0,), 0),
         "build_written" => (written, (3.0,), 0),
@@ -21129,6 +21140,8 @@ end
         @test kernel((s.inputs[n] for n in s.program.inputs)...) == 6.5
         @test occursin("widened_by_place", cpp_source(s; name=:widened_by_place))
     end
+    # The branch is in the JAX code of the case that holds the order of the two values there ("named_by_branch").
+    @test occursin("jax.lax.cond(", jax_source(build(:widen_by_branch!, (:scale,))))
     # Which way each of the two by-place builds takes, by the equations that it asks a second time for the shape of
     # their result. `widen_started!` asks none: both names have their shape in the first pass, so nothing is asked
     # of the named result. `widen_shaped_below!` asks two: the by-place line, whose answer under names is kept aside
