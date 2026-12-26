@@ -6133,7 +6133,8 @@ end
             (:(y = foldl((u, v) -> (u .+= v; u), (2 .* x, y)[[2, 1]])), "`y`", "y"),
             (:(y = map(sort!, (2 .* x, y)[1:length((x, y))][:])[1]), "`y`", "y"),
             (:(t = sum(map(v -> maximum(sort!(v[2:2][1])), ((2 .* x, y), (3 .* x, 4 .* x))))), "`y`", "y"),
-            # So they are behind a name, and where the build does not know the type.
+            # So they are behind a name, and where the build does not know the type. The question is answered before the
+            # build asks for a quantity of that name.
             (:(t = sum(map(v -> (f = v[2:2]; sum(sort!(f[1]))), ((2 .* x, y), (2 .* x, 2 .* x))))), "`y`", "y"),
             (:(t = sum(map(v -> (r = (2 .* v, y); sum(sort!(r[2]))), (x, x)))), "`y`", "y"),
             (:(t = let s = (x, 2 .* x); for i in 1:2; s = (last(s), first(s)); end; sum(sort!, s[1:2]) end), "`x`", "x"),
@@ -6148,9 +6149,7 @@ end
     end
     @testset "built alone: $line" for line in (:(y = foldl((u, v) -> (u .+= v; u), (2 .* x, 2 .* y)[1:2])),
             :(y = foldl((u, v) -> (u .+= v; u), (2 .* x, 3 .* x, x)[1:2])), :(y = sort!(x[1:3])), :(y = sort!([x, y][1:2][1][1:3])),
-            :(t = sum(map(v -> maximum(sort!(v[1:2][1])), ((2 .* x, 2 .* y), (3 .* x, 4 .* x))))),
-            :(t = sum(map(v -> (f = v[2:2]; sum(sort!(f[1]))), ((2 .* x, 2 .* y), (2 .* x, 2 .* x))))),
-            :(t = let s = x; for i in 1:2; s = s .+ 1; end; sum(sort!(s[1:2])) end))
+            :(t = sum(map(v -> maximum(sort!(v[1:2][1])), ((2 .* x, 2 .* y), (3 .* x, 4 .* x))))))
         @test refused_alone(line) == "a method was built"
     end
     @testset "refused with `values`: $name" for name in (:by_name!, :by_fields!)

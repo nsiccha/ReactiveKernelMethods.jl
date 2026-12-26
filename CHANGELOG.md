@@ -145,18 +145,16 @@ this file. An entry that breaks something a dependant relies on says
     its source, 0.1.96 builds the lines and hands them to the run. The sum of
     two arrays is new, and `sort!(sum((x, w)))` is built. Where the build does
     not know a type, as after a loop, it builds the line if the function makes
-    a new value of whatever it is given, as in `sort!(s .+ 1)`. It refuses
-    `sort!(vec(s)[1:2])` there, since `s` could hold arrays, and builds
-    `sort!(copy(vec(s)[1:2]))`.
+    a new value of whatever it is given, as in `sort!(s .+ 1)`. A range is no
+    such value, since `s` could be a tuple of arrays: `sort!(vec(s)[1:2])` is
+    refused there, and `sort!(copy(vec(s)[1:2]))` is built.
   - A function that the line writes out is refused where it writes into its own
     argument and a function of Julia's own gives it one of your arrays, as in
     `t = sum(v -> sum(sort!(v)), (x, w))`. By its source, 0.1.96 builds this
     line, which writes into `x` and `w`. Refused in the same way are
     `y = sum(sort!, (x, w))`, `y = (sort! ∘ vec)(x)`,
     `y = sort!.((x, w))[1]` and
-    `y = foldl((u, v) -> (u .+= v; u), (x, w)[1:2])`. So is a write through a
-    name that the function gives such an entry, as in
-    `v -> (r = (2 .* v, w); sum(sort!(r[2])))`. Write into a copy, as in
+    `y = foldl((u, v) -> (u .+= v; u), (x, w)[1:2])`. Write into a copy, as in
     `sort!(copy(v))`. A function that you hand to one of your own, as in
     `solve(v -> sort!(v), x)`, is not asked: `solve` can call it with an array
     that it made.
