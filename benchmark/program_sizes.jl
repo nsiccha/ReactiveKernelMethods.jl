@@ -22,14 +22,16 @@
 #
 # The methods of the first table are built as the tests build them: by
 # test/claims_fixtures.jl, which this file includes, and as in
-# test/resolver_methods.jl, test/mclmc.jl, test/lbfgs_method.jl and
-# test/pathfinder_method.jl. The stochastic variational iteration is not
-# among them: its kernels come from BayesianRegressionModels.
+# test/resolver_methods.jl, test/mclmc.jl, test/lbfgs_method.jl,
+# test/pathfinder_method.jl and test/pathfinder_start.jl. The stochastic
+# variational iteration is not among them: its kernels come from
+# BayesianRegressionModels.
 #
 # It builds methods and schedules them: no step, no chain, no fit and no
 # process of its own. A row that cannot be built prints its error, and the
-# other rows still print. Run it in an environment that has the package, or
-# include it where the package is loaded:
+# other rows still print. Run it in an environment that has the package,
+# DifferentiationInterface and Enzyme, which the fixtures load for the warm-up
+# that adapts its centring, or include it where the three are loaded:
 #   julia --startup-file=no --project=<environment> benchmark/program_sizes.jl
 module ProgramSizes
 
@@ -164,6 +166,8 @@ function first_table()
     report("L-BFGS", () -> of_transition(optimised(lbfgs_method)))
     report("finite start", () -> of_transition(optimised(finite_start_method; rng=random_stream(0))))
     report("Pathfinder", () -> of_transition(optimised(pathfinder_method; rng=random_stream(0))))
+    report("a chain's start from Pathfinder", () ->
+        of_transition(optimised(pathfinder_start_method; rng=random_stream(0))))
     report("importance resampling", () ->
         of_transition(importance_resampling_method(; log_ratios=zeros(4), rng=random_stream(0))))
     report("ESS and R-hat", () -> of_transition(ess_rhat_method(; draws=zeros(2, 8), counted=[true, true])))

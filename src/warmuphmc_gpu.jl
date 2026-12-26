@@ -33,8 +33,7 @@ R-hat above `rhat_threshold`, the runner's setting of that name; `nothing` keeps
 the runner's default. Short chains can need a looser one: at an autocorrelation
 of 0.5, 3 healthy chains with 20 coordinates were above 1.02 in 80 % of 200
 simulated fits with 250 draws each, and in none with 1000. PythonCall's Python
-needs BlackJAX and the packages of `python/requirements-fits.txt`; without them
-no fit starts.
+needs the packages of `python/requirements-fits.txt`; without them no fit starts.
 """
 struct WarmupHMCGPU
     chains::Int

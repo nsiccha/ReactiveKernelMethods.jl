@@ -129,7 +129,7 @@ def _runner_packages():
     One that is not installed raises ``PackageNotFoundError``. This needs no
     bundle, so a caller can ask before it writes an export.
     """
-    return {n: importlib.metadata.version(n) for n in ("jax", "jaxlib", "numpy", "scipy", "blackjax", "arviz-stats")}
+    return {n: importlib.metadata.version(n) for n in ("jax", "jaxlib", "numpy", "scipy", "arviz-stats")}
 
 
 def _environment(bundle):

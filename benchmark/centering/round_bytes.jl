@@ -98,12 +98,14 @@ println("the block's score adds ", block .- alone, " bytes per round")
 # map again at every kept draw. The inverse runs in no round: the method calls
 # it between rounds, where a chain's rows move to new controls (`transport!`),
 # and this file runs that step on the interpreted state. So the inverse's line
-# says what a prepared transport would spend at each row, and nothing of the
-# bytes of a round above. All three are one helper, which fills a copy of the
-# point and two vectors of one entry a cell. Here each of those three arrays
-# has two entries, so the bytes of a call beside the bytes of one such vector
-# say how many of them the call makes anew. A kernel that cannot be prepared
-# or called so prints why.
+# says what the inverse alone would spend at each row of a prepared
+# transport. It says nothing of the derivative of the map and the inverse
+# that takes the row's gradient along (`_centering_transport` in
+# src/centering.jl), and nothing of the bytes of a round above. All three are
+# one helper, which fills a copy of the point and two vectors of one entry a
+# cell. Here each of those three arrays has two entries, so the bytes of a
+# call beside the bytes of one such vector say how many of them the call
+# makes anew. A kernel that cannot be prepared or called so prints why.
 function call_bytes(kernel::K, arguments::Vararg{Any,N}) where {K,N}
     kernel(arguments...)
     kernel(arguments...)

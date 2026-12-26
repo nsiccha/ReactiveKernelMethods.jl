@@ -1955,7 +1955,7 @@ julia --startup-file=no --project=test test/warmuphmc_pathfinder.jl
 ```
 
 The import regression checks and the check of the warning that Julia's GPU sampler
-gives run on CPU with a Python environment with JAX, BlackJAX and
+gives run on CPU with a Python environment with JAX and the packages of
 `python/requirements-fits.txt`:
 
 ```sh

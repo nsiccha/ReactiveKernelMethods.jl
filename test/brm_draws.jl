@@ -45,7 +45,9 @@
 #   the chance of the 37 deviations alone, with every ESS taken as known. An
 #   estimated ESS has an error of its own, some 4 % to 9 % at 16,000 draws
 #   by a rough estimate, which moves the 5 by half of that and raises the
-#   chance by a tenth to a half. Each fit must also end: the first two with
+#   chance by a tenth to a half. None of these numbers was counted on a
+#   chain's start: they are of draws from the reference, so another start
+#   leaves them as they are. Each fit must also end: the first two with
 #   every chain admitted, the third with a start from Pathfinder for every
 #   chain and with three of its four chains admitted. And each fit's
 #   diagnostics must read `ok`, or `unchecked` for a chain that was left

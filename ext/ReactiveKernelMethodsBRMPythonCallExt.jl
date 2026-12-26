@@ -74,8 +74,8 @@ function _check_packages(fits)
         # PythonCall's own Python. The one on the path is often another.
         python, requirements = pyimport("sys").executable, joinpath(pkgdir(RKM), "python", "requirements-fits.txt")
         throw(ArgumentError("device=:gpu: PythonCall's Python lacks a package that RKM's fit runner needs. " *
-            "Install BlackJAX and the packages of `python/requirements-fits.txt` there: " *
-            "`$python -m pip install blackjax -r $requirements`. Python said: " * sprint(showerror, err)))
+            "Install the packages of `python/requirements-fits.txt` there: " *
+            "`$python -m pip install -r $requirements`. Python said: " * sprint(showerror, err)))
     end
     nothing
 end
