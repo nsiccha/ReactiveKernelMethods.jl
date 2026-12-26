@@ -84,6 +84,9 @@ In the text of a kernel or of a state:
 - **A function of `bindings` that is called with a name which a `let` of the
   line binds is refused,** and so is the field of an entry at such a name in an
   equation of a state.
+- **A method, a draw or the field of an entry that an update gives a name which
+  a `let` of the line binds is refused,** and so is a choice at such a name with
+  one of them in an arm.
 - **A call whose function is read out of a value of the method is refused,**
   as in `model.scale(x)` for an input `model`, and in `(y -> y * n)(2.0)` for
   a quantity `n`. A function of `bindings` is called in the index of an entry
@@ -176,7 +179,7 @@ Julia's parser over the texts under `@kernel` of this package, outside its
 tests where an item does not say otherwise, and for a refusal where the
 definition is read by this version's reading of each text. No method was
 built for a count. No refusal of the first five meets a text of PreWarmupHMC.
-What each of the last thirteen of the same list meets is counted in its section.
+What each of the last fourteen of the same list meets is counted in its section.
 
 ### A method without `!` owns the names that it assigns
 
@@ -3887,12 +3890,11 @@ a = x + (let n = 2x; n + 1 end)
 ```
 
 - **Fixed: a wrong value.** The equation that 0.1.96 makes of this line adds
-  the state's `n` and 1, without a word. What an operator or a call was given
-  was read from the state, and so was a field, as in
-  `let pair = other; pair.mu end`. Only a bare `n`, as in `let n = 2x; n end`,
-  was the `let`'s. Each of them is the `let`'s now, as in Julia, in an update
-  and in an equation of a state. What an update takes in front of the line is
-  left, as said below.
+  the state's `n` and 1, without a word. That equation was evaluated by itself,
+  and no method of 0.1.96 was run. What an operator or a call was given was read
+  from the state, and so was a field, as in `let pair = other; pair.mu end`.
+  Only a bare `n`, as in `let n = 2x; n end`, was the `let`'s. Each of them is
+  the `let`'s now, as in Julia, in an update and in an equation of a state.
 - **Built now, where it was refused:** a name of a `let` that the state does not
   have, as in `let k = 2x; k end`. It was refused in the words "cannot infer
   sampler layout for k". In an update, a `let` that binds the name of an
@@ -3902,20 +3904,30 @@ a = x + (let n = 2x; n + 1 end)
   is refused,** as `scale` in `let n = 2x; scale(n) end`, and in an equation of
   a state so is the field of an entry at such a name, as in
   `let k = 2; rows[k].mu end`. The build takes both in front of the line, where
-  the `let` has bound nothing, so 0.1.96 gave them the state's `n` and `k`.
-  Write `m = 2x` and `s = scale(m)` as lines before.
-- **Left as it was, a wrong value:** in an update, a method of the state, a draw
-  and the field of an entry are taken in front of the line too. One that is
-  given a name of the `let`, as `twice(n)` in `let n = 2x; twice(n) end`, takes
-  the state's `n`, without a word. Write `m = 2x` as a line before and call
-  `twice(m)`.
+  the `let` has bound nothing, so 0.1.96 gave them the state's `n` and `k`,
+  without a word. Write `m = 2x` and `s = scale(m)` as lines before. One such
+  text is right in 0.1.96: a `let` that gives a name its own value, as
+  `let n = n; scale(n) end`. Write `scale(n)`.
+- **Breaking: in an update, a method of the state, a draw or the field of an
+  entry that reads a name of the `let` is refused** where the update is defined,
+  as `twice(n)` in `let n = 2x; twice(n) end`, `randn(rng, length(v))` below
+  `let v = ...` and `rows[k].mu` below `let k = 2`. So is a choice that holds
+  one of them, where its condition or an arm reads such a name, as
+  `let n = 2x; n > 1 ? twice(x) : 0.0 end`. An update takes these in front of
+  the line, so 0.1.96 gave them the state's values where the state has such a
+  name, without a word. The refusal quotes what to write before the line, under
+  a name that the state does not have: `m = 2x`, and then the line with
+  `twice(m)` and without the `let`. One that reads no name of the `let` is built
+  as before, as `twice(x)` in `let n = 2x; twice(x) * n end`.
+- **Breaking: one text of this kind is right in 0.1.96,** a `let` that gives a
+  name its own value, as `let n = n; twice(n) end`. Write `twice(n)`.
 - A `local` among the statements of its body makes a name of the `let` too.
 - What stays as it was: the build finds no shape for the value of a `let`.
   Where no other line of an update says it, start the result from a value whose
   shape is known, as in `b = zero(x)` before `b = x + (let k = 2x; k end)`.
-- No text has a `let`, but for the tests of this change. Julia's parser finds
-  none under `@kernel` in this package, its other tests and its manual, or in
-  PreWarmupHMC.
+- None of these refusals meets a text: no text has a `let`, but for the tests
+  of this change. Julia's parser finds none under `@kernel` in this package, its
+  other tests and its manual, or in PreWarmupHMC.
 
 ### The manual page on code added to a sampler: what four texts of an observer meet
 

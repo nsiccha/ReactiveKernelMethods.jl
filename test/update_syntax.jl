@@ -3326,6 +3326,18 @@ end
     unknown!() = begin
         a = x + (let k = 2x, (l, m) = (k, 3k); l + m end)
     end
+    twice(u) = begin
+        return 2u
+    end
+    # A call of a method goes in front of the line, where it can read what the `let` does not bind. One that reads a name of
+    # the `let` is refused, and `made_before!` is what the message says to write.
+    beside!() = begin
+        a = x + (let n = 2x; twice(x) * n end)
+    end
+    made_before!() = begin
+        m = 2x
+        a = x + twice(m)
+    end
 end
 # The same in an equation of a state. The `a` that takes its value says its shape.
 @kernel let_equation(x, n, pair, other, a) = begin
@@ -13975,6 +13987,62 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
                     x = y
                 end
             end)),
+        # An update takes a method, a draw and the field of an entry in front of the line, where the state's `n` would be read.
+        "a method given a `let`'s name" => ("a kernel update cannot use `twice(n)`, with a method, a draw or the field of an entry, " *
+                "inside `let n = 2x ... end`; write `n = 2x` before the line, under a name that the state does not have, and the " *
+                "line without the `let`",
+            :(@kernel let_call(x, n, a) = begin
+                twice(u) = begin return 2u end
+                step!() = begin
+                    a = x + (let n = 2x; twice(n) end)
+                end
+            end)),
+        "a method given a `let`'s name in its head" => ("inside `let n = 2x, m = twice(n) ... end`; write `n = 2x` and `m = twice(n)` " *
+                "before the line, under names that the state does not have, and the line without the `let`",
+            :(@kernel let_head(x, n, a) = begin
+                twice(u) = begin return 2u end
+                step!() = begin
+                    a = x + (let n = 2x, m = twice(n); m end)
+                end
+            end)),
+        # Its value is right without the refusal, since both names have one value. `twice(n)` is what to write.
+        "a method given a name that a `let` binds to itself" => ("inside `let n = n ... end`; write `n = n` before the line",
+            :(@kernel let_same(x, n, a) = begin
+                twice(u) = begin return 2u end
+                step!() = begin
+                    a = x + (let n = n; twice(n) end)
+                end
+            end)),
+        "a method given a `local` of a `let`" => ("cannot use `twice(n)`, with a method, a draw or the field of an entry, inside `let ... end`; " *
+                "write what the `let` binds before the line, under names that the state does not have, and the line without the `let`",
+            :(@kernel let_local(x, n, a) = begin
+                twice(u) = begin return 2u end
+                step!() = begin
+                    a = x + (let
+                        local n = 2x
+                        twice(n)
+                    end)
+                end
+            end)),
+        "a choice at a `let`'s name with a method in an arm" => ("cannot use `n > 1 ? twice(x) : 0.0`, with a method,",
+            :(@kernel let_choice(x, n, a) = begin
+                twice(u) = begin return 2u end
+                step!() = begin
+                    a = x + (let n = 2x; n > 1 ? twice(x) : 0.0 end)
+                end
+            end)),
+        "a draw at a `let`'s name" => ("cannot use `randn(rng, length(v))`, with a method,",
+            :(@kernel let_draw(v, rng, a) = begin
+                step!() = begin
+                    a = let v = [v; v]; sum(randn(rng, length(v))) end
+                end
+            end)),
+        "an entry at a `let`'s name, in an update" => (".mu`, with a method, a draw or the field of an entry, inside `let k = 2 ... end`",
+            :(@kernel let_index(x, k, rows, a) = begin
+                step!() = begin
+                    a = x + (let k = 2; rows[k].mu end)
+                end
+            end)),
         "a `let`'s name returned" => ("returns m, which is not one of its local values or arguments",
             :(@kernel let_gone!(s, x) = begin
                 s.out = let m = 2x; m end
@@ -14425,7 +14493,7 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
     let_inputs = (; x=1.5, n=2.0, pair=(; mu=1.0, n=3.0), other=(; mu=7.0, n=11.0), a=0.0)
     @testset "a name that a `let` binds is its own: $update" for (update, expected) in ((:around!, 5.0), (:alone!, 3.0),
             (:repeated!, 8.0), (:stepped!, 2.5), (:declared!, 3.0), (:later!, 7.0), (:whole!, 8.5), (:made!, 4.5), (:told!, 7.0),
-            (:here!, 8.5), (:unknown!, 13.5), (:used!, 13.5), (:given!, 22.5), (:bound!, 9.0))
+            (:here!, 8.5), (:unknown!, 13.5), (:used!, 13.5), (:given!, 22.5), (:bound!, 9.0), (:beside!, 10.5), (:made_before!, 7.5))
         state = update === :given! ? S.let_equation : S.let_names
         s = compile_state_transition(state, update, let_inputs; outputs=(:a,), bindings=(; scale=u -> 3u))
         @test only(values(run!(s))) == expected

@@ -472,6 +472,7 @@ end
 # order of evaluation.
 function _lift!(s, out, x)
     _holds_step(s, x) || return x
+    x.head === :let && _check_moved(s, x)
     if x.head in (:&&, :||)
         name = _save!(s, out, _lift!(s, out, x.args[1]), :holds; text=x)
         rest = Any[]
@@ -700,6 +701,50 @@ function _let_parts(x::Expr)
     parts = Pair{Any,Vector{Symbol}}[]
     _walk_let((part, names) -> (push!(parts, part => names); part), x)
     parts
+end
+# Whether `x` reads one of `names`. What a function, a generator or a `let` in it binds is its own, and the name of a
+# keyword or of a field, as in `f(x; n=y)` and `(; n=y)`, is none that it reads.
+function _reads_any(x, names)
+    x isa Symbol && return x in names
+    x isa Expr && !isempty(names) || return false
+    inside(part, bound) = _reads_any(part, setdiff(names, bound))
+    x.head === :-> && return inside(last(x.args), _kr_own_names(first(x.args)))
+    if x.head === :generator
+        found = false
+        _walk_generator((part, bound) -> (found |= inside(part, bound); part), x)
+        return found
+    end
+    x.head === :let && return any(((part, bound),) -> inside(part, bound), _let_parts(x))
+    x.head === :kw && return _reads_any(last(x.args), names)
+    any(a -> _reads_any(x.head === :tuple && Meta.isexpr(a, :(=), 2) ? last(a.args) : a, names), x.args)
+end
+# The first part of `x` that `_lift!` would move in front of the line and that reads one of `own`, the names of the `let`s
+# around it: a call, an entry's field, or a condition with one of them in it. In front of the line the state's quantity of
+# that name would be read.
+function _moved_read(s, x, own=())
+    _holds_step(s, x) || return nothing
+    (_is_method_call(s, x) || _is_entry_field(x) || x.head in (:if, :elseif, :&&, :||)) && _reads_any(x, own) && return x
+    for (part, names) in (x.head === :let ? _let_parts(x) : Any[a => () for a in x.args])
+        found = _moved_read(s, part, (own..., names...))
+        isnothing(found) || return found
+    end
+    nothing
+end
+# Refuses it. The words quote what the head of the outer `let` gives, which is to stand before the line; what a `local`
+# or a function of the `let` gives cannot be quoted as such a line.
+function _check_moved(s, x)
+    found = _moved_read(s, x)
+    isnothing(found) && return nothing
+    said(y) = _statement_said(_as_written(s, y))
+    head, bound = first(x.args), last(last(_let_parts(x)))
+    lines = filter(a -> !(a isa LineNumberNode), Meta.isexpr(head, :block) ? head.args : Any[head])
+    heads = ["`$(said(a))`" for a in lines if Meta.isexpr(a, :(=), 2) && !_kr_method(a)]
+    quoted = length(heads) == length(lines) > 0 && issubset(bound, _target_names!(Symbol[], Expr(:tuple, (first(a.args) for a in lines)...)))
+    before = quoted ? join(heads, ", ", " and ") : "what the `let` binds"
+    under = quoted && length(bound) == 1 ? "a name" : "names"
+    _refuse("`$(said(found))`, with a method, a draw or the field of an entry, inside `let " *
+        "$(isempty(heads) ? "" : join((said(a) for a in lines), ", ") * " ")... end`",
+        "write $before before the line, under $under that the state does not have, and the line without the `let`")
 end
 
 # ---- Comprehensions ------------------------------------------------------

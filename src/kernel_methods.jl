@@ -2236,7 +2236,7 @@ function _kr_name_entries!(eqs, x; whole=false, own=())
     x.head === :let && return _walk_let((part,names) -> _kr_name_entries!(eqs,part; own=(own...,names...)), x)
     name(value, stem) = (push!(eqs, Expr(:(=), gensym(stem), value)); first(last(eqs).args))
     if _is_entry_field(x)
-        any(n -> _mentions(x, n), own) && return _kr_root(x) in own ? x : throw(ArgumentError(
+        _reads_any(x, own) && return _kr_root(x) in own ? x : throw(ArgumentError(
             "`$(_said_text(x))` reads the field of an entry at a name that a `let` around it binds; write what the `let` " *
             "binds as lines before this one, under names that the state does not have"))
         bank, i = x.args[1].args
@@ -2730,7 +2730,7 @@ function _kr_lift_calls!(eqs, callees, x; top=false, own=())
     if x.head === :call
         f, args... = x.args
         call = Expr(:call,f,(_kr_lift_calls!(eqs,callees,a; own) for a in args)...)
-        if !top && f isa Symbol && !any(n -> _mentions(call,n),own)
+        if !top && f isa Symbol && !_reads_any(call,own)
             name = gensym(:call)
             push!(eqs, name=>call)
             push!(callees,f)
@@ -2752,7 +2752,7 @@ function _kr_unsupported_bindings!(names,x,lazy=false,own=())
     lazy |= x.head in (:if,:&&,:||,:->,:generator)
     if x.head === :call
         f = first(x.args)
-        (lazy || any(n -> _mentions(x,n),own)) && f isa Symbol && push!(names,f)
+        (lazy || _reads_any(x,own)) && f isa Symbol && push!(names,f)
         if f in (:sum,:prod,:maximum,:minimum,:all,:any) && length(x.args) >= 3 && x.args[2] isa Symbol
             push!(names,x.args[2])
         end
