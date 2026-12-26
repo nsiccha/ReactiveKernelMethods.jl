@@ -446,7 +446,8 @@ function _spelled_out(x, caller, julias=false)
     x.head in (:call, :.) && _is_writing_name(first(x.args)) && (julias = !isnothing(_julias_name(first(x.args), caller)))
     parts = Any[_spelled_out(a, caller, julias) for a in x.args]
     whole = Expr(x.head, parts...)
-    x.head === :ref && return _entry_spelled_out(first(parts), parts[2:end], whole)
+    listed(a) = _is_typed_list(a, caller) ? Expr(:vect, a.args[2:end]...) : a
+    x.head === :ref && return _entry_spelled_out(listed(first(parts)), parts[2:end], whole)
     x.head === :. && last(parts) isa QuoteNode && return _entry_spelled_out(first(parts), parts[2:end], whole)
     isnothing(called) && return whole
     given = Any[a for a in parts[2:end] if !Meta.isexpr(a, (:parameters, :kw))]
@@ -457,8 +458,9 @@ function _spelled_out(x, caller, julias=false)
         called in _HANDS_ON_ONLY && n == 1 ? only(given) :
         called === :repeat && length(x.args) == 2 ? only(given) :        # with nothing said of how often
         called in _HANDS_ON_ANY || (julias && called in _HANDS_ON_LARGEST) ? _one_of(given) :
-        called in _HANDS_ON_ENTRY && n == 1 ? _entry_spelled_out(only(given), [], julias ? Expr(:ref, only(given), 1) : whole) :
-        called === :getindex && n > 1 ? _entry_spelled_out(first(given), given[2:end], Expr(:ref, given...)) :
+        called in _HANDS_ON_ENTRY && n == 1 ?
+            _entry_spelled_out(listed(only(given)), [], julias ? Expr(:ref, only(given), 1) : whole) :
+        called === :getindex && n > 1 ? _entry_spelled_out(listed(first(given)), given[2:end], Expr(:ref, given...)) :
         called in (:getfield, :getproperty) && n == 2 && last(given) isa QuoteNode ?
             _entry_spelled_out(first(given), given[2:2], Expr(:., given...)) :
         called === :get && n == 3 ?
@@ -467,6 +469,12 @@ function _spelled_out(x, caller, julias=false)
         called === :minmax ? Expr(:tuple, _one_of(given), _one_of(given)) : whole
 end
 _one_of(parts) = foldr((a, b) -> Expr(:if, true, a, b), parts)
+# Whether `x` is a list with the type of its entries, as `Any[x, w]`, which the parser reads as an entry of `Any`.
+function _is_typed_list(x, caller)
+    Meta.isexpr(x, :ref) || return false
+    T = first(x.args)
+    _function_named(Meta.isexpr(T, :curly) ? first(T.args) : T, caller) isa Type
+end
 # One entry of `(x, w)`, `[x, w]` or `(; a=x)`, which the text writes out: the one at a number or a name, and any of them
 # at an index that the text does not say. `whole` stands for the entry of any other value.
 function _entry_spelled_out(all, at, whole)

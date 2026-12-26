@@ -486,6 +486,32 @@ end
     by_the_first_function!() = begin
         y = sort!(lent(mapreduce(Returns(x), (a, b) -> a, (2 .* x, 2 .* y))))
     end
+    # Here a plain argument is written, and no value of a call.
+    by_an_argument!() = begin
+        t = sum(v -> sum(sort!(v)), (x, y))
+    end
+    by_a_composed_one!() = begin
+        t = sum((v -> sum(sort!(v))) ∘ (v -> vec(v)), (x, y))
+    end
+    by_a_first_one!() = begin
+        y = foldl((a, v) -> (a .+= v; a), (x, y))
+    end
+    by_a_typed_list!() = begin
+        y = sort!(lent(Any[2 .* x, x][2]))
+    end
+    # These name the function that writes.
+    by_a_composed_name!() = begin
+        y = (sort! ∘ lent)(x)
+    end
+    by_a_summed_name!() = begin
+        y = sum(sort!, (x, y))
+    end
+    by_a_dotted_name!() = begin
+        y = sort!.((x, y))[1]
+    end
+    by_an_own_name!() = begin
+        t = sum(width!, (x, y))
+    end
     # `bindings` has a function of this name of Julia's.
     by_a_bound_name!() = begin
         y = sort!(diff(x))
@@ -531,6 +557,13 @@ end
     end
     given_a_sum!() = begin
         t = applied(v -> sum(sort!(lent(v))), map((a, b) -> a + b, x, 2 .* x))
+    end
+    written_argument!() = begin
+        t = sum(v -> sum(sort!(v)), (2 .* x, copy(x)))
+    end
+    # `foldl` gives `a` first `init`, and then what it returned.
+    added_up!() = begin
+        y = foldl((a, v) -> (a .+= v; a), (x, 2 .* x); init=zeros(3))
     end
     called_twice!() = begin
         t = ((b, a) -> b(copy(a)) + b(2 .* a))(v -> sum(sort!(lent(v))), x)
@@ -5956,7 +5989,8 @@ end
         "after it. Write into a copy, `copy(", shown(part), ")`, and assign `", first(places),
         "` its new value where it has to change.")
     @testset "refused: $part" for (part, places) in (("ifelse(flag, x, w)", ["x", "w"]), ("oftype(w, x)", ["x"]),
-            ("(x, w)[1]", ["x"]), ("[x, w][2]", ["w"]), ("(; a=x, b=w).b", ["w"]), ("convert(Vector{Float64}, x)", ["x"]),
+            ("(x, w)[1]", ["x"]), ("[x, w][2]", ["w"]), ("Any[x, w][2]", ["w"]),
+            ("first(Vector{Float64}[x, w])", ["x", "w"]), ("(; a=x, b=w).b", ["w"]), ("convert(Vector{Float64}, x)", ["x"]),
             ("float(x)", ["x"]), ("real(x)", ["x"]), ("conj(x)", ["x"]), ("values(x)", ["x"]), ("something(w, x)", ["w", "x"]),
             ("coalesce(w, x)", ["w", "x"]), ("max(x, w)", ["x", "w"]), ("first((x, w))", ["x", "w"]), ("last(w)", ["w"]),
             ("repeat(x)", ["x"]),
@@ -6008,6 +6042,9 @@ end
             (:by_a_held_function!, "lent(v)", "`x`", "`x` itself"), (:by_a_chosen_call!, "lent(v)", "`x`", "`x` itself"),
             (:by_two_calls!, "lent(v)", "`x`", "`x` itself"), (:by_what_is_called!, "lent(x)", "`x`", "`x` itself"),
             (:by_a_constant!, "Returns(x)(1)", "`x`", "`x` itself"),
+            (:by_an_argument!, "v", "`x` or `y`", "one of them itself"),
+            (:by_a_first_one!, "a", "`x` or `y`", "one of them itself"),
+            (:by_a_typed_list!, "lent(Any[2 .* x, x][2])", "`x`", "`x` itself"),
             (:by_a_typed_call!, "lent(v[1])", "`x`", "`x` itself"), (:by_the_columns!, "lent(v[1])", "`x`", "`x` itself"),
             (:by_a_later_round!, "lent(v[1])", "`x`", "`x` itself"), (:by_a_definition!, "lent(a)", "`x`", "`x` itself"),
             (:by_a_composed_call!, "lent(v)", "`x`", "`x` itself"),
@@ -6028,6 +6065,12 @@ end
         @test startswith(said, "`$name` writes into $place in `")
         @test occursin("where `$(ReactiveKernelMethods._statement_said(Meta.parse(part)))` can be $is", said)
     end
+    # The author has not written the argument, so the message shows the line alone.
+    @testset "refused without a part to show: $name" for (name, place) in ((:by_a_composed_one!, "`x` or `y`"),
+            (:by_a_composed_name!, "`x`"), (:by_a_summed_name!, "`x` or `y`"), (:by_a_dotted_name!, "`x` or `y`"),
+            (:by_an_own_name!, "`x` or `y`"))
+        @test_throws "`$name` writes into $place in `" compile_state_transition(handed(name)...; outputs=(:y, :t), fixed...)
+    end
     @testset "refused with `values`: $name" for name in (:by_name!, :by_fields!)
         @test_throws "`$name` writes into `values" compile_state_transition(handed(name)...; outputs=(:y,), fixed...)
     end
@@ -6035,6 +6078,7 @@ end
         bindings=(; diff=v -> v), hints=(; diff=x), fixed...)
     @testset "built where the value is new: $name" for (name, want, value) in ((:after_a_loop!, :y, 4 .* sort(x) .+ 1),
             (:of_no_type!, :t, sum(x) + 3), (:folded!, :t, 3 * maximum(x)), (:joined!, :y, 3 .* sort(x)),
+            (:written_argument!, :t, 3 * sum(x)), (:added_up!, :y, 3 .* x),
             (:held_function!, :t, 2 * sum(x)), (:given_a_sum!, :t, 3 * sum(x)), (:called_twice!, :t, 3 * sum(x)), (:composed!, :t, 3 * sum(x)))
         s = compile_state_transition(handed(name)...; outputs=(want, :x), fixed...)
         @test isapprox_values(values(run!(s)), (value, x))

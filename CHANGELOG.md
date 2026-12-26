@@ -134,6 +134,15 @@ this file. An entry that breaks something a dependant relies on says
     two arrays is new, and `sort!(sum((x, w)))` is built. Where the build does
     not know a type, as after a loop, it builds the line if the function makes
     a new value of whatever it is given, as in `sort!(s .+ 1)`.
+  - A function that the line writes out is refused where it writes into its own
+    argument and a function of Julia's own gives it one of your arrays, as in
+    `t = sum(v -> sum(sort!(v)), (x, w))`. By its source, 0.1.96 builds this
+    line, which writes into `x` and `w`. Refused in the same way are
+    `y = sum(sort!, (x, w))`, `y = (sort! ∘ vec)(x)` and
+    `y = sort!.((x, w))[1]`. Write into a copy, as in `sort!(copy(v))`. A
+    function that you hand to one of your own, as in
+    `solve(v -> sort!(v), x)`, is not asked: `solve` can call it with an array
+    that it made.
   - A condition says that the value is new only where the build decides it:
     that of a statement, and that of `c ? a : b`. An `if` without `else`, `&&`
     and `||` inside a right side are decided by the run, and so is a condition
