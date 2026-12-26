@@ -8078,11 +8078,11 @@ end
             UpdateSyntax, kernel_within(parts))
     end
     @testset "$name" for (name, expected, parts) in ASSIGNED_BESIDE
-        @test first(julia_within(parts), 2) == expected
+        @test julia_within(parts)[1:2] == expected
         @test run_within(parts) == (expected, expected)
     end
     @testset "$statement" for (statement, expected, said) in ASSIGNED_IN_LET
-        @test first(julia_within((:(go!() = $statement),)), 2) == expected
+        @test julia_within((:(go!() = $statement),))[1:2] == expected
         @test refused_within((:(go!() = $statement),)) == said
     end
     @testset "$statement" for statement in ASSIGNED_ELSEWHERE
@@ -8147,11 +8147,11 @@ const STEP_TAKEN = (:(x = let x = 0.0; for i in 1:2 x += plus(n) end; x end), :(
 @testset "a method inside a `let`, a loop or a function of an expression" begin
     parts(statement) = (:(plus(a) = a + 1.0), :(raised(a; n=0.0) = a + n), :(go!() = $statement))
     @testset "$statement" for (statement, expected, said) in STEP_REFUSED
-        @test first(julia_within(parts(statement)), 2) == expected
+        @test julia_within(parts(statement))[1:2] == expected
         @test refused_within(parts(statement)) == said
     end
     @testset "$name" for (name, expected, statement) in STEP_BUILT
-        @test first(julia_within(parts(statement)), 2) == expected
+        @test julia_within(parts(statement))[1:2] == expected
         @test run_within(parts(statement)) == (expected, expected)
     end
     @testset "$statement" for statement in STEP_TAKEN
