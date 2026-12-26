@@ -48,8 +48,9 @@ const HOST_JAX = (
 # and every JAX name outside `HOST_JAX` it uses.
 const PYTHON_NUMERICS = Dict(
     "rkm_bundle.py" => (computes="differentiates an exported model's log density to give a method its " *
-            "value-and-gradient target",
-        names=["jax.value_and_grad"]),
+            "value-and-gradient target, and fills the position of a Pathfinder start whose paths draw their " *
+            "own points with zeros",
+        names=["jax.value_and_grad", "jnp.zeros"]),
     "rkm_checks.py" => (computes="reduces the runtime checks an emitted program returns to one flag, failed in " *
             "any lane or not, for the host to raise on; it computes nothing of a method",
         names=["jnp.any", "jnp.logical_or"]),
@@ -100,16 +101,20 @@ const PYTHON_NUMERICS = Dict(
             "jax.linearize", "jax.value_and_grad", "jnp.all", "jnp.append", "jnp.arange", "jnp.array",
             "jnp.concatenate", "jnp.empty", "jnp.eye", "jnp.isfinite", "jnp.sum", "jnp.where", "jnp.zeros",
             "jnp.zeros_like"]),
-    "rkm_warmuphmc.py" => (computes="the warm-up's keys, halo uniforms and start: per-transition key folds, " *
-            "the kind of a given key, " *
-            "the Pathfinder start with its redraw loop and covariance diagonal, and the momentum of a replayed tape",
-        names=["jax.lax.cond", "jax.lax.while_loop", "jax.random.fold_in", "jax.random.normal",
-            "jax.random.split", "jax.random.uniform", "jax.value_and_grad", "jnp.all", "jnp.any", "jnp.full",
-            "jnp.isfinite", "jnp.logical_and", "jnp.ones", "jnp.sqrt", "jnp.sum", "jnp.where", "jnp.zeros",
+    "rkm_warmuphmc.py" => (computes="the warm-up's keys and halo uniforms: per-transition key folds, " *
+            "the kind of a given key, the stream of a typed key as a module of either " *
+            "precision reads it, an input filled with one value, and the momentum of a replayed tape",
+        names=["jax.random.fold_in", "jax.random.uniform", "jnp.full", "jnp.sqrt",
             # `_key_kind` and `_check_key` refuse a key of the other kind by name. They read types, not numbers.
             "jnp.issubdtype",                  # whether a key's type is JAX's key type or an integer type
             "jnp.integer",                     # the integer types it is compared with
-            "jnp.ndim"]),                      # one integer is a stream's key, two are a JAX key's raw words
+            "jnp.ndim",                        # one integer is a stream's key, two are a JAX key's raw words
+            # `key_stream` asks which precision the module has that reads the stream. It reads a type.
+            "jnp.dtype",                       # the precision as a type, whatever form it was given in
+            "jnp.float32",                     # the precision whose module holds the typed key itself
+            # For the other precision it joins the typed key's two words to the one integer that a stream's key is.
+            "jnp.uint64",                      # the words, which are shifted and joined without a sign
+            "jax.lax.bitcast_convert_type"]),  # the joined bits as a signed key
 )
 
 @testset "python/ computes with JAX only in the recorded modules" begin
@@ -382,7 +387,7 @@ end
 # loaded. The code of this package that writes C++ is in its module, so the
 # module loads the back end, and a change to the C++ printer builds this
 # package again. The exception ends when the module no longer loads the back
-# end and a caller writes `using ReactiveKernelsCpp` (todo 050cv5x); the two
+# end and a caller writes `using ReactiveKernelsCpp`; the two
 # entries below go then. The guard wants exactly them: a second back end in
 # `[deps]`, or a second place in `src` that names one, fails. For the three
 # other back ends the rule holds as it stands.

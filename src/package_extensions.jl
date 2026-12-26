@@ -11,7 +11,9 @@
         runtime_checks=:checkify)
 
 Write `model.py`, `method.py`, `export.json` and, for centring, `centering.py`
-to `dir`, for the model `rk` of BayesianRegressionModels (`RKBRMI`). The
+to `dir`, for the model `rk` of BayesianRegressionModels (`RKBRMI`). With
+`kind = :warmuphmc` it also writes `start.py` and `start_at_point.py`, the
+chains' starts from Pathfinder (`write_pathfinder_starts`). The
 function has methods once BayesianRegressionModels, ReactiveKernelsPPL,
 WarmupHMC, Enzyme and LogDensityProblems are loaded; before that, the error of
 a call names the ones that are missing.
@@ -44,7 +46,7 @@ The checkpoint is written to `native-check.json` before anything is emitted,
 and `emit=false` stops there: it writes no module and no `export.json`.
 `values` names model quantities the module's `constrain` also returns, for a
 consumer's predictions; they are listed in `export.json["values"]`.
-`runtime_checks = :checkify` writes the three modules for the fit drivers,
+`runtime_checks = :checkify` writes the modules for the fit drivers,
 which map them over chains (`python/rkm_checks.py`): a failed runtime check
 is then a `jax.experimental.checkify` check, and plain `jax.jit` of a
 function of the bundle is refused. Pass `runtime_checks = :raise` to compile

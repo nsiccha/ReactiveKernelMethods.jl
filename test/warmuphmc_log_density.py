@@ -1,6 +1,7 @@
 """Warm-up modules with a log density inside, given the data of a fit with ``bind(data=module.prepare_data(data))``.
 
-Usage: python test/warmuphmc_log_density.py <directory written by test/warmuphmc_log_density.jl>
+Usage: python test/warmuphmc_log_density.py <directory written by test/warmuphmc_log_density.jl or
+test/warmuphmc_hsgp_frame.jl>
 
 The files of the directory say what is checked:
 

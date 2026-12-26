@@ -53,6 +53,21 @@ class TraceIndex:
             raise ValueError("trace does not match the carry's current epoch")
 
 
+def restore_history(saved, store, ids, indices, timing):
+    """Rebuild each fit's index and give the resumed run its own lists and reports."""
+    traces, reports = {}, {}
+    for fit_id, index in zip(ids, indices, strict=True):
+        # A run appends references and updates individual chain reports.
+        # The references themselves describe immutable blocks.
+        traces[fit_id] = list(saved["traces"][fit_id])
+        reports[fit_id] = [report.copy() for report in saved["reports"][fit_id]]
+        for reference in traces[fit_id]:
+            index.append(store.read_arrays(reference))
+    for name in timing:
+        timing[name] += saved["timing"][name]
+    return traces, reports
+
+
 def posterior_blocks(store, manifest, *, include_excluded=False):
     """Yield unthinned current-epoch draws, with explicit admitted-chain selection.
 

@@ -227,6 +227,16 @@ end
     @test_throws "needs a stream" importance_resampling_method(; log_ratios=zeros(3), rng=nothing)
 end
 
+@testset "a call runs the smoothing once: one statement gives the weights and their Pareto shape" begin
+    # Compiled Julia and JAX trace the smoothing into steps, so no call of it is left to count when a method runs.
+    # What a method runs are the statements of its kernel, and these are counted.
+    for kernel in (ReactiveKernelMethods._importance_weights, ReactiveKernelMethods._pathfinder_weights)
+        results = [[value.name for value in entry.recipe.outputs] for entry in ReactiveKernels.recipe_inventory(kernel)]
+        @test filter(names -> :log_weights in names || :pareto_shape in names, results) ==
+            [[:log_weights, :pareto_shape]]
+    end
+end
+
 # A density that is finite at the one point `control` and -∞ at every other, with the gradient of a standard normal
 # density everywhere: a path from that point finds no step, and no draw of its Gaussian has a density.
 point_mass(x, control) = (x == control ? -dot(x, x) / 2 : -Inf), -x
@@ -338,67 +348,6 @@ end
     end
     @test_throws "Pathfinder needs a stream" pathfinder(gaussian; position=zeros(N), rng=nothing)
     @test_throws "a stream draws 64-bit numbers" pathfinder(gaussian; position=zeros(Float32, N), rng=random_stream(0))
-end
-
-# A value of a call as Python source: a number of NumPy's own type, an array in rows, and a stream, an entry or
-# a result as a dictionary by name. An entry also holds the storage that the method declares, under names that
-# are no Python identifiers, so every name is a string.
-python_number(x::Bool) = x ? "True" : "False"
-python_number(x::Integer) = string(x)
-python_number(x::AbstractFloat) =
-    isfinite(x) ? repr(Float64(x)) : "float('$(isnan(x) ? "nan" : x > 0 ? "inf" : "-inf")')"
-python_type(::Type{Bool}) = "np.bool_"
-python_type(::Type{<:Integer}) = "np.int64"
-python_type(::Type{Float32}) = "np.float32"
-python_type(::Type{Float64}) = "np.float64"
-python(x::Number) = python_type(typeof(x)) * "(" * python_number(x) * ")"
-python(x::AbstractArray{T}) where {T} = "np.array([" *
-    join(python_number.(vec(permutedims(x, ndims(x):-1:1))), ", ") * "], dtype=$(python_type(T))).reshape($(size(x)))"
-python(x::Tuple) = "(" * join((python(v) * "," for v in x), " ") * ")"
-python(x::NamedTuple) = "{" * join(("\"$k\": $(python(v))" for (k, v) in pairs(x)), ", ") * "}"
-
-# A case of a JAX module: the method, the inputs of one call and what Julia returned for them. A tuple of calls with
-# the tuple of their results is one map with a lane for each.
-jax_case(method, inputs, result=run!(method; inputs...)) = (method, inputs, kept(result))
-# Writes the module and the line of a case, and says whether both could be made. A module that cannot be emitted is
-# logged and fails by itself, so the cases beside it run. The module of several lanes is written with
-# `runtime_checks = :checkify`, as the README says of a module that is mapped over chains: a failed check is then
-# a value of the lane that ran it. With the default, a check calls the host for every lane that JAX computes.
-function wrote_jax_case(io, dir, name, make)
-    line = try
-        method, inputs, expected = make()
-        runtime_checks = inputs isa Tuple ? :checkify : :raise
-        write(joinpath(dir, name * ".py"), jax_source(method; runtime_checks))
-        entry(call) = merge(method.inputs, call)
-        python(inputs isa Tuple ? map(entry, inputs) : entry(inputs)) * ", " * python(expected)
-    catch err
-        @error "the JAX case $name was not made" exception = (err, catch_backtrace())
-        return false
-    end
-    println(io, "    (", repr(name), ", ", line, "),")
-    true
-end
-# A text that is a `String` says nothing of its values. Each JAX module runs in one Python process and is held to
-# what Julia returns for the same inputs, floats within the tolerance of `test/optimization_jax.py` and everything
-# else exactly. `cases` are pairs of a module's name and a function that makes its case (`jax_case`), which is
-# called only where `RK_JAX_PYTHON` names a Python.
-function holds_jax_values(cases...)
-    python_command = get(ENV, "RK_JAX_PYTHON", "")
-    if isempty(python_command)
-        @test_skip "set RK_JAX_PYTHON to run the emitted modules"
-    else
-        mktempdir() do dir
-            open(joinpath(dir, "optimization_cases.py"), "w") do io
-                println(io, "import numpy as np\nCASES = [")
-                for (name, make) in cases
-                    @test wrote_jax_case(io, dir, name, make)
-                end
-                println(io, "]")
-            end
-            script = joinpath(@__DIR__, "optimization_jax.py")
-            @test success(pipeline(`$python_command $script $dir`; stdout, stderr))
-        end
-    end
 end
 
 # Before the set of Pathfinder, and with a Python process of its own: what these checks say of the resampling and

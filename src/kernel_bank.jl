@@ -454,7 +454,10 @@ Base.@nospecializeinfer function _kernel_bank!(s, name::Symbol, @nospecialize(li
             for i in 1:nfields(x)])
         x isa NamedTuple ? NamedTuple{fieldnames(typeof(x))}(values) : values
     end
-    _bind_name!(s, name, _KernelBank(slots(like, stem), like, capacity))
+    bank = _KernelBank(slots(like, stem), like, capacity)
+    # A name of the call's own is gone with the call, and the bank's arrays are still to be given at entry.
+    haskey(s.arguments, name) && push!(ctx.build.own_banks, bank)
+    _bind_name!(s, name, bank)
 end
 
 # `name = Vector{typeof(like)}(undef, capacity)`.
@@ -637,14 +640,17 @@ end
 # A write of an entry writes the bank's arrays.
 _kernel_write!(writes, bank::_KernelBank) = _kernel_write!(writes, bank.slots)
 
-# The arrays of the banks that a scope declared, by the banks' names. The
-# declaration allocates nothing: these arrays are values of the method like
-# any other, and a caller gives them at entry.
+# The arrays of the banks that a scope declared, by the banks' names, and then
+# those of the banks that a call has to itself, in a method without `!` or in
+# an update outside a state, in the order of the calls. The declaration
+# allocates nothing: these arrays are values of the method like any other, and
+# a caller gives them at entry.
 function _kernel_storage(s, rename=identity)
     slots = Symbol[]
     add!(x::Symbol) = push!(slots, rename(x))
     add!(@nospecialize(x)) = x isa _Built ? nothing : foreach(add!, x)
     _each_bank(bank -> add!(bank.slots), s)
+    foreach(bank -> add!(bank.slots), s.source.build.own_banks)
     slots
 end
 # The banks of a state, then those of the states inside it, each in the order of their names.

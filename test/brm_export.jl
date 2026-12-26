@@ -197,7 +197,7 @@ BRMExport.prepare_brm_method(p::WrongBRMGradient; kwargs...) =
         @test !isfile(joinpath(dir, "export.json"))
     end
     # No kind is chosen for the caller: the fixed-window centring method is not
-    # WarmupHMC's warm-up (todo 06b9old). The refusal comes before any output.
+    # WarmupHMC's warm-up. The refusal comes before any output.
     mktempdir() do dir
         out = joinpath(dir, "export")
         @test_throws r"choose kind = :warmuphmc \(WarmupHMC's warm-up\) or :fixed_dense" export_brm_method(
@@ -439,6 +439,9 @@ end
             @test !isempty(saved["indices"])
             @test occursin(centering === :adapt ? r"BETWEEN_WHEN = \d+" : r"BETWEEN_WHEN = None", method)
             @test isfile(joinpath(dir, "centering.py"))
+            # The starts from Pathfinder, for `WarmupHMCBundle`'s default `init`.
+            @test sort(collect(keys(saved["pathfinder"]))) == ["start.py", "start_at_point.py"]
+            @test all(file -> isfile(joinpath(dir, file)), keys(saved["pathfinder"]))
             cells = length(saved["check"]["control"])
             @test cells == length(saved["indices"]) && !haskey(saved, "n_states")
             @test get(saved, "initial_control", nothing) == saved["check"]["control"] ==

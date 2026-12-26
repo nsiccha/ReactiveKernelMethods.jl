@@ -10,6 +10,11 @@ again into `<output>-resumed`, with a checkpoint after every round, stopped
 after a third of its rounds and resumed: it must reproduce the uninterrupted
 batch exactly.
 
+The starts from Pathfinder are checked on the first of these fits
+(`check_starts`), in `Float32` with the precision bundles, and with a centring
+map on the one-cell bundle. How they are distributed is for
+test/pathfinder_start.jl and test/warmuphmc_pathfinder.jl.
+
 A fit of one chain on one lane is checked beside them (`check_one_lane`): the
 rows its round is compiled at where command buffers apply, without a card,
 and the run with the idle row that such a round has. That run is stopped and
@@ -76,6 +81,21 @@ def check_lane_precision(directory):
             assert np.all(fields["halo_size"] > 0), fields
             assert fields["halo_sum_q"].dtype == dtype and np.isfinite(fields["halo_sum_q"]).all()
             print(path.name, "evaluations", evaluations, "halo size", fields["halo_size"])
+    # The starts from Pathfinder of a float32 bundle, whose module draws under a typed key, with x64 on too.
+    bundle = WarmupHMCBundle(Path(directory) / "Float32-ring", chains=4)
+    scales = np.array([1.0, 1.5])
+    initial = bundle.initial_values(FitJob("gaussian", dict(scales=scales), seed=13), bundle.prepare(dict(scales=scales)))
+    assert initial["position"].dtype == initial["inverse_mass"].dtype == np.float32
+    in_the_bulk(initial, scales)
+    print("Float32-ring starts", initial["position"].tolist(), "metric", initial["inverse_mass"].tolist())
+
+
+def in_the_bulk(initial, scales):
+    """Each chain has its own start in the bulk of a Gaussian of these scales, with a metric of their size."""
+    position, metric = initial["position"], initial["inverse_mass"]
+    assert np.all(np.abs(position / scales) < 7), position / scales
+    assert len(np.unique(position[:, 0])) == len(position), position
+    assert np.median(np.abs(np.log(metric / scales ** 2))) < 1, metric / scales ** 2
 
 
 def check_round_storage():
@@ -196,7 +216,9 @@ def check_resume(bundle, jobs, output, reference, *, checkpoints=True, **options
 
 def check_starts(bundle_dir, job):
     # Compare the bundle's shared start to the same points supplied per chain,
-    # and check that callers choosing direct positions keep those values.
+    # and check that callers choosing direct positions keep those values. The
+    # exported start of this bundle is the target's maximum.
+    scales = np.asarray(job.inputs["scales"])
     shared = WarmupHMCBundle(bundle_dir, chains=4, init="pathfinder_from_start")
     prepared = shared.prepare(job.inputs)
     points = np.tile(np.asarray(shared.metadata["start"], dtype=shared.dtype), (shared.chains, 1))
@@ -207,8 +229,9 @@ def check_starts(bundle_dir, job):
     same_points = initial(shared, position=points)
     np.testing.assert_allclose(same_points["position"], exported["position"], atol=1e-8)
     np.testing.assert_allclose(same_points["inverse_mass"], exported["inverse_mass"], atol=1e-8)
-    assert not np.allclose(exported["position"], points)
-    assert not np.allclose(exported["inverse_mass"], 1)
+    in_the_bulk(exported, scales)
+    # Beside the maximum, where an optimizer ends, one step of a path measures the target's scales too.
+    in_the_bulk(initial(shared, position=points + 1e-3 * scales), scales)
 
     points = points + np.arange(shared.chains)[:, None] + 1
     default = WarmupHMCBundle(bundle_dir, chains=4)
@@ -217,6 +240,8 @@ def check_starts(bundle_dir, job):
     np.testing.assert_array_equal(from_points["position"], overridden["position"])
     np.testing.assert_array_equal(from_points["inverse_mass"], overridden["inverse_mass"])
     assert not np.allclose(from_points["position"], exported["position"])
+    # From points that the paths draw.
+    in_the_bulk(initial(default), scales)
     metric = np.full_like(points, 2.5)
     direct = initial(default, position=points, inverse_mass=metric)
     np.testing.assert_array_equal(direct["position"], points)
@@ -577,6 +602,12 @@ def centring(bundle, output):
     `stuck_stepsize`, as WarmupHMC's own does; so admission is not asserted."""
     jobs = [FitJob(fit_id=f"fit{i}", inputs=dict(y=1.5, sigma=s), seed=200 + i)
             for i, s in enumerate((0.05, 0.05, 0.1, 0.2, 0.5, 1.0))]
+    # The start from Pathfinder is a point in the sampler's frame, at the controls that the chains start with.
+    default = WarmupHMCBundle(bundle.directory, chains=4)
+    prepared = default.prepare(jobs[0].inputs)
+    initial = default.initial_values(jobs[0], prepared)
+    density = jax.vmap(default.logdensity(prepared))(initial["position"], initial["control"])
+    assert np.isfinite(density).all() and (initial["inverse_mass"] > 0).all(), (density, initial)
     ledger = run_fits(bundle, jobs, output, batch_size=6, segment_draws=bundle.segment_length, lanes=10)
     attempts = ledger["attempts"]
     group = next(iter(attempts.values()))["group"]

@@ -155,15 +155,25 @@ between two chains:
 
 In fits from Python:
 
-- **A fit that an earlier version began is not resumed,** as in 0.1.96: four
+- **A fit that an earlier version began is not resumed,** as in 0.1.96: five
   of the files whose digests a fit's restart identity holds change, and one is
   new; for a fit by replica exchange `python/rkm_replica.py` changes too.
+- **`WarmupHMCBundle(directory)` refuses a `kind=:warmuphmc` export of an
+  earlier version,** which has no start from Pathfinder. Export the model
+  again, or choose `init="start"`. A chain that starts from Pathfinder starts
+  elsewhere for the same seed.
+- **`pathfinder_start` of `python/rkm_warmuphmc.py` is removed.** The method
+  `pathfinder_start_method`, emitted to JAX, is what takes its place.
+- **`ExportBundle(..., kind="fixed_dense")` refuses six settings of the
+  retired fixed-window centring,** which it took and did not use:
+  `window_length`, `max_windows`, `min_completed`, `initial_control`,
+  `variance_cond_target` and `thresholds`. Leave them out.
 
 In the environment:
 
-- **The package needs ReactiveKernels 0.2.349 or later,** where it needed
+- **The package needs ReactiveKernels 0.2.366 or later,** where it needed
   0.2.267. A kernel of your own meets what ReactiveKernels changed between
-  the two; five of its changes can reach a text written for this package.
+  the two; six of its changes can reach a text written for this package.
 - **The environment has one more package, ReactiveKernelsCpp.** An
   environment that names the sources by hand adds it, if the Pkg of
   Julia 1.12 or older resolves it.
@@ -192,6 +202,14 @@ What each of the last twelve of the same list meets is counted in its section.
     out. Among the sources of a method such a name has the form
     `#method_<number>_name` and is scratch. A field of the state with that
     name, which only methods with `!` give, is another value.
+  - **An array that such a method declares is its own too, one for each
+    call:** `rows = Vector{typeof(u)}(undef, 2)`. 0.1.96 had one `rows` for
+    the state, so it refused two calls whose entries differ ("the bank rows
+    is declared twice"). As with every declared array, a transition is given
+    its storage at entry, and the caller can leave it out. The name there has
+    the form above, as `#keeps_3_rows`, where 0.1.96 had `rows`.
+  - **An update outside a state can declare an array as well.** 0.1.96 refused
+    it: "source #keeps!_4_rows is read before it is assigned".
   - **What the refusals below meet.** Each is of a method of a state without
     `!`, or of a call of one. Outside its tests this package has 57 such
     methods in its source: 8 in `src/nuts.jl`, and 49 in the five files of the
@@ -4353,15 +4371,15 @@ tests, its examples and its pages had before it.
   anew. A replica batch holds `python/rkm_replica.py` as well, and it changes
   too.
 
-### ReactiveKernels 0.2.349
+### ReactiveKernels 0.2.371
 
-- **Breaking: the package needs ReactiveKernels 0.2.349 or later.** It needed
-  0.2.267. The pin is commit `3c80b3ac`, and the recipe in the README names
-  it. A package that depends on this one and has a `[compat]` bound of its
-  own for ReactiveKernels raises that bound if it excludes 0.2.349. A kernel
+- **Breaking: the package needs ReactiveKernels 0.2.366 or later.** It needed
+  0.2.267. The pin is 0.2.371, commit `d6fdf3ca`, and the recipe in the README
+  names it. A package that depends on this one and has a `[compat]` bound of
+  its own for ReactiveKernels raises that bound if it excludes 0.2.366. A kernel
   of your own meets what ReactiveKernels changed between the two; its
   changelog marks each such change **Breaking** and says what to write.
-  Five of them can reach a text written for this package:
+  Six of them can reach a text written for this package:
   - **A call of a function whose name ends in `!` counts as a write into its
     first argument** (ReactiveKernels 0.2.305), and a write into an input, or
     into an array that another statement made, is refused where the text is
@@ -4369,7 +4387,14 @@ tests, its examples and its pages had before it.
     and no update, but `return doubled!(scale)` with an input `scale` is
     refused now. Write the argument as a value that the statement makes
     itself, `return doubled!(1 * scale)`, or give the function a name
-    without `!`.
+    without `!`. Since 0.2.363 the write is also seen where the argument picks
+    one of your arrays, as in `sort!(ifelse(flag, x, w))` or
+    `append!(rows[k], z)`; copy the array in that line,
+    `append!(copy(rows[k]), z)`.
+  - **A function that a kernel calls gives no result back through an input of
+    the kernel** (0.2.366). A function that writes into its argument works on
+    a copy now, and the caller's array stays as it was. Return the new array,
+    or fill one of your own with ReactiveKernels' `prepare_into`.
   - **A call that a kernel cannot take is refused where the text is defined,
     wherever the call stands** (0.2.338): see "The build of a method" for the
     smallest text that ran.
@@ -4381,8 +4406,8 @@ tests, its examples and its pages had before it.
     message; `replace = (:y,)` takes the second kernel's `y`.
   - **A JAX module is refused for a function or a kernel that stores into
     an array and then reads that array under another name** (0.2.281,
-    0.2.316), where the store cannot be followed to that name. Store into
-    a `copy`, or read the name that was written.
+    0.2.316, 0.2.357), where the store cannot be followed to that name. Store
+    into a `copy`, or read the name that was written.
 - **Breaking: the environment has one more package, ReactiveKernelsCpp.**
   ReactiveKernels 0.2.346 moved its C++ back end into that package, which
   lives in the same repository. This package depends on it and loads it, so
@@ -4400,7 +4425,7 @@ tests, its examples and its pages had before it.
   **Breaking**.
 - **The bound for ReactiveKernelsPPL is 0.2.150.** It was 0.2. An earlier
   version does not load beside ReactiveKernels 0.2.346 or later, by
-  ReactiveKernels' changelog. The tests run with 0.2.153.
+  ReactiveKernels' changelog. The tests run with 0.2.157.
 - **ReactiveKernels warns about a name that nothing defines** (0.2.348).
   Where the code of a kernel uses a name that its module does not define,
   such as a misspelled function, `prepare` prints a warning once in a
@@ -4408,11 +4433,13 @@ tests, its examples and its pages had before it.
   first call threw `UndefVarError`. What a kernel computes does not change.
 - **A value can change in its last digits, and a wrong value can become a
   right one.** ReactiveKernels' repairs of wrong results stand under
-  **Fixed** in its changelog. A sum can be added in another order, so it
-  can end in other last digits: in a C++ text since ReactiveKernels 0.2.303
-  (`sum` of 16 or more numbers, and matrix products), and in compiled Julia
-  since 0.2.343 (neighbouring elementwise steps and the sums over them run
-  as one loop).
+  **Fixed** in its changelog. Emit a JAX module again that an earlier version
+  wrote: from 0.2.281 to 0.2.370 ReactiveKernels repaired many values that
+  such a module gave wrong without a message. A sum can be added in another
+  order, so it can end in other last digits: in a C++ text since
+  ReactiveKernels 0.2.303 (`sum` of 16 or more numbers, and matrix products),
+  and in compiled Julia since 0.2.343 (neighbouring elementwise steps and the
+  sums over them run as one loop).
 - A call of a Julia function with a keyword before the `;` and one after it,
   as in `f(k=randn(rng), randn(rng); scale=2)`, builds. 0.1.96 stopped there
   with Julia's "invalid syntax", because ReactiveKernels 0.2.267 wrote that
@@ -4424,12 +4451,22 @@ tests, its examples and its pages had before it.
   the docstring of `check_only_saves_work` and in the README: which targets
   run the guarded statements always, the exception around a call of the
   model, and the fixed form. Nothing changes in what a method does.
-- **The package pins Treebars at `1c5de062` (0.1.21), its published head.**
+- **The package pins MutatingFunctions at `b70db297` (0.1.14), its published
+  head.** It pinned `ec7c2c24` (0.1.13). Its `apply!!` with `copy` fills the
+  cache for a matrix too, where it made a new array. The lowest version stays
+  0.1.10.
+- **The package pins Treebars at `896d8144` (0.1.21), its published head.**
   It pinned `36a24268` (0.1.14), while its tests on our own hosts ran with a
   later commit. The tests' environment now names the pinned commit, so every
   host builds with what the recipe installs.
-- The tests run against BayesianRegressionModels 0.3.167 (`c18289e7`) and
-  ReactiveKernelsPPL 0.2.153 (`d5119c56`).
+- The tests run against BayesianRegressionModels 0.3.170 (`c4604f60`) and
+  ReactiveKernelsPPL 0.2.157 (`a2d15034`). The tests' environment names four
+  more packages at their published heads, where the hosted tests ran with older
+  commits than our own hosts: MutatingFunctions 0.1.14, WarmupHMC 0.3.63
+  (`dc8dc569`), PowerScaling 0.1.4 (`a026bac6`) and
+  ReparametrizableDistributions 0.4.0 (`6653e7b2`).
+  Distributions, Pathfinder and SpecialFunctions are at the commits that
+  BayesianRegressionModels 0.3.170 or WarmupHMC 0.3.63 name.
 - `zero.(x)` stands for `zero(x)` beside a dotted operation at four places of
   the warm-up's sums and of L-BFGS. The values are the same. ReactiveKernels
   0.2.289 gives `zero(x)` of an array a step of its own there, which the
@@ -4623,10 +4660,17 @@ tests, its examples and its pages had before it.
     refused, because every call would start from the same value.
   - A chain draws from its own stream inside the kernel. One stream for all
     chains is refused, in `shared`, inside a shared record and in `keep!`,
-    because they would draw the same numbers.
+    because they would draw the same numbers. A NUTS method with a stream
+    (`nuts_randomness(:stream)`) takes each chain's key, and one that makes
+    transitions the number of the chain's next one, which counts from 1. A
+    number below 1 is an error that its kernel throws.
   - `gradient = :eval => kernel` and `bindings` answer the method's black boxes
     inside the kernel, by a `PureKernel` that is inlined or by a function. A
     black box without an answer is refused where the method is prepared.
+  - A gradient that ReactiveKernels derives, by `ad_value_and_gradient_kernel`
+    with `AutoEnzyme()`, is taken inside the kernel too, in the storage of the
+    chain. It can answer a black box or stand in a kernel of the method, as in
+    a warm-up that is built with `logdensity`.
   - `backend`, `to` and `storage` choose where the kernel runs and how much
     storage a chain gets. The package depends on no back end: load
     KernelAbstractions for one.
@@ -4924,7 +4968,7 @@ tests, its examples and its pages had before it.
   0.3.166 or later.** Versions 0.3.151 to 0.3.165 are no longer accepted:
   0.3.166 is the first with `adaptive_centering_scale_table` and
   `adaptive_centering_log_scale`. The test and held-out panel projects name a
-  commit of 0.3.167.
+  commit of 0.3.170.
 - **Breaking: `centering_kernels(rows)` on rows with an HSGP cell needs
   BayesianRegressionModels loaded.** Up to 0.1.96 rows written by hand built a
   frame with the package alone. Without BayesianRegressionModels the call now
@@ -4961,6 +5005,127 @@ tests, its examples and its pages had before it.
   `test/centering_floor.jl` loads BayesianRegressionModels for its frames and
   runs in the group `brm`; `test/centering.jl` holds the refusal without the
   package; `test/logexp/runtests.jl` has no HSGP cell any more.
+  `test/warmuphmc_hsgp_frame.jl` is new, in the group `brm` too: it emits a
+  warm-up that adapts HSGP cells as a JAX module, and holds the module's values
+  after its first change of centring, and after one more round, to the
+  interpreter's.
+
+### A chain's start from Pathfinder is a method of this package
+
+- **Added: `pathfinder_start_method`.** It gives a chain its first point and
+  its first diagonal metric, by the rules of WarmupHMC's default start: four
+  paths of Pathfinder from uniform points, of which the one with the largest
+  ELBO is taken, and up to ten batches of them where none gives a start. The
+  point is the draw that the ELBO was taken from, and the metric is the
+  diagonal of that Gaussian's covariance. One text runs in Julia, JAX and C++,
+  for `Float64` and `Float32` positions.
+- **Every outcome is a result, and none is a raise.** `usable` is false where no
+  path gave a start. The method computes no importance weights, whose refusal
+  ends a call of `pathfinder_method`.
+- **Two checks refuse a Gaussian that is far too wide.** The log density at the
+  draw may lie at most `10 * (length(position) + 10)` below the one at the
+  path's iterate, and the Gaussian's variance along a change of the gradient
+  may be at most `1e8` times the one that a step of the path measured there.
+- **Where a Gaussian is refused, a second path runs** from the same point in the
+  units that the first one measured, as in WarmupHMC. A target with the scales
+  1e-12 and 0.5 gets a start with both scales in its metric that way.
+- **From a given point** (`init_radius = nothing`) one path runs. A maximum gives
+  no path, so the next ones start from the point moved by 0.05 and then by 1 in
+  each coordinate, times a standard normal number; the last resort is the point
+  itself with a unit metric.
+- Differences from WarmupHMC: a first point is drawn again up to 100 times until
+  the density is finite there (`max_tries`), where WarmupHMC gives the path up
+  after one. Of the pairs that a path dropped for their curvature, the check
+  asks one: the one with the largest `yᵀdiag(α)y / sᵀy`. And the units of the
+  second path come from the last seven iterates of the first one, where
+  WarmupHMC goes back to its sixth pair from the end that was not dropped. A
+  path ends where the norm of the gradient is at most `sqrt(eps)` times
+  `max(1, norm(position))`, or where a step raises the log density `l` by at
+  most `100eps * max(1, abs(l))`; WarmupHMC's path asks for a gradient whose
+  largest entry is at most 1e-8.
+
+### The JAX runner starts its chains with this package's Pathfinder
+
+- **Breaking: a `kind=:warmuphmc` export of an earlier version starts with
+  `init="start"` alone.** An export now holds the chains' starts from
+  Pathfinder, as `start.py` and `start_at_point.py`, and `WarmupHMCBundle`
+  refuses the default `init="pathfinder"` and `"pathfinder_from_start"` without
+  them. Export the model again. Who writes a bundle by hand calls the new
+  `write_pathfinder_starts(directory, prototype)` and puts its result into
+  `export.json` as `pathfinder`.
+- **Every such start is another one for the same seed.** The runner took one
+  path of BlackJAX's Pathfinder for each chain. It now takes the best of four,
+  as WarmupHMC does, with the two checks and the second path above.
+- **Added: `WarmupHMCBundle(...; pathfinder_paths)`,** the number of paths for
+  each chain with `init="pathfinder"`. The default is the export's, four.
+- The checks of a point near a maximum are now in `test/pathfinder_start.jl` and
+  `test/warmuphmc_lanes.py`, in place of `test/warmuphmc_pathfinder.py`.
+  `test/warmuphmc_pathfinder.jl` compares the starts with WarmupHMC's own.
+- **Breaking: `pathfinder_start` of `python/rkm_warmuphmc.py` is removed.** For
+  `position, metric, usable = pathfinder_start(key, f, d, dtype)`, write
+  `jax_source(pathfinder_start_method(; value_and_gradient, position, control, rng))`
+  to a file in Julia, bind the target there with
+  `module.bind(value_and_gradient=...)`, and call `transition` with the inputs
+  that `module.INPUTS` names. `rkm_warmuphmc.key_stream(key, dtype)` makes the
+  input `rng` of a typed JAX key (`jax.random.key`), and not of a raw one, as
+  `jax.random.PRNGKey` gives and the removed function took too. The results have
+  the names `position`, `inverse_mass` and `usable`.
+- Nothing in `python/` imports BlackJAX any more, and a fit's record of its
+  environment does not name its version. The tests still compare with BlackJAX.
+
+### The L-BFGS methods take no root and no logarithm of a negative number
+
+- **Fixed: rounding could make an entry of the diagonal first inverse Hessian
+  negative,** and `pathfinder_method` then raised a `DomainError` from its
+  logarithm. In a search over eleven million pairs of badly scaled quadratics it
+  happened in 2693. The rule is now written so that no term is negative, and so
+  is the number under the root in the factors of Pathfinder's Gaussians.
+- The last digits of `lbfgs_method` and `pathfinder_method` change with it.
+
+### The Pareto smoothing runs once in a call of `pathfinder_method` and of `importance_resampling_method`
+
+- **It ran twice in 0.1.95 and 0.1.96,** once for the weights and once for
+  their Pareto shape. The results are the same.
+
+### Dense Python fits reject unused settings
+
+- **Breaking for callers that pass settings from fixed-window centring.**
+  Remove `window_length`, `max_windows`, `min_completed`, `initial_control`,
+  `variance_cond_target` and `thresholds` from calls to
+  `ExportBundle(..., kind="fixed_dense")`. These settings used to have no
+  effect and now raise `TypeError`. Dense fits keep every chain.
+  For adaptive centring, call `export_brm_method` with `kind=:warmuphmc`
+  and `warmuphmc=(; centering=:adapt)`, then use `WarmupHMCBundle`.
+
+### Resuming a fit leaves the supplied checkpoint intact
+
+- The Python lane and replica exchange runners now rebuild their trace
+  indices together with fresh lists of block references and copies of the
+  chain reports. Continuing a run used to change those lists and reports
+  in the caller's in-memory checkpoint. The stored format is unchanged.
+  Exact resume still checks the runner's source hashes. Finish an existing
+  run with the version that started it.
+
+### The device SVI iteration takes no coupling baseline while the coupling's rate is zero
+
+- A station's linear coupling to the global draw is updated from the gradient
+  of the station's density, less a baseline: the same gradient at the
+  station's variational mean. Only that update reads the baseline, and the
+  update does nothing unless its rate is positive. BayesianRegressionModels
+  holds the rate at zero while a fit explores with `coupling_warmup`, and
+  the JAX program of the iteration (`python/rkm_svi.py`) took the baseline
+  in those iterations too: one gradient of the density for each slot of the
+  batch, which nothing read. An iteration now takes the baseline only at a
+  positive rate. A dense station of dimension d with orthogonal curvature
+  costs 2d evaluations of its density for each slot while the fit explores,
+  where it cost 2d + 1; from the first settling iteration on it costs
+  2d + 1 as before.
+- No public name changes and no call changes. `test/brm_svi_iteration.jl`
+  counts the evaluations that the program runs ("no baseline while the
+  coupling is held at zero"), and its comparisons of the program with
+  BayesianRegressionModels' own iteration are as they were.
+- `src/svi_iteration.jl`, the text of the iteration that the package does
+  not load yet, takes the same condition.
 
 ## 0.1.96
 

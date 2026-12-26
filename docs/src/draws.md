@@ -4,7 +4,7 @@
 using Main.KernelPages: code, files
 ```
 
-A method draws its random numbers where a paper writes them: `p ~ N(0, M)` becomes a line of the update. The update receives a stream and calls `rand`, `randn` or `randexp` on it.
+A method draws its random numbers where a paper writes them: `p ~ N(0, M)` becomes a line of the update. The update calls `rand`, `randn` or `randexp` on a stream, which it receives or makes itself.
 
 ## The calls
 
@@ -29,7 +29,9 @@ A method draws its random numbers where a paper writes them: `p ~ N(0, M)` becom
 code("examples/random_draws.jl"; from=r"^function hmc_chain", to=r"^end$")
 ```
 
-A transition that draws also returns `rng`, the stream after its draws. Pass it to the next transition to continue one stream instead.
+A transition that draws from `rng` also returns `rng`, the stream after its draws. Pass it to the next transition to continue one stream instead.
+
+An update can also make a stream itself, as a named tuple of two integers, `key` and `counter`: `made = stream_at(n)`, where `stream_at` is a `@traceable` function that returns `(; key, counter)`. A draw from `made` leaves every other stream where it is. A stream made from the same values gives the same numbers again, at another step and in another chain. So make its key from something that each step and each chain has to itself. `test/random_draws.jl` draws from such a stream in an update, in a loop, under a condition and in a method without `!`.
 
 ## A draw as the default of an argument
 

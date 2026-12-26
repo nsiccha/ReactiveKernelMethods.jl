@@ -1,4 +1,6 @@
 [deps]
+DifferentiationInterface = "a0c0ee7d-e4b9-4e03-894e-1c5f64a51d63"
+Enzyme = "7da242da-08ed-463a-9acd-ee780be4f1d9"
 KernelAbstractions = "63c18a36-062a-441e-b654-da1e3ab1ce7c"
 LinearAlgebra = "37e2e46d-f89d-539d-b4ee-838fcccc9c8e"
 Random = "9a3f8284-a2c9-5f02-9a11-845980a1fd5c"
@@ -9,20 +11,32 @@ Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
 # KernelAbstractions 0.10 only: there the CPU backend is PoCL, which compiles a
 # kernel as for a graphics card. With 0.9 the run would not show that.
 [compat]
+DifferentiationInterface = "0.7.22"
+Enzyme = "0.13.222"
 KernelAbstractions = "0.10"
-ReactiveKernels = "0.2.322"
+ReactiveKernels = "0.2.354"
 julia = "1.10"
 
-# No [sources] table, on purpose. The repository's resolver develops
+# Enzyme alone is named here, at the commit of test/Project.toml: the package's
+# own Project.toml pins none. The repository's resolver develops
 # ReactiveKernelMethods from this checkout and takes ReactiveKernels and the
 # package's other pinned dependencies from the table of its Project.toml. An
-# entry here would outrank that table, and the test would then run on a commit
-# the package does not pin. What these tests need of ReactiveKernels is the
-# version in [compat] above. 0.2.289 is the first whose `launch!` takes a
+# entry for one of those would outrank that table, and the test would then run
+# on a commit the package does not pin. What these tests need of ReactiveKernels
+# is the version in [compat] above. 0.2.289 is the first whose `launch!` takes a
 # backend, and its device form takes the one-step NUTS since 0.2.281. 0.2.322
 # is the first that gives a chain the number -9 for an error that it throws on
-# a backend, and that runs a function for a `Vector` alone on ordinary arrays:
-# `prepare_device.jl` tests both.
+# a backend, and that runs a function for a `Vector` alone on ordinary arrays.
+# 0.2.354 is the first that takes the gradient of `ad_value_and_gradient_kernel`
+# inside the kernel. `prepare_device.jl` tests all three.
+[sources.Enzyme]
+url = "https://github.com/nsiccha/Enzyme.jl"
+rev = "fca125e295ceda35b2d7938128a0284fdc685a7a"
+
+# As in test/Project.toml: the installer of that Enzyme's library writes the
+# preferences of this package.
+[extras]
+Enzyme_jll = "7cc45869-7501-5eee-bdea-0790c847d4ef"
 
 # As in test/Project.toml: the package's precompile workload for NUTS takes
 # minutes to build, and this test does not need it (see `src/precompile.jl`).

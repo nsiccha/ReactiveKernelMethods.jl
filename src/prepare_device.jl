@@ -84,6 +84,16 @@ host waits for the device at every step.
   without an answer is refused: this entry never stops the chains to wait for the
   host. An array that a function captures stays where it is, so give data as a
   `shared` input.
+  A gradient that ReactiveKernels derives is taken inside the kernel as well, in
+  the chain's own storage: `ad_value_and_gradient_kernel(density, AutoEnzyme(); ...)`
+  as an answer in `bindings`, or called by a `PureKernel`, also by one that the
+  method has itself, as in `warmuphmc_method` with `logdensity` and
+  `ad_backend=AutoEnzyme()`. Load Enzyme for it. The other derivative kernels, and
+  this one with another backend, run as ordinary Julia: only ordinary arrays take
+  them, and a graphics card and `CPU()` of KernelAbstractions 0.10 refuse them.
+  That `CPU()` also cannot compile the derivative of every density that a card
+  can, of one with `exp` for example: ReactiveKernels' guide on devices names the
+  limits.
 - `storage` is the number of entries of each element type that a chain gets, such
   as `[Float64 => 200, Int => 20, Bool => 10]`. Without it ReactiveKernels works
   it out from the method's steps, for every branch of the method and any number
@@ -101,15 +111,27 @@ host waits for the device at every step.
   another. Load KernelAbstractions, and the package of a card, to have one.
 
 **Random numbers are drawn inside the kernel** where the method's draws are
-kernels: a method that takes a stream ([`random_stream`](@ref)), or a warm-up with
-[`warmuphmc_randomness`](@ref)`(:stream)`. Give every chain a stream or a key of
-its own, `rng = (; key = keys, counter = zeros(Int64, chains))`, and the next one
-at the next call. One stream for all chains is refused, in `shared` and in
-`keep!`, because they would draw the same numbers. A bare key cannot be told from
-other integers and is not refused. With one key the chains' counters have to lie
-further apart than a chain draws: a vector of `n` draws takes `n` counters. A
-method that draws from a Julia generator has a black box for its draws: build it
-with a stream, or so that it takes its numbers as inputs.
+kernels: a method that takes a stream ([`random_stream`](@ref)) or makes one
+itself, or a NUTS method or a warm-up that is built with one
+([`nuts_randomness`](@ref)`(:stream)`, [`warmuphmc_randomness`](@ref)`(:stream)`).
+Give every chain a stream or a key of its own,
+`rng = (; key = keys, counter = zeros(Int64, chains))`, and the next one at the
+next call. One stream for all chains is refused, in `shared` and in `keep!`,
+because they would draw the same numbers. A bare key cannot be told from other
+integers and is not refused, and neither is a number in `shared` from which the
+method makes its stream. With one key the chains' counters have to lie further
+apart than a chain draws: a vector of `n` draws takes `n` counters. A method that
+draws from a Julia generator has a black box for its draws: build it with a
+stream, or so that it takes its numbers as inputs.
+
+**A NUTS method with a stream** takes a key for each chain, `chain_key`. One that
+makes transitions also takes the number of the chain's next transition:
+`transition`, or for a segment that of the call's first one, `first_transition`.
+The number counts from 1. A number below 1 is an error that the kernel throws,
+and what [`transition!`](@ref) says of such an error holds: on a back end that
+chain gets the number -9, and with ordinary arrays and no `backend` the error
+ends the call for all chains and comes out of `transition!`. The step-size search
+(`nuts_step_size_search_method`) takes the key alone: it draws under number 0.
 
 ```julia
 using ReactiveKernelMethods
@@ -174,10 +196,10 @@ function prepare_device(program::ResolvedMethod, @nospecialize(prototypes::Named
         inputs = map(n -> n in shared ? _device_shared(examples[n]) : examples[n], program.inputs)
         storage = _device_storage(procedure, inputs, kept_examples, functions)
     end
-    # Without storage for the derivatives every chain would fail, and none would say why.
-    derivatives = any(f -> f isa ProceduresDevice.DeviceGradient, Tuple(functions))
     storage = Dict{Type,Int}(storage)
-    method = prepare_device(procedure, chains; storage, keep=kept_examples, externals=functions, derivatives, to)
+    # Whether the method takes a derivative, and so needs storage for it, ReactiveKernels finds in all that the
+    # method calls. `derivatives` given here would overrule it.
+    method = prepare_device(procedure, chains; storage, keep=kept_examples, externals=functions, to)
 
     port(name, shared) = name in keep ? _KeptPort(method.kept[names[name]]) :
         name in shared ? _SharedPort(_julia_layout(examples[name])) : _device_layout(examples[name], Int(chains))

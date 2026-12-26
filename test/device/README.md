@@ -7,8 +7,10 @@ within which tolerance.
 
 `prepare_device.jl` tests the package's own entry to that form, `prepare_device`
 with `transition!`, `keep!`, `kept` and `device_failure`: a small method against
-the interpreter, what the entry refuses, and the one-step NUTS against both the
-route by hand of `nuts_advance.jl` and compiled Julia.
+the interpreter, also with a gradient that ReactiveKernels derives, what the
+entry refuses, the one-step NUTS against both the route by hand of
+`nuts_advance.jl` and compiled Julia, and the one-step NUTS from a stream with a
+transition number below 1.
 
 `chains.jl` holds what the two files share: the chains, their target and the
 comparison. Neither file has been run yet.
@@ -34,13 +36,15 @@ this. Here one process does.
 ## Run
 
 Resolve `test/device` with ReactiveKernelMethods from this checkout, using the
-repository's standard resolver. The project has no `[sources]` table: the
-resolver takes ReactiveKernels and the package's other pinned dependencies from
-the package's own `Project.toml`. The project asks for ReactiveKernels 0.2.322
-in `[compat]`, so the package has to pin that version or a later one. `launch!`
-takes a backend from 0.2.289 on. From 0.2.322 on, an error that a chain throws
-on a backend ends that chain alone, and a function that is only for a `Vector`
-runs on ordinary arrays: `prepare_device.jl` tests both.
+repository's standard resolver. The project's `[sources]` table names Enzyme
+alone, at the commit of `test/Project.toml`: the resolver takes ReactiveKernels
+and the package's other pinned dependencies from the package's own
+`Project.toml`. The project asks for ReactiveKernels 0.2.354 in `[compat]`, so
+the package has to pin that version or a later one. `launch!` takes a backend
+from 0.2.289 on. From 0.2.322 on, an error that a chain throws on a backend ends
+that chain alone, and a function that is only for a `Vector` runs on ordinary
+arrays. From 0.2.354 on, a gradient that ReactiveKernels derives is taken inside
+the kernel. `prepare_device.jl` tests all three.
 
 ```sh
 julia --startup-file=no --project=test/device test/device/nuts_advance.jl

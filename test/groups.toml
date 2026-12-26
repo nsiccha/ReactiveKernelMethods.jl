@@ -60,7 +60,7 @@ samplers = [
 ]
 
 # No seconds yet: new at 0.1.95. The optimizer, the finite start, Pathfinder and importance resampling.
-optimization = ["lbfgs_method.jl", "pathfinder_method.jl"]
+optimization = ["lbfgs_method.jl", "pathfinder_method.jl", "pathfinder_start.jl"]
 
 # No seconds yet: the commit that names the two files ran neither of them.
 mclmc = ["splitting.jl", "mclmc.jl"]
@@ -102,8 +102,9 @@ forms = ["sampler_forms.jl"]
 # 978 s for brm_centering.jl, in a process of its own; that file stands
 # outside test/runtests.jl. centering_floor.jl has no seconds here yet: it
 # loads BayesianRegressionModels for the scale of its HSGP cells, so it runs in
-# the process that loads that package anyway.
-brm = ["centering_floor.jl", "brm_centering.jl"]
+# the process that loads that package anyway. warmuphmc_hsgp_frame.jl loads it
+# for the same scale and has no seconds yet either.
+brm = ["centering_floor.jl", "warmuphmc_hsgp_frame.jl", "brm_centering.jl"]
 
 # python_imports.jl (17 s) is in test/runtests.jl behind RKM_PYTHON_TESTS; the
 # other two stand outside it. brm_export.jl also fits two of its exports with
@@ -146,7 +147,7 @@ svi-iteration = ["brm_svi_iteration.jl"]
 "fixed_dense_emit.jl" = "writes the dense replay case that test/warmuphmc_jax.py reads"
 "warmuphmc_bundle.jl" = "writes the bundles that test/warmuphmc_lanes.py reads"
 "warmuphmc_ode_bundle.jl" = "writes the exports that test/warmuphmc_ode_bundle.py reads"
-"warmuphmc_pathfinder.jl" = "the comparison for test/warmuphmc_pathfinder.py, with its targets"
+"warmuphmc_pathfinder.jl" = "run by hand: the starts from Pathfinder beside WarmupHMC's, in distribution"
 "orchestration_export.jl" = "writes the bundles that orchestration_stored.jl compares and the Python fit checks run"
 
 # The SVI port's texts that nothing loads yet (CHANGELOG, 0.1.94). Their test

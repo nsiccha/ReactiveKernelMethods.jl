@@ -17,11 +17,11 @@ using Pkg
 Pkg.activate("rkm-env")
 Pkg.add([
     PackageSpec(url="https://github.com/nsiccha/LogExpFunctions.jl.git", rev="e6105c2f6238776e6e78883deea2820479eb267b"),
-    PackageSpec(url="https://github.com/nsiccha/MutatingFunctions.jl.git", rev="ec7c2c24103eaf4f298c5925c204c8e6a492bf6d"),
-    PackageSpec(url="https://github.com/nsiccha/ReactiveKernels.jl.git", rev="3c80b3acfb091d9d39b3c48f96da074035c55c72"),
-    PackageSpec(url="https://github.com/nsiccha/ReactiveKernels.jl.git", rev="3c80b3acfb091d9d39b3c48f96da074035c55c72", subdir="packages/ReactiveKernelsCpp"),
+    PackageSpec(url="https://github.com/nsiccha/MutatingFunctions.jl.git", rev="b70db297bdd908680c412c0ae1158d95ae9a4c61"),
+    PackageSpec(url="https://github.com/nsiccha/ReactiveKernels.jl.git", rev="d6fdf3ca1a97df6a8b0a3887bb9fa37de79359be"),
+    PackageSpec(url="https://github.com/nsiccha/ReactiveKernels.jl.git", rev="d6fdf3ca1a97df6a8b0a3887bb9fa37de79359be", subdir="packages/ReactiveKernelsCpp"),
     PackageSpec(url="https://github.com/nsiccha/SpecialFunctions.jl.git", rev="dogfood"),
-    PackageSpec(url="https://github.com/nsiccha/Treebars.jl.git", rev="1c5de062c7fbbe54ac507232f84341b674a79bc9"),
+    PackageSpec(url="https://github.com/nsiccha/Treebars.jl.git", rev="896d8144deb6fa19bb86515d4937eee11d04ca8f"),
     PackageSpec(url="https://github.com/nsiccha/OutputSignatures.jl.git", rev="3c8788e3aaed0a7b2ad2c73181e5af6bbb4e0b3b"),
 ])
 Pkg.add(url="https://github.com/nsiccha/ReactiveKernelMethods.jl.git")
@@ -63,7 +63,7 @@ nuts_workload = true
 ```
 
 Python emission is optional. To execute the emitted examples, use a Python
-environment with JAX, NumPy and BlackJAX; ODE examples additionally need Diffrax,
+environment with JAX and NumPy; the tests also need BlackJAX, ODE examples Diffrax,
 and fit diagnostics need `python/requirements-fits.txt`. Select that interpreter
 with `RK_JAX_PYTHON` when a Julia test launches Python. CUDA execution needs a
 CUDA-enabled JAX installation. Core Julia compilation needs no Python or GPU.
@@ -79,7 +79,7 @@ package paths and keeps it active for later imports in that interpreter.
 
 ## Author a sampler
 
-RKM needs ReactiveKernels 0.2.349 or a later 0.2 release.
+RKM needs ReactiveKernels 0.2.366 or a later 0.2 release.
 In a pure `@kernel`, define names before use and give each new value its
 own name. When `energy = potential(q)` already defines `energy`, write
 `@recipe (energy, force) = joint(q)` to offer a second way to compute it.
@@ -350,6 +350,7 @@ name.
 | `lbfgs_method` | Joint log density and gradient. The maximum by L-BFGS: the two-loop recursion over stored pairs, a diagonal or scalar first inverse Hessian, and a step length that meets the sufficient-increase and the curvature condition by doubling and bisection. |
 | `finite_start_method` | The same target. A start drawn uniformly around zero, again until the value and the gradient are finite there. |
 | `pathfinder_method` | The same target. One path of Pathfinder: a Gaussian at every iterate of the L-BFGS path, its ELBO from draws, and draws from the best Gaussian with their smoothed importance weights and resampled columns. |
+| `pathfinder_start_method` | The same target. A start for a chain: a point and a first diagonal metric from the best of several Pathfinder paths, with a check of the draw and of the Gaussian. A start that was not found is a result, `usable = false`, and raises nothing. |
 | `importance_resampling_method` | Log ratios of draws. Their Pareto-smoothed weights with the Pareto shape and the effective size, and systematic resampling with one uniform number. |
 | `mclmc_method` | Joint log density and gradient. One step of microcanonical Langevin Monte Carlo: a position and a unit direction, a splitting from `SYMMETRIC_SPLITTINGS`, a partial refresh of the direction, and no accept step. The chain is biased by its step size. |
 | `mclmc_tuning_method` | The same target. MCLMC's tuning as one call of three stages: the step size from the variance of the energy error per dimension, a diagonal scale, and the decoherence length from the effective sample size. |
@@ -381,7 +382,7 @@ the inputs and retry with the same RNG. A target or proposal that fails
 after the draw can still advance the RNG.
 
 Prepared ReactiveKernels calls use MutatingFunctions 0.1.10 or later for dense-array
-addition and subtraction, with ReactiveKernels 0.2.349 or later. Each workspace owns its
+addition and subtraction, with ReactiveKernels 0.2.366 or later. Each workspace owns its
 kernel caches and retains borrowed results in fixed-shape state buffers.
 Caller inputs remain unchanged, and low-level `transition!` fills the
 disjoint output destinations supplied by the caller.
@@ -800,15 +801,21 @@ be set again. Return `NaN` or `-Inf` where a target has no value: that is a
 result wherever the chain runs.
 
 A method draws random numbers inside the kernel where it takes a stream
-(`random_stream`), or a warm-up is built with `warmuphmc_randomness(:stream)`.
-Give every chain a stream or a key of its own, never one in `shared`.
+(`random_stream`) or makes one itself, or a NUTS method or a warm-up is built
+with one (`nuts_randomness(:stream)`, `warmuphmc_randomness(:stream)`). Give
+every chain a stream or a key of its own, never one in `shared`, and no number
+there from which alone the method makes its stream. A NUTS method with a stream
+counts a chain's transitions from 1, and a number below 1 is an error that its
+kernel throws.
 
 A target or another black box has to be answered inside the kernel:
 `gradient = :eval => kernel` inlines a `PureKernel`, and
 `bindings = (; eval = f)` calls a function that returns the value and the
-gradient. `prepare_device` refuses a method with a black box that nothing
-answers. One call is one launch, and the host waits for it, so resolve the
-method to a whole transition, a segment or a round and not to one leapfrog step.
+gradient. A gradient that ReactiveKernels derives, by
+`ad_value_and_gradient_kernel` with `AutoEnzyme()`, is taken inside the kernel as
+well. `prepare_device` refuses a method with a black box that nothing answers.
+One call is one launch, and the host waits for it, so resolve the method to a
+whole transition, a segment or a round and not to one leapfrog step.
 
 For a graphics card, load its package, pass `to = CuArray` or its like, and give
 arrays of that device. This package depends on no back end.
@@ -1385,7 +1392,7 @@ tuple-write support. Native checks alone do not establish BRM parity on JAX.
 The shared Python runner owns fit batching, trace transfer and durable restart.
 The emitted Julia method owns all numerical transitions and admission decisions.
 Add this repository's `python/` directory and Treebars' `python/` directory to
-`PYTHONPATH`; the runtime uses JAX, BlackJAX and NumPy, with no Julia dependency.
+`PYTHONPATH`; the runtime uses JAX and NumPy, with no Julia dependency.
 
 Export a BRM model with bounded output using `export_brm_method`. It is a
 function of this package, and its methods are in an extension that Julia loads
@@ -1414,9 +1421,12 @@ export_brm_method("my-device-export", rk; kind=:fixed_dense, float_type=Float32,
 and defines nothing, for a script that still includes it.
 
 Each export contains `model.py`, `method.py`, `export.json` and, for centring,
-`centering.py`. Metadata names each unconstrained model-frame coordinate,
+`centering.py`. An export of `kind=:warmuphmc` also contains `start.py` and
+`start_at_point.py`, the chains' starts from Pathfinder
+(`pathfinder_start_method`). Metadata names each unconstrained model-frame coordinate,
 the initial point, centring indices and precision. Custom models can emit the
-same contract through RK; `test/orchestration_export.jl` is a small example.
+same contract through RK; `test/orchestration_export.jl` is a small example, and
+`write_pathfinder_starts` writes the two starts for one.
 The fit drivers map a bundle over chains, so `export_brm_method` and
 `write_replica_exchange` write their modules with `runtime_checks = :checkify`.
 `method.py` says so in `RUNTIME_CHECKS` (absent for `:raise`), the drivers map
@@ -1868,8 +1878,7 @@ julia --startup-file=no --project=test test/warmuphmc_ode_bundle.jl /new/ode-bun
 python3 -B test/warmuphmc_ode_bundle.py /new/ode-bundles
 julia --startup-file=no --project=test test/warmuphmc_bundle.jl /new/precision-bundles precision
 python3 -B test/warmuphmc_lanes.py /new/precision-bundles
-python3 -B test/warmuphmc_pathfinder.py /new/targets.json
-julia --startup-file=no --project=test test/warmuphmc_pathfinder.jl /new/targets.json
+julia --startup-file=no --project=test test/warmuphmc_pathfinder.jl
 ```
 
 The import regression checks run on CPU with a Python environment with JAX and BlackJAX:
@@ -1906,10 +1915,11 @@ target once. The whole warm-up with that transport is compared with
 WarmupHMC's window code in `test/warmuphmc_rules.jl`.
 `test/warmuphmc_jax.py` replays the same variates in the emitted module and
 compares every carried value of every chain with the native run; set
-`XLA_FLAGS=--xla_gpu_autotune_level=0` for CUDA. The Pathfinder pair compares
-the JAX start (BlackJAX's Pathfinder with WarmupHMC's settings) with
-WarmupHMC's own on the same Gaussians: where each starts and how far its first
-diagonal metric is from the true variances. The ODE bundle pair exports a
+`XLA_FLAGS=--xla_gpu_autotune_level=0` for CUDA. `test/warmuphmc_pathfinder.jl`
+compares the starts of `pathfinder_start_method` with WarmupHMC's own in
+distribution, 200 of each: on two Gaussians where each starts and how far its
+first diagonal metric is from the true variances, and on a target with slow
+tails how many starts are lost there and how many Gaussians are refused. The ODE bundle pair exports a
 small model with an `rk_ode_rk45_tol` solve in Float32 and Float64 and checks
 that the Float32 density and gradient evaluate in float32 with 64-bit mode on
 and agree with the Float64 ones. Put `python/` (and

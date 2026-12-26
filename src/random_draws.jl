@@ -1,6 +1,7 @@
 # Random draws written inside an update (decisions `0ms3c0j` and `1ybe6sh`).
 #
-# An update draws with ordinary Julia calls on a stream it receives:
+# An update draws with ordinary Julia calls on a stream that it receives or has
+# made itself:
 #
 #     z.momentum = randn(rng, length(z.position)) ./ sqrt.(z.inverse_mass)
 #     accepted = log(rand(rng)) < log_acceptance
@@ -31,8 +32,9 @@ number `counter` of the stream `key`. The three-argument form gives transition
 (`random_fold(seed, transition)`), so a run is the same whatever calls it is
 split into and wherever the chain stands in a batch.
 
-An update takes the stream as an argument and draws with `rand(rng)`,
-`rand(rng, Bool)`, `rand(rng, 1:n)`, `rand(rng, length(x))`, `randn(rng)`,
+An update takes the stream as an argument, or makes one itself as a named
+tuple `(; key, counter)`, and draws with `rand(rng)`, `rand(rng, Bool)`,
+`rand(rng, 1:n)`, `rand(rng, length(x))`, `randn(rng)`,
 `randn(rng, length(x))` or `randexp(rng)`. Each draw is ReactiveKernels'
 counter-based draw at the stream's counter and advances the counter, so
 compiled Julia, the interpreter, JAX and C++ compute it from the same

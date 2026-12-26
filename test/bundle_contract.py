@@ -14,9 +14,11 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "python"))
 
 import jax
+import jax.numpy as jnp
 import numpy as np
 
 from rkm_bundle import ExportBundle, FitJob, WarmupHMCBundle
+from rkm_fits import fit_key
 from rkm_replica import ReplicaExchangeBundle
 
 jax.config.update("jax_enable_x64", True)
@@ -32,6 +34,27 @@ def log_prior(position, **data):
     return 0
 
 log_likelihood = log_jacobian = log_prior
+"""
+
+# Stands in for both of the starts that Julia writes: it returns what it was given. A start is usable where the density
+# is finite at the given position. Its first coordinate holds the low 16 bits of the stream's key, and its second the
+# number of paths; the metric is the position plus the stored numbers.
+START = """
+import jax
+import jax.numpy as jnp
+from types import SimpleNamespace
+
+INPUTS = ('control', 'position', 'n_paths', 'rng', 'history[].rate')
+OUTPUTS = ('usable', 'elbo', 'position', 'inverse_mass')
+
+def bind(value_and_gradient):
+    def transition(control, position, n_paths, rng, rates):
+        value, gradient = value_and_gradient(position, control)
+        key = rng['key']
+        low = key if jnp.issubdtype(key.dtype, jnp.integer) else jax.random.key_data(key)[1]
+        word = ((low & 0xFFFF) + rng['counter']).astype(position.dtype)
+        return (jnp.isfinite(value), value, jnp.stack([word, n_paths.astype(position.dtype)]), position + rates)
+    return SimpleNamespace(transition=transition)
 """
 
 METHOD = "QUANTITIES = ('trace_count',)\nSYNC_WHEN = 0\n"
@@ -218,6 +241,84 @@ class BundleContract(unittest.TestCase):
                         np.testing.assert_array_equal(starts[0]["control"], np.zeros((2, 2)))
                         self.assertFalse(np.allclose(starts[0]["position"], [start, start]))
 
+    def start_export(self, directory, dtype="float64", mark="", **changes):
+        """An export of two coordinates with starts from Pathfinder, whose density is -|x - floating|^2."""
+        path = Path(directory)
+        inputs = [dict(name="n_paths", kind="int", value=4),
+                  dict(name="history[].rate", kind="float", shape=[2], fill=3.0)]
+        metadata = dict(kind="warmuphmc", names=["a", "b"], dtype=dtype, start=[0.5, 1.0], indices=[], state_spec={},
+            segment_length=5, settings=dict(segment_evaluations=3, n_draws=5),
+            pathfinder={"start.py": inputs, "start_at_point.py": inputs})
+        (path / "export.json").write_text(json.dumps(dict(metadata, **changes)))
+        (path / "model.py").write_text(MODEL + "\ndef log_density(position, floating):\n"
+                                       "    return -((position - floating) ** 2).sum()\n")
+        (path / "method.py").write_text(METHOD)
+        for name in ("start.py", "start_at_point.py"):
+            (path / name).write_text(START + mark)
+        return path
+
+    def test_starts_from_pathfinder_take_the_exports_modules(self):
+        for dtype in ("float32", "float64"):
+            with self.subTest(dtype=dtype), TemporaryDirectory() as tmp:
+                path = self.start_export(tmp, dtype)
+                default = WarmupHMCBundle(path, chains=2)
+                for name in ("start.py", "start_at_point.py"):
+                    self.assertEqual(default.sources[name], hashlib.sha256((path / name).read_bytes()).hexdigest())
+                prepared = default.prepare(dict(floating=np.zeros(2)))
+                # Both precisions read one key as the same 64 bits, and each chain has a key of its own.
+                words = [int(jax.random.key_data(fit_key(5, "fit", c, "initialization"))[1]) & 0xFFFF for c in (0, 1)]
+                self.assertNotEqual(*words)
+
+                def starts(bundle, **given):
+                    initial = bundle.initial_values(FitJob("fit", {}, 5, given), prepared)
+                    self.assertEqual({v.dtype for v in initial.values()}, {np.dtype(dtype)})
+                    return initial["position"], initial["inverse_mass"]
+
+                def check(got, paths, metric):
+                    np.testing.assert_array_equal(got[0], [[word, paths] for word in words])
+                    np.testing.assert_array_equal(got[1], metric)
+
+                # Paths from points that they draw: as many as the export says, or as the caller does.
+                check(starts(default), 4, np.full((2, 2), 3.0))
+                check(starts(WarmupHMCBundle(path, chains=2, pathfinder_paths=2)), 2, np.full((2, 2), 3.0))
+                # One path from the exported start, or from a point of each chain in either mode.
+                shared = WarmupHMCBundle(path, chains=2, init="pathfinder_from_start")
+                check(starts(shared), 4, [[3.5, 4.0]] * 2)
+                points = np.array([[0.0, 1.0], [2.0, 3.0]])
+                for bundle in (shared, default):
+                    check(starts(bundle, position=points), 4, points + 3)
+                # A metric that is given stays.
+                check(starts(shared, inverse_mass=np.full((2, 2), 2.5)), 4, np.full((2, 2), 2.5))
+                # Chains without a start are named.
+                points[1, 0] = np.nan
+                with self.assertRaisesRegex(ValueError, r"nonfinite .*chains \[2\]"):
+                    starts(default, position=points)
+                prepared = default.prepare(dict(floating=np.full(2, np.nan)))
+                with self.assertRaisesRegex(ValueError, r"found no finite start for chains \[1 2\]"):
+                    starts(default)
+
+    def test_an_export_without_starts_or_with_wrong_settings_is_refused(self):
+        with TemporaryDirectory() as tmp:
+            path = self.start_export(tmp)
+            for paths in (0, 1.5, True):
+                with self.subTest(paths=paths), self.assertRaisesRegex(ValueError, "must be a positive integer"):
+                    WarmupHMCBundle(path, chains=2, pathfinder_paths=paths)
+            for init in ("start", "pathfinder_from_start"):
+                with self.subTest(init=init), self.assertRaisesRegex(ValueError, "whose points are drawn"):
+                    WarmupHMCBundle(path, chains=2, init=init, pathfinder_paths=2)
+        with TemporaryDirectory() as tmp:
+            # The runner maps the start and the method over the chains in one way.
+            path = self.start_export(tmp, mark="\nRUNTIME_CHECKS = 'checkify'\n")
+            with self.assertRaisesRegex(ValueError, r"start\.py was emitted with runtime_checks = :checkify"):
+                WarmupHMCBundle(path, chains=2)
+        with TemporaryDirectory() as tmp:
+            # An export of 0.1.96 or earlier has no starts.
+            path = self.start_export(tmp, pathfinder={})
+            for init in ("pathfinder", "pathfinder_from_start"):
+                with self.subTest(init=init), self.assertRaisesRegex(ValueError, "export it again.*init=\"start\""):
+                    WarmupHMCBundle(path, chains=2, init=init)
+            WarmupHMCBundle(path, chains=2, init="start")
+
     def test_malformed_exports_are_refused_alike(self):
         cases = ((dict(kind="other"), "kind differs|not a warmuphmc method"),
                  (dict(names=[]), "nonempty and unique"), (dict(names=["a", "a"]), "nonempty and unique"),
@@ -238,8 +339,19 @@ class BundleContract(unittest.TestCase):
                 ExportBundle(tmp)
             with self.assertRaisesRegex(ValueError, r"^unknown exported method kind 'warmuphmc'. Please choose"):
                 ExportBundle(tmp, kind="warmuphmc")
-            with self.assertRaisesRegex(ValueError, "retired.*kind=:warmuphmc.*centering=:adapt.*WarmupHMCBundle"):
-                ExportBundle(tmp, kind="centering")
+            migration = r"retired.*kind=:warmuphmc.*warmuphmc=\(; centering=:adapt\).*WarmupHMCBundle"
+            for settings in ({}, dict(window_length=100, min_completed=3)):
+                with self.assertRaisesRegex(ValueError, migration):
+                    ExportBundle(tmp, kind="centering", **settings)
+
+    def test_dense_rejects_unused_settings(self):
+        # A dense fit keeps every chain. Silently accepting min_completed=1
+        # would promise a quorum the runner cannot honor.
+        with TemporaryDirectory() as tmp:
+            for setting in ("window_length", "max_windows", "min_completed", "initial_control",
+                            "variance_cond_target", "thresholds", "typo"):
+                with self.subTest(setting=setting), self.assertRaisesRegex(TypeError, setting):
+                    ExportBundle(tmp, kind="fixed_dense", **{setting: 1})
 
 
 if __name__ == "__main__":

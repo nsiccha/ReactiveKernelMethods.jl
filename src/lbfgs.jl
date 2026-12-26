@@ -49,8 +49,8 @@ end
 # rows of the build, and a larger number at a call would index past them.
 @kernel _lbfgs_path(position, control, history_length, max_iterations, max_trials, first_step,
         sufficient_increase, curvature, gradient_tolerance, relative_tolerance) = begin
-    # ℓ and g at the first point, H = I, and no pair.
-    start!() = begin
+    # ℓ and g at the first point.
+    first_point!() = begin
         if random_start
             finite_start!()
             evaluations = tries
@@ -59,6 +59,10 @@ end
             finite = isfinite(logdensity) & all(isfinite.(gradient))
             evaluations = 1
         end
+    end
+
+    # H = I, no pair, and the gradient test at the first point.
+    open_path!() = begin
         scale = zero.(position) .+ 1
         if scalar_path
             gauge = one(logdensity)
@@ -73,9 +77,27 @@ end
         newest = 0
         iterations = 0
         found = finite
-        steep = sqrt(dot(gradient, gradient))
-        converged = finite & (steep <= gradient_tolerance * max(1, sqrt(dot(position, position))))
+        flat!()
+        converged = finite & flat
         running = finite & !converged & (iterations < max_iterations)
+    end
+
+    start!() = begin
+        first_point!()
+        open_path!()
+    end
+
+    # The gradient test ‖g‖ ≤ `gradient_tolerance` max(1, ‖θ‖). With `chain_start` the path runs in the coordinates
+    # θ = u / `unit` of the target's point u, and the test takes the size of u: that of θ is huge where a coordinate
+    # is narrow and its mode is not zero, and the test would then end the path far from the maximum.
+    flat!() = begin
+        steep = sqrt(dot(gradient, gradient))
+        if chain_start
+            at_target = unit .* position
+            flat = steep <= gradient_tolerance * max(1, sqrt(dot(at_target, at_target)))
+        else
+            flat = steep <= gradient_tolerance * max(1, sqrt(dot(position, position)))
+        end
     end
 
     # The direction p = H g by the two-loop recursion. With ρᵢ = 1 / sᵢᵀyᵢ and q = g at first: from the newest pair
@@ -121,7 +143,12 @@ end
         while !found & (trials < max_trials) & (slope > 0)
             trials += 1
             trial_position = position .+ trial .* direction
-            trial_logdensity, trial_gradient = target(trial_position, control)
+            if chain_start
+                trial_logdensity, trial_gradient = target(unit .* trial_position, control)
+                trial_gradient = unit .* trial_gradient
+            else
+                trial_logdensity, trial_gradient = target(trial_position, control)
+            end
             rises = isfinite(trial_logdensity) & all(isfinite.(trial_gradient)) &
                 (trial_logdensity >= logdensity + sufficient_increase * trial * slope)
             found = rises & (dot(trial_gradient, direction) <= curvature * slope)
@@ -135,9 +162,10 @@ end
     # The pair (s, y) of the last step takes the place of the oldest one, and the first inverse Hessian diag(α) is
     # fitted to it. With a = yᵀdiag(α)y, b = sᵀy and c = sᵀdiag(α)⁻¹s the diagonal rule is
     # 1 / α⁺ₙ = a / (b αₙ) + yₙ² / b - a sₙ² / (b c αₙ²): the diagonal of the BFGS update of the matrix
-    # (a / b) diag(α)⁻¹. The scalar rule is α⁺ₙ = γ = sᵀy / yᵀy in every coordinate. A pair with sᵀy ≤ 10⁻¹² yᵀy is
-    # not kept (Zhang et al., Algorithm 3): with sᵀy ≤ 0 it would make H indefinite, and with a small positive
-    # sᵀy badly scaled.
+    # (a / b) diag(α)⁻¹. Its first and last terms are a / (b αₙ) (1 - sₙ² / (c αₙ)), where sₙ² ≤ c αₙ. Rounding can
+    # leave less than zero, whose logarithm Pathfinder takes, so the difference is held at zero. The scalar rule is
+    # α⁺ₙ = γ = sᵀy / yᵀy in every coordinate. A pair with sᵀy ≤ 10⁻¹² yᵀy is not kept (Zhang et al., Algorithm 3):
+    # with sᵀy ≤ 0 it would make H indefinite, and with a small positive sᵀy badly scaled.
     remember!() = begin
         curve = dot(shift, drop)
         bend = dot(drop, drop)
@@ -145,8 +173,8 @@ end
             if diagonal
                 a = dot(drop, scale .* drop)
                 c = dot(shift, shift ./ scale)
-                scale = 1 ./ (a ./ (curve .* scale) .+ drop .* drop ./ curve .-
-                    a .* shift .* shift ./ (curve .* c .* scale .* scale))
+                scale = 1 ./ (a ./ (curve .* scale) .* max.(1 .- shift .* shift ./ (c .* scale), 0) .+
+                    drop .* drop ./ curve)
             else
                 scale = zero.(scale) .+ curve / bend
             end
@@ -157,6 +185,13 @@ end
             newest = ifelse(newest == history_length, 1, newest + 1)
             stored = min(stored + 1, history_length)
             history[newest] = (; shift, drop, rate)
+            if chain_start
+                since_dropped += 1
+            end
+        else
+            if chain_start
+                note_dropped!()
+            end
         end
     end
 
@@ -174,9 +209,8 @@ end
             gradient = trial_gradient
             remember!()
             iterations += 1
-            steep = sqrt(dot(gradient, gradient))
-            converged = (steep <= gradient_tolerance * max(1, sqrt(dot(position, position)))) |
-                (rise <= relative_tolerance * max(1, abs(logdensity)))
+            flat!()
+            converged = flat | (rise <= relative_tolerance * max(1, abs(logdensity)))
         end
         running = found & !converged & (iterations < max_iterations)
     end
@@ -229,6 +263,12 @@ function _check_settings(x::NamedTuple)
     end
     if haskey(x, :n_draws_elbo) && x.n_draws_elbo isa Real
         x.n_draws_elbo >= 1 || throw(ArgumentError("n_draws_elbo must be at least one"))
+    end
+    if haskey(x, :n_paths) && x.n_paths isa Real
+        x.n_paths >= 1 || throw(ArgumentError("n_paths must be at least one"))
+    end
+    if haskey(x, :max_batches) && x.max_batches isa Real
+        x.max_batches >= 1 || throw(ArgumentError("max_batches must be at least one"))
     end
     nothing
 end
@@ -348,7 +388,7 @@ function lbfgs_method(; value_and_gradient, position::AbstractVector{T}, control
     ascent = compile_state_transition((_lbfgs_path, starts...), :maximize!,
         (; position=q, control, settings..., start...);
         bindings=(; target=_sampler_binding(:value_and_gradient, value_and_gradient)),
-        constants=(; diagonal=first_inverse_hessian === :diagonal, scalar_path=false,
+        constants=(; diagonal=first_inverse_hessian === :diagonal, scalar_path=false, chain_start=false,
             history_length=Int(history_length), drawn...),
         hints=(; target=(zero(T), q)),
         outputs=drawn.random_start ? (_LBFGS_OUTPUTS..., :tries, :rng) : _LBFGS_OUTPUTS)
