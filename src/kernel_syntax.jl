@@ -3,12 +3,13 @@
 # counted loops. The pass moves expressions only. It evaluates nothing, and a
 # body that already uses those statements comes back as it was written.
 #
-# Four private forms carry what Julia's syntax has no head for:
+# The private forms carry what Julia's syntax has no head for:
 #   Expr(:kr_call, targets, call)       assign the values a method returns
 #   Expr(:kr_while, test, flag, body)   run `test` before each check of `flag`
 #   Expr(:kr_record, name => value...)  a named tuple; `nothing => r` splats `r`
 #   Expr(:kr_map, cell, arguments, ranks, results, numbers)
 #                                       a kernel at every slice of a last axis
+#   Expr(:kr_picks, index, part, said)  before the statement `said`, which writes into `part`, a `values[index]`
 
 struct _SyntaxScope
     caller::Module
@@ -182,7 +183,12 @@ _has_write(x) = x isa Expr && ((x.head in (:call, :.) && _is_writing_name(first(
 function _own_writes(x, made)
     x isa Expr && x.head ∉ (:quote, :inert, :macrocall, :->, :generator) || return x
     args = Any[_own_writes(a, made) for a in x.args]
-    if x.head === :call
+    if x.head === :do
+        # `f(a) do v ... end` is `f(v -> ..., a)`.
+        f, given... = first(args).args
+        _writes_arguments(Any[f, last(args), given...]) &&
+            (args[1] = Expr(:call, f, (_own_argument(a, made) for a in given)...))
+    elseif x.head === :call
         _writes_arguments(args) && (args = Any[first(args), (_own_argument(a, made) for a in args[2:end])...])
     elseif x.head === :. && Meta.isexpr(last(args), :tuple)
         given = last(args).args
@@ -197,7 +203,7 @@ const _VIEWS = (:view, :reshape, :vec, :transpose, :adjoint, :parent, :identity,
     :LowerTriangular, :UpperTriangular, :UnitLowerTriangular, :UnitUpperTriangular)
 # Which part of `x` is what `x` is a view of, as the second of `vec(a)`; nothing where `x` is no view.
 function _viewed_place(x)
-    Meta.isexpr(x, Symbol("'"), 1) && return 1
+    Meta.isexpr(x, (Symbol("'"), :(::))) && return 1
     Meta.isexpr(x, :call) && _called_name(first(x.args)) in _VIEWS || return nothing
     # The array follows a type in `reinterpret(T, a)`.
     find = _called_name(first(x.args)) === :reinterpret ? findlast : findfirst
@@ -216,48 +222,87 @@ _given_argument(a) = _change_viewed(x -> Meta.isexpr(x, :call, 2) && first(x.arg
 _without_own_values(x) = !(x isa Expr) ? x : Meta.isexpr(x, :call, 2) && first(x.args) == _OWN_VALUE ?
     _without_own_values(last(x.args)) : Expr(x.head, Any[_without_own_values(a) for a in x.args]...)
 
-# The rewritten `body` of an update, in which `fresh` are the names that this pass added. A name that holds what the
-# text names, as `x` before the draw in `append!(x, randn(rng, length(x)))`, gets no copy, and the line is refused like
-# `append!(x, y)`.
-function _own_arguments(body, fresh)
-    named, counting = Set{Symbol}(), Set{Symbol}()
+# The rewritten `body` of an update, in which `fresh` are the names that this pass added, and `counting` those that count
+# a loop of the text. A name that holds what the text names, as `x` before the draw in `append!(x, randn(rng, length(x)))`,
+# gets no copy, and the line is refused like `append!(x, y)`.
+function _own_arguments(body, fresh, counting, caller)
+    named, chosen = Set{Symbol}(), Dict{Symbol,Vector{Any}}()
     function look(x)
         x isa Expr || return
         x.head === :for && Meta.isexpr(first(x.args), :(=)) && _syntax_names!(counting, first(first(x.args).args))
-        x.head === :(=) && first(x.args) in fresh &&
-            !_is_made(last(x.args), n -> n in fresh && n ∉ named, counting) && push!(named, first(x.args))
+        if x.head === :(=) && first(x.args) in fresh
+            value = _ValueNames(_spelled_out(last(x.args), caller), counting)
+            all(n -> n in fresh && n ∉ named, value.names) || push!(named, first(x.args))
+            fields = get!(Vector{Any}, chosen, first(x.args))
+            append!(fields, value.fields)
+            foreach(n -> append!(fields, copy(get(Vector{Any}, chosen, n))), value.names)
+        end
         foreach(look, x.args)
     end
     look(body)
-    isempty(fresh) ? body : _own_statements(body, setdiff(fresh, named))
+    isempty(fresh) ? body : _own_statements(body, setdiff(fresh, named), chosen)
 end
-# The right sides and the conditions are equations. A call that is a statement calls an update, which takes names.
-function _own_statements(x, made)
+# The right sides and the conditions are equations. A call that is a statement calls an update, which takes names. The
+# pass has written every `elseif` as an `if` inside the `else` by now, so a statement can stand in front of each condition.
+# `chosen` has, for a name, each `values[p.q]` that its value can be: the entry of the author's `values` where the build
+# knows `p.q` as the name of a field (`_kr_chosen`), and an array of its own where `p.q` holds indices. So a statement
+# that writes into such a name follows one that asks the build (`_kernel_picks_no_field`).
+function _own_statements(x, made, chosen)
     x isa Expr && x.head ∉ (:call, :kr_call) || return x
-    (x.head in (:(=), :.=) || haskey(_kr_updates, x.head)) &&
-        return Expr(x.head, first(x.args), _own_writes(last(x.args), made))
-    condition = x.head in (:if, :elseif)
-    Expr(x.head, Any[condition && i == 1 ? _own_writes(a, made) : _own_statements(a, made)
-        for (i, a) in enumerate(x.args)]...)
+    assigns = x.head in (:(=), :.=) || haskey(_kr_updates, x.head)
+    assigns || x.head in (:if, :elseif) ||
+        return Expr(x.head, Any[_own_statements(a, made, chosen) for a in x.args]...)
+    value = assigns ? last(x.args) : first(x.args)
+    given = _own_writes(value, made)
+    statement = assigns ? Expr(x.head, first(x.args), given) :
+        Expr(x.head, given, Any[_own_statements(a, made, chosen) for a in x.args[2:end]]...)
+    asked = Any[Expr(:kr_picks, last(field.args), QuoteNode(field),
+        QuoteNode(_replace_node(assigns ? x : value, n, field))) for n in _owned_names!(Symbol[], given)
+        for field in unique(get(Vector{Any}, chosen, n))]
+    isempty(asked) ? statement : Expr(:block, asked..., statement)
 end
-# Does the statement itself make the value of `x`? It does not where `x` is a name, a field, one entry or a view of
-# what the text names. `made(n)` answers for a name, and `counting` are the names that count a loop.
-function _is_made(x, made, counting)
-    x isa Symbol && return made(x)
-    x isa Expr || return true
+function _owned_names!(names, x)
+    x isa Expr || return names
+    Meta.isexpr(x, :call, 2) && first(x.args) == _OWN_VALUE && push!(names, _kr_root(last(x.args)))
+    foreach(a -> _owned_names!(names, a), x.args)
+    unique!(names)
+end
+
+# The names whose array the value of an expression is, or is read from, by ReactiveKernels' rule: a name, a field, one
+# entry or a view of it. None where the statement makes the value. `counting` are the names that count a loop.
+# `places` has each as the text reads it, as `z.A` for the name `z`, and `fields` are the `values[p.q]` of the expression.
+struct _ValueNames
+    names::Vector{Symbol}
+    places::Vector{Any}
+    fields::Vector{Any}
+end
+_ValueNames(x, counting) = _value_names!(_ValueNames(Symbol[], Any[], Any[]), x, counting)
+function _value_names!(found::_ValueNames, x, counting)
+    follow(a) = _value_names!(found, a, counting)
+    name(n, place) = (push!(found.names, n); push!(found.places, place); found)
+    x isa Symbol && return name(x, x)
+    x isa Expr || return found
     place = _viewed_place(x)
-    isnothing(place) || return _is_made(x.args[place], made, counting)
-    if x.head in (:if, :elseif)
-        return all(a -> _is_made(a, made, counting), x.args[2:end])
+    if !isnothing(place)
+        follow(x.args[place])
+    elseif x.head in (:if, :elseif)
+        foreach(follow, x.args[2:end])
+    elseif x.head in (:&&, :||)
+        foreach(follow, x.args)
     elseif x.head === :block
-        return _is_made(last(x.args), made, counting)
+        follow(last(x.args))
     elseif x.head === :ref       # `x[1:2]`, `A[:, 1]` and `x[order]` are arrays of their own
-        return !all(i -> _is_one_index(i, counting), x.args[2:end]) || _is_made(first(x.args), made, counting)
+        all(i -> _is_one_index(i, counting), x.args[2:end]) && follow(first(x.args))
+        _is_choice_of_field(x) && push!(found.fields, x)
     elseif x.head === :. && !Meta.isexpr(last(x.args), :tuple)       # `bank[i].p` is a field of one entry
-        return _is_made(_kr_root(x), made, counting)
+        root = _kr_root(x)
+        root isa Symbol ? name(root, x) : follow(root)
     end
-    true
+    found
 end
+# `values[family.scale]`, which the build reads as a field where it knows the name `family.scale`.
+_is_choice_of_field(x) = Meta.isexpr(x, :ref, 2) && Meta.isexpr(x.args[2], :., 2) && _is_dotted_name(x.args[2]) &&
+    _kr_isfield(x.args[1])
 # Whether the index `i` takes one entry, as far as its spelling says, by the rule of ReactiveKernels.
 function _is_one_index(i, counting)
     i isa Symbol && return i in counting || i in (:end, :begin)
@@ -266,6 +311,138 @@ function _is_one_index(i, counting)
     name in (:length, :firstindex, :lastindex) || (name === :size && length(i.args) == 3) ||
         (name in (:+, :-, :*, :÷, :%, :div, :rem, :mod, :mod1, :min, :max) &&
             all(a -> _is_one_index(a, counting), i.args[2:end]))
+end
+
+# ---- A write into what the text names ------------------------------------
+
+# Julia's own functions whose value can be an argument as it is, one entry of it, or an array on its memory. For
+# ReactiveKernels such a value is an array of its own, so a write into it would be lost or would change a quantity
+# behind the build. `_spelled_out` writes such a call as what it can hand on: `flag ? x : w` for `ifelse(flag, x, w)`.
+#
+# The list was held against the functions that Base, LinearAlgebra, Random and Statistics of Julia 1.10.12 export, but for
+# those of files, tasks and printing: each was called with arrays in 38 forms, and asked whether the result is an
+# argument, or changes one when it is written into. Left out are the views that ReactiveKernels follows itself
+# (`_VIEWS`); `permutedims`, which copies a matrix and shares only the memory of a vector; the functions whose value is
+# that of a function they are given, as `reduce` and `argmax(f, (x, w))`; `partialsort([x, w], 1)`; and calls that do
+# nothing, as `repeat(x)`.
+const _HANDS_ON_LAST = (:oftype, :convert)
+const _HANDS_ON_ONLY = (:float, :real, :conj, :values, :dropdims, :UpperHessenberg)
+const _HANDS_ON_ANY = (:something, :coalesce, :Bidiagonal, :Tridiagonal, :SymTridiagonal)
+# Those of numbers, and of an array of numbers. They hand on an array only where a function of Julia's writes into it: a
+# function `f!` of the author can take a number first, as in `scale!(maximum(x), copy(y))`.
+const _HANDS_ON_LARGEST = (:max, :min, :clamp)
+const _HANDS_ON_ENTRY = (:first, :last, :only, :maximum, :minimum)
+
+# The name of the function of Julia's own that a text calls as `f` or `M.f`, or nothing.
+function _julias_name(f, caller)
+    name = _called_name(f)
+    within = f isa GlobalRef ? f.mod : f isa Symbol ? caller : Meta.isexpr(f, :., 2) ? _kr_module(first(f.args), caller) : nothing
+    within isa Module && name isa Symbol && isdefined(within, name) || return nothing
+    found = getglobal(within, name)
+    found isa Function || (found isa Type && Base.unwrap_unionall(found) isa DataType) || return nothing
+    Base.moduleroot(parentmodule(found)) in (Base, Core, LinearAlgebra) ? nameof(found) : nothing
+end
+# `x` with every such call spelled out. `julias`: a function of Julia's own writes into the value.
+function _spelled_out(x, caller, julias=false)
+    x isa Expr && x.head ∉ (:quote, :inert) || return x
+    if x.head === :macrocall
+        Meta.isexpr(last(x.args), :ref) && _called_name(first(x.args)) === Symbol("@view") || return x
+        return Expr(:call, GlobalRef(Base, :view), Any[_spelled_out(a, caller, julias) for a in last(x.args).args]...)
+    end
+    called = x.head === :call ? _julias_name(first(x.args), caller) : nothing
+    called === :|> && length(x.args) == 3 && return _spelled_out(Expr(:call, x.args[3], x.args[2]), caller, julias)
+    x.head in (:call, :.) && _is_writing_name(first(x.args)) && (julias = !isnothing(_julias_name(first(x.args), caller)))
+    parts = Any[_spelled_out(a, caller, julias) for a in x.args]
+    whole = Expr(x.head, parts...)
+    x.head === :ref && return _entry_spelled_out(first(parts), parts[2:end], whole)
+    x.head === :. && last(parts) isa QuoteNode && return _entry_spelled_out(first(parts), parts[2:end], whole)
+    isnothing(called) && return whole
+    given = Any[a for a in parts[2:end] if !Meta.isexpr(a, (:parameters, :kw))]
+    n = length(given)
+    any(a -> Meta.isexpr(a, :...), given) || n == 0 ? whole :
+        called === :ifelse && n == 3 ? Expr(:if, given...) :
+        called in _HANDS_ON_LAST && n == 2 ? last(given) :
+        called in _HANDS_ON_ONLY && n == 1 ? only(given) :
+        called in _HANDS_ON_ANY || (julias && called in _HANDS_ON_LARGEST) ? _one_of(given) :
+        called in _HANDS_ON_ENTRY && n == 1 ? _entry_spelled_out(only(given), [], julias ? Expr(:ref, only(given), 1) : whole) :
+        called === :getindex && n > 1 ? _entry_spelled_out(first(given), given[2:end], Expr(:ref, given...)) :
+        called in (:getfield, :getproperty) && n == 2 && last(given) isa QuoteNode ?
+            _entry_spelled_out(first(given), given[2:2], Expr(:., given...)) :
+        called === :get && n == 3 ?
+            _one_of(Any[_entry_spelled_out(first(given), given[2:2], julias ? Expr(:ref, first(given), 1) : nothing), last(given)]) :
+        called in (:promote, :reim) ? Expr(:tuple, given...) :
+        called === :minmax ? Expr(:tuple, _one_of(given), _one_of(given)) : whole
+end
+_one_of(parts) = foldr((a, b) -> Expr(:if, true, a, b), parts)
+# One entry of `(x, w)`, `[x, w]` or `(; a=x)`, which the text writes out: the one at a number or a name, and any of them
+# at an index that the text does not say. `whole` stands for the entry of any other value.
+function _entry_spelled_out(all, at, whole)
+    Meta.isexpr(all, (:tuple, :vect)) && !isempty(all.args) && length(at) < 2 || return whole
+    entries = Meta.isexpr(first(all.args), :parameters) ? first(all.args).args : all.args
+    any(a -> Meta.isexpr(a, :...), entries) && return whole
+    named(a) = Meta.isexpr(a, (:kw, :(=))) ? first(a.args) : a
+    value(a) = Meta.isexpr(a, (:kw, :(=))) ? last(a.args) : a
+    i = isempty(at) ? nothing : only(at)
+    i isa Integer && return i in eachindex(entries) ? value(entries[i]) : whole
+    i isa QuoteNode && return (k = findfirst(a -> named(a) === i.value, entries); isnothing(k) ? whole : value(entries[k]))
+    i === :(:) || Meta.isexpr(i, :vect) || (Meta.isexpr(i, :call) && first(i.args) === :(:)) ? whole : _one_of(Any[value(a) for a in entries])
+end
+
+# Refuse each statement of a text that writes into what the text names through such a call, whichever update or equation
+# it stands in. ReactiveKernels refuses the others, as `sort!(x)`, and says which argument a call writes into. `known` are
+# the names of quantities, also where the module has a function of the name.
+function _check_writes(caller, update, known, x, line=LineNumberNode(0, nothing))
+    x isa LineNumberNode && return x
+    x isa Expr || return line
+    again(a) = (line = _check_writes(caller, update, known, a, line))
+    if x.head in (:block, :return, :local, :&&, :||)
+        foreach(again, x.args)
+    elseif x.head in (:if, :elseif, :while)
+        _check_write(caller, update, known, first(x.args), first(x.args), line)
+        foreach(again, x.args[2:end])
+    elseif x.head === :for
+        again(last(x.args))
+    elseif x.head in (:(=), :.=) || haskey(_kr_updates, x.head)
+        _check_write(caller, update, known, last(x.args), x, line)
+    elseif x.head ∉ (:->, :function, :quote, :macrocall)
+        _check_write(caller, update, known, x, x, line)
+    end
+    line
+end
+function _check_write(caller, update, known, x, said, line)
+    spelled = _spelled_out(x, caller)
+    spelled == x && return
+    quantities = filter!(_syntax_names!(Set{Symbol}(), spelled)) do n
+        n in known || !(n in _KERNEL_CONSTANTS || (isdefined(caller, n) && getglobal(caller, n) isa Union{Function,Type,Module}))
+    end
+    written(e) = ReactiveKernels._written_values(e, caller, quantities)
+    names = setdiff(written(spelled), written(x))
+    isempty(names) && return
+    part, places = something(_handing_on(x, names, caller), (nothing, names))
+    _refuse_write(update, places, said, part, line)
+end
+# The innermost call in `x` that can hand on what is read from one of `names`, and what it can hand on.
+function _handing_on(x, names, caller)
+    x isa Expr || return nothing
+    for a in x.args
+        found = _handing_on(a, names, caller)
+        isnothing(found) || return found
+    end
+    spelled = _spelled_out(x, caller, true)
+    spelled == x && return nothing
+    value = _ValueNames(spelled, Set{Symbol}())
+    places = unique(place for (n, place) in zip(value.names, value.places) if n in names)
+    isempty(places) ? nothing : (x, places)
+end
+# `is` says whether `part` is what the text names, or can be it.
+@noinline function _refuse_write(update, places, said, part, line; is="can be")
+    shown = join(("`$n`" for n in places), ", ", " or ")
+    itself = isnothing(part) ? "" : ", where `$(_statement_said(part))` $is " *
+        (length(places) == 1 ? "$shown itself" : "one of them itself")
+    throw(ArgumentError(string(isnothing(update) ? "an equation" : "`$update`", " writes into $shown in `",
+        _statement_said(said), "`$itself. A value is computed once and shared, so what reads `$(first(places))` could find ",
+        "it as it was before the write or after it. Write into a copy, `copy($(_statement_said(something(part, first(places)))))`, ",
+        "and assign `$(first(places))` its new value where it has to change.", _place_said(line))))
 end
 
 # ---- Expressions ---------------------------------------------------------
@@ -1194,6 +1371,19 @@ function _pure_methods(defs, layered=())
     end
 end
 
+# How many loops of `x` count with each name.
+function _loop_names!(counts, x)
+    x isa Expr && x.head ∉ (:->, :generator, :quote) || return counts
+    if x.head === :for
+        for header in (Meta.isexpr(first(x.args), :block) ? first(x.args).args : x.args[1:1])
+            i = Meta.isexpr(header, :(=)) ? first(header.args) : nothing
+            i isa Symbol && (counts[i] = get(counts, i, 0) + 1)
+        end
+    end
+    foreach(a -> _loop_names!(counts, a), x.args)
+    counts
+end
+
 """
     _lower_method(caller, name, formals, body; methods, pure)
 
@@ -1207,6 +1397,10 @@ function _lower_method(caller, name, formals, body; methods=Set{Symbol}(), pure=
     s = _SyntaxScope(caller, Set{Symbol}(formals), methods, pure, used, Symbol[], Symbol[], Symbol[],
         Ref{Union{Nothing,Symbol}}(nothing))
     _check_guards(body)
+    # A name that a loop counts and nothing else assigns is one index, in every pass of the loop.
+    assigned, loops = _assignments!(Dict{Symbol,Int}(), body), _loop_names!(Dict{Symbol,Int}(), body)
+    counting = Set{Symbol}(n for (n, count) in loops if assigned[n] == count)
+    _check_writes(caller, name, union!(Set{Symbol}(formals), keys(assigned)), body)
     body = _mark_draws(s, body)
     named_update = endswith(String(name), "!")
     statements = _implicit_return(s, _statements(_lower_comprehensions(s, body)), named_update)
@@ -1228,7 +1422,7 @@ function _lower_method(caller, name, formals, body; methods=Set{Symbol}(), pure=
     end
     isnothing(s.returned[]) || pushfirst!(out, Expr(:(=), s.returned[], false))
     flags = [n for n in s.fresh if n ∉ s.results]
-    lowered = _own_arguments(_block(out), s.fresh)
+    lowered = _own_arguments(_block(out), s.fresh, counting, caller)
     while true
         unread = Set{Symbol}(setdiff(flags, _read_names!(Set{Symbol}(), lowered)))
         next = _drop_unread(lowered, unread)

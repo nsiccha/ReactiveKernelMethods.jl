@@ -403,6 +403,9 @@ in the module second, and the several results of such a kernel are a record
 too. An update gives `f` to a kernel by name, as in `y = g(x + 1, f)`. Only
 the argument that names the function has to be a plain name. `g` is a kernel,
 or a derivative kernel of ReactiveKernels that is given in `bindings`.
+The value of a function of `bindings`, of a method and of a kernel is a value
+of its own: `y = sort!(f(x))` leaves `x` as it was, also where `f` returns its
+argument, which Julia would sort too.
 Such a call of a function without equations of its own becomes a kernel of
 one equation, which names the function and what it is given. Two limits
 follow. JAX and C++ read the code of the function that is called, so a host

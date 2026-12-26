@@ -1448,6 +1448,8 @@ end
 function _kr_lift_calls!(eqs, callees, x; top=false)
     x isa Expr || return x
     x.head in (:if,:&&,:||,:->,:generator) && return x
+    # The call in front of a `do` stays there, and what it is given can take names.
+    x.head === :do && return Expr(:do,_kr_lift_calls!(eqs,callees,first(x.args);top=true),last(x.args))
     if x.head === :call
         f, args... = x.args
         call = Expr(:call,f,(_kr_lift_calls!(eqs,callees,a) for a in args)...)
@@ -1474,6 +1476,8 @@ function _kr_unsupported_bindings!(names,x,lazy=false)
         if f in (:sum,:prod,:maximum,:minimum,:all,:any) && length(x.args) >= 3 && x.args[2] isa Symbol
             push!(names,x.args[2])
         end
+    elseif x.head === :do && first(first(x.args).args) isa Symbol
+        push!(names,first(first(x.args).args))
     elseif x.head === :. && first(x.args) isa Symbol && Meta.isexpr(last(x.args),:tuple)
         push!(names,first(x.args))
     end
@@ -2136,8 +2140,7 @@ function _kr_find_choice(x, env, tried)
         if x.head in (:if,:elseif) && length(x.args) == 3
             flag = _kr_static(first(x.args),env)
             _is_not_built(flag) || return x, flag
-        elseif x.head === :ref && length(x.args) == 2 && Meta.isexpr(x.args[2],:.,2) && _is_dotted_name(x.args[2]) &&
-                _kr_isfield(x.args[1])
+        elseif _is_choice_of_field(x)
             return x, _kr_call(:_static_is_name,env,_kr_known(x.args[2],env))
         end
     end
@@ -2147,6 +2150,35 @@ function _kr_find_choice(x, env, tried)
     end
     nothing
 end
+# The statement `said` writes into `part`, a `values[index]`. That is the field of `values` where the build knows `index` as
+# a name, and an array of its own where `index` holds indices.
+Base.@nospecializeinfer function _kernel_picks_no_field(s, @nospecialize(index), @nospecialize(part), @nospecialize(said),
+        line::LineNumberNode)
+    _static_is_name(s,index) || return nothing
+    update, field = _kernel_update(s), "$(first(part.args)).$(_kernel_symbol(s,index))"
+    _refuse_write(isnothing(update) ? nothing : update.name,[field],said,part,line; is="is")
+end
+# The statement `x` as built for the case that the build knows `p.q` of a `values[p.q]` as a name (`_kr_chosen`), where it
+# writes into that field: the refusal of it, which stands in the place of the statement. Nothing for any other statement.
+function _kr_picks_field(x, env, line, caller)
+    for field in _kr_picked!(Any[],last(x.args))
+        entry = gensym(:entry)
+        reads = _spelled_out(_kr_unpicked(_replace_node(last(x.args),field,entry)),caller)
+        entry in ReactiveKernels._written_values(reads,caller,(entry,)) || continue
+        return _kr_call(:_kernel_picks_no_field,env,_kr_known(last(field.args),env),QuoteNode(_kr_unpicked(field)),
+            QuoteNode(_kr_unpicked(x)),QuoteNode(line))
+    end
+    nothing
+end
+function _kr_picked!(fields, x)
+    x isa Expr && x.head ∉ (:quote,:inert) || return fields
+    x.head === :kr_at && push!(fields,x)
+    foreach(a -> _kr_picked!(fields,a),x.args)
+    fields
+end
+# `x` with each such field as the text writes it, `values[p.q]`.
+_kr_unpicked(x) = x isa Expr && x.head ∉ (:quote,:inert) ?
+    Expr(x.head === :kr_at ? :ref : x.head,(_kr_unpicked(a) for a in x.args)...) : x
 
 # The body of a loop of the run: what a name stands for at build cannot change there.
 _kr_looped(body, env) = _kr_call(:_kernel_looped,env,_kr_call(:_kernel_enter,env),body)
@@ -2188,6 +2220,8 @@ function _kr_block(x, env, line, caller, derived)
     elseif x.head === :(=) || x.head === :(.=)
         Meta.isexpr(last(x.args),:kr_map) && return _kr_map(x.args...,env,caller)
         return _kr_chosen(x,env,derived) do x
+            refused = _kr_picks_field(x,env,line,caller)
+            isnothing(refused) || return refused
             if derived
                 eqs = Any[]
                 rhs = _kr_name_entries!(eqs, x.args[2]; whole=true)
@@ -2217,6 +2251,10 @@ function _kr_block(x, env, line, caller, derived)
         known = _kr_begin_static(env,_kr_static(last(assignment.args),env))
         return _kr_call(:_kernel_noted,env,QuoteNode(name),known,
             Expr(:->,Expr(:tuple),_kr_block(assignment,env,line,caller,derived)))
+    elseif x.head === :kr_picks
+        index, part, said = x.args
+        return Expr(:block,_kr_call(:_kernel_picks_no_field,env,_kr_known(index,env),part,said,QuoteNode(line)),
+            _kr_call(:Sequence))
     elseif x.head === :kr_early
         # Statements, after the build is told the names of `_hold!` among them (`_BuildFrame`).
         names, statements = x.args
@@ -2233,6 +2271,8 @@ function _kr_block(x, env, line, caller, derived)
         derived && _kr_no_step("`$x` stands", "statement",
             "this would give `$(first(x.args))` its value from `$(first(x.args))` itself")
         return _kr_chosen(x,env,derived) do x
+            refused = _kr_picks_field(x,env,line,caller)
+            isnothing(refused) || return refused
             lhs, rhs = x.args
             _kr_assign(lhs,Expr(:call,_kr_updates[x.head],lhs,rhs),env,line,caller,derived)
         end
@@ -2817,6 +2857,8 @@ macro kernel(given)
     methods, pure_methods = _pure_methods(defs,first.(replaces))
     pos, keywords, defaults = _kr_signature(sig.args[2:end],"kernel input")
     env = gensym(:scope)
+    _check_writes(__module__,nothing,union!(Set{Symbol}((pos...,keywords...)),keys(_assignments!(Dict{Symbol,Int}(),equations))),
+        equations,__source__)
     setup = Expr(:->,env,_kr_block(equations,env,__source__,__module__,true))
     # The fields that one assignment of one method gives their value.
     counts = _assignments!(Dict{Symbol,Int}(),equations)

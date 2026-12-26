@@ -73,9 +73,11 @@ this file. An entry that breaks something a dependant relies on says
   - for a view of such an array, as in
     `Y = lmul!(2.0, reshape(randn(rng, length(Y)), 2, 3))` and
     `sort!(vec(copy(x)))`;
-  - for `x[order]` with a vector of indices, which Julia makes anew; and
+  - for `x[order]` with a vector of indices, which Julia makes anew, also
+    where the index is a field, as in `sort!(x[place.order])`; and
   - for a function that writes and is handed to another one, as in
-    `sum(c -> maximum(sort!(c)), eachcol(copy(A)))`.
+    `sum(c -> maximum(sort!(c)), eachcol(copy(A)))` or in the `do` block of
+    such a call.
 - **What it costs: one copy of each array that such a call is given under such
   a name,** also of one that it only reads. A line with a draw, a call of a
   method or a choice of the build has such names always. Another line has
@@ -88,6 +90,31 @@ this file. An entry that breaks something a dependant relies on says
   `append!(x, randn(rng, length(x)))` would write into the quantity `x`, and
   are refused where the text is defined. Give the function a copy, as in
   `sort!(vec(copy(x)))`.
+- **Breaking: a call of Julia's own that can hand on what the text names is
+  refused there too,** as in `sort!(ifelse(flag, x, w))`. In Julia the line
+  sorts `x` or `w` itself. The other calls are
+  - `oftype(w, x)`, `convert(T, x)`, `float(x)`, `real(x)`, `conj(x)`,
+    `values(x)`, `something(w, x)`, `coalesce(w, x)` and `x |> identity`;
+  - an entry of what the line writes out, as `(x, w)[1]` or `first((x, w))`,
+    and one of `promote(w, x)`, `minmax(x, w)` or `reim(x)`;
+  - `dropdims(A; dims=1)` and `Bidiagonal`, `Tridiagonal`, `SymTridiagonal`
+    and `UpperHessenberg` of the text's arrays; and
+  - where the function that writes is Julia's own, `first(x)`, `last(x)`,
+    `only(x)`, `maximum(x)`, `minimum(x)`, `max(x, w)`, `min(x, w)` and
+    `clamp(x, w, v)`.
+
+  The refusal goes by the call. So it stops `sort!(float(x))` also for an `x`
+  of whole numbers, of which `float` makes a new array. Write
+  `sort!(copy(float(x)))`. 0.1.96 has no such refusal. Not refused is a write
+  into `permutedims(x)`: for a matrix that is a copy, and for a vector it has
+  the memory of `x`.
+- **A write into `values[family.scale]` is refused where the method is built,
+  if `constants` fixes `family.scale` as the name of a field.** The entry is
+  then the field of `values` itself.
+- **The value of a function of `bindings`, of a method and of a kernel is a
+  value of its own.** `y = sort!(same(x))` sorts `y` and leaves `x` as it
+  was, also where the function `same` returns its argument. In Julia the line
+  sorts `x` too. The build cannot see what such a function returns.
 
 ## 0.1.96
 

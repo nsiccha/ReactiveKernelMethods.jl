@@ -274,6 +274,25 @@ end
     drawn_columns!() = begin
         t = sum(c -> maximum(sort!(c)), eachcol(reshape(randn(rng, length(A)), 3, 3)))
     end
+    chosen_value!() = begin
+        y = sort!(isnothing(w) ? doubled_x() : copy(w))
+    end
+    # A function in a `do` block, also where the line calls a function of `bindings`.
+    doubled_by_block!() = begin
+        y = map(x) do v
+            2v
+        end
+    end
+    largest_by_block!() = begin
+        t = sum(eachcol(copy(A))) do c
+            maximum(sort!(c))
+        end
+    end
+    bound_by_block!() = begin
+        t = sum(same(x)) do v
+            2v
+        end
+    end
     # `same` and `ends` are functions of `bindings`.
     handed_back!() = begin
         y = sort!(same(x))
@@ -284,6 +303,16 @@ end
     unshaped!() = begin
         made = sort!(randn(rng, length(x)))
         y = 2 .* made
+    end
+end
+# `parts[place.at]` is a field of `parts` where the build knows the name `place.at`, one entry where it is a whole number,
+# and an array of its own where it holds indices.
+@kernel picks_a_part(y, parts, place, A, rng) = begin
+    sorted_part!() = begin
+        y = sort!(parts[place.at])
+    end
+    part_before_a_draw!() = begin
+        y = mul!(parts[place.at], A, randn(rng, length(y)))
     end
 end
 @kernel equations_of_its_own(x, t) = begin
@@ -5374,7 +5403,9 @@ end
             (:matrix_of_draws!, (; A=2 .* reshape(nine, 3, 3))), (:viewed!, (; y=2 .* sort(x))),
             (:viewed_choice!, (; y=sort(x))), (:viewed_by_module!, (; y=sort(x))), (:picked!, (; y=A * normals)),
             (:columns!, (; t=sum(maximum, eachcol(A)))),
-            (:drawn_columns!, (; t=sum(maximum, eachcol(reshape(nine, 3, 3))))))
+            (:drawn_columns!, (; t=sum(maximum, eachcol(reshape(nine, 3, 3))))),
+            (:chosen_value!, (; y=2 .* sort(x))), (:doubled_by_block!, (; y=2 .* x)),
+            (:largest_by_block!, (; t=sum(maximum, eachcol(A)))), (:bound_by_block!, (; t=12.0)))
         inputs = (; x=copy(x), y=zeros(3), t=0.0, A=copy(A), rng=random_stream(7), w=nothing, order)
         expected = values(merge((; x, y=zeros(3), t=0.0, A), changed))
         s = compile_state_transition(S.into_its_own, name, inputs; outputs=(:x, :y, :t, :A), bindings, hints)
@@ -5402,13 +5433,87 @@ end
     @testset "refused: $line" for line in (:(y = sort!(vec(x))), :(y = append!(x, randn(rng, length(x)))),
             :(y = mul!(vec(x), A, randn(rng, length(x)))), :(y = mul!(x[1], A, randn(rng, length(x)))),
             :(y = sort!(isnothing(w) ? x : copy(w))), :(y = sort!(vec(isnothing(w) ? x : copy(w)))),
-            :(t = sum(c -> maximum(sort!(c)), eachcol(A))))
+            :(t = sum(c -> maximum(sort!(c)), eachcol(A))), :(y = mul!(x::Vector{Float64}, A, randn(rng, length(x)))),
+            :(for j in 2:3; y = mul!(x[j], A, randn(rng, length(x))); end),
+            :(for j in 1:3; y = mul!(x[j], A, randn(rng, length(x))); t > 0 && break; end))
         @test_throws "writes into" macroexpand(S, :(@kernel writes(x, y, t, A, rng, w) = begin
             go!() = begin
                 $line
             end
         end))
     end
+    # A call of Julia's own that can give back what the text names, with a draw in the line and without one. Before
+    # these refusals the first kind wrote into a copy, and the second into the quantity itself.
+    said_of(text) = try
+        macroexpand(S, text)
+        "taken"
+    catch err
+        first(split((err isa LoadError ? err.error : err).msg, '\n'))
+    end
+    in_update(line) = said_of(:(@kernel writes(x, y, t, A, rng, w, flag) = begin
+        go!() = begin
+            $line
+        end
+    end))
+    shown(text) = string(Meta.parse(text))
+    refusal(who, line, part, places) = string(who, " writes into ", join(("`$p`" for p in places), " or "), " in `", shown(line),
+        "`, where `", shown(part), "` can be ", length(places) == 1 ? "`$(only(places))` itself" : "one of them itself",
+        ". A value is computed once and shared, so what reads `", first(places), "` could find it as it was before the write or ",
+        "after it. Write into a copy, `copy(", shown(part), ")`, and assign `", first(places),
+        "` its new value where it has to change.")
+    @testset "refused: $part" for (part, places) in (("ifelse(flag, x, w)", ["x", "w"]), ("oftype(w, x)", ["x"]),
+            ("(x, w)[1]", ["x"]), ("[x, w][2]", ["w"]), ("(; a=x, b=w).b", ["w"]), ("convert(Vector{Float64}, x)", ["x"]),
+            ("float(x)", ["x"]), ("real(x)", ["x"]), ("conj(x)", ["x"]), ("values(x)", ["x"]), ("something(w, x)", ["w", "x"]),
+            ("coalesce(w, x)", ["w", "x"]), ("max(x, w)", ["x", "w"]), ("first((x, w))", ["x", "w"]), ("last(w)", ["w"]),
+            ("getindex(w, 1)", ["w"]), ("get(w, 1, x)", ["w", "x"]), ("promote(w, x)[2]", ["x"]), ("reim(x)[1]", ["x"]),
+            ("minmax(x, w)[1]", ["x", "w"]), ("x |> identity", ["x"]),
+            ("dropdims(A; dims=1)", ["A"]), ("Base.float(x)", ["x"]))
+        for line in ("y = sort!($part)", "y = mul!($part, A, randn(rng, length(x)))", "y .+= sort!($part)")
+            @test in_update(Meta.parse(line)) == refusal("`go!`", line, part, places)
+        end
+        line = "y = sort!($part)"
+        @test said_of(:(@kernel writes(x, A, w, flag) = begin
+            $(Meta.parse(line))
+            go!() = begin
+                x = x .+ y
+            end
+        end)) == refusal("an equation", line, part, places)
+    end
+    @test in_update(:(y = lmul!(2.0, Bidiagonal(x, w, :U)))) ==
+        refusal("`go!`", "y = lmul!(2.0, Bidiagonal(x, w, :U))", "Bidiagonal(x, w, :U)", ["x", "w"])
+    @test in_update(:(if sum(sort!(float(x))) > 0; t = 1.0; end)) ==
+        refusal("`go!`", "sum(sort!(float(x))) > 0", "float(x)", ["x"])
+    @test in_update(:(y = x |> sort!)) == "`go!` writes into `x` in `y = x |> sort!`. A value is computed once and shared, so " *
+        "what reads `x` could find it as it was before the write or after it. Write into a copy, `copy(x)`, and assign `x` its " *
+        "new value where it has to change."
+    # Of these no array of the text is written: the function reads it, gets a copy, or gets a number.
+    @testset "taken: $line" for line in (:(y = mul!(copy(y), A, ifelse(flag, x, w))), :(y = sort!(copy(ifelse(flag, x, w)))),
+            :(y = mul!(copy(oftype(w, x)), A, randn(rng, length(x)))), :(y = sort!((copy(x), w)[1])),
+            :(y = sort!(ifelse(flag, copy(x), copy(w)))), :(y = lmul!(maximum(x), copy(y))), :(y = sort!([x; w])))
+        @test in_update(line) == "taken"
+    end
+    # Which of the three `parts[place.at]` is, the build knows. A shape for an array of arrays would have to bring a refusal
+    # for its entry: now the build has none, and stops there.
+    @testset "an entry that the build picks: $name" for (name, line, value) in (
+            (:sorted_part!, "y = sort!(parts[place.at])", sort(x)),
+            (:part_before_a_draw!, "y = mul!(parts[place.at], A, draw)", A * normals))
+        given = (; y=zeros(3), A, rng=random_stream(7))
+        s = compile_state_transition(S.picks_a_part, name, (; given..., parts=x, place=(; at=order)); outputs=(:y,))
+        @test isapprox_values(values(run!(s)), (value,))
+        @test isapprox_values(values(transition!(prepare_julia(s))), (value,))
+        said = try
+            compile_state_transition(S.picks_a_part, name, (; given..., parts=(; low=x, high=2 .* x)); outputs=(:y,),
+                constants=(; place=(; at=:low)))
+            "a method was built"
+        catch err
+            first(split(err.msg, '\n'))
+        end
+        @test said == "`$name` writes into `parts.low` in `$line`, where `parts[place.at]` is `parts.low` itself. A value is " *
+            "computed once and shared, so what reads `parts.low` could find it as it was before the write or after it. Write " *
+            "into a copy, `copy(parts[place.at])`, and assign `parts.low` its new value where it has to change."
+    end
+    @test_throws "cannot infer sampler layout for" compile_state_transition(S.picks_a_part, :part_before_a_draw!,
+        (; y=zeros(3), parts=[x, 2 .* x], place=(; at=2), A, rng=random_stream(7)); outputs=(:y,))
     # A refusal shows the line without the call that makes the copy.
     said = try
         compile_state_transition(S.into_its_own, :unshaped!,
