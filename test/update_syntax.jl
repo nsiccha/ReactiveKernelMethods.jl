@@ -6153,6 +6153,9 @@ end
             :(t = sum(map(v -> maximum(sort!(v[1:2][1])), ((2 .* x, 2 .* y), (3 .* x, 4 .* x))))))
         @test refused_alone(line) == "a method was built"
     end
+    # ReactiveKernels 0.2.363 sees such a write behind a name of the text's own. The refusal then has the name that is written.
+    @test ReactiveKernelMethods._part_to_copy(e -> occursin("copy", string(e)) ? Symbol[] : [:y], :(sort!([f][1][1])), S) ==
+        (:([f][1][1]), [:y])
     # A right side gives `r` a value and reads a field of it, and the state has an `r` with such a field. The build would read
     # that one.
     r = (; b=[9.0, 9.0, 9.0])

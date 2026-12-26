@@ -641,8 +641,16 @@ function _part_to_copy(names, x, caller)
     for i in eachindex(parts)
         now = names(_with_copies(x, parts[1:i]))
         if length(now) < length(left)
-            part = _ValueNames(_spelled_out(parts[i], caller, true), Set{Symbol}())
-            return parts[i], unique!(Any[place for (n, place) in zip(part.names, part.places) if n in left])
+            shown = _ValueNames(_spelled_out(parts[i], caller, true), Set{Symbol}())
+            places = unique!(Any[place for (n, place) in zip(shown.names, shown.places) if n in left])
+            isempty(places) || return parts[i], places
+            # The part has a name of the text's own for what is written, as `[f][1]` in `[f][1][1]` behind `f = (y,)[1:1]`. A
+            # copy of that is a new list with the same arrays, so the entry that is taken from it is to be copied.
+            part = parts[i]
+            for outer in parts[i+1:end]
+                Meta.isexpr(outer, :ref) && first(outer.args) === part && (part = outer)
+            end
+            return part, Any[setdiff(left, now)...]
         end
         left = now
     end
