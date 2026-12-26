@@ -2081,7 +2081,15 @@ end
 #
 # The fields are paired as the copy pairs them (`_kernel_copy_fields!`), and a record inside a record is
 # asked in turn, so a state that a held state holds is asked by its own scope.
+#
+# Every line that writes a whole record asks here first: a copy (`_kernel_copy_record`), a store (`_kernel_store!`) and
+# the read of an entry (`_kernel_bank_read`). So `dest` itself is asked here whether it is a name for reading. Inside
+# a state that takes the copy, such a name follows the state's quantities.
 Base.@nospecializeinfer function _kernel_copy_asked(s, @nospecialize(dest), @nospecialize(src))
+    _check_only_read(s, dest)
+    _kernel_fields_asked(s, dest, src)
+end
+Base.@nospecializeinfer function _kernel_fields_asked(s, @nospecialize(dest), @nospecialize(src))
     dest isa Union{Tuple,NamedTuple} && src isa Union{Tuple,NamedTuple} || return
     named = dest isa NamedTuple && src isa NamedTuple
     # Two records that cannot be paired are refused where the copy is made.
@@ -2104,7 +2112,7 @@ Base.@nospecializeinfer function _kernel_copy_asked(s, @nospecialize(dest), @nos
                     "as in `$name.field = value`")
             end
         end
-        _kernel_copy_asked(s, mine, theirs)
+        _kernel_fields_asked(s, mine, theirs)
     end
     nothing
 end

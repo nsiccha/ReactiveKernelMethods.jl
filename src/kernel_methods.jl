@@ -701,6 +701,7 @@ Base.@nospecializeinfer function _kernel_copy(s, @nospecialize(dest), @nospecial
         (known || x isa NamedTuple && !isnothing(_kernel_held(s, x))) && return _kernel_copy_record(s, dest, src, said)
     end
     dest isa Symbol && src isa Symbol && (src = _known_quantity(s, src))
+    _check_only_read(s, dest)
     _ask_copied!(s, dest, src)
     to, from = _kernel_paired(s,dest,src), _kernel_paired(s,src,dest)
     _check_copied_whole(s, to, from, said)

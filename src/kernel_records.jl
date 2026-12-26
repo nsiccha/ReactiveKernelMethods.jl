@@ -221,9 +221,12 @@ Base.@nospecializeinfer function _clone_record!(s, stem::Symbol, @nospecialize(r
     # A value that the record holds in several fields is one value in each: the
     # first field takes the copy with its equation, a later one a slot of its own.
     # `unset` are the fields without a quantity of which nothing is known: no text has given them a value so far.
+    # A name for reading that an equation of a state gives (`_kernel_names!`) is one in the copy too: it names the
+    # quantities of the copy (`reads`), so the two cannot differ, and the copy can be taken back.
     placed, unset = Set{Symbol}(), Dict{Symbol,Symbol}()
-    function place(x, path)
+    function place(x, path, reads=false)
         if x isa Symbol
+            reads && haskey(copies, x) && return copies[x]
             known = _known_origin(ctx, x)
             to = if haskey(copies, x) && x ∉ placed
                 push!(placed, x)
@@ -241,9 +244,11 @@ Base.@nospecializeinfer function _clone_record!(s, stem::Symbol, @nospecialize(r
             return to
         end
         x isa Union{_Built,_KernelWhole} && return x
-        values = Tuple(Any[place(getfield(x, i), Symbol(path, :_, x isa NamedTuple ? fieldname(typeof(x), i) : i))
-            for i in 1:nfields(x)])
-        x isa NamedTuple ? NamedTuple{fieldnames(typeof(x))}(values) : values
+        named = values || x === record ? nothing : _only_read(ctx, x)
+        fields = Tuple(Any[place(getfield(x, i), Symbol(path, :_, x isa NamedTuple ? fieldname(typeof(x), i) : i),
+            reads || !isnothing(named)) for i in 1:nfields(x)])
+        isnothing(named) || return _note_only_read!(ctx, named[1], NamedTuple{fieldnames(typeof(x))}(fields), named[3])
+        x isa NamedTuple ? NamedTuple{fieldnames(typeof(x))}(fields) : fields
     end
     copied = _copied_holders(s, record, place(record, stem), Any[])
     _say_fields!(ctx, copied, _field_words(ctx, stem))
@@ -297,6 +302,15 @@ Base.@nospecializeinfer function _holds_whole(@nospecialize(x))
     false
 end
 
+# Whether `d` takes `n` for the first time in one copy, whose pairs `given` has. Two fields of a record can name one
+# quantity, and then the copy gives it one value.
+function _first_pair!(ctx, given::Dict{Symbol,Symbol}, d::Symbol, n::Symbol)
+    again = haskey(given, d)
+    get!(given, d, n) === n || throw(ArgumentError("a record copy writes $(_said_bare(ctx, d)) twice: the record that " *
+        "takes the copy has it under two names, and the other one has a value for each. Assign the fields that are " *
+        "meant one by one"))
+    !again
+end
 # The fields to copy, with the unnamed intermediate results behind them. A
 # field whose two equations differ is copied by value. This is the one place where a
 # copy leaves out a pair: one name for both, or a name that has no quantity. What
@@ -308,9 +322,7 @@ function _record_lanes(ctx, outputs, inputs)
     pairs = Dict{Symbol,Symbol}()
     for (d, n) in zip(outputs, inputs)
         _declared(ctx, n) && _declared(ctx, d) && d !== n || continue
-        get(pairs, d, n) === n || throw(ArgumentError("a record copy writes $(_said_bare(ctx, d)) twice"))
-        haskey(pairs, d) || push!(lanes, d => n)
-        pairs[d] = n
+        _first_pair!(ctx, pairs, d, n) && push!(lanes, d => n)
     end
     function same_equation(d, n)
         d === n && return true
@@ -1805,11 +1817,22 @@ end
 Base.@nospecializeinfer function _kernel_names!(s, name::Symbol, @nospecialize(fields::NamedTuple), texts::Tuple)
     _kernel_ref(s, name) isa Symbol && !haskey(s.arguments, name) ||
         throw(ArgumentError("$name already names a record or an argument here; give the record another name"))
-    # The type `Any` of its fields tells the record from another of the same quantities, `(; a=r.a, b=r.b)` from `r`.
-    fields = NamedTuple{fieldnames(typeof(fields)),NTuple{nfields(fields),Any}}(Tuple(fields))
-    s.records[name] = _NamedQuantities(fields)
-    push!(s.source.build.only_read, (name, fields, String[texts...]))
+    s.records[name] = _NamedQuantities(_note_only_read!(s.source, name, fields, String[texts...]))
     Sequence()
+end
+# The type `Any` of its fields tells the record from another of the same quantities, `(; a=r.a, b=r.b)` from `r`.
+Base.@nospecializeinfer function _note_only_read!(ctx, name::Symbol, @nospecialize(fields::NamedTuple), texts::Vector{String})
+    fields = NamedTuple{fieldnames(typeof(fields)),NTuple{nfields(fields),Any}}(Tuple(fields))
+    push!(ctx.build.only_read, (name, fields, texts))
+    fields
+end
+# The name, the record and the texts of its quantities, where the record `x` is one of these.
+Base.@nospecializeinfer function _only_read(ctx, @nospecialize(x))
+    x isa NamedTuple || return nothing
+    for noted in ctx.build.only_read
+        noted[2] === x && return noted
+    end
+    nothing
 end
 # Such a name is for reading. An update that gives it another value, or one of its fields (`field`), would write the
 # quantities. In Julia they stay as they are, and the name has a new named tuple from there on. So the line is refused, by

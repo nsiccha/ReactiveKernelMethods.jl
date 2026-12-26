@@ -1729,7 +1729,9 @@ each with what to write. No default of a keyword changes.
   - Refused are `ends = other`, `ends = merge(ends, (; high=2.0))`,
     `copy!(ends, other)`, `ends .= other` and `ends.high = 2.0`, also under a
     condition, through an update that is told `ends`, through a second name
-    `again = ends`, and in a state that another one holds, at any depth.
+    `again = ends`, and in a state that another one holds, at any depth. So is
+    `ends = rows[1]`, an entry of an array that the update made, also where
+    nothing was written to it.
   - **What to change:** to write the quantities, assign them by their own
     names, `high = 2.0`. For another named tuple take a new name,
     `mine = (; ends..., high=2.0)`.
@@ -1738,6 +1740,13 @@ each with what to write. No default of a keyword changes.
     that the name reads, `parts.v[1] = 9.0` and `parts.v .= 2 .* v` with
     `parts = (; v, high)`. That writes `v`, as in Julia. An input whose fields
     the name reads, `again = (; low=r.low, high=r.high)`, takes `r.high = 2.0`.
+  - A state with such a name can be copied, or kept in an array, and taken
+    back: `states[1] = inner`, `states[1].high = 2.0`, `inner = states[1]`.
+    The name in the copy reads the copy's own `high`, so `inner.ends.high` is
+    2.0 after that. The copy's name is for reading too, and
+    `saved.ends.high = 2.0` is refused as above. A plain named tuple that has
+    a value for `high` and another for `ends.high` is no such state, and an
+    array of these states does not take it.
   - No text that 0.1.96 built is lost: it refuses the equation. The package's
     own source has no such equation.
   - **Tested,** and not run yet: each refused form with its words, at three

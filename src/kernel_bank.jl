@@ -440,8 +440,15 @@ Base.@nospecializeinfer function _kernel_bank!(s, name::Symbol, @nospecialize(li
         isnothing(known) || (ctx.build.kept[slot] = known)
         slot
     end
-    function slots(@nospecialize(x), path::Symbol)
-        x isa Symbol && return declare(x, path)
+    # Each field has an array of its own, but for a name for reading that an equation of a state gives: it names the
+    # entry's own quantities, as in a copy of the state (`_clone_record!`).
+    arrays, placed = Dict{Symbol,Symbol}(), Set{Symbol}()
+    function slots(@nospecialize(x), path::Symbol, reads::Bool=false)
+        if x isa Symbol
+            reads || x ∉ placed || return declare(x, path)
+            reads || push!(placed, x)
+            return get!(() -> declare(x, path), arrays, x)
+        end
         # A value fixed when the method is built is the same in every entry (`_kernel_bank_transfers!`).
         x isa _Built && return x
         for i in 1:nfields(x)
@@ -450,7 +457,8 @@ Base.@nospecializeinfer function _kernel_bank!(s, name::Symbol, @nospecialize(li
                 "and an entry of a bank holds numbers and arrays; declare it like a named tuple of the values to keep, such " *
                 "as `(; z.position, z.momentum)`"))
         end
-        values = Tuple(Any[slots(getfield(x, i), Symbol(path, :_, x isa NamedTuple ? fieldname(typeof(x), i) : i))
+        reads |= x !== like && !isnothing(_only_read(ctx, x))
+        values = Tuple(Any[slots(getfield(x, i), Symbol(path, :_, x isa NamedTuple ? fieldname(typeof(x), i) : i), reads)
             for i in 1:nfields(x)])
         x isa NamedTuple ? NamedTuple{fieldnames(typeof(x))}(values) : values
     end
@@ -539,10 +547,11 @@ Base.@nospecializeinfer function _kernel_bank_read(s, target::Symbol, name::Symb
         level::Symbol, origin::Int)
     ctx = s.source
     # An entry is copied into a record as `copy!` copies one, so its fields are asked what the build knows of them.
-    asked = length(ctx.build.returned)
+    asked, given = length(ctx.build.returned), Dict{Symbol,Symbol}()
     _kernel_copy_asked(s, dest, bank.slots)
     steps = _kernel_bank_transfers!(MethodInstruction[], name, bank.slots, dest) do from, to
         isnothing(_kernel_copied(s, to, from)) && return nothing
+        _first_pair!(ctx, given, to, from) || return nothing
         _declared(ctx, to) && !_is_root(ctx, to) && throw(ArgumentError(
             "cannot assign an entry of $name to $target: its field $(_said_bare(ctx, to)) is computed from other fields"))
         _source_recipe(ctx, false, _source_slot(ctx, to), _ReadSlice{1}(origin), (from, level))
@@ -552,10 +561,11 @@ end
 
 # `name[level] = value`.
 Base.@nospecializeinfer function _kernel_bank_store!(s, name::Symbol, level::Symbol, origin::Int, @nospecialize(value))
-    ctx = s.source
+    ctx, given = s.source, Dict{Symbol,Symbol}()
     bank = _kernel_bank_of(s, name)
     Sequence(_kernel_bank_transfers!(MethodInstruction[], name, bank.slots, value) do to, from
         from = _kernel_copied(s, to, from)::Symbol
+        _first_pair!(ctx, given, to, from) || return nothing
         _source_recipe(ctx, false, to, _ReplaceSlice{1}(origin), (to, level, from))
     end...)
 end
@@ -651,7 +661,7 @@ function _kernel_storage(s, rename=identity)
     add!(@nospecialize(x)) = x isa _Built ? nothing : foreach(add!, x)
     _each_bank(bank -> add!(bank.slots), s)
     foreach(bank -> add!(bank.slots), s.source.build.own_banks)
-    slots
+    unique!(slots)
 end
 # The banks of a state, then those of the states inside it, each in the order of their names.
 function _each_bank(f, s)

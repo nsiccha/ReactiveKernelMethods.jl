@@ -2380,7 +2380,39 @@ end
     told_field!() = begin
         lifts_high!(ends)
     end
+    entry_back!() = begin
+        rows = Vector{typeof(ends)}(undef, 2)
+        rows[1] = ends
+        rows[1].high = 2.0
+        ends = rows[1]
+    end
+    entry_unwritten!() = begin
+        rows = Vector{typeof(ends)}(undef, 2)
+        rows[1] = ends
+        ends = rows[1]
+    end
+    entry_if_up!() = begin
+        rows = Vector{typeof(other)}(undef, 2)
+        rows[1] = other
+        if up
+            ends = rows[1]
+        end
+    end
+    entry_in_loop!() = begin
+        rows = Vector{typeof(ends)}(undef, 2)
+        for i in 1:2
+            rows[i] = ends
+            ends = rows[i]
+        end
+    end
     # These are built.
+    entry_own!() = begin
+        rows = Vector{typeof(ends)}(undef, 2)
+        rows[1] = ends
+        rows[1].high = 2.0
+        mine = rows[1]
+        out = ends.high + 10 * mine.high
+    end
     reads!() = begin
         out = ends.low + 10 * ends.high
     end
@@ -2449,6 +2481,109 @@ end
     end
     far_reads!() = begin
         out = mid.inner.ends.low + 10 * mid.inner.ends.high
+    end
+end
+# A state with such a name in an array, and in a copy. The name reads the entry's own quantities there, and the copy's.
+@kernel names_ends(low, high) = begin
+    ends = (; low, high)
+    lift!() = begin
+        high = ends.high + 1.0
+    end
+end
+@kernel keeps_ends(low, high, n, out) = begin
+    inner = names_ends(low, high)
+    unwritten!() = begin
+        states = Vector{typeof(inner)}(undef, 4)
+        states[1] = inner
+        inner = states[1]
+        out = inner.ends.high
+    end
+    taken_back!() = begin
+        states = Vector{typeof(inner)}(undef, 4)
+        states[1] = inner
+        high = 9.0
+        inner = states[1]
+        out = inner.ends.high
+    end
+    entry_written!() = begin
+        states = Vector{typeof(inner)}(undef, 4)
+        states[1] = inner
+        states[1].high = 2.0
+        inner = states[1]
+        out = inner.ends.high
+    end
+    in_a_loop!() = begin
+        states = Vector{typeof(inner)}(undef, 4)
+        for i in 1:n
+            states[i] = inner
+            states[i].high = high + 1.0
+            inner = states[i]
+        end
+        out = inner.ends.high
+    end
+    in_a_branch!() = begin
+        states = Vector{typeof(inner)}(undef, 4)
+        states[1] = inner
+        states[1].high = 2.0
+        if n > 1
+            inner = states[1]
+        end
+        out = inner.ends.high
+    end
+    entry_read!() = begin
+        states = Vector{typeof(inner)}(undef, 4)
+        states[1] = inner
+        states[1].high = 2.0
+        entry = states[1]
+        out = entry.ends.high
+    end
+    by_a_copy!() = begin
+        saved = copy(inner)
+        high = 9.0
+        saved.high = 2.0
+        inner = saved
+        out = inner.ends.high
+    end
+    by_two_copies!() = begin
+        saved = copy(inner)
+        again = copy(saved)
+        again.high = 2.0
+        inner = again
+        out = inner.ends.high + 10 * saved.ends.high
+    end
+    # These are refused.
+    entry_field!() = begin
+        states = Vector{typeof(inner)}(undef, 4)
+        states[1] = inner
+        entry = states[1]
+        entry.ends.high = 2.0
+        inner = entry
+    end
+    entry_told!() = begin
+        states = Vector{typeof(inner)}(undef, 4)
+        states[1] = inner
+        entry = states[1]
+        lifts_high!(entry.ends)
+        inner = entry
+    end
+    copy_field!() = begin
+        saved = copy(inner)
+        saved.ends.high = 2.0
+        states = Vector{typeof(inner)}(undef, 4)
+        states[1] = saved
+        inner = states[1]
+    end
+    values_stored!() = begin
+        made = (; low=5.0, high=6.0, ends=(; low=7.0, high=8.0))
+        states = Vector{typeof(inner)}(undef, 4)
+        states[1] = made
+        inner = states[1]
+    end
+    values_read!() = begin
+        made = (; low=5.0, high=6.0, ends=(; low=7.0, high=8.0))
+        rows = Vector{typeof(made)}(undef, 4)
+        rows[1] = made
+        inner = rows[1]
     end
 end
 # An equation can name every field of an input, in its order. The input takes other values all the same.
@@ -21837,7 +21972,9 @@ end
     @test said_of(R._kernel_copy_fields!, ctx, Symbol[], Symbol[], (:a, :b), slot(:value)) == "incompatible reactive copy " *
         "fields: a tuple with 2 entries and the value of `a - k * b` in `gap`"
     pairs_of = (; ctx..., index=Dict(slot(:kept) => 1, :a => 2, :b => 3))
-    @test said_of(R._record_lanes, pairs_of, [slot(:kept), slot(:kept)], [:a, :b]) == "a record copy writes kept twice"
+    @test said_of(R._record_lanes, pairs_of, [slot(:kept), slot(:kept)], [:a, :b]) == "a record copy writes kept twice: the record that " *
+        "takes the copy has it under two names, and the other one has a value for each. Assign the fields that are meant " *
+        "one by one"
     @test said_of(R._project!, s.source, slot(:kept), :far) == "kept has no field far; available fields: (:low,)"
     @test said_of(R._project!, s.source, slot(:value), :far) == "`.far` is read of the value of `a - k * b` in `gap`, which " *
         "is `nothing` here; read it under `if !isnothing(...)`, which the build decides"
@@ -22026,7 +22163,10 @@ end
             (UpdateSyntax.reads_ends, :beside!, :beside!), (UpdateSyntax.reads_ends, :if_up!, :if_up!),
             (UpdateSyntax.reads_ends, :spread!, :spread!), (UpdateSyntax.reads_ends, :by_second_name!, :by_second_name!),
             (UpdateSyntax.reads_ends, :told_whole!, :takes_anew!), (UpdateSyntax.ends_in_state, :held_whole!, :whole!),
-            (UpdateSyntax.ends_two_deep, :far_whole!, :whole!))
+            (UpdateSyntax.ends_two_deep, :far_whole!, :whole!), (UpdateSyntax.reads_ends, :entry_back!, :entry_back!),
+            (UpdateSyntax.reads_ends, :entry_unwritten!, :entry_unwritten!),
+            (UpdateSyntax.reads_ends, :entry_if_up!, :entry_if_up!),
+            (UpdateSyntax.reads_ends, :entry_in_loop!, :entry_in_loop!))
         @test_throws ends_said(by, "`ends`", :ends, "`low` and `high`", "`low` and `high`", "low=..., high=...") ends_built(
             state, update)
     end
@@ -22048,6 +22188,7 @@ end
             (UpdateSyntax.reads_ends, :own_name!, (3.0, [1.0, 2.0], 23.0)),
             (UpdateSyntax.reads_ends, :own_copy!, (3.0, [1.0, 2.0], 23.0)),
             (UpdateSyntax.reads_ends, :own_tuple!, (3.0, [1.0, 2.0], 23.0)),
+            (UpdateSyntax.reads_ends, :entry_own!, (3.0, [1.0, 2.0], 23.0)),
             (UpdateSyntax.reads_ends, :entry!, (3.0, [9.0, 2.0], 9.0)),
             (UpdateSyntax.reads_ends, :elements!, (3.0, [2.0, 4.0], 4.0)),
             (UpdateSyntax.reads_ends, :adds_elements!, (3.0, [2.0, 4.0], 4.0)),
@@ -22057,6 +22198,26 @@ end
             (UpdateSyntax.ends_two_deep, :far_reads!, (3.0, [1.0, 2.0], 31.0)))
         s = ends_built(state, update)
         @test values(run!(s)) == values(transition!(prepare_julia(s))) == expected
+    end
+    # A state with such a name goes into an array and into a copy, and comes back with what it had there (`keeps_ends`).
+    # `(; high, out)`:
+    kept(update) = compile_state_transition(UpdateSyntax.keeps_ends, update, (; low=1.0, high=3.0, n=2, out=0.0);
+        outputs=(:high, :out))
+    @testset "a state with a name for reading, taken back: $update" for (update, expected) in (
+            (:unwritten!, (3.0, 3.0)), (:taken_back!, (3.0, 3.0)), (:entry_written!, (2.0, 2.0)), (:in_a_loop!, (5.0, 5.0)),
+            (:in_a_branch!, (2.0, 2.0)), (:entry_read!, (3.0, 2.0)), (:by_a_copy!, (2.0, 2.0)), (:by_two_copies!, (2.0, 32.0)))
+        s = kept(update)
+        @test values(run!(s)) == values(transition!(prepare_julia(s))) == expected
+    end
+    # The copy has the name for reading too. A named tuple with a value of its own for each name fits no such state.
+    @testset "its copy takes no other value under the name: $update" for (update, by) in (
+            (:entry_field!, :entry_field!), (:entry_told!, :lifts_high!), (:copy_field!, :copy_field!))
+        @test_throws ends_said(by, "the field `high` of `ends`", :ends, "`low` and `high`", "`high`",
+            "ends..., high=...") kept(update)
+    end
+    for (update, written) in ((:values_stored!, "states_low"), (:values_read!, "low"))
+        @test_throws "a record copy writes $written twice: the record that takes the copy has it under two names, and the " *
+            "other one has a value for each. Assign the fields that are meant one by one" kept(update)
     end
     # The name is told from an input whose fields it has: `r` is written, and the name is not. `(; r, out)`:
     of_input(update) = compile_state_transition(UpdateSyntax.names_each_field, update,
