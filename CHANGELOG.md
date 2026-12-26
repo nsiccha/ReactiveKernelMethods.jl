@@ -3376,11 +3376,35 @@ caller's factor holds.
     infer sampler layout". **Make results of such an update again.**
   - What to change: write the field, as in `F.factors .= 2 .* F.factors`, and
     read the field after it, as in `UpperTriangular(F.factors)`. A read of `F.U`
-    after a write to a field is refused as before.
+    after a write to a field is refused as before. `factors` is the whole
+    matrix, and the factor reads one triangle of it, here the upper one: the
+    line above changes the other one too.
   - Refused as well: an update that writes `F.U` and reads nothing but `F.U`
     after it.
   - No text has the form. Julia's parser finds no line outside the tests that
     writes `.U`, `.L` or `.UL`.
+- **Breaking: so is a write to a value that can be such a factor, where the
+  build does not know what it is.** This is a value that a function `f` of
+  `bindings` gives, without an example in `hints`, and that has the name of an
+  input. In an update that is written outside the state that is `r = f(s.A)`,
+  where the caller has an input `r`. A value that a method without `!` returns,
+  as `gives(A) = f(A)` does, has the name `result`. The example of the input says
+  nothing of the value. The text is refused where it writes to the value and uses
+  no other names of it than a factor has, with `U`, `L` or `UL` among them, or
+  `V` of an SVD, which is computed from `Vt`. The words begin "the method writes a
+  field or a property of `r` and uses `.U` of it".
+  - 0.1.96 built these where the input is a named tuple with such fields, and
+    refused them else. For a factor it lost the write as above, in either order:
+    a write to `r.factors` did not reach `r.U`. **Make such results again.** For
+    a named tuple its result was right.
+  - What to change: for a factor, write and read `r.factors` alone. For a named
+    tuple, give the value a name that no input has and an example by that name,
+    as in `hints=(; drawn=(; U=zeros(2, 2), factors=zeros(2, 2)))`, or give an
+    example of the function's result, `hints=(; f=...)`.
+  - A value of which the text uses another name too, as `r.n`, is built as
+    before.
+  - No text has the form. Julia's parser finds no line outside the tests that
+    writes one of these properties or `.factors` or `.Vt`.
 - **New: the build knows the shape of a field of a factor.** `F.factors` needs
   no `hints` any more, and neither does the field of a copy that an update has
   of a factor, which no hint could name.

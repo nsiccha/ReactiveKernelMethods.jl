@@ -2432,15 +2432,16 @@ function _join_parts!(ctx, bodies, outputs::Dict{Symbol,Any})
         T = _no_parts(ctx, n)
         unknown = isnothing(T) && _parts_by_spare(ctx, n)
         isnothing(T) && !unknown && continue
-        others[n] = unknown ? _spare_parts_said(ctx, n) : _no_parts_said(ctx, n, T)
-        # Which fields it has is asked of that example then, which the build takes for the value.
-        unknown && (T = typeof(something(_layout_found(ctx, n; again=true))))
-        for ((x, field), slot) in ctx.projections
-            x === n || continue
-            if T <: NamedTuple || hasfield(T, field)
+        used = Pair{Symbol,Symbol}[field => slot for ((x, field), slot) in ctx.projections if x === n]
+        # That example does not say which fields the value has either. A property that a factor would compute is none then.
+        computed = unknown ? _factor_properties(first.(used)) : ()
+        others[n] = isempty(computed) ? (unknown ? _spare_parts_said(ctx, n) : _no_parts_said(ctx, n, T)) :
+            _perhaps_factor_said(ctx, n, first(computed))
+        for (field, slot) in used
+            if unknown ? field ∉ computed : hasfield(T, field)
                 push!(fields, slot)
             elseif slot in written
-                throw(ArgumentError(_no_field_said(ctx, n, T, field)))
+                throw(ArgumentError(unknown ? others[n] : _no_field_said(ctx, n, T, field)))
             end
         end
     end
@@ -2490,6 +2491,34 @@ function _spare_parts_said(ctx, x::Symbol)
         "fields $name has: no line of the text says them, and the example of $whose is that of another value " *
         "with the same name. $(_name_or_hint_said(x))"
 end
+# The factors of a matrix, `cholesky`, `lu` and `svd`: the properties that they compute, the field from which, and the
+# other names that they have. In Julia some of these properties are views of that field, so a write to one of them is a
+# write to the field, and others are copies. Which of the two can depend on the version of Julia, as for `L` of a
+# Cholesky factor.
+const _FACTOR_PROPERTIES = (((:U, :L, :UL), :factors, (:uplo, :info, :ipiv, :piv, :rank, :tol, :p, :P)),
+    ((:V,), :Vt, (:U, :S)))
+# Those of the names `used` that the value computes if it is such a factor. It is none where the text uses another name.
+function _factor_properties(used::Vector{Symbol})
+    for (computed, field, others) in _FACTOR_PROPERTIES
+        all(n -> n in computed || n === field || n in others, used) || continue
+        found = Symbol[n for n in used if n in computed]
+        isempty(found) || return found
+    end
+    Symbol[]
+end
+function _computed_from(property::Symbol)
+    k = findfirst(x -> property in first(x), _FACTOR_PROPERTIES)
+    isnothing(k) ? nothing : _FACTOR_PROPERTIES[k][2]
+end
+# The refusal where the value can be such a factor and a named tuple as well.
+function _perhaps_factor_said(ctx, x::Symbol, property::Symbol)
+    name, whose, field = _said_name(ctx, x), _lender_said(ctx, first(ctx.layouts.told[x])), _computed_from(property)
+    "the method writes a field or a property of $name and uses `.$property` of it. The build does not know what $name is: " *
+        "no line of the text says it, and the example of $whose is that of another value with the same name. If $name " *
+        "is a factor of a matrix, it computes `$property` from its field `$field`, and what is written to one of the two " *
+        "would not reach the other: write and read `.$field` alone then. If it is a named tuple, the build has to know " *
+        "that. $(_name_or_hint_said(x))"
+end
 # Whose example a value was given for its name alone (`told`). A name of the state can have one too, from a hint for the
 # function that gives it (`_spare_hinted`).
 _lender_said(ctx, other::Symbol) = other in ctx.entries ? "the input `$other`" : "`$other` of the state"
@@ -2501,9 +2530,9 @@ Base.@nospecializeinfer _no_parts_said(ctx, x::Symbol, @nospecialize(T)) =
 # `F.U` is a view of. The build has a quantity of its own for `F.U`, and no field of `F` would have what was written. The
 # words give no path to `F`: in a named tuple `pack` it is `pack_F` here and `pack.F` in the text.
 Base.@nospecializeinfer function _no_field_said(ctx, x::Symbol, @nospecialize(T), property::Symbol)
-    array = findfirst(P -> P <: AbstractArray, collect(Any, fieldtypes(T)))
-    advised = isnothing(array) ? "Write a field in place of it" :
-        "Write the field `$(fieldname(T, array))` in place of it, as `.$(fieldname(T, array)) .= value`"
+    field = _computed_from(property)
+    advised = isnothing(field) || !hasfield(T, field) ? "Write a field in place of it" :
+        "Write the field `$field` in place of it, as `.$field .= value`"
     "the method writes `.$property` of $(_said_name(ctx, x)), which is no field. $(_said_name(ctx, x)) is a $T, which " *
         "computes `$property` from its fields $(fieldnames(T)), and what is written would not reach them. $advised, and " *
         "read that field after it"
