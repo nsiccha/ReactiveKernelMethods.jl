@@ -2413,7 +2413,9 @@ Base.@nospecializeinfer function _kernel_joint_call(s, dest::Symbol, count::Int,
         @nospecialize(kernel), @nospecialize(ports::Tuple), @nospecialize(names::Tuple), @nospecialize(results::Tuple),
         call::Expr, author::Module, @nospecialize(later::Tuple=()))
     ctx, fields = s.source, _julia_names(fields)
-    count == length(fields) || _refuse_places(f,fields)
+    # Under one name, as in `r = pair(x)`, this line would make a phase point there.
+    count == length(fields) || throw(ArgumentError("$f returns the $(length(fields)) results $(join(fields, ", ")), and " *
+        "the line has $count names; give each result a name, as in `$(join(fields, ", ")) = $f(...)`"))
     if !isnothing(ctx.layouts)
         named = f isa Symbol ? _NamedResults(dest,fields,f,true) : nothing
         shapes = _ResultsLayout(_MathLayout(_julia_names(ports),Any[call],author,Any[later...]))
@@ -2611,20 +2613,17 @@ function _kr_assign(lhs, rhs, env, line, caller, derived, said=Expr(:(=),lhs,rhs
     l = _kr_expr(lhs,env,caller; target=true)
     if Meta.isexpr(lhs,:tuple) && derived && Meta.isexpr(rhs,:call)
         # Project callback results by literal index to give RK a static tuple cut.
-        f = first(rhs.args)
-        several = !isnothing(_kr_several(f,caller))
-        if several || f isa Symbol
-            t = gensym(:joint)
-            parts = Any[Expr(:(=),a,Expr(:ref,t,i)) for (i,a) in enumerate(lhs.args)]
-            equations = !several ? _kr_block(Expr(:block,Expr(:(=),t,rhs),parts...),env,line,caller,true) :
-                _kr_call(:Sequence,_kr_assign(t,rhs,env,line,caller,true,said; joint=length(parts)),
-                    _kr_block(Expr(:block,parts...),env,line,caller,true))
-            return quote
-                $(_kr_call(:_kernel_scratch!,env,QuoteNode((t,))))
-                $(_kr_call(:_layout_rule!,_src_ref(:_layout_tuple),ctx,
-                    Expr(:tuple,_kr_call(:_kernel_ref,env,QuoteNode(t))),_src_name(l)))
-                $equations
-            end
+        t = gensym(:joint)
+        parts = Any[Expr(:(=),a,Expr(:ref,t,i)) for (i,a) in enumerate(lhs.args)]
+        equations = isnothing(_kr_several(first(rhs.args),caller)) ?
+            _kr_block(Expr(:block,Expr(:(=),t,rhs),parts...),env,line,caller,true) :
+            _kr_call(:Sequence,_kr_assign(t,rhs,env,line,caller,true,said; joint=length(parts)),
+                _kr_block(Expr(:block,parts...),env,line,caller,true))
+        return quote
+            $(_kr_call(:_kernel_scratch!,env,QuoteNode((t,))))
+            $(_kr_call(:_layout_rule!,_src_ref(:_layout_tuple),ctx,
+                Expr(:tuple,_kr_call(:_kernel_ref,env,QuoteNode(t))),_src_name(l)))
+            $equations
         end
     end
     _kr_ask_kernels(rhs,said,caller)

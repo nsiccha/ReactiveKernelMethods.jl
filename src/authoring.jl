@@ -113,6 +113,13 @@ Base.@nospecializeinfer function _source_recipe(s, derived, @nospecialize(dest),
     Transition(outputs,kernel,deps)
 end
 
+# `a.f(x)`, where the text did not know what `a` is (`_src_assignment`). A step's own kernel, which a value in the scope of
+# the text can hold, is the kernel of the step. A function, and a kernel of a module that is defined below the text, are
+# called in the equation that `equation` makes.
+Base.@nospecializeinfer _source_called(s, derived, @nospecialize(dest), @nospecialize(f), @nospecialize(inputs),
+        @nospecialize(equation)) =
+    f isa _MethodKernel ? _source_recipe(s,derived,dest,f,inputs) : equation()
+
 # `a, b = f(x), g(y)` as one equation per value, when no equation shares work
 # with another and no assignment changes a value that is read or assigned here.
 Base.@nospecializeinfer function _separate_results(s, @nospecialize(kernel::PureKernel), outputs, deps)
@@ -404,13 +411,13 @@ function _src_assignment(ctx,lhs,rhs,derived,line,caller)
     end
     callee = Meta.isexpr(rhs,:call) ? first(rhs.args) : nothing
     qualified = Meta.isexpr(callee,:.,2)
-    module_call = qualified && first(callee.args) isa Symbol && isdefined(caller,first(callee.args)) &&
-        getfield(caller,first(callee.args)) isa Module
-    # `a.f(x)` for a value `a` in the scope of the text. A call with a keyword or a splat is one of a function of a module
-    # that is defined below the text, and an equation as any other.
-    if (qualified && !module_call && !any(_kr_spread,rhs.args)) || _src_splice(callee)
-        kernel=_src_splice(callee) ? only(callee.args) : callee
-        return _src_call(:_source_recipe,ctx,derived,dest,kernel,Expr(:tuple,_src_name.(rhs.args[2:end])...))
+    _src_splice(callee) &&
+        return _src_call(:_source_recipe,ctx,derived,dest,only(callee.args),Expr(:tuple,_src_name.(rhs.args[2:end])...))
+    # `a.f(x)` for an `a` that is no module where the text is read: a value in the scope of the text, or a module that is
+    # defined below it. The build has `a.f`. A step's own kernel takes names alone, so any other argument decides here.
+    if qualified && isnothing(_kr_module(first(callee.args),caller)) && all(_src_isname,rhs.args[2:end])
+        return _src_call(:_source_called,ctx,derived,dest,callee,Expr(:tuple,_src_name.(rhs.args[2:end])...),
+            Expr(:->,Expr(:tuple),_src_math(ctx,dest,rhs,derived,line,caller)))
     end
     if !derived
         if _src_isname(rhs)

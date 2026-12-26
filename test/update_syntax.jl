@@ -9089,6 +9089,14 @@ end
     high = v .- low
     return low, high
 end
+# A function of Julia with two results, and a module of its own.
+halves(v) = (v / 2, v / 2)
+module Inner
+using ReactiveKernelMethods: @kernel
+@kernel tripled(v) = begin
+    triple = 3 .* v
+end
+end
 end
 # A function of Julia with a keyword.
 raised(v; by=1.0) = v + by
@@ -9247,8 +9255,37 @@ const ARGUMENT_TEXTS = (;
             total = Below.lowered(v=x)
         end
     end)),
+    # By position too, for one result, and for two that names with a shape take by their place.
+    module_below=argument_text(:(@kernel module_below(x) = begin
+        go!() = begin
+            total = Below.lowered(x)
+        end
+    end)),
+    module_below_by_place=argument_text(:(@kernel module_below_by_place(x) = begin
+        go!() = begin
+            low, high = zero(x), zero(x)
+            low, high = Below.apart(x)
+            total = low .+ 2 .* high
+        end
+    end)),
+    state_module_below=argument_text(:(@kernel state_module_below(x) = begin
+        low, high = Below.apart(x)
+        twice = Below.lowered(x)
+        go!() = begin
+            total = low .+ 2 .* high .+ twice
+        end
+    end)),
+    # `TOOLS` is a value, defined below the text. It holds a step's own kernel and a function of Julia.
+    value_with_functions=argument_text(:(@kernel value_with_functions(x) = begin
+        go!() = begin
+            twice, total = zero(x), zero(x)
+            twice = TOOLS.lowered(x)
+            total = TOOLS.more(twice)
+        end
+    end)),
     # Among the equations of a state: two results by their place, by a keyword, by position, with a default left out and
-    # through a module; and one result inside an expression. (`r = parted(x)` alone makes a phase point there.)
+    # through a module, also from a function of Julia; and one result inside an expression. (`r = parted(x)` alone makes a
+    # phase point there.)
     state_by_keyword=argument_text(:(@kernel state_by_keyword(x) = begin
         low, high = parted_by(x; rate=0.25)
         go!() = begin
@@ -9280,6 +9317,12 @@ const ARGUMENT_TEXTS = (;
         end
     end)),
     # Three names for two results, and a default without a shape.
+    state_function_of_a_module=argument_text(:(@kernel state_function_of_a_module(x, rate) = begin
+        low, high = Within.halves(rate)
+        go!() = begin
+            total = (low + 2 * high) .* x
+        end
+    end)),
     state_with_three_names=argument_text(:(@kernel state_with_three_names(x) = begin
         low, high, rest = parted(x)
         go!() = begin
@@ -9343,6 +9386,8 @@ end
     return low, high
 end
 end))
+argument_text(:(const TOOLS = (; more=v -> v .+ 1,
+    lowered=$PureKernel(Below.lowered; have=(:v,), want=:lower))))
 # The kernels of `KernelArguments` as functions of Julia, with the same names, arguments and defaults.
 module JuliaArguments
 weighs(r, y) = r * y
@@ -9355,6 +9400,9 @@ raised(v; by=1.0) = v + by
 module Within
 grown(x; factor=2.0) = factor .* x
 apart(v; rate=0.5) = (; low=rate .* v, high=v .- rate .* v)
+module Inner
+tripled(v) = 3 .* v
+end
 end
 end
 # The calls that a kernel takes as a function of Julia does: `name => (statements, inputs, total)`. The statements are
@@ -9419,6 +9467,7 @@ const TAKEN_CALLS = let x = [1.0, 2.0, 5.0], y = [0.5, 0.5, 1.0]
     several_through_a_module=(:(r = Within.apart(x; rate=0.25); total = r.low .+ 2 .* r.high), (; x), [1.75, 3.5, 8.75]),
     several_by_place_through_a_module=(:((low, high) = Within.apart(x; rate=0.25); total = low .+ 2 .* high), (; x),
         [1.75, 3.5, 8.75]),
+    through_two_modules=(:(total = Within.Inner.tripled(x)), (; x), [3.0, 6.0, 15.0]),
     several_default_by_place_through_a_module=(:((low, high) = Within.apart(x); total = low .+ 2 .* high), (; x),
         [1.5, 3.0, 7.5]),
     # A function of Julia with a splat. The build has no length for an array's entries, so a line starts the last.
@@ -13406,6 +13455,9 @@ end
         "`Below.apart` has several results and is defined below the text, so ReactiveKernels did not find their names where " *
         "it read this call. Define `Below.apart` above the text"
     @test all(==([2.0, 4.0, 10.0]), both_ways(first(built(:default_of_a_kernel_below, (; x)))))
+    @test all(==([2.0, 4.0, 10.0]), both_ways(first(built(:module_below, (; x)))))
+    @test all(==([1.5, 3.0, 7.5]), both_ways(first(built(:module_below_by_place, (; x)))))
+    @test all(==([3.0, 5.0, 11.0]), both_ways(first(built(:value_with_functions, (; x)))))
     @test last(built(:several_of_a_kernel_below, (; x))) == no_shape("r, r.low, r.high, total",
         "r = parted_below(x; rate = 0.25)") * "The kernel `parted_below` has several results and is defined below the text, so " *
         "ReactiveKernels did not find their names where it read this call. Define `parted_below` above the text"
@@ -13423,8 +13475,12 @@ end
         @test why == ""
         isnothing(s) || @test all(==(expected), both_ways(s))
     end
-    @test last(built(:state_with_three_names, (; x))) == "ArgumentError: parted returns the record (; low, high); give it a " *
-        "name of its own, as in `r = parted(...)`, or name its results, as in `(; low, high) = parted(...)`"
+    # Two halves of 2, so three times x.
+    @test all(==([3.0, 6.0, 15.0]), both_ways(first(built(:state_function_of_a_module, (; x, rate=2.0)))))
+    @test last(built(:state_with_three_names, (; x))) == "ArgumentError: parted returns the 2 results low, high, and the " *
+        "line has 3 names; give each result a name, as in `low, high = parted(...)`"
+    # Two halves of x from a kernel that is defined below the text, with an example of each, and twice x.
+    @test all(==([3.5, 7.0, 17.5]), both_ways(hinted(:state_module_below, (; low=x, high=x))))
     @test occursin(left_out("bent_parts(x)", "bent_parts(x; slopes = value)") * "Where the function that builds the method " *
         "takes `hints`, an example of each result does it: `hints=(; bent_parts=(; low=value, high=value))`",
         last(built(:state_array_left_out, (; x))))

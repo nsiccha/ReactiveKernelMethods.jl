@@ -1533,6 +1533,9 @@ function _layout_expr(@nospecialize(x), env::Dict{Symbol,Any}, author::Module)
             getglobal(owner.mod, owner.name)
         elseif owner isa Symbol && isdefined(author, owner)
             getglobal(author, owner)
+        elseif haskey(env, _SECOND_PASS)
+            # `Outer.Inner.f(x)`.
+            _kr_module(owner, author)
         else
             return _unknown_layout
         end

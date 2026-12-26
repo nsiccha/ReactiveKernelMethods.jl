@@ -2066,16 +2066,19 @@ each with what to write. No default of a keyword changes.
   - **For a kernel with several results too.** After
     `r = parted(x; rate=0.25)`, `r.low` and `r.high` are quantities of the
     method, as they are for a call that gives every argument by position.
-    `(; low, high) = parted(x; rate=0.25)` takes them by their names,
-    `low, high = parted(x; rate=0.25)` by their place, and
-    `y = parted(x; rate=0.25).high` takes one of them. A kernel of another
-    module is called through its module, as in `low, high = M.parted(x)`.
+    `low, high = parted(x; rate=0.25)` takes them by their place, and
+    `y = parted(x; rate=0.25).high` takes one of them. In an update
+    `(; low, high) = parted(x; rate=0.25)` takes them by their names. A
+    kernel of another module is called through its module, as in
+    `low, high = M.parted(x)` or `y = Outer.Inner.mine(x)`. By its source,
+    0.1.96 stopped at a call through two modules with a `MethodError`.
   - **Among the equations of a state** such a call can stand inside a larger
     right side, and `low, high = parted(x; rate=0.25)` takes the results by
-    their place. By its source, 0.1.96 found no shape for that line there,
-    also with every argument by position. `p = parted(x, rate)` alone makes a
-    phase point there, as before: it takes the name of a quantity for every
-    input, and no other argument.
+    their place. By its source, 0.1.96 took that line for a phase point and
+    refused it, also with every argument by position. `p = parted(x, rate)`
+    alone makes a phase point there, as before, and so does
+    `(; low, high) = parted(x, rate)`: a phase point takes the name of a
+    quantity for every input, and no other argument.
   - **Also in an arm of `c ? a : b`, in a loop and in a function of the
     statement.** There a keyword stopped the run that came to the call.
   - **A keyword that is given twice** has its later value, as in Julia, where
@@ -2093,6 +2096,14 @@ each with what to write. No default of a keyword changes.
     found only where the call gives every argument by position and stands
     alone. The refusal of any other call of such a kernel says to define it
     above the text.
+  - **So is a kernel of a module that is defined below the text,** as in
+    `y = Below.mine(x)`. By its source, 0.1.96 stopped at that line with a
+    `MethodError` where the method is built. The build finds no names for
+    several results of such a kernel: `low, high = Below.parted(x)` needs a
+    shape for each name, from an earlier line or from `hints`.
+  - **`a, b = M.f(x)` among the equations of a state** takes several results
+    of a function of Julia through its module, as `a, b = f(x)` does. By its
+    source, 0.1.96 stopped there with an error of Julia's own.
   - **What is still refused,** in words of this package, is a keyword or a
     splat in a call of a function of `bindings`, and in a call of a kernel
     that is given one. Such a kernel takes every argument too: for
