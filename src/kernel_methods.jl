@@ -1573,10 +1573,10 @@ end
 function _kr_assign(lhs, rhs, env, line, caller, derived)
     ctx = _kr_scope_field(env,:source)
     said = Expr(:(=),lhs,rhs)      # the statement as a refusal says it (`_kernel_undefined`)
-    field = _kr_field_of_own(rhs)
-    isnothing(field) || return _kr_call(:_kernel_field_of_own,env,QuoteNode(field),QuoteNode(_without_own_values(said)),QuoteNode(line))
     lhs, rhs = _kr_bank(lhs), _kr_bank(_kr_name_keywords(rhs))
     l = _kr_expr(lhs,env,caller; target=true)
+    field = _kr_field_of_own(rhs)
+    isnothing(field) || return _kr_call(:_kernel_field_of_own,env,QuoteNode(field),QuoteNode(_without_own_values(said)),QuoteNode(line))
     if Meta.isexpr(lhs,:tuple) && derived && Meta.isexpr(rhs,:call)
         # Project callback results by literal index to give RK a static tuple cut.
         f = first(rhs.args)
