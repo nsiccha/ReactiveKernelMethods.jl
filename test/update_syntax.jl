@@ -3712,8 +3712,11 @@ const LENT_BUILT = (;
     update_of_an_update=(:(x = total_with(by_an_update!(w), poke!())), 7.0),
     update_of_a_method=(:(x = total_with(by_a_method!(w), poke!())), 7.0),
     qualified=(:(x = total_with(Base.copy(w), poke!())), 4.0),
-    places_of_a_view=(:(x = total_with(vec(w)[1:2], poke!())), 4.0),
-    numbers=(:(x = total_first(both_numbers(r), nudge!(r))), 4.0), other_fields=(:(x = count_all(summed_up(r), nudge!(r))), 4.0),
+    places_of_a_view=(:(x = total_with(vec(w)[:], poke!())), 4.0),
+    numbers=(:(x = total_first(both_numbers(r), nudge!(r))), 4.0),
+    # The two ways to the value from before the step that `LENT_REFUSED` has no other text for.
+    other_fields_named=(:(s = summed_up(r); x = count_all(s, nudge!(r))), 4.0),
+    other_fields_copied=(:(x = count_all(copy(summed_up(r)), nudge!(r))), 4.0),
     of_a_new_array=(:(x = total_with(same_array(2 .* w), poke!())), 7.0),
     copied=(:(x = total_with(copy(same_array(w)), poke!())), 4.0), copied_record=(:(x = count_with(copy(same(m)), nudge!(m))), 2.0),
     step_before=(:(c = poke!(); x = total_with(handed_back(w), c)), 8.0),
@@ -3724,8 +3727,8 @@ const LENT_BUILT = (;
     numbers_copied=(:(x = count_with(copy(handed_back(r)), nudge!(r))), 2.0),
     entry=(:(x = total_with((w, v)[1], poke!())), 8.0), other_entry=(:(x = total_with((; a=w, b=v).b, poke!())), 8.0),
     entry_before_a_new_value=(:(x = total_with((w, v)[1], renew!())), 4.0))
-# The line, the call in it, the name whose value the call can return, and the step. `one_more(r)` is a new record in Julia,
-# and the build has no text of the function.
+# The line, the call in it, the name whose value the call can return, and the step. `one_more(r)` and `summed_up(r)` are new
+# records in Julia, and the build has no text of the functions.
 const LENT_REFUSED = (;
     method_argument=(:(x = count_with(same(m), nudge!(m))), "same(m)", "m", "nudge!"),
     method_of_a_method=(:(x = count_with(through(m), nudge!(m))), "through(m)", "m", "nudge!"),
@@ -3735,7 +3738,8 @@ const LENT_REFUSED = (;
     kernel_inside=(:(x = total_with(same_inside(w), poke!())), "same_inside(w)", "w", "poke!"),
     update=(:(x = total_with(same_outside!(w), poke!())), "same_outside!(w)", "w", "poke!"),
     function_argument=(:(x = count_with(handed_back(r), nudge!(r))), "handed_back(r)", "r", "nudge!"),
-    function_new_record=(:(x = count_with(one_more(r), nudge!(r))), "one_more(r)", "r", "nudge!"))
+    function_new_record=(:(x = count_with(one_more(r), nudge!(r))), "one_more(r)", "r", "nudge!"),
+    other_fields=(:(x = count_all(summed_up(r), nudge!(r))), "summed_up(r)", "r", "nudge!"))
 # The same for calls whose result has no shape for the build, so that a copy of it would have none either.
 const LENT_WITHOUT_SHAPE = (;
     argument=(:(x = total_with(handed_back(w), poke!())), "handed_back(w)", "w", "poke!"),
@@ -3748,14 +3752,16 @@ const LENT_WITHOUT_SHAPE = (;
         a
     end, poke!())), "given_to((a->a), w)", "w", "poke!"),
     arm=(:(x = total_with(isnothing(part) ? handed_back(w) : 2 .* part, poke!())), "handed_back(w)", "w", "poke!"),
-    # A function that the text writes out or gives a name can hand on what it reads itself, and a tuple with a name what is in it.
-    function_in_place=(:(x = count_with((i -> r)(1), nudge!(r))), "((i->r))(1)", "r", "nudge!"),
+    # A function that the text gives a name can hand on what it reads itself, and a tuple with a name what is in it.
     function_with_a_name=(:(x = total_with(let pick(i) = w; pick(1) end, poke!())),
         "let pick(i) = begin w end pick(1) end", "w", "poke!"),
     function_for_each=(:(x = total_with(let pick(i) = w; first(map(pick, 1:2)) end, poke!())),
         "let pick(i) = begin w end first(map(pick, 1:2)) end", "w", "poke!"),
     tuple_with_a_name=(:(x = total_with(let t = (w, v); first(collect(t)) end, poke!())),
         "let t = (w, v) first(collect(t)) end", "w", "poke!"))
+# A function that the text writes out where it calls it is computed from what it reads, and the build computes none from a value.
+# The line, the call and the name.
+const LENT_COMPUTED = (; function_in_place=(:(x = count_with((i -> r)(1), nudge!(r))), "(i -> r)(1)", "r"))
 # What `bindings` gives is called in place of what the module or Julia has under the name. The line, `bindings`, and what
 # Julia gives.
 const LENT_BOUND = (;
@@ -3771,7 +3777,7 @@ const LENT_BOUND_REFUSED = (;
     with_a_hint=(:(x = total_with(mine(w), poke!())), (; mine=handed_back), (; mine=zeros(2)), "mine(w)", 8.0),
     with_a_hint_and_a_new_value=(:(x = total_with(mine(w), poke!())), (; mine=twice_as_much), (; mine=zeros(2)), "mine(w)", 7.0))
 for (rows, before) in ((LENT_BUILT, :lent_), (LENT_REFUSED, :lent_refused_), (LENT_WITHOUT_SHAPE, :lent_without_shape_),
-            (LENT_BOUND, :lent_bound_), (LENT_BOUND_REFUSED, :lent_bound_refused_)),
+            (LENT_COMPUTED, :lent_computed_), (LENT_BOUND, :lent_bound_), (LENT_BOUND_REFUSED, :lent_bound_refused_)),
         (name, row) in pairs(rows)
     @eval @kernel $(Symbol(before, name))(w, v, m, r, part, x, order) = begin
         $(LENT_METHODS.args...)
@@ -3787,6 +3793,7 @@ for (rows, before) in ((LENT_BUILT, :lent_), (LENT_REFUSED, :lent_refused_), (LE
         $(LENT_METHODS.args...)
         copy(p::BesideNumbers) = BesideNumbers(p.n, p.k)
         copy(p::BesideFields) = BesideFields(p.n, Base.copy(p.w), Base.copy(p.v))
+        copy(p::NamedTuple) = map(Base.copy, p)
         copy(p) = Base.copy(p)
         twice_inside(v) = 2 .* v
         twice_outside!(v) = 2 .* v
@@ -15298,6 +15305,10 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
     @testset "lent_without_shape_$name" for (name, (_, call, held, step)) in pairs(S.LENT_WITHOUT_SHAPE)
         @test message(Symbol(:lent_without_shape_, name)) == can_be_without_copy(call, held, step)
     end
+    @testset "lent_computed_$name" for (name, (_, call, held)) in pairs(S.LENT_COMPUTED)
+        @test startswith(message(Symbol(:lent_computed_, name)), "the function that " *
+            "`$(ReactiveKernelMethods._statement_said(Meta.parse(call)))` calls is computed from `$held`, a value of the method here. ")
+    end
     @testset "lent_bound_$name" for (name, (_, bindings, x)) in pairs(S.LENT_BOUND)
         @test lent_julia(Symbol(:bound_, name)) == x
         both_give((x,), lends(Symbol(:lent_bound_, name); bindings))
@@ -15310,8 +15321,9 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
     @testset "lent_$(name)_julia" for (name, x) in ((:refused_method_argument, 3.0), (:refused_method_quantity, 8.0),
             (:refused_kernel, 8.0), (:refused_function_argument, 3.0), (:without_shape_argument, 8.0), (:without_shape_of_base, 8.0),
             (:without_shape_of_a_record, 3.0), (:without_shape_array_in_other_fields, 2.0), (:refused_update, 4.0), (:refused_function_new_record, 3.0),
+            (:refused_other_fields, 4.0),
             (:without_shape_new_array, 7.0), (:without_shape_number, 2.5), (:without_shape_do_block, 8.0),
-            (:without_shape_function_in_place, 3.0), (:without_shape_function_with_a_name, 8.0),
+            (:computed_function_in_place, 3.0), (:without_shape_function_with_a_name, 8.0),
             (:without_shape_function_for_each, 8.0), (:without_shape_tuple_with_a_name, 8.0))
         @test lent_julia(name) == x
     end
