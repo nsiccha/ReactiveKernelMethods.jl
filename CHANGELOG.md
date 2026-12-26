@@ -3150,23 +3150,25 @@ caller's factor holds.
     `mine = cholesky(Symmetric(2 * A))`.
   - An update that writes no field of `r` can give the name another factor, as
     before. No text has the form.
-- **Breaking: nor does such an update give the state's own name another factor.**
-  With `r.factors .= 2 .* A` and `F = cholesky(Symmetric(2 * A))` in
-  `renew!(r)`, called as `renew!(F)`, `r` stands for `F` in the whole update, so
-  `r.factors` would be read of the new factor. In Julia it is still the matrix
-  that was written. The words are "`renew!` writes a field of its argument `r`
-  and gives `F` another value".
+- **Breaking: nor does such an update change what the argument stands for in
+  another way.** In `renew!(r)`, called as `renew!(F)`, the argument `r` stands
+  for `F` in the whole update. In Julia it is the factor of the call, whatever
+  happens to `F`. So these are refused beside `r.factors .= 2 .* A`:
+  - A line `F = cholesky(Symmetric(2 * A))`. The words are "`renew!` writes a
+    field of its argument `r` and gives `F` another value".
+  - A line `A = 3 * A` where the state has `F = cholesky(Symmetric(A))`: "`renew!`
+    writes a field of its argument `r` and changes `A`, from which `F` follows".
   - The same in either order, under a condition, with `s.F = ...` in an update
-    that is handed the state, and where another update that `renew!` calls has
-    the line.
-  - By reading its source, 0.1.96 built the text and had Julia's value for
+    that is handed the state, in another update that `renew!` calls, and in a
+    call that is the default of an argument after `r`.
+  - By reading its source, 0.1.96 built these texts and had Julia's value for
     `r.factors`, since `r` was a copy. It needed the same `hints`. Under a
     condition that does not hold, the write to the field was lost.
-  - What to change: give `F` its new value after the call, as in `renew!(F)` and
-    then `F = cholesky(Symmetric(2 * A))`.
-  - An update that writes no field of `r` can give `F` another factor, as before.
-    No text has the form. Julia's parser finds no line outside the tests that
-    writes a field of a factor.
+  - What to change: do it after the call, as in `renew!(F)` and then
+    `F = cholesky(Symmetric(2 * A))`.
+  - An update that writes no field of `r` can do all of this, as before. No text
+    has the form. Julia's parser finds no line outside the tests that writes a
+    field of a factor.
 - **New: the build knows the shape of a field of a factor.** `F.factors` needs
   no `hints` any more, and neither does the field of a copy that an update has
   of a factor, which no hint could name.

@@ -936,22 +936,24 @@ end
 # Whether a write to one of `writes` changes the value of `name`. `whole` says which quantities are a field of a named
 # tuple held as one value (`_wholes`). A write to such a field changes the named tuple and what is computed from the
 # whole of it, and not its other fields.
-function _kernel_affected(ctx, name, writes, whole=nothing)
+_kernel_affected(ctx, name, writes, whole=nothing) = !isnothing(_changed_by(ctx, name, writes, whole))
+# The quantity whose write that is: `name` itself, or one from which it follows. `nothing` where no write changes it.
+function _changed_by(ctx, name, writes, whole=nothing)
     partly = isnothing(whole) ? Set{Symbol}() : _partly_written(whole, writes)
-    name in partly && return true
+    name in partly && return name
     pending, seen = [name], Set{Symbol}()
     while !isempty(pending)
         slot = pop!(pending)
-        slot in writes && return true
+        slot in writes && return slot
         slot in seen && continue
         push!(seen,slot)
         haskey(ctx.index,slot) || continue
         for n in ctx.quantities[ctx.index[slot]].dependencies
-            n in partly && get(whole, slot, nothing) !== n && return true
+            n in partly && get(whole, slot, nothing) !== n && return n
             push!(pending, n)
         end
     end
-    false
+    nothing
 end
 
 # A member's update runs in the member's scope, on the arguments after the member.
@@ -1165,7 +1167,7 @@ Base.@nospecializeinfer function _kernel_expand(s, @nospecialize(f::_KernelRouti
     end
     facts.frame = frame
     built = try
-        _kernel_expanded(s, f, formals, told, unknown_in, handed, prefix, prelude, read_first)
+        _kernel_expanded(s, f, formals, told, unknown_in, handed, prefix, prelude, read_first, order)
     finally
         facts.frame = outer
     end
@@ -1206,13 +1208,13 @@ end
 # (`_kernel_expand`). A line that gives the name another value writes a named tuple whole, and that is the caller's. A value
 # with other fields, as a Cholesky factor, is not written by such a line: in Julia the name has another value from there on
 # and the caller's stays. One name cannot be both, so the line is refused. Where the build does not know yet what the caller
-# holds, its end does (`_check_copied_onto`).
+# holds, its end does (`parted` in `_SourceLayouts`).
 function _check_handed_whole(s, name::Symbol, slot::Symbol)
     ctx = s.source
     !isnothing(ctx.layouts) && get(ctx.build.frame.callers, name, nothing) === slot || return
     update = _kernel_update(s).name
     _other_fields(ctx, slot) && throw(ArgumentError(_handed_whole_said(update, name)))
-    _unknown_value(ctx, slot) && push!(ctx.layouts.copied, (slot, update, name, :handed))
+    _unknown_value(ctx, slot) && push!(ctx.layouts.parted, slot => _handed_whole_said(update, name))
     nothing
 end
 _handed_whole_said(update::Symbol, name::Symbol) = "`$name = ...` in `$update` gives another value to `$name`, an argument " *
@@ -1321,37 +1323,45 @@ Base.@nospecializeinfer function _note_given!(s, @nospecialize(f::_KernelRoutine
         slot in given && push!(layouts.copied, (layouts.unsure[slot], f.name, name, name in f.locals ? :free : :given))
     end
 end
-# An argument of which `f` writes a field stands for the caller's quantity itself (`_kernel_expand`). Where a line of `body`
-# gives that quantity a whole value, under the state's own name, by the state or in an update that `f` calls, the argument
-# would stand for the new value. In Julia it is still the one that the caller gave, with what was written into it. For a
-# named tuple the two are the same, since such a line writes its fields. A value with other fields is refused, here or at
-# the end of the build (`_check_copied_onto`). `once` are the arguments that only the first statement reads: no line writes
-# a field of them, and they are read before the body gives anything a value. A line that gives the argument's own name
-# another value has words of its own (`_check_handed_whole`).
-Base.@nospecializeinfer function _check_given_beside(s, @nospecialize(f::_KernelRoutine), arguments, once::Vector{Symbol}, body)
+# An argument of which `f` writes a field stands for the caller's quantity itself (`_kernel_expand`). In Julia it is the
+# value of the call, with what was written into it, whatever happens to that quantity. The two are the same as long as `f`
+# changes nothing else that the quantity comes from. So `f` may not give it a whole value, under the state's own name, by the
+# state or in an update that it calls, nor change a quantity from which it follows. A named tuple has no such second
+# meaning, since a line that gives it a whole value writes its fields. A value with other fields is refused, here or at the
+# end of the build (`parted` in `_SourceLayouts`). `steps(name)` is what runs once the argument `name` has its value: the
+# defaults after it, and the body. `once` are the arguments that only the first statement reads: no line writes a field of
+# them, and they are read before anything changes. A line that gives the argument's own name another value has words of its
+# own (`_check_handed_whole`).
+Base.@nospecializeinfer function _check_given_beside(@nospecialize(steps), s, @nospecialize(f::_KernelRoutine), arguments,
+        once::Vector{Symbol})
     ctx = s.source
     isnothing(ctx.layouts) && return
     held = Pair{Symbol,Symbol}[name => slot for (name, slot) in ctx.build.frame.callers if name ∉ once &&
         get(arguments, name, nothing) === slot && (_other_fields(ctx, slot) || _unknown_value(ctx, slot)) &&
-        (slot, f.name, name, :handed) ∉ ctx.layouts.copied]
+        !any(noted -> first(noted) === slot, ctx.layouts.parted)]
     isempty(held) && return
-    given, whole = Set{Symbol}(), _wholes(ctx)
-    _each_write(n -> push!(given, n), body)
-    _each_copy((n, _) -> push!(given, n), body)
+    whole = _wholes(ctx)
+    within(n, slot) = n === slot || haskey(whole, n) && within(whole[n], slot)
     for (name, slot) in held
+        given, body = Set{Symbol}(), steps(name)
+        _each_write(n -> push!(given, n), body)
+        _each_copy((n, _) -> push!(given, n), body)
+        # The writes to its own fields are those that the argument is handed over for.
+        by = _changed_by(ctx, slot, filter!(n -> n === slot || !within(n, slot), given), whole)
+        isnothing(by) && continue
         # The quantity itself, or a named tuple that has it as a field.
-        n = slot
-        while n ∉ given && haskey(whole, n)
-            n = whole[n]
-        end
-        n in given || continue
-        _other_fields(ctx, slot) && throw(ArgumentError(_given_beside_said(f.name, name, _said_name(ctx, slot))))
-        push!(ctx.layouts.copied, (slot, f.name, name, :beside))
+        said = within(slot, by) ? _given_beside_said(f.name, name, _said_name(ctx, slot)) :
+            _changed_beside_said(f.name, name, _said_name(ctx, slot), _said_name(ctx, by))
+        _other_fields(ctx, slot) && throw(ArgumentError(said))
+        push!(ctx.layouts.parted, slot => said)
     end
 end
 _given_beside_said(update::Symbol, name::Symbol, of::String) = "`$update` writes a field of its argument `$name` and gives " *
     "$of another value. `$name` stands for $of in the whole update, so it would be the new one too, and what was written " *
     "would be lost. Give $of its new value after the call of `$update`"
+_changed_beside_said(update::Symbol, name::Symbol, of::String, by::String) = "`$update` writes a field of its argument " *
+    "`$name` and changes $by, from which $of follows. `$name` stands for $of in the whole update, so it would follow $by " *
+    "too, and what was written would be lost. Change $by after the call of `$update`"
 # A method of a state without `!` changes nothing but the streams that it draws from, and that is checked by
 # what its call can write and not by the name. A draw is no change that the name has to tell: `rand(rng)` of
 # Julia has no `!` either. `writes` is what a routine can write, collected as before every call
@@ -1508,7 +1518,7 @@ Base.@nospecializeinfer function _kernel_known!(frame::_BuildFrame, outer::_Buil
 end
 Base.@nospecializeinfer function _kernel_expanded(s, @nospecialize(f::_KernelRoutine), formals::Dict{Symbol,Any},
         told::Dict{Symbol,Any}, unknown_in::Dict{Symbol,Any}, handed::Union{Nothing,Dict{Symbol,Any}}, prefix::Symbol,
-        prelude::Vector, read_first::Vector{Tuple{Symbol,Symbol,Int}})
+        prelude::Vector, read_first::Vector{Tuple{Symbol,Symbol,Int}}, called)
     frame = s.source.build.frame
     # Free Julia methods own their temporaries. Inlining two independent
     # invocations must never let a saved local clobber an enclosing method.
@@ -1567,9 +1577,12 @@ Base.@nospecializeinfer function _kernel_expanded(s, @nospecialize(f::_KernelRou
     drawn = length(prelude)
     facts = s.source.build
     around, facts.default = facts.default, (f, length(s.active))
+    # An argument that the call leaves out, not one of `called`, and that is what its default names has its value from its
+    # place among them on.
+    starts = Dict{Symbol,Int}()
     try
         for name in _julia_names(fieldnames(typeof(f.defaults)))
-            haskey(formals, name) && continue
+            haskey(formals, name) && (name in called || (starts[name] = length(prelude)); continue)
             scope.arguments[name] = Symbol(prefix, name)
             s.source.build.said[Symbol(prefix, name)] = _said_argument(f.name, name)
             push!(prelude, getfield(f.defaults, name)(scope))
@@ -1605,7 +1618,9 @@ Base.@nospecializeinfer function _kernel_expanded(s, @nospecialize(f::_KernelRou
         pop!(s.active)
     end
     isempty(held) || _note_given!(s, f, held, body)
-    _check_given_beside(s, f, scope.arguments, [first(read) for read in read_first], body)
+    _check_given_beside(s, f, scope.arguments, [first(read) for read in read_first]) do name
+        Sequence(prelude[get(starts, name, drawn)+1:end]..., body)
+    end
     for (name, slot, _) in read_first
         scope.arguments[name] === slot && (body = _kernel_own_value(body, slot))
     end
