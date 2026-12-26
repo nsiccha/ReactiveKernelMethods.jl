@@ -289,8 +289,9 @@ end
 @traceable function _centering_block_gradient(x, gradient, control, log_scale, m,
         f_lin::F1, f_unit::F2, f_bnd::F3, f_smp::F4, f_mix::F5, f_spec::F6, f_fld::F7) where {F1,F2,F3,F4,F5,F6,F7}
     # One vector of the position's length per scored leaf on the native path:
-    # 80 bytes at two coordinates, where the leaf score that reads it allocates
-    # several thousand (benchmark/centering/round_bytes.jl).
+    # 80 bytes at two coordinates. The leaf score that reads it made 336 bytes
+    # at two cells and 11 candidates, prepared alone with ReactiveKernels
+    # 0.2.267 (the comment at `KNOWN_ALLOCATIONS` in test/claims_samplers.jl).
     scored = copy(gradient)
     for p in eachindex(m.effect)
         base = _centering_cell_logscale(x, m, p, f_lin, f_unit, f_bnd, f_smp, f_mix, f_spec, f_fld)
@@ -482,7 +483,8 @@ candidates with the gradient with respect to the cell's innovation, which the
 control of no other cell of the block enters. The control of a cell in another
 block still enters if that cell's location contains this one. It is `nothing` where every block has one cell and no cell is an HSGP weight,
 and the warm-up's own score is the right one. An adaptive warm-up takes the
-whole result, `warmuphmc_method(; centering=k)`. Kernels are invoked with
+whole result, and the backend that differentiates its maps:
+`warmuphmc_method(; centering=k, ad_backend)`. Kernels are invoked with
 `invoke_kernel`; their specs remain available for RK composition/emission.
 
 A frame with HSGP cells has a `score` too, also where every block has one

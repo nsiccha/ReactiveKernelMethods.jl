@@ -244,9 +244,9 @@ function _demand!(s, name)
     # the sources it is given no entry value for, which it takes as scratch.
     # A copy of fields comes here for every field without an equation that it
     # copies (`_schedule!` of `CopyFields`).
-    isnothing(graph.quantities[i].kernel) && throw(ArgumentError(
+    isnothing(graph.quantities[i].kernel) && throw(ArgumentError(_unassigned_said(graph, name,
         "source $name is read before it is assigned: it has no entry value, and a path to this read does not " *
-        "assign it. Give it an entry value in `valid`, or assign it on every path before the read"))
+        "assign it. Give it an entry value in `valid`, or assign it on every path before the read")))
     for dep in graph.quantities[i].dependencies
         _demand!(s, dep)
     end
@@ -254,6 +254,15 @@ function _demand!(s, name)
     flags !== nothing && haskey(flags, name) && push!(s.code, ResolvedConst(flags[name], true))
     s.valid[i] = true
     _each_case(c -> c.valid[i] = true, s)
+end
+
+# The refusal of a read of the source `name` that a path comes to without an assignment. A name that a method without
+# `!` owns is no name that a caller can give in `valid`, so the author's words stand there (`MethodGraph.unassigned`),
+# also for a field of the record that such a name holds. Every other source has the words `said`.
+function _unassigned_said(graph, name::Symbol, said::String)
+    haskey(graph.unassigned, name) && return graph.unassigned[name]
+    holders = [n for n in keys(graph.unassigned) if startswith(String(name), string(n, '_'))]
+    isempty(holders) ? said : graph.unassigned[argmax(n -> length(String(n)), holders)]
 end
 
 function _write_cache_flags!(code, resolution, destinations)
@@ -297,7 +306,7 @@ end
 _schedule!(s, x::Assign, _) = _schedule!(s, Publish((x.destination,), (x.source,)), nothing)
 function _schedule!(s, x::Transition, _)
     _emit_write!(s, ResolvedCall(x.outputs, x.kernel, x.inputs), x.outputs, x.inputs)
-    _learn!((c, i) -> _literal_bool(x.kernel, i), s, x.outputs)
+    _learn!((c, i) -> _literal_bool(x.kernel, i, length(x.outputs)), s, x.outputs)
 end
 function _schedule!(s, x::SetValue, _)
     _emit_write!(s, ResolvedConst(x.destination, x.value), (x.destination,), ())
@@ -378,10 +387,13 @@ end
 # for all of them, by the rule at the head of bindings.jl: `getfield` reads the kernel, and no closure holds
 # its specification. `_field_id` takes a `KernelSpec` and nothing else, and the `getproperty` of a `KernelSpec`
 # answers `ports` and `graph` with the fields of those names.
-Base.@nospecializeinfer function _literal_bool(@nospecialize(kernel), i::Int)
-    kernel isa PureKernel || return nothing
+# `count` is the number of quantities that the call gives a value. Where the kernel has another number of results,
+# several quantities take the parts of one result, as in `half, rest = divrem(k, 2)`, or one quantity has all of them
+# as a tuple, and none holds a literal (as in `_literal_bools` of the checker).
+Base.@nospecializeinfer function _literal_bool(@nospecialize(kernel), i::Int, count::Int)
+    kernel isa PureKernel && _procedure_results(kernel) == count || return nothing
     want = getfield(kernel, :want)
-    name = want isa Symbol ? (want,)[i] : want isa Tuple ? getfield(want, i) : want[i]
+    name = want isa Symbol ? want : want isa Tuple ? getfield(want, i) : want[i]
     spec = getfield(kernel, :spec)::ReactiveKernels.KernelSpec
     id = _field_id(spec, getfield(spec, :ports)[name])
     for recipe in getfield(spec, :graph).recipes
@@ -402,7 +414,7 @@ function _const_bool_recipe(graph, name)
     # The same field: a specification of another kind is read as before.
     recipes = (spec isa ReactiveKernels.KernelSpec ? getfield(spec, :graph) : spec.graph).recipes
     length(recipes) == 1 || return nothing
-    _literal_bool(kernel, 1)
+    _literal_bool(kernel, 1, 1)
 end
 
 function _known_bool_condition(s, name)
@@ -623,20 +635,54 @@ _each_observer(f, x::_SplitRepeat) = foreach(i -> _each_observer(f, i), (x.loop,
 _each_observer(f, x::_ResidualWhile) = _each_observer(f, x.loop)
 _each_observer(f, ::MethodInstruction) = nothing
 
-# The instructions that stand directly inside `x`.
-_inner(x::Sequence) = x.instructions
-_inner(x::Choose) = (x.yes, x.no)
-_inner(x::Repeat) = (x.body,)
-_inner(x::While) = isnothing(x.test) ? (x.body,) : (x.test, x.body)
-_inner(x::_SplitRepeat) = (x.loop, x.empty, x.finish)
-_inner(x::_ResidualWhile) = (x.loop,)
-_inner(::MethodInstruction) = ()
-# The names an instruction copies between, destination first. A path that knows
-# the value of a source knows the destination's (`_learn!`).
-_copied(x::Union{Publish,CopyFields}) = zip(x.destinations, x.sources)
-_copied(x::Assign) = ((x.destination, x.source),)
-_copied(x::Supply) = ((x.quantity, x.second),)
-_copied(::MethodInstruction) = ()
+# The two walks below meet every instruction of a method, and a method has
+# instructions of a dozen types whose tuples of names have every length. So
+# each walk is one method for all of them, by the rule at the head of
+# bindings.jl: the instruction is `@nospecialize`, its kind is asked with
+# `isa`, no closure and no tuple takes its type, and names are read by index,
+# because a tuple's type holds its length. For a method of each kind with a
+# `zip` of the names, Julia would compile one for each type of instruction and
+# each count of names.
+#
+# The instructions that stand directly inside `x`, pushed onto `inner` in the
+# order of the text.
+Base.@nospecializeinfer function _inner!(inner::Vector{MethodInstruction}, @nospecialize(x::MethodInstruction))
+    if x isa Sequence
+        append!(inner, x.instructions)
+    elseif x isa Choose
+        push!(inner, x.yes)
+        push!(inner, x.no)
+    elseif x isa Repeat
+        push!(inner, x.body)
+    elseif x isa While
+        test = x.test
+        isnothing(test) || push!(inner, test)
+        push!(inner, x.body)
+    elseif x isa _SplitRepeat
+        push!(inner, x.loop)
+        push!(inner, x.empty)
+        push!(inner, x.finish)
+    elseif x isa _ResidualWhile
+        push!(inner, x.loop)
+    end
+    inner
+end
+# The names an instruction copies between, destination first, pushed onto
+# `pairs`. A path that knows the value of a source knows the destination's
+# (`_learn!`).
+Base.@nospecializeinfer function _copied!(pairs::Vector{Tuple{Symbol,Symbol}}, @nospecialize(x::MethodInstruction))
+    if x isa Union{Publish,CopyFields}
+        destinations, sources = x.destinations, x.sources
+        for k in 1:min(nfields(destinations), nfields(sources))
+            push!(pairs, (getfield(destinations, k)::Symbol, getfield(sources, k)::Symbol))
+        end
+    elseif x isa Assign
+        push!(pairs, (x.destination, x.source))
+    elseif x isa Supply
+        push!(pairs, (x.quantity, x.second))
+    end
+    pairs
+end
 
 function _Course(invocation::MethodInstruction, path_groups::Int, scheduled::Base.RefValue{Int})
     tested, copies = Set{Symbol}(), Tuple{Symbol,Symbol}[]
@@ -644,8 +690,8 @@ function _Course(invocation::MethodInstruction, path_groups::Int, scheduled::Bas
     while !isempty(pending)
         x = pop!(pending)
         x isa Union{Choose,While} && push!(tested, x.condition)
-        append!(copies, _copied(x))
-        append!(pending, _inner(x))
+        _copied!(copies, x)
+        _inner!(pending, x)
     end
     grew = true
     while grew
@@ -659,15 +705,19 @@ end
 
 # The Booleans that `x` can test: the condition of every branch and loop in it,
 # and every source that it copies to a Boolean that is tested somewhere.
-function _tests(course::_Course, x::MethodInstruction)
-    haskey(course.tests, x) && return course.tests[x]
+Base.@nospecializeinfer function _tests(course::_Course, @nospecialize(x::MethodInstruction))
+    known = get(course.tests, x, nothing)
+    isnothing(known) || return known
     found = Set{Symbol}()
     x isa Union{Choose,While} && push!(found, x.condition)
-    for (d, n) in _copied(x)
+    for (d, n) in _copied!(Tuple{Symbol,Symbol}[], x)
         d in course.tested && push!(found, n)
     end
-    foreach(i -> union!(found, _tests(course, i)), _inner(x))
+    for i in _inner!(MethodInstruction[], x)
+        union!(found, _tests(course, i))
+    end
     course.tests[x] = found
+    found
 end
 
 # The Booleans that what is still to run can test, where the innermost block
@@ -782,6 +832,23 @@ _first_use(graph, x::_ResidualWhile, name, watched) = _first_use(graph, x.loop, 
 # call site. The second is the latest. Only this block is examined: a read
 # that follows the block does not count. Returns whether a place was found.
 #
+# At a loop the paths meet at its head: the way in, and the end of a round.
+# From the head a path leaves the loop or runs a round and is at the head
+# again. So the quantity is computed on both ways into the head, before the
+# loop and at the end of a round, if every path from the head reads it first:
+# what follows the loop does, and a round writes or acts on nothing before it
+# reads. A loop on a condition also reads at its head, in its test. A counted
+# loop has no test, and writes its index at the start of a round: a quantity
+# computed from the index is not the next round's at the end of this one, and
+# is left to the other answers.
+#
+# No path gains a computation at a loop either. The quantity is stale from an
+# instruction that writes what it is computed from until the next computation,
+# and every such stretch ends in one computation, here as in the method: the
+# method computes at the next read, which every path has, and this computes
+# at the end of the round or before the loop, which is earlier on the same
+# path with nothing written between.
+#
 # The caller asks only for a quantity whose facts differed on the paths that
 # `xs[at]` merges. Every place makes the quantity current on every path into
 # the join: before an instruction that leaves it alone, at the end of both
@@ -825,6 +892,15 @@ function _compute_earlier!(xs, at, pc, direct, graph, name)
         insert!(xs, at, read)
     elseif origin isa Choose
         xs[at] = Choose(origin.condition, Sequence(origin.yes, read), Sequence(origin.no, read))
+    elseif origin isa Repeat && (isnothing(origin.index) || origin.index ∉ watched) && use(origin.body) !== :stops
+        # A counted loop whose rounds write what the quantity is computed from,
+        # each after it has read the quantity if it reads or writes at all. What
+        # follows the loop reads it first (`after`). The read at the end of a
+        # round computes only where the round has made the quantity stale, and
+        # a branch in the round that leaves it current on one arm is answered in
+        # the round's own block.
+        xs[at] = Repeat(origin.count, Sequence(origin.body, read), origin.index)
+        insert!(xs, at, read)
     else
         return false
     end
@@ -841,8 +917,8 @@ end
 # there, and for any other quantity, pull just the prefix through the reading
 # instruction into both arms, or set the first round of a loop apart: without
 # a run-time flag only a copy can tell the paths apart, and a flag at each
-# read was measured to give more call sites than the copies. Replay is purely
-# symbolic: no binding has been called.
+# read was tried and gave more call sites than the copies (commit a66a747e).
+# Replay is purely symbolic: no binding has been called.
 #
 # The read can name a quantity that did not differ at the join: a copy of
 # fields gives its destination the fact of its source. Computing the
@@ -1052,9 +1128,9 @@ function _path_dependent_error(graph, invocation, read::_PathDependentRead, cach
     # The fact of a source is other than `true` only if it has no entry
     # value: of the paths that meet there, some have assigned it and some have
     # not (`_demand!`).
-    isnothing(graph.quantities[graph.index[name]].kernel) && return ArgumentError(text *
+    isnothing(graph.quantities[graph.index[name]].kernel) && return ArgumentError(_unassigned_said(graph, name, text *
         ": source $name has no entry value, and only some of the paths that meet there assign it before it is read. " *
-        "Give it an entry value in `valid`, or assign it on every path to the read")
+        "Give it an entry value in `valid`, or assign it on every path to the read"))
     graph.quantities[graph.index[name]].kernel isa PureKernel || return ArgumentError(text)
     cause = nothing
     _each_observer(invocation) do copy
@@ -1205,11 +1281,41 @@ function _resolve_invocation(graph, invocation, facts, supplied, cache_mode, nes
     throw(_path_dependent_error(graph, invocation, found, cache_mode))
 end
 
+# A schedule without run-time flags that is kept for a later resolve of its
+# method: its instructions as `_resolve_invocation` made them, the fields it
+# computes again on purpose, and whether it was made with copies alone. Whoever
+# reads a kept schedule changes none of the three.
+#
+# It is kept by the one caller that schedules a method to learn its inputs
+# (`_nuts_entry_schedule`, nuts_state.jl). That schedule is given every source
+# as an entry value, and the list is what it reads before it writes. So it is a
+# schedule for the list too: it was made by the scheduler's rules, and of the
+# entry values it was given it reads those of the list and no other. A resolve
+# with that list takes it (`_kept_schedule`) and makes none of its own.
+#
+# A schedule made for the list alone starts from other facts: a source outside
+# the list is not current there until a path assigns it. The scheduler then
+# goes more rounds over a loop that assigns such a source, and keeps apart
+# paths that differ in one. Its instructions are the same as long as that does
+# not carry it past the limit of path groups, where it would take a copy more.
+# `test/resolve_method.jl` holds the two to the same program for five NUTS
+# forms.
+struct _KeptSchedule
+    code::Vector{ResolvedInstruction}
+    repeated::Set{Symbol}
+    copies_alone::Bool
+end
+
 # The storage graph and body of a schedule, with a placeholder for each value
 # that a branch or loop carries before the value exists.
 function _resolve_storage(graph, invocation, facts, valid, outputs, cache_mode, arrays, nested=Set{Symbol}(), how=_Scheduling())
     schedule, flags, repeated, copies_alone = _resolve_invocation(graph, invocation, facts, Set(valid), cache_mode, nested, how)
-    body = ResolvedSequence(schedule.code)
+    _stored(graph, facts, schedule.code, flags, repeated, copies_alone, valid, outputs, arrays)
+end
+# The same for a schedule in hand and the inputs `valid`. `code` is read and
+# not changed: the body that comes back holds it, or a copy with placeholders.
+function _stored(graph, facts, code, flags, repeated, copies_alone, valid, outputs, arrays)
+    body = ResolvedSequence(code)
     storage = _resolved_storage_graph(ResolvedMethod(graph, valid, outputs, body, flags))
     fixed = Symbol[]
     if !isempty(flags) || !isnothing(facts.cases)
@@ -1220,7 +1326,7 @@ function _resolve_storage(graph, invocation, facts, valid, outputs, cache_mode, 
         carried = _ordered_values(storage, setdiff(_live_in(flow, Set(outputs)), valid))
         body, fixed = _reserve_layouts(flows, body, carried, valid, isempty(flags) ? arrays : ())
     end
-    (; storage, body, flags, fixed, repeated, copies_alone)
+    (; storage, body, flags, fixed, repeated, copies_alone, code)
 end
 
 # Quantities copied to one another share a layout. A placeholder takes the
@@ -1322,7 +1428,8 @@ every source without an entry value had to stand there, and a resolve without
 one of them raised `missing source quantity`.
 
 One kind of source needs an entry value although the method may write it
-first: an entry whose size or type decided a branch when the method was built.
+first: an entry whose size or type decided a branch when the method was built,
+or a number that has a range, as the depth limit of NUTS.
 The program tests that on the value it is given, so the resolve still raises
 `missing source quantity` where such an entry is neither in `valid` nor in
 `locals`.
@@ -1331,11 +1438,16 @@ On every path that returns, the program calls each black-box kernel with the
 arguments, and as often, as [`run!`](@ref) does on the method. The order of
 the calls can differ: a quantity that every path reads is computed before the
 branch or loop after which only some paths have it, or at the end of the paths
-that lack it. On a path that ends in an error, a kernel can therefore have been
-called that `run!` had not reached. Only the computation of a quantity from
-its equation moves. Statements are called in the order of the method, so a
-kernel whose effect depends on the order of calls belongs in a statement, and
-so does every kernel it must be ordered against.
+that lack it. At a counted loop whose rounds read the quantity before they
+write what it is computed from, that is before the loop and at the end of a
+round. On a path that ends in an error, a kernel can therefore have been
+called that `run!` had not reached. A count below zero is such a path: the
+loop refuses it where it is reached, and a quantity that was not current on
+the way in has been computed before the loop by then. Only the computation of
+a quantity from its equation moves, the equation of a black box like any
+other. Statements are called in the order of the method, so a kernel whose
+effect depends on the order of calls belongs in a statement, and so does every
+kernel it must be ordered against.
 
 Where there is no such place, a pure field is computed again at a read that
 not every path performs, if that read stands in no loop. After the branch
@@ -1402,13 +1514,16 @@ function resolve_method(method::MethodSpec; valid::Tuple{Vararg{Symbol}}, output
     for name in _condition_entries(graph)
         haskey(graph.index, name) || continue
         isnothing(graph.quantities[graph.index[name]].kernel) && name ∉ supplied && name ∉ locals &&
-            throw(ArgumentError("missing source quantity $name: a size or the type of $name decided a branch " *
-                "when the method was built, so the program takes $name as an input. Give it an entry value in `valid`"))
+            throw(ArgumentError("missing source quantity $name: $(_entry_reason(graph.conditions, name)), " *
+                "so the program takes $name as an input. Give it an entry value in `valid`"))
     end
     # Every other source with no entry value is the method's scratch, listed
     # in `locals` or not. The schedule refuses it by name where some path reads
     # it before that path has assigned it (`_demand!`, `_path_dependent_error`).
-    _resolve_program(method, valid, outputs, cache_mode, arrays)
+    #
+    # Where `valid` is the list that was read off a schedule of this method
+    # for these outputs, that schedule is the first one (`_KeptSchedule`).
+    _resolve_program(method, valid, outputs, cache_mode, arrays, _Scheduling(), _kept_schedule(method, valid, outputs))
 end
 
 # The entries that a condition of the build names (`MethodGraph.conditions`):
@@ -1420,13 +1535,21 @@ function _condition_entries(graph::MethodGraph)
 end
 
 # The schedule with the steps whose results nothing uses, and its storage.
-function _resolve_schedule(method, valid, outputs, cache_mode=:static, arrays=(), how=_Scheduling())
+# `kept` is a schedule of this method for these outputs that reads no entry
+# value outside `valid` (`_KeptSchedule`): it is taken in place of a first
+# schedule, with the storage and the placeholders of `valid`. A schedule for
+# nested reads is made anew, from the facts of `valid`.
+function _resolve_schedule(method, valid, outputs, cache_mode=:static, arrays=(), how=_Scheduling(), kept=nothing)
     graph = method.graph
     valid_at_entry = _ValidityFact[q.name in valid for q in graph.quantities]
     facts = _Facts(valid_at_entry, _leaves_early(graph, method.body) || _copies_records(method.body) ?
         [_PathCase(Dict{Symbol,Bool}(), copy(valid_at_entry))] : nothing)
     invocation = Sequence(method.body, Materialize.(outputs)...)
-    found = _resolve_storage(graph, invocation, facts, valid, outputs, cache_mode, arrays, Set{Symbol}(), how)
+    found = if isnothing(kept)
+        _resolve_storage(graph, invocation, facts, valid, outputs, cache_mode, arrays, Set{Symbol}(), how)
+    else
+        _stored(graph, facts, kept.code, (), kept.repeated, kept.copies_alone, valid, outputs, arrays)
+    end
     isempty(found.flags) || return found
     _nest_reads(found) do nested
         _resolve_storage(graph, invocation, facts, valid, outputs, :static, arrays, nested, how)
@@ -1449,16 +1572,20 @@ end
 # has a program. Where the check cannot follow the program to the end (its
 # limit of path groups, or a kernel or step it does not know) the program
 # stays as it is too. `program_notes` says so in both cases.
-function _resolve_program(method, valid, outputs, cache_mode, arrays, how=_Scheduling())
+#
+# `kept` is a schedule to take in place of the first one (`_resolve_schedule`).
+# Where a repeat is taken back, the schedule is made anew like any other.
+function _resolve_program(method, valid, outputs, cache_mode, arrays, how=_Scheduling(), kept=nothing)
     how = _Scheduling(copy(how.no_repeat), how.copies_alone, how.path_groups, how.blocks)
     held = nothing
     while true
         found = try
-            _resolve_schedule(method, valid, outputs, cache_mode, arrays, how)
+            _resolve_schedule(method, valid, outputs, cache_mode, arrays, how, kept)
         catch err
             # A refusal, or the limit on replays, of a schedule made anew.
             isnothing(held) || !(err isa Union{ArgumentError,ErrorException}) ? rethrow() : return held
         end
+        kept = nothing
         body = _resolve_liveness(found.storage, found.body, outputs)
         program = ResolvedMethod(method.graph, valid, outputs, body, found.flags)
         unneeded = isempty(found.repeated) ? Symbol[] : setdiff!(_unneeded_repeats(program, found.repeated), how.no_repeat)

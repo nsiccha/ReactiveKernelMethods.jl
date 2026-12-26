@@ -24,6 +24,15 @@ def joint(x):
     return x, -x
 
 
+def refused(bind, **bindings):
+    """The message of the `TypeError` that `bind` raises for `bindings`."""
+    try:
+        bind(**bindings)
+    except TypeError as error:
+        return str(error)
+    raise AssertionError(f"bind took {sorted(bindings)}")
+
+
 def assert_tree(actual, expected):
     assert jax.tree.structure(actual) == jax.tree.structure(expected)
     for a, b in zip(jax.tree.leaves(actual), jax.tree.leaves(expected)):
@@ -56,6 +65,10 @@ def test_while(module, dtype):
         "limit", "position", "cached", "one", "k", "previous", "seen")
     assert bound.OUTPUTS == module.OUTPUTS == (
         "position", "cached", "k", "previous", "marker", "running", "seen")
+    # A misspelt name is refused, with the names that the module takes.
+    message = refused(module.bind, gradent=gradient)
+    assert message.startswith("bind() got 'gradent', which this module does not take. It takes "), message
+    assert "'gradient'" in message.split("It takes ")[1], message
     integer = jnp.int32  # The RK addition must retain the counter width with x64 enabled.
     q = jnp.array([0.25, -0.5], dtype=dtype)
     cache = jnp.array([2., 3.], dtype=dtype)
@@ -170,6 +183,20 @@ def test_indexed(module):
         assert_tree(jax.jit(module.transition)(wide, index, rhs), want)
 
 
+def raised_text(call):
+    """What `call` raised, with the errors it was raised from, or `None` where it returned."""
+    try:
+        jax.block_until_ready(call())
+        jax.effects_barrier()
+    except Exception as raised:
+        texts = []
+        while raised is not None and len(texts) < 8:
+            texts.append(f"{type(raised).__name__}: {raised}")
+            raised = raised.__cause__ or raised.__context__
+        return "\n".join(texts)
+    return None
+
+
 def test_side_at(module):
     # `sides[left]` in the kernel's text, emitted with an example whose place
     # is 2. The part read is the one at the place of the call.
@@ -179,6 +206,13 @@ def test_side_at(module):
             for run in (module.transition, jax.jit(module.transition)):
                 result, = run(sides, jnp.int64(place))
                 np.testing.assert_array_equal(np.asarray(result), expected)
+        # A place outside the record is Julia's bounds error, raised by the
+        # module's check, and not a part: without the check an array indexed
+        # at `left - 1` gives the last part at 0 and, clamped, at 3.
+        for place in (0, 3):
+            for run in (module.transition, jax.jit(module.transition)):
+                text = raised_text(lambda: run(sides, jnp.int64(place)))
+                assert text is not None and "tuple index out of bounds" in text, (place, text)
     except Exception:
         # What the module wrote where it reads the part.
         print("side_at.py, the lines that name `sides` or `left`:")
@@ -232,5 +266,7 @@ if __name__ == "__main__":
     actual = jax.jit(collision.transition)(*(jnp.int32(i) for i in range(7)), jnp.float64(1))
     assert_tree(actual, (*map(jnp.int32, (0, 1, 3, 3, 5, 4, 6)), jnp.float64(-jnp.inf)))
     empty = importlib.import_module("empty_program")
-    assert empty.INPUTS == empty.OUTPUTS == jax.jit(empty.transition)() == ()
+    assert empty.INPUTS == empty.OUTPUTS == empty.BINDINGS == jax.jit(empty.transition)() == ()
+    assert refused(empty.bind, gradient=parts) == (
+        "bind() got 'gradient', which this module does not take. It takes nothing: what it calls is inside it")
     print(f"Resolved JAX transitions passed on {jax.devices()}")

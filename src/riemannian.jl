@@ -75,7 +75,9 @@ end
     z0 = copy(z)
     accepted, reversible, reverse_converged = false, false, false
     log_acceptance, reverse_error = oftype(step_size, -Inf), oftype(step_size, Inf)
-    forward_converged = isfinite(z0.energy) && integrate!(z; step_size, n_steps, max_iterations, tolerance)
+    finite_gradient = all(isfinite.(z0.gradient))
+    forward_converged = !isnan(_from_usable_point(z0.energy, z0.logdensity, finite_gradient)) &&
+        integrate!(z; step_size, n_steps, max_iterations, tolerance)
     if forward_converged
         proposal = copy(z)
         # The exact map is an involution up to the sign of the momentum. Check
@@ -86,9 +88,12 @@ end
             reverse_error = max(maximum(abs.(z.position .- z0.position)), maximum(abs.(z.momentum .+ z0.momentum)))
             reversible = reverse_error <= reverse_tolerance
         end
-        if reversible
+        # The check keeps the balance between two positions. A start at -Inf has no probability to balance, and the way
+        # back stops there, so a chain leaves it without the check.
+        comparable = reversible | (z0.logdensity == oftype(z0.logdensity, -Inf))
+        if comparable
             energy_change = z0.energy - proposal.energy
-            log_acceptance = ifelse(isfinite(energy_change), min(zero(energy_change), energy_change), oftype(energy_change, -Inf))
+            log_acceptance = _proposal_log_acceptance(energy_change, proposal.logdensity)
             accepted = log(uniform) < log_acceptance
         end
     end
@@ -97,7 +102,7 @@ end
 end
 
 # The routines of this method that a binding may replace, each under the name
-# by which the method's text calls it (not public yet, kernel_extensions.jl).
+# by which the method's text calls it (`bindings`, kernel_extensions.jl).
 # `generalized_leapfrog!(z; step_size, max_iterations, tolerance)` takes one
 # step on the phase point `z` and returns whether its solves converged. The
 # routine bound in its place reads `z` and its arguments, writes of `z` what
@@ -144,16 +149,30 @@ the accepted phase point (the starting point after rejection). Diagnostics
 include convergence in both directions, reconstruction error, and the log
 acceptance probability. See Girolami & Calderhead (2011), generalized leapfrog.
 
+A trajectory stops, and its proposal is refused, at the first position whose
+log density is not finite. A start whose log density is NaN or `Inf`, or whose
+gradient is not finite, is refused with an `ArgumentError`, since the chain
+would never leave it. A start at `-Inf` is left with the first trajectory whose
+solves all converge and whose positions all have a finite log density. The
+reversal check is not asked there: the way back stops where it meets `-Inf`
+again, and leaves `reverse_converged` and `reversible` at `false` for a proposal
+that is taken.
+
 `bindings=(; generalized_leapfrog! = my_step!)` puts a routine in place of the implicit step (manual:
 "Adding code to a sampler"). The routine takes `(z; step_size, max_iterations, tolerance)` and calls the
 step it replaces as `next`. It reads its arguments and what they hold, and writes of the phase point
 what the standard step writes.
 """
-function riemannian_hmc(value_and_gradient, metric_and_jacobian;
+Base.@nospecializeinfer function riemannian_hmc(@nospecialize(value_and_gradient), @nospecialize(metric_and_jacobian);
         position::AbstractVector{T}, noise=nothing, uniform=nothing, step_size, n_steps::Integer,
-        control=(), metric_only=nothing, max_iterations::Integer=50, tolerance=32eps(eltype(position)),
+        control=(), @nospecialize(metric_only=nothing), max_iterations::Integer=50, tolerance=32eps(eltype(position)),
         reverse_tolerance=16 * tolerance, cached=nothing,
         bindings::NamedTuple=(;)) where {T<:Union{Float32,Float64}}
+    # The two functions and `metric_only` are of a type of their own for every
+    # target, so the builder takes them as `@nospecialize` and Julia compiles
+    # its text once (the rule at the head of `src/bindings.jl`,
+    # `test/builder_new_target.jl`). `metric_only` comes by keyword, so the
+    # method that sorts the keywords of a call is still made for its type.
     # `bindings` replaces routines of `_RIEMANNIAN_OPEN`.
     replaced = _riemannian_replaced(bindings)
     q = Vector{T}(position)
@@ -166,6 +185,7 @@ function riemannian_hmc(value_and_gradient, metric_and_jacobian;
     _check_solver_tolerance(tol)
     _check_solver_tolerance(revtol)
     cache = _target_cache(q, cached)
+    _check_cached(cache)
     entry = (; position=q, control, draws..., step_size=h, n_steps=Int(n_steps),
         max_iterations=Int(max_iterations), tolerance=tol, reverse_tolerance=revtol, cache...)
     v, matrix = isnothing(noise) ? draws.noise : zero(q), zeros(T,d,d)
@@ -173,15 +193,28 @@ function riemannian_hmc(value_and_gradient, metric_and_jacobian;
         factor=matrix, precision=matrix, log_volume=zero(T), dH_dq=v)
     V, M = Vector{T}, Matrix{T}
     target = _sampler_binding(:value_and_gradient, value_and_gradient)
-    bindings = (; value_and_gradient=target,
-        metric_and_jacobian=_sampler_binding(:metric_and_jacobian, metric_and_jacobian),
-        factorize=PureKernel(_riemannian_metric_terms; have=(:metric,),
+    # The kernels under their names, in this order: the four of the method, then
+    # `metric_only` where it is given, then the routines that replace one of the
+    # method's. They are gathered as two lists and made into one named tuple,
+    # since `(; bindings..., name=kernel)` is a `merge` that Julia compiles for
+    # the type of each new target. No name of `replaced` is one of the others.
+    names = Symbol[:value_and_gradient, :metric_and_jacobian, :factorize, :position_derivative]
+    kernels = Any[target,
+        _sampler_binding(:metric_and_jacobian, metric_and_jacobian),
+        PureKernel(_riemannian_metric_terms; have=(:metric,),
             want=(:factor,:precision,:log_volume), types=(metric=M,)),
-        position_derivative=PureKernel(_riemannian_position_derivative;
+        PureKernel(_riemannian_position_derivative;
             have=(:gradient,:precision,:velocity,:metric_jacobian), want=:derivative,
-            types=(gradient=V,precision=M,velocity=V,metric_jacobian=Array{T,3})))
-    isnothing(metric_only) || (bindings = (; bindings..., metric_only=_sampler_binding(:metric_only, metric_only)))
-    isempty(replaced) || (bindings = (; bindings..., replaced...))
+            types=(gradient=V,precision=M,velocity=V,metric_jacobian=Array{T,3}))]
+    if !isnothing(metric_only)
+        push!(names, :metric_only)
+        push!(kernels, _sampler_binding(:metric_only, metric_only))
+    end
+    for name in keys(replaced)
+        push!(names, name)
+        push!(kernels, replaced[name])
+    end
+    bindings = NamedTuple{(names...,)}((kernels...,))
     outputs = (:position,:logdensity,:gradient,:momentum,:accepted,:log_acceptance,
         :forward_converged,:reverse_converged,:reverse_error,:reversible)
     _standard_transition(riemannian_phasepoint, riemannian_hmc!, entry, outputs, bindings, target; hints, random_inputs)

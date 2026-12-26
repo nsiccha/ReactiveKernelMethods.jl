@@ -77,11 +77,22 @@ and the draw `proposal_position`, `proposal_momentum`, `proposal_logdensity`,
 text and can change with it. Take their names, and the order of all fields,
 from `keys` of the tree. A `:lowrank` tree has the fields of a `:diagonal`
 one.
+
+In the first form `rule` is a rule of the package, as its builders take it: a
+Symbol, or `DynamicHMCRule()`, `StanRule()` or `BlackJAXRule()`. The tree of a
+rule type of another package is its method's to lay out, so the first form
+refuses such a type. The second form takes every method.
 """
 function nuts_advance_state(position::AbstractVector{T}, max_depth::Integer;
         rule=:dynamichmc, metric=:diagonal) where {T<:AbstractFloat}
-    _nuts_rule(rule)
-    _advance_tree(_advance_example(T, rule, metric), _advance_slots(rule, metric), position, max_depth)
+    _rule_of_another_package(rule) && throw(ArgumentError(
+        "`nuts_advance_state(position, max_depth; rule)` lays a tree out for a rule of the package, and got " *
+        "`rule=$(repr(rule))`, a rule type of another package. The tree of such a rule is its method's to " *
+        "lay out: write `nuts_advance_state(method, position, max_depth)` with the method that " *
+        "`nuts_advance_method` builds for this rule"))
+    # The layout is that of the rule's family of kernels: a type of the package has the tree of its Symbol.
+    family = nuts_family(rule)
+    _advance_tree(_advance_example(T, family, metric), _advance_slots(family, metric), position, max_depth)
 end
 function nuts_advance_state(method::MethodSpec, position::AbstractVector{<:AbstractFloat}, max_depth::Integer)
     _advance_tree(method.graph, _advance_slots(method), position, max_depth)
@@ -91,10 +102,10 @@ end
 # method's graph. A low-rank method also keeps arrays whose size is the number
 # of directions, which a tree does not have.
 function _advance_tree(graph::MethodGraph, slots, position::AbstractVector{T}, max_depth) where {T}
-    1 <= max_depth < 8sizeof(Int) - 1 || throw(ArgumentError("invalid advance depth limit"))
+    depth = _nuts_depth(max_depth)
     d = length(position)
     d > 0 || throw(ArgumentError("NUTS requires a nonempty position"))
-    values = _nuts_workspace(graph, d, Int(max_depth); only=slots)
+    values = _nuts_workspace(graph, d, depth; only=slots)
     eltype(values[:momentum]) === T ||
         throw(ArgumentError("the method computes in $(eltype(values[:momentum])) and the position is $T"))
     values[:in_transition] = false
@@ -126,8 +137,8 @@ _advance_slots(method::MethodSpec) =
     _advance_slots(_advance_rule(method), haskey(method.graph.index, :pending_v_first))
 
 """
-    nuts_advance_method(; value_and_gradient, rule=:dynamichmc, metric=:diagonal, float_type=Float64,
-                        observers=(), inputs=(;))
+    nuts_advance_method(; value_and_gradient, rule=nothing, metric=:diagonal, float_type=Float64,
+                        pieces=nothing, observers=(), inputs=(;), axes=(;))
 
 The leapfrog step of [`nuts_advance_kernel`](@ref) as a method. Use it when
 the target is a Julia function, a `BlackBoxKernel` with a `NativeBinding`,
@@ -145,18 +156,22 @@ caller that passes its tree by name and keeps a list of names of another
 layout leaves the other fields at the prototypes' start values on every call,
 and no check can see that.
 
-`observers` and `inputs` are those of [`reactive_nuts_method`](@ref).
+`rule`, which is `:dynamichmc` where it is left out, `pieces`, `observers`,
+`inputs` and `axes` are those of [`reactive_nuts_method`](@ref). Leave `rule` out beside
+pieces of `:stan`: `rule=:dynamichmc` written out is refused there.
 """
-function nuts_advance_method(; value_and_gradient, rule=:dynamichmc, metric=:diagonal,
-        float_type::Type{T}=Float64, pieces=nothing, layers=(), observers=(), inputs=(;)) where {T<:AbstractFloat}
-    _replay_method(T, rule, metric, value_and_gradient, _nuts_advance, :advance!,
-        (; transition=1, in_transition=false); pieces, layers, observers, added=_examples(T, inputs),
+function nuts_advance_method(; value_and_gradient, rule=nothing, metric=:diagonal,
+        float_type::Type{T}=Float64, pieces=nothing, layers=(), observers=(), inputs=(;),
+        axes=(;)) where {T<:AbstractFloat}
+    # `rule` left out is DynamicHMC's (`_nuts_asked`).
+    _replay_method(T, _nuts_asked(rule, pieces), metric, value_and_gradient, _nuts_advance, :advance!,
+        _ -> (; transition=1, in_transition=false); pieces, layers, observers, added=_examples(T, inputs), axes,
         # What the step keeps between its calls, which the header of an extension does not name.
         kept=(:in_transition,))
 end
 
 """
-    nuts_advance_inputs(method)
+    nuts_advance_inputs(method; outputs=nuts_advance_outputs(method))
 
 The resolve entry of [`nuts_advance_method`](@ref): the values a call reads
 at entry, in the order of the method's sources, then the cached `logdensity`
@@ -172,9 +187,21 @@ reads it. It needs no entry value and no call lists it. The list is for
 `nuts_advance_outputs(method)` or any part of them. A caller that lists every
 source as `valid` instead, as this function did before, still gets the same
 program.
+
+`outputs` names what the resolve is for, where that is more than the
+method's own outputs: a field of an observer, as in
+`outputs = (nuts_advance_outputs(method)..., :visited)`. The list is then the
+entry for those outputs. A call makes one leaf, and an observer starts its
+fields only in the call that begins a transition. So the list has every
+field that a leaf builds on, as a count or a largest value: the caller gives
+the first call its value from the prototypes and every later call what the
+call before returned for it, as it carries the tree.
+
+The list is kept with its schedule, as [`nuts_inputs`](@ref) says: what a
+kept list keeps alive, how many are kept, and the lock around them.
 """
-nuts_advance_inputs(method::MethodSpec) =
-    (_advance_rule(method); _nuts_entry(method, nuts_advance_outputs(method), true))
+nuts_advance_inputs(method::MethodSpec; outputs=nuts_advance_outputs(method)) =
+    (_advance_rule(method); _nuts_entry(method, Tuple(outputs), true))
 
 """
     nuts_advance_outputs(method)
@@ -189,24 +216,26 @@ nuts_advance_outputs(method::MethodSpec) = (_ADVANCE_OUTPUTS..., _advance_slots(
 """
     nuts_advance_prototypes(method; variates, position, logdensity, gradient, step_size,
         inverse_mass, control, max_depth=10, divergence_threshold=1000,
-        metric_directions=nothing, metric_variances=nothing)
+        metric_directions=nothing, metric_variances=nothing, inputs=(;))
 
 Values for every source of [`nuts_advance_method`](@ref), constructed
 without evaluating the target. Use them for `prepare_julia`, and as the
 inputs of each call with the moving values replaced. The tree fields hold a
 fresh tree and `transition` is 1. The depth limit must be positive. A
 `:lowrank` method takes `metric_directions` (d × k) and
-`metric_variances` (length k); another takes neither.
+`metric_variances` (length k), as [`nuts_segment_prototypes`](@ref) does;
+another takes neither. `inputs` gives a value
+for every input that an extension added to the method, by name, as in
+`inputs=(; limit=0.5)`.
 """
 function nuts_advance_prototypes(method::MethodSpec; variates, position, logdensity, gradient, step_size,
         inverse_mass, control, max_depth::Integer=10, divergence_threshold=1000,
         metric_directions=nothing, metric_variances=nothing, inputs::NamedTuple=(;))
     _advance_rule(method)
     logdensity === nothing && throw(ArgumentError("advancing requires a cached log density and gradient"))
-    max_depth >= 1 || throw(ArgumentError("invalid advance depth limit"))
     values = _replay_prototypes(method; variates, position, control, step_size, inverse_mass,
         n_transitions=1, max_depth, divergence_threshold, logdensity, gradient,
-        metric_directions, metric_variances)
+        metric_directions, metric_variances, inputs)
     values[:in_transition] = false
     values[:transition] = 1
     # With an example of every input that an extension adds and the entry takes.
@@ -246,8 +275,11 @@ stopping rule of [`nuts_segment_method`](@ref). Prototypes fix types only.
 Pass, in order, `tree`, `variates`, `transition` (one-based column), `position`,
 `logdensity`, `gradient`, `step_size`, `inverse_mass`, then for `:lowrank` only
 `metric_directions` and `metric_variances`, then `control`, `max_depth` (positive)
-and `divergence_threshold`. Start with [`nuts_advance_state`](@ref) for the
-same `rule`, and a cached value and gradient. Every call evaluates
+and `divergence_threshold`. The kernel is called for every
+leaf, so it checks the shape of `metric_directions` and not that its columns are
+orthonormal: the method that binds it has to give such columns. Start with [`nuts_advance_state`](@ref) for the
+same `rule` (for a rule type of another package, with the method that
+`nuts_advance_method` builds for it), and a cached value and gradient. Every call evaluates
 the target once. A tree of another layout is refused before the kernel runs,
 by the type of the argument `tree`.
 
@@ -277,15 +309,15 @@ function nuts_advance_kernel(; value_and_gradient, rule=:dynamichmc, metric=:dia
     advance = resolved_kernel(program, prototypes; bindings)
     entry = (:tree, :variates, :transition, :position, :logdensity, :gradient, :step_size,
         _nuts_metric_entry(metric)..., :control, :max_depth, :divergence_threshold)
-    defaults = _replay_defaults(graph, T, :dimension)
+    defaults = _replay_defaults(graph, T, :dimension, inputs)
     for (i, n) in enumerate(slots)
         defaults[n] = :(tree[$i])
     end
-    checks = _replay_checks(graph, :dimension, :transition, true)
+    checks = _replay_checks(graph, :dimension, :transition, true; directions=false)
     checkpoint = defaults[:pending_first]
     push!(checks.args, quote
-        if transition < 1 || max_depth < 1
-            throw(ArgumentError("transition and max_depth must be positive"))
+        if transition < 1
+            throw(ArgumentError("transition must be positive"))
         end
         if size($checkpoint, 1) != max_depth || size($checkpoint, 2) != dimension
             throw(DimensionMismatch("tree must match max_depth and position"))

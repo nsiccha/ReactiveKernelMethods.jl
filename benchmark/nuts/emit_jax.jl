@@ -3,9 +3,10 @@
 #
 #   julia --startup-file=no -t1 --project=<env> benchmark/nuts/emit_jax.jl <output directory>
 #
-# Writes the modules `examples/emit_nuts.jl` names, `warmup.py`, `warmup_spec.json` (the
-# chain state's description for `rkm_warmuphmc.warmuphmc_state`) and `emit.json` with the
-# seconds of every stage, wall time since the previous one.
+# Writes the modules `examples/emit_nuts.jl` names, `warmup.py`, `warmup_checkify.py` (the
+# same warm-up written with `runtime_checks = :checkify`, as a fit's export is),
+# `warmup_spec.json` (the chain state's description for `rkm_warmuphmc.warmuphmc_state`)
+# and `emit.json` with the seconds of every stage, wall time since the previous one.
 #
 # JSON is loaded after the last stage: a package that adds methods can make compiled code
 # of the package image invalid, and the stages then time compiling it again.
@@ -50,6 +51,9 @@ stage("warmup_text")
 write(joinpath(OUT, "warmup.py.again"), jax_source(method, carried))
 rm(joinpath(OUT, "warmup.py.again"))
 stage("warmup_text_again")
+write(joinpath(OUT, "warmup_checkify.py"), jax_source(method, carried; runtime_checks=:checkify))
+sizes["warmup_checkify.py"] = filesize(joinpath(OUT, "warmup_checkify.py"))
+stage("warmup_checkify_text")
 state_spec = warmuphmc_state_spec(method, proto)
 stage("warmup_state_spec")
 import JSON

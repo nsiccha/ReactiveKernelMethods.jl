@@ -6,11 +6,44 @@
 # calls its updates on it, `fit!(da, acceptance_rate)`, and reads its fields,
 # `da.step`. The chain carries the instance's own fields under its name: `da_m`.
 
+# A rule that a package can take is a file of plain functions: no module, no
+# `using`, no macro of this package. The package takes such a file with
+# `@traceable` on each definition, so that a kernel can call the functions and
+# every form of a method is printed from the one text. A docstring stays on
+# its definition. Anything but a function definition is refused.
+#
+# Whether Revise keeps this wrapper when such a file is edited in a running
+# session is not checked: start a new Julia process after an edit of one.
+function _traceable_text(x)
+    Meta.isexpr(x, :macrocall) && x.args[1] == GlobalRef(Core, Symbol("@doc")) &&
+        return Expr(:macrocall, x.args[1:end-1]..., _traceable_text(x.args[end]))
+    Meta.isexpr(x, :function, 2) || (Meta.isexpr(x, :(=), 2) && Meta.isexpr(x.args[1], (:call, :where))) ||
+        throw(ArgumentError("a rule that a package can take holds function definitions alone; got `$x`"))
+    Expr(:macrocall, Symbol("@traceable"), LineNumberNode(@__LINE__, Symbol(@__FILE__)), x)
+end
+
+# Dual averaging's arithmetic: `dual_averaging_restart`, `dual_averaging_update`
+# and `dual_averaging_update_used`, over the record of its state.
+include(_traceable_text, "dual_averaging.jl")
+
 # Dual averaging of the logarithm of a step size towards the acceptance rate
-# `target` (Hoffman and Gelman 2014, section 3.2.1). `mu` is the point the
-# iterates shrink to, `m` the iteration, `hbar` the averaged acceptance error,
-# `log_step` the step of the next transition and `log_step_bar` the average
-# that gives the step size to keep.
+# `target` (Hoffman and Gelman 2014, section 3.2.1), as a state. `mu` is the
+# point the iterates shrink to, `m` the iteration, `hbar` the averaged
+# acceptance error, `log_step` the step of the next transition and
+# `log_step_bar` the average that gives the step size to keep. The arithmetic
+# is that of `dual_averaging.jl`, which each update calls: the text is written
+# once, and a kernel over a record, which cannot hold a state, calls the same
+# functions (`nuts_segment.jl`).
+#
+# An update gives the function the fields as one record, written in the call
+# with each field's name, and takes the fields of what it returns. A record
+# under a name of its own would be one more value that the state keeps.
+#
+# `t` is the iteration as a float. The functions compute it for themselves;
+# the state keeps it under its name, as it did when the arithmetic stood here.
+# A name that a held state keeps is one that an extension cannot use for a
+# value of its own (`da_t` in a warm-up, kernel_extensions.jl), so a state does
+# not lose one because its arithmetic moved.
 @kernel dual_averaging(mu, m, hbar, log_step, log_step_bar; target,
         gamma=oftype(target, 0.05), t0=10, kappa=oftype(target, 0.75)) = begin
     step = exp(log_step)
@@ -18,22 +51,17 @@
 
     # Start again from `step_size`: the iterates shrink to ten times it.
     restart!(step_size) = begin
-        mu = log(oftype(step_size, 10)) + log(step_size)
-        m = 1
-        hbar = zero(step_size)
-        log_step = log(step_size)
-        log_step_bar = zero(step_size)
+        (; mu, m, hbar, log_step, log_step_bar) = dual_averaging_restart(step_size)
     end
 
-    # One transition's acceptance rate. This is Stan's update as DynamicHMC and
-    # WarmupHMC run it: the restart was iteration one, so the first update is
-    # iteration two, and the average takes the step this update proposes.
+    # One transition's acceptance rate. The average takes the step this update
+    # proposes, as in Stan. The count is DynamicHMC's and WarmupHMC's: the
+    # restart was iteration one, so the first update is iteration two.
     fit!(acceptance) = begin
-        m += 1
+        (; m, hbar, log_step, log_step_bar) = dual_averaging_update(
+            (; mu = mu, m = m, hbar = hbar, log_step = log_step, log_step_bar = log_step_bar),
+            acceptance, target, gamma, t0, kappa)
         t = oftype(hbar, m)
-        hbar += (target - acceptance - hbar) / (t + t0)
-        log_step = mu - sqrt(t) / gamma * hbar
-        log_step_bar += t^(-kappa) * (log_step - log_step_bar)
     end
 
     # The same update as BlackJAX runs it. It differs in two places: the first
@@ -41,10 +69,9 @@
     # used, before this update moves it.
     fit_used!(acceptance) = begin
         t = oftype(hbar, m)
-        hbar += (target - acceptance - hbar) / (t + t0)
-        log_step_bar += t^(-kappa) * (log_step - log_step_bar)
-        log_step = mu - sqrt(t) / gamma * hbar
-        m += 1
+        (; m, hbar, log_step, log_step_bar) = dual_averaging_update_used(
+            (; mu = mu, m = m, hbar = hbar, log_step = log_step, log_step_bar = log_step_bar),
+            acceptance, target, gamma, t0, kappa)
     end
 end
 # What a chain carries for it before the first restart, by its own names.
@@ -52,14 +79,15 @@ _dual_averaging_fields(::Type{T}) where {T} =
     (; mu=zero(T), m=1, hbar=zero(T), log_step=zero(T), log_step_bar=zero(T))
 
 # What the chain of `warmuphmc_method` uses of the step-size rule it holds. A
-# state that gives these can be held in place of `dual_averaging` (not public
-# yet, kernel_extensions.jl).
+# state that gives these can be held in place of `dual_averaging`
+# (`step_size_rule`, kernel_extensions.jl).
 #
 #   - `inputs`: the chain gives the target acceptance rate as `target`.
 #   - `offered`: a header may also name `epoch_transitions`, the number of
-#     transitions done in the window so far (0 in the first `fit!` of a window;
-#     in the `restart!` that closes a window, still that window's count), and
-#     `restarts`, the number of windows closed, the closing one included.
+#     transitions since the chain last restarted (1 in the first `fit!` after a
+#     restart; in the `restart!` itself still the count before it), and
+#     `restarts`, the number of restarts, with the one under way. A window that
+#     closes without a restart changes neither (`finish_window!`, warmuphmc.jl).
 #   - `updates`: `restart!(step_size)` starts the rule again from a step size,
 #     and `fit!(acceptance)` tells it the acceptance rate of one transition. An
 #     update writes the rule's own values and not what it is told. A rule may
@@ -97,11 +125,26 @@ const _STEP_SIZE_RULE = (; inputs=(:target,), offered=(:epoch_transitions, :rest
     end
 end
 
+# One coordinate of `count` values from their sum and their sum of squares,
+# both taken less a shift: the mean, and the corrected standard deviation, which
+# is NaN below two values.
+@traceable _sums_mean(count, shift, total) = shift + total / oftype(total, count)
+@traceable function _sums_sd(count, total, squares)
+    k = oftype(total, count)
+    variance = (squares - total * total / k) / (k - 1)
+    ifelse(count > 1, sqrt(max(variance, zero(total))), oftype(total, NaN))
+end
+
 # The other running moments of the warm-ups: the sum of the values a recorder
 # holds and of their squares, coordinate by coordinate. Unlike Welford's, these
 # can give a value back. Both sums are of the values less `shift`, the first
 # value taken, so that they do not cancel when every value is far from zero.
-@kernel shifted_sums(shift, total, squares) = begin
+# `count` is how many values the sums hold. Whoever holds the sums counts them,
+# because a recorder that gives values back counts in its own way.
+@kernel shifted_sums(shift, total, squares; count) = begin
+    mean = _sums_mean.(count, shift, total)
+    sd = _sums_sd.(count, total, squares)
+
     start!(x) = begin
         shift = x
     end
@@ -112,8 +155,8 @@ end
     end
     # Take `x` in where `adds` holds, and `old` out where `drops` holds.
     replace!(x, adds, old, drops) = begin
-        added = ifelse.(adds, x .- shift, zero(shift))
-        dropped = ifelse.(drops, old .- shift, zero(shift))
+        added = ifelse.(adds, x .- shift, zero.(shift))
+        dropped = ifelse.(drops, old .- shift, zero.(shift))
         total = total .+ added .- dropped
         squares = squares .+ added .* added .- dropped .* dropped
     end
@@ -146,13 +189,43 @@ end
     end
 end
 
+# The scale rule of the diagonal metric, for one coordinate of a window of
+# positions and gradients: sqrt(sd(position) / sd(gradient)). In a Gaussian
+# with standard deviation `s` the positions spread by `s` and the gradients by
+# `1 / s`, so the rule gives `s`. `_is_scale` says whether an estimate is a
+# scale: finite and not below the smallest normal number. A window of fewer
+# than two points, a spread of zero and a spread that is not finite all fail it.
+@traceable _spread_scale(position_sd, gradient_sd) = sqrt(max(position_sd / gradient_sd, zero(position_sd)))
+@traceable _is_scale(estimate) = isfinite(estimate) & (estimate >= floatmin(typeof(estimate)))
+
+# The rule as a warm-up holds it, on the spreads of two `shifted_sums`:
+#
+#     q = shifted_sums(; count=n)
+#     g = shifted_sums(; count=n)
+#     fit = diagonal_scale(q.sd, g.sd, scales)
+#
+# `fit.scale` is the new scale of every coordinate, and `fit.skipped` says
+# which coordinates the window did not determine. A skipped coordinate keeps
+# its `previous` scale, so the result is never zero, NaN or an exception. The
+# spreads are in whatever frame their values were added in.
+@kernel diagonal_scale(position_sd, gradient_sd, previous) = begin
+    estimate = _spread_scale.(position_sd, gradient_sd)
+    skipped = .!_is_scale.(estimate)
+    scale = ifelse.(skipped, previous, estimate)
+end
+# The same from positions alone: the scale is sd(position).
+@kernel position_scale(position_sd, previous) = begin
+    skipped = .!_is_scale.(position_sd)
+    scale = ifelse.(skipped, previous, position_sd)
+end
+
 # The scale of one coordinate from a window of positions and gradients, as
 # WarmupHMC's `update_loss!(::Diagonal, …)` computes it (`src/MatrixExpressions.jl`,
 # lines 489 to 519 at WarmupHMC 0.3.54). Its inputs are per coordinate: the
 # spread of the positions `s1` and of the gradients `s2`, the mean gradient,
 # how many gradients lie above and below zero, and the previous scale `old`.
 #
-#     ordinary window     sqrt(s1 / s2), with the loss s1 * s2
+#     ordinary window     sqrt(s1 / s2), the shared rule, with the loss s1 * s2
 #     one-sided window    tail / abs(mean_g), where that is the smaller scale
 #     constant gradient   tail / abs(mean_g)
 #     positions at rest   max(old, 1 / s2)
@@ -168,7 +241,7 @@ end
 @traceable function _diagonal_scale(s1, s2, mean_g, above, below, old, tail)
     T = eltype(old)
     slope_scale = tail ./ abs.(mean_g)
-    curvature_scale = sqrt.(s1 ./ s2)
+    curvature_scale = _spread_scale.(s1, s2)
     constant = s2 .== 0
     at_rest = (s2 .!= 0) .& (s1 .== 0)
     one_sided = (above .== 0) .| (below .== 0)
@@ -176,7 +249,7 @@ end
     ordinary = ifelse.(use_slope, slope_scale, curvature_scale)
     moved = ifelse.(at_rest, max.(old, 1 ./ s2), ordinary)
     estimate = ifelse.(constant, slope_scale, moved)
-    usable = isfinite.(estimate) .& (estimate .>= floatmin(T))
+    usable = _is_scale.(estimate)
     determined = usable .& (s2 .!= 0) .& (s1 .!= 0)
     (; scale=ifelse.(usable, estimate, old), usable,
        loss=ifelse.(determined, s1 .* s2, convert(T, Inf)),

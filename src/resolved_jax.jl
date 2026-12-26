@@ -38,10 +38,12 @@ const _JAX_KEYWORDS = Set(split("""
     return try while with yield"""))
 const _JAX_RESERVED = union(_JAX_KEYWORDS, split("""
     __debug__ float jax jnp checkify bindings callbacks SimpleNamespace transition
-    INPUTS OUTPUTS _outputs _scalar_like _boolean _repeat_count _record_input"""))
+    INPUTS OUTPUTS _outputs _scalar_like _boolean _repeat_count _record_input _check_data _check_handed"""))
 
+# `##joint#225` is `joint`: the number is the session's. So is `##joint#225#2`, the name that the same equation has where
+# the method builds it a second time (`_kernel_scratch!`).
 function _jax_stem(name)
-    s = replace(String(name), r"^##([^#]+)#\d+$" => s"\1")
+    s = replace(String(name), r"^##([^#]+)(#\d+)+$" => s"\1")
     s = replace(s, r"[^A-Za-z0-9_]+" => "_")
     isempty(s) && return "value"
     occursin(r"^[A-Za-z_]", s) ? s : "value_" * s
@@ -82,11 +84,13 @@ _JAXCallee(name, inline) = _JAXCallee(name, inline, "")
 # The prepared data of the calls of one kernel whose data ports read the same
 # run-fixed inputs: the module's `prepare_data` computes it as `key`, by the
 # kernel's `prepare` from those inputs (`ports`: RK's name for each port and
-# the entry input it reads), and `transition` takes it by that name.
+# the entry input it reads), and `transition` takes it by that name. RK casts
+# a port's value to the types in its kind (`kinds`, `_data_kind`).
 struct _JAXPrepared
     key::String
     prepare::String
     ports::Vector{Pair{String, Symbol}}
+    kinds::Vector{String}
 end
 
 mutable struct _ResolvedJAX
@@ -107,8 +111,8 @@ mutable struct _ResolvedJAX
     # Run-fixed data (`jax_source(...; data)`): the entry inputs declared data,
     # the quantities computed from them alone, each with its one producing call
     # (`_jax_run_fixed`), the quantities that copy a declared input (`x = s.k`)
-    # with the input (`_jax_data_aliases`), and the prepared data of the calls
-    # that read them.
+    # and are no entry inputs themselves, with the input (`_jax_data_aliases`),
+    # and the prepared data of the calls that read them.
     program::Union{Nothing, ResolvedMethod}
     data::Tuple{Vararg{Symbol}}
     fixed::Dict{Symbol, Tuple{PureKernel, Tuple{Vararg{Symbol}}}}
@@ -408,12 +412,19 @@ end
 # Each quantity whose every write copies a declared input, directly or through
 # another such copy (`carried = s.control`), with that input: a call reads it
 # as the input's prepared data.
-function _jax_data_aliases(writes, data)
+#
+# An entry input is none of them, whatever its writes are, and no copy of one
+# is. Until the copy into it runs it holds what the caller gave, and that is
+# what a call reads which stands before the copy, or after a branch whose arm
+# with the copy was not taken. The table holds for the whole program and
+# cannot tell such a read from one after the copy, so it has no entry input.
+# `_jax_fixed!` leaves the entry inputs out in the same way.
+function _jax_data_aliases(writes, inputs, data)
     aliases = Dict{Symbol, Symbol}()
     isempty(data) && return aliases
     function source(name, seen)
         name in data && return name
-        name in seen && return nothing
+        (name in inputs || name in seen) && return nothing
         how = _jax_one_write(get(writes, name, Any[]))
         how isa _JAXAlias ? source(how.source, push!(seen, name)) : nothing
     end
@@ -709,10 +720,16 @@ end
 
 # The name `transition` takes a call's prepared data by: one per kernel and
 # the inputs its data ports read, which the module's `prepare_data` computes.
-function _jax_site!(e, f::_JAXCallee, ports)
+function _jax_site!(e, k::PureKernel, f::_JAXCallee, ports)
     get!(e.sites, (f.prepare, ports)) do
         key = _jax_label!(e, "_prepared" * f.name[length("_kernel")+1:end])
-        push!(e.prepared, _JAXPrepared(key, f.prepare, Pair{String,Symbol}[String(p) => q for (p, q) in ports]))
+        types = _port_types(k.types)
+        kinds = map(ports) do (p, _)
+            T = types isa NamedTuple && haskey(types, p) ? types[p] : _port_type(k.spec.ports[p])
+            # A floating-point scalar is not cast in double precision.
+            T <: Union{Float64, ComplexF64} && e.float_type === Float64 ? _ANY_DATA : _data_kind(T, e.float_type)
+        end
+        push!(e.prepared, _JAXPrepared(key, f.prepare, Pair{String,Symbol}[String(p) => q for (p, q) in ports], kinds))
         key
     end
 end
@@ -901,7 +918,7 @@ function _resolved_jax!(e, out, indent, env, original::ResolvedCall)
     data = Tuple(first.(ports))
     args = _jax_call_values(env, x; data)
     rhs = if !isempty(f.prepare)
-        f.name * _jax_pack([args..., "**" * _jax_site!(e, f, ports)], indent; single_comma=false)
+        f.name * _jax_pack([args..., "**" * _jax_site!(e, x.kernel, f, ports)], indent; single_comma=false)
     elseif isnothing(f.inline)
         f.name*_jax_pack(args, indent;single_comma=false)
     else
@@ -1150,7 +1167,10 @@ end
 Emit an executable Python module whose transition inputs and returned tuple
 follow the ordered public names in `INPUTS` and `OUTPUTS`. Local assignments
 retain the original quantity names, with distinct locals for overlapping scopes. Bind
-external targets with `bind(**bindings)`. Transitions support `jax.jit` and
+external targets with `bind(**bindings)`, which raises a `TypeError` for a name
+that no call of the module asks for. The module says the names that `bind`
+takes in `BINDINGS`, a sorted tuple of strings, which is empty where the
+program calls nothing from outside. Transitions support `jax.jit` and
 `jax.vmap`; each branch and loop carry must preserve its pytree and dtypes.
 Runtime-cache programs may carry unavailable values. Supply their shape/type
 examples in `prototypes`; export reserves zero-valued storage without calling
@@ -1169,8 +1189,21 @@ and new values trace again. Their arrays and records keep their values on the
 device. A pure record constructor may combine them with per-call state: a
 consumer needing their fixed sizes composes that constructor through RK.
 Nested records, local copies and equivalent constructors on both arms of an
-`if` retain the data, with state arguments captured at construction. Sizes
-depending on changing state remain dynamic and are refused.
+`if` retain the data, with state arguments captured at construction. A copy
+of a declared input into another entry input does not: that input is read as
+the method reads it, with the caller's value until the copy has run, and a
+size that it sets is not known while JAX traces. Sizes
+depending on changing state remain dynamic and are refused. The method may
+not assign a declared input: a method with an instruction that writes one is
+refused, as `prepare_julia(...; data)` refuses it.
+
+`prepare_data` casts the data to the types that the method reads, and refuses
+by the entry's name a value that would become another number: 1.5 where that type
+is `Int64`, 1e300 in a module of `float_type=Float32`, and, without JAX's 64-bit
+mode, an integer of more than 32 bits or a number like 1e300 that the transition
+is handed. Whole floating-point numbers for integers, integers for floating-point
+numbers and numbers of another width are taken. A number that is too small for
+the type becomes zero.
 
 `runtime_checks` says how a failed runtime check of a kernel is reported.
 With the default `:raise` it raises through a host callback, as a
@@ -1210,22 +1243,35 @@ end
 
 # The module's `prepare_data`: the run-fixed inputs, which `transition` reads
 # where no kernel takes them as prepared data, and each call's prepared data.
-function _jax_prepare_data!(out, e, data, runtime_data)
+# It refuses a value that a cast on this way would change. For a module that
+# asks the data itself `casts` takes each input with a kind of its casts, and
+# nothing is asked here but what is computed (`_check_handed`, in
+# `_JAX_DATA_CHECK`).
+function _jax_prepare_data!(out, e, data, runtime_data, casts)
     println(out)
     println(out, "def prepare_data", _jax_pack(data; single_comma=false), ":")
     for line in ("\"\"\"The data `DATA`, the same for every call of a run, as `transition` takes them.", "",
             "Call `transition(*inputs, **prepared)` with the result. It holds the data the",
             "transition still reads and, for each call that reads them, what depends on",
             "them alone, computed here once. Integers among it that set a size, a loop",
-            "bound or a branch are static to `jax.jit`; new values trace again.", "\"\"\"")
+            "bound or a branch are static to `jax.jit`; new values trace again.", (isnothing(casts) ? ("",
+            "A value that would become another number is refused, such as 1.5 where the",
+            "method has integers.") : ())..., "\"\"\"")
         println(out, isempty(line) ? "" : "    " * line)
+    end
+    # Two calls may read one input as two types.
+    asked = unique(q => kind for p in e.prepared for ((_, q), kind) in zip(p.ports, p.kinds))
+    isnothing(casts) || append!(casts, asked)
+    for (q, kind) in (isnothing(casts) ? asked : ())
+        kind == _ANY_DATA || println(out, "    ", _data_check_line(e.names[q], q, kind, false))
     end
     for p in e.prepared
         arguments = ["**{" * join((_jax_name(port) * ": " * e.names[q] for (port, q) in p.ports), ", ") * "}"]
         println(out, "    ", p.key, " = ", p.prepare, _jax_pack(arguments, "    "; single_comma=false))
     end
     entries = [[_jax_name(n) * ": " * n for n in runtime_data]; [_jax_name(p.key) * ": " * p.key for p in e.prepared]]
-    println(out, "    return ", _jax_pack(entries, "    "; open="{", close="}", single_comma=false))
+    prepared = _jax_pack(entries, "    "; open="{", close="}", single_comma=false)
+    println(out, "    return _check_handed(", prepared, ")")
 end
 
 # A condition at entry as Python, on the shapes that the trace sees. A record
@@ -1277,19 +1323,32 @@ function _entry_python_check(io, indent, condition, read)
     println(io, indent, "if not _entry_holds:")
     println(io, indent, "    raise ValueError(", _jax_name(_entry_message(condition)), ")")
 end
+# A number that is not known while JAX traces is not asked: no text says at the head what it will be. A `jnp` array that
+# a traced function holds is known, but a comparison of it is traced, so the check asks its `int`.
+function _entry_python_check(io, indent, condition::_EntryRange, read)
+    x, low, high = _entry_python(condition.value, read), first(condition.range), last(condition.range)
+    println(io, indent, "if not isinstance($x, jax.core.Tracer) and not $low <= int($x) <= $high:")
+    println(io, indent, "    raise ValueError(", _jax_name(_entry_message(condition)), ")")
+end
 
 # The module body of a resolved program, before `bind` wraps it; a resolved
-# quorum module composes two of them.
+# quorum module composes two of them, and asks the data itself (`casts`).
 function _resolved_jax_body(program::ResolvedMethod; float_type=Float64, output_names=program.outputs, prototypes=(;),
-        data=(), position_vectors=(), runtime_checks=:raise)
+        data=(), position_vectors=(), runtime_checks=:raise, casts=nothing)
     _jax_checkify(runtime_checks)
     program = _run_guarded(program)     # JAX does not test an `only_saves_work`
     data = _jax_data_inputs(program, data)
     graph = _resolved_storage_graph(program)
+    # No instruction writes a declared input, which is the rule of the Julia
+    # driver and its check. What follows takes a declared input for the value
+    # the run was prepared with wherever the program reads it.
+    isempty(data) || _refuse_assigned_data(program, _name_set(data),
+        _flow!(IdDict{ResolvedInstruction,_ValueFlow}(), graph, program.body))
     writes = _jax_program_writes(program, graph)
     e = _ResolvedJAX(graph, float_type, prototypes;
         statics=_jax_static_integers(program, graph, prototypes, writes, data), program, data,
-        fixed=_jax_run_fixed(program, writes, data), aliases=_jax_data_aliases(writes, data), runtime_checks)
+        fixed=_jax_run_fixed(program, writes, data),
+        aliases=_jax_data_aliases(writes, program.inputs, data), runtime_checks)
     python(names) = map(n -> e.names[n], names)
     positional = Tuple(n for n in program.inputs if !(n in data))
     env = _JAXScope(Dict{Symbol, String}(zip(program.inputs, python(program.inputs))), Set(program.inputs),
@@ -1318,7 +1377,7 @@ function _resolved_jax_body(program::ResolvedMethod; float_type=Float64, output_
     body = IOBuffer()
     println(body,"def transition", _jax_pack(parameters;single_comma=false),":")
     write(body, take!(code))
-    isempty(data) || _jax_prepare_data!(body, e, python(data), python(runtime_data))
+    isempty(data) || _jax_prepare_data!(body, e, python(data), python(runtime_data), casts)
 
     out = IOBuffer()
     use_jsp = any(c -> !isnothing(c.inline) &&
@@ -1330,6 +1389,7 @@ function _resolved_jax_body(program::ResolvedMethod; float_type=Float64, output_
     println(out, "INPUTS = ", _jax_tuple(names, positional))
     isempty(data) || println(out, "DATA = ", _jax_tuple(names, data))
     println(out, "OUTPUTS = ", _jax_tuple(names, output_names), "\n")
+    !isempty(data) && isnothing(casts) && println(out, _JAX_DATA_CHECK)
     write(out, take!(body))
     println(out)
     println(out, """def _outputs(value, n):

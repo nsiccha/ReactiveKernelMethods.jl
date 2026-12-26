@@ -22,9 +22,10 @@ end
 # The name each name of a program has in its procedure. A plain identifier is
 # kept. Any other name (`#turns_70_result`) is spelled `v_` and its word
 # characters, and numbered while that is a name already. So a spelled name is
-# never a name of the program, and no two names share one.
-function _procedure_names(names)
-    spelled = Dict{Symbol,Symbol}(n => n for n in names if _plain_name(n))
+# never a name of the program, and no two names share one. The names `reserved`
+# are the caller's own, and are spelled so too.
+function _procedure_names(names; reserved=())
+    spelled = Dict{Symbol,Symbol}(n => n for n in names if _plain_name(n) && n ∉ reserved)
     taken = Set{Symbol}(values(spelled))
     for n in names
         haskey(spelled, n) && continue
@@ -35,6 +36,8 @@ end
 
 # `n` values as one tuple. A kernel with several results gives the form one
 # name for each; a method that keeps them under one name has them as a tuple.
+# The kernels for two to eight values are made with the package. One for more
+# values is made where the first method needs it (`_tuple_of`).
 const _TUPLE_OF = Dict{Int,Any}()
 for n in 2:8
     arguments = [Symbol(:x, i) for i in 1:n]
@@ -75,6 +78,15 @@ function _entry_callee(kind::Symbol, @nospecialize(n))
     ReactiveKernels.KernelCallee(_entry_kernel(Symbol[:x], value); have=(:x,), want=(:result,), name)
 end
 
+# The kernel that makes one tuple of `n` values: the package's own for up to
+# eight, and past the eighth a kernel of the same one equation over `n`
+# arguments. `_own_callee` asks once for each `n` in a session.
+function _tuple_of(n::Int)
+    haskey(_TUPLE_OF, n) && return _TUPLE_OF[n]
+    arguments = Symbol[Symbol(:x, i) for i in 1:n]
+    _entry_kernel(arguments, Expr(:tuple, arguments...))
+end
+
 # The kernels of this package that the converter adds to a method, or meets in
 # every one: the read of field `i` (`:part`), the tuple of `n` values
 # (`:tuple`), a number or the numbers of an array as those of another type
@@ -90,7 +102,7 @@ function _own_callee(kind::Symbol, which...)
             n = first(which)
             kind === :part ? ReactiveKernels.KernelCallee(_TUPLE_PARTS[n];
                     have=(:x,), want=(:result,), name=Symbol(:part_, n)) :
-            kind === :tuple ? ReactiveKernels.KernelCallee(_TUPLE_OF[n];
+            kind === :tuple ? ReactiveKernels.KernelCallee(_tuple_of(n);
                     have=ntuple(i -> Symbol(:x, i), n), want=(:result,), name=Symbol(:tuple_of_, n)) :
             kind === :number ? ReactiveKernels.KernelCallee(_number_like;
                     have=(:like, :x), want=(:result,), name=:number_like) :
@@ -262,12 +274,6 @@ end
 # The callee that reads field `i`. Past the eighth it is made for the procedure.
 _procedure_part!(b::_ProcedureBuilder, i::Int) = i <= length(_TUPLE_PARTS) ? _own_callee(:part, i) :
     get!(() -> ReactiveKernels.KernelCallee(_tuple_part(i).spec; have=(:x,), want=(:result,)), b.parts, i)
-function _procedure_tuple!(b::_ProcedureBuilder, n::Int)
-    haskey(_TUPLE_OF, n) || throw(ArgumentError(
-        "$(b.entry) keeps at most $(maximum(keys(_TUPLE_OF))) results of a kernel under one name that is " *
-        "read as a whole, not $n; read the results through their fields, or give each its own name"))
-    _own_callee(:tuple, n)
-end
 
 # The kernel a call runs: a black box with a binding is the kernel bound.
 Base.@nospecializeinfer function _procedure_bound(b::_ProcedureBuilder, @nospecialize(kernel))
@@ -397,7 +403,7 @@ Base.@nospecializeinfer function _procedure_call!(out, b::_ProcedureBuilder,
             # Several results under one name that is read as a whole: a tuple.
             fields = Symbol[_procedure_fresh!(b, Symbol(only(assigned), :_, i)) for i in 1:results]
             push!(out, Procedures.Call(fields, callee, read))
-            push!(out, Procedures.Call(assigned, _procedure_tuple!(b, results), fields))
+            push!(out, Procedures.Call(assigned, _own_callee(:tuple, results), fields))
         else
             push!(out, Procedures.Call(fields, callee, read))
         end
@@ -554,7 +560,9 @@ _procedure_step!(out, b::_ProcedureBuilder, node::ResolvedWhile) = push!(out,
 #     an integer of the comparison as it was written, and, where the size is
 #     that of an array the method computes, the sizes its example gave the
 #     arrays of the entries (`_EntryShape`). No size of `prototypes` goes into
-#     the procedure: they supply types here as everywhere.
+#     the procedure: they supply types here as everywhere;
+#   - a number that has a range (`_EntryRange`): two comparisons, and a failed
+#     one is an `ArgumentError`.
 # A condition names an entry, and the conditions are those of everything the
 # method was built from. A program that does not take that entry as an input
 # cannot test it and is refused (`_entry_index`), also where this method reads
@@ -604,7 +612,8 @@ end
 function _procedure_check!(out, b::_ProcedureBuilder, c, op::Symbol, left::Symbol, right::Symbol)
     holds = _procedure_fresh!(b, :holds_at_entry)
     push!(out, Procedures.Call(holds, _own_callee(:compared, op), Symbol[left, right]))
-    push!(out, Procedures.Check(holds, Procedures.ErrorSite(:dimension, _entry_message(c))))
+    kind = _entry_error(c) === DimensionMismatch ? :dimension : :argument
+    push!(out, Procedures.Check(holds, Procedures.ErrorSite(kind, _entry_message(c))))
 end
 
 function _procedure_condition!(out, b::_ProcedureBuilder, program::ResolvedMethod, c::_EntryComparison)
@@ -620,6 +629,14 @@ function _procedure_condition!(out, b::_ProcedureBuilder, program::ResolvedMetho
     for (axis, n) in enumerate(c.size)
         _procedure_check!(out, b, c, :(==), _procedure_axis!(out, b, array, T, axis),
             _procedure_size!(out, b, program, c, n))
+    end
+    out
+end
+# A number in its range: one comparison with each end.
+function _procedure_condition!(out, b::_ProcedureBuilder, program::ResolvedMethod, c::_EntryRange)
+    number, _ = _procedure_entry_value!(out, b, program, c, c.value, T -> T <: Integer)
+    for (op, bound) in (:(>=) => first(c.range), :(<=) => last(c.range))
+        _procedure_check!(out, b, c, op, number, _procedure_size!(out, b, program, c, bound))
     end
     out
 end
@@ -651,16 +668,18 @@ function _resolved_procedure(entry::Symbol, program::ResolvedMethod, prototypes:
         bindings::NamedTuple, outputs, output_names, name::Symbol, hints::Bool, open::Bool)
     outputs, output_names = _resolved_selection(entry, program, outputs, output_names)
     # One procedure goes to every printer of ReactiveKernels, JAX among them,
-    # and the method form of the pinned ReactiveKernels has no word for a
-    # guard, so the statements under an `only_saves_work` run always here.
+    # and this package does not hand the mark of a guard on to the method
+    # form yet, so the statements under an `only_saves_work` run always here.
     # One kind of guard stays a branch that the form tests as an ordinary
     # `If`: one around a call that no target sees into, as a rule the model
-    # (the docstring of `only_saves_work`, `_stays_tested`).
-    # ReactiveKernels has written that word (`if only_saves_work(c) ... end`
-    # in a kernel's text: its JAX printer runs the first arm, every other
-    # printer tests). When the floor of ReactiveKernels has it, drop this
-    # line and make a guarded `ResolvedIf` that form in `_procedure_steps`;
-    # C, C++ and WebAssembly then test the guard.
+    # (the docstring of `check_only_saves_work`, `_stays_tested`).
+    # ReactiveKernels' method form has a word for a guard,
+    # `If(condition, yes, no; mark = :only_saves_work)` (its changelog,
+    # 0.2.281): its JAX printer runs the first arm, every other printer
+    # tests. The floor of ReactiveKernels is above that since 0.1.97. What is
+    # left: drop this line and make a guarded `ResolvedIf` that form in
+    # `_procedure_steps`; C, C++ and WebAssembly then test the guard. That
+    # changes emitted code, so it is a change of its own.
     program = _run_guarded(program)
     graph = _resolved_storage_graph(program)
     # Two merges of two with the first result stated. A merge of three leaves
@@ -670,7 +689,9 @@ function _resolved_procedure(entry::Symbol, program::ResolvedMethod, prototypes:
     prototypes = merge(implicit, prototypes)
     named = Symbol[q.name for q in graph.quantities]
     append!(named, _julia_names(output_names))
-    names, taken = _procedure_names(unique!(named))
+    # The one result of a kernel is `result`, so no port of it is. A field of that result can have the name.
+    reserved = entry === :resolved_kernel && :result in program.inputs ? (:result,) : ()
+    names, taken = _procedure_names(unique!(named); reserved)
     b = _ProcedureBuilder(entry, graph, prototypes, bindings, open, hints, names, taken,
         Dict{Any,Procedures.Callee}(), Dict{Any,Procedures.Callee}(), Dict{Symbol,Procedures.External}(),
         Dict{Int,Procedures.Callee}(), Dict{Symbol,Vector{Symbol}}(), Dict{Symbol,Type}())
@@ -683,7 +704,8 @@ function _resolved_procedure(entry::Symbol, program::ResolvedMethod, prototypes:
     head = _procedure_conditions(b, program)
     body = prepend!(_procedure_steps(b, program.body), head)
     procedure = Procedures.Procedure(name; inputs, outputs=_procedure_name(b, outputs),
-        output_names=_procedure_name(b, output_names), body, types=_procedure_types!(b, program, body))
+        output_names=Symbol[n in reserved ? n : names[n] for n in _julia_names(output_names)], body,
+        types=_procedure_types!(b, program, body))
     (; procedure, names)
 end
 
@@ -724,10 +746,11 @@ call assigns them, a field read is an assignment, and the joint name itself is
 no name of the procedure. Where the method reads the joint as one value
 (another kernel takes it, it is copied, it is an output), or a field is read
 into an array that is then updated by slices, a kernel of this package builds
-the tuple and its fields are read by kernels, for at most eight results. So is
-one result that a call takes apart. As C++, ReactiveKernels prints a method
-with such a tuple only with `runtime = :portable`, which [`cpp_source`](@ref)
-of this package passes: its default runtime refuses a tuple that holds arrays.
+the tuple, for more than eight results as for fewer, and its fields are read
+by kernels. So is one result that a call takes apart. As C++, ReactiveKernels
+prints a method with such a tuple only with `runtime = :portable`, which
+[`cpp_source`](@ref) of this package passes: its default runtime refuses a
+tuple that holds arrays.
 
 `prototypes` supplies types, never numerical constants or array sizes: of
 every input, of a runtime-cache slot that names no value of its layout, of a

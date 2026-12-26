@@ -26,8 +26,16 @@ decrement = PureKernel(name_decrement; have=(:x,), want=:y)
                 jax=JAXBinding(module_name, function_name))
             graph = MethodGraph(Quantity.([:x, :y]))
             method = MethodSpec(graph, Transition(:y, callback, (:x,)))
-            write(joinpath(dir, "$name.py"), jax_source(method))
+            source = jax_source(method)
+            # The module says which names its `bind` takes, and `bind` asks before it builds anything.
+            @test occursin("\nBINDINGS = (\"negate\",)\n", source)
+            @test occursin("def bind(**bindings):\n    _check_bindings(bindings)\n", source)
+            write(joinpath(dir, "$name.py"), source)
         end
+        # A module that calls no black box takes no name.
+        closed = jax_source(MethodSpec(MethodGraph(Quantity.([:x, :y])), Transition(:y, increment, (:x,))))
+        @test occursin("\nBINDINGS = ()\n", closed)
+        write(joinpath(dir, "closed.py"), closed)
         write(joinpath(dir, "exports.py"), jax_kernels((;
             _kernel_2=increment, ordinary=decrement, _build_kernel_3=increment,
             match=decrement, case=increment, type=decrement)))

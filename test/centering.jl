@@ -224,7 +224,8 @@ end
 # raw correlation, 2 an ordinary cell, 3 to 7 the states.
 @testset "the chain's score of scales fills its rows natively and in JAX alike" begin
     # These seven are fields of the level that `_cdar_arrays` (`src/cdar.jl`) builds from
-    # BayesianRegressionModels' frame. If one is renamed there, the kernel misses it here and this set fails.
+    # BayesianRegressionModels' frame, under the names the score's text reads. This set fails when a
+    # field is renamed there and in the score's text; a rename in `_cdar_arrays` alone leaves it passing.
     level = (; path=[1, 1, 1, 1, 1], group=[1, 1, 1, 2, 2], effect=[3, 4, 5, 6, 7], first_state=[1, 4],
         rho=[1], rlo=[-1.0], rhi=[1.0])
     n, p = 5, 1

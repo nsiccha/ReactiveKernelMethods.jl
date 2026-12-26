@@ -29,36 +29,19 @@ This is bounded numerical acceptance, not sampling or throughput evidence.
 
 ## The acceptance boundary as recorded
 
-The record below is of the RK source `4ce512e3` (0.1.490), which this project
-declared then. The project pins a later ReactiveKernels now.
+At the ReactiveKernels source `02510074` (0.2.267), which this environment
+declared up to RKM 0.1.96, with Julia 1.10.12 and JAX 0.12.2 on CPU, the
+native suite passed in both precisions: 2015 of 2015 tests in Float32 and
+2015 of 2015 in Float64. The environment declares `3c80b3ac` (0.2.349) since
+RKM 0.1.97; neither the suite nor `jax_check.py` has run at that source. Inverse round-trip checks
+use a per-coordinate bound for the cancellation introduced by subtracting a
+location after a small forward scale.
 
-At that source the native suite passed in both precisions. JAX scalar checks
-passed in both precisions; Float64 centering and the six Float64 injected
-transitions passed. Inverse round-trip checks use a per-coordinate bound for
-the cancellation introduced by subtracting a location after a small forward
-scale.
+`jax_check.py` passed at that source in three calls: `--precision Float32
+--parts centering` (65 emitted comparisons), `--precision Float32 --parts nuts`
+(149) and `--precision Float64 --parts centering nuts` (203). The scalar checks
+run in every call. Together the three cover what the command above runs in one
+call; the one call itself was not run.
 
-The full JAX command failed in Float32 centering: the emitted
-`sqrt(convert(eltype(x), 2pi))` domain guard applied NumPy to a tracer.
-Float32 NUTS independently failed on an emitted NumPy cast of `-Inf` in the
-energy-error kernel. Both failures also reproduced with the unchanged canonical
-RKM `9cc657d0` at the same RK pin. While either stands, Float32 JAX integration
-is not accepted; the scalar passes do not establish that acceptance. The full
-command does not hide a failure. The groups that passed run on their own with:
-
-```sh
-python3 test/logexp/jax_check.py /path/to/output --parts scalar
-python3 test/logexp/jax_check.py /path/to/output --precision Float64
-```
-
-What is known of the two failures now:
-
-- The expression of the first is not in the package any more. It stood in the
-  package's own HSGP spectrum, which went when an HSGP cell's scale became
-  BayesianRegressionModels' function, and this check's HSGP cell went with it.
-  The failure cannot recur in that form. Whether the Float32 centering part
-  passes is open until it has run on a source without that expression.
-- The expression of the second is unchanged in the package:
-  `oftype(delta, -Inf)` in `_nuts_error` (`src/nuts_kernels.jl`). Its record is
-  of ReactiveKernels 0.1.490; a run at the version pinned now would say whether
-  it still stands.
+The two Float32 failures that this section recorded at ReactiveKernels
+0.1.490, one in centering and one in NUTS, did not occur at this source.

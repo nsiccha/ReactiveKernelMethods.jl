@@ -97,9 +97,8 @@ end
 
     @testset "the form" begin
         @test only_saves_work(true) && !only_saves_work(false)      # in ordinary Julia it is its argument
-        # One binding of the name, whichever package defines it.
-        @test isdefined(ReactiveKernels, :only_saves_work) ? only_saves_work === ReactiveKernels.only_saves_work :
-            parentmodule(only_saves_work) === ReactiveKernelMethods
+        # One binding of the name: ReactiveKernels', which this package exports too.
+        @test only_saves_work === ReactiveKernels.only_saves_work
         refused(x) = try
             R._check_guards(x)
             ""
@@ -249,8 +248,10 @@ end
         @test called(() -> @test run_resolved(R._run_guarded(s.program; every=true), entry(s)...) == (4.0, 0.5)) == 3
         @test check_only_saves_work(s.program, entry(s)...).differ == Symbol[]
         @test check_only_saves_work(s.program, entry(s)...).skipped == 3
-        @test all(l -> occursin("every target tests it", l),
-            [l for l in split(program_text(s.program), '\n') if occursin("only_saves_work:", l)])
+        # The text has one marked line for each guard, and each says that.
+        marked = [l for l in split(program_text(s.program), '\n') if occursin("only_saves_work:", l)]
+        @test length(marked) == R._count_guards(s.program)
+        @test all(l -> occursin("every target tests it", l), marked)
         # Where `n` is positive the model is called at every pass, on every target.
         t = moved(:guarded!, 2)
         @test called(() -> @test values(run!(t)) == (16.0, 6.5)) == 3

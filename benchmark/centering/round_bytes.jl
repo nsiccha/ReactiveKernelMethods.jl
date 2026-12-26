@@ -2,10 +2,13 @@
 # window: without a centring frame, with a frame of one two-cell block scored
 # as two blocks of one, and with the block's own leaf score. The README states
 # the numbers under "With adaptive centring". Run in an environment that has
-# the package:
+# the package, DifferentiationInterface and Enzyme (a warm-up that adapts its
+# centring names the backend that differentiates its frame's maps):
 #   julia --startup-file=no --project=<environment> benchmark/centering/round_bytes.jl
 using ReactiveKernelMethods
 import ReactiveKernelMethods as RKM
+import DifferentiationInterface as DI
+import Enzyme
 
 # Two correlated effects of one group: scales 2 and 3, coupling C[2,1] = 0.5.
 const SCALES, COUPLING = [2.0, 3.0], 0.5
@@ -57,11 +60,15 @@ function measure(label, target!::F, prototype; rounds=6, frame...) where {F}
     workspace = prepare_julia(program, prototypes; gradient=:value_and_gradient)
     buffers = map(n -> prototypes[n] isa AbstractArray ? similar(prototypes[n]) : nothing, program.outputs)
     bytes, differing = Int[], 0
+    # The bytes of this file, and of the README's table from it, are of a round with the target
+    # compiled into it, which `transition!` made of a target handed over as itself up to 0.1.95.
+    # After 0.1.95 it binds such a target, and this form takes `specialize_julia_oracle`.
+    plain! = specialize_julia_oracle(target!)
     for _ in 1:rounds
         read!(state, :window_index) == 0 || error("the measured rounds are those of the first window")
         inputs = values()
-        push!(bytes, warm_bytes(workspace, buffers, target!, inputs))
-        out = transition!(workspace, buffers, target!; inputs)
+        push!(bytes, warm_bytes(workspace, buffers, plain!, inputs))
+        out = transition!(workspace, buffers, plain!; inputs)
         run!(state, method.method)
         differing += count(((n, v),) -> !isequal(v, read!(state, n)), zip(program.outputs, out))
         isempty(frame) || read!(state, :transport_pending) && RKM._between!(state, method)
@@ -79,6 +86,6 @@ framed = warmuphmc_prototype(Float64, 2; n_cells=2, control=[0.3, 0.8], centerin
     indices=frame.indices, settings...)
 measure("no frame", plain_target!, warmuphmc_prototype(Float64, 2; settings...))
 alone = measure("frame, every cell scored as a block of one", block_target!, framed;
-    centering=merge(frame, (; score=nothing)))
-block = measure("frame, the block's score", block_target!, framed; centering=frame)
+    centering=merge(frame, (; score=nothing)), ad_backend=DI.AutoEnzyme())
+block = measure("frame, the block's score", block_target!, framed; centering=frame, ad_backend=DI.AutoEnzyme())
 println("the block's score adds ", block .- alone, " bytes per round")

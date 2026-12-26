@@ -13,10 +13,10 @@ ReactiveKernels has the same helper.
 _field(::Type{T}, x) where {T} = x isa T ? x : Base.inferencebarrier(convert)(T, x)::T
 
 # The builder is ordinary Julia code that handles values and kernels of as many
-# types as the method has kernels. Compiled once per type, it took a hundred
-# times its own work in a fresh process (snag prepare-julia-re-708d9545), so a
+# types as the method has kernels. Julia would compile it once per type, so a
 # builder function takes such a value as `@nospecialize` and never lets its type
-# into another signature: no closure captures it, no tuple or dictionary key
+# into another signature (`test/builder_specializations.jl`): no closure
+# captures it, no tuple or dictionary key
 # holds it (`_JuliaKey`), and `getfield` reads it. Names are walked as vectors
 # (`_julia_names`), because a tuple's type holds its length. The equations
 # `@kernel` emits hold their kernels as constants, so the functions they call
@@ -76,7 +76,23 @@ end
 
 Declare one positional interface with one implementation for each target.
 Bindings own their algorithms; the method layer only calls the interface.
-Inputs and published outputs must not be mutated by a binding.
+Inputs and published outputs must not be mutated by a binding. The arrays of
+its own result are another matter: a native binding may fill and return the
+same arrays at every call, since a method keeps its own copy of them. That
+holds for a result that is an array, for the arrays in a tuple or a named
+tuple, and for the factors of a `Cholesky`. An array inside another struct or
+inside an array is kept as the binding returned it, so such a result must be
+new at every call.
+The copy is of what the binding returns to the method. A value that a caller
+gives is held as it is given: `MethodState(graph; x=value)`, `assign!`,
+`run_resolved(program, inputs...)` and an input of a transition made by
+`compile_state_transition` take an array as it is, and no copy of it. The
+prototypes of a NUTS method, as `reactive_nuts_prototypes`,
+`nuts_segment_prototypes` and `nuts_step_size_search_prototypes` make them,
+hand a known `gradient` on in the same way. So an array that such a binding
+returned to the caller is given to them as a copy. The built-in steps make
+that copy of a known `gradient` themselves: `run!` of a step that was built
+with `cached`, and `reactive_nuts_state`.
 Omit `jax` when the Python consumer supplies that callback with
 `module.bind(name=callable)`. Its implementation is required when reached.
 """
@@ -87,6 +103,21 @@ struct BlackBoxKernel{N,D}
 end
 BlackBoxKernel(name; native::NativeBinding, jax::Union{JAXBinding,Nothing}=nothing) =
     BlackBoxKernel(Symbol(name), native, jax)
+
+# That a binding writes none of its inputs is asked of its author, and nothing
+# checks it. So the Julia driver hands a kernel the caller's own array under
+# another name only where this package answers for the kernel
+# (`_julia_vouched`, julia.jl): where its specification, or the function of a
+# black box, is on this list. The list is filled in one place, where the last
+# of its entries is defined (nuts_segment.jl), which says what an entry
+# promises and which test holds each entry to it.
+const _READS_ONLY = Any[]
+Base.@nospecializeinfer function _reads_only(@nospecialize(x))
+    for entry in _READS_ONLY
+        entry === x && return true
+    end
+    false
+end
 
 target_binding(k::BlackBoxKernel, ::Val{:native}) = k.native
 target_binding(k::BlackBoxKernel, ::Val{:jax}) = k.jax
@@ -99,7 +130,14 @@ invoke_kernel(k::BlackBoxKernel, args...) = k.native.callable(args...)
 # depends on takes the slot of the original, so copies stay the same kernel.
 mutable struct _CalleeSlot
     @atomic callee::Any
-    _CalleeSlot() = new(nothing)
+    # Whether the kernel hands back what a function of `bindings` returns, as
+    # the kernel of a filled call does (`_kernel_filled_call`,
+    # kernel_methods.jl). Such a function may fill and return the same array at
+    # every call, so an interpreter keeps its own copy of the kernel's arrays,
+    # as of a black box's (`_kept`, state.jl). The slot goes with the kernel's
+    # copies, and so does this.
+    const filled::Bool
+    _CalleeSlot(filled::Bool=false) = new(nothing, filled)
 end
 
 """An RK specification prepared once for a method quantity."""
@@ -123,6 +161,9 @@ struct PureKernel{S, P}
         new{typeof(spec),typeof(prepared)}(spec, prepared, have, want, types, callee)
 end
 PureKernel(@nospecialize(spec); have, want, types=nothing) = _pure_kernel(spec, Tuple(have), want, types)
+# The kernel `k` as one that hands back what a function of `bindings` returns (`_CalleeSlot`).
+_filled_kernel(k::PureKernel) = PureKernel(getfield(k, :spec), getfield(k, :prepared), getfield(k, :have),
+    getfield(k, :want), getfield(k, :types), _CalleeSlot(true))
 Base.@nospecializeinfer function _pure_kernel(@nospecialize(spec), @nospecialize(have::Tuple), @nospecialize(want), @nospecialize(types))
     spec isa _KernelState && _state_as_kernel(spec, "`PureKernel` takes a kernel of ReactiveKernels")
     # `prepare(spec; have, want)` of a flat boundary, whose plan has one type
@@ -212,7 +253,9 @@ end
 # whole selected cut. An unrelated call or a compound RK recipe uses RK.
 function _factor_operation(kernel, types)
     types isa Union{NamedTuple,Tuple} || return nothing
-    recipes = kernel.spec.graph.recipes
+    spec = kernel.spec
+    # A kernel's graph is read as a field; a specification of another kind is read as before (`_const_bool_recipe`).
+    recipes = (spec isa ReactiveKernels.KernelSpec ? getfield(spec, :graph) : spec.graph).recipes
     length(recipes) == 1 || return nothing
     recipe = only(recipes)
     kernel.have == map(v -> v.name, recipe.inputs) || return nothing

@@ -5,6 +5,7 @@ module ResolvedProcedureTests
 # `run_resolved`. The form's own interpreter and the kernel ReactiveKernels
 # builds from the form must give its results.
 using Test
+using Libdl
 using ReactiveKernelMethods
 using ReactiveKernelMethods: @kernel, PureKernel, BlackBoxKernel, NativeBinding, MappedKernel, MethodGraph,
     Quantity, resolved_procedure, resolved_kernel, run_resolved
@@ -41,6 +42,12 @@ end
 @kernel form_ends(q, stiffness) = begin
     result = (stiffness * q * q / 2, -stiffness * q)
 end
+# Two results, and one that is a tuple of the two.
+@kernel form_low_and_high(x) = begin
+    low = x / 2
+    high = x + low
+    ends = (low, high)
+end
 # A kernel that declares the types of its inputs, with a value `w` of its own.
 @kernel form_moved(x::Vector{Float64}, h::Float64) = begin
     w = x .+ h
@@ -58,6 +65,43 @@ end
     a7 = x + 7
     a8 = x + 8
     a9 = x + 9
+end
+# Twenty-four results: three times as many as the package has a tuple kernel of its own for.
+@eval @kernel form_many(x) = begin
+    $((:($(Symbol(:b, i)) = x + $i) for i in 1:24)...)
+end
+# Kernels that take several results as one value and read two of them, as a
+# statement `y = r[1] + r[2]` of a method text does.
+@kernel form_two_of(r) = begin
+    result = r[1] + r[2]
+end
+@kernel form_ends_of(r) = begin
+    result = r[1] + r[24]
+end
+# A state, and two updates that keep the results of a function of `bindings`
+# under one name and read them by position.
+@kernel form_place(x) = begin
+    twice = 2.0 * x
+end
+@kernel form_reads!(s) = begin
+    r = results(s.x)
+    y = r[1] + r[2]
+    return y
+end
+@kernel form_names!(s) = begin
+    a1, a2, a3, a4, a5, a6, a7, a8, a9 = results(s.x)
+    y = a1 + a9
+    return y
+end
+@kernel form_reads_either!(s, direct) = begin
+    if direct
+        r = results(s.x)
+    else
+        r = results(s.twice)
+    end
+    y = r[2]
+    z = r[1]
+    return y, z
 end
 @kernel form_entry(row, i) = begin
     result = row[i]
@@ -86,6 +130,10 @@ function agrees(program, proto, args...)
         isequal(by_kernel(program, proto, args...), expected)
 end
 
+# The form of a transition on the values given by name, in the order of its inputs.
+by_form_of(transition, given) = (lowered = resolved_procedure(transition);
+    by_form(lowered, map(n -> getproperty(given, n), lowered.procedure.inputs)...))
+
 # Whether a block says where storage is reused. `cut_at` and `batched` take
 # only a procedure that does not.
 states_storage(block) = any(block) do s
@@ -100,6 +148,25 @@ function compiles(source::AbstractString)
     mktempdir() do dir
         write(joinpath(dir, "unit.cpp"), source)
         success(run(ignorestatus(`$cxx -std=c++17 -O1 -fno-exceptions -c $dir/unit.cpp -o $dir/unit.o`)))
+    end
+end
+
+# What a printed source gives for one number, for a method of one number in
+# and one number out: its status and its result.
+function by_cpp(source::AbstractString, name::Symbol, x::Float64)
+    cxx = something(Sys.which("clang++-21"), Sys.which("c++"))
+    mktempdir() do dir
+        library = joinpath(dir, "unit." * Libdl.dlext)
+        write(joinpath(dir, "unit.cpp"), source)
+        run(`$cxx -std=c++17 -shared -fPIC -O1 $dir/unit.cpp -o $library`)
+        handle = Libdl.dlopen(library)
+        try
+            out = Ref(NaN)
+            status = ccall(Libdl.dlsym(handle, name), Cint, (Cdouble, Ref{Cdouble}), x, out)
+            (Int(status), out[])
+        finally
+            Libdl.dlclose(handle)
+        end
     end
 end
 
@@ -226,11 +293,27 @@ end
     # A public name given for an output is kept.
     named = resolved_procedure(p, proto; output_names=(:carried, :total))
     @test named.procedure.output_names == [:carried, :total]
-    # The names ReactiveKernels gives the kernel and its result stay refused as inputs.
-    reserved = RKM.ResolvedMethod(graph(:result, :delta), (:result, :delta), (:result,),
+    # ReactiveKernels calls the result of the kernel `result`. An input of that name is the port `v_result`, a field
+    # of the result keeps the name, and the procedure has no other name for either.
+    reserved = RKM.ResolvedMethod(graph(:result, :delta), (:result, :delta), (:result, :delta),
         seq(call((:result,), ADD, (:result, :delta))))
-    @test_throws ArgumentError resolved_kernel(reserved, example(result=0.0, delta=0.0))
-    @test by_form(resolved_procedure(reserved, example(result=0.0, delta=0.0)), 1.0, 2.0) == (3.0,)
+    given = example(result=0.0, delta=0.0)
+    @test by_form(resolved_procedure(reserved, given), 1.0, 2.0) == (3.0, 2.0)
+    @test resolved_procedure(reserved, given).names[:result] === :result
+    spec = resolved_kernel(reserved, given)
+    @test Tuple(spec.have_names) == (:v_result, :delta)
+    @test prepare(spec; want=:result)(1.0, 2.0) === (; result=3.0, delta=2.0)
+    @test prepare(resolved_kernel(reserved, given; outputs=(:result,)); want=:result)(1.0, 2.0) === 3.0
+    # An input with that spelling keeps it, and the other is numbered.
+    both = RKM.ResolvedMethod(graph(:result, :v_result, :total), (:result, :v_result), (:total,),
+        seq(call((:total,), ADD, (:result, :v_result))))
+    spec = resolved_kernel(both, example(result=0.0, v_result=0.0))
+    @test Tuple(spec.have_names) == (:v_result_2, :v_result)
+    @test prepare(spec; want=:result)(1.0, 2.0) === 3.0
+    # The name that ReactiveKernels gives the kernel stays refused as an input.
+    named = RKM.ResolvedMethod(graph(:method_kernel, :delta), (:method_kernel, :delta), (:method_kernel,),
+        seq(call((:method_kernel,), ADD, (:method_kernel, :delta))))
+    @test_throws "collides with a generated name" resolved_kernel(named, example(method_kernel=0.0, delta=0.0))
 end
 
 @testset "several results under one name, and one result taken apart" begin
@@ -310,8 +393,7 @@ end
     @test run_resolved(filled, [1.0, 2.0], 2) == ([0.0 1.0; 0.0 2.0], 2)
     @test agrees(filled, columns, [1.0, 2.0], 2)
     # Nine results under one name: read through their fields they are nine
-    # names, the ninth as the others. Kept as one value they would be a tuple,
-    # which is built for at most eight.
+    # names, the ninth as the others.
     nine = pure(form_nine, (:x,); want=(:a1, :a2, :a3, :a4, :a5, :a6, :a7, :a8, :a9))
     wide = graph(:x, :joint, :first, :eighth)
     through = RKM.ResolvedMethod(wide, (:x,), (:first, :eighth),
@@ -324,9 +406,91 @@ end
     ninth = resolved_procedure(past, example(x=0.0))
     @test map(typeof, ninth.procedure.body) == [Procedures.Call, Procedures.Assign]
     @test by_form(ninth, 1.0) == (10.0,)
+    # Kept as one value they are a tuple, whatever their number. The package
+    # has a kernel that builds the tuple of two to eight values, and one for
+    # more values is made where a method needs it.
     whole = RKM.ResolvedMethod(wide, (:x,), (:joint,), seq(call((:joint,), nine, (:x,))))
-    @test_throws "keeps at most 8 results of a kernel under one name that is read as a whole, not 9" resolved_procedure(
-        whole, example(x=0.0))
+    as_tuple = resolved_procedure(whole, example(x=0.0)).procedure
+    @test any(c -> Procedures.callee_name(c) === :tuple_of_9, Procedures.callees(as_tuple))
+    @test Procedures.type_of(as_tuple, :joint) === NTuple{9,Float64}
+    @test run_resolved(whole, 1.0) == (ntuple(i -> 1.0 + i, 9),)
+    @test agrees(whole, example(x=0.0), 1.0)
+    # A statement of a method text that reads `r[1] + r[2]` is one kernel that
+    # takes the nine results as one value. The tuple is built for it, and the
+    # C++ of the method gives the same number.
+    summed = RKM.ResolvedMethod(graph(:x, :joint, :sum), (:x,), (:sum,),
+        seq(call((:joint,), nine, (:x,)), call((:sum,), pure(form_two_of, (:r,)), (:joint,))))
+    @test run_resolved(summed, 1.0) == (5.0,)
+    @test agrees(summed, example(x=0.0), 1.0)
+    @test by_cpp(ReactiveKernelMethods.cpp_source(summed, example(x=0.0); name=:nine_under_one_name),
+        :nine_under_one_name, 1.0) == (0, 5.0)
+    # Twenty-four results: kept as one value, and the first and the last read.
+    many = pure(form_many, (:x,); want=ntuple(i -> Symbol(:b, i), 24))
+    all_kept = RKM.ResolvedMethod(graph(:x, :joint), (:x,), (:joint,), seq(call((:joint,), many, (:x,))))
+    as_many = resolved_procedure(all_kept, example(x=0.0)).procedure
+    @test any(c -> Procedures.callee_name(c) === :tuple_of_24, Procedures.callees(as_many))
+    @test Procedures.type_of(as_many, :joint) === NTuple{24,Float64}
+    @test run_resolved(all_kept, 1.0) == (ntuple(i -> 1.0 + i, 24),)
+    @test agrees(all_kept, example(x=0.0), 1.0)
+    first_and_last = RKM.ResolvedMethod(graph(:x, :joint, :sum), (:x,), (:sum,),
+        seq(call((:joint,), many, (:x,)), call((:sum,), pure(form_ends_of, (:r,)), (:joint,))))
+    @test run_resolved(first_and_last, 1.0) == (27.0,)
+    @test agrees(first_and_last, example(x=0.0), 1.0)
+    @test by_cpp(ReactiveKernelMethods.cpp_source(first_and_last, example(x=0.0); name=:many_under_one_name),
+        :many_under_one_name, 1.0) == (0, 27.0)
+end
+
+# Up to 0.1.96, by reading, the first four were called malformed, although the interpreter runs them.
+@testset "the checker on a call with another number of results than quantities" begin
+    function found(want, places)
+        program = RKM.ResolvedMethod(graph(:x, :one, :two, :three), (:x,), places,
+            seq(call(places, pure(form_low_and_high, (:x,); want), (:x,))))
+        problems = RKM._program_problems(program)
+        @test problems == RKM._program_problems(program; all_facts=true)
+        Symbol[p.rule for p in problems]
+    end
+    # Several quantities take the parts of one result, and one quantity has several results as a tuple.
+    @test isempty(found(:ends, (:one, :two)))
+    @test isempty(found((:ends,), (:one, :two)))
+    @test isempty(found((:low, :high), (:one,)))
+    @test isempty(found((:low, :high, :ends), (:one,)))
+    @test isempty(found((:low, :high), (:one, :two)))
+    # Two results have no parts for three quantities.
+    @test :malformed in found((:low, :high), (:one, :two, :three))
+    # Results under names are one named tuple: one quantity takes it, and two do not.
+    @test isempty(found((; low=:low, high=:high), (:one,)))
+    @test :malformed in found((; low=:low, high=:high), (:one, :two))
+end
+
+@testset "an update reads more than eight results of a function by position" begin
+    # The text keeps the nine results under the name `r`. `y = r[1] + r[2]` is
+    # one kernel that takes `r` as one value, so the form builds the tuple of
+    # nine, and the C++ of the method gives the same number.
+    bindings = (; results=pure(form_nine, (:x,); want=(:a1, :a2, :a3, :a4, :a5, :a6, :a7, :a8, :a9)))
+    nine = ntuple(_ -> 0.0, 9)
+    s = compile_state_transition(form_place, form_reads!, (; x=1.0); bindings, outputs=(:y,),
+        hints=(; r=nine, y=0.0))
+    @test transition!(prepare_julia(s); x=1.0).y == 5.0
+    @test any(c -> Procedures.callee_name(c) === :tuple_of_9, Procedures.callees(resolved_procedure(s).procedure))
+    @test by_form_of(s, (; x=1.0)) == (5.0,)
+    @test by_cpp(cpp_source(s), :transition, 1.0) == (0, 5.0)
+    # The same with the name assigned in both arms of a branch. Its C++ has
+    # two results; it is compiled and not run.
+    s = compile_state_transition(form_place, form_reads_either!, (; x=1.0, direct=true); bindings,
+        outputs=(:y, :z), hints=(; r=nine, y=0.0, z=0.0))
+    done = transition!(prepare_julia(s); x=1.0, direct=true)
+    @test (done.y, done.z) == (3.0, 2.0)
+    @test any(c -> Procedures.callee_name(c) === :tuple_of_9, Procedures.callees(resolved_procedure(s).procedure))
+    @test by_form_of(s, (; x=1.0, direct=true)) == (3.0, 2.0)
+    @test compiles(cpp_source(s))
+    # Each result under a name of its own is one call with nine results: the
+    # form builds no tuple for it.
+    s = compile_state_transition(form_place, form_names!, (; x=1.0); bindings, outputs=(:y,), hints=(; y=0.0))
+    @test transition!(prepare_julia(s); x=1.0).y == 12.0
+    @test !any(c -> startswith(String(Procedures.callee_name(c)), "tuple_of"),
+        Procedures.callees(resolved_procedure(s).procedure))
+    @test by_form_of(s, (; x=1.0)) == (12.0,)
+    @test by_cpp(cpp_source(s), :transition, 1.0) == (0, 12.0)
 end
 
 @testset "a kernel's own value does not replace a value of the method with its name" begin

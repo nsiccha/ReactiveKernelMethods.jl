@@ -1,9 +1,16 @@
 module ReactiveKernelMethods
 
+import DifferentiationInterface
 import LinearAlgebra
 import LogExpFunctions
 import ReactiveKernels
+# ReactiveKernels' C++ back end is a package of its own since ReactiveKernels
+# 0.2.346: `cpp_source`, `cpp_header`, `cpp_entry` and `cpp_wasm_bindings` of a
+# kernel stop with an error until it is loaded. It is loaded here, so that the
+# C++ of a method needs no `using` of the caller's.
+import ReactiveKernelsCpp
 import MutatingFunctions
+import TOML
 import Treebars
 import RuntimeGeneratedFunctions
 RuntimeGeneratedFunctions.init(@__MODULE__)
@@ -21,12 +28,13 @@ export Materialize, Assign, Transition, Sequence, Repeat, While, Choose, MethodS
        QuorumMethod, QuorumState, quorum_state, advance!, advance_streaming!, CENTERING_PHASES, CENTERING_STATUSES,
        CHAIN_SCORE_DEFAULTS, CHAIN_VERDICT_DEFAULTS
 export centering_kernels, brm_centering_kernels
+export export_brm_method
 export fixed_dense_method, fixed_dense_prototype, fixed_dense_state
 export run_reader
 export SamplerTransition, metropolis_hastings, hamiltonian_monte_carlo, riemannian_hmc
 export random_stream, draws_from
 export SYMMETRIC_SPLITTINGS, mclmc_method, mclmc_tuning_method
-export prepare_julia, transition!, julia_expr, bind_julia_oracle
+export prepare_julia, transition!, julia_expr, bind_julia_oracle, specialize_julia_oracle
 export compile_state_transition
 export replica_exchange_pair, write_replica_exchange
 export resolve_method, run_resolved, resolved_inputs, resolved_kernel_sites
@@ -41,7 +49,8 @@ export nuts_advance_kernel, nuts_advance_state, nuts_advance_method, nuts_advanc
 export nuts_variates_kernel
 export nuts_segment_method, nuts_segment_inputs, nuts_segment_outputs, nuts_segment_prototypes,
        nuts_segment_cpp_source, nuts_segment_cpp_header, dual_averaging_rule, dual_averaging_state,
-    dual_averaging_settings, dual_averaging_start, nuts_step_size_search_method,
+    dual_averaging_settings, dual_averaging_start, dual_averaging_restart, dual_averaging_update,
+    dual_averaging_update_used, nuts_step_size_search_method,
     nuts_step_size_search_inputs, nuts_step_size_search_locals, nuts_step_size_search_outputs,
     nuts_step_size_search_prototypes, nuts_step_size_search_cpp_source, nuts_step_size_search_cpp_header,
     nuts_variates, nuts_variates_cpp_source, nuts_variates_cpp_header,
@@ -76,11 +85,14 @@ include("kernel_extension_bodies.jl")
 include("source_layout.jl")
 include("authoring.jl")
 include("kernel_records.jl")
+include("stored_outside.jl")
 include("resolved_program.jl")
 # Before julia.jl, whose plans keep the value flows it computes.
 include("resolve_liveness.jl")
 # The Julia planner assigns storage from each name's lifetime.
 include("julia_banks.jl")
+# Before julia.jl, which gives it each finished driver.
+include("julia_lent.jl")
 include("julia.jl")
 include("forward_copies.jl")
 include("resolve_method.jl")
@@ -89,6 +101,7 @@ include("resolved_procedure.jl")
 include("resolved_kernel.jl")
 include("quorum.jl")
 include("jax.jl")
+include("jax_data.jl")
 include("resolved_jax.jl")
 include("mapped.jl")
 include("resolved_quorum.jl")
@@ -97,6 +110,7 @@ include("streaming.jl")
 include("reader.jl")
 include("adaptation.jl")
 include("window_adaptation.jl")
+include("warmup_target.jl")
 include("fixed.jl")
 include("nuts_random.jl")
 include("nuts_kernels.jl")
@@ -116,6 +130,7 @@ include("sampler_transition.jl")
 include("kernel_transition.jl")
 include("diagnostics_method.jl")
 include("random_draws.jl")
+include("acceptance.jl")
 include("metropolis.jl")
 include("hamiltonian.jl")
 include("splitting.jl")
@@ -131,13 +146,18 @@ include("program_steps.jl")
 include("program_text.jl")
 include("program_check.jl")
 
-function brm_centering_kernels end
+include("package_extensions.jl")
 
-# A `MethodError` of any function that is given a state says what a state is (kernel_methods.jl).
-# The hint is registered by a call that the compiler does not resolve. `register_error_hint` stores
+# A `MethodError` of any function that is given a state says what a state is (kernel_methods.jl),
+# and one of a function whose methods a package extension holds says which packages to load
+# (package_extensions.jl).
+# Each hint is registered by a call that the compiler does not resolve. `register_error_hint` stores
 # into a table of Base whose `setindex!` converts a value of unknown type, and a `convert` method of
 # another package takes every compiled caller of that out of this package's image.
-__init__() = Base.invokelatest(Base.Experimental.register_error_hint, _state_error_hint, MethodError)
+function __init__()
+    Base.invokelatest(Base.Experimental.register_error_hint, _state_error_hint, MethodError)
+    Base.invokelatest(Base.Experimental.register_error_hint, _package_extension_error_hint, MethodError)
+end
 
 include("precompile.jl")
 

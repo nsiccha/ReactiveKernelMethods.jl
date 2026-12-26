@@ -385,7 +385,16 @@ function _julia_math_fill!(p, dest, staged, let_bindings, @nospecialize(rhs))
     end)
 end
 
-function _julia_math(p,@nospecialize(f),inputs::Vector{Symbol},dest::Symbol)
+# `vouched`: whether the package answers for the kernel (`_julia_vouched`). The
+# arithmetic written out below needs no answer, whatever the kernel is, since
+# nothing in it writes an argument. A function of the kernel's text is called
+# on numbers, entry by entry. Of an array held under a name the text may also
+# read the `length`, and one entry at a place written in integers (`x[1]`):
+# both read. The operations on whole arrays are the driver's own (a matrix
+# product, a gather, a scatter), and each fills its destination, a bank of the
+# driver. A body that is one call of a named function hands that function the
+# arguments, so the call is prepared like any other (`_julia_own_code!`).
+function _julia_math(p,@nospecialize(f),inputs::Vector{Symbol},dest::Symbol,vouched::Bool)
     k = f isa ReactiveKernels._KernelSignatureCallable ? getfield(f, :target) : f
     k isa ReactiveKernels.NonAllocatingKernel || return nothing
     ast = getfield(k, :ast)::Expr
@@ -412,8 +421,10 @@ function _julia_math(p,@nospecialize(f),inputs::Vector{Symbol},dest::Symbol)
                 if Base.isidentifier(String(name)) && isdefined(mod,name) && isconst(mod,name) && getglobal(mod,name) === op
                     fun = mod === (@__MODULE__) && name ∉ p.used ? name : GlobalRef(mod,name)
                     rhs = Expr(:call,fun,(_julia_value(p,n) for n in inputs)...)
+                    own = vouched ? nothing : _julia_own_code!(p,inputs)
                     slots,rotations = _julia_writes!(p,Symbol[dest],inputs)
-                    return _julia_publish(p,Symbol[dest],rhs,slots,rotations)
+                    code = _julia_publish(p,Symbol[dest],rhs,slots,rotations)
+                    return isnothing(own) ? code : Expr(:block,own,code)
                 end
             end
         end

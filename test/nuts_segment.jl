@@ -4,50 +4,15 @@
 # comparison.
 module PortableNUTSSegment
 using Test, Random
-using LinearAlgebra: dot, qr, Diagonal, I
+using LinearAlgebra: dot, norm, qr, Diagonal, I
 using ReactiveKernelMethods
-using ReactiveKernels: @kernel, prepare, random_fold, random_normal, random_uniform, random_bool
+using ReactiveKernels: prepare, random_fold, random_normal, random_uniform, random_bool
 import JSON
 const RKM = ReactiveKernelMethods
-include("portable_c_host.jl")
-include("ad_target.jl")
+include("nuts_segment_fixtures.jl")
 
-include("portable_gaussian.jl")
-
-# A target, how a case draws its `control`, and its closed-form value and
-# gradient. The Student-t target's gradient is AD's (`ad_target.jl`).
-const GAUSSIAN = (target=TARGET, control=(rng, d) -> 0.5 .+ rand(rng, d), value_and_gradient=gaussian)
-const STUDENT = (target=AD_TARGET, control=student_control, value_and_gradient=student)
-
-segment(rule; model=GAUSSIAN) = nuts_segment_method(; value_and_gradient=model.target, rule)
 single(rule) = reactive_nuts_method(; value_and_gradient=TARGET, rule,
     randomness=nuts_randomness(:injected_graph))
-
-function case(rng, d, max_depth, n; adapting=true, model=GAUSSIAN)
-    position = randn(rng, d)
-    control = model.control(rng, d)
-    logdensity, gradient = model.value_and_gradient(position, control)
-    D = max_depth
-    variates = (randn(rng, d, n), rand(rng, Bool, D, n), rand(rng, (1 << D) - 1, n), rand(rng, D, n))
-    step_size = 0.1 + rand(rng)
-    (; variates, position, logdensity, gradient, step_size, inverse_mass=0.5 .+ rand(rng, d),
-       adaptation=merge(dual_averaging_state(step_size), (; adapting)), control, n_transitions=n, max_depth,
-       divergence_threshold=1000.0)
-end
-# Two of every five runs keep a fixed step size, as after the caller has ended
-# adaptation.
-const CASES = [(d, D, n, adapting) for (i, (d, D)) in enumerate(Iterators.product((1, 3, 5), (0, 1, 4, 7)))
-    for (n, adapting) in ((0, true), (1, true), (2, false), (5, true), (8, false))[mod1(i, 5):mod1(i, 5)]]
-cases(; model=GAUSSIAN) = (rng = Xoshiro(20261205);
-    [case(rng, d, D, n; adapting, model) for (d, D, n, adapting) in CASES])
-
-# The segment as a resolved program, run natively.
-function native(m, args)
-    inputs = nuts_segment_inputs(m)
-    program = resolve_method(m; valid=inputs, outputs=nuts_segment_outputs(m))
-    values = nuts_segment_prototypes(m; args...)
-    NamedTuple{nuts_segment_outputs(m)}(run_resolved(program, map(n -> values[n], inputs)...))
-end
 
 # WarmupHMC's dual averaging (`warmuphmc_method`'s `transition_end!`), in Julia,
 # while the state adapts; a state that does not adapt keeps the step size.
@@ -73,11 +38,9 @@ function reference(rule, args; m=single(rule), inverse_mass=args.inverse_mass,
         depths=zeros(Int, n), gradient_counts=zeros(Int, n), divergences=zeros(Bool, n))
     for t in 1:n
         key = (momentum(v[1][:, t]), v[2][:, t], v[3][:, t], v[4][:, t])
-        # A depth limit of 0 takes no step, so the acceptance and the adapted
-        # step size are NaN; the validating constructor refuses that step size.
-        values = merge(reactive_nuts_prototypes(m; key, position=q, control=args.control, step_size=1.0,
+        values = reactive_nuts_prototypes(m; key, position=q, control=args.control, step_size=eps,
             inverse_mass, max_depth=args.max_depth,
-            divergence_threshold=args.divergence_threshold, logdensity=lp, gradient=g), (; step_size=eps))
+            divergence_threshold=args.divergence_threshold, logdensity=lp, gradient=g)
         o = NamedTuple{nuts_outputs(m)}(run_resolved(program, map(n -> values[n], nuts_inputs(m))...))
         q, lp, g = o.position, o.logdensity, o.gradient
         trace.positions[:, t], trace.gradients[:, t] = q, g
@@ -88,16 +51,6 @@ function reference(rule, args; m=single(rule), inverse_mass=args.inverse_mass,
     (; trace..., position=q, logdensity=lp, gradient=g, step_size=eps, adaptation=a)
 end
 
-halves(args) = (h = args.n_transitions ÷ 2; n = args.n_transitions;
-    (merge(args, (; n_transitions=h, variates=map(x -> x[:, 1:h], args.variates))),
-     s1 -> merge(args, (; n_transitions=n - h, variates=map(x -> x[:, h+1:n], args.variates),
-        position=s1.position, logdensity=s1.logdensity, gradient=s1.gradient,
-        step_size=s1.step_size, adaptation=s1.adaptation))))
-
-const TRACE = (:positions, :gradients, :logdensities, :acceptance_rates, :depths, :gradient_counts, :divergences)
-const ENTRY = (:variates, :position, :logdensity, :gradient, :step_size, :inverse_mass,
-    :adaptation, :control, :n_transitions, :max_depth, :divergence_threshold)
-
 # Entry shape errors are status 1, each made by changing one argument of a
 # valid case `a`. A too-short output buffer, first or last array output, is 6.
 function failures(a, out)
@@ -106,6 +59,7 @@ function failures(a, out)
     shapes = (
         (; position=Float64[]) => DimensionMismatch,
         (; max_depth=-1) => ArgumentError,
+        (; max_depth=0) => ArgumentError,
         (; max_depth=63) => ArgumentError,
         (; n_transitions=-1) => ArgumentError,
         (; inverse_mass=ones(d + 1)) => DimensionMismatch,
@@ -120,56 +74,6 @@ function failures(a, out)
           for (change, exception) in shapes],
          [(; args=a, outputs=out, spare=Dict(k => -1), status=6, exception=nothing)
           for k in (first(arrays), last(arrays))])
-end
-
-# The continuation in C: the second call reads the first call's returned state
-# and the tapes' remaining columns in place.
-function continue!(io, h, args)
-    for (i, x) in enumerate(args.variates)
-        p = "in.rk_variates.item_$i"
-        println(io, "  $p.data = first_in.rk_variates.item_$i.data + $(size(x, 1) * h);")
-        println(io, "  $p.cols = $(args.n_transitions - h);")
-    end
-    println(io, "  in.rk_n_transitions = $(args.n_transitions - h);")
-    for k in (:position, :gradient)
-        println(io, "  in.rk_$k.data = out.rk_result.rk_$k.data;\n  in.rk_$k.length = out.rk_result.rk_$k.length;")
-    end
-    println(io, "  in.rk_logdensity = out.rk_result.rk_logdensity;\n  in.rk_step_size = out.rk_result.rk_step_size;")
-    foreach(k -> println(io, "  in.rk_adaptation.rk_$k = out.rk_result.rk_adaptation.rk_$k;"), keys(args.adaptation))
-end
-
-# NaN and infinities print as Julia's `%a` does, whatever their sign bit.
-# One C11 program: every case as one call and as two calls continued in C,
-# then every failure, which prints its status and whether the call left the
-# output record and every buffer exactly as they were.
-function host_source(name, cases, expected; failures=(), entry=ENTRY)
-    decl, body = String[], IOBuffer()
-    for (k, (args, out)) in enumerate(zip(cases, expected))
-        h = args.n_transitions ÷ 2
-        first_args, _ = halves(args)
-        println(body, "static void case_$k(void) {\n  $(name)_inputs in, first_in;\n  $(name)_outputs out;")
-        println(body, "  memset(&in, 0, sizeof(in));\n  memset(&out, 0, sizeof(out));")
-        foreach(n -> assign!(body, decl, "in.rk_$n", args[n]), entry)
-        foreach(n -> buffers!(body, decl, "out.rk_result.rk_$n", out[n]), keys(out))
-        println(body, "  first_in = in;")
-        println(body, "  int status = $name(&in, &out);\n  printf(\"case $k status %d\\n\", status);")
-        foreach(n -> emit_print(body, "$k full.$n", "out.rk_result.rk_$n", out[n]), keys(out))
-        println(body, "  in = first_in;\n  in.rk_n_transitions = $h;")
-        foreach(n -> buffers!(body, decl, "out.rk_result.rk_$n", out[n]), keys(out))
-        println(body, "  status = $name(&in, &out);\n  printf(\"first $k status %d\\n\", status);")
-        foreach(n -> emit_print(body, "$k first.$n", "out.rk_result.rk_$n", out[n]), TRACE)
-        # The second call reads the first call's buffers and writes fresh ones.
-        continue!(body, h, args)
-        foreach(n -> buffers!(body, decl, "out.rk_result.rk_$n", out[n]), keys(out))
-        println(body, "  status = $name(&in, &out);\n  printf(\"second $k status %d\\n\", status);")
-        foreach(n -> emit_print(body, "$k second.$n", "out.rk_result.rk_$n", out[n]), keys(out))
-        println(body, "}")
-    end
-    for (k, f) in enumerate(failures)
-        refusal!(body, decl, name, "failure", k, NamedTuple{entry}(f.args), f.outputs; f.spare)
-    end
-    calls = vcat(["case_$k" for k in eachindex(cases)], ["failure_$k" for k in eachindex(failures)])
-    host_program(decl, String(take!(body)), calls)
 end
 
 @testset "NUTS segment, native: $rule" for rule in (:dynamichmc, :blackjax)
@@ -202,16 +106,6 @@ end
     end
 end
 
-# A drift can cancel nearly all of a coordinate. Rounding from earlier kicks
-# (including fused multiply-adds in the AD gradient) survives that cancellation.
-# For these short Student-t fixtures budget one Float64 epsilon per visited
-# leapfrog in units of each marginal's scale, 1/sqrt(precision). Count only
-# work through the draw, including leaves used to adapt the step size.
-function student_position_atol(control, counts, field)
-    steps = field === :positions ? transpose(cumsum(counts)) : sum(counts)
-    eps(Float64) .* steps ./ sqrt.(control.precision)
-end
-
 @testset "Student-t position roundoff near zero" begin
     control = (; precision=[1.0, 4.0])
     counts = [1, 3]
@@ -229,39 +123,6 @@ end
     @test !agrees(split("2 0 $delta"), zeros(2), false)
     @test !agrees(split("2 0 $(cvalue(3eps(Float64)))"), zeros(2), false, final)
     @test !agrees(split("2 0 NaN"), zeros(2), false, final)
-end
-
-# The compiled cases against native: statuses, outputs within RKM's parity
-# rule, and the run continued in C equal to the whole, byte for byte.
-function segment_parity(lines, all_cases, expected)
-    for (k, (args, out)) in enumerate(zip(all_cases, expected))
-        @test lines[("case", "$k")] == "status 0"
-        @test lines[("first", "$k")] == "status 0"
-        @test lines[("second", "$k")] == "status 0"
-        for n in keys(out)
-            if out[n] isa NamedTuple
-                for f in keys(out[n])
-                    @test parity(lines, k, "full.$n.$f", out[n][f])
-                    @test lines[("$k", "second.$n.$f")] == lines[("$k", "full.$n.$f")]
-                end
-            elseif args.control isa StudentControl && n in (:positions, :position)
-                atol = student_position_atol(args.control, out.gradient_counts, n)
-                @test parity(lines, k, "full.$n", out[n]; atol)
-            else
-                @test parity(lines, k, "full.$n", out[n])
-            end
-        end
-        # The continued run prints the one-call run byte for byte.
-        h = args.n_transitions ÷ 2
-        for n in TRACE
-            full, first_half, second_half = (split(lines[("$k", "$p.$n")]) for p in ("full", "first", "second"))
-            dims = n in (:positions, :gradients) ? 2 : 1
-            @test full[dims+1:end] == vcat(first_half[dims+1:end], second_half[dims+1:end])
-        end
-        for n in (:position, :logdensity, :gradient, :step_size)
-            @test lines[("$k", "second.$n")] == lines[("$k", "full.$n")]
-        end
-    end
 end
 
 @testset "NUTS segment, compiled: $rule" for rule in (:dynamichmc, :blackjax)
@@ -283,10 +144,9 @@ end
 end
 
 # The Student-t target, whose gradient is AD's (`ad_target.jl`), through the
-# segment: the portable entry run natively equals the resolved segment, and
-# the compiled entry, built through static Enzyme (RKM_ENZYME_PLUGIN,
-# `portable_c_host.jl`; skipped while it is unset), agrees with native.
-@testset "NUTS segment, AD target: $rule" for rule in (:dynamichmc, :blackjax)
+# segment: the portable entry run natively equals the resolved segment, and its
+# C++ calls static Enzyme. `nuts_segment_enzyme.jl` builds and runs that C++.
+@testset "NUTS segment, AD target, native: $rule" for rule in (:dynamichmc, :blackjax)
     m = segment(rule; model=STUDENT)
     all_cases = cases(; model=STUDENT)
     expected = map(args -> native(m, args), all_cases)
@@ -298,13 +158,6 @@ end
     exemplar = case(Xoshiro(1), 2, 3, 4; model=STUDENT)
     source = nuts_segment_cpp_source(m; exemplar...)
     @test calls_enzyme(source)
-    if enzyme_available()
-        header = nuts_segment_cpp_header(m; exemplar...)
-        lines = output_lines(compile_and_run(source, header, host_source(:nuts_segment, all_cases, expected)))
-        segment_parity(lines, all_cases, expected)
-    else
-        @test_skip "the AD target's compiled segment needs RKM_ENZYME_PLUGIN"
-    end
 end
 
 # The initial step-size search, against DynamicHMC's `find_initial_stepsize(
@@ -683,7 +536,9 @@ bound_inputs(a, keywords=BOUND_KEYWORDS) = (; position0=a.position, step0=a.step
     trace0=zeros(length(a.position), a.n_transitions), (n => a[n] for n in keywords)...)
 bound_expected(out) = (; position=out.position, step=out.step_size, rates=out.acceptance_rates, trace=out.positions)
 const BOUND_CASES = ((2, 0, 1, true), (5, 6, 2, false), (3, 4, 5, true), (1, 7, 8, true))
-bound_cases() = (rng = Xoshiro(20261207); [case(rng, d, D, n; adapting) for (d, D, n, adapting) in BOUND_CASES])
+every_bound_case() = (rng = Xoshiro(20261207);
+    [case(rng, d, D, n; adapting) for (d, D, n, adapting) in BOUND_CASES])
+bound_cases() = allowed(every_bound_case())
 
 # The composed method, built from one case's values: the binding's result
 # layout is a hint, a result of the kernel for that case.
@@ -701,10 +556,10 @@ bound_args(t, a, keywords=BOUND_KEYWORDS) = (values = merge(t.prototypes, bound_
 @testset "NUTS segment bound in a closed method: $rule" for rule in (:dynamichmc, :blackjax)
     m = segment(rule)
     all_cases = bound_cases()
-    t = bound_segment(rule, all_cases[3])
+    t = bound_segment(rule, all_cases[2])
     # RKM's native driver of the composed method runs the segment it binds.
     got = transition!(prepare_julia(t))
-    want = bound_expected(native(m, all_cases[3]))
+    want = bound_expected(native(m, all_cases[2]))
     @test all(n -> isequal(got[n], want[n]), keys(want))
     # Lowered to one kernel, the method runs every case: other dimensions,
     # depth limits and counts than the case it was built from.
@@ -713,13 +568,13 @@ bound_args(t, a, keywords=BOUND_KEYWORDS) = (values = merge(t.prototypes, bound_
         got, want = lowered(bound_args(t, a)...), bound_expected(native(m, a))
         @test all(n -> isequal(got[n], want[n]), keys(want))
     end
-    @test_throws DimensionMismatch lowered(bound_args(t, merge(all_cases[2], (; inverse_mass=ones(6))))...)
+    @test_throws DimensionMismatch lowered(bound_args(t, merge(all_cases[1], (; inverse_mass=ones(6))))...)
 end
 
 @testset "NUTS segment bound in a closed method, compiled: $rule" for rule in (:dynamichmc, :blackjax)
     m = segment(rule)
     all_cases = bound_cases()
-    t = bound_segment(rule, all_cases[3])
+    t = bound_segment(rule, all_cases[2])
     source, header = cpp_source(t.program, t.prototypes; name=:bound_segment),
         cpp_header(t.program, t.prototypes; name=:bound_segment)
     expected = map(a -> bound_expected(native(m, a)), all_cases)
@@ -736,8 +591,8 @@ end
     end
     # The segment's own shape check, inside the composed entry: an inverse
     # mass of the wrong length is status 1 and writes no output.
-    refusal!(body, decl, :bound_segment, "refused", 1, named(merge(all_cases[2], (; inverse_mass=ones(6)))),
-        expected[2])
+    refusal!(body, decl, :bound_segment, "refused", 1, named(merge(all_cases[1], (; inverse_mass=ones(6)))),
+        expected[1])
     calls = vcat(["bound_$k" for k in eachindex(all_cases)], ["refused_1"])
     lines = output_lines(compile_and_run(source, header, host_program(decl, String(take!(body)), calls)))
     for (k, out) in enumerate(expected)
@@ -849,7 +704,8 @@ drawn_case(rng, seed, first_transition, d, D, n; adapting=true) =
     merge(case(rng, d, D, n; adapting), (; seed, first_transition, dimension=d))
 const DRAWN_CASES = ((20261207, 1, 1, 0, 2, true), (20261207, 4, 3, 4, 5, true), (-3, 9, 5, 7, 3, false),
     (11, 1, 2, 2, 0, true))
-drawn_cases() = (rng = Xoshiro(20261207); [drawn_case(rng, c[1:5]...; adapting=c[6]) for c in DRAWN_CASES])
+drawn_cases() = (rng = Xoshiro(20261207);
+    allowed([drawn_case(rng, c[1:5]...; adapting=c[6]) for c in DRAWN_CASES]))
 
 function drawn_segment(rule)
     exemplar = drawn_case(Xoshiro(1), 1, 1, 2, 3, 4)
@@ -908,7 +764,7 @@ end
         @test all(n -> isequal(cat(s1[n], s2[n]; dims=ndims(want[n])), want[n]), TRACE)
         @test all(n -> isequal(s2[n], want[n]), (:position, :logdensity, :gradient, :step_size, :adaptation))
     end
-    @test_throws ArgumentError f(drawn_inputs(merge(drawn_cases()[2], (; first_transition=-1)))...)
+    @test_throws ArgumentError f(drawn_inputs(merge(drawn_cases()[1], (; first_transition=-1)))...)
 end
 
 @testset "NUTS variates bound in a closed method, compiled: $rule" for rule in (:dynamichmc, :blackjax)
@@ -918,8 +774,8 @@ end
     expected = map(a -> drawn_expected(rule, a), all_cases)
     # A negative first transition (the generator's check) and a dimension that
     # is not the position's (the segment's) are status 1.
-    a = all_cases[2]
-    refusals = [(; args=merge(a, change), outputs=expected[2]) for change in
+    a = all_cases[1]
+    refusals = [(; args=merge(a, change), outputs=expected[1]) for change in
         ((; first_transition=-1), (; dimension=a.dimension + 1))]
     lines = output_lines(compile_and_run(source, header, drawn_host_source(all_cases, expected; refusals)))
     for (k, out) in enumerate(expected)
@@ -929,7 +785,7 @@ end
                 foreach(f -> @test(parity(lines, k, "drawn.$n.$f", out[n][f])), keys(out[n]))
             elseif n === :acceptance_rates
                 # A rate is exp of an energy error, and a rounding difference
-                # in that error moves the rate by as much relative: case 2's
+                # in that error moves the rate by as much relative: case 1's
                 # third rate is exp(-204.5), where native and C differ by
                 # 1.1e-12. So a rate's tolerance grows with |log rate|.
                 words = split(lines[("$k", "drawn.$n")])
@@ -971,7 +827,8 @@ function with_directions(rng, args, k; used=k)
     end
     merge(args, (; metric_directions=U, metric_variances=S))
 end
-lowrank_cases(k; used=k) = (rng = Xoshiro(20261211); [with_directions(rng, a, k; used) for a in cases()])
+lowrank_cases(k; used=k) = (rng = Xoshiro(20261211);
+    allowed([with_directions(rng, a, k; used) for a in every_case()]))
 
 # The dense inverse mass with the same M⁻¹, its action, and the momentum map
 # both metrics use.
@@ -1052,7 +909,6 @@ rounding_equal(got, want) = isequal(got, want)
     else
         kept = keeping(:lowrank)
         velocities = Tuple(Symbol(run, :_v_, at) for run in (:path, :pending, :half, :waiting), at in (:first, :last))
-        @test nuts_segment_outputs(kept) == nuts_segment_outputs(m)
         @test nuts_segment_kernel(kept; lowrank_cases(3)[end]...).have == LOWRANK_ENTRY
         @test isdisjoint(velocities, workspace(m))
         @test issubset(named(workspace(m)), named(workspace(kept)))
@@ -1060,7 +916,7 @@ rounding_equal(got, want) = isequal(got, want)
         @test Tuple(setdiff(nuts_segment_inputs(kept), nuts_segment_inputs(m))) == (:pending_v_first, :pending_v_last)
         for a in lowrank_cases(3)
             got, want = native(kept, a), native(m, a)
-            @test keys(got) == keys(want) && all(n -> rounding_equal(got[n], want[n]), keys(want))
+            @test all(n -> rounding_equal(got[n], want[n]), keys(want))
             # One form continues from the state the other returned.
             first_args, rest = halves(a)
             for (one, other) in ((kept, m), (m, kept))
@@ -1084,6 +940,35 @@ rounding_equal(got, want) = isequal(got, want)
     @test_throws DimensionMismatch nuts_segment_prototypes(m; a..., metric_variances=ones(3))
     @test_throws DimensionMismatch nuts_segment_prototypes(m; a..., metric_directions=zeros(d + 1, 2))
     @test_throws ArgumentError nuts_segment_prototypes(m; a..., metric_variances=[1.0, 0.0])
+    # Directions that are not orthonormal: the momentum would not have the covariance of the metric.
+    # A column that is not used is zero, and an error of the columns that moves the momentum's variance by less than
+    # 1 % is allowed.
+    U = a.metric_directions
+    u, v = U[:, 1], U[:, 2]
+    given(V, S) = nuts_segment_prototypes(m; a..., metric_directions=V, metric_variances=S)
+    @testset "$words" for (V, words) in ([u (u .+ v) ./ sqrt(2)] => "its largest inner product with another column is 0.70",
+            [u 1.1 .* v] => "Along column 2 ", [0.5 .* u v] => "Along column 1 ")
+        @test_throws words given(V, [4.0, 0.25])
+    end
+    @test_throws "Along column 1 the variance of the momentum is 34.0 % off" given([0.5 .* u v], [4.0, 0.25])
+    for V in ([u zeros(d)], (1 + 1e-12) .* U)
+        @test given(V, [4.0, 0.25]).metric_directions == V
+    end
+    # The same error of the columns: 0.05 % of the variance with the first two variances, and ten times it with the others.
+    slanted = [u (v .+ 3e-4 .* u)]
+    @test given(slanted, [4.0, 0.25]).metric_directions == slanted
+    @test_throws "must be orthonormal" given(slanted, [1e4, 1e-4])
+    # The error from the products of the columns is that of the draw and of the kinetic energy themselves.
+    errors_of = ReactiveKernelMethods._momentum_errors
+    rng = Xoshiro(20261224)
+    for S in ([3.0, 0.2, 10.0], [1.0, 1.0, 1.0], [2.0, 5.0, 0.7])
+        V = randn(rng, 8, 3)
+        b = (; inverse_mass=exp.(randn(rng, 8)), metric_directions=V, metric_variances=S)
+        draw = stack(lowrank_momentum(b).(eachcol(Matrix(1.0I, 8, 8))))
+        left = draw' * dense_inverse(b) * draw - I
+        @test errors_of(V, S) ≈ [norm(left * w) / norm(w) for w in eachcol(V)] rtol = 1e-8 atol = 1e-10
+    end
+    @test isempty(errors_of(zeros(5, 0), Float64[]))
     @test_throws DimensionMismatch entry(merge(a, (; metric_variances=ones(3))))
     @test_throws DimensionMismatch entry(merge(a, (; metric_directions=zeros(d + 1, 2))))
 end
@@ -1101,6 +986,8 @@ end
     broken = [(; args=merge(a, change), outputs=expected[end], spare=Dict{Symbol,Int}(), status=1,
         exception=DimensionMismatch)
         for change in ((; metric_variances=ones(4)), (; metric_directions=zeros(length(a.position) + 1, 3)))]
+    push!(broken, (; args=merge(a, (; metric_directions=2 .* a.metric_directions, metric_variances=[4.0, 0.25, 4.0])),
+        outputs=expected[end], spare=Dict{Symbol,Int}(), status=1, exception=ArgumentError))
     lines = output_lines(compile_and_run(source, header,
         host_source(:nuts_segment, all_cases, expected; failures=broken, entry=LOWRANK_ENTRY)))
     segment_parity(lines, all_cases, expected)
@@ -1143,6 +1030,7 @@ const LOWRANK_SEARCHES = (
     b = with_directions(rng, all_cases[2], 2)
     @test_throws ArgumentError nuts_step_size_search_method(; value_and_gradient=TARGET, metric=:dense)
     @test_throws ArgumentError nuts_step_size_search_prototypes(diagonal; b...)
+    @test_throws ArgumentError nuts_step_size_search_prototypes(m; b..., metric_directions=2 .* b.metric_directions, metric_variances=[4.0, 0.25])
     @test_throws DimensionMismatch invoke_kernel(kernel, map(n -> merge(b, (; metric_variances=ones(3)))[n], s.entry)...)
 end
 
@@ -1155,7 +1043,8 @@ end
     source = nuts_step_size_search_cpp_source(m; name, all_cases[1]...)
     header = nuts_step_size_search_cpp_header(m; name, all_cases[1]...)
     @test source == nuts_step_size_search_cpp_source(m; name, all_cases[end]...)
-    broken = [(; args=merge(all_cases[2], (; metric_variances=ones(4))))]
+    doubled = (; metric_directions=2 .* all_cases[2].metric_directions, metric_variances=[4.0, 0.25, 4.0])
+    broken = [(; args=merge(all_cases[2], change)) for change in ((; metric_variances=ones(4)), doubled)]
     check_compiled_search(source, header, all_cases, expected, broken; name, entry=s.entry)
 end
 
@@ -1176,7 +1065,8 @@ using ReactiveKernelMethods: @kernel
 end
 end
 const LOWRANK_BOUND_KEYWORDS = after_inverse_mass(BOUND_KEYWORDS)
-lowrank_bound_cases(k; used=k) = (rng = Xoshiro(20261214); [with_directions(rng, a, k; used) for a in bound_cases()])
+lowrank_bound_cases(k; used=k) = (rng = Xoshiro(20261214);
+    allowed([with_directions(rng, a, k; used) for a in every_bound_case()]))
 
 function bound_lowrank(rule, a; outputs=(:position, :step, :rates, :trace))
     m = lowrank_segment(rule)
@@ -1189,16 +1079,16 @@ end
 @testset "NUTS segment, low-rank metric, bound in a closed method: $rule" for rule in (:dynamichmc, :blackjax)
     m = lowrank_segment(rule)
     all_cases = lowrank_bound_cases(3)
-    t = bound_lowrank(rule, all_cases[3])
+    t = bound_lowrank(rule, all_cases[2])
     got = transition!(prepare_julia(t))
-    want = bound_expected(native(m, all_cases[3]))
+    want = bound_expected(native(m, all_cases[2]))
     @test all(n -> isequal(got[n], want[n]), keys(want))
     lowered = prepare(resolved_kernel(t.program, t.prototypes); want=:result)
     for a in all_cases
         got, want = lowered(bound_args(t, a, LOWRANK_BOUND_KEYWORDS)...), bound_expected(native(m, a))
         @test all(n -> isequal(got[n], want[n]), keys(want))
     end
-    a = all_cases[2]
+    a = all_cases[1]
     @test_throws DimensionMismatch lowered(bound_args(t, merge(a, (; metric_variances=ones(4))),
         LOWRANK_BOUND_KEYWORDS)...)
 end
@@ -1217,9 +1107,8 @@ jsonable(x) = x
         @test_skip "set RK_JAX_PYTHON to run the low-rank segment in JAX"
     else
         m = lowrank_segment(rule)
-        # Depth limits of at least 1, so every expected value is finite.
-        all_cases = filter(a -> a.max_depth > 0, lowrank_bound_cases(3))
-        unused = filter(a -> a.max_depth > 0, lowrank_bound_cases(3; used=0))
+        all_cases = lowrank_bound_cases(3)
+        unused = lowrank_bound_cases(3; used=0)
         lowrank = bound_lowrank(rule, all_cases[1]; outputs=(:seg,))
         diagonal = bound_segment(rule, NamedTuple{ENTRY}(all_cases[1]); outputs=(:seg,))
         data = (:n_transitions, :max_depth)

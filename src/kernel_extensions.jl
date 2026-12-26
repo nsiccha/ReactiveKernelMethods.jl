@@ -75,16 +75,14 @@
 # extension's own, out as an output. A method that takes a prototype has the
 # loop inside, and this holds for it: the fields of an extension are zero in a
 # new state of a chain (a flag is `false`), and they keep their values from
-# one transition and from one round to the next. A statistic over a whole run
-# therefore starts once, behind a flag of the extension's own:
+# one transition and from one round to the next. A chain has a point of its
+# own that it calls once, before its first transition (`_NUTS_CHAIN_POINTS`).
+# A statistic over a whole run starts there:
 #
-#     observe_initial!(; z) = begin
-#         if !begun
-#             begun = true
-#             count = 0
-#             centre = zero(z.position)
-#             scatter = zero(eye)
-#         end
+#     observe_chain_start!(; position) = begin
+#         count = 0
+#         centre = zero(position)
+#         scatter = zero(eye)
 #     end
 #
 # Layers. The author of a method also names the routines that are open. A state
@@ -118,11 +116,12 @@
 # always, and a count kept there would differ between targets
 # (`_check_guarded`). NUTS's test of a turn by DynamicHMC's rule and Stan's is
 # called so; BlackJAX's is not. A value that a layer changes goes into the call
-# of `next` as an expression, as in `next(u, v, 2 .* rho)`. The expression is
-# of functions of Julia and dotted calls (`turns_on_nothing`,
-# test/extensions.jl). A kernel of the module in it is not built in this
-# version: the build knows no shape for the result of such a call. A layer may
-# listen at points too, and there it assigns only its own, as an observer does.
+# of `next` as an expression, as in `next(u, v, 2 .* rho)` (`turns_on_nothing`,
+# test/extensions.jl). A value that takes several steps is the result of a
+# kernel of the module, called in that expression (`turns_on_emptied`). An
+# argument of that call is a name or an expression (`turns_on_emptied_sum`).
+# A layer may listen at points too, and there it assigns only its own, as an
+# observer does.
 #
 # What an extension reads. The text of an extension names its arguments (what a
 # point passes, what the routine it replaces takes), its own fields, and what
@@ -198,12 +197,15 @@ struct _KernelPieces
     extensions::Tuple
     # The inputs that the builder's caller added for the extensions (`_check_added`).
     added::Tuple{Vararg{Symbol}}
+    # The rule that the pieces are of, where they say one: the pieces of a NUTS method do (`nuts_pieces`),
+    # and a builder takes from it what the text of that rule holds fixed.
+    rule::Union{Nothing,Symbol}
 end
-_KernelPieces(states::Tuple; points=(), open=(), offered=()) =
-    _KernelPieces(states, Tuple(points), Tuple(open), Tuple(offered), (), ())
-# The same pieces with other states or other extensions.
-_pieces(p::_KernelPieces; states=p.states, extensions=p.extensions, offered=p.offered, added=p.added) =
-    _KernelPieces(states, p.points, p.open, Tuple(offered), extensions, Tuple(added))
+_KernelPieces(states::Tuple; points=(), open=(), offered=(), rule=nothing) =
+    _KernelPieces(states, Tuple(points), Tuple(open), Tuple(offered), (), (), rule)
+# The same pieces with other states or other extensions. They stay of the rule they were of.
+_pieces(p::_KernelPieces; states=p.states, points=p.points, extensions=p.extensions, offered=p.offered, added=p.added) =
+    _KernelPieces(states, Tuple(points), p.open, Tuple(offered), extensions, Tuple(added), p.rule)
 
 _extension_names(state::_KernelState) = _julia_names(fieldnames(typeof(getfield(state, :methods))))
 _replaced(state::_KernelState) = Symbol[first(pair) for pair in state.replaces]
@@ -212,7 +214,15 @@ _extension_kind(state::_KernelState) = _is_layer(state) ? "layer" : "observer"
 _replaced_names(state::_KernelState) = join(("`$owner.$name`" for (name, owner) in state.replaces), ", ")
 
 """The pieces with `layers` and then `observers` behind the extensions they have."""
-function _with_extensions(pieces::_KernelPieces; layers=(), observers=())
+# An extension is in a method once. The same state a second time is refused by identity, before any text
+# is read: read twice it would assign its own fields a second time, and the words for that
+# (`_check_assigned`) are for two states that share a name. `first` says where the first one came from.
+_refuse_twice(extension::_KernelState, first::String, again::String) = throw(ArgumentError(
+    "the $(_extension_kind(extension)) `$(extension.name)` is in this method twice: $first, and $again. Give it once"))
+
+# `held` says where the extensions came from that the pieces have already.
+function _with_extensions(pieces::_KernelPieces; layers=(), observers=(),
+        held::String="the pieces given as `pieces=` hold it")
     for layer in layers
         layer isa _KernelState && _is_layer(layer) || throw(ArgumentError(
             "a layer is a state that replaces a routine, which its text defines under the name of the state " *
@@ -225,6 +235,12 @@ function _with_extensions(pieces::_KernelPieces; layers=(), observers=())
         _is_layer(observer) && throw(ArgumentError(
             "`$(observer.name)` replaces $(_replaced_names(observer)), so it is a layer and no observer: " *
             "an observer leaves what the method computes as it is"))
+    end
+    seen = Pair{Any,String}[extension => held for extension in pieces.extensions]
+    for (keyword, given) in (("layers", layers), ("observers", observers)), extension in given
+        at = findfirst(pair -> first(pair) === extension, seen)
+        isnothing(at) || _refuse_twice(extension, last(seen[at]), "`$keyword` gives it again")
+        push!(seen, extension => "`$keyword` gives it")
     end
     _pieces(pieces; extensions=(pieces.extensions..., layers..., observers...))
 end
@@ -249,6 +265,9 @@ function Base.merge(pieces::_KernelPieces, extension::_KernelState; replace=())
         "`replace` names `$(first(unknown))`, which `$(extension.name)` does not replace: " *
         (isempty(replaced) ? "its text replaces no routine" : "it replaces $(_replaced_names(extension))") *
         ". An extension replaces a routine by defining it as `state.$(first(unknown))(...) = ...`"))
+    any(held -> held === extension, pieces.extensions) && throw(ArgumentError(
+        "the $(_extension_kind(extension)) `$(extension.name)` is in these pieces already: `merge` adds an " *
+        "extension once"))
     _pieces(pieces; extensions=(pieces.extensions..., extension))
 end
 
@@ -337,7 +356,10 @@ function _extend_table(@nospecialize(members::NamedTuple), @nospecialize(states:
             if !haskey(replaced, name)
                 haskey(points, name) || throw(ArgumentError(
                     "the $(_extension_kind(state)) `$(state.name)` defines `$name`, which is no point of this method; " *
-                    "its points are $(pieces.points)"))
+                    "its points are $(pieces.points). " * (_is_layer(state) ? "Beside what it replaces, a layer" :
+                        "An observer") * " defines routines under the names of points alone. A helper is a " *
+                    "routine of the module, written as `@kernel $name(...) = begin ... end`, or an update of a " *
+                    "state that the extension holds"))
                 push!(points[name].listeners, _KernelListener(getfield(routines, name), reader))
                 continue
             end
@@ -379,7 +401,7 @@ end
 
 # The scope that the text of the extension `reader` is built in.
 _kernel_reading(s, reader) = s.reader === reader ? s : _KernelScope(s.source, s.bindings, s.constants, s.groups,
-    s.methods, s.arguments, s.records, s.members, s.prologue, s.active, reader)
+    s.methods, s.arguments, s.handed, s.records, s.members, s.prologue, s.active, reader)
 
 # The inputs of the method as a message lists them: a method that carries its
 # state has a long list, of which the first are shown.
@@ -707,8 +729,9 @@ Base.@nospecializeinfer function _check_update(s, @nospecialize(f::_MemberMethod
         mine = held
         union!(own, member.own)
     end
-    # A member that was handed on is not among the caller's: then it is what its record holds. A state
-    # that the caller holds and that has nothing of its own (no field, no state in it, every input given)
+    # A member that was handed on is not among the caller's: then it is what its record holds, and what its
+    # update writes of its holder's is noted where it is held, as for a call by its name there (`_check_handed`).
+    # A state that the caller holds and that has nothing of its own (no field, no state in it, every input given)
     # has nothing to write but what its holder lends it, below: its record names only what it was given.
     # Where what it was given is a value of the method, the check of the text around the call refuses the
     # write before this one is reached: that of an update, of a point, of a replaced routine. A call with
@@ -721,7 +744,12 @@ Base.@nospecializeinfer function _check_update(s, @nospecialize(f::_MemberMethod
     # this check is the only one that refuses it (`rule_clears_anothers`, test/extensions.jl). The same
     # for the states of an observer, where the check at the point passes the write (`_check_listener`).
     # A state cannot be bound past the builders from outside: `bindings` takes no state (`_sampler_binding`).
-    isnothing(mine) ? _kernel_write!(own, f.scope.groups) : _check_shared(s, reader, mine, writes, own)
+    if isnothing(mine)
+        _kernel_write!(own, f.scope.groups)
+        _check_handed(s, reader, f.scope, writes)
+    else
+        _check_shared(Any[s.groups], reader, mine, writes, own)
+    end
     # The text that calls the update is an extension's own: what that extension lends is the state's to
     # write, which is the extension's own less what another state that it holds keeps as its own.
     holder = s.reader
@@ -739,15 +767,16 @@ Base.@nospecializeinfer function _check_update(s, @nospecialize(f::_MemberMethod
     kept = isnothing(reader.holder) ? nothing : _kept_by_another(s, reader.holder, mine, name)
     whose = isnothing(kept) ? "" :
         ": `$(first(kept))`, another state that the same text holds, keeps it as its own, as `$(last(kept))`"
-    # The words name the one way by which a write of the holder's arrives: the state was given the value
-    # where it is held. They say once what an assignment to the name of an argument does, and promise no
-    # write by it. A field of the holder's own that an update is told and assigns is built all the same,
-    # as it is since 0.1.93, and changes the update's copy (`tells_two`, test/extensions.jl): whether such
-    # a text is refused is a question of the base rule, which nobody has decided.
+    # The words name the two ways by which a write of the holder's arrives: the state was given the value
+    # where it is held, or it has the holder whole and assigns a field of it. They say once what an
+    # assignment to the name of an argument does, and promise no write by it. A field of the holder's own
+    # that an update is told and assigns is not met here. The update is refused where its body is built,
+    # unless it reads or returns the name afterwards (`_kernel_unread`; `tells_two`, test/extensions.jl).
     rule = extends ?
         "An update of a state that an extension holds writes the state's own values, and a field of the " *
         "extension's own that the state was given where it is held: one of those which the text of " *
-        "`$(holder.owner.name)` assigns, $(holder.owner.fields). `$name` is neither$whose" :
+        "`$(holder.owner.name)` assigns, $(holder.owner.fields), which an update also writes through the extension " *
+        "handed whole, as in `whole.field = value`. `$name` is neither$whose" :
         inner ?
         "An update of a state that `$(holder.owner.name)` holds writes the state's own values, and what the " *
         "state was given where it is held of that which `$(holder.owner.name)` keeps values in: the own values " *
@@ -756,8 +785,9 @@ Base.@nospecializeinfer function _check_update(s, @nospecialize(f::_MemberMethod
         "An update of a held state writes that state's own values; it does not write what it is told"
     throw(ArgumentError(
         "$(_reader_said(reader)) writes `$name` in its update `$(f.routine.name)`, which is not its own. " *
-        rule * ". An assignment to the name of an argument changes the update's copy of what it was told, and " *
-        "not the caller's value. Keep the value in a field of the state's own, under another name: " *
+        rule * ". An assignment to the name of an argument changes the caller's value where that is a named tuple " *
+        "or a random stream, and the update's copy of any other value. Keep the value in a field of the state's own, " *
+        "under another name: " *
         "`mine = $name`, and assign `mine`"))
 end
 
@@ -770,7 +800,9 @@ end
 # the update is called. There the holder's reader notes, for each such slot,
 # the state that wrote it, under the name by which the holder's text holds it
 # (`mine`), and an update of another state that writes the same slot is
-# refused. Two states that are given the same slot and of which at most one
+# refused. The update can be called in another text than the holder's, on a
+# state that was handed there: it is noted in the same way (`_check_handed`).
+# Two states that are given the same slot and of which at most one
 # writes it are not met: an input that both read, as `eye` or `target`, and a
 # value that one keeps and the other reads. `own` are the slots that the state
 # holds under a name of its own, which no two states share
@@ -781,14 +813,18 @@ end
 # `keeps` of no second state, and the check of the update refuses the write as
 # not the state's own (`_check_update`).
 #
-# Not met either, and built: two states whose updates are both told one field
-# of their holder at the call, and both assign the name they are told. Nothing
-# was given where the states are held, so no state keeps its values where the
-# other does, and each assignment is to the copy in which the value is held
-# across its call (`_kernel_expand`): the field keeps what the holder's own
-# text gave it (`tells_two`, test/extensions.jl). A rule and an observer are
-# the same in this.
-function _check_shared(s, reader::_KernelReader, mine::Symbol, writes, own)
+# Not met either: two states whose updates are both told one field of their
+# holder at the call, and both assign the name they are told. Nothing was given
+# where the states are held, so no state keeps its values where the other does,
+# and each assignment is to the copy in which the value is held across its call
+# (`_kernel_expand`). An update that does not read or return the name
+# afterwards is refused for that, in any text (`_kernel_unread`; `tells_two`,
+# test/extensions.jl). A rule and an observer are the same in this.
+#
+# `records` are those of the holder's text, for the words: the record of the
+# text that makes the call where it holds the state, and else what
+# `_check_handed` found.
+function _check_shared(records::Vector{Any}, reader::_KernelReader, mine::Symbol, writes, own)
     holder = reader.holder
     isnothing(holder) && return
     for slot in sort!(collect(setdiff(intersect(writes, reader.keeps), own)))
@@ -796,13 +832,44 @@ function _check_shared(s, reader::_KernelReader, mine::Symbol, writes, own)
         other === mine && continue
         # The name that the holder's text has for the slot, where its record gives it one.
         said = slot
-        for n in fieldnames(typeof(s.groups))
-            getfield(s.groups, n) === slot && (said = n)
+        for record in records, n in fieldnames(typeof(record))
+            getfield(record, n) === slot && (said = n)
         end
         throw(ArgumentError("$(_reader_said(holder)) gives `$said` to two states that it holds, `$other` and `$mine`, " *
             "and an update of each writes it. One state keeps a value: hold one state and call its update twice, or " *
             "give each state a value of its own to keep. Two states may both read a value that both are given"))
     end
+end
+
+# The same for an update that runs on a state in a text which does not hold
+# it. A call hands a held state on as itself (`_kernel_handing`), so the update
+# of another state can call its update: `add!(p, x)` in
+# `add_to!(p, x) = begin add!(p, x) end`, with `add_to!(third, again, x)` in the
+# text that holds both. The state writes there what it writes where that text
+# calls the update by the state's name. So the write is noted with the same
+# reader and under the same name, and a second state that keeps its values
+# where another one does is refused in the same words, wherever the two
+# updates are called. Else the text of a third state would be a way round the
+# check: every value would be taken twice, and the build would say nothing
+# (`counts_twice`, test/extensions.jl).
+#
+# `mine` is the name under which the build keeps the state, which is the one
+# that its holder's text has for it (`_kernel_instance!`). The records for the
+# words are those of the holder: of each state that is read with the holder's
+# reader, since a builder's binding is one reader wherever its state is held
+# (`_held_reader`). An extension's own text has none. It is built in the scope
+# of the method, and the method has no other name for a field that an
+# extension assigns (`_check_assigned`).
+function _check_handed(s, reader::_KernelReader, scope, writes)
+    holder = reader.holder
+    isnothing(holder) && return
+    held = s.source.build.held_states
+    at = findfirst(h -> last(h).scope === scope, held)
+    isnothing(at) && error("an update of the state `$(reader.owner.name)` runs on a state that the build did not " *
+        "note where it is held (`_kernel_instance!`)")
+    mine, member = held[at]
+    records = Any[other.scope.groups for (_, other) in held if other.scope.reader === holder]
+    _check_shared(records, reader, mine, writes, member.own)
 end
 
 # The state that the text of `holder` holds besides `mine` and that keeps
@@ -851,7 +918,8 @@ end
 # the method is built (`_check_added`, `_not_carried`).
 function _check_slots(s, name::Symbol, state::_KernelState, record::NamedTuple, actual::AbstractDict)
     reader = s.reader::_KernelReader
-    inputs = _julia_names(state.inputs)
+    # An update among the inputs is no value, and the record has no slot for it (`_kernel_instance!`).
+    inputs = filter!(!_names_update, _julia_names(state.inputs))
     for n in Symbol[inputs; _julia_names(state.fields)]
         haskey(actual, n) && continue
         slot = getfield(record, n)::Symbol
@@ -961,24 +1029,8 @@ end
 
 # Every input in the header of an extension is an input of the method: one the
 # method has, or one that the builder was given an example of for the extension.
-# The two names that the lowering gives the value of a routine. A method's
-# layouts are kept by name, so an input of either name would meet a routine's
-# value there and be refused with a text about layouts. Until the layouts keep
-# the two apart, the header says it.
-const _ROUTINE_VALUE_NAMES = (:result, :value)
 function _check_header(s, reader::_KernelReader)
     state = reader.owner
-    for name in _julia_names(state.inputs)
-        name in _ROUTINE_VALUE_NAMES && throw(ArgumentError(
-            "the $(_extension_kind(state)) `$(state.name)` takes `$name` in its header: the method's own text uses " *
-            "`result` and `value` for a routine's value; choose another name for the input"))
-    end
-    # A field meets the same layouts as an input does.
-    for name in _own_fields(state)
-        name in _ROUTINE_VALUE_NAMES && throw(ArgumentError(
-            "the $(_extension_kind(state)) `$(state.name)` keeps a field named `$name`: the method's own text uses " *
-            "`result` and `value` for a routine's value; choose another name for the field"))
-    end
     for name in _julia_names(state.inputs)
         name in s.source.entries && continue
         name in reader.offered && haskey(reader.theirs, name) && continue
@@ -1072,13 +1124,17 @@ end
 # An extension has no such name: it gives the state what the state keeps.
 # A state that is itself held (`_is_held`) has in its header what its holder gives it and what the method
 # carries for it, and gives the state that it holds one of those names or a field of its own.
-_held_lacks(s, name::Symbol, state::_KernelState, n::Symbol) =
+_held_lacks(s, name::String, state::_KernelState, n::Symbol) =
     "$name has no value for its input $n; pass it, or give it a default: $(_reader_said(s.reader)) gives a state " *
     "that it holds every value which the state keeps. " * (_is_held(s.reader) ?
     "That is a name of its own header or a field that its own text assigns, as in `$name = $(state.name)(; $n)`" :
     "That is a field which its own text assigns for a value " *
     "that the state's updates write, and an input in its header for one that the state only reads, as in " *
-    "`acc = welford(count, centre, scatter; eye)`")
+    "`acc = welford(count, centre, scatter; eye)`. $_CHANGING_INPUT")
+# What a state only reads and what changes while the state is used has one place, whoever holds the state.
+const _CHANGING_INPUT = "A value that the state only reads and that changes while the state is used is a field of the " *
+    "holder's own. The `count` of `shifted_sums` is one: the holder's text sets it to 0 where it starts the sums and " *
+    "adds one to it beside each `add!`"
 
 # The inputs that the caller added, behind the method's own in the source.
 function _add_inputs!(source, added::NamedTuple)
@@ -1193,7 +1249,7 @@ end
 # When the bodies are built: no extension assigns a field of its own in the
 # statements of an `only_saves_work`. Compiled Julia and the interpreters test
 # the guard and skip them; emitted JAX, C, C++ and WebAssembly run them always
-# (the docstring of `only_saves_work`).
+# (the docstring of `check_only_saves_work`).
 # NUTS tests a turn of two single states once and, under its guard, three
 # times for longer runs (`join`, nuts.jl), so a layer that counts the calls of
 # the test it replaces would count more on the targets that do not test the
@@ -1309,12 +1365,17 @@ function _computed_slots(s, name::Symbol)
 end
 
 # No name that the text of an extension assigns may be one the method has by
-# then: a field or an input of a state before it, or a quantity of the source
-# the method is built on.
+# then: a field or an input of a state before it, a quantity of the source the
+# method is built on, or a phase point (`phases` of `kernel_method`). A phase
+# point is a record under its name and no quantity, and it need not stand in the
+# header of a state. The names of the records that a state's text makes are
+# fields and inputs of that state.
 function _check_assigned(s, reader::_KernelReader, @nospecialize(states::Tuple), i::Int)
     state = reader.owner
-    own = "an extension may assign only its own fields, so give this one another name"
     for name in _julia_names(state.fields)
+        # `(; energy) = z` assigns `energy` too, and in that form a name cannot be changed alone.
+        own = "an extension may assign only its own fields, so give this one another name. Where `(; $name) = record` " *
+            "takes it out of a record, write `own_$name = record.$name`"
         for j in 1:i-1
             other = getfield(states, j)
             other isa _KernelState || continue
@@ -1325,9 +1386,15 @@ function _check_assigned(s, reader::_KernelReader, @nospecialize(states::Tuple),
         holder = _slot_holder(s, name)
         isnothing(holder) || throw(ArgumentError("the $(_extension_kind(state)) `$(state.name)` assigns `$name`, " *
             "under which `$holder`, a state that the method holds, keeps a value; $own"))
-        _declared(s.source, name) || isdefined(s.bindings, name) || isdefined(s.constants, name) ||
-            isdefined(s.groups, name) || continue
-        throw(ArgumentError("the $(_extension_kind(state)) `$(state.name)` assigns `$name`, which is a quantity of the method; $own"))
+        what = if _declared(s.source, name) || isdefined(s.bindings, name) || isdefined(s.constants, name) ||
+                isdefined(s.groups, name)
+            "a quantity of the method"
+        elseif haskey(s.records, name)
+            "a phase point of the method"
+        else
+            continue
+        end
+        throw(ArgumentError("the $(_extension_kind(state)) `$(state.name)` assigns `$name`, which is $what; $own"))
     end
 end
 
@@ -1368,6 +1435,39 @@ function _extension_own(s, state::_KernelState)
     end
     own
 end
+# Of the finished method, the quantities that hold what the texts of the
+# builder's caller keep: the values of each extension, and those of a state
+# held in place of one of the method's (`_held_binding`).
+function _extension_fields!(ctx, s, pieces)
+    own = Set{Symbol}()
+    isnothing(pieces) || foreach(state -> union!(own, _extension_own(s, state)), pieces.extensions)
+    _read_states!(own, s.members)
+    ctx.build.extension_fields = Symbol[q.name for q in ctx.quantities if q.name in own]
+    nothing
+end
+# The values of the states among `members` that are read with a reader, and of
+# those inside them: a text of the caller's holds such a state, or it stands in
+# place of another one.
+function _read_states!(own, members)
+    for member in values(members)
+        scope = member.scope
+        if scope.reader isa _KernelReader
+            union!(own, member.own)
+            for name in _julia_names(member.state.fields)
+                haskey(scope.records, name) && _kernel_write!(own, scope.records[name])
+            end
+        end
+        _read_states!(own, scope.members)
+    end
+end
+# Those that a chain carries, though nothing in its method may read them
+# (`warmuphmc_carried`): each that is a number or an array of numbers by the
+# examples of the method's quantities. The list from which a driver builds a
+# chain's state has no other value, and a `UInt64` is the chain's key there
+# (`_whmc_spec_value`).
+_extension_fields(ctx, prototypes::NamedTuple) =
+    Symbol[n for n in ctx.build.extension_fields if _carries_field(getfield(prototypes, n))]
+_carries_field(@nospecialize(x)) = x isa Union{Real,AbstractArray{<:Real}} && !(x isa UInt64)
 # What a name in a header stands for in the method: its quantity, or the values
 # of the record that it holds (`_kernel_named`, which asks no reader).
 function _header_values(s, name::Symbol)
@@ -1423,13 +1523,12 @@ Base.@nospecializeinfer function _check_listener(s, p::_KernelPoint, l::_KernelL
         !isnothing(held) ?
         "`$name` is what `$held`, a state that `$(state.name)` holds, was given to keep a value in, and no text of " *
             "`$(state.name)` assigns it. A field of an extension is a name that its own text assigns, and that " *
-            "assignment is its start and its shape: write `$name = ...` at a point before the first update of `$held`" :
-        "If the text takes `$name` out of a record as `(; $name) = record`: that form is not " *
-            "taken in an extension's text yet. Write `$name = record.$name`, or take a tuple apart, `a, b = pair`"
+            "assignment is its start and its shape: write `$name = ...` at a point before the first update of `$held`" : ""
     throw(ArgumentError(
         "at the point `$(p.name)` the $(_extension_kind(state)) `$(state.name)` writes `$name`, which is not its own; " *
         "at a point an extension reads what the point passes and assigns only its own fields $(state.fields). " *
-        "What the method computes changes through a routine that it opens, which a layer replaces. " * hint))
+        "What the method computes changes through a routine that it opens, which a layer replaces." *
+        (isempty(hint) ? "" : " " * hint)))
 end
 
 Base.@nospecializeinfer function _kernel_invoke(s, p::_KernelPoint, @nospecialize(args), @nospecialize(kws))
@@ -1444,6 +1543,7 @@ Base.@nospecializeinfer function _kernel_invoke(s, p::_KernelPoint, @nospecializ
     length(parts) == 1 ? only(parts) : Sequence(parts...)
 end
 Base.@nospecializeinfer function _kernel_writes!(writes, s, p::_KernelPoint, @nospecialize(args), @nospecialize(kws))
+    writes isa _Changes && (writes.any = true)      # also where nothing listens in this build
     for listener in p.listeners
         _kernel_writes!(writes, _kernel_reading(s, listener.reader), listener.routine,
             _listener_arguments(p, listener, args, kws)...)
@@ -1487,6 +1587,25 @@ Base.@nospecializeinfer function _check_layer(s, layer::_KernelLayer, @nospecial
 end
 Base.@nospecializeinfer _kernel_invoke(s, layer::_KernelLayer, @nospecialize(args), @nospecialize(kws)) =
     first(_kernel_expand(s, layer, args, kws))
+# What the extensions of the method that is being built write as their own: the fields of each state that
+# brings a layer or a listener. A method without `!` writes no field of its state
+# (`_check_changes_nothing`, kernel_methods.jl). A layer in place of a routine that it calls, and a listener
+# at a point that it opens, write there what `_check_layer` and `_check_listener` let them write, and that
+# is no change of the method's state. A layer stands in the routine table, or among `bindings` where a
+# builder bound a free routine in place of one; a free routine has no fields.
+function _extensions_own(s)
+    own = Set{Symbol}()
+    theirs(reader) = !isnothing(reader) && reader.owner isa _KernelState && union!(own, _extension_own(s, reader.owner))
+    for table in (s.methods, s.bindings), i in 1:nfields(table)
+        entry = getfield(table, i)
+        entry isa _KernelPoint && foreach(listener -> theirs(listener.reader), entry.listeners)
+        while entry isa _KernelLayer
+            theirs(entry.reader)
+            entry = entry.next
+        end
+    end
+    own
+end
 Base.@nospecializeinfer _kernel_writes!(writes, s, layer::_KernelLayer, @nospecialize(args), @nospecialize(kws)) =
     _layer_active(() -> _kernel_writes!(writes, _kernel_reading(s, layer.reader), layer.routine, args, kws), s, layer)
 _kernel_routine(layer::_KernelLayer) = layer.routine
@@ -1529,21 +1648,25 @@ function _no_next(s)
 end
 
 """Build a method from pieces: as from the states alone, with every layer in
-front of the routine it replaces and every listener at its point."""
+front of the routine it replaces and every listener at its point.
+`stored_outside` names arrays of the method as for the states alone
+(`stored_outside.jl`): their indexed writes are stored after the outermost
+branch that holds them, when every text of the method and of its extensions
+is built."""
 kernel_method(ctx, pieces::_KernelPieces, entries::Tuple;
-        bindings=(;), constants=(;), groups=(;), phases=(;), kept=(), settings=()) =
-    _pieces_method(ctx, pieces, entries, bindings; constants, groups, phases, kept, settings)
+        bindings=(;), constants=(;), groups=(;), phases=(;), kept=(), settings=(), stored_outside=()) =
+    _pieces_method(ctx, pieces, entries, bindings; constants, groups, phases, kept, settings, stored_outside)
 # `bindings` holds the type of the user's function and stands before the `;`
 # (`_standard_transition`). A builder that has the bindings of a target calls
 # this, so that Julia compiles it once and not for each target.
 Base.@nospecializeinfer function _pieces_method(ctx, pieces::_KernelPieces, entries::Tuple, @nospecialize(bindings);
-        constants=(;), groups=(;), phases=(;), kept=(), settings=())
+        constants=(;), groups=(;), phases=(;), kept=(), settings=(), stored_outside=())
     # Before a text is read: what the builder's caller added is no name of a state or of what is bound.
     _check_added_names(pieces, bindings, constants, groups)
     _check_kept(pieces, kept, groups, settings)
     # What a builder bound in place of a part of the method learns what belongs to the method.
     _note_bound!(bindings, pieces.states)
-    bodies, _ = _kernel_bodies(ctx, pieces.states, entries, bindings, constants, groups; phases, pieces)
+    bodies, _ = _kernel_bodies(ctx, pieces.states, entries, bindings, constants, groups; phases, pieces, stored_outside)
     graph = method_graph(ctx, bodies...)
     NamedTuple{entries}(Tuple(MethodSpec[MethodSpec(graph,body) for body in bodies]))
 end

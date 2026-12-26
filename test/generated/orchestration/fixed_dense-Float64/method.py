@@ -42,11 +42,13 @@ def bind(**bindings):
             condition1 = jnp.asarray(evaluations == 0, dtype=jnp.bool_)
             def when_condition1():
                 initial_step_2 = step_size
-                da_mu_2 = _kernel_da_mu(step_size)
-                da_m_2 = _scalar_like(1, da_m)
-                da_hbar_2 = jnp.asarray(jnp.zeros_like(step_size), dtype=jnp.float64)
-                da_log_step_2 = _kernel_da_log_step(step_size)
-                da_log_step_bar_2 = jnp.asarray(jnp.zeros_like(step_size), dtype=jnp.float64)
+                record = _kernel_record(step_size)
+                record_mu = jnp.asarray(_record_input(record, (("mu", None), ("m", None), ("hbar", None), ("log_step", None), ("log_step_bar", None)))[0], dtype=jnp.float64)
+                record_m = jnp.asarray(_record_input(record, (("mu", None), ("m", None), ("hbar", None), ("log_step", None), ("log_step_bar", None)))[1], dtype=jnp.int64)
+                record_hbar = jnp.asarray(_record_input(record, (("mu", None), ("m", None), ("hbar", None), ("log_step", None), ("log_step_bar", None)))[2], dtype=jnp.float64)
+                record_log_step = jnp.asarray(_record_input(record, (("mu", None), ("m", None), ("hbar", None), ("log_step", None), ("log_step_bar", None)))[3], dtype=jnp.float64)
+                record_log_step_bar = jnp.asarray(_record_input(record, (("mu", None), ("m", None), ("hbar", None), ("log_step", None), ("log_step_bar", None)))[4], dtype=jnp.float64)
+                (da_mu_2, da_m_2, da_hbar_2, da_log_step_2, da_log_step_bar_2) = (record_mu, record_m, record_hbar, record_log_step, record_log_step_bar)
                 return (initial_step_2, da_mu_2, da_m_2, da_hbar_2, da_log_step_2, da_log_step_bar_2)
             def unless_condition1():
                 return (initial_step, da_mu, da_m, da_hbar, da_log_step, da_log_step_bar)
@@ -89,12 +91,12 @@ def bind(**bindings):
                     def unless_in_transition():
                         condition2 = jnp.asarray(phase == 1, dtype=jnp.bool_)
                         def when_condition2():
-                            call_83_1 = jnp.asarray(warmup_index + 1, dtype=jnp.int64)
-                            key_2 = callbacks.transition_key(chain_key, call_83_1)
+                            call_89_1 = jnp.asarray(warmup_index + 1, dtype=jnp.int64)
+                            key_2 = callbacks.transition_key(chain_key, call_89_1)
                             return (key_2,)
                         def unless_condition2():
-                            call_84_1 = jnp.asarray(draw_index + 1, dtype=jnp.int64)
-                            key_3 = callbacks.transition_key(sampling_key, call_84_1)
+                            call_90_1 = jnp.asarray(draw_index + 1, dtype=jnp.int64)
+                            key_3 = callbacks.transition_key(sampling_key, call_90_1)
                             return (key_3,)
                         (key_4,) = jax.lax.cond(_boolean(condition2), when_condition2, unless_condition2)
                         (noise, tree_key_2) = _outputs(callbacks.momentum_and_tree(key_4, position, unit_mass), 2)
@@ -166,16 +168,15 @@ def bind(**bindings):
                     momentum_5_array = jnp.asarray(momentum_5)
                     gradient_5_array = jnp.asarray(gradient_5)
                     momentum_5 = momentum_5_array + signed_step_3 / 2 * gradient_5_array
-                    drift_velocity = _kernel_drift_velocity(inverse_mass, momentum_5)
+                    inverse_mass_array_2 = jnp.asarray(inverse_mass)
+                    drift_velocity = inverse_mass_array_2 @ momentum_5
                     position_5_array = jnp.asarray(position_5)
-                    drift_velocity_array = jnp.asarray(drift_velocity)
-                    position_5 = position_5_array + signed_step_3 * drift_velocity_array
+                    position_5 = position_5_array + signed_step_3 * drift_velocity
                     joint56 = callbacks.value_and_gradient(position_5, control)
                     gradient_5 = _kernel_gradient(_record_input(joint56, ((0, None), (1, None))))
                     gradient_5_array_2 = jnp.asarray(gradient_5)
                     momentum_5 = momentum_5 + signed_step_3 / 2 * gradient_5_array_2
                     n_states_3 = jnp.asarray(n_states_3 + 1, dtype=jnp.int64)
-                    inverse_mass_array_2 = jnp.asarray(inverse_mass)
                     velocity = inverse_mass_array_2 @ momentum_5
                     logdensity_2 = _kernel_logdensity(_record_input(joint56, ((0, None), (1, None))))
                     energy = jnp.asarray(jnp.vdot(momentum_5, velocity) / 2 - logdensity_2, dtype=jnp.float64)
@@ -248,8 +249,8 @@ def bind(**bindings):
                         rho = half_sum_3_array_2 - waiting_sum_array + waiting_first_array
                         inner = rho - (waiting_first_array + momentum_5) / 2
                         v_a = inverse_mass_array_2 @ waiting_first_array
-                        turns_135_result = jnp.asarray((jnp.vdot(v_a, inner) <= 0) | (jnp.vdot(velocity, inner) <= 0), dtype=jnp.bool_)
-                        turning = turns_135_result
+                        turns_141_result = jnp.asarray((jnp.vdot(v_a, inner) <= 0) | (jnp.vdot(velocity, inner) <= 0), dtype=jnp.bool_)
+                        turning = turns_141_result
                         (tree_first, tree_sum) = (waiting_first, waiting_sum)
                         height = jnp.asarray(height + 1, dtype=jnp.int64)
                         return test_condition4((turning, tree_first, tree_sum, height))
@@ -308,8 +309,8 @@ def bind(**bindings):
                             left_momentum_3_array = jnp.asarray(left_momentum_3)
                             inner = total_4 - (left_momentum_3_array + momentum_5) / 2
                             v_a = inverse_mass_array_2 @ left_momentum_3_array
-                            turns_141_result = jnp.asarray((jnp.vdot(v_a, inner) <= 0) | (jnp.vdot(velocity, inner) <= 0), dtype=jnp.bool_)
-                            far_turn = turns_141_result
+                            turns_147_result = jnp.asarray((jnp.vdot(v_a, inner) <= 0) | (jnp.vdot(velocity, inner) <= 0), dtype=jnp.bool_)
+                            far_turn = turns_147_result
                             (
                                 right_position_4, right_momentum_4, right_logdensity_4,
                                 right_gradient_4,
@@ -323,8 +324,8 @@ def bind(**bindings):
                             right_momentum_3_array = jnp.asarray(right_momentum_3)
                             inner = total_4 - (right_momentum_3_array + momentum_5) / 2
                             v_a = inverse_mass_array_2 @ right_momentum_3_array
-                            turns_143_result = jnp.asarray((jnp.vdot(v_a, inner) <= 0) | (jnp.vdot(velocity, inner) <= 0), dtype=jnp.bool_)
-                            far_turn = turns_143_result
+                            turns_149_result = jnp.asarray((jnp.vdot(v_a, inner) <= 0) | (jnp.vdot(velocity, inner) <= 0), dtype=jnp.bool_)
+                            far_turn = turns_149_result
                             (left_position_4, left_momentum_4, left_logdensity_4, left_gradient_4) = (position_5, momentum_5, logdensity_2, gradient_5)
                             return (
                                 left_position_4, left_momentum_4, left_logdensity_4,
@@ -434,14 +435,18 @@ def bind(**bindings):
                                 return (warmup_divergences,)
                             (warmup_divergences_3,) = jax.lax.cond(_boolean(diverged), when_diverged, unless_diverged)
                             da_t = jnp.asarray(jnp.asarray(da_m, dtype=jnp.float64), dtype=jnp.float64)
-                            da_t0 = jnp.asarray(10, dtype=jnp.int64)
-                            da_t0_2 = 10
-                            da_hbar_3 = jnp.asarray(da_hbar + (target_acceptance - acceptance_rate_4 - da_hbar) / (da_t + da_t0_2), dtype=jnp.float64)
-                            da_kappa = jnp.asarray(0.75, dtype=jnp.float64)
-                            da_log_step_bar_3 = _kernel_da_log_step_bar(da_log_step_bar, da_t, da_kappa, da_log_step)
                             da_gamma = jnp.asarray(0.05, dtype=jnp.float64)
-                            da_log_step_3 = _kernel_da_log_step_2(da_mu, da_t, da_gamma, da_hbar_3)
-                            da_m_3 = jnp.asarray(da_m + 1, dtype=jnp.int64)
+                            da_t0 = jnp.asarray(10, dtype=jnp.int64)
+                            da_kappa = jnp.asarray(0.75, dtype=jnp.float64)
+                            record_2 = _kernel_record_2(
+                                da_mu, da_m, da_hbar, da_log_step, da_log_step_bar,
+                                acceptance_rate_4, target_acceptance, da_gamma, da_kappa,
+                            )
+                            record_m_2 = jnp.asarray(_record_input(record_2, (("mu", None), ("m", None), ("hbar", None), ("log_step", None), ("log_step_bar", None)))[1], dtype=jnp.int64)
+                            record_hbar_2 = jnp.asarray(_record_input(record_2, (("mu", None), ("m", None), ("hbar", None), ("log_step", None), ("log_step_bar", None)))[2], dtype=jnp.float64)
+                            record_log_step_2 = jnp.asarray(_record_input(record_2, (("mu", None), ("m", None), ("hbar", None), ("log_step", None), ("log_step_bar", None)))[3], dtype=jnp.float64)
+                            record_log_step_bar_2 = jnp.asarray(_record_input(record_2, (("mu", None), ("m", None), ("hbar", None), ("log_step", None), ("log_step_bar", None)))[4], dtype=jnp.float64)
+                            (da_m_3, da_hbar_3, da_log_step_3, da_log_step_bar_3) = (record_m_2, record_hbar_2, record_log_step_2, record_log_step_bar_2)
                             da_step = jnp.asarray(jnp.exp(da_log_step_3), dtype=jnp.float64)
                             step_size_2 = da_step
                             da_average = jnp.asarray(jnp.exp(da_log_step_bar_3), dtype=jnp.float64)
@@ -471,11 +476,16 @@ def bind(**bindings):
                                     center_3 = jnp.asarray(jnp.zeros_like(center_2))
                                     m2_3 = jnp.asarray(jnp.zeros_like(m2_2))
                                     step_size_3 = average_step_2
-                                    da_mu_3 = _kernel_da_mu_2(step_size_3)
-                                    da_m_4 = _scalar_like(1, da_m_3)
-                                    da_hbar_4 = jnp.asarray(jnp.zeros_like(step_size_3), dtype=jnp.float64)
-                                    da_log_step_4 = _kernel_da_log_step_3(step_size_3)
-                                    da_log_step_bar_4 = jnp.asarray(jnp.zeros_like(step_size_3), dtype=jnp.float64)
+                                    record_3 = _kernel_record_3(step_size_3)
+                                    record_mu_2 = jnp.asarray(_record_input(record_3, (("mu", None), ("m", None), ("hbar", None), ("log_step", None), ("log_step_bar", None)))[0], dtype=jnp.float64)
+                                    record_m_3 = jnp.asarray(_record_input(record_3, (("mu", None), ("m", None), ("hbar", None), ("log_step", None), ("log_step_bar", None)))[1], dtype=jnp.int64)
+                                    record_hbar_3 = jnp.asarray(_record_input(record_3, (("mu", None), ("m", None), ("hbar", None), ("log_step", None), ("log_step_bar", None)))[2], dtype=jnp.float64)
+                                    record_log_step_3 = jnp.asarray(_record_input(record_3, (("mu", None), ("m", None), ("hbar", None), ("log_step", None), ("log_step_bar", None)))[3], dtype=jnp.float64)
+                                    record_log_step_bar_3 = jnp.asarray(_record_input(record_3, (("mu", None), ("m", None), ("hbar", None), ("log_step", None), ("log_step_bar", None)))[4], dtype=jnp.float64)
+                                    (da_mu_3, da_m_4, da_hbar_4, da_log_step_4, da_log_step_bar_4) = (
+                                        record_mu_2, record_m_3, record_hbar_3, record_log_step_3,
+                                        record_log_step_bar_3,
+                                    )
                                     return (
                                         step_size_3, inverse_mass_2, metric_changed_2,
                                         window_stop_2, samples_3, center_3, m2_3, da_mu_3, da_m_4,
@@ -753,7 +763,7 @@ def bind(**bindings):
         jax.config.update("jax_enable_x64", True)
 
         callbacks = SimpleNamespace()
-        def _build_kernel_da_mu():
+        def _build_kernel_record():
             """Generated by ReactiveKernels.jax_source; do not edit."""
             import numpy as np
             import scipy.special as ssp
@@ -792,66 +802,32 @@ def bind(**bindings):
                 checked(valid)
 
 
-            def kernel(step_size: ArrayLike) -> jax.Array:
-                """Compute `mu` from the inputs."""
+            def dual_averaging_restart(step_size: ArrayLike) -> tuple:
+                """    dual_averaging_restart(step_size)
+
+                The state of dual averaging that starts at `step_size`, as the record
+                `(; mu, m, hbar, log_step, log_step_bar)`: the iterates shrink to ten times
+                `step_size`, the restart is iteration one, and the next transition takes
+                `exp(state.log_step) == step_size`. No update has averaged a step yet, so
+                `log_step_bar` is zero until [`dual_averaging_update`](@ref) or
+                [`dual_averaging_update_used`](@ref) has run once.
+                """
                 if not np.all(np.logical_not(np.asarray(10, dtype=np.float64) < 0)):
                     raise ValueError("DomainError: log of a negative real value")
                 _rk_check(jnp.all(jnp.logical_not(step_size < 0)), "DomainError: log of a negative real value")
-                mu = np.log(np.asarray(10, dtype=np.float64)) + jnp.log(step_size)
-                return jnp.asarray(mu, dtype=jnp.float64)
-
-            return kernel
-
-        _kernel_da_mu = _build_kernel_da_mu()
-
-        def _build_kernel_da_log_step():
-            """Generated by ReactiveKernels.jax_source; do not edit."""
-            import numpy as np
-            import scipy.special as ssp
-            from typing import Any
-
-            import jax
-            import jax.numpy as jnp
-            import jax.scipy.linalg
-            import jax.scipy.special as jsp
-            from jax.typing import ArrayLike
-
-            jax.config.update("jax_enable_x64", True)
-
-
-            def _rk_check(valid: ArrayLike, message: str) -> None:
-                # ReactiveKernels._runtime_check: raises when the program runs on values
-                # that fail the check.
-                def check(v):
-                    import numpy as np
-                    if not np.all(v):
-                        raise ValueError(message)
-                # A plate checks all active lanes together. Re-entering checked
-                # batches outer vmap axes too; an empty axis executes no checks.
-                @jax.custom_batching.custom_vmap
-                def checked(v):
-                    # Keep a successful check on the device, including inside scans.
-                    jax.lax.cond(jnp.all(v), lambda: None, lambda: jax.debug.callback(check, v))
-                    return ()
-                @checked.def_vmap
-                def checked_batch(axis_size, in_batched, v):
-                    if axis_size:
-                        checked(jnp.all(v))
-                    return (), ()
-                # Indexed reads may batch this call: every lane shares its failure guard.
-                checked_batch._rk_checks_all_lanes = True
-                checked(valid)
-
-
-            def kernel(step_size: ArrayLike) -> jax.Array:
-                """Compute `log_step` from the inputs."""
                 _rk_check(jnp.all(jnp.logical_not(step_size < 0)), "DomainError: log of a negative real value")
-                log_step = jnp.log(step_size)
-                return jnp.asarray(log_step, dtype=jnp.float64)
+                return ((np.log(np.asarray(10, dtype=np.float64)) + jnp.log(step_size), 1, jnp.zeros_like(step_size), jnp.log(step_size), jnp.zeros_like(step_size)),)
+
+
+            def kernel(step_size: ArrayLike) -> dict:
+                """Compute `record` from the inputs."""
+                dual_averaging_restart_2 = dual_averaging_restart(step_size)
+                record = dual_averaging_restart_2[0]
+                return {"mu": jnp.asarray(record[0], dtype=jnp.float64), "m": jnp.asarray(record[1], dtype=jnp.int64), "hbar": jnp.asarray(record[2], dtype=jnp.float64), "log_step": jnp.asarray(record[3], dtype=jnp.float64), "log_step_bar": jnp.asarray(record[4], dtype=jnp.float64)}
 
             return kernel
 
-        _kernel_da_log_step = _build_kernel_da_log_step()
+        _kernel_record = _build_kernel_record()
 
         from rkm_nuts_random import refresh_factor as default_refresh_factor
         callbacks.refresh_factor = bindings.get("refresh_factor", default_refresh_factor)
@@ -913,30 +889,6 @@ def bind(**bindings):
 
         from rkm_nuts_random import doubling as default_doubling
         callbacks.doubling = bindings.get("doubling", default_doubling)
-
-        def _build_kernel_drift_velocity():
-            """Generated by ReactiveKernels.jax_source; do not edit."""
-            from typing import Any
-
-            import jax
-            import jax.numpy as jnp
-            import jax.scipy.linalg
-            import jax.scipy.special as jsp
-            from jax.typing import ArrayLike
-
-            jax.config.update("jax_enable_x64", True)
-
-
-            def kernel(metric: ArrayLike, p: ArrayLike) -> jax.Array:
-                """Compute `velocity` from the inputs."""
-                metric = jnp.asarray(metric)
-                p = jnp.asarray(p)
-                velocity = metric @ p / 2 + jnp.ravel(p / 2 @ metric, order="F")
-                return jnp.asarray(velocity)
-
-            return kernel
-
-        _kernel_drift_velocity = _build_kernel_drift_velocity()
 
         def default_value_and_gradient(*args):
             raise ValueError("supply the JAX callback \U00000022value_and_gradient\U00000022 to module.bind(...)")
@@ -1224,7 +1176,7 @@ def bind(**bindings):
 
         _kernel_warmup_depths = _build_kernel_warmup_depths()
 
-        def _build_kernel_da_log_step_bar():
+        def _build_kernel_record_2():
             """Generated by ReactiveKernels.jax_source; do not edit."""
             import numpy as np
             import scipy.special as ssp
@@ -1263,64 +1215,31 @@ def bind(**bindings):
                 checked(valid)
 
 
-            def kernel(log_step_bar: ArrayLike, t: ArrayLike, kappa: ArrayLike, log_step: ArrayLike) -> jax.Array:
-                """Compute `updated_log_step_bar` from the inputs."""
-                _rk_check(jnp.all(jnp.logical_not((t < 0) & (jnp.isfinite((-kappa)) & (jnp.trunc((-kappa)) != (-kappa))))), "DomainError: negative base with a fractional power")
-                updated_log_step_bar = log_step_bar + t ** (-kappa) * (log_step - log_step_bar)
-                return jnp.asarray(updated_log_step_bar, dtype=jnp.float64)
+            def kernel(da_mu: ArrayLike, da_m: ArrayLike, da_hbar: ArrayLike, da_log_step: ArrayLike, da_log_step_bar: ArrayLike, acceptance_rate: ArrayLike, target_acceptance: ArrayLike, da_gamma: ArrayLike, da_kappa: ArrayLike) -> dict:
+                """Compute `_fused_result_1` from the inputs."""
+                da_t0 = 10
+                def dual_averaging_update_used() -> tuple:
+                    """    dual_averaging_update_used(state, acceptance_rate, target, gamma, t0, kappa)
+
+                The same update as BlackJAX runs it. It differs from
+                [`dual_averaging_update`](@ref) in two places: the first update is iteration
+                one, and the average takes the step that the transition used, before this
+                update moves it.
+                """
+                    t = jnp.asarray((da_mu, da_m, da_hbar, da_log_step, da_log_step_bar)[1], dtype=jnp.float64)
+                    hbar = (da_mu, da_m, da_hbar, da_log_step, da_log_step_bar)[2] + (target_acceptance - acceptance_rate - (da_mu, da_m, da_hbar, da_log_step, da_log_step_bar)[2]) / (t + da_t0)
+                    _rk_check(jnp.all(jnp.logical_not((t < 0) & (jnp.isfinite((-da_kappa)) & (jnp.trunc((-da_kappa)) != (-da_kappa))))), "DomainError: negative base with a fractional power")
+                    log_step_bar = (da_mu, da_m, da_hbar, da_log_step, da_log_step_bar)[4] + t ** (-da_kappa) * ((da_mu, da_m, da_hbar, da_log_step, da_log_step_bar)[3] - (da_mu, da_m, da_hbar, da_log_step, da_log_step_bar)[4])
+                    _rk_check(jnp.all(jnp.logical_not(t < 0)), "DomainError: sqrt of a negative real value")
+                    log_step = (da_mu, da_m, da_hbar, da_log_step, da_log_step_bar)[0] - jnp.sqrt(t) / da_gamma * hbar
+                    return (((da_mu, da_m, da_hbar, da_log_step, da_log_step_bar)[0], (da_mu, da_m, da_hbar, da_log_step, da_log_step_bar)[1] + 1, hbar, log_step, log_step_bar),)
+                dual_averaging_update_used_2 = dual_averaging_update_used()
+                fused_result_1 = dual_averaging_update_used_2[0]
+                return {"mu": jnp.asarray(fused_result_1[0], dtype=jnp.float64), "m": jnp.asarray(fused_result_1[1], dtype=jnp.int64), "hbar": jnp.asarray(fused_result_1[2], dtype=jnp.float64), "log_step": jnp.asarray(fused_result_1[3], dtype=jnp.float64), "log_step_bar": jnp.asarray(fused_result_1[4], dtype=jnp.float64)}
 
             return kernel
 
-        _kernel_da_log_step_bar = _build_kernel_da_log_step_bar()
-
-        def _build_kernel_da_log_step_2():
-            """Generated by ReactiveKernels.jax_source; do not edit."""
-            import numpy as np
-            import scipy.special as ssp
-            from typing import Any
-
-            import jax
-            import jax.numpy as jnp
-            import jax.scipy.linalg
-            import jax.scipy.special as jsp
-            from jax.typing import ArrayLike
-
-            jax.config.update("jax_enable_x64", True)
-
-
-            def _rk_check(valid: ArrayLike, message: str) -> None:
-                # ReactiveKernels._runtime_check: raises when the program runs on values
-                # that fail the check.
-                def check(v):
-                    import numpy as np
-                    if not np.all(v):
-                        raise ValueError(message)
-                # A plate checks all active lanes together. Re-entering checked
-                # batches outer vmap axes too; an empty axis executes no checks.
-                @jax.custom_batching.custom_vmap
-                def checked(v):
-                    # Keep a successful check on the device, including inside scans.
-                    jax.lax.cond(jnp.all(v), lambda: None, lambda: jax.debug.callback(check, v))
-                    return ()
-                @checked.def_vmap
-                def checked_batch(axis_size, in_batched, v):
-                    if axis_size:
-                        checked(jnp.all(v))
-                    return (), ()
-                # Indexed reads may batch this call: every lane shares its failure guard.
-                checked_batch._rk_checks_all_lanes = True
-                checked(valid)
-
-
-            def kernel(mu: ArrayLike, t: ArrayLike, gamma: ArrayLike, hbar: ArrayLike) -> jax.Array:
-                """Compute `log_step` from the inputs."""
-                _rk_check(jnp.all(jnp.logical_not(t < 0)), "DomainError: sqrt of a negative real value")
-                log_step = mu - jnp.sqrt(t) / gamma * hbar
-                return jnp.asarray(log_step, dtype=jnp.float64)
-
-            return kernel
-
-        _kernel_da_log_step_2 = _build_kernel_da_log_step_2()
+        _kernel_record_2 = _build_kernel_record_2()
 
         def _build_kernel_covariance_weight():
             """Generated by ReactiveKernels.jax_source; do not edit."""
@@ -1373,7 +1292,7 @@ def bind(**bindings):
 
         _kernel_covariance_weight = _build_kernel_covariance_weight()
 
-        def _build_kernel_da_mu_2():
+        def _build_kernel_record_3():
             """Generated by ReactiveKernels.jax_source; do not edit."""
             import numpy as np
             import scipy.special as ssp
@@ -1412,66 +1331,32 @@ def bind(**bindings):
                 checked(valid)
 
 
-            def kernel(step_size: ArrayLike) -> jax.Array:
-                """Compute `mu` from the inputs."""
+            def dual_averaging_restart(step_size: ArrayLike) -> tuple:
+                """    dual_averaging_restart(step_size)
+
+                The state of dual averaging that starts at `step_size`, as the record
+                `(; mu, m, hbar, log_step, log_step_bar)`: the iterates shrink to ten times
+                `step_size`, the restart is iteration one, and the next transition takes
+                `exp(state.log_step) == step_size`. No update has averaged a step yet, so
+                `log_step_bar` is zero until [`dual_averaging_update`](@ref) or
+                [`dual_averaging_update_used`](@ref) has run once.
+                """
                 if not np.all(np.logical_not(np.asarray(10, dtype=np.float64) < 0)):
                     raise ValueError("DomainError: log of a negative real value")
                 _rk_check(jnp.all(jnp.logical_not(step_size < 0)), "DomainError: log of a negative real value")
-                mu = np.log(np.asarray(10, dtype=np.float64)) + jnp.log(step_size)
-                return jnp.asarray(mu, dtype=jnp.float64)
-
-            return kernel
-
-        _kernel_da_mu_2 = _build_kernel_da_mu_2()
-
-        def _build_kernel_da_log_step_3():
-            """Generated by ReactiveKernels.jax_source; do not edit."""
-            import numpy as np
-            import scipy.special as ssp
-            from typing import Any
-
-            import jax
-            import jax.numpy as jnp
-            import jax.scipy.linalg
-            import jax.scipy.special as jsp
-            from jax.typing import ArrayLike
-
-            jax.config.update("jax_enable_x64", True)
-
-
-            def _rk_check(valid: ArrayLike, message: str) -> None:
-                # ReactiveKernels._runtime_check: raises when the program runs on values
-                # that fail the check.
-                def check(v):
-                    import numpy as np
-                    if not np.all(v):
-                        raise ValueError(message)
-                # A plate checks all active lanes together. Re-entering checked
-                # batches outer vmap axes too; an empty axis executes no checks.
-                @jax.custom_batching.custom_vmap
-                def checked(v):
-                    # Keep a successful check on the device, including inside scans.
-                    jax.lax.cond(jnp.all(v), lambda: None, lambda: jax.debug.callback(check, v))
-                    return ()
-                @checked.def_vmap
-                def checked_batch(axis_size, in_batched, v):
-                    if axis_size:
-                        checked(jnp.all(v))
-                    return (), ()
-                # Indexed reads may batch this call: every lane shares its failure guard.
-                checked_batch._rk_checks_all_lanes = True
-                checked(valid)
-
-
-            def kernel(step_size: ArrayLike) -> jax.Array:
-                """Compute `log_step` from the inputs."""
                 _rk_check(jnp.all(jnp.logical_not(step_size < 0)), "DomainError: log of a negative real value")
-                log_step = jnp.log(step_size)
-                return jnp.asarray(log_step, dtype=jnp.float64)
+                return ((np.log(np.asarray(10, dtype=np.float64)) + jnp.log(step_size), 1, jnp.zeros_like(step_size), jnp.log(step_size), jnp.zeros_like(step_size)),)
+
+
+            def kernel(step_size: ArrayLike) -> dict:
+                """Compute `record` from the inputs."""
+                dual_averaging_restart_2 = dual_averaging_restart(step_size)
+                record = dual_averaging_restart_2[0]
+                return {"mu": jnp.asarray(record[0], dtype=jnp.float64), "m": jnp.asarray(record[1], dtype=jnp.int64), "hbar": jnp.asarray(record[2], dtype=jnp.float64), "log_step": jnp.asarray(record[3], dtype=jnp.float64), "log_step_bar": jnp.asarray(record[4], dtype=jnp.float64)}
 
             return kernel
 
-        _kernel_da_log_step_3 = _build_kernel_da_log_step_3()
+        _kernel_record_3 = _build_kernel_record_3()
 
         def _build_kernel_draws():
             """Generated by ReactiveKernels.jax_source; do not edit."""
