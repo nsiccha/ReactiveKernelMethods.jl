@@ -4,7 +4,7 @@ using Test, ReactiveKernelMethods, LinearAlgebra
 import ReactiveKernels
 
 module UpdateSyntax
-using ReactiveKernelMethods: @kernel
+using ReactiveKernelMethods: @kernel, _own_value
 using ReactiveKernels: @traceable
 using LinearAlgebra
 import ReactiveKernels
@@ -611,6 +611,19 @@ end
     last_one!() = begin
         t = turned[1]
     end
+end
+# The factor is computed once, and `F` twice.
+@kernel updates_a_factor(A, v, w, t) = begin
+    F = lowrankupdate!(cholesky(A), total_of(w) .* v)
+    go!() = begin
+        t = logdet(F)
+        w = 2 .* w
+        t += logdet(F)
+    end
+end
+@traceable scaled_field(r) = r.n .* r.a
+ReactiveKernels.@kernel reads_a_copy(x::Vector{Float64}, n::Float64) = begin
+    y = scaled_field(_own_value((; a=x, n=n)))
 end
 @kernel doubled_draw(y, rng) = begin
     draw!() = begin
@@ -6201,8 +6214,11 @@ end
             # The function that writes is not the first one, or is called where it is written.
             (:(mapreduce(v -> v, (u, v) -> (u .+= v; u), (copy(x), total_of(w) .* x))), 1, 1),
             (:((v -> lmul!(first(v), last(v)))((total_of(w), copy(x)))), 0, 1),
-            # The array is in a tuple that has a name of its own.
-            (:(lmul!.(total_of(w), both(copy(x)))[1]), 0, 2))
+            # The array is in a tuple or a named tuple that has a name of its own.
+            (:(lmul!.(total_of(w), both(copy(x)))[1]), 0, 2),
+            (:(((s, r) -> lmul!(s, r.a))(total_of(w), named(copy(x)))), 0, 2),
+            # A `do` block can hand on what it is given.
+            (:(foldl((u, v) -> (u .+= v; u), map((copy(x), total_of(w) .* x)) do v; vec(v) end)), 1, 1))
         state = Core.eval(S, :(@kernel scales_twice(x, w, t) = begin
             scaled = $line
             go!() = begin
@@ -6212,10 +6228,33 @@ end
             end
         end))
         s = Base.invokelatest(compile_state_transition, state, :go!, (; x=copy(x), w=[1.0, 2.0, 0.5], t=0.0); outputs=(:t, :x),
-            bindings=(; total_of=sum, both=v -> (2 .* v, 3 .* v)), hints=(; scaled=x, total_of=0.0, both=(x, x)))
+            bindings=(; total_of=sum, both=v -> (2 .* v, 3 .* v), named=v -> (; a=2 .* v, b=3 .* v)),
+            hints=(; scaled=x, total_of=0.0, both=(x, x), named=(; a=x, b=x)))
         expected = ((2a + 3 * 3.5 * b) * sum(x), x)
         @test isapprox_values(values(run!(s)), expected)
         @test isapprox_values(values(transition!(prepare_julia(s))), expected)
+    end
+    @testset "computed twice: a factor" begin
+        spd, v = [4.0 1.0 0.0; 1.0 3.0 0.5; 0.0 0.5 2.0], [0.5, -1.0, 2.0]
+        s = compile_state_transition(S.updates_a_factor, :go!, (; A=copy(spd), v=copy(v), w=[1.0, 2.0, 0.5], t=0.0);
+            outputs=(:t, :v), bindings=(; total_of=sum), hints=(; F=cholesky(spd), total_of=0.0))
+        expected = (logdet(spd + 3.5^2 * v * v') + logdet(spd + 7.0^2 * v * v'), v)
+        @test isapprox_values(values(run!(s)), expected)
+        @test isapprox_values(values(transition!(prepare_julia(s))), expected)
+    end
+    # An equation of a state gives a copy of any value that can hold an array.
+    @testset "a quantity in a copy: $(nameof(typeof(value)))" for (value, array) in ((x, identity), ((1, x), last),
+            ((; n=1, a=x), last), ([x, 2 .* x], first), (Ref(x), getindex), (cholesky([4.0 1.0; 1.0 3.0]), F -> F.factors))
+        own = ReactiveKernelMethods._own_quantity(value)
+        @test typeof(own) === typeof(value) && array(own) == array(value) && array(own) !== array(value)
+    end
+    # JAX reads the copy of a named tuple by its source.
+    @test occursin("def ", ReactiveKernels.jax_source(S.reads_a_copy; types=(; x=Vector{Float64}, n=Float64),
+        functions=(; value=:y)))
+    # A call that writes nothing gets no copy, though what it is given can write into what it is given itself.
+    @testset "no copy: $line" for line in (:(draw .* sum(c -> maximum(sort!(c)), eachcol(copy(A)))),
+            :(dot(draw, map(sort!, (copy(x), 2 .* x))[1])), :(draw .* foldl((u, v) -> (u .+= v; u), (x, w); init=zero(x))))
+        @test ReactiveKernelMethods._own_writes(line, [:draw], S) == line
     end
     @test_throws "cannot infer sampler layout for" compile_state_transition(S.picks_a_part, :part_before_a_draw!,
         (; y=zeros(3), parts=[x, 2 .* x], place=(; at=2), A, rng=random_stream(7)); outputs=(:y,))

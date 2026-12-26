@@ -1541,9 +1541,9 @@ function _kr_assign(lhs, rhs, env, line, caller, derived)
         fallback
     else
         # What a function `f!` is given of them is a value of its own (`_own_writes`).
-        taken = first.(eqs)
-        own = Pair{Symbol,Any}[n => _own_writes(call,taken,caller) for (n,call) in eqs]
-        lifted = _kr_temp_block(own,callees,lhs,_own_writes(result,taken,caller),env,line,caller,derived,said)
+        taken, value = first.(eqs), derived ? _OWN_QUANTITY : _OWN_VALUE
+        own = Pair{Symbol,Any}[n => _own_writes(call,taken,caller,value) for (n,call) in eqs]
+        lifted = _kr_temp_block(own,callees,lhs,_own_writes(result,taken,caller,value),env,line,caller,derived,said)
         # A call inside the expression can also be given a bound function, as in `2 * g(x, f)`.
         # The names that the lift gave the inner calls are no names of the text:
         # they are arguments of the block's scope (`_kernel_temps`), and of none before it.

@@ -88,7 +88,14 @@ this file. An entry that breaks something a dependant relies on says
   to a call. A call that writes nothing gets no copy, as in
   `p = L * randn(rng, length(p))`.
 - **A tuple, a named tuple or an array of arrays is given with a copy of each
-  array in it.** Another value that is no array is given as it is.
+  array in it.** In an equation of a state, so is any other value that can
+  hold an array, as the factor in
+  `F = lowrankupdate!(cholesky(A), total_of(w) .* v)`. In an update it is
+  given as it is, since the line computes it anew each time.
+- **An equation of a state has the right value each time.** With `total_of`
+  given in `bindings`, `scaled = lmul!(total_of(w), copy(x))` keeps `copy(x)`
+  for the next value of `scaled`. By its source, 0.1.96 lets `lmul!` write
+  into the kept array, so that the second value starts from the first.
 - **What the text names is not written.** `sort!(x)`, `sort!(vec(x))`,
   `sort!(identity(x))`, `sort!(flag ? x : w)` and
   `append!(x, randn(rng, length(x)))` would write into the quantity `x`, and

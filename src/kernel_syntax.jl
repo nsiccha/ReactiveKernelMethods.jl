@@ -174,9 +174,16 @@ _writes_state(s, x) = x isa Expr && x.head !== :-> &&
 @traceable _own_value(x) = x
 @traceable _own_value(x::AbstractArray) = copy(x)
 @traceable _own_value(x::AbstractArray{<:Union{AbstractArray,Tuple,NamedTuple}}) = map(_own_value, x)
-@traceable _own_value(x::Tuple) = map(_own_value, x)
-@traceable _own_value(x::NamedTuple{names}) where {names} = NamedTuple{names}(map(_own_value, values(x)))
+@traceable _own_value(x::Union{Tuple,NamedTuple}) = map(_own_value, x)
+# In an update a name of a line has its value anew each time the line runs. In an equation of a state it is a quantity,
+# which the next value of the equation reads again. So there `f!` is given `_own_quantity(name)`: a copy of any value that
+# can hold an array, as the factor in `lowrankupdate!(cholesky(A), v)`.
+@traceable _own_quantity(x) = deepcopy(x)
+@traceable _own_quantity(x::Union{Number,Symbol,AbstractString,Nothing}) = x
+@traceable _own_quantity(x::AbstractArray{<:Number}) = copy(x)
+@traceable _own_quantity(x::Union{Tuple,NamedTuple}) = map(_own_quantity, x)
 const _OWN_VALUE = GlobalRef(@__MODULE__, :_own_value)
+const _OWN_QUANTITY = GlobalRef(@__MODULE__, :_own_quantity)
 
 # The name of a function that is called by its name, as `f` or `M.f`; or what stands there instead.
 _called_name(f) = f isa GlobalRef ? f.name : Meta.isexpr(f, :., 2) && f.args[2] isa QuoteNode ? f.args[2].value : f
@@ -184,18 +191,31 @@ _is_writing_name(f) = (name = _called_name(f); name isa Symbol && name ∉ (:!, 
 # Does the call with the parts `args`, the function first, write into an argument? `f!(a)` does by Julia's convention. So
 # does a call of another function that writes, as `(v -> maximum(f!(v)))(a)`, and one that is handed such a function at any
 # place, as `map(f!, a)`, `a |> f!` and `mapreduce(g, (u, v) -> u .+= v, a)`.
-_writes_arguments(args) = any(_writes_given, args)
+_writes_arguments(args, caller) = any(a -> _writes_given(a, caller), args)
 # Whether the value of `f` can be a function that writes into what it is given: `f!`, `v -> maximum(f!(v))`, `sum ∘ f!`.
-function _writes_given(f)
+function _writes_given(f, caller)
     _is_writing_name(f) && return true
     f isa Expr && f.head ∉ (:quote, :inert) || return false
-    f.head in (:->, :function) && return _can_write(last(f.args)) || _writes_given(last(f.args))
-    # The function that a call names is called there. One that the call is given can come back from it.
-    any(_writes_given, f.head in (:call, :.) ? f.args[2:end] : f.args)
+    again(x) = _writes_given(x, caller)
+    f.head === :do && return again(_do_as_call(f))
+    f.head in (:->, :function) && return _can_write(last(f.args), caller) || again(last(f.args))
+    f.head === :call || _is_dotted_call(f) || return any(again, f.args)
+    # The function that a call names is called there. One that the call is given can come back from it. But of a function that
+    # Julia's `sum`, `map` and the like are given, only what it returns comes back.
+    returned(g) = Meta.isexpr(g, (:->, :function)) ? again(last(g.args)) :
+        !(_is_writing_name(g) || (Meta.isexpr(g, :call) && _julias_name(first(g.args), caller) === :∘)) && again(g)
+    given = _given_in(f)
+    called = _called_places(_julias_name(first(f.args), caller), given)
+    any(((i, a),) -> i in called ? returned(a) : again(a), enumerate(given))
+end
+# Which of the arguments `given` Julia's function `name` calls, without ever handing them on.
+function _called_places(name, given)
+    places = findall(!_is_keyword, given)
+    name === :|> ? last(places, 1) : first(places, name in _MAP_REDUCING ? 2 : name in _CALLING ? 1 : 0)
 end
 # Whether `x` has a write in it, or a call that is handed a function that writes.
-_can_write(x) = x isa Expr && x.head ∉ (:quote, :inert, :kr_gives) &&
-    (_is_write(x) || (x.head in (:call, :.) && any(_writes_given, x.args[2:end])) || any(_can_write, x.args))
+_can_write(x, caller) = x isa Expr && x.head ∉ (:quote, :inert, :kr_gives) && (_is_write(x) ||
+    (x.head in (:call, :.) && _writes_arguments(x.args[2:end], caller)) || any(a -> _can_write(a, caller), x.args))
 _has_write(x) = x isa Expr && x.head !== :kr_gives && (_is_write(x) || any(_has_write, x.args))
 _is_write(x) = x.head in (:call, :.) ? _is_writing_name(first(x.args)) :
     (x.head in (:(=), :.=) || haskey(_kr_updates, x.head)) &&
@@ -203,24 +223,25 @@ _is_write(x) = x.head in (:call, :.) ? _is_writing_name(first(x.args)) :
 # What `a = ...` and `(a, b[1]) = ...` write to.
 _targets(x) = Meta.isexpr(x, :tuple) ? x.args : Any[x]
 # `x` with its calls that write into an argument, where each argument that is one of the names `made`, or is read from
-# one, is a value of its own. Every argument is asked: `map!(f, a, b)` writes into its second. An anonymous function and
-# a generator run more than once and hold no such name.
-function _own_writes(x, made, caller)
+# one, is a value of its own by the function `own`. Every argument is asked: `map!(f, a, b)` writes into its second. An
+# anonymous function and a generator run more than once and hold no such name.
+function _own_writes(x, made, caller, own=_OWN_VALUE)
     x isa Expr && x.head ∉ (:quote, :inert, :macrocall, :->, :generator) || return x
-    args = Any[_own_writes(a, made, caller) for a in x.args]
-    own(given) = Any[_own_argument(a, made, caller) for a in given]
+    args = Any[_own_writes(a, made, caller, own) for a in x.args]
+    owned(given) = Any[_own_argument(a, made, caller, own) for a in given]
     if x.head === :do
-        # `f(a) do v ... end` is `f(v -> ..., a)`.
         f, given... = first(args).args
-        _writes_arguments(Any[f, last(args), given...]) && (args[1] = Expr(:call, f, own(given)...))
+        _writes_arguments(Any[f, last(args), given...], caller) && (args[1] = Expr(:call, f, owned(given)...))
     elseif x.head === :call
-        _writes_arguments(args) && (args = Any[first(args), own(args[2:end])...])
+        _writes_arguments(args, caller) && (args = Any[first(args), owned(args[2:end])...])
     elseif _is_dotted_call(x)
         given = last(args).args
-        _writes_arguments(Any[first(args), given...]) && (args[2] = Expr(:tuple, own(given)...))
+        _writes_arguments(Any[first(args), given...], caller) && (args[2] = Expr(:tuple, owned(given)...))
     end
     Expr(x.head, args...)
 end
+# `f(a) do v ... end` as the call that it is, `f(v -> ..., a)`.
+_do_as_call(x) = ((f, given...) = first(x.args).args; Expr(:call, f, last(x.args), given...))
 # Functions whose value is a view of an argument, or that argument: a write into the one is a write into the other.
 const _VIEWS = (:view, :reshape, :vec, :transpose, :adjoint, :parent, :identity, :selectdim, :eachcol, :eachrow,
     :eachslice, :PermutedDimsArray, :reinterpret, :Transpose, :Adjoint, :Symmetric, :Hermitian, :Diagonal,
@@ -245,14 +266,17 @@ function _change_parts(change, a, caller)
         change(a)
     elseif !isnothing(place)
         Expr(a.head, Any[i == place ? again(x) : x for (i, x) in enumerate(a.args)]...)
-    elseif a.head in (:tuple, :vect, :parameters, :..., :block, :let, :if, :elseif, :&&, :||)
+    elseif a.head in (:tuple, :vect, :parameters, :..., :block, :let, :if, :elseif, :&&, :||, :try)
         each(1)
     elseif a.head in (:kw, :(=))
         each(2)
+    elseif a.head === :do
+        f, _, given... = again(_do_as_call(a)).args
+        Expr(:do, Expr(:call, f, given...), last(a.args))
     elseif a.head === :call || _is_dotted_call(a)
         given = _given_in(a)
         # A call that writes was given values of its own.
-        _writes_arguments(Any[first(a.args), given...]) && return a
+        _writes_arguments(Any[first(a.args), given...], caller) && return a
         _can_hold_entries(a, caller) || _is_asked(a, caller) || return a
         a.head === :call ? each(2) : Expr(:., first(a.args), Expr(:tuple, map(again, given)...))
     elseif _is_typed_list(a, caller)
@@ -268,8 +292,8 @@ end
 # Whether `x` is a name, or a field or an entry of what a name holds, as `p.q[1]`.
 _is_read_from_name(x, caller) = x isa Symbol || (Meta.isexpr(x, (:., :ref, :kr_at)) && !_is_dotted_call(x) &&
     !_is_typed_list(x, caller) && _is_read_from_name(first(x.args), caller))
-_is_own_value(x) = Meta.isexpr(x, :call, 2) && first(x.args) == _OWN_VALUE
-_own_argument(a, made, caller) = _change_parts(x -> _kr_root(x) in made ? Expr(:call, _OWN_VALUE, x) : x, a, caller)
+_is_own_value(x) = Meta.isexpr(x, :call, 2) && first(x.args) in (_OWN_VALUE, _OWN_QUANTITY)
+_own_argument(a, made, caller, own) = _change_parts(x -> _kr_root(x) in made ? Expr(:call, own, x) : x, a, caller)
 # The argument as it was before, for a function of `bindings`, which is called and not written into an equation.
 _given_argument(a, caller) = _change_parts(x -> _is_own_value(x) ? last(x.args) : x, a, caller)
 _without_own_values(x) = !(x isa Expr) ? x : _is_own_value(x) ?
