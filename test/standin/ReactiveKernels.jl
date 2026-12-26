@@ -12,5 +12,7 @@ _absent(name) = error("the stand-in has no ReactiveKernels, so `$name` cannot ru
 plan(args...; kwargs...) = _absent("plan")
 prepare(args...; kwargs...) = _absent("prepare")
 function recipe_inventory end
+# resolved_program.jl exports this name as ReactiveKernels' own.
+function only_saves_work end
 
 end
