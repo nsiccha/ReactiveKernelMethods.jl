@@ -3194,6 +3194,84 @@ end
         v = doubled(shifted(v)) .+ total
     end
 end
+# An array that such a method declares is its own too, one for each call, and so is one of an update outside the state.
+@kernel keeps_two!(s, u) = begin
+    rows = Vector{typeof(u)}(undef, 2)
+    rows[1] = u
+    rows[2] = 10 * u
+    low = rows[1]
+    high = rows[2]
+    s.out = low + high
+end
+@kernel own_arrays(x, out) = begin
+    of_numbers(u) = begin
+        kept = Vector{typeof(u)}(undef, 2)
+        kept[1] = u
+        kept[2] = 10 * u
+        low = kept[1]
+        high = kept[2]
+        return low + high
+    end
+    of_records(u) = begin
+        part = (; mu=5.0, n=u)
+        rows = Vector{typeof(part)}(undef, 2)
+        rows[1] = part
+        rows[2] = (; mu=7.0, n=2 * u)
+        first_row = rows[1]
+        last_row = rows[2]
+        return last_row.mu + last_row.n + first_row.n
+    end
+    # The method that it calls has a `rows` of its own, with entries of another kind.
+    around(u) = begin
+        rows = Vector{typeof(u)}(undef, 2)
+        rows[1] = u
+        made = of_records(3 * u)
+        low = rows[1]
+        return low + made
+    end
+    # A transition by itself.
+    first_kept() = begin
+        kept = Vector{typeof(x)}(undef, 2)
+        kept[1] = 3 * x
+        low = kept[1]
+        return low
+    end
+    numbers!() = begin
+        out = of_numbers(x)
+    end
+    records!() = begin
+        out = of_records(x)
+    end
+    # The entries of the two calls differ.
+    twice!() = begin
+        out = of_numbers(x) + 100 * of_numbers(x + 1)
+    end
+    rounds!() = begin
+        for i in 1:3
+            out += of_numbers(x + i)
+        end
+    end
+    # The state has a `rows` as well, with another number of entries.
+    beside!() = begin
+        rows = Vector{typeof(x)}(undef, 3)
+        rows[3] = x
+        made = around(x)
+        low = rows[3]
+        out = made + low
+    end
+    outside!() = begin
+        keeps_two!(__self__, x)
+        low = out
+        keeps_two!(__self__, 2 * x)
+        out += 100 * low
+    end
+end
+@kernel holds_own_arrays(x, out) = begin
+    held = own_arrays(x, out)
+    go!() = begin
+        records!(held)
+    end
+end
 # A call in such a method calls the function whose name the method assigns: a function of `bindings`, or a
 # kernel of the module, whose two results the name then holds.
 @kernel own_name_calls(a, rate, y) = begin
@@ -11312,10 +11390,21 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
     twofold = PureKernel(S.twofold; have=(:x,), want=(; doubled=:value))
     one_result(update) = compile_state_transition(S.one_named_result, update, (; x=[1.0, 10.0]);
         bindings=(; twice=twofold), outputs=(:x,))
+    own_array(update; state=S.own_arrays, outputs=(:out,)) = owned(state, update, (; x=2.0, out=0.0), outputs)
     @testset "$name builds" for (name, build, expected) in (
             ("one_result_in_equation", () -> one_result(:held!), ([3.0, 30.0],)),
             ("one_result_in_update", () -> one_result(:taken!), ([3.0, 30.0],)),
-            ("results_in_equation_by_place", () -> traced(:read!; state=S.results_by_place), (4 * exp(0.75),)))
+            ("results_in_equation_by_place", () -> traced(:read!; state=S.results_by_place), (4 * exp(0.75),)),
+            # Without an entry value for such an array the method is refused: "is read before it is assigned". 0.1.96
+            # refused the update outside the state so.
+            ("own_array_of_numbers", () -> own_array(:numbers!), (22.0,)),
+            ("own_array_of_named_tuples", () -> own_array(:records!), (13.0,)),
+            ("own_array_of_each_call", () -> own_array(:twice!), (3322.0,)),
+            ("own_array_in_rounds", () -> own_array(:rounds!), (132.0,)),
+            ("own_array_beside_two_of_its_name", () -> own_array(:beside!), (29.0,)),
+            ("own_array_of_an_update_outside", () -> own_array(:outside!), (2244.0,)),
+            ("own_array_in_a_held_state", () -> own_array(:go!; state=S.holds_own_arrays), (13.0,)),
+            ("own_array_of_a_transition", () -> own_array(:first_kept; outputs=(:low,)), (6.0,)))
         push!(cases, name => (build(), expected, 0))
         @test first(last(cases)) == name
     end
