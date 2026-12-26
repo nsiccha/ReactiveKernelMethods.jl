@@ -6538,6 +6538,67 @@ end
         out = stats.mu
     end
 end
+# Every field of an entry comes from the place that the index has before the line, also where the line changes the index:
+# an equation computes it from a field that the entry gives, by itself or from the whole named tuple. `node.mu = 1.0` lets
+# the state hold `node` as a record, so that the entry goes there field by field.
+@traceable place_in(node) = node.next + 1
+@kernel walks_by_place(node, out) = begin
+    place = node.next + 1
+    before = node.next
+    whole = place_in(node)
+    by_place!() = begin
+        part = (; next=1, mu=5.0)
+        rows = Vector{typeof(part)}(undef, 2)
+        rows[1] = part
+        part = (; next=0, mu=7.0)
+        rows[2] = part
+        node.mu = 1.0
+        node = rows[place]
+        out = node.mu
+    end
+    by_sum!() = begin
+        part = (; next=1, mu=5.0)
+        rows = Vector{typeof(part)}(undef, 2)
+        rows[1] = part
+        part = (; next=0, mu=7.0)
+        rows[2] = part
+        node = rows[before + 1]
+        out = node.mu
+    end
+    by_whole!() = begin
+        part = (; next=1, mu=5.0)
+        rows = Vector{typeof(part)}(undef, 2)
+        rows[1] = part
+        part = (; next=0, mu=7.0)
+        rows[2] = part
+        node = rows[whole]
+        out = node.mu
+    end
+    by_rounds!() = begin
+        part = (; next=1, mu=5.0)
+        rows = Vector{typeof(part)}(undef, 2)
+        rows[1] = part
+        part = (; next=0, mu=7.0)
+        rows[2] = part
+        for _ in 1:3
+            node = rows[place]
+            out = 10 * out + node.mu
+        end
+    end
+end
+# The index is a field of the name itself.
+@kernel walks_by_field(next, mu, out) = begin
+    node = (; next, mu)
+    by_field!() = begin
+        part = (; next=2, mu=5.0)
+        rows = Vector{typeof(part)}(undef, 2)
+        rows[1] = part
+        part = (; next=1, mu=7.0)
+        rows[2] = part
+        node = rows[next]
+        out = node.mu
+    end
+end
 # The default names a part of a value of which the build knows no fields: a named tuple in the result of a kernel, whose
 # text the build asks at the end alone.
 @kernel nested_of(x) = begin
@@ -10652,6 +10713,26 @@ end))
         @test values(run!(s)) == (0.5, (; mu=0.5, n=3.0))
         @test values(transition!(prepare_julia(s))) == (0.5, (; mu=0.5, n=3.0))
         @test_throws "cannot assign a record to the input stats here" entry_in_input(:fewer!)
+    end
+    # By reading its source, 0.1.96 read the index again for each field: the first call of `by_place!` gave 5.0 for `out`.
+    @testset "every field of an entry comes from one place" begin
+        rows = [(; next=1, mu=5.0), (; next=0, mu=7.0)]
+        walk(node, out) = (node = rows[node.next+1]; (node, node.mu))
+        walked = two_plain_calls(walk, (; next=1, mu=0.0), 0.0)
+        @test walked == (((; next=0, mu=7.0), 7.0), ((; next=1, mu=5.0), 5.0))
+        function rounds(node, out)
+            for _ in 1:3
+                node = rows[node.next+1]
+                out = 10 * out + node.mu
+            end
+            node, out
+        end
+        @testset "$update" for (update, go) in ((:by_place!, walk), (:by_sum!, walk), (:by_whole!, walk), (:by_rounds!, rounds))
+            @test two_calls(S.walks_by_place, update, (; node=(; next=1, mu=0.0), out=0.0), (:node, :out)) ==
+                two_plain_calls(go, (; next=1, mu=0.0), 0.0)
+        end
+        @test two_calls(S.walks_by_field, :by_field!, (; next=2, mu=0.0, out=0.0), (:next, :mu, :out)) ==
+            ((1, 7.0, 7.0), (2, 5.0, 5.0))
     end
     # A name that holds a named tuple takes no one value: with one field, that field would take the value whole, and with
     # more the run would stop in words that name no line of the text.
