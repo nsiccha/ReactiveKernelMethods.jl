@@ -464,6 +464,29 @@ end
     by_a_constant!() = begin
         y = sort!(Returns(x)(1))
     end
+    # Only the types say that these hold an array of the text.
+    by_a_typed_call!() = begin
+        t = applied(v -> sum(sort!(lent(v[1]))), ntuple(i -> x, 2))
+    end
+    by_the_columns!() = begin
+        t = applied(v -> sum(sort!(lent(v[1]))), collect(eachcol(reshape(x, 3, 1))))
+    end
+    by_a_later_round!() = begin
+        t = begin
+            v, u = (2 .* x, 2 .* x), 0.0
+            for i in 1:2
+                u += sum(sort!(lent(v[1])))
+                v = ntuple(j -> x, 2)
+            end
+            u
+        end
+    end
+    by_a_definition!() = begin
+        t = applied(v -> function (a) sum(sort!(lent(a))) end, x)
+    end
+    by_the_first_function!() = begin
+        y = sort!(lent(mapreduce(Returns(x), (a, b) -> a, (2 .* x, 2 .* y))))
+    end
     # `bindings` has a function of this name of Julia's.
     by_a_bound_name!() = begin
         y = sort!(diff(x))
@@ -504,11 +527,14 @@ end
     held_function!() = begin
         t = applied_in((; f=v -> sum(sort!(lent(v)))), 2 .* x)
     end
+    given_a_sum!() = begin
+        t = applied(v -> sum(sort!(lent(v))), map((a, b) -> a + b, x, 2 .* x))
+    end
     called_twice!() = begin
         t = ((b, a) -> b(copy(a)) + b(2 .* a))(v -> sum(sort!(lent(v))), x)
     end
     composed!() = begin
-        t = sum((v -> sum(sort!(lent(v)))) ∘ copy, (x, 2 .* x))
+        t = sum((v -> sum(sort!(lent(v)))) ∘ (v -> copy(v)), (x, 2 .* x))
     end
 end
 # `parts[place.at]` is a field of `parts` where the build knows the name `place.at`, one entry where it is a whole number,
@@ -5942,6 +5968,8 @@ end
             end
         end)) == refusal("an equation", line, part, places)
     end
+    # The reading of a text ends where a loop defines a function anew in each round.
+    @test in_update(Meta.parse("t = begin; s = x; for i in 1:2; g(a) = 2 .* a; s = g(s); end; sum(s); end")) == "taken"
     # The value of a function can be what it is given. The build knows its type, and what a method and a kernel return.
     built(state, name, inputs; more...) = try
         compile_state_transition(state, name, inputs; bindings, more...)
@@ -5971,6 +5999,9 @@ end
             (:by_a_held_function!, "lent(v)", "`x`", "`x` itself"), (:by_a_chosen_call!, "lent(v)", "`x`", "`x` itself"),
             (:by_two_calls!, "lent(v)", "`x`", "`x` itself"), (:by_what_is_called!, "lent(x)", "`x`", "`x` itself"),
             (:by_a_constant!, "Returns(x)(1)", "`x`", "`x` itself"),
+            (:by_a_typed_call!, "lent(v[1])", "`x`", "`x` itself"), (:by_the_columns!, "lent(v[1])", "`x`", "`x` itself"),
+            (:by_a_later_round!, "lent(v[1])", "`x`", "`x` itself"), (:by_a_definition!, "lent(a)", "`x`", "`x` itself"),
+            (:by_the_first_function!, "lent(mapreduce(Returns(x), (a, b) -> a, (2 .* x, 2 .* y)))", "`x`", "`x` itself"),
             (:by_a_dotted_call!, "lent(v)", "`x` or `y`", "one of them itself"),
             ((n, p, "`x` or `y`", "one of them itself") for (n, p) in ((:by_a_list!, "collect((x, y))[1]"),
                 (:by_a_fold!, "lent(b)"), (:by_its_start!, "reduce((a, b) -> b, (x, y); init=nothing)"),
@@ -5994,7 +6025,7 @@ end
         bindings=(; diff=v -> v), hints=(; diff=x), fixed...)
     @testset "built where the value is new: $name" for (name, want, value) in ((:after_a_loop!, :y, 4 .* sort(x) .+ 1),
             (:of_no_type!, :t, sum(x) + 3), (:folded!, :t, 3 * maximum(x)), (:joined!, :y, 3 .* sort(x)),
-            (:held_function!, :t, 2 * sum(x)), (:called_twice!, :t, 3 * sum(x)), (:composed!, :t, 3 * sum(x)))
+            (:held_function!, :t, 2 * sum(x)), (:given_a_sum!, :t, 3 * sum(x)), (:called_twice!, :t, 3 * sum(x)), (:composed!, :t, 3 * sum(x)))
         s = compile_state_transition(handed(name)...; outputs=(want, :x), fixed...)
         @test isapprox_values(values(run!(s)), (value, x))
         @test isapprox_values(values(transition!(prepare_julia(s))), (value, x))

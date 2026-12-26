@@ -31,7 +31,7 @@
 
 # One reading of a call, or of a read of an entry or a field. `called` is false where it was read in a function of the text
 # for no call of that function.
-struct _Reading
+struct _ReadValue
     node::Expr
     value::Any
     called::Bool
@@ -39,10 +39,11 @@ end
 # A function of the text that a function of which nothing is known can call: with what, and what comes back. Each reading of
 # the function around it makes it anew. All that are made are held as this one.
 mutable struct _Escaped
+    const text::Expr
     const names::Dict{Symbol,Any}    # what each name around it can be, for any of them
     const takes::Expr                # `Expr(:kr_of, ...)`, what each of its arguments can be
     const returns::Expr              # the same for what it returns
-    const readings::Vector{_Reading}
+    const readings::Vector{_ReadValue}
     busy::Bool                       # it is being read
     whole::Bool                      # it has been read with all of `names` and `takes`
     used::Bool                       # what it returns has been asked for
@@ -50,13 +51,14 @@ end
 # The calls of the functions that a text writes out, while it is read.
 mutable struct _Calls
     const stack::Vector{Expr}                # the functions that are being read
-    const escaped::IdDict{Expr,_Escaped}     # by their text
+    const escaped::Vector{_Escaped}          # one for each text
     const composed::IdDict{Expr,Expr}        # `(a...) -> f(g(a...))` for each `f ∘ g`
+    const named::IdDict{Expr,Any}            # `_named_function` of each definition: a function is known by its text
     const joined::Vector{Any}                # the names that are being joined to those of an entry of `escaped`
     open::Bool                               # `escaped` is being filled
     changed::Bool                            # something came in too late for what was read before
 end
-_Calls() = _Calls(Expr[], IdDict{Expr,_Escaped}(), IdDict{Expr,Expr}(), Any[], false, false)
+_Calls() = _Calls(Expr[], _Escaped[], IdDict{Expr,Expr}(), IdDict{Expr,Any}(), Any[], false, false)
 struct _TextValues
     caller::Module
     owns::Any                    # whether a name that the text assigns is its own, and no field of a state
@@ -64,13 +66,13 @@ struct _TextValues
     returned::Vector{Any}        # the value of each `return`, in the conditions on the way there
     path::Vector{Any}            # the conditions around the statement that is read, each with whether it holds
     taken::Vector{Pair{Symbol,Any}}  # every value that a name was given
-    read::Vector{_Reading}       # the readings, the innermost first
+    read::Vector{_ReadValue}       # the readings, the innermost first
     decided::Union{Nothing,Vector{Any}}  # the choices that the build can decide, or nothing in the statements of a method
     calls::_Calls
 end
-_TextValues(caller, owns, decided, names=Dict{Symbol,Any}(), read=_Reading[], calls=_Calls()) =
+_TextValues(caller, owns, decided, names=Dict{Symbol,Any}(), read=_ReadValue[], calls=_Calls()) =
     _TextValues(caller, owns, names, Any[], Any[], Pair{Symbol,Any}[], read, decided, calls)
-_note!(t::_TextValues, x, value) = push!(t.read, _Reading(x, value, true))
+_note!(t::_TextValues, x, value) = push!(t.read, _ReadValue(x, value, true))
 # The same reading in `x`, which stands for a value in a statement, or for its condition.
 _as_value(t::_TextValues, x, condition=false) = isnothing(t.decided) ?
     _TextValues(t.caller, t.owns, t.names, t.returned, t.path, t.taken, t.read, _choices(x, condition), t.calls) : t
@@ -144,8 +146,8 @@ function _value_in!(t::_TextValues, x)
     elseif head === :local
         foreach(a -> Meta.isexpr(a, :(=)) && value(a), args)
         return nothing
-    elseif head === :(=) && !isnothing(_named_function(x))
-        name, text = _named_function(x)
+    elseif head === :(=) && !isnothing(_function_here(t, x))
+        name, text = _function_here(t, x)
         _takes_value!(t, name, right(text))
         return nothing
     elseif head in (:(=), :.=) || haskey(_kr_updates, head)
@@ -207,10 +209,10 @@ function _value_in!(t::_TextValues, x)
     elseif head === :->
         seen = length(t.read)
         found = _value_of_function(t, x, nothing)
-        foreach(i -> t.read[i] = _Reading(t.read[i].node, t.read[i].value, false), seen+1:length(t.read))
+        foreach(i -> t.read[i] = _ReadValue(t.read[i].node, t.read[i].value, false), seen+1:length(t.read))
         return Expr(:kr_gives, found, _WrittenFunction(x, t))
     elseif head === :function
-        name, text = something(_named_function(x), (nothing, x))
+        name, text = something(_function_here(t, x), (nothing, x))
         text === x && return x
         found = value(text)
         isnothing(name) || _takes_value!(t, name, found)
@@ -242,6 +244,7 @@ function _value_in!(t::_TextValues, x)
     head in (:ref, :.) && _note!(t, x, found)
     found
 end
+_function_here(t::_TextValues, x) = get!(() -> _named_function(x), t.calls.named, x)
 # The function that `x` writes out as `name(arguments) = body` or with `function`, as its name, or nothing, and
 # `arguments -> body`. Nothing where `x` is no such definition.
 function _named_function(x)
@@ -266,21 +269,51 @@ _any_of(values) = isempty(values) ? Expr(:kr_of) : _one_of(values)
 # A value that can hold all that the arguments `given` can.
 function _any_given(given, caller)
     held = Expr(:kr_of)
-    foreach(a -> _hold!(held, a, caller), _each_given(given))
+    foreach(a -> _hold_more!(held, a, caller), _each_given(given))
     held
 end
-# Puts into `held`, an `Expr(:kr_of, ...)`, each name, call and function that the value `x` can hold, and says whether one of
-# them is new there. This comes to an end: a name stands for all that is read of it, and so do the names of a second call
-# with the same ones.
-function _hold!(held::Expr, x, caller)
-    parts, new = held.args, false
-    for p in _held_parts(x, caller)
-        p, names = _as_followed(p), _held_names(p, caller)
-        (p in parts || issubset(names, parts)) && continue
-        new = true
-        again = any(q -> !Meta.isexpr(q, :kr_gives) && issetequal(_held_names(q, caller), names), parts)
-        again ? append!(parts, setdiff(names, parts)) : push!(parts, p)
+# The parts of what the value `x` can hold that are not among `parts` yet. A name stands for all that is read of it, and a call
+# for all that is made of its value: the build asks what the call is given (`_given_places!`).
+function _held_beyond(parts, x, caller)
+    known = IdDict{Any,Bool}()
+    all_held(a) = all(is_held, _held_parts(a, caller))
+    # `q` with something else in the place of what can be anything that is held.
+    is_like(p, q) = p == q || (Meta.isexpr(q, :kr_of) ? all_held(p) : p isa Expr && q isa Expr && p.head === q.head &&
+        length(p.args) == length(q.args) && all(map(is_like, p.args, q.args)))
+    is_held(p) = get!(known, p) do
+        any(q -> is_like(p, q), parts) || (!_is_dotted_name(p) && all(all_held, _read_in(p)))
     end
+    each = Any[]
+    foreach(p -> _put_apart!(each, p, caller), _held_parts(x, caller))
+    unique!(filter!(!is_held, each))
+end
+# Puts the call or read `x` into `parts` without the values of the functions that it hands on, and the parts of these beside it.
+# A function that is given what it returned would be a longer value each time it is read. A function that `map` calls has its
+# value in the call.
+function _put_apart!(parts, x, caller)
+    function without(a)
+        a isa Expr && a.head ∉ (:quote, :inert) || return a
+        Meta.isexpr(a, :kr_gives, 2) || return Expr(a.head, Any[without(b) for b in a.args]...)
+        foreach(p -> _put_apart!(parts, p, caller), _held_parts(first(a.args), caller))
+        Expr(:kr_gives, nothing)
+    end
+    push!(parts, without(x))
+end
+# Puts these into `held`, an `Expr(:kr_of, ...)`, and says whether there is one.
+# This comes to an end: the names of a call stand for a long one, and for one more where a few have the same names.
+function _hold_parts!(held::Expr, x, caller)
+    parts, beyond = held.args, _held_beyond(held.args, x, caller)
+    new = !isempty(beyond)
+    for p in beyond
+        names = _held_names(p, caller)
+        many = !_is_short(p) || count(q -> !Meta.isexpr(q, :kr_gives) && issetequal(_held_names(q, caller), names), parts) > 2
+        many ? append!(parts, setdiff(names, parts)) : push!(parts, p)
+    end
+    new
+end
+# The same, with each function that `x` can hold.
+function _hold_more!(held::Expr, x, caller)
+    parts, new = held.args, _hold_parts!(held, x, caller)
     for f in _functions_in(x)
         f.around.calls.open && (f = _escaped(f)[2])
         any(q -> Meta.isexpr(q, :kr_gives) && last(q.args) == f, parts) && continue
@@ -293,9 +326,13 @@ end
 function _escaped(f::_WrittenFunction)
     t = f.around
     calls, own(v) = t.calls, v -> Meta.isexpr(v, :kr_of) ? copy(v) : v
-    e = get!(calls.escaped, f.text) do
-        _Escaped(Dict{Symbol,Any}(n => own(v) for (n, v) in t.names), Expr(:kr_of), Expr(:kr_of), _Reading[], false, false, false)
+    k = findfirst(e -> e.text === f.text, calls.escaped)
+    if isnothing(k)
+        push!(calls.escaped, _Escaped(f.text, Dict{Symbol,Any}(n => own(v) for (n, v) in t.names), Expr(:kr_of), Expr(:kr_of),
+            _ReadValue[], false, false, false))
+        k = length(calls.escaped)
     end
+    e = calls.escaped[k]
     whole = _WrittenFunction(f.text, _TextValues(t.caller, n -> true, Any[], e.names, t.read, calls))
     (t.names === e.names || any(names -> names === t.names, calls.joined)) && return e, whole
     push!(calls.joined, t.names)
@@ -307,7 +344,7 @@ function _escaped(f::_WrittenFunction)
             e.names[n] = _any_given((old,), t.caller)
             new = true
         end
-        new |= _hold!(e.names[n], v, t.caller)
+        new |= _hold_more!(e.names[n], v, t.caller)
     end
     pop!(calls.joined)
     new && (e.busy || e.whole) && (calls.changed = true)
@@ -324,14 +361,14 @@ function _find_functions!(found, x)
     nothing
 end
 _holds_function(x) = x isa Expr && x.head ∉ (:quote, :inert) && (Meta.isexpr(x, :kr_gives, 2) || any(_holds_function, x.args))
-_is_name(f) = !(f isa Expr) || _is_dotted_name(f) || f.head in (:curly, :$)
+_is_function_name(f) = !(f isa Expr) || _is_dotted_name(f) || f.head in (:curly, :$)
 
 # What the called expression `f` stands for, and the values of the arguments `args`.
 function _called_with!(t::_TextValues, f, args)
     own(n) = n isa Symbol && get(t.names, n, n) !== n
-    f = own(f) || own(_kr_root(f)) || !_is_name(f) ? _value_in!(t, f) : f
+    f = own(f) || own(_kr_root(f)) || !_is_function_name(f) ? _value_in!(t, f) : f
     # A function of Julia's own calls a function that stands in its call as `_with_functions` says, and never otherwise.
-    julias = _is_name(f) && !isnothing(_julias_name(f, t.caller))
+    julias = _is_function_name(f) && !isnothing(_julias_name(f, t.caller))
     given = Any[julias && Meta.isexpr(a, :->) ? Expr(:kr_gives, nothing, _WrittenFunction(a, t)) : _value_in!(t, a) for a in args]
     # `f((a, b)...)` is `f(a, b)`.
     written(a) = Meta.isexpr(a, :...) && Meta.isexpr(only(a.args), :tuple) &&
@@ -347,18 +384,18 @@ end
 # The value of `f.(args...)`, which calls `f` on an entry of each argument.
 function _value_of_dotted!(t::_TextValues, f, args)
     f, given = _called_with!(t, f, args)
-    _is_name(f) && !any(_holds_function, given) && return Expr(:., f, Expr(:tuple, given...))
+    _is_function_name(f) && !any(_holds_function, given) && return Expr(:., f, Expr(:tuple, given...))
     entry(a) = _is_keyword(a) || _is_written(a) ? a : Meta.isexpr(a, :...) ? Expr(:..., Expr(:vect, _entry_of(a))) : _entry_of(a)
     one = _returned_by(t, f, Any[entry(a) for a in given])
     # Where no argument has entries, as in `f.(Ref(x))`, that is the value itself.
-    _is_name(f) || return Expr(:kr_of, one)
+    _is_function_name(f) || return Expr(:kr_of, one)
     Expr(:., f, Expr(:tuple, (_is_written(a) || _is_keyword(a) ? b : a for (a, b) in zip(given, one.args[2:end]))...))
 end
 # What `f` returns for the arguments `given`.
 function _returned_by(t::_TextValues, f, given)
     Meta.isexpr(f, :kr_gives, 2) && return _value_of_written(last(f.args), given)
     Meta.isexpr(f, :if, 3) && return Expr(:if, first(f.args), (_returned_by(t, arm, given) for arm in f.args[2:3])...)
-    _is_name(f) && return Expr(:call, f, _with_functions(t, _julias_name(f, t.caller), given)...)
+    _is_function_name(f) && return Expr(:call, f, _with_functions(t, _julias_name(f, t.caller), given)...)
     # `(f, g)[1]` is `f`.
     spelled = _spelled_out(f, t.caller, true)
     spelled == f || return _returned_by(t, spelled, given)
@@ -390,7 +427,7 @@ function _read_functions(t::_TextValues, x, takes)
             for f in functions
                 returned = _value_of_escaped(f, given)
                 push!(found, f => returned)
-                new |= _hold!(given, returned, t.caller)
+                new |= _hold_more!(given, returned, t.caller)
                 foreach(g -> any(h -> h.text === g.text, functions) || push!(functions, g), _functions_in(returned))
             end
         end
@@ -404,13 +441,13 @@ function _until_settled(read, t::_TextValues)
     calls.open, calls.changed, found = true, true, nothing
     while calls.changed
         calls.changed = false
-        for e in values(calls.escaped)
+        for e in calls.escaped
             empty!(e.readings)
             e.whole = e.used = false
         end
         found = read()
     end
-    foreach(e -> append!(t.read, e.readings), values(calls.escaped))
+    foreach(e -> append!(t.read, e.readings), calls.escaped)
     empty!(calls.escaped)
     calls.open = false
     found
@@ -419,7 +456,7 @@ end
 function _value_of_escaped(f::_WrittenFunction, takes)
     t, calls = f.around, f.around.calls
     e, whole = _escaped(f)
-    if _hold!(e.takes, takes, t.caller)
+    if _hold_more!(e.takes, takes, t.caller)
         e.whole = false
         e.busy && (calls.changed = true)
     end
@@ -431,7 +468,7 @@ function _value_of_escaped(f::_WrittenFunction, takes)
         resize!(t.read, seen)
         e.busy = false
         pop!(calls.stack)
-        _hold!(e.returns, returned, t.caller) && e.used && (calls.changed = true)
+        _hold_more!(e.returns, returned, t.caller) && e.used && (calls.changed = true)
     end
     e.used = true
     copy(e.returns)
@@ -472,12 +509,19 @@ function _with_functions(t::_TextValues, name, given)
         given[i] = k == 1 && name in (_ENTRYWISE..., _MAP_REDUCING...) ?
                 read(v, any(a -> Meta.isexpr(a, :...), values) ? _any_of(entries) : entries) :
             k == 2 && name in _MAP_REDUCING ? (one = given[first(places)];
-                again(v, _any_of(Any[_is_written(one) ? returned(one) : Expr(:call, one, entries...); start]))) :
+                again(v, _any_of(Any[_is_written(one) ? returned(one) : _returned_by(t, one, entries); start]))) :
             again(v, _any_of(Any[entries; start]))
     end
     keyword(a) = Meta.isexpr(a, :parameters) ? Expr(:parameters, Any[keyword(b) for b in a.args]...) :
         Meta.isexpr(a, :kw) && _is_written(last(a.args)) ? Expr(:kw, first(a.args), read(last(a.args), _any_of(entries))) : a
-    read_others(Any[_is_keyword(a) ? keyword(a) : a for a in given])
+    in_front = places[1:min(end, name in _MAP_REDUCING ? 2 : 1)]
+    seen = name in _CALLING && all(i -> _is_written(given[i]), in_front)
+    given = Any[_is_keyword(a) ? keyword(a) : a for a in given]
+    # What is done with a function among the entries stands in the text of the one in front.
+    seen || return read_others(given)
+    # `map` hands on what that returns, and no entry.
+    name in _ENTRYWISE && name !== :filter || return given
+    Any[i in in_front || _is_keyword(a) ? a : _as_followed(a) for (i, a) in enumerate(given)]
 end
 # The value `x` with what each of its functions returns, for those that `found` has.
 _with_values(x, found) = !_holds_function(x) ? x :
@@ -594,12 +638,12 @@ end
 function _value_of_loop!(t::_TextValues, x)
     before, returned, taken, seen = copy(t.names), length(t.returned), length(t.taken), length(t.read)
     carried = Set{Symbol}(n for n in keys(_assignments!(Dict{Symbol,Int}(), last(x.args))) if t.owns(n))
-    held = Dict{Symbol,Vector{Any}}(n => haskey(before, n) ? _held_parts(before[n], t.caller) : Any[] for n in carried)
+    held = Dict{Symbol,Expr}(n => Expr(:kr_of) for n in carried)
+    foreach(n -> haskey(before, n) && _hold_parts!(held[n], before[n], t.caller), carried)
     functions = Dict{Symbol,Vector{_WrittenFunction}}(n => _functions_in(get(before, n, nothing)) for n in carried)
-    holding(n) = Expr(:kr_of, held[n]..., (Expr(:kr_gives, nothing, f) for f in functions[n])...)
-    settled, rounds = false, 0
+    holding(n) = Expr(:kr_of, held[n].args..., (Expr(:kr_gives, nothing, f) for f in functions[n])...)
+    settled = false
     while !settled
-        rounds += 1
         copy!(t.names, before)
         resize!(t.returned, returned)
         resize!(t.taken, taken)
@@ -616,11 +660,7 @@ function _value_of_loop!(t::_TextValues, x)
         settled = true
         for (n, value) in t.taken[taken+1:end]
             n in carried || continue
-            # A part goes from name to name, one in each round. After that a new one is a read of a read, and from then on
-            # a name of the text stands for all that is read of it.
-            parts = rounds > length(carried) + 1 ? _held_names(value, t.caller) : _held_parts(value, t.caller)
-            new = setdiff(parts, held[n])
-            isempty(new) || (settled = false; append!(held[n], new))
+            _hold_parts!(held[n], value, t.caller) && (settled = false)
             for f in _functions_in(value)
                 k = findfirst(g -> g.text === f.text, functions[n])
                 isnothing(k) ? (settled = false; push!(functions[n], f)) : (functions[n][k] = f)
@@ -651,8 +691,10 @@ _where(c, holds, value) = (none = Expr(:kr_new, Union{}); Expr(:if, c, holds ? v
 # `x` for `vec(x)`. None for a value that Julia makes, as `2 .* x`. A call of a function that is not Julia's own is no such
 # expression (`_is_asked`). The names of `x` are those of a text in `caller`.
 function _parts_of(x::Expr, caller)
-    spelled = _spelled_out(x, caller, true)
-    isequal(spelled, x) || return Any[spelled]
+    out = _spelled_out(x, caller, true)
+    isequal(out, x) ? _parts_there(x, caller) : Any[out]
+end
+function _parts_there(x, caller)
     head, args = x.head, x.args
     place = _viewed_place(x)
     isnothing(place) || return Any[args[place]]
@@ -666,6 +708,15 @@ function _parts_of(x::Expr, caller)
     head === :macrocall && _called_name(first(args)) ∉ (Symbol("@."), Symbol("@__dot__")) && return args[end:end]
     head === :call && _julias_name(first(args), caller) in _HOLDS_ALL && return args[2:end]
     Any[]
+end
+# `f(part, spelled)` for each of these parts. `spelled` says that `_spelled_out` changes nothing in it. Where it changes nothing
+# in `x`, it changes nothing in the parts of `x`: to spell them out at each level would take the square of the time.
+function _each_part(f, x::Expr, caller, spelled)
+    out = spelled ? x : _spelled_out(x, caller, true)
+    spelled || isequal(out, x) || return (f(out, false); 1)
+    # What stands in a macro, or in a call of an update, is spelled out in another way.
+    same = x.head !== :macrocall && !(x.head in (:call, :.) && _is_writing_name(first(x.args)))
+    count(a -> (f(a, same); true), _parts_there(x, caller))
 end
 # Julia's functions whose value holds what they are given.
 const _HOLDS_ALL = (:tuple, :Ref, :Some, :Pair, :zip, :enumerate, :pairs, :fill, :Fix1, :Fix2, :Returns, :splat)
@@ -709,12 +760,6 @@ _can_be_bound(x) = Meta.isexpr(x, :call) && first(x.args) isa Symbol && first(x.
     Base.isidentifier(first(x.args)) && any(a -> a isa Union{Symbol,Expr}, _given_in(x))
 # What the call `x` is given, also `f.(a, b)`.
 _given_in(x) = x.head === :. ? last(x.args).args : x.head === :call ? x.args[2:end] : x.args
-# The same where the text writes such a tuple or array out in the call, which needs no type.
-function _shows_entries(x, caller)
-    _can_hold_entries(x, caller) || return false
-    written(a) = a isa Expr && (a.head in (:tuple, :vect, :generator, :comprehension) || any(written, a.args))
-    any(written, _given_in(x))
-end
 # Whether the build has to ask what the value of the call `x` can hold. Julia's own functions and those of ReactiveKernels
 # are known: a value that they hand on is one of the parts above.
 _is_asked(x, caller) = Meta.isexpr(x, :call) && !_makes_values(first(x.args), caller)
@@ -733,28 +778,30 @@ function _function_named(f, caller)
     within = f isa GlobalRef ? f.mod : f isa Symbol ? caller : Meta.isexpr(f, :., 2) ? _kr_module(first(f.args), caller) : nothing
     within isa Module && name isa Symbol && isdefined(within, name) ? getglobal(within, name) : nothing
 end
-# What the value of `x` can hold, as far as the text tells: names, and reads and calls that the build has to ask about.
+# What the value of `x` can hold: names, and reads and calls that the build has to ask about.
 _held_parts(x, caller) = _held_parts!(Any[], x, caller)
-function _held_parts!(parts, x, caller)
+function _held_parts!(parts, x, caller, spelled=false)
     if x isa Symbol || Meta.isexpr(x, :ref) || (Meta.isexpr(x, :., 2) && last(x.args) isa QuoteNode) ||
-            _is_asked(x, caller) || _shows_entries(x, caller)
-        # A read of what is made there holds nothing, and neither does `nothing`.
-        isempty(_held_names(x, caller)) || x in parts || push!(parts, x)
+            _is_asked(x, caller)
+        x in parts || push!(parts, x)
     elseif x isa Expr
-        foreach(a -> _held_parts!(parts, a, caller), _parts_of(x, caller))
+        n = _each_part((a, same) -> _held_parts!(parts, a, caller, same), x, caller, spelled)
+        n == 0 && _can_hold_entries(x, caller) && (x in parts || push!(parts, x))
     end
     parts
 end
-# The names, and the fields of names, whose array the value of `x` can be or hold. `asked(call)` has the parts of a call whose
-# function is not Julia's own that its value can hold. Without an answer that is all it is given.
-_held_names(x, caller, asked=call -> call.args[2:end]) = _held_names!(Any[], x, caller, asked)
-function _held_names!(names, x, caller, asked)
+# What such a part reads, or is given.
+_read_in(x) = x isa Expr && x.head in (:ref, :.) && !_is_dotted_call(x) ? x.args[1:1] : x isa Expr ? _given_in(x) : Any[]
+# The names, and the fields of names, whose array the value of `x` can be or hold.
+_held_names(x, caller) = _held_names!(Any[], x, caller)
+function _held_names!(names, x, caller, spelled=false)
     if _is_dotted_name(x)
         x in names || push!(names, x)
+    elseif x isa Expr && _is_asked(x, caller)
+        foreach(a -> _held_names!(names, a, caller), x.args[2:end])
     elseif x isa Expr
-        parts = _is_asked(x, caller) ? asked(x) : _parts_of(x, caller)
-        isempty(parts) && _shows_entries(x, caller) && (parts = _given_in(x))
-        foreach(a -> _held_names!(names, a, caller, asked), parts)
+        n = _each_part((a, same) -> _held_names!(names, a, caller, same), x, caller, spelled)
+        n == 0 && _can_hold_entries(x, caller) && foreach(a -> _held_names!(names, a, caller), _given_in(x))
     end
     names
 end
@@ -866,8 +913,11 @@ end
 # The value of `x`, which an update is told, if the build has to ask about a call that it can come from; or nothing.
 function _asked_value(x, caller)
     value = _value_in!(_TextValues(caller, n -> true, _choices(x)), x)
-    leads(a) = a isa Expr && (_is_asked(a, caller) || _shows_entries(a, caller) || a.head === :kr_of ?
-        !isempty(_held_names(a, caller)) : any(leads, _parts_of(a, caller)))
+    function leads(a)
+        a isa Expr || return false
+        parts = _is_asked(a, caller) || a.head === :kr_of ? Any[] : _parts_of(a, caller)
+        isempty(parts) ? !isempty(_held_names(a, caller)) : any(leads, parts)
+    end
     leads(value) ? _as_followed(value) : nothing
 end
 
@@ -1134,8 +1184,8 @@ _fixed_part(s, n::Symbol) = (value = _constant_value(s, n); value === _not_built
 # ---- The types ------------------------------------------------------------
 
 # The type of a followed value, as far as Julia infers it from the types of what it is made of. No author's function runs.
-Base.@nospecializeinfer function _held_type(ctx, @nospecialize(x))
-    type(@nospecialize(a)) = _held_type(ctx, a)
+Base.@nospecializeinfer function _type_held(ctx, @nospecialize(x))
+    type(@nospecialize(a)) = _type_held(ctx, a)
     x isa _HeldPlace && return _place_type(ctx, x.of)
     x isa _HeldCall && return !isnothing(x.hint) ? x.hint : isnothing(x.f) ? Any : _inferred_call(ctx, x.f, x.args, x.keywords)
     x isa GlobalRef && return isdefined(x.mod, x.name) ? Core.Typeof(getglobal(x.mod, x.name)) : Any
@@ -1182,9 +1232,9 @@ Base.@nospecializeinfer function _held_type(ctx, @nospecialize(x))
 end
 Base.@nospecializeinfer function _inferred_call(ctx, @nospecialize(f), args, keywords)
     any(a -> Meta.isexpr(a, (:..., :parameters)), args) && return Any
-    types = Any[_held_type(ctx, a) for a in args]
+    types = Any[_type_held(ctx, a) for a in args]
     isempty(keywords) && return _inferred(f, types)
-    names = NamedTuple{Tuple(Symbol[k for (k, _) in keywords]),Tuple{Any[_held_type(ctx, v) for (_, v) in keywords]...}}
+    names = NamedTuple{Tuple(Symbol[k for (k, _) in keywords]),Tuple{Any[_type_held(ctx, v) for (_, v) in keywords]...}}
     _inferred(Core.kwcall, Any[names; Core.Typeof(f); types])
 end
 # `Union{}` is the type of a call that Julia finds no method for. Then nothing is known.
@@ -1236,10 +1286,10 @@ end
 Base.@nospecializeinfer function _given_places!(places::Vector{Any}, ctx, @nospecialize(x), @nospecialize(can))
     again(@nospecialize(a)) = _given_places!(places, ctx, a, can)
     Meta.isexpr(x, :kr_gives) && return again(first(x.args))
-    x isa Union{_HeldPlace,_HeldCall,Expr} && can(_held_type(ctx, x)) || return places
+    x isa Union{_HeldPlace,_HeldCall,Expr} && can(_type_held(ctx, x)) || return places
     # Julia compares no array with a number.
     Meta.isexpr(x, :call) && _called_name(first(x.args)) in _HANDS_ON_LARGEST &&
-        any(a -> _held_type(ctx, a) <: Number, x.args[2:end]) && return places
+        any(a -> _type_held(ctx, a) <: Number, x.args[2:end]) && return places
     if x isa _HeldPlace
         any(p -> p.said == x.said, places) || push!(places, x)
     elseif x isa _HeldCall
@@ -1268,9 +1318,9 @@ Base.@nospecializeinfer function _entry_parts(ctx, x::Expr, @nospecialize(can))
     name, n = _called_name(f), length(given)
     _is_new(name, given) && return Any[]
     # Julia has `+D` and `*(A)` as `D` and `A` themselves, but for `+x` of an `Array`.
-    n == 1 && name in (:+, :*) && return name === :+ && _held_type(ctx, only(given)) <: Array ? Any[] : given
+    n == 1 && name in (:+, :*) && return name === :+ && _type_held(ctx, only(given)) <: Array ? Any[] : given
     # The way out that a refusal names, `copy(mine(x))`, is built whatever the type of `mine(x)`.
-    known(a) = name !== :copy || _held_type(ctx, a) !== Any
+    known(a) = name !== :copy || _type_held(ctx, a) !== Any
     holding(values) = Any[a for a in values if Meta.isexpr(a, :kr_gives) || (_has_entry(ctx, a, can) && known(a))]
     if n > 1 && name in (:map, :broadcast, :maximum, :minimum, :extrema)
         return Any[_applied(first(given), entries(given[2:end])); start]
@@ -1289,7 +1339,7 @@ Base.@nospecializeinfer function _ways_given(ctx, given)
     ways = Any[Any[]]
     for a in given
         if Meta.isexpr(a, :...)
-            v, T = only(a.args), _held_type(ctx, only(a.args))
+            v, T = only(a.args), _type_held(ctx, only(a.args))
             known = T <: Union{Tuple,NamedTuple} && isconcretetype(T)
             each = known ? Any[Any[Expr(:ref, v, i) for i in 1:fieldcount(T)]] :
                 Any[Any[Expr(:ref, v, _SOME_INDEX) for _ in 1:n] for n in 1:2]
@@ -1311,7 +1361,7 @@ end
 # Whether an entry of the value of `a` can be such a value. A quantity whose type is not known is taken for one of numbers.
 Base.@nospecializeinfer function _has_entry(ctx, @nospecialize(a), @nospecialize(can))
     a isa Union{_HeldPlace,_HeldCall,Expr} || return false
-    T = _held_type(ctx, a)
+    T = _type_held(ctx, a)
     T === Any ? !(a isa _HeldPlace) : _type_has_entry(T, can)
 end
 Base.@nospecializeinfer function _type_has_entry(@nospecialize(T), @nospecialize(can))
@@ -1322,7 +1372,7 @@ Base.@nospecializeinfer function _type_has_entry(@nospecialize(T), @nospecialize
 end
 Base.@nospecializeinfer function _has_several(ctx, @nospecialize(a))
     Meta.isexpr(a, :vect) && return length(a.args) > 1
-    T = _held_type(ctx, a)
+    T = _type_held(ctx, a)
     T <: Union{Tuple,NamedTuple} && isconcretetype(T) && fieldcount(T) > 1
 end
 # Whether `x`, as `a[order]` or `a[1:2]`, is an array of its own. That of an array of arrays holds its entries, but the build
@@ -1330,7 +1380,7 @@ end
 function _takes_entries(ctx, x)
     Meta.isexpr(first(x.args), (:tuple, :vect)) && return false
     any(x.args[2:end]) do i
-        T = _held_type(ctx, i)
+        T = _type_held(ctx, i)
         T !== Any && !(T <: Union{Integer,Symbol})
     end
 end
@@ -1358,7 +1408,7 @@ Base.@nospecializeinfer function _kernel_asks_given(s, caller::Module, @nospecia
         line::LineNumberNode)
     ctx, f, x = s.source, _kernel_update(s), _followed_here(s, caller, value)
     _ask!(ctx) do
-        places, T = _given_places!(Any[], ctx, x, A -> !_holds_no_array(A)), _held_type(ctx, x)
+        places, T = _given_places!(Any[], ctx, x, A -> !_holds_no_array(A)), _type_held(ctx, x)
         isempty(places) && return
         several = T <: Union{Tuple,NamedTuple}
         # One column of a matrix is not the matrix, and an array of a named tuple is not the named tuple.
@@ -1380,7 +1430,7 @@ Base.@nospecializeinfer function _kernel_tells_field(s, caller::Module, @nospeci
     new(x) && return nothing
     _ask!(ctx) do
         T = _place_type(ctx, given)
-        T === Any && returned && (T = _held_type(ctx, x))
+        T === Any && returned && (T = _type_held(ctx, x))
         T = typeintersect(T, Union{Tuple,NamedTuple})
         T === Union{} && return
         found = returned ? _given_places!(Any[], ctx, x, A -> _can_have(A, T)) : places
