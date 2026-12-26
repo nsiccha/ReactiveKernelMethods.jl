@@ -2781,7 +2781,7 @@ function _parts_with_names(x::Expr, own::Vector{Symbol})
     elseif x.head === :let
         parts, names = Any[], copy(own)
         for line in _let_lines(x)
-            bound = Meta.isexpr(line, :(=), 2) || _is_function(line)
+            bound = Meta.isexpr(line, :(=), 2)
             bound && push!(parts, (_is_function(line) ? line : last(line.args), names))
             names = append!(copy(names), _let_targets(line))
         end
