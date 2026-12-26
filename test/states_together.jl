@@ -106,6 +106,68 @@ end
         end
     end
 end
+# The same for a value of which the build knows no fields where the step begins. `clear!` writes `position` itself, which is
+# a named tuple, and `grow!` has a copy of the number. The line before the call of `clear!` finds the fields.
+@traceable pair_at(n) = (; mu=1.0 * n, n=2.0 * n)
+@traceable lane_at(n) = (; key=n + 4, counter=n)
+@traceable low_with(p, c) = p.mu + 10 * c
+@traceable counter_with(p, c) = p.counter + 10 * c
+@traceable number_with(p, c) = p + 10 * c
+@kernel finds_late(n, kept) = begin
+    clear!(; q=position) = begin
+        q = (; mu=0.0, n=q.n)
+        low = q.mu
+    end
+    grow!(; q=position) = begin
+        q = 2 * q
+        low = q
+    end
+    draw_from!(r) = begin
+        drew = randn(r)
+    end
+    keep_and_clear!() = begin
+        copy!(kept, position)
+        clear!()
+        return 1.0
+    end
+    grown!() = begin
+        grow!()
+        return low
+    end
+    drawn!() = begin
+        draw_from!(position)
+        return drew
+    end
+    open_pair!() = begin
+        position = pair_at(n)
+    end
+    open_lane!() = begin
+        position = lane_at(n)
+    end
+    open_number!() = begin
+        pair = pair_at(n)
+        position = pair.mu
+    end
+end
+@kernel reads_late(x) = begin
+    after_write!() = begin
+        open_pair!()
+        x = low_with(position, keep_and_clear!())
+    end
+    after_draw!() = begin
+        open_lane!()
+        x = counter_with(position, drawn!())
+    end
+    of_number!() = begin
+        open_number!()
+        x = number_with(position, grown!())
+    end
+    named_before!() = begin
+        open_pair!()
+        before = position
+        x = low_with(before, keep_and_clear!())
+    end
+end
 # A second method named as one of `tally`.
 @kernel other_add(amount) = begin
     add!(x) = begin
@@ -426,6 +488,24 @@ end
     # The arm that is not built asks nothing.
     @test both(built(:in_arm!; constants=(; whole=false))) == ((7.0, [1.0, 2.0]), (7.0, [1.0, 2.0]))
     @test_throws "`position` is read before a later step" built(:in_arm!; constants=(; whole=true))
+end
+
+# A method that built the first two would read `position` after the step. `x` would be 10 in the first, and it is 11.
+@testset "another state's quantity whose fields the build finds in the step" begin
+    late(update; hints=(;)) = compile_state_transition((finds_late, reads_late), update,
+        (; n=1, kept=(; mu=0.0, n=0.0), x=0.0); outputs=(:x,), hints)
+    pair, lane = (; position=(; mu=0.0, n=0.0)), (; position=random_stream(0))
+    for (update, hints) in ((:after_write!, (;)), (:after_write!, pair), (:after_draw!, (;)), (:after_draw!, lane))
+        @test_throws "`position` is read before a later step of the same statement, and that step can change it. `position` " *
+            "is a quantity of this method, and the module of the text defines the name too" late(update; hints)
+    end
+    # What is right is built: a name of its own before the step, 1 + 10, and a number, of which the step has a copy, 1 + 20.
+    for (update, hints, expected) in ((:named_before!, (;), 11.0), (:named_before!, pair, 11.0), (:of_number!, (;), 21.0),
+            (:of_number!, (; position=0.0), 21.0))
+        for result in both(late(update; hints))
+            @test only(result) == expected
+        end
+    end
 end
 
 @testset "what a tuple of states refuses" begin

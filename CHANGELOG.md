@@ -3106,6 +3106,51 @@ text had two results, by whether `hints` named the caller's quantity.
   in the line. By reading, those among them that are told a caller's value
   whose fields the build does not know are the tests of this section.
 
+### What an extension writes is asked again once the build knows the fields, and a stream of its own is its own
+
+With `lane = lane_at(n)` in a method, `lane_at(n) = (; key=n + 4, counter=n)`
+and the point `after_lane!(; lane)`, the build does not know at the point that
+`lane` is a stream, unless `hints` names it.
+
+- **Breaking: an extension that draws from a stream of the method's is refused
+  there too,** in the words that it has with `hints`. With
+  `seen = randn(lane)` in `after_lane!(; lane)` they are "at the point
+  `after_lane!` the observer `draws_from_lent` writes `lane_counter`, which is
+  not its own".
+  - The same for a layer in place of a routine that draws nothing, and for an
+    update of a state that the extension holds, told `lane` or a stream that
+    another state of the same extension keeps. Those words name the state that
+    keeps it, as `keeper.inside.counter`.
+  - What an extension writes is asked before its text is built, and once more
+    after it where a line of the text can find the fields.
+  - By reading its source, 0.1.96 refused such a draw with other words, "this
+    step was given none", as long as no line before it had found the fields.
+    After such a line the draw moved the method's stream without a word.
+  - What to change: give the extension a stream of its own, as in
+    `mine = lane_at(lane.counter)`, and draw from `mine` in an update that is
+    told it. Where `hints` names `mine` the text of the extension can draw from
+    it itself.
+  - No text has the form. Julia's parser finds 2 texts outside the tests that
+    listen at a point or replace a routine. Neither draws, and neither holds a
+    state that does. The same holds for those of the tests, besides the ones
+    written for this.
+- **Fixed: an extension writes a field of its own named tuple or stream, also
+  where the build holds that as one value.** With `mine = lane_at(lane.counter)`
+  a draw from `mine` and `mine.counter += 1` are built. By reading its source,
+  0.1.96 refused the line, and with `hints` the draw: "writes `mine_counter`,
+  which is not its own". The same for a stream that a state of the extension
+  keeps, and for one that the extension gives to one such state.
+  - Two states that are both given `mine`, and an update of each draws from it
+    or writes the same field, are refused as they are for any other value: "gives
+    `mine` to two states that it holds, `one` and `two`".
+  - Such a write under `only_saves_work` is refused as every assignment to a
+    field of an extension is there.
+- **Fixed: an update of a held state that gives a field of the state a named
+  tuple can be called twice in an extension.** With
+  `pair = (; low=v, high=2 * v)` in `note!(v)`, by reading its source, 0.1.96
+  refused the second call: "writes `noting_pair_high` in its update `note!`,
+  which is not its own".
+
 ### An argument that a layer's routine adds, assigns and does not read is refused
 
 A layer puts a routine of its own in place of one that the method leaves
@@ -3857,6 +3902,10 @@ or a draw.
   `total_with(before, move!())`. No text of the package has the form. In an
   expression, as `sum(position) + move!()`, the quantity is read before the
   step.
+  - It is refused too where the build finds only in the step that the value is
+    a named tuple or a stream which the step writes, as for a draw from
+    `position` and `position = lane_at(n)`. A number and an array of which the
+    step has a copy are read as they are.
 
 How this is known: the part of 0.1.95 and of 0.1.96 that orders the
 statements was run alone, on these texts. No method of either version was

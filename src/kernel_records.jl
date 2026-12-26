@@ -1782,6 +1782,7 @@ Base.@nospecializeinfer function _kernel_declare!(@nospecialize(fallback), s, na
         push!(s.prologue, _kernel_store!(s, (_Name(name),), (value,)))
     else
         s.records[name] = value
+        push!(s.source.build.second, s.records => name)
     end
     Sequence()
 end
