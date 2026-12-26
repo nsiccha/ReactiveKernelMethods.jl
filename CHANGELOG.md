@@ -3110,6 +3110,42 @@ text had two results, by whether `hints` named the caller's quantity.
   in the line. By reading, those among them that are told a caller's value
   whose fields the build does not know are the tests of this section.
 
+### A write to a field of a Cholesky factor is one to the factor that the update was given
+
+A value with fields that is no named tuple, as `F = cholesky(Symmetric(A))`, is
+written by its fields as in Julia: `r.factors .= v` writes the matrix that the
+caller's factor holds.
+
+- **Fixed: an argument whose default names a factor writes that factor.** With
+  `rescale!(; r=F) = begin r.factors .= 2 .* A end` the call `rescale!()` writes
+  `F.factors`, as `rescale!(F)` does. By reading its source, 0.1.96 wrote a copy
+  without a word where `hints` gave `F_factors`. Where the line reads the field
+  too, as `2 .* r.factors`, 0.1.96 stopped with "cannot infer sampler layout".
+  - The same for a free update with `r=s.F`, and for an update that hands `r`
+    on to another one.
+  - What to make again: results of an update that is called without such an
+    argument and only writes the field.
+- **Breaking: a method without `!` that writes a field of a factor is refused,**
+  as it is for a field of a named tuple. With `r.factors = 2 * r.factors` in
+  `rescaled(r)` and `out = rescaled(F)` the words are "the method `rescaled`
+  writes `F_factors`, which this call gives it as `r`".
+  - By reading its source, 0.1.96 built the text, and the call changed `F`.
+  - What to change: name the method with `!`, or give the new matrix a name of
+    its own, as in `scaled = 2 * r.factors`.
+  - No text has the form. Julia's parser finds no line outside the tests that
+    writes a field of a factor.
+- **New: the build knows the shape of a field of a factor.** `F.factors` needs
+  no `hints` any more, and neither does the field of a copy that an update has
+  of a factor, which no hint could name.
+- **Fixed: `hints` can name the factor itself.** With `hints=(; F=cholesky(B))`
+  every line with `F.factors` was refused: "no reactive fields declared for F".
+  The text now gets the answer that it gets without that hint. The fields of an
+  input that is a factor were refused in the same words, and are read and
+  written now.
+- What stays as it was: a factor of which a field was written is not read whole
+  after that, as in `F \ v`. The build refuses it: "only a named tuple is made of
+  its fields again".
+
 ### What an extension writes is asked again once the build knows the fields, and a stream of its own is its own
 
 With `lane = lane_at(n)` in a method, `lane_at(n) = (; key=n + 4, counter=n)`

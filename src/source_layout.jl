@@ -1361,7 +1361,8 @@ function _layout_expr(@nospecialize(x), env::Dict{Symbol,Any}, author::Module)
     elseif x.head === :. && last(x.args) isa QuoteNode
         a = _layout_expr(first(x.args),env,author)
         key = last(x.args).value
-        return a isa NamedTuple && key in fieldnames(typeof(a)) ? getfield(a, key) : _unknown_layout
+        # A field of a factor too: a copy of the factor that an update holds has no name that `hints` could give.
+        return a isa Union{NamedTuple,_DenseCholesky} && key in fieldnames(typeof(a)) ? getfield(a, key) : _unknown_layout
     elseif x.head === :tuple && !isempty(x.args) && Meta.isexpr(first(x.args), :parameters)
         length(x.args) == 1 && all(kw -> Meta.isexpr(kw, :kw), first(x.args).args) || return _unknown_layout
         fields = first(x.args).args

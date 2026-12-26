@@ -537,27 +537,31 @@ end
 abstract type _Unheld end
 # The same where it is asked how the update writes such a value: a copy onto the whole of it is noted too.
 abstract type _Asked end
+# The same for a value with fields that is no named tuple, as a Cholesky factor (`_other_fields`). The build knows that a
+# write to the whole is one to the copy, so there is nothing to note.
+abstract type _Fielded end
 _part_type(@nospecialize(T), field::Symbol) =
     T <: NamedTuple && isconcretetype(T) && field in fieldnames(T) ? fieldtype(T, field) : Any
 _part_type(@nospecialize(T), i::Int) = T <: Tuple && isconcretetype(T) && 1 <= i <= fieldcount(T) ? fieldtype(T, i) : Any
 # The same field while collecting what an update can write. That pass declares
 # nothing: a name that will hold a record later has no fields yet. A field of a
 # value of which the build knows nothing is a part of that value: an update that
-# is told it and writes a field of it writes the value.
+# is told it and writes a field of it writes the value. So is a field of a value
+# with fields that is no named tuple (`_other_fields`).
 function _kernel_peek(s, x::Symbol, field::Symbol)
     x === :self && return _kernel_own(s, field)
     slot = get(s.source.projections, x => field, nothing)
     isnothing(slot) || return slot
     T = _whole_type(s.source, x; spare=true)
     isnothing(T) || return _Part(x, _part_type(T, field))
-    _declared(s.source, x) && _unknown_value(s.source, x) ? _Part(x, _Unheld) : ()
+    _declared(s.source, x) && (_unknown_value(s.source, x) || _other_fields(s.source, x)) ? _Part(x, _Unheld) : ()
 end
 _kernel_peek(s, ::_Built, field::Symbol) = ()
 _kernel_field(s, x::_Part, field::Symbol) = _Part(x.of, _part_type(x.type, field))
 Base.@nospecializeinfer _kernel_peek(s, @nospecialize(x), field::Symbol) = _kernel_field(s, x, field)
 Base.@nospecializeinfer function _kernel_item(s, @nospecialize(x), i::Int)
     x === () && return ()
-    x isa _Part && return _Part(x.of, _part_type(x.type, i))
+    x isa _Part && return x.type === _Fielded ? () : _Part(x.of, _part_type(x.type, i))
     x isa _KernelBank && _kernel_slots(x)
     x isa _Built && throw(ArgumentError("`[$i]` is read of $(repr(x.value)), a value fixed when the method is built, which has no entries"))
     x isa Union{Tuple,NamedTuple} || throw(ArgumentError("$(_entry_said(s.source, x, i)) is one entry of an array, and only " *
@@ -677,7 +681,7 @@ _kernel_write!(writes, ::_Built) = nothing
 # A write is through a field of it (`_kernel_field`); whole, it is refused where the statement is built.
 _kernel_write!(writes, ::_KernelWhole) = nothing
 _kernel_write!(writes, x::_Part) =
-    x.type === _Asked ? writes : x.type === _Unheld ? _may_write!(writes, x.of) : push!(writes, x.of)
+    x.type in (_Asked, _Fielded) ? writes : x.type === _Unheld ? _may_write!(writes, x.of) : push!(writes, x.of)
 Base.@nospecializeinfer function _kernel_write!(writes, @nospecialize(record))
     for i in 1:nfields(record)
         _kernel_write!(writes, getfield(record,i))
@@ -783,12 +787,13 @@ Base.@nospecializeinfer function _formal_writes!(writes, s, @nospecialize(f), fo
     for n in _julia_names(f.locals)
         formals[n] = ()
     end
-    # An argument left out stands for no field, unless its default names a named tuple (`_named_default`) or a value of
-    # which the build knows nothing (`_unknown_default`).
+    # An argument left out stands for no field, unless its default names a named tuple (`_named_default`), a value of which
+    # the build knows nothing (`_unknown_default`), or another value with fields (`_fielded_default`).
     for n in _julia_names(fieldnames(typeof(f.defaults)))
         haskey(formals, n) && continue
         named = _named_default(s, f, formals, n, true)
         isnothing(named) && (named = _unknown_default(s, f, formals, n, true))
+        isnothing(named) && (named = _fielded_default(s, f, formals, n, true))
         formals[n] = isnothing(named) ? () : named
     end
     _kernel_enter!(s, f)
@@ -861,9 +866,19 @@ end
 Base.@nospecializeinfer function _unknown_default(s, @nospecialize(f), formals::Dict{Symbol,Any}, name::Symbol, peek::Bool)
     name ∉ something(f.own, ()) || return nothing
     x = _default_names(s, f, formals, name, peek)
-    x isa _Part && return isconcretetype(x.type) ? nothing : _Part(x.of, x.of === _TOLD ? _Asked : _Unheld)
+    x isa _Part && return isconcretetype(x.type) || x.type === _Fielded ? nothing :
+        _Part(x.of, x.of === _TOLD ? _Asked : _Unheld)
     x isa Symbol && x !== :self && _declared(s.source, x) && _unknown_value(s.source, x) || return nothing
     peek ? _Part(x, _Unheld) : x
+end
+# The quantity among these that holds a value with fields which is no named tuple (`_other_fields`), or `nothing`. Where the
+# routine writes a field of it under the argument's name, the argument is that quantity, and else it has a copy. With `peek`
+# it is the mark of such a value (`_Fielded`).
+Base.@nospecializeinfer function _fielded_default(s, @nospecialize(f), formals::Dict{Symbol,Any}, name::Symbol, peek::Bool)
+    x = _default_names(s, f, formals, name, peek)
+    x isa _Part && return x.type === _Fielded || _other_fields(x.type) ? _Part(x.of, _Fielded) : nothing
+    x isa Symbol && x !== :self && _other_fields(s.source, x) || return nothing
+    peek ? _Part(x, _Fielded) : x
 end
 # Whether the update writes the named tuple `value`, which it is told as `name`, under that name: a field of it, the
 # whole of it, or by a draw from it, itself or in a call that it hands the name to. What it writes is collected once
@@ -1033,10 +1048,14 @@ Base.@nospecializeinfer function _kernel_expand(s, @nospecialize(f::_KernelRouti
         asked = name in f.assigned ? told : formals
         named = _named_default(s, f, asked, name, true)
         hands = isnothing(named) && !isnothing(value) && _hands_unknown!(s, f, formals, handed, name, value)
+        # Another value with fields, as a Cholesky factor, is handed over where the routine writes a field of it.
+        other = isnothing(named) && isnothing(value) ? _fielded_default(s, f, formals, name, false) : nothing
         isnothing(value) || (unknown[name] = value)
         isnothing(named) || !(name in f.assigned || _writes_told(s, f, formals, handed, name, named)) ||
             (formals[name] = _named_default(s, f, asked, name, false))
         haskey(formals, name) || !hands || (formals[name] = value)
+        haskey(formals, name) || isnothing(other) || _writes_unknown(s, f, formals, handed, name) !== :field ||
+            (formals[name] = other)
         haskey(formals, name) && (told[name] = formals[name]; continue)
         given = _default_names(s, f, told, name, false)
         isnothing(given) || given === () || given === :self || given isa NamedTuple && !isnothing(_kernel_held(s, given)) ||
@@ -1104,8 +1123,9 @@ Base.@nospecializeinfer function _kernel_expand(s, @nospecialize(f::_KernelRouti
             known = affected && !isnothing(_whole_type(s.source,slot; spare=true))
             unsure = affected && !known && _unknown_value(s.source,slot)
             # A value with fields that is no named tuple, as a Cholesky factor, is handed over where the update writes a
-            # field of it under the argument's name: that write is the caller's too.
-            parted = affected && !known && !unsure && slot in _partly_written(whole,changed)
+            # field of it under the argument's name, also one that no line has read before: that write is the caller's too.
+            parted = affected && !known && !unsure &&
+                (_other_fields(s.source,slot) || slot in _partly_written(whole,changed))
             if !affected || (known ? _writes_told(s,f,formals,handed,name,slot) :
                     unsure ? _hands_unknown!(s,f,formals,handed,name,slot) :
                     parted && _writes_unknown(s,f,formals,handed,name) === :field)

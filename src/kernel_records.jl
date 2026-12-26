@@ -815,6 +815,19 @@ function _unknown_value(ctx, x::Symbol)
     haskey(ctx.types, x) && return !isconcretetype(ctx.types[x])
     !_declared(ctx, x) || isnothing(_layout_found(ctx, x; spare=false))
 end
+# Whether the build knows that `x` holds a value with fields that is no named tuple, as a Cholesky factor. A line that writes
+# a field of it writes the value, as for a named tuple, and a line that gives the name another value does not. A number, a
+# range, a tuple and an array of Julia have no field that a text writes.
+function _other_fields(ctx, x::Symbol)
+    haskey(ctx.types, x) && return _other_fields(ctx.types[x])
+    found = _declared(ctx, x) ? _layout_found(ctx, x; spare=false) : nothing
+    !isnothing(found) && _other_fields(typeof(something(found)))
+end
+_other_fields(@nospecialize(T)) =
+    isconcretetype(T) && !(T <: Union{NamedTuple,Tuple,Number,Array,AbstractRange}) && fieldcount(T) > 0
+# Whether a value of type `T` is a Cholesky factor and has `field`, or computes it from its fields.
+_factor_field(@nospecialize(T), field::Symbol) =
+    T <: _DenseCholesky && (hasfield(T, field) || field in (:U, :L, :UL))
 # Whether the equations written so far say that `x`, of which the build knows nothing, holds a named tuple. They are asked
 # as at the end of the build, with those that answer only when they are asked again (`_layout_found`). The build knows
 # the fields from here on, as with `hints`, and the end holds the equations against them (`_record_layout!`).
@@ -1382,7 +1395,7 @@ function _project!(ctx, x::Symbol, field::Symbol)
         T === Nothing && throw(ArgumentError(
             "`.$field` is read of $(_said_name(ctx, x)), which is `nothing` here; read it under " *
             "`if !isnothing($(_plain_name(_text_name(ctx, x)) ? _text_name(ctx, x) : "..."))`, which the build decides"))
-        isconcretetype(T) && !(T <: NamedTuple) &&
+        isconcretetype(T) && !(T <: NamedTuple) && !_factor_field(T, field) &&
             throw(ArgumentError("no reactive fields declared for $(_said_bare(ctx, x)) (accessed .$field)"))
         _source_slot(ctx, x)
         name = _source_slot(ctx, _free_slot(ctx, Symbol(x, :_, field)))
