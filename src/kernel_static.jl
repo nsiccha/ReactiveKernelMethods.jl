@@ -60,10 +60,11 @@ function _known_example(s, x::Symbol)
     found = _layout_found(ctx, x)
     isnothing(found) && return _not_built
     haskey(told, x) || return _Example(something(found), x, (), nothing)
-    # An answer that rests on the example of an input is kept in `told`. The equations and `hints` are asked alone here.
-    own = _layout_found(ctx, x; again=true, spare=false)
+    # An answer that rests on the example of an input is kept in `told`. Nothing is decided by it, so it is taken out. The
+    # equations and `hints` are asked alone after that, and an answer that rests on a hint is kept there as well.
     lender = first(told[x])
-    before || delete!(told, x)       # nothing is decided by it
+    before || delete!(told, x)
+    own = _layout_found(ctx, x; again=true, spare=false)
     isnothing(own) || return _Example(something(own), x, (), nothing)
     # A field that a line has read is a quantity. It is said as the text has it.
     root, fields = x, ()
@@ -168,9 +169,10 @@ struct _LentTest
     value::_Example
     before::String               # the question, up to the value
     after::String                # and after it
+    like::String                 # an example of a value of the kind that is asked for, for the words
 end
 Base.@nospecializeinfer function _example_isa(s, x::_Example, @nospecialize(T))
-    isnothing(x.lent) || return _LentTest(x, "whether ", T === Nothing ? " is `nothing`" : " is of the type `$T`")
+    isnothing(x.lent) || return _LentTest(x, "whether ", T === Nothing ? " is `nothing`" : " is of the type `$T`", "0.0")
     holds = x.value isa T
     push!(s.source.build.reading, _TypeTest(x.root, x.fields, T, holds))
     holds
@@ -227,11 +229,9 @@ _size_number(@nospecialize(x)) = x isa _BuiltSize ? x.n : x
 
 Base.@nospecializeinfer function _static_size(s, @nospecialize(x), axis::Int)
     x isa Symbol && (x = _known_example(s, x))
-    x isa _Example && !isnothing(x.lent) && !isempty(x.fields) && return _LentTest(x, "for a size of ", "")
+    x isa _Example && !isnothing(x.lent) &&
+        return _LentTest(x, "for a size of ", "", axis > 1 ? "zeros($(join(2:axis+1, ", ")))" : "zeros(3)")
     x isa _Example && x.value isa AbstractArray && 0 <= axis <= ndims(x.value) || return _not_built
-    # The shape of a whole array is that of the example, as everywhere in the method (`_resolve_layouts!`). It has to be the
-    # same at the end (`_check_told`).
-    isnothing(x.lent) || get!(s.source.layouts.told, x.root, x.lent => x.value)
     _BuiltSize(axis == 0 ? length(x.value) : size(x.value, axis), x.root, x.fields, axis)
 end
 
@@ -272,7 +272,7 @@ Base.@nospecializeinfer function _check_lent(s, @nospecialize(flag))
     name = _said_name(ctx, x)
     asked = isempty(path) ? name : plain ? "`$(_text_name(ctx, x)).$path`" : "`$path` of $name"
     advice = isempty(path) && Base.isidentifier(x) ?
-        "Give an example of `$x` with `hints`, as in `hints=(; $x=0.0)`" : _name_or_hint_said(x)
+        "Give an example of `$x` with `hints`, as in `hints=(; $x=$(flag.like))`" : _name_or_hint_said(x)
     whose = _lender_said(ctx, flag.value.lent::Symbol)
     throw(ArgumentError("A condition asks $(flag.before)$asked$(flag.after), and the build decides that. It does not know " *
         "what $name is: no line of the text says it, and the example of $whose is that of another value with the same " *

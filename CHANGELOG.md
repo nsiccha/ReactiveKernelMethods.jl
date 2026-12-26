@@ -3363,11 +3363,11 @@ the write, and `var` is gone without a word. The same for a spread, as in
   - What to change: give `hints` for the value. Where the value has the name
     of the input itself, give it a name that no input has first.
 - **Breaking: no condition is decided by the example of such an input.**
-  `isnothing(x)`, `x isa T` and a comparison of `size(x.f, i)` or
-  `length(x.f)` are asked when the method is built, and the other arm is left
-  out. With an input `result = (; mu=1.0, extra=nothing)`, a function `opaque`
-  of `bindings` that returns `(; mu=u, extra=5.0)`, and a method `opened` that
-  returns what `opaque` gives:
+  `isnothing(x)`, `x isa T` and a comparison of `size(x, i)` or `length(x)`
+  are asked when the method is built, of a name and of a field, and the other
+  arm is left out. With an input `result = (; mu=1.0, extra=nothing)`, a
+  function `opaque` of `bindings` that returns `(; mu=u, extra=5.0)`, and a
+  method `opened` that returns what `opaque` gives:
 
   ```julia
   made = opened(x)
@@ -3392,13 +3392,13 @@ the write, and `var` is gone without a word. The same for a spread, as in
     first.
   - Built as before: a condition, or a part of one, that is decided without
     the question, as `fast && isnothing(made.extra)` with `fast=false` in
-    `constants`; one for which an equation says what the value is; one that
-    compares values of the run, as `made.mu > 1.0`; and the size of a whole
-    array, which has the shape of the example everywhere in the method.
+    `constants`; one for which an equation says what the value is; and one that
+    compares values of the run, as `made.mu > 1.0`.
   - No text has the form. Outside the tests Julia's parser finds twelve
     conditions that ask this of a name which the text itself assigns, two of
     them in the archived NUTS text. By reading, no such name is that of an
-    input of a state that runs the text.
+    input of a state that runs the text. One more compares such a size with a
+    count that the run changes, so the run decides it.
 - What stays as it was: a read of single fields after the write, as
   `made.mu + made.n`, and the example of an input for a number or an array that
   no equation gives a shape.
