@@ -800,11 +800,12 @@ be set again. Return `NaN` or `-Inf` where a target has no value: that is a
 result wherever the chain runs.
 
 A method draws random numbers inside the kernel where it takes a stream
-(`random_stream`), or a NUTS method or a warm-up is built with one
-(`nuts_randomness(:stream)`, `warmuphmc_randomness(:stream)`). Give every chain
-a stream or a key of its own, never one in `shared`. A NUTS method with a stream
-counts a chain's transitions from 1, and a number below 1 is an error that its
-kernel throws.
+(`random_stream`) or makes one itself, or a NUTS method or a warm-up is built
+with one (`nuts_randomness(:stream)`, `warmuphmc_randomness(:stream)`). Give
+every chain a stream or a key of its own, never one in `shared`, and no number
+there from which the method makes its stream. A NUTS method with a stream counts
+a chain's transitions from 1, and a number below 1 is an error that its kernel
+throws.
 
 A target or another black box has to be answered inside the kernel:
 `gradient = :eval => kernel` inlines a `PureKernel`, and

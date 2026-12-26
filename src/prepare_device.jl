@@ -110,16 +110,18 @@ host waits for the device at every step.
   another. Load KernelAbstractions, and the package of a card, to have one.
 
 **Random numbers are drawn inside the kernel** where the method's draws are
-kernels: a method that takes a stream ([`random_stream`](@ref)), or a NUTS method
-or a warm-up that is built with one ([`nuts_randomness`](@ref)`(:stream)`,
-[`warmuphmc_randomness`](@ref)`(:stream)`). Give every chain a stream or a key of
-its own, `rng = (; key = keys, counter = zeros(Int64, chains))`, and the next one
-at the next call. One stream for all chains is refused, in `shared` and in
-`keep!`, because they would draw the same numbers. A bare key cannot be told from
-other integers and is not refused. With one key the chains' counters have to lie
-further apart than a chain draws: a vector of `n` draws takes `n` counters. A
-method that draws from a Julia generator has a black box for its draws: build it
-with a stream, or so that it takes its numbers as inputs.
+kernels: a method that takes a stream ([`random_stream`](@ref)) or makes one
+itself, or a NUTS method or a warm-up that is built with one
+([`nuts_randomness`](@ref)`(:stream)`, [`warmuphmc_randomness`](@ref)`(:stream)`).
+Give every chain a stream or a key of its own,
+`rng = (; key = keys, counter = zeros(Int64, chains))`, and the next one at the
+next call. One stream for all chains is refused, in `shared` and in `keep!`,
+because they would draw the same numbers. A bare key cannot be told from other
+integers and is not refused, and neither is a number in `shared` from which the
+method makes its stream. With one key the chains' counters have to lie further
+apart than a chain draws: a vector of `n` draws takes `n` counters. A method that
+draws from a Julia generator has a black box for its draws: build it with a
+stream, or so that it takes its numbers as inputs.
 
 **A NUTS method with a stream** takes a key for each chain, `chain_key`. One that
 makes transitions also takes the number of the chain's next transition:
