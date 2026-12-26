@@ -5206,11 +5206,30 @@ end
         total += x
         pair = low_high_of(x)
     end
+    use_high!() = begin
+        total = pair.high
+    end
 end
 @traceable low_high_of(x) = (; low=x, high=2 * x)
 @kernel holds_seeds(sum_a, sum_b, x, n, out) = begin
     a = seeds(sum_a)
     b = seeds(sum_b)
+    # Both have the named tuple where the copy stands, and an update of the state itself reads it. Julia gives `2 * x`.
+    taken_back_for_update!() = begin
+        seed!(a, x)
+        saved = a
+        seed!(a, 10 * x)
+        copy!(a, saved)
+        use_high!(a)
+        out = a.total
+    end
+    copied_for_update!() = begin
+        seed!(a, x)
+        seed!(b, 10 * x)
+        copy!(b, a)
+        use_high!(b)
+        out = b.total
+    end
     # Only `a` has the named tuple where the copy stands.
     from_seeded!() = begin
         seed!(a, x)
@@ -11064,11 +11083,21 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         @test only(run!(step, given...)) == expected
         @test only(run!(prepare_julia(step), given...)) == expected
     end
+    # A copy takes the named tuple where both have it. By reading its source, 0.1.96 left one that an update makes with
+    # `(; ...)` out of these copies when no `hints` gave its fields, and `out` was 40.0, from the value to be replaced.
+    @testset "an update reads the named tuple that a copy gave: $update, $(keys(hints))" for
+            update in (:taken_back_for_update!, :copied_for_update!), hints in ((;), pair_hints)
+        given = Any[0.0, 0.0, 2.0, 3, 0.0]
+        step = seeded(update; hints)
+        @test only(run!(step, given...)) == 4.0
+        @test only(run!(prepare_julia(step), given...)) == 4.0
+    end
     # The value goes on through a third state, or back from it. No line reads the field there, so it has no quantity, and
     # the next copy leaves it out as well. By reading its source, 0.1.96 built these with a value of another round or from above
-    # the copies, those with a named tuple with `hints` alone: the two that read the field in the round, the two through `b`,
-    # and the three in which `c` is carried on in a loop. It refused the others, in which nothing gives the field a value on
-    # one way to the read, in the words "is read before it is assigned".
+    # the copies: the two that read the field in the round, the two through `b`, and the three in which `c` is carried on in a
+    # loop. Those with a named tuple needed `hints`, but for `pair_carried_into_one!`, where a function gives `c.pair`. It
+    # refused the others, in which nothing gives the field a value on one way to the read, in the words "is read before it is
+    # assigned".
     of_one_value = (:taken_back_in_round!, :taken_back!, :through_b!, :taken_back_first!, :through_b_first!, :through_b_again!, :through_b_unread!,
         :through_b_unnoted!)
     passed(update; hints=(;)) = compile_state_transition(update in of_one_value ? S.passes_noted : S.passes_seeds, update,
@@ -11094,7 +11123,8 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
     @test_throws "there `b_seen` or `c_seen` has none" passed(:through_b!)
     # With `hints` for a named tuple the build has it as one value. `pair_taken_back_first!`, which the words advise, is
     # refused with them by the resolver, since only the copy in the arm gives `a_pair` a value whole. So they are to go.
-    @test_throws "Where `hints` say which fields they have, leave these `hints` out" passed(:pair_taken_back!; hints=three_hints)
+    @test_throws "Leave out the `hints` for a named tuple that an update makes with `(; ...)`: the update says which fields " *
+        "it has" passed(:pair_taken_back!; hints=three_hints)
     @test_throws r"above the first copy between the two states$" passed(:pair_taken_back!)
     @test_throws r"above the first copy between the two states$" passed(:taken_back!; hints=seen_hints)
     @testset "a field left out twice and not read as it was: $update, $(keys(hints))" for (update, expected, hints) in (
