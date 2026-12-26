@@ -497,9 +497,11 @@ end
         @test size(first_step.scores) == (rows,) && first_step.scores ≈ table * options.position
         # One leaf does not end this tree: the count stays, and the next call goes on with the same transition.
         @test first_step.transition === 1
-        # The caller carries the field with the tree, and the call of the next leaf leaves it as it is.
+        # The caller carries the field with the tree, and the call of the next leaf leaves it as it is. That call
+        # is handed the array of the first one, so its field is held against the value of Julia and not against
+        # that array, which a call that wrote into it would have changed too.
         carried = merge(prototypes, NamedTuple{filter(in(keys(prototypes)), outputs)}(first_step))
-        @test scheduled(program, carried).scores == first_step.scores
+        @test scheduled(program, carried).scores ≈ table * options.position
     end
 end
 
