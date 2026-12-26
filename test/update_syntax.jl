@@ -2153,8 +2153,8 @@ const LENT_WITHOUT_SHAPE = (;
     arm=(:(x = total_with(isnothing(part) ? handed_back(w) : 2 .* part, poke!())), "handed_back(w)", "w", "poke!"),
     # A function that the text writes out or gives a name can hand on what it reads itself, and a tuple with a name what is in it.
     function_in_place=(:(x = count_with((i -> r)(1), nudge!(r))), "((i->r))(1)", "r", "nudge!"),
-    function_with_a_name=(:(x = count_with(let pick(i) = r; pick(1) end, nudge!(r))),
-        "let pick(i) = begin r end pick(1) end", "r", "nudge!"),
+    function_with_a_name=(:(x = total_with(let pick(i) = w; pick(1) end, poke!())),
+        "let pick(i) = begin w end pick(1) end", "w", "poke!"),
     function_for_each=(:(x = total_with(let pick(i) = w; first(map(pick, 1:2)) end, poke!())),
         "let pick(i) = begin w end first(map(pick, 1:2)) end", "w", "poke!"),
     tuple_with_a_name=(:(x = total_with(let t = (w, v); first(collect(t)) end, poke!())),
@@ -6642,7 +6642,7 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
             (:refused_kernel, 8.0), (:refused_function_argument, 3.0), (:without_shape_argument, 8.0), (:without_shape_of_base, 8.0),
             (:without_shape_of_a_record, 3.0), (:refused_update, 4.0), (:refused_function_new_record, 3.0),
             (:without_shape_new_array, 7.0), (:without_shape_number, 2.5), (:without_shape_do_block, 8.0),
-            (:without_shape_function_in_place, 3.0), (:without_shape_function_with_a_name, 3.0),
+            (:without_shape_function_in_place, 3.0), (:without_shape_function_with_a_name, 8.0),
             (:without_shape_function_for_each, 8.0), (:without_shape_tuple_with_a_name, 8.0))
         @test lent_julia(name) == x
     end
