@@ -155,7 +155,7 @@ between two chains:
 
 In fits from Python:
 
-- **A fit that an earlier version began is not resumed,** as in 0.1.96: four
+- **A fit that an earlier version began is not resumed,** as in 0.1.96: five
   of the files whose digests a fit's restart identity holds change, and one is
   new; for a fit by replica exchange `python/rkm_replica.py` changes too.
 - **`WarmupHMCBundle(directory)` refuses a `kind=:warmuphmc` export of an
@@ -164,6 +164,10 @@ In fits from Python:
   elsewhere for the same seed.
 - **`pathfinder_start` of `python/rkm_warmuphmc.py` is removed.** The method
   `pathfinder_start_method`, emitted to JAX, is what takes its place.
+- **`ExportBundle(..., kind="fixed_dense")` refuses six settings of the
+  retired fixed-window centring,** which it took and did not use:
+  `window_length`, `max_windows`, `min_completed`, `initial_control`,
+  `variance_cond_target` and `thresholds`. Leave them out.
 
 In the environment:
 

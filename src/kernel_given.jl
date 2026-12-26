@@ -1278,7 +1278,7 @@ Base.@nospecializeinfer function _known_condition(s, @nospecialize(c), runs::Boo
         return _static_isa(s, of(first(given)), getglobal(last(given).mod, last(given).name))
     f === :length && length(given) == 1 && return _static_size(s, of(only(given)), 0)
     f === :size && length(given) == 2 && last(given) isa Int && return _static_size(s, of(first(given)), last(given))
-    f in _STATIC_COMPARISONS && length(given) == 2 &&
+    f in _SIZE_COMPARISONS && length(given) == 2 &&
         return _static_compare(s, getfield(Base, f), _known_condition(s, first(given), runs), _known_condition(s, last(given), runs))
     _not_built
 end
