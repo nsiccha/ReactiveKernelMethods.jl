@@ -1542,8 +1542,8 @@ function _kr_assign(lhs, rhs, env, line, caller, derived)
     else
         # What a function `f!` is given of them is a value of its own (`_own_writes`).
         taken = first.(eqs)
-        own = Pair{Symbol,Any}[n => _own_writes(call,taken) for (n,call) in eqs]
-        lifted = _kr_temp_block(own,callees,lhs,_own_writes(result,taken),env,line,caller,derived,said)
+        own = Pair{Symbol,Any}[n => _own_writes(call,taken,caller) for (n,call) in eqs]
+        lifted = _kr_temp_block(own,callees,lhs,_own_writes(result,taken,caller),env,line,caller,derived,said)
         # A call inside the expression can also be given a bound function, as in `2 * g(x, f)`.
         # The names that the lift gave the inner calls are no names of the text:
         # they are arguments of the block's scope (`_kernel_temps`), and of none before it.
@@ -1935,7 +1935,7 @@ function _kr_assign_leaf(lhs,rhs,env,line,caller,derived,said=Expr(:(=),lhs,rhs)
     fallback = _kr_when_defined(equation,asked,env,caller)
     if Meta.isexpr(rhs,:call) && first(rhs.args) isa Symbol
         f = first(rhs.args)
-        args = Any[_given_argument(a) for a in rhs.args[2:end]]
+        args = Any[_given_argument(a,caller) for a in rhs.args[2:end]]
         bound_here = _kr_call(:_kernel_has_binding,env,QuoteNode(f))
         given = QuoteNode(Tuple(filter(a -> a isa Symbol,args)))
         if any(a -> Meta.isexpr(a,(:parameters,:kw)),args)

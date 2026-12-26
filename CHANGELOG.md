@@ -74,18 +74,21 @@ this file. An entry that breaks something a dependant relies on says
     `Y = lmul!(2.0, reshape(randn(rng, length(Y)), 2, 3))` and
     `sort!(vec(copy(x)))`;
   - for `x[order]` with a vector of indices, which Julia makes anew, also
-    where the index is a field, as in `sort!(x[place.order])`; and
+    where the index is a field, as in `sort!(x[place.order])`;
   - for a function that writes and is handed to another one, as in
-    `sum(c -> maximum(sort!(c)), eachcol(copy(A)))` or in the `do` block of
-    such a call.
+    `sum(c -> maximum(sort!(c)), eachcol(copy(A)))`, in the `do` block of
+    such a call and in `foldl((u, v) -> (u .+= v; u), (x, w); init=zero(x))`;
+    and
+  - for one that is called where it is written, as in
+    `(v -> sum(sort!(v)))(copy(x))`.
 - **What it costs: one copy of each array that such a call is given under such
   a name,** also of one that it only reads. A line with a draw, a call of a
   method or a choice of the build has such names always. Another line has
   them only where it also calls a function given in `bindings`, or gives one
   to a call. A call that writes nothing gets no copy, as in
   `p = L * randn(rng, length(p))`.
-- **A value that is no array is given as it is.** An array inside a tuple is
-  not copied.
+- **A tuple, a named tuple or an array of arrays is given with a copy of each
+  array in it.** Another value that is no array is given as it is.
 - **What the text names is not written.** `sort!(x)`, `sort!(vec(x))`,
   `sort!(identity(x))`, `sort!(flag ? x : w)` and
   `append!(x, randn(rng, length(x)))` would write into the quantity `x`, and

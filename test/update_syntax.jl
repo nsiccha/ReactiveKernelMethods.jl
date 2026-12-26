@@ -596,16 +596,6 @@ end
         y = mul!(parts[place.at], A, randn(rng, length(y)))
     end
 end
-# `copy(x)` is one entry of a list that the line writes out, and a quantity of its own, since `total_of` is a function of
-# `bindings`. It is computed once, and `scaled` twice.
-@kernel scales_an_entry(x, w, t) = begin
-    scaled = lmul!(total_of(w), (copy(x), w)[1])
-    go!() = begin
-        t = sum(scaled)
-        w = 2 .* w
-        t += sum(scaled)
-    end
-end
 @kernel equations_of_its_own(x, t) = begin
     ordered = sort!(copy(x))
     turned = turn!(copy(same(x)))
@@ -6176,6 +6166,7 @@ end
     @testset "taken: $line" for line in (:(y = mul!(copy(y), A, ifelse(flag, x, w))), :(y = sort!(copy(ifelse(flag, x, w)))),
             :(y = mul!(copy(oftype(w, x)), A, randn(rng, length(x)))), :(y = sort!((copy(x), w)[1])),
             :(y = sort!(ifelse(flag, copy(x), copy(w)))), :(y = lmul!(maximum(x), copy(y))), :(y = sort!([x; w])),
+            :(t = (v -> sum(sort!(v)))(copy(x))), :(y = foldl((u, v) -> (u .+= v; u), (x, w); init=zero(x))),
             :(t = sum(sort!, (copy(x), copy(w)))), :(y = sort!.((copy(x), copy(w)))[1]), :(y = append!((x .+ 1, w)[1], w)),
             :(for v in eachcol(A); y = mul!(x[v], A, randn(rng, length(x))); end))
         @test in_update(line) == "taken"
@@ -6200,11 +6191,32 @@ end
             "computed once and shared, so what reads `parts.low` could find it as it was before the write or after it. Write " *
             "into a copy, `copy(parts[place.at])`, and assign `parts.low` its new value where it has to change."
     end
-    # The write goes into a copy of the entry, so the second value is not computed from the first.
-    s = compile_state_transition(S.scales_an_entry, :go!, (; x=copy(x), w=[1.0, 2.0, 0.5], t=0.0); outputs=(:t, :x),
-        bindings=(; total_of=sum), hints=(; total_of=0.0))
-    @test isapprox_values(values(run!(s)), (3 * 3.5 * sum(x), x))
-    @test isapprox_values(values(transition!(prepare_julia(s))), (3 * 3.5 * sum(x), x))
+    # `total_of` and `both` are functions of `bindings`, so the values of the calls in such a line are quantities of the
+    # state. `copy(x)` is computed once and `scaled` twice. The write goes into a copy, so the second value of `scaled` is not
+    # computed from the first. Each is `x` times `a + b * sum(w)`.
+    @testset "computed twice: $line" for (line, a, b) in ((:(lmul!(total_of(w), copy(x))), 0, 1),
+            (:(lmul!(total_of(w), (copy(x), w)[1])), 0, 1), (:(lmul!.(total_of(w), (copy(x), copy(x)))[2]), 0, 1),
+            # The start of a fold is the value of a keyword.
+            (:(foldl((u, v) -> (u .+= v; u), (x, total_of(w) .* x); init=zero(x))), 1, 1),
+            # The function that writes is not the first one, or is called where it is written.
+            (:(mapreduce(v -> v, (u, v) -> (u .+= v; u), (copy(x), total_of(w) .* x))), 1, 1),
+            (:((v -> lmul!(first(v), last(v)))((total_of(w), copy(x)))), 0, 1),
+            # The array is in a tuple that has a name of its own.
+            (:(lmul!.(total_of(w), both(copy(x)))[1]), 0, 2))
+        state = Core.eval(S, :(@kernel scales_twice(x, w, t) = begin
+            scaled = $line
+            go!() = begin
+                t = sum(scaled)
+                w = 2 .* w
+                t += sum(scaled)
+            end
+        end))
+        s = Base.invokelatest(compile_state_transition, state, :go!, (; x=copy(x), w=[1.0, 2.0, 0.5], t=0.0); outputs=(:t, :x),
+            bindings=(; total_of=sum, both=v -> (2 .* v, 3 .* v)), hints=(; scaled=x, total_of=0.0, both=(x, x)))
+        expected = ((2a + 3 * 3.5 * b) * sum(x), x)
+        @test isapprox_values(values(run!(s)), expected)
+        @test isapprox_values(values(transition!(prepare_julia(s))), expected)
+    end
     @test_throws "cannot infer sampler layout for" compile_state_transition(S.picks_a_part, :part_before_a_draw!,
         (; y=zeros(3), parts=[x, 2 .* x], place=(; at=2), A, rng=random_stream(7)); outputs=(:y,))
     # A refusal shows the line without the call that makes the copy.
