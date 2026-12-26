@@ -425,7 +425,20 @@ def _build(model, method, bound, metadata, coupling, kernels, structured, partia
                     jnp.zeros(unit_rows.shape[1]), V, zeta)
                 shift = (jnp.zeros_like(means.T).at[jnp.arange(batch.size)[:, None], unit_rows].set(delta).T,)
                 logits = slots[0] if slots else jnp.empty((0, batch.size))
-                aux = baseline(state[0], means, batch, logits) if coupling["baseline"] else 0.
+                aux = 0.
+                if coupling["baseline"]:
+                    # Only the coupling's update reads the baseline, and that
+                    # update changes nothing unless its rate is positive. BRM
+                    # holds the rate at zero while a fit explores with
+                    # `coupling_warmup`. The test stands outside the map over
+                    # the batch's slots, so an iteration at rate zero takes no
+                    # gradient for the baseline. Both sides have the shape and
+                    # type of `means`: the baseline is, for each slot, the
+                    # gradient with respect to that slot's column of `means`,
+                    # or zeros in its place (`kernels.coupling_baseline`).
+                    aux = jax.lax.cond(coupling_rate > 0,
+                                       lambda: baseline(state[0], means, batch, logits),
+                                       lambda: jnp.zeros_like(means))
             out = step(*state, batch, mask, weights, epsilon, eta, normals, unit_ids, rate, unit_rate,
                        whiten, rank_step, positive, sd_bound, beta1, beta2, clip, unit_trust,
                        mean_trust, *local_slots, *slots, *shift, *extra_normals)
