@@ -970,6 +970,49 @@ Base.@nospecializeinfer function _check_fields_given(s, @nospecialize(target), @
         "and no others, or assign the fields that change, as in `$place.field = value`"))
 end
 
+# The names of a tuple on the left side of a line, which takes a tuple or a named tuple apart.
+struct _Places
+    names::Tuple
+end
+
+# The names of a left side and their values, one beside the other, for a line that takes a value apart (`_kr_apart`):
+# Julia goes by the order of the entries, and a named tuple that a name takes keeps its fields. `nothing` where neither a
+# name nor a value is a named tuple. `left` and `right` are the two sides as the text has them.
+Base.@nospecializeinfer function _kernel_apart(s, places::_Places, @nospecialize(value), left::String, right::String)
+    targets, values = Any[], Any[]
+    _beside!(targets, values, places, value, nothing)
+    records = any(_holds_record, values)
+    for t in targets
+        records |= _holds_record(t isa _Name ? _kernel_ref(s, t.name) : t)
+    end
+    records || return nothing
+    empty!(targets)
+    empty!(values)
+    _beside!(targets, values, places, value, s) || throw(ArgumentError(
+        "`$left = $right` takes a value apart, and a named tuple is among the names or the values. The build does not find " *
+        "one value for each name there: the two sides differ in their number of entries, or one value of the run holds " *
+        "them all. Write a line for each name"))
+    Tuple(targets), Tuple(values)
+end
+# Whether every name of `place` has its value. With a scope `s`, a quantity that holds a named tuple as one value is
+# taken apart too, and a number that the build knows is a quantity of the run, as an equation reads it.
+Base.@nospecializeinfer function _beside!(targets, values, @nospecialize(place), @nospecialize(value), s)
+    if !(place isa _Places)
+        push!(targets, place)
+        push!(values, isnothing(s) || !(value isa _Built) || isnothing(value.value) ? value : _kernel_slots(s, value))
+        return true
+    end
+    names = place.names
+    isnothing(s) || !(value isa Symbol) || value === :self || isnothing(_whole_type(s.source, value)) ||
+        (value = _parts!(s.source, value))
+    entries = value isa Union{Tuple,NamedTuple} ? nfields(value) : 0
+    whole = entries == nfields(names)
+    for i in 1:nfields(names)
+        whole &= _beside!(targets, values, getfield(names, i), i <= entries ? getfield(value, i) : nothing, s)
+    end
+    whole
+end
+
 # `name = ...` in an update of a state gives the record `value`, a named tuple or a tuple with one inside, to a value that
 # has one place, and the quantity `dest` holds that as one value. The same fields of a named tuple were written before
 # this, where the build knows them or an equation says them (`_kernel_taking`). From here on the name would stand for a
@@ -1033,7 +1076,7 @@ Base.@nospecializeinfer function _check_one_value(s, @nospecialize(targets::Tupl
     end
 end
 Base.@nospecializeinfer function _one_value_said(s, @nospecialize(held::NamedTuple), said::String, value::String,
-        name::String)
+        name::String, named::Bool=Base.isidentifier(value))
     update, fields = _kernel_update(s), fieldnames(typeof(held))
     within = isnothing(update) ? "" : " in `$(update.name)`"
     _holds_state(s, held) && return "$said$within gives one value to `$name`, a state with the fields $fields. The build " *
@@ -1041,7 +1084,6 @@ Base.@nospecializeinfer function _one_value_said(s, @nospecialize(held::NamedTup
         "one by one, or give the value a name of its own"
     unknown = "The build does not know the fields of that value, so it cannot write them there."
     taken(x) = "(; " * join(("$f=$x.$f" for f in fields), ", ") * ")"
-    named = Base.isidentifier(value)
     # A name of the syntax pass, as that of what a method returns, is none of the author's, and has no line to write.
     if !isnothing(update) && _said_local(update.name, update.made, Symbol(name)) !== Symbol(name)
         advice = named ? "Where `$value` is a named tuple with these fields, write `$(taken(value))` in its place" :
@@ -1191,6 +1233,12 @@ Base.@nospecializeinfer function _kernel_store!(s, @nospecialize(targets::Tuple)
             push!(inputs, _source_slot(s.source, value))
             push!(forced, value)
         else
+            # `r, rest = two`, where `two` has two numbers and `r` is held by its fields: one value of `two` for `r`.
+            # The right side is a name for that value only where the line has one name on each side. In
+            # `r, rest = (u, v), w` the build knows that the value for `r` is a tuple, and no name for it would help.
+            dest isa NamedTuple && target isa _Name && value isa Symbol && value !== :self && !isempty(left) &&
+                throw(ArgumentError(_one_value_said(s, dest, "`$left = $right`", right, String(target.name),
+                    one && Base.isidentifier(right))))
             throw(ArgumentError("cannot assign one value to a record; assign its fields, or a record with the same fields"))
         end
     end
@@ -1305,7 +1353,6 @@ Base.@nospecializeinfer function _pack!(ctx, @nospecialize(record))
         ports = Symbol[Symbol(:field_, i) for i in eachindex(slots)]
         port = Dict(zip(slots, ports))
         # A name of `constants` with a number has that value in the named tuple, whether or not an equation reads it too.
-        # Up to 0.1.95 the field was missing unless one did.
         function number(x)
             known = x isa Symbol && !haskey(port, x) ? _known_name(ctx, x) : nothing
             value = isnothing(known) ? nothing : _known_value(ctx, known)
@@ -1344,9 +1391,9 @@ Base.@nospecializeinfer function _kernel_instance!(s, name::Symbol, @nospecializ
     # The name without the note that `_kernel_ref` leaves for a text which is read as an extension's: this is no read.
     stem = _kernel_named(s, name)
     stem isa Symbol && _check_read_above(s, name, stem, false, inline, Symbol[])
-    have = spec.have_names
+    have = getfield(spec, :have_names)
     nfields(args) + nfields(kws) == length(have) && all(k -> k in have, keys(kws)) ||
-        throw(ArgumentError("$name needs the inputs $(Tuple(have)) of its phase point"))
+        throw(ArgumentError("$(_said_holder(name)) needs the inputs $(Tuple(have)) of its phase point"))
     actual = Dict{Symbol,Any}(k => getfield(kws, k) for k in keys(kws))
     for (port, value) in zip(filter(n -> !haskey(actual, n), have), args)
         actual[port] = value
@@ -1434,9 +1481,9 @@ value of the name.
 Base.@nospecializeinfer function _kernel_instance!(s, name::Symbol, @nospecialize(state::_KernelState), caller::Module,
         @nospecialize(args::Tuple), @nospecialize(kws::NamedTuple), @nospecialize(inline::Tuple=()))
     ctx = s.source
-    stem = _kernel_ref(s, name)
+    stem, said = _kernel_ref(s, name), _said_holder(name)
     stem isa Symbol && !haskey(s.arguments, name) ||
-        throw(ArgumentError("$name already names a record or an argument here; give the state another name"))
+        throw(ArgumentError("$said already names a record or an argument here; give the state another name"))
     # A state bound under the name of this one is held in its place. Its text
     # names only what it takes, and so does that of a state which a text holds
     # that is itself read so (kernel_extensions.jl).
@@ -1445,7 +1492,7 @@ Base.@nospecializeinfer function _kernel_instance!(s, name::Symbol, @nospecializ
     inputs = _julia_names(state.inputs)
     given = _julia_names(fieldnames(typeof(kws)))
     nfields(args) <= length(inputs) && issubset(given, inputs) && isdisjoint(given, inputs[1:nfields(args)]) ||
-        throw(ArgumentError("$name takes the inputs $(state.inputs) of its state, each at most once"))
+        throw(ArgumentError("$said takes the inputs $(state.inputs) of its state, each at most once"))
     # The holder itself, given whole as an input, is the holder in the held state's text, as where it hands
     # itself to an update (`_kernel_handed`). It stands in the state's record as the value that carries the
     # holder's scope, and not as the marker `:self`. The record is read in other scopes too, by an update of
@@ -1459,14 +1506,21 @@ Base.@nospecializeinfer function _kernel_instance!(s, name::Symbol, @nospecializ
     methods = getfield(state, :methods)
     for n in filter(_names_update, inputs)
         update = if haskey(actual, n)
-            _given_update(s, pop!(actual, n))
+            given = pop!(actual, n)
+            # `observe! = nothing` where the state is held: the holder repeats the default of the state's header,
+            # or names `nothing` where an update is required. `nothing` comes here as a plain name.
+            given === :nothing && throw(ArgumentError(isdefined(state.defaults, n) ?
+                "the input $n of $said is an update, and `nothing` is none: $said is given no update by leaving " *
+                "`$n` out" :
+                "$said has no update for its input $n, and `nothing` is none; give it one, as in `$n = see!`"))
+            _given_update(s, given)
         elseif isdefined(state.defaults, n)
-            _NoUpdate(n)
+            _NoUpdate(n, true)
         else
-            throw(ArgumentError("$name has no update for its input $n; give it one, as in `$n = see!`"))
+            throw(ArgumentError("$said has no update for its input $n; give it one, as in `$n = see!`"))
         end
         update isa Union{_GivenMethod,_NoUpdate} || throw(ArgumentError(
-            "the input $n of $name is an update; give it one by its name, as in `$n = see!`"))
+            "the input $n of $said is an update; give it one by its name, as in `$n = see!`"))
         methods = merge(methods, NamedTuple{(n,)}((update,)))
     end
     filter!(!_names_update, inputs)
@@ -1484,9 +1538,8 @@ Base.@nospecializeinfer function _kernel_instance!(s, name::Symbol, @nospecializ
     _check_read_above(s, name, stem, true, inline, stem === name ? Symbol[n for n in inputs if !haskey(actual, n)] : Symbol[])
     # The slots of the instance's own values. An input that is not given takes what the method has under the name of
     # its slot, a name of `constants` among it (below). A value that the state assigns is its own whatever `constants`
-    # has under that spelling, so it is held under another name there. Up to 0.1.95 `steps` of the state held as `warm`
-    # was the number of `constants=(; warm_steps=100)` wherever an equation read it. An extension that holds such a
-    # state is refused (`_check_slots`).
+    # has under that spelling, so it is held under another name there: `steps` of the state held as `warm` is not the
+    # number of `constants=(; warm_steps=100)`. An extension that holds such a state is refused (`_check_slots`).
     slots = Symbol[Symbol(stem, :_, n) for n in names]
     for (i, n) in enumerate(names)
         isnothing(s.reader) && n ∉ inputs && haskey(ctx.build.constants, slots[i]) || continue
@@ -1505,10 +1558,10 @@ Base.@nospecializeinfer function _kernel_instance!(s, name::Symbol, @nospecializ
         haskey(actual, n) && continue
         slot = getfield(record, n)::Symbol
         (_declared(ctx, slot) || isdefined(s.bindings, slot) || isdefined(s.constants, slot)) && continue
-        isdefined(state.defaults, n) || throw(ArgumentError(isnothing(s.reader) ?
-            "$name has no value for its input $n; pass it, give it a default, or carry it as `$slot`. A carried value " *
-                "that no update writes stays what it was at entry. $_CHANGING_INPUT" :
-            _held_lacks(s, name, state, n)))
+        isdefined(state.defaults, n) || throw(ArgumentError(!isnothing(s.reader) ? _held_lacks(s, said, state, n) :
+            "$said has no value for its input $n; pass it, give it a default, or " * (_kernel_is_scratch(s, name) ?
+                "name the state, as in `part = $(state.name)(...)`, and carry it as `part_$n`" : "carry it as `$slot`") *
+            ". A carried value that no update writes stays what it was at entry. $_CHANGING_INPUT"))
         getfield(state.defaults, n)(scope)
     end
     # A named tuple that the instance carries and writes is held as a record, as at the top.
@@ -2107,8 +2160,8 @@ end
 # writes a field of it, `p.n = v`, or draws from it, gives a value to the quantity of that field (`_project!`), and the
 # quantity `p` stays as it was. Where the text of a state itself writes a field, `p` is held as a record from the start
 # (`_unpack_arguments!`) and no one reads `p`. The write can stand elsewhere: in a method without `!`, in a state that
-# another one holds, in the default of an argument. Up to 0.1.95 the method then returned `p` as it came in, and a
-# function that took `p` whole did not see the write.
+# another one holds, in the default of an argument. If `p` were read there, the method would return it as it came in,
+# and a function that takes `p` whole would not see the write.
 #
 # So the finished method is asked. `ctx.projections` has every quantity that is a field of a named tuple, whatever text
 # the write stands in. Where one of them is written, whoever reads the named tuple whole reads the one that is made of

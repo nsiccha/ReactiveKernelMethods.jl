@@ -198,7 +198,8 @@ Base.@nospecializeinfer function _first_built(b::_NUTSBuild, @nospecialize(added
         catch err
             err isa Union{ArgumentError,DimensionMismatch} && words != tied && continue
             err isa DimensionMismatch && any(x -> x isa AbstractArray, values(added)) || rethrow()
-            throw(ArgumentError(_sizes_apart(_unfit_said(source.layouts.rules, source, err.msg), added, declared)))
+            unfit = _unfit_said(source, source.layouts.rules, source.layouts.values, err.msg)
+            throw(ArgumentError(_sizes_apart(unfit, added, declared)))
         end
     end
 end
@@ -209,15 +210,18 @@ _nuts_built(b::_NUTSBuild, source::MethodSource) = only(_pieces_method(source, b
 _nuts_extended(rule, @nospecialize(pieces), @nospecialize(layers), @nospecialize(observers), @nospecialize(added)) =
     !isnothing(pieces) || layers !== () || observers !== () || added !== (;) || _rule_of_another_package(rule)
 
-# The method of a NUTS builder. The package's own texts keep arrays of the
-# method's sizes alone, and one number says which. With another text the build's
-# shapes are asked a second time, at the second example (`_layouts_at`), and the
-# graph keeps what each axis follows. `declared` is what the caller says of the
-# axes of the added arrays (`_declared_axes`), and the graph keeps it for the
-# values that are given later (`_said_sizes`).
+# The method of a NUTS builder. It asks its depth limit at entry, so a limit
+# out of range is refused also where a call gives it or a state holds it.
+# The package's own texts keep arrays of the method's sizes alone, and one
+# number says which. With another text the build's shapes are asked a second
+# time, at the second example (`_layouts_at`), and the graph keeps what each
+# axis follows. `declared` is what the caller says of the axes of the added
+# arrays (`_declared_axes`), and the graph keeps it for the values that are
+# given later (`_said_sizes`).
 Base.@nospecializeinfer function _nuts_from(b::_NUTSBuild, @nospecialize(added::NamedTuple), extended::Bool,
         @nospecialize(declared::NamedTuple))
     source, method, here, words = _first_built(b, added, declared)
+    push!(method.graph.conditions, _EntryRange(_EntryPath(:max_depth, (), ()), _NUTS_DEPTHS))
     extended || return method
     others, pairs, held = _second_layouts(b, source, here, words)
     foreach(name -> method.graph.entry_axes[name] = declared[name], keys(declared))
@@ -241,7 +245,7 @@ function _second_layouts(b::_NUTSBuild, source::MethodSource, here::NamedTuple, 
             return _layouts_at(source, other), pairs, held
         catch err
             err isa Union{ArgumentError,DimensionMismatch} || rethrow()
-            isnothing(refused) && (refused = _unfit_said(source.layouts.asked, other, err.msg))
+            isnothing(refused) && (refused = _unfit_said(source, source.layouts.asked, other.layouts.values, err.msg))
         end
     end
     throw(ArgumentError(_one_size_only(refused, here, declared)))
@@ -249,7 +253,8 @@ end
 # The fields that keep a size of the caller's examples: for each axis of an added array with one entry there, and with
 # `held` for every axis, those that have another size where the array has one entry more. Arrays with one number of
 # entries are also moved together, as `edges + weights` needs it. A field whose equation fits neither way is told too:
-# it can be right for a size that the field has in a state.
+# it can be right for a size that the field has in a state. The values that a helper has to itself keep a size as fields
+# do. They come last, so a refusal names a field where one keeps the size.
 function _held_sizes(source, here::NamedTuple, declared::NamedTuple, held::Bool)
     found = _HeldSize[]
     axes_kept = Tuple{Symbol,Int,Int}[(name, i, size(here[name], i)) for name in keys(here)
@@ -257,25 +262,36 @@ function _held_sizes(source, here::NamedTuple, declared::NamedTuple, held::Bool)
         for i in 1:ndims(here[name]) if _axis_word(declared, name, i) === :example && (held || size(here[name], i) == 1)]
     one_more(these) = Dict{Symbol,Any}(name => _at_sizes(here[name],
         Int[n + ((name, i, n) in these) for (i, n) in enumerate(size(here[name]))]) for name in unique(map(first, these)))
-    fields = [q.name for q in source.quantities if q.name ∉ source.entries && _has_array(source.layouts.values[q.name])]
+    kept = [q.name => _own_value_said(source, q.name) for q in source.quantities
+        if q.name ∉ source.entries && _has_array(source.layouts.values[q.name])]
+    fields = [filter(isnothing ∘ last, kept); filter(!isnothing ∘ last, kept)]
     for number in unique(map(last, axes_kept))
         these = filter(a -> last(a) == number, axes_kept)
         alone = [_moved_layouts(source, one_more([a])) for a in these]
         together, apart = _moved_layouts(source, one_more(these))
-        for ((name, i, _), (from, unfit)) in zip(these, alone), field in fields
+        for ((name, i, _), (from, unfit)) in zip(these, alone), (field, said) in fields
             follows = haskey(from, field) || haskey(together, field) && name in together[field] &&
                 !any(other -> haskey(first(other), field), alone)
             follows || field in unfit && field in apart || continue
-            push!(found, _HeldSize(field, name, i, number, follows, held))
+            push!(found, _HeldSize(field, said, name, i, number, follows, held))
         end
     end
     found
 end
+# The words for the value `n` of the source where it is no field of a state, or `nothing` for a field. It is what a
+# called routine has to itself: a name of its text, or a value that has none there (`_said_name`).
+function _own_value_said(source, n::Symbol)
+    update = _said_update(source, n)
+    isnothing(update) && return occursin('#', String(n)) ? "a value that an update computes" : nothing
+    said = get(source.build.said, n, nothing)
+    said === :_ ? "a result that `$update` drops" : said isa String ? said : "$(_said_name(source, n)) of `$update`"
+end
 _has_array(@nospecialize(x)) = x isa AbstractArray || x isa Union{Tuple,NamedTuple} && any(_has_array, Tuple(x))
 
-# The equation that does not fit, for a refusal. Where none shows its text, `said` is what stopped the build.
-function _unfit_said(rules, source, said)
-    text = _unfit_equation(rules, source.layouts.values)
+# The equation of `source` that does not fit the examples `values`, for a refusal. Where none shows its text, `said` is
+# what stopped the build.
+function _unfit_said(source, rules, values, said)
+    text = _unfit_equation(source, rules, values)
     isnothing(text) ? "a text of an extension ($said)" : "`$text`"
 end
 # The example that a NUTS method is built at, with the numbers that the caller gave and what `axes` says. Where the
@@ -463,16 +479,17 @@ _sizes_in(@nospecialize(x)) = x isa AbstractArray ? collect(Int, size(x)) :
 function _held_said(graph::MethodGraph, h::_HeldSize, found="another number")
     own = any(words -> :own in words, values(graph.entry_axes)) ? nothing :
         _axes_text([h.input => ntuple(_ -> :own, ndims(_input_type(graph, h.input)))])
-    sized = "the field has the size of the array that a state is given"
+    whole, short = isnothing(h.said) ? ("the field `$(h.field)` of", "the field") : (h.said * " in", "the value")
+    sized = "$short has the size of the array that a state is given"
     way = if h.number != 1 || h.follows && h.held
         "Build the method with examples of the sizes that are given here" * (!h.follows || isnothing(own) ? "" :
             ". If no text combines `$(h.input)` with another array, $own does it too, and $sized")
     elseif h.follows
         "Build the method with $(isnothing(own) ? "" : "$own, or with ")an example that has more entries there, and $sized"
     else
-        "Give it one entry there, or as many as the field has"
+        "Give it one entry there, or as many as $short has"
     end
-    "the field `$(h.field)` of this NUTS method keeps the size that it had at the examples given to its builder, where " *
+    "$whole this NUTS method keeps the size that it had at the examples given to its builder, where " *
         "axis $(h.axis) of the input `$(h.input)` had $(h.number) $(h.number == 1 ? "entry" : "entries"). The value given " *
         "here has $found there. $way"
 end
@@ -705,9 +722,91 @@ const _LOWRANK_METRIC = :lowrank_metric
 _nuts_metric_entry(metric) = metric === :lowrank ? (:inverse_mass, _LOWRANK_ENTRY...) : (:inverse_mass,)
 _nuts_metric_of(graph::MethodGraph) = haskey(graph.index, _LOWRANK_METRIC) ? :lowrank : :diagonal
 
+# The draw of a momentum scales it by `S^-½` along each low-rank direction
+# (`_lowrank_momentum`), and the kinetic energy by `S` (`_lowrank_velocity`).
+# The draw, the energy and the draw once more give back what they are applied to
+# only where the columns of `U` are orthonormal, or zero where they are not
+# used. With other columns a chain has another distribution than the target.
+#
+# For each column this applies the three to it and gives the relative error of
+# what comes back: how far the variance of the momentum is from the metric's
+# there. How much an error of the columns matters depends on `S`, about that
+# error times the larger of `S` and `1 / S`. So this is asked and not a
+# tolerance of the columns. `U c` stands for the vectors here, by their
+# coefficients `c`, so the products `U'U` are all it needs. They are taken in
+# double precision. It stands in the emitted entries too, so it is written on
+# single elements.
+@traceable function _momentum_errors(U, S)
+    d = size(U, 1)
+    k = size(U, 2)
+    products = zeros(k, k)
+    for j in 1:k
+        for i in 1:j
+            total = 0.0
+            for n in 1:d
+                total = total + convert(Float64, U[n, i]) * convert(Float64, U[n, j])
+            end
+            products[i, j] = total
+            products[j, i] = total
+        end
+    end
+    errors = zeros(k)
+    moved = zeros(k)
+    along = zeros(k)
+    for j in 1:k
+        if products[j, j] != 0.0
+            for i in 1:k
+                moved[i] = 0.0
+            end
+            moved[j] = 1.0
+            for step in 1:4                      # the draw, the energy, the draw, and the length of what is left
+                if step == 4
+                    moved[j] = moved[j] - 1.0
+                end
+                for i in 1:k
+                    total = 0.0
+                    for n in 1:k
+                        total = total + products[i, n] * moved[n]
+                    end
+                    along[i] = total
+                end
+                if step < 4
+                    for i in 1:k
+                        variance = convert(Float64, S[i])
+                        scale = ifelse(step == 2, variance, 1.0 / sqrt(variance))
+                        moved[i] = moved[i] + (scale - 1.0) * along[i]
+                    end
+                end
+            end
+            squared = 0.0
+            for i in 1:k
+                squared = squared + moved[i] * along[i]
+            end
+            errors[j] = sqrt(abs(squared) / products[j, j])
+        end
+    end
+    errors
+end
+# What is allowed. The `Q` of a QR in single precision with variances between
+# 1e-4 and 1e4 had 0.17 % for 3000 × 100 and 0.02 % for 1000 × 20, by a
+# calculation in plain Julia.
+const _MOMENTUM_ERROR = 0.01
+function _check_directions(U::AbstractMatrix, S::AbstractVector)
+    errors = _momentum_errors(U, S)
+    all(errors .<= _MOMENTUM_ERROR) && return
+    j = argmax(errors)
+    products = [sum(Float64.(u) .* Float64.(view(U, :, j))) for u in eachcol(U)]
+    others = maximum(abs, products[1:end .!= j]; init=0.0)
+    throw(ArgumentError("the columns of metric_directions must be orthonormal, or zero where a direction is not used. " *
+        "Along column $j the variance of the momentum is $(round(100errors[j]; sigdigits=2)) % off: its squared length is " *
+        "$(products[j]), and its largest inner product with another column is $others. " *
+        "`Matrix(qr(U).Q)[:, 1:k]` makes k independent columns orthonormal"))
+end
+
 # Checked values of the low-rank metric's entry arguments for positions of
-# length `d`: `metric_directions` a d × k matrix, `metric_variances` k positive
-# finite variances. A metric other than `:lowrank` takes neither.
+# length `d`: `metric_directions` a d × k matrix with orthonormal or zero
+# columns, `metric_variances` k positive finite variances. A metric other than
+# `:lowrank` takes neither.
 function _lowrank_prototypes(graph::MethodGraph, ::Type{T}, d, metric_directions, metric_variances) where {T}
     if _nuts_metric_of(graph) !== :lowrank
         metric_directions === nothing && metric_variances === nothing ||
@@ -722,15 +821,30 @@ function _lowrank_prototypes(graph::MethodGraph, ::Type{T}, d, metric_directions
     U, S = convert(Matrix{T}, metric_directions), convert(Vector{T}, metric_variances)
     all(isfinite, U) && all(s -> isfinite(s) && s > 0, S) ||
         throw(ArgumentError("metric_directions must be finite and metric_variances positive and finite"))
+    _check_directions(U, S)
     (; metric_directions=U, metric_variances=S)
 end
 
-# The emitted entry's shape check of the low-rank metric's arguments.
-_lowrank_checks(graph::MethodGraph, d) = _nuts_metric_of(graph) === :lowrank ? quote
-    if size(metric_directions, 1) != $d || size(metric_directions, 2) != length(metric_variances)
-        throw(DimensionMismatch("metric directions must be a d × k matrix and metric variances a vector of length k"))
+# The emitted entry's checks of the low-rank metric's arguments: their shapes,
+# and with `directions` what `_check_directions` asks. A C++ entry asks it once
+# for a call. A kernel that another method binds leaves it out: that method may
+# call it for every transition, or be emitted to JAX, where a check of values is
+# a callback to the host in each compiled call. `_momentum_errors` is a name of
+# the entry's module (`_portable_entry`).
+function _lowrank_checks(graph::MethodGraph, d; directions::Bool)
+    _nuts_metric_of(graph) === :lowrank || return quote end
+    checks = quote
+        if size(metric_directions, 1) != $d || size(metric_directions, 2) != length(metric_variances)
+            throw(DimensionMismatch("metric directions must be a d × k matrix and metric variances a vector of length k"))
+        end
     end
-end : quote end
+    directions && push!(checks.args, quote
+        if !all(_momentum_errors(metric_directions, metric_variances) .<= $_MOMENTUM_ERROR)
+            throw(ArgumentError("the columns of metric_directions must be orthonormal, or zero where a direction is not used"))
+        end
+    end)
+    checks
+end
 
 # Every value a NUTS method could be given at entry: its sources, and the
 # target's value and gradient at the start when they are `cached`.
@@ -759,9 +873,9 @@ function _nuts_entry_schedule(method::MethodSpec, outputs, cached)
     found = _resolve_schedule(method, every, outputs)
     flow = _flow!(IdDict{ResolvedInstruction,_ValueFlow}(), found.storage, found.body)
     live = _live_in(flow, Set{Symbol}(outputs))
-    # An entry whose size or type decided a branch when the method was built is
-    # asked at every call (`_check_entry`), though no step may read it, and
-    # `resolve_method` refuses a resolve that leaves it out.
+    # An entry that a condition names, as the depth limit, is asked at every
+    # call (`_check_entry`), though no step may read it, and `resolve_method`
+    # refuses a resolve that leaves it out.
     union!(live, _condition_entries(method.graph))
     Tuple(n for n in every if n in live), _KeptSchedule(found.code, found.repeated, found.copies_alone)
 end
@@ -912,6 +1026,12 @@ function nuts_outputs(method::MethodSpec)
     haskey(method.graph.index, :leaf_weights) ? (common..., _NUTS_TAPES...) : common
 end
 
+# The depth limits that an entry of NUTS takes. With a limit of 0 a transition
+# would take no step: it could not move, and its acceptance rate would be 0/0.
+const _NUTS_DEPTHS = 1:(8sizeof(Int) - 2)
+const _NUTS_DEPTH_REFUSAL = "max_depth must be in $_NUTS_DEPTHS"
+_nuts_depth(max_depth) = max_depth in _NUTS_DEPTHS ? Int(max_depth) : throw(ArgumentError(_NUTS_DEPTH_REFUSAL))
+
 """
     reactive_nuts_prototypes(method; key, position, control, step_size, inverse_mass,
         max_depth=10, divergence_threshold=1000, logdensity=nothing, gradient=nothing,
@@ -922,7 +1042,7 @@ evaluating the target or drawing randomness. A diagonal inverse mass is a vector
 a dense inverse mass is a symmetric positive definite matrix. Array prototypes
 are borrowed and can share storage. Record-enabled methods use a fixed tape of
 2^max_depth entries. The subtrees that wait to be joined are kept in arrays of
-shape (max_depth, length(position)). `inputs` gives a value for every input
+shape (max_depth, length(position)), and `max_depth` is at least 1. `inputs` gives a value for every input
 that an extension added to the method, by name, as in `inputs=(; limit=0.5)`:
 it is taken at the type of the builder's example, and a value of another kind
 is refused.
@@ -937,8 +1057,7 @@ function reactive_nuts_prototypes(method::MethodSpec; key, position, control, st
     position isa AbstractVector{T} || throw(ArgumentError("position must be a vector of $T"))
     d = length(position)
     d > 0 || throw(ArgumentError("NUTS requires a nonempty position"))
-    0 <= max_depth < 8sizeof(Int) - 1 || throw(ArgumentError("max_depth exceeds the integer tree capacity"))
-    depth = Int(max_depth)
+    depth = _nuts_depth(max_depth)
     expected = metric_type <: AbstractVector ? (d,) : (d, d)
     size(inverse_mass) == expected || throw(DimensionMismatch("inverse_mass must have shape $expected"))
     mass = convert(metric_type, inverse_mass)
@@ -973,12 +1092,20 @@ function reactive_nuts_prototypes(method::MethodSpec; key, position, control, st
     _all_values(method, values, inputs, nuts_outputs(method))
 end
 
-"""Initialize the interpreter. Supplying logdensity and gradient reuses both."""
+"""
+Initialize the interpreter. Supplying logdensity and gradient reuses both. The
+state keeps its own copy of the gradient, which may be an array that the target
+fills again at its next call.
+"""
 function reactive_nuts_state(method::MethodSpec; logdensity=nothing, gradient=nothing, kwargs...)
     # The interpreter's state holds a value for every source, so it asks for
     # every input that an extension added, also for one that only an equation
     # reads, which the prototypes do not ask for.
     inputs = _nuts_sources(method, logdensity !== nothing)
+    # A known gradient may be the target's own array. The state keeps its own copy of what the target returns
+    # to it (`_kept`, state.jl), and so of what a caller hands it in place of that. The copy is made here and
+    # not in `reactive_nuts_prototypes`, whose values a compiled entry copies for itself.
+    gradient = _mapped_own(gradient)
     values = _with_added(reactive_nuts_prototypes(method; logdensity, gradient, kwargs...), inputs)
     MethodState(method.graph; (n => getproperty(values, n) for n in inputs)...)
 end

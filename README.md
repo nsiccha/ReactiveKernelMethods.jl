@@ -36,7 +36,7 @@ precompile workload, once for each version: 428 CPU seconds on one core and an
 image of 209 MB (strato2, 23 December 2026). A fresh session then loads the
 package in 2.6 s, makes a first NUTS transition 3.1 s later and writes a first
 JAX text of NUTS in 1.9 s. Without the workload these take 1.7 s, 15.8 s and
-69 s.
+69 s. `benchmark/nuts/receipts/precompile-workload` has these runs.
 
 **To work on the package,** clone it and give the same commands in the clone,
 with `Pkg.activate(".local-env")` and, in place of the last `Pkg.add`,
@@ -285,7 +285,11 @@ decides the branch for that example and builds only the chosen arm.
 `program_text` prints each such decision as `holds at entry: ...`, and every
 way of running the method refuses inputs that decide it the other way (a
 `DimensionMismatch` for a size, an `ArgumentError` for a type). Build one
-method for each case, or test a number the method is given as an input.
+method for each case, or test a number the method is given as an input. A
+method of NUTS asks the range of its depth limit in the same places
+(`holds at entry: max_depth in 1:62`). JAX asks a number only where it knows it
+while it traces: a limit among the arguments of `jax.jit(module.transition)` is
+not asked.
 
 Every other `if` is a branch on every target, and under `jax.vmap` a branch
 runs both arms for every chain. Where statements change no result when a
@@ -488,7 +492,8 @@ loop that is one evaluation more for every outer round (NUTS computes
 `velocity` so at two places). And a method with a loop that no copy sets apart
 is scheduled with copies alone, which computes a pure field at every read
 that finds it current on some paths only (the Riemannian sampler, at twelve
-places, ten of them in loops). The third is rare: where the strict check
+places, ten of them in loops). `test/sampler_programs.jl` holds both counts.
+The third is rare: where the strict check
 reports a computation that the scheduler made on purpose, the scheduler takes
 it back, and if the method cannot be scheduled without it, the program keeps
 that one evaluation in place of a refusal. The check also reports a
@@ -642,13 +647,14 @@ by Enzyme. That was measured for 0.1.7
 A warm transition allocates nothing for arguments of the prepared array types.
 An array of another type, a view for one, is copied on each call, and the
 target is handed the copy. A call with another function than the last allocates
-once, 16 bytes for a closure over one value. The workspace keeps the function
-that it was last handed alive, and two tasks never share a workspace.
+once, 16 bytes for a closure over one value (`test/julia.jl`). The workspace
+keeps the function that it was last handed alive, and two tasks never share a
+workspace.
 
 `specialize_julia_oracle(oracle!)` in the function's place has Julia compile
 the transition for that function, as it did for every function up to 0.1.95.
 Julia can then inline the target, and each new function costs the compilation
-of the transition, 1.12 to 1.22 s for NUTS at 0.1.94.
+of the transition.
 
 [`examples/samplers/nuts.jl`](examples/samplers/nuts.jl) is this first use
 from the method to the result. From 0.1.95 the image of an installed package
@@ -724,12 +730,12 @@ emit it the same way. `resolved_procedure(program, prototypes)` gives the same
 method as ReactiveKernels' structured method form, with every unbound black
 box left as an open call, for ReactiveKernels to cut, batch and print. RK's `benchmark/cpp_export/export.py` lowers the C++ to
 plain C11; [benchmark/c_emission](benchmark/c_emission/README.md) drives and
-checks that path. Initialization and warm-up are not emitted yet. From 0.1.38
-(ReactiveKernels 0.1.536), the portable runtime frees each loop iteration's
-dead arrays. Peak memory of one call therefore grows with the tree depth, by
-12 (DynamicHMC) or 8 (BlackJAX) position-length vectors per doubling, and no
-longer with the number of visited leaves. Each leaf still makes 34 to 40
-short-lived allocations.
+checks that path. Initialization and warm-up are not emitted yet. The portable
+runtime frees each loop iteration's dead arrays, so the peak memory of one call
+grows with the tree depth and not with the number of visited leaves. By a probe
+with ReactiveKernels 0.1.536 it grew by 12 (DynamicHMC) or 8 (BlackJAX)
+position-length vectors per doubling, and each leaf made 34 to 40 short-lived
+allocations ([its numbers](benchmark/c_emission/README.md)).
 
 ## Convergence diagnostics and PSIS
 
@@ -815,11 +821,10 @@ effective = kish_effective_size(log_weights, n)
     below the whole number at 55 of the 100 such totals up to 2001, 41 and
     61 among them, and its value is then mostly just below the draw.
     The lower tail is the same in both.
-    The tail ESS is then that of another indicator. By a calculation over
-    many series of normal draws the two lie a few percent apart in the
-    median, and further in single series. Recorded with the library under
-    Julia 1.10.12: 51 here and 27 there, and 24 and 43, for one chain of 41
-    draws; 558 and 540, and 554 and 568, for three chains of 187.
+    The tail ESS is then that of another indicator. Recorded with the
+    library under Julia 1.10.12: 51 here and 27 there, and 24 and 43, for one
+    chain of 41 draws; 558 and 540, and 554 and 568, for three chains of 187
+    (`test/diagnostics_reference_values_more.jl`).
     The difference is that of Julia 1.10. A later `quantile` (Statistics
     1.11.5) takes the position in one rounding, which gives the whole
     number, so the library marks the draw there as this package does; that
@@ -1066,12 +1071,12 @@ exports BRM models with or without centring cells, and `run_fits` runs a
 
 WarmupHMC's halo is a ring of the last `recording_target` (1000) picked
 leaves: two `recording_target × d` matrices per chain, 19 MB at d = 1,205 and
-47 MB at d = 3,075 in Float64. The method's default halo (`halo=:online`)
+49 MB at d = 3,075 in Float64. The method's default halo (`halo=:online`)
 stores no rows. It keeps running sums of the leaves picked in the current
 window, restarted at every window end, which picks the same leaves and differs
 from WarmupHMC only when a window picks more or fewer than `recording_target`
-of them. A chain's state then stays O(d): 5.1 MB at d = 3,075 with 128-draw
-trace segments, so the card's memory does not set a batch's lane count.
+of them. A chain's state then stays O(d), so the card's memory does not set a
+batch's lane count.
 `halo=:ring` keeps WarmupHMC's ring, which `centering=:adapt` needs and
 selects by default.
 
@@ -1133,17 +1138,25 @@ coordinate and the gradient there leave the `Float32` range at the same point.
 
 On the native path a block's score copies the gradient once per scored leaf:
 80 bytes at two coordinates in Float64. A warm native round with a centring
-frame allocates under either score. The numbers of this paragraph were taken
-on 22 December 2026, before 0.1.95, and the round has not been measured
-since: 372448 to 443136 bytes a round of 64 evaluations with every cell
-scored as a block of one, most of it in the leaf score that every adaptive
-warm-up runs, and 4880 to 5120 bytes more with the block's score (one block
-of two cells, Float64, the first window's six rounds); without a frame the
-same rounds allocated nothing in four of six and 29440 bytes in two. The leaf
-score has gone from 5,248 to 336 bytes since (2 cells, 11 candidates, the
-kernel prepared alone; see the changelog of 0.1.95), so a framed round
-allocates far less today than these numbers say.
-`benchmark/centering/round_bytes.jl` measures all three.
+frame allocates under either score. Measured on 25 December 2026 with 0.1.96,
+ReactiveKernels 0.2.267 and Julia 1.10, the target handed over through
+`specialize_julia_oracle`: 49776 to 56656 bytes a round of 64
+evaluations with every cell scored as a block of one, and 4880 to 5120 bytes
+more with the block's score (one block of two cells, Float64, the first
+window's six rounds); without a frame the same rounds allocated nothing in
+four of six and 592 bytes in two. No round of this measurement had its
+target handed over as itself. The same run measured 0.1.95, which compiled
+in a target handed over as itself, at the same numbers.
+A scored leaf made 816 bytes: four of the six rounds are 816 times
+their 61 to 64 scored leaves, which the block's score counts at 80 bytes
+each, and the other two have 1552 and 4432 bytes more. Prepared alone, the
+leaf score that every adaptive warm-up runs made 336 bytes with that
+ReactiveKernels (2 cells, 11 candidates; see the changelog of 0.1.94). No
+test holds that number: `test/claims_samplers.jl` states it in the comment
+above `KNOWN_ALLOCATIONS`, and the table has no entry for it. If the leaf
+score makes the same inside a round, the frame's map and its geometry, which
+run at every scored leaf too, made the other 480.
+`benchmark/centering/round_bytes.jl` measures the three cases.
 The score of a frame with HSGP cells copies the leaf's position, gradient,
 location and log scale once more per scored leaf, and computes each cell's
 spectral log scale once more; that benchmark has no such frame.
@@ -1365,12 +1378,6 @@ R-hat threshold, and marks the batch complete in one atomic write. A retry
 skips completed batches. `run_fits` does both stages in one call and can
 compute one batch's report while it samples the next.
 
-In a replica-exchange pilot with 10,000 draws per admitted chain and 3,075
-coordinates, the original GPU jobs spent 192 seconds on diagnostics for
-three held-out fits and 42 seconds for one full-data fit. A CPU-only replay
-from those traces took 160 and 37 seconds respectively on one core and
-reproduced all four reports exactly.
-
 `inputs1` and `inputs2` are the generated `model.prepare_data` inputs, such as
 the BRM export's `export.json["inputs"]`; study preprocessing and predictive
 policy remain with the consumer. Preparation runs once per fit. Compatible
@@ -1388,14 +1395,21 @@ names them: a ragged input has several names there.
 What is compared is each array that `prepare_data` returns, after the cast to
 the export's precision, by its type, shape and bytes. There is no tolerance,
 and the arrays need not be one object. `0.0` beside `-0.0`, or a NaN with other
-bits, counts as different; the array is then stacked and only the saving is
-lost. A `model.py` that ReactiveKernels wrote, as in every export of
+bits, counts as different; the array is then stacked, with a row for each fit
+on the device. A `model.py` that ReactiveKernels wrote, as in every export of
 `export_brm_method`, keeps its prepared numbers in one array for each type.
 There all inputs of a type are shared or none is. With an outcome of reals that
 differs between the fits, the index arrays are passed once and the covariates
 are stacked; with an outcome of counts, held in the type of the indices, the
 index arrays are stacked too. A `prepare_data` that returns a dict of arrays has
 each compared by itself.
+
+Passing an array once has shown no gain in time. In the one timing so far, 8
+fits of a four-term panel ran on 4 lanes of a card and shared one array of
+8,640 bytes beside 25,952 bytes a fit: the least round took the same 0.65 s
+with the array passed once and with a row for each fit, and the medians, 0.85 s
+and 0.73 s on a host under load, show no gain. A model whose shared arrays are
+large is not measured. `benchmark/shared_inputs/receipts` has the numbers.
 
 Batches with the same prepared shapes and length use one compilation if the same
 arrays are shared in each. A study whose batches differ in whether an array
@@ -1477,11 +1491,8 @@ the last commit, and the resume runs them again. A commit replaces the
 previous checkpoint block, and the sampling commit removes the last one. The
 run commits after a round once the time since the last commit is at least 20
 times what that commit took, so checkpoints take at most about a twentieth of
-the run. The 24-patient Float32 Friberg export (112 coordinates, ring halo)
-holds 0.95 MiB per lane. On 16 lanes, its 15 MiB checkpoint took 0.03 to
-0.04 s to write and commit on gordito's disk, so it commits after every GPU
-round of about 6 s. On a CPU, the resumed
-batch writes the same trace blocks and outcomes as an uninterrupted one. On a
+the run. On a CPU, the resumed batch writes the same trace blocks and
+outcomes as an uninterrupted one. On a
 GPU, the WarmupHMC lane round compiles without the determinism options above, so later
 rounds match an uninterrupted run only as far as two compilations of that
 round agree. A `ReplicaExchangeBundle` batch commits the same way (RKM 0.1.77),
@@ -1652,7 +1663,15 @@ Changing the batch width can change floating-point rounding during calibration,
 so a seeded fit can produce different trajectories and admission outcomes.
 Each replica's local HMC transitions use
 its frozen metric, step size and centring controls. Exchanges move positions in
-the model frame. The runner streams one
+the model frame. An exchange can put a chain where its gradient is not finite,
+since the prior goes there and the exchange asks the log likelihood alone. The
+chain then sits out its local steps, each counted as a divergence, until an
+exchange takes the position away. The quorum leaves out a cold chain with
+divergences at more than a tenth of its draws. A step that would take the chain
+to such a point counts too, so their share is larger than the share of the
+posterior there. If your posterior has such a region, raise the limit;
+`thresholds=dict(max_admitted_divergent_fraction=1)` switches it off.
+The runner streams one
 posterior draw per completed cold transition and applies the usual quorum to
 independent cold chains. Each started chain reports tuning work for every
 temperature. A sampled chain also reports local divergences, gradient evaluations,
@@ -1787,8 +1806,7 @@ WarmupHMC's own on the same Gaussians: where each starts and how far its first
 diagonal metric is from the true variances. The ODE bundle pair exports a
 small model with an `rk_ode_rk45_tol` solve in Float32 and Float64 and checks
 that the Float32 density and gradient evaluate in float32 with 64-bit mode on
-and agree with the Float64 ones; before ReactiveKernels 0.1.367 the Float32
-solve returned float64 there and the density failed. Put `python/` (and
+and agree with the Float64 ones. Put `python/` (and
 Treebars' `python/` for the lane test and the ODE bundle) on `PYTHONPATH`.
 
 Run the fresh-process dense acceptance in both `Float32` and `Float64`.
@@ -1811,11 +1829,11 @@ The fleet's canonical resolver supplies unregistered dependencies. Heavy runs
 use the fleet compute token; GPU runs also require its GPU slot.
 
 The `cdar` case of `test/brm_centering.jl` needs Enzyme's `dogfood` line in the
-resolved environment (an exact `Enzyme=<checkout>=<commit>` overlay). On
-registered Enzyme 0.13.220, BRM's native gradient preparation for a `cdar`
-model raises `ConcurrencyViolationError("setfield!: atomic field cannot be
-written non-atomically")` before any centring kernel runs. The same holds for
-`export_brm_method` on such a model.
+resolved environment (an exact `Enzyme=<checkout>=<commit>` overlay), as
+`test/environment.jl` takes it. On registered Enzyme 0.13.220, BRM's native
+gradient preparation for a `cdar` model raised `ConcurrencyViolationError`
+before any centring kernel ran (November 2026). `export_brm_method` on such a
+model prepares the same gradient.
 
 The tests' BlackJAX reference (`test/rkm_blackjax.py`) was checked with BlackJAX 1.7.1
 and JAX 0.12.0.1. It uses the public `window_adaptation.base` interface, which

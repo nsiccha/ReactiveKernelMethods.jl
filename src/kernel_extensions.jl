@@ -75,16 +75,14 @@
 # extension's own, out as an output. A method that takes a prototype has the
 # loop inside, and this holds for it: the fields of an extension are zero in a
 # new state of a chain (a flag is `false`), and they keep their values from
-# one transition and from one round to the next. A statistic over a whole run
-# therefore starts once, behind a flag of the extension's own:
+# one transition and from one round to the next. A chain has a point of its
+# own that it calls once, before its first transition (`_NUTS_CHAIN_POINTS`).
+# A statistic over a whole run starts there:
 #
-#     observe_initial!(; z) = begin
-#         if !begun
-#             begun = true
-#             count = 0
-#             centre = zero(z.position)
-#             scatter = zero(eye)
-#         end
+#     observe_chain_start!(; position) = begin
+#         count = 0
+#         centre = zero(position)
+#         scatter = zero(eye)
 #     end
 #
 # Layers. The author of a method also names the routines that are open. A state
@@ -206,8 +204,8 @@ end
 _KernelPieces(states::Tuple; points=(), open=(), offered=(), rule=nothing) =
     _KernelPieces(states, Tuple(points), Tuple(open), Tuple(offered), (), (), rule)
 # The same pieces with other states or other extensions. They stay of the rule they were of.
-_pieces(p::_KernelPieces; states=p.states, extensions=p.extensions, offered=p.offered, added=p.added) =
-    _KernelPieces(states, p.points, p.open, Tuple(offered), extensions, Tuple(added), p.rule)
+_pieces(p::_KernelPieces; states=p.states, points=p.points, extensions=p.extensions, offered=p.offered, added=p.added) =
+    _KernelPieces(states, Tuple(points), p.open, Tuple(offered), extensions, Tuple(added), p.rule)
 
 _extension_names(state::_KernelState) = _julia_names(fieldnames(typeof(getfield(state, :methods))))
 _replaced(state::_KernelState) = Symbol[first(pair) for pair in state.replaces]
@@ -1126,7 +1124,7 @@ end
 # An extension has no such name: it gives the state what the state keeps.
 # A state that is itself held (`_is_held`) has in its header what its holder gives it and what the method
 # carries for it, and gives the state that it holds one of those names or a field of its own.
-_held_lacks(s, name::Symbol, state::_KernelState, n::Symbol) =
+_held_lacks(s, name::String, state::_KernelState, n::Symbol) =
     "$name has no value for its input $n; pass it, or give it a default: $(_reader_said(s.reader)) gives a state " *
     "that it holds every value which the state keeps. " * (_is_held(s.reader) ?
     "That is a name of its own header or a field that its own text assigns, as in `$name = $(state.name)(; $n)`" :
@@ -1367,12 +1365,17 @@ function _computed_slots(s, name::Symbol)
 end
 
 # No name that the text of an extension assigns may be one the method has by
-# then: a field or an input of a state before it, or a quantity of the source
-# the method is built on.
+# then: a field or an input of a state before it, a quantity of the source the
+# method is built on, or a phase point (`phases` of `kernel_method`). A phase
+# point is a record under its name and no quantity, and it need not stand in the
+# header of a state. The names of the records that a state's text makes are
+# fields and inputs of that state.
 function _check_assigned(s, reader::_KernelReader, @nospecialize(states::Tuple), i::Int)
     state = reader.owner
-    own = "an extension may assign only its own fields, so give this one another name"
     for name in _julia_names(state.fields)
+        # `(; energy) = z` assigns `energy` too, and in that form a name cannot be changed alone.
+        own = "an extension may assign only its own fields, so give this one another name. Where `(; $name) = record` " *
+            "takes it out of a record, write `own_$name = record.$name`"
         for j in 1:i-1
             other = getfield(states, j)
             other isa _KernelState || continue
@@ -1383,9 +1386,15 @@ function _check_assigned(s, reader::_KernelReader, @nospecialize(states::Tuple),
         holder = _slot_holder(s, name)
         isnothing(holder) || throw(ArgumentError("the $(_extension_kind(state)) `$(state.name)` assigns `$name`, " *
             "under which `$holder`, a state that the method holds, keeps a value; $own"))
-        _declared(s.source, name) || isdefined(s.bindings, name) || isdefined(s.constants, name) ||
-            isdefined(s.groups, name) || continue
-        throw(ArgumentError("the $(_extension_kind(state)) `$(state.name)` assigns `$name`, which is a quantity of the method; $own"))
+        what = if _declared(s.source, name) || isdefined(s.bindings, name) || isdefined(s.constants, name) ||
+                isdefined(s.groups, name)
+            "a quantity of the method"
+        elseif haskey(s.records, name)
+            "a phase point of the method"
+        else
+            continue
+        end
+        throw(ArgumentError("the $(_extension_kind(state)) `$(state.name)` assigns `$name`, which is $what; $own"))
     end
 end
 
@@ -1426,6 +1435,39 @@ function _extension_own(s, state::_KernelState)
     end
     own
 end
+# Of the finished method, the quantities that hold what the texts of the
+# builder's caller keep: the values of each extension, and those of a state
+# held in place of one of the method's (`_held_binding`).
+function _extension_fields!(ctx, s, pieces)
+    own = Set{Symbol}()
+    isnothing(pieces) || foreach(state -> union!(own, _extension_own(s, state)), pieces.extensions)
+    _read_states!(own, s.members)
+    ctx.build.extension_fields = Symbol[q.name for q in ctx.quantities if q.name in own]
+    nothing
+end
+# The values of the states among `members` that are read with a reader, and of
+# those inside them: a text of the caller's holds such a state, or it stands in
+# place of another one.
+function _read_states!(own, members)
+    for member in values(members)
+        scope = member.scope
+        if scope.reader isa _KernelReader
+            union!(own, member.own)
+            for name in _julia_names(member.state.fields)
+                haskey(scope.records, name) && _kernel_write!(own, scope.records[name])
+            end
+        end
+        _read_states!(own, scope.members)
+    end
+end
+# Those that a chain carries, though nothing in its method may read them
+# (`warmuphmc_carried`): each that is a number or an array of numbers by the
+# examples of the method's quantities. The list from which a driver builds a
+# chain's state has no other value, and a `UInt64` is the chain's key there
+# (`_whmc_spec_value`).
+_extension_fields(ctx, prototypes::NamedTuple) =
+    Symbol[n for n in ctx.build.extension_fields if _carries_field(getfield(prototypes, n))]
+_carries_field(@nospecialize(x)) = x isa Union{Real,AbstractArray{<:Real}} && !(x isa UInt64)
 # What a name in a header stands for in the method: its quantity, or the values
 # of the record that it holds (`_kernel_named`, which asks no reader).
 function _header_values(s, name::Symbol)
@@ -1481,13 +1523,12 @@ Base.@nospecializeinfer function _check_listener(s, p::_KernelPoint, l::_KernelL
         !isnothing(held) ?
         "`$name` is what `$held`, a state that `$(state.name)` holds, was given to keep a value in, and no text of " *
             "`$(state.name)` assigns it. A field of an extension is a name that its own text assigns, and that " *
-            "assignment is its start and its shape: write `$name = ...` at a point before the first update of `$held`" :
-        "If the text takes `$name` out of a record as `(; $name) = record`: that form is not " *
-            "taken in an extension's text yet. Write `$name = record.$name`, or take a tuple apart, `a, b = pair`"
+            "assignment is its start and its shape: write `$name = ...` at a point before the first update of `$held`" : ""
     throw(ArgumentError(
         "at the point `$(p.name)` the $(_extension_kind(state)) `$(state.name)` writes `$name`, which is not its own; " *
         "at a point an extension reads what the point passes and assigns only its own fields $(state.fields). " *
-        "What the method computes changes through a routine that it opens, which a layer replaces. " * hint))
+        "What the method computes changes through a routine that it opens, which a layer replaces." *
+        (isempty(hint) ? "" : " " * hint)))
 end
 
 Base.@nospecializeinfer function _kernel_invoke(s, p::_KernelPoint, @nospecialize(args), @nospecialize(kws))

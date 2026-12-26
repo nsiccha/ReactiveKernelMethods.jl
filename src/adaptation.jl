@@ -84,9 +84,10 @@ _dual_averaging_fields(::Type{T}) where {T} =
 #
 #   - `inputs`: the chain gives the target acceptance rate as `target`.
 #   - `offered`: a header may also name `epoch_transitions`, the number of
-#     transitions done in the window so far (0 in the first `fit!` of a window;
-#     in the `restart!` that closes a window, still that window's count), and
-#     `restarts`, the number of windows closed, the closing one included.
+#     transitions since the chain last restarted (1 in the first `fit!` after a
+#     restart; in the `restart!` itself still the count before it), and
+#     `restarts`, the number of restarts, with the one under way. A window that
+#     closes without a restart changes neither (`finish_window!`, warmuphmc.jl).
 #   - `updates`: `restart!(step_size)` starts the rule again from a step size,
 #     and `fit!(acceptance)` tells it the acceptance rate of one transition. An
 #     update writes the rule's own values and not what it is told. A rule may

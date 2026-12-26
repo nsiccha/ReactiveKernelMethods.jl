@@ -28,21 +28,17 @@ This is bounded numerical acceptance, not sampling or throughput evidence.
 
 ## Current acceptance boundary
 
-At the declared RK source `4ce512e3` (0.1.490), the native suite passes in both
-precisions. JAX scalar checks pass in both precisions; Float64 centering and
-the six Float64 injected transitions pass. Inverse round-trip checks use a
-per-coordinate bound for the cancellation introduced by subtracting a location
-after a small forward scale.
+At the declared ReactiveKernels source `02510074` (0.2.267), with Julia 1.10.12
+and JAX 0.12.2 on CPU, the native suite passes in both precisions: 2015 of
+2015 tests in Float32 and 2015 of 2015 in Float64. Inverse round-trip checks
+use a per-coordinate bound for the cancellation introduced by subtracting a
+location after a small forward scale.
 
-The full JAX command currently fails in Float32 centering: the emitted
-`sqrt(convert(eltype(x), 2pi))` domain guard applies NumPy to a tracer.
-Float32 NUTS independently fails on an emitted NumPy cast of `-Inf` in the
-energy-error kernel. Both failures also reproduce with the unchanged canonical
-RKM `9cc657d0` at the same RK pin. They prevent complete Float32 JAX integration
-acceptance; the scalar passes do not establish that acceptance. The full command
-keeps these failures visible. Independent passing groups can be run with:
+`jax_check.py` passed at that source in three calls: `--precision Float32
+--parts centering` (65 emitted comparisons), `--precision Float32 --parts nuts`
+(149) and `--precision Float64 --parts centering nuts` (203). The scalar checks
+run in every call. Together the three cover what the command above runs in one
+call; the one call itself was not run.
 
-```sh
-python3 test/logexp/jax_check.py /path/to/output --parts scalar
-python3 test/logexp/jax_check.py /path/to/output --precision Float64
-```
+The two Float32 failures that this section recorded at ReactiveKernels
+0.1.490, one in centering and one in NUTS, did not occur at this source.

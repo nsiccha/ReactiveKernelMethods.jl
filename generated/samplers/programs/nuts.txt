@@ -4,6 +4,7 @@ scheduled program: 106 instructions
   outputs: position, logdensity, gradient, energy, momentum0, n_states, depth, num_doublings,
       diverged, turning, acceptance_rate, left_position, left_momentum, left_logdensity,
       left_gradient, right_position, right_momentum, right_logdensity, right_gradient
+  holds at entry: max_depth in 1:62
   call sites: momentum_and_tree() 1, velocity 4, energy 2, weight 2, sum_log_accept 2, expanding 1,
       half_size 1, doubling() 1, signed_step 1, count 1, more 2, index 1, leaf 1, momentum 2,
       drift_velocity 1, position 1, eval() 1, gradient 1, n_states 1, logdensity 1, energy_error 2,
