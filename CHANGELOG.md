@@ -61,10 +61,17 @@ In the text of a kernel or of a state:
 - **A name of a state that an equation makes or reads has one place.** A line
   that gives it a named tuple writes the fields of the value there, and is
   refused where that value has other fields or the build finds none for it.
+  So has a name that several methods of one `kernel_method` give or read.
+- **A field of a Cholesky factor that an update was given is the caller's.** An
+  update that writes one gives its argument no other value and changes nothing
+  that the factor comes from, and a method without `!` writes none.
 - **An entry of a bank goes into a name as any other named tuple does,** and
   is refused where that one is.
 - **A copy between two named tuples of values takes the same fields,** and
   `to = from` between a state and a value with other fields is refused.
+- **A copy between two held states leaves out a named tuple that only one of
+  them has made,** and a method that reads the field after it is refused. So
+  is one that reads a field which a second copy took on from there.
 - **A named tuple that an update writes with `(; ...)` takes no equation
   with it.**
 - **A name that holds a named tuple takes one with other fields only where
@@ -1608,7 +1615,12 @@ each with what to write. No default of a keyword changes.
   state that another state holds"): there the read named a quantity that did
   not exist ("cannot infer sampler layout for path_right"), and the output
   was unknown. A copy of the whole state after such an update, as in
-  `snap = path`, has the record with the rest. Where the state gave itself
+  `snap = path`, has the record with the rest. By reading its source, 0.1.96
+  left a record that an update makes with `(; ...)` out of every copy between
+  two held states when no `hints` gave its fields, also where both had it. So
+  `copy!(path, saved)` did not take `right` back, and an update of `path` that
+  read it went on with the value to be replaced, without a word. **Make such
+  results again.** Where the state gave itself
   whole to a state that it holds, the holder of `snap.inner` is `snap`, as it
   is in 0.1.96 for a state that has made no such record.
 - A held state carries a named tuple that its updates write. Where
@@ -2607,9 +2619,32 @@ it. This version gives the line one meaning in both forms.
   `a.mu`, and stops at the first run with "Julia transition result axes".
 - What stays as it was: a name of a method without `!`, and a name that only
   methods with `!` give and read. Such a name comes to stand for the new named
-  tuple in the method that has the line. **Not repaired:** another method that
-  is built with it by `kernel_method` reads the value before, where the first
-  one had such a name hold one value.
+  tuple in the method that has the line.
+- **Breaking: the methods that `kernel_method` builds together have one value
+  under such a name.** With `kept = moments_of(x)` in `first!`,
+  `kept = (; mu=0.0, n=x)` in `clear!` and `out = kept.mu` in `see!`, a method
+  that was built before `clear!` read the value of `first!`, without a word. A
+  method that is built after another one now writes the fields of the value
+  that the other one has.
+  - Such a line is refused where the value of the other method is a number or
+    an array: "Another method of this build gives or reads `kept` as one value,
+    so `kept` cannot come to stand for one". Give the named tuple a name of its
+    own. The same for other fields, and for a value of which nothing says the
+    fields, where `hints=(; kept=(; mu=0.0, n=0.0))` says them. By reading its
+    source, 0.1.96 built these, with two values under the one name.
+  - The order in which the methods are named counts. `(:first!, :clear!, :see!)`
+    is built. `(:clear!, :first!, :see!)` is refused at `kept = moments_of(x)`,
+    since `kept` holds a named tuple from its first line on (see "A name that
+    holds a named tuple takes no one value"). Name the method first that gives
+    the result of the function.
+  - **Not repaired:** `see_and_clear!`, with `out = kept.mu` and
+    `kept = (; mu=0.0, n=x)` after it, reads the old value in its next call
+    where the caller gives `kept` its first value by `assign!` and no method
+    before it in the list has the name. By reading its source, 0.1.96 does the
+    same. Name a method first that gives `kept` or reads it.
+  - `compile_state_transition` builds one update, so nothing changes there. The
+    warmup chain is the one build of several methods in this repository, and
+    none of its lines gives such a name a named tuple.
 - Julia's parser finds 739 states in this repository. Outside the tests no line
   gives a named tuple to a name that an equation of the state makes or reads:
   the names that a method with `!` assigns there hold numbers and arrays. The
@@ -2834,6 +2869,10 @@ text had two results, by whether `hints` named the caller's quantity.
     the fields (:mu, :n), so `r` would be a copy, and the caller's value
     would stay as it is. Say which fields `made` has with `hints`, as in
     `hints=(; made=(; field=0.0))`". With these `hints` it is built.
+  - Where no later line reads the name `r`, 0.1.96 refused the copy already:
+    "an argument that is a plain value in this call". Of the result of a
+    function of `bindings` the build does not know that. The words now say so,
+    and how `hints` give its fields.
   - An array or a number that an update is told is a copy of its own, as
     before, with `hints` and without. No text is refused for one.
   - `copy!` between a value of unknown fields and a named tuple of which the
@@ -3115,6 +3154,151 @@ text had two results, by whether `hints` named the caller's quantity.
   in the line. By reading, those among them that are told a caller's value
   whose fields the build does not know are the tests of this section.
 
+### A text draws from a stream that it has made itself
+
+With `stream_at(n) = (; key=n + 4, counter=n)` a text can make a stream of its
+own, as in `made = stream_at(n)`.
+
+- **Fixed: `x = randn(made)` is built without `hints`.** By reading its source,
+  0.1.96 refused it: "`randn(rng)` draws from a stream, and this step was given
+  none". The build now asks once more what `stream_at` gives. The same for every
+  other draw, for a second name of the stream, and for a draw under a condition
+  or in a loop.
+  - A method without `!` can make such a stream and draw from it, and so can the
+    text of an extension. Such a draw leaves every other stream where it is.
+  - A free update can too. There 0.1.96 refused the draw with `hints` as well.
+    Not repaired: where such a stream has more fields than `key` and `counter`,
+    a free update that reads one of them after the draw is refused with "has no
+    field". Read it before the draw.
+- **The words are new where the build cannot know what the value is,** as for a
+  function of `bindings`. They name the value and what `hints` takes: "the build
+  does not know what `made` holds. Say that it is one with `hints`, as in
+  `hints=(; made=random_stream(0))`".
+- What stays as it was: a draw from a number is refused in the words of 0.1.96.
+
+### A named tuple that only an update of a held state makes
+
+Where the text of a state has `a = seeds(x)` and `b = seeds(x)`, and
+`seed!(x) = begin pair = (; low=x, high=2 * x) end` is an update of `seeds`,
+`a.pair` is a name without a value until `seed!(a, x)` stands in the text.
+
+- **Breaking: a method that reads `b.pair` after `copy!(b, a)` is refused where
+  only `a` had the named tuple by then.** The same for `b = a`, for `b.pair` as
+  an output, and for a copy in a loop that stands above the first `seed!(a, x)`.
+  The words are "a copy leaves out the field `b_pair`, which is read or returned
+  after it", as for a field that holds one value.
+  - By reading its source, 0.1.96 built these where `hints` gave the fields of
+    `a_pair` and `b_pair` and `b.pair` had a value above the copy: it left the
+    field out, and `b.pair` kept that value without a word. **Make such results
+    again.** Where `b.pair` had no value on one way to the read, it said "source
+    b_pair is read before it is assigned". Without `hints` it stopped with
+    "cannot infer sampler layout for b_pair". Where a function gives `b` its
+    named tuple, as in `pair = moments_of(x)`, it built the method without
+    `hints` too, and `b.pair` kept its value in the same way.
+  - What to change: give both states the named tuple above the first copy, as
+    with `seed!(b, x)`, and leave out the `hints` for it. The copy then takes
+    the field. With the `hints`, a copy in an arm can still be refused as
+    before, in the words "validity of a_pair depends on the incoming path".
+  - A method that does not read the field after the copy, or gives it another
+    value first, is built as before. `b.pair.high = 7.0` gives one field a value
+    and not `b.pair`: with `low` as it was, a read of `b.pair` whole is refused.
+- **Breaking: a method is refused where such a field goes on through a second
+  copy and is read there,** also a field that holds one value. With an update
+  `note!(x) = begin seen = x end` of the held states these are:
+  - a try that is taken back, with `saved = a`, `note!(a, x + i)` and
+    `copy!(a, saved)` in a loop, and `a.seen` read in the round after it;
+  - `copy!(b, a)` and `copy!(c, b)`, and `c.seen` read after them.
+  - By reading its source, 0.1.96 built both. With a named tuple from
+    `(; ...)` it needed `hints` for that. `a.seen` was the value of the last
+    try, and `c.seen` the one from before the copies, without a word. **Make
+    such results again.** Where `a.seen` is read behind the loop alone, it was
+    refused as "read before it is assigned".
+  - What to change: give the field a value above the first copy, as with
+    `note!(a, x)` above the loop, and with `note!(b, x)`.
+- **Breaking: such a copy is refused where the two named tuples have other
+  fields, or one of the two is a number or a value whose fields the build does
+  not know.** 0.1.96 left the field out where nothing read it. The words are
+  "incompatible reactive fields" and "incompatible reactive copy fields". Copy
+  the other fields one by one, or say with `hints` which fields the value has.
+- **New: a holder reads the named tuple one state further in too.** With
+  `m = holder(x)`, where that state holds `inner = seeds(x)`, `m.inner.pair.high`
+  can be read and written after the update, `copy!` and `snap = m` take it, and
+  an update that is told `m` reads it. 0.1.96 needed `hints` for `m_inner_pair`.
+- The package copies phase points and named tuples inside the text of one state,
+  and no held state onto another.
+
+### A write to a field of a Cholesky factor is one to the factor that the update was given
+
+A value with fields that is no named tuple, as `F = cholesky(Symmetric(A))`, is
+written by its fields as in Julia: `r.factors .= v` writes the matrix that the
+caller's factor holds.
+
+- **Fixed: an argument whose default names a factor writes that factor.** With
+  `rescale!(; r=F) = begin r.factors .= 2 .* A end` the call `rescale!()` writes
+  `F.factors`, as `rescale!(F)` does. By reading its source, 0.1.96 wrote a copy
+  without a word. It needed `hints` for `F_factors` only where a line reads
+  `F.factors`. Where the line of the update reads the field too, as
+  `2 .* r.factors`, 0.1.96 stopped with "cannot infer sampler layout".
+  - The same for a free update with `r=s.F`, and for an update that hands `r`
+    on to another one.
+  - What to make again: results of an update that is called without such an
+    argument and only writes the field.
+- **Breaking: a method without `!` that writes a field of a factor is refused,**
+  as it is for a field of a named tuple. With `r.factors = 2 * r.factors` in
+  `rescaled(r)` and `out = rescaled(F)` the words are "the method `rescaled`
+  writes `F_factors`, which this call gives it as `r`".
+  - By reading its source, 0.1.96 built the text where `hints` gave
+    `F_factors`, and the call changed `F`. Without them it stopped with "cannot
+    infer sampler layout".
+  - What to change: name the method with `!`, or give the new matrix a name of
+    its own, as in `scaled = 2 * r.factors`.
+  - No text has the form. Julia's parser finds no line outside the tests that
+    writes a field of a factor.
+- **Breaking: an update that writes a field of a factor gives the name of that
+  argument no other value.** With `r.factors .= 2 .* A` and
+  `r = cholesky(Symmetric(2 * A))` in `renew!(r)`, Julia writes the matrix of
+  the caller's `F`, and only the name `r` has the new factor. The words are
+  "`r = ...` in `renew!` gives another value to `r`, an argument of which the
+  update writes a field".
+  - By reading its source, 0.1.96 built the text, and the write to the field was
+    lost without a word. It needed `hints` for `F_factors` where the call gives
+    the argument, and where a line reads `F.factors`.
+  - What to change: give the new factor a name of its own, as in
+    `mine = cholesky(Symmetric(2 * A))`.
+  - An update that writes no field of `r` can give the name another factor, as
+    before. No text has the form.
+- **Breaking: nor does such an update change what the argument stands for in
+  another way.** In `renew!(r)`, called as `renew!(F)`, the argument `r` stands
+  for `F` in the whole update. In Julia it is the factor of the call, whatever
+  happens to `F`. So these are refused beside `r.factors .= 2 .* A`:
+  - A line `F = cholesky(Symmetric(2 * A))`. The words are "`renew!` writes a
+    field of its argument `r` and gives `F` another value".
+  - A line `A = 3 * A` where the state has `F = cholesky(Symmetric(A))`: "`renew!`
+    writes a field of its argument `r` and changes `A`, from which `F` follows".
+  - The same in either order, under a condition, with `s.F = ...` in an update
+    that is handed the state, in another update that `renew!` calls, and in a
+    call that is the default of an argument after `r`. An argument whose default
+    names `r`, as in `renew!(r; t=anew!(), q=r)`, is the factor of the call too.
+  - By reading its source, 0.1.96 built these texts and had Julia's value for
+    `r.factors`, since `r` was a copy. It needed the same `hints`. Under a
+    condition that does not hold, the write to the field was lost.
+  - What to change: do it after the call, as in `renew!(F)` and then
+    `F = cholesky(Symmetric(2 * A))`.
+  - An update that writes no field of `r` can do all of this, as before. No text
+    has the form. Julia's parser finds no line outside the tests that writes a
+    field of a factor.
+- **New: the build knows the shape of a field of a factor.** `F.factors` needs
+  no `hints` any more, and neither does the field of a copy that an update has
+  of a factor, which no hint could name.
+- **Fixed: `hints` can name the factor itself.** With `hints=(; F=cholesky(B))`
+  every line with `F.factors` was refused: "no reactive fields declared for F".
+  The text now gets the answer that it gets without that hint. The fields of an
+  input that is a factor were refused in the same words, and are read and
+  written now.
+- What stays as it was: a factor of which a field was written is not read whole
+  after that, as in `F \ v`. The build refuses it: "only a named tuple is made of
+  its fields again".
+
 ### What an extension writes is asked again once the build knows the fields, and a stream of its own is its own
 
 With `lane = lane_at(n)` in a method, `lane_at(n) = (; key=n + 4, counter=n)`
@@ -3136,9 +3320,8 @@ and the point `after_lane!(; lane)`, the build does not know at the point that
     step was given none", as long as no line before it had found the fields.
     After such a line the draw moved the method's stream without a word.
   - What to change: give the extension a stream of its own, as in
-    `mine = lane_at(lane.counter)`, and draw from `mine` in an update that is
-    told it. Where `hints` names `mine` the text of the extension can draw from
-    it itself.
+    `mine = lane_at(lane.counter)`, and draw from `mine`, in the text itself or
+    in an update that is told it.
   - No text has the form. Julia's parser finds 2 texts outside the tests that
     listen at a point or replace a routine. Neither draws, and neither holds a
     state that does. The same holds for those of the tests, besides the ones

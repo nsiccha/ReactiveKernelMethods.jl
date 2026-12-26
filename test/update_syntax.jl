@@ -3690,6 +3690,9 @@ end
 @kernel retable!(t) = begin
     t.bucket = (; rounds=t.n)
 end
+@kernel retable_alike!(t) = begin
+    t.bucket = (; t.bucket..., rounds=t.n)
+end
 @kernel fixed_parts(a, x, bucket, family, values, prior, n) = begin
     centering = isnothing(prior) ? nothing : prior.shift
     count_as_condition!() = begin
@@ -3760,6 +3763,9 @@ end
     end
     whole_table_anew!() = begin
         retable!(__self__)
+    end
+    whole_table_alike!() = begin
+        retable_alike!(__self__)
     end
 end
 # A free update that is given a state which another state holds, and assigns a field of it that the build
@@ -5111,6 +5117,397 @@ end
         out = b.seen
     end
 end
+# The value goes through a third state, whose `seen` no line reads. Both copies leave the field out.
+@kernel passes_noted(sum_a, sum_b, sum_c, x, n, out) = begin
+    a = noted(sum_a)
+    b = noted(sum_b)
+    c = noted(sum_c)
+    # A try that is taken back, and `a.seen` read in the round. Julia gives `x + 1`: from the second round on, `a` is as it was.
+    taken_back_in_round!() = begin
+        for i in 1:n
+            saved = a
+            note!(a, x + i)
+            if i > 1
+                copy!(a, saved)
+            end
+            out = a.seen
+        end
+    end
+    # The same, read behind the loop.
+    taken_back!() = begin
+        for i in 1:n
+            saved = a
+            note!(a, x + i)
+            if i > 1
+                copy!(a, saved)
+            end
+        end
+        out = a.seen
+    end
+    through_b!() = begin
+        note!(c, x)
+        note!(a, 10 * x)
+        copy!(b, a)
+        copy!(c, b)
+        out = c.seen
+    end
+    # Built. Both have a value above the first copy, as the refusal advises.
+    taken_back_first!() = begin
+        note!(a, x)
+        for i in 1:n
+            saved = a
+            note!(a, x + i)
+            if i > 1
+                copy!(a, saved)
+            end
+        end
+        out = a.seen
+    end
+    through_b_first!() = begin
+        note!(b, x)
+        note!(c, x)
+        note!(a, 10 * x)
+        copy!(b, a)
+        copy!(c, b)
+        out = c.seen
+    end
+    # Built. `c` has another value before the field is read, or the field is not read.
+    through_b_again!() = begin
+        note!(c, x)
+        note!(a, 10 * x)
+        copy!(b, a)
+        copy!(c, b)
+        note!(c, 5 * x)
+        out = c.seen
+    end
+    through_b_unread!() = begin
+        note!(c, x)
+        note!(a, 10 * x)
+        copy!(b, a)
+        copy!(c, b)
+        out = c.total
+    end
+    # Built. Nothing has given `a.seen` a value.
+    through_b_unnoted!() = begin
+        note!(c, x)
+        copy!(b, a)
+        copy!(c, b)
+        out = c.seen
+    end
+end
+# The same with a field that is a named tuple, `pair`: until `seed!` has run it is a name without a value.
+@kernel seeds(total) = begin
+    seed!(x) = begin
+        total += x
+        pair = (; low=x, high=2 * x)
+    end
+    # The same value, as one result of a function.
+    take!(x) = begin
+        total += x
+        pair = low_high_of(x)
+    end
+    use_high!() = begin
+        total = pair.high
+    end
+end
+@traceable low_high_of(x) = (; low=x, high=2 * x)
+@kernel holds_seeds(sum_a, sum_b, x, n, out) = begin
+    a = seeds(sum_a)
+    b = seeds(sum_b)
+    # Both have the named tuple where the copy stands, and an update of the state itself reads it. Julia gives `2 * x`.
+    taken_back_for_update!() = begin
+        seed!(a, x)
+        saved = a
+        seed!(a, 10 * x)
+        copy!(a, saved)
+        use_high!(a)
+        out = a.total
+    end
+    copied_for_update!() = begin
+        seed!(a, x)
+        seed!(b, 10 * x)
+        copy!(b, a)
+        use_high!(b)
+        out = b.total
+    end
+    # Only `a` has the named tuple where the copy stands.
+    from_seeded!() = begin
+        seed!(a, x)
+        copy!(b, a)
+        out = b.pair.high
+    end
+    from_seeded_named!() = begin
+        seed!(a, x)
+        b = a
+        out = b.pair.high
+    end
+    # From the second round on, `a` has the one of the round before.
+    seeded_in_rounds!() = begin
+        seed!(b, x)
+        for i in 1:n
+            if i > 1
+                copy!(b, a)
+            end
+            seed!(a, x + i)
+        end
+        out = b.pair.high
+    end
+    # Neither has it above the loop.
+    first_in_rounds!() = begin
+        for i in 1:n
+            if i > 1
+                copy!(b, a)
+            end
+            seed!(a, x + i)
+        end
+        out = b.pair.high
+    end
+    # Built. The text does not read the field after the copy.
+    seeded_unread!() = begin
+        seed!(a, x)
+        copy!(b, a)
+        out = b.total
+    end
+    seeded_unread_named!() = begin
+        seed!(a, x)
+        b = a
+        out = b.total
+    end
+    seeded_rounds_unread!() = begin
+        seed!(b, x)
+        for i in 1:n
+            if i > 1
+                copy!(b, a)
+            end
+            seed!(a, x + i)
+        end
+        out = b.total
+    end
+    # Built. `b` has another one before the field is read.
+    seeded_again!() = begin
+        seed!(a, x)
+        copy!(b, a)
+        seed!(b, 10 * x)
+        out = b.pair.high
+    end
+    # Built. The copy runs once, and nothing can have given `a` the named tuple by then.
+    from_unseeded!() = begin
+        seed!(b, x)
+        copy!(b, a)
+        out = b.pair.high + b.total
+    end
+    # Built. Both have it above the loop, as the refusal advises.
+    seeded_both!() = begin
+        seed!(a, x)
+        seed!(b, x)
+        for i in 1:n
+            copy!(b, a)
+            seed!(a, x + i)
+        end
+        out = b.pair.high
+    end
+end
+# Through a third state, as in `passes_noted`.
+@kernel passes_seeds(sum_a, sum_b, sum_c, x, n, out) = begin
+    a = seeds(sum_a)
+    b = seeds(sum_b)
+    c = seeds(sum_c)
+    pair_taken_back_in_round!() = begin
+        for i in 1:n
+            saved = a
+            seed!(a, x + i)
+            if i > 1
+                copy!(a, saved)
+            end
+            out = a.pair.high
+        end
+    end
+    pair_taken_back!() = begin
+        for i in 1:n
+            saved = a
+            seed!(a, x + i)
+            if i > 1
+                copy!(a, saved)
+            end
+        end
+        out = a.pair.high
+    end
+    pair_through_b!() = begin
+        seed!(c, x)
+        seed!(a, 10 * x)
+        copy!(b, a)
+        copy!(c, b)
+        out = c.pair.high
+    end
+    # Built, as the refusal advises.
+    pair_taken_back_first!() = begin
+        seed!(a, x)
+        for i in 1:n
+            saved = a
+            seed!(a, x + i)
+            if i > 1
+                copy!(a, saved)
+            end
+        end
+        out = a.pair.high
+    end
+    pair_through_b_first!() = begin
+        seed!(b, x)
+        seed!(c, x)
+        seed!(a, 10 * x)
+        copy!(b, a)
+        copy!(c, b)
+        out = c.pair.high
+    end
+    # In each round `c` gets what `b` was left with. The lines behind the two copies give `c.pair` no value.
+    pair_carried_on!() = begin
+        seed!(b, x)
+        seed!(c, x)
+        for i in 1:n
+            copy!(b, a)
+            copy!(c, b)
+            seed!(a, x + i)
+        end
+        out = c.pair.high
+    end
+    pair_carried_into_one!() = begin
+        seed!(b, x)
+        take!(c, x)
+        for i in 1:n
+            copy!(b, a)
+            copy!(c, b)
+            seed!(a, x + i)
+        end
+        out = low_and_high(c.pair)
+    end
+    low_between_high!() = begin
+        seed!(b, x)
+        seed!(c, x)
+        for i in 1:n
+            copy!(b, a)
+            b.pair.low = 1.0
+            copy!(c, b)
+            seed!(a, x + i)
+        end
+        out = c.pair.high
+    end
+    # Built. `b.pair.low` has a value between the two copies, and nothing reads the other field.
+    low_between!() = begin
+        seed!(b, x)
+        seed!(c, x)
+        for i in 1:n
+            copy!(b, a)
+            b.pair.low = 1.0
+            copy!(c, b)
+            seed!(a, x + i)
+        end
+        out = c.pair.low
+    end
+    low_between_into_one!() = begin
+        seed!(b, x)
+        take!(c, x)
+        for i in 1:n
+            copy!(b, a)
+            b.pair.low = 1.0
+            copy!(c, b)
+            seed!(a, x + i)
+        end
+        out = c.pair.low
+    end
+    # The named tuple is read whole. Refused: `low` is as it was, and no line names it.
+    one_field_again!() = begin
+        seed!(a, x)
+        copy!(b, a)
+        b.pair.high = 7.0
+        out = low_and_high(b.pair)
+    end
+    # Built. Each field has a value again.
+    both_fields_again!() = begin
+        seed!(a, x)
+        copy!(b, a)
+        b.pair.high = 7.0
+        b.pair.low = 1.0
+        out = low_and_high(b.pair)
+    end
+    pair_again!() = begin
+        seed!(a, x)
+        copy!(b, a)
+        seed!(b, 10 * x)
+        out = low_and_high(b.pair)
+    end
+end
+@traceable low_and_high(p) = p.low + p.high
+# A named tuple with another one inside, read whole after an update has made it again.
+@kernel nests_pair(total) = begin
+    nest!(x) = begin
+        total += x
+        pair = (; low=x, inner=(; high=3 * x))
+    end
+end
+@kernel holds_nested_pairs(sum_a, sum_b, x, out) = begin
+    a = nests_pair(sum_a)
+    b = nests_pair(sum_b)
+    nested_again!() = begin
+        nest!(a, x)
+        copy!(b, a)
+        nest!(b, 10 * x)
+        out = low_and_inner(b.pair)
+    end
+    # Refused: `low` is as it was.
+    nested_in_part!() = begin
+        nest!(a, x)
+        copy!(b, a)
+        b.pair.inner.high = 7.0
+        out = low_and_inner(b.pair)
+    end
+end
+@traceable low_and_inner(p) = p.low + p.inner.high
+# The same one state further in.
+@kernel holds_inner_seeds(total) = begin
+    inner = seeds(total)
+    seed_inner!(x) = begin
+        seed!(inner, x)
+    end
+end
+@kernel holds_seeds_deep(sum_a, sum_b, x, out) = begin
+    a = holds_inner_seeds(sum_a)
+    b = holds_inner_seeds(sum_b)
+    read_deep!() = begin
+        seed_inner!(a, x)
+        out = a.inner.pair.high
+    end
+    written_deep!() = begin
+        seed_inner!(a, x)
+        a.inner.pair.high = 7.0
+        out = a.inner.pair.high + a.inner.total
+    end
+    copied_deep!() = begin
+        seed_inner!(a, x)
+        seed_inner!(b, 10 * x)
+        copy!(b, a)
+        out = b.inner.pair.high
+    end
+    renamed_deep!() = begin
+        seed_inner!(a, x)
+        snap = a
+        seed_inner!(a, 10 * x)
+        out = snap.inner.pair.high
+    end
+    use!(m) = begin
+        seed_inner!(m, 3 * x)
+        out = m.inner.pair.high + m.inner.total
+    end
+    told_deep!() = begin
+        seed_inner!(a, x)
+        use!(a)
+    end
+    # Refused: only `a` has the named tuple.
+    from_seeded_deep!() = begin
+        seed_inner!(a, x)
+        copy!(b, a)
+        out = b.inner.pair.high
+    end
+end
 # A method without `!` that writes into a named tuple which its caller made.
 @kernel resets_mean(stats, out) = begin
     reset(p) = begin
@@ -5248,6 +5645,425 @@ end
         rescale!(m)
         snap = m
         out = 1.0 + F.info
+    end
+end
+# The same factor in updates whose first line writes its field, so that no line of the method has read the field before.
+# Julia takes `r.factors .= v`, which writes the matrix that the caller's factor holds, and no `r.factors = v`.
+@kernel rescales_default!(t; r=t.F) = begin
+    r.factors .= 2 .* r.factors
+end
+@kernel replaces_default!(t; r=t.F) = begin
+    r.factors .= 2 .* t.A
+end
+@kernel writes_factor(A, out) = begin
+    F = cholesky(Symmetric(A))
+    m = rescales(F)
+    rescale_left_out!(; r=F) = begin
+        r.factors .= 2 .* r.factors
+    end
+    rescale_told!(r) = begin
+        r.factors .= 2 .* r.factors
+    end
+    # The same without a read of the field.
+    replace_left_out!(; r=F) = begin
+        r.factors .= 2 .* A
+    end
+    replace_told!(r) = begin
+        r.factors .= 2 .* A
+    end
+    hand_on!(; r=F) = begin
+        rescale_told!(r)
+    end
+    left_out!() = begin
+        rescale_left_out!()
+        out = sum(diag(F.factors))
+    end
+    told!() = begin
+        rescale_told!(F)
+        out = sum(diag(F.factors))
+    end
+    replaced_left_out!() = begin
+        replace_left_out!()
+        out = sum(diag(F.factors))
+    end
+    replaced_told!() = begin
+        replace_told!(F)
+        out = sum(diag(F.factors))
+    end
+    replaced_free!() = begin
+        replaces_default!(__self__)
+        out = sum(diag(F.factors))
+    end
+    handed_on!() = begin
+        hand_on!()
+        out = sum(diag(F.factors))
+    end
+    free!() = begin
+        rescales_default!(__self__)
+        out = sum(diag(F.factors))
+    end
+    # `r` is what the update was told, and the field is written by another name than `r`.
+    keep_told!(r) = begin
+        rescale!(m)
+        out = sum(diag(r.factors))
+    end
+    kept!() = begin
+        keep_told!(F)
+    end
+    keep_left_out!(; r=F) = begin
+        rescale!(m)
+        out = sum(diag(r.factors))
+    end
+    kept_left_out!() = begin
+        keep_left_out!()
+    end
+    # The update has a copy under the name, and gives the name another factor.
+    renew!(; r=F) = begin
+        r = cholesky(Symmetric(2 * A))
+        out = logdet(r)
+    end
+    renewed!() = begin
+        renew!()
+        out += sum(diag(F.factors))
+    end
+    # A line writes a field under the name, and another line gives the name another factor. In Julia the first is the
+    # caller's and the second is not, and one name of the build cannot stand for both.
+    renew_written!(r) = begin
+        r.factors .= 2 .* A
+        r = cholesky(Symmetric(2 * A))
+        out = logdet(r)
+    end
+    renew_before!(r) = begin
+        r = cholesky(Symmetric(2 * A))
+        r.factors .= 2 .* A
+        out = sum(diag(r.factors))
+    end
+    renew_written_left_out!(; r=F) = begin
+        r.factors .= 2 .* A
+        r = cholesky(Symmetric(2 * A))
+        out = logdet(r)
+    end
+    renew_handed!(r) = begin
+        replace_told!(r)
+        r = cholesky(Symmetric(2 * A))
+        out = logdet(r)
+    end
+    # Built: the new factor has a name of its own.
+    renew_apart!(r) = begin
+        r.factors .= 2 .* A
+        mine = cholesky(Symmetric(2 * A))
+        out = logdet(mine)
+    end
+    renew_apart_left_out!(; r=F) = begin
+        r.factors .= 2 .* A
+        mine = cholesky(Symmetric(2 * A))
+        out = logdet(mine)
+    end
+    # The other factor goes to the state's own name, for which the argument stands. In Julia `r` is still the factor that
+    # the caller gave.
+    moves_on!(r) = begin
+        r.factors .= 2 .* A
+        F = cholesky(Symmetric(2 * A))
+        out = sum(diag(r.factors))
+    end
+    moves_on_left_out!(; r=F) = begin
+        r.factors .= 2 .* A
+        F = cholesky(Symmetric(2 * A))
+        out = sum(diag(r.factors))
+    end
+    moves_on_first!(r) = begin
+        F = cholesky(Symmetric(2 * A))
+        r.factors .= 2 .* A
+        out = sum(diag(F.factors))
+    end
+    moves_on_below!(r) = begin
+        r.factors .= 2 .* A
+        starts_anew!()
+        out = sum(diag(r.factors))
+    end
+    moves_on_with_two!(r) = begin
+        r.factors .= 2 .* A
+        F, out = cholesky(Symmetric(2 * A)), 1.0
+        out *= sum(diag(r.factors))
+    end
+    moves_on_by_state!(s, r) = begin
+        r.factors .= 2 .* A
+        s.F = cholesky(Symmetric(2 * A))
+        out = sum(diag(r.factors))
+    end
+    moves_on_in_arm!(r) = begin
+        r.factors .= 2 .* A
+        if out < 1.0
+            F = cholesky(Symmetric(2 * A))
+        end
+        out = sum(diag(r.factors))
+    end
+    starts_anew!() = begin
+        F = cholesky(Symmetric(2 * A))
+    end
+    # The default of an argument does it, after the call has given `r`.
+    anew!() = begin
+        F = cholesky(Symmetric(2 * A))
+        size = logdet(F)
+        return size
+    end
+    writes_by_default!(r; t=anew!()) = begin
+        r.factors .= 2 .* A
+        out = t + sum(diag(F.factors))
+    end
+    writes_before_default!(; r=F, t=anew!()) = begin
+        r.factors .= 2 .* A
+        out = t + sum(diag(F.factors))
+    end
+    # Built where the call leaves `r` out: its default then names the new factor, as in Julia.
+    writes_after_default!(; t=anew!(), r=F) = begin
+        r.factors .= 2 .* A
+        out = t + sum(diag(F.factors))
+    end
+    # The default of `q` names `r`, which is the factor of the call, and the step stands between the two.
+    writes_second_name!(r; t=anew!(), q=r) = begin
+        q.factors .= 2 .* A
+        out = t + sum(diag(F.factors))
+    end
+    writes_second_default!(; r=F, t=anew!(), q=r) = begin
+        q.factors .= 2 .* A
+        out = t + sum(diag(F.factors))
+    end
+    # Built where the call leaves `r` out: `r` and `q` name the new factor.
+    writes_both_after!(; t=anew!(), r=F, q=r) = begin
+        q.factors .= 2 .* A
+        out = t + sum(diag(F.factors))
+    end
+    # Built: a field of a state is read where the default runs, so `q` is the new factor.
+    writes_field_of_state!(s; t=anew!(), q=s.F) = begin
+        q.factors .= 2 .* A
+        out = t + sum(diag(F.factors))
+    end
+    # Refused: the body gives the state another factor after that.
+    renews_field_of_state!(s; t=anew!(), q=s.F) = begin
+        q.factors .= 2 .* A
+        s.F = cholesky(Symmetric(3 * A))
+        out = t + sum(diag(q.factors))
+    end
+    # `F` follows from `A`, and `r` is the factor of the call.
+    follows!(r) = begin
+        r.factors .= 2 .* A
+        A = 3 * A
+        out = sum(diag(r.factors))
+    end
+    follows_first!(r) = begin
+        A = 3 * A
+        r.factors .= 2 .* A
+        out = sum(diag(F.factors))
+    end
+    # Built: the state's name has the new factor once the update is over.
+    writes_and_reads!(r) = begin
+        r.factors .= 2 .* A
+        out = sum(diag(r.factors))
+    end
+    # Built: only the first line reads the argument, and nothing writes a field of it.
+    reads_and_moves_on!(r) = begin
+        out = logdet(r)
+        F = cholesky(Symmetric(2 * A))
+    end
+    # Built: the update writes no field of `r`, so it has the value of the call under that name.
+    moves_on_and_reads!(r) = begin
+        F = cholesky(Symmetric(2 * A))
+        out = sum(diag(r.factors))
+    end
+    moved_on!() = begin
+        moves_on!(F)
+    end
+    moved_on_left_out!() = begin
+        moves_on_left_out!()
+    end
+    moved_on_first!() = begin
+        moves_on_first!(F)
+    end
+    moved_on_below!() = begin
+        moves_on_below!(F)
+    end
+    moved_on_with_two!() = begin
+        moves_on_with_two!(F)
+    end
+    moved_on_by_state!() = begin
+        moves_on_by_state!(__self__, F)
+    end
+    moved_on_in_arm!() = begin
+        moves_on_in_arm!(F)
+    end
+    defaulted!() = begin
+        writes_by_default!(F)
+    end
+    defaulted_before!() = begin
+        writes_before_default!()
+    end
+    defaulted_given!() = begin
+        writes_after_default!(; r=F)
+    end
+    defaulted_after!() = begin
+        writes_after_default!()
+    end
+    second_named!() = begin
+        writes_second_name!(F)
+    end
+    second_defaulted!() = begin
+        writes_second_default!()
+    end
+    both_given!() = begin
+        writes_both_after!(; r=F)
+    end
+    both_after!() = begin
+        writes_both_after!()
+    end
+    of_state!() = begin
+        writes_field_of_state!(__self__)
+    end
+    of_state_renewed!() = begin
+        renews_field_of_state!(__self__)
+    end
+    followed!() = begin
+        follows!(F)
+    end
+    followed_first!() = begin
+        follows_first!(F)
+    end
+    followed_after!() = begin
+        writes_and_reads!(F)
+        A = 3 * A
+        out += logdet(F)
+    end
+    moved_on_after!() = begin
+        writes_and_reads!(F)
+        F = cholesky(Symmetric(2 * A))
+        out += logdet(F)
+    end
+    read_and_moved_on!() = begin
+        reads_and_moves_on!(F)
+        out += logdet(F)
+    end
+    moved_on_and_read!() = begin
+        moves_on_and_reads!(F)
+        out += logdet(F)
+    end
+    written_renewed!() = begin
+        renew_written!(F)
+        out += sum(diag(F.factors))
+    end
+    before_renewed!() = begin
+        renew_before!(F)
+        out += sum(diag(F.factors))
+    end
+    left_out_renewed!() = begin
+        renew_written_left_out!()
+        out += sum(diag(F.factors))
+    end
+    handed_renewed!() = begin
+        renew_handed!(F)
+        out += sum(diag(F.factors))
+    end
+    apart_renewed!() = begin
+        renew_apart!(F)
+        out += sum(diag(F.factors))
+    end
+    apart_left_out_renewed!() = begin
+        renew_apart_left_out!()
+        out += sum(diag(F.factors))
+    end
+    # Methods without `!`.
+    rescaled(r) = begin
+        r.factors = 2 * r.factors
+        return sum(diag(r.factors))
+    end
+    rescaled_left_out(; r=F) = begin
+        r.factors = 2 * r.factors
+        return sum(diag(r.factors))
+    end
+    rescaled_own() = begin
+        F.factors = 2 * F.factors
+        return sum(diag(F.factors))
+    end
+    # Built: the new matrix has a name of its own.
+    rescaled_apart(r) = begin
+        scaled = 2 * r.factors
+        return sum(diag(scaled))
+    end
+    # Refused as `rescaled` is, also where a line has read the field before.
+    rescaled_after(r) = begin
+        low = sum(diag(r.factors))
+        r.factors = 2 * r.factors
+        return low + sum(diag(r.factors))
+    end
+    plain_apart!() = begin
+        out = rescaled_apart(F) + sum(diag(F.factors))
+    end
+    plain_after!() = begin
+        out = rescaled_after(F)
+    end
+    plain_told!() = begin
+        out = rescaled(F)
+    end
+    plain_left_out!() = begin
+        out = rescaled_left_out()
+    end
+    plain_own!() = begin
+        out = rescaled_own()
+    end
+end
+# A function of the module makes the factor. Without `hints` the build learns only at its end what `F` holds, by the line
+# `r = ...` of `renew_written!`.
+@traceable factor_of(A) = cholesky(Symmetric(A))
+@kernel writes_made_factor(A, out) = begin
+    F = factor_of(A)
+    renew_written!(r) = begin
+        r.factors .= 2 .* A
+        r = cholesky(Symmetric(2 * A))
+        out = logdet(r)
+    end
+    renew_apart!(r) = begin
+        r.factors .= 2 .* A
+        mine = cholesky(Symmetric(2 * A))
+        out = logdet(mine)
+    end
+    moves_on!(r) = begin
+        r.factors .= 2 .* A
+        F = cholesky(Symmetric(2 * A))
+        out = sum(diag(r.factors))
+    end
+    moved_on!() = begin
+        moves_on!(F)
+    end
+    written_renewed!() = begin
+        renew_written!(F)
+        out += sum(diag(F.factors))
+    end
+    apart_renewed!() = begin
+        renew_apart!(F)
+        out += sum(diag(F.factors))
+    end
+end
+# The factor is an input, and so are a complex number and a range.
+@kernel takes_factor(F, z, r, out) = begin
+    rescale_told!(a) = begin
+        a.factors .= 2 .* a.factors
+    end
+    traced!() = begin
+        out = sum(diag(F.factors))
+    end
+    rescaled!() = begin
+        rescale_told!(F)
+        out = sum(diag(F.factors))
+    end
+    misspelled!() = begin
+        out = sum(diag(F.factorz))
+    end
+    part_of_number!() = begin
+        z.re = 3.0
+        out = z.re
+    end
+    part_of_range!() = begin
+        r.start = 3.0
+        out = r.start
     end
 end
 # A free update that gives the name of its argument a named tuple with other fields and reads it after.
@@ -6310,6 +7126,42 @@ end
         out = sum(made.mu) + b
     end
 end
+# No equation of the state gives `kept` or reads it. Where one build has several of these methods, they read and write the
+# same value.
+@kernel keeps_moments(x, out) = begin
+    first!() = begin
+        kept = moments_of(x)
+    end
+    drawn!() = begin
+        kept = opaque(x)
+    end
+    number!() = begin
+        kept = x + 1.0
+    end
+    clear!() = begin
+        kept = (; mu=0.0, n=x)
+    end
+    clear_named!() = begin
+        new = (; mu=0.0, n=x)
+        kept = new
+    end
+    clear_if!() = begin
+        if x > 0
+            kept = (; mu=0.0, n=x)
+        end
+    end
+    see!() = begin
+        out = kept.mu
+    end
+    see_and_clear!() = begin
+        out = kept.mu
+        kept = (; mu=0.0, n=x)
+    end
+    # Other fields than those of `kept`.
+    fewer!() = begin
+        kept = (; mu=0.0)
+    end
+end
 # No equation reads `kept`. The line `m = ...` gives it to the state that this one holds, and a method of that one reads it.
 @kernel sees_mean(a) = begin
     see!() = begin
@@ -7070,7 +7922,7 @@ end
 end
 # An update that gives its argument another value as a whole. `moments_of` returns a named tuple, and `made` is one: the
 # line is for a number and an array, of which an update has a copy.
-@kernel gives_anew(stats, v, x, out) = begin
+@kernel gives_anew(stats, v, x, table, out) = begin
     moved!(r) = begin
         r = moments_of(r.mu)
         out = r.mu
@@ -7091,8 +7943,15 @@ end
         r = other
         out = r.mu
     end
-    # The build leaves the arm out.
+    # The build leaves the arm out: `on` is fixed by a table of `constants`.
     skips!(r) = begin
+        if table.on
+            r = moments_of(r.mu)
+        end
+        out = r.mu
+    end
+    # What the text itself writes is a value of the run, so the arm stays.
+    skips_by_text!(r) = begin
         rule = (; on=false)
         if rule.on
             r = moments_of(r.mu)
@@ -7151,6 +8010,11 @@ end
     skipped!() = begin
         made = moments_of(x)
         skips!(made)
+        out += made.mu
+    end
+    skipped_by_text!() = begin
+        made = moments_of(x)
+        skips_by_text!(made)
         out += made.mu
     end
     by_name!() = begin
@@ -7357,7 +8221,7 @@ end
         if isnothing(made)
             out = -1.0
         else
-            out = 2 * made
+            out = 2 * sum(made)
         end
     end
     of_type!() = begin
@@ -9342,6 +10206,19 @@ const BY_POSITION_OF_ITS_OWN = argument_text(:(@kernel by_position_of_its_own(x)
     end
 end))
 
+# Two calls, the second from the results of the first, on the interpreter and as compiled Julia.
+function two_calls(state, update, inputs, outputs; kw...)
+    s = compile_state_transition(state, update, inputs; outputs, kw...)
+    named(x) = NamedTuple{outputs}(Tuple(values(x)))
+    one = named(run!(s))
+    two = named(run!(s; one...))
+    p = prepare_julia(s)
+    first_call = named(transition!(p))
+    @test (first_call, named(transition!(p; first_call...))) == (one, two)
+    (Tuple(one), Tuple(two))
+end
+two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
+
 @testset "Updates and states take ordinary Julia" begin
     S, P = UpdateSyntax, UpdateSyntaxPlain
     q, p, h = [0.25, -0.5], [1.0, 0.5], 0.125
@@ -9946,7 +10823,7 @@ end))
     left_out(update; outputs=(:out,)) = owned(S.holds_noted, update,
         (; sum_a=0.0, sum_b=0.0, x=2.0, n=3, out=0.0), outputs)
     spd = [4.0 1.0; 1.0 3.0]
-    # The build knows no shape for a field of the factor, so each field that an update reads has its hint.
+    # The build knows the fields of the factor. A text that has `hints` for them from before is built as it was.
     factor(update; outputs=(:out,)) = compile_state_transition(S.holds_factor, update, (; A=spd, out=0.0); outputs,
         hints=(; F_factors=zeros(2, 2), F_info=0))
     results(update; flag=true) = compile_state_transition(S.takes_results, update, (; x=0.5, rate=1.5,
@@ -10185,6 +11062,112 @@ end))
             (:in_loop!, (:out,), "b_seen"), (:returned!, (:out, :b_seen), "b_seen"), (:under_new_name!, (:out,), "snap_seen"))
         @test_throws "a copy leaves out the field `$field`, which is read or returned after it" left_out(update; outputs)
     end
+    # The same for a field that is a named tuple. By reading its source, 0.1.96 refused these texts without `hints` for the two
+    # fields. With them it built `seeded_in_rounds!` and left the field out without a word: `b.pair` has a value above the
+    # copy. Where it has none the resolver refused the read. The values are those of plain Julia, but for `from_unseeded!`: a
+    # copy there takes a field without a value, and the build leaves out such a field.
+    seeded(update; outputs=(:out,), hints=(;)) = compile_state_transition(S.holds_seeds, update,
+        (; sum_a=0.0, sum_b=0.0, x=2.0, n=3, out=0.0); outputs, hints)
+    pair_hints = (; a_pair=(; low=0.0, high=0.0), b_pair=(; low=0.0, high=0.0))
+    @testset "a named tuple that a copy leaves out is not read: $update, $(keys(hints))" for (update, outputs) in (
+            (:from_seeded!, (:out,)), (:from_seeded_named!, (:out,)), (:seeded_in_rounds!, (:out,)),
+            (:first_in_rounds!, (:out,)), (:seeded_rounds_unread!, (:out, :b_pair))), hints in ((;), pair_hints)
+        @test_throws "a copy leaves out the field `b_pair`, which is read or returned after it" seeded(update; outputs, hints)
+    end
+    @testset "a named tuple that a copy leaves out and that nothing reads as it was: $update, $(keys(hints))" for
+            (update, expected) in ((:seeded_unread!, 2.0), (:seeded_unread_named!, 2.0), (:seeded_rounds_unread!, 7.0),
+                (:seeded_again!, 40.0), (:from_unseeded!, 4.0), (:seeded_both!, 8.0)),
+            hints in ((;), pair_hints)
+        given = Any[0.0, 0.0, 2.0, 3, 0.0]
+        step = seeded(update; hints)
+        @test only(run!(step, given...)) == expected
+        @test only(run!(prepare_julia(step), given...)) == expected
+    end
+    # A copy takes the named tuple where both have it. By reading its source, 0.1.96 left one that an update makes with
+    # `(; ...)` out of these copies when no `hints` gave its fields, and `out` was 40.0, from the value to be replaced.
+    @testset "an update reads the named tuple that a copy gave: $update, $(keys(hints))" for
+            update in (:taken_back_for_update!, :copied_for_update!), hints in ((;), pair_hints)
+        given = Any[0.0, 0.0, 2.0, 3, 0.0]
+        step = seeded(update; hints)
+        @test only(run!(step, given...)) == 4.0
+        @test only(run!(prepare_julia(step), given...)) == 4.0
+    end
+    # The value goes on through a third state, or back from it. No line reads the field there, so it has no quantity, and
+    # the next copy leaves it out as well. By reading its source, 0.1.96 built these with a value of another round or from above
+    # the copies: the two that read the field in the round, the two through `b`, and the three in which `c` is carried on in a
+    # loop. Those with a named tuple needed `hints`, but for `pair_carried_into_one!`, where a function gives `c.pair`. It
+    # refused the others, in which nothing gives the field a value on one way to the read, in the words "is read before it is
+    # assigned".
+    of_one_value = (:taken_back_in_round!, :taken_back!, :through_b!, :taken_back_first!, :through_b_first!, :through_b_again!, :through_b_unread!,
+        :through_b_unnoted!)
+    passed(update; hints=(;)) = compile_state_transition(update in of_one_value ? S.passes_noted : S.passes_seeds, update,
+        (; sum_a=0.0, sum_b=0.0, sum_c=0.0, x=2.0, n=3, out=0.0); outputs=(:out,), hints)
+    seen_hints = (; a_seen=0.0, b_seen=0.0, c_seen=0.0)
+    c_hints = (; c_pair=(; low=0.0, high=0.0))
+    three_hints = (; pair_hints..., c_hints...)
+    @testset "a field left out twice is not read: $update, $(keys(hints))" for (update, field, hints) in (
+            (:taken_back_in_round!, "a_seen", (;)), (:taken_back_in_round!, "a_seen", seen_hints),
+            (:taken_back!, "a_seen", (;)), (:taken_back!, "a_seen", seen_hints),
+            (:through_b!, "c_seen", (;)), (:through_b!, "c_seen", seen_hints),
+            (:pair_taken_back_in_round!, "a_pair", (;)), (:pair_taken_back_in_round!, "a_pair", three_hints),
+            (:pair_taken_back!, "a_pair", (;)), (:pair_taken_back!, "a_pair", three_hints),
+            (:pair_through_b!, "c_pair", (;)), (:pair_through_b!, "c_pair", three_hints),
+            (:pair_carried_on!, "c_pair", (;)), (:pair_carried_on!, "c_pair", three_hints),
+            (:pair_carried_into_one!, "c_pair", c_hints), (:low_between_high!, "c_pair", (;)),
+            (:low_between_high!, "c_pair", three_hints),
+            (:one_field_again!, "b_pair", three_hints))
+        @test_throws "a copy leaves out the field `$field`, which is read or returned after it" passed(update; hints)
+    end
+    # The words name the state that the last copy reads.
+    @test_throws "there `saved_seen` or `a_seen` has none" passed(:taken_back!)
+    @test_throws "there `b_seen` or `c_seen` has none" passed(:through_b!)
+    # With `hints` for a named tuple the build has it as one value. `pair_taken_back_first!`, which the words advise, is
+    # refused with them by the resolver, since only the copy in the arm gives `a_pair` a value whole. So they are to go.
+    @test_throws "Leave out the `hints` for a named tuple that an update makes with `(; ...)`: the update says which fields " *
+        "it has" passed(:pair_taken_back!; hints=three_hints)
+    @test_throws r"above the first copy between the two states$" passed(:pair_taken_back!)
+    @test_throws r"above the first copy between the two states$" passed(:taken_back!; hints=seen_hints)
+    @testset "a field left out twice and not read as it was: $update, $(keys(hints))" for (update, expected, hints) in (
+            (:taken_back_first!, 3.0, (;)), (:taken_back_first!, 3.0, seen_hints),
+            (:through_b_first!, 20.0, (;)), (:through_b_first!, 20.0, seen_hints),
+            (:through_b_again!, 10.0, (;)), (:through_b_again!, 10.0, seen_hints),
+            (:through_b_unread!, 20.0, (;)), (:through_b_unnoted!, 2.0, (;)),
+            (:pair_taken_back_first!, 6.0, (;)), (:low_between!, 1.0, (;)), (:low_between!, 1.0, three_hints),
+            (:low_between_into_one!, 1.0, c_hints), (:low_between_into_one!, 1.0, three_hints),
+            (:pair_through_b_first!, 40.0, (;)), (:pair_through_b_first!, 40.0, three_hints),
+            (:both_fields_again!, 8.0, three_hints), (:pair_again!, 60.0, (;)), (:pair_again!, 60.0, three_hints))
+        given = Any[0.0, 0.0, 0.0, 2.0, 3, 0.0]
+        step = passed(update; hints)
+        @test only(run!(step, given...)) == expected
+        @test only(run!(prepare_julia(step), given...)) == expected
+    end
+    nested(update; hints=(;)) = compile_state_transition(S.holds_nested_pairs, update,
+        (; sum_a=0.0, sum_b=0.0, x=2.0, out=0.0); outputs=(:out,), hints)
+    nested_hints = (; a_pair=(; low=0.0, inner=(; high=0.0)), b_pair=(; low=0.0, inner=(; high=0.0)))
+    @testset "a named tuple inside the one that a copy leaves out: $(keys(hints))" for hints in ((;), nested_hints)
+        step = nested(:nested_again!; hints)
+        @test only(run!(step, 0.0, 0.0, 2.0, 0.0)) == 80.0
+        @test only(run!(prepare_julia(step), 0.0, 0.0, 2.0, 0.0)) == 80.0
+    end
+    @test_throws "a copy leaves out the field `b_pair`, which is read or returned after it" nested(:nested_in_part!;
+        hints=nested_hints)
+    # The state that has the named tuple stands inside another held state. By reading its source, 0.1.96 built these texts
+    # only with `hints` for `a_inner_pair` and `b_inner_pair`.
+    seeded_deep(update; hints=(;)) = compile_state_transition(S.holds_seeds_deep, update,
+        (; sum_a=0.0, sum_b=0.0, x=2.0, out=0.0); outputs=(:out,), hints)
+    deep_hints = (; a_inner_pair=(; low=0.0, high=0.0), b_inner_pair=(; low=0.0, high=0.0))
+    @testset "a named tuple that a state inside a held state has made: $update, $(keys(hints))" for (update, expected) in (
+            (:read_deep!, 4.0), (:written_deep!, 9.0), (:copied_deep!, 4.0), (:renamed_deep!, 4.0), (:told_deep!, 20.0)),
+            hints in ((;), deep_hints)
+        given = Any[0.0, 0.0, 2.0, 0.0]
+        step = seeded_deep(update; hints)
+        @test only(run!(step, given...)) == expected
+        @test only(run!(prepare_julia(step), given...)) == expected
+    end
+    @testset "a copy leaves out the named tuple of a state inside: $(keys(hints))" for hints in ((;), deep_hints)
+        @test_throws "a copy leaves out the field `b_inner_pair`, which is read or returned after it" seeded_deep(
+            :from_seeded_deep!; hints)
+    end
     # Between two named tuples of which neither is a state, a copy takes the same fields: with fewer, a field of the
     # target would keep its value without a word, and with more, a field of the source would be left out. None of
     # these tests was run where it was written. By reading its source, 0.1.96 builds each of the texts that are refused
@@ -10264,13 +11247,17 @@ end))
     # A name that a method with `!` assigns is the state's, and takes another named tuple with the same fields only.
     # By reading its source, 0.1.96 builds each of the three texts and writes the fields that both have.
     renamed(update) = owned(S.renames_tuple, update, (; x=3.0, out=0.0), (:out,))
-    @testset "a name that holds a named tuple takes the same fields: $update" for (update, line, name, given, held) in (
-            (:fewer_again!, "kept = ...", "kept", "(:a,)", "(:a, :b)"), (:more_again!, "slim = ...", "slim", "(:a, :b)", "(:a,)"),
-            (:from_name!, "wide = other", "wide", "(:a,)", "(:a, :b)"))
-        @test_throws "`$line` in `$update` gives `$name` a named tuple with the fields $given, and `$name` holds a " *
-            "named tuple with the fields $held. Other methods of the state may read `$name` with those fields, so " *
-            "it takes a named tuple with the same fields only. Give the new named tuple a name of its own" renamed(update)
+    # Where the line itself has the named tuple, the words say which field it lacks or has too much.
+    @testset "a name that holds a named tuple takes the same fields: $update" for (update, name, given, held, apart) in (
+            (:fewer_again!, "kept", "(:a,)", "(:a, :b)", "`b` would stay as it is"),
+            (:more_again!, "slim", "(:a, :b)", "(:a,)", "`b` would be left out"))
+        @test_throws "`$name = ...` in `$update` gives a named tuple with the fields $given to `$name`, which holds a named " *
+            "tuple with the fields $held. The value would be written in part: $apart. Give `$name` the fields that it has " *
+            "and no others, or assign the fields that change, as in `$name.field = value`" renamed(update)
     end
+    @test_throws "`wide = other` in `from_name!` gives `wide` a named tuple with the fields (:a,), and `wide` holds a named " *
+        "tuple with the fields (:a, :b). Other methods of the state may read `wide` with those fields, so it takes a named " *
+        "tuple with the same fields only. Give the new named tuple a name of its own" renamed(:from_name!)
     @testset "a name of its own for the new named tuple, and the same fields again: $update" for update in
             (:new_name!, :same_again!)
         s = renamed(update)
@@ -10592,6 +11579,110 @@ end))
             "of its own" own_factor(update; F=cholesky(Symmetric(spd)))
         @test_throws "`r = ...` in `$name` gives another value to `r`, an argument " own_factor(update)
     end
+    # A write to a field of a factor is one to the factor that the update was told or that a default names, also where no
+    # line has read the field before, and whatever `hints` name. The values are those of plain Julia where the line has
+    # `.=`. In `kept!` and `kept_left_out!` a held state gives the field a new value by another name, with a line that Julia
+    # does not take, and `r` is the value at the call, as for a named tuple.
+    once = sum(diag(cholesky(Symmetric(spd)).factors))
+    writes_field(update; kw...) = compile_state_transition(S.writes_factor, update, (; A=spd, out=0.0); outputs=(:out,),
+        hints=(; kw...))
+    @testset "a field of a factor that no line has read is written: $update, with `hints` for $(keys(kw))" for
+            (update, expected) in ((:left_out!, 2 * once), (:told!, 2 * once), (:handed_on!, 2 * once), (:free!, 2 * once),
+                (:replaced_left_out!, 2 * sum(diag(spd))), (:replaced_told!, 2 * sum(diag(spd))),
+                (:replaced_free!, 2 * sum(diag(spd))),
+                (:kept!, once), (:kept_left_out!, once), (:renewed!, logdet(Symmetric(2 * spd)) + once),
+                (:apart_renewed!, logdet(Symmetric(2 * spd)) + 2 * sum(diag(spd))),
+                (:apart_left_out_renewed!, logdet(Symmetric(2 * spd)) + 2 * sum(diag(spd))),
+                (:moved_on_after!, 2 * sum(diag(spd)) + logdet(Symmetric(2 * spd))),
+                (:followed_after!, 2 * sum(diag(spd)) + logdet(Symmetric(3 * spd))),
+                (:defaulted_after!, logdet(Symmetric(2 * spd)) + 2 * sum(diag(spd))),
+                (:both_after!, logdet(Symmetric(2 * spd)) + 2 * sum(diag(spd))),
+                (:of_state!, logdet(Symmetric(2 * spd)) + 2 * sum(diag(spd))),
+                (:read_and_moved_on!, logdet(Symmetric(spd)) + logdet(Symmetric(2 * spd))),
+                (:moved_on_and_read!, once + logdet(Symmetric(2 * spd))),
+                (:plain_apart!, 3 * once)),
+            kw in ((;), (; F_factors=zeros(2, 2)), (; F=cholesky(Symmetric(spd))))
+        s = writes_field(update; kw...)
+        @test only(values(run!(s))) ≈ expected
+        @test only(values(transition!(prepare_julia(s)))) ≈ expected
+    end
+    # With the new factor under the name `r` itself, `F` would be the new one after the call: 5.17 for the trace of its
+    # matrix, where Julia has 14.0. By reading its source, 0.1.96 has 3.66, as if no line had written the field.
+    renewed(update) = "`r = ...` in `$update` gives another value to `r`, an argument of which the update " *
+        "writes a field. `r` stands for the caller's value in the whole update, so the caller would have the new one too. " *
+        "Give the new value a name of its own"
+    @testset "an update writes a field of a factor and gives its name another one: $update, with `hints` for $(keys(kw))" for
+            (update, at) in ((:written_renewed!, "renew_written!"), (:before_renewed!, "renew_before!"),
+                (:left_out_renewed!, "renew_written_left_out!"), (:handed_renewed!, "renew_handed!")),
+            kw in ((;), (; F_factors=zeros(2, 2)), (; F=cholesky(Symmetric(spd))))
+        @test_throws renewed(at) writes_field(update; kw...)
+    end
+    # The other factor goes to `F`, for which `r` stands. In Julia `r.factors` is still the matrix that was written, with
+    # 14.0 for its trace, where the new factor has 5.17. By reading its source, 0.1.96 has 14.0: `r` was a copy there.
+    # `moved_on_after!` above is the form that the words advise.
+    moved_on(update, r="r") = "`$update` writes a field of its argument `$r` and gives `F` another value. `$r` stands for " *
+        "`F` in the whole update, so it would be the new one too, and what was written would be lost. Give `F` its new " *
+        "value after the call of `$update`"
+    @testset "an update writes a field of a factor and gives the state another one: $update, with `hints` for $(keys(kw))" for
+            (update, at) in ((:moved_on!, "moves_on!"), (:moved_on_left_out!, "moves_on_left_out!"),
+                (:moved_on_first!, "moves_on_first!"), (:moved_on_below!, "moves_on_below!"),
+                (:moved_on_with_two!, "moves_on_with_two!"), (:moved_on_by_state!, "moves_on_by_state!"),
+                (:moved_on_in_arm!, "moves_on_in_arm!"), (:defaulted!, "writes_by_default!"),
+                (:defaulted_before!, "writes_before_default!"), (:defaulted_given!, "writes_after_default!")),
+            kw in ((;), (; F_factors=zeros(2, 2)), (; F=cholesky(Symmetric(spd))))
+        @test_throws moved_on(at) writes_field(update; kw...)
+    end
+    # Where the update leaves `r` out too, both arguments stand for `F`, and the words name the first one.
+    @testset "the default of the argument names another one: $update, with `hints` for $(keys(kw))" for
+            (update, at, argument) in ((:second_named!, "writes_second_name!", "q"),
+                (:second_defaulted!, "writes_second_default!", "r"), (:both_given!, "writes_both_after!", "q"),
+                (:of_state_renewed!, "renews_field_of_state!", "q")),
+            kw in ((;), (; F_factors=zeros(2, 2)), (; F=cholesky(Symmetric(spd))))
+        @test_throws moved_on(at, argument) writes_field(update; kw...)
+    end
+    # `A` changes, from which `F` follows, so `F` is another factor and `r` is not. With the write before that, the trace of
+    # `r.factors` is 14.0 in Julia, and that of the new `F.factors` is 6.34. With the write after it, the write would land in
+    # the new `F`. `followed_after!` above is the form that the words advise.
+    @testset "an update writes a field of a factor and changes what it follows from: $update, with `hints` for $(keys(kw))" for
+            (update, at) in ((:followed!, "follows!"), (:followed_first!, "follows_first!")),
+            kw in ((;), (; F_factors=zeros(2, 2)), (; F=cholesky(Symmetric(spd))))
+        @test_throws "`$at` writes a field of its argument `r` and changes `A`, from which `F` follows. `r` stands for `F` " *
+            "in the whole update, so it would follow `A` too, and what was written would be lost. Change `A` after the " *
+            "call of `$at`" writes_field(update; kw...)
+    end
+    @testset "the same for a factor that a function makes" begin
+        writes_made(update; kw...) = compile_state_transition(S.writes_made_factor, update, (; A=spd, out=0.0);
+            outputs=(:out,), kw...)
+        known_factor = (; hints=(; F=cholesky(Symmetric(spd))))
+        @test_throws renewed("renew_written!") writes_made(:written_renewed!)
+        @test_throws renewed("renew_written!") writes_made(:written_renewed!; known_factor...)
+        @test_throws moved_on("moves_on!") writes_made(:moved_on!)
+        @test_throws moved_on("moves_on!") writes_made(:moved_on!; known_factor...)
+        s = writes_made(:apart_renewed!; known_factor...)
+        @test only(values(run!(s))) ≈ logdet(Symmetric(2 * spd)) + 2 * sum(diag(spd))
+        @test only(values(transition!(prepare_julia(s)))) ≈ logdet(Symmetric(2 * spd)) + 2 * sum(diag(spd))
+    end
+    # An input that is a factor is read and written by its fields, and is not given back after that. A number and a range
+    # have no field that a text writes, as in Julia.
+    factor_given(update; outputs=(:out,)) = compile_state_transition(S.takes_factor, update,
+        (; F=cholesky(Symmetric(spd)), z=1.0 + 2.0im, r=1.0:4.0, out=0.0); outputs)
+    @testset "a field of an input that is a factor: $update" for (update, expected) in ((:traced!, once), (:rescaled!, 2 * once))
+        s = factor_given(update)
+        @test only(values(run!(s))) ≈ expected
+        @test only(values(transition!(prepare_julia(s)))) ≈ expected
+    end
+    @test_throws "only a named tuple is made of its fields again" factor_given(:rescaled!; outputs=(:out, :F))
+    @test_throws "no reactive fields declared for F (accessed .factorz)" factor_given(:misspelled!)
+    @test_throws "no reactive fields declared for z (accessed .re)" factor_given(:part_of_number!)
+    @test_throws "no reactive fields declared for r (accessed .start)" factor_given(:part_of_range!)
+    @testset "a method without `!` writes a field of a factor: $update, with `hints` for $(keys(kw))" for
+            (update, said) in ((:plain_told!, "the method `rescaled` writes `F_factors`, which this call gives it as `r`. "),
+                (:plain_after!, "the method `rescaled_after` writes `F_factors`, which this call gives it as `r`. "),
+                (:plain_left_out!, "the method `rescaled_left_out` writes `F`, which its argument `r` names by default. "),
+                (:plain_own!, "the method `rescaled_own` writes `F_factors`. ")),
+            kw in ((;), (; F_factors=zeros(2, 2)), (; F=cholesky(Symmetric(spd))))
+        @test_throws said * "A method without `!` assigns names of its own" writes_field(update; kw...)
+    end
     # Built: the write comes after the name has a value of the method's own, or the method gives its value another name, or
     # what the call gives is an array. `out` is what the method returns and 2.0, which `made.mu` and `list[1]` still are.
     @testset "a method without `!` writes what is its own: $update" for (update, kw, expected) in (
@@ -10701,7 +11792,11 @@ end))
     end
     # `r` is `q`, and `q.mu` is 4.0 after the line. `made` keeps its 2.0, since the call made the copy.
     @testset "`copy!` onto an argument whose default names another argument" begin
-        @test_throws "`onto_both!` copies another value onto its argument `r`" copying(:opaque_both_names!)
+        # No line reads the name `r` after the copy, and the build does not know that `q.mu` reads a field of it.
+        @test_throws "`onto_both!` writes into `r`, an argument of which the build does not know what it holds in this call, " *
+            "in `copy!(r, other)`, and nothing else in it reads `r` after that" copying(:opaque_both_names!)
+        @test_throws "If it is a named tuple, the write is one to its fields. Give the value a name that no input has, as " *
+            "in `drawn = f(x)`, also where a method returns it, and give its example by that name" copying(:opaque_both_names!)
         s = copying(:opaque_both_names!; known...)
         @test values(run!(s)) == (6.0,)
         @test values(transition!(prepare_julia(s))) == (6.0,)
@@ -10755,12 +11850,13 @@ end))
     # `moments_of(2.0).mu` is 4.0, and `spare.mu` is 6.0.
     giving(update; kw...) = compile_state_transition(S.gives_anew, update,
         (; stats=(; mu=4.0, n=2.0), v=[1.0, 2.0], x=1.0, out=0.0); outputs=(:out,),
-        bindings=(; opaque=u -> (; mu=2 * u, n=u), counted=u -> 3 * u), kw...)
+        bindings=(; opaque=u -> (; mu=2 * u, n=u), counted=u -> 3 * u), constants=(; table=(; on=false)), kw...)
     not_known = ", which was told `made`. That is a named tuple with the fields (:mu, :n), and the build did not know them " *
         "where the update was called"
     @testset "another value for an argument that was told a named tuple of unknown fields: $update" for
             (update, name, argument, expected) in ((:told!, "moved!", :r, 8.0), (:left_out!, "moved_default!", :r, 8.0),
                 (:passed!, "moved!", :r, 12.0), (:told_if!, "moved_if!", :r, 8.0),
+                (:skipped_by_text!, "skips_by_text!", :r, 4.0),
                 (:opaque_told!, "replaces!", :r, 12.0), (:adopted!, "adopts!", :a, 12.0))
         @test_throws "`$name` gives another value to its argument `$argument`$not_known, so `$argument` would be a copy, " *
             "and the caller's value would stay as it is. Say which fields `made` has with `hints`, as in " *
@@ -10901,22 +11997,22 @@ end))
         @test values(transition!(prepare_julia(s))) == (expected,)
     end
     # Where no line says the fields, the value cannot be made whole again from them. `hints` says them.
-    bindings = (; opaque=u -> (; mu=2 * u, n=u, var=u * u))
+    of_opaque = (; bindings=(; opaque=u -> (; mu=2 * u, n=u, var=u * u)))
     told_fields = (; made=(; mu=0.0, n=0.0, var=0.0))
     @testset "a value of unknown fields is not made whole by the example of an input: $update" for update in
             (:writes_opaque!, :told_opaque!)
         @test_throws "the method writes a field of `made`, and `made` is read whole after that or returned. The build " *
             "does not know which fields `made` has: no line of the text says them, and the example of the input " *
             "`result` is that of another value with the same name. Say which fields `made` has with `hints`, as in " *
-            "`hints=(; made=(; field=0.0))`" shared(update; bindings)
-        s = shared(update; bindings, hints=told_fields)
+            "`hints=(; made=(; field=0.0))`" shared(update; of_opaque...)
+        s = shared(update; of_opaque..., hints=told_fields)
         @test values(run!(s)) == (12.0,)
         @test values(transition!(prepare_julia(s))) == (12.0,)
     end
     @testset "nor is it spread by that example" begin
         @test_throws "`made` is not a named tuple whose fields are known here. Say which fields `made` has with `hints`, " *
-            "as in `hints=(; made=(; field=0.0))`" shared(:spreads_opaque!; bindings)
-        s = shared(:spreads_opaque!; bindings, hints=told_fields)
+            "as in `hints=(; made=(; field=0.0))`" shared(:spreads_opaque!; of_opaque...)
+        s = shared(:spreads_opaque!; of_opaque..., hints=told_fields)
         @test values(run!(s)) == (19.0,)
         @test values(transition!(prepare_julia(s))) == (19.0,)
     end
@@ -10924,14 +12020,14 @@ end))
     # without `!` or a free update has to itself while the state assigns the name too.
     @testset "`hints` say the fields of a routine's own value: $update" for (update, expected) in (
             (:fills_in_method!, 12.0), (:fills_in_free!, 12.0), (:spreads_in_free!, 19.0))
-        s = shared(update; bindings, hints=told_fields)
+        s = shared(update; of_opaque..., hints=told_fields)
         @test values(run!(s)) == (expected,)
         @test values(transition!(prepare_julia(s))) == (expected,)
     end
     # No hint can go under the name of an input, so the words advise another name first.
     @test_throws "`result` is not a named tuple whose fields are known here. Give the value a name that no input has, as in " *
         "`drawn = f(x)`, also where a method returns it, and give its example by that name, `hints=(; drawn=...)`" shared(
-            :spreads_named!; bindings)
+            :spreads_named!; of_opaque...)
     # A condition that the build decides is not decided by that example either. By reading its source, 0.1.96 takes the arm
     # that is right for the input: `out` was -1.0 in the first of these. With `hints` it is the value's own 5.0.
     decided(update, result; x=3.0, kw...) = compile_state_transition(S.decides_by_name, update, (; result, x, out=0.0);
@@ -10953,7 +12049,7 @@ end))
                 12.0, "for a size of `made.extra`", fields_of_made),
             (:of_whole_size!, [1.0], [1.0, 2.0, 3.0], u -> 2 .* u, zeros(3), 12.0, "for a size of `made`",
                 "Give an example of `made` with `hints`, as in `hints=(; made=zeros(3))`"),
-            (:of_whole!, nothing, 3.0, u -> 2 * u, 0.0, 12.0, "whether `made` is `nothing`",
+            (:of_whole!, nothing, 3.0, u -> [u, 2 * u], zeros(2), 18.0, "whether `made` is `nothing`",
                 "Give an example of `made` with `hints`, as in `hints=(; made=0.0)`"),
             (:of_type!, 2.0, 3.0, u -> [u, 2 * u], zeros(2), 9.0, "whether `made` is of the type `AbstractArray`",
                 "Give an example of `made` with `hints`, as in `hints=(; made=0.0)`"))
@@ -11004,9 +12100,9 @@ end))
     end
     # A read of the fields alone needs no other field.
     @testset "the fields of such a value are read after a write of one" begin
-        s = shared(:parts_of_opaque!; bindings, hints=told_fields)
+        s = shared(:parts_of_opaque!; of_opaque..., hints=told_fields)
         @test values(run!(s)) == (3.0,)
-        @test values(run!(shared(:parts_of_opaque!; bindings))) == (3.0,)
+        @test values(run!(shared(:parts_of_opaque!; of_opaque...))) == (3.0,)
     end
     # With `hints` the update of the state writes the caller's value. The free update is then refused in the words that
     # it has for a named tuple, which advise the same.
@@ -11184,6 +12280,51 @@ end))
         @test out_after(:see_and_clear!) == 2.0
         @test out_after(:see_and_clear!, :see_and_clear!) == 0.0
     end
+    # The same where only the methods of the build give the name and read it. `in_turn` gives `out` after the methods `called`
+    # have run on one state, one after the other. The values are those of plain Julia. By reading its source, 0.1.96 let the
+    # name stand for a named tuple of its own from `clear!` on, and a method built before it read the value of `first!`.
+    known_kept = (; hints=(; kept=(; mu=0.0, n=0.0)))
+    keeps(entries; bindings=(;), kw...) = ReactiveKernelMethods.kernel_method(ReactiveKernelMethods.MethodSource(;
+        inputs=(; x=1.0, out=5.0), kw...), S.keeps_moments, entries; bindings)
+    function in_turn(built, called...)
+        graph = first(built).graph
+        kept_state = MethodState(graph, Any[nothing for _ in graph.quantities], falses(length(graph.quantities)))
+        assign!(kept_state, (:x, :out), (1.0, 5.0))
+        foreach(name -> run!(kept_state, built[name]), called)
+        read!(kept_state, :out)
+    end
+    of_opaque_kept = (; known_kept..., bindings=(; opaque=u -> (; mu=u + 1.0, n=u)))
+    @testset "methods of one build share a name that no equation has: $gives, $clears, $kw" for (gives, kw) in
+            ((:first!, (;)), (:first!, known_kept), (:drawn!, of_opaque_kept)), clears in (:clear!, :clear_named!, :clear_if!)
+        # The order in which the methods are built says nothing of the order in which they run.
+        for entries in ((gives, clears, :see!), (gives, :see!, clears), (:see!, gives, clears))
+            built = keeps(entries; kw...)
+            @test in_turn(built, gives, :see!) == 2.0
+            @test in_turn(built, gives, clears, :see!) == 0.0
+            @test in_turn(built, gives, clears, gives, :see!) == 2.0
+        end
+        built = keeps((gives, :see_and_clear!); kw...)
+        @test in_turn(built, gives, :see_and_clear!) == 2.0
+        @test in_turn(built, gives, :see_and_clear!, :see_and_clear!) == 0.0
+    end
+    # A name that has a named tuple from its first line on is built as before.
+    @testset "a name that only takes named tuples: $entries" for entries in
+            ((:clear!, :see!), (:clear_named!, :see!), (:clear!, :clear_named!, :see!))
+        @test in_turn(keeps(entries), first(entries), :see!) == 0.0
+    end
+    @testset "a name that an earlier method of the build has as another value" begin
+        @test_throws part("kept", "fewer!", "(:mu,)", stays) keeps((:first!, :see!, :fewer!))
+        @test_throws part("kept", "fewer!", "(:mu,)", stays) keeps((:first!, :fewer!); known_kept...)
+        @test_throws "`kept = ...` in `clear!` gives a named tuple with the fields (:mu, :n) to `kept`, which holds no named " *
+            "tuple. Another method of this build gives or reads `kept` as one value, so `kept` cannot come to stand for one. " *
+            "Give the named tuple a name of its own" keeps((:number!, :clear!))
+        # A name that has a named tuple from its first line on takes no result of a function. In the other order it is built.
+        @test_throws "`kept = moments_of(x)` in `first!` gives one value to `kept`, which holds a named tuple with the " *
+            "fields (:mu, :n)" keeps((:clear!, :first!, :see!))
+        # The build cannot ask a function of `bindings`. With the `hints` that the words ask for the methods are built above.
+        @test_throws "Say which fields `kept` has with `hints`, as in `hints=(; kept=(; field=0.0))`" keeps((:drawn!, :clear!);
+            of_opaque_kept.bindings)
+    end
     # The line gives `kept` to a held state, which reads it by a name of its own.
     @testset "a name that is given to a held state" begin
         s = following(:clear_kept!; state=S.gives_mean)
@@ -11240,8 +12381,8 @@ end))
     end
     # A tuple with a named tuple inside is no value that the build writes into the one place. By reading its source, 0.1.96
     # gave the mean of before the call, 2.0, where Julia gives 5.0.
-    with_pair(update) = compile_state_transition(S.follows_pair, update,
-        (; x=1.0, left=(; mu=0.0, n=1.0), right=(; mu=0.0, n=1.0), out=0.0); outputs=(:out,))
+    with_pair(update; kw...) = compile_state_transition(S.follows_pair, update,
+        (; x=1.0, left=(; mu=0.0, n=1.0), right=(; mu=0.0, n=1.0), out=0.0); outputs=(:out,), kw...)
     @test_throws "`pair = p` in `take!` gives `pair` a tuple with a named tuple inside. An equation of the state makes or " *
         "reads `pair`, or a state that it holds reads it, so `pair` cannot come to stand for one. Give the tuple a name of " *
         "its own" with_pair(:from_call!)
@@ -11251,7 +12392,8 @@ end))
         "way the run goes: which of the two a name stands for is decided when the method is built. Give the new value a " *
         "name of its own" with_pair(:under_if!)
     @testset "the tuple has a name of its own" begin
-        s = with_pair(:own_name!)
+        # Two functions of the state give `pair` and `b` with a tuple between them, and `hints` say their shapes.
+        s = with_pair(:own_name!; hints=(; pair=((; mu=0.0, n=0.0), (; mu=0.0, n=0.0)), b=0.0))
         @test values(run!(s)) == (7.0,)
         @test values(transition!(prepare_julia(s))) == (7.0,)
     end
@@ -11361,8 +12503,9 @@ end))
         end
         @testset "$update" for (update, go) in ((:by_place!, walk), (:by_sum!, walk), (:by_whole!, walk),
                 (:by_rounds!, three_rounds))
-            @test two_calls(S.walks_by_place, update, (; node=(; next=1, mu=0.0), out=0.0), (:node, :out)) ==
-                two_plain_calls(go, (; next=1, mu=0.0), 0.0)
+            # The build knows no shape for a number that a function makes of a named tuple.
+            @test two_calls(S.walks_by_place, update, (; node=(; next=1, mu=0.0), out=0.0), (:node, :out);
+                hints=(; whole=1)) == two_plain_calls(go, (; next=1, mu=0.0), 0.0)
         end
         @test two_calls(S.walks_by_field, :by_field!, (; next=2, mu=0.0, out=0.0), (:next, :mu, :out)) ==
             ((1, 7.0, 7.0), (2, 5.0, 5.0))
@@ -12717,7 +13860,12 @@ end))
         @test_throws "`bucket` holds a record with fields fixed when the method is built, and takes one here that fixes others; " *
             "give that record another name" fixes(:table_other_fields!)
         @test_throws "a record with 3, fixed when the method is built, cannot take a value of the run in the same field: " *
-            "what a field is when the method is built does not change while it runs" fixes(:whole_table_anew!)
+            "what a field is when the method is built does not change while it runs" fixes(:whole_table_alike!)
+        # With other fields the line is refused for those, and the words advise no field that is fixed.
+        @test_throws "`t.bucket = ...` in `retable!` gives `t.bucket` a named tuple with the fields (:rounds,), and " *
+            "`t.bucket` holds a named tuple with the fields (:loading, :weight, :structured, :baseline, :rounds). Other " *
+            "methods of the state may read `t.bucket` with those fields, so it takes a named tuple with the same fields " *
+            "only. Give the new named tuple a name of its own" fixes(:whole_table_anew!)
         @test_throws "a record with nothing, fixed when the method is built, cannot take a value of the run in the same field: " *
             "what a field is when the method is built does not change while it runs" fixes(:copy_to_nothing!)
         # The state handed whole to a free update: a name that an equation of the state fixed, and a field
@@ -13808,18 +14956,6 @@ end
 # Up to 0.1.96 a state had no field for a name that its text assigns by `(; a, b) = pair`, in a tuple inside a tuple or
 # as the variable `(; a, b)` of a loop. In the text of a state that another one holds, such a line then wrote the value
 # that the holder has under that name, without a word. A free update did not own the names of a tuple inside a tuple.
-# Two calls, the second from the results of the first, on the interpreter and as compiled Julia.
-function two_calls(state, update, inputs, outputs)
-    s = compile_state_transition(state, update, inputs; outputs)
-    named(x) = NamedTuple{outputs}(Tuple(values(x)))
-    one = named(run!(s))
-    two = named(run!(s; one...))
-    p = prepare_julia(s)
-    first_call = named(transition!(p))
-    @test (first_call, named(transition!(p; first_call...))) == (one, two)
-    (Tuple(one), Tuple(two))
-end
-two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
 @testset "a held state that takes a value apart by names writes its own fields" begin
     S = UpdateSyntax
     fields(state) = getfield(state, :fields)

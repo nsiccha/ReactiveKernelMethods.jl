@@ -74,6 +74,10 @@ struct _SourceLayouts
     # What an update had a copy of where it writes the whole of an argument, and the build did not know whether the value is
     # a named tuple: the quantity, the update, the argument, and how the update writes it (`_check_copied_onto`).
     copied::Vector{Tuple{Symbol,Symbol,Symbol,Symbol}}
+    # The other way round: an argument stood for a quantity of which the build did not know what it holds, and that is right
+    # for a named tuple alone. The quantity => the refusal, if it holds another value with fields (`_check_handed_whole`,
+    # `_check_given_beside`).
+    parted::Vector{Pair{Symbol,String}}
     # Each such copy that an update has of a value of which the build knew nothing where the update was called => the
     # caller's quantity. A line of the update can find the fields after that (`_check_unsure`).
     unsure::Dict{Symbol,Symbol}
@@ -83,7 +87,7 @@ struct _SourceLayouts
 end
 _SourceLayouts() = _SourceLayouts(Dict{Symbol,Any}(), _LayoutRule[], Dict{Symbol,Pair{Symbol,Any}}(),
     Dict{Symbol,Pair{Symbol,Any}}(), Dict{Symbol,Any}(), _LayoutRule[], Any[], Tuple{Symbol,Symbol,Symbol,Symbol}[],
-    Dict{Symbol,Symbol}(), Dict{Symbol,_OwnedCopy}())
+    Pair{Symbol,String}[], Dict{Symbol,Symbol}(), Dict{Symbol,_OwnedCopy}())
 
 struct _SourcePorts
     types::Dict{Symbol,Any}
@@ -335,6 +339,9 @@ function _resolve_layouts!(s)
         filter!(n -> !haskey(layouts.values, n), absent)
     end
     foreach(told -> _check_copied_onto(layouts, told...), layouts.copied)
+    for (slot, said) in layouts.parted
+        _other_fields(typeof(get(layouts.values, slot, nothing))) && throw(ArgumentError(said))
+    end
     isempty(absent) || _refuse_absent(s, layouts.rules, missing, absent)
     # A name that only stands for another value has no quantity by now (`_merge_copies!`), so no line reads it, and
     # nothing asked for its shape.
@@ -346,6 +353,7 @@ function _resolve_layouts!(s)
     empty!(layouts.spares)
     empty!(layouts.told)
     empty!(layouts.copied)
+    empty!(layouts.parted)
     empty!(layouts.unsure)
     empty!(layouts.owned)
     nothing
@@ -1361,7 +1369,8 @@ function _layout_expr(@nospecialize(x), env::Dict{Symbol,Any}, author::Module)
     elseif x.head === :. && last(x.args) isa QuoteNode
         a = _layout_expr(first(x.args),env,author)
         key = last(x.args).value
-        return a isa NamedTuple && key in fieldnames(typeof(a)) ? getfield(a, key) : _unknown_layout
+        # A field of a factor too: a copy of the factor that an update holds has no name that `hints` could give.
+        return a isa Union{NamedTuple,_DenseCholesky} && key in fieldnames(typeof(a)) ? getfield(a, key) : _unknown_layout
     elseif x.head === :tuple && !isempty(x.args) && Meta.isexpr(first(x.args), :parameters)
         length(x.args) == 1 && all(kw -> Meta.isexpr(kw, :kw), first(x.args).args) || return _unknown_layout
         fields = first(x.args).args
