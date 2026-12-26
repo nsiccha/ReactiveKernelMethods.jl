@@ -229,9 +229,11 @@ this file. An entry that breaks something a dependant relies on says
   - By its source, 0.1.96 stops there too, with a `TypeError` or with a shape
     that it does not know. One form it builds, if the state has an `r` with a
     field `b`: `map(function (r) sum(r.b) end, records)` reads the state's.
-  - **What to change:** give `r` its value in a line of its own before, or
-    write the work as a function of the module. The argument of `r -> sum(r.b)`
-    and the variable of a generator are read as in Julia, as before.
+  - **What to change:** in an update, give the value a name that the state
+    does not have, in a line of its own before: `s = (; b=y)`, then
+    `t = sum(s.b)`. A line `r = (; b=y)` writes into the state's `r`. Or write
+    the work as a function of the module. The argument of `r -> sum(r.b)` and
+    the variable of a generator are read as in Julia, as before.
 - **Repaired: a write into `values[family.scale]`, if `constants` fixes
   `family.scale` as the name of a field.** The entry is then the field of
   `values` itself, and the line is refused where the method is built. By its

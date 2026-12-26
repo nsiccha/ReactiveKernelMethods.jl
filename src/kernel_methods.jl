@@ -1083,6 +1083,10 @@ function _kr_own_names(header)
     throw(ArgumentError("write the arguments of the function `$header -> ...` as plain names"))
 end
 _kr_root(x) = Meta.isexpr(x,(:.,:ref,:kr_at)) ? _kr_root(first(x.args)) : x
+_kernel_nested_entry(what) = throw(ArgumentError(
+    "$what stands inside a larger expression; give the entry a name first, as in `entry = rows[i]`"))
+_kernel_inner_entry(what) = throw(ArgumentError(
+    "$what reads the field of an entry inside a function or a generator; read the entries in a loop of a method, as in `entry = rows[i]` there"))
 
 # A field that a right side reads of a name which it gives a value itself, as `r.b` in `let r = (; b=y); sum(r.b) end`, or
 # nothing. An equation has the fields of quantities alone (`_kr_expr`), so this one would be the field of the state's `r`.
@@ -1930,7 +1934,7 @@ end
     throw(ArgumentError(string(isnothing(update) ? "an equation" : "`$(update.name)`", " reads `$field` in `",
         _statement_said(statement), "`, which gives `$name` a value itself", _place_said(line), "\n",
         "The build knows the fields of the state's quantities alone, so this would be the field of a `$name` of the state. ",
-        isnothing(update) ? "Write" : "Give `$name` its value in a line of its own before, or write",
+        isnothing(update) ? "Write" : "Give the value a name that the state does not have, in a line of its own before, or write",
         " the work as a function of the module, and call that.")))
 end
 # The arguments by position of the first call of `f` in `x`.

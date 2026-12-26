@@ -6166,10 +6166,10 @@ end
         end
     end
     # These read the argument of a function, and the state's `r` outside of the function that has one of its own.
-    @testset "not refused for a name of its own: $line" for line in (:(t = sum(map(r -> sum(r.b), ((; b=x), (; b=2 .* x))))),
+    @testset "built with a name of its own: $line" for line in (:(t = sum(map(r -> sum(r.b), ((; b=x), (; b=2 .* x))))),
             :(t = sum(sum(r.b) for r in ((; b=x), (; b=2 .* x)))), :(t = sum(map(v -> (r = 2 .* v; sum(r)), (x, x))) + sum(r.b)),
             :(t = let r = r.b; sum(r) end))
-        @test !occursin("gives `r` a value itself", refused_alone(line; r))
+        @test refused_alone(line; r) == "a method was built"
     end
     @testset "refused with `values`: $name" for name in (:by_name!, :by_fields!)
         @test_throws "`$name` writes into `values" compile_state_transition(handed(name)...; outputs=(:y,), fixed...)
