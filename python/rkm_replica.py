@@ -18,7 +18,7 @@ from rkm_lanes import (COMMAND_BUFFER_ROWS, Commits, LaneExecutables, lane_axes,
 from rkm_nuts_random import momentum_and_tree
 from rkm_replica_memory import TUNING_FIELDS, replica_lane_plan
 from rkm_storage import carry_arrays, carry_from_arrays, file_digest
-from rkm_trace import TraceIndex
+from rkm_trace import TraceIndex, restore_history
 
 
 class ReplicaExchangeBundle(WarmupHMCBundle):
@@ -435,7 +435,7 @@ def run_replica_lanes(bundle, jobs, prepared, initials, keys, *, lanes, segment_
         return record
 
     def restore():
-        nonlocal sampling, count_rounds
+        nonlocal sampling, count_rounds, traces, reports
         store.require_raw()
         host = store.read_arrays(saved["checkpoint"]["block"])
         c = calibration
@@ -464,13 +464,7 @@ def run_replica_lanes(bundle, jobs, prepared, initials, keys, *, lanes, segment_
                     chunk[k] = jnp.asarray(chunk[k])
                 sampling["chunk"] = dict(chunk, start=record["start"])
         count_rounds = int(saved["rounds"])
-        traces.update(saved["traces"])
-        reports.update(saved["reports"])
-        for f, fit_id in enumerate(ids):
-            for reference in traces[fit_id]:
-                indices[f].append(store.read_arrays(reference))
-        for name in timing:
-            timing[name] += saved["timing"][name]
+        traces, reports = restore_history(saved, store, ids, indices, timing)
 
     commit = Commits(on_commit, checkpoint, timing)
 

@@ -19,7 +19,7 @@ from rkm_checks import unchecked
 from rkm_jax import compiler_options
 from rkm_storage import canonical, digest
 from rkm_state import value
-from rkm_trace import TraceIndex
+from rkm_trace import TraceIndex, restore_history
 
 # Summary row of a chain that has not started: running, keeping no draws, without
 # a score or a window end (the columns of `_chain_summary_value` in src/streaming.jl).
@@ -571,13 +571,7 @@ def run_lanes(bundle, jobs, prepared, initials, keys, *, lanes, segment_draws, s
         rounds = int(host["rounds"])
         if rounds != saved["rounds"]:
             raise ValueError("lane checkpoint round differs from its record")
-        traces.update(saved["traces"])
-        reports.update(saved["reports"])
-        for f, fit_id in enumerate(ids):
-            for reference in traces[fit_id]:
-                indices[f].append(store.read_arrays(reference))
-        for name in timing:
-            timing[name] += saved["timing"][name]
+        traces, reports = restore_history(saved, store, ids, indices, timing)
         timing["initialize"] += time.perf_counter() - t0
     # The round compiles ahead of the loop, so its minutes of compilation are
     # reported as such rather than inside the first round's device time.

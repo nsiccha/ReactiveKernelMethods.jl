@@ -21,6 +21,15 @@ this file. An entry that breaks something a dependant relies on says
   For adaptive centring, export with `kind=:warmuphmc` and
   `centering=:adapt`, then use `WarmupHMCBundle`.
 
+### Resuming a fit leaves the supplied checkpoint intact
+
+- The Python lane and replica exchange runners now rebuild their trace
+  indices together with fresh lists of block references and copies of the
+  chain reports. Continuing a run used to change those lists and reports
+  in the caller's in-memory checkpoint. The stored format is unchanged.
+  Exact resume still checks the runner's source hashes. Finish an existing
+  run with the version that started it.
+
 ### The device SVI iteration takes no coupling baseline while the coupling's rate is zero
 
 - A station's linear coupling to the global draw is updated from the gradient
