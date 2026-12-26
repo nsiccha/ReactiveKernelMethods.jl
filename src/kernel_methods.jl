@@ -4456,6 +4456,8 @@ function _kr_block(x, env, line, caller, derived, of=nothing)
             x.head === :(=) && !derived ? _kr_bank_assignment(x.args...,env,plain,
                 (name,value,scope) -> _kr_assign(name,value,scope,line,caller,false,_kr_said(x,of))) : plain()
         end
+        names = _names_of_new_form(last(x.args))
+        isnothing(names) || (code = _kr_call(:_kernel_new_form,Expr(:->,Expr(:tuple),code),env,QuoteNode(names)))
         # `w .= y` with one number on the right is taken as `w = y`, and refused where the build can tell.
         !derived && x.head === :.= && (code = _kr_call(:_kernel_dotted,Expr(:->,Expr(:tuple),code),env,
             QuoteNode(first(x.args)),QuoteNode(_kr_said(x,of))))

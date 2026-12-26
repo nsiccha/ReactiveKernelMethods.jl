@@ -4405,8 +4405,9 @@ a = x + (let n = 2x; n + 1 end)
   `w .= step!() + let x = x; x end` with a `let` of names that the text has,
   and for an array of one entry, `w .= [x]`.
 - **Tested,** and not run yet, for `w .= y`: each form against plain Julia, in
-  the line and by a name, with the way out; the same forms with an array; and
-  the lines with a call.
+  the line and by a name, with the way out; the same forms with an array; the
+  lines with a call; and a `let` of names that the text has in an update that
+  is called, also one of a held state.
 - What stays as it was: the build finds no shape for the value of a `let`.
   Where no other line of an update says it, start the result from a value whose
   shape is known, as in `b = zero(x)` before `b = x + (let k = 2x; k end)`.

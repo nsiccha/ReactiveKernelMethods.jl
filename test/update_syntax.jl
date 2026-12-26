@@ -4413,6 +4413,57 @@ end
         w .= u
     end
 end
+# The build has other names than the text for an argument of an update that is called and for what a held state has. Each
+# line stands in an update of `cell`, which the update of the same name of `dotted_apart` calls: with an argument, one with a
+# default, or on the held state. 0.1.96 built each.
+const APART = (; of_argument=:(let given = given; sort(given .+ s) end), of_choice=:(let given = given; s > 0 ? given : u end),
+    of_function=:(sort(let given = 2given; given end)), of_input=:(let u = u; sort(u) end),
+    of_input_unread=:(let s = s; reverse(u) end), of_local=:(let twice = twice; sort(twice) end))
+@eval @kernel dotted_cell(u, s) = begin
+    $((:($(Symbol(name, :!))(given) = begin
+        twice = 2 .* u
+        u .= $y
+    end) for (name, y) in pairs(APART))...)
+    $((:($(Symbol(name, :_by_name!))(; given=u) = begin
+        twice = 2 .* u
+        between = $y
+        u .= between
+    end) for (name, y) in pairs(APART))...)
+end
+@eval @kernel dotted_apart(u0, s0, w, v) = begin
+    cell = dotted_cell(u0, s0)
+    $((:($(Symbol(name, :!))() = begin
+        $(Symbol(name, :!))(cell, v)
+        w = cell.u .+ 0
+    end) for name in keys(APART))...)
+    $((:($(Symbol(name, :_by_name!))() = begin
+        $(Symbol(name, :_by_name!))(cell)
+        w = cell.u .+ 0
+    end) for name in keys(APART))...)
+end
+for (name, y) in pairs(APART)
+    @eval $(Symbol(:julia_apart_, name))(u, s, given) = (twice = 2 .* u; u .= $y; u)
+end
+@kernel dotted_called(w, v, s) = begin
+    by_place!(given) = begin
+        w .= let given = given; sort(given .* s) end
+    end
+    by_default!(; given=v) = begin
+        w .= let given = given; sort(given .* s) end
+    end
+    placed!() = begin
+        by_place!(v)
+    end
+    defaulted!() = begin
+        by_default!()
+    end
+    in_two!(other) = begin
+        by_place!(other)
+    end
+    handed_on!() = begin
+        in_two!(2 .* v)
+    end
+end
 # A call of a method on the right of `.=`, with a `let` of the names that the text has: 0.1.96 built these too.
 @kernel dotted_steps(w, v, x) = begin
     step!() = begin
@@ -17055,6 +17106,17 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         expected = dotted_in_julia(kind, name, flag)
         both_give((expected,), owned(S.dotted_numbers, Symbol(kind, :_, name, :!), (; dotted..., flag), (:w,)))
         both_give((expected,), owned(S.dotted_numbers, Symbol(kind, :_, name, :_by_name!), (; dotted..., flag), (:w,)))
+    end
+    @testset "a `let` on the right of `.=` in an update that is called, $update" for (update, v) in
+            (:placed! => dotted.v, :defaulted! => dotted.v, :handed_on! => 2 .* dotted.v)
+        both_give((sort(v .* 0.5),), owned(S.dotted_called, update, (; w=old, dotted.v, s=0.5), (:w,)))
+    end
+    @testset "a `let` on the right of `.=` in an update of a held state, $name by_name=$by_name" for name in keys(S.APART),
+            by_name in (false, true)
+        u0 = [2.0, 1.0]
+        expected = getfield(S, Symbol(:julia_apart_, name))(copy(u0), 0.5, by_name ? copy(u0) : dotted.v)
+        state = (; u0, s0=0.5, w=zeroed, dotted.v)
+        both_give((expected,), owned(S.dotted_apart, Symbol(name, by_name ? :_by_name! : :!), state, (:w,)))
     end
     # With a step on the right the line is `w = ...` before the build sees it, so the text is refused where the build could
     # not ask. A `let` of names that the text has is built, as by 0.1.96, and so is each line after its step.

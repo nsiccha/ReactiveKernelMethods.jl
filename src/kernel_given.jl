@@ -1592,7 +1592,7 @@ end
 # What the equation `rule` gives `name`: one `:number` on every path, `:unknown` where a form that is new in 0.1.97 keeps the
 # build from telling, or something `:other`. For `w .= u` the name `u` got its layout from `w`, so the lines that give `u` a
 # value are asked. `seen` are the names on the way.
-function _on_the_right(ctx, rule::_LayoutRule, name::Symbol, seen::Vector{Symbol})
+function _on_the_right(ctx, rule, name::Symbol, seen::Vector{Symbol})
     layouts, infer = ctx.layouts, rule.infer
     all(n -> haskey(layouts.values, n), rule.inputs) || return :other
     if infer isa _MathLayout
@@ -1601,8 +1601,8 @@ function _on_the_right(ctx, rule::_LayoutRule, name::Symbol, seen::Vector{Symbol
         env = _math_values(infer, _operands(rule, layouts.values), true)
         env[_ASKED_FOR_A_NUMBER] = true
         value = _layout_expr(x, env, infer.author)
-        return value isa Number ? :number : value isa AbstractArray ? :other :
-            _has_new_form(n -> _declared(ctx, n) || haskey(ctx.types, n), x) ? :unknown : :other
+        return value isa Number ? :number : value isa AbstractArray || !haskey(infer.held, _NEW_FORM) ? :other :
+            any(at -> at isa Symbol && !(_declared(ctx, at) || haskey(ctx.types, at)), infer.held[_NEW_FORM]) ? :unknown : :other
     end
     !(infer isa _EquationLayout) && length(rule.inputs) == 1 || return :other
     from = only(rule.inputs)
@@ -1610,6 +1610,29 @@ function _on_the_right(ctx, rule::_LayoutRule, name::Symbol, seen::Vector{Symbol
     lines = filter(r -> from in r.outputs && r.infer !== _layout_back, layouts.rules)
     found = Symbol[_on_the_right(ctx, r, from, Symbol[seen; from]) for r in lines]
     isempty(found) || :other in found ? :other : :unknown in found ? :unknown : :number
+end
+# A line of a text whose right side has a form at which every version before 0.1.97 stopped, if none of `names` stands for a
+# quantity where the line is. Each equation that the line adds takes with it what they stand for there: the text has other
+# names than the build for an argument of an update that is called and for what a held state has. `_not_there` is a form that
+# is new whatever the names are.
+const _NEW_FORM = Symbol("#new form")
+const _not_there = Symbol("#not there")
+Base.@nospecializeinfer function _kernel_new_form(build, s, @nospecialize(names::Tuple))
+    layouts = s.source.layouts
+    isnothing(layouts) && return build()
+    before = length(layouts.rules)
+    built = build()
+    stand = Any[haskey(s.arguments, n) ? s.arguments[n] : _kernel_named(s, n) for n in _julia_names(names)]
+    for rule in layouts.rules[before+1:end]
+        rule.infer isa _MathLayout && (rule.infer.held[_NEW_FORM] = stand)
+    end
+    built
+end
+# The names of the right side `x` that this asks for, or `nothing` where it has no such form.
+function _names_of_new_form(x)
+    names = Symbol[]
+    _has_new_form(n -> (push!(names, n); true), x) && push!(names, _not_there)
+    isempty(names) ? nothing : Tuple(unique!(names))
 end
 # Whether `x` has a form at which every version before 0.1.97 stopped: a `do` block, a type in the head of a `let`, or a name
 # that a `let`, a `local` or the definition of a function in it binds and that is neither `known` nor one of `own`, which a
@@ -1619,7 +1642,7 @@ function _has_new_form(known, x, own=Symbol[])
     x.head === :do && return true
     names = _declared_names!(Symbol[], x.head in (:let, :->) ? last(x.args) : x)
     x.head === :let && (_names_type(first(x.args)) && return true; _bound_names!(names, first(x.args)))
-    any(n -> !(known(n) || n in own), names) && return true
+    any(n -> !(n in own || known(n)), names) && return true
     any(((part, bound),) -> _has_new_form(known, part, bound), _parts_with_names(x, own))
 end
 _names_type(t) = Meta.isexpr(t, :(::)) || Meta.isexpr(t, :(=)) && _names_type(first(t.args)) ||
