@@ -231,8 +231,9 @@ class BundleContract(unittest.TestCase):
                 ExportBundle(tmp)
             with self.assertRaisesRegex(ValueError, r"^unknown exported method kind 'warmuphmc'. Please choose"):
                 ExportBundle(tmp, kind="warmuphmc")
+            migration = r"retired.*kind=:warmuphmc.*warmuphmc=\(; centering=:adapt\).*WarmupHMCBundle"
             for settings in ({}, dict(window_length=100, min_completed=3)):
-                with self.assertRaisesRegex(ValueError, "retired.*kind=:warmuphmc.*centering=:adapt.*WarmupHMCBundle"):
+                with self.assertRaisesRegex(ValueError, migration):
                     ExportBundle(tmp, kind="centering", **settings)
 
     def test_dense_rejects_unused_settings(self):

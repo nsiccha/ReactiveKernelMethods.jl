@@ -18,8 +18,8 @@ this file. An entry that breaks something a dependant relies on says
   `variance_cond_target` and `thresholds` from calls to
   `ExportBundle(..., kind="fixed_dense")`. These settings used to have no
   effect and now raise `TypeError`. Dense fits keep every chain.
-  For adaptive centring, export with `kind=:warmuphmc` and
-  `centering=:adapt`, then use `WarmupHMCBundle`.
+  For adaptive centring, call `export_brm_method` with `kind=:warmuphmc`
+  and `warmuphmc=(; centering=:adapt)`, then use `WarmupHMCBundle`.
 
 ### Resuming a fit leaves the supplied checkpoint intact
 

@@ -123,8 +123,8 @@ class ExportBundle(_ExportedModel):
         # Diagnose a retired bundle before its settings so that old calls
         # still explain how to migrate.
         if kind == "centering":
-            raise ValueError("fixed-window centering was retired. Re-export kind=:warmuphmc "
-                             "with centering=:adapt and run a WarmupHMCBundle")
+            raise ValueError("fixed-window centering was retired. Re-export with kind=:warmuphmc "
+                             "and warmuphmc=(; centering=:adapt), then run a WarmupHMCBundle")
         if kind != "fixed_dense":
             raise ValueError(("choose" if kind is None else f"unknown exported method kind {kind!r}. Please choose")
                              + ' kind="fixed_dense" or export kind=:warmuphmc and run a WarmupHMCBundle')
