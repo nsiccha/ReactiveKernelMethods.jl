@@ -5256,6 +5256,149 @@ end
         out = 1.0 + F.info
     end
 end
+# The same factor in updates whose first line writes its field, so that no line of the method has read the field before.
+# Julia takes `r.factors .= v`, which writes the matrix that the caller's factor holds, and no `r.factors = v`.
+@kernel rescales_default!(t; r=t.F) = begin
+    r.factors .= 2 .* r.factors
+end
+@kernel replaces_default!(t; r=t.F) = begin
+    r.factors .= 2 .* t.A
+end
+@kernel writes_factor(A, out) = begin
+    F = cholesky(Symmetric(A))
+    m = rescales(F)
+    rescale_left_out!(; r=F) = begin
+        r.factors .= 2 .* r.factors
+    end
+    rescale_told!(r) = begin
+        r.factors .= 2 .* r.factors
+    end
+    # The same without a read of the field.
+    replace_left_out!(; r=F) = begin
+        r.factors .= 2 .* A
+    end
+    replace_told!(r) = begin
+        r.factors .= 2 .* A
+    end
+    hand_on!(; r=F) = begin
+        rescale_told!(r)
+    end
+    left_out!() = begin
+        rescale_left_out!()
+        out = sum(diag(F.factors))
+    end
+    told!() = begin
+        rescale_told!(F)
+        out = sum(diag(F.factors))
+    end
+    replaced_left_out!() = begin
+        replace_left_out!()
+        out = sum(diag(F.factors))
+    end
+    replaced_told!() = begin
+        replace_told!(F)
+        out = sum(diag(F.factors))
+    end
+    replaced_free!() = begin
+        replaces_default!(__self__)
+        out = sum(diag(F.factors))
+    end
+    handed_on!() = begin
+        hand_on!()
+        out = sum(diag(F.factors))
+    end
+    free!() = begin
+        rescales_default!(__self__)
+        out = sum(diag(F.factors))
+    end
+    # `r` is what the update was told, and the field is written by another name than `r`.
+    keep_told!(r) = begin
+        rescale!(m)
+        out = sum(diag(r.factors))
+    end
+    kept!() = begin
+        keep_told!(F)
+    end
+    keep_left_out!(; r=F) = begin
+        rescale!(m)
+        out = sum(diag(r.factors))
+    end
+    kept_left_out!() = begin
+        keep_left_out!()
+    end
+    # The update has a copy under the name, and gives the name another factor.
+    renew!(; r=F) = begin
+        r = cholesky(Symmetric(2 * A))
+        out = logdet(r)
+    end
+    renewed!() = begin
+        renew!()
+        out += sum(diag(F.factors))
+    end
+    # Methods without `!`.
+    rescaled(r) = begin
+        r.factors = 2 * r.factors
+        return sum(diag(r.factors))
+    end
+    rescaled_left_out(; r=F) = begin
+        r.factors = 2 * r.factors
+        return sum(diag(r.factors))
+    end
+    rescaled_own() = begin
+        F.factors = 2 * F.factors
+        return sum(diag(F.factors))
+    end
+    # Built: the new matrix has a name of its own.
+    rescaled_apart(r) = begin
+        scaled = 2 * r.factors
+        return sum(diag(scaled))
+    end
+    # Refused as `rescaled` is, also where a line has read the field before.
+    rescaled_after(r) = begin
+        low = sum(diag(r.factors))
+        r.factors = 2 * r.factors
+        return low + sum(diag(r.factors))
+    end
+    plain_apart!() = begin
+        out = rescaled_apart(F) + sum(diag(F.factors))
+    end
+    plain_after!() = begin
+        out = rescaled_after(F)
+    end
+    plain_told!() = begin
+        out = rescaled(F)
+    end
+    plain_left_out!() = begin
+        out = rescaled_left_out()
+    end
+    plain_own!() = begin
+        out = rescaled_own()
+    end
+end
+# The factor is an input, and so are a complex number and a range.
+@kernel takes_factor(F, z, r, out) = begin
+    rescale_told!(a) = begin
+        a.factors .= 2 .* a.factors
+    end
+    traced!() = begin
+        out = sum(diag(F.factors))
+    end
+    rescaled!() = begin
+        rescale_told!(F)
+        out = sum(diag(F.factors))
+    end
+    misspelled!() = begin
+        out = sum(diag(F.factorz))
+    end
+    part_of_number!() = begin
+        z.re = 3.0
+        out = z.re
+    end
+    part_of_range!() = begin
+        r.start = 3.0
+        out = r.start
+    end
+end
 # A free update that gives the name of its argument a named tuple with other fields and reads it after.
 @kernel widen_told!(s, r) = begin
     r = (; mu=r.mu + 1.0, n=r.n, extra=1.0)
@@ -10613,6 +10756,45 @@ end))
             "free update has every name that it assigns to itself, so $stays would stay as it is. Give the new value a name " *
             "of its own" own_factor(update; F=cholesky(Symmetric(spd)))
         @test_throws "`r = ...` in `$name` gives another value to `r`, an argument " own_factor(update)
+    end
+    # A write to a field of a factor is one to the factor that the update was told or that a default names, also where no
+    # line has read the field before, and whatever `hints` name. The values are those of plain Julia where the line has
+    # `.=`. In `kept!` and `kept_left_out!` a held state gives the field a new value by another name, with a line that Julia
+    # does not take, and `r` is the value at the call, as for a named tuple.
+    once = sum(diag(cholesky(Symmetric(spd)).factors))
+    writes_field(update; kw...) = compile_state_transition(S.writes_factor, update, (; A=spd, out=0.0); outputs=(:out,),
+        hints=(; kw...))
+    @testset "a field of a factor that no line has read is written: $update, with `hints` for $(keys(kw))" for
+            (update, expected) in ((:left_out!, 2 * once), (:told!, 2 * once), (:handed_on!, 2 * once), (:free!, 2 * once),
+                (:replaced_left_out!, 2 * sum(diag(spd))), (:replaced_told!, 2 * sum(diag(spd))),
+                (:replaced_free!, 2 * sum(diag(spd))),
+                (:kept!, once), (:kept_left_out!, once), (:renewed!, logdet(Symmetric(2 * spd)) + once),
+                (:plain_apart!, 3 * once)),
+            kw in ((;), (; F_factors=zeros(2, 2)), (; F=cholesky(Symmetric(spd))))
+        s = writes_field(update; kw...)
+        @test only(values(run!(s))) ≈ expected
+        @test only(values(transition!(prepare_julia(s)))) ≈ expected
+    end
+    # An input that is a factor is read and written by its fields, and is not given back after that. A number and a range
+    # have no field that a text writes, as in Julia.
+    factor_given(update; outputs=(:out,)) = compile_state_transition(S.takes_factor, update,
+        (; F=cholesky(Symmetric(spd)), z=1.0 + 2.0im, r=1.0:4.0, out=0.0); outputs)
+    @testset "a field of an input that is a factor: $update" for (update, expected) in ((:traced!, once), (:rescaled!, 2 * once))
+        s = factor_given(update)
+        @test only(values(run!(s))) ≈ expected
+        @test only(values(transition!(prepare_julia(s)))) ≈ expected
+    end
+    @test_throws "only a named tuple is made of its fields again" factor_given(:rescaled!; outputs=(:out, :F))
+    @test_throws "no reactive fields declared for F (accessed .factorz)" factor_given(:misspelled!)
+    @test_throws "no reactive fields declared for z (accessed .re)" factor_given(:part_of_number!)
+    @test_throws "no reactive fields declared for r (accessed .start)" factor_given(:part_of_range!)
+    @testset "a method without `!` writes a field of a factor: $update, with `hints` for $(keys(kw))" for
+            (update, said) in ((:plain_told!, "the method `rescaled` writes `F_factors`, which this call gives it as `r`. "),
+                (:plain_after!, "the method `rescaled_after` writes `F_factors`, which this call gives it as `r`. "),
+                (:plain_left_out!, "the method `rescaled_left_out` writes `F`, which its argument `r` names by default. "),
+                (:plain_own!, "the method `rescaled_own` writes `F_factors`. ")),
+            kw in ((;), (; F_factors=zeros(2, 2)), (; F=cholesky(Symmetric(spd))))
+        @test_throws said * "A method without `!` assigns names of its own" writes_field(update; kw...)
     end
     # Built: the write comes after the name has a value of the method's own, or the method gives its value another name, or
     # what the call gives is an array. `out` is what the method returns and 2.0, which `made.mu` and `list[1]` still are.
