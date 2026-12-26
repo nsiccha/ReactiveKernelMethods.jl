@@ -89,10 +89,13 @@ end
         # and three call sites of the target without a cached density). The
         # path with no leapfrog step arrives with `velocity`, `logdensity` and
         # `energy` current, so the program computes these three pure fields
-        # again after the loop, and its notes say so.
+        # again after the loop, and its notes say so. With a cached density
+        # the two exits of the loop differ and every step is the same code,
+        # which the program holds once: the target is called at one place, in
+        # the loop. Without one it is also called before the loop.
         scheduled = getfield(m, :program)
-        @test ReactiveKernelMethods._program_size(scheduled).instructions == (cached ? 27 : 23)
-        @test length(resolved_kernel_sites(scheduled)) == 2
+        @test ReactiveKernelMethods._program_size(scheduled).instructions == (cached ? 21 : 23)
+        @test length(resolved_kernel_sites(scheduled)) == (cached ? 1 : 2)
         @test [(note.rule, note.quantity) for note in program_notes(m)] ==
             (cached ? [] : [(:computed_again, :velocity), (:computed_again, :logdensity), (:computed_again, :energy)])
         @test check_program(m; strict=true) === m

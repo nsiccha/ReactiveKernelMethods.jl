@@ -284,8 +284,9 @@ and a method's name says what the method does:
   alone, and an input that shares the value's name does not say them.
 
 A method is built for the example it is given. Where its text asks
-`isnothing(x)`, `x isa T`, or compares `size(x, d)` or `length(x)`, the build
-decides the branch for that example and builds only the chosen arm.
+`isnothing(x)` or `x === nothing`, `x isa T`, or compares `size(x, d)` or
+`length(x)`, the build decides the branch for that example and builds only
+the chosen arm.
 `program_text` prints each such decision as `holds at entry: ...`, and every
 way of running the method refuses inputs that decide it the other way (a
 `DimensionMismatch` for a size, an `ArgumentError` for a type). Build one
@@ -418,36 +419,44 @@ The REPL displays a `MethodSpec` and a `ResolvedMethod` as the same text. The
 scheduled program of `step` begins
 
 ```text
-scheduled program: 25 instructions
+scheduled program: 19 instructions
   inputs: position, momentum, uniform, step_size, n_steps, inverse_mass, control, logdensity,
       gradient
   outputs: position, logdensity, gradient, accepted, log_acceptance, energy_error
-  call sites: velocity 4, energy 2, momentum 4, position 2, value_and_gradient() 2, gradient 2,
+  call sites: velocity 3, energy 2, momentum 2, position 1, value_and_gradient() 1, gradient 1,
       logdensity 1, energy_error 2, log_acceptance 1, accepted 1
 ```
 
 and its leapfrog loop reads
 
 ```text
-  repeat n_steps times, the first one apart
+  repeat n_steps times
     carried: position, momentum, gradient, #joint10
     merged: position, logdensity, gradient, energy_error
-    first:  # trip 1, when n_steps > 0
+    body:
       update momentum = momentum .+ (step_size / 2) .* gradient
       compute velocity = inverse_mass .* momentum
       update position = position .+ step_size .* velocity
       compute #joint10 = value_and_gradient(position, control)
       compute gradient = #joint10[2]
       update momentum = momentum .+ (step_size / 2) .* gradient
+    finish:  # after the last trip, when n_steps > 0
+      compute velocity = inverse_mass .* momentum
+      compute logdensity = #joint10[1]
+      compute energy = dot(momentum, velocity) / 2 - logdensity
+      update energy_error = energy - z0_energy
+    empty:  # when n_steps == 0
+      update energy_error = energy - z0_energy
 ```
 
 The first line counts the instructions; a branch or a loop counts as one, and
 so does each instruction inside it. `call sites` lists every kernel with the
-number of places that call it: `value_and_gradient() 2` is the target, called
-in the first trip of the loop and in the later trips. A kernel with a name of
-its own is written `name()`, and an equation appears under the quantity it
-computes. A scheduled program that is much larger than its method shows in
-these lines.
+number of places that call it: `value_and_gradient() 1` is the target, called
+at one place, in the body of the loop, which every trip runs. Where the first
+trip runs other code than the later ones, the loop is headed `the first one
+apart` and has both. A kernel with a name of its own is written `name()`, and
+an equation appears under the quantity it computes. A scheduled program that is
+much larger than its method shows in these lines.
 
 A local of an update method is printed under its name in the source of that
 method: `accepted` of `hmc!` above, and `z0_energy` for its `z0.energy`. In
@@ -462,7 +471,7 @@ docstring of `program_text` explains every word of the text.
 
 `check_program` follows every path through the program and runs no kernel. A
 `ProgramCheckError` names the quantity, the place and the instruction of each
-fault, for example `at program[4].first[3]`. The faults are
+fault, for example `at program[4].body[3]`. The faults are
 
 - a value read where it is not current, or has no value on a path;
 - an output that is not current at the end of every path;

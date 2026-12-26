@@ -257,6 +257,31 @@ function spelled_symbols(tree, names)
     found
 end
 
+"""
+    functions_spelling(tree, name) -> Vector{Symbol}
+
+The functions of `tree` whose code spells `name` (`spelled_symbols`), each once
+for a definition. A function inside another counts for the outer one, and a
+place outside every function is given as `:none`.
+"""
+function functions_spelling(tree, name::Symbol)
+    found = Symbol[]
+    called(x) = x isa Symbol ? x : Meta.isexpr(x, (:where, :(::), :call, :curly)) ? called(first(x.args)) :
+        Meta.isexpr(x, :.) ? last(x.args).value : nothing
+    function visit(x)
+        if Meta.isexpr(x, (:function, :(=), :macro)) && Meta.isexpr(_signature(first(x.args)), :call)
+            isempty(spelled_symbols(x, (name,))) || push!(found, called(first(x.args)))
+        elseif x isa Expr
+            foreach(visit, x.args)
+        elseif !isempty(spelled_symbols(x, (name,)))
+            push!(found, :none)
+        end
+    end
+    visit(tree)
+    found
+end
+_signature(x) = Meta.isexpr(x, (:where, :(::))) ? _signature(first(x.args)) : x
+
 "The path of every `include(\"path\")` with a literal path in `tree`."
 function literal_includes(tree)
     found = String[]

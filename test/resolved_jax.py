@@ -159,6 +159,15 @@ def test_peeled(module):
                     tuple(x[i] for x in expected))
 
 
+def test_rounds_alike(module, expected):
+    i32 = jnp.int32
+    entry, counts, total, position = jnp.int16(-1), i32([0, 1, 3]), i32(5), i32(10)
+    batched = jax.vmap(module.transition, in_axes=(None, 0, None, None))
+    assert_tree(jax.jit(batched)(entry, counts, total, position), expected)
+    for i, n in enumerate(counts):
+        assert_tree(jax.jit(module.transition)(entry, n, total, position), tuple(x[i] for x in expected))
+
+
 def test_indexed(module):
     a = jnp.arange(12).reshape((3, 4))
     rhs = a[::-1, 2]
@@ -246,6 +255,9 @@ if __name__ == "__main__":
     test_nested(importlib.import_module("nested"))
     test_repeat(importlib.import_module("repeat_program"))
     test_peeled(importlib.import_module("peeled"))
+    index = jnp.int16([-1, 1, 3])
+    test_rounds_alike(importlib.import_module("rounds_alike"), (jnp.int32([10, 16, 21]), index, jnp.int32([0, 0, 0])))
+    test_rounds_alike(importlib.import_module("round_makes"), (jnp.int32([10, 5, 8]), index))
     for name in ("carried_quorum", "cached_quorum"):
         test_quorum(importlib.import_module(name))
     test_indexed(importlib.import_module("indexed"))

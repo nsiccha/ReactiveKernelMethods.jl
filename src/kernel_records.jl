@@ -1223,6 +1223,14 @@ Base.@nospecializeinfer function _kernel_store!(s, @nospecialize(targets::Tuple)
     one = nfields(targets) == 1
     for i in 1:nfields(targets)
         target, value = getfield(targets, i), getfield(values, i)
+        # A name in which the syntax pass holds a name before a later step, at a place that keeps a name
+        # (`_hold_name!`), stands for the record, the stream, the state or the function itself (`_kernel_keeps`).
+        if target isa _Name && target.name in s.source.build.frame.kept && haskey(s.arguments, target.name) &&
+                _kernel_keeps(s, value)
+            s.arguments[target.name] = value
+            records = true
+            continue
+        end
         dest = target isa _Name ? _kernel_ref(s, target.name) : target
         # A name of `constants` takes no value of the run, here as in a plain assignment.
         dest isa Symbol && _kernel_unfixed(s, target isa _Name ? target.name : dest, dest)
@@ -1497,7 +1505,7 @@ Base.@nospecializeinfer _kernel_operand(s, @nospecialize(x)) = x isa NamedTuple 
 end
 
 """`name = spec(args...; kws...)` in a state: a phase point with its own sources."""
-Base.@nospecializeinfer function _kernel_instance!(s, name::Symbol, @nospecialize(spec), caller::Module,
+Base.@nospecializeinfer function _kernel_instance!(s, name::Symbol, @nospecialize(spec), place::_TextPlace,
         @nospecialize(args::Tuple), @nospecialize(kws::NamedTuple), @nospecialize(inline::Tuple=()))
     ctx = s.source
     # The name without the note that `_kernel_ref` leaves for a text which is read as an extension's: this is no read.
@@ -1516,8 +1524,8 @@ Base.@nospecializeinfer function _kernel_instance!(s, name::Symbol, @nospecializ
         if value isa Symbol && isdefined(s.bindings, value)
             push!(callables, port => getfield(s.bindings, value))
             push!(bindings, last(callables))
-        elseif value isa Symbol && !_declared(ctx, value) && isdefined(caller, value)
-            push!(callables, port => getglobal(caller, value))
+        elseif value isa Symbol && !_declared(ctx, value) && _is_function_there(s, place, value)
+            push!(callables, port => _value_called(value, place))
             push!(bindings, port => _sampler_binding(port, last(last(callables))))
         else
             push!(sources, port)
@@ -1559,6 +1567,14 @@ Base.@nospecializeinfer function _kernel_instance!(s, name::Symbol, @nospecializ
     s.records[name] = record
     Sequence()
 end
+# Whether the place of a text has a value for the name `n`, which is no quantity. A variable of the block around the text
+# can have the name of an input or of another value of the state, which then is the state's.
+function _is_function_there(s, place::_TextPlace, n::Symbol)
+    haskey(place.held, n) || return isdefined(place.author, n)
+    build = s.source.build
+    place.held[n] !== _unknown_layout && n ∉ build.assigned &&
+        !any(state -> state isa _KernelState && n in _julia_names(state.inputs), build.states)
+end
 # ---- States inside a state -------------------------------------------------
 
 """
@@ -1590,7 +1606,7 @@ The enclosing state itself can be given whole, `inner = part(__self__)`: a
 field of that input, `owner.n` in the text of `part`, is the enclosing state's
 value of the name.
 """
-Base.@nospecializeinfer function _kernel_instance!(s, name::Symbol, @nospecialize(state::_KernelState), caller::Module,
+Base.@nospecializeinfer function _kernel_instance!(s, name::Symbol, @nospecialize(state::_KernelState), ::_TextPlace,
         @nospecialize(args::Tuple), @nospecialize(kws::NamedTuple), @nospecialize(inline::Tuple=()))
     ctx = s.source
     stem, said = _kernel_ref(s, name), _said_holder(name)

@@ -896,12 +896,13 @@ calls(f) = (CALLS[] = 0; f(); CALLS[])
             rng=random_stream(0), step_size=0.1, decoherence_length=sqrt(D), cached)
         @test calls(() -> run!(step)) == 2 + isnothing(cached)
         # The places at which its program calls the target, by the regions around each. With the value given, the
-        # row's first round is set apart for the log density, which is read after the row and in no round. Without
-        # it the target is called at the start, and the log density is read off its last result after the row, so
-        # the row is one loop. A row of more drifts has the same places.
+        # row has two exits, for the log density, which is read after the row and in no round. Every round of the
+        # row is the same code, which the program holds once, so the target stands at one place. Without the value
+        # the target is called at the start too, and the log density is read off its last result after the row, so
+        # the row has one exit. A row of more drifts has the same places.
         sites = filter(site -> site.kernel === :value_and_gradient, resolved_kernel_sites(getfield(step, :program)))
         @test [map(first, site.regions) for site in sites] ==
-            (isnothing(cached) ? [(), (:repeat,)] : [(:first,), (:body,)])
+            (isnothing(cached) ? [(), (:repeat,)] : [(:repeat,)])
     end
 end
 
@@ -920,12 +921,12 @@ end
         @test calls(() -> transition!(prepared; lengths...)) == expected
     end
     # What the text has: a step once in each of the three stages. A step's program calls the
-    # target at two places, each after a drift: in the first round of its row, which is set
-    # apart for the log density, and in the rounds after it. At the first kick the gradient is
-    # at hand, from the step before or from the tuning's start. The text reads the target once
-    # before the first stage, to refuse a start that is not finite; without that read the
-    # scheduler would compute it there, where every path reads it first. That makes 1 + 3 * 2
-    # places. A stage whose first round is set apart, or
+    # target at one place, after the drift in the round of its row. The log density makes the
+    # row's two exits differ, and every round of it is the same code, which the program holds
+    # once. At the first kick the gradient is at hand, from the step before or from the
+    # tuning's start. The text reads the target once before the first stage, to refuse a start
+    # that is not finite; without that read the scheduler would compute it there, where every
+    # path reads it first. That makes 1 + 3 places. A stage whose first round is set apart, or
     # which is copied into both exits of the stage before, shows here as more places, and each
     # copy of a step is compiled.
     program = getfield(counting, :program)
@@ -938,7 +939,7 @@ end
     # Each of these places with the loops and branches around it, the outermost first. A region is named as
     # `resolved_kernel_sites` names it, with the value that counts or chooses it: `first`, `body`, `finish` and
     # `empty` are the first round of a loop that is set apart, its later rounds, and what follows the loop after a
-    # round and without one; `repeat` is a loop whose rounds are one text.
+    # round and without one; `repeat` is a round that every trip of its loop runs.
     sites = filter(site -> site.kernel === :value_and_gradient, resolved_kernel_sites(program))
     for (i, site) in enumerate(sites)
         println("mclmc:   place ", lpad(i, 2), ": ", isempty(site.regions) ? "outside every loop and branch" :
@@ -947,7 +948,7 @@ end
     under(kind) = count(site -> any(region -> first(region) === kind, site.regions), sites)
     println("mclmc:   of these places, ", under(:first), " stand in a first round that is set apart, ", under(:finish),
         " in what follows a loop after a round, and ", under(:empty), " in what follows a loop without one")
-    @test places == 7
+    @test places == 4
     # The package's own measure of a program grown by copies (`program_notes`, `:larger_than_method`).
     @test scheduled <= 4 * in_text
 end

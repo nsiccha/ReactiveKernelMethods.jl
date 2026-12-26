@@ -1,11 +1,12 @@
 module ClaimsGuards
 
-# Three guards read from the sources. The first two each start from the
+# Four guards read from the sources. The first two each start from the
 # exceptions recorded on the day they were written and fail when that list
 # grows. An entry that no longer applies is printed, not failed, so a branch
 # that removes exceptions passes; delete the entry when you see the line. The
-# third has one exception and wants exactly it. A further guard, on what the emitters pass on
-# whole, is in `claims_samplers.jl`, which prepares the samplers anyway.
+# third has one exception and wants exactly it, and the fourth holds a list as it stands. A further
+# guard, on what the emitters pass on whole, is in `claims_samplers.jl`, which
+# prepares the samplers anyway.
 #
 # 1. `python/` holds host code. A module there that computes with JAX is
 #    either generated or on the recorded list.
@@ -16,6 +17,8 @@ module ClaimsGuards
 # 3. The package does not depend on a back-end package of ReactiveKernels, and
 #    only an extension that loads with such a package names it. The C++ back
 #    end is the one exception, recorded where the guard stands.
+# 4. The form that calls an update in a lowered text is made by one function,
+#    and every function that takes one apart is on the list.
 using Test, TOML
 import ReactiveKernels
 import ReactiveKernelMethods as RKM
@@ -153,11 +156,12 @@ end
 # submodule) is asked of that submodule and would stand here as
 # `Symbol("Procedures.name")`. None is private today.
 const RK_PRIVATE = Dict(
-    :_GatherStep => 1, :_KernelOmittedArgument => 1, :_KernelSignatureCallable => 1, :_KernelSource => 2, :_KernelSplit => 1,
-    :_MatMulStep => 1, :_MaterializeStep => 1, :_jax_identifier => 4, :_jax_param_name => 1,
+    :ADDerivativeKernel => 1, :_GatherStep => 1, :_KernelOmittedArgument => 1, :_KernelPreparedChild => 1,
+    :_KernelSignatureCallable => 2, :_KernelSource => 2, :_KernelSourceOp => 1, :_KernelSplit => 1,
+    :_MatMulStep => 1, :_MaterializeStep => 1, :_constructor_closure => 1, :_jax_identifier => 4, :_jax_param_name => 1,
     :_kernel_bind_call => 2, :_kernel_call_formals => 1, :_kernel_eval_construction => 1, :_kernel_eval_definition => 1,
     :_native_mul => 1,
-    :_recipe_source_names => 4, :_record_struct => 3, :_source_captures => 1, :_source_record => 1,
+    :_recipe_source_names => 4, :_record_struct => 3, :_source_captures => 2, :_source_record => 2,
     # `_written_names`, which asks the check of writes about a text in the author's words.
     :_written_values => 1,
     :_stable_generated_name => 1, :kernel_sourceop_form => 2,
@@ -206,6 +210,11 @@ const RK_FIELD_READS = Dict(
     "src/kernel_methods.jl" => [:graph => 1, :have_names => 4, :port_order => 2, :ports => 6, :want_names => 3],
     # A phase point inside a state: `_kernel_instance!` and `_phase_record`.
     "src/kernel_records.jl" => [:have_names => 2, :port_order => 1, :ports => 3],
+    # `_kernel_equations`, which asks a kernel that an equation calls for its
+    # equations: KernelSpec, PreparedKernel (plan) and _KernelSignatureCallable
+    # (target). `_asked_module` and `_without_macros` read the module of _KernelSourceOp (mod).
+    "src/kernel_static.jl" => [:graph => 1, :have_names => 1, :mod => 2, :plan => 1, :ports => 1, :target => 1,
+        :want_names => 1],
     "src/kernel_transition.jl" => [:graph => 4, :have_names => 5, :port_order => 4, :ports => 5, :want_names => 1],
     # `_is_dead_literal_compute`, which asks whether a kernel is one literal.
     "src/resolve_liveness.jl" => [:graph => 1],
@@ -455,6 +464,50 @@ const RK_BACKENDS_IN_SRC = Dict("src/ReactiveKernelMethods.jl" => [:ReactiveKern
         allowed = isempty(reached) ? Symbol[] : intersect((triggers[name] for name in reached)...)
         @test (file, setdiff(spelled_symbols(trees[file], RK_BACKENDS), allowed)) == (file, Symbol[])
     end
+end
+
+# --- 4. The call of an update in a lowered text ---------------------------------
+
+# The syntax pass writes the call of an update as `Expr(:kr_call, targets, call)`.
+# Where names stand before a step in one expression, and the pass cannot say from
+# the texts whether the step changes what they hold, the statement of the step
+# goes to the build inside `Expr(:kr_beside, statement, asked, said)`. A place that
+# makes a `kr_call` without asking for such names, or that takes the statement out
+# of its `kr_beside`, drops the question without a word, and with it the refusal of
+# a wrong value. So one function makes each form, and these are all that name them.
+# Before you add one, read what it does with the question.
+const NAMES_LOWERED = (
+    kr_call=(:_step_statement, [:_assignment_within, :_assignments!, :_kernel_locals!, :_kr_block, :_kr_effects,
+        :_kr_written_arguments!, :_read_names!, :_step_statement, :_written_records!]),
+    kr_beside=(:_ask_beside, [:_ask_beside, :_assignment_within, :_kr_block, :_kr_effects, :_read_names!]))
+
+@testset "one function makes the `$form` of a lowered text" for (form, (maker, names)) in pairs(NAMES_LOWERED)
+    tree = Meta.parseall("""
+        f(x::T) where {T} = Expr(:$form, x)
+        function g(x)::Int
+            h(y) = y.head === :$form
+            h(x)
+        end
+        const FORM = :$form
+        k(x) = "$form"
+        """)
+    @test functions_spelling(tree, form) == [:f, :g, :none]
+    trees = [parse_julia(joinpath(ROOT, file)) for file in julia_sources(ROOT, ("src", "ext"))]
+    @test sort(unique(reduce(vcat, [functions_spelling(tree, form) for tree in trees]))) == names
+    # Who writes `Expr(form, ...)`.
+    makes(x) = Meta.isexpr(x, :call) && length(x.args) > 1 && x.args[1] === :Expr && x.args[2] == QuoteNode(form)
+    made = 0
+    for tree in trees
+        walk_expr(x -> makes(x) && (made += 1), tree)
+    end
+    by_maker = 0
+    for tree in trees
+        walk_expr(tree) do x
+            Meta.isexpr(x, (:function, :(=))) && Meta.isexpr(first(x.args), :call) && first(first(x.args).args) === maker &&
+                walk_expr(y -> makes(y) && (by_maker += 1), x)
+        end
+    end
+    @test made == by_maker > 0
 end
 
 end

@@ -1124,13 +1124,21 @@ function _resolved_jax!(e, out, indent, env, x::ResolvedRepeat)
     count = _jax_count!(e, out, indent, env, x.count)
     _jax_repeat!(e, out, indent, env, x,"jnp.zeros_like($count)", count)
 end
+# A first round that is the code of the later ones is a round of the loop, if
+# everything the loop carries has a value before it. A loop of JAX takes the
+# value of every name it carries, also of one that each round writes before it
+# reads. Without such a value the first round stands ahead of the loop and
+# makes it.
 function _resolved_jax!(e, out, indent, env, x::ResolvedPeelRepeat)
     count = _jax_count!(e, out, indent, env, x.count)
     one = "jnp.ones_like($count)"
+    apart = !(_rounds_alike(x) && all(n -> haskey(env.values, n), x.carried))
     positive = _jax_arm!(e, out, indent, env, x.merged,"with_"*e.names[x.count]) do inner, branch
-        _jax_set_index!(e, out, inner, branch, x.index, one)
-        _resolved_jax!(e, out, inner, branch, x.first)
-        _jax_repeat!(e, out, inner, branch, x, one, count)
+        if apart
+            _jax_set_index!(e, out, inner, branch, x.index, one)
+            _resolved_jax!(e, out, inner, branch, x.first)
+        end
+        _jax_repeat!(e, out, inner, branch, x, apart ? one : "jnp.zeros_like($count)", count)
         _resolved_jax!(e, out, inner, branch, x.finish)
     end
     empty = _jax_arm!(e, out, indent, env, x.merged,"without_"*e.names[x.count]) do inner, branch

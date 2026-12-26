@@ -79,6 +79,24 @@ import ReactiveKernelMethods as RKM
     @test [run_resolved(peeled, -1, n, 10) for n in (0, 1, 3)] ==
         [(10, -1, 0), (-9, 1, 0), (-2, 3, 0)]
 
+    # The same code on every trip, and two exits that differ. Everything the
+    # loop carries has a value before it, so the loop makes every trip.
+    count_and_add() = seq(call((:total,), accumulate, (:total, :i)), RKM.ResolvedConst(:count, 0))
+    rounds_alike = RKM.ResolvedMethod(graph, (:i, :count, :total, :position), (:total, :i, :count),
+        seq(RKM.ResolvedPeelRepeat(:count, :i, count_and_add(), count_and_add(), (:total, :i, :count),
+            seq(publish((:total,), (:position,))), seq(call((:total,), accumulate, (:total, :position))),
+            (:total, :i, :count))))
+    @test [run_resolved(rounds_alike, -1, n, 5, 10) for n in (0, 1, 3)] == [(10, -1, 0), (16, 1, 0), (21, 3, 0)]
+    @test occursin("fori_loop(jnp.zeros_like(", jax_source(rounds_alike))
+    # A trip makes `saved`, which the code after the last trip reads and which
+    # has no value before the loop. The first trip stands ahead of the loop.
+    save_and_add() = seq(publish((:saved,), (:total,)), call((:total,), accumulate, (:total, :i)))
+    round_makes = RKM.ResolvedMethod(graph, (:i, :count, :total, :position), (:total, :i),
+        seq(RKM.ResolvedPeelRepeat(:count, :i, save_and_add(), save_and_add(), (:total, :i, :saved),
+            seq(publish((:total,), (:position,))), seq(publish((:total,), (:saved,))), (:total, :i))))
+    @test [run_resolved(round_makes, -1, n, 5, 10) for n in (0, 1, 3)] == [(10, -1), (5, 1), (8, 3)]
+    @test occursin("fori_loop(jnp.ones_like(", jax_source(round_makes))
+
     # A joint recipe named as one output retains its pytree structure.
     joint = BlackBoxKernel(:joint; native=NativeBinding(x -> (x,-x)),
         jax=JAXBinding("resolved_jax", "joint"))
@@ -199,7 +217,7 @@ import ReactiveKernelMethods as RKM
         write(joinpath(dir, "carried_quorum.py"), qsrc32)
         write(joinpath(dir, "cached_quorum.py"), jax_source(qm32))
         write(joinpath(dir, "side_at.py"), side_source)
-        programs = (; precision, foreign_keyword, inline_special, while_program, nested, branch_program, repeat_program, peeled, single,
+        programs = (; precision, foreign_keyword, inline_special, while_program, nested, branch_program, repeat_program, peeled, rounds_alike, round_makes, single,
             replace_slot, bool_count, empty_program, indexed, collision)
         for (name, program) in pairs(programs)
             source = jax_source(program)

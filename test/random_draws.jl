@@ -466,6 +466,29 @@ end
         state, :in_a_function!, (; rng=random_stream(7, 2), spare=random_stream(9, 5), x=0.0); outputs=(:x, :rng, :spare))
 end
 
+# A default sees the arguments declared before it and no later one, as in Julia. `rng` is declared after `r`, so the
+# default of `r` names the state's stream, also where the call gives the argument `rng` another stream: the draw comes
+# from the state's stream and moves it on, and the given one stays. Up to 0.1.96 `r` was the stream that the call gives
+# for `rng`: the draw came from `spare` and moved it on. A state of its own, so that a refusal costs this test alone.
+# Written and not run.
+@kernel later_default(rng, spare, x) = begin
+    draw_before!(; r=rng, rng) = begin
+        x = randn(r) + 100.0 * rng.counter
+    end
+    go!() = begin
+        draw_before!(; rng=spare)
+    end
+end
+@testset "a default that names a stream declared after it draws from the state's stream" begin
+    spare = random_stream(9, 5)
+    step = compile_state_transition(later_default, :go!, (; rng=random_stream(7, 2), spare, x=0.0); outputs=(:x, :rng, :spare))
+    for out in (run!(step), transition!(prepare_julia(step)))
+        @test out.x ≈ random_normal(7, 2) + 500.0
+        @test out.rng == random_stream(7, 3)
+        @test out.spare == spare
+    end
+end
+
 # A copy of the stream in a free update that is the transition itself is a stream of its own, and so is one that is made
 # from the copy.
 @kernel draw_from_copies!(s) = begin
@@ -1647,7 +1670,8 @@ ordered_steps() = (; by_update=(called(by_update!), call_numbers), by_function=(
     lowered(x) = first(ReactiveKernelMethods._lower_method(@__MODULE__, :text!, [:s, :rng, :extra], Expr(:block, x)))
     for (text, call) in (:(s.x = weighed(randn(rng); extra..., k=randn(rng))) => :(s.x = weighed(draw; extra..., k=draw_2)),
             :(s.x = weighed(randn(rng); k=randn(rng), extra...)) => :(s.x = weighed(draw; k=draw_2, extra...)))
-        statements = lowered(text).args
+        # The step before which a name stands goes to the build with a question (`_ask_beside`).
+        statements = [Meta.isexpr(x, :kr_beside) ? first(x.args) : x for x in lowered(text).args]
         @test [first(x.args) for x in statements if Meta.isexpr(x, :kr_call)] == [(:draw,), (:draw_2,)]
         @test last(statements) == call
     end

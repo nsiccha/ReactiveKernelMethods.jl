@@ -123,6 +123,18 @@
 # A layer may listen at points too, and there it assigns only its own, as an
 # observer does.
 #
+# Which routine the author may open. One that assigns a number of the method may
+# always be opened. One that assigns an array or a record of the method is
+# opened only if no statement of the method names it before the routine's call:
+# neither in the statement that calls the routine, nor in one that calls a
+# method which calls the routine in turn. Where a statement has `w` in front of
+# such a call, the syntax pass keeps what `w` is there, since the routine gives
+# `w` another value. A layer may leave that assignment out. The statement then
+# has the value from before, where Julia has `w` itself, and the two differ
+# where the layer, a later step, or the update that is given `w` writes into
+# it. The build does not ask for this. No statement of the package's methods
+# names what an open routine assigns before a call that reaches it.
+#
 # What an extension reads. The text of an extension names its arguments (what a
 # point passes, what the routine it replaces takes), its own fields, and what
 # is in its header. Any other name of the method is refused when the method is

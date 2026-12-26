@@ -41,7 +41,7 @@ A value that a caller may want to supply is an argument of the update, and its d
 code("src/hamiltonian.jl"; from=r"^@kernel hmc!", to=r"^\s*z\.momentum = momentum")
 ```
 
-`hamiltonian_monte_carlo(target; position, step_size, n_steps, rng = random_stream(key))` builds the transition that draws both. With `momentum` and `uniform` in place of `rng` it builds the transition that takes them from its caller, which repeats a step exactly and needs no stream. Defaults are evaluated in the order they are written, as in Julia: the momentum takes the first numbers of the stream and the uniform the next one.
+`hamiltonian_monte_carlo(target; position, step_size, n_steps, rng = random_stream(key))` builds the transition that draws both. With `momentum` and `uniform` in place of `rng` it builds the transition that takes them from its caller, which repeats a step exactly and needs no stream. Defaults are evaluated in the order they are written, as in Julia: the momentum takes the first numbers of the stream and the uniform the next one. A default sees the arguments declared before it, as `momentum` sees `rng`, and none declared after it: such a name is what it means outside the call, also where the call gives the later argument.
 
 The method keeps the stream that it was built with as the default of `rng`. A call that gives neither a stream nor a generator starts from that stream again, so every such call draws the same numbers. Give each step of a chain its own stream, `transition!(prepared; rng = random_stream(seed, t, 0))`.
 

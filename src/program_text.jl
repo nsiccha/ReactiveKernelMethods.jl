@@ -331,8 +331,9 @@ function _control_header(names, @nospecialize(step), kind, tested::Bool=false)
     counted = isnothing(index) ? "" : string(", ", _printed(names, index), " = 1, 2, ...")
     kind === :if ? string("if ", guard, _guard_note(_step_guard(step), tested)) :
     kind === :while ? string("while ", guard) :
-    kind === :repeat ? string("repeat ", guard, " times", counted) :
-        string("repeat ", guard, " times, the first one apart", counted)
+    kind === :peel_repeat && _step_first_apart(step) ?
+        string("repeat ", guard, " times, the first one apart", counted) :
+        string("repeat ", guard, " times", counted)
 end
 
 # The word printed for a region. The accessors keep the scheduler's names; a
@@ -601,9 +602,11 @@ computes. A program that computes one quantity at many places shows it there.
 - `reserve x like y` only says which layout `x` has, for code that carries it
   through a branch or loop before it has a value. It gives `x` no value.
 - `if c` has the regions `then` and `else`. `while c` has `test`, which runs
-  before every test of `c`, and `body`. `repeat n times` has `body`. A counted
-  loop whose first trip differs has `first` (trip 1), `body` (trips 2 to n),
-  `finish` (after the last trip) and `empty` (when n is 0).
+  before every test of `c`, and `body`. `repeat n times` has `body`. Where what
+  follows a counted loop depends on whether a trip ran, the loop also has
+  `finish` (after the last trip) and `empty` (when n is 0). Where the first trip
+  runs other code than the later ones, the loop is headed `the first one apart`
+  and has `first` (trip 1) and `body` (trips 2 to n).
   `carried` lists what a loop writes and a later trip or the code after it
   reads. `merged` lists what some region writes and the code after it reads.
 

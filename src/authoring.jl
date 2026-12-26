@@ -118,7 +118,13 @@ end
 # called in the equation that `equation` makes.
 Base.@nospecializeinfer _source_called(s, derived, @nospecialize(dest), @nospecialize(f), @nospecialize(inputs),
         @nospecialize(equation)) =
-    f isa _MethodKernel ? _source_recipe(s,derived,dest,f,inputs) : equation()
+    f isa _MethodKernel ? _source_called(s,derived,dest,f,inputs) : equation()
+
+# The same for a kernel that the text calls by a value and not by a name.
+Base.@nospecializeinfer function _source_called(s, derived, @nospecialize(dest), @nospecialize(kernel), @nospecialize(inputs))
+    _whole_identities!(s, nothing, kernel, inputs)
+    _source_recipe(s, derived, dest, kernel, inputs)
+end
 
 # `a, b = f(x), g(y)` as one equation per value, when no equation shares work
 # with another and no assignment changes a value that is read or assigned here.
@@ -162,11 +168,14 @@ struct _MathLayout <: _EquationLayout
     ports::Vector{Symbol}
     expressions::Vector{Any}
     author::Module
+    held::Dict{Symbol,Any}    # what the block around the text binds (`_TextPlace`)
     later::Vector{Any}
 end
-_MathLayout(ports, expressions, author) = _MathLayout(ports, expressions, author, Any[])
+_MathLayout(ports, expressions, place, later=()) = _MathLayout(ports, expressions, place.author, place.held, Any[later...])
+_MathLayout(ports, expressions, author::Module) = _MathLayout(ports, expressions, _TextPlace(author))
 function _math_values(m::_MathLayout, args, again::Bool)
     env = _kernel_arguments(m.ports,args)
+    isempty(m.held) || (env[_OF_THE_BLOCK] = m.held)
     again && (env[_SECOND_PASS] = true)
     isempty(m.later) || (env[_CALLED_LATER] = m.later)
     env
@@ -204,11 +213,23 @@ function (r::_ResultsLayout)(args; again::Bool=false)
 end
 _equation_text(r::_ResultsLayout, inputs, outputs) = _equation_text(r.call, inputs, outputs)
 
+# ReactiveKernels puts the equations of a kernel in the place of its call, and finds the kernel in the module of the text
+# alone. An equation that calls one is refused where the block around the text gives the name another value.
+function _check_kernels_there(place)
+    for (f, held) in place.held
+        isdefined(place.author, f) || continue
+        of_module = getglobal(place.author, f)
+        of_module isa ReactiveKernels.KernelSpec && held !== of_module && _refuse_hidden(f)
+    end
+end
+
 Base.@nospecializeinfer function _source_math(s, derived, @nospecialize(dest), @nospecialize(spec), @nospecialize(ports::Tuple),
-        @nospecialize(names::Tuple), @nospecialize(want), @nospecialize(expressions::Tuple), author, @nospecialize(later::Tuple=()))
+        @nospecialize(names::Tuple), @nospecialize(want), @nospecialize(expressions::Tuple), place, @nospecialize(later::Tuple=()))
+    _check_kernels_there(place)
     types = _source_ports(s,ports,names)
     if !isnothing(s.layouts)
-        _layout_rule!(_MathLayout(_julia_names(ports),Any[expressions...],author,Any[later...]),
+        _called_identities!(s,expressions,ports,names,place)
+        _layout_rule!(_MathLayout(_julia_names(ports),Any[expressions...],place,later),
             s,_source_names(s,dest),names)
     end
     _source_recipe(s,derived,dest,_pure_kernel(spec,ports,want,types),names)
@@ -273,6 +294,8 @@ function _src_globals!(used, x)
     _binds_names(x) && foreach(part -> union!(used, last(part)), _named_parts(x))
     if x.head === :call || (x.head === :. && Meta.isexpr(last(x.args), :tuple))
         f = first(x.args)
+        # A quantity in a larger head, as the `u` of `(y -> y * u).(w)`, is left there by its name (`_src_operands`), so
+        # its port must have that name, and it is not among these.
         while Meta.isexpr(f, :.)
             f = first(f.args)
         end
@@ -284,6 +307,41 @@ function _src_globals!(used, x)
     end
     foreach(a -> _src_globals!(used, a), x.args::Vector{Any})
 end
+
+# The names in `x` that stand in the head of a call: `f`, the `M` of `M.f(a)` and the `kernels` of `kernels[1](a)`; the
+# function that `sum(f, a)` hands on; and the operators of `a < b < c`. `own` are the names that a function or a
+# generator around `x` binds. They are none of the block's, and `_` cannot be read at all. `head` says that `x` stands in
+# such a head itself.
+function _src_called!(called, x, own=(), head=false)
+    x isa Symbol && head && x ∉ own && push!(called, x)
+    x isa Expr && !_src_splice(x) && x.head !== :quote || return
+    if x.head === :->
+        return _src_called!(called, last(x.args), (own...,_kr_own_names(first(x.args))...))
+    elseif x.head === :generator
+        _walk_generator((part,bound) -> (_src_called!(called,part,(own...,bound...)); part),x)
+        return
+    end
+    call = x.head === :call || (x.head === :. && Meta.isexpr(last(x.args),:tuple))
+    called_at(i) = call && i == 1 || x.head === :comparison && iseven(i)
+    call && first(x.args) in (:sum, :prod, :maximum, :minimum, :all, :any) && length(x.args) >= 3 &&
+        x.args[2] isa Symbol && _src_called!(called, x.args[2], own, true)
+    foreach(i -> _src_called!(called, x.args[i], own, head || called_at(i)), eachindex(x.args))
+end
+
+# The code that tells the build where the text `x` stands (`_TextPlace`): its module `author`, and of each name that a
+# call in `x` calls what the block around the text gives it.
+function _src_place(x, author)
+    called = Set{Symbol}()
+    _src_called!(called, x)
+    _src_place_of(sort!(unique!(Symbol[_kr_undotted(f) for f in called])), author)
+end
+_src_place_of(names, author) =
+    _src_call(:_text_place, author, QuoteNode(Tuple(names)), Expr(:tuple, (_src_held(f) for f in names)...))
+# The code for what the block around the text gives the name `f`: `_not_built` where no block binds it, and
+# `_unknown_layout` where the block has given it no value yet. `Expr(:islocal, f)` is Julia's own answer whether a block
+# binds `f`, and is known where the code is lowered. The code stands in a function that the build calls, so a block can
+# give `f` its value below the text.
+_src_held(f) = Expr(:if, Expr(:islocal,f), Expr(:if, Expr(:isdefined,f), f, _src_ref(:_unknown_layout)), _src_ref(:_not_built))
 
 function _src_port!(used, expression, fallback, prefix)
     hint = _src_port_hint(expression)
@@ -335,7 +393,33 @@ function _src_operands(x, names, ports, used, caller, own=())
     Expr(x.head,(_src_operands(y,names,ports,used,caller,own) for y in x.args)...)
 end
 
+# The words that refuse a dotted call with a keyword written with a comma and nothing after a `;`, as `f.(x, by=n)`,
+# or `nothing` where `x` holds none. ReactiveKernels writes a dotted call as a call of a function of its own, which
+# takes no keywords, so the text would be built and its run would stop at a `MethodError` that names nothing of it. A
+# dotted call that has something after its `;` it leaves to Julia, with all that stands in it. For Julia `f.(x, by=n)`
+# is `f.(x; by=n)`. The syntax pass has given some arguments names of its own by now, so the words say the function
+# and the keywords, which are the author's.
+function _src_dotted_keywords(x)
+    x isa Expr && !_src_splice(x) || return nothing
+    if x.head === :. && Meta.isexpr(last(x.args),:tuple)
+        args = last(x.args).args
+        any(a -> Meta.isexpr(a,:parameters),args) && return nothing
+        names = Any[first(a.args) for a in args if Meta.isexpr(a,:kw)]
+        isempty(names) || return "the dotted call `$(first(x.args)).(...)` is given the " *
+            "$(length(names) == 1 ? "keyword" : "keywords") $(join(("`$n`" for n in names),", "," and ")) without a `;`, " *
+            "which the text of a kernel cannot do; write its keywords after a `;`, as in " *
+            "`$(first(x.args)).(...; $(join(("$n=..." for n in names),", ")))`, which is the same call in Julia"
+    end
+    for a in x.args
+        words = _src_dotted_keywords(a)
+        isnothing(words) || return words
+    end
+    nothing
+end
+
 function _src_math(ctx,dest,rhs,derived,line,caller)
+    refused = _src_dotted_keywords(rhs)
+    isnothing(refused) || throw(ArgumentError(refused))
     names,ports = Any[], Symbol[]
     # `a, b` is a result for each of its parts. `(; a, b)` is a `:tuple` too, and one value.
     values = Meta.isexpr(rhs,:tuple) && !_is_record(rhs) ? rhs.args : Any[rhs]
@@ -349,8 +433,8 @@ function _src_math(ctx,dest,rhs,derived,line,caller)
         Expr(:(=), Expr(:call,gensym(:equation),ports...),Expr(:block,line,eqs...)))
     want = length(wants)==1 ? only(wants) : Tuple(wants)
     _src_call(:_source_math,ctx,derived,dest,spec,QuoteNode(Tuple(ports)),Expr(:tuple,names...),QuoteNode(want),
-        QuoteNode(Tuple(Any[_without_own_values(last(eq.args)) for eq in eqs])), Expr(:macrocall,GlobalRef(Base,Symbol("@__MODULE__")),line),
-        _src_later(rhs,caller)...)
+        QuoteNode(Tuple(Any[_without_own_values(last(eq.args)) for eq in eqs])),
+        _src_place(rhs, Expr(:macrocall,GlobalRef(Base,Symbol("@__MODULE__")),line)), _src_later(rhs,caller)...)
 end
 # The functions that `rhs` calls and that `caller` does not have now, as the last argument of the two functions that
 # write an equation. No argument where there is none.
@@ -415,7 +499,7 @@ function _src_assignment(ctx,lhs,rhs,derived,line,caller)
     callee = Meta.isexpr(rhs,:call) ? first(rhs.args) : nothing
     qualified = Meta.isexpr(callee,:.,2)
     _src_splice(callee) &&
-        return _src_call(:_source_recipe,ctx,derived,dest,only(callee.args),Expr(:tuple,_src_name.(rhs.args[2:end])...))
+        return _src_call(:_source_called,ctx,derived,dest,only(callee.args),Expr(:tuple,_src_name.(rhs.args[2:end])...))
     # `a.f(x)` for an `a` that is no module where the text is read: a value in the scope of the text, or a module that is
     # defined below it. The build has `a.f`. A step's own kernel takes names alone, so any other argument decides here.
     if qualified && isnothing(_kr_module(first(callee.args),caller)) && all(_src_isname,rhs.args[2:end])

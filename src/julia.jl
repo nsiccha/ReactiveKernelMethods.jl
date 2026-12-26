@@ -1023,7 +1023,16 @@ function _julia_code!(p, x::ResolvedPeelRepeat)
     count,iteration = p.repeat_bound,p.iteration
     before = p.stored
     empty, after_empty = _julia_arm!(p, x.empty, before)
-    first_code, _ = _julia_arm!(p, x.first, before)
+    # A first round that is the code of the later ones is a round of the loop.
+    # Every local is declared ahead of the body, so what a round defines is
+    # there for `finish`.
+    opening, from = if _rounds_alike(x)
+        p.stored = copy(before)
+        nothing, 1
+    else
+        first_code, _ = _julia_arm!(p, x.first, before)
+        Expr(:block, _julia_index(p, x.index, :(first(1:$count))), first_code), 2
+    end
     union!(p.stored, p.flows[x.body].writes)
     body = _julia_code!(p, x.body)
     finish = _julia_code!(p, x.finish)
@@ -1033,9 +1042,8 @@ function _julia_code!(p, x::ResolvedPeelRepeat)
             if iszero($count)
                 $empty
             else
-                $(_julia_index(p, x.index, :(first(1:$count))))
-                $first_code
-                for $iteration in 2:$count
+                $opening
+                for $iteration in $from:$count
                     $(_julia_index(p, x.index, iteration))
                     $body
                 end

@@ -148,7 +148,7 @@ Base.@nospecializeinfer function _tested_names(@nospecialize(body))
             append!(copies, zip(moved.destinations, moved.sources))
         elseif kind in (:if, :repeat, :peel_repeat, :while)
             kind in (:if, :while) && push!(tested, _step_guard(step))
-            foreach(region -> visit(last(region)), _step_regions(step))
+            foreach(region -> visit(last(region)), _step_walk(step))
         end
     end
     visit(body)
@@ -346,7 +346,7 @@ Base.@nospecializeinfer function _step_writes!(writes, graph, @nospecialize(step
         push!(writes, _step_reserve(step).destination)
     else
         kind in (:repeat, :peel_repeat) && !isnothing(_step_index(step)) && push!(writes, _step_index(step))
-        foreach(((_, body),) -> _step_writes!(writes, graph, body), _step_regions(step))
+        foreach(((_, body),) -> _step_writes!(writes, graph, body), _step_walk(step))
     end
     writes
 end
@@ -406,7 +406,7 @@ Base.@nospecializeinfer function _check_names!(check, @nospecialize(step), at)
             only_tested(_step_guard(step))
         index = kind in (:repeat, :peel_repeat) ? _step_index(step) : nothing
         isnothing(index) || (known(index, "counts in") && written(index))
-        regions = _step_regions(step)
+        regions = _step_walk(step)
         writes = Set{Symbol}()
         for (region, body) in regions
             _check_names!(check, body, _region_at(at, region))
@@ -527,7 +527,7 @@ Base.@nospecializeinfer function _flow!(check, cases::Vector{_CheckCase}, @nospe
         end
         return cases
     end
-    guard, regions = _step_guard(step), _step_regions(step)
+    guard, regions = _step_guard(step), _step_walk(step)
     if kind === :if
         yes, no = _CheckCase[], _CheckCase[]
         for c in cases
@@ -646,7 +646,7 @@ Base.@nospecializeinfer function _observed_before!(check, @nospecialize(step), a
         isnothing(reserve.like) || push!(seen.current, reserve.like)
         return seen
     end
-    guard, regions = _step_guard(step), _step_regions(step)
+    guard, regions = _step_guard(step), _step_walk(step)
     inside(name, seen) = _observed_before!(check, _region(regions, name), _region_at(at, name), seen)
     if kind === :if
         check.after[at] = after
@@ -769,6 +769,12 @@ end
 Check a scheduled program and return it, or raise a [`ProgramCheckError`](@ref)
 that lists every fault with the quantity, the place and the printed form of the
 instruction. No kernel runs.
+
+A place is written in the words of [`program_text`](@ref), as
+`program[4].body[3]`. The first trip of a counted loop has places of its own,
+under `first`, wherever what follows the loop depends on whether a trip ran:
+also where the text has one `body` for every trip, since a fault can be one of
+the first trip alone.
 
 The checker follows every path through the program with the rules of
 [`MethodState`](@ref): a write makes what depends on the written quantity

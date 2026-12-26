@@ -5242,6 +5242,613 @@ tests, its examples and its pages had before it.
 - **It ran twice in 0.1.95 and 0.1.96,** once for the weights and once for
   their Pareto shape. The results are the same.
 
+### A counted loop of which only the two exits differ holds its round once
+
+- Where what follows a counted loop reads something that a call without a
+  round has and a call with rounds lacks, `resolve_method` gives the loop two
+  exits. Up to 0.1.96 such a loop also had its first round apart, as a second
+  copy of the round, also where that copy was the same code. Now the printed
+  form, the counts of `program_text`, `resolved_kernel_sites` and compiled
+  Julia have the round once. `program_text` prints the loop as `repeat n times`
+  with `body`, `finish` and `empty`, and `resolved_kernel_sites` names the
+  round's region `:repeat`. A first round that is other code is printed as
+  before, under `the first one apart`.
+- **Breaking: `resolved_kernel_sites` gives another list for such a loop.**
+  In 0.1.96 it named each black box of the round at two places, under
+  `:first` and under `:body` of the loop's count. It now names one place,
+  under `:repeat`, so the list is shorter. A caller that finds a loop's
+  rounds by the names of their regions looks for `:repeat` too, and one that
+  compares a number of places takes the new number. `program_text` shows the
+  same change. The package's own programs, with a target that is a Julia
+  function:
+  - A step of MCLMC built with `cached` has one place, under `:repeat` of its
+    row. It had two, under `:first` and `:body`.
+  - The tuning of MCLMC has four: one outside every loop, and in each stage
+    one under `:repeat` of the row. It had seven in 0.1.96.
+  - A step of MCLMC built without `cached` keeps its two, and the NUTS
+    segment without cached values keeps its two under BlackJAX's rule and
+    its four under DynamicHMC's and Stan's rule. Under these two rules the
+    first transition is other code than the later ones: it calls the target
+    where it starts.
+- The rounds that run are the same, so every value and every number of calls
+  is too. The compiled driver holds the round's code once, and names that only
+  a round uses can share an array.
+- Emitted JAX makes every round in one `fori_loop` if everything the loop
+  carries has a value before it. Where a round makes a value that the code
+  after the loop reads and that has none before, JAX has the first round
+  ahead of the loop as before. The documented HMC sampler is such a program:
+  a round makes the pair of log density and gradient, and the log density is
+  taken from it after the loop. Emitted C++, C and WebAssembly have both
+  copies as before: the loop that ReactiveKernels offers for two exits takes a
+  first round.
+- The documented HMC sampler has 19 instructions where it had 25 and calls the
+  target at one place where it had two
+  (`generated/samplers/programs/hmc.txt`, `generated/samplers/julia/hmc.jl`).
+- The checker still follows the first round by itself, since a fault can be
+  one of that round alone. It names such a place under `first`, also where the
+  text has one `body`.
+
+### The default of an argument sees the arguments declared before it
+
+- **Breaking: a default no longer reads an argument that is declared after
+  it and that the call gives.** As in Julia, the default of an argument sees
+  the arguments declared before it: the positional ones from left to right,
+  then those after the `;`. One declared after it is what the name means
+  outside the call: a field of the state, or a name of `constants` or of
+  `bindings`. That is so whether the call gives the later argument or leaves
+  it out. In 0.1.96 it was so only where the call left it out, and not in a
+  free update whose body assigns the later argument.
+  - `f!(z, n=2k; k=3)`, called with `k=7`: `n` is twice the `k` of the state.
+    In 0.1.95 and in 0.1.96 it was 14, twice the 7 that the call gives.
+  - `f!(z; n=2k, k=3)`, called with `k=7`, is the same.
+  - `f!(z; r=rng, rng)`, called with `rng=other`: `r` is the state's stream,
+    and a draw from `r` moves that stream on. In 0.1.96 `r` was `other`.
+  - A name that the default calls is looked up the same way. In
+    `f!(z; a=g!(z), g!)` the default calls the state's update `g!`, also
+    where the call gives another update under that name. In 0.1.96 it called
+    the given one. A function of Julia is Julia's whatever an argument is
+    called, as before: `f!(x; n=length(x), length=2.0)` is built, and `n` is
+    the length of `x`.
+  - A free update whose body assigns the later argument, as
+    `f!(z, a=2n; n=5.0)` with `n += 1` in its body: `a` is twice the `n` of
+    the state. In 0.1.96 the default read the update's own `n`: the 7 of a
+    call that gives it, and where the call leaves it out a name that has no
+    value yet. Read in the source of 0.1.96, and not run.
+  - To keep the old value, declare `k` before `n`, or compute `n` in the
+    body.
+- **Breaking: where such a name is nothing outside the call, the text is
+  refused where the method is built.** Julia stops there with
+  `UndefVarError`. In 0.1.96 the call that gives the later argument was
+  built.
+  - A name that the default reads: the refusal names both arguments and says
+    that a default sees only the arguments declared before it.
+  - An update that the default calls, as `g!` in `f!(z; a=g!(z), g!)` where
+    neither the state nor the module has a `g!`: the refusal says the same,
+    and that no update of that name is defined outside the call. In 0.1.96
+    the default called the update that the call gives.
+- No update of this package has a default that reads or calls an argument
+  declared after it, and none of PreWarmupHMC: outside the tests of this
+  entry Julia's parser finds one in both repositories, in the test of 0.1.96
+  for the call that leaves both out.
+- The defaults in the header of a state are equations, as in 0.1.96, and are
+  not changed.
+
+### A name beside a later step is read where Julia reads it
+
+- **Breaking: at three places a name is now read before a step that stands
+  after it.** Julia reads a name when it comes to it. Up to 0.1.96 these three
+  places read it after the step, which the changelog of 0.1.96 names as not
+  repaired. `step!()` below adds one to `n`, which is 1.
+  - The call of an update: `update!(n, step!())` gives the update 1, and
+    `update!(; a=n, k=step!())` too. Both gave 2.
+  - A named tuple: `(; a=n, b=step!())` has `a` as 1. It had 2.
+  - A `return` of several values: `return n, step!()` returns 1 first, where
+    it returned 2. This holds for a computed value as well, which 0.1.96 did
+    not say: `return 2n, step!()` returns 2 first, where it returned 4.
+  - Unchanged: in a call with a keyword, a name alone before the `;`, or a
+    field one dot deep, is read when the call is made, after the step. That
+    is what Julia 1.10 to 1.13 do, for an update as for a function.
+  - To keep the old value, write the step as a statement of its own before
+    the line.
+- **Breaking: a name given to a keyword written with a comma is read where
+  Julia gathers the keywords,** in a call that has something after the `;`:
+  after the arguments before the `;`, and before those after it. Up to 0.1.96
+  the call of an update read such a name when it made the call, after every
+  step.
+  - `update!(a=n, step!(); k=step!())` gives `a` the 2 from between the two
+    steps. It gave 3.
+  - `update!(a=n, 1; k=step!())` gives `a` 1. It gave 2.
+  - Unchanged: `update!(a=n, step!(); k=1)` gives `a` 2, and so does
+    `update!(a=n, step!(), k=1)`, where nothing stands after the `;`.
+  - A field one dot deep, `a=m.n`, is read as the name is. Julia 1.10 to 1.13
+    do so. Julia 1.14.0-beta2 reads the field where it stands, before the
+    step, and means to: its new lowering counts a field as a call.
+  - A call of a Julia function, `f(a=n, step!(); k=1)`, gives `a` 2 as well
+    with ReactiveKernels 0.2.330 or later, which takes a call with a keyword
+    on each side of the `;`. With 0.2.267, which 0.1.95 and 0.1.96 pin, the
+    text is refused where it is defined.
+  - Julia's parser finds a call that has a keyword on each side of the `;`
+    once outside the tests of this entry, in the package and in PreWarmupHMC:
+    in a test of 0.1.96 in which every argument is a draw, whose order is as
+    it was.
+- **Breaking: in a dotted call every keyword is computed after the arguments
+  that are none,** as in Julia: those written with a comma first, then those
+  after the `;`. 0.1.96 computed a keyword written with a comma where it
+  stood, which changes the value of a call with a keyword on each side of the
+  `;`. 0.1.95 refused such a call beside a step where the text is defined.
+  - `f.(a=n, step!(); k=1)` gives `a` 2, the value after the step. 0.1.96
+    gave 1.
+  - `f.(a=2n, step!(); k=1)` gives `a` 4. A field, `a=m.n`, is read after the
+    step too.
+  - `f.(a=step!(), step!(); k=1)` runs the step of `a` last.
+  - Unchanged: `f.(1, a=n; k=step!())` gives `a` 1, since a dotted call
+    computes its keywords from left to right.
+  - No text of the package or of PreWarmupHMC has a dotted call with a keyword
+    before the `;`: Julia's parser finds the form only in the tests of this
+    entry.
+- **Breaking: a dotted call with a keyword and no `;`, as `f.(x, a=1)`, is
+  refused where the text is defined.** The refusal names the function and its
+  keywords, and says to write them after a `;`: `f.(x; a=1)` is the same call
+  in Julia. 0.1.96 built such a text, and its run stopped at a `MethodError`
+  that named nothing of it: ReactiveKernels writes a dotted call as a call of
+  a function of its own, which takes no keywords.
+  - The whole state is refused, also where the call stands in a method or in
+    a branch that is never run. 0.1.96 built the other methods of such a
+    state.
+  - A dotted call that has something after its `;` is built, with all that
+    stands in it: ReactiveKernels leaves it to Julia. A part that this package
+    takes out of such a call is an equation of its own, and is refused like
+    any other. That happens to a value before a later step, as `sum(f.(x,
+    a=1))` in `f.(sum(f.(x, a=1)) + step!(); a=2)`. It happens to every call
+    in a statement that calls a function of `bindings`, as `f.(g(f.(x, a=1));
+    a=2)` with `g` given there, and that text is refused where the method is
+    built.
+  - A kernel without methods is handed to ReactiveKernels as it is written,
+    so nothing is refused where it is defined. An equation of it that calls a
+    callable field given in `bindings` is written again when a method on it is
+    built, and is refused there.
+  - No text of the package or of PreWarmupHMC has the form, by Julia's
+    parser.
+- **What the call gets for such a name is what Julia's call gets,** at every
+  place where Julia reads the name before the step: in the call of a Julia
+  function and of an update, in a named tuple and in a `return`. Julia hands
+  on what the name held there. A later step that writes into that array or
+  record is seen through it, and one that gives the name another value is
+  not. The steps are read from the texts of the state's methods.
+  - The steps write into it and do not give the name another value: the call
+    gets it with what they wrote. In `x = total(w, poke!())`, where `poke!`
+    does `w[1] = 5.0`, the total has the 5. 0.1.96 held the name before the
+    step. Read in its source, and not run. In `update!(rng, randn(rng))` the
+    update gets the stream after the draw, as before.
+  - They give the name another value and do not write into the old one: the
+    call gets the value of before, a number, an array or a named tuple. In
+    `x = total(w, renew!())`, where `renew!` does `w = 0 .* w`, it is the
+    total of the old `w`. What a step does after it gave the name another
+    value is done to the new one.
+  - An expression that hands on the array itself is computed after such a
+    step as well: `flag ? w : v`, `ifelse(flag, w, v)`, `something(w, v)`,
+    `coalesce(w, v)`, `(w, 2.0)`, `vec(w)`, `w'`, `transpose(w)`,
+    `reshape(w, 2, 1)`, `view(w, 1:2)`, `selectdim(w, 1, 2)`,
+    `dropdims(w; dims=1)`, `identity(w)`, and the matrix in `Symmetric`,
+    `Hermitian` and the four triangular types. What is computed from the
+    array, as `sum(w)`, `w[1]` or `w .+ 1`, is computed where it stands. So
+    is `w` itself as an entry of a tuple that the line writes, `(w, v)[1]`.
+  - `oftype(v, w)` hands on `w` itself where `w` has the type of `v`, and a
+    new array otherwise. Before a step that writes into `w` it is refused.
+  - The build holds the result of any other function in a name of its own.
+    It stops there where it knows no shape for the result, as for
+    `Diagonal(w)`, `eachrow(w)` and a function of your own that returns the
+    array that it was given. Where a later step can write into what such a
+    function was given, see the refusals below.
+  - **What a call returns can be what it was given.** With `same(p) = p`,
+    `same(m)` is `m` itself in Julia, so in
+    `x = count_with(same(m), nudge!(m))`, where `nudge!` adds one to `m.n`,
+    the call sees the new `n`. In 0.1.96 it got the one of before the step,
+    without a word. The pass of 0.1.96 that reads the updates was run alone:
+    it makes `value = same(m)` a statement in front of the step. That the
+    build stores there what `m` holds then was read, and no method was built.
+    The line is refused now where the call can return what the step writes
+    into, and built where a text shows that the value is a new one, as
+    `fresh(p) = 2 .* p` does. See the refusals below.
+  - Two draws in one line are built as before, as in
+    `randn(rng, length(w)) .+ randn(rng, length(w))`: what a draw returns is
+    a value of its own. So is what a method of the state returns that only
+    reads `rng` and draws.
+  - Two names of one value are followed: `__self__.w` is `w`, and with the
+    equation `near = m` a step that writes `m.w[1]` writes into `near.w`.
+  - A step that the state has no text of, such as an update defined outside
+    it or one of a state that it holds: the build asks what the step can
+    write. The call is built where that cannot change what the name holds and
+    where the name is a number. It is built too where the call and the step
+    are given the same record, as in `update!(m, poke!(m))`, and where the
+    call is given a record of which the step leaves a field alone.
+  - A step that is given an update, as `call_it!(poke!)`, is read with the
+    text of `poke!`. Where the step is an argument of the method itself, as
+    `f!()` in `with_step!(; f!)`, the build asks what it can write.
+  - A value with fields that is no named tuple, as a Cholesky factor, is
+    handed on as itself. In `rescale!(F, step!())` the update writes into the
+    field of `F`, as in `rescale!(F, 2.0)`.
+  - An array that an update is given is still a copy of its own, unlike in
+    Julia. With `go!(v) = read!(v, poke!())`, the call `go!(w)` reads the
+    `w` of before `poke!`.
+- **Breaking: where no value of the name is Julia's, the text is refused.**
+  Give the value a name in a statement before the call, as in `before = w`,
+  or write the step in a statement before it.
+  - Where it is defined, if the steps of one statement can write into the
+    array or the record and also give the name another value, on one path or
+    on two: `total(w, poke!(), renew!())`, or one step with `w[1] = 5.0` in
+    one arm of an `if` and `w = 0 .* w` in the other. Julia's call has the
+    old array with the write in it, which no name of the state holds any
+    more.
+  - Where it is defined, if a choice has a step in one arm, and a later step
+    writes into the array of the other: `total(flag ? w : renewed!(), poke!())`.
+    Write the choice as an `if` around the statement.
+  - Where it is defined, if the name stands before a step of an inner
+    expression, and a step after that expression writes into the array:
+    `total((w, look!()), poke!())`. Write the inner step as a statement
+    before the line, `a = look!()` and then `total((w, a), poke!())`.
+  - Where the method is built, if a call stands before a step that can write
+    into what the call was given, and the call can return that:
+
+    | The call | Built | Refused |
+    | :-- | :-- | :-- |
+    | a method of the state, an update | its text makes a new value, as `fresh(p) = 2 .* p`, itself or by another one that it calls | its text can return an argument or a quantity of the state, as `same(p) = p` and `own() = w` |
+    | a function that the line itself writes out or names | none before such a step: the build knows no shape for the call | every one that reads a quantity, as `(i -> r)(1)` and `(i -> 2 .* w)(1)`. Write the function's text in its place, or call a function of the module |
+    | a kernel, of the module or of `bindings` | its equations make a new value, as `doubled = 2 .* v` | an equation can hand on the input, as `out = v` |
+    | any other function of Julia or of `bindings` | the build knows the result as a number, or as several in a tuple | everything else |
+
+    Of the functions of Base and LinearAlgebra, those that make a new value
+    are known by name, as `sum`, `copy`, `exp`, `sort` and the operators.
+    Of a function of your own the build knows its result as a number where it
+    is given numbers, or named tuples and tuples of numbers.
+    A call runs the function that `bindings` has under its name, also where
+    Julia or the module has another one, and it is read by that one here.
+  - **So a function of Julia is refused there also where it returns a new
+    value, and the text is right.** With `moved(p) = (; n=p.n + 1)` and a
+    quantity `r = (; n=1.0)`, the smallest text is
+    `x = count_with(moved(r), nudge!(r))`. The build has no text of the
+    function, and with `keep(p) = p` in its place Julia's call sees the
+    write. Write the step on the line before, `c = nudge!(r)` and then
+    `x = count_with(moved(r), c)`: that has Julia's value for both functions.
+    Or write `copy(moved(r))` for the value of before the step. The pass of
+    0.1.96 was run alone: it makes `value = moved(r)` a statement in front of
+    the step. That the text was built there with this value was read, and no
+    method was built.
+  - With a function of the module that is given an array nothing is refused
+    that was built before. The build knows no shape for its result, so 0.1.96
+    stopped at `x = total(twice_as_much(w), poke!())` for that. Read in its
+    source, and not run. The refusal says now to write the step on the line
+    before, and `x = total(twice_as_much(w), c)` is built, since the result
+    needs no name there.
+  - **With a function of `bindings` and a hint for it, a text is refused that
+    was built before.** `hints=(; mine=zeros(2))` gives the build the shape of
+    what `mine` returns, so 0.1.96 built `x = total(mine(w), poke!())` with
+    the value of before the step, also for `mine(v) = v`, where Julia's call
+    sees the write. Read in its source, and not run. The ways out are the two
+    above, `c = poke!()` on the line before or `copy(mine(w))`.
+  - Where the method is built, if an update that writes into a record is
+    given its name before a step that gives the name another value under a
+    condition: `put!(m, renew_if!())`. The write is the caller's on one path
+    and on the other it is not.
+  - Where the method is built, if an equation computes the record or the
+    factor from what the step writes: `read!(stats, move!())`, where
+    `stats = moments(x)` and `move!` gives `x` another value. Julia's call has
+    the `stats` of before the step.
+  - Where the method is built, if an update writes a field of a value of which
+    the build does not know that it has fields, and a step stands after it.
+  - Where the method is built, if one step is given the record and assigns
+    its argument, and a later one gives the name another value, as in
+    `f(m, reset!(m), renew!())`.
+  - Where the method is built, if a step that the state has no text of can
+    write the array: `total(m.w, poke!(m))` with a `poke!` that is defined
+    outside the state and writes `m.w[1]`, and `total(w, poke!(inner))` with
+    a held state `inner` that writes the `w` it was given. The build knows
+    that the array is written, and not whether the step wrote into it or gave
+    the name another one.
+  - Where the method is built, if a step can give every field of a record
+    another value under a second name of it: in `go!(p) = put!(p, renew!())`
+    called with `m`, where `renew!` gives `m` another value. The build cannot
+    tell this from a write into the record.
+- **Breaking: a named tuple before a step that gives its name another value**
+  is the one of before the step also in the call of an update. In 0.1.96 the
+  update got the new one. Read in the source of 0.1.96, and not run.
+- No update of this package has one of these texts, and none of PreWarmupHMC:
+  the pass that reads the updates makes the same statements of each of them
+  with this rule and without it, and refuses none by it. In none of them, and
+  in none of the examples, does a call before such a step stand where the
+  build has to ask what it returns. The tests of this entry have the texts.
+- **Breaking: a method that changes the state, or a draw, in a chained
+  comparison is refused** where the text is read, as in `a < step!() < b`.
+  So is an assignment there, in an arm of a choice that the build decides.
+  The refusal says to write the comparisons with `&&`. Julia gives the
+  operands of a chained comparison no order, and runs a later one only where
+  the comparison before it holds. In 0.1.96 the step ran always, in front of
+  the statement, and the operand before it had its value from before the
+  step.
+- No text of this package has one of these forms, and none of PreWarmupHMC,
+  by Julia's parser. A test asks it of every text of the package when its
+  texts are read.
+
+### A held state's method that draws, called under the name of a method of this state
+
+- A state can hold another one, and both can have a method `peek`. On a state
+  `gate` that this one holds, `peek(gate)` runs that state's. Where this
+  state's own `peek` changes nothing, up to 0.1.96 the call counted as one that
+  changes nothing, also if the held state's `peek` draws. In
+  `x = total(counter_of(rng), peek(gate))` the count was then read after the
+  draw, and Julia reads it before. Read in the source of 0.1.96, and not run.
+- **Breaking: such a line is refused where the method is built**, if the method
+  that the call runs draws or writes, and changes what the same expression reads
+  before the call. The words name the call and what is read. Compute what reads
+  it in a statement before the line. The same for a call of a method of this
+  state whose text has such a call.
+- What a method hands on before the call, as `same(rng)` in
+  `counted(same(rng), peek(gate))`, is refused as it is before any other step.
+- In a function that an expression defines, in a loop of an expression and in a
+  chained comparison, such a call would be made once, before the line. It is
+  refused there wherever the method that it runs draws or writes.
+- The order of the statements is as before, and so is every line in which the
+  call changes nothing that the line has read. Of the texts of the package, its
+  examples and documentation and PreWarmupHMC none is refused.
+
+### A name that the block around a text binds goes before the module's
+
+- A text can stand in a `let` or in a function, and the block can give a name
+  that the module has too to something else. Julia then takes the one of the
+  block. Up to 0.1.96 the build took the module's at these places, without a
+  word: an update that is called or handed to another update, a kernel that an
+  update calls, the kernel in the cell of a comprehension, a state or a phase
+  point that an equation makes, a function that is given to a phase point, and
+  the shape of what a function returns. Read in the source of 0.1.96, and not run.
+  Each of them now takes the one of the block, also where the block gives the
+  name its value below the text. An update that is an argument of the function
+  around the text can be called by its name.
+- An equation can also make a state that only the block has.
+- **Breaking: an equation of a state is refused where the method is built**, if
+  the module has a state or a kernel under the name that it calls and the block
+  has something else there, as a function. The equation was read for that of
+  the module. Give the one of the block another name.
+- **Breaking: the same for a kernel of the module that a larger expression
+  calls**, as in `x = 2 * mean_of(w)`, if the block has another value under its
+  name, also another kernel. Two more calls are refused so: each one in an
+  equation of a state, as `m = mean_of(w)` and `a, b = several(w)`, and in an
+  update one with keywords, as `m = mean_of(; w)`. ReactiveKernels puts in the
+  equations of the module's kernel there, and did so up to 0.1.96 without a
+  word. Read in the source, and not run. Write `m = mean_of(w)` before the line
+  in an update: such a call runs the kernel of the block.
+- **Breaking: a text is refused where the method is built if it calls a
+  function of Julia that this package reads itself, and `bindings` or the block
+  around the text gives the name another value.** When such a call runs, what
+  it hands on and which arm of a choice is built follow from what Julia's
+  function does. The names are
+  - `copy`, `deepcopy`, `copy!` and `copyto!`;
+  - `identity`, `ifelse`, `something`, `coalesce`, `oftype`, `convert`, and
+    those that give a view of an array or a factor, as `vec`, `view`, `reshape`
+    and `Symmetric`;
+  - `isnothing`, `isa`, `!`, `length`, `size` and the comparisons, which a
+    condition of the build asks;
+  - `:`, `axes`, `eachindex`, `eachcol`, `eachrow` and `enumerate`, the ranges
+    of a loop, `map` and `stack`;
+  - `rand`, `randn` and `randexp`.
+
+  Up to 0.1.96 `bindings=(; copy=twice)` was passed over in `y = copy(w)`
+  without a word, and `vec` in `row = vec(w)` was called. Both are refused now,
+  since a line further down can depend on what `row` shares with `w`. Give the
+  function another name. Read in the source of 0.1.96, and not run.
+- **Fixed: `y = copy(w)` calls a `copy` that the module of the text defines
+  itself.** Up to 0.1.96 `y` was `w`, also for a field, as in `(; a=copy(w))`.
+  Read in the source of 0.1.96, and not run.
+- `f(x; opts...)` and `f(xs...)` in an equation that makes a state or a phase
+  point are refused in words, and `f(x; s.scale)` gives the input `scale`.
+- Of the texts of the package, its examples and documentation and PreWarmupHMC
+  none is refused by one of these. No `bindings` and no block among them gives
+  one of the names above.
+
+### An assignment inside an expression of an update or of an equation is refused
+
+- **Breaking: an update or an equation of a state is refused where it is
+  defined if an assignment stands inside an expression,** as in
+  `x = flag ? (n += 1.0; 2.0) : 3.0` or `x = 1.0 + (n = 5.0)`. In Julia both
+  give `n` a value too. In 0.1.96 the first gave `x` its value and left `n`
+  as it was, without a word.
+  - Write the assignment as a statement before the line that uses the value,
+    and one in an arm of `c ? a : b` in an arm of `if c ... else ... end`.
+    One in the condition of a `while` goes before the loop and to the end of
+    its body.
+  - It is so in every expression: a right side, a condition, an argument, a
+    value of a `return`, the default of an argument and an anonymous
+    function. It holds for `n += 1.0`, `w[1] = 4.0` and `w .= 2.0` as for
+    `n = 5.0`.
+  - A name that only the expression uses is refused as well, as `t` in
+    `x = (t = 2u; t + 1.0)`. Write `t = 2u` as a statement and then
+    `x = t + 1.0`.
+  - What Julia runs as a statement is built: `flag && (n += 1.0)`,
+    `a = b = 1.0`, and the arms of a choice that the build decides, as in
+    `x = isnothing(p) ? (n += 1.0; 2.0) : 3.0`. So is a name that a `let`, a
+    function or a generator in the expression binds itself.
+  - **Fixed: what stands before such a choice in the line is read before its
+    assignment,** as in Julia. With `n = 3.0` and a `p` that is not there,
+    `x = n + (isnothing(p) ? (n += 1.0; 2.0) : 3.0)` is 5.0. With 0.1.96 it
+    is 6.0, and `return n, (isnothing(p) ? (n = 7.0; 1.0) : 1.0)` gives 7.0
+    for `n` where Julia gives 3.0. It is so for an argument, a field of a
+    named tuple and a whole array too. The values are those of the
+    statements that the pass which reads the updates makes of these lines:
+    the pass of 0.1.96 was run alone, and no method was built. No text of
+    this package or of PreWarmupHMC has an assignment in such an arm.
+  - **Fixed: a choice that the build decides, inside a `let`, reads the names
+    of the `let`.** It read the state's where both have the name. With
+    `n = 3.0`, `u = 1.0`, a `w` of two entries and a `p` that is not there,
+    `x = let n = 2u; isnothing(p) ? n + 1.0 : 0.0 end` is 3.0, and
+    `x = let w = 2u; length(w) == 2 ? 1.0 : w end` is 2.0. 0.1.96 gives 4.0
+    and 1.0, by its pass run alone as above. The same holds for the equations
+    of a state, as in `total = let w = 2u; length(w) == 2 ? 1.0 : w end`. For
+    such an equation the search for the choice was read in the source of
+    0.1.96, and not run.
+  - A name that a loop or a named function inside the expression has is read
+    in the same way, as `n` in
+    `x = begin g(n) = isnothing(p) ? 2n : n; g(u) end`. The build of 0.1.96
+    stops at such a function, because it looks for a `g` in the module: "nothing
+    in its reach defines `g`". Read in its source, and not run. That question
+    now leaves out the functions that the line defines itself.
+  - **Breaking: an assignment in such an arm inside a `let` is refused if its
+    name is outside the `let`,** as in
+    `x = let w = 2u; w + (isnothing(p) ? (n += 1.0; 2.0) : 3.0) end`. 0.1.96
+    has Julia's value for this one, and with `w = n` in the head it gives 6.0
+    where Julia gives 5.0. Write the lines of the `let` as statements under
+    names that the state does not have, and the line without the `let`:
+    `m = 2u` and then `x = m + (isnothing(p) ? (n += 1.0; 2.0) : 3.0)`. The
+    refusal names the line and says so. By Julia's parser, no text of a state
+    or of an update that was looked through has a `let`, of 1,248.
+  - The last line of an update is such a statement too, also with a block or
+    `.=` after the `&&`, as in `flag && (w .= 2.0)`. 0.1.96 read such a line
+    as the value of the update, and refused it where the method is built, in
+    words that name a result which the text does not have.
+  - A kernel without methods is as before: there such a name is the
+    expression's own.
+  - No update and no equation of a state of this package that is built has
+    such an assignment, by Julia's parser and by the pass that reads the
+    updates.
+
+### A method inside a `let`, a loop or a function of an expression no longer reads the state's name
+
+- **Breaking: a method, a draw or the field of an entry is refused inside a
+  `let`, a loop or a function of an expression,** where the text is defined,
+  if it reads a name that is bound there, as in `x = let n = 2u; plus(n) end`.
+  An update computes such a call in front of the line, where `n` is the
+  state's `n`. A method that changes the state, or a draw, is refused there in
+  any case, but for the one that gives the first value of a `let`: in front of
+  the line it runs once, and before what the `let` reads.
+  - **It gave a wrong value without a word where the state has the name too.**
+    With `n = 3.0`, `u = 1.0`, `plus(a) = a + 1.0` and a `tick!()` that adds
+    one to `n` and returns `2n`:
+
+    | Text | Julia: `x`, `n` | 0.1.96 |
+    | :-- | :-- | :-- |
+    | `x = let n = 2u; plus(n) end` | 3.0, 3.0 | 4.0, 3.0 |
+    | `x = let n = 2u; tick!() + n end` | 10.0, 4.0 | 9.0, 3.0 |
+    | `x = let n = tick!(); n + u end` | 9.0, 4.0 | 5.0, 4.0 |
+
+    The pass of 0.1.96 that reads the updates was run alone, and its
+    statements were run as plain Julia. How its build takes a `let` was read,
+    and no method was built. Of an update in a `while` inside an expression
+    that pass makes one call in front of the line, and the loop does not end.
+    Of `x = begin g(n) = plus(n); g(u) end` it makes a call of `plus` on the
+    state's `n` too, and the build then stops at `g`, which it looks for in the
+    module.
+  - **The last text of the table is built now,** and has Julia's value.
+  - **What to write.** The refusal says it with the names of the line: `n = 2u`
+    on a line before, under a name that the state does not have, as in
+    `m = 2u` and then `x = plus(m)`; a loop as a statement; and a function as
+    a method of the state.
+  - **One form is refused that is right in 0.1.96:** a `let` that gives a name
+    its own value, as `x = let n = n; plus(n) end`. Write `x = plus(n)`.
+  - Of the texts looked through, in this package, its tests, its examples and
+    PreWarmupHMC, none has a `let`, by Julia's parser, and none is refused or
+    lowered in another way.
+- **Fixed: the fields of `(a=x, b=step!())` in an argument are no
+  assignments.** `x = sum((n=u, u=tick!()))` is 9.0. The pass of 0.1.96 made
+  an assignment to the state's `n` of the first field and gave 5.0. With a `;`
+  in front, as in `(; a=x, b=step!())`, it was right.
+- A name that the `let` itself binds can be given another value beside a
+  method. The pass that reads the updates takes such a text, as
+  `x = let v = 0.0; for i in 1:2 v += plus(n) end; v end`. This entry does not
+  change for which `let` the build knows a shape.
+- The name of a keyword is no read of a name: in
+  `x = let n = 2u; n + raised(u; n=u) end` the method `raised` is given `u`.
+
+### `===` and `!==` have Julia's meaning, and the build decides them where it knows both sides
+
+- Between two values that the build knows, `===` and `!==` are decided where
+  the method is built, and only the chosen arm is built, as for `==`. Such a
+  value is a `Bool`, an integer or a `Symbol` that `constants` gives by name,
+  a literal of these, and `nothing`. `≡` and `≢` are the same two operators.
+  Each has Julia's meaning: `flag === 1` is false where `flag` is `true`, and
+  `flag == 1` is true.
+- `x === nothing` and `x !== nothing` are `isnothing(x)` and `!isnothing(x)`,
+  with `nothing` on either side: for a part that is not there, for an
+  argument that the call leaves out, and for a quantity of the run, which is
+  none. `program_text` prints the decision as `isnothing(x)`.
+- A size is an `Int`, so `length(x) === 0` is `length(x) == 0`, and the
+  method tests that comparison at entry. `length(x) === 0x02` is false
+  whatever the length is, as in Julia.
+- Up to 0.1.96 the build decided none of these. A `Bool` or an integer of
+  `constants` was compared when the method ran, with both arms built. A
+  `Symbol` of `constants` and a part that is `nothing` are no values of a
+  run, so a text that compared one with `===` was not built.
+- **`===` and `!==` are built between two numbers.** Where the build does not
+  decide them, the run compares the two by equal bits, as before:
+  `-0.0 === 0.0` is false and `NaN === NaN` is true. A side can be any
+  expression of which an example or Julia's inference says that it is a
+  number, as in `abs(v) === u` or `count(a -> a > u, w) === 1`, and the
+  comparison can stand in an anonymous function or in a generator, as in
+  `any(a -> a === u, w)`. The JAX target refuses `===` of values that depend
+  on data, in its own words. Write `==` there.
+- Two forms are built whatever the sides are. One name compared with itself,
+  `w === w`, is true. And `===` with a `nothing`, `missing` or `Symbol` that
+  the text writes asks nothing of the other side: it is false for a number,
+  an array or a record, and true for an input that is given as `nothing` and
+  for a call that gives it, as `findfirst` does.
+- **Breaking: every other `===` and `!==` is refused where the method is
+  built.** Julia asks of two arrays or two records whether they are one
+  object, and a kernel text has no answer to that, since every value is a
+  copy there: after `v = w`, `v === w` holds in Julia, and here `v` is an
+  array of its own. In 0.1.96 such a text went to the run as it was written,
+  and what it gave there depended on whether a copy was made.
+  - Where a side is an array or a record, the refusal says so. For two
+    arrays it advises the comparison of what they hold, `v == w`, and for two
+    records that of a field which both have, `m.n == q.n`. An array is equal
+    to no number, so for `w === u` it advises nothing.
+  - It does not turn on the caller. `a === b` between two array arguments of
+    an update is refused also where a call hands one array twice, as
+    `same!(w, w)` does.
+  - Two numbers are refused too where the build does not know them to be
+    numbers. That is so for a side whose type Julia's inference does not
+    find, as `f(u)` with such an `f`, or `findfirst(...)`, which can give
+    `nothing`. Write `t = f(u)` in a line before, and compare `t`.
+  - It is so as well for the argument of an anonymous function that is given
+    to another function than `map`, `filter`, `sum`, `prod`, `maximum`,
+    `minimum`, `any`, `all`, `count`, `findfirst`, `findlast` or `findall`,
+    and for a name that a generator takes from a pair, as `i` in
+    `for (i, a) in enumerate(w)`. What goes over a tuple can hold any of its
+    parts, so over `(u, w)` with an array `w` it is refused as an array.
+  - The equations of a kernel without methods are asked too, where a method
+    reads them as its own. A name to which such an equation gives a value in
+    two places is not known to be a number there.
+  - The equations of a kernel that a method calls are asked as well, with
+    what the call hands over: after `v = w`, `k(v, w)` hands Julia's `k` one
+    array twice, and here two. That is so for a kernel called by its name,
+    for one of `bindings` and for the cell of a comprehension, and also
+    where the call stands in an arm, in a function or in another kernel. The
+    refusal names the kernel that the method calls. The build has no example
+    of a cell of a `plate` in such a kernel, so a comparison there is refused.
+    A name that the block around the text binds, as `same` in
+    `let same = k; @kernel ...; end` or an argument of the function that holds
+    the text, goes before one of the module, as in Julia.
+  - `a .=== b` compares entries, and so does `map(===, a, b)` in a kernel
+    without methods. They are built where both have numbers for entries.
+    `(v,) .=== (w,)` with arrays is refused.
+  - Where a text hands `===` or a kernel that compares on by its name, as in
+    `mapreduce(k, +, (v,), (w,))`, `Base.Fix2(===, w)` or `f = k`, the build
+    does not know what it is given there, and refuses the text for numbers
+    too. So it does for a kernel that compares and is taken out of an array, a
+    dictionary, a `Ref` or a tuple by its place, as in `kernels[1](v, w)`.
+    Write the comparison with its two sides, or call `k` by its name, with its
+    arguments. `map` and the other functions named above are asked with the
+    entries that they hand on.
+  - What a macro stands for in a kernel without methods is asked like the text
+    around it.
+  - The check does not reach into a Julia function, of which the build has no
+    text, nor into a kernel that a Julia function returns, as in
+    `pick(1)(v, w)`. The arrays that it is given are the method's copies, so
+    where it asks whether two of them are one object, its answer can be
+    another than in Julia.
+  - The check needs an example of both sides. The first of the two builds of
+    an update that is defined outside a state has types alone and is silent:
+    it only finds the fields that the update reads and is never run, and the
+    second build asks.
+  - No text of this package, a kernel without methods among them, compares
+    with `===`, `!==`, `≡` or `≢` outside the tests of this entry, and none
+    of PreWarmupHMC, by Julia's parser.
 ### Dense Python fits reject unused settings
 
 - **Breaking for callers that pass settings from fixed-window centring.**
