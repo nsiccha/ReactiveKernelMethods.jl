@@ -1865,8 +1865,6 @@ end
 
 # How a refusal says a statement, on one line, and the place of it, on a line of its own.
 _statement_said(@nospecialize(x)) = replace(string(Base.remove_linenums!(deepcopy(x))),r"\s+" => " ")
-# A condition has a name of the build's making, which is none of the text.
-_without_made_name(said::Expr) = first(said.args) isa Symbol && startswith(String(first(said.args)),'#') ? last(said.args) : said
 _place_said(line::LineNumberNode) = isnothing(line.file) ? "" : "\n  at $(line.file):$(line.line)"
 
 # The update whose text is being built, for the words of a refusal, and nothing among the equations of a state. The
@@ -1882,20 +1880,13 @@ end
 # nothing that moves with the file: `test/extensions.jl` compares two of them.
 @noinline function _kernel_undefined(s, caller::Module, @nospecialize(name), @nospecialize(said), line::LineNumberNode)
     update = _kernel_update(s)
-    rhs, statement = last(said.args), _without_made_name(said)
+    lhs, rhs = said.args
+    # A condition has a name of the build's making, which is none of the text.
+    statement = lhs isa Symbol && startswith(String(lhs),'#') ? rhs : said
     throw(ArgumentError(string(isnothing(update) ? "an equation" : "`$(update.name)`",
         " calls `$name` in `", _statement_said(statement), "`, and nothing in its reach defines `$name`",
         _place_said(line), "\n",
         _undefined_advice(s,caller,name,update,_call_arguments(rhs,name)))))
-end
-# A field of a name that the right side gives a value itself (`_kr_field_of_own`).
-@noinline function _kernel_field_of_own(s, @nospecialize(field), @nospecialize(said), line::LineNumberNode)
-    update, name = _kernel_update(s), _kr_root(field)
-    throw(ArgumentError(string(isnothing(update) ? "an equation" : "`$(update.name)`", " reads `$field` in `",
-        _statement_said(_without_made_name(said)), "`, which gives `$name` a value itself", _place_said(line), "\n",
-        "The build knows the fields of the state's quantities alone, so this would be the field of a `$name` of the state. ",
-        isnothing(update) ? "Write" : "Give `$name` its value in a line of its own before, or write",
-        " the work as a function of the module, and call that.")))
 end
 function _undefined_advice(s, caller::Module, @nospecialize(name), @nospecialize(update), arguments::Vector{Any})
     if !(name isa Symbol)
@@ -1930,6 +1921,17 @@ function _undefined_advice(s, caller::Module, @nospecialize(name), @nospecialize
     string("Define a function or a kernel `$name` in `$caller` before the method is built, ",
         open ? "give one as `bindings=(; $name=...)`, " : "", "or correct the name.",
         _nearest_said(name,Symbol[known;passed;_function_names(caller);_function_names(Base)]))
+end
+# A field of a name that the right side gives a value itself (`_kr_field_of_own`).
+@noinline function _kernel_field_of_own(s, @nospecialize(field), @nospecialize(said), line::LineNumberNode)
+    update, name, target = _kernel_update(s), _kr_root(field), first(said.args)
+    # As above, a condition has a name that is none of the text.
+    statement = target isa Symbol && startswith(String(target),'#') ? last(said.args) : said
+    throw(ArgumentError(string(isnothing(update) ? "an equation" : "`$(update.name)`", " reads `$field` in `",
+        _statement_said(statement), "`, which gives `$name` a value itself", _place_said(line), "\n",
+        "The build knows the fields of the state's quantities alone, so this would be the field of a `$name` of the state. ",
+        isnothing(update) ? "Write" : "Give `$name` its value in a line of its own before, or write",
+        " the work as a function of the module, and call that.")))
 end
 # The arguments by position of the first call of `f` in `x`.
 function _call_arguments(x, @nospecialize(f))
