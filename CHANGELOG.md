@@ -2913,6 +2913,37 @@ reached it copies `m` again.
   form, and none of BayesianRegressionModels, ReactiveKernelsPPL,
   PreWarmupHMC and WarmupHMC.
 
+### An argument whose default names another argument is written with it
+
+- **Fixed: a wrong value.** With
+
+  ```julia
+  raise!(q; r=q) = begin
+      r.mu = 5.0
+      out = q.mu
+  end
+  ```
+
+  `r` is `q`, so `raise!(made)` gives 5.0. By reading its source, 0.1.96 gave
+  `out` the `mu` from before the write, without a word, where the method holds
+  `made` as one value: the update read a copy of `q`. Now it reads what was
+  written. **Make the results of such an update again.**
+  - Which updates: one that a call leaves an argument out of, whose default
+    names another argument (`r=q`), a field of it (`r=q.part`), or a third
+    one that names it (`t=r`). It writes a field of the argument that was
+    left out, or copies onto it as in `copy!(r, other)`, and reads the other.
+  - Which named tuples: the result of a function of `bindings` with an
+    example in `hints`, and a copy that the method holds as one value, as it
+    can hold `copy(stats)` in `raise!(copy(stats))` for an input `stats`. A
+    named tuple whose fields the method holds one by one was right.
+  - What stays as it was: an argument that the update only reads has the
+    value of the call. So with `q.mu = 5.0` and `out = r.mu` in this update,
+    `out` is the `mu` from before the write, and Julia would give 5.0. Read
+    the name that is written.
+  - With Julia's parser, no kernel of this package outside its tests has such
+    a default, and none of BayesianRegressionModels, ReactiveKernelsPPL,
+    PreWarmupHMC and WarmupHMC.
+
 ### An entry of a bank goes into a name as any other named tuple does
 
 `rows = Vector{typeof(part)}(undef, n)` holds a named tuple in each entry,

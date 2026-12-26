@@ -1196,6 +1196,10 @@ Base.@nospecializeinfer function _kernel_expand(s, @nospecialize(f::_KernelRouti
     # `unknown_in` has what the build knows nothing of in each that gets a copy. It is taken here, where that is decided: a
     # default that is built before the copy can say more (`_keep_unsure_default!`).
     told, unknown_in = copy(formals), Dict{Symbol,Any}()
+    # `called` has the arguments of the call alone. Whether the update writes one of them is asked with these (`itself`
+    # below), so that an argument left out whose default names it, as `r` of `kick!(q; r=q)`, is that argument there, and a
+    # write under `r` is one to `q`. Once `r` stands for the caller's value, the build does not see that any more.
+    called = copy(formals)
     for name in _julia_names(fieldnames(typeof(f.defaults)))
         haskey(formals, name) && continue
         value = _unknown_default(s, f, formals, name, false)
@@ -1280,9 +1284,9 @@ Base.@nospecializeinfer function _kernel_expand(s, @nospecialize(f::_KernelRouti
             # field of it under the argument's name, also one that no line has read before: that write is the caller's too.
             parted = affected && !known && !unsure &&
                 (_other_fields(s.source,slot) || slot in _partly_written(whole,changed))
-            itself = affected && (known ? _writes_told(s,f,formals,handed,name,slot) :
-                unsure ? _hands_unknown!(s,f,formals,handed,name,slot) :
-                parted && _writes_unknown(s,f,formals,handed,name) === :field)
+            itself = affected && (known ? _writes_told(s,f,called,handed,name,slot) :
+                unsure ? _hands_unknown!(s,f,called,handed,name,slot) :
+                parted && _writes_unknown(s,f,called,handed,name) === :field)
             itself && _check_held_copy(s, f, name, slot)
             if !affected || itself
                 push!(prelude, Materialize(slot))

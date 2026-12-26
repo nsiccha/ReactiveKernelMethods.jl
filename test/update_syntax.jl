@@ -11902,6 +11902,17 @@ end
         out = peeks_part()
     end
 end
+# The call makes a copy of an input, which the method holds as one value here, and the update has two names for it.
+@kernel raises_copy(stats, out) = begin
+    raise_both!(q; r=q) = begin
+        r.mu = 5.0
+        out = q.mu
+    end
+    raised_copy!() = begin
+        raise_both!(copy(stats))
+        out += stats.mu
+    end
+end
 # Updates that copy onto the whole of an argument, and methods without `!` that write one. The build does not know what
 # `made` holds where they are called. It can ask `moments_of`. The functions of `bindings` it cannot ask: `opaque`
 # returns a named tuple, `shifted` an array and `counted` a number.
@@ -11922,6 +11933,19 @@ end
     onto_both!(q, other; r=q) = begin
         copy!(r, other)
         out = q.mu
+    end
+    # The same with a line that writes one field, by a default that names such an argument, and for a field of the argument.
+    raise_both!(q; r=q) = begin
+        r.mu = 5.0
+        out = q.mu
+    end
+    raise_third!(q; r=q, t=r) = begin
+        t.mu = 5.0
+        out = q.mu
+    end
+    raise_part!(q; r=q.part) = begin
+        r.mu = 5.0
+        out = q.part.mu
     end
     onto_array!(r, other) = begin
         copy!(r, other)
@@ -12008,6 +12032,39 @@ end
         made = opaque(x)
         spare = moments_of(y)
         onto_both!(copy(made), spare)
+        out += made.mu
+    end
+    opaque_both_told!() = begin
+        made = opaque(x)
+        spare = moments_of(y)
+        onto_both!(made, spare)
+        out += made.mu
+    end
+    opaque_both_copied!() = begin
+        made = opaque(x)
+        spare = moments_of(y)
+        mine = copy(made)
+        onto_both!(mine, spare)
+        out += mine.mu + made.mu
+    end
+    opaque_raised!() = begin
+        made = opaque(x)
+        raise_both!(made)
+        out += made.mu
+    end
+    opaque_raised_third!() = begin
+        made = opaque(x)
+        raise_third!(made)
+        out += made.mu
+    end
+    opaque_raised_part!() = begin
+        nest = opaque_nest(x)
+        raise_part!(nest)
+        out += nest.part.mu
+    end
+    raised_fields!() = begin
+        made = (; mu=2 * x, n=x)
+        raise_both!(made)
         out += made.mu
     end
     opaque_literal!() = begin
@@ -17629,7 +17686,8 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
     # source, 0.1.96 wrote a copy in the first three without `hints`, and `made.mu` was 2.0 after the call.
     copying(update; kw...) = compile_state_transition(S.copies_onto, update,
         (; stats=(; mu=4.0, n=2.0), v=[1.0, 2.0], x=1.0, y=2.0, out=0.0); outputs=(:out,), bindings=(;
-            opaque=u -> (; mu=2 * u, n=u), shifted=(a, u) -> a .+ u, counted=u -> 3 * u), kw...)
+            opaque=u -> (; mu=2 * u, n=u), opaque_nest=u -> (; part=(; mu=2 * u, n=u), n=u), shifted=(a, u) -> a .+ u,
+            counted=u -> 3 * u), kw...)
     both = (; hints=(; made=(; mu=0.0, n=0.0), spare=(; mu=0.0, n=0.0)))
     @testset "`copy!` onto an argument writes the caller's named tuple: $update" for (update, expected, hinted) in (
             (:given!, 8.0, both), (:left_out!, 8.0, both), (:passed!, 12.0, both), (:literal!, 10.0, known),
@@ -17662,6 +17720,23 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         s = copying(:opaque_both_names!; known...)
         @test values(run!(s)) == (6.0,)
         @test values(transition!(prepare_julia(s))) == (6.0,)
+    end
+    # `made.mu` and `nest.part.mu` are 2.0 before the call. What is written under the second name is there under the first: the
+    # 4.0 of `spare`, or 5.0. The last one holds `made` by its fields, and the others hold it as one value.
+    @testset "what is written under the name whose default names another argument is written to that one: $update" for
+            (update, expected, hints) in ((:opaque_both_told!, 8.0, known.hints), (:opaque_both_copied!, 10.0, known.hints),
+                (:opaque_raised!, 10.0, known.hints), (:opaque_raised_third!, 10.0, known.hints),
+                (:opaque_raised_part!, 10.0, (; nest=(; part=(; mu=0.0, n=0.0), n=0.0))),
+                (:raised_fields!, 10.0, (;)))
+        s = copying(update; hints)
+        @test values(run!(s)) == (expected,)
+        @test values(transition!(prepare_julia(s))) == (expected,)
+    end
+    # 5.0 from the copy, and the 4.0 of `stats`, which nobody wrote.
+    @testset "the same for a copy that the call makes of an input" begin
+        s = compile_state_transition(S.raises_copy, :raised_copy!, (; stats=(; mu=4.0, n=2.0), out=0.0); outputs=(:out,))
+        @test values(run!(s)) == (9.0,)
+        @test values(transition!(prepare_julia(s))) == (9.0,)
     end
     @testset "`copy!` of a written named tuple onto such a value is refused, and built with `hints`" begin
         @test_throws "`copy!(r, other)` in `onto!` copies between a named tuple with the fields (:mu, :n) and one value, of " *
