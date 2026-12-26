@@ -137,7 +137,7 @@ In fits from Python:
 
 - **A fit that an earlier version began is not resumed,** as in 0.1.96: four
   of the files whose digests a fit's restart identity holds change, and one is
-  new.
+  new; for a fit by replica exchange `python/rkm_replica.py` changes too.
 
 In the environment:
 
