@@ -340,9 +340,12 @@ end
 # What the name `op` of a call stands for in a text of the module `author`. A
 # name that the module gives a value itself is never Base's, also where it is
 # no constant, as the name of a kernel is not. Then there is no answer here,
-# and a kernel is asked for its own layout (`_layout_call_more`).
-function _layout_callee(author, op)
-    if isdefined(author, op)
+# and a kernel is asked for its own layout (`_layout_call_more`). `op` can also be the function itself, which the block
+# around the text gives the name (`_layout_of_block`).
+function _layout_callee(author, @nospecialize(op))
+    if !(op isa Symbol)
+        op
+    elseif isdefined(author, op)
         isconst(author, op) ? getglobal(author, op) : nothing
     elseif op in (:dot, :cholesky, :logdet, :Symmetric, :transpose, :adjoint, :diag, :norm) && isdefined(LinearAlgebra, op)
         getglobal(LinearAlgebra, op)
@@ -351,7 +354,7 @@ function _layout_callee(author, op)
     end
 end
 
-function _layout_call(author, op, args::Vector{Any}, broadcasted)
+function _layout_call(author, @nospecialize(op), args::Vector{Any}, broadcasted)
     fn = _layout_callee(author, op)
     fn isa Function || fn isa Type || return _unknown_layout
     if !broadcasted && length(args) == 2 && all(a -> a isa Integer, args)
@@ -442,11 +445,11 @@ end
 
 # The forms that have a layout in the second pass only (`_resolve_layouts!`).
 # It is asked where `_layout_call` has no answer.
-function _layout_call_more(author, op, args::Vector{Any}, broadcasted)
+function _layout_call_more(author, @nospecialize(op), args::Vector{Any}, broadcasted)
     fn = _layout_callee(author, op)
     broadcasted && return _unknown_layout
     # `_layout_callee` has no answer for a kernel, whose name is no constant of its module.
-    kernel = isdefined(author, op) ? getglobal(author, op) : nothing
+    kernel = !(op isa Symbol) ? op : isdefined(author, op) ? getglobal(author, op) : nothing
     kernel isa ReactiveKernels.KernelSpec && return _kernel_example(kernel, args)
     fn === (*) && length(args) == 2 && return _outer_example(args[1], args[2])
     fn isa Function ? _joint_example(fn, args) : _unknown_layout
@@ -497,9 +500,9 @@ _is_numbers(@nospecialize(x)) = x isa Union{Tuple,NamedTuple} && nfields(x) > 0 
 
 # A call with keywords on numbers, or entry by entry over arrays when dotted.
 # As for `_layout_call`, inference reads the function's code and never runs it.
-function _layout_keyword_call(author, op, args::Vector{Any}, @nospecialize(keywords::NamedTuple), broadcasted)
-    isdefined(author, op) && isconst(author, op) || return _unknown_layout
-    fn = getglobal(author, op)
+function _layout_keyword_call(author, @nospecialize(op), args::Vector{Any}, @nospecialize(keywords::NamedTuple), broadcasted)
+    !(op isa Symbol) || isdefined(author, op) && isconst(author, op) || return _unknown_layout
+    fn = op isa Symbol ? getglobal(author, op) : op
     fn isa Function && all(v -> v isa Number, values(keywords)) || return _unknown_layout
     arrays = filter(a -> a isa AbstractArray, args)
     ts = Any[_layout_eltype(a) for a in args]
@@ -532,7 +535,8 @@ end
 # Whether `f` is Base's function of that name in the module of the text, and no
 # value of the equation has the name.
 _layout_names_base(f::Symbol, env::Dict{Symbol,Any}, author::Module) =
-    !haskey(env, f) && isdefined(author, f) && isdefined(Base, f) && getglobal(author, f) === getglobal(Base, f)
+    !haskey(env, f) && _layout_of_block(env, f) === _not_built &&
+    isdefined(author, f) && isdefined(Base, f) && getglobal(author, f) === getglobal(Base, f)
 
 # One element of what a generator runs over: an index of `eachindex(x)` or of
 # `axes(x, d)` for an `Array`, a number of `a:b`, or an entry of an array of
@@ -612,6 +616,13 @@ end
 # In the second pass the names of an equation hold this one too, which no text
 # can spell. It reaches every part of the equation with them.
 const _SECOND_PASS = Symbol("#second pass")
+# So does this one, where the block around the text binds a name that the equation calls: what stands under it is a
+# dictionary of these names. Such a name goes before one of the module, as in Julia.
+const _OF_THE_BLOCK = Symbol("#of the block")
+function _layout_of_block(env::Dict{Symbol,Any}, @nospecialize(f))
+    f isa Symbol && haskey(env, _OF_THE_BLOCK) || return _not_built
+    get(env[_OF_THE_BLOCK]::Dict{Symbol,Any}, _kr_undotted(f), _not_built)
+end
 
 function _layout_expr(@nospecialize(x), env::Dict{Symbol,Any}, author::Module)
     x isa Number && return x
@@ -682,6 +693,9 @@ function _layout_expr(@nospecialize(x), env::Dict{Symbol,Any}, author::Module)
     end
     f isa Symbol || return _unknown_layout
     operands = dotted ? last(x.args).args : x.args[2:end]
+    held = first(x.args) isa Symbol ? _layout_of_block(env, f) : _not_built
+    held === _unknown_layout && return _unknown_layout
+    held === _not_built || return _layout_plain_call(author, held, operands, env, author, dotted || _kr_undotted(f) !== f)
     if !dotted && f in (:map,:sum,:prod,:maximum,:minimum) && length(operands) >= 2 && Meta.isexpr(first(operands),:->) &&
             isdefined(scope, f) && getglobal(scope, f) === getglobal(Base, f)
         arrays = Any[_layout_expr(a,env,author) for a in operands[2:end]]
@@ -699,9 +713,10 @@ function _layout_expr(@nospecialize(x), env::Dict{Symbol,Any}, author::Module)
     if !dotted && f in (:sum,:prod,:maximum,:minimum,:all,:any) && length(operands) == 2
         mapper, collection = operands
         mapper_scope, mapper_name = mapper isa GlobalRef ? (mapper.mod, mapper.name) : (author, mapper)
+        held = _layout_of_block(env, mapper)
         if mapper_name isa Symbol && !haskey(env, mapper_name) && isdefined(mapper_scope, mapper_name) &&
                 isdefined(scope, f) && getglobal(scope, f) === getglobal(Base, f)
-            fn = getglobal(mapper_scope, mapper_name)
+            fn = held === _not_built ? getglobal(mapper_scope, mapper_name) : held
             array = _layout_expr(collection,env,author)
             if fn isa Function && array isa AbstractArray
                 T = Base.promote_op(getglobal(Base,f),typeof(fn),typeof(array))
@@ -717,6 +732,14 @@ function _layout_expr(@nospecialize(x), env::Dict{Symbol,Any}, author::Module)
         like = _layout_expr(last(n.args),env,author)
         return like isa AbstractArray ? _array_example(Float64, (Base.OneTo(length(like)),), (like,)) : _unknown_layout
     end
+    if startswith(String(f),".")
+        f = Symbol(chop(String(f);head=1,tail=0))
+        dotted = true
+    end
+    _layout_plain_call(scope, f, operands, env, author, dotted)
+end
+# The call of a function by a name of the module `scope`, or of the function `f` itself, as any other than those above.
+function _layout_plain_call(scope::Module, @nospecialize(f), operands, env::Dict{Symbol,Any}, author::Module, dotted::Bool)
     named = Any[]
     for a in operands
         Meta.isexpr(a,:parameters) ? append!(named,a.args) : Meta.isexpr(a,:kw) && push!(named,a)
@@ -727,10 +750,6 @@ function _layout_expr(@nospecialize(x), env::Dict{Symbol,Any}, author::Module)
         all(a -> Meta.isexpr(a,:kw),named) || return _unknown_layout
         given = Any[_layout_expr(last(a.args),env,author) for a in named]
         return _layout_keyword_call(scope,f,args,NamedTuple{Tuple(Symbol[first(a.args) for a in named])}(Tuple(given)),dotted)
-    end
-    if startswith(String(f),".")
-        f = Symbol(chop(String(f);head=1,tail=0))
-        dotted = true
     end
     found = _layout_call(scope,f,args,dotted)
     found === _unknown_layout && haskey(env, _SECOND_PASS) ? _layout_call_more(scope,f,args,dotted) : found

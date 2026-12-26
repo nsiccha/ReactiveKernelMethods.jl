@@ -604,9 +604,9 @@ function _state_texts(caller, defs, layered=(), equations=(), defaults=())
         union!(texts.on_held, found)
     end
 end
-# Is `x` the call of a state, `averaging(rng)`? A name that the module does not have yet can be that of one.
-_can_make_state(caller, x) = Meta.isexpr(x, :call) && first(x.args) isa Symbol &&
-    (!isdefined(caller, first(x.args)) || getglobal(caller, first(x.args)) isa _KernelState)
+# Can `x` be the call of a state, as `averaging(rng)`? The module can get the name later, and the block around the text can
+# give it to a state, whatever the module has under it. No state has the name of one of Julia's functions.
+_can_make_state(caller, x) = Meta.isexpr(x, :call) && first(x.args) isa Symbol && isnothing(_julia_name(caller, first(x.args)))
 
 # The parts of an expression that Julia hands on without a copy. The value of `c ? a : b` is that of `a` or of `b`, a
 # tuple and a named tuple hold what stands in them, and `vec(a)`, `a'` and `@view a[1:2]` are other views of `a`.
@@ -749,9 +749,11 @@ struct _Way
                                      # - a call that it went through and that has to hand on its argument, `(f, update, on, at)`,
                                      #   where `on` is the first argument of an update, which can be a state with an update
                                      #   `f` of its own, and `at` the place or the keyword of the argument. `update` is
-                                     #   `false` for a function, `:bound` for one that counts only if `f` is given in
-                                     #   `bindings`, `:held` where only an update of such a state counts, and `nothing` for
-                                     #   a function that hands on the entries of a tuple alone (`_OF_ENTRIES`);
+                                     #   `false` for a function, `:bound` for one that counts only if `bindings` or the
+                                     #   block around the text gives `f`, `:held` where only an update of such a state
+                                     #   counts, and `nothing` for a function that hands on the entries of a tuple alone
+                                     #   (`_OF_ENTRIES`). `:anew` and `:left_out` ask whether a name of Julia's stands for
+                                     #   another function (`_PLACED`, and the copy that `_hold_lent!` leaves out);
                                      # - a condition of the build and the arm in which the way stands, `condition => taken`;
                                      # - at most one `_Among`, at the front
     before::Vector{Any}              # the steps that the pass held the name before
@@ -1177,7 +1179,9 @@ struct _Gives
     names::Vector{Symbol}
     table::Vector{Vector{Vector{Int}}}
     calls::Vector{Any}
+    place::Any    # a function for the place of the text, where the block around it binds one of the functions (`_kr_gives`)
 end
+_Gives(caller::Module, names, table, calls) = _Gives(caller, names, table, calls, nothing)
 _gives_all(names) = _Gives(@__MODULE__, collect(Symbol, names), [[Int[]] for _ in names], Any[])
 # This is what a text that calls the update is told of it (`_kernel_hands_on`).
 function _returned_arguments(caller, name, positional, keywords, body, defaults; methods, pure, state, free::Bool)
@@ -1659,9 +1663,34 @@ function _reaches(s, n, later, on_held=false)
     end
 end
 _writes_into(done::_Done) = (done.falls | done.leaves) & (_WRITTEN | _WRITTEN_THEN_ANEW) != 0x00
+# A call of one of these functions has its place in the order from what Julia's function does: a view and an argument that is
+# chosen are taken after the later steps. `bindings` and the block around the text can give such a name another function. The
+# build is asked about each name that the call hands on and that a later step can write into, and only where the name has
+# another function there (`_named_anew`).
+const _PLACED = (_SHARING..., _SHARING_EACH..., :oftype)
+function _note_placed!(s, v, later)
+    v isa Expr || return nothing
+    visit(y) = _note_placed!(s, y, later)
+    if Meta.isexpr(v, (:if, :elseif), 3)
+        visit(v.args[1])
+        _arm_by_arm(s, Ref(Any[]))(v.args[1], () -> visit(v.args[2]), () -> visit(v.args[3]))
+        return nothing
+    end
+    f = v.head === :call ? first(v.args) : nothing
+    if f isa Symbol && _julia_name(s, f) in _PLACED
+        parts = _julia_name(s, f) === :oftype ? Any[last(a) for a in _call_given(v)] : Any[v]
+        for part in parts, n in _handed_on(s, part)
+            n in s.fresh || isempty(_reached(s, [_Way(n)], later)) || _ask_named!(s, n, f, :anew)
+        end
+    end
+    foreach(visit, v.args)
+end
+_ask_named!(s, name, f::Symbol, asked::Symbol) = push!(s.beside, (; name, held=:placed, assigned=false, result=nothing,
+    call=String(f), calls=Any[(f, asked, nothing, nothing)], within=copy(s.within)))
 # `v` with a name in the place of each part that can be the value of one of its names itself (`_lent`), where a later
 # step can write into that value. The name holds what the part gives before the steps.
 function _hold_lent!(s, out, v, later, x)
+    _note_placed!(s, v, later)
     at = Ref(out)
     function held(y)
         # A name that stands for a condition or for an index is not handed on.
@@ -1670,6 +1699,7 @@ function _hold_lent!(s, out, v, later, x)
         if Meta.isexpr(y, :call, 2) && _julia_name(s, y.args[1]) in (:copy, :deepcopy)
             value = y.args[2]
             isempty(_reached(s, _ways(s, value), later)) && return y
+            y.args[1] isa Symbol && _ask_named!(s, :__self__, y.args[1], :left_out)
             value in s.fresh || return _hold!(s, at[], value, later, y)
             s.written[value] = Expr(:call, y.args[1], s.written[value])
             return value
@@ -1741,7 +1771,8 @@ end
 # What the build is asked of the names that stand before the step `x` in a larger expression, for `_kernel_beside`:
 # - `held`: how the pass holds the name, `:no`, `:copy` or `:name` (`_hold_name!`), or `:result` where `result` holds what
 #   `call` makes of it (`_hold_lent!`). `:late` and `:moved` are asked at a call that can run the method of a held state
-#   and is taken for one that changes nothing (`_note_late!`, `_note_moved!`);
+#   and is taken for one that changes nothing (`_note_late!`, `_note_moved!`). `:placed` is asked where `call` is
+#   the name of one of Julia's functions and stands for another one, which is given the name (`_note_placed!`);
 # - `unread`: the pass cannot say what the step does to the name's value;
 # - `as_own`: it can, if the name is no state that this one holds;
 # - `through`: an equation of the state can give the name the value of another one, and which one is not known here;
@@ -1765,12 +1796,12 @@ function _asked_beside(s, x)
         end
         name, others = first(_outer_parts(s, e.name, r)), Vector{Symbol}[]
         done = map((false, true)) do record
-            q = _AskedName(name, Symbol[], record, others, e.held === :result, true)
+            q = _AskedName(name, Symbol[], record, others, e.held in (:result, :placed), true)
             _is_assigning(x) ? _assigns(s, q, x, r) : _called(s, q, x, r, true)
         end
         unread, as_own = any(d -> d.unread, done), any(d -> d.as_own, done)
         # Whether a result is the name's value itself, the pass does not know, so what the step does goes to the build.
-        e.held === :result && (unread |= any(_writes_into, done))
+        e.held in (:result, :placed) && (unread |= any(_writes_into, done))
         assigned = e.assigned && any(d -> (d.falls | d.leaves) != _UNTOUCHED, done)
         unread || as_own || assigned || !isempty(others) || continue
         through = !isempty(name) && get(s.state.shared, first(name), nothing) === :some
@@ -2750,7 +2781,7 @@ function _parts_with_names(x::Expr, own::Vector{Symbol})
     elseif x.head === :let
         parts, names = Any[], copy(own)
         for line in _let_lines(x)
-            bound = Meta.isexpr(line, :(=), 2)
+            bound = Meta.isexpr(line, :(=), 2) || _is_function(line)
             bound && push!(parts, (_is_function(line) ? line : last(line.args), names))
             names = append!(copy(names), _let_targets(line))
         end

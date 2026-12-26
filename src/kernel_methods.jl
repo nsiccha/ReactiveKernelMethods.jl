@@ -1471,13 +1471,12 @@ end
 function _kr_map(lhs, rhs, env, caller)
     cell, arguments, ranks, results, numbers = rhs.args
     operands = (_kr_call(:_kernel_operand,env,_kr_member(a,env)) for a in arguments.args)
-    _kr_call(:_kernel_map,env,_src_name(_kr_expr(lhs,env,caller; target=true)),QuoteNode(cell),caller,
+    _kr_call(:_kernel_map,env,_src_name(_kr_expr(lhs,env,caller; target=true)),QuoteNode(cell),_kr_outer(cell,caller),
         Expr(:tuple,operands...),ranks,QuoteNode(results),numbers)
 end
-Base.@nospecializeinfer function _kernel_map(s, @nospecialize(dest), name::Symbol, caller::Module,
+Base.@nospecializeinfer function _kernel_map(s, @nospecialize(dest), name::Symbol, @nospecialize(outer),
         @nospecialize(args::Tuple), ranks::Tuple, results::Tuple, numbers::Tuple)
-    cell = _kernel_has_binding(s,name) ? getfield(s.bindings,_kernel_called(s,name)::Symbol) :
-        isdefined(caller,name) ? getglobal(caller,name) : nothing
+    cell = _kernel_has_binding(s,name) ? getfield(s.bindings,_kernel_called(s,name)::Symbol) : outer
     # A kernel given where the method is built arrives with its inputs chosen.
     have = cell isa PureKernel ? getfield(cell,:have) : nothing
     cell isa PureKernel && (cell = getfield(cell,:spec))
@@ -1692,13 +1691,10 @@ end
 # gives the kernel that function, unless the method has a value of that name
 # (`_kernel_is_function`).
 
-# The kernel of the module that `f` names in an update. A value of the method
-# with that name is no kernel.
-function _kernel_of_module(s, caller::Module, f::Symbol)
-    (_kernel_owns(s,f) || _kernel_ref(s,f) === f) && isdefined(caller,f) || return nothing
-    spec = getglobal(caller,f)
-    spec isa ReactiveKernels.KernelSpec ? spec : nothing
-end
+# The kernel that `f` names in an update, where `outer` is what the name stands for around the text (`_kernel_outer`).
+# A value of the method with that name is no kernel.
+Base.@nospecializeinfer _kernel_of_module(s, @nospecialize(outer), f::Symbol) =
+    outer isa ReactiveKernels.KernelSpec && (_kernel_owns(s,f) || _kernel_ref(s,f) === f) ? outer : nothing
 
 # Whether the build makes the call of `f` in an update itself, and does not
 # leave it to the equation that the statement would otherwise be: `f` is given
@@ -1706,16 +1702,16 @@ end
 # a function of `bindings` (`_kernel_is_function`), or `f` is a kernel of the
 # module with several results. A kernel of the module with one result and no
 # function among its arguments stays the equation it was.
-Base.@nospecializeinfer function _kernel_calls_named(s, caller::Module, f::Symbol, @nospecialize(given::Tuple))
+Base.@nospecializeinfer function _kernel_calls_named(s, @nospecialize(outer), f::Symbol, @nospecialize(given::Tuple))
     (_kernel_has_binding(s,f) || _kernel_given_function(s,given)) && return true
-    spec = _kernel_of_module(s,caller,f)
+    spec = _kernel_of_module(s,outer,f)
     !isnothing(spec) && length(spec.want_names) > 1
 end
 # The same question where the module did not bind every called name when the text was read: a call that is
 # left to the equation is refused if nothing defines one of them (`_kernel_defined`).
-Base.@nospecializeinfer function _kernel_calls_named(s, caller::Module, f::Symbol, @nospecialize(given::Tuple),
-        @nospecialize(names::Tuple), @nospecialize(flags::Tuple), @nospecialize(said), line::LineNumberNode)
-    _kernel_calls_named(s,caller,f,given) && return true
+Base.@nospecializeinfer function _kernel_calls_named(s, @nospecialize(outer), f::Symbol, @nospecialize(given::Tuple),
+        caller::Module, @nospecialize(names::Tuple), @nospecialize(flags::Tuple), @nospecialize(said), line::LineNumberNode)
+    _kernel_calls_named(s,outer,f,given) && return true
     _kernel_defined(s,caller,names,flags,said,line)
     false
 end
@@ -1724,14 +1720,14 @@ _kernel_passed_keywords(f) = throw(ArgumentError(
 
 # `dest = f(args...)` in an update, for an `f` of `_kernel_calls_named`. `home`
 # is the scope of the statement and `s` the scope its arguments were computed in.
-Base.@nospecializeinfer function _kernel_named_call(s, home, caller::Module, @nospecialize(dest), f::Symbol,
-        @nospecialize(args::Tuple), @nospecialize(target))
+Base.@nospecializeinfer function _kernel_named_call(s, home, caller::Module, @nospecialize(outer), @nospecialize(dest),
+        f::Symbol, @nospecialize(args::Tuple), @nospecialize(target))
     operands = Any[args...]
     passed = Bool[a isa Symbol && _kernel_is_function(s,a) for a in operands]
     bound = _kernel_has_binding(s,f)
     bound && !any(passed) && return _kernel_bound_call(s,false,dest,f,args,target,home)
     actual = bound ? _kernel_called(s,f)::Symbol : f
-    given = bound ? getfield(s.bindings,actual) : _kernel_of_module(s,caller,f)
+    given = bound ? getfield(s.bindings,actual) : _kernel_of_module(s,outer,f)
     # A kernel given in `bindings` arrives with its inputs and results chosen.
     # A kernel of the module has those of its definition, the results by name.
     spec, have, want = given isa PureKernel ? (getfield(given,:spec), getfield(given,:have), getfield(given,:want)) :
@@ -2054,7 +2050,8 @@ function _kr_assign_leaf(lhs,rhs,env,line,caller,derived,said=Expr(:(=),lhs,rhs)
         # An equation calls a function of `bindings`. An update also calls a
         # kernel of the module that is given one, or that has several results,
         # and that lookup asks for the names too.
-        named_here = derived ? bound_here : _kr_call(:_kernel_calls_named,env,caller,QuoteNode(f),given,asked...)
+        named_here = derived ? bound_here :
+            _kr_call(:_kernel_calls_named,env,_kr_outer(f,caller),QuoteNode(f),given,(isempty(asked) ? () : (caller,asked...))...)
         derived || (fallback = equation)
         scope = gensym(:callargs)
         temps = Symbol[]
@@ -2075,7 +2072,7 @@ function _kr_assign_leaf(lhs,rhs,env,line,caller,derived,said=Expr(:(=),lhs,rhs)
         dest = _src_name(_kr_expr(lhs,scope,caller; target=true))
         target = lhs isa Symbol ? _Name(lhs) : _kr_isfield(lhs) ? _kr_member(lhs,scope) : nothing
         bound = derived ? _kr_call(:_kernel_bound_call,scope,true,dest,QuoteNode(f),Expr(:tuple,operands...),target) :
-            _kr_call(:_kernel_named_call,scope,env,caller,dest,QuoteNode(f),Expr(:tuple,operands...),target)
+            _kr_call(:_kernel_named_call,scope,env,caller,_kr_outer(f,caller),dest,QuoteNode(f),Expr(:tuple,operands...),target)
         call = if isempty(temps)
             :(let $scope=$env; $bound; end)
         else
@@ -2087,12 +2084,33 @@ function _kr_assign_leaf(lhs,rhs,env,line,caller,derived,said=Expr(:(=),lhs,rhs)
     asking(fallback)
 end
 
-# Looked up when the method is built, so updates can be defined in any order.
-_kernel_outer(caller::Module,name::Symbol) = isdefined(caller,name) ? getglobal(caller,name) : nothing
-_kr_outer(name,caller) = _kr_call(:_kernel_outer,caller,QuoteNode(name))
+# What the name stands for around the text, or `nothing`: what the block around it gives the name, `held`, and else what
+# the module does. Looked up when the method is built, so updates can be defined in any order.
+Base.@nospecializeinfer _kernel_outer(caller::Module, name::Symbol, @nospecialize(held)) =
+    held === _unknown_layout ? nothing : held !== _not_built ? held : isdefined(caller,name) ? getglobal(caller,name) : nothing
+_kr_outer(name,caller) = _kr_call(:_kernel_outer,caller,QuoteNode(name),_src_held(name))
+# An argument can be an update by its name. The names of quantities are arguments too, and a block can have a variable of
+# such a name. Only a name with a final `!` is read in the block: a variable that is read here is one that the text's
+# functions capture, and Julia then keeps one that is assigned again in a box. Of any other name that the block binds, what
+# the module has under it is not meant.
 function _kr_argument(x,env,caller; peek=false)
-    x isa Symbol && return _kr_call(:_kernel_argument,env,QuoteNode(x),_kr_outer(x,caller))
-    _kr_member(x,env; peek)
+    x isa Symbol || return _kr_member(x,env; peek)
+    outer = endswith(String(x),"!") ? _kr_outer(x,caller) :
+        Expr(:if,Expr(:islocal,x),nothing,_kr_call(:_kernel_outer,caller,QuoteNode(x),_src_ref(:_not_built)))
+    _kr_call(:_kernel_argument,env,QuoteNode(x),outer)
+end
+# What an update hands on (`_Gives`), as the update keeps it. The functions that the build looks up for it can be those of
+# the block around the text, and the block can give them their values below the text.
+function _kr_gives(gives::_Gives)
+    names = unique!(Symbol[first(c) for c in gives.calls if c isa Tuple && c[2] in (true,false,:bound)])
+    isempty(names) && return QuoteNode(gives)
+    Expr(:if,foldr((f,rest) -> Expr(:||,Expr(:islocal,f),rest),names; init=false),
+        _kr_call(:_gives_at,QuoteNode(gives),Expr(:->,Expr(:tuple),_src_place_of(names,gives.caller))),QuoteNode(gives))
+end
+_gives_at(gives::_Gives, @nospecialize(place)) = _Gives(gives.caller,gives.names,gives.table,gives.calls,place)
+function _outer_of(gives::_Gives, f::Symbol, update)
+    held = isnothing(gives.place) ? _not_built : get((gives.place()::_TextPlace).held,f,_not_built)
+    update === :bound ? held : _kernel_outer(gives.caller,f,held)
 end
 function _kr_invoke(x,env,caller; writes=nothing, targets=nothing)
     name = first(x.args)
@@ -2200,10 +2218,36 @@ Base.@nospecializeinfer _kernel_is_tuple(@nospecialize(x)) = x isa Tuple
 
 # `init = phase(target, position, momentum)` in a state's equations, or a
 # state with its own updates: `da = dual_averaging(; target)`.
-function _kr_instance(lhs, rhs, env, line, caller)
-    lhs isa Symbol && Meta.isexpr(rhs,:call) && first(rhs.args) isa Symbol || return nothing
+#
+# `otherwise` makes the equation that the line is for any other function. Which of the two it is, is known here for a name
+# of the module, and where the method is built for one that the block around the text binds.
+function _kr_instance(otherwise, lhs, rhs, env, line, caller)
+    lhs isa Symbol && Meta.isexpr(rhs,:call) && first(rhs.args) isa Symbol || return otherwise()
     f = first(rhs.args)
-    isdefined(caller,f) && getglobal(caller,f) isa Union{ReactiveKernels.KernelSpec,_KernelState} || return nothing
+    if isdefined(caller,f) && _makes_state(getglobal(caller,f))
+        return _kr_make_instance(lhs,rhs,env,caller,_kr_call(:_kernel_maker,QuoteNode(f),_src_held(f),GlobalRef(caller,f)))
+    end
+    # No block gives a state the name of one of Julia's functions, as `+`.
+    isnothing(_julia_name(caller,f)) || return otherwise()
+    made = try
+        _kr_make_instance(lhs,rhs,env,caller,f)
+    catch err
+        err isa ArgumentError || rethrow()
+        _kr_call(:throw,err)
+    end
+    Expr(:if,Expr(:&&,Expr(:islocal,f),Expr(:isdefined,f),_kr_call(:_makes_state,f)),made,otherwise())
+end
+_makes_state(@nospecialize(x)) = x isa Union{ReactiveKernels.KernelSpec,_KernelState}
+# What makes the state or the phase point of an equation that was read so for what the module has under the name `f`.
+Base.@nospecializeinfer function _kernel_maker(f::Symbol, @nospecialize(held), @nospecialize(of_module))
+    held === _not_built && return of_module
+    held === _unknown_layout && throw(UndefVarError(f))
+    _makes_state(held) || throw(ArgumentError("`$f` is a state or a kernel of the module, and the block around this text " *
+        "gives the name another value. The equation that calls `$f` was read for that of the module; give the one of the " *
+        "block another name"))
+    held
+end
+function _kr_make_instance(lhs, rhs, env, caller, maker)
     args, kws = Any[], Any[]
     for a in rhs.args[2:end]
         for kw in (Meta.isexpr(a,:parameters) ? a.args : (a,))
@@ -2215,7 +2259,11 @@ function _kr_instance(lhs, rhs, env, line, caller)
             end
         end
     end
-    _kr_call(:_kernel_instance!,env,QuoteNode(lhs),GlobalRef(caller,f),caller,
+    # The names that are given to it, of which one can be that of a function.
+    given = Any[Meta.isexpr(a,:kw) ? last(a.args) : a for x in rhs.args[2:end]
+        for a in (Meta.isexpr(x,:parameters) ? x.args : (x,))]
+    names = unique!(Symbol[a for a in given if a isa Symbol && a ∉ _KERNEL_CONSTANTS && a !== :__self__])
+    _kr_call(:_kernel_instance!,env,QuoteNode(lhs),maker,_src_place_of(names,caller),
         Expr(:tuple,args...),Expr(:tuple,Expr(:parameters,kws...)))
 end
 
@@ -2339,9 +2387,8 @@ function _kr_block(x, env, line, caller, derived)
             function plain()
                 whole = _kr_names_assignment(x.args...,env,line,caller,derived)
                 isnothing(whole) || return whole
-                instance = derived ? _kr_instance(x.args...,env,line,caller) : nothing
-                isnothing(instance) || return instance
-                _kr_assign(x.args...,env,line,caller,derived)
+                assigned() = _kr_assign(x.args...,env,line,caller,derived)
+                derived ? _kr_instance(assigned,x.args...,env,line,caller) : assigned()
             end
             x.head === :(=) && !derived ? _kr_bank_assignment(x.args...,env,plain,
                 (name,value,scope) -> _kr_assign_leaf(name,value,scope,line,caller,false)) : plain()
@@ -2433,7 +2480,7 @@ function _kr_beside(step, asked, said, made, env, caller)
     for a in asked
         # The value of the name, and those of what holds it. One that a call can return is a name of that method's text,
         # and can be one that this build does not have. So can a name that an operand reads (`:late`).
-        value(x) = isnothing(a.result) && !is_late(a) ? _kr_member(x,env) : named(x)
+        value(x) = isnothing(a.result) && !is_late(a) && a.held !== :placed ? _kr_member(x,env) : named(x)
         values, x = Any[value(a.name)], a.name
         while x isa Expr
             x = first(x.args)
@@ -2442,16 +2489,21 @@ function _kr_beside(step, asked, said, made, env, caller)
         question = _kr_call(:_kernel_beside,env,is_late(a) ? called : writes,QuoteNode(a.name),Expr(:tuple,values...),
             QuoteNode(a.held),a.unread,a.as_own,a.through,a.assigned,
             Expr(:tuple,(named(o) for o in a.others)...),said,
-            (isnothing(a.result) ? () : (_kr_member(a.result,env),a.call))...)
+            (a.held === :placed ? (nothing,a.call) : isnothing(a.result) ? () : (_kr_member(a.result,env),a.call))...)
         # No question is left where a call returns a new value, and where the build does not take the arm.
         in_arm((condition,taken)) = :($(_kr_static(condition,env)) !== $(!taken))
         function holds(call)
             call isa Pair && return in_arm(call)
             f,update,on,at = call
             isnothing(update) && return _kr_call(:_kernel_has_entries,env,first(values))
+            if update in (:anew,:left_out)
+                n = _julia_name(caller,f)
+                of_julia = GlobalRef(isdefined(Base,n) ? Base : LinearAlgebra,n)
+                return _kr_call(update === :anew ? :_named_anew : :_left_out,env,QuoteNode(f),of_julia,_src_held(f))
+            end
             on = on isa Symbol ? QuoteNode(on) : on isa Expr ? _kr_call(:_kernel_receiver,named(on)) : nothing
-            outer = update in (false,:bound) ? nothing : _kr_outer(f,caller)
-            _kr_call(:_kernel_hands_on,env,caller,QuoteNode(f),QuoteNode(update),outer,on,QuoteNode(at))
+            outer = update === :bound ? _src_held(f) : _kr_outer(f,caller)
+            _kr_call(:_kernel_hands_on,env,QuoteNode(f),QuoteNode(update),outer,on,QuoteNode(at))
         end
         if !isempty(a.calls)
             which = gensym(:which)
@@ -3000,7 +3052,7 @@ function _kr_routine(def, line, caller; free=false, changes=true, methods=Set{Sy
                 isnothing(block) ? _kr_call(:_kernel_absent!,env,QuoteNode(n)) :
                     _kr_before(later[n],env,_kr_told_written(stated_texts[n],env,_kr_block(block,env,line,caller,false)),name,n))))
             for (n,block) in defaults)...)),QuoteNode(unpacked),QuoteNode(read_first),nothing,QuoteNode(own_arguments),
-        QuoteNode(written),QuoteNode(gives))
+        QuoteNode(written),_kr_gives(gives))
 end
 
 # The argument that the body's first statement stores, as in `z.momentum = momentum`,

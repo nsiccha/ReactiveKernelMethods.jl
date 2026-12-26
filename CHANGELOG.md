@@ -360,6 +360,34 @@ this file. An entry that breaks something a dependant relies on says
   call changes nothing that the line has read. Of the texts of the package, its
   examples and documentation and PreWarmupHMC none is refused.
 
+### A name that the block around a text binds goes before the module's
+
+- A text can stand in a `let` or in a function, and the block can give a name
+  that the module has too to something else. Julia then takes the one of the
+  block. Up to 0.1.96 the build took the module's at these places, without a
+  word: an update that is called or handed to another update, a kernel with
+  several results, the kernel in the cell of a comprehension, a state or a
+  phase point that an equation makes, a function that is given to one, and the
+  shape of what a function returns. Read in the source of 0.1.96, and not run.
+  Each of them now takes the one of the block, also where the block gives the
+  name its value below the text. An update that is an argument of the function
+  around the text can be called by its name.
+- An equation can also make a state that only the block has.
+- **Breaking: an equation of a state is refused where the method is built**, if
+  the module has a state or a kernel under the name that it calls and the block
+  has something else there, as a function. The equation was read for that of
+  the module. Give the one of the block another name.
+- **Breaking: a call before a later step of its statement is refused where the
+  method is built**, if it has the name of one of these functions of Julia and
+  the block or `bindings` gives the name another function: `copy`, `deepcopy`,
+  `identity`, `ifelse`, `something`, `coalesce`, `oftype`, and those that give a
+  view of an array, as `vec`, `view` and `reshape`. The step has to be one that
+  can write into what the call is given, as in `total(vec(w), poke!())`. What
+  Julia's function does decides which of the two comes first. Write the call in
+  a statement before the line.
+- Of the texts of the package, its examples and documentation and PreWarmupHMC
+  none is refused by one of these two.
+
 ### An assignment inside an expression of an update or of an equation is refused
 
 - **Breaking: an update or an equation of a state is refused where it is

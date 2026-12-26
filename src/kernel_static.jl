@@ -1578,6 +1578,9 @@ With `held === :result` the call does not get the name's value but `result`, whi
 `keep(m)` does. That can be the value itself. A number is one of its own, and so are several numbers in a tuple. Anything
 else is refused.
 
+With `held === :placed` the name is given to the function `call`, which has the name of one of Julia's and is another one
+(`_named_anew`). The pass has placed the call for that of Julia, before the step or after it.
+
 With `held === :late` or `:moved` the pass took the step for a call that changes nothing (`_late_beside`).
 """
 Base.@nospecializeinfer function _kernel_beside(s, writes::Set{Symbol}, @nospecialize(name), @nospecialize(values::Tuple),
@@ -1599,13 +1602,14 @@ Base.@nospecializeinfer function _kernel_beside(s, writes::Set{Symbol}, @nospeci
     held in (:no, :name) && (value === :self || value isa _KernelWhole || _on_held_state(s, (value,))) && return nothing
     # What the build fixed is no value of the name.
     held === :result && result isa _Built && return nothing
+    of_call = held in (:result, :placed)
     slots, whole = Set{Symbol}(), _wholes(s.source)
     _kernel_write!(slots, value isa _KernelWhole ? value.scope.groups : value === :self ? s.groups : value)
     counts = unread || as_own && _on_held_state(s, values) ? writes : _written_as(writes, others, slots, whole)
     isempty(counts) && return nothing
-    of_run = held !== :result && is_of_run()
+    of_run = !of_call && is_of_run()
     # A place that keeps a name has the record, the stream or the state itself (`_kernel_keeps`).
-    copied = held === :copy || held === :result || held === :name && of_run
+    copied = held === :copy || of_call || held === :name && of_run
     partly = _partly_written(whole, counts)
     assigned_anew(slot) = any(in(counts), _slot_and_holders(whole, slot))
     written(slot) = slot in partly || assigned_anew(slot)
@@ -1617,7 +1621,7 @@ Base.@nospecializeinfer function _kernel_beside(s, writes::Set{Symbol}, @nospeci
     computed = (!copied || through) &&
         any(slot -> !written(slot) && _kernel_affected(s.source, slot, beyond, whole), slots)
     # A result that can be any quantity of the state, for which the name is the state itself.
-    any_quantity = held === :result && (value === :self || value isa _KernelWhole)
+    any_quantity = of_call && (value === :self || value isa _KernelWhole)
     computed || any_quantity || any(written, slots) || return nothing
     # An assignment gives a record all its fields. A step that leaves one of them alone writes into the record, and the
     # call, which has the record itself, sees that.
@@ -1627,6 +1631,8 @@ Base.@nospecializeinfer function _kernel_beside(s, writes::Set{Symbol}, @nospeci
             "what `$call` gives can be the value of `$name` itself, where Julia's call sees the write; write the step in a " *
             "statement before this one"
         asked, or_copied = (result, value), ", or `copy($call)` for the value from before the step"
+    elseif held === :placed
+        words, asked, or_copied = _placed_said(call), (value,), ""
     else
         words *= "can write into it or give the name another value; " * _say_which(name)
         asked, or_copied = copied && of_run ? (value,) : (), ""
@@ -1636,6 +1642,18 @@ Base.@nospecializeinfer function _kernel_beside(s, writes::Set{Symbol}, @nospeci
     # Whether one of them is a number is known with the layouts.
     _layout_rule!(_BesideRule(words, or_copied), s.source, (), asked)
 end
+# Whether `name` stands for another function than `of_julia`, which Julia has under that name. `held` is what the block around
+# the text gives it.
+Base.@nospecializeinfer function _named_anew(s, name::Symbol, @nospecialize(of_julia), @nospecialize(held))
+    given = _kernel_has_binding(s, name) ? getfield(s.bindings, _kernel_called(s, name)::Symbol) : held
+    given !== _not_built && given !== of_julia
+end
+_placed_said(f) = "`$f(...)` stands before a later step of the same statement, which can write into what it is given. The two " *
+    "are ordered for the `$f` of Julia, and here the name has another function, from `bindings` or from the block around this " *
+    "text; write the call in a statement before this one, or give that function another name"
+# The pass holds the value of `copy(keep(m))` without the copy, which is right for the `copy` of Julia alone.
+_left_out(s, name::Symbol, @nospecialize(of_julia), @nospecialize(held)) =
+    _named_anew(s, name, of_julia, held) && throw(ArgumentError(_placed_said(name)))
 # The call `step` has the name of a method of this state that changes nothing, and it can run one of a state that this one
 # holds (`_can_run_held`). What stands before it in the expression is read after it: `name`, which stands for `value`
 # (`:late`). Or Julia would not run it once in front of the line (`:moved`). Where the method that runs writes nothing,
@@ -1735,18 +1753,19 @@ or a keyword, or hold it. An update has its text read where it is defined, and a
 its equations. Of any other function nobody has the text here, so it can. `on` is the first argument of an update: on a state
 that this one holds, the call runs that state's update, for which the first argument is the state itself. With
 `update === :held` no other update counts: the syntax pass has read the text of this state's own. With `update === :bound`
-only a function of `bindings` counts: what Julia has under the name returns a new value. `asked` holds the updates and
-kernels that are being asked, one inside the other: one that calls itself hands on nothing by that call that it does not hand
-on by another way.
+only a function of `bindings` or of the block around the text counts: what Julia has under the name returns a new value.
+`outer` is what the name stands for around the text (`_kernel_outer`), and with `:bound` what the block alone gives it.
+`asked` holds the updates and kernels that are being asked, one inside the other: one that calls itself hands on nothing by
+that call that it does not hand on by another way.
 """
-Base.@nospecializeinfer function _kernel_hands_on(s, caller::Module, name::Symbol, update::Union{Bool,Symbol}, @nospecialize(outer),
+Base.@nospecializeinfer function _kernel_hands_on(s, name::Symbol, update::Union{Bool,Symbol}, @nospecialize(outer),
         @nospecialize(on), @nospecialize(at), asked::Vector{Any}=Any[])
     if update in (false, :bound)
-        # The call looks a name up in `bindings` first and in the module second (`_kernel_named_call`).
+        # The call looks a name up in `bindings` first and around the text second (`_kernel_named_call`).
         bound = _kernel_has_binding(s, name)
-        bound || update === false || return false
+        bound || update === false || outer !== _not_built || return false
         return _equations_hand_on(bound ? getfield(s.bindings, _kernel_called(s, name)::Symbol) :
-            _kernel_of_module(s, caller, name), at, asked)
+            _kernel_of_module(s, outer, name), at, asked)
     end
     f = _kernel_callee(s, name, outer, on)
     f isa _MemberMethod ? _member_hands_on(f, at, asked) : update === true && _routine_hands_on(s, f, at, asked)
@@ -1778,7 +1797,7 @@ Base.@nospecializeinfer function _gives_back(s, gives::_Gives, name::Symbol, ask
     inside = isempty(gives.calls) ? s : _kernel_subscope(s, Dict{Symbol,Any}())
     answer = _comes_back(gives.table, at, function (i)
         f, update, on, place = gives.calls[i]
-        update in (true, :held) || return _kernel_hands_on(inside, gives.caller, f, update, nothing, nothing, place, asked)
+        update in (true, :held) || return _kernel_hands_on(inside, f, update, _outer_of(gives, f, update), nothing, place, asked)
         # What `on` stands for depends on the call of this update. It can be any state that one of the method holds, and an
         # update `f` of that state then runs.
         of_state = false
@@ -1789,7 +1808,7 @@ Base.@nospecializeinfer function _gives_back(s, gives::_Gives, name::Symbol, ask
             _member_hands_on(_MemberMethod(member.scope, getfield(methods, f)), place, asked) && return true
         end
         update === true || return false
-        other = _routine_by_name(inside, f, _kernel_outer(gives.caller, f))
+        other = _routine_by_name(inside, f, _outer_of(gives, f, update))
         isnothing(other) ? !of_state : _routine_hands_on(inside, other, place, asked)
     end)
     pop!(asked)

@@ -158,9 +158,12 @@ struct _MathLayout <: _EquationLayout
     ports::Vector{Symbol}
     expressions::Vector{Any}
     author::Module
+    held::Dict{Symbol,Any}    # what the block around the text binds (`_TextPlace`)
 end
+_MathLayout(ports, expressions, author::Module) = _MathLayout(ports, expressions, author, Dict{Symbol,Any}())
 function (m::_MathLayout)(args; again::Bool=false)
     env = _kernel_arguments(m.ports,args)
+    isempty(m.held) || (env[_OF_THE_BLOCK] = m.held)
     again && (env[_SECOND_PASS] = true)
     results = Any[_layout_expr(x,env,m.author) for x in m.expressions]
     length(results) == 1 ? only(results) : Tuple(results)
@@ -187,7 +190,7 @@ Base.@nospecializeinfer function _source_math(s, derived, @nospecialize(dest), @
     types = _source_ports(s,ports,names)
     if !isnothing(s.layouts)
         _called_identities!(s,expressions,ports,names,place)
-        _layout_rule!(_MathLayout(_julia_names(ports),Any[expressions...],place.author),
+        _layout_rule!(_MathLayout(_julia_names(ports),Any[expressions...],place.author,place.held),
             s,_source_names(s,dest),names)
     end
     _source_recipe(s,derived,dest,_pure_kernel(spec,ports,want,types),names)
@@ -286,16 +289,19 @@ function _src_called!(called, x, own=(), head=false)
 end
 
 # The code that tells the build where the text `x` stands (`_TextPlace`): its module `author`, and of each name that a
-# call in `x` calls what the block around the text gives it. `Expr(:islocal, f)` is Julia's own answer whether a block
-# binds `f`, and is known where the code is lowered.
+# call in `x` calls what the block around the text gives it.
 function _src_place(x, author)
     called = Set{Symbol}()
     _src_called!(called, x)
-    names = sort!(unique!(Symbol[_kr_undotted(f) for f in called]))
-    held = (Expr(:if, Expr(:islocal,f), Expr(:if, Expr(:isdefined,f), f, _src_ref(:_unknown_layout)), _src_ref(:_not_built))
-        for f in names)
-    _src_call(:_text_place, author, QuoteNode(Tuple(names)), Expr(:tuple, held...))
+    _src_place_of(sort!(unique!(Symbol[_kr_undotted(f) for f in called])), author)
 end
+_src_place_of(names, author) =
+    _src_call(:_text_place, author, QuoteNode(Tuple(names)), Expr(:tuple, (_src_held(f) for f in names)...))
+# The code for what the block around the text gives the name `f`: `_not_built` where no block binds it, and
+# `_unknown_layout` where the block has given it no value yet. `Expr(:islocal, f)` is Julia's own answer whether a block
+# binds `f`, and is known where the code is lowered. The code stands in a function that the build calls, so a block can
+# give `f` its value below the text.
+_src_held(f) = Expr(:if, Expr(:islocal,f), Expr(:if, Expr(:isdefined,f), f, _src_ref(:_unknown_layout)), _src_ref(:_not_built))
 
 function _src_port!(used, expression, fallback, prefix)
     hint = _src_port_hint(expression)
