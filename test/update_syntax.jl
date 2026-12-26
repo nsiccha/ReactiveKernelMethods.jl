@@ -8878,6 +8878,34 @@ end
         u = u + 1
     end
 end
+# A plain name beside a named tuple has the shape of the value that it takes. In `number!` and `by_rows!` the update gives
+# that value another one later, so the name cannot stand for it. `at` holds several indices, and a read has to know that.
+@kernel beside_named(r, u, n, low, x, y, rows) = begin
+    number!() = begin
+        s = (; y=10 * u, x=3.0)
+        lead, r = u, s
+        u += 1
+        low = r.x + r.y + lead
+    end
+    by_rows!() = begin
+        s = (; y=10 * u, x=3.0)
+        at, r = rows, s
+        rows = rows .+ 1
+        y = x[at]
+    end
+    by_kept_rows!() = begin
+        s = (; y=10 * u, x=3.0)
+        at, r = rows, s
+        u += 1
+        y = x[at]
+    end
+    # `low` is a `Float64`, and `n` is an `Int`.
+    other_number!() = begin
+        s = (; y=10 * u, x=3.0)
+        low, r = n, s
+        n += 1
+    end
+end
 # One call of a function of Julia gives two names their values, in a method that copies a named tuple and in one whose
 # loop can end early. The build follows the paths through both.
 @kernel splits_on_paths(k, r, seen) = begin
@@ -13941,6 +13969,17 @@ end
     @test calls(:swaps!) == two_plain_calls(swaps, 2.0)
     drops(u, _...) = (u + 1, u, 3.0, 3.0)
     @test calls(:drops!) == two_plain_calls(drops, 2.0) == ((3.0, 2.0, 3.0, 3.0), (4.0, 3.0, 3.0, 3.0))
+    # Up to 0.1.96 `number!` and `by_rows!` stopped the build, and `by_kept_rows!` was built with a read at one index.
+    x = [10.0, 20.0, 30.0, 40.0]
+    beside = (; r=(; x=0.0, y=0.0), u=2.0, n=1, low=0.0, x, y=[0.0, 0.0], rows=[1, 2])
+    @testset "a plain name beside a named tuple: $update" for (update, outputs, go, start) in (
+            (:number!, (:u, :low), (u, _...) -> (u + 1, 3.0 + 10 * u + u), 2.0),
+            (:by_rows!, (:rows, :y), (rows, _...) -> (rows .+ 1, x[rows]), [1, 2]),
+            (:by_kept_rows!, (:u, :y), (u, _...) -> (u + 1, x[[1, 2]]), 2.0))
+        @test two_calls(S.beside_named, update, beside, outputs) == two_plain_calls(go, start)
+    end
+    # The name and the value beside a named tuple may be numbers of two types.
+    @test values(run!(compile_state_transition(S.beside_named, :other_number!, beside; outputs=(:low, :n)))) == (1, 2)
     # Three numbers for a name that holds two and one that holds one: up to 0.1.96 the three went there in a row.
     @test_throws "`(r, rest) = three` takes a value apart, and a named tuple is among the names or the values" build(:more_values!)
     @test_throws "`(r, rest) = u` takes a value apart, and a named tuple is among the names or the values" build(:one_value!)

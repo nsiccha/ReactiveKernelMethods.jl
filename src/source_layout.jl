@@ -336,6 +336,9 @@ function _resolve_layouts!(s)
     end
     foreach(told -> _check_copied_onto(layouts, told...), layouts.copied)
     isempty(absent) || _refuse_absent(s, layouts.rules, missing, absent)
+    # A name that only stands for another value has no quantity by now (`_merge_copies!`), so no line reads it, and
+    # nothing asked for its shape.
+    filter!(rule -> !(rule.infer isa _BesideLayout) || haskey(layouts.values, only(rule.outputs)), layouts.rules)
     _find_rows!(s)
     isempty(layouts.rows) || _check_rows(s)
     append!(layouts.asked, layouts.rules)
@@ -730,6 +733,13 @@ end
 # no transposed vector for that.
 _layout_back(args) = _kept_example(only(args))
 
+# The rule from a plain value to the name that takes it beside a named tuple, as `lead` in `lead, r = u, s`
+# (`_kernel_store!`). It answers in the second pass alone, so it gives a shape only to a name that no other line gives
+# one. The first pass would hold the two sides against each other, as `_source_copy` does for a line without a named
+# tuple, and refuse `low, r = n, s` where `low` is a `Float64` and `n` an `Int`, which is built without this rule.
+struct _BesideLayout <: _EquationLayout end
+(::_BesideLayout)(args; again::Bool=false) = again ? only(args) : _unknown_layout
+
 # The layout of `name` as far as the equations written so far give it, or
 # `nothing`. A read `x[i]` asks, before all layouts are resolved, whether `i`
 # is one index or a vector of them (`_source_read`). An answer by a spare
@@ -874,6 +884,8 @@ end
 # `ctx` is the source that the rules were made with, which knows the names of the text.
 function _unfit_equation(ctx, rules::Vector{_LayoutRule}, values::Dict{Symbol,Any})
     for rule in rules
+        # The two sides of such a line can differ where the method is built, and it has no text of its own.
+        rule.infer isa _BesideLayout && continue
         all(n -> haskey(values, n), rule.inputs) || continue
         result = _shapes_or_nothing(rule, values)
         fits = !isnothing(result) && all(zip(rule.outputs, result)) do (n, value)
