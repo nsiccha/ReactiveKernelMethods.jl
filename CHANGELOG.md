@@ -5804,11 +5804,12 @@ tests, its examples and its pages had before it.
 - The name of a keyword is no read of a name: in
   `x = let n = 2u; n + raised(u; n=u) end` the method `raised` is given `u`.
 
-### Known: three forms of Julia that stop
+### Known: four forms of Julia that stop
 
 None gives a wrong value, and 0.1.97 repairs none. The same is in the source of
-0.1.96: its functions write the same equations for the first two forms, and it
-hands the third's values on in the same way. Read there, and not run.
+0.1.96: its functions write the same equations for the first two forms, stop at
+the third with the same words, and hand the values of the fourth on in the same
+way. No method of 0.1.96 was run for this.
 
 - **A macro inside an expression,** as `@.` in `x = sum((@. 2 * w))` or `@view`
   in `x = sum(@view w[1:2])`. The equation has a quantity in the place of the
@@ -5822,6 +5823,11 @@ hands the third's values on in the same way. Read there, and not run.
   `x = sum(map(function (v) 2 * v end, w))`. The definition stops with
   "unsupported @kernel statement".
   **What to write:** the short form, `x = sum(map(v -> 2 * v, w))`.
+- **Entries of a computed value at indices that have a name,** as in
+  `x = sum((2w)[order])` or `z = vec(w)[order]`. The definition stops with
+  "expected a quantity name or tuple". `w[order]` and `vec(w)[1:2]` are built.
+  **What to write:** the value under a name first, as `y = 2w` and then
+  `x = sum(y[order])`.
 - **Values under names, taken by their place,** as `left, right = f(x)` where
   `f` returns `(; low, high)`. Where `left` and `right` have their shapes from
   other lines, the method is built, and it stops when it runs: with a
