@@ -2107,8 +2107,8 @@ each with what to write. No default of a keyword changes.
   - The text is read before a method is built from it, so a call has to fit
     the kernel of the module also where `bindings` give a function under the
     kernel's name. With `@kernel mine(v) = ...` above it, `y = mine(x, k)`
-    was built with `bindings=(; mine=(x, k) -> k .* x)`. Give one of the two
-    another name.
+    for two numbers was built with `bindings=(; mine=(x, k) -> k * x)`. Give
+    one of the two another name.
   - A call of a kernel that is defined below the text is asked where the
     method is built. So is, as before, a kernel that a comprehension calls
     for each slice and whose results the text reads by name.
