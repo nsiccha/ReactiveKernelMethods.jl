@@ -9491,6 +9491,7 @@ struct OutsideFactor <: LinearAlgebra.Factorization{Float64}
     factors::Matrix{Float64}
 end
 Base.copy(F::OutsideFactor) = OutsideFactor(F.factors)
+changed_factor(F::OutsideFactor) = OutsideFactor(3 .* F.factors)
 diagonal_of(F::LinearAlgebra.Factorization) = sum(diag(F.factors))
 pivots_of(F) = 1.0 * sum(F.piv)
 diagonal_of(factors::Vector) = sum(diag(first(factors).factors))
@@ -9625,6 +9626,15 @@ end
     into_copied_struct!() = begin
         mine = copy(held)
         triple!(mine)
+        out = diagonal_of(held)
+    end
+    into_named_adjoint!() = begin
+        mine = held
+        mine.parent .= 3 .* mine.parent
+        out = sum(held)
+    end
+    changed_by_function!() = begin
+        held = changed_factor(held)
         out = diagonal_of(held)
     end
     deepcopied_struct!() = begin
@@ -17079,15 +17089,24 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         held = S.HoldsMatrix([1.0 0.0; 0.0 3.0])
         for update in (:into_named_struct!, :into_copied_struct!)
             @test_throws second_name names_factor(update; held)
-            @test_throws "take a copy in a line, `q = deepcopy(F)`, and then write `q.factors`" names_factor(update; held)
+            @test_throws "Julia. For a value of its own, take a copy in a line, `q = deepcopy(F)`, and then write " *
+                "`q.factors`" names_factor(update; held)
         end
         @test only(values(run!(names_factor(:deepcopied_struct!; held, mine_factors=zeros(2, 2))))) ≈ 1204
     end
-    @testset "the words name no copy for a factorization of another package: $update" for
-            update in (:into_named_struct!, :into_copied_struct!)
+    # Julia's `copy` of it is a `Matrix`, which has no field `parent`.
+    @testset "the words name `deepcopy` for the adjoint of a matrix" begin
+        @test_throws "take a copy in a line, `q = deepcopy(F)`, and then write `q.parent`" names_factor(:into_named_adjoint!;
+            held=[1.0 2.0; 0.0 3.0]')
+    end
+    @testset "the words name no copy for a factorization of another package" begin
         held = S.OutsideFactor([1.0 0.0; 0.0 3.0])
-        @test_throws second_name names_factor(update; held)
-        @test_throws (said -> !occursin("copy(", said)) names_factor(update; held)
+        for update in (:into_named_struct!, :into_copied_struct!)
+            @test_throws second_name names_factor(update; held)
+            @test_throws "Julia. Let a function of your own make the new value, as in `F = changed(F)`" names_factor(update;
+                held)
+        end
+        @test only(values(run!(names_factor(:changed_by_function!; held)))) ≈ 12
     end
     @testset "`copy` of a pivoted Cholesky factor keeps `piv`" begin
         held = cholesky(Symmetric(upper), RowMaximum())

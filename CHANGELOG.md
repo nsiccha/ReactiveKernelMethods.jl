@@ -3529,8 +3529,8 @@ caller's factor holds.
     Cholesky factor, which Julia's `copy` shares with `F`. The words of the
     refusal name the one that fits. They name none for a factorization that is
     no type of `LinearAlgebra`: the `copy` of a sparse LU factor keeps its
-    arrays, and `deepcopy` does not copy what it holds in C. Write its field
-    under the name that has the value.
+    arrays, and `deepcopy` does not copy what it holds in C. Let a function of
+    your own make the new value there, as in `F = changed(F)`.
   - Built as before: `rescale!(F)`, an argument left out whose default is `F`,
     `both!(F, G)`, a write to `n.F.factors` of an input `n`, and beside a write
     what holds no factor, as `2 .* F.factors` and `logdet(F)`.

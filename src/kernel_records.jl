@@ -2503,8 +2503,9 @@ function _join_parts!(ctx, bodies, outputs::Dict{Symbol,Any})
                 # What is written to a property that Julia computes, or into a part of one, does not reach the fields.
                 copied = _copy_advised(T, field)
                 throw(ArgumentError(!known ? _unknown_written_said(ctx, n, field) : _no_field_said(ctx, n, T, field) *
-                    (alone ? "" : ". Another name can have this value too" *
-                        (isnothing(copied) ? "" : ", so do it with a copy, as in `q = $copied(F)`"))))
+                    (alone ? "" : ". Another name can have this value too, so " * (isnothing(copied) ?
+                        "let a function of your own make the new one, as in `F = changed(F)`" :
+                        "do it with a copy, as in `q = $copied(F)`"))))
             end
         end
     end
@@ -2619,11 +2620,12 @@ Base.@nospecializeinfer function _copied_apart(@nospecialize(T), field::Symbol)
     T <: LinearAlgebra.Factorization && return parentmodule(T) === LinearAlgebra && !hasfield(T, :parent)
     T <: AbstractArray && isbitstype(eltype(T))
 end
-# What gives an author a `T` whose `field` is its own: Julia has no `copy` for some, as an SVD. It is `nothing` for a
-# factorization of another package: that of a sparse matrix has memory of C, which `deepcopy` does not copy either.
+# What gives an author a `T` whose `field` is its own. Julia has no `copy` for some, as an SVD, and that of others is of
+# another type, as a `Matrix` for `A'`. It is `nothing` for a factorization of another package: that of a sparse matrix has
+# memory of C, which `deepcopy` does not copy either.
 Base.@nospecializeinfer function _copy_advised(@nospecialize(T), field::Symbol)
     T <: LinearAlgebra.Factorization && parentmodule(T) !== LinearAlgebra && return nothing
-    _copied_apart(T, field) && hasmethod(copy, Tuple{T}) ? "copy" : "deepcopy"
+    _copied_apart(T, field) && Base.promote_op(copy, T) === T ? "copy" : "deepcopy"
 end
 # Whether `line` gives `y` a value of which a write to `field` reaches no other one: a factor that Julia computes, or a copy.
 function _makes_new(ctx, line::_LayoutRule, y::Symbol, field::Symbol)
@@ -2662,10 +2664,13 @@ end
 Base.@nospecializeinfer function _second_name_said(ctx, x::Symbol, @nospecialize(T), field::Symbol)
     copied = _copy_advised(T, field)
     "the method writes `.$field` of $(_said_name(ctx, x)), a $T, and another name can have the same value: what is written " *
-        "would not reach it, as it does in Julia. Write the field under the name that has the value itself, as in " *
-        "`F.$field .= ...`, and give an update that value itself, as in `rescale!(F)` and not in `rescale!((; a=F))`" *
-        (isnothing(copied) ? "" : ". For a value of its own, take a copy in a line, `q = $copied(F)`, and then write " *
-            "`q.$field` or call `rescale!(q)`")
+        "would not reach it, as it does in Julia. " *
+        # Of the inputs that are no named tuple, only a dense factor has fields that a method can write.
+        (T <: _DenseCholesky ? "Write the field under the name that has the value itself, as in `F.$field .= ...`, and " *
+            "give an update that value itself, as in `rescale!(F)` and not in `rescale!((; a=F))`. " : "") *
+        (isnothing(copied) ? "Let a function of your own make the new value, as in `F = changed(F)`" :
+            "For a value of its own, take a copy in a line, `q = $copied(F)`, and then write `q.$field` or call " *
+            "`rescale!(q)`")
 end
 # Whether nothing but the example of an input that shares its name says what `x` is, a value whose fields are written:
 # `_no_parts` has asked the equations. Without such an example the end of the build refuses the value.
