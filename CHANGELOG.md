@@ -198,6 +198,14 @@ What each of the last twelve of the same list meets is counted in its section.
     out. Among the sources of a method such a name has the form
     `#method_<number>_name` and is scratch. A field of the state with that
     name, which only methods with `!` give, is another value.
+  - **An array that such a method declares is its own too, one for each
+    call:** `rows = Vector{typeof(u)}(undef, 2)`. 0.1.96 had one `rows` for
+    the state, so it refused two calls whose entries differ ("the bank rows
+    is declared twice"). As with every declared array, a transition is given
+    its storage at entry, and the caller can leave it out. The name there has
+    the form above, as `#keeps_3_rows`, where 0.1.96 had `rows`.
+  - **An update outside a state can declare an array as well.** 0.1.96 refused
+    it: "source #keeps!_4_rows is read before it is assigned".
   - **What the refusals below meet.** Each is of a method of a state without
     `!`, or of a call of one. Outside its tests this package has 57 such
     methods in its source: 8 in `src/nuts.jl`, and 49 in the five files of the
