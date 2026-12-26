@@ -1591,6 +1591,23 @@ end
         total = inside()
     end
 end
+# A name that takes its value beside a named tuple: a number of another type, and a transposed vector.
+@kernel scales_beside(x, y, n, low, pair) = begin
+    go!() = begin
+        made = (; a=2 * low, b=3.0)
+        low, pair = n, made
+        scaled = x .* y
+    end
+end
+@kernel names_row_beside(x, y, flat, low, pair) = begin
+    go!() = begin
+        made = (; a=2 * low, b=3.0)
+        row = transpose(x)
+        r = zero(flat)
+        r, pair = row, made
+        inner = r * y
+    end
+end
 @kernel names_row_twice(x, y) = begin
     go!() = begin
         r = 2 * transpose(x)
@@ -1724,6 +1741,12 @@ end
     unfit(moved...) = R._unfit_equation(ctx, ctx.layouts.asked, merge(ctx.layouts.values, Dict{Symbol,Any}(moved...)))
     @test unfit() === nothing
     @test unfit(:y => zeros(4)) == "scaled = x .* y"
+    # `low, pair = n, made` gives a whole number to a name that holds a `Float64`. That is no misfit of the sizes.
+    ctx = R.MethodSource(; inputs=(; x=zeros(3), y=zeros(3), n=1, low=0.0, pair=(; a=0.0, b=0.0)))
+    R.kernel_method(ctx, scales_beside, :go!)
+    R.method_prototypes(ctx)
+    @test unfit() === nothing
+    @test unfit(:y => zeros(4)) == "scaled = x .* y"
 end
 
 @testset "an equation is refused where a transposed vector with a name has another shape than its matrix" begin
@@ -1750,6 +1773,7 @@ end
     A, flat = [2.0 1 0; 1 3 0; 0 0 1], [1.0 2.0 3.0]
     @test refused(starts_row, (:inner,); inputs=(; x, y, flat)) == said("r", "inner = r * y")
     @test refused(starts_product, (:inner,); inputs=(; x, y, A)) == said("r", "inner = r * A * y")
+    @test refused(names_row_beside, (:inner,); inputs=(; x, y, flat, low=1.0, pair=(; a=0.0, b=0.0))) == said("r", "inner = r * y")
     @test refused(names_adjoint, (:inner,)) == said("r", "inner = r * y")
     for r in (flat, transpose(x))
         @test refused(names_adjoint, (:inner,); hints=(; r)) == said("r", "inner = r * y")

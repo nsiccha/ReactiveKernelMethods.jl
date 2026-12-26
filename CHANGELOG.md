@@ -555,14 +555,18 @@ What each of the last eleven of the same list meets is counted in its section.
   `lead, r = u, s`, where `s` is a named tuple and the update assigns `u` in
   another line, the build stopped with "cannot infer sampler layout for lead",
   unless another line gave `lead` a shape.
-  - **`lead, (r, c) = u, (s, q)` stops no more there.** 0.1.96 built it, and
-    the change of the first point had put it on the same way as `lead, r = u,
-    s`.
   - **`y = x[at]` after `at, r = rows, s` reads the entries at `rows`.**
     Where no line assigns `rows`, 0.1.96 built the line as a read at one
     index. By reading, compiled Julia and the interpreter then stop with a
     `MethodError` when the method runs.
-  - **Every line that was built is built as before.** `low, r = n, s` still
+  - **Breaking: a transposed vector that `lead` takes this way counts as
+    one.** With `row = transpose(x)`, `lead, r = row, s` and
+    `lead = zero(M)` above it, for an input `M` of one row, `y = lead * v` is
+    refused as it is after `lead = row` (see "`r * y` is refused"). 0.1.96
+    built it. By reading, the interpreter gives a number there and compiled
+    Julia a vector of one entry. Met: no text of this package, tests
+    included, and none of PreWarmupHMC.
+  - Any other line that was built is built as before. `low, r = n, s` still
     takes a whole number for a `low` that is a `Float64`, which the line
     `low = n` by itself refuses.
 - **Each `_` in a tuple inside a tuple has a name of its own,** as in

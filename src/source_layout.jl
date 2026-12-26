@@ -884,6 +884,8 @@ end
 # `ctx` is the source that the rules were made with, which knows the names of the text.
 function _unfit_equation(ctx, rules::Vector{_LayoutRule}, values::Dict{Symbol,Any})
     for rule in rules
+        # The two sides of such a line can differ where the method is built, and it has no text of its own.
+        rule.infer isa _BesideLayout && continue
         all(n -> haskey(values, n), rule.inputs) || continue
         result = _shapes_or_nothing(rule, values)
         fits = !isnothing(result) && all(zip(rule.outputs, result)) do (n, value)
