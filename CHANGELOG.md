@@ -5036,6 +5036,46 @@ tests, its examples and its pages had before it.
 - **It ran twice in 0.1.95 and 0.1.96,** once for the weights and once for
   their Pareto shape. The results are the same.
 
+### Dense Python fits reject unused settings
+
+- **Breaking for callers that pass settings from fixed-window centring.**
+  Remove `window_length`, `max_windows`, `min_completed`, `initial_control`,
+  `variance_cond_target` and `thresholds` from calls to
+  `ExportBundle(..., kind="fixed_dense")`. These settings used to have no
+  effect and now raise `TypeError`. Dense fits keep every chain.
+  For adaptive centring, call `export_brm_method` with `kind=:warmuphmc`
+  and `warmuphmc=(; centering=:adapt)`, then use `WarmupHMCBundle`.
+
+### Resuming a fit leaves the supplied checkpoint intact
+
+- The Python lane and replica exchange runners now rebuild their trace
+  indices together with fresh lists of block references and copies of the
+  chain reports. Continuing a run used to change those lists and reports
+  in the caller's in-memory checkpoint. The stored format is unchanged.
+  Exact resume still checks the runner's source hashes. Finish an existing
+  run with the version that started it.
+
+### The device SVI iteration takes no coupling baseline while the coupling's rate is zero
+
+- A station's linear coupling to the global draw is updated from the gradient
+  of the station's density, less a baseline: the same gradient at the
+  station's variational mean. Only that update reads the baseline, and the
+  update does nothing unless its rate is positive. BayesianRegressionModels
+  holds the rate at zero while a fit explores with `coupling_warmup`, and
+  the JAX program of the iteration (`python/rkm_svi.py`) took the baseline
+  in those iterations too: one gradient of the density for each slot of the
+  batch, which nothing read. An iteration now takes the baseline only at a
+  positive rate. A dense station of dimension d with orthogonal curvature
+  costs 2d evaluations of its density for each slot while the fit explores,
+  where it cost 2d + 1; from the first settling iteration on it costs
+  2d + 1 as before.
+- No public name changes and no call changes. `test/brm_svi_iteration.jl`
+  counts the evaluations that the program runs ("no baseline while the
+  coupling is held at zero"), and its comparisons of the program with
+  BayesianRegressionModels' own iteration are as they were.
+- `src/svi_iteration.jl`, the text of the iteration that the package does
+  not load yet, takes the same condition.
+
 ## 0.1.96
 
 ### The bulk and tail ESS follow MCMCDiagnosticTools

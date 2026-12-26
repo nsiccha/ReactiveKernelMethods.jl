@@ -15,7 +15,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "python"))
 from rkm_storage import Store
-from rkm_trace import TraceIndex, posterior_blocks, retained_trace
+from rkm_trace import TraceIndex, posterior_blocks, restore_history, retained_trace
 
 
 class PosteriorBlocksTest(unittest.TestCase):
@@ -33,6 +33,24 @@ class PosteriorBlocksTest(unittest.TestCase):
         return dict(draws=np.arange(12.0).reshape(3, 2, 2) + start,
                     log_density=np.zeros((3, 2)), count=[2, 2, 0],
                     start=[start, start, 0], epoch=[epoch, 0, 0])
+
+    def test_resume_keeps_the_checkpoint_independent(self):
+        first, second = [self.store.write_arrays(self.block(start, 1)) for start in (0, 2)]
+        saved = dict(traces={"a": [first, second], "b": [first]},
+                     reports={"a": self.outcomes, "b": [dict(row, retained_draws=2) for row in self.outcomes]},
+                     timing={"checkpoint": 3.0})
+        # The run's order can differ from the key order of the saved JSON.
+        indices = [TraceIndex(3), TraceIndex(3)]
+        timing = {"checkpoint": 0.5}
+        traces, reports = restore_history(saved, self.store, ["b", "a"], indices, timing)
+        self.assertEqual(timing["checkpoint"], 3.5)
+        indices[1].check(0, 1, 4)
+        indices[0].append(self.store.read_arrays(second))
+        indices[0].check(0, 1, 4)
+        traces["b"].append(second)
+        reports["b"][0].update(retained_draws=4)
+        self.assertEqual(saved["traces"]["b"], [first])
+        self.assertEqual(saved["reports"]["b"][0]["retained_draws"], 2)
 
     def test_excluded_reader_skips_unstarted_chains(self):
         # Lane quorums can settle before the third chain starts. Its sparse

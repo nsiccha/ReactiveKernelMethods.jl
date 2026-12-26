@@ -277,29 +277,44 @@ function station_fixture(; dimensions=[3, 1, 0, 3, 2], unit_dense_limit=2, sites
 end
 
 # Bind the Gaussian station model of `f` and pass its device program on.
-function with_station_program(body, f)
+# With `counted`, the model counts the evaluations of a station's density that
+# the device runs, one per point, and `body` takes a fourth argument that
+# returns the count so far.
+function with_station_program(body, f; counted=false)
     (; owner, p, run, c) = f
     ext = Base.get_extension(RKM, :ReactiveKernelMethodsBRMPythonCallExt)
     py = ext._jax_runtime()
     mktempdir() do dir
         path = joinpath(dir, "gaussian.py")
+        # `point` differs between the evaluations of every map over points, so
+        # the callback runs once per evaluation. Tracing does not run it.
+        counter = counted ? "import jax\nEVALUATIONS = [0]\ndef evaluated(point):\n    EVALUATIONS[0] += 1\n" : ""
+        count = counted ? "    jax.debug.callback(evaluated, point)\n" : ""
         write(path, """
 import jax.numpy as jnp
-DATA = ()
+$(counter)DATA = ()
 def prepare_data(): return {}
 def prepare_partition(prepared, data): return {k: jnp.asarray(v) for k, v in data.items()}
 def global_log_density(point, reads, **_):
     g = point[:reads.shape[0]]
     return -jnp.vdot(g, g) / 2
 def unit_log_density(point, label, owners, reads):
-    mask = owners == label
+$(count)    mask = owners == label
     g = point[:reads.shape[0]] @ reads[:, label - 1]
     residual = jnp.where(mask, point - label / 3 - g, 0.)
     return jnp.where(jnp.any(mask), -(1 + label / 4) * jnp.vdot(residual, residual) / 2, label * g)
 """)
         reads = [j in row for j in p.globals, row in p.touched]
         data = ext._input(py.np, (; owners=owner, reads))
-        body(ext._svi_bind(py, py.modules.load_module(path), pydict(), data, p, run, c, dir), ext, py)
+        model = py.modules.load_module(path)
+        program = ext._svi_bind(py, model, pydict(), data, p, run, c, dir)
+        counted || return body(program, ext, py)
+        function evaluations()
+            # A callback may still be pending when the device's results are back.
+            pyimport("jax").effects_barrier()
+            pyconvert(Int, model.EVALUATIONS[0])
+        end
+        body(program, ext, py, evaluations)
     end
 end
 
@@ -542,6 +557,34 @@ function check_buckets(; expected_buckets=4, fixture...)
     end
 end
 
+# The coupling's baseline is one more gradient of a station's density for each
+# slot of the batch, at the station's variational mean. Only the coupling's
+# update reads it, and that update changes nothing at rate zero, where BRM holds
+# it while a fit explores with `coupling_warmup`. Those iterations must not
+# evaluate the baseline; the ones after them must.
+function check_idle_baseline(; dimension=2, count=4)
+    f = station_fixture(; dimensions=fill(dimension, 5))
+    (; c, p, run) = f
+    @test c.coupling_baseline && c.coupling_warmup
+    with_station_program(f; counted=true) do program, ext, py, evaluations
+        # One bucket, so every slot of a batch holds a station of this dimension.
+        @test !(program isa NamedTuple)
+        ext._svi_advance(program, py, p, run, c) do step!, sync!
+            for (phase, baseline) in ((:exploring, 0), (:settling, 1))
+                scales = [p.iteration_controls(run, c, phase, run.iteration + k).coupling_scale for k in 1:count]
+                @test all(baseline == 1 ? scales .> 0 : scales .== 0)
+                before = evaluations()
+                step!(count, phase)
+                sync!(:state)
+                # A dense station of dimension d with orthogonal curvature
+                # takes the gradients of 2d points, and the device evaluates
+                # every slot of the batch, a padded one too.
+                @test evaluations() - before == count * c.batch_size * (2dimension + baseline)
+            end
+        end
+    end
+end
+
 # BRM's diagonal-plus-low-rank kernels are valid while
 # `narrow_geometry` is false. The runner stops at the first update that reads a
 # narrow factor (the global one, or a structured unit that update steps), names
@@ -741,6 +784,9 @@ pyimport("jax").config.update("jax_enable_x64", true)
     end
     @testset "mixed station buckets" begin
         check_buckets()
+    end
+    @testset "no baseline while the coupling is held at zero" begin
+        check_idle_baseline()
     end
     @testset "carried and new stations" begin
         check_buckets(; streaming=true, sites=true, dimensions=[3,1,0,3,2,1,2,1,2], expected_buckets=6)
