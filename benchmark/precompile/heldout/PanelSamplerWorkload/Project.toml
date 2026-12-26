@@ -70,15 +70,15 @@ rev = "12e056b8a3c84f77bd773361f986d5dad3dcc1ab"
 
 [sources.ReactiveKernels]
 url = "https://github.com/nsiccha/ReactiveKernels.jl.git"
-rev = "d6fdf3ca1a97df6a8b0a3887bb9fa37de79359be"
+rev = "acfa9ef5a0f86ceb347f0f8f154b862b9cb9dc91"
 
 [sources.BayesianRegressionModels]
 url = "https://github.com/nsiccha/BayesianRegressionModels.jl.git"
-rev = "c4604f602b7a4b71eb6a24c76794b981d3862ab3"
+rev = "f354f875988cf5846b5f3542e605aa8713e1c9b9"
 
 [sources.ReactiveKernelsPPL]
 url = "https://github.com/nsiccha/ReactiveKernelsPPL.jl.git"
-rev = "a2d150340c865c98bf93b9015ab52bb4d8ad5bc0"
+rev = "495b2899b69fc48c94ec43fc52b3811990555eb6"
 
 [extras]
 Enzyme_jll = "7cc45869-7501-5eee-bdea-0790c847d4ef"

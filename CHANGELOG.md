@@ -200,7 +200,7 @@ In fits from Python:
 
 In the environment:
 
-- **The package needs ReactiveKernels 0.2.366 or later,** where it needed
+- **The package needs ReactiveKernels 0.2.373 or later,** where it needed
   0.2.267. A kernel of your own meets what ReactiveKernels changed between
   the two; six of its changes can reach a text written for this package.
 - **The environment has one more package, ReactiveKernelsCpp.** An
@@ -4573,12 +4573,16 @@ tests, its examples and its pages had before it.
   `admitted_draws` still read it. A replica batch holds
   `python/rkm_replica.py` as well, and it changes too.
 
-### ReactiveKernels 0.2.371
+### ReactiveKernels 0.2.373
 
-- **Breaking: the package needs ReactiveKernels 0.2.366 or later.** It needed
-  0.2.267. The pin is 0.2.371, commit `d6fdf3ca`, and the recipe in the README
-  names it. A package that depends on this one and has a `[compat]` bound of
-  its own for ReactiveKernels raises that bound if it excludes 0.2.366. A kernel
+- **Breaking: the package needs ReactiveKernels 0.2.373 or later.** It needed
+  0.2.267. The pin is 0.2.373, commit `acfa9ef5`, and the recipe in the README
+  names it. At 0.2.371 `jax_source` ended in a `StackOverflowError` on the
+  metric of a warm-up window, and so did the package's own installation. The
+  lines that 0.2.373 repairs are the same from 0.2.316 to 0.2.372, so none of
+  these is accepted. A package that depends on this one and has a
+  `[compat]` bound of its own for ReactiveKernels raises that bound if it
+  excludes 0.2.373. A kernel
   of your own meets what ReactiveKernels changed between the two; its
   changelog marks each such change **Breaking** and says what to write.
   Six of them can reach a text written for this package:
@@ -4627,7 +4631,7 @@ tests, its examples and its pages had before it.
   **Breaking**.
 - **The bound for ReactiveKernelsPPL is 0.2.150.** It was 0.2. An earlier
   version does not load beside ReactiveKernels 0.2.346 or later, by
-  ReactiveKernels' changelog. The tests run with 0.2.157.
+  ReactiveKernels' changelog. The tests run with 0.2.158.
 - **ReactiveKernels warns about a name that nothing defines** (0.2.348).
   Where the code of a kernel uses a name that its module does not define,
   such as a misspelled function, `prepare` prints a warning once in a
@@ -4661,14 +4665,14 @@ tests, its examples and its pages had before it.
   It pinned `36a24268` (0.1.14), while its tests on our own hosts ran with a
   later commit. The tests' environment now names the pinned commit, so every
   host builds with what the recipe installs.
-- The tests run against BayesianRegressionModels 0.3.170 (`c4604f60`) and
-  ReactiveKernelsPPL 0.2.157 (`a2d15034`). The tests' environment names four
+- The tests run against BayesianRegressionModels 0.3.172 (`f354f875`) and
+  ReactiveKernelsPPL 0.2.158 (`495b2899`). The tests' environment names four
   more packages at their published heads, where the hosted tests ran with older
   commits than our own hosts: MutatingFunctions 0.1.14, WarmupHMC 0.3.63
   (`dc8dc569`), PowerScaling 0.1.4 (`a026bac6`) and
   ReparametrizableDistributions 0.4.0 (`6653e7b2`).
   Distributions, Pathfinder and SpecialFunctions are at the commits that
-  BayesianRegressionModels 0.3.170 or WarmupHMC 0.3.63 name.
+  BayesianRegressionModels 0.3.172 or WarmupHMC 0.3.63 name.
 - `zero.(x)` stands for `zero(x)` beside a dotted operation at four places of
   the warm-up's sums and of L-BFGS. The values are the same. ReactiveKernels
   0.2.289 gives `zero(x)` of an array a step of its own there, which the
@@ -5170,7 +5174,7 @@ tests, its examples and its pages had before it.
   0.3.166 or later.** Versions 0.3.151 to 0.3.165 are no longer accepted:
   0.3.166 is the first with `adaptive_centering_scale_table` and
   `adaptive_centering_log_scale`. The test and held-out panel projects name a
-  commit of 0.3.170.
+  commit of 0.3.172.
 - **Breaking: `centering_kernels(rows)` on rows with an HSGP cell needs
   BayesianRegressionModels loaded.** Up to 0.1.96 rows written by hand built a
   frame with the package alone. Without BayesianRegressionModels the call now
