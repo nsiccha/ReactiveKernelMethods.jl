@@ -2947,10 +2947,11 @@ reached it copies `m` again.
     example in `hints`, and a copy that the method holds as one value, as it
     can hold `copy(stats)` in `raise!(copy(stats))` for an input `stats`. A
     named tuple whose fields the method holds one by one was right.
-  - A line `r = (; mu=5.0, n=4.0)` in such an update is no write to `q`. Where
-    the method holds `made` as one value, `q.mu` after it is the `mu` from
-    before, as in Julia and in 0.1.96. An update that has such a line and writes
-    a field of `r` as well has the values of 0.1.96.
+  - With a line `r = (; mu=5.0, n=4.0)` in such an update, `q.mu` after it is
+    the `mu` from before where the method holds `made` as one value, as in
+    Julia and in 0.1.96. Where it holds `made` by its fields, `q.mu` is 5.0, as
+    in 0.1.96. An update that has such a line and writes a field of `r` as well
+    has the values of 0.1.96.
   - What stays as it was: an argument that the update only reads has the
     value of the call. So with `q.mu = 5.0` and `out = r.mu` in this update,
     `out` is the `mu` from before the write, and Julia would give 5.0. Read
