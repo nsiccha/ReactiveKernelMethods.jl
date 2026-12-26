@@ -349,11 +349,11 @@ end
 # and `cpp_wasm_bindings` of a kernel stop with an error until that package is
 # loaded. The code of this package that writes C++ is in its module, so the
 # module loads the back end, and a change to the C++ printer builds this
-# package again. The exception ends when that code is an extension that loads
-# with ReactiveKernelsCpp (todo 050cv5x); the two entries below go then. The
-# guard wants exactly them: a second back end in `[deps]`, or a second place
-# in `src` that names one, fails. For the three other back ends the rule
-# holds as it stands.
+# package again. The exception ends when the module no longer loads the back
+# end and a caller writes `using ReactiveKernelsCpp` (todo 050cv5x); the two
+# entries below go then. The guard wants exactly them: a second back end in
+# `[deps]`, or a second place in `src` that names one, fails. For the three
+# other back ends the rule holds as it stands.
 #
 # Not caught here: a back end that another package in `[deps]` loads, which
 # `Project.toml` does not show, and a package loaded by a name that is put
