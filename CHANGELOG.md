@@ -262,13 +262,15 @@ this file. An entry that breaks something a dependant relies on says
     | The call | Built | Refused |
     | :-- | :-- | :-- |
     | a method of the state, an update | its text makes a new value, as `fresh(p) = 2 .* p` | its text can return an argument or a quantity of the state, as `same(p) = p` and `own() = w` |
-    | a kernel of the module | its equations make a new value, as `doubled = 2 .* v` | an equation can hand on the input, as `out = v` |
-    | a function of Julia | the build knows the result as a number, or as several in a tuple | everything else |
+    | a kernel, of the module or of `bindings` | its equations make a new value, as `doubled = 2 .* v` | an equation can hand on the input, as `out = v` |
+    | any other function of Julia or of `bindings` | the build knows the result as a number, or as several in a tuple | everything else |
 
     Of the functions of Base and LinearAlgebra, those that make a new value
     are known by name, as `sum`, `copy`, `exp`, `sort` and the operators.
-    Of a function of your own the build knows that where it is given numbers,
-    or named tuples and tuples of numbers.
+    Of a function of your own the build knows its result as a number where it
+    is given numbers, or named tuples and tuples of numbers.
+    A call runs the function that `bindings` has under its name, also where
+    Julia or the module has another one, and it is read by that one here.
   - **So a function of Julia is refused there also where it returns a new
     value, and the text is right.** With `moved(p) = (; n=p.n + 1)` and a
     quantity `r = (; n=1.0)`, the smallest text is
@@ -280,12 +282,18 @@ this file. An entry that breaks something a dependant relies on says
     0.1.96 was run alone: it makes `value = moved(r)` a statement in front of
     the step. That the text was built there with this value was read, and no
     method was built.
-  - With a function that is given an array nothing is refused that was built
-    before. The build knows no shape for its result, so 0.1.96 stopped at
-    `x = total(twice_as_much(w), poke!())` for that. Read in its source, and
-    not run. The refusal says now to write the step on the line before, and
-    `x = total(twice_as_much(w), c)` is built, since the result needs no name
-    there.
+  - With a function of the module that is given an array nothing is refused
+    that was built before. The build knows no shape for its result, so 0.1.96
+    stopped at `x = total(twice_as_much(w), poke!())` for that. Read in its
+    source, and not run. The refusal says now to write the step on the line
+    before, and `x = total(twice_as_much(w), c)` is built, since the result
+    needs no name there.
+  - **With a function of `bindings` and a hint for it, a text is refused that
+    was built before.** `hints=(; mine=zeros(2))` gives the build the shape of
+    what `mine` returns, so 0.1.96 built `x = total(mine(w), poke!())` with
+    the value of before the step, also for `mine(v) = v`, where Julia's call
+    sees the write. Read in its source, and not run. The ways out are the two
+    above, `c = poke!()` on the line before or `copy(mine(w))`.
   - Where the method is built, if an update that writes into a record is
     given its name before a step that gives the name another value under a
     condition: `put!(m, renew_if!())`. The write is the caller's on one path

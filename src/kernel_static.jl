@@ -667,9 +667,7 @@ function _identities!(found, x, place::_TextPlace, around=(); values=nothing, sc
     elseif x.head === :macrocall && first(x.args) === Symbol("@__dot__")
         return walk(macroexpand(place.author, x), around)
     elseif x.head === :do && Meta.isexpr(x.args[1], :call)
-        # `map(w) do a ... end` is `map(a -> ..., w)`.
-        call, f = x.args
-        x = Expr(:call, call.args[1], f, call.args[2:end]...)
+        x = _do_as_call(x)
     end
     # The parts that a question takes, and the function that the call hands the entries of its other arguments, one by one.
     asked, mapper, over = Any[], nothing, Any[]
@@ -936,7 +934,8 @@ function _common_part(@nospecialize(T), @nospecialize(U))
     T <: Tuple && U <: Tuple && fieldcount(T) > 0 && fieldcount(U) > 0 ? x -> Expr(:ref, x, 1) : nothing
 end
 # A part of the text in the words of a refusal. Julia prints `c ? a : b` as an `if` of five lines, and `a -> 2a` with a
-# `begin` around its body. A draw stands in the text as the call of an update that is named by its form (`_DRAW_METHODS`).
+# `begin` around its body. On one line a `do` block has no end between its names and its text, so it is said as the call
+# that it is. A draw stands in the text as the call of an update that is named by its form (`_DRAW_METHODS`).
 function _text_said(@nospecialize(x))
     choices = Pair{String,String}[]
     function named(y)
@@ -946,9 +945,13 @@ function _text_said(@nospecialize(x))
             return y.value isa Function ? nameof(y.value) : y
         end
         y isa Expr || return y
+        Meta.isexpr(y, :do) && (Meta.isexpr(first(y.args), :call) ? (y = _do_as_call(y)) : return y)
         y = Expr(y.head, Any[named(a) for a in y.args]...)
         y.head === :call && first(y.args) in values(_DRAW_METHODS) && return _draw_said(y)
-        Meta.isexpr(y, :->, 2) && return Expr(:->, y.args[1], _strip_block(y.args[2]))
+        if Meta.isexpr(y, :->, 2)
+            names = y.args[1]      # `do a` has the one name in a tuple
+            return Expr(:->, Meta.isexpr(names, :tuple, 1) && only(names.args) isa Symbol ? only(names.args) : names, _strip_block(y.args[2]))
+        end
         Meta.isexpr(y, :if, 3) && !any(a -> Meta.isexpr(a, :block), y.args) || return y
         push!(choices, "choice_$(length(choices) + 1)_of_the_text" => "($(y.args[1]) ? $(y.args[2]) : $(y.args[3]))")
         Symbol(first(last(choices)))
@@ -1706,44 +1709,73 @@ _only_numbers(@nospecialize(x)) = x isa Number || x isa Tuple && all(_only_numbe
 
 """
 Whether the call of `name`, an update or, with `update === false`, a function, can return what it is given at `at`, a place
-or a keyword, or hold it. An update has its text read where it is defined, and a kernel of the module has its equations. Of
-any other function nobody has the text here, so it can. `on` is the first argument of an update: on a state that this one
-holds, the call runs that state's update, for which the first argument is the state itself. With `update === :held` no other
-update counts: the syntax pass has read the text of this state's own.
+or a keyword, or hold it. An update has its text read where it is defined, and a kernel, of the module or of `bindings`, has
+its equations. Of any other function nobody has the text here, so it can. `on` is the first argument of an update: on a state
+that this one holds, the call runs that state's update, for which the first argument is the state itself. With
+`update === :held` no other update counts: the syntax pass has read the text of this state's own. With `update === :bound`
+only a function of `bindings` counts: what Julia has under the name returns a new value. `asked` holds the updates and
+kernels that are being asked, one inside the other: one that calls itself hands on nothing by that call that it does not hand
+on by another way.
 """
 Base.@nospecializeinfer function _kernel_hands_on(s, caller::Module, name::Symbol, update::Union{Bool,Symbol}, @nospecialize(outer),
-        @nospecialize(on), @nospecialize(at))
-    update === false && return _equations_hand_on(_kernel_of_module(s, caller, name), at)
+        @nospecialize(on), @nospecialize(at), asked::Vector{Any}=Any[])
+    if update in (false, :bound)
+        # The call looks a name up in `bindings` first and in the module second (`_kernel_named_call`).
+        bound = _kernel_has_binding(s, name)
+        bound || update === false || return false
+        return _equations_hand_on(bound ? getfield(s.bindings, _kernel_called(s, name)::Symbol) :
+            _kernel_of_module(s, caller, name), at, asked)
+    end
     f = _kernel_callee(s, name, outer, on)
-    f isa _MemberMethod || return update === true && _routine_hands_on(f, at)
-    _routine_hands_on(f.routine, at === 1 ? :__self__ : at isa Int ? at - 1 : at)
+    f isa _MemberMethod || return update === true && _routine_hands_on(s, f, at, asked)
+    _routine_hands_on(f.scope, f.routine, at === 1 ? :__self__ : at isa Int ? at - 1 : at, asked)
 end
 # Whether `x`, what a name stands for, is a tuple or a named tuple, whose entries a function can hand on.
 Base.@nospecializeinfer _kernel_has_entries(s, @nospecialize(x)) = !(x isa Symbol) || x === :self || !isnothing(_whole_type(s.source, x))
-Base.@nospecializeinfer function _routine_hands_on(@nospecialize(f), @nospecialize(at))
+Base.@nospecializeinfer function _routine_hands_on(s, @nospecialize(f), @nospecialize(at), asked::Vector{Any})
     f isa _KernelRoutine || return true
     name = at isa Int ? get(f.positional, at, nothing) : at
     # A text that calls `next` is read in two ways, and which one runs is not asked here.
-    isnothing(name) || name in f.gives || (f.layered isa _KernelRoutine && name in f.layered.gives)
+    isnothing(name) || _gives_back(s, f.gives, name, asked) ||
+        (f.layered isa _KernelRoutine && _gives_back(s, f.layered.gives, name, asked))
+end
+# Whether the update can return what it was given as `name`. The calls in its text are looked up as where that is built: in
+# the scope `s`, without the names that the caller's arguments have.
+Base.@nospecializeinfer function _gives_back(s, gives::_Gives, name::Symbol, asked::Vector{Any})
+    at = findfirst(==(name), gives.names)
+    isnothing(at) && return false
+    any(a -> a[1] === gives && a[2] === name, asked) && return false
+    push!(asked, (gives, name))
+    inside = isempty(gives.calls) ? s : _kernel_subscope(s, Dict{Symbol,Any}())
+    answer = _comes_back(gives.table, at, function (i)
+        f, update, place = gives.calls[i]
+        update === true || return _kernel_hands_on(inside, gives.caller, f, update, nothing, nothing, place, asked)
+        _routine_hands_on(inside, _routine_by_name(inside, f, _kernel_outer(gives.caller, f)), place, asked)
+    end)
+    pop!(asked)
+    answer
 end
 # The same for a kernel of ReactiveKernels, whose plan has its equations in their order: an equation hands on an input
 # that its text can give back, and its results can then be that input.
-function _equations_hand_on(@nospecialize(f), @nospecialize(at))
+Base.@nospecializeinfer function _equations_hand_on(@nospecialize(f), @nospecialize(at), asked::Vector{Any})
     equations = isnothing(f) ? nothing : _kernel_equations(f)
     isnothing(equations) && return true
     place = at isa Int ? at : findfirst(h -> first(h) === at, equations.have)
     place isa Int && place in eachindex(equations.have) || return true
+    any(a -> a[1] === f && a[2] === place, asked) && return false
+    push!(asked, (f, place))
     plan = equations.plan()
     id(v) = ReactiveKernels.canon_id(plan.graph, v.id)
     can_be = Set{Any}([id(last(equations.have[place]))])
     for r in plan.recipes
         given = Symbol[n for (n, v) in zip(_recipe_parameters(r), r.inputs) if id(v) in can_be]
-        !isempty(given) && _equation_hands_on(r, given) && union!(can_be, Any[id(v) for v in r.outputs])
+        !isempty(given) && _equation_hands_on(r, given, asked) && union!(can_be, Any[id(v) for v in r.outputs])
     end
+    pop!(asked)
     any(v -> id(v) in can_be, plan.want)
 end
 # `given` are the names in the text that stand for the input. A `plate` and a scan make new arrays.
-function _equation_hands_on(recipe, given::Vector{Symbol})
+function _equation_hands_on(recipe, given::Vector{Symbol}, asked::Vector{Any})
     isnothing(_recipe_cell(recipe)) || return false
     text, place = _asked_text(recipe), _asked_place(recipe)
     text isa Union{Expr,Symbol} || return !(text isa Number)
@@ -1755,7 +1787,16 @@ function _equation_hands_on(recipe, given::Vector{Symbol})
         author = LinearAlgebra
     end
     s = _SyntaxScope(author, [_recipe_parameters(recipe); collect(Symbol, keys(place.held))])
-    any(w -> first(_name_parts(w.name)) in given && all(call -> _module_hands_on(s, call), w.calls), _ways(s, text))
+    table, calls = _way_table([Any[w.calls for w in _ways(s, text) if first(_name_parts(w.name)) in given]])
+    _comes_back(table, 1, i -> _module_hands_on(s, calls[i], asked))
+end
+# The same for a call in the text of an equation, by what the module of that text has under its name. The equations of a
+# kernel see nothing of `bindings`. An equation can be given a function under a name of its own, and then can be anything.
+_module_hands_on(s, arm::Pair, asked::Vector{Any}) = true
+function _module_hands_on(s, (f, update, on, at)::Tuple, asked::Vector{Any})
+    update in (nothing, :bound) && return false
+    f ∉ s.formals && update === false || return true
+    _equations_hand_on(_named_there(s.caller, f), at, asked)
 end
 
 # A parameter that the call leaves out and whose default is `nothing`: the name is `nothing` in that

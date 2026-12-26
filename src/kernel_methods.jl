@@ -20,13 +20,12 @@ struct _KernelRoutine{F,W}
     # For such a method, the names of its arguments into which its text writes, as in `x.a = 1` and `copy!(x, y)`
     # (`_check_given_argument`). Empty for every other routine.
     written::Tuple
-    # The names of its arguments that its value can be or hold, as `v` for `same(v) = v`, and `:__self__` where that can
-    # be a quantity of its state (`_returned_arguments`).
-    gives::Tuple
+    # What of its arguments and of its state its value can be or hold, as `v` for `same(v) = v` (`_returned_arguments`).
+    gives::_Gives
 end
 _KernelRoutine(name, positional, keywords, locals, returns, build, writes!, defaults, unpacked, read_first) =
     _KernelRoutine(name, positional, keywords, locals, returns, build, writes!, defaults, unpacked, read_first, nothing, (), (),
-        (:__self__, positional..., keywords...))
+        _gives_all((:__self__, positional..., keywords...)))
 _routine_with(r::_KernelRoutine, other) = _KernelRoutine(r.name, r.positional, r.keywords, r.locals, r.returns,
     r.build, r.writes!, r.defaults, r.unpacked, r.read_first, other, r.assigned, r.written, r.gives)
 # A routine's type holds the types of its two closures, so every routine is of a type of its own, and a method
@@ -930,18 +929,23 @@ there is none the refusal says how to define one, or `missed`.
 """
 Base.@nospecializeinfer function _callee_by_name(s, name::Symbol, @nospecialize(outer), missed::Union{Nothing,String})
     isnothing(s.reader) || haskey(s.arguments, name) || _kernel_reads(s, name)
-    isdefined(s.methods, name) && !haskey(s.arguments, name) && return getfield(s.methods, name)
-    actual = _kernel_ref(s, name)
-    actual isa Symbol && isdefined(s.bindings, actual) && (actual = getfield(s.bindings, actual))
-    # A builder binds a routine in place of one of the method's as a layer (kernel_extensions.jl).
-    actual isa Union{_KernelRoutine,_KernelLayer} && return actual
-    outer isa _KernelRoutine && return outer
+    found = _routine_by_name(s, name, outer)
+    isnothing(found) || return found
     # A text written as the routine that a layer puts in place of another, built where it replaces none.
     name === :next && !haskey(s.arguments, name) && throw(ArgumentError(_no_next(s)))
     isnothing(outer) && throw(ArgumentError(something(_called_later_said(s, name), missed,
         "no update `$name` is defined here; define it with `@kernel $name(...) = begin ... end` before this kernel, " *
         "as a method of the state, or pass it as an argument")))
     throw(ArgumentError("`$name` is an ordinary Julia function, which cannot write a field; assign the value it returns"))
+end
+# The same, or `nothing` where there is none. `outer` is what the module of the text has under the name.
+Base.@nospecializeinfer function _routine_by_name(s, name::Symbol, @nospecialize(outer))
+    isdefined(s.methods, name) && !haskey(s.arguments, name) && return getfield(s.methods, name)
+    actual = _kernel_ref(s, name)
+    actual isa Symbol && isdefined(s.bindings, actual) && (actual = getfield(s.bindings, actual))
+    # A builder binds a routine in place of one of the method's as a layer (kernel_extensions.jl).
+    actual isa Union{_KernelRoutine,_KernelLayer} && return actual
+    outer isa _KernelRoutine ? outer : nothing
 end
 Base.@nospecializeinfer function _kernel_argument(s, name::Symbol, @nospecialize(outer))
     actual = _kernel_ref(s, name)
@@ -2428,14 +2432,22 @@ function _kr_beside(step, asked, said, made, env, caller)
             Expr(:tuple,(named(o) for o in a.others)...),said,
             (isnothing(a.result) ? () : (_kr_member(a.result,env),a.call))...)
         # No question is left where a call returns a new value, and where the build does not take the arm.
-        for (f,update,on,at) in reverse(a.calls)
+        in_arm((condition,taken)) = :($(_kr_static(condition,env)) !== $(!taken))
+        function holds(call)
+            call isa Pair && return in_arm(call)
+            f,update,on,at = call
+            isnothing(update) && return _kr_call(:_kernel_has_entries,env,first(values))
             on = on isa Symbol ? QuoteNode(on) : on isa Expr ? _kr_call(:_kernel_receiver,named(on)) : nothing
-            hands_on = isnothing(update) ? _kr_call(:_kernel_has_entries,env,first(values)) :
-                _kr_call(:_kernel_hands_on,env,caller,QuoteNode(f),QuoteNode(update),update === false ? nothing : _kr_outer(f,caller),on,QuoteNode(at))
-            question = :($hands_on && $question)
+            outer = update in (false,:bound) ? nothing : _kr_outer(f,caller)
+            _kr_call(:_kernel_hands_on,env,caller,QuoteNode(f),QuoteNode(update),outer,on,QuoteNode(at))
         end
-        for (condition,taken) in reverse(a.within)
-            question = :($(_kr_static(condition,env)) === $(!taken) || $question)
+        if !isempty(a.calls)
+            which = gensym(:which)
+            answer = foldr((i,rest) -> :($which === $i ? $(holds(a.calls[i])) : $rest),eachindex(a.calls); init=false)
+            question = :($(_kr_call(:_comes_back,QuoteNode(a.table),1,Expr(:->,which,answer))) && $question)
+        end
+        for arm in reverse(a.within)
+            question = :($(in_arm(arm)) && $question)
         end
         push!(questions,question)
     end

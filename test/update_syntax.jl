@@ -2041,6 +2041,7 @@ end
 @traceable half_the_sum(v) = sum(v) / 2
 @traceable both_numbers(p) = (p.n, p.k)
 @traceable one_more(p) = (; n=p.n + 1, k=p.k)
+@traceable given_to(f, v) = f(v)
 @kernel same_array(v) = begin
     out = v
 end
@@ -2059,6 +2060,18 @@ end
 @kernel same_outside!(v) = begin
     c = sum(v)
     return v
+end
+@kernel by_a_later_kernel!(v) = begin
+    out = defined_later(v)
+    return out
+end
+@kernel defined_later(v) = begin
+    out = 2 .* v
+end
+# Nothing here defines `doubled`: `bindings` gives it.
+@kernel doubled_outside!(v) = begin
+    out = doubled(v)
+    return out
 end
 const LENT_METHODS = quote
     poke!() = begin
@@ -2086,6 +2099,9 @@ const LENT_BUILT = (;
     method_before_a_new_value=(:(x = total_with(own_array(), renew!())), 4.0),
     kernel=(:(x = total_with(twice_of(w), poke!())), 7.0), kernel_inside=(:(x = total_with(twice_inside(w), poke!())), 7.0),
     update=(:(x = total_with(twice_outside!(w), poke!())), 7.0),
+    update_later_kernel=(:(x = total_with(by_a_later_kernel!(w), poke!())), 7.0),
+    dotted_line=(:(x = total_with((@. 2 * w), poke!())), 7.0), qualified=(:(x = total_with(Base.copy(w), poke!())), 4.0),
+    places_of_a_view=(:(x = total_with(vec(w)[order], poke!())), 4.0),
     numbers=(:(x = total_first(both_numbers(r), nudge!(r))), 4.0),
     of_a_new_array=(:(x = total_with(same_array(2 .* w), poke!())), 7.0),
     copied=(:(x = total_with(copy(same_array(w)), poke!())), 4.0), copied_record=(:(x = count_with(copy(same(m)), nudge!(m))), 2.0),
@@ -2116,26 +2132,49 @@ const LENT_WITHOUT_SHAPE = (;
     number=(:(x = total_with(half_the_sum(w), poke!())), "half_the_sum(w)", "w", "poke!"),
     of_base=(:(x = total_with(first((w, v)), poke!())), "first((w, v))", "w", "poke!"),
     of_a_record=(:(x = count_with(handed_back(m), nudge!(m))), "handed_back(m)", "m", "nudge!"),
+    do_block=(:(x = total_with(given_to(w) do a
+        a
+    end, poke!())), "given_to((a->a), w)", "w", "poke!"),
     arm=(:(x = total_with(isnothing(part) ? handed_back(w) : 2 .* part, poke!())), "handed_back(w)", "w", "poke!"))
-for (rows, before) in ((LENT_BUILT, :lent_), (LENT_REFUSED, :lent_refused_), (LENT_WITHOUT_SHAPE, :lent_without_shape_)),
+# What `bindings` gives is called in place of what the module or Julia has under the name. The line, `bindings`, and what
+# Julia gives.
+const LENT_BOUND = (;
+    another_name=(:(x = total_with(doubled(w), poke!())), (; doubled=twice_of), 7.0),
+    name_of_julia=(:(x = total_with(cumsum(w), poke!())), (; cumsum=twice_of), 7.0),
+    in_place_of_the_module=(:(x = total_with(same_array(w), poke!())), (; same_array=twice_of), 7.0),
+    inside_an_update=(:(x = total_with(doubled_outside!(w), poke!())), (; doubled=twice_of), 7.0))
+# The line, `bindings`, `hints`, the call, and what Julia gives.
+const LENT_BOUND_REFUSED = (;
+    in_place_of_the_module=(:(x = total_with(twice_of(w), poke!())), (; twice_of=same_array), (;), "twice_of(w)", 8.0),
+    name_of_julia=(:(x = total_with(cumsum(w), poke!())), (; cumsum=same_array), (;), "cumsum(w)", 8.0),
+    inside_an_update=(:(x = total_with(doubled_outside!(w), poke!())), (; doubled=same_array), (;), "doubled_outside!(w)", 4.0),
+    with_a_hint=(:(x = total_with(mine(w), poke!())), (; mine=handed_back), (; mine=zeros(2)), "mine(w)", 8.0),
+    with_a_hint_and_a_new_value=(:(x = total_with(mine(w), poke!())), (; mine=twice_as_much), (; mine=zeros(2)), "mine(w)", 7.0))
+for (rows, before) in ((LENT_BUILT, :lent_), (LENT_REFUSED, :lent_refused_), (LENT_WITHOUT_SHAPE, :lent_without_shape_),
+            (LENT_BOUND, :lent_bound_), (LENT_BOUND_REFUSED, :lent_bound_refused_)),
         (name, row) in pairs(rows)
-    @eval @kernel $(Symbol(before, name))(w, v, m, r, part, x) = begin
+    @eval @kernel $(Symbol(before, name))(w, v, m, r, part, x, order) = begin
         $(LENT_METHODS.args...)
         go!() = begin
             $(first(row))
         end
     end
-    @eval function $(Symbol(:julia_, before, name))(w, v, m, r, part, x)
+    # In Julia a function of `bindings` is one that is defined around the line, in place of the module's.
+    given = before in (:lent_bound_, :lent_bound_refused_) ? row[2] : (;)
+    around = Dict{Symbol,Any}(:twice_of => :(2 .* v), :same_array => :v,
+        (f => given[f] in (twice_of, twice_as_much) ? :(2 .* v) : :v for f in keys(given))...)
+    @eval function $(Symbol(:julia_, before, name))(w, v, m, r, part, x, order)
         $(LENT_METHODS.args...)
         copy(p::BesideNumbers) = BesideNumbers(p.n, p.k)
         copy(p::BesideFields) = BesideFields(p.n, Base.copy(p.w), Base.copy(p.v))
         copy(p) = Base.copy(p)
-        twice_of(v) = 2 .* v
         twice_inside(v) = 2 .* v
         twice_outside!(v) = 2 .* v
-        same_array(v) = v
         same_inside(v) = v
         same_outside!(v) = Base.copy(v)       # an update takes an array as its own copy
+        by_a_later_kernel!(v) = 2 .* v
+        doubled_outside!(v) = doubled(Base.copy(v))
+        $((:($f(v) = $value) for (f, value) in around)...)
         go!() = begin
             $(first(row))
         end
@@ -6521,14 +6560,14 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         @test_throws words more(update, nothing)
     end
     # What a call returns, before a step that can write into it.
-    lent(kernel) = owned(getfield(S, kernel), :go!,
-        (; w=old, v=[3.0, 4.0], m=fields, r=(; n=1.0, k=2.0), part=nothing, x=0.0), (:x,))
-    lent_julia(name) = getfield(S, Symbol(:julia_lent_, name))(copy(old), [3.0, 4.0], object(), S.BesideNumbers(1.0, 2.0), nothing, 0.0)
+    lent(kernel; more...) = compile_state_transition(getfield(S, kernel), :go!,
+        (; w=old, v=[3.0, 4.0], m=fields, r=(; n=1.0, k=2.0), part=nothing, x=0.0, order=[2, 1]); outputs=(:x,), more...)
+    lent_julia(name) = getfield(S, Symbol(:julia_lent_, name))(copy(old), [3.0, 4.0], object(), S.BesideNumbers(1.0, 2.0), nothing, 0.0, [2, 1])
     can_be_without_copy(call, name, step) = "`$call` is computed before the later step `$step(...)` of the same statement, " *
         "which can write into `$name`, and what `$call` gives can be the value of `$name` itself, where Julia's call sees the " *
         "write; write the step in a statement before this one"
     can_be(call, name, step) = can_be_without_copy(call, name, step) * ", or `copy($call)` for the value from before the step"
-    message(kernel) = try lent(kernel); "a method was built" catch err; err isa ArgumentError ? err.msg : rethrow() end
+    message(kernel; more...) = try lent(kernel; more...); "a method was built" catch err; err isa ArgumentError ? err.msg : rethrow() end
     @testset "lent_$name" for (name, (_, x)) in pairs(S.LENT_BUILT)
         @test lent_julia(name) == x
         built((x,), lent(Symbol(:lent_, name)))
@@ -6539,11 +6578,19 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
     @testset "lent_without_shape_$name" for (name, (_, call, held, step)) in pairs(S.LENT_WITHOUT_SHAPE)
         @test message(Symbol(:lent_without_shape_, name)) == can_be_without_copy(call, held, step)
     end
+    @testset "lent_bound_$name" for (name, (_, bindings, x)) in pairs(S.LENT_BOUND)
+        @test lent_julia(Symbol(:bound_, name)) == x
+        built((x,), lent(Symbol(:lent_bound_, name); bindings))
+    end
+    @testset "lent_bound_refused_$name" for (name, (_, bindings, hints, call, x)) in pairs(S.LENT_BOUND_REFUSED)
+        @test lent_julia(Symbol(:bound_refused_, name)) == x
+        @test message(Symbol(:lent_bound_refused_, name); bindings, hints) == can_be(call, "w", "poke!")
+    end
     # What Julia gives there is not the value from before the step, except where an update or a function returns a new value.
     @testset "lent_$(name)_julia" for (name, x) in ((:refused_method_argument, 3.0), (:refused_method_quantity, 8.0),
             (:refused_kernel, 8.0), (:refused_function_argument, 3.0), (:without_shape_argument, 8.0), (:without_shape_of_base, 8.0),
             (:without_shape_of_a_record, 3.0), (:refused_update, 4.0), (:refused_function_new_record, 3.0),
-            (:without_shape_new_array, 7.0), (:without_shape_number, 2.5))
+            (:without_shape_new_array, 7.0), (:without_shape_number, 2.5), (:without_shape_do_block, 8.0))
         @test lent_julia(name) == x
     end
     @test_throws can_be("handed_back(gate)", "gate", "move!") owned(S.lent_state, :go!, (; n=1.0, x=0.0), (:x,))
@@ -6558,24 +6605,34 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
     end
     @testset "the names whose value an expression can be itself" begin
         scope = ReactiveKernelMethods._SyntaxScope(S, Symbol[])
-        ways(x) = unique(Any[w.name for w in ReactiveKernelMethods._ways(scope, x)])
+        # A name of Julia can be that of a function in `bindings`, which the build asks for (`:bound`).
+        all_ways(x) = ReactiveKernelMethods._ways(scope, x)
+        ways(x) = unique(Any[w.name for w in all_ways(x) if !any(c -> c isa Tuple && c[2] === :bound, w.calls)])
         for x in (:(handed_back(w)), :(w'), :(+w), :(==(w)), :(float(w)), :(collect((w, 1.0))), :(map(a -> w, 1:2)), :(let t = w; t end),
-                :((v, w)[2]), :((; a=w, b=v).a), :(handed_back((; a=w).a)), :(sum((w,))), :(let (a, b) = (v, w); b end), :(@view w[1:2]))
+                :((v, w)[2]), :((; a=w, b=v).a), :(handed_back((; a=w).a)), :(sum((w,))), :(let (a, b) = (v, w); b end), :(@view w[1:2]),
+                :(Base.vec(w)), :(handed_back(w)::Vector{Float64}), :(given_to(w) do a; a end), :(given_to(2 .* w) do a; w end))
             @test ways(x) == [:w]
         end
         @test ways(:(m.w)) == [:(m.w)]
         @test ways(:(first((w, v)))) == ways(:(flag ? w : v)) == ways(:([w, v])) == [:w, :v]
         for x in (:(2 .* w), :(-w), :(w[1:2]), :(copy(w)), :(handed_back(w .+ 1)), :([handed_back(a) for a in w]), :(sqrt.(w)),
-                :(randn(rng, length(w))), :(w == v), :(let w = 2 .* v; w end), :((; a=w, b=2 .* v).b))
+                :(randn(rng, length(w))), :(w == v), :(let w = 2 .* v; w end), :((; a=w, b=2 .* v).b), :(Base.copy(w)),
+                :(@. handed_back(w)), :(vec(w)[order]), :(w'[1, :]))
             @test isempty(ways(x))
         end
+        @test only(all_ways(:(copy(w)))).calls == [(:copy, :bound, nothing, 1)]
         # Where `w` is a tuple, `map` can hand on its entries. The build knows what `w` is.
-        @test only(ReactiveKernelMethods._ways(scope, :(map(a -> 2a, w)))).calls == [(:map, nothing, nothing, 2)]
+        for x in (:(map(a -> 2a, w)), :(map(w) do a; 2a end))
+            @test [w.calls for w in all_ways(x)] == [[(:map, nothing, nothing, 2)], [(:map, :bound, nothing, 2)]]
+        end
     end
     @testset "the arguments that an update can return" begin
-        gives(name, arguments, body; keywords=Symbol[], defaults=Pair{Symbol,Any}[], free=true) = ReactiveKernelMethods._returned_arguments(
-            S, name, arguments, keywords, body, defaults; methods=Set{Symbol}(), pure=Set{Symbol}(),
-            state=ReactiveKernelMethods._StateTexts(), free)
+        # `hand_on`: whether each call that the build looks up hands on what it is given.
+        function gives(name, arguments, body; keywords=Symbol[], defaults=Pair{Symbol,Any}[], free=true, hand_on=true)
+            given = ReactiveKernelMethods._returned_arguments(S, name, arguments, keywords, body, defaults; methods=Set{Symbol}(),
+                pure=Set{Symbol}(), state=ReactiveKernelMethods._StateTexts(), free)
+            Tuple(n for (i, n) in enumerate(given.names) if ReactiveKernelMethods._comes_back(given.table, i, _ -> hand_on))
+        end
         @test gives(:f!, [:a, :b], :(begin c = a; return c, 2 .* b end)) == (:a,)
         @test gives(:f!, [:a], :(begin return b end); keywords=[:b], defaults=Pair{Symbol,Any}[:b => :a]) == (:b, :a)
         @test gives(:f!, [:a], :(begin return w end); free=false) == (:__self__,)
@@ -6585,6 +6642,38 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         # A record that holds itself again in every round of a loop: the reading ends.
         @test gives(:f!, [:a, :b], :(begin for i in 1:3 a = (; a, b) end; return a end)) == (:a, :b)
         @test gives(:f!, [:a], :(begin while a.n > 0 a = a.next end; return a end)) == (:a,)
+        # Integrators written with functions: each line hands several names on, through several calls, to the lines after
+        # it. The number of paths grows with each line and each round, and the reading ends all the same.
+        runge_kutta = :(begin
+            for i in 1:n
+                k1 = rhs(y, c)
+                k2 = rhs(mid(y, k1, h), c)
+                k3 = rhs(mid(y, k2, h), c)
+                k4 = rhs(full(y, k3, h), c)
+                y = advance(y, k1, k2, k3, k4, h)
+            end
+            return y
+        end)
+        leapfrog = :(begin
+            while going(q)
+                half = kick(p, g, h)
+                q = drift(q, half, h)
+                g = slope(q, data)
+                p = kick(half, g, h)
+                e = energy(q, p, data)
+                q = pick(e, q, old)
+                old = q
+            end
+            return q
+        end)
+        in_a_row = Expr(:block, (:($(Symbol(:x, i)) = f($(Symbol(:x, i - 1)), g($(Symbol(:x, i - 1))))) for i in 1:40)..., :(return x40))
+        @test gives(:f!, [:y, :c, :h, :n], runge_kutta) == (:y, :c, :h)
+        @test gives(:f!, [:y, :c, :h, :n], runge_kutta; hand_on=false) == (:y,)
+        @test gives(:f!, [:q, :p, :g, :h, :data, :old], leapfrog) == (:q, :p, :g, :h, :data, :old)
+        @test gives(:f!, [:q, :p, :g, :h, :data, :old], leapfrog; hand_on=false) == (:q,)
+        @test gives(:f!, [:x0], in_a_row) == (:x0,)
+        @test isempty(gives(:f!, [:x0], in_a_row; hand_on=false))
+        @test gives(:f!, [:a, :b, :n], :(begin for i in 1:n a = f(a, b); b = g(b, a) end; return a end)) == (:a, :b)
     end
     # The step is an argument of the method, so what it does to `w` is known where the method is built, and there not
     # whether it writes into `w` or gives the name another array.

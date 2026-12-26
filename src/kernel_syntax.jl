@@ -560,15 +560,31 @@ end
 # `name` is called for each name among these parts and `other` for every other part, and what they return stands in
 # the expression that comes back. These functions of Base and LinearAlgebra hand on their first argument, and those of
 # `_SHARING_EACH` one of several. An entry of a written tuple, as `(a, b)[1]`, is one of its parts.
-const _SHARING = (:vec, :adjoint, :transpose, :reshape, :view, :selectdim, :dropdims, :identity,
+const _VIEWS = (:vec, :adjoint, :transpose, :reshape, :view, :selectdim, :dropdims,
     :Symmetric, :Hermitian, :LowerTriangular, :UpperTriangular, :UnitLowerTriangular, :UnitUpperTriangular)
+const _SHARING = (_VIEWS..., :identity)
 # `caller` is the module of the text, or the scope of a method, whose names hide the module's.
 const _SHARING_EACH = (:ifelse, :something, :coalesce)
-_is_sharing(caller, f, among=_SHARING) = f in among && _is_of_julia(caller, f)
-# Whether `f` is there the function that Base or LinearAlgebra has under this name.
-_is_of_julia(caller::Module, @nospecialize(f)) = f isa Symbol && (isdefined(caller, f) ?
-    any(m -> isdefined(m, f) && getglobal(caller, f) === getglobal(m, f), (Base, LinearAlgebra)) : isdefined(Base, f))
-_is_of_julia(s::_SyntaxScope, @nospecialize(f)) = f ∉ s.formals && _is_of_julia(s.caller, f)
+_is_sharing(caller, f, among=_SHARING) = _julia_name(caller, f) in among
+# The name that Base or LinearAlgebra has for the function that `f` is there, or `nothing`: `:copy` for `copy`, for
+# `Base.copy` and for `again` after `const again = copy`.
+function _julia_name(caller::Module, @nospecialize(f))
+    f isa Symbol && !isdefined(caller, f) && return isdefined(Base, f) ? f : nothing
+    value = _named_there(caller, f)
+    value isa Union{Function,DataType,UnionAll} || return nothing
+    for name in (f isa Symbol ? f : f.args[2].value, nameof(value)), m in (Base, LinearAlgebra)
+        isdefined(m, name) && getglobal(m, name) === value && return name
+    end
+    nothing
+end
+_julia_name(s::_SyntaxScope, @nospecialize(f)) = _is_dotted_name(f) && first(_name_parts(f)) ∉ s.formals ? _julia_name(s.caller, f) : nothing
+# What the module has under the name `f` or `M.f`, or `nothing`.
+function _named_there(caller::Module, @nospecialize(f))
+    f isa Symbol && return isdefined(caller, f) ? getglobal(caller, f) : nothing
+    _is_dotted_name(f) || return nothing
+    m = _named_there(caller, f.args[1])
+    m isa Module ? _named_there(m, f.args[2].value) : nothing
+end
 # `arms` runs what is done for the two arms of a choice.
 function _each_handed(name, other, caller, x, arms=(condition, yes, no) -> (yes(), no()))
     again(y) = _each_handed(name, other, caller, y, arms)
@@ -675,17 +691,94 @@ struct _Way
     name::Any                        # a name of the text that is being lowered
     part::Union{Nothing,Vector{Any}} # where it stands in the value: `:a` in `(; a=w)`, 2 in `(v, w)`, both in `(v, (; a=w))`,
                                      # and empty where the value is that of the name. `nothing` where that is not known
-    calls::Vector{Any}               # the calls that it went through and that only the build can read: `(f, update, on, at)`,
-                                     # where `on` is the first argument of an update, which can be a state with an update
-                                     # `f` of its own, and `at` the place or the keyword of the argument. `update` is
-                                     # `false` for a function, `:held` where only an update of such a state counts, and
-                                     # `nothing` for a function that hands on the entries of a tuple alone (`_OF_ENTRIES`)
+    calls::Vector{Any}               # what only the build can say and what has to hold for this way, the innermost first:
+                                     # - a call that it went through and that has to hand on its argument, `(f, update, on, at)`,
+                                     #   where `on` is the first argument of an update, which can be a state with an update
+                                     #   `f` of its own, and `at` the place or the keyword of the argument. `update` is
+                                     #   `false` for a function, `:bound` for one that counts only if `f` is given in
+                                     #   `bindings`, `:held` where only an update of such a state counts, and `nothing` for
+                                     #   a function that hands on the entries of a tuple alone (`_OF_ENTRIES`);
+                                     # - a condition of the build and the arm in which the way stands, `condition => taken`;
+                                     # - at most one `_Among`, at the front
     before::Vector{Any}              # the steps that the pass held the name before
-    within::Vector{Pair{Any,Bool}}   # the conditions of the build around it, each with the arm in which it stands
 end
-_Way(name) = _Way(name, Any[], Any[], Any[], Pair{Any,Bool}[])
-_way_with(w::_Way; name=w.name, part=w.part, calls=w.calls, before=w.before, within=w.within) = _Way(name, part, calls, before, within)
-_same_way(a::_Way, b::_Way) = all(f -> getfield(a, f) == getfield(b, f), fieldnames(_Way))
+_Way(name) = _Way(name, Any[], Any[], Any[])
+_way_with(w::_Way; name=w.name, part=w.part, calls=w.calls, before=w.before) = _Way(name, part, calls, before)
+# The ways by which a name that a text assigns can be the same value, by their `calls`: one of them has to hold. Each
+# assignment, and each round of a loop, adds the calls of its own line alone, since a way through another assigned name
+# begins with the `_Among` of that one. The paths themselves are never written out: a text of helper functions, as a step
+# of Runge and Kutta, has more of them with every line.
+mutable struct _Among
+    ways::Vector{Vector{Any}}
+end
+# Adds `ways` to those of an assigned name, `found`. Says whether one of them is another value than those that it had.
+function _gather!(found::Vector{_Way}, ways)
+    more = false
+    for w in ways
+        i = findfirst(o -> o.name == w.name && o.part == w.part && issetequal(o.before, w.before), found)
+        if isnothing(i)
+            push!(found, _way_with(w; calls=Any[_Among([w.calls])]))
+            more = true
+        else
+            among = only(found[i].calls)
+            among === get(w.calls, 1, nothing) && length(w.calls) == 1 && continue
+            any(calls -> issetequal(calls, w.calls), among.ways) || push!(among.ways, w.calls)
+        end
+    end
+    more
+end
+# Whether the way with `calls` holds as it stands: whatever the calls hand on, and with `arms` whatever the build decides.
+_holds_anyway(calls, arms::Bool=false) = isempty(calls) ||
+    _comes_back(first(_way_table([[calls]], c -> arms && c isa Pair)), 1, identity)
+# The ways without an `_Among` that holds anyway, as that of `a` after `a = w`.
+_settled(ways) = _Way[!isempty(w.calls) && first(w.calls) isa _Among && _holds_anyway(w.calls[1:1]) ?
+    _way_with(w; calls=w.calls[2:end]) : w for w in ways]
+# The way with the arms of the build that are being read around it.
+_within_arms(s, w::_Way) = _way_with(w; calls=unique(Any[w.calls; reverse(s.within)]))
+# `roots` as numbers, for the code of the build and for a routine: each root has several ways, and one of them has to hold.
+# In the table each entry is a list of ways, first those of `roots`, and each way is a list of what has to hold: `i` for
+# the i-th of the calls that come with the table, and `-i` for the i-th entry of the table. `known` says of a call whether
+# it holds, or `nothing` where the build is to say it.
+function _way_table(roots, known=_ -> nothing)
+    table, asked, places = Vector{Vector{Int}}[Vector{Int}[] for _ in roots], Any[], IdDict{Any,Int}()
+    open = Pair{Int,Any}[i => ways for (i, ways) in enumerate(roots)]
+    function place(among)
+        haskey(places, among) && return places[among]
+        push!(table, Vector{Int}[])
+        push!(open, length(table) => among.ways)
+        places[among] = length(table)
+    end
+    while !isempty(open)
+        i, ways = popfirst!(open)
+        for calls in ways
+            answers = Any[c isa _Among ? nothing : known(c) for c in calls]
+            any(a -> a === false, answers) && continue
+            line = Int[]
+            for (c, answer) in zip(calls, answers)
+                answer === true && continue
+                c isa _Among || c in asked || push!(asked, c)
+                push!(line, c isa _Among ? -place(c) : findfirst(==(c), asked))
+            end
+            line in table[i] || push!(table[i], line)
+        end
+    end
+    table, asked
+end
+# Whether one of the ways of the entry `at` of a table holds, where `holds` says it of the i-th call. An entry is read once:
+# a way that comes back to it adds nothing.
+_comes_back(table::Vector{Vector{Vector{Int}}}, at::Int, @nospecialize(holds)) = _comes_back(table, at, holds, Set{Int}(), Dict{Int,Bool}())
+function _comes_back(table::Vector{Vector{Vector{Int}}}, at::Int, @nospecialize(holds), seen::Set{Int}, known::Dict{Int,Bool})
+    at in seen && return false
+    push!(seen, at)
+    for way in table[at]
+        all(Iterators.reverse(way)) do i
+            i < 0 && return _comes_back(table, -i, holds, seen, known)
+            haskey(known, i) || (known[i] = holds(i)::Bool)
+            known[i]
+        end && return true
+    end
+    false
+end
 # A text that puts a value into itself, as `a = (; a, b)` in a loop, has no last way. Beyond this depth the part is not known.
 const _DEEPEST_PART = 6
 # The ways of a value that holds one with the ways `ways` at `at`, and those of the part `at` of a value.
@@ -734,11 +827,15 @@ const _OF_TWO = (:+, :*, :filter, :<, :>, :<=, :>=, :≤, :≥, :(==), :(!=), :�
 # Of a tuple or a named tuple that they are given by its name, these can hand on an entry.
 const _OF_ENTRIES = (:reverse, :collect, :map, :filter, :sort, :vcat, :hcat, :sum, :prod, :maximum, :minimum, :extrema, :findmax, :findmin)
 # Those of the arguments `given` of the call of `f` that its value can be or hold.
-function _can_come_back(s, f, given)
-    f in _DRAW_FUNCTIONS || _is_dotted_operator(f) ? empty(given) : !_is_of_julia(s, f) ? given :
-        _is_sharing(s, f) ? given[1:min(end, 1)] : f in (:oftype, :convert) ? given[2:end] :
-        f in _MAKES_NEW && !(f in _OF_TWO && length(given) == 1) ? filter(a -> _holds_values(last(a)), given) : given
+function _can_come_back(s, @nospecialize(f), given)
+    f in _DRAW_FUNCTIONS || _is_dotted_operator(f) ? empty(given) : _known_to_hand_on(_julia_name(s, f), given)
 end
+_known_to_hand_on(::Nothing, given) = given
+_known_to_hand_on(f::Symbol, given) = f in _SHARING ? given[1:min(end, 1)] : f in (:oftype, :convert) ? given[2:end] :
+    f in _MAKES_NEW && !(f in _OF_TWO && length(given) == 1) ? filter(a -> _holds_values(last(a)), given) : given
+# Whether `x` is a view of an array, or the array itself, so that what stands at an index of it is a number or a new array.
+_gives_array(s, x) = (x = _strip_block(x); Meta.isexpr(x, Symbol("'")) || Meta.isexpr(x, :macrocall) && x.args[1] === Symbol("@view") ||
+    Meta.isexpr(x, :call) && _julia_name(s, first(x.args)) in _VIEWS)
 _holds_values(x) = Meta.isexpr(_strip_block(x), (:tuple, :vect, :comprehension, :generator, :->))
 
 function _ways(s, x, t::_WayText=_WayText())
@@ -753,7 +850,7 @@ function _ways(s, x, t::_WayText=_WayText())
         # In another text the names of a condition can be that text's own.
         _is_build_condition(condition) && !any(n -> haskey(t.given, n) || (!isempty(t.reading) && n in s.formals),
             _syntax_names!(Set{Symbol}(), condition)) || return all_ways(arms)
-        return _Way[_way_with(w; within=unique([condition => i == 1; w.within])) for (i, arm) in enumerate(arms) for w in ways(arm)]
+        return _Way[_way_with(w; calls=unique(Any[w.calls; condition => i == 1])) for (i, arm) in enumerate(arms) for w in ways(arm)]
     elseif h === :call
         return _call_ways(s, x, t)
     elseif h === :. && Meta.isexpr(last(x.args), :tuple)
@@ -762,12 +859,15 @@ function _ways(s, x, t::_WayText=_WayText())
         return isempty(written) ? _Way[] : _call_ways(s, Expr(:call, first(x.args), written...), t)
     elseif h === :ref
         # `w[1:2]` is a new array. `rows[1]` can be a record that a tuple of the state holds.
+        _gives_array(s, x.args[1]) && return _Way[]
         entry = length(x.args) == 2 && x.args[2] isa Int
         return entry ? _part_of(ways(x.args[1]), x.args[2]) : _is_dotted_name(x.args[1]) ? _Way[] : _somewhere(ways(x.args[1]))
     elseif h === :. && x.args[2] isa QuoteNode && x.args[2].value isa Symbol
         return _part_of(ways(x.args[1]), x.args[2].value)
     elseif h in (:., Symbol("'"))
         return _somewhere(ways(x.args[1]))
+    elseif h === :macrocall && first(x.args) === Symbol("@__dot__")
+        return ways(macroexpand(s.caller, x))
     elseif h === :macrocall
         # `@view w[1:2]` is `w` in part.
         return _somewhere(all_ways(Any[Meta.isexpr(a, :ref) ? first(a.args) : a for a in x.args[3:end]]))
@@ -814,10 +914,20 @@ function _ways(s, x, t::_WayText=_WayText())
         inner = _WayText(copy(t.given), t.reading)
         foreach(n -> inner.given[n] = _Way[], _bound_names!(Symbol[], x.args[1]))
         return _value_ways_of(s, x.args[2], inner)
+    elseif h === :do && Meta.isexpr(first(x.args), :call)
+        return ways(_do_as_call(x))
+    elseif h in (:vcat, :hcat, :row, :typed_vcat, :typed_hcat)
+        # A new array for arrays and numbers. A tuple that is written in it stands in it as it is.
+        return _somewhere(all_ways(filter(_holds_values, x.args)))
+    elseif _is_assignment(x) && startswith(String(h), ".")
+        return ways(x.args[1])
     end
-    # Every other form makes a new array, a number or a text.
-    _Way[]
+    # These make a number, a text or a type, and a statement has no value that a call is given. What a `return` gives is
+    # read apart (`_value_ways_of`). A value of any other form can be each value in it.
+    h in _WITHOUT_VALUE || _is_assignment(x) ? _Way[] : _somewhere(all_ways(x.args))
 end
+const _WITHOUT_VALUE = (:comparison, :string, :quote, :inert, :curly, :isdefined, :return, :break, :continue, :for, :while,
+    :local, :global, :const, :function, :meta, :line, :kr_map, :kr_call, :kr_while)
 function _name_ways(s, x, t::_WayText)
     root, fields = first(_name_parts(x)), _name_parts(x)[2:end]
     of_field(ways) = foldl(_part_of, fields; init=ways)
@@ -830,12 +940,17 @@ function _name_ways(s, x, t::_WayText)
         # A name that this pass added stands for what it holds.
         found, held = _Way[], get(s.before, root, ())
         _visit_arms(s, get(s.written, root, nothing)) do arm
-            append!(found, of_field(_Way[_way_with(w; before=unique(Any[w.before; held...]), within=unique([s.within; w.within]))
-                for w in _ways(s, arm)]))
+            append!(found, of_field(_Way[_within_arms(s, _way_with(w; before=unique(Any[w.before; held...]))) for w in _ways(s, arm)]))
         end
         return found
     end
     _reads_quantity(s, x) ? _Way[_Way(x)] : _Way[]
+end
+# `f(a; k) do b ... end` as the call that it is, `f(b -> ..., a; k)`.
+function _do_as_call(x::Expr)
+    f, given... = first(x.args).args
+    behind = Meta.isexpr(get(given, 1, nothing), :parameters)
+    Expr(:call, f, given[1:behind]..., last(x.args), given[behind+1:end]...)
 end
 # The arguments of the call `x`, each with its place among those before the `;`, its keyword, or `nothing` for `args...`.
 function _call_given(x)
@@ -858,11 +973,13 @@ function _call_ways(s, x, t::_WayText)
     # With the calls that the build reads. A name that the text binds is no name of the module or of the state there.
     function through(update, given=given)
         bound = !(f isa Symbol) || (isempty(t.reading) ? haskey(t.given, f) : haskey(t.given, f) || f in s.formals)
-        on = nothing
+        on = nothing    # the name of the state that an update is called on
         if update in (true, :held) && !isempty(given) && first(first(given)) === 1
             first_ways = _ways(s, last(first(given)), t)
-            on = _is_dotted_name(last(first(given))) && length(first_ways) == 1 && isempty(only(first_ways).calls) ? only(first_ways).name : nothing
+            on = _is_dotted_name(last(first(given))) && length(first_ways) == 1 && _holds_anyway(only(first_ways).calls, true) ?
+                only(first_ways).name : nothing
         end
+        update === :held && isnothing(on) && return _Way[]
         found = _Way[]
         for (at, a) in given
             call = bound || isnothing(at) ? Any[] : Any[(f, update, on, at)]
@@ -870,12 +987,12 @@ function _call_ways(s, x, t::_WayText)
         end
         found
     end
-    f isa Symbol || return through(false)
+    f isa Symbol || return through(false, _can_come_back(s, f, given))
     f in values(_DRAW_METHODS) && return _Way[]
     own = !haskey(t.given, f) && !(isempty(t.reading) && f in s.formals)
     if own && haskey(s.state.methods, f)
         # On a state that this one holds, the call runs that state's update, whatever this one calls so.
-        return [_method_ways(s, x, t); filter(w -> any(call -> call[1] === f && !isnothing(call[3]), w.calls), through(:held))]
+        return [_method_ways(s, x, t); through(:held)]
     elseif own && f in t.reading
         return through(false)
     elseif _is_method(s, f)
@@ -884,8 +1001,10 @@ function _call_ways(s, x, t::_WayText)
         return [through(true); given_one]
     end
     own || return through(false)
-    entries = f in _OF_ENTRIES && _is_of_julia(s, f) ? through(nothing, filter(a -> _is_dotted_name(last(a)), given)) : _Way[]
-    [through(false, _can_come_back(s, f, given)); entries]
+    back = _can_come_back(s, f, given)
+    entries = _julia_name(s, f) in _OF_ENTRIES ? through(nothing, filter(a -> _is_dotted_name(last(a)), given)) : _Way[]
+    # A name of Base can be that of a function in `bindings`, where the build looks first.
+    [through(false, back); entries; Base.isidentifier(f) ? through(:bound, filter(a -> !any(b -> b === a, back), given)) : _Way[]]
 end
 # What the call `x` of a method of the state can return, by the text of the method.
 function _method_ways(s, x, t::_WayText)
@@ -911,19 +1030,15 @@ end
 # everything that it assigns to it.
 function _value_ways_of(s, body, t::_WayText)
     assigned = _assigned_values!(Pair{Symbol,Any}[], body)
-    for (n, _) in assigned
-        haskey(t.given, n) || (t.given[n] = _name_ways(s, n, t))
+    for n in unique(first.(assigned))
+        had = haskey(t.given, n) ? t.given[n] : _name_ways(s, n, t)
+        t.given[n] = _Way[]
+        _gather!(t.given[n], had)
     end
-    changed = true
-    while changed
-        changed = false
-        for (n, v) in assigned, w in _ways(s, v, t)
-            any(o -> _same_way(o, w), t.given[n]) && continue
-            t.given[n] = [t.given[n]; w]
-            changed = true
-        end
+    # The last time around finds no value that is new to a name, and has read every line with all that the names can be.
+    while count(((n, v),) -> _gather!(t.given[n], _ways(s, v, t)), assigned) > 0
     end
-    reduce(vcat, Any[_ways(s, v, t) for r in _collect_returns!(Vector{Any}[], body) for v in r]; init=_ways(s, body, t))
+    _settled(reduce(vcat, Any[_ways(s, v, t) for r in _collect_returns!(Vector{Any}[], body) for v in r]; init=_ways(s, body, t)))
 end
 # The names that `x` assigns, each with its value (`_each_given!`).
 function _assigned_values!(found, x)
@@ -960,35 +1075,43 @@ function _each_given!(found, lhs, value)
     end
     found
 end
-# The names that an update is given and that its value can be or hold, and `:__self__` where that can be a quantity of
-# its state. This is what a text that calls the update is told of it (`_kernel_hands_on`).
+# What an update's value can be or hold of what the update is given, as its text says it: `names` are arguments, and
+# `:__self__` where it can be a quantity of its state. The i-th of them counts if the i-th entry of `table` holds
+# (`_way_table`). `calls` are the calls of the text that decide it and that the build looks up, each `(f, update, at)` as in
+# `_Way`: a function can be given in `bindings`, and an update can be defined after the text that calls it.
+struct _Gives
+    caller::Module
+    names::Vector{Symbol}
+    table::Vector{Vector{Vector{Int}}}
+    calls::Vector{Any}
+end
+_gives_all(names) = _Gives(@__MODULE__, collect(Symbol, names), [[Int[]] for _ in names], Any[])
+# This is what a text that calls the update is told of it (`_kernel_hands_on`).
 function _returned_arguments(caller, name, positional, keywords, body, defaults; methods, pure, state, free::Bool)
     s, t = _SyntaxScope(caller, [positional; keywords]; methods, pure, state), _WayText()
     for (n, value) in defaults
         t.given[n] = [_Way(n); _ways(s, value, t)]
     end
     ways = _value_ways_of(s, _method_body(s, name, _MethodText(positional, keywords, Dict{Symbol,Any}(), body, false)), t)
-    found = Symbol[]
+    names, roots = Symbol[], Vector{Any}[]
     for w in ways
-        all(call -> _module_hands_on(s, call), w.calls) || continue
         root = w.name === :__self__ ? :__self__ : first(_name_parts(w.name))
-        root in s.formals ? push!(found, root) : free || push!(found, :__self__)
+        root in s.formals || (free ? continue : (root = :__self__))
+        root in names || (push!(names, root); push!(roots, Any[]))
+        push!(roots[findfirst(==(root), names)], w.calls)
     end
-    Tuple(unique(found))
+    table, calls = _way_table(roots, call -> _known_in_text(s, call))
+    _Gives(caller, names, table, Any[(f, update, at) for (f, update, _, at) in calls])
 end
-# Whether the call of a way hands on what it is given, by what the module has under its name where the text is defined.
-# There, a name that an update is called on can be a state with an update of its own.
-# Whether a name holds a tuple is not known there.
-function _module_hands_on(s, (f, update, on, at))
-    isnothing(update) && return false
-    f ∉ s.formals && isnothing(on) && isdefined(s.caller, f) || return true
-    called = getglobal(s.caller, f)
-    update === true ? _routine_hands_on(called, at) : _equations_hand_on(called, at)
-end
+# What the text of an update says of a call in it, or `nothing` where the build looks the name up. A name that the update
+# is given can be any function, and a name that an update is called on can be a state with an update of its own. An arm can
+# be the one that the build takes. Whether a name holds a tuple is not known there.
+_known_in_text(s, arm::Pair) = true
+_known_in_text(s, (f, update, on, at)::Tuple) = isnothing(update) ? false : f in s.formals || !isnothing(on) ? true : nothing
 # The names that `x` gives to a call whose value can be one of them, for the parts of `x` that are no name.
 function _lent(s, x)
     found = _Way[]
-    _visit_others(y -> append!(found, (_way_with(w; within=unique([s.within; w.within])) for w in _ways(s, y))), s, x)
+    _visit_others(y -> append!(found, (_within_arms(s, w) for w in _ways(s, y))), s, x)
     found
 end
 # `.+` and the others of a broadcast, whose result is a value of its own.
@@ -1361,7 +1484,7 @@ function _held_beside!(s, a::Symbol, later, x)
     _visit_arms(s, v) do arm
         _visit_names(s, arm) do name
             for w in (name in s.fresh ? _name_ways(s, name, _WayText()) : _reads_quantity(s, name) ? _Way[_Way(name)] : _Way[])
-                isempty(w.calls) || continue
+                all(c -> c isa Pair, w.calls) || continue
                 before = Any[w.before; get(s.before, a, ())...]
                 # The steps that the name was held before have been asked about it there.
                 isempty(before) || _reaches(s, w.name, later) || continue
@@ -1393,7 +1516,7 @@ _note_beside!(s, a, found, held::Symbol, assigned::Bool) = (found.asks || assign
 # The build is asked what `result` holds, the value of `call`: a number is a value of its own, and anything else can be
 # what the name of the way stands for (`_kernel_beside`).
 _note_lent!(s, w::_Way, result::Symbol, call) = push!(s.beside, (; w.name, held=:result, assigned=false, result,
-    call=_text_said(_as_written(s.written, call)), w.calls, within=unique([s.within; w.within])))
+    call=_text_said(_as_written(s.written, call)), w.calls, within=copy(s.within)))
 # Those of `ways` into whose value one of the steps `later` can write, as far as the pass can say.
 _reached(s, ways, later) = _Way[w for w in ways
     if _reaches(s, w.name, later) && (isempty(w.before) || _reaches(s, w.name, Any[w.before; later]))]
@@ -1416,7 +1539,7 @@ function _hold_lent!(s, out, v, later, x)
         # A name that stands for a condition or for an index is not handed on.
         _is_dotted_name(y) && return y
         # What this pass holds has a value of its own, so `copy(keep(m))` is held without the copy.
-        if Meta.isexpr(y, :call, 2) && y.args[1] in (:copy, :deepcopy) && _is_of_julia(s, y.args[1])
+        if Meta.isexpr(y, :call, 2) && _julia_name(s, y.args[1]) in (:copy, :deepcopy)
             value = y.args[2]
             isempty(_reached(s, _ways(s, value), later)) && return y
             value in s.fresh || return _hold!(s, at[], value, later, y)
@@ -1494,8 +1617,9 @@ end
 # - `assigned`: the step gives the name another value on some path, which is wrong for a record;
 # - `others`: the other names that the step writes or hands on. Where one of them stands for the same value, the pass
 #   has not read what the step does to it;
-# - `calls`: the calls through which a result can be the name's value, of which the build says whether they hand it on;
-# - `within`: the arms of the build around the name. Nothing is asked of an arm that the build does not take.
+# - `within`: the arms of the build around the name. Nothing is asked of an arm that the build does not take;
+# - `table` and `calls`: the ways by which a result can be the name's value (`_way_table`), and the calls and arms of which
+#   the build says whether they hold. `calls` is empty where one of the ways holds whatever the build says.
 function _asked_beside(s, x)
     found = Any[]
     isempty(s.beside) && return found
@@ -1512,10 +1636,18 @@ function _asked_beside(s, x)
         assigned = e.assigned && any(d -> (d.falls | d.leaves) != _UNTOUCHED, done)
         unread || as_own || assigned || !isempty(others) || continue
         through = !isempty(name) && get(s.state.shared, first(name), nothing) === :some
-        push!(found, (; e.name, e.held, unread, as_own, through, assigned, others=Tuple(Any[_parts_said(s, o) for o in others]),
-            e.result, e.call, e.calls, e.within))
+        question = (; e.name, e.held, unread, as_own, through, assigned, others=Tuple(Any[_parts_said(s, o) for o in others]),
+            e.result, e.call, e.within)
+        i = findfirst(o -> first(o) == question, found)
+        isnothing(i) ? push!(found, question => Any[e.calls]) : push!(last(found[i]), e.calls)
     end
-    unique(found)
+    # A value can be that of a name by several ways, and one that holds is enough to ask about it. The question stands in
+    # the arms `within`.
+    map(found) do (question, ways)
+        table, calls = _way_table([ways], call -> call in question.within ? true : nothing)
+        _comes_back(table, 1, _ -> false) && empty!(calls)
+        (; question..., table, calls)
+    end
 end
 # The lowered statement of the step `x`, with what the build is asked there. This is the one place that makes the form.
 function _ask_beside(s, statement, x)
