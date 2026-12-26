@@ -5128,6 +5128,26 @@ end
         a.factors = 2 * a.factors
     end
 end
+# A free update has the name of an argument that it assigns to itself. It writes a field and then gives the name another
+# factor.
+@kernel rescales_free!(t, r) = begin
+    r.factors = 2 * r.factors
+    low = sum(diag(r.factors))
+    r = cholesky(Symmetric(2 * t.A))
+    t.out = low + logdet(r)
+end
+@kernel rescales_free_left_out!(t; r=t.F) = begin
+    r.factors = 2 * r.factors
+    low = sum(diag(r.factors))
+    r = cholesky(Symmetric(2 * t.A))
+    t.out = low + logdet(r)
+end
+# Built: the new factor has a name of its own.
+@kernel rescales_free_advised!(t, r) = begin
+    r.factors = 2 * r.factors
+    mine = cholesky(Symmetric(2 * t.A))
+    t.out = logdet(mine)
+end
 @kernel holds_factor(A, out) = begin
     F = cholesky(Symmetric(A))
     m = rescales(F)
@@ -5203,6 +5223,18 @@ end
     end
     own_advised!() = begin
         rescale_and_read!(F)
+        out += sum(diag(F.factors))
+    end
+    free_told!() = begin
+        rescales_free!(__self__, F)
+        out += sum(diag(F.factors))
+    end
+    free_left_out!() = begin
+        rescales_free_left_out!(__self__)
+        out += sum(diag(F.factors))
+    end
+    free_advised!() = begin
+        rescales_free_advised!(__self__, F)
         out += sum(diag(F.factors))
     end
     # `L` is no field. It is computed from `factors`.
@@ -6914,10 +6946,47 @@ end
     copy!(a, (; mu=0.0, n=1.0))
     t.out = a.mu
 end
+@kernel moves_free!(t, a) = begin
+    a = moments_of(a.mu)
+    t.out = a.mu
+end
+@kernel moves_free_left_out!(t; a=t.made) = begin
+    a = moments_of(a.mu)
+    t.out = a.mu
+end
 # A number, of which a free update has a copy.
 @kernel doubles_free_left_out!(t; a=t.size_made) = begin
     a = 2 * a
     t.out = a
+end
+# A free update writes a field of its argument and gives the name another value after that. The write would be one to its
+# copy: with `hints` for the value the line that gives the name another value is refused.
+@kernel writes_and_moves_free!(t, a) = begin
+    a.mu = 0.0
+    low = a.mu
+    a = moments_of(5.0)
+    t.out = low + a.mu
+end
+@kernel writes_and_moves_left_out!(t; a=t.made) = begin
+    a.mu = 0.0
+    low = a.mu
+    a = moments_of(5.0)
+    t.out = low + a.mu
+end
+@kernel writes_and_takes_free!(t, a) = begin
+    a.mu = 0.0
+    low = a.mu
+    a = t.stats
+    t.out = low + a.mu
+end
+@kernel zeroes_told_free!(r) = begin
+    r.mu = 0.0
+end
+@kernel writes_by_call_free!(t, a) = begin
+    zeroes_told_free!(a)
+    low = a.mu
+    a = moments_of(5.0)
+    t.out = low + a.mu
 end
 @kernel learns_free(stats, x, out) = begin
     told!() = begin
@@ -6938,6 +7007,36 @@ end
     second_alone!() = begin
         made = moments_of(x)
         renames_free_second!(__self__)
+    end
+    moved!() = begin
+        made = moments_of(x)
+        moves_free!(__self__, made)
+        out += made.mu
+    end
+    moved_left_out!() = begin
+        made = moments_of(x)
+        moves_free_left_out!(__self__)
+        out += made.mu
+    end
+    written!() = begin
+        made = moments_of(x)
+        writes_and_moves_free!(__self__, made)
+        out += made.mu
+    end
+    written_left_out!() = begin
+        made = moments_of(x)
+        writes_and_moves_left_out!(__self__)
+        out += made.mu
+    end
+    written_and_taken!() = begin
+        made = moments_of(x)
+        writes_and_takes_free!(__self__, made)
+        out += made.mu
+    end
+    written_by_call!() = begin
+        made = moments_of(x)
+        writes_by_call_free!(__self__, made)
+        out += made.mu
     end
     refilled!() = begin
         made = moments_of(x)
@@ -6965,6 +7064,107 @@ end
         made = opaque(x)
         spare = moments_of(y)
         keeps_like!(made, spare)
+    end
+end
+# An update that gives its argument another value as a whole. `moments_of` returns a named tuple, and `made` is one: the
+# line is for a number and an array, of which an update has a copy.
+@kernel gives_anew(stats, v, x, out) = begin
+    moved!(r) = begin
+        r = moments_of(r.mu)
+        out = r.mu
+    end
+    moved_if!(r) = begin
+        if x > 0.0
+            r = moments_of(r.mu)
+        end
+        out = r.mu
+    end
+    # The first line finds the fields of what the update was told.
+    adopts!(a, b) = begin
+        copy!(stats, a)
+        a = b
+        out = a.mu
+    end
+    replaces!(r, other) = begin
+        r = other
+        out = r.mu
+    end
+    # The build leaves the arm out.
+    skips!(r) = begin
+        rule = (; on=false)
+        if rule.on
+            r = moments_of(r.mu)
+        end
+        out = r.mu
+    end
+    moved_default!(; r=made) = begin
+        r = moments_of(r.mu)
+        out = r.mu
+    end
+    pass_on!(a) = begin
+        moved!(a)
+        out += a.mu
+    end
+    named!(r) = begin
+        mine = moments_of(r.mu)
+        out = mine.mu
+    end
+    halved!(r) = begin
+        r = 0.5 * r
+        out = sum(r)
+    end
+    told!() = begin
+        made = moments_of(x)
+        moved!(made)
+        out += made.mu
+    end
+    left_out!() = begin
+        made = moments_of(x)
+        moved_default!()
+        out += made.mu
+    end
+    passed!() = begin
+        made = moments_of(x)
+        pass_on!(made)
+        out += made.mu
+    end
+    # The build cannot ask `opaque`. That `made` is a named tuple it knows at its end, by `spare`.
+    opaque_told!() = begin
+        made = opaque(x)
+        spare = moments_of(3 * x)
+        replaces!(made, spare)
+        out += made.mu
+    end
+    told_if!() = begin
+        made = moments_of(x)
+        moved_if!(made)
+        out += made.mu
+    end
+    adopted!() = begin
+        made = moments_of(x)
+        spare = moments_of(3 * x)
+        adopts!(made, spare)
+        out += made.mu
+    end
+    skipped!() = begin
+        made = moments_of(x)
+        skips!(made)
+        out += made.mu
+    end
+    by_name!() = begin
+        made = moments_of(x)
+        named!(made)
+        out += made.mu
+    end
+    halves_array!() = begin
+        made = v .+ x
+        halved!(made)
+        out += sum(made)
+    end
+    halves_number!() = begin
+        size_made = counted(x)
+        halved!(size_made)
+        out += size_made
     end
 end
 # `opened` returns its value as `result`, and the input of that name lends `made` its example.
@@ -9914,6 +10114,8 @@ end))
             ("factor_by_other_field", () -> factor(:by_other_field!), (1.0,)),
             ("factor_own_advised", () -> factor(:own_advised!),
                 (logdet(Symmetric(2 * spd)) + 2 * sum(diag(cholesky(Symmetric(spd)).U)),)),
+            ("factor_free_advised", () -> factor(:free_advised!),
+                (logdet(Symmetric(2 * spd)) + 2 * sum(diag(cholesky(Symmetric(spd)).U)),)),
             ("told_same_fields", () -> clears(:same!), (0.0, (; mu=1.0, n=3))),
             # The caller's named tuple takes the whole value: `stats` comes back with the new `mu`.
             ("told_and_assigned", () -> clears(:settled!), (2.0, (; mu=2.0, n=3))),
@@ -10341,6 +10543,14 @@ end))
                 F=cholesky(Symmetric(spd)))
         @test_throws "`r = ...` in `$name` gives another value to the name of an argument" own_factor(update)
     end
+    @testset "a free update writes a field of a factor whose name it assigns: $update" for (update, name, stays) in (
+            (:free_told!, "rescales_free!", "the caller's value"),
+            (:free_left_out!, "rescales_free_left_out!", "the value that the default names"))
+        @test_throws "`r = ...` in `$name` gives another value to `r`, an argument of which the update writes a field. A " *
+            "free update has every name that it assigns to itself, so $stays would stay as it is. Give the new value a name " *
+            "of its own" own_factor(update; F=cholesky(Symmetric(spd)))
+        @test_throws "`r = ...` in `$name` gives another value to `r`, an argument " own_factor(update)
+    end
     # Built: the write comes after the name has a value of the method's own, or the method gives its value another name, or
     # what the call gives is an array. `out` is what the method returns and 2.0, which `made.mu` and `list[1]` still are.
     @testset "a method without `!` writes what is its own: $update" for (update, kw, expected) in (
@@ -10499,6 +10709,34 @@ end))
         @test values(run!(s)) == (expected,)
         @test values(transition!(prepare_julia(s))) == (expected,)
     end
+    # `r = moments_of(r.mu)` writes the caller's named tuple where the build knows its fields. Where it did not know them
+    # at the call, the update would have written a copy, and the text is refused. `made.mu` is 2.0 before the call,
+    # `moments_of(2.0).mu` is 4.0, and `spare.mu` is 6.0.
+    giving(update; kw...) = compile_state_transition(S.gives_anew, update,
+        (; stats=(; mu=4.0, n=2.0), v=[1.0, 2.0], x=1.0, out=0.0); outputs=(:out,),
+        bindings=(; opaque=u -> (; mu=2 * u, n=u), counted=u -> 3 * u), kw...)
+    not_known = ", which was told `made`. That is a named tuple with the fields (:mu, :n), and the build did not know them " *
+        "where the update was called"
+    @testset "another value for an argument that was told a named tuple of unknown fields: $update" for
+            (update, name, argument, expected) in ((:told!, "moved!", :r, 8.0), (:left_out!, "moved_default!", :r, 8.0),
+                (:passed!, "moved!", :r, 12.0), (:told_if!, "moved_if!", :r, 8.0),
+                (:opaque_told!, "replaces!", :r, 12.0), (:adopted!, "adopts!", :a, 12.0))
+        @test_throws "`$name` gives another value to its argument `$argument`$not_known, so `$argument` would be a copy, " *
+            "and the caller's value would stay as it is. Say which fields `made` has with `hints`, as in " *
+            "`hints=(; made=(; field=0.0))`, or give the new value a name of its own" giving(update)
+        s = giving(update; (update in (:opaque_told!, :adopted!) ? both : known)...)
+        @test values(run!(s)) == (expected,)
+        @test values(transition!(prepare_julia(s))) == (expected,)
+    end
+    # The other way that the words advise, an arm that the build leaves out, and what an update has a copy of:
+    # 4.0 + 2.0, 2.0 + 2.0, 0.5 * (2 + 3) + 5, 1.5 + 3.
+    @testset "built with `hints` and without: $update" for (update, hints, expected) in ((:by_name!, known.hints, 6.0),
+            (:skipped!, known.hints, 4.0), (:halves_array!, (; made=[0.0, 0.0]), 7.5),
+            (:halves_number!, (; size_made=0.0), 4.5)), kw in ((;), (; hints))
+        s = giving(update; kw...)
+        @test values(run!(s)) == (expected,)
+        @test values(transition!(prepare_julia(s))) == (expected,)
+    end
     # A method without `!` changes nothing that it is given, and nothing that the default of an argument names.
     @testset "a method without `!` writes no named tuple by its argument: $name" for (update, name, hinted) in (
             (:peek_default!, "peeks_default", known), (:peek_given!, "peeks_given", known),
@@ -10551,6 +10789,24 @@ end))
             "fields. $advised" freed(update)
         @test_throws "`a = ...` in `$line` gives another value to `a`, an argument whose default names " *
             "a named tuple or a stream" freed(update; known...)
+    end
+    @testset "a free update that gives its argument another value: $line" for (update, line, whose) in
+            ((:moved!, "moves_free!", "that was told"), (:moved_left_out!, "moves_free_left_out!", "whose default names"))
+        @test_throws "`$line` gives another value to its argument `a`$not_known. $advised" freed(update)
+        @test_throws "`a = ...` in `$line` gives another value to `a`, an argument $whose a named tuple or a stream. A " *
+            "free update has every name that it assigns to itself" freed(update; known...)
+    end
+    # The write comes first. By reading its source, 0.1.96 leaves `made.mu` at 2.0 there, without a word.
+    @testset "a free update that writes a field of its argument and then gives the name another value: $line" for
+            (update, line, whose, stays) in (
+                (:written!, "writes_and_moves_free!", "that was told", "the caller's value"),
+                (:written_left_out!, "writes_and_moves_left_out!", "whose default names", "the value that the default names"),
+                (:written_and_taken!, "writes_and_takes_free!", "that was told", "the caller's value"),
+                (:written_by_call!, "writes_by_call_free!", "that was told", "the caller's value")), kw in ((;), known)
+        @test_throws "`a = ...` in `$line` gives another value to `a`, an argument $whose a named tuple or a stream. A " *
+            "free update has every name that it assigns to itself, so $stays would stay as it is. Write `copy!(a, ...)` to " *
+            "give it the fields of another value, assign the fields that change, as in `a.field = value`, or give the new " *
+            "value a name of its own" freed(update; kw...)
     end
     # 0.0 + 0.0, and 2 * 3 + 3.
     @testset "built in a free update: $update" for (update, expected, hints) in ((:refilled!, 0.0, known.hints),

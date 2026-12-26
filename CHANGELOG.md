@@ -2871,7 +2871,76 @@ text had two results, by whether `hints` named the caller's quantity.
   - What to change: give the new value a name of its own, as in
     `mine = (; r..., mu=0.0)`. No text has the form, as in the point above on
     the draw.
-- **Breaking: the same line in a free update is refused too.** A free
+- **Breaking: `r = step(r)` is refused where the build did not know at the
+  call that the argument `r` is a named tuple.** With
+
+  ```julia
+  moved!(r) = begin
+      r = moments_of(r.mu)
+      out = r.mu
+  end
+  ```
+
+  and `made = moments_of(x)`, `moved!(made)` writes `made` where `hints` says
+  its fields. Without `hints`, by reading its source, 0.1.96 held the argument
+  in a copy: the line wrote the copy, and `made` stayed as it was without a
+  word. The build cannot tell at the call whether `made` is a number, for
+  which the copy is right. It knows at its end, and refuses the text then:
+  "`moved!` gives another value to its argument `r`, which was told `made`.
+  That is a named tuple with the fields (:mu, :n), and the build did not know
+  them where the update was called, so `r` would be a copy, and the caller's
+  value would stay as it is. Say which fields `made` has with `hints`, as in
+  `hints=(; made=(; field=0.0))`, or give the new value a name of its own".
+  - The same for each line that gives the name another value and writes no
+    named tuple itself: `r = other`, a line under a condition, and one behind
+    a line that has found the fields, as in `copy!(stats, a)` and `a = b`. The
+    same where the call leaves the argument out and its default names the
+    value.
+  - In a free update such a line is refused with `hints` too, since the update
+    has the name to itself. Without `hints` it was built. Now it is refused in
+    both, and the words name `copy!(r, ...)` and `r.field = value` besides.
+  - `r = 2 * r` for a number or an array changes a copy, as before, with
+    `hints` and without. A line in an arm that the build leaves out is not
+    asked. Nor is a method without `!`, which changes nothing that it is given.
+  - No text has the form. The assignments to the name of an argument outside
+    the tests are the 14 that are counted at the end of this section, and all
+    assign numbers.
+- **Breaking: a free update that writes a field of an argument, or draws from
+  it, and assigns its name as well is refused, also where the build does not
+  know the fields at the call.** With
+
+  ```julia
+  @kernel moves_free!(t, a) = begin
+      a.mu = 0.0
+      low = a.mu
+      a = moments_of(5.0)
+      t.out = low + a.mu
+  end
+  ```
+
+  and `made = moments_of(x)`, `moves_free!(__self__, made)` is refused as it is
+  with `hints` for `made`: "`a = ...` in `moves_free!` gives another value to
+  `a`, an argument that was told a named tuple or a stream. A free update has
+  every name that it assigns to itself, so the caller's value would stay as it
+  is". By reading its source, 0.1.96 wrote the update's copy, and `made.mu`
+  stayed as it was without a word.
+  - The same for `a = t.stats` after the write, for another update that writes a
+    field of what it is told and that is handed `a`, for a draw from `a` before
+    the line or after it, and where the call leaves `a` out and its default
+    names the value.
+  - The same for a value with fields that is no named tuple, as a Cholesky
+    factor, with `hints` and without: `r.factors = 2 * r.factors` and then
+    `r = cholesky(B)`. The words are "an argument of which the update writes a
+    field" there. By reading its source, 0.1.96 left the caller's factor as it
+    was without a word.
+  - What to change: give the new value a name of its own, as `mine`, or write
+    `copy!(a, ...)`.
+  - No text has the form. Outside the tests Julia's parser finds five updates
+    that assign the name of an argument and also write a field of it, draw from
+    it or hand it to a call that ends in `!`, all in `src/mclmc.jl`. Each hands
+    it on and does neither of the other two. What it hands on is a number, a
+    step size or a length, and no update there writes a field of it.
+- **Breaking: `r = (; mu=0.0, n=r.n)` in a free update is refused too.** A free
   update has every name that it assigns to itself, so there the caller's
   value stays as it is in any case, and the section on someone else's
   named tuple refuses the line for one whose fields the build knows. Where it knows none, the

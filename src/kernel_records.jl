@@ -441,18 +441,26 @@ Base.@nospecializeinfer function _check_copied_whole(s, @nospecialize(to), @nosp
         "fields $(fieldnames(typeof(record))) and one value, of which the build knows no fields. " *
         _name_or_hint_said(one)))
 end
-# At the end of the build: an update copied another value onto the argument `name` that it was told, and had a copy of what
-# `slot` holds, of which the build knew nothing there (`_hands_unknown!`). That is right for an array and a number. A named
-# tuple is the caller's, and with `hints` the same line writes it.
-function _check_copied_onto(layouts, slot::Symbol, update::Symbol, name::Symbol)
+# At the end of the build: an update wrote the whole of the argument `name` that it was told, and had a copy of what `slot`
+# holds, of which the build knew nothing at the call. That is right for an array and a number. A named tuple is the
+# caller's. With `hints` the same line writes it, or is refused in a free update (`_check_free_argument`). `how` is
+# `:copied` for `copy!` (`_hands_unknown!`), and `:given` for a line that gives the name another value, `:free` in a free
+# update (`_note_given!`).
+function _check_copied_onto(layouts, slot::Symbol, update::Symbol, name::Symbol, how::Symbol)
     held = get(layouts.values, slot, nothing)
     held isa NamedTuple || return
     own = get(layouts.owned, slot, nothing)
-    isnothing(own) || throw(ArgumentError(_own_argument_said(own.method, own.name)))
+    isnothing(own) || throw(ArgumentError(_owned_said(own, true)))
     whose = Base.isidentifier(slot) ? "which was told `$slot`" : "which the call gave"
-    throw(ArgumentError("`$update` copies another value onto its argument `$name`, $whose. The build finds only at its end " *
-        "that this is a named tuple, with the fields $(fieldnames(typeof(held))), so `$name` would be a copy, and the " *
+    fields = fieldnames(typeof(held))
+    how === :copied && throw(ArgumentError("`$update` copies another value onto its argument `$name`, $whose. The build " *
+        "finds only at its end that this is a named tuple, with the fields $fields, so `$name` would be a copy, and the " *
         "caller's value would stay as it is. $(_name_or_hint_said(slot))"))
+    begins = "`$update` gives another value to its argument `$name`, $whose. That is a named tuple with the fields " *
+        "$fields, and the build did not know them where the update was called"
+    how === :free && throw(ArgumentError("$begins. $(_free_name_said(name, slot))"))
+    throw(ArgumentError("$begins, so `$name` would be a copy, and the caller's value would stay as it is. " *
+        "$(_hints_said(slot)), or give the new value a name of its own"))
 end
 # `to = from`, where `to` held the record `dest` before the line and takes the record `value` with other fields, as
 # far down as the build knows them. In Julia the name stands for the other value from there on, whole. By reading its
