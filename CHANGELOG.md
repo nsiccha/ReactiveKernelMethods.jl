@@ -4380,15 +4380,33 @@ a = x + (let n = 2x; n + 1 end)
   - Unchanged: a number that the build knows, as in `w .= x`, is refused in
     the words "must agree in type and array axes", and an array on the right
     is built, as `w .= flag ? v : 2 .* v`.
-  - **Known fault, as in 0.1.96:** the name still gets what stands on the
-    right, without a word, for a number that the build cannot tell, as in
-    `w .= something(nothing, x)`, `w .= f(v)[1]` with an `f` of your own, for
-    `w .= flag ? 1.0 : v`, and for an array of one entry, `w .= [x]`. A `let`
-    in the text of a method that the line calls is one of these, and so is a
-    `let` in `a, b = (let e = x; e + 1 end, 2.0)` before `w .= a`. 0.1.96
-    stops at the last two.
-  - **Tested,** and not run yet: each form against plain Julia, in the line
-    and by a name, with the way out, and the same forms with an array.
+- **`w .= y` is refused also where the build cannot tell one number from an
+  array,** if `y` has a form at which 0.1.96 stopped: a `let` that binds a
+  name that the text does not have outside of it, or a name with a type; a
+  `do` block; and a `local` or a function that is defined in an expression.
+  - So `w .= let e = 0.0; for t in v; e += t; end; e end` is refused, which
+    would get another value than in Julia, and so is
+    `w .= let e = v; sort(e) end`, which would get Julia's. The message gives
+    both ways out: `w = fill(y, size(w))` for a number and `w = y` for an
+    array.
+  - An array that the build knows for one is built, as
+    `w .= let e = x; e .+ v end` and `w .= map(e -> 2e, v)`. So is a `let`
+    of names that the text has, as `w .= let v = v; sort(v) end`, which 0.1.96
+    built.
+  - A line with one of these forms that calls a method or draws on the right,
+    as `w .= let e = step!(); e end` or `w .= randn(rng) .* let e = v; e end`,
+    is refused where the update is defined, and so is `w .= f(x)` with such a
+    form in the text of the method `f`. Give the result of the call a name in a
+    statement before the line, as in `before = step!()`.
+- **Known fault of `w .= y`, as in 0.1.96:** the name gets what stands on the
+  right, without a word, for a number that the build cannot tell and that has
+  none of these forms, as in `w .= something(nothing, x)`, `w .= f(v)[1]` with
+  an `f` of your own, `w .= flag ? 1.0 : v`, `w .= (step!(); x)` and
+  `w .= step!() + let x = x; x end` with a `let` of names that the text has,
+  and for an array of one entry, `w .= [x]`.
+- **Tested,** and not run yet, for `w .= y`: each form against plain Julia, in
+  the line and by a name, with the way out; the same forms with an array; and
+  the lines with a call.
 - What stays as it was: the build finds no shape for the value of a `let`.
   Where no other line of an update says it, start the result from a value whose
   shape is known, as in `b = zero(x)` before `b = x + (let k = 2x; k end)`.

@@ -48,12 +48,13 @@ struct _SyntaxScope
     before::Dict{Symbol,Vector{Any}}   # the steps that one of `early` was held before
     within::Vector{Pair{Any,Bool}}     # the arms around the part of an operand that is read, for `_arm_by_arm`
     unheld::Vector{Any}           # the names before a later step that `_hold!` left as they are, for `_ask_unheld!`
+    outside::Set{Symbol}          # the names that the text knows outside of a `let` and a `do` block (`_names_outside`)
 end
 _SyntaxScope(caller, formals; methods=Set{Symbol}(), pure=Set{Symbol}(), given=Set{Symbol}(formals), used=Set{Symbol}(),
-        state=_StateTexts()) =
+        state=_StateTexts(), outside=Set{Symbol}()) =
     _SyntaxScope(caller, Set{Symbol}(formals), methods, pure, given, used, Symbol[], Symbol[], Symbol[], Symbol[], Symbol[],
         Ref{Union{Nothing,Symbol}}(nothing), Dict{Any,Any}(), Ref{Union{Nothing,Expr}}(nothing), IdDict{Any,Expr}(), state,
-        collect(Symbol, formals), Any[], Dict{Symbol,Vector{Any}}(), Pair{Any,Bool}[], Any[])
+        collect(Symbol, formals), Any[], Dict{Symbol,Vector{Any}}(), Pair{Any,Bool}[], Any[], outside)
 
 # The flags of the loop around a statement: `more` ends it, `skip` leaves the
 # rest of one iteration.
@@ -291,6 +292,22 @@ end
 # an expression is refused.
 _holds_assigning_choice(x) = x isa Expr && !_binds_within(x) && x.head ∉ _KEEPS_CHOICES &&
     (_is_build_choice(x) && any(arm -> !isnothing(_assignment_in(arm)), x.args[2:3]) || any(_holds_assigning_choice, x.args))
+# Whether `x`, or the text of a method that it calls, has a form that is new in 0.1.97 (`_has_new_form`). `outside` are the
+# names that the text of `x` knows (`_names_outside`), and `asked` the methods on the way.
+_reaches_new_form(s, x, outside, asked=Symbol[]) = _has_new_form(in(outside), x) || _calls_new_form(s, x, asked)
+function _calls_new_form(s, x, asked)
+    x isa Expr || return false
+    if _is_method_call(s, x) && haskey(s.state.methods, first(x.args)) && first(x.args) ∉ asked
+        push!(asked, first(x.args))
+        m = s.state.methods[first(x.args)]
+        _reaches_new_form(s, m.body, _names_outside(s.state.names, [m.positional; m.keywords], m.body), asked) && return true
+    end
+    any(a -> _calls_new_form(s, a, asked), x.args)
+end
+# The names that a text knows outside of a `let` and a `do` block: those of its state, its arguments, what it assigns there
+# and the variables of its loops.
+_names_outside(fields, formals, body) =
+    union!(_assigned_outside!(union!(Set{Symbol}(formals), fields), body), keys(_loop_names!(Dict{Symbol,Int}(), body)))
 _writes_state(s, x) = _calls_writer(s, x) || !isnothing(_assignment_in(x))
 _calls_writer(s, x) = x isa Expr && x.head !== :-> &&
     ((_is_method_call(s, x) && first(x.args) ∉ s.pure) || any(a -> _calls_writer(s, a), x.args))
@@ -1387,11 +1404,13 @@ struct _StateTexts
     shared::Dict{Symbol,Any}
     held::Set{Symbol}      # the names that an equation can give a state of its own, as `gate = averaging(rng)`
     on_held::Set{Symbol}   # the methods with a call that can run a method of such a state (`_can_run_held`)
+    names::Set{Symbol}     # the names of the state
 end
-_StateTexts() = _StateTexts(Dict{Symbol,_MethodText}(), Dict{Symbol,Any}(), Set{Symbol}(), Set{Symbol}())
+_StateTexts(names=()) =
+    _StateTexts(Dict{Symbol,_MethodText}(), Dict{Symbol,Any}(), Set{Symbol}(), Set{Symbol}(), Set{Symbol}(names))
 function _state_texts(caller, defs, layered=(), equations=(), defaults=(), fields=())
     # A field with the name of a function of the module is a quantity.
-    texts, s = _StateTexts(), _SyntaxScope(caller, Symbol[]; given=Set{Symbol}(fields))
+    texts, s = _StateTexts(fields), _SyntaxScope(caller, Symbol[]; given=Set{Symbol}(fields))
     for d in defs
         sig = first(d.args)
         positional, keywords, defaults_of = Symbol[], Symbol[], Dict{Symbol,Any}()
@@ -3377,6 +3396,11 @@ function _lower_authored!(s, out, x, loop)
         push!(out, _step_statement(s, nothing, _method_call!(s, out, x), x))
         return _FALLS
     elseif x.head === :(=) || (x.head === :.= && _holds_step(s, x))
+        # The line is `w = ...` from here on, and the build does not ask about its right side (`_kernel_dotted`).
+        x.head === :.= && _reaches_new_form(s, last(x.args), s.outside) && _refuse("`$(_text_said(x))`, which calls a method " *
+            "or draws on the right of `.=` and has, there or in the text of the method, a `let`, a `do` block, a `local` or a " *
+            "function that is defined in an expression", "give the result of the call a name in a statement before the line, as " *
+            "in `before = step!()`, and write `before` in its place")
         _lower_asked!(s, out, x)
         return _FALLS
     elseif haskey(_kr_updates, x.head)
@@ -4046,7 +4070,8 @@ state.
 function _lower_method(caller, name, formals, body; methods=Set{Symbol}(), pure=Set{Symbol}(), reserved=Symbol[], fields=(),
         changes=false, state=_StateTexts())
     used = union!(_syntax_names!(Set{Symbol}(formals), body), reserved)
-    s = _SyntaxScope(caller, formals; methods, pure, given=_given_names!(union!(Set{Symbol}(formals), fields), body), used, state)
+    s = _SyntaxScope(caller, formals; methods, pure, given=_given_names!(union!(Set{Symbol}(formals), fields), body), used, state,
+        outside=_names_outside(fields, formals, body))
     identity = _holds_identity(body)
     _check_guards(body)
     # A name that a loop counts and nothing else assigns is one index, in every pass of the loop.

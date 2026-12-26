@@ -1565,41 +1565,65 @@ end
 # `w .= y` fills the array `w` in Julia, also where `y` is one number. The build takes the line as `w = y` (`_kr_block`), which
 # would give the name the number. It compares the layouts of the two sides, but it has none for a `let`, a `do` block or a
 # choice. So the equations of the line are asked once more at the end of the build, with these forms read as well, and the
-# line is refused where `y` is one number on every path.
+# line is refused where `y` is one number on every path. With a form at which every version before 0.1.97 stopped, it is
+# refused unless `y` is known to be none.
 function _kernel_dotted(build, s, @nospecialize(target), @nospecialize(said))
-    layouts = s.source.layouts
+    ctx = s.source
+    layouts = ctx.layouts
     isnothing(layouts) && return build()
     before = length(layouts.rules)
     built = build()
     rules = layouts.rules[before+1:end]
-    _ask!(s.source) do
+    _ask!(ctx) do
         for rule in rules
             length(rule.outputs) == 1 && get(layouts.values, only(rule.outputs), nothing) isa AbstractArray || continue
-            _gives_one_number(layouts, rule, Symbol[]) || continue
-            throw(ArgumentError("`$(_text_said(_said_built(said)))` has one number on the right. In Julia the line fills the " *
-                "array, and this package would give the name the number. Write `$target = fill(y, size($target))`, with the " *
-                "expression that computes the number in the place of `y`"))
+            what = _on_the_right(ctx, rule, only(rule.outputs), Symbol[])
+            what === :other && continue
+            line, fills = _text_said(_said_built(said)), "`$target = fill(y, size($target))`"
+            throw(ArgumentError(what === :number ? "`$line` has one number on the right. In Julia the line fills the array, " *
+                "and this package would give the name the number. Write $fills, with the expression that computes the number " *
+                "in the place of `y`" : "the build cannot tell whether `$line` has one number or an array on the right. Julia " *
+                "fills the array with one number, and this package would give the name the number. Write $fills for a number " *
+                "and `$target = y` for an array, with the expression that computes it in the place of `y`"))
         end
     end
     built
 end
-# Whether the equation `rule` gives its name one number on every path. For `w .= u` the name `u` got its layout from `w`, so
-# the lines that give `u` a value are asked, and each of them has to say so. `seen` are the names on the way.
-function _gives_one_number(layouts, rule::_LayoutRule, seen::Vector{Symbol})
-    all(n -> haskey(layouts.values, n), rule.inputs) || return false
-    infer = rule.infer
+# What the equation `rule` gives `name`: one `:number` on every path, `:unknown` where a form that is new in 0.1.97 keeps the
+# build from telling, or something `:other`. For `w .= u` the name `u` got its layout from `w`, so the lines that give `u` a
+# value are asked. `seen` are the names on the way.
+function _on_the_right(ctx, rule::_LayoutRule, name::Symbol, seen::Vector{Symbol})
+    layouts, infer = ctx.layouts, rule.infer
+    all(n -> haskey(layouts.values, n), rule.inputs) || return :other
     if infer isa _MathLayout
-        length(infer.expressions) == 1 || return false
+        length(infer.expressions) == length(rule.outputs) || return :other
+        x = infer.expressions[findfirst(==(name), rule.outputs)]
         env = _math_values(infer, _operands(rule, layouts.values), true)
         env[_ASKED_FOR_A_NUMBER] = true
-        return _layout_expr(only(infer.expressions), env, infer.author) isa Number
+        value = _layout_expr(x, env, infer.author)
+        return value isa Number ? :number : value isa AbstractArray ? :other :
+            _has_new_form(n -> _declared(ctx, n) || haskey(ctx.types, n), x) ? :unknown : :other
     end
-    !(infer isa _EquationLayout) && length(rule.inputs) == 1 || return false
+    !(infer isa _EquationLayout) && length(rule.inputs) == 1 || return :other
     from = only(rule.inputs)
-    from in seen && return false
-    lines = filter(r -> r.outputs == (from,) && r.inputs != rule.outputs, layouts.rules)
-    !isempty(lines) && all(r -> _gives_one_number(layouts, r, Symbol[seen; from]), lines)
+    from in seen && return :other
+    lines = filter(r -> from in r.outputs && r.infer !== _layout_back, layouts.rules)
+    found = Symbol[_on_the_right(ctx, r, from, Symbol[seen; from]) for r in lines]
+    isempty(found) || :other in found ? :other : :unknown in found ? :unknown : :number
 end
+# Whether `x` has a form at which every version before 0.1.97 stopped: a `do` block, a type in the head of a `let`, or a name
+# that a `let`, a `local` or the definition of a function in it binds and that is neither `known` nor one of `own`, which a
+# function or a comprehension around it binds.
+function _has_new_form(known, x, own=Symbol[])
+    x isa Expr && x.head ∉ (:quote, :inert) || return false
+    x.head === :do && return true
+    names = _declared_names!(Symbol[], x.head in (:let, :->) ? last(x.args) : x)
+    x.head === :let && (_names_type(first(x.args)) && return true; _bound_names!(names, first(x.args)))
+    any(n -> !(known(n) || n in own), names) && return true
+    any(((part, bound),) -> _has_new_form(known, part, bound), _parts_with_names(x, own))
+end
+_names_type(t) = Meta.isexpr(t, :(::)) || Meta.isexpr(t, :(=)) && _names_type(first(t.args)) ||
+    Meta.isexpr(t, (:block, :tuple, :parameters)) && any(_names_type, t.args)
 # The update `called` writes `part`, which it is told as the value `given` of its own: a copy of one of `places`, or with
 # `value`, the text of a call, what the call returned. If that is a named tuple, nothing reads the write after the call. So
 # the statement is refused where the named tuple can be one of the text. A number or an array is told in a copy. With `way`,
