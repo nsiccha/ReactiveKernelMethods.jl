@@ -5829,14 +5829,17 @@ tests, its examples and its pages had before it.
     copied into the new one: its syntax pass and its interpreter were run
     alone, in plain Julia.
   - **Breaking: where only some paths of the step do so,** or where it also
-    writes into the old array, the text is refused where it is defined.
-  - **Breaking: where the step can write the array under another name,** the
-    text is refused where the method is built, also where 0.1.96 gave
-    Julia's value. So it is for `onto!(p) = copy!(p.w, poke!())`, called
-    with `m`, where `poke!` writes into `m.w`, and for
-    `copy!(inner.w, poke!(inner))`, where `poke!` is an update of the held
-    state `inner` that writes its `w`. The build does not tell a write into
-    an array from a new array there.
+    writes into the old array, the text is refused where it is defined. So
+    it is where such a path is never taken, and 0.1.96 gave Julia's value
+    there.
+  - **Breaking: where the step can write the array under another name,** or
+    is an argument of the method and writes the array, the text is refused
+    where the method is built, also where 0.1.96 gave Julia's value. So it
+    is for `onto!(p) = copy!(p.w, poke!())`, called with `m`, where `poke!`
+    writes into `m.w`, for `by!(f!) = copy!(w, f!())`, called with an update
+    that writes into `w`, and for `copy!(inner.w, poke!(inner))`, where
+    `poke!` is an update of the held state `inner` that writes its `w`. The
+    build does not tell a write into an array from a new array there.
   - **Breaking: so is a copy onto a whole named tuple that the step gives
     another value,** as `m = (; n=0.0)` does.
   - The way out of each refusal: give the step's result a name in a
