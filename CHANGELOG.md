@@ -2540,6 +2540,14 @@ value stood for the entry alone from the line on.
 - **Fixed: in a loop the name takes the entry of each round.** With
   `out += r.mu` and then `r = rows[i]` in `for i in 1:n`, every round read
   the value of before the loop, without a word.
+- **Fixed: every field of an entry comes from one place, also where the line
+  changes the index.** With the equation `place = node.next + 1` and
+  `node = (; next=1, mu=0.0)`, the line `node = rows[place]` means the second
+  entry. By reading its source, 0.1.96 read the index again for each field: the
+  first field that it wrote was `next`, and `mu` came from the entry that
+  `place` meant after that, without a word. The entry is read whole now before
+  the name takes it. The same where the index is a field of the name itself, as
+  in `node = rows[next]` with the equation `node = (; next, mu)`.
 - **An input of the state takes an entry with its fields,** as in
   `stats = rows[1]`. It was refused where the build holds the input as one
   value ("cannot assign an entry of rows to the input stats").
