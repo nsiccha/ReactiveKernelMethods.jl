@@ -489,9 +489,6 @@ end
         y = sort!(lent(mapreduce(Returns(x), (a, b) -> a, (2 .* x, 2 .* y))))
     end
     # Here a plain argument is written, and no value of a call.
-    by_an_argument!() = begin
-        t = sum(v -> sum(sort!(v)), (x, y))
-    end
     by_a_composed_one!() = begin
         t = sum((v -> sum(sort!(v))) ∘ (v -> vec(v)), (x, y))
     end
@@ -504,37 +501,12 @@ end
     by_a_running_one!() = begin
         y = accumulate((a, v) -> (a .+= v; a), (x, y))[1]
     end
-    by_a_full_function!() = begin
-        t = sum(function (v) sum(sort!(v)) end, (x, y))
-    end
-    by_one_arm!() = begin
-        t = sum(true ? (v -> sum(sort!(v))) : Returns(0.0), (x, y))
-    end
     by_a_typed_list!() = begin
         y = sort!(lent(Any[2 .* x, x][2]))
     end
-    # These name the function that writes.
+    # This names the function that writes.
     by_a_composed_name!() = begin
         y = (sort! ∘ lent)(x)
-    end
-    by_a_summed_name!() = begin
-        y = sum(sort!, (x, y))
-    end
-    by_a_dotted_name!() = begin
-        y = sort!.((x, y))[1]
-    end
-    by_a_first_argument!() = begin
-        y = copyto!.((x, y), (y, 2 .* x))[1]
-    end
-    # These write into the argument after the function.
-    by_a_second_argument!() = begin
-        y = (true ? raise_by! : lower_by_it!)(v -> 2v, x)
-    end
-    by_a_chosen_name!() = begin
-        y = (true ? sort! : copy)(x)
-    end
-    by_an_own_name!() = begin
-        t = sum(width!, (x, y))
     end
     # `bindings` has a function of this name of Julia's.
     by_a_bound_name!() = begin
@@ -6084,12 +6056,9 @@ end
             (:by_a_held_function!, "lent(v)", "`x`", "`x` itself"), (:by_a_chosen_call!, "lent(v)", "`x`", "`x` itself"),
             (:by_two_calls!, "lent(v)", "`x`", "`x` itself"), (:by_what_is_called!, "lent(x)", "`x`", "`x` itself"),
             (:by_a_constant!, "Returns(x)(1)", "`x`", "`x` itself"),
-            (:by_an_argument!, "v", "`x` or `y`", "one of them itself"),
             (:by_a_composed_one!, "v", "`x` or `y`", "one of them itself"),
             (:by_two_arguments!, "(lent ∘ ((p, q) -> q))(2 .* x, x)", "`x`", "`x` itself"),
-            (:by_one_arm!, "v", "`x` or `y`", "one of them itself"),
             (:by_a_running_one!, "a", "`x` or `y`", "one of them itself"),
-            (:by_a_full_function!, "v", "`x` or `y`", "one of them itself"),
             (:by_a_first_one!, "a", "`x` or `y`", "one of them itself"),
             (:by_a_typed_list!, "lent(Any[2 .* x, x][2])", "`x`", "`x` itself"),
             (:by_a_typed_call!, "lent(v[1])", "`x`", "`x` itself"), (:by_the_columns!, "lent(v[1])", "`x`", "`x` itself"),
@@ -6113,18 +6082,41 @@ end
         @test occursin("where `$(ReactiveKernelMethods._statement_said(Meta.parse(part)))` can be $is", said)
     end
     # The author has not written the argument, so the message shows the line alone.
-    @testset "refused without a part to show: $name" for (name, place) in ((:by_a_composed_name!, "`x`"),
-            (:by_a_summed_name!, "`x` or `y`"), (:by_a_dotted_name!, "`x` or `y`"), (:by_an_own_name!, "`x` or `y`"),
-            (:by_a_chosen_name!, "`x`"), (:by_a_first_argument!, "`x` or `y`"),
-            (:by_a_second_argument!, "`x`"))
+    @testset "refused without a part to show" begin
         said = try
-            compile_state_transition(handed(name)...; outputs=(:y, :t), fixed...)
+            compile_state_transition(handed(:by_a_composed_name!)...; outputs=(:y, :t), fixed...)
             "a method was built"
         catch err
             first(split(err.msg, '\n'))
         end
-        @test startswith(said, "`$name` writes into $place in `")
+        @test startswith(said, "`by_a_composed_name!` writes into `x` in `")
         @test !occursin(", where `", said)
+    end
+    # ReactiveKernels refuses some of these lines itself where the text is defined, and its 0.2.363 more of them than 0.2.349.
+    # A refusal there would keep this file from loading, so each line has a state of its own, defined here. The third entry is
+    # the name that ReactiveKernels says.
+    refused_alone(line) = try
+        state = Core.eval(S, :(@kernel hands_one_on(x, y, t) = begin
+            go!() = begin
+                $line
+            end
+        end))
+        Base.invokelatest(compile_state_transition, state, :go!, (; x=copy(x), y=zeros(3), t=0.0); outputs=(:y, :t))
+        "a method was built"
+    catch err
+        (err isa LoadError ? err.error : err).msg
+    end
+    @testset "refused at the definition or at the build: $line" for (line, places, named) in (
+            (:(t = sum(v -> sum(sort!(v)), (x, y))), "`x` or `y`", "x"),
+            (:(t = sum(true ? (v -> sum(sort!(v))) : Returns(0.0), (x, y))), "`x` or `y`", "x"),
+            (:(t = sum(function (v) sum(sort!(v)) end, (x, y))), "`x` or `y`", "v"),
+            (:(y = sum(sort!, (x, y))), "`x` or `y`", "x"), (:(y = sort!.((x, y))[1]), "`x` or `y`", "x"),
+            (:(y = copyto!.((x, y), (y, 2 .* x))[1]), "`x` or `y`", "x"), (:(t = sum(width!, (x, y))), "`x` or `y`", "x"),
+            # These write into the argument after the function, and into the one argument that there is.
+            (:(y = (true ? raise_by! : lower_by_it!)(v -> 2v, x)), "`x`", "x"), (:(y = (true ? sort! : copy)(x)), "`x`", "x"))
+        said = refused_alone(line)
+        @test startswith(said, "`go!` writes into $places in `") ||
+            startswith(said, "@kernel: `") && occursin("` writes into `$named`, an input of the kernel.", said)
     end
     @testset "refused with `values`: $name" for name in (:by_name!, :by_fields!)
         @test_throws "`$name` writes into `values" compile_state_transition(handed(name)...; outputs=(:y,), fixed...)
