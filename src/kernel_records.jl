@@ -883,8 +883,8 @@ _fields_type(@nospecialize(x)) = x isa NamedTuple ?
 # also in a free update, which has a quantity of its own for a name that it assigns; and a value of which the build
 # knows no fields.
 # Nobody else holds what a call made, or the build refuses the update (`_kernel_tells_no_part`). So the name comes to
-# stand for a named tuple of the update's own from here on (`_kernel_store!`), and the answer does not turn on whether the build knows the fields. With the fields that it
-# has, the value that the call made is written as before.
+# stand for a named tuple of the update's own from here on (`_kernel_store!`), and the answer does not turn on whether
+# the build knows the fields. With the fields that it has, the value that the call made is written as before.
 #
 # Which of the two the name stands for is decided when the method is built, whichever way the run goes: a read after
 # a condition of the run is of a field of the new one, which has no value where the run did not make the assignment, and

@@ -1122,11 +1122,34 @@ function _followed_name(t::_HeldText, n::Symbol)
     end
     _HeldPlace(isnothing(t.within) ? n : Expr(:., t.within, QuoteNode(n)), of)
 end
+# The names of the fields of the named tuple `x`, or nothing where the build does not know them.
+Base.@nospecializeinfer function _known_fields(t::_HeldText, @nospecialize(x))
+    if Meta.isexpr(x, :tuple, 1) && Meta.isexpr(only(x.args), :parameters)
+        found = Symbol[]
+        for a in only(x.args).args
+            names = Meta.isexpr(a, :kw) ? (first(a.args),) : Meta.isexpr(a, :...) ? _known_fields(t, only(a.args)) : nothing
+            isnothing(names) && return nothing
+            append!(found, names)
+        end
+        return found
+    end
+    x isa _HeldPlace || return nothing
+    of = x.of
+    of isa NamedTuple && return collect(Symbol, keys(of))
+    of isa _Built && return of.value isa NamedTuple ? collect(Symbol, keys(of.value)) : nothing
+    T = of isa Symbol && of !== :self || of isa _Part ? _whole_type(t.scope.source, of) : nothing
+    isnothing(T) ? nothing : collect(Symbol, fieldnames(T))
+end
 Base.@nospecializeinfer function _followed_field(t::_HeldText, @nospecialize(x), field::Symbol)
     if Meta.isexpr(x, :tuple) && length(x.args) == 1 && Meta.isexpr(only(x.args), :parameters)
-        entries = only(x.args).args
-        k = findlast(a -> Meta.isexpr(a, :kw) && first(a.args) === field, entries)
-        isnothing(k) || return last(entries[k].args)
+        # The last entry that gives the field counts, and that can be one of the fields of `r...`.
+        for a in reverse(only(x.args).args)
+            Meta.isexpr(a, :kw) && first(a.args) === field && return last(a.args)
+            Meta.isexpr(a, :...) || continue
+            names = _known_fields(t, only(a.args))
+            isnothing(names) && break
+            field in names && return _followed_field(t, only(a.args), field)
+        end
     end
     x isa _HeldPlace || return Expr(:., x, QuoteNode(field))
     s, of = t.scope, x.of

@@ -3252,6 +3252,17 @@ end
         r.inner = (; first=x, second=x)
         x = r.inner.second + 1.0
     end
+    # It writes the new value of the field: the build does not follow the order of the lines.
+    renew_inner!(r) = begin
+        r.inner = (; first=2.0, second=x)
+        r.inner.first = r.inner.first + 1.0
+        x = r.inner.first
+    end
+    renew_named!(r) = begin
+        fresh = (; first=2.0, second=x)
+        fresh.first = fresh.first + 1.0
+        x = fresh.first
+    end
     read_inner!(r) = begin
         x = r.inner.first + r.inner.second
     end
@@ -3310,6 +3321,32 @@ end
     end
     reads_the_part!() = begin
         read_inner!(enclosed(p))
+    end
+    # Of two values for one field the later one counts, and `w` has a field `inner`.
+    raises_before_a_splat!() = begin
+        raise_inner!((; inner=(; first=x, second=x), w...))
+    end
+    raises_a_field_before_a_splat!() = begin
+        raise_inner!((; inner=p, w...))
+    end
+    raises_behind_a_splat!() = begin
+        raise_inner!((; w..., inner=(; first=x, second=x)))
+    end
+    # The build decides the condition, so one of the two named tuples is written.
+    raises_in_one_of_two_copies!() = begin
+        raise_inner!(isnothing(x) ? (; inner=copy(p)) : (; inner=copy(w.inner)))
+    end
+    raises_beside_a_copy!() = begin
+        raise_inner!(isnothing(x) ? (; inner=copy(p)) : (; inner=w.inner))
+    end
+    renews_the_field!() = begin
+        renew_inner!((; inner=p))
+    end
+    renews_under_a_name!() = begin
+        renew_named!((; inner=p))
+    end
+    renews_beside_a_call!() = begin
+        renew_named!(identity(p))
     end
 end
 # `p` and `q` are held by their fields, since a method writes one of each. As a part of a larger value each is one value.
@@ -16997,6 +17034,10 @@ end
             (:raises_in_what_a_method_returns!, "raise_inner!", "enclosed(p)", "inner", "p"),
             (:raises_a_field!, "raise_inner!", "(; inner=w.inner)", "inner", "w.inner"),
             (:copies_into_a_part!, "copy_inner!", "(; inner=p)", "inner", "p"),
+            (:raises_before_a_splat!, "raise_inner!", "(; inner=(; first=x, second=x), w...)", "inner", "w.inner"),
+            (:raises_a_field_before_a_splat!, "raise_inner!", "(; inner=p, w...)", "inner", "w.inner"),
+            (:raises_beside_a_copy!, "raise_inner!", "isnothing(x) ? (; inner=copy(p)) : (; inner=w.inner)", "inner", "w.inner"),
+            (:renews_the_field!, "renew_inner!", "(; inner=p)", "inner", "p"),
             (:draws_from_what_is_held!, "draw_held!", "held(rng)", "stream", "rng"))
         given = shown(part)
         @test_throws "`$name` calls `$update` with `$given`, and `$update` writes a field of `($given).$field`, which can be " *
@@ -17007,8 +17048,10 @@ end
     @testset "$name" for (name, expected) in (
             (:raises_in_its_own!, (p, (; inner=(; first=q.first + 2.0, q.second)), rng, q.first + 2.0)),
             (:raises_in_a_copy!, (p, w, rng, p.first + 2.0)), (:raises_in_a_new_one!, (p, w, rng, p.first + 2.0)),
-            (:raises_in_what_a_method_makes!, (p, w, rng, p.first + 3.0)),
-            (:sets_the_field!, (p, w, rng, 1.5)), (:reads_the_part!, (p, w, rng, p.first + p.second)))
+            (:raises_in_what_a_method_makes!, (p, w, rng, p.first + 3.0)), (:raises_behind_a_splat!, (p, w, rng, 2.5)),
+            (:raises_in_one_of_two_copies!, (p, w, rng, q.first + 2.0)),
+            (:sets_the_field!, (p, w, rng, 1.5)), (:reads_the_part!, (p, w, rng, p.first + p.second)),
+            (:renews_under_a_name!, (p, w, rng, 3.0)), (:renews_beside_a_call!, (p, w, rng, 3.0)))
         s = in_a_part(name)
         @test Tuple(values(run!(s))) == expected
         @test Tuple(values(transition!(prepare_julia(s)))) == expected
@@ -17395,14 +17438,16 @@ end
     # A `copy` of a list of arrays has the same arrays, and it is into these that the function writes.
     @testset "copied with its arrays: $line" for line in ("y = map(sort!, [f][1])[1]", "y = map(v -> sort!(v), [f][1])[1]",
             "y = sort!.([f][1])[1]", "t = sum(v -> sum(sort!(v)), [f][1])", "t = sum(sum(sort!(v)) for v in [f][1])",
-            "y = sort!([f][1][1])", "y = sort!(first([f][1]))")
+            "y = sort!([f][1][1])", "y = sort!(first([f][1]))", "y = begin; [f][1][1] .= 0.0; 2 .* x; end",
+            "y = begin; [f][1][1] .+= 1.0; 2 .* x; end")
         said = in_update(Expr(:block, :(f = [x, w]), Meta.parse(line)))
         @test startswith(said, "`go!` writes into `f` in `")
         @test occursin("where `$(shown("[f][1]"))` can hold `f` itself. ", said)
         @test occursin("Write into a copy, `deepcopy($(shown("[f][1]")))`, and assign `f`", said)
     end
     # Here the line writes into the array itself.
-    @testset "copied: $line" for line in ("y = begin; [x][1][1] = 0.0; 2 .* x; end", "y = begin; [x][1][1:2] .= 0.0; 2 .* x; end")
+    @testset "copied: $line" for line in ("y = begin; [x][1][1] = 0.0; 2 .* x; end", "y = begin; [x][1][1:2] .= 0.0; 2 .* x; end",
+            "y = begin; [x][1][1] += 1.0; 2 .* x; end")
         said = in_update(Meta.parse(line))
         @test occursin("where `$(shown("[x][1]"))` can be `x` itself. ", said)
         @test occursin("Write into a copy, `copy($(shown("[x][1]")))`, and assign `x`", said)

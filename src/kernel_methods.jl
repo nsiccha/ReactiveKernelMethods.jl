@@ -576,6 +576,12 @@ end
 _kernel_peek(s, ::_Built, field::Symbol) = ()
 _kernel_field(s, x::_Part, field::Symbol) = _Part(x.of, _part_type(x.type, field), (x.way..., field))
 Base.@nospecializeinfer _kernel_peek(s, @nospecialize(x), field::Symbol) = _kernel_field(s, x, field)
+# The field that a statement writes, in the same pass. A name that no line has given a value so far has no field yet, and
+# nothing has read one. A quantity for it would stay without a shape where the update makes a named tuple under the name,
+# as in `fresh = (; a=1.0)` and `fresh.a = 2.0`.
+_kernel_aim(s, x::Symbol, field::Symbol) = x === :self || _declared(s.source, x) || x in s.source.entries ?
+    _kernel_field(s, x, field) : ()
+Base.@nospecializeinfer _kernel_aim(s, @nospecialize(x), field::Symbol) = _kernel_field(s, x, field)
 Base.@nospecializeinfer function _kernel_item(s, @nospecialize(x), i::Int)
     x === () && return ()
     x isa _Part && return x.type === _Fielded ? () : _Part(x.of, _part_type(x.type, i), (x.way..., i))
@@ -2176,22 +2182,22 @@ function _spliced_place(x)
         "update: a name there is looked up, and a spliced one is not. Write the name itself" *
         (isnothing(name) ? "" : ", `$name`")
 end
-function _kr_member(x, env; peek=false)
+function _kr_member(x, env; peek=false, field=peek ? :_kernel_peek : :_kernel_field)
     x isa Symbol && return _kr_call(:_kernel_ref, env, QuoteNode(x))
     Meta.isexpr(x, :$, 1) && throw(ArgumentError(_spliced_place(x)))
     if Meta.isexpr(x, :., 2) && x.args[2] isa QuoteNode
-        return _kr_call(peek ? :_kernel_peek : :_kernel_field, env, _kr_member(x.args[1],env; peek), x.args[2])
+        return _kr_call(field, env, _kr_member(x.args[1],env; field), x.args[2])
     end
     if Meta.isexpr(x, :ref, 2) && x.args[2] isa Int
-        return _kr_call(:_kernel_item, env, _kr_member(x.args[1],env; peek), x.args[2])
+        return _kr_call(:_kernel_item, env, _kr_member(x.args[1],env; field), x.args[2])
     end
     if Meta.isexpr(x, :kr_at, 2)
         # `values[family.scale]`, where the build knows the name `family.scale` (`_kr_chosen`).
-        return _kr_call(peek ? :_kernel_peek : :_kernel_field, env, _kr_member(x.args[1],env; peek),
+        return _kr_call(field, env, _kr_member(x.args[1],env; field),
             _kr_call(:_kernel_symbol, env, _kr_known(x.args[2],env)))
     end
     if Meta.isexpr(x, :tuple)
-        return Expr(:tuple, (_kr_member(a,env; peek) for a in x.args)...)
+        return Expr(:tuple, (_kr_member(a,env; field) for a in x.args)...)
     end
     throw(ArgumentError("expected a reactive field or method argument, got $x"))
 end
@@ -4286,7 +4292,7 @@ function _kr_effects(x, env, writes, caller)
         calls = map(filter(name -> name !== :_,names)) do field
             field = _kr_bank(field)
             root = Meta.isexpr(field,:ref) ? first(field.args) : field
-            _kr_call(:_kernel_write!,writes,_kr_member(root,env))
+            _kr_call(:_kernel_write!,writes,_kr_member(root,env; field=:_kernel_aim))
         end
         return Expr(:block,calls...)
     elseif x.head in (:if,:elseif)
@@ -4310,7 +4316,7 @@ function _kr_effects(x, env, writes, caller)
     elseif x.head === :kr_call
         targets, call = x.args
         return Expr(:block,_kr_effects(call,env,writes,caller),
-            (_kr_call(:_kernel_write!,writes,_kr_member(t,env)) for t in targets)...)
+            (_kr_call(:_kernel_write!,writes,_kr_member(t,env; field=:_kernel_aim)) for t in targets)...)
     elseif x.head === :for
         return Expr(:block,_kr_effects(first(x.args),env,writes,caller),
             _kr_effects(last(x.args),env,writes,caller))

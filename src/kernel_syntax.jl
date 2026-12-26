@@ -448,7 +448,7 @@ function _values_said!(said, x, fresh, texts)
             n in fresh && (said[n] = length(targets) == 1 ? call : Expr(:ref, call, i))
         end
     elseif x.head === :if && length(x.args) == 3
-        yes, no = _values_said!(copy(said), x.args[2], fresh, texts), _values_said!(copy(said), x.args[3], fresh, texts)
+        yes, no = (_values_said!(copy(said), x.args[i], fresh, _arm_texts(texts, x, i)) for i in 2:3)
         for n in union(keys(yes), keys(no))
             a, b = get(yes, n, nothing), get(no, n, nothing)
             said[n] = a == b || isnothing(b) ? a : isnothing(a) ? b : Expr(:if, _put_back(first(x.args), said), a, b)
@@ -458,6 +458,14 @@ function _values_said!(said, x, fresh, texts)
     end
     said
 end
+# The texts of the names in the arm `i` of the `if` statement `x`. The lowering writes the choice `n = c ? a : b` as such an
+# `if`, in which both arms give `n` its value, and `texts` has the whole choice for `n`.
+function _arm_texts(texts, x, i)
+    split(n) = Meta.isexpr(texts[n], (:if, :elseif), 3) && all(a -> _gives_value(a, n), x.args[2:3])
+    names = filter(split, collect(keys(texts)))
+    isempty(names) ? texts : merge(texts, Dict{Symbol,Any}(n => _strip_block(texts[n].args[i]) for n in names))
+end
+_gives_value(x, n) = x isa Expr && ((x.head === :(=) && first(x.args) === n) || any(a -> _gives_value(a, n), x.args))
 # The named tuple `x` with each `copy(p)` that its `text` gives a field. The lowering puts `p` there, since a new named
 # tuple has a copy of what it is given (`_record_literal`).
 function _record_copies(x, text)
@@ -465,7 +473,7 @@ function _record_copies(x, text)
     entries = Meta.isexpr(first(text.args), :parameters) ? first(text.args).args : text.args
     length(entries) == length(x.args) || return x
     given = Any[Meta.isexpr(e, :...) ? only(e.args) : last(_entry_pair(e)) for e in entries]
-    Expr(:kr_record, (k => (_is_copy(v) ? v : value) for ((k, value), v) in zip(x.args, given))...)
+    Expr(:kr_record, (k => (_is_copy(v) && last(v.args) == value ? v : value) for ((k, value), v) in zip(x.args, given))...)
 end
 function _put_back(x, said)
     x isa Symbol && return get(said, x, x)
@@ -746,12 +754,14 @@ function _check_write(updates, caller, update, known, x, said, line)
 end
 # Whether what `x` writes into is an entry of `part`: in `sort!(part[1])`, and where a function gets each entry, as in
 # `map(sort!, part)`, `sort!.(part)` and `sum(sort!(v)[1] for v in part)`. A `copy` of `part` has the same entries. But
-# `part[1] = 0.0` and `part[1:2] .= 0.0` write into `part` itself.
+# `part[1] = 0.0` and `part[1:2] .= 0.0` write into `part` itself. `part[1] .= 0.0` writes into the array that is the entry.
 function _through_entries(x, part)
     x isa Expr && x.head ∉ (:quote, :inert) || return false
     _reads_entry(x, part) && return true
-    (x.head in (:(=), :.=) || haskey(_kr_updates, x.head)) && any(t -> _reads_entry(t, part), _targets(first(x.args))) &&
-        return false
+    if (x.head in (:(=), :.=) || haskey(_kr_updates, x.head)) && any(t -> _reads_entry(t, part), _targets(first(x.args)))
+        target = first(x.args)
+        return startswith(String(x.head), ".") && Meta.isexpr(target, :ref) && !_names_several(target.args[2:end])
+    end
     given = _is_dotted_call(x) ? last(x.args).args :
         x.head === :call && _called_name(first(x.args)) in _CALLING ? x.args[2:end] :
         x.head in (:generator, :filter) ? Any[last(a.args) for a in x.args[2:end] if Meta.isexpr(a, :(=))] : Any[]

@@ -4766,8 +4766,9 @@ tests, its examples and its pages had before it.
     `y = foldl((u, v) -> (u .+= v; u), (x, w)[1:2])`. Write into a copy, as in
     `sort!(copy(v))`. Where the function is given the entries of a value, as
     in `y = map(sort!, mine(x, w))[1]`, a `copy` of that value has the same
-    arrays, and the refusal says `deepcopy(mine(x, w))`. A function that you
-    hand to one of your own, as in
+    arrays, and the refusal says `deepcopy(mine(x, w))`. It says so too where
+    a line writes into such an entry, as `[f][1][1] .= 0.0` does with
+    `f = [x, w]`. A function that you hand to one of your own, as in
     `solve(v -> sort!(v), x)`, is not asked: `solve` can call it with an array
     that it made.
   - A condition says that the value is new only where the build decides it:
@@ -4811,11 +4812,38 @@ tests, its examples and its pages had before it.
   it was. Give the value a name first, or a copy, as in
   `raise_inner!((; inner=copy(m)))`.
 
-  An update that only gives the field itself a new value,
-  `r.inner = (; first=2.0)`, is built. With `r.inner.first = 3.0` below that
-  line it is refused, although `m` would stay as it is in Julia too: the build
-  does not ask which of the two comes first. Give the new value a name of its
-  own there, as in `inner = (; first=2.0)`.
+  An update that gives the field itself a new value,
+  `r.inner = (; first=2.0)`, is built. **Where it also writes a field of that
+  new value, it is refused, although it is right:**
+
+  ```julia
+  renew!(r) = begin
+      r.inner = (; first=2.0)
+      r.inner.first = r.inner.first + 1.0
+      out = r.inner.first
+  end
+  go!() = begin
+      renew!((; inner=m))
+  end
+  ```
+
+  By its source, 0.1.96 builds this and gives the right value: `out` is 3.0,
+  and `m` stays as it is. The build does not follow the order of the two
+  lines, and the second one alone would write into `m`. Give the new value a
+  name of its own there:
+
+  ```julia
+  renew!(r) = begin
+      inner = (; first=2.0)
+      inner.first = inner.first + 1.0
+      out = inner.first
+  end
+  ```
+
+  An update that makes a named tuple under a name of its own and writes a
+  field of it, as this one, is now also built where it is told what a call or
+  a choice gives, as in `renew!(identity(m))`. By its source, 0.1.96 stops
+  there with "cannot infer sampler layout for inner, inner_first".
 
   A method of a state writes its argument also where it assigns the name:
 
