@@ -139,7 +139,18 @@ def test_helper():
     equal(rounds(xs, outside, first, True), [1., 0.])
     equal(rounds(xs, outside, every, False), [0., 0.])
     raises(lambda: rounds(xs, outside, every, True), checkify.JaxRuntimeError, BOUNDS)
-    raises(lambda: compiled(collected(branchy))(xs, n, inside, every, True), ValueError, "batched while")
+    # Where one depends on the chain, a JAX either refuses the program or runs it with these values: the loop holds no
+    # check of its own, since `lanes` has collected them inside the map.
+    depends = compiled(collected(branchy))
+    try:
+        values = depends(xs, n, inside, every, True)
+    except ValueError as refused:
+        assert "batched while" in str(refused), refused
+    else:
+        equal(values, [3., 5.])
+        equal(depends(xs, n, outside, first, True), [3., 0.])
+        equal(depends(xs, n, outside, every, False), [0., 0.])
+        raises(lambda: depends(xs, n, outside, every, True), checkify.JaxRuntimeError, BOUNDS)
 
     # A module emitted with the default :raise needs neither.
     assert Checks("raise").lanes is jax.vmap and Checks("raise").compiled is jax.jit
