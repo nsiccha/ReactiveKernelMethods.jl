@@ -555,6 +555,12 @@ end
     by_a_composed_call!() = begin
         t = applied(lent(v -> sum(sort!(lent(v)))) ∘ (v -> copy(v)), x)
     end
+    # The name around the function says which entry is taken.
+    by_a_known_place!() = begin
+        t = let k = 2
+            applied(v -> sum(sort!(lent((y, 2 .* x)[k]))), x)
+        end
+    end
     given_a_sum!() = begin
         t = applied(v -> sum(sort!(lent(v))), map((a, b) -> a + b, x, 2 .* x))
     end
@@ -6079,7 +6085,8 @@ end
     @testset "built where the value is new: $name" for (name, want, value) in ((:after_a_loop!, :y, 4 .* sort(x) .+ 1),
             (:of_no_type!, :t, sum(x) + 3), (:folded!, :t, 3 * maximum(x)), (:joined!, :y, 3 .* sort(x)),
             (:written_argument!, :t, 3 * sum(x)), (:added_up!, :y, 3 .* x),
-            (:held_function!, :t, 2 * sum(x)), (:given_a_sum!, :t, 3 * sum(x)), (:called_twice!, :t, 3 * sum(x)), (:composed!, :t, 3 * sum(x)))
+            (:held_function!, :t, 2 * sum(x)), (:given_a_sum!, :t, 3 * sum(x)),
+            (:by_a_known_place!, :t, 2 * sum(x)), (:called_twice!, :t, 3 * sum(x)), (:composed!, :t, 3 * sum(x)))
         s = compile_state_transition(handed(name)...; outputs=(want, :x), fixed...)
         @test isapprox_values(values(run!(s)), (value, x))
         @test isapprox_values(values(transition!(prepare_julia(s))), (value, x))

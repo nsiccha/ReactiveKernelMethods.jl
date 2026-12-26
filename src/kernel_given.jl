@@ -328,8 +328,8 @@ function _hold_more!(held::Expr, x, caller)
 end
 # What is known of `f` as a function that can be called by one of which nothing is known, and `f` with all the names of that.
 function _escaped(f::_WrittenFunction)
-    t = f.around
-    calls, own(v) = t.calls, v -> Meta.isexpr(v, :kr_of) ? copy(v) : v
+    t, calls = f.around, f.around.calls
+    own(v) = Meta.isexpr(v, :kr_of) ? copy(v) : v
     k = findfirst(e -> e.text === f.text, calls.escaped)
     if isnothing(k)
         push!(calls.escaped, _Escaped(f.text, Dict{Symbol,Any}(n => own(v) for (n, v) in t.names), Expr(:kr_of), Expr(:kr_of),
