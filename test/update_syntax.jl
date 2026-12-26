@@ -22558,8 +22558,8 @@ end
     end
     for update in (:named_copied!, :named_in_a_tuple!, :named_in_an_entry!)
         @test_throws "a copy of this state would have a value each for `low` and `high`, which were given one quantity, and " *
-            "an equation of the state makes a name for reading it. Give each of them a quantity of its own where the state " *
-            "is set up, or copy the values that you need, as in `mine = (; low=state.low, high=state.high)`" beside_a_name(update)
+            "an equation of the state makes a name for reading it. Copy the values that you need, as in " *
+            "`mine = (; low=state.low, high=state.high)`" beside_a_name(update)
     end
     # The name is told from an input whose fields it has: `r` is written, and the name is not. `(; r, out)`:
     of_input(update) = compile_state_transition(UpdateSyntax.names_each_field, update,

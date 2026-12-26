@@ -1879,8 +1879,8 @@ Base.@nospecializeinfer function _read_in_copy(ctx, @nospecialize(x))
         both = Symbol[f for f in fieldnames(typeof(x)) if getfield(x, f) === n]
         length(both) < 2 || throw(ArgumentError("a copy of this state would have a value each for " *
             join(("`$f`" for f in both), ", ", " and ") * ", which were given one quantity, and an equation of the state " *
-            "makes a name for reading it. Give each of them a quantity of its own where the state is set up, or copy the " *
-            "values that you need, as in `mine = (; $(join(("$f=state.$f" for f in both), ", ")))`"))
+            "makes a name for reading it. Copy the values that you need, as in " *
+            "`mine = (; $(join(("$f=state.$f" for f in both), ", ")))`"))
     end
     read
 end

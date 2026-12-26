@@ -1752,8 +1752,9 @@ each with what to write. No default of a keyword changes.
   - Not copied, and not kept in an array, is a state whose two inputs were
     given one quantity, as `inner = two(low, low)`, where such a name in the
     state reads it. The copy would have a value for each input, and nothing
-    says which one the name reads. The refusal names the inputs and the ways
-    out. A name for reading in the holder of `inner` changes nothing there.
+    says which one the name reads. The refusal names the inputs and the way
+    out: `mine = (; low=inner.low, high=inner.high)`, a copy of the values. A
+    name for reading in the holder of `inner` changes nothing there.
   - A copy of such a name is of values, one for each field, also where the name
     holds another one: with `both = (; low, inner=ends)`, `mine = both` and
     `mine.low = 5.0`, `mine.inner.low` stays as it was, as in Julia.
