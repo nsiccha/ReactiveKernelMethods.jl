@@ -116,6 +116,13 @@ In NUTS:
   these prototypes too, and by the C++ entries of a segment and of a search. A
   column that is not used is zero, as before.
 
+In the draws of a method:
+
+- **A vector of draws as long as a `Float32` vector that the method computes
+  is `Float32`.** Up to 0.1.96 it had 64-bit numbers, and `Float32` ones only
+  where the vector was an input. `randn(rng, Float64, length(y))` gives the
+  64-bit numbers for every `y`.
+
 In Metropolis, Hamiltonian Monte Carlo, its Riemannian form and the exchange
 between two chains:
 
@@ -128,8 +135,9 @@ between two chains:
 
 In fits from Python:
 
-- **A fit that an earlier version began is not resumed,** as in 0.1.96: three
-  of the files whose digests a fit's restart identity holds change.
+- **A fit that an earlier version began is not resumed,** as in 0.1.96: four
+  of the files whose digests a fit's restart identity holds change, and one is
+  new.
 
 In the environment:
 
@@ -3955,8 +3963,10 @@ tests, its examples and its pages had before it.
   in a round was not measured yet.
 - **Breaking: a fit that an earlier version began is not resumed.**
   `python/rkm_bundle.py`, `python/rkm_lanes.py` and `python/rkm_warmuphmc.py`
-  change in this version, the second also by this docstring, and a fit's
-  restart identity holds a digest of each of them (`_environment()` in
+  change in this version, the second also by this docstring.
+  `python/rkm_fits.py` changes by its list of these files, in which
+  `python/rkm_stream.py` is new. A fit's restart identity holds a digest of
+  each of them (`_environment()` in
   `python/rkm_fits.py`): `run_fits(..., resume=True)` on an output that an
   earlier version began is refused with "restart identity mismatch (sources,
   data, starts, settings, environment or batching)", as 0.1.96 refuses an
