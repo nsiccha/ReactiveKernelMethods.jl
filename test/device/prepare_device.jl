@@ -396,4 +396,39 @@ const COMMON = (:inverse_mass, :control, :max_depth)
         join((string(what, " ", round(spent; sigdigits=3)) for (what, spent) in seconds), ", ")
 end
 
+# ---- The one-step NUTS from a stream -----------------------------------------
+
+# With `nuts_randomness(:stream)` the step draws inside the kernel. A chain has
+# one integer for a key, and the caller gives the number of its transition,
+# which counts from 1. The prototypes refuse a number below 1 by name. A device
+# method that is prepared takes the numbers of a call as they are, and the
+# program itself refuses such a number, by an error that its kernel throws. On
+# the plain loop that error ends the call, as an error of the target does above.
+@testset "the one-step NUTS from a stream refuses a transition number below 1 on the plain loop" begin
+    chains = 3
+    method = nuts_advance_method(; value_and_gradient=target(), randomness=nuts_randomness(:stream))
+    outputs = nuts_advance_outputs(method)
+    program = resolve_method(method; valid=nuts_advance_inputs(method), outputs)
+    # The chains of `chains.jl` without their tapes, each with a key of its own.
+    keyed(s) = (given = chain(s, 1);
+        merge(NamedTuple{filter(!=(:variates), keys(given))}(given), (; chain_key=40 + s)))
+    prototypes = [nuts_advance_prototypes(method; keyed(s)...) for s in 1:chains]
+    example = first(prototypes)
+    device = prepare_device(program, example; chains, gradient=:eval => TARGET, shared=COMMON)
+    inputs = merge(stacked([NamedTuple{program.inputs}(p) for p in prototypes]), NamedTuple{COMMON}(example))
+    results = arrays(example, outputs, chains)
+
+    @test inputs.transition == fill(1, chains)
+    @test all(iszero, transition!(device, results, inputs))
+    # The count stays while a tree grows and moves on by one with it.
+    @test results.transition == inputs.transition .+ .!results.in_transition
+    for number in (0, -3)
+        numbered = merge(inputs, (; transition=[1, number, 1]))
+        @test_throws "counts a chain's transitions from 1" transition!(device, results, numbered)
+    end
+    # Nothing of it is left in the next call.
+    @test all(iszero, transition!(device, results, inputs))
+    @test results.transition == inputs.transition .+ .!results.in_transition
+end
+
 end

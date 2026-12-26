@@ -4309,7 +4309,10 @@ tests, its examples and its pages had before it.
     refused, because every call would start from the same value.
   - A chain draws from its own stream inside the kernel. One stream for all
     chains is refused, in `shared`, inside a shared record and in `keep!`,
-    because they would draw the same numbers.
+    because they would draw the same numbers. A NUTS method with a stream
+    (`nuts_randomness(:stream)`) takes each chain's key and the number of its
+    transition, which counts from 1. A number below 1 is an error that its
+    kernel throws.
   - `gradient = :eval => kernel` and `bindings` answer the method's black boxes
     inside the kernel, by a `PureKernel` that is inlined or by a function. A
     black box without an answer is refused where the method is prepared.

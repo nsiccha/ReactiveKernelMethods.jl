@@ -7,8 +7,9 @@ within which tolerance.
 
 `prepare_device.jl` tests the package's own entry to that form, `prepare_device`
 with `transition!`, `keep!`, `kept` and `device_failure`: a small method against
-the interpreter, what the entry refuses, and the one-step NUTS against both the
-route by hand of `nuts_advance.jl` and compiled Julia.
+the interpreter, what the entry refuses, the one-step NUTS against both the
+route by hand of `nuts_advance.jl` and compiled Julia, and the one-step NUTS
+from a stream with a transition number below 1.
 
 `chains.jl` holds what the two files share: the chains, their target and the
 comparison. Neither file has been run yet.
