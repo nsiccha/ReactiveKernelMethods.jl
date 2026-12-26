@@ -16,7 +16,8 @@ import JSON
 # The backend that a warm-up which adapts its centring names (`ad_backend`).
 import DifferentiationInterface, Enzyme
 using ReactiveKernelMethods
-using ReactiveKernelMethods: @kernel
+using ReactiveKernelMethods: @kernel, only_saves_work
+using ReactiveKernels: @traceable
 # The accumulators of the package, which an extension holds as a state of the method does.
 using ReactiveKernelMethods: welford, dual_averaging, shifted_sums, leaf_recorder, sign_counts
 const R = ReactiveKernelMethods
@@ -1402,6 +1403,230 @@ end
     out = built(merge(pieces, hears), (:at, :heard))
     @test out.at == 3
     @test out.heard == 2
+end
+
+# ---- What an extension may write, where the build finds the fields late ----
+#
+# A stream moves on with each draw. The build asks `lane_at` for the fields of its result where an update is told the
+# result and draws from it, so it does not know them where a point or a routine is called. With `hints` it does.
+@traceable lane_at(n) = (; key=n + 4, counter=n)
+@kernel lends_lane(n) = begin
+    judge(r) = 1.0
+    judge_by_draw(r) = randn(r)
+    go!() = begin
+        lane = lane_at(n)
+        after_lane!(; lane)
+        drawn = lane.counter
+    end
+    ask!() = begin
+        lane = lane_at(n)
+        weight = judge(lane)
+        drawn = lane.counter
+    end
+    ask_by_draw!() = begin
+        lane = lane_at(n)
+        weight = judge_by_draw(lane)
+        drawn = lane.counter
+    end
+end
+# A second point stands under a guard, which some targets do not test.
+@kernel lends_rarely(n) = begin
+    go!() = begin
+        lane = lane_at(n)
+        after_lane!(; lane)
+        if only_saves_work(n > 0)
+            rarely!(; n)
+        end
+        drawn = lane.counter
+    end
+end
+@kernel draws_from_lent() = begin
+    after_lane!(; lane) = begin
+        seen = randn(lane)
+    end
+end
+# States for an observer to hold: one draws from what it is told, one from what it is given where it is held, one keeps
+# a stream of its own, and one gives a field of its own a named tuple.
+@kernel draws_when_told() = begin
+    draw_told!(r) = begin
+        drew = randn(r)
+    end
+end
+@kernel draws_from_given(r) = begin
+    draw_given!(; q=r) = begin
+        drew = randn(q)
+    end
+end
+@kernel keeps_lane() = begin
+    open_lane!(n) = begin
+        inside = lane_at(n)
+        opened = inside.counter
+    end
+    draw_inside!(; q=inside) = begin
+        drew = randn(q)
+        left = inside.counter
+    end
+end
+@kernel notes_pair() = begin
+    note!(v) = begin
+        pair = (; low=v, high=2 * v)
+        total = pair.low + pair.high
+    end
+end
+@kernel tells_lent() = begin
+    teller = draws_when_told()
+    after_lane!(; lane) = begin
+        draw_told!(teller, lane)
+        seen = teller.drew
+    end
+end
+# The stream belongs to `keeper`, another state of the same observer.
+@kernel tells_anothers() = begin
+    keeper = keeps_lane()
+    teller = draws_when_told()
+    after_lane!(; lane) = begin
+        open_lane!(keeper, lane.counter)
+        draw_told!(teller, keeper.inside)
+        seen = teller.drew
+    end
+end
+# Two states that are both given one stream, and an update of each draws from it.
+@kernel gives_lane_twice() = begin
+    one = draws_from_given(mine)
+    two = draws_from_given(mine)
+    after_lane!(; lane) = begin
+        mine = lane_at(lane.counter)
+        draw_given!(one)
+        draw_given!(two)
+        seen = one.drew + two.drew
+    end
+end
+# What is right: a stream of the observer's own, one of a state that it holds, and one that it gives to one such state.
+# `noting` is called twice. By the second call its field `pair` is held as a named tuple.
+@kernel draws_its_own() = begin
+    teller = draws_when_told()
+    noting = notes_pair()
+    after_lane!(; lane) = begin
+        mine = lane_at(lane.counter)
+        note!(noting, 1)
+        draw_told!(teller, mine)
+        note!(noting, lane.counter)
+        seen = teller.drew
+        left = mine.counter + noting.total
+    end
+end
+@kernel holds_lane() = begin
+    keeper = keeps_lane()
+    after_lane!(; lane) = begin
+        open_lane!(keeper, lane.counter)
+        draw_inside!(keeper)
+        seen = keeper.drew
+        left = keeper.left
+    end
+end
+@kernel gives_lane() = begin
+    one = draws_from_given(mine)
+    after_lane!(; lane) = begin
+        mine = lane_at(lane.counter)
+        draw_given!(one)
+        seen = one.drew
+        left = mine.counter
+    end
+end
+@kernel draws_by_itself() = begin
+    after_lane!(; lane) = begin
+        mine = lane_at(lane.counter)
+        seen = randn(mine)
+        left = mine.counter
+    end
+end
+@kernel moves_its_own() = begin
+    after_lane!(; lane) = begin
+        mine = lane_at(lane.counter)
+        mine.counter += 1
+        seen = mine.key
+        left = mine.counter
+    end
+end
+@kernel moves_rarely() = begin
+    after_lane!(; lane) = begin
+        mine = lane_at(lane.counter)
+    end
+    rarely!(; n) = begin
+        mine.counter += n
+    end
+end
+@kernel judge_draws() = begin
+    lends_lane.judge(r) = begin
+        return next(r) + randn(r)
+    end
+end
+# The routine that this one replaces draws from its argument itself.
+@kernel judge_draws_again() = begin
+    lends_lane.judge_by_draw(r) = begin
+        return next(r) + randn(r)
+    end
+end
+
+@testset "what an extension may write, where the build finds the fields $found" for (found, known) in
+        (("late", _ -> (;)), ("in `hints`", names -> NamedTuple{names}(map(_ -> R.random_stream(0), names))))
+    pieces = R._KernelPieces((lends_lane,); points=(:after_lane!,), open=(:judge, :judge_by_draw))
+    built(pieces, entry, outputs, names=(:lane,)) = begin
+        ctx = R.MethodSource(; inputs=(; n=1), hints=known(names))
+        method = R.kernel_method(ctx, pieces, entry)
+        R.run!(R._sampler_transition(method, R.method_prototypes(ctx), (:n,), outputs))
+    end
+    refused(args...) = try
+        built(args...)
+        "built"
+    catch err
+        err isa ArgumentError ? err.msg : rethrow()
+    end
+    # An observer does not move the method's stream on, a state that it holds does not, and neither does a layer in
+    # place of a routine that draws nothing. In a method that built one of them `drawn` would be 2, and it is 1.
+    text = refused(merge(pieces, draws_from_lent), :go!, (:drawn, :seen))
+    @test occursin("at the point `after_lane!` the observer `draws_from_lent` writes `lane_counter`, which is not its own", text)
+    # Where the fields are found late, the update of the state that the observer holds is asked first.
+    text = refused(merge(pieces, tells_lent), :go!, (:drawn, :seen))
+    @test occursin(found == "late" ?
+        "the state `draws_when_told`, which an extension holds, writes `lane_counter` in its update `draw_told!`, which is not its own" :
+        "at the point `after_lane!` the observer `tells_lent` writes `lane_counter`, which is not its own", text)
+    text = refused(merge(pieces, judge_draws; replace=(:judge,)), :ask!, (:drawn, :weight))
+    @test occursin("writes `lane_counter` in `judge`, which is not its own and which the routine it replaces does not write", text)
+    # Nor does a state write what another state of the same observer keeps.
+    text = refused(merge(pieces, tells_anothers), :go!, (:drawn, :seen), (:lane, :keeper_inside))
+    @test occursin("the state `draws_when_told`, which an extension holds, writes `keeper_inside_counter` in its update " *
+        "`draw_told!`, which is not its own", text)
+    @test occursin("`keeper`, another state that the same text holds, keeps it as its own, as `keeper.inside.counter`", text)
+    text = refused(merge(pieces, gives_lane_twice), :go!, (:drawn, :seen), (:lane, :mine))
+    @test occursin("the observer `gives_lane_twice` gives `mine` to two states that it holds, `one` and `two`, and an update " *
+        "of each writes it", text)
+    # A stream of the observer's own. The build holds it as one value, and the draw writes a field of it. The method's
+    # `drawn` stays 1.
+    @testset "a stream of the observer's own: $(observer.name)" for (observer, names, left) in ((draws_its_own, (:lane, :mine), 5),
+            (holds_lane, (:lane, :keeper_inside), 2), (gives_lane, (:lane, :mine), 2))
+        out = built(merge(pieces, observer), :go!, (:drawn, :seen, :left), names)
+        @test (out.drawn, out.left) == (1, left)
+        @test out.seen ≈ R.random_normal(5, 1)
+    end
+    # The observer's own text can draw from it where `hints` names it.
+    if found != "late"
+        out = built(merge(pieces, draws_by_itself), :go!, (:drawn, :seen, :left), (:mine,))
+        @test (out.drawn, out.left) == (1, 2)
+        @test out.seen ≈ R.random_normal(5, 1)
+    end
+    # The same for a line that writes a field of it, also without `hints`.
+    out = built(merge(pieces, moves_its_own), :go!, (:drawn, :seen, :left), (:lane, :mine))
+    @test (out.drawn, out.seen, out.left) == (1, 5, 2)
+    # That line assigns a field of the observer's, so it stands under no guard.
+    guarded = merge(R._KernelPieces((lends_rarely,); points=(:after_lane!, :rarely!)), moves_rarely)
+    text = refused(guarded, :go!, (:drawn,), (:lane, :mine))
+    @test occursin("the observer `moves_rarely` assigns its field `mine` at a point, in statements that this method runs under " *
+        "`only_saves_work`", text)
+    # The routine below draws, so the layer may draw too: one draw each.
+    out = built(merge(pieces, judge_draws_again; replace=(:judge_by_draw,)), :ask_by_draw!, (:drawn, :weight))
+    @test out.drawn == 3
+    @test out.weight ≈ R.random_normal(5, 1) + R.random_normal(5, 2)
 end
 
 # How many equations the builds in `f` asked a second time for the shape of their result.
