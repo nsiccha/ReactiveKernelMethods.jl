@@ -1070,19 +1070,21 @@ of `WarmupHMCBundle`):
   can.
 - Where the chains disagree, the one that is left out can be the odd one. A
   single chain in another mode whose trees are slower ends as `unfinished`. The
-  three that are kept agree, so R-hat over them can be good and the fit's
-  `diagnostics` read `ok`, although the chains found two modes. The score speaks
-  against the three only if the running chain has at least 64 draws and lies in
-  a mode with far more mass, by the limits above.
+  three that are kept agree, and R-hat over them can be good, although the
+  chains found two modes. The score speaks against the three only if the running
+  chain has at least 64 draws and lies in a mode with far more mass, by the
+  limits above. The fit's `diagnostics` compare the draws of the `unfinished`
+  chain with those of the three and then read `disagree`.
 
-`run_fits` computes R-hat and the ESS from the kept chains. Look at every chain's
-status in `admitted_draws(...)["outcomes"]`; the draws of an `unfinished` chain
-are in the trace, which `rkm_trace.posterior_blocks(store, fit_manifest,
-include_excluded=True)` reads. `min_completed=chains` waits for every chain and
-selects none by its time, as the native `run!` does by default. It also asks
-more of a fit: a single chain that is left out for its divergences, its step
-size or its score then makes the fit `quorum_failed`, and `admitted_draws`
-raises. The outcomes and the draws are then in the batch's manifest and trace.
+`run_fits` computes R-hat and the ESS from the kept chains and lists every other
+chain under `diagnostics.left_out` (see "What a fit's diagnostics say" below).
+The draws of a chain that was left out are in the trace, which
+`rkm_trace.posterior_blocks(store, fit_manifest, include_excluded=True)` reads.
+`min_completed=chains` waits for every chain and selects none by its time, as
+the native `run!` does by default. It also asks more of a fit: a single chain
+that is left out for its divergences, its step size or its score then makes the
+fit `quorum_failed`, and `admitted_draws` raises. The outcomes and the draws are
+then in the batch's manifest and trace.
 
 Three details differ from WarmupHMC:
 
@@ -1737,16 +1739,77 @@ admitted chains' final draws it reports `max_rhat` (rank-normalized split
 R-hat), `min_bulk_ess`, `min_tail_ess`, their locations in `worst`, and
 `divergences` and `divergent_percent`. All exported coordinates and the log
 density enter the extrema. Both bundle constructors accept `rhat_threshold`
-(default 1.02). A finite fit reports `disagree` above this threshold and
-`unavailable` for insufficient chains, short or unequal lengths, or undefined
-diagnostics that otherwise would have passed. Infinite R-hat is serialized as
-`"Infinity"`. A nonfinite trace in any recorded epoch takes precedence.
-A diagnostic exception is recorded per fit. Infrastructure failures stop
-the batch and preserve pending attempts. Predictive checks remain with the
-consumer. `rkm_trace.posterior_blocks(store, fit_manifest)` offers an unthinned
-current-epoch admitted-chain view; `include_excluded=True` includes partial
-chains. Completion-based selection can bias inference, and diagnostics of the
-selected draws cannot rule out that bias.
+(default 1.02). Infinite R-hat is serialized as `"Infinity"`.
+
+**What a fit's diagnostics say.** `diagnostics.left_out` has an entry for each
+chain that was not kept: its number (from 0, as in `admitted_chains`), its
+status, its draws since its last restart, and the `divergent_percent` of these.
+The fit's own `divergent_percent` counts the kept chains alone. A chain left out
+as `unfinished` was judged on nothing but its time, so its draws are compared
+with the kept ones in location and in spread, for each coordinate and the log
+density. Both go by the draws' ranks among the kept ones. Where these are normal,
+a shift of 1 in location is one of their standard deviations. The entry's
+`result` is
+
+- `disagrees` if a shift is above 1.5 where the draws have an ESS of at least 25,
+  and the chain has settled as a whole: 80 % of the locations have that ESS, and
+  the correlation of neighbouring draws puts none below 10;
+- `unchecked` if a shift is above 1 otherwise, or if fewer than half of the
+  locations have an ESS of 25;
+- `agrees` otherwise.
+
+`not_judged` counts the coordinates with a smaller ESS, for location and spread.
+`worst` names the largest shift. Its ESS is the smaller one of ArviZ's and of the
+one that the correlation of neighbouring draws gives, and for a spread at most
+that of the log density. A chain with another status has no `result`.
+`diagnostics.status` is then
+
+| Status | What it rests on |
+|---|---|
+| `ok` | R-hat of the kept chains is at most the threshold, and every `unfinished` chain agrees with them. |
+| `disagree` | R-hat is above the threshold, or an `unfinished` chain disagrees with the kept ones. |
+| `unchecked` | R-hat is at most the threshold, and an `unfinished` chain neither clearly agrees nor clearly disagrees, mostly for want of draws. |
+| `unavailable` | R-hat could not be computed: too few chains, short or unequal lengths, or an undefined value. |
+| `nonfinite` | Some recorded draw of any chain, in any epoch, is not finite. This takes precedence. |
+| `error` | The report itself failed. The entry has the exception. |
+
+Julia's GPU sampler (`WarmupHMCGPU`) warns if the status is not `ok`, and names
+the reason. It takes the same `rhat_threshold`; its docstring says when short
+chains need a looser one. BayesianRegressionModels' fit has the whole report as
+`fit.execution.diagnostics`, there with every chain counted from 1.
+
+What the words do not say:
+
+- **`ok` does not say that the posterior has one mode.** No chain may have found
+  the other one. A chain that was left out for its step size, its score or its
+  divergences is listed and not compared, wherever it lies. A chain that spent
+  only the first tenth of its draws in the other mode still agrees, and so does
+  one whose shift is less than 1.
+- **`disagree` can be wrong for a left-out chain.** One that has not arrived yet
+  and lies far off looks like one in another mode. A few dozen draws can also
+  hide that the chain is slow. The worst case found: 1,000 coordinates, 150 of
+  them around 50 slow means that are no coordinates themselves, and 100 draws.
+  There 5 of 100 simulated chains read `disagrees` although they sampled the kept
+  chains' distribution.
+- **`unchecked` can hide another mode.** Of simulated chains with one of 20
+  coordinates in another mode, 275 of 276 read `disagrees` with 100 draws at an
+  autocorrelation of 0.3. At 0.9 it was 33 of 78 with 600 draws and 93 of 94 with
+  900. The others read `unchecked`, and so does a chain that is five times too
+  narrow in a coordinate.
+
+How often a healthy fit reads `unchecked` depends on the left-out chain's draws,
+on their autocorrelation and on the number of coordinates. In 1,000 simulated
+fits whose chains all sampled one posterior, under the default warm-up's rules,
+it was fewer than 1 % with 10 or 20 coordinates and 5 % (3 of 60) with 100. Each
+of these left-out chains had fewer than 60 draws. No fit read `disagree` for its
+left-out chain alone. With 1,000 coordinates, 60 draws were enough at an
+autocorrelation of 0.3 and not at 0.5, where every chain read `unchecked`.
+
+Infrastructure failures stop the batch and preserve pending attempts. Predictive
+checks remain with the consumer. `rkm_trace.posterior_blocks(store,
+fit_manifest)` offers an unthinned current-epoch admitted-chain view;
+`include_excluded=True` includes partial chains. Completion-based selection can
+bias inference, and diagnostics of the selected draws cannot rule out that bias.
 
 Group manifests separate compilation, initialization, device execution, transfer,
 checkpoint and diagnostic times and record compiled allocation estimates.
@@ -1867,6 +1930,7 @@ julia --startup-file=no --project=test test/brm_centering.jl
 python3 -B test/brm_centering.py
 julia --startup-file=no --project=test test/brm_export.jl
 julia --startup-file=no --project=test test/fit_diagnostics.jl
+python3 -B test/left_out_chain.py
 julia --startup-file=no --project=test test/panel_export.jl
 julia --startup-file=no --project=test test/orchestration_export.jl
 python3 -B test/fit_acceptance.py /new/artifacts --kind fixed_dense --dtype Float64 --extended
@@ -1890,15 +1954,18 @@ python3 -B test/warmuphmc_lanes.py /new/precision-bundles
 julia --startup-file=no --project=test test/warmuphmc_pathfinder.jl
 ```
 
-The import regression checks run on CPU with a Python environment with JAX and BlackJAX:
+The import regression checks and the check of the warning that Julia's GPU sampler
+gives run on CPU with a Python environment with JAX and the packages of
+`python/requirements-fits.txt`:
 
 ```sh
 JULIA_CONDAPKG_BACKEND=Null JULIA_PYTHONCALL_EXE="$(python3 -B -c 'import sys; print(sys.executable)')" julia --startup-file=no --project=test test/python_imports.jl
+JULIA_CONDAPKG_BACKEND=Null JULIA_PYTHONCALL_EXE="$(python3 -B -c 'import sys; print(sys.executable)')" julia --startup-file=no --project=test test/gpu_diagnostics.jl
 python3 -B test/python_imports.py "$(julia --startup-file=no --project=test -e 'using Treebars; print(joinpath(pkgdir(Treebars), "python"))')"
 ```
 
-`RKM_PYTHON_TESTS=1` includes the PythonCall check in `runtests.jl` when that
-interpreter is configured. The tests compare fresh source trees before and
+`RKM_PYTHON_TESTS=1` includes the PythonCall checks in `runtests.jl` when that
+interpreter is configured. The import tests compare fresh source trees before and
 after imports and include a control that demonstrates bytecode writes. It also
 includes the SVI row of `test/sampler_forms.jl`, which BRM builds.
 

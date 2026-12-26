@@ -180,9 +180,13 @@ between two chains:
 
 In fits from Python:
 
-- **A fit that an earlier version began is not resumed,** as in 0.1.96: five
+- **A fit that an earlier version began is not resumed,** as in 0.1.96: six
   of the files whose digests a fit's restart identity holds change, and one is
   new; for a fit by replica exchange `python/rkm_replica.py` changes too.
+- **A fit's `diagnostics.status` can read `disagree` or `unchecked` where it
+  read `ok`,** when a chain was left out unfinished. Code that takes a fit only
+  where the status is `ok` runs as before and refuses more fits, some of them
+  right ones. `diagnostics.left_out` says which chain it was and why.
 - **`WarmupHMCBundle(directory)` refuses a `kind=:warmuphmc` export of an
   earlier version,** which has no start from Pathfinder. Export the model
   again, or choose `init="start"`. A chain that starts from Pathfinder starts
@@ -4555,8 +4559,9 @@ tests, its examples and its pages had before it.
   of `shared_leaves` in `python/rkm_lanes.py` said that what the rule saves
   in a round was not measured yet.
 - **Breaking: a fit that an earlier version began is not resumed.**
-  `python/rkm_bundle.py`, `python/rkm_lanes.py` and `python/rkm_warmuphmc.py`
-  change in this version, the second also by this docstring.
+  `python/rkm_bundle.py`, `python/rkm_diagnostics.py`, `python/rkm_lanes.py`,
+  `python/rkm_trace.py` and `python/rkm_warmuphmc.py` change in this version,
+  the third also by this docstring.
   `python/rkm_fits.py` changes by its list of these files, in which
   `python/rkm_stream.py` is new. A fit's restart identity holds a digest of
   each of them (`_environment()` in
@@ -4564,8 +4569,9 @@ tests, its examples and its pages had before it.
   earlier version began is refused with "restart identity mismatch (sources,
   data, starts, settings, environment or batching)", as 0.1.96 refuses an
   output of 0.1.95. Finish a running fit before the pin moves, or start it
-  anew. A replica batch holds `python/rkm_replica.py` as well, and it changes
-  too.
+  anew. A finished output is refused in the same words; `fit_ledger` and
+  `admitted_draws` still read it. A replica batch holds
+  `python/rkm_replica.py` as well, and it changes too.
 
 ### ReactiveKernels 0.2.371
 
@@ -5921,6 +5927,49 @@ tests, its examples and its pages had before it.
   BayesianRegressionModels' own iteration are as they were.
 - `src/svi_iteration.jl`, the text of the iteration that the package does
   not load yet, takes the same condition.
+
+### A fit's diagnostics judge the chain that the quorum left out
+
+- **Breaking: a fit's `diagnostics.status` can read `disagree` or `unchecked`
+  where it read `ok`.** A fit with `min_completed` below its number of chains
+  (3 of 4 by default) ends while a chain still runs. If that chain was in
+  another mode, the kept chains agreed and the status read `ok`. Now the draws
+  of an `unfinished` chain are compared with the kept ones. The status reads
+  `disagree` if they clearly differ and `unchecked` if they neither clearly
+  agree nor clearly disagree, mostly for want of draws. A fit without R-hat,
+  which read `unavailable`, can read `disagree` in the same way. A fit that
+  keeps every chain reads as before.
+  - **Code that takes a fit only where the status is `ok`** runs as before and
+    refuses more fits. Where the `max_rhat` of such a fit is at most its
+    `rhat_threshold`, a chain that was left out is the reason, and
+    `diagnostics.left_out` names it. With `disagree` that chain found another
+    mode, or it has not arrived yet, and the kept draws do not say which. Fit
+    again with `min_completed=chains`: that waits for every chain, so R-hat
+    judges them all, and a single chain that fails then fails the fit. With
+    `unchecked` the chain could not be judged. Up to 0.1.96 the status said
+    nothing of it, so either take the fit as before or fit again in the same
+    way. A right fit can read `unchecked`: 3 of 60 simulated ones with 100
+    coordinates did.
+  - **Code that refuses a fit only where the status is `disagree`** refuses
+    those that now read so, and takes one that reads `unchecked` as before.
+  - New: `diagnostics.left_out` lists every chain that was not kept, with its
+    status, its draws, its own `divergent_percent` and the result of the
+    comparison. The fit's `divergent_percent` counts the kept chains alone, as
+    before.
+  - The README says what each status rests on and what it does not say. A
+    chain that spent only the first tenth of its draws in another mode still
+    counts as agreeing.
+- **New: `WarmupHMCGPU` warns when a fit's diagnostics do not read `ok`.**
+  Until now the GPU sampler called from Julia returned the draws and said
+  nothing of the diagnostics. The warning names the reason: the kept chains
+  disagree, the chain that was left out disagrees with them or could not be
+  judged, or there is no R-hat. The whole report is in
+  `fit.execution.diagnostics`, with chains counted from 1. The new keyword
+  `rhat_threshold` sets the R-hat above which the kept chains disagree. Its
+  default is the runner's, 1.02, and short chains can need a looser one.
+- If PythonCall's Python lacks a package that a fit runs with, the GPU sampler
+  says so before it writes the export, and names the command that installs the
+  packages of `python/requirements-fits.txt`.
 
 ## 0.1.96
 

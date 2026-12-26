@@ -16,7 +16,8 @@
 #   through their Gaussian given the scale. Under the reference every mean of
 #   w_i is 0, every mean of w_i^2 is 1 and every mean of w_i w_j is 0. All of
 #   them are compared: 5 for two coordinates, 14 for four. The second case
-#   adds two tail shares of the log of its group scale.
+#   adds two tail shares of the log of its group scale, and the third
+#   compares the same 16 quantities as the second.
 # - Why not a linear map in the second case: whitened by its mean and
 #   covariance alone, that posterior's coordinates have long tails (one of
 #   them reaches 16 in 200,000 independent draws of the reference), a mean of
@@ -32,12 +33,26 @@
 #   errors with probability 5.7e-7 where the mean of the draws is normal, and
 #   up to 1.5e-6 for a square at an ESS of 1000 (a scaled chi-square, by the
 #   Wilson-Hilferty approximation; 6.7e-7 at 8000). The 21 comparisons of the
-#   two cases together: about 1.5e-5, one in 70,000. That is the chance of the
-#   21 deviations alone, with every ESS taken as known. An estimated ESS has
-#   an error of its own, some 4 % to 9 % at 16,000 draws by a rough estimate,
-#   which moves the 5 by half of that and raises the chance by a tenth to a
-#   half. Both fits must also end with every chain admitted, and no number
-#   says how often a correct warm-up does. The seeds are fixed, so a run
+#   first two cases together: about 1.5e-5, one in 70,000. The third case
+#   keeps the chains that finish first. Leaving out, every time, the chain
+#   with the largest mean moves a kept mean most: by 0.6 of its standard
+#   error, and outside 5 standard errors with probability 1.1e-6. No rule
+#   gives a comparison more than 2.3e-6, which is the rule that leaves out
+#   the chain at whichever end is further: 3.7e-5 for the case's 16
+#   comparisons, and about 5.2e-5 for all 37, one in 19,000. The quorum
+#   leaves a chain out by its time and not by its values, so nothing says
+#   which rule it is nearer to; that number holds whatever it does. It is
+#   the chance of the 37 deviations alone, with every ESS taken as known. An
+#   estimated ESS has an error of its own, some 4 % to 9 % at 16,000 draws
+#   by a rough estimate, which moves the 5 by half of that and raises the
+#   chance by a tenth to a half. None of these numbers was counted on a
+#   chain's start: they are of draws from the reference, so another start
+#   leaves them as they are. Each fit must also end: the first two with
+#   every chain admitted, the third with a start from Pathfinder for every
+#   chain and with three of its four chains admitted. And each fit's
+#   diagnostics must read `ok`, or `unchecked` for a chain that was left
+#   out. No number says how often a correct fit does all of that. The seeds
+#   are fixed, so a run
 #   repeats on one machine, and there the chance is for each change that
 #   moves the random stream. No run has shown that two machines give one fit
 #   the same draws; where they do not, the chance is for each run.
@@ -50,12 +65,22 @@
 #   sides differ, because the fault changes the spread of the estimate too: at
 #   an ESS of 2000 a variance 20 % too small is caught 95 times in 100 and one
 #   20 % too large 86 times.
-# - What passes all the same, beside a fault below those numbers: the first
-#   case's posterior has no correlation, so the entries of the dense metric
-#   off its diagonal get no work. Nothing holds yet that the cells of the
-#   second case adapted: each chain's controls after the warm-up and its
-#   count of centring updates are printed, and the assertion comes with the
-#   first run's numbers.
+# - The first case's posterior has a correlation of -0.78 between its two
+#   coefficients, so the entries of the dense metric off its diagonal have
+#   work, and a fault in how they are used can move the draws. A metric
+#   with other entries than the posterior asks for, used the same way in
+#   the momenta and in the energy, still draws from the posterior, more
+#   slowly: the log shows more rounds, and perhaps a smaller ESS, and the
+#   case fails only below the floor.
+# - That the cells of the second case adapted is held chain by chain: each
+#   chain ends with both controls away from their start, 0. A count from the
+#   model says that a right chain does: under the posterior the candidate 0
+#   is the worst of the eleven for either cell, and a selection over 30
+#   independent draws of the posterior picked it for a cell in none of
+#   666,000 trials. test/brm_export.jl has the numbers and what the count
+#   does not cover. Where the controls end is not held: each chain's
+#   controls after the warm-up and its count of centring updates are
+#   printed.
 # - Chains that are copies of one another would pass most of the time, since
 #   the ESS counts them as separate chains. `hold_draws` holds that no two
 #   chains have the same draws.
@@ -70,12 +95,26 @@
 #   The floor never goes down; where an ESS is below twice the floor (the
 #   printed line says so), the number of draws goes up.
 #
-# The two cases are a model without centring cells as `:fixed_dense` and a
+# The first two cases are a model without centring cells as `:fixed_dense` and a
 # model with cells as `:warmuphmc` with adaptive centring. They cover both
 # kinds and both sorts of model, on exports that test/brm_export.jl makes
 # anyway, and they confound the two: when only the second fails, the first
 # thing to run by hand is the first model as `:warmuphmc`, which tells the
 # warm-up method from the cells.
+#
+# Both are fitted with two settings that are not a bundle's defaults: every
+# chain must finish, and all start at the export's point. A third case fits
+# the second export once more as `WarmupHMCBundle(directory)` does by itself:
+# each chain starts at a draw of Pathfinder, and the fit ends once three of
+# four chains are admitted. It is held to the second case's reference. When
+# only the third fails, the fault is in what those two settings add: the
+# start, which chains are kept, or how the draws of three chains are read
+# back. The selection alone cannot fail it, by the bound above. The 16
+# comparisons read the kept chains alone. A chain that settled somewhere
+# else and was left out shows in the fit's diagnostics, which the script
+# prints and holds for every fit: their status is `ok`, or `unchecked` where
+# a chain that was left out could not be judged. A diagnostics call that
+# throws returns the status `error`, and fails there.
 using LinearAlgebra, Random
 
 const DRAWS_Z = 5.0
@@ -285,17 +324,21 @@ end
 Fit the export in `dir` with test/brm_draws.py and return its record, or
 `nothing` where the fit failed. `rkm_fits` imports `treebars`, which ships in
 Treebars.jl's `python` directory. Prints the seconds of the script's whole
-process: the start of Python, the compilation and the fit.
+process: the start of Python, the compilation and the fit. With `defaults`
+the script makes the bundle of a `warmuphmc` export without a setting, so the
+fit has Pathfinder's start and ends once all chains but one are admitted.
 """
-function exported_draws(python, dir; chains, draws, seed)
+function exported_draws(python, dir; chains, draws, seed, defaults=false)
     output = mktempdir()
     script = joinpath(@__DIR__, "brm_draws.py")
     treebars = joinpath(pkgdir(ReactiveKernelMethods.Treebars), "python")
     path = join(filter(!isempty, [treebars, get(ENV, "PYTHONPATH", "")]), ':')
-    command = addenv(`$python -B $script $dir $output $chains $draws $seed`,
+    settings = defaults ? ["defaults"] : String[]
+    command = addenv(`$python -B $script $dir $output $chains $draws $seed $settings`,
         "JAX_PLATFORMS" => "cpu", "PYTHONPATH" => path)
     seconds = @elapsed passed = success(pipeline(command; stdout, stderr))
-    println("test/brm_draws.py, ", chains, " chains of ", draws, " draws: ", round(seconds; digits=1),
+    println("test/brm_draws.py, ", chains, " chains of ", draws, " draws", defaults ? ", the bundle's defaults" : "",
+            ": ", round(seconds; digits=1),
             " s for its whole process", passed ? "" : ", which failed")
     passed || return nothing
     JSON.parsefile(joinpath(output, "draws.json"))

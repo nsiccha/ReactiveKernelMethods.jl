@@ -92,14 +92,23 @@ def posterior_blocks(store, manifest, *, include_excluded=False):
 
 
 def retained_trace(store, fit_id, fit, *, diagnostics=False):
-    """Read admitted final epochs in chain order, optionally auditing every recorded block."""
+    """Read admitted final epochs in chain order, optionally auditing every recorded block.
+
+    With ``diagnostics`` the trace also has ``left_out``: for each chain that
+    was not admitted its status and how many draws its current epoch holds and
+    how many of them diverged. A chain left out ``unfinished`` was judged on
+    nothing but its time, so these draws come with it, to be compared with the
+    admitted chains' (``rkm_diagnostics.compare``).
+    """
     store.require_raw(fit["traces"])
     outcomes = fit["outcomes"]
     chains = [c for c, o in enumerate(outcomes) if o.get("status") == "admitted"]
+    unfinished = [c for c, o in enumerate(outcomes) if diagnostics and o.get("status") == "unfinished"]
     # Copy the retained slices so the block's discarded epochs, excluded
     # chains and diagnostic arrays can be released before reading the next.
-    pieces = {c: [] for c in chains}
-    dimension = divergences = 0
+    pieces = {c: [] for c in (*chains, *unfinished)}
+    current = [dict(draws=0, divergences=0) for _ in outcomes]
+    dimension = 0
     finite = True
     for reference in fit["traces"]:
         block = store.read_arrays(reference)
@@ -111,26 +120,36 @@ def retained_trace(store, fit_id, fit, *, diagnostics=False):
             if diagnostics:
                 finite &= bool(np.isfinite(block["draws"][c, :, :n]).all() and
                                np.isfinite(block["log_density"][c, :n]).all())
-            if c not in pieces:
+            elif c not in pieces:
                 continue
             if n > 0 and int(block["epoch"][c]) == int(outcomes[c]["restarts"]):
                 if diagnostics:
-                    divergences += int(np.count_nonzero(block["divergent"][c, :n]))
-                pieces[c].append((int(block["start"][c]), block["draws"][c, :, :n].T.copy(),
-                                  block["log_density"][c, :n].copy()))
-    draws, densities, lengths = [], [], []
-    for c in chains:
-        offset = 0
-        for start, positions, log_density in sorted(pieces[c], key=lambda piece: piece[0]):
-            if start != offset:
-                raise ValueError(f"chain {c} of fit {fit_id!r}: trace block at {start}, expected {offset}")
-            draws.append(positions)
-            densities.append(log_density)
-            offset += len(positions)
-        if offset != int(outcomes[c].get("retained_draws", offset)):
-            raise ValueError(f"chain {c} of fit {fit_id!r}: trace length differs from its recorded total")
-        lengths.append(offset)
-    return dict(
-        draws=np.concatenate(draws) if draws else np.zeros((0, dimension)),
-        log_density=np.concatenate(densities) if densities else np.zeros(0),
-        chains=chains, lengths=lengths), finite, divergences
+                    current[c]["draws"] += n
+                    current[c]["divergences"] += int(np.count_nonzero(block["divergent"][c, :n]))
+                if c in pieces:
+                    pieces[c].append((int(block["start"][c]), block["draws"][c, :, :n].T.copy(),
+                                      block["log_density"][c, :n].copy()))
+
+    def joined(selected):
+        draws, densities, lengths = [], [], []
+        for c in selected:
+            offset = 0
+            for start, positions, log_density in sorted(pieces[c], key=lambda piece: piece[0]):
+                if start != offset:
+                    raise ValueError(f"chain {c} of fit {fit_id!r}: trace block at {start}, expected {offset}")
+                draws.append(positions)
+                densities.append(log_density)
+                offset += len(positions)
+            if offset != int(outcomes[c].get("retained_draws", offset)):
+                raise ValueError(f"chain {c} of fit {fit_id!r}: trace length differs from its recorded total")
+            lengths.append(offset)
+        return dict(draws=np.concatenate(draws) if draws else np.zeros((0, dimension)),
+                    log_density=np.concatenate(densities) if densities else np.zeros(0),
+                    chains=list(selected), lengths=lengths)
+
+    trace = joined(chains)
+    if diagnostics:
+        trace["left_out"] = [dict(current[c], chain=c, status=o.get("status"),
+                                  trace=joined([c]) if c in unfinished else None)
+                             for c, o in enumerate(outcomes) if c not in chains]
+    return trace, finite, sum(current[c]["divergences"] for c in chains)
