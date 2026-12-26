@@ -411,6 +411,11 @@ function _member_record(m::_KernelMember)
         made = _made_record(m, n)
         isnothing(made) || !isdefined(record, n) || (record = merge(record, NamedTuple{(n,)}((made,))))
     end
+    # The states that it holds in turn, each with its own.
+    for (n, inner) in m.scope.members
+        isdefined(record, n) && getfield(record, n) isa NamedTuple || continue
+        record = merge(record, NamedTuple{(n,)}((_member_record(inner),)))
+    end
     record
 end
 # The record that the state has made under its name `n` so far, or `nothing`.
@@ -501,9 +506,12 @@ Base.@nospecializeinfer function _reads_member(member::_KernelMember, @nospecial
     record = member.record
     fieldnames(typeof(record)) === fieldnames(typeof(actual)) || return false
     for i in 1:nfields(record)
-        read = getfield(actual, i)
-        read === getfield(record, i) ||
-            read isa NamedTuple && read === _made_record(member, fieldname(typeof(record), i)) || return false
+        read, n = getfield(actual, i), fieldname(typeof(record), i)
+        read === getfield(record, i) && continue
+        read isa NamedTuple || return false
+        read === _made_record(member, n) && continue
+        inner = get(member.scope.members, n, nothing)
+        !isnothing(inner) && _reads_member(inner, read) || return false
     end
     true
 end
@@ -586,8 +594,11 @@ _kernel_slots(s, x::_Built) = _built_quantity(s, x.value)
 Base.@nospecializeinfer _kernel_slots(s, @nospecialize(x)) = x isa Union{Tuple,NamedTuple} ?
     Tuple(Any[_kernel_slots(s, getfield(x,i)) for i in 1:nfields(x)]) : _kernel_slots(x)
 
-# `ctx` is the build, for the words of a refusal.
-Base.@nospecializeinfer function _kernel_copy_fields!(ctx, outputs, inputs, @nospecialize(dest), @nospecialize(src))
+# `ctx` is the build, for the words of a refusal. Between two states, a field can be a named tuple in one and a name
+# without a value in the other, where only one of them has had the update that makes it. Then `apart` takes the pairs of
+# such a field, which the copy leaves out as it does a field that is one value (`_record_lanes`).
+Base.@nospecializeinfer function _kernel_copy_fields!(ctx, outputs, inputs, @nospecialize(dest), @nospecialize(src),
+        apart::Union{Nothing,Vector{Pair{Symbol,Symbol}}}=nothing)
     if dest isa _KernelWhole && src isa _KernelWhole
         # Each of the two was given its holder whole in this field (`_KernelWhole`). That is no value of the run, so a
         # copy of the values leaves each with the holder it has.
@@ -603,18 +614,27 @@ Base.@nospecializeinfer function _kernel_copy_fields!(ctx, outputs, inputs, @nos
         length(fields) == min(nfields(dest), nfields(src)) ||
             throw(ArgumentError("incompatible reactive fields $(keys(dest)) and $(keys(src))"))
         for k in fields
-            _kernel_copy_fields!(ctx,outputs,inputs,getfield(dest,k),getfield(src,k))
+            _kernel_copy_fields!(ctx,outputs,inputs,getfield(dest,k),getfield(src,k),apart)
         end
     elseif dest isa Union{Tuple,NamedTuple} && src isa Union{Tuple,NamedTuple} && nfields(dest) == nfields(src)
         for i in 1:nfields(dest)
-            _kernel_copy_fields!(ctx,outputs,inputs,getfield(dest,i),getfield(src,i))
+            _kernel_copy_fields!(ctx,outputs,inputs,getfield(dest,i),getfield(src,i),apart)
         end
     elseif dest isa Symbol && src isa Symbol
         push!(outputs,dest)
         push!(inputs,src)
+    elseif !isnothing(apart) && _one_unmade(ctx, dest, src)
+        for d in _record_slots(dest), n in _record_slots(src)
+            push!(apart, d => n)
+        end
     else
         throw(ArgumentError("incompatible reactive copy fields: $(_side_said(ctx, dest)) and $(_side_said(ctx, src))"))
     end
+end
+# Whether one of the two is a name without a value so far and the other a named tuple of quantities.
+Base.@nospecializeinfer function _one_unmade(ctx, @nospecialize(a), @nospecialize(b))
+    name, record = a isa Symbol ? (a, b) : (b, a)
+    name isa Symbol && name !== :self && !_declared(ctx, name) && record isa NamedTuple && !isempty(_record_slots(record))
 end
 # One side of a copy, by what the text has for it, and a value of several fields by these.
 Base.@nospecializeinfer function _side_said(ctx, @nospecialize(x))

@@ -69,6 +69,8 @@ In the text of a kernel or of a state:
   is refused where that one is.
 - **A copy between two named tuples of values takes the same fields,** and
   `to = from` between a state and a value with other fields is refused.
+- **A copy between two held states leaves out a named tuple that only one of
+  them has made,** and a method that reads the field after it is refused.
 - **A named tuple that an update writes with `(; ...)` takes no equation
   with it.**
 - **A name that holds a named tuple takes one with other fields only where
@@ -3158,6 +3160,35 @@ own, as in `made = stream_at(n)`.
   does not know what `made` holds. Say that it is one with `hints`, as in
   `hints=(; made=random_stream(0))`".
 - What stays as it was: a draw from a number is refused in the words of 0.1.96.
+
+### A named tuple that only an update of a held state makes
+
+Where the text of a state has `a = seeds(x)` and `b = seeds(x)`, and
+`seed!(x) = begin pair = (; low=x, high=2 * x) end` is an update of `seeds`,
+`a.pair` is a name without a value until `seed!(a, x)` stands in the text.
+
+- **Breaking: a method that reads `b.pair` after `copy!(b, a)` is refused where
+  only `a` had the named tuple by then.** The same for `b = a`, for `b.pair` as
+  an output, and for a copy in a loop that stands above the first `seed!(a, x)`.
+  The words are "a copy leaves out the field `b_pair`, which is read or returned
+  after it", as for a field that holds one value.
+  - By reading its source, 0.1.96 built these where `hints` gave the fields of
+    `a_pair` and `b_pair`, and left the field out without a word. Without
+    `hints` it stopped with "cannot infer sampler layout for b_pair".
+  - What to change: give both states the named tuple above the first copy, as
+    with `seed!(b, x)`. The copy then takes it.
+  - A method that does not read the field after the copy, or gives it another
+    value first, is built as before.
+- **Breaking: such a copy is refused where the two named tuples have other
+  fields, or one of the two is a number.** 0.1.96 left the field out where
+  nothing read it. The words are "incompatible reactive fields" and
+  "incompatible reactive copy fields". Copy the other fields one by one.
+- **New: a holder reads the named tuple one state further in too.** With
+  `m = holder(x)`, where that state holds `inner = seeds(x)`, `m.inner.pair.high`
+  can be read and written after the update, `copy!` and `snap = m` take it, and
+  an update that is told `m` reads it. 0.1.96 needed `hints` for `m_inner_pair`.
+- The package copies phase points and named tuples inside the text of one state,
+  and no held state onto another.
 
 ### A write to a field of a Cholesky factor is one to the factor that the update was given
 

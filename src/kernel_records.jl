@@ -331,9 +331,10 @@ function _record_lanes(ctx, outputs, inputs)
     lanes, forced
 end
 
-function _copy_lanes(ctx, outputs, inputs, forced=Symbol[])
+# `apart` are the pairs that were left out where the fields were paired (`_kernel_copy_fields!`).
+function _copy_lanes(ctx, outputs, inputs, forced=Symbol[], apart=Pair{Symbol,Symbol}[])
     lanes, differing = _record_lanes(ctx, outputs, inputs)
-    marks = _left_out!(ctx, outputs, inputs)
+    marks = _left_out!(ctx, outputs, inputs, apart)
     isempty(lanes) && return Sequence(marks...)
     Sequence(Materialize.(unique!([forced; differing]))...,
         CopyFields(Tuple(first.(lanes)), Tuple(last.(lanes))), marks...)
@@ -348,11 +349,12 @@ Base.@nospecializeinfer function _kernel_copy_record(s, @nospecialize(dest), @no
     _check_copied_fields(s, dest, src, said)
     # No field of a state that another state holds which the build knows takes a value of the run.
     _kernel_copy_asked(s, dest, src)
-    outputs, inputs = Symbol[], Symbol[]
-    _kernel_copy_fields!(s.source, outputs, inputs, to, from)
+    outputs, inputs, apart = Symbol[], Symbol[], Pair{Symbol,Symbol}[]
+    states = _holds_state(s, dest) || _holds_state(s, src)
+    _kernel_copy_fields!(s.source, outputs, inputs, to, from, states ? apart : nothing)
     # A field of `src` whose value the build knows gives that value (`_kernel_copy_known!`).
     _kernel_copy_known!(s, outputs, inputs, 1)
-    _kernel_returned(s.source, asked, _copy_lanes(s.source, outputs, inputs))
+    _kernel_returned(s.source, asked, _copy_lanes(s.source, outputs, inputs, Symbol[], apart))
 end
 
 # `x` as it is copied from or to `other`. A named tuple that a quantity holds as one value stands for its fields where
@@ -1214,7 +1216,7 @@ Base.@nospecializeinfer function _kernel_store!(s, @nospecialize(targets::Tuple)
         left::String="", right::String="", line::String="")
     nfields(targets) == nfields(values) ||
         throw(ArgumentError("cannot assign $(nfields(values)) values to $(nfields(targets)) names"))
-    outputs, inputs, forced = Symbol[], Symbol[], Symbol[]
+    outputs, inputs, forced, apart = Symbol[], Symbol[], Symbol[], Pair{Symbol,Symbol}[]
     plain = Pair{Symbol,Symbol}[]
     records, asked = false, length(s.source.build.returned)
     # The two sides of the text are those of a name where the line has one name.
@@ -1327,7 +1329,8 @@ Base.@nospecializeinfer function _kernel_store!(s, @nospecialize(targets::Tuple)
             fresh || _holds_state(s, dest) || isempty(said) && _holds_state(s, value) ||
                 _check_inside(s, target, to, from, !isempty(said) ? said : one ? left : "",
                     isempty(said) && one ? right : "", line)
-            _kernel_copy_fields!(s.source, outputs, inputs, to, from)
+            _kernel_copy_fields!(s.source, outputs, inputs, to, from,
+                _holds_state(s, dest) || _holds_state(s, value) ? apart : nothing)
             # A field of the record whose value the build knows gives that value, as in `copy!`.
             _kernel_copy_known!(s, outputs, inputs, paired + 1)
         elseif dest isa Symbol && value isa Symbol && value !== :self
@@ -1352,7 +1355,7 @@ Base.@nospecializeinfer function _kernel_store!(s, @nospecialize(targets::Tuple)
     end
     # The fields of a named tuple have their shapes where it was made. A plain name beside one has no other line.
     foreach(((to, from),) -> _layout_rule!(_BesideLayout(), s.source, (to,), (from,)), plain)
-    _kernel_returned(s.source, asked, _copy_lanes(s.source, outputs, inputs, forced))
+    _kernel_returned(s.source, asked, _copy_lanes(s.source, outputs, inputs, forced, apart))
 end
 
 # `(; a, b=x, r...)`: the fields are copied, as the values of a named tuple are. `said` is the left side of the line,
@@ -1960,9 +1963,10 @@ struct _LeftOut <: MethodInstruction
     last::Int
 end
 _each_write(f, ::_LeftOut) = nothing
-# The marks for the pairs of a copy that `_record_lanes` leaves out: one mark, or none.
-function _left_out!(ctx, outputs, inputs)
+# The marks for the pairs of a copy that `_record_lanes` leaves out, and for those of `apart`: one mark, or none.
+function _left_out!(ctx, outputs, inputs, apart)
     facts, before = ctx.build, length(ctx.build.left_out)
+    append!(facts.left_out, apart)
     for (d, n) in zip(outputs, inputs)
         d === n || (_declared(ctx, n) && _declared(ctx, d)) || push!(facts.left_out, d => n)
     end
@@ -1997,14 +2001,15 @@ struct _GapWalk{C}
     others::Dict{Symbol,String}              # a value that is no named tuple => the refusal of a read of it (`_no_parts`)
     fields::Set{Symbol}                      # the quantities that are a field of one of `others`, and no other property
     results::Dict{Symbol,Vector{Symbol}}     # a named tuple of a kernel's results => these (`_kernel_results`)
+    parts::Dict{Symbol,Vector{Symbol}}       # a name that a copy left out => it, and the quantities of its fields (`_left_parts`)
 end
 function _GapWalk(ctx, whole=Dict{Symbol,Symbol}(), others=Dict{Symbol,String}(), fields=Set{Symbol}(),
-        results=Dict{Symbol,Vector{Symbol}}())
+        results=Dict{Symbol,Vector{Symbol}}(), parts=Dict{Symbol,Vector{Symbol}}())
     readers = Dict{Symbol,Vector{Symbol}}()
     for q in ctx.quantities
         isnothing(q.kernel) || foreach(n -> push!(get!(Vector{Symbol}, readers, n), q.name), q.dependencies)
     end
-    _GapWalk(ctx, readers, whole, others, fields, results)
+    _GapWalk(ctx, readers, whole, others, fields, results, parts)
 end
 _has_equation(w::_GapWalk, n::Symbol) = _declared(w.ctx, n) && !isnothing(_quantity(w.ctx, n).kernel)
 # The field left as it was that a read of `n` comes to, by itself or through equations, or `nothing`.
@@ -2035,7 +2040,7 @@ function _gap_said(w::_GapWalk, at::_Gaps, d::Symbol)
             "kernel's arguments and not from $whole, so it would not be that of the whole value. Give the whole value a " *
             "name of its own"
     end
-    to, from = _said_name(w.ctx, d), _said_name(w.ctx, at.open[d])
+    to, from = (_said_name(w.ctx, _whole_of(w.whole, n)) for n in (d, at.open[d]))
     "a copy leaves out the field $to, which is read or returned after it. A copy takes the fields that have a value " *
         "in both states where it stands in the text, and there $from or $to has none. $(uppercasefirst(from)) can have " *
         "one when the copy runs, as in the next round of a loop, and $to would keep what it was. Give both fields a " *
@@ -2060,6 +2065,10 @@ function _gives!(w::_GapWalk, at::_Gaps, names; whole=true)
         delete!(at.held, n)
         append!(pending, get(w.readers, n, ()))
     end
+    # A named tuple of which each field has a value again has one too.
+    for (d, parts) in w.parts
+        haskey(at.open, d) && length(parts) > 1 && !any(p -> p !== d && haskey(at.open, p), parts) && delete!(at.open, d)
+    end
     foreach(n -> _has_equation(w, n) && push!(at.held, n), names)
     if whole
         for x in names, result in get(w.results, x, ())
@@ -2081,10 +2090,16 @@ function _gives!(w::_GapWalk, at::_Gaps, names; whole=true)
     at
 end
 
+# A field that holds a named tuple is given by its own fields, and read by them.
 function _gaps_after!(w, at, x::_LeftOut)
     for (d, n) in @view w.ctx.build.left_out[x.first:x.last]
-        _declared(w.ctx, d) || continue      # nothing reads it
-        n in at.given ? (at.open[d] = n) : haskey(at.open, n) && (at.open[d] = at.open[n])
+        source = w.parts[n]
+        given = findfirst(in(at.given), source)
+        left = isnothing(given) ? findfirst(p -> haskey(at.open, p), source) : nothing
+        isnothing(given) && isnothing(left) && continue
+        from = isnothing(given) ? at.open[source[left]] : source[given]
+        # Nothing reads a name without a quantity.
+        foreach(p -> _declared(w.ctx, p) && (at.open[p] = from), w.parts[d])
     end
     at
 end
@@ -2142,6 +2157,34 @@ function _gaps_after!(w, at, x::While)
     end
 end
 
+# What the pairs that a copy left out stand for at the end of the build. `whole` is the quantity of a field => the name of
+# the named tuple that it is a field of: a quantity that holds it (`_wholes`), or a name of a held state that an update
+# came to give one (`_made_record`). `parts` has each name of a pair, with the quantities of its fields.
+function _left_parts(ctx, pairs)
+    whole, parts = _wholes(ctx), Dict{Symbol,Vector{Symbol}}()
+    for (_, member) in ctx.build.held_states, field in _julia_names(fieldnames(typeof(member.record)))
+        name, made = getfield(member.record, field), _made_record(member, field)
+        name isa Symbol && !isnothing(made) || continue
+        foreach(slot -> slot === name || haskey(whole, slot) || (whole[slot] = name), _record_slots(made))
+    end
+    asked = Set{Symbol}()
+    foreach(((d, n),) -> push!(asked, _whole_of(whole, d), _whole_of(whole, n), d, n), pairs)
+    foreach(n -> parts[n] = [n], asked)
+    for slot in keys(whole)
+        n = slot
+        while haskey(whole, n)
+            n = whole[n]
+            n in asked && push!(parts[n], slot)
+        end
+    end
+    whole, parts
+end
+function _whole_of(whole::Dict{Symbol,Symbol}, n::Symbol)
+    while haskey(whole, n)
+        n = whole[n]
+    end
+    n
+end
 # The bodies without the marks. Each was walked, if one of them gives a value to a name that a copy left out. A field
 # that is only returned is refused where the caller asks for it (`_output_slot`).
 function _check_left_out!(ctx, bodies, outputs::Dict{Symbol,Any})
@@ -2152,8 +2195,10 @@ function _check_left_out!(ctx, bodies, outputs::Dict{Symbol,Any})
         _each_write(n -> push!(given, n), body)
         _each_copy((d, _) -> push!(given, d), body)
     end
-    if any(((d, n),) -> n in given && _declared(ctx, d), pairs)
-        _walk_gaps!(_GapWalk(ctx), bodies, outputs)
+    whole, parts = _left_parts(ctx, pairs)
+    if any(((d, n),) -> any(in(given), parts[n]) && any(p -> _declared(ctx, p), parts[d]), pairs)
+        _walk_gaps!(_GapWalk(ctx, whole, Dict{Symbol,String}(), Set{Symbol}(), Dict{Symbol,Vector{Symbol}}(), parts),
+            bodies, outputs)
     end
     MethodInstruction[_without_marks(_LeftOut, body) for body in bodies]
 end
