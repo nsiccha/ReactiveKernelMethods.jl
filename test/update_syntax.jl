@@ -596,6 +596,16 @@ end
         y = mul!(parts[place.at], A, randn(rng, length(y)))
     end
 end
+# `copy(x)` is one entry of a list that the line writes out, and a quantity of its own, since `total_of` is a function of
+# `bindings`. It is computed once, and `scaled` twice.
+@kernel scales_an_entry(x, w, t) = begin
+    scaled = lmul!(total_of(w), (copy(x), w)[1])
+    go!() = begin
+        t = sum(scaled)
+        w = 2 .* w
+        t += sum(scaled)
+    end
+end
 @kernel equations_of_its_own(x, t) = begin
     ordered = sort!(copy(x))
     turned = turn!(copy(same(x)))
@@ -6151,6 +6161,8 @@ end
         refusal("`go!`", "t = (sum(sort!(float(x))), 1.0)[2]", "float(x)", ["x"])
     # The part to copy is named, also beside another one that Julia can hand on.
     @test in_update(:(y = lmul!(maximum(x), float(x)))) == refusal("`go!`", "y = lmul!(maximum(x), float(x))", "float(x)", ["x"])
+    @test in_update(:(y = sort!(ifelse(flag, sort!(ifelse(flag, x, w)), w)))) == refusal("`go!`",
+        "y = sort!(ifelse(flag, sort!(ifelse(flag, x, w)), w))", "ifelse(flag, x, w)", ["x", "w"])
     # A field is one also where Base has a function of its name.
     @test said_of(:(@kernel writes(position, y) = begin
         go!() = begin
@@ -6164,6 +6176,7 @@ end
     @testset "taken: $line" for line in (:(y = mul!(copy(y), A, ifelse(flag, x, w))), :(y = sort!(copy(ifelse(flag, x, w)))),
             :(y = mul!(copy(oftype(w, x)), A, randn(rng, length(x)))), :(y = sort!((copy(x), w)[1])),
             :(y = sort!(ifelse(flag, copy(x), copy(w)))), :(y = lmul!(maximum(x), copy(y))), :(y = sort!([x; w])),
+            :(t = sum(sort!, (copy(x), copy(w)))), :(y = sort!.((copy(x), copy(w)))[1]), :(y = append!((x .+ 1, w)[1], w)),
             :(for v in eachcol(A); y = mul!(x[v], A, randn(rng, length(x))); end))
         @test in_update(line) == "taken"
     end
@@ -6187,6 +6200,11 @@ end
             "computed once and shared, so what reads `parts.low` could find it as it was before the write or after it. Write " *
             "into a copy, `copy(parts[place.at])`, and assign `parts.low` its new value where it has to change."
     end
+    # The write goes into a copy of the entry, so the second value is not computed from the first.
+    s = compile_state_transition(S.scales_an_entry, :go!, (; x=copy(x), w=[1.0, 2.0, 0.5], t=0.0); outputs=(:t, :x),
+        bindings=(; total_of=sum), hints=(; total_of=0.0))
+    @test isapprox_values(values(run!(s)), (3 * 3.5 * sum(x), x))
+    @test isapprox_values(values(transition!(prepare_julia(s))), (3 * 3.5 * sum(x), x))
     @test_throws "cannot infer sampler layout for" compile_state_transition(S.picks_a_part, :part_before_a_draw!,
         (; y=zeros(3), parts=[x, 2 .* x], place=(; at=2), A, rng=random_stream(7)); outputs=(:y,))
     # A refusal shows the line without the call that makes the copy.

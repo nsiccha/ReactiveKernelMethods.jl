@@ -225,11 +225,20 @@ function _viewed_place(x)
     place = find(a -> !Meta.isexpr(a, (:parameters, :kw)), x.args[2:end])
     isnothing(place) ? nothing : place + 1
 end
-# `a` with `change` made of what it is a view of: `vec(change(x))` for `vec(x)`, and `change(x)` for `x`.
+# `a` with `change` made of what it is a view of: `vec(change(x))` for `vec(x)`, and `change(x)` for `x`. In a list that the
+# text writes out it is made of each entry, also where the text takes one of them: `(change(x), change(y))[1]` for `(x, y)[1]`.
 function _change_viewed(change, a)
     place = _viewed_place(a)
-    isnothing(place) && return change(a)
-    Expr(a.head, Any[i == place ? _change_viewed(change, part) : part for (i, part) in enumerate(a.args)]...)
+    isnothing(place) ||
+        return Expr(a.head, Any[i == place ? _change_viewed(change, part) : part for (i, part) in enumerate(a.args)]...)
+    list = _kr_root(a)
+    Meta.isexpr(list, (:tuple, :vect)) || return change(a)
+    list === a ? _change_entries(change, a) : Expr(a.head, _change_viewed(change, first(a.args)), a.args[2:end]...)
+end
+function _change_entries(change, list)
+    entry(x) = Meta.isexpr(x, :parameters) ? _change_entries(change, x) :
+        Meta.isexpr(x, (:kw, :(=)), 2) ? Expr(x.head, first(x.args), _change_viewed(change, last(x.args))) : _change_viewed(change, x)
+    Expr(list.head, Any[entry(x) for x in list.args]...)
 end
 _own_argument(a, made) = _change_viewed(x -> _kr_root(x) in made ? Expr(:call, _OWN_VALUE, x) : x, a)
 # The argument as it was before, for a function of `bindings`, which is called and not written into an equation.
@@ -523,8 +532,13 @@ function _check_write(updates, caller, update, known, x, said, line)
         n in known || !(n in _KERNEL_CONSTANTS || (isdefined(caller, n) && getglobal(caller, n) isa Union{Function,Type,Module}))
     end
     written(e) = _written_names(e, caller, quantities)
-    # The names that `e` writes into only through such a call.
-    behind(e) = (e = _without_updates(updates, e); setdiff(written(_spelled_out(e, caller)), written(e)))
+    # The names that `e` writes into only through such a call: what is still written where the value of each such call is
+    # copied is ReactiveKernels' to refuse. Its check sees through some of these calls itself, and more of them from 0.2.363
+    # on, so what it sees in the plain text does not tell the two apart.
+    function behind(e)
+        e = _without_updates(updates, e)
+        setdiff(written(_spelled_out(e, caller)), written(_with_copies(e, _handing_on!(Any[], e, caller))))
+    end
     names = behind(x)
     isempty(names) && return
     part, places = something(_part_to_copy(behind, x, caller), (nothing, names))
@@ -565,8 +579,12 @@ function _handing_on!(parts, x, caller)
     spelled == x || isempty(_ValueNames(spelled, Set{Symbol}()).names) || push!(parts, x)
     parts
 end
-_with_copies(x, parts) = any(p -> p === x, parts) ? Expr(:call, GlobalRef(Base, :copy), x) :
-    x isa Expr ? Expr(x.head, Any[_with_copies(a, parts) for a in x.args]...) : x
+# `x` with a copy of each of `parts` in its place, also of one that stands inside another.
+function _with_copies(x, parts)
+    x isa Expr || return x
+    y = Expr(x.head, Any[_with_copies(a, parts) for a in x.args]...)
+    any(p -> p === x, parts) ? Expr(:call, GlobalRef(Base, :copy), y) : y
+end
 # `is` says whether `part` is what the text names, can be or hold it, or can share memory with it, and `copied` which
 # function copies it.
 @noinline function _refuse_write(update, places, said, part, line; is="can be", copied=:copy)
