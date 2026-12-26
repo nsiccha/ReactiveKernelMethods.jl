@@ -112,12 +112,14 @@ further apart than a chain draws: a vector of `n` draws takes `n` counters. A
 method that draws from a Julia generator has a black box for its draws: build it
 with a stream, or so that it takes its numbers as inputs.
 
-**A NUTS method with a stream** takes a key for each chain, `chain_key`, and the
-number of the chain's transition: `transition`, or `first_transition` for a
-segment. The number counts from 1. A number below 1 is an error that the kernel
-throws, and what [`transition!`](@ref) says of such an error holds: on a back end
-that chain gets the number -9, and with ordinary arrays and no `backend` the
-error ends the call for all chains and comes out of `transition!`.
+**A NUTS method with a stream** takes a key for each chain, `chain_key`. One that
+makes transitions also takes the number of the chain's next transition:
+`transition`, or for a segment that of the call's first one, `first_transition`.
+The number counts from 1. A number below 1 is an error that the kernel throws,
+and what [`transition!`](@ref) says of such an error holds: on a back end that
+chain gets the number -9, and with ordinary arrays and no `backend` the error
+ends the call for all chains and comes out of `transition!`. The step-size search
+(`nuts_step_size_search_method`) takes the key alone: it draws under number 0.
 
 ```julia
 using ReactiveKernelMethods
