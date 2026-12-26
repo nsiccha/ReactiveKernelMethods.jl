@@ -3390,6 +3390,72 @@ caller's factor holds.
   - An update that writes no field of `r` can do all of this, as before. No text
     has the form. Julia's parser finds no line outside the tests that writes a
     field of a factor.
+- **Breaking: a write to `F.U`, `F.L` or `F.UL` of a Cholesky factor is
+  refused.** They are no fields: the factor computes them from `factors`. In
+  Julia `F.U .= 2 .* F.U` writes the matrix of `F = cholesky(Symmetric(A))`,
+  since `F.U` is a view of it. The build has a value of its own for `F.U`, so the
+  matrix stayed as it was, and a later read of `F.factors` had the old one
+  without a word. The words are "the method writes `.U` of `F`, which is no
+  field".
+  - 0.1.96 built the text where `hints` gave `F_factors`, and `F_U` for a line
+    that reads it, and it lost the write. Without them it stopped with "cannot
+    infer sampler layout". **Make results of such an update again.**
+  - What to change: write the field, as in `F.factors .= 2 .* F.factors`, and
+    read the field after it, as in `UpperTriangular(F.factors)`. A read of `F.U`
+    after a write to a field is refused as before. `factors` is the whole
+    matrix, and the factor reads one triangle of it, here the upper one: the
+    line above changes the other one too.
+  - Refused as well: an update that writes `F.U` and reads nothing but `F.U`
+    after it, and a write into a part of it, as `F.U.data .= v`.
+  - No text has the form. Julia's parser finds no line outside the tests that
+    writes `.U`, `.L` or `.UL`.
+- **Breaking: the same holds for a value of which only the name is that of an
+  input.** This is a value that a function `f` gives, one of `bindings` or of
+  your own, without an example in `hints`. In an update that is written outside
+  the state that is `r = f(s.A)`, where the caller has an input `r`. What a
+  method without `!` returns, as `gives(A) = f(A)` does, has the name `result`.
+  The example of the input says nothing of the value, so the build asks Julia for
+  the type that `f` returns. A write is built to a field that this type has, and
+  refused:
+  - to a property that is no field, as `r.U` of a Cholesky factor, `r.V` of an
+    SVD or `r.p` of a pivoted Cholesky factor, or into a part of one, as
+    `r.U.data`;
+  - to one of two fields of which one has a type that holds the array type of the
+    other, where the update uses both, as `H` and `factors` of a Hessenberg
+    factor ("whose two fields can share memory"). Any other two fields are taken
+    for separate arrays, as all fields of a named tuple are;
+  - to any property, where the build finds no type for `r` ("the build does not
+    know what `r` is"). It finds none where Julia infers none, and where two lines
+    or the arms of a choice give `r` two types. There are also calls that Julia
+    could answer and the build does not ask about, as those of a function that is
+    written or computed in the call: `r = (x -> f(x))(s.A)` and
+    `r = makers[1](s.A)`.
+  - 0.1.96 built these where the example of the input is a named tuple with such
+    fields, and refused them else. For a factor it lost the write, and so it did
+    where a field is written and the property is read after it. **Make such
+    results again.** For a named tuple of separate arrays its result was right, so
+    the last of the three refuses texts that worked.
+  - What to change: for a factor, write its fields and read them. Call the
+    function by its name, as in `r = f(s.A)`. Where Julia infers no type for that,
+    write `f` so that it does, as with
+    `const Factor = typeof(svd(zeros(2, 2)))` and `f(A) = g(A)::Factor`. For a
+    named tuple an example does as well: give the value a name that no input has,
+    and `hints` an example by that name, as in
+    `hints=(; drawn=(; U=zeros(2, 2), factors=zeros(2, 2)))`, or give an example of
+    what the function returns, `hints=(; f=...)`.
+  - `prepare_julia` holds the whole value against the example, by its source, as
+    in 0.1.96. So the example needs the layout of what the function returns, and
+    one that compiled Julia supports: named tuples, arrays, numbers and Cholesky
+    factors of a dense matrix, but no SVD.
+  - Not refused: three forms that, by the source, lose a write as in 0.1.96. A
+    function can return another type for an input of another type in a later
+    `run!`, since the build asks for the type at the examples. Two fields of a
+    `struct` of your own can be views of one matrix, as an `UpperTriangular` and a
+    `LowerTriangular` of it. And a `getproperty` of your own can compute a name
+    that is a field as well.
+  - No text has the form. Julia's parser finds one kernel outside the tests that
+    writes a field of what a call gave, `y = copy(x)` in `src/metropolis.jl`,
+    where `x` is a state.
 - **New: the build knows the shape of a field of a factor.** `F.factors` needs
   no `hints` any more, and neither does the field of a copy that an update has
   of a factor, which no hint could name.
@@ -3890,8 +3956,10 @@ the write, and `var` is gone without a word. The same for a spread, as in
     input of a state that runs the text. One more compares such a size with a
     count that the run changes, so the run decides it.
 - What stays as it was: a read of single fields after the write, as
-  `made.mu + made.n`, and the example of an input for a number or an array that
-  no equation gives a shape.
+  `made.mu + made.n`, where the write itself is accepted (see "the same holds for
+  a value of which only the name is that of an input" above). The example of an
+  input is also still used for a number or an array that no equation gives a
+  shape.
 - No text has the form. Julia's parser finds two states outside the tests with
   an input of a name that the build gives too, `count` of `shifted_sums` and
   `index` of `stan_windows`, and both are numbers. No free update outside the

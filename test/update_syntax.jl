@@ -7003,6 +7003,353 @@ end
         out += sum(diag(F.factors))
     end
 end
+# `U`, `L` and `UL` are no fields of a factor. Julia computes them from `factors`, and `F.U` is a view of that matrix here.
+@kernel writes_view_free!(s; r=s.F) = begin
+    r.U .= 2 .* r.U
+end
+# An input has the name of the value that the function of `bindings` gives. Its example is that of another value.
+@kernel writes_opaque_view!(s) = begin
+    lent = opaque_factor(s.A)
+    lent.U .= 2 .* lent.U
+    s.out = sum(diag(lent.factors))
+end
+@kernel writes_opaque_factor!(s) = begin
+    lent = opaque_factor(s.A)
+    lent.factors .= 2 .* s.A
+    s.out = sum(diag(lent.factors))
+end
+@kernel reads_opaque_view!(s) = begin
+    lent = opaque_factor(s.A)
+    lent.factors .= 2 .* s.A
+    s.out = sum(diag(lent.U))
+end
+@kernel writes_opaque_v!(s) = begin
+    lent = opaque_factor(s.A)
+    lent.V .= 2 .* s.A
+    s.out = sum(diag(lent.Vt))
+end
+@kernel writes_opaque_vt!(s) = begin
+    lent = opaque_factor(s.A)
+    lent.Vt .= 2 .* s.A
+    s.out = sum(diag(lent.Vt))
+end
+@kernel writes_opaque_svd!(s) = begin
+    lent = opaque_factor(s.A)
+    lent.U .= 2 .* lent.U
+    s.out = sum(diag(lent.Vt))
+end
+# The build sees `n` in an arm that no run takes.
+@kernel writes_opaque_arm!(s) = begin
+    lent = opaque_factor(s.A)
+    if s.out > 0
+        s.out = lent.n
+    else
+        lent.U .= 2 .* lent.U
+        s.out = sum(diag(lent.factors))
+    end
+end
+@kernel writes_opaque_part!(s) = begin
+    lent = opaque_factor(s.A)
+    lent.U.data .= 2 .* s.A
+    s.out = sum(diag(lent.factors))
+end
+# `p` of a pivoted Cholesky factor is its field `piv`.
+@kernel writes_opaque_p!(s) = begin
+    lent = opaque_factor(s.A)
+    lent.p .= 3 .- lent.p
+    s.out = 1.0 * lent.piv[1]
+end
+@kernel writes_opaque_piv!(s) = begin
+    lent = opaque_factor(s.A)
+    lent.piv .= 3 .- lent.piv
+    s.out = 1.0 * lent.p[1]
+end
+# `H` of a Hessenberg factor is a field, and its memory is that of `factors`.
+@kernel writes_opaque_h!(s) = begin
+    lent = opaque_factor(s.A)
+    lent.H .= 2 .* lent.H
+    s.out = sum(diag(lent.factors))
+end
+@kernel writes_opaque_h_alone!(s) = begin
+    lent = opaque_factor(s.A)
+    lent.H .= 2 .* lent.H
+    s.out = sum(diag(lent.H))
+end
+# No factor has a field `n`.
+@kernel writes_opaque_u!(s) = begin
+    lent = opaque_factor(s.A)
+    lent.n = s.out + 5
+    lent.U .= 2 .* s.A
+    s.out = sum(diag(lent.U)) + lent.n
+end
+# The same with names that no input has.
+@kernel writes_drawn_view!(s) = begin
+    drawn = opaque_factor(s.A)
+    drawn.U .= 2 .* drawn.U
+    s.out = sum(diag(drawn.factors))
+end
+@kernel reads_drawn_view!(s) = begin
+    drawn = opaque_factor(s.A)
+    drawn.factors .= 2 .* s.A
+    s.out = sum(diag(drawn.U))
+end
+@kernel holds_a_factor(A) = begin
+    F = cholesky(Symmetric(A))
+    grow!() = begin
+        A = 2 * A
+    end
+end
+@kernel writes_view(A, out, lent) = begin
+    F = cholesky(Symmetric(A))
+    kept = holds_a_factor(A)
+    view_told!(r) = begin
+        r.U .= 2 .* r.U
+    end
+    view_left_out!(; r=F) = begin
+        r.U .= 2 .* r.U
+    end
+    scaled!() = begin
+        F.U .= 2 .* F.U
+        out = sum(diag(F.factors))
+    end
+    given!() = begin
+        F.U .= UpperTriangular(A)
+        out = sum(diag(F.factors))
+    end
+    row!() = begin
+        F.U[1, :] .= A[1, :]
+        out = sum(diag(F.factors))
+    end
+    told!() = begin
+        view_told!(F)
+        out = sum(diag(F.factors))
+    end
+    left_out!() = begin
+        view_left_out!()
+        out = sum(diag(F.factors))
+    end
+    free!() = begin
+        writes_view_free!(__self__)
+        out = sum(diag(F.factors))
+    end
+    in_arm!() = begin
+        if out > 0
+            F.U .= 2 .* F.U
+        end
+        out = sum(diag(F.factors))
+    end
+    after_field!() = begin
+        F.factors .= 2 .* A
+        F.U .= UpperTriangular(A)
+        out = sum(diag(F.factors))
+    end
+    # Nothing reads the matrix after the write.
+    read_alone!() = begin
+        F.U .= 2 .* F.U
+        out = sum(diag(F.U))
+    end
+    unread!() = begin
+        F.U .= 2 .* F.U
+        out = 1.0
+    end
+    # In Julia 1.12 and before `F.L` is a copy of what `factors` has here, and in 1.13 a view of it.
+    lower!() = begin
+        F.L .= 2 .* F.L
+        out = sum(diag(F.factors))
+    end
+    either!() = begin
+        F.UL .= 2 .* F.UL
+        out = sum(diag(F.factors))
+    end
+    own!() = begin
+        mine = cholesky(Symmetric(A))
+        mine.U .= 2 .* mine.U
+        out = sum(diag(mine.factors))
+    end
+    held!() = begin
+        kept.F.U .= UpperTriangular(A)
+        out = sum(diag(kept.F.factors))
+    end
+    packed!() = begin
+        pack = (; F=cholesky(Symmetric(A)), n=1.0)
+        pack.F.U .= UpperTriangular(A)
+        out = sum(diag(pack.F.factors))
+    end
+    into_part!() = begin
+        F.U.data .= 2 .* A
+        out = sum(diag(F.factors))
+    end
+    opaque!() = begin
+        writes_opaque_view!(__self__)
+    end
+    opaque_arm!() = begin
+        writes_opaque_arm!(__self__)
+    end
+    opaque_part!() = begin
+        writes_opaque_part!(__self__)
+    end
+    opaque_p!() = begin
+        writes_opaque_p!(__self__)
+    end
+    opaque_piv!() = begin
+        writes_opaque_piv!(__self__)
+    end
+    opaque_h!() = begin
+        writes_opaque_h!(__self__)
+    end
+    opaque_h_alone!() = begin
+        writes_opaque_h_alone!(__self__)
+    end
+    opaque_vt!() = begin
+        writes_opaque_vt!(__self__)
+    end
+    opaque_svd!() = begin
+        writes_opaque_svd!(__self__)
+    end
+    # Built: what the refusals of the updates above say to write.
+    by_field!() = begin
+        F.factors .= 2 .* F.factors
+        out = sum(diag(F.factors))
+    end
+    by_field_upper!() = begin
+        F.factors .= 2 .* F.factors
+        out = sum(diag(UpperTriangular(F.factors)))
+    end
+    own_by_field!() = begin
+        mine = cholesky(Symmetric(A))
+        mine.factors .= 2 .* mine.factors
+        out = sum(diag(mine.factors))
+    end
+    held_by_field!() = begin
+        kept.F.factors .= 2 .* A
+        out = sum(diag(kept.F.factors))
+    end
+    packed_by_field!() = begin
+        pack = (; F=cholesky(Symmetric(A)), n=1.0)
+        pack.F.factors .= 2 .* A
+        out = sum(diag(pack.F.factors))
+    end
+    opaque_by_field!() = begin
+        writes_opaque_factor!(__self__)
+    end
+    opaque_reversed!() = begin
+        reads_opaque_view!(__self__)
+    end
+    opaque_v!() = begin
+        writes_opaque_v!(__self__)
+    end
+    opaque_u!() = begin
+        writes_opaque_u!(__self__)
+    end
+    drawn!() = begin
+        writes_drawn_view!(__self__)
+    end
+    drawn_reversed!() = begin
+        reads_drawn_view!(__self__)
+    end
+end
+# An ordinary named tuple from a function of this module, and from one of `bindings`, under the name of an input.
+stats_of(A; n=1.0) = (; mu=copy(A), n)
+stats_after(r) = (; mu=2 .* r.mu, r.n)
+stats_of_matrix(x, y) = y isa Matrix ? stats_of(x) : nothing
+@kernel stats_by_module!(s) = begin
+    lent = stats_of(s.A)
+    lent.mu .= 2 .* lent.mu
+    s.out = sum(diag(lent.mu)) + lent.n
+end
+@kernel stats_by_keyword!(s) = begin
+    lent = stats_of(s.A; n=2.0)
+    lent.mu .= 2 .* lent.mu
+    s.out = sum(diag(lent.mu)) + lent.n
+end
+@kernel stats_by_choice!(s) = begin
+    lent = s.out > 0 ? stats_of(s.A) : stats_of(2 .* s.A)
+    lent.mu .= 2 .* lent.mu
+    s.out = sum(diag(lent.mu)) + lent.n
+end
+@kernel stats_after_rounds!(s) = begin
+    lent = stats_of(s.A)
+    for k in 1:3
+        lent = stats_after(lent)
+    end
+    lent.mu .= 2 .* lent.mu
+    s.out = sum(diag(lent.mu)) + lent.n
+end
+# `held` is the name of an input as well, and the call takes it twice.
+@kernel stats_by_binding!(s) = begin
+    held = opaque_copy(s.A)
+    lent = opaque_stats(held, held)
+    lent.mu .= 2 .* lent.mu
+    s.out = sum(diag(lent.mu)) + lent.n
+end
+# Julia knows what these two calls return, and the build does not ask it: neither calls a function by its name.
+const makers_of_stats = (stats_of,)
+@kernel stats_by_text!(s) = begin
+    lent = (x -> stats_of(x))(s.A)
+    lent.mu .= 2 .* lent.mu
+    s.out = sum(diag(lent.mu)) + lent.n
+end
+@kernel stats_by_entry!(s) = begin
+    lent = makers_of_stats[1](s.A)
+    lent.mu .= 2 .* lent.mu
+    s.out = sum(diag(lent.mu)) + lent.n
+end
+@kernel drawn_by_text!(s) = begin
+    drawn = (x -> stats_of(x))(s.A)
+    drawn.mu .= 2 .* drawn.mu
+    s.out = sum(diag(drawn.mu)) + drawn.n
+end
+@kernel drawn_by_entry!(s) = begin
+    drawn = makers_of_stats[1](s.A)
+    drawn.mu .= 2 .* drawn.mu
+    s.out = sum(diag(drawn.mu)) + drawn.n
+end
+@kernel stats_or_factor!(s) = begin
+    lent = s.out > 0 ? stats_of(s.A) : cholesky(Symmetric(s.A))
+    lent.mu .= 2 .* s.A
+    s.out = sum(diag(lent.mu))
+end
+@kernel gives_stats(A, out, lent, held) = begin
+    by_module!() = begin
+        stats_by_module!(__self__)
+    end
+    by_keyword!() = begin
+        stats_by_keyword!(__self__)
+    end
+    by_choice!() = begin
+        stats_by_choice!(__self__)
+    end
+    after_rounds!() = begin
+        stats_after_rounds!(__self__)
+    end
+    by_binding!() = begin
+        stats_by_binding!(__self__)
+    end
+    or_factor!() = begin
+        stats_or_factor!(__self__)
+    end
+    by_text!() = begin
+        stats_by_text!(__self__)
+    end
+    by_entry!() = begin
+        stats_by_entry!(__self__)
+    end
+    by_text_named!() = begin
+        drawn_by_text!(__self__)
+    end
+    by_entry_named!() = begin
+        drawn_by_entry!(__self__)
+    end
+end
+# What a method returns has the name `result` in the build.
+@kernel returns_a_factor(A, out, result) = begin
+    factor_of(A) = opaque_factor(A)
+    go!() = begin
+        q = factor_of(A)
+        q.U .= 2 .* q.U
+        out = sum(diag(q.factors))
+    end
+end
 # The factor is an input, and so are a complex number and a range.
 @kernel takes_factor(F, z, r, out) = begin
     rescale_told!(a) = begin
@@ -12992,6 +13339,145 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         s = writes_made(:apart_renewed!; known_factor...)
         @test only(values(run!(s))) ≈ logdet(Symmetric(2 * spd)) + 2 * sum(diag(spd))
         @test only(values(transition!(prepare_julia(s)))) ≈ logdet(Symmetric(2 * spd)) + 2 * sum(diag(spd))
+    end
+    # The build has a value of its own for `F.U`, so `F.factors` would be the matrix from before the write, without a word.
+    # Julia has 7.32 for `out` of `scaled!`, twice the value from before.
+    writes_view(update; lent=cholesky(Symmetric(spd)), opaque_factor=A -> cholesky(Symmetric(A)), kw...) =
+        compile_state_transition(S.writes_view, update, (; A=spd, out=0.0, lent); outputs=(:out,),
+            bindings=(; opaque_factor), kw...)
+    no_field(property, name, factor=cholesky(Symmetric(spd))) = "the method writes `.$property` of `$name`, which is no " *
+        "field. `$name` is a $(typeof(factor)) with the fields $(fieldnames(typeof(factor))). What it computes from them is " *
+        "made anew for each read, so what is written to it would not reach them. Write the fields themselves, and read them " *
+        "after it"
+    @testset "a property of a factor that is no field is not written: $update, with `hints` for $(keys(kw))" for
+            update in (:scaled!, :given!, :row!, :told!, :left_out!, :free!, :in_arm!, :after_field!, :read_alone!, :unread!),
+            kw in ((;), (; F_U=UpperTriangular(zeros(2, 2))), (; F_factors=zeros(2, 2)), (; F=cholesky(Symmetric(spd))))
+        @test_throws no_field(:U, :F) writes_view(update; hints=kw)
+    end
+    @testset "nor is a part of such a property, with `hints` for $(keys(kw))" for
+            kw in ((;), (; F_factors=zeros(2, 2)), (; F=cholesky(Symmetric(spd))))
+        @test_throws no_field(:U, :F) writes_view(:into_part!; hints=kw)
+    end
+    @testset "a property of a factor that is no field is not written: $update" for (update, property, name) in (
+            (:lower!, :L, :F), (:either!, :UL, :F), (:own!, :U, :mine), (:held!, :U, :kept_F), (:packed!, :U, :pack_F))
+        @test_throws no_field(property, name) writes_view(update)
+    end
+    @testset "the field of a factor is written in place of the property: $update" for (update, expected) in (
+            (:by_field!, 2 * once), (:by_field_upper!, 2 * once), (:own_by_field!, 2 * once),
+            (:held_by_field!, 2 * sum(diag(spd))), (:packed_by_field!, 2 * sum(diag(spd))))
+        s = writes_view(update)
+        @test only(values(run!(s))) ≈ expected
+        @test only(values(transition!(prepare_julia(s)))) ≈ expected
+    end
+    # Of a value that a function of `bindings` gives, the example of an input with its name says nothing. Julia's inference
+    # says what it is. For a factor Julia has 7.32 for `out` of `opaque!` and of `opaque_arm!`, twice the value from before
+    # the write, 14.0 for that of `opaque_part!`, and 2.0 for that of `opaque_p!`, where 1.0 is the value from before.
+    pair_of(A) = (; U=2 .* A, factors=3 .* A)
+    pivoted(A) = cholesky(Symmetric(A), RowMaximum())
+    lenders = (cholesky(Symmetric(spd)), pair_of(spd), (; V=copy(spd), Vt=copy(spd)), (; U=copy(spd), n=1.0), 0.0)
+    by_property = "or a property that is no field of it is read"
+    @testset "the example of an input does not say that a value is no factor: $update, $(typeof(lent))" for lent in lenders,
+            (update, opaque_factor, said) in ((:opaque!, A -> cholesky(Symmetric(A)), no_field(:U, :lent)),
+                (:opaque_reversed!, A -> cholesky(Symmetric(A)), by_property), (:opaque_v!, svd, no_field(:V, :lent, svd(spd))))
+        @test_throws said writes_view(update; lent, opaque_factor)
+    end
+    @testset "nor do the names that the text uses: $update" for (update, lent, opaque_factor, said) in (
+            (:opaque_arm!, (; pair_of(spd)..., n=1.0), A -> cholesky(Symmetric(A)), no_field(:U, :lent)),
+            (:opaque_part!, (; U=(; data=copy(spd)), factors=copy(spd)), A -> cholesky(Symmetric(A)), no_field(:U, :lent)),
+            (:opaque_p!, (; p=[1, 2], piv=[1, 2]), pivoted, no_field(:p, :lent, pivoted(spd))),
+            (:opaque_piv!, (; p=[1, 2], piv=[1, 2]), pivoted, by_property))
+        @test_throws said writes_view(update; lent, opaque_factor)
+    end
+    # In Julia `out` of `opaque_h!` is 14.0, and 7.0 is the value from before.
+    @testset "two fields that share memory" begin
+        lent = (; H=copy(spd), factors=copy(spd))
+        @test_throws "the method writes `.H` of `lent` and uses `.factors` of it. `lent` is a $(typeof(hessenberg(spd))), " *
+            "whose two fields can share memory, and what is written to one of them would not reach the other. Write and " *
+            "read one of them alone" writes_view(:opaque_h!; lent, opaque_factor=hessenberg)
+        s = writes_view(:opaque_h_alone!; lent, opaque_factor=hessenberg)
+        @test only(values(run!(s))) ≈ 2 * sum(diag(spd))
+    end
+    # The shape of a field that is read before the write is that of the example. Compiled Julia holds the whole value
+    # against that example, so it takes only one of the value's own type, and it takes no SVD.
+    @testset "the fields of a value whose type Julia infers are written: $update, $(typeof(lent))" for
+            (update, lent, opaque_factor, expected) in (
+                (:opaque_by_field!, cholesky(Symmetric(spd)), A -> cholesky(Symmetric(A)), 2 * sum(diag(spd))),
+                (:opaque_by_field!, pair_of(spd), A -> cholesky(Symmetric(A)), 2 * sum(diag(spd))),
+                (:opaque_by_field!, 0.0, A -> cholesky(Symmetric(A)), 2 * sum(diag(spd))),
+                (:opaque_vt!, svd(spd), svd, 2 * sum(diag(spd))), (:opaque_vt!, pair_of(spd), svd, 2 * sum(diag(spd))),
+                (:opaque!, pair_of(spd), pair_of, 3 * sum(diag(spd))),
+                (:opaque_reversed!, pair_of(spd), pair_of, 2 * sum(diag(spd))),
+                (:opaque_svd!, (; U=copy(spd), Vt=copy(spd)), svd, sum(diag(svd(spd).Vt))),
+                (:opaque_u!, 0.0, A -> (; U=copy(A), n=1.0), 2 * sum(diag(spd)) + 5),
+                (:opaque_u!, (; U=copy(spd), n=1.0), A -> (; U=copy(A), n=1.0), 2 * sum(diag(spd)) + 5),
+                (:opaque_u!, pair_of(spd), A -> (; U=copy(A), n=1.0), 2 * sum(diag(spd)) + 5))
+        s = writes_view(update; lent, opaque_factor)
+        @test only(values(run!(s))) ≈ expected
+        typeof(lent) === typeof(opaque_factor(spd)) && !(lent isa SVD) || continue
+        @test only(values(transition!(prepare_julia(s)))) ≈ expected
+    end
+    gives_stats(update; kw...) = compile_state_transition(S.gives_stats, update,
+        (; A=spd, out=0.0, lent=S.stats_of(spd), held=copy(spd)); outputs=(:out,),
+        bindings=(; opaque_copy=A -> copy(A), opaque_stats=S.stats_of_matrix), kw...)
+    # Built before as now.
+    @testset "the fields of a named tuple that a function gives under the name of an input: $update" for (update, expected) in (
+            (:by_module!, 15.0), (:by_keyword!, 16.0), (:by_choice!, 29.0), (:after_rounds!, 113.0), (:by_binding!, 15.0))
+        s = gives_stats(update)
+        @test only(values(run!(s))) ≈ expected
+        @test only(values(transition!(prepare_julia(s)))) ≈ expected
+    end
+    @testset "a value that can be of two types" begin
+        @test_throws "the method writes `.mu` of `lent`, and the build does not know what `lent` is" gives_stats(:or_factor!)
+    end
+    @testset "a function that is not called by its name: $update" for (update, named) in (
+            (:by_text!, :by_text_named!), (:by_entry!, :by_entry_named!))
+        @test_throws "the method writes `.mu` of `lent`, and the build does not know what `lent` is" gives_stats(update)
+        s = gives_stats(named; hints=(; drawn=S.stats_of(spd)))
+        @test only(values(run!(s))) ≈ 15
+        @test only(values(transition!(prepare_julia(s)))) ≈ 15
+    end
+    # Julia infers nothing for a function that is called so.
+    hidden(f) = A -> Base.invokelatest(f, A)
+    named_anew = "Give the value a name that no input has, as in `drawn = f(x)`, also where a method returns it, and give " *
+        "its example by that name, `hints=(; drawn=...)`"
+    unknown_written(property, name, input, hint) = "the method writes `.$property` of `$name`, and the build does not know what " *
+        "`$name` is: it finds no type for it, and the example of the input `$input` is that of another value with the " *
+        "same name. If `$property` is no field of `$name`, as `U` is none of a factor of a matrix, what is written would be " *
+        "lost. Give `$name` by a call of a function by its name, as in `r = f(x)`, for which Julia infers what it returns, or, " *
+        "for a named tuple, tell the build what it is. " * hint
+    @testset "a write to a value that nothing tells: $update, $(typeof(lent))" for lent in lenders,
+            (update, property, f) in ((:opaque!, :U, pair_of), (:opaque_reversed!, :factors, pair_of), (:opaque_v!, :V, svd),
+                (:opaque_by_field!, :factors, pair_of))
+        @test_throws unknown_written(property, :lent, :lent, named_anew) writes_view(update; lent, opaque_factor=hidden(f))
+    end
+    @testset "it is built where the function says its type" begin
+        s = writes_view(:opaque_vt!; opaque_factor=A -> Base.invokelatest(svd, A)::typeof(svd(spd)))
+        @test only(values(run!(s))) ≈ 2 * sum(diag(spd))
+    end
+    returned(f; kw...) = compile_state_transition(S.returns_a_factor, :go!, (; A=spd, out=0.0, result=pair_of(spd));
+        outputs=(:out,), bindings=(; opaque_factor=f), kw...)
+    @testset "the example of an input `result` does not say what a method returns" begin
+        @test_throws no_field(:U, :q) returned(A -> cholesky(Symmetric(A)))
+        @test_throws unknown_written(:U, :q, :result, "Say which fields `q` has with `hints`, as in " *
+            "`hints=(; q=(; field=0.0))`") returned(hidden(pair_of))
+        for s in (returned(pair_of), returned(pair_of; hints=(; q=pair_of(spd))), returned(hidden(pair_of); hints=(; q=pair_of(spd))))
+            @test only(values(run!(s))) ≈ 3 * sum(diag(spd))
+            @test only(values(transition!(prepare_julia(s)))) ≈ 3 * sum(diag(spd))
+        end
+    end
+    # With an example the build knows what the value is, by its own name or by that of the function.
+    @testset "`hints` say that a value is a named tuple: $update" for (update, name, expected) in (
+            (:drawn!, :drawn, 3 * sum(diag(spd))), (:drawn_reversed!, :drawn, 2 * sum(diag(spd))),
+            (:opaque!, :opaque_factor, 3 * sum(diag(spd))), (:opaque_reversed!, :opaque_factor, 2 * sum(diag(spd)))),
+            opaque_factor in (pair_of, hidden(pair_of))
+        s = writes_view(update; opaque_factor, hints=NamedTuple{(name,)}((pair_of(spd),)))
+        @test only(values(run!(s))) ≈ expected
+        @test only(values(transition!(prepare_julia(s)))) ≈ expected
+    end
+    @testset "`hints` say that a value is a factor: $update" for (update, name, said) in (
+            (:drawn!, :drawn, no_field(:U, :drawn)), (:opaque!, :opaque_factor, no_field(:U, :lent)),
+            (:drawn_reversed!, :drawn, by_property), (:opaque_reversed!, :opaque_factor, by_property))
+        @test_throws said writes_view(update; hints=NamedTuple{(name,)}((cholesky(Symmetric(spd)),)))
     end
     # An input that is a factor is read and written by its fields, and is not given back after that. A number and a range
     # have no field that a text writes, as in Julia.
