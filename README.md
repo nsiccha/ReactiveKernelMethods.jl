@@ -18,8 +18,8 @@ Pkg.activate("rkm-env")
 Pkg.add([
     PackageSpec(url="https://github.com/nsiccha/LogExpFunctions.jl.git", rev="e6105c2f6238776e6e78883deea2820479eb267b"),
     PackageSpec(url="https://github.com/nsiccha/MutatingFunctions.jl.git", rev="b70db297bdd908680c412c0ae1158d95ae9a4c61"),
-    PackageSpec(url="https://github.com/nsiccha/ReactiveKernels.jl.git", rev="acfa9ef5a0f86ceb347f0f8f154b862b9cb9dc91"),
-    PackageSpec(url="https://github.com/nsiccha/ReactiveKernels.jl.git", rev="acfa9ef5a0f86ceb347f0f8f154b862b9cb9dc91", subdir="packages/ReactiveKernelsCpp"),
+    PackageSpec(url="https://github.com/nsiccha/ReactiveKernels.jl.git", rev="0907d7af65a095fc866ee8ff167cbc96f1a4c868"),
+    PackageSpec(url="https://github.com/nsiccha/ReactiveKernels.jl.git", rev="0907d7af65a095fc866ee8ff167cbc96f1a4c868", subdir="packages/ReactiveKernelsCpp"),
     PackageSpec(url="https://github.com/nsiccha/SpecialFunctions.jl.git", rev="dogfood"),
     PackageSpec(url="https://github.com/nsiccha/Treebars.jl.git", rev="896d8144deb6fa19bb86515d4937eee11d04ca8f"),
     PackageSpec(url="https://github.com/nsiccha/OutputSignatures.jl.git", rev="3c8788e3aaed0a7b2ad2c73181e5af6bbb4e0b3b"),
@@ -82,7 +82,7 @@ package paths and keeps it active for later imports in that interpreter.
 
 ## Author a sampler
 
-RKM needs ReactiveKernels 0.2.373 or a later 0.2 release.
+RKM needs ReactiveKernels 0.2.378 or a later 0.2 release.
 In a pure `@kernel`, define names before use and give each new value its
 own name. When `energy = potential(q)` already defines `energy`, write
 `@recipe (energy, force) = joint(q)` to offer a second way to compute it.
@@ -386,7 +386,7 @@ the inputs and retry with the same RNG. A target or proposal that fails
 after the draw can still advance the RNG.
 
 Prepared ReactiveKernels calls use MutatingFunctions 0.1.10 or later for dense-array
-addition and subtraction, with ReactiveKernels 0.2.373 or later. Each workspace owns its
+addition and subtraction, with ReactiveKernels 0.2.378 or later. Each workspace owns its
 kernel caches and retains borrowed results in fixed-shape state buffers.
 Caller inputs remain unchanged, and low-level `transition!` fills the
 disjoint output destinations supplied by the caller.
@@ -1316,9 +1316,9 @@ random-effect cells.
 
 The kernels follow the model coverage of BRM’s native wrapper.
 
-The optional integration requires BRM 0.3.166 or later in the 0.3 series,
-the first version with `adaptive_centering_log_scale`.
-BRM 0.3.166 requires ReactiveKernels 0.2.235 or later in the 0.2 series.
+The optional integration requires BRM 0.3.173 or later in the 0.3 series,
+the first version in which `adaptive_centering_problem` takes `block_means`.
+BRM 0.3.173 requires ReactiveKernels 0.2.235 or later in the 0.2 series.
 
 Rows with an HSGP cell need BRM loaded, also where `centering_kernels(rows)`
 takes rows written by hand: without it the call raises an `ArgumentError` that
@@ -1331,9 +1331,13 @@ BRM reads model code outside formulas as plain Julia. Write one observation
 per row as `y .~ Normal.(mu, sigma)`.
 
 `brm_centering_kernels(rk; hsgp=true, hsgp_levels=false, fields=false)` forwards
-these switches to BRM. Use the same options for `adaptive_centering_problem`.
-`export_brm_method` applies them to the native checkpoint, kernels and
-exported inventory together.
+these switches to BRM. Use the same options for `adaptive_centering_problem`,
+and give that function `block_means=false`. By default BRM's wrapper samples the
+mean of a grouping's effects in a coordinate of its own. BRM's frame does not, so
+these kernels map to the wrapper's coordinates only with that option. A frame of a
+model with such means, `block_means=true`, is not built.
+`export_brm_method` applies the options to the native checkpoint, kernels and
+exported inventory together, with `block_means=false`.
 
 ### Stationary walks in level coordinates
 

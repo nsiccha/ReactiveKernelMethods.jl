@@ -213,7 +213,7 @@ centering_controls(wrapper) = Float64[last(pair).c for pair in WarmupHMC.reparam
 """The fixed sampling problem, start and tuning one warm-up chain ended with."""
 function chain_tuning(rk, base, backend, result, wrapper)
     controls = centering_controls(wrapper)
-    problem = adaptive_centering_problem(rk, base, backend; centeredness=controls)
+    problem = adaptive_centering_problem(rk, base, backend; centeredness=controls, block_means=false)
     start = collect(Float64, result.position_and_gradient.q)
     # A fresh wrapper at the adapted controls is the density the chain ended on.
     adapted, fixed = LDP.logdensity(wrapper, start), LDP.logdensity(problem, start)
@@ -292,7 +292,7 @@ chain must reproduce the admitted draws. A lone gradient timing follows each arm
 function measure_seed(rk, base, backend, seed; chains, min_completed, warmup_draws, draws, burn_in)
     cpu = thread_seconds()
     timed = @timed completion_warmup_mcmc([Xoshiro(1000seed + i) for i in 1:chains],
-        adaptive_centering_problem(rk, base, backend); min_completed, n_draws=warmup_draws)
+        adaptive_centering_problem(rk, base, backend; block_means=false); min_completed, n_draws=warmup_draws)
     cpu = thread_seconds() - cpu
     (; completion, results) = timed.value
     warmup = (; seconds=timed.time, thread_seconds=cpu, gc_seconds=timed.gctime,
@@ -302,7 +302,7 @@ function measure_seed(rk, base, backend, seed; chains, min_completed, warmup_dra
         sampling_gradients=sum(r.sampling_evaluation_counter for r in results),
         divergences=sum(r.n_divergent_samples for r in results))
     tunings = map(results) do admitted
-        wrapper = adaptive_centering_problem(rk, base, backend)
+        wrapper = adaptive_centering_problem(rk, base, backend; block_means=false)
         result = adaptive_warmup_mcmc(Xoshiro(1000seed + admitted.chain_index), wrapper; n_draws=warmup_draws)
         Matrix(result.posterior_position) == Matrix(admitted.posterior_position) ||
             error("chain $(admitted.chain_index) run alone differs from the completion sampler's chain")
@@ -374,7 +374,7 @@ function run_inference(output; seeds=51:59, chains=4, min_completed=3, warmup_dr
         rk = RKBRMI(panel_model(panel(; seed=1)))
         backend = AutoEnzyme(; mode=Enzyme.Reverse)
         base = rk_logdensity_problem(rk; ad_backend=backend)
-        LDP.logdensity_and_gradient(adaptive_centering_problem(rk, base, backend), zeros(LDP.dimension(base)))
+        LDP.logdensity_and_gradient(adaptive_centering_problem(rk, base, backend; block_means=false), zeros(LDP.dimension(base)))
     end
     names = [String.(coordinate_names(rk.model.layout)); "log density"]
     # Compile the warm-up and every arm before the first recorded seed.

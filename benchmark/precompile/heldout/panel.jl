@@ -19,7 +19,7 @@ function make_panel(settings)
     # The centering policy stays fixed during this NUTS benchmark.
     count = length(adaptive_centering_cells(rk).cells)
     problem = adaptive_centering_problem(rk, base, backend;
-        centeredness=fill(config["centering"], count))
+        centeredness=fill(config["centering"], count), block_means=false)
     (; target=PanelOracle(problem, 0), q=Float64.(config["start"]),
         control=config["centering"], step_size=config["step_size"])
 end

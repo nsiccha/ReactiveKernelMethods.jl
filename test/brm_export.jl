@@ -574,6 +574,7 @@ end
             exported = export_brm_method(dir, rk; emit=false, kind=:fixed_dense, hsgp)
             saved = JSON.parsefile(joinpath(dir, "native-check.json"))
             @test saved["centering_options"]["hsgp"] == hsgp
+            @test !saved["centering_options"]["block_means"]
             @test length(saved["cells"]) == length(exported.kernels.indices) == (hsgp ? 6 : 3)
             @test count(c -> c["family"] == "hsgp", saved["cells"]) == (hsgp ? 3 : 0)
         end

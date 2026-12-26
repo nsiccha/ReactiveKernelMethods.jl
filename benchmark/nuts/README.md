@@ -81,7 +81,7 @@ met this quorum with three admitted chains per seed.
 The completion sampler adapts private copies of the density. To recover the centering,
 the driver replays only the admitted chains, one at a time, outside both the warm-up
 and sampling timers. Each replay calls `adaptive_warmup_mcmc` with a fresh
-`adaptive_centering_problem(rk, base, backend)` wrapper and the same random stream
+`adaptive_centering_problem(rk, base, backend; block_means=false)` wrapper and the same random stream
 (`Xoshiro(1000seed + i)`, where `i` is the original chain index). The driver stops unless the
 replayed draws (`posterior_position`) exactly match the admitted draws. It reads the
 centering from the wrapper and the metric, step size and last position from the replay

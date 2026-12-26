@@ -35,8 +35,10 @@ function prepare_brm_method(rk; kind=nothing,
         float_type::Type{T}=Float64, hsgp=true, hsgp_levels=false, fields=false, cdar_coordinates=nothing,
         warmuphmc=(;)) where {T<:AbstractFloat}
     brm_method_kind(kind)
-    # The metadata and the native map take the same options.
-    centering_options = (; hsgp, hsgp_levels, fields,
+    # The metadata and the native map take the same options. BayesianRegressionModels
+    # has another default for `block_means` in each, and `centering_kernels` reads the
+    # frame without the separate means.
+    centering_options = (; hsgp, hsgp_levels, fields, block_means=false,
         (isnothing(cdar_coordinates) ? (;) : (; cdar_coordinates))...)
     backend = AutoEnzyme(; mode=Enzyme.Reverse)
     problem = rk_logdensity_problem(rk; ad_backend=backend)

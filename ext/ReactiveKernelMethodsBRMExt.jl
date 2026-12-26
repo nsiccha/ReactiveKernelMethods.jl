@@ -20,7 +20,9 @@ ReactiveKernelMethods._centering_hsgp_scales(scales, ::Type{T}) where {T<:Abstra
     brm_centering_kernels(model; float_type=Float64, kwargs...)
 
 Build RK kernels from BRM's public `adaptive_centering_frame(model)`. Pass the
-same options to `adaptive_centering_problem`. See [`centering_kernels`](@ref)
+same options to `adaptive_centering_problem`, and `block_means=false`: by default
+that wrapper samples the mean of a grouping's effects in a coordinate of its own,
+which the frame leaves out. See [`centering_kernels`](@ref)
 for the map, inverse, log-Jacobian, geometry and control order.
 
 With `fields=true` an active `cdar` walk uses BRM's level map by default. Use the returned `initial_control` for BRM's declared

@@ -59,7 +59,7 @@ const BRM_WARMUPHMC = Base.get_extension(BayesianRegressionModels, :BayesianRegr
 function check_brm_score(case, x, control; kwargs...)
     (; rk, kernels) = case
     problem = rk_logdensity_problem(rk; ad_backend=BRM_AD)
-    adaptive = adaptive_centering_problem(rk, problem, BRM_AD; centeredness=control, kwargs...)
+    adaptive = adaptive_centering_problem(rk, problem, BRM_AD; centeredness=control, block_means=false, kwargs...)
     # The map with the pairs, as WarmupHMC hands it to the plan.
     ir = WarmupHMC._indexed_map(WarmupHMC.reparametrizer(adaptive))
     plan = WarmupHMC.candidate_scoring_plan(adaptive)
@@ -195,7 +195,7 @@ function check_hsgp_and_field_cells()
     @test [c.family for c in value_plan.rows.cells] == fill(:hsgp, 4)
     (; x, control, tail) = hsgp_basis_points(basis)
     problem = rk_logdensity_problem(basis.rk; ad_backend=BRM_AD)
-    native = adaptive_centering_problem(basis.rk, problem, BRM_AD; centeredness=control)
+    native = adaptive_centering_problem(basis.rk, problem, BRM_AD; centeredness=control, block_means=false)
     expected_jac, expected_y = WarmupHMC.reparametrizer(native)(copy(tail))
     tail_y, tail_jac = invoke_kernel(basis.kernels.map, tail, control)
     @test tail_y ≈ expected_y rtol=1e-12
@@ -379,7 +379,7 @@ function check_brm_centering(name, brmi; gradient=false,
     for trial in 1:2
         control = rand(rng, n)
         x = 0.3randn(rng, d)
-        adaptive = adaptive_centering_problem(rk, problem, BRM_AD; centeredness=control, kwargs...)
+        adaptive = adaptive_centering_problem(rk, problem, BRM_AD; centeredness=control, block_means=false, kwargs...)
         expected_jac, expected_y = WarmupHMC.reparametrizer(adaptive)(copy(x))
         y, jac = invoke_kernel(kernels.map, x, control)
         @test y ≈ expected_y rtol=1e-12 atol=1e-12

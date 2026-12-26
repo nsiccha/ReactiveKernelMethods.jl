@@ -22,10 +22,10 @@ Treebars = "e1e568c4-3a56-40a4-95fa-9b9c6c16fccb"
 [sources]
 LogExpFunctions = {url = "https://github.com/nsiccha/LogExpFunctions.jl.git", rev = "e6105c2f6238776e6e78883deea2820479eb267b"}
 MutatingFunctions = {url = "https://github.com/nsiccha/MutatingFunctions.jl.git", rev = "b70db297bdd908680c412c0ae1158d95ae9a4c61"}
-ReactiveKernels = {url = "https://github.com/nsiccha/ReactiveKernels.jl.git", rev = "acfa9ef5a0f86ceb347f0f8f154b862b9cb9dc91"}
+ReactiveKernels = {url = "https://github.com/nsiccha/ReactiveKernels.jl.git", rev = "0907d7af65a095fc866ee8ff167cbc96f1a4c868"}
 # ReactiveKernels' C++ back end, a package of the same repository since its
 # 0.2.346. It is pinned at the commit of ReactiveKernels.
-ReactiveKernelsCpp = {url = "https://github.com/nsiccha/ReactiveKernels.jl.git", rev = "acfa9ef5a0f86ceb347f0f8f154b862b9cb9dc91", subdir = "packages/ReactiveKernelsCpp"}
+ReactiveKernelsCpp = {url = "https://github.com/nsiccha/ReactiveKernels.jl.git", rev = "0907d7af65a095fc866ee8ff167cbc96f1a4c868", subdir = "packages/ReactiveKernelsCpp"}
 # BayesianRegressionModels and its pinned Distributions fork declare this as
 # `rev = "dogfood"`. A consumer's resolver reads every table, so this one must
 # name the same url and rev, or it stops with `[sources] conflict`.
@@ -33,12 +33,12 @@ SpecialFunctions = {url = "https://github.com/nsiccha/SpecialFunctions.jl.git", 
 Treebars = {url = "https://github.com/nsiccha/Treebars.jl.git", rev = "896d8144deb6fa19bb86515d4937eee11d04ca8f"}
 
 [compat]
-BayesianRegressionModels = "0.3.166"
+BayesianRegressionModels = "0.3.173"
 # Six bounds came with `export_brm_method`: DifferentiationInterface, Enzyme,
 # JSON, LogDensityProblems, ReactiveKernelsPPL and WarmupHMC. Each is the
 # lowest version that reading showed to have what
 # ext/ReactiveKernelMethodsBRMExportExt.jl calls, and none of these versions
-# ran. An environment reaches fewer of them: BayesianRegressionModels 0.3.166,
+# ran. An environment reaches fewer of them: BayesianRegressionModels 0.3.173,
 # without which the extension is not loaded, asks Enzyme 0.13.222,
 # ReactiveKernelsPPL 0.2.130 and WarmupHMC 0.3.47.
 # `AutoEnzyme` is exported in 0.7.0. ReactiveKernels, which loads this
@@ -60,7 +60,9 @@ Preferences = "1"
 PythonCall = "0.9.37"
 # At 0.2.371 `jax_source` never ends on `_diagonal_scale` (src/adaptation.jl), and
 # the package image writes that text. 0.2.373 repairs lines that 0.2.316 brought.
-ReactiveKernels = "0.2.373"
+# 0.2.374 repairs sums of whole numbers over a plate, 0.2.377 a selection by an
+# index that a cell of a plate computes. Both gave wrong values without a word.
+ReactiveKernels = "0.2.378"
 # 0.1.5 is the first that gives a function which writes into the array of
 # another statement a copy of its own, as ReactiveKernels 0.2.366 does.
 ReactiveKernelsCpp = "0.1.5"
