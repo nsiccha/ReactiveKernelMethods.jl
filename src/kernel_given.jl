@@ -721,7 +721,7 @@ function _parts_of(x::Expr, caller)
 end
 function _parts_there(x, caller)
     head, args = x.head, x.args
-    place = _viewed_place(x)
+    place = _viewed_place(x, caller)
     isnothing(place) || return Any[args[place]]
     head in (:if, :elseif) && return args[2:end]
     head in (:tuple, :vect, :parameters, :kr_of) && return args
@@ -1032,6 +1032,7 @@ struct _ReturnedValues
     caller::Module
     returns::Vector{Any}                  # one for each value that a `return` gives
     defaults::Vector{Pair{Symbol,Any}}    # the default of each argument that has one
+    place::Any                            # gives the place of the text (`_kr_place_then`)
 end
 # `body` is the text of an update with its `return`s. `owns` says of a name that it assigns whether it is the
 # update's own.
@@ -1069,6 +1070,7 @@ struct _HeldText
     within::Any
     active::Vector{Any}
     closed::Bool        # an equation of a kernel, which has no names of the state
+    held::Dict{Symbol,Any}   # what the block around the text has under the names of its functions (`_TextPlace`)
 end
 
 # The value `x` with each name put in as what it stands for now, and each call of an update or a kernel as its value.
@@ -1099,7 +1101,7 @@ end
 # What a call computes for an argument, as the `n` of `pick(x, length(x))`, is a value of the run for the update, and no
 # condition on `n` is decided by the example.
 _in_condition(t::_HeldText) = _HeldText(t.scope, t.caller, Dict{Symbol,Any}(n => _of_the_run(v) for (n, v) in t.names), t.within,
-    t.active, t.closed)
+    t.active, t.closed, t.held)
 Base.@nospecializeinfer function _of_the_run(@nospecialize(x))
     x isa Expr || return x
     # The entries of a written-out named tuple, each by itself.
@@ -1114,8 +1116,11 @@ function _followed_name(t::_HeldText, n::Symbol)
     s = t.scope
     of = t.closed ? n : haskey(s.arguments, n) ? s.arguments[n] : _kernel_named(s, n)
     !t.closed && of isa Symbol && of !== :self && _kernel_is_function(s, of) && return QuoteNode(getfield(s.bindings, of))
-    if isdefined(t.caller, n) && (t.closed ||
-            (of === n && !_declared(s.source, n) && !haskey(s.source.types, n) && n ∉ s.source.build.assigned))
+    is_outside = t.closed || (of === n && !_declared(s.source, n) && !haskey(s.source.types, n) && n ∉ s.source.build.assigned)
+    # A name of the block goes before one of the module.
+    held = is_outside ? get(t.held, n, _not_built) : _not_built
+    held === _not_built || return held isa Union{Function,Type} ? QuoteNode(held) : _HeldPlace(n, ())
+    if is_outside && isdefined(t.caller, n)
         value = getglobal(t.caller, n)
         # An array that the module names is one that the text names.
         return value isa Union{AbstractArray,Tuple,NamedTuple} ? _HeldPlace(n, _Built(value)) : GlobalRef(t.caller, n)
@@ -1184,7 +1189,7 @@ function _followed_call(t::_HeldText, f, args)
         member = !(receiver isa _HeldPlace) ? nothing : args[named] isa Symbol && !haskey(t.names, args[named]) ?
             _kernel_member(s, args[named]) : _kernel_member(s, _kernel_receiver(receiver.of))
         if !isnothing(member) && isdefined(getfield(member.state, :methods), name)
-            inner = _HeldText(member.scope, t.caller, t.names, receiver.said, t.active, false)
+            inner = _HeldText(member.scope, t.caller, t.names, receiver.said, t.active, false, t.held)
             return returned(member.scope, nothing, getfield(getfield(member.state, :methods), name), given[2:end], inner)
         end
         isdefined(s.methods, name) && !haskey(s.arguments, name) &&
@@ -1192,6 +1197,8 @@ function _followed_call(t::_HeldText, f, args)
         actual = _kernel_called(s, name)
         isnothing(actual) || return returned(s, actual, getfield(s.bindings, actual))
         name === :next && return all_given()
+        held = get(t.held, name, _not_built)
+        held === _not_built || return returned(s, nothing, held === _unknown_layout ? nothing : held)
     end
     if _makes_values(f, t.caller)
         name in _DRAW_FUNCTIONS && !isempty(given) && first(given) isa _HeldPlace &&
@@ -1235,7 +1242,8 @@ Base.@nospecializeinfer function _followed_update(t::_HeldText, s, @nospecialize
     names = Dict{Symbol,Any}(zip(f.positional, given))
     foreach(((k, v),) -> names[k] = v, keywords)
     # The names of the text around the call are none of the update's.
-    inner = _HeldText(_kernel_subscope(s, Dict{Symbol,Any}(), nothing), values.caller, names, t.within, Any[t.active; f], false)
+    held = isnothing(values.place) ? Dict{Symbol,Any}() : values.place().held
+    inner = _HeldText(_kernel_subscope(s, Dict{Symbol,Any}(), nothing), values.caller, names, t.within, Any[t.active; f], false, held)
     for (n, x) in values.defaults
         haskey(names, n) || (names[n] = _followed(inner, x))
     end
@@ -1261,7 +1269,7 @@ Base.@nospecializeinfer function _followed_kernel(t::_HeldText, @nospecialize(sp
             caller = _recipe_module(r)
             text = _as_followed(_value_in!(_TextValues(caller, n -> true, Any[]), r.source))
             read = Dict{Symbol,Any}(zip(_recipe_parameters(r), inputs))
-            value = _followed(_HeldText(t.scope, caller, read, t.within, t.active, true), text)
+            value = _followed(_HeldText(t.scope, caller, read, t.within, t.active, true, Dict{Symbol,Any}()), text)
         end
         for (i, v) in enumerate(r.outputs)
             get(plan.producer, id(v), nothing) === r && (values[id(v)] = length(r.outputs) == 1 ? value : Expr(:ref, value, i))
@@ -1535,13 +1543,14 @@ function _answer_asked!(ctx)
         answer()
     end
 end
-_followed_here(s, caller, value) = _followed(_HeldText(s, caller, Dict{Symbol,Any}(), nothing, Any[], false), value)
+_followed_here(s, text::_TextPlace, value) =
+    _followed(_HeldText(s, text.author, Dict{Symbol,Any}(), nothing, Any[], false, text.held), value)
 
 # The statement `said` writes into its part `part`, which has the value `value` (`_ask_given`). It is refused where that can
 # hold an array which the text names.
-Base.@nospecializeinfer function _kernel_asks_given(s, caller::Module, @nospecialize(value), @nospecialize(part), @nospecialize(said),
+Base.@nospecializeinfer function _kernel_asks_given(s, text::_TextPlace, @nospecialize(value), @nospecialize(part), @nospecialize(said),
         line::LineNumberNode)
-    ctx, f, x = s.source, _kernel_update(s), _followed_here(s, caller, value)
+    ctx, f, x = s.source, _kernel_update(s), _followed_here(s, text, value)
     _ask!(ctx) do
         places, T = _given_places!(Any[], ctx, x, A -> !_holds_no_array(A)), _type_held(ctx, x)
         isempty(places) && return
@@ -1557,10 +1566,10 @@ end
 # `value`, the text of a call, what the call returned. If that is a named tuple, nothing reads the write after the call. So
 # the statement is refused where the named tuple can be one of the text. A number or an array is told in a copy. With `way`,
 # as `(:inner,)`, that is asked of `value.inner`, where the update writes a field of it.
-Base.@nospecializeinfer function _kernel_tells_field(s, caller::Module, @nospecialize(given), places, called::Symbol,
+Base.@nospecializeinfer function _kernel_tells_field(s, text::_TextPlace, @nospecialize(given), places, called::Symbol,
         @nospecialize(part), @nospecialize(value), line::LineNumberNode, way::Tuple=())
     ctx, f, returned = s.source, _kernel_update(s), !isnothing(value)
-    x = returned ? _followed_here(s, caller, _part_said(value, way)) : nothing
+    x = returned ? _followed_here(s, text, _part_said(value, way)) : nothing
     # A named tuple that a method writes out is new.
     new(@nospecialize(a)) = Meta.isexpr(a, :tuple) || (Meta.isexpr(a, (:if, :elseif), 3) && new(a.args[2]) && new(a.args[3]))
     new(x) && return nothing

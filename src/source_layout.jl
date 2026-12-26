@@ -1281,7 +1281,7 @@ function _default_wanted(@nospecialize(x), env, author::Module)
         isnothing(found) || return found
     end
     f = x.head === :call ? first(x.args) : nothing
-    kernel = haskey(env, f) ? nothing : _kr_kernel_called(f, author)
+    kernel = _kernel_there(f, env, author)
     operands = isnothing(kernel) ? nothing : _without_splats(x.args[2:end], env, author)
     isnothing(operands) && return nothing
     _, at = _kernel_inputs(kernel, f, operands, env, author)
@@ -1302,12 +1302,18 @@ end
 # method runs, and its results are a plain tuple then.
 _without_names(@nospecialize(kernel::ReactiveKernels.KernelSpec), @nospecialize(name), env) =
     length(getfield(kernel, :want_names)) > 1 && haskey(env, _CALLED_LATER) && name in env[_CALLED_LATER]
-_calls_kernel(@nospecialize(x), author::Module) = x isa Expr && (any(a -> _calls_kernel(a, author), x.args) ||
-    x.head === :call && !isnothing(_kr_kernel_called(first(x.args), author)))
+_calls_kernel(@nospecialize(x), env, author::Module) = x isa Expr && (any(a -> _calls_kernel(a, env, author), x.args) ||
+    x.head === :call && !isnothing(_kernel_there(first(x.args), env, author)))
+# The kernel that an equation calls by `f`: the one that the block around the text has under that name, and else the module's.
+function _kernel_there(@nospecialize(f), env, author::Module)
+    f isa Symbol && haskey(env, f) && return nothing
+    held = _layout_of_block(env, f)
+    held === _not_built ? _kr_kernel_called(f, author) : held isa ReactiveKernels.KernelSpec ? held : nothing
+end
 function _called_later(@nospecialize(x), env, author::Module)
     x isa Expr && x.head ∉ (:quote, :inert) || return nothing
     f = x.head === :call ? first(x.args) : nothing
-    kernel = haskey(env, f) ? nothing : _kr_kernel_called(f, author)
+    kernel = _kernel_there(f, env, author)
     !isnothing(kernel) && _without_names(kernel, f, env) && return f
     for a in x.args
         found = _called_later(a, env, author)
@@ -1321,12 +1327,16 @@ end
 function _kernel_call_said(s, rule::_LayoutRule)
     own = rule.infer isa _CallLayout ? rule.infer.own : rule.infer
     math = own isa _ResultsLayout ? own.call : own
-    math isa _MathLayout && any(x -> _calls_kernel(x, math.author), math.expressions) || return "", false
+    math isa _MathLayout || return "", false
     env = _math_values(math, _operands(rule, s.layouts.values), true)
+    any(x -> _calls_kernel(x, env, math.author), math.expressions) || return "", false
     for x in math.expressions
         later = _called_later(x, env, math.author)
-        isnothing(later) || return "The kernel `$later` has several results and is defined below the text, so " *
-            "ReactiveKernels did not find their names where it read this call. Define `$later` above the text", true
+        isnothing(later) || return "The kernel `$later` has several results and " *
+            (_layout_of_block(env, later) === _not_built ? "is defined below the text, so ReactiveKernels did not find their " *
+                "names where it read this call. Define `$later` above the text" :
+                "is one of the block around the text, so ReactiveKernels did not find their names where it read this call. " *
+                "Define `$later` in the module, above the text"), true
         found = _default_wanted(x, env, math.author)
         isnothing(found) && continue
         call, name, whole = found

@@ -364,7 +364,7 @@ end
     end
     by_entry!() = begin
         t = begin
-            lent(x)[1] = 0.0
+            setindex!(lent(x), 0.0, 1)
             sum(x)
         end
     end
@@ -2867,8 +2867,7 @@ end
 # A name before a step that writes into what the name holds, or that gives the name another value. Julia hands the call
 # what the name held where it stands: a write into that array or record is seen through it, and another value of the name
 # is not. The methods stand once, for the state and for Julia. `poke!` writes, `renew!` gives another value, and both
-# return 1.
-@traceable total_with(v, c) = sum(v) + c
+# return 1. `total_with` stands above.
 @traceable total_three(v, a, b) = sum(v) + a + b
 @traceable total_scaled(v, c; by) = by * (sum(v) + c)
 const BESIDE_ARRAY = quote
@@ -3600,6 +3599,9 @@ end
 @traceable half_the_sum(v) = sum(v) / 2
 @traceable both_numbers(p) = (p.n, p.k)
 @traceable one_more(p) = (; n=p.n + 1, k=p.k)
+@traceable summed_up(p) = (; total=p.n + p.k)
+@traceable summed_beside(p) = (; total=p.n, w=p.w)
+@traceable count_all(p, c) = p.total + c
 @traceable given_to(f, v) = f(v)
 @kernel same_array(v) = begin
     out = v
@@ -3676,7 +3678,7 @@ const LENT_BUILT = (;
     update_of_a_method=(:(x = total_with(by_a_method!(w), poke!())), 7.0),
     dotted_line=(:(x = total_with((@. 2 * w), poke!())), 7.0), qualified=(:(x = total_with(Base.copy(w), poke!())), 4.0),
     places_of_a_view=(:(x = total_with(vec(w)[order], poke!())), 4.0),
-    numbers=(:(x = total_first(both_numbers(r), nudge!(r))), 4.0),
+    numbers=(:(x = total_first(both_numbers(r), nudge!(r))), 4.0), other_fields=(:(x = count_all(summed_up(r), nudge!(r))), 4.0),
     of_a_new_array=(:(x = total_with(same_array(2 .* w), poke!())), 7.0),
     copied=(:(x = total_with(copy(same_array(w)), poke!())), 4.0), copied_record=(:(x = count_with(copy(same(m)), nudge!(m))), 2.0),
     step_before=(:(c = poke!(); x = total_with(handed_back(w), c)), 8.0),
@@ -3706,6 +3708,7 @@ const LENT_WITHOUT_SHAPE = (;
     number=(:(x = total_with(half_the_sum(w), poke!())), "half_the_sum(w)", "w", "poke!"),
     of_base=(:(x = total_with(first((w, v)), poke!())), "first((w, v))", "w", "poke!"),
     of_a_record=(:(x = count_with(handed_back(m), nudge!(m))), "handed_back(m)", "m", "nudge!"),
+    array_in_other_fields=(:(x = count_all(summed_beside(m), nudge!(m))), "summed_beside(m)", "m", "nudge!"),
     do_block=(:(x = total_with(given_to(w) do a
         a
     end, poke!())), "given_to((a->a), w)", "w", "poke!"),
@@ -6093,9 +6096,9 @@ end
     beside_field!() = begin
         a = x + sum((local n = 2u; n + other.n) for u in (x, 2x))
     end
-    # The block behind `catch` reads the name there.
+    # The block behind `catch` reads the name there. The `n` that gets the exception is the `let`'s.
     caught!() = begin
-        a = x + (try sqrt(-n) catch n; n.val end)
+        a = x + (let n = n; try sqrt(-n) catch n; n.val end end)
     end
 end
 # The same in an equation of a state. The `a` that takes its value says its shape.
@@ -15130,6 +15133,22 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
     @testset "lent_refused_$name" for (name, (_, call, held, step)) in pairs(S.LENT_REFUSED)
         @test message(Symbol(:lent_refused_, name)) == can_be(call, held, step)
     end
+    @testset "a result that by its type cannot be what the call was given" begin
+        said(examples...) = try ReactiveKernelMethods._BesideRule("can be it", ", or copy it")(Any[examples...])
+            catch err; err isa ArgumentError ? err.msg : rethrow() end
+        of = (; n=1.0, k=2.0)
+        for (x, value) in ((3.0, of), ((1.0, 2.0), of), ((; total=3.0), of), ((; total=3.0, rest=(; k=2.0)), of), ((; total=3.0), [1.0, 2.0]))
+            @test said(x, value) === ()
+        end
+        # It has the fields of the quantity or of a part of it, holds such a value, or holds an array.
+        for (x, value) in ((of, of), ((; k=2.0), (; n=1.0, of=(; k=2.0))), ((; total=3.0, of), of), ((; total=3.0, w=[1.0]), of),
+                ((; total=3.0), [(; total=1.0)]))
+            @test said(x, value) == "can be it, or copy it"
+        end
+        # The state itself can hold any value, and of an unknown shape nothing is said.
+        @test said((; total=3.0)) == "can be it, or copy it"
+        @test said((; total=3.0), ReactiveKernelMethods._unknown_layout) == said(ReactiveKernelMethods._unknown_layout, of) == "can be it"
+    end
     @testset "lent_without_shape_$name" for (name, (_, call, held, step)) in pairs(S.LENT_WITHOUT_SHAPE)
         @test message(Symbol(:lent_without_shape_, name)) == can_be_without_copy(call, held, step)
     end
@@ -15144,7 +15163,7 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
     # What Julia gives there is not the value from before the step, except where an update or a function returns a new value.
     @testset "lent_$(name)_julia" for (name, x) in ((:refused_method_argument, 3.0), (:refused_method_quantity, 8.0),
             (:refused_kernel, 8.0), (:refused_function_argument, 3.0), (:without_shape_argument, 8.0), (:without_shape_of_base, 8.0),
-            (:without_shape_of_a_record, 3.0), (:refused_update, 4.0), (:refused_function_new_record, 3.0),
+            (:without_shape_of_a_record, 3.0), (:without_shape_array_in_other_fields, 2.0), (:refused_update, 4.0), (:refused_function_new_record, 3.0),
             (:without_shape_new_array, 7.0), (:without_shape_number, 2.5), (:without_shape_do_block, 8.0),
             (:without_shape_function_in_place, 3.0), (:without_shape_function_with_a_name, 8.0),
             (:without_shape_function_for_each, 8.0), (:without_shape_tuple_with_a_name, 8.0))
@@ -19714,6 +19733,104 @@ const CHOICES_WITHIN = (
     @test !isnothing(ReactiveKernelMethods._build_choice(x)) == in_text
     @test !isnothing(ReactiveKernelMethods._kr_find_choice(x, :env, ())) == in_line
 end
+# The same with values. The state has a `q`, an `r`, a `flag` and a `p`, and `constants` fixes `r` and `flag`. Each text has
+# such a name of its own, for which Julia gives 3.0. What the state has under that name would give 30.0.
+const HIDDEN_SETTINGS = (
+    :(let r = (; b=:m); sum(q[r.b]) end),
+    :(let u = 0.0; for r in ((; b=:m),); u += sum(q[r.b]); end; u end),
+    :(sum(map(function (r) sum(q[r.b]) end, ((; b=:m),)))),
+    :(let f(r) = sum(q[r.b]); f((; b=:m)) end),
+    :(let r = (; on=true); r.on ? sum(q.m) : sum(q.low) end),
+    :(let u = 0.0; for r in ((; on=true),); u += r.on ? sum(q.m) : sum(q.low); end; u end),
+    :(sum(map(function (r) r.on ? sum(q.m) : sum(q.low) end, ((; on=true),)))),
+    :(let flag = true; flag ? sum(q.m) : sum(q.low) end),
+    :(let u = 0.0; for flag in (true,); u += flag ? sum(q.m) : sum(q.low); end; u end),
+    :(let f(flag) = flag ? sum(q.m) : sum(q.low); f(true) end),
+    :(let p = (; b=nothing); isnothing(p.b) ? sum(q.m) : sum(q.low) end),
+    :(let u = 0.0; for p in ((; b=nothing),); u += isnothing(p.b) ? sum(q.m) : sum(q.low); end; u end),
+    :(let f(p) = isnothing(p.b) ? sum(q.m) : sum(q.low); f((; b=nothing)) end),
+    :(let p = nothing; isnothing(p) ? sum(q.m) : sum(q.low) end),
+    :(let p = (; b=[1.0]); length(p.b) == 1 ? sum(q.m) : sum(q.low) end),
+    :(let u = 0.0; for p in ((; b=[1.0]),); u += length(p.b) == 1 ? sum(q.m) : sum(q.low); end; u end),
+    :(let f(p) = length(p.b) == 1 ? sum(q.m) : sum(q.low); f((; b=[1.0])) end),
+)
+@testset "a setting of the state says nothing of a name in `$x`" for x in HIDDEN_SETTINGS
+    given = (; q=(; m=[1.0, 2.0], low=[10.0, 20.0]), r=(; b=:low, on=false), flag=false, p=(; b=[1.0, 2.0]))
+    @test Base.invokelatest(Core.eval(UpdateSyntax, :((q, r, flag, p) -> $x)), values(given)...) == 3.0
+    @test isnothing(ReactiveKernelMethods._build_choice(x))
+    @test isnothing(ReactiveKernelMethods._kr_find_choice(x, :env, ()))
+    state = Core.eval(UpdateSyntax, :(@kernel hidden_setting(q, r, flag, p, x) = begin
+        go!() = begin
+            x = $x
+        end
+    end))
+    s = Base.invokelatest(compile_state_transition, state, :go!, (; given..., x=0.0); outputs=(:x,),
+        constants=(; given.r, given.flag))
+    @test only(values(Base.invokelatest(run!, s))) == 3.0
+    @test only(values(Base.invokelatest(transition!, Base.invokelatest(prepare_julia, s)))) == 3.0
+end
+
+# In Julia `catch n` gives the exception to an `n` that has a value around the `try`. The equation gives a value to its
+# result alone, so the `n` would keep its own. The text is refused where it is defined. Each stands beside Julia's `x`.
+const CAUGHT_REFUSED = (
+    (-2.0, (:(go!() = (x = u + (try sqrt(-n) catch n; n.val end))),)),
+    (-3.0, (:(go!() = (x = sum(a -> (try sqrt(-n) catch n; n.val end), (u,)))),)),
+    (-3.0, (:(go!() = begin
+        m = u
+        x = try sqrt(-n) catch m; m.val end
+    end),)),
+    (-3.0, (:(with!(m) = (x = try sqrt(-n) catch m; m.val end)), :(go!() = with!(u)))),
+    (-3.0, (:(total = try sqrt(-n) catch n; n.val end), :(go!() = (x = total)))),
+)
+# Here the name is a new one, or one that the expression binds itself.
+const CAUGHT_BUILT = (
+    (-2.0, (:(go!() = (x = u + (try sqrt(-n) catch err; err.val end))),)),
+    (2.0, (:(go!() = (x = u + (try sqrt(u) catch err; err.val end))),)),
+    (-2.0, (:(go!() = (x = let n = 2u; try sqrt(-n) catch n; n.val end end)),)),
+    (-1.0, (:(go!() = (x = sum(n -> (try sqrt(-n) catch n; n.val end), (u,)))),)),
+    (-1.0, (:(go!() = begin
+        x = let m = 2u; m end
+        x += try sqrt(-n) catch m; m.val end
+    end),)),
+    (-1.0, (:(add!() = (x += let m = 2u; m end)), :(go!() = begin
+        x = try sqrt(-n) catch m; m.val end
+        add!()
+    end))),
+)
+@testset "a `catch` with a name that has a value outside the `try`" begin
+    said(name, other) = "cannot use `catch $name`: `$name` has a value outside the `try`, and Julia gives it the exception; " *
+        "write a name of its own there, as in `catch $other`"
+    @testset "$parts" for (x, parts) in CAUGHT_REFUSED
+        @test first(julia_within(parts)) == x
+        name = occursin("catch m", replace(string(parts), r"\s+" => " ")) ? "m" : "n"
+        @test endswith(refused_within(parts), said(name, "err"))
+    end
+    @test julia_within(first(CAUGHT_REFUSED)[2])[2] isa DomainError
+    @testset "$parts" for (x, parts) in CAUGHT_BUILT
+        @test julia_within(parts)[1:2] == (x, 3.0)
+        @test run_within(parts) == ((x, 3.0), (x, 3.0))
+    end
+    # The advice names no name that has a value there.
+    @test endswith(refused_within((:(go!() = begin
+        err = u
+        x = err + (try sqrt(-n) catch err; err.val end)
+    end),)), said("err", "e"))
+end
+
+# What an update is given is a copy of what the value can share memory with. Of Julia's `view(n, w)` that is `n`. A function of
+# the module with this name can return any of its arguments.
+module OwnView
+view(n, w) = w
+end
+@testset "a function of the module under the name of one of Julia's views" begin
+    changed(x, m) = ReactiveKernelMethods._change_parts(a -> :(own($a)), x, m)
+    @test changed(:(view(n, w)), UpdateSyntax) == :(view(own(n), w))
+    @test changed(:(view(n, w)), OwnView) == :(view(own(n), own(w)))
+    @test changed(:(Base.view(n, w)), OwnView) == :(Base.view(own(n), w))
+    # The function behind `do` stays, also where a keyword stands before it.
+    @test first(changed(:(map(w; init=n) do v; v end), UpdateSyntax).args) == :(map(own(w); init=own(n)))
+end
+
 # An equation of a state goes through the second search alone. Its `w` in the condition and in the arm is the `let`'s.
 @kernel let_equation(u, w, x) = begin
     total = let w = 2u

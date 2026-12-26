@@ -40,7 +40,7 @@ end
 _KernelRoutine(name, positional, keywords, locals, returns, build, writes!, defaults, unpacked, read_first, layered, own, open,
         assigned, written) =
     _KernelRoutine(name, positional, keywords, locals, returns, build, writes!, defaults, unpacked, read_first, layered, own, open,
-        assigned, written, (), nothing)
+        assigned, written, (), nothing, _gives_all((:__self__, positional..., keywords...)))
 _KernelRoutine(name, positional, keywords, locals, returns, build, writes!, defaults, unpacked, read_first, layered) =
     _KernelRoutine(name, positional, keywords, locals, returns, build, writes!, defaults, unpacked, read_first, layered, nothing,
         Pair{Symbol,String}[], (), ())
@@ -199,6 +199,23 @@ end
 struct _GivenName
     name::Symbol
     outer::Any
+end
+# Where a text stands: its module, and what the block around it binds, as `same` in `let same = k; @kernel ... end` or an
+# argument of the function that holds the text. Such a name goes before one of the module, as in Julia. `held` has the
+# value of each, `_unknown_layout` where the block has given it none yet.
+struct _TextPlace
+    author::Module
+    held::Dict{Symbol,Any}
+end
+_TextPlace(author::Module) = _TextPlace(author, Dict{Symbol,Any}())
+# The place of a text of a method. `_src_place` writes the call, with `_not_built` for a name that no block binds.
+Base.@nospecializeinfer function _text_place(author::Module, @nospecialize(names::Tuple), @nospecialize(values::Tuple))
+    place = _TextPlace(author)
+    for i in 1:nfields(names)
+        value = getfield(values, i)
+        value === _not_built || (place.held[getfield(names, i)] = value)
+    end
+    place
 end
 # A state handed whole to a state that it holds: to an update of it, as in `absorb!(inner, __self__)`, or as
 # an input where it is held, as in `inner = part(__self__)` (`_kernel_instance!`). `:self` stands for the
@@ -1930,7 +1947,21 @@ Base.@nospecializeinfer function _callee_by_name(s, name::Symbol, @nospecialize(
     isnothing(outer) && throw(ArgumentError(something(_called_later_said(s, name), missed,
         "no update `$name` is defined here; define it with `@kernel $name(...) = begin ... end` before this kernel, " *
         "as a method of the state, or pass it as an argument")))
-    throw(ArgumentError("`$name` is an ordinary Julia function, which cannot write a field; assign the value it returns"))
+    throw(ArgumentError(_ordinary_function_text(name)))
+end
+# What to write in place of the statement `name(x)` of an ordinary Julia function. A function whose name ends
+# in `!` writes its argument: `x = name(x)` would write the array that the method was given, and so would
+# `x = name(copy(x))` in ReactiveKernels' reading, which takes the copy as a value of its own. The name
+# without `!` is no advice by itself: `sort` does the work of `sort!` on a copy, `fill` and `rand` do not do
+# that of `fill!` and `rand!`.
+function _ordinary_function_text(name::Symbol)
+    text = "`$name` is an ordinary Julia function, which cannot write a field. Assign the value of a function " *
+        "that returns a new value and leaves its argument as it is"
+    endswith(String(name), "!") || return text
+    text * ": a function of your own that calls `$name` on a copy, as in `g(x) = $name(copy(x))` with " *
+        "`x = g(x)`, or a function of Julia that does the same work on a copy, as `sort` does for `sort!`. " *
+        "The name without `!` is not always that function: `fill(x)` and `rand(x)` do other work than " *
+        "`fill!` and `rand!`. `x = $name(x)` is no such form: it writes the array that the method was given"
 end
 # The same, or `nothing` where there is none. `outer` is what the module of the text has under the name.
 Base.@nospecializeinfer function _routine_by_name(s, name::Symbol, @nospecialize(outer))
@@ -2740,7 +2771,8 @@ end
 # (`_kernel_bound_record`), in the order in which `pair` names them.
 Base.@nospecializeinfer function _kernel_results_call(s, @nospecialize(dest), @nospecialize(target), @nospecialize(f),
         @nospecialize(fields::Tuple), @nospecialize(kernel), @nospecialize(ports::Tuple), @nospecialize(names::Tuple),
-        @nospecialize(results::Tuple), call::Expr, author::Module, @nospecialize(later::Tuple=()))
+        @nospecialize(results::Tuple), call::Expr, place::_TextPlace, @nospecialize(later::Tuple=()))
+    _check_kernels_there(place)
     ctx, fields = s.source, _julia_names(fields)
     slots = _kernel_result_slots(s,s,dest,target,f,fields)
     foreach(n -> _source_slot(ctx,n),slots)
@@ -2748,7 +2780,7 @@ Base.@nospecializeinfer function _kernel_results_call(s, @nospecialize(dest), @n
     f isa Symbol && _hint_results!(ctx,f,f,slots,fields)
     if !isnothing(ctx.layouts)
         named = target isa _Name && f isa Symbol ? _NamedResults(_called_here(s,target.name),fields,f,false) : nothing
-        shapes = _ResultsLayout(_MathLayout(_julia_names(ports),Any[call],author,Any[later...]))
+        shapes = _ResultsLayout(_MathLayout(_julia_names(ports),Any[call],place,later))
         _layout_rule!(_CallLayout(f isa Symbol ? f : nothing,shapes,named),ctx,outputs,names)
     end
     _source_recipe(ctx,false,outputs,_pure_kernel(kernel,ports,results,nothing),names)
@@ -2760,14 +2792,15 @@ end
 # which no name in `hints` stands for.
 Base.@nospecializeinfer function _kernel_joint_call(s, dest::Symbol, count::Int, @nospecialize(f), @nospecialize(fields::Tuple),
         @nospecialize(kernel), @nospecialize(ports::Tuple), @nospecialize(names::Tuple), @nospecialize(results::Tuple),
-        call::Expr, author::Module, @nospecialize(later::Tuple=()))
+        call::Expr, place::_TextPlace, @nospecialize(later::Tuple=()))
+    _check_kernels_there(place)
     ctx, fields = s.source, _julia_names(fields)
     # Under one name, as in `r = pair(x)`, this line would make a phase point there.
     count == length(fields) || throw(ArgumentError("$f returns the $(length(fields)) results $(join(fields, ", ")), and " *
         "the line has $count names; give each result a name, as in `$(join(fields, ", ")) = $f(...)`"))
     if !isnothing(ctx.layouts)
         named = f isa Symbol ? _NamedResults(dest,fields,f,true) : nothing
-        shapes = _ResultsLayout(_MathLayout(_julia_names(ports),Any[call],author,Any[later...]))
+        shapes = _ResultsLayout(_MathLayout(_julia_names(ports),Any[call],place,later))
         _layout_rule!(_CallLayout(f isa Symbol ? f : nothing,shapes,named),ctx,(dest,),names)
     end
     f isa Symbol && _hint_joint!(ctx,f,f,dest,fields)
@@ -2999,7 +3032,9 @@ function _kr_assign(lhs, rhs, env, line, caller, derived, said=Expr(:(=),lhs,rhs
     end
     _kr_ask_kernels(_without_own_values(rhs),_without_own_values(said),caller)
     below = _kr_calls_below(_without_own_values(rhs),_without_own_values(said),caller)
-    asked(code) = isempty(below) ? code : Expr(:block,_kr_call(:_kernel_asked,env,caller,QuoteNode(below)),code)
+    heads = unique!(Symbol[first(c.args) for c in below if first(c.args) isa Symbol])
+    asked(code) = isempty(below) ? code :
+        Expr(:block,_kr_call(:_kernel_asked,env,_src_place_of(heads,caller),QuoteNode(below)),code)
     fallback = _kr_assign_leaf(lhs,rhs,env,line,caller,derived,said; joint)
     eqs,callees = Pair{Symbol,Any}[],Symbol[]
     result = _kr_lift_calls!(eqs,callees,rhs;top=true)
@@ -3557,12 +3592,13 @@ function _kr_calls_below(x, said, caller::Module)
     Tuple(below)
 end
 # A name that stands for a function of `bindings` calls that one.
-Base.@nospecializeinfer function _kernel_asked(s, caller::Module, @nospecialize(calls::Tuple))
+Base.@nospecializeinfer function _kernel_asked(s, place::_TextPlace, @nospecialize(calls::Tuple))
     for i in 1:nfields(calls)
         call = getfield(calls,i)::Expr
         f = first(call.args)
-        f isa Symbol && (_kernel_has_binding(s,f) || isnothing(_kernel_of_module(s,caller,f))) && continue
-        kernel = _kr_kernel_called(f,caller)
+        f isa Symbol && _kernel_has_binding(s,f) && continue
+        kernel = f isa Symbol ? _kernel_of_module(s,_kernel_outer(place.author,f,get(place.held,f,_not_built)),f) :
+            _kr_kernel_called(f,place.author)
         isnothing(kernel) || _ask_kernel(kernel,call)
     end
 end
@@ -3587,7 +3623,7 @@ function _kr_results_call(lhs, rhs, env, line, caller, joint::Int=0)
         length(args) != length(getfield(_kr_kernel_called(f,caller),:have_names)) || return nothing
     dest = _src_name(_kr_expr(lhs,env,caller; target=true))
     call = (QuoteNode(f),QuoteNode(fields),
-        _src_results(_kr_expr(rhs,env,caller),length(fields),line,caller)...,caller,_src_later(rhs,caller)...)
+        _src_results(_kr_expr(rhs,env,caller),length(fields),line,caller)...,_src_place(rhs,caller),_src_later(rhs,caller)...)
     joint > 0 && return _kr_call(:_kernel_joint_call,env,dest,joint,call...)
     target = lhs isa Symbol ? _Name(lhs) : _kr_isfield(lhs) ? _kr_member(lhs,env) : nothing
     _kr_call(:_kernel_results_call,env,dest,target,call...)
@@ -3959,7 +3995,7 @@ end
 # is, the build knows: where a named tuple is among the names or the values, each name takes the value that Julia gives
 # it, and a named tuple goes by the names of its fields (`_kernel_apart`). Elsewhere the line is `plain`, the assignment
 # of plain values as it is written, which takes all values of both sides in a row and knows no fields.
-function _kr_apart(plain, lhs, rhs, env, said=Expr(:(=),lhs,rhs))
+function _kr_apart(plain, lhs, rhs, env, caller, said=Expr(:(=),lhs,rhs))
     items = Any[]
     several(x) = Meta.isexpr(x,:tuple) && !_is_record(x)
     function places(t)
@@ -3968,7 +4004,7 @@ function _kr_apart(plain, lhs, rhs, env, said=Expr(:(=),lhs,rhs))
         any(isnothing,parts) ? nothing : _kr_call(:_Places,Expr(:tuple,parts...))
     end
     function value(v)
-        _is_copy(v) && (v = last(v.args))
+        _is_copy(caller,v) && (v = last(v.args))
         if several(v)
             parts = Any[value(a) for a in v.args]
             return any(isnothing,parts) ? nothing : Expr(:tuple,parts...)
@@ -4224,7 +4260,7 @@ end
 # of its own, unless the build gave it the quantities of a place. Whether the update writes there is collected with a mark
 # in the place of the value, as in `_writes_told`: the build may not know the type of `identity(p)`. `writes_of` notes what
 # the call writes.
-Base.@nospecializeinfer function _kernel_tells_no_part(@nospecialize(writes_of), s, caller::Module, name::Symbol,
+Base.@nospecializeinfer function _kernel_tells_no_part(@nospecialize(writes_of), s, text::_TextPlace, name::Symbol,
         @nospecialize(ways::Tuple), called::Symbol, @nospecialize(part), @nospecialize(value), line::LineNumberNode)
     given, places, theirs = _kernel_ref(s,name), Any[], Any[]
     for i in 1:nfields(ways)
@@ -4251,12 +4287,12 @@ Base.@nospecializeinfer function _kernel_tells_no_part(@nospecialize(writes_of),
         values[k] isa _Part ? stand(values[k]) : _map_record(stand,values[k])
     writes_of(writes,_kernel_subscope(s,told,s.handed))
     isdisjoint((_TOLD,_DRAWN_FROM),writes.slots) ||
-        _kernel_tells_field(s,caller,given,unique!(places),called,part,isnothing(k) ? value : nothing,line)
+        _kernel_tells_field(s,text,given,unique!(places),called,part,isnothing(k) ? value : nothing,line)
     # The value of a call, or a named tuple that the text writes out, can have a named tuple of the text as a part. Where the
     # update writes a field of a part, it is asked about that as if it were told it alone.
     isnothing(k) || return nothing
     for way in sort!(unique!(Any[way[1:n] for way in writes.ways for n in 1:length(way)-1]);by=way -> (length(way),string(way)))
-        _kernel_tells_field(s,caller,given,places,called,part,value,line,way)
+        _kernel_tells_field(s,text,given,places,called,part,value,line,way)
     end
 end
 function _kr_picked!(fields, x)
@@ -4365,7 +4401,7 @@ function _kr_block(x, env, line, caller, derived, of=nothing)
             _kr_call(:Sequence))
     elseif x.head === :kr_given
         value, part, said = x.args
-        return Expr(:block,_kr_call(:_kernel_asks_given,env,caller,value,_kr_quoted(part),_kr_quoted(said),QuoteNode(line)),
+        return Expr(:block,_kr_call(:_kernel_asks_given,env,_kr_place(value,caller),value,_kr_quoted(part),_kr_quoted(said),QuoteNode(line)),
             _kr_call(:Sequence))
     elseif x.head === :kr_told
         call, name, part, ways, value = (a.value for a in x.args)
@@ -4378,7 +4414,7 @@ function _kr_block(x, env, line, caller, derived, of=nothing)
         end
         theirs = (way(conditions,place) for (conditions, places) in ways for place in places if _kr_isfield(_told_place(place)))
         return Expr(:block,_kr_call(:_kernel_tells_no_part,
-            Expr(:->,Expr(:tuple,writes,scope),_kr_invoke(call,scope,caller; writes)),env,caller,QuoteNode(name),
+            Expr(:->,Expr(:tuple,writes,scope),_kr_invoke(call,scope,caller; writes)),env,_kr_place(value,caller),QuoteNode(name),
             Expr(:tuple,theirs...),QuoteNode(first(call.args)),QuoteNode(_kr_written(part)),QuoteNode(value),QuoteNode(line)),
             _kr_call(:Sequence))
     elseif x.head === :kr_early
@@ -5116,7 +5152,7 @@ function _state_records(caller, bodies, inputs)
         end
         # `_` drops a value and is no name that two lines share.
         t isa Symbol && t !== :_ || return
-        _is_copy(v) && (v = last(v.args))
+        _is_copy(caller,v) && (v = last(v.args))
         _is_record(v) && push!(names,t)
         v isa Symbol && push!(links,t => v)
     end
@@ -5426,7 +5462,6 @@ function _kr_routine(def, line, caller; free=false, own=false, methods=Set{Symbo
         changes=!own && !free,state)
     unread, lost = _kr_unread(name,[pos;kw],authored,caller,line,layered)
     read_first = _kr_read_first(body,[pos;kw],returns,defaults)
-    gives = _returned_arguments(caller,name,pos,kw,authored,defaults; methods,pure,state,free)
     env, writes = gensym.((:scope,:writes))
     locals = Symbol[]
     _kernel_locals!(locals, body)
@@ -5501,6 +5536,9 @@ function _kr_routine(def, line, caller; free=false, own=false, methods=Set{Symbo
     refuses(f,found) = _kr_call(f,env,first(found) in locals,QuoteNode(name),QuoteNode.(found)...)
     isempty(lost) || (built = Expr(:block,(refuses(:_kernel_lost,l) for l in lost)...,built))
     isnothing(unread) || (built = Expr(:block,refuses(:_kernel_unread,unread),built))
+    # The defaults for a text that asks what the update returns.
+    followed = isempty(values) ? Pair{Symbol,Any}[] :
+        Pair{Symbol,Any}[n => _as_followed(_value_in!(_TextValues(caller,_ -> true,_choices(x)),x)) for (n,x) in stated]
     built = Expr(:block,_kr_reads_julia("`$name`",Any[authored;last.(stated)],(pos...,kw...,methods...),env,caller),built)
     with_name(n,build) = haskey(named,n) ? _kr_call(:_NamedDefault,QuoteNode.(named[n])...,build) : build
     _kr_call(:_KernelRoutine,QuoteNode(name),QuoteNode(Tuple(pos)),QuoteNode(Tuple(kw)),QuoteNode(Tuple(unique(locals))),
@@ -5641,8 +5679,11 @@ function _kr_kernel(given, def, __source__, __module__)
     equations = Expr(:block,filter(x -> !_kr_method(x),parts)...)
     methods, pure_methods = _pure_methods(defs,first.(replaces))
     pos, keywords, defaults = _kr_signature(sig.args[2:end],"kernel input")
-    state = _state_texts(__module__,defs,first.(replaces),equations.args,defaults)
-    inner = _assignment_within(Expr(:block,equations,(Expr(:(=),n,x) for (n,x) in defaults)...))
+    texts = Expr(:block,equations,(Expr(:(=),n,x) for (n,x) in defaults)...)
+    given = _assigned_outside!(Set{Symbol}((pos...,keywords...)),equations)
+    caught = _caught_name(texts,given)
+    isnothing(caught) || throw(ArgumentError("an equation of a state cannot use " * _caught_said(caught,given)))
+    inner = _assignment_within(texts)
     isnothing(inner) || throw(ArgumentError("an equation of a state cannot use the assignment `$(_text_said(inner))` " *
         "inside an expression; $_ASSIGN_BEFORE, as an equation of its own"))
     env = gensym(:scope)
@@ -5661,13 +5702,15 @@ function _kr_kernel(given, def, __source__, __module__)
     # state's writes what that one may (`_kr_owns`).
     layered = first.(replaces)
     # The names of the state, which every method reads as quantities: its inputs, and what an equation or a method
-    # gives a value. An argument of a method is none, and neither is a name that a method without `!` owns.
-    state_names = _given_names!(Set{Symbol}((pos...,keywords...)),equations)
+    # gives a value. An argument of a method is none, and neither is a name that a method without `!` owns or that a
+    # `let`, a loop or a function binds for itself.
+    state_names = _assigned_outside!(Set{Symbol}((pos...,keywords...)),equations)
     for d in defs
         _kr_owns(d,layered) && continue
         arguments, options, _ = _kr_signature(first(d.args).args[2:end],"kernel argument")
-        union!(state_names,setdiff!(_given_names!(Set{Symbol}(),last(d.args)),arguments,options))
+        union!(state_names,setdiff!(_assigned_outside!(Set{Symbol}(),last(d.args)),arguments,options))
     end
+    state = _state_texts(__module__,defs,layered,equations.args,defaults,state_names)
     # In the routine that a layer puts in place of another, `next` is the routine it replaces, also where the
     # state has a method of that name. In every other method `next` is a name as any other.
     named(x) = first(first(x.args).args) in first.(replaces) ?

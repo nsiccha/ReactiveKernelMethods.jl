@@ -577,23 +577,6 @@ struct _Question
     around::Tuple
     asked_before::Bool
 end
-# Where a text stands: its module, and what the block around it binds, as `same` in `let same = k; @kernel ... end` or an
-# argument of the function that holds the text. Such a name goes before one of the module, as in Julia. `held` has the
-# value of each, `_unknown_layout` where the block has given it none yet.
-struct _TextPlace
-    author::Module
-    held::Dict{Symbol,Any}
-end
-_TextPlace(author::Module) = _TextPlace(author, Dict{Symbol,Any}())
-# The place of a text of a method. `_src_place` writes the call, with `_not_built` for a name that no block binds.
-Base.@nospecializeinfer function _text_place(author::Module, @nospecialize(names::Tuple), @nospecialize(values::Tuple))
-    place = _TextPlace(author)
-    for i in 1:nfields(names)
-        value = getfield(values, i)
-        value === _not_built || (place.held[getfield(names, i)] = value)
-    end
-    place
-end
 # What is known of the names of an equation there, where `examples` are those of its `ports`.
 _names_known(place::_TextPlace, ports, examples) = merge(place.held, _kernel_arguments(ports, examples))
 # A name of a text, also `Base.:(===)` and `kernels.same`, or what stands in the place of one.
@@ -789,11 +772,7 @@ end
 _let_lines(x) = Meta.isexpr(x.args[1], :block) ? x.args[1].args : Any[x.args[1]]
 _let_targets(line) = _bound_names!(Symbol[], _is_function(line) ? first(_kr_signature_call(first(line.args)).args) :
     Meta.isexpr(line, :(=), 2) ? line.args[1] : line)
-function _let_locals(x)
-    names, body = Symbol[], x.args[2]
-    Meta.isexpr(body, :block) && foreach(a -> Meta.isexpr(a, :local) && _bound_names!(names, a), body.args)
-    names
-end
+_let_locals(x) = _declared_names!(Symbol[], x.args[2])
 _let_names(x) = foldl((names, line) -> append!(names, _let_targets(line)), _let_lines(x); init=_let_locals(x))
 function _let_assigned(x)
     names = Symbol[]
@@ -810,16 +789,6 @@ function _given_values(target, value)
     target isa Symbol && return ((Symbol[target], Any[value], true),)
     Meta.isexpr(target, :tuple) && all(n -> n isa Symbol, target.args) || return ()
     ((Symbol[target.args...], Any[Expr(:ref, value, i) for i in eachindex(target.args)], true),)
-end
-
-# The names that an anonymous function binds. A kernel without methods can write them with a type or take them out of a
-# tuple, as in `((i, a::Int),) -> ...`. A method is refused such a function (`_kr_own_names`).
-function _bound_names!(names::Vector{Symbol}, @nospecialize(header))
-    header isa Symbol && return push!(names, header)
-    header isa Expr || return names
-    header.head === :(::) && length(header.args) == 1 && return names
-    foreach(a -> _bound_names!(names, a), header.head in (:(::), :kw, :(=)) ? header.args[1:1] : header.args)
-    names
 end
 
 # Whether `a === b` has Julia's value whatever the sides are. A comparison with `nothing`, `missing` or a `Symbol` that
@@ -1069,7 +1038,7 @@ function _recipe_identities!(ctx, recipe, inputs, taken)
     (isnothing(ctx.layouts) || !_recipe_compares(recipe)) && return nothing
     # The build has no example of a cell of a `plate`, nor of a round of a scan.
     cell = _recipe_cell(recipe)
-    isnothing(cell) || return _ask_kernel(cell, Any[], Dict{Symbol,Any}(), nothing)
+    isnothing(cell) || return _ask_called(cell, Any[], Dict{Symbol,Any}(), nothing)
     params, place, text = _recipe_parameters(recipe), _asked_place(recipe), _asked_text(recipe)
     own = unique!(_equation_names!(Symbol[], text))
     first_around = isempty(own) ? () : ((own, nothing, false),)
@@ -1416,9 +1385,9 @@ function _ask_call(call::Expr, env, types, place::_TextPlace, kernel::String)
             end
         end
     end
-    _ask_kernel(_value_called(call.args[1], place), given, named, kernel)
+    _ask_called(_value_called(call.args[1], place), given, named, kernel)
 end
-function _ask_kernel(@nospecialize(f), given::Vector{Any}, named::Dict{Symbol,Any}, kernel)
+function _ask_called(@nospecialize(f), given::Vector{Any}, named::Dict{Symbol,Any}, kernel)
     rk = ReactiveKernels
     if _is_equation(f)
         # One equation, which ReactiveKernels has put into the text of another one. A recipe says how it names its inputs.
@@ -1456,7 +1425,7 @@ function _ask_equation(recipe, given::Vector{Any}, kernel)
     _recipe_compares(recipe) || return env, types
     cell = _recipe_cell(recipe)
     if !isnothing(cell)
-        _ask_kernel(cell, Any[], Dict{Symbol,Any}(), kernel)
+        _ask_called(cell, Any[], Dict{Symbol,Any}(), kernel)
         return env, types
     end
     own = unique!(_equation_names!(Symbol[], text))
@@ -1645,8 +1614,8 @@ equation. A record that the call has as itself is right where the step leaves on
 computes another anew from what the step writes outside the record, and a state always. Anything else is refused.
 
 With `held === :result` the call does not get the name's value but `result`, which holds what `call` returned for it, as
-`keep(m)` does. That can be the value itself. A number is one of its own, and so are several numbers in a tuple. Anything
-else is refused.
+`keep(m)` does. That can be the value itself. A number is one of its own, and so are several numbers in a tuple, and in a
+named tuple that by its fields can be neither the value nor a part of it. Anything else is refused.
 
 With `held === :late` or `:moved` the pass took the step for a call that changes nothing (`_late_beside`).
 """
@@ -1803,8 +1772,16 @@ struct _BesideRule <: Function
     words::String
     or_copied::String      # what else can be written where the build knows a shape for the result of a call
 end
-(r::_BesideRule)(examples) = any(_only_numbers, examples) ? () :
-    throw(ArgumentError(all(_layout_known, examples) ? r.words * r.or_copied : r.words))
+function (r::_BesideRule)(examples)
+    any(_only_numbers, examples) && return ()
+    known = all(_layout_known, examples)
+    known && length(examples) == 2 && _is_apart(examples...) && return ()
+    throw(ArgumentError(known ? r.words * r.or_copied : r.words))
+end
+# Whether the result `x` of a call shares nothing with `of`, which the call was given or can read: it holds no array, and by
+# its type it is not `of` and neither of the two is a part of the other.
+Base.@nospecializeinfer _is_apart(@nospecialize(x), @nospecialize(of)) = _holds_no_array(typeof(x)) &&
+    !_can_have(typeof(x), typeof(of)) && !_can_have(typeof(of), typeof(x))
 # What a function of Julia returns for an array has no layout. Where a later step can write into that array, this is said
 # before the missing layout is: a line with the step in front of it needs none.
 function _ask_before_the_stop(layouts, missing::Vector{Int})
@@ -1850,6 +1827,9 @@ Base.@nospecializeinfer function _kernel_has_entries(s, @nospecialize(x))
     !isnothing(found) && something(found) isa Union{Tuple,NamedTuple}
 end
 Base.@nospecializeinfer function _routine_hands_on(s, @nospecialize(f), @nospecialize(at), asked::Vector{Any})
+    # One that a holder gave to this state runs in the holder's scope, and one that was left out returns nothing.
+    f isa _GivenMethod && return _routine_hands_on(f.scope, f.routine, at, asked)
+    f isa _NoUpdate && return false
     f isa _KernelRoutine || return true
     name = at isa Int ? get(f.positional, at, nothing) : at
     # A text that calls `next` is read in two ways, and which one runs is not asked here.
@@ -1863,7 +1843,7 @@ Base.@nospecializeinfer function _gives_back(s, gives::_Gives, name::Symbol, ask
     isnothing(at) && return false
     any(a -> a[1] === gives && a[2] === name, asked) && return false
     push!(asked, (gives, name))
-    inside = isempty(gives.calls) ? s : _kernel_subscope(s, Dict{Symbol,Any}())
+    inside = isempty(gives.calls) ? s : _kernel_subscope(s, Dict{Symbol,Any}(), nothing)
     answer = _comes_back(gives.table, at, function (i)
         f, update, on, place = gives.calls[i]
         update in (true, :held) || return _kernel_hands_on(inside, f, update, _outer_of(gives, f, update), nothing, place, asked)
@@ -1926,6 +1906,7 @@ function _module_hands_on(s, (f, update, on, at)::Tuple, asked::Vector{Any})
     f ∉ s.formals && update === false || return true
     _equations_hand_on(_named_there(s.caller, f), at, asked)
 end
+
 # Julia reads `names` and `heads` before a later step of the same statement, and the module of the text defines each of
 # them. The text does not say that one is a quantity, so the syntax pass left it where it stands (`_hold!`). There the
 # equation reads one of `names` after the step, and one of `heads`, the names in the head of a call, from the module.

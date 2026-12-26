@@ -264,6 +264,12 @@ const READ_IN_AN_UPDATE = (
     eachindex=(:eachindex, :(for i in eachindex(w); v[i] = 2 * w[i]; end; y = 1.0 .* v), 6.0),
     axes=(:axes, :(for i in axes(w, 1); v[i] = 2 * w[i]; end; y = 1.0 .* v), 6.0),
     enumerate=(:enumerate, :(for (i, a) in enumerate(w); v[i] = 2 * a; end; y = 1.0 .* v), 6.0))
+# These decide what an update that is given the call can write into. The test asks for the refusal alone.
+const READ_FOR_A_WRITE = (
+    zip=:(y = [a * b for (a, b) in zip(w, v)]),
+    pairs=:(y = [i * a for (i, a) in pairs(w)]),
+    reinterpret=:(y = reinterpret(Float64, w)),
+    parent=:(y = parent(w)))
 for (f, (line, _)) in pairs(READ_AS_JULIAS)
     @eval @kernel $(Symbol(:update_, f))(w, v, n, part, x) = begin
         go!() = begin
@@ -282,6 +288,14 @@ for (name, (_, lines, _)) in pairs(READ_IN_AN_UPDATE)
     @eval @kernel $(Symbol(:update_, name))(w, v, n, part, x) = begin
         go!() = begin
             $(lines.args...)
+            x = sum(y)
+        end
+    end
+end
+for (f, line) in pairs(READ_FOR_A_WRITE)
+    @eval @kernel $(Symbol(:update_, f))(w, v, x) = begin
+        go!() = begin
+            $line
             x = sum(y)
         end
     end
@@ -405,6 +419,10 @@ end
         @test both_values(state, :go!, inputs()) == (value, value)
         said = startswith(String(name), "equation_") ? "the state `$name`" : "`go!`"
         @test_throws read_as_julias(f, said) both_values(state, :go!, inputs(); bindings=given(f, B.doubled))
+    end
+    @testset "another `$f`, which a write asks about" for f in keys(B.READ_FOR_A_WRITE)
+        @test_throws read_as_julias(f, "`go!`") both_values(getfield(B, Symbol(:update_, f)), :go!,
+            (; w=[1.0, 2.0], v=[0.0, 0.0], x=0.0); bindings=given(f, B.doubled))
     end
     @testset "a module's own `copy`, $update" for update in (:by_an_equation!, :by_an_update!, :in_a_field!)
         @test both_values(B.OwnCopy.copies, update, (; w=[1.0, 2.0], x=0.0)) == (6.0, 6.0)
