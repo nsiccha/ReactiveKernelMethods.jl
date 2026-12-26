@@ -106,8 +106,6 @@ In the text of a kernel or of a state:
   tell apart, where a later argument has a step or a draw.
 - **The default of an argument sees the arguments declared before it,** and no
   later one.
-- **An argument whose default names another argument is written with it,**
-  also by a line that gives it a new named tuple.
 - **A held state's method that draws or writes is a step,** also under the name
   of a method of the state, and a line that reads before it what it changes is
   refused.
@@ -2949,13 +2947,10 @@ reached it copies `m` again.
     example in `hints`, and a copy that the method holds as one value, as it
     can hold `copy(stats)` in `raise!(copy(stats))` for an input `stats`. A
     named tuple whose fields the method holds one by one was right.
-  - **Breaking: a new named tuple under the name of the default is the other
-    argument's too.** With `r = (; mu=5.0, n=4.0)` and then `out = q.mu` in
-    this update, `out` is 5.0. In Julia only the name `r` has the new one, and
-    `q.mu` is the `mu` from before. By reading its source, 0.1.96 gave that
-    where the method holds `made` as one value, and 5.0 where it holds it by
-    its fields. What to change: give the new named tuple a name of its own,
-    as in `mine = (; mu=5.0, n=4.0)`.
+  - A line `r = (; mu=5.0, n=4.0)` in such an update is no write to `q`. Where
+    the method holds `made` as one value, `q.mu` after it is the `mu` from
+    before, as in Julia and in 0.1.96. An update that has such a line and writes
+    a field of `r` as well has the values of 0.1.96.
   - What stays as it was: an argument that the update only reads has the
     value of the call. So with `q.mu = 5.0` and `out = r.mu` in this update,
     `out` is the `mu` from before the write, and Julia would give 5.0. Read

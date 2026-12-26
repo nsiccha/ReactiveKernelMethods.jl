@@ -11969,6 +11969,22 @@ end
         r = (; q..., mu=5.0)
         out = q.mu
     end
+    gives_handed!(q; r=q) = begin
+        gives_anew!(r)
+        out = q.mu
+    end
+    gives_part!(q; r=q.part) = begin
+        r = (; mu=5.0, n=4.0)
+        out = q.part.mu
+    end
+    gives_anew!(a) = begin
+        a = (; mu=5.0, n=4.0)
+    end
+    gives_and_writes!(q; r=q) = begin
+        r = (; mu=5.0, n=4.0)
+        r.mu = 3.0
+        out = q.mu
+    end
     raise_third!(q; r=q, t=r) = begin
         t.mu = 5.0
         out = q.mu
@@ -12106,6 +12122,26 @@ end
         made = opaque(x)
         gives_spliced!(made)
         out += made.mu
+    end
+    opaque_kept!() = begin
+        made = opaque(x)
+        gives_new!(made)
+    end
+    opaque_kept_of_copy!() = begin
+        made = opaque(x)
+        gives_spliced!(copy(made))
+    end
+    opaque_kept_by_call!() = begin
+        made = opaque(x)
+        gives_handed!(made)
+    end
+    opaque_kept_part!() = begin
+        nest = opaque_nest(x)
+        gives_part!(nest)
+    end
+    opaque_kept_and_written!() = begin
+        made = opaque(x)
+        gives_and_writes!(made)
     end
     fields_given_new!() = begin
         made = (; mu=2 * x, n=x)
@@ -17880,11 +17916,20 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         @test values(run!(s)) == (expected,)
         @test values(transition!(prepare_julia(s))) == (expected,)
     end
-    # The same where the second name is given a new named tuple. In Julia `out` would be the 2.0 of before the line, and so
-    # would `made.mu`: there `r = ...` gives the name another value. Here it writes the value that the caller gave.
-    @testset "a new named tuple under the name whose default names another argument is that one's too: $update" for
-            (update, hints) in ((:opaque_given_new!, known.hints), (:opaque_given_spliced!, known.hints), (:fields_given_new!, (;)))
+    # A line `r = ...` gives the second name another value, and the first one keeps the 2.0 of the call, as in Julia. The
+    # caller's value is written by it, so `made.mu` is 5.0, where Julia has 2.0 there too.
+    @testset "a new named tuple under the name whose default names another argument leaves that one: $update" for
+            (update, expected, hints) in ((:opaque_kept!, 2.0, known.hints), (:opaque_kept_of_copy!, 2.0, known.hints),
+                (:opaque_kept_by_call!, 2.0, known.hints), (:opaque_kept_and_written!, 2.0, known.hints),
+                (:opaque_given_new!, 7.0, known.hints), (:opaque_given_spliced!, 7.0, known.hints),
+                (:opaque_kept_part!, 2.0, (; nest=(; part=(; mu=0.0, n=0.0), n=0.0))))
         s = copying(update; hints)
+        @test values(run!(s)) == (expected,)
+        @test values(transition!(prepare_julia(s))) == (expected,)
+    end
+    # Where the method holds the named tuple by its fields, the first name is the caller's too: 5.0 and 5.0.
+    @testset "a new named tuple under the name whose default names another argument, held by its fields" begin
+        s = copying(:fields_given_new!)
         @test values(run!(s)) == (10.0,)
         @test values(transition!(prepare_julia(s))) == (10.0,)
     end

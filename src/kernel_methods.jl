@@ -755,6 +755,8 @@ Base.@nospecializeinfer function _kernel_write!(writes, @nospecialize(record))
         _kernel_write!(writes, getfield(record,i))
     end
 end
+# `r = ...` for a name: a write like the others, but for `_GivenAnew`, which asks about these alone.
+Base.@nospecializeinfer _kernel_assign!(writes, @nospecialize(x)) = _kernel_write!(writes, x)
 # `copy!(x, ...)` writes the whole of `x`, and gives it the fields of the other side where the two are named tuples. An
 # argument that a call leaves out, and whose default names a value of which the build knows nothing, is that value where
 # the equations say that it is a named tuple (`_hands_unknown!`), and the write is one to it then.
@@ -814,6 +816,13 @@ _ToldWrites() = _ToldWrites(Set{Symbol}(), Set{Tuple}())
 Base.push!(writes::_ToldWrites, slot::Symbol) = (push!(writes.slots, slot); writes)
 _way!(writes, ::_Part, fields...) = writes
 _way!(writes::_ToldWrites, x::_Part, fields...) = (x.of === _TOLD && push!(writes.ways, (x.way..., fields...)); writes)
+# Whether a routine gives a name that stands for the value under `_TOLD` another value, as `r = (; mu=5.0)` does. A field
+# that it writes, a copy onto the value and a draw from it are none of these (`_assigns_left_out`).
+mutable struct _GivenAnew
+    any::Bool
+end
+Base.push!(writes::_GivenAnew, ::Symbol) = writes
+_kernel_assign!(writes::_GivenAnew, x::_Part) = (x.of === _TOLD && (writes.any = true); writes)
 # Whether a routine can change anything, for a call that stands alone (`_kernel_alone`). A draw is a change, since it moves
 # its stream. A text that changes something in one build is not to be refused in another, so these count too, whatever
 # they come to in this build:
@@ -862,6 +871,16 @@ end
 # of a state that is handed on writes what that state's update writes.
 Base.@nospecializeinfer function _formal_writes!(writes, s, @nospecialize(f), formals::Dict{Symbol,Any},
         handed::Union{Nothing,Dict{Symbol,Any}})
+    _stand_formals!(s, f, formals)
+    _kernel_enter!(s, f)
+    try
+        f.writes!(_kernel_subscope(s, formals, handed), writes)
+    finally
+        pop!(s.active)
+    end
+end
+# What the names of the routine stand for while its writes are collected, beside the arguments that `formals` has.
+Base.@nospecializeinfer function _stand_formals!(s, @nospecialize(f), formals::Dict{Symbol,Any})
     # These locals cannot designate any caller-visible field, even if the
     # caller owns a field with the same name.
     for n in _julia_names(f.locals)
@@ -876,12 +895,7 @@ Base.@nospecializeinfer function _formal_writes!(writes, s, @nospecialize(f), fo
         isnothing(named) && (named = _fielded_default(s, f, formals, n, true))
         formals[n] = isnothing(named) ? () : named
     end
-    _kernel_enter!(s, f)
-    try
-        f.writes!(_kernel_subscope(s, formals, handed), writes)
-    finally
-        pop!(s.active)
-    end
+    formals
 end
 # `f` is among the updates being inlined from here until its caller takes it off `s.active`, which it does in
 # a `finally` around the part of the routine it runs. The caller runs that part itself: handed over as a
@@ -1054,6 +1068,26 @@ Base.@nospecializeinfer function _writes_told(s, @nospecialize(f), formals::Dict
     end
     false
 end
+# Whether the update gives another value to a name that the call left out and whose default names the argument `name`, as
+# `r = (; mu=5.0)` in `u!(q; r=q)`. `formals` are the arguments of the call. Such a line changes what `r` is, and not `q`.
+Base.@nospecializeinfer function _assigns_left_out(s, @nospecialize(f), formals::Dict{Symbol,Any},
+        handed::Union{Nothing,Dict{Symbol,Any}}, name::Symbol, slot::Symbol)
+    _kernel_left_out(f, formals) || return false
+    told, writes = copy(formals), _GivenAnew(false)
+    told[name] = _Part(_TOLD, something(_whole_type(s.source, slot; spare=true), _Asked))
+    _stand_formals!(s, f, told)
+    # Only the names that the call left out stand for it here. A line that gives `name` itself another value is asked about
+    # with the other writes.
+    told[name] = slot
+    _formal_writes!(writes, s, f, told, handed)
+    writes.any
+end
+Base.@nospecializeinfer function _kernel_left_out(@nospecialize(f), formals::Dict{Symbol,Any})
+    for n in _julia_names(fieldnames(typeof(f.defaults)))
+        haskey(formals, n) || return true
+    end
+    false
+end
 # What nothing else has the name of: a value that is asked for by the name under which a routine is told it.
 const _TOLD = Symbol("#told")
 # How the routine writes a value of which the build knows nothing, which it is told as `name`, under that name, itself or
@@ -1198,7 +1232,9 @@ Base.@nospecializeinfer function _kernel_expand(s, @nospecialize(f::_KernelRouti
     told, unknown_in = copy(formals), Dict{Symbol,Any}()
     # `called` has the arguments of the call alone. Whether the update writes one of them is asked with these (`itself`
     # below), so that an argument left out whose default names it, as `r` of `kick!(q; r=q)`, is that argument there, and a
-    # write under `r` is one to `q`. Once `r` stands for the caller's value, the build does not see that any more.
+    # write under `r` is one to `q`. Once `r` stands for the caller's value, the build does not see that any more. Where the
+    # update has a line `r = ...`, it is asked with `formals`: that line writes the caller's value, and `q` has the value of
+    # the call, as in Julia.
     called = copy(formals)
     for name in _julia_names(fieldnames(typeof(f.defaults)))
         haskey(formals, name) && continue
@@ -1284,9 +1320,10 @@ Base.@nospecializeinfer function _kernel_expand(s, @nospecialize(f::_KernelRouti
             # field of it under the argument's name, also one that no line has read before: that write is the caller's too.
             parted = affected && !known && !unsure &&
                 (_other_fields(s.source,slot) || slot in _partly_written(whole,changed))
-            itself = affected && (known ? _writes_told(s,f,called,handed,name,slot) :
-                unsure ? _hands_unknown!(s,f,called,handed,name,slot) :
-                parted && _writes_unknown(s,f,called,handed,name) === :field)
+            asked = affected && _assigns_left_out(s,f,called,handed,name,slot) ? formals : called
+            itself = affected && (known ? _writes_told(s,f,asked,handed,name,slot) :
+                unsure ? _hands_unknown!(s,f,asked,handed,name,slot) :
+                parted && _writes_unknown(s,f,asked,handed,name) === :field)
             itself && _check_held_copy(s, f, name, slot)
             if !affected || itself
                 push!(prelude, Materialize(slot))
@@ -4644,7 +4681,8 @@ function _kr_effects(x, env, writes, caller)
         calls = map(filter(name -> name !== :_,names)) do field
             field = _kr_bank(field)
             root = Meta.isexpr(field,:ref) ? first(field.args) : field
-            _kr_call(:_kernel_write!,writes,_kr_member(root,env; field=:_kernel_aim))
+            anew = x.head === :(=) && field isa Symbol
+            _kr_call(anew ? :_kernel_assign! : :_kernel_write!,writes,_kr_member(root,env; field=:_kernel_aim))
         end
         return Expr(:block,calls...)
     elseif x.head in (:if,:elseif)
@@ -4668,7 +4706,8 @@ function _kr_effects(x, env, writes, caller)
     elseif x.head === :kr_call
         targets, call = x.args
         return Expr(:block,_kr_effects(call,env,writes,caller),
-            (_kr_call(:_kernel_write!,writes,_kr_member(t,env; field=:_kernel_aim)) for t in targets)...)
+            (_kr_call(t isa Symbol ? :_kernel_assign! : :_kernel_write!,writes,_kr_member(t,env; field=:_kernel_aim))
+                for t in targets)...)
     elseif x.head === :kr_beside
         return _kr_effects(first(x.args),env,writes,caller)
     elseif x.head === :for
