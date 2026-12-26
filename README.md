@@ -890,6 +890,15 @@ effective = kish_effective_size(log_weights, n)
   field with the four results. A state that calls `worst_ess_rhat` in an
   equation of its own, `look = worst_ess_rhat(draws, counted, n)`, gives the
   hint under its own name, `hints = (; look = (0.0, 0.0, 0.0, true))`.
+- What the method costs in Julia, timed once with version 0.1.96 on one CPU
+  of a busy host, for 100 coordinates and 4 chains of 1,000 draws
+  (`benchmark/diagnostics/time.jl`). Building the method took 4.2 s,
+  `prepare_julia` 1.7 s and the first call 0.5 s: 6.4 s to the first result.
+  A later call took 68.5 ms and allocated 89 MB. `worst_ess_rhat` on the same
+  draws took 64.4 ms and allocated the same 89 MB. The method's state calls
+  the function in one equation, and a compiled method runs such a call as
+  the function is written. So in Julia the method is the function behind a
+  call, and speed is no reason to take it in place of the function.
 
 `prefix_sortperm(v, n)` is the stable order of the first `n` values:
 `sortperm` of a copy in which every later entry is NaN, which ReactiveKernels
