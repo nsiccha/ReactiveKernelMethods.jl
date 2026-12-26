@@ -828,13 +828,14 @@ const READS_ONLY_CALLS = (
 )
 # The forms in which a method calls an entry. A function of a black box is called as it is. A
 # kernel is called by the interpreter as it was prepared, and by the Julia driver as ReactiveKernels'
-# kernel for the arguments' types (`_julia_call!`).
+# kernel for the arguments' types (`_julia_call!`). The driver's code calls that kernel as an ordinary
+# function (`ws.kernels.<name>(args...)`), so the test prepares it and calls it so, in one function.
 function call_forms(entry, ports)
     isnothing(ports) && return (; called=entry)
     kernel = R.PureKernel(entry; ports...)
     plan = R._julia_source_plan(getfield(kernel, :prepared))
     (; interpreted=(args...) -> R.invoke_kernel(kernel, args...),
-       driven=(args...) -> Base.invokelatest(ReactiveKernels.prepare_nonallocating(plan, args...), args...))
+       driven=(args...) -> ReactiveKernels.prepare_nonallocating(plan, args...)(args...))
 end
 
 @testset "a kernel that the driver answers for writes no argument" begin
