@@ -4788,20 +4788,21 @@ tests, its examples and its pages had before it.
   the docstring of `check_only_saves_work` and in the README: which targets
   run the guarded statements always, the exception around a call of the
   model, and the fixed form. Nothing changes in what a method does.
-- **The package pins MutatingFunctions at `b70db297` (0.1.14), its published
+- **The package pins MutatingFunctions at `9a8d312f` (0.1.15), its published
   head.** It pinned `ec7c2c24` (0.1.13). Its `apply!!` with `copy` fills the
-  cache for a matrix too, where it made a new array. The lowest version stays
-  0.1.10.
-- **The package pins Treebars at `896d8144` (0.1.21), its published head.**
+  cache for a matrix too, where it made a new array. With a vector as the cache,
+  `broadcast` returns a number or a tuple as it is, where it made a vector of it;
+  no method of this package has such a call. The lowest version stays 0.1.10.
+- **The package pins Treebars at `d0d1b392` (0.1.22), its published head.**
   It pinned `36a24268` (0.1.14), while its tests on our own hosts ran with a
   later commit. The tests' environment now names the pinned commit, so every
   host builds with what the recipe installs.
 - The tests run against BayesianRegressionModels 0.3.173 (`44d37a04`) and
   ReactiveKernelsPPL 0.2.162 (`d9d939fd`). The tests' environment names four
   more packages at their published heads, where the hosted tests ran with older
-  commits than our own hosts: MutatingFunctions 0.1.14, WarmupHMC 0.3.63
-  (`dc8dc569`), PowerScaling 0.1.4 (`a026bac6`) and
-  ReparametrizableDistributions 0.4.0 (`6653e7b2`).
+  commits than our own hosts: MutatingFunctions 0.1.15, WarmupHMC 0.3.63
+  (`7037e752`), PowerScaling 0.1.4 (`a026bac6`) and
+  ReparametrizableDistributions 0.4.0 (`d035c4fe`).
   Distributions, Pathfinder and SpecialFunctions are at the commits that
   BayesianRegressionModels 0.3.173 or WarmupHMC 0.3.63 name.
 - `zero.(x)` stands for `zero(x)` beside a dotted operation at four places of

@@ -58,7 +58,7 @@ SpecialFunctions = "2.9.2"
 StatsFuns = "2.3.1"
 CompilerCaching = "0.6.1"
 EnzymeCore = "0.8.29"
-MutatingFunctions = "0.1.14"
+MutatingFunctions = "0.1.15"
 PowerScaling = "0.1.4"
 
 # WarmupHMC's bounded-memory initialization is not in the registered release.
@@ -121,11 +121,11 @@ subdir = "packages/ReactiveKernelsDistributionKernels"
 # package's tables, and our own hosts took the heads.
 [sources.MutatingFunctions]
 url = "https://github.com/nsiccha/MutatingFunctions.jl.git"
-rev = "b70db297bdd908680c412c0ae1158d95ae9a4c61"
+rev = "9a8d312faaf6a66f5e3ecb5d1e2d47b053aa12e8"
 
 [sources.WarmupHMC]
 url = "https://github.com/nsiccha/WarmupHMC.jl.git"
-rev = "dc8dc569a9017e473859bfa58059a0a41e29d2a2"
+rev = "7037e752717ea09d9b535b484bbd173a8aae6fbe"
 
 [sources.PowerScaling]
 url = "https://github.com/nsiccha/PowerScaling.jl"
@@ -133,13 +133,13 @@ rev = "a026bac6cfc2ddd56552a388b3b195309f37e199"
 
 [sources.ReparametrizableDistributions]
 url = "https://github.com/nsiccha/ReparametrizableDistributions.jl"
-rev = "6653e7b2e816f1665c591b12df270dabfa294c79"
+rev = "d035c4fe8cc59e5f9c87bd65cde148bc71a1892e"
 
 # The package's own pin (Project.toml), named here so that every host builds the
 # tests with the commit that a user installs.
 [sources.Treebars]
 url = "https://github.com/nsiccha/Treebars.jl.git"
-rev = "896d8144deb6fa19bb86515d4937eee11d04ca8f"
+rev = "d0d1b3925d5e7a02f37a364b83ba9ec5a33087e4"
 
 [extras]
 Enzyme_jll = "7cc45869-7501-5eee-bdea-0790c847d4ef"
