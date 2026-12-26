@@ -44,7 +44,7 @@ EnzymeCore = "0.8.29"
 
 [sources.Pathfinder]
 url = "https://github.com/nsiccha/Pathfinder.jl"
-rev = "b084d1588ddcce03f71e8639cb7aa3480be102d1"
+rev = "4168a50a0a6ae5cb8ecd450e5255b22dcbf296b0"
 
 [sources.Enzyme]
 url = "https://github.com/nsiccha/Enzyme.jl"
@@ -58,11 +58,11 @@ subdir = "lib/EnzymeCore"
 # Keep published numerical repairs explicit in this consumer environment.
 [sources.Distributions]
 url = "https://github.com/nsiccha/Distributions.jl.git"
-rev = "42eb27aeeb9c6da302eb81a3e9bfb77bac25c419"
+rev = "7beed552589bfb593038b1055827724695c3b492"
 
 [sources.SpecialFunctions]
 url = "https://github.com/nsiccha/SpecialFunctions.jl.git"
-rev = "34ca7f6c7fd3698bd5db1642f9435124ea8996a1"
+rev = "51941d72276a8838a56c43b2cbe07df9faa1c6d4"
 
 [sources.StatsFuns]
 url = "https://github.com/nsiccha/StatsFuns.jl.git"

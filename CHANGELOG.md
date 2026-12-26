@@ -4439,6 +4439,8 @@ tests, its examples and its pages had before it.
   commits than our own hosts: MutatingFunctions 0.1.14, WarmupHMC 0.3.63
   (`dc8dc569`), PowerScaling 0.1.4 (`a026bac6`) and
   ReparametrizableDistributions 0.4.0 (`6653e7b2`).
+  Distributions, Pathfinder and SpecialFunctions are at the commits that
+  BayesianRegressionModels 0.3.170 or WarmupHMC 0.3.63 name.
 - `zero.(x)` stands for `zero(x)` beside a dotted operation at four places of
   the warm-up's sums and of L-BFGS. The values are the same. ReactiveKernels
   0.2.289 gives `zero(x)` of an array a step of its own there, which the
