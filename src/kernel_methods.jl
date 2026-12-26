@@ -1281,7 +1281,7 @@ function _check_owned_write(ctx, slot::Symbol)
     end
 end
 # What is said of the copy `own`. `named` is false where the build knows that the value there is no named tuple.
-function _owned_said(own::_OwnedCopy, named::Bool)
+function _owned_said(own, named::Bool)
     own.how === :own && return named ? _own_argument_said(own.method, own.name) : _own_fields_said(own.method, own.name)
     given = own.how === :told
     stays = given ? "the caller's value" : "the value that the default names"
