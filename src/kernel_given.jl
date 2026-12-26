@@ -53,7 +53,7 @@ end
 mutable struct _Calls
     const stack::Vector{Expr}                # the functions that are being read
     const escaped::Vector{_Escaped}          # one for each text
-    const composed::IdDict{Expr,Expr}        # `a -> f(g(a))` for each `f ∘ g` (`_composed`)
+    const composed::IdDict{Expr,Expr}        # `(a...) -> f(g(a...))` for each `f ∘ g` (`_composed`)
     const named::IdDict{Expr,Any}            # `_named_function` of each definition: a function is known by its text
     const joined::Vector{Any}                # the names that are being joined to those of an entry of `escaped`
     open::Bool                               # `escaped` is being filled
@@ -243,9 +243,10 @@ function _value_in!(t::_TextValues, x)
     head in (:ref, :.) && _note!(t, x, found)
     found
 end
-# `f ∘ g` as `a -> f(g(a))`. Where it is called with several arguments, `a` is any of them (`_value_of_function`).
+# `f ∘ g` as `(a...) -> f(g(a...))`.
 _is_composed(args) = !any(a -> Meta.isexpr(a, (:..., :parameters, :kw)), args)
-_composed(functions, a) = Expr(:->, a, foldr((f, b) -> Expr(:call, f, b), functions; init=a))
+_composed(functions, a) =
+    Expr(:->, Expr(:tuple, Expr(:..., a)), foldr((f, b) -> Expr(:call, f, b), functions; init=Expr(:..., a)))
 _function_here(t::_TextValues, x) = get!(() -> _named_function(x), t.calls.named, x)
 # The function that `x` writes out as `name(arguments) = body` or with `function`, as its name, or nothing, and
 # `arguments -> body`. Nothing where `x` is no such definition.
@@ -509,7 +510,7 @@ function _with_functions(t::_TextValues, name, given)
     values = Any[given[i] for (k, i) in enumerate(places) if k > front && !_is_written(given[i])]
     entries, start = Any[_entry_of(v) for v in values], _keyword(given, :init)
     read(v, takes) = Meta.isexpr(v, :if) ? Expr(:if, first(v.args), read(v.args[2], takes), read(v.args[3], takes)) :
-        Expr(:kr_gives, _value_of_written(last(v.args), takes, name in _CALLING), (name in _CALLING ? () : (last(v.args),))...)
+        Expr(:kr_gives, _value_of_written(last(v.args), takes, true), (name in _CALLING ? () : (last(v.args),))...)
     returned(v) = Meta.isexpr(v, :if) ? Expr(:if, first(v.args), returned(v.args[2]), returned(v.args[3])) : first(v.args)
     # Such a function can be given again what it returned. `foldl` gives it first and an entry second, and begins with `init`.
     function again(v, each)
@@ -567,7 +568,7 @@ function _value_of_function(t::_TextValues, x, given, noted=false)
         header = Expr(:tuple, Expr(:parameters, keywords...), one)
     end
     inner = _TextValues(t.caller, n -> true, Any[], copy(t.names), t.read, t.calls)
-    in_turn = given isa Vector && !any(a -> Meta.isexpr(a, :...), given) && (length(given) == 1 || !(header isa Symbol))
+    in_turn = given isa Vector && !any(a -> Meta.isexpr(a, :...), given)
     places = in_turn ? filter(!_is_keyword, given) : Any[]
     any_one = isnothing(given) || in_turn ? Expr(:kr_of) : given isa Vector ? Expr(:kr_of, _each_given(given)...) : given
     function takes!(p, value)
@@ -863,61 +864,63 @@ function _ask_given(updates, caller, counting, x)
     head === :elseif && (statement = Expr(:if, statement.args...))
     Expr(:block, asked..., statement)
 end
-# `x` with a text for each function that it does not write out but whose writes it shows: `a -> f(g(a))` for `f ∘ g`, and
-# `a -> sort!(a)` for a name that is called on each entry, as in `sum(sort!, (v, w))` and `sort!.((v, w))`. `made` gets the
-# names of these arguments.
+# `x` with a text for each function that it does not write out but whose writes it shows: `(a...) -> f(g(a...))` for `f ∘ g`,
+# and `(a...) -> sort!(a...)` for a name that stands as a value, as in `sum(sort!, (v, w))`, `(c ? sort! : copy)(v)` and
+# `sort!.((v, w))`. `made` gets the names of these arguments, and for each text what the author has written.
 function _functions_written_out(x, caller, made)
-    x isa Expr && x.head ∉ (:quote, :inert) || return x
-    args = Any[_functions_written_out(a, caller, made) for a in x.args]
-    argument() = (a = gensym(:given); push!(made, a); a)
-    function text(f, n)
-        _is_writing_name(f) || return f
-        given = Any[argument() for _ in 1:n]
-        Expr(:->, Expr(:tuple, given...), Expr(:call, f, given...))
-    end
-    name = x.head === :call ? _julias_name(first(args), caller) : nothing
-    if _is_dotted_call(x) && !any(a -> Meta.isexpr(a, :...), last(args).args)
-        args[1] = text(first(args), count(!_is_keyword, last(args).args))
-    elseif name === :∘ && _is_composed(args)
-        return _composed(args[2:end], argument())
-    elseif name in _CALLING
-        places = [i for i in 2:length(args) if !_is_keyword(args[i])]
-        front = name in _MAP_REDUCING ? 2 : 1
-        for (k, i) in enumerate(places[1:min(end, front)])
-            args[i] = text(args[i], k == 2 || name in (:reduce, :foldl, :foldr) ? 2 : max(1, length(places) - front))
-        end
-    end
+    text(functions) = (a = gensym(:given); made[a] = nothing; t = _composed(functions, a); made[t] = x; t)
+    again(a) = _functions_written_out(a, caller, made)
+    _is_function_name(x) && return _is_writing_name(x) ? text(Any[x]) : x
+    x.head in (:quote, :inert) && return x
+    name = x.head === :call ? _julias_name(first(x.args), caller) : nothing
+    named(f) = _is_function_name(f) ? f : again(f)
+    name === :∘ && _is_composed(x.args) && return text(Any[named(f) for f in x.args[2:end]])
+    # The name of what is called stays, and so does what is defined or assigned.
+    called = x.head !== :call ? () : name === :|> ? (1, 3) : name === :invokelatest ? (1, 2) : (1,)
+    stays = x.head in (:->, :function, :(=), :.=, :kw) || haskey(_kr_updates, x.head)
+    args = Any[stays && i == 1 ? a : i in called ? named(a) : again(a) for (i, a) in enumerate(x.args)]
     all(map(===, args, x.args)) ? x : Expr(x.head, args...)
 end
+_in_authors_words(x, made) = haskey(made, x) ? something(made[x], x) :
+    x isa Expr ? Expr(x.head, Any[_in_authors_words(a, made) for a in x.args]...) : x
+# `x`, which calls `f(a...)`, as if it called `f(a)`: a write into an argument is one into what `a` holds.
+_splats_as_arguments(x) = x isa Expr && x.head ∉ (:quote, :inert) ? Expr(x.head, Any[_splats_as_arguments(
+    x.head === :call && Meta.isexpr(a, :...) ? only(a.args) : a) for a in x.args]...) : x
 # `choices(x)` has the choices of `x` that the build can decide, or nothing where `x` is a statement, as
 # `flag && sort!(mine(x))`.
 function _given_questions(updates, caller, counting, x, said, choices=_choices)
     x isa Expr && (_has_write(x) || any(_is_writing_name, _syntax_names!(Set{Symbol}(), x))) || return Any[]
-    made = Set{Symbol}()
+    made = IdDict{Any,Any}()
     x = _functions_written_out(x, caller, made)
     text, own = _TextValues(caller, n -> true, choices(x)), keys(_assignments!(Dict{Symbol,Int}(), x))
     _value_in!(text, x)
     # A function that is called more than once has as many readings. The one for no call counts where there is no other.
     called = IdDict{Any,Nothing}(r.node => nothing for r in text.read if r.called)
     readings = filter(r -> r.called || !haskey(called, r.node), text.read)
-    asked, written, done = Any[], IdDict{Any,Any}(), Tuple{Any,Any,Any}[]
-    # Asks whether `value`, which `node` has, can be an array of the text. `part` is written there.
+    asked, unnamed, written, done = Any[], Any[], IdDict{Any,Any}(), Tuple{Any,Any,Any}[]
+    # Asks whether `value`, which `part` has in the text at `node`, can be an array of the text. `part` is written there.
     function ask!(node, part, value)
         value = _as_followed(value)
         any(((n, p, v),) -> n === node && p === part && v == value, done) && return
         push!(done, (node, part, value))
         reached = something(_where_reached(text, own, x, node, value))
-        # The author has not written an argument that is `made`.
-        shown = isdisjoint(made, _syntax_names!(Set{Symbol}(), part)) ? part : nothing
-        push!(asked, Expr(:kr_given, QuoteNode(_as_followed(reached)), QuoteNode(shown), QuoteNode(said)))
+        # The author has not written an argument that is `made`. A question that can show its part comes first.
+        part = _in_authors_words(part, made)
+        shown = !any(n -> haskey(made, n), _syntax_names!(Set{Symbol}(), part))
+        push!(shown ? asked : unnamed,
+            Expr(:kr_given, QuoteNode(_as_followed(reached)), QuoteNode(shown ? part : nothing), QuoteNode(said)))
     end
     for (k, r) in enumerate(readings)
         call, its = r.node, r.value
         if !isnothing(r.name)
             isempty(_held_names(its, caller)) && continue
-            into = get!(() -> _written_names(_spelled_out(_without_updates(updates, last(call.args)), caller), caller,
+            # The text has the body of a function, and no `arguments -> body` where it writes `function`.
+            body = last(call.args)
+            into = get!(() -> _written_names(_spelled_out(_without_updates(updates, _splats_as_arguments(body)), caller), caller,
                 Tuple(unique(q.name for q in readings if q.node === call)), counting), written, call)
-            r.name in into && ask!(call, r.name, its)
+            # `(a...) -> sort!(a...)` writes into one that it is given, and `a` is no name of the author's.
+            haskey(made, r.name) && Meta.isexpr(its, :tuple) && (its = _any_of(its.args))
+            r.name in into && ask!(body, r.name, its)
             continue
         end
         # The value of a function that the text writes out is what it returns, and no call.
@@ -932,14 +935,14 @@ function _given_questions(updates, caller, counting, x, said, choices=_choices)
         end
         get!(written, part) do
             entry = gensym(:entry)
-            reads = _spelled_out(_without_updates(updates, _replace_node(x, part, entry)), caller)
+            reads = _spelled_out(_without_updates(updates, _splats_as_arguments(_replace_node(x, part, entry))), caller)
             # The whole text does not show a write in a function that another one returns, as in `a -> (b -> sort!(f(b)))`,
             # and none in what is called, as in `pick(sort!(f(x)))(y)`.
             any(e -> entry in _written_names(e, caller, (entry,), counting), _texts_around(reads, entry))
         end || continue
         ask!(part, part, value)
     end
-    asked
+    append!(asked, unnamed)
 end
 # `x` and the texts in it that have the name `n`, the innermost first.
 function _texts_around(x, n, found=Any[])

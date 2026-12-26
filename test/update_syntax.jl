@@ -496,6 +496,15 @@ end
     by_a_first_one!() = begin
         y = foldl((a, v) -> (a .+= v; a), (x, y))
     end
+    by_two_arguments!() = begin
+        y = sort!((lent ∘ ((p, q) -> q))(2 .* x, x))
+    end
+    by_a_running_one!() = begin
+        y = accumulate((a, v) -> (a .+= v; a), (x, y))[1]
+    end
+    by_a_full_function!() = begin
+        t = sum(function (v) sum(sort!(v)) end, (x, y))
+    end
     by_a_typed_list!() = begin
         y = sort!(lent(Any[2 .* x, x][2]))
     end
@@ -508,6 +517,9 @@ end
     end
     by_a_dotted_name!() = begin
         y = sort!.((x, y))[1]
+    end
+    by_a_chosen_name!() = begin
+        y = (true ? sort! : copy)(x)
     end
     by_an_own_name!() = begin
         t = sum(width!, (x, y))
@@ -6049,6 +6061,10 @@ end
             (:by_two_calls!, "lent(v)", "`x`", "`x` itself"), (:by_what_is_called!, "lent(x)", "`x`", "`x` itself"),
             (:by_a_constant!, "Returns(x)(1)", "`x`", "`x` itself"),
             (:by_an_argument!, "v", "`x` or `y`", "one of them itself"),
+            (:by_a_composed_one!, "v", "`x` or `y`", "one of them itself"),
+            (:by_two_arguments!, "(lent ∘ ((p, q) -> q))(2 .* x, x)", "`x`", "`x` itself"),
+            (:by_a_running_one!, "a", "`x` or `y`", "one of them itself"),
+            (:by_a_full_function!, "v", "`x` or `y`", "one of them itself"),
             (:by_a_first_one!, "a", "`x` or `y`", "one of them itself"),
             (:by_a_typed_list!, "lent(Any[2 .* x, x][2])", "`x`", "`x` itself"),
             (:by_a_typed_call!, "lent(v[1])", "`x`", "`x` itself"), (:by_the_columns!, "lent(v[1])", "`x`", "`x` itself"),
@@ -6072,10 +6088,17 @@ end
         @test occursin("where `$(ReactiveKernelMethods._statement_said(Meta.parse(part)))` can be $is", said)
     end
     # The author has not written the argument, so the message shows the line alone.
-    @testset "refused without a part to show: $name" for (name, place) in ((:by_a_composed_one!, "`x` or `y`"),
-            (:by_a_composed_name!, "`x`"), (:by_a_summed_name!, "`x` or `y`"), (:by_a_dotted_name!, "`x` or `y`"),
-            (:by_an_own_name!, "`x` or `y`"))
-        @test_throws "`$name` writes into $place in `" compile_state_transition(handed(name)...; outputs=(:y, :t), fixed...)
+    @testset "refused without a part to show: $name" for (name, place) in ((:by_a_composed_name!, "`x`"),
+            (:by_a_summed_name!, "`x` or `y`"), (:by_a_dotted_name!, "`x` or `y`"), (:by_an_own_name!, "`x` or `y`"),
+            (:by_a_chosen_name!, "`x`"))
+        said = try
+            compile_state_transition(handed(name)...; outputs=(:y, :t), fixed...)
+            "a method was built"
+        catch err
+            first(split(err.msg, '\n'))
+        end
+        @test startswith(said, "`$name` writes into $place in `")
+        @test !occursin(", where `", said)
     end
     @testset "refused with `values`: $name" for name in (:by_name!, :by_fields!)
         @test_throws "`$name` writes into `values" compile_state_transition(handed(name)...; outputs=(:y,), fixed...)
