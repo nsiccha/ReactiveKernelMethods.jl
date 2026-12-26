@@ -196,17 +196,19 @@ this file. An entry that breaks something a dependant relies on says
     value is done to the new one.
   - An expression that hands on the array itself is computed after such a
     step as well: `flag ? w : v`, `ifelse(flag, w, v)`, `something(w, v)`,
-    `(w, 2.0)`, `vec(w)`, `w'`, `transpose(w)`, `reshape(w, 2, 1)`,
-    `view(w, 1:2)`, `selectdim(w, 1, 2)`, `dropdims(w; dims=1)`,
-    `identity(w)`, and the matrix in `Symmetric`, `Hermitian` and the four
-    triangular types. What is computed from the array, as `sum(w)`, `w[1]` or
-    `w .+ 1`, is computed where it stands. An update returns a copy.
+    `coalesce(w, v)`, `(w, 2.0)`, `vec(w)`, `w'`, `transpose(w)`,
+    `reshape(w, 2, 1)`, `view(w, 1:2)`, `selectdim(w, 1, 2)`,
+    `dropdims(w; dims=1)`, `identity(w)`, and the matrix in `Symmetric`,
+    `Hermitian` and the four triangular types. What is computed from the
+    array, as `sum(w)`, `w[1]` or `w .+ 1`, is computed where it stands. An
+    update returns a copy.
   - `oftype(v, w)` hands on `w` itself where `w` has the type of `v`, and a
     new array otherwise. Before a step that writes into `w` it is refused.
   - The build holds the result of any other function in a name of its own.
     It stops there where it knows no shape for the result, as for
     `Diagonal(w)`, `eachrow(w)` and a function of your own that returns the
-    array that it was given.
+    array that it was given. Where a later step can write into what such a
+    function was given, see the refusals below.
   - Two names of one value are followed: `__self__.w` is `w`, and with the
     equation `near = m` a step that writes `m.w[1]` writes into `near.w`.
   - A step that the state has no text of, such as an update defined outside
@@ -236,6 +238,17 @@ this file. An entry that breaks something a dependant relies on says
   - Where it is defined, if a choice has a step in one arm, and a later step
     writes into the array of the other: `total(flag ? w : renewed!(), poke!())`.
     Write the choice as an `if` around the statement.
+  - Where it is defined, if the name stands before a step of an inner
+    expression, and a step after that expression writes into the array:
+    `total((w, look!()), poke!())`. Write the inner step as a statement
+    before the line, `a = look!()` and then `total((w, a), poke!())`.
+  - Where the method is built, if a function of your own or a kernel of the
+    module is given the name, a later step can write into the array or the
+    record, and the result is no number: `total(twice_of(w), poke!())`. The
+    result can be the array itself, as with `keep(v) = v`, where Julia's call
+    sees the write. So the text is refused also where the result is a new
+    array. Write the call and the step in two statements, in the order that
+    you mean.
   - Where the method is built, if an update that writes into a record is
     given its name before a step that gives the name another value under a
     condition: `put!(m, renew_if!())`. The write is the caller's on one path

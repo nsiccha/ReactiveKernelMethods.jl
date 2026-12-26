@@ -1956,6 +1956,79 @@ end
     (; in_the_body!, in_a_default!)[update]()
     (x, m.w)
 end
+# More of what a name before a later step stands for: an argument that has the name of a function, what a kernel of the
+# module makes of the name, a step in an arm that the build takes or leaves, and a step in front of another one.
+@traceable count_with(p, c) = p.n + c
+@kernel sum_in(v) = begin
+    total = sum(v)
+end
+@kernel twice_of(v) = begin
+    doubled = 2 .* v
+end
+const BESIDE_MORE = quote
+    look!() = begin
+        c = 1.0
+        return c
+    end
+    poke!() = begin
+        w[1] = 5.0
+        return 1.0
+    end
+    renew!() = begin
+        w = 0 .* w
+        return 1.0
+    end
+    nudge!(p) = begin
+        p.n += 1
+        return 1.0
+    end
+    put_field!(p, c) = begin
+        x = p.n + c
+        p.n = 20.0
+    end
+    of_identity!(last) = begin
+        x = count_with(identity(last), nudge!(last))
+    end
+    of_either!(last, other) = begin
+        x = count_with(ifelse(flag, last, other), nudge!(last))
+    end
+    of_given!(last, other) = begin
+        x = count_with(something(last, other), nudge!(last))
+    end
+    identity_of_it!() = of_identity!(m)
+    either_of_them!() = of_either!(m, q)
+    first_given!() = of_given!(m, q)
+    number_first!() = begin
+        x = total_with(sum_in(w), poke!())
+    end
+    array_first!() = begin
+        x = total_with(twice_of(w), poke!())
+    end
+    put_beside_an_arm!() = put_field!(m, isnothing(part) ? (m = q; 1.0) : 2.0)
+    read_beside_an_arm!(p) = begin
+        x = count_with(p, isnothing(part) ? (m.n = 5.0) : 1.0)
+    end
+    read_it!() = read_beside_an_arm!(m)
+    read_other!() = read_beside_an_arm!(q)
+    held_before_two!() = begin
+        x = total_first((w, look!()), renew!())
+    end
+    two_statements!() = begin
+        a = look!()
+        x = total_first((w, a), poke!())
+    end
+end
+@eval @kernel beside_more(w, m, q, x, flag, part) = begin
+    $(BESIDE_MORE.args...)
+end
+@eval function julia_beside_more(update, w, m, q, x, flag, part)
+    sum_in(v) = sum(v)
+    twice_of(v) = 2 .* v
+    $(BESIDE_MORE.args...)
+    (; identity_of_it!, either_of_them!, first_given!, number_first!, array_first!, put_beside_an_arm!, read_it!, read_other!,
+        held_before_two!, two_statements!)[update]()
+    (x, m.n, q.n)
+end
 # An array before a later step, handed to an update that writes into it. An array is handed to an update in a copy, so
 # the write is not the caller's, with a step beside the name or without one.
 @kernel beside_put(w, n) = begin
@@ -6250,6 +6323,18 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
             (:poke_first!, [6.0, 3.0]))
         built((w,), owned(S.beside_holder_alone, update, (; w=old, x=0.0), (:w,)))
     end
+    more(update, part) = owned(S.beside_more, update, (; w=old, m=fields, q=fields, x=0.0, flag=true, part), (:x, :m, :q))
+    @testset "beside_more_$(chop(string(update)))_$part" for (update, part, expected) in (
+            (:identity_of_it!, nothing, (3.0, 2.0, 1.0)), (:either_of_them!, nothing, (3.0, 2.0, 1.0)),
+            (:first_given!, nothing, (3.0, 2.0, 1.0)), (:number_first!, nothing, (4.0, 1.0, 1.0)),
+            (:put_beside_an_arm!, 1.0, (3.0, 20.0, 1.0)), (:read_it!, 1.0, (2.0, 1.0, 1.0)), (:read_other!, nothing, (6.0, 5.0, 1.0)),
+            (:held_before_two!, nothing, (5.0, 1.0, 1.0)), (:two_statements!, nothing, (9.0, 1.0, 1.0)))
+        @test S.julia_beside_more(update, copy(old), object(), object(), 0.0, true, part) == expected
+        s = more(update, part)
+        for out in (run!(s), transition!(prepare_julia(s)))
+            @test (out.x, out.m.n, out.q.n) == expected
+        end
+    end
     # Where the build knows that the call would not get what Julia hands it, the method is refused. A record that a step
     # gives another value on some path, before an update that writes into it. A record that one step writes through its
     # own argument, and another gives a new value. And a step from outside the state that writes what the name holds.
@@ -6262,6 +6347,17 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
             (:given_array!, beside("m.w", "poke_given!", "can write into it or give the name another value")),
             (:named_as_function!, beside("m.w", "poke_it!", "can write into it or give the name another value")))
         @test_throws words owned(S.beside_refused, update, (; m=fields, q=fields, x=0.0, flag=true), (:x, :m))
+    end
+    # With a `part` that is not there, the arm with the assignment is built.
+    @testset "beside_more_$(chop(string(update)))_refused" for (update, words) in (
+            (:put_beside_an_arm!, "`m` is read before the later step `m = q` of the same statement, which gives the name another " *
+                "value, and `m` holds a named tuple, a stream or a state here; " * advice("m")),
+            (:read_it!, "`p` is read before the later step `m.n = 5.0` of the same statement, which can write into it or give the " *
+                "name another value; " * advice("p")),
+            (:array_first!, "`twice_of(w)` is computed before the later step `poke!(...)` of the same statement, which can write " *
+                "into `w`, and what `twice_of(w)` gives can be the value of `w` itself; write it and the step in two statements, " *
+                "in the order that you mean"))
+        @test_throws words more(update, nothing)
     end
     # The step is an argument of the method, so what it does to `w` is known where the method is built, and there not
     # whether it writes into `w` or gives the name another array.
@@ -6288,6 +6384,33 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         end)
         @test_throws "that writes into `w`; write the choice as an `if` around the statement, or write the step in a " *
             "statement before it" macroexpand(S, text)
+    end
+    # The pass holds `w` before `look!()`, and `oftype(v, w)` in the arm that it takes, in a copy. `poke!` writes into the
+    # array that Julia hands on in both.
+    @testset "what is held before one step, before another one that writes into it: $shown" for (call, shown, words) in (
+            (:(total_first((w, look!()), poke!())), "a tuple", "`w` before a later step of `total_first((w, look!()), poke!())` " *
+                "that writes into `w`; write the steps before that one in statements before the line"),
+            (:(total_with(flag ? oftype(v, w) : renewed!(), poke!())), "an arm", "`oftype(v, w)` before a later step of " *
+                "`total_with((flag ? oftype(v, w) : renewed!()), poke!())` that writes into `w`; write `oftype(v, w)` and " *
+                "the step in two statements, in the order that you mean"))
+        text = :(@kernel held_before_a_step(w, v, x, flag) = begin
+            look!() = begin
+                c = 1.0
+                return c
+            end
+            poke!() = begin
+                w[1] = 5.0
+                return 1.0
+            end
+            renewed!() = begin
+                v = 0 .* v
+                return v
+            end
+            go!() = begin
+                x = $call
+            end
+        end)
+        @test_throws "a kernel update cannot use " * words macroexpand(S, text)
     end
     # The step is the held state's, whatever the holder has under that name, and it writes into `w`.
     @test_throws beside("w", "poke!", "can write into it or give the name another value") owned(S.beside_holder,

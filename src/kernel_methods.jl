@@ -2418,7 +2418,8 @@ function _kr_beside(step, asked, said, made, env, caller)
         end
         push!(questions,_kr_call(:_kernel_beside,env,writes,QuoteNode(a.name),Expr(:tuple,values...),QuoteNode(a.held),
             a.unread,a.as_own,a.through,a.assigned,
-            Expr(:tuple,(_kr_call(:_kernel_other,env,QuoteNode.(_name_parts(o))...) for o in a.others)...),said))
+            Expr(:tuple,(_kr_call(:_kernel_other,env,QuoteNode.(_name_parts(o))...) for o in a.others)...),said,
+            (isnothing(a.result) ? () : (_kr_member(a.result,env),a.call))...))
     end
     :(let $writes = $(_kr_call(:_no_writes))
         $(_kr_effects(step,env,writes,caller))

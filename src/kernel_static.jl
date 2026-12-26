@@ -1570,9 +1570,13 @@ What counts can be a write into the value, which Julia's call sees, or a new val
 (`held`) has neither. That is right for a number, and for an array or a record that is only computed anew by an
 equation. A record that the call has as itself is right where the step leaves one of its fields alone and no equation
 computes another anew from what the step writes outside the record, and a state always. Anything else is refused.
+
+With `held === :result` the call does not get the name's value but `result`, which holds what `call` returned for it, as
+`keep(m)` does. That can be the value itself. A number is one of its own, and anything else is refused.
 """
 Base.@nospecializeinfer function _kernel_beside(s, writes::Set{Symbol}, @nospecialize(name), @nospecialize(values::Tuple),
-        held::Symbol, unread::Bool, as_own::Bool, through::Bool, assigned::Bool, @nospecialize(others::Tuple), step::String)
+        held::Symbol, unread::Bool, as_own::Bool, through::Bool, assigned::Bool, @nospecialize(others::Tuple), step::String,
+        @nospecialize(result=nothing), call::String="")
     value = getfield(values, 1)
     # An update or a function that is handed on is no quantity, and no step changes what the build fixed. One that
     # assigns a name of `constants` is refused by itself (`_kernel_unfixed`).
@@ -1590,9 +1594,9 @@ Base.@nospecializeinfer function _kernel_beside(s, writes::Set{Symbol}, @nospeci
     _kernel_write!(slots, value isa _KernelWhole ? value.scope.groups : value === :self ? s.groups : value)
     counts = unread || as_own && _on_held_state(s, values) ? writes : _written_as(writes, others, slots, whole)
     isempty(counts) && return nothing
-    of_run = is_of_run()
+    of_run = held !== :result && is_of_run()
     # A place that keeps a name has the record, the stream or the state itself (`_kernel_keeps`).
-    copied = held === :copy || held === :name && of_run
+    copied = held === :copy || held === :result || held === :name && of_run
     partly = _partly_written(whole, counts)
     assigned_anew(slot) = any(in(counts), _slot_and_holders(whole, slot))
     written(slot) = slot in partly || assigned_anew(slot)
@@ -1607,10 +1611,18 @@ Base.@nospecializeinfer function _kernel_beside(s, writes::Set{Symbol}, @nospeci
     # An assignment gives a record all its fields. A step that leaves one of them alone writes into the record, and the
     # call, which has the record itself, sees that.
     !computed && !copied && _kernel_keeps(s, value) && !all(assigned_anew, slots) && return nothing
-    words *= "can write into it or give the name another value; " * _say_which(name)
-    copied && of_run || throw(ArgumentError(words))
+    if held === :result
+        words = "`$call` is computed before the later step `$step` of the same statement, which can write into `$name`, and " *
+            "what `$call` gives can be the value of `$name` itself; write it and the step in two statements, in the order " *
+            "that you mean"
+        asked = result
+    else
+        words *= "can write into it or give the name another value; " * _say_which(name)
+        asked = copied && of_run ? value : nothing
+    end
+    asked isa Symbol || throw(ArgumentError(words))
     # Whether it is a number is known with the layouts.
-    _layout_rule!(_BesideRule(words), s.source, (), (value::Symbol,))
+    _layout_rule!(_BesideRule(words), s.source, (), (asked,))
 end
 # The quantity `slot`, and the named tuples that it is a field of, one in the other.
 function _slot_and_holders(whole::Dict{Symbol,Symbol}, slot::Symbol)
