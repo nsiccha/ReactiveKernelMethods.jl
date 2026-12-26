@@ -251,8 +251,7 @@ end
     estimate = ifelse.(constant, slope_scale, moved)
     # `usable = _is_scale.(estimate)` says the same, and waits for a repair in
     # ReactiveKernels: at 0.2.371 `jax_source` takes a name that is given a call
-    # with a dot for one that may hold a function, and never ends on `limited`
-    # (snag jax-source-never-a300533b).
+    # with a dot for one that may hold a function, and never ends on `limited`.
     skipped = .!_is_scale.(estimate)
     usable = .!skipped
     determined = usable .& (s2 .!= 0) .& (s1 .!= 0)
