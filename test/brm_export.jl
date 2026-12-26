@@ -197,7 +197,7 @@ BRMExport.prepare_brm_method(p::WrongBRMGradient; kwargs...) =
         @test !isfile(joinpath(dir, "export.json"))
     end
     # No kind is chosen for the caller: the fixed-window centring method is not
-    # WarmupHMC's warm-up (todo 06b9old). The refusal comes before any output.
+    # WarmupHMC's warm-up. The refusal comes before any output.
     mktempdir() do dir
         out = joinpath(dir, "export")
         @test_throws r"choose kind = :warmuphmc \(WarmupHMC's warm-up\) or :fixed_dense" export_brm_method(

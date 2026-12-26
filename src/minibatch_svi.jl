@@ -1,4 +1,4 @@
-# BRM's station-minibatched SVI iteration (todo 04c5low, design/svi-device.md),
+# BRM's station-minibatched SVI iteration (design/svi-device.md),
 # composed from the RK kernels BRM shares as `problem.kernels`. RKM owns only
 # the batch's gather, scatter and sums; every update equation is BRM's.
 #
