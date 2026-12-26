@@ -629,8 +629,8 @@ end
         @test gradient[i] ≈ (through_frame(up, c) - through_frame(down, c)) / (2 * steps[i]) rtol=1e-5
     end
 
-    # The floored weight starts at c = 0.3, with its coordinate and its inverse
-    # mass at the scale s^c = e^-45 of that frame. It ends non-centred.
+    # The floored weight starts at c = 0.3 and ends non-centred. Its initial
+    # coordinate has scale s^c = e^-45, so its inverse mass is (s^c)^2 = e^-90.
     moved = floor_fit_run(both, floor_fit_both, [1, 2], [0.3, 0.0], [0.4 * exp(0.3 * -150), 0.6, 0.2],
         [exp(0.6 * -150), 1.0, 1.0])
     @test moved.carry.finished && moved.phase == 4
