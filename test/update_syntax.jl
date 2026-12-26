@@ -7140,6 +7140,14 @@ end
             out = -1.0
         end
     end
+    of_whole_size!() = begin
+        made = opened(x)
+        if size(made, 1) > 1
+            out = sum(made)
+        else
+            out = -1.0
+        end
+    end
     of_whole!() = begin
         made = opened(x)
         if isnothing(made)
@@ -7210,6 +7218,21 @@ end
     end
     of_own!() = begin
         decide_own!(__self__, x)
+    end
+end
+# `result` is a name that the state assigns, and an example of it is one of the value that `opened` returns too. The last
+# line of `go!` says what that value is.
+@kernel decides_by_hint(x, grid, out) = begin
+    opened(u) = begin
+        return opaque(u)
+    end
+    go!() = begin
+        made = opened(x)
+        out = made isa AbstractArray ? 1.0 : 0.0
+        grid = made
+    end
+    own!() = begin
+        result = 2 * x
     end
 end
 @kernel hands_on_stats(stats, x, out) = begin
@@ -10495,6 +10518,8 @@ end))
                 "whether `made.extra` is `nothing`", fields_of_made),
             (:of_size!, (; mu=1.0, extra=[1.0]), [1.0, 2.0, 3.0], u -> (; mu=1.0, extra=2 .* u), (; mu=0.0, extra=zeros(3)),
                 12.0, "for a size of `made.extra`", fields_of_made),
+            (:of_whole_size!, [1.0], [1.0, 2.0, 3.0], u -> 2 .* u, zeros(3), 12.0, "for a size of `made`",
+                "Give an example of `made` with `hints`, as in `hints=(; made=zeros(3))`"),
             (:of_whole!, nothing, 3.0, u -> 2 * u, 0.0, 12.0, "whether `made` is `nothing`",
                 "Give an example of `made` with `hints`, as in `hints=(; made=0.0)`"),
             (:of_type!, 2.0, 3.0, u -> [u, 2 * u], zeros(2), 9.0, "whether `made` is of the type `AbstractArray`",
@@ -10512,6 +10537,15 @@ end))
     # Beside a part that the run decides, too.
     @test_throws "A condition asks whether `made.extra` is `nothing`, and the build decides that" decided(:of_asked_part!,
         no_extra; bindings=has_extra, constants=(; fast=false, slow=true))
+    # The example of `hints` answers, and the end of the build holds it against what the last line says.
+    hinted(hints) = compile_state_transition(S.decides_by_hint, :go!, (; x=3.0, grid=[1.0, 1.0], out=0.0); outputs=(:out,),
+        bindings=(; opaque=u -> [u, u]), hints)
+    @test_throws "a line of the text was read by the example of `result` of the state, `Float64`, since a value that it " *
+        "reads has that name and no layout of its own there, and another line says that the value is `2-element " *
+        "Vector{Float64}`" hinted((; result=0.0))
+    s = hinted((; result=0.0, made=zeros(2)))
+    @test values(run!(s)) == (1.0,)
+    @test values(transition!(prepare_julia(s))) == (1.0,)
     # Built as before: a condition that the build decides by another part of it, also as one part of a condition of the
     # run; one for which an equation says what the value is; and one that the run decides. In all but the third the value
     # has the fields of the input.
