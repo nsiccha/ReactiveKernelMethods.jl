@@ -6137,6 +6137,7 @@ end
             # build asks for a quantity of that name.
             (:(t = sum(map(v -> (f = v[2:2]; sum(sort!(f[1]))), ((2 .* x, y), (2 .* x, 2 .* x))))), "`y`", "y"),
             (:(t = sum(map(v -> (r = (2 .* v, y); sum(sort!(r[2]))), (x, x)))), "`y`", "y"),
+            (:(t = sum(map(v -> (r = ((2 .* v, y), v)[1]; sum(sort!(r[2]))), (x, x)))), "`y`", "y"),
             (:(t = let s = (x, 2 .* x); for i in 1:2; s = (last(s), first(s)); end; sum(sort!, s[1:2]) end), "`x`", "x"),
             (:(y = foldl((u, v) -> (u .+= v; u), collect(Any, (x, 2 .* x))[1:2])), "`x`", "x"),
             (:(y = foldl((u, v) -> (u .+= v; u), map(vec, (x, 2 .* x))[1:2])), "`x`", "x"),
