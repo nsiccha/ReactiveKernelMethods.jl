@@ -5335,6 +5335,63 @@ end
         renew!()
         out += sum(diag(F.factors))
     end
+    # A line writes a field under the name, and another line gives the name another factor. In Julia the first is the
+    # caller's and the second is not, and one name of the build cannot stand for both.
+    renew_written!(r) = begin
+        r.factors .= 2 .* A
+        r = cholesky(Symmetric(2 * A))
+        out = logdet(r)
+    end
+    renew_before!(r) = begin
+        r = cholesky(Symmetric(2 * A))
+        r.factors .= 2 .* A
+        out = sum(diag(r.factors))
+    end
+    renew_written_left_out!(; r=F) = begin
+        r.factors .= 2 .* A
+        r = cholesky(Symmetric(2 * A))
+        out = logdet(r)
+    end
+    renew_handed!(r) = begin
+        replace_told!(r)
+        r = cholesky(Symmetric(2 * A))
+        out = logdet(r)
+    end
+    # Built: the new factor has a name of its own.
+    renew_apart!(r) = begin
+        r.factors .= 2 .* A
+        mine = cholesky(Symmetric(2 * A))
+        out = logdet(mine)
+    end
+    renew_apart_left_out!(; r=F) = begin
+        r.factors .= 2 .* A
+        mine = cholesky(Symmetric(2 * A))
+        out = logdet(mine)
+    end
+    written_renewed!() = begin
+        renew_written!(F)
+        out += sum(diag(F.factors))
+    end
+    before_renewed!() = begin
+        renew_before!(F)
+        out += sum(diag(F.factors))
+    end
+    left_out_renewed!() = begin
+        renew_written_left_out!()
+        out += sum(diag(F.factors))
+    end
+    handed_renewed!() = begin
+        renew_handed!(F)
+        out += sum(diag(F.factors))
+    end
+    apart_renewed!() = begin
+        renew_apart!(F)
+        out += sum(diag(F.factors))
+    end
+    apart_left_out_renewed!() = begin
+        renew_apart_left_out!()
+        out += sum(diag(F.factors))
+    end
     # Methods without `!`.
     rescaled(r) = begin
         r.factors = 2 * r.factors
@@ -5373,6 +5430,30 @@ end
     end
     plain_own!() = begin
         out = rescaled_own()
+    end
+end
+# A function of the module makes the factor. Without `hints` the build learns only at its end what `F` holds, by the line
+# `r = ...` of `renew_written!`.
+@traceable factor_of(A) = cholesky(Symmetric(A))
+@kernel writes_made_factor(A, out) = begin
+    F = factor_of(A)
+    renew_written!(r) = begin
+        r.factors .= 2 .* A
+        r = cholesky(Symmetric(2 * A))
+        out = logdet(r)
+    end
+    renew_apart!(r) = begin
+        r.factors .= 2 .* A
+        mine = cholesky(Symmetric(2 * A))
+        out = logdet(mine)
+    end
+    written_renewed!() = begin
+        renew_written!(F)
+        out += sum(diag(F.factors))
+    end
+    apart_renewed!() = begin
+        renew_apart!(F)
+        out += sum(diag(F.factors))
     end
 end
 # The factor is an input, and so are a complex number and a range.
@@ -10107,7 +10188,7 @@ end))
     left_out(update; outputs=(:out,)) = owned(S.holds_noted, update,
         (; sum_a=0.0, sum_b=0.0, x=2.0, n=3, out=0.0), outputs)
     spd = [4.0 1.0; 1.0 3.0]
-    # The build knows no shape for a field of the factor, so each field that an update reads has its hint.
+    # The build knows the fields of the factor. A text that has `hints` for them from before is built as it was.
     factor(update; outputs=(:out,)) = compile_state_transition(S.holds_factor, update, (; A=spd, out=0.0); outputs,
         hints=(; F_factors=zeros(2, 2), F_info=0))
     results(update; flag=true) = compile_state_transition(S.takes_results, update, (; x=0.5, rate=1.5,
@@ -10769,11 +10850,34 @@ end))
                 (:replaced_left_out!, 2 * sum(diag(spd))), (:replaced_told!, 2 * sum(diag(spd))),
                 (:replaced_free!, 2 * sum(diag(spd))),
                 (:kept!, once), (:kept_left_out!, once), (:renewed!, logdet(Symmetric(2 * spd)) + once),
+                (:apart_renewed!, logdet(Symmetric(2 * spd)) + 2 * sum(diag(spd))),
+                (:apart_left_out_renewed!, logdet(Symmetric(2 * spd)) + 2 * sum(diag(spd))),
                 (:plain_apart!, 3 * once)),
             kw in ((;), (; F_factors=zeros(2, 2)), (; F=cholesky(Symmetric(spd))))
         s = writes_field(update; kw...)
         @test only(values(run!(s))) ≈ expected
         @test only(values(transition!(prepare_julia(s)))) ≈ expected
+    end
+    # With the new factor under the name `r` itself, `F` would be the new one after the call: 5.17 for the trace of its
+    # matrix, where Julia has 14.0. By reading its source, 0.1.96 has 3.66, as if no line had written the field.
+    renewed(update) = "`r = ...` in `$update` gives another value to `r`, an argument of which the update " *
+        "writes a field. `r` stands for the caller's value in the whole update, so the caller would have the new one too. " *
+        "Give the new value a name of its own"
+    @testset "an update writes a field of a factor and gives its name another one: $update, with `hints` for $(keys(kw))" for
+            (update, at) in ((:written_renewed!, "renew_written!"), (:before_renewed!, "renew_before!"),
+                (:left_out_renewed!, "renew_written_left_out!"), (:handed_renewed!, "renew_handed!")),
+            kw in ((;), (; F_factors=zeros(2, 2)), (; F=cholesky(Symmetric(spd))))
+        @test_throws renewed(at) writes_field(update; kw...)
+    end
+    @testset "the same for a factor that a function makes" begin
+        writes_made(update; kw...) = compile_state_transition(S.writes_made_factor, update, (; A=spd, out=0.0);
+            outputs=(:out,), kw...)
+        known_factor = (; hints=(; F=cholesky(Symmetric(spd))))
+        @test_throws renewed("renew_written!") writes_made(:written_renewed!)
+        @test_throws renewed("renew_written!") writes_made(:written_renewed!; known_factor...)
+        s = writes_made(:apart_renewed!; known_factor...)
+        @test only(values(run!(s))) ≈ logdet(Symmetric(2 * spd)) + 2 * sum(diag(spd))
+        @test only(values(transition!(prepare_julia(s)))) ≈ logdet(Symmetric(2 * spd)) + 2 * sum(diag(spd))
     end
     # An input that is a factor is read and written by its fields, and is not given back after that. A number and a range
     # have no field that a text writes, as in Julia.
