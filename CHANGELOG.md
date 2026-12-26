@@ -97,6 +97,8 @@ In the text of a kernel or of a state:
 - **A name that stands before a later step of one statement is read where Julia
   reads it,** also in the call of an update, in a named tuple, in a `return` and
   beside a keyword. A text in which no value of the name is Julia's is refused.
+  So is the call of an update on one of two held states that the build cannot
+  tell apart, where a later argument has a step or a draw.
 - **The default of an argument sees the arguments declared before it,** and no
   later one.
 - **A held state's method that draws or writes is a step,** also under the name
@@ -1758,7 +1760,10 @@ each with what to write. No default of a keyword changes.
   entry, with `up = adds(t)`, `twice = doubles(t)` and
   `run_it!(p) = begin step!(p) end`, the call `run_it!(twice)` runs `step!`
   of `twice` now, and `run_it!(up)` runs `step!` of `up`. A text that was
-  changed as that entry says is built as it is.
+  changed as that entry says is built as it is. One call on such a state is
+  refused that 0.1.96 built: one with a step or a draw in a later argument, as
+  in `step!(twice, free!())` ("A name beside a later step is read where Julia
+  reads it").
 - **A call hands a state on as itself where its text names the state.** The
   name is one under which the text's own state holds it, `run_it!(twice)`;
   an argument that was handed the state, `run_it!(p)` in an update that took
@@ -5637,6 +5642,40 @@ tests, its examples and its pages had before it.
     another value under a second name of it: in `go!(p) = put!(p, renew!())`
     called with `m`, where `renew!` gives `m` another value. The build cannot
     tell this from a write into the record.
+- **Breaking: the call of an update on a held state is refused where a later
+  argument has a step or a draw and another held state cannot be told from this
+  one.** The statement keeps the value of each name before a step, and the build
+  then knows the state by its values alone. It cannot tell two states of
+  different texts apart which were given the same values under the same input
+  names and keep nothing of their own:
+
+  ```julia
+  @kernel plus_one(t) = begin
+      step!(by=1.0) = begin t = t + by; return t end
+  end
+  @kernel doubles(t) = begin
+      step!(by=1.0) = begin t = 2t * by; return t end
+  end
+  @kernel holds(n, t) = begin
+      up = plus_one(t)
+      twice = doubles(t)
+      free!() = begin n = n + 1; return n end
+      go!() = begin
+          step!(twice, free!())
+      end
+  end
+  ```
+
+  With `n = 2.0` and `t = 3.0` Julia gives `t` 18.0. 0.1.96 built the text and
+  gave 18.0 too. Read in its source, and not run. Now the build "cannot tell
+  which of these it is". `step!(up, step!(up))`, `step!(twice, step!(up))` and
+  `step!(twice, randn(rng))` are refused as well. Write the step or the draw in
+  a line before the call: `v = free!()` and then `step!(twice, v)` gives 18.0.
+  Or give one of the two definitions another input name or a field of its own.
+  The other advice of the refusal, to call the update by the state's name, does
+  not help here, since the text does that. No update of this package has such a
+  text, and none of its examples, of PreWarmupHMC, WarmupHMC,
+  BayesianRegressionModels or ReactiveKernelsPPL.
 - **Breaking: a named tuple before a step that gives its name another value**
   is the one of before the step also in the call of an update. In 0.1.96 the
   update got the new one. Read in the source of 0.1.96, and not run.
@@ -5703,7 +5742,9 @@ tests, its examples and its pages had before it.
   update one with keywords, as `m = mean_of(; w)`. ReactiveKernels puts in the
   equations of the module's kernel there, and did so up to 0.1.96 without a
   word. Read in the source, and not run. Write `m = mean_of(w)` before the line
-  in an update: such a call runs the kernel of the block.
+  in an update: such a call runs the kernel of the block. Where the block's
+  kernel takes another number of arguments than the module's, give it another
+  name. The call is counted against the module's where the text is read.
 - **Breaking: a text is refused where the method is built if it calls a
   function of Julia that this package reads itself, and `bindings` or the block
   around the text gives the name another value.** When such a call runs, what

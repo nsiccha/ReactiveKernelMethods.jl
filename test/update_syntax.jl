@@ -4529,8 +4529,12 @@ const ARRAY_EQUATIONS = quote
     same = a === w
     total = x + sum(a)
 end
-@eval @kernel same_numbers(u, v, w, x) = $NUMBER_EQUATIONS
-@eval @kernel same_arrays(w, x) = $ARRAY_EQUATIONS
+@eval @kernel same_numbers(u, v, w, x) = begin
+    $(NUMBER_EQUATIONS.args...)
+end
+@eval @kernel same_arrays(w, x) = begin
+    $(ARRAY_EQUATIONS.args...)
+end
 @eval julia_same_numbers(u, v, w, x) = ($(NUMBER_EQUATIONS.args...); same && found && limited ? 1.0 : 2.0)
 @eval julia_same_arrays(w, x) = ($(ARRAY_EQUATIONS.args...); (same ? 1.0 : 2.0, total))
 @kernel reads_numbers!(z) = begin
@@ -4724,9 +4728,9 @@ end
         numbers_by_macro!, arrays_by_value!, arrays_by_macro!, arrays_by_object!, arrays_in_tuples!, arrays_listed!)[update]()
     x
 end
-# A kernel that the block around the text of a method binds. `same_through` is one of the module too, with three
-# arguments, and the name of the block goes before it.
-const enclosed_same = let same_there = same_value, same_through = same_value
+# A kernel that the block around the text of a method binds. `by_value` is one of the module too, which compares with `==`,
+# and the name of the block goes before it in a call that is a whole right side.
+const enclosed_same = let same_there = same_value, by_value = same_value
     @kernel encloses_same(u, v, w, x) = begin
         numbers!() = begin
             x = 2 * same_there(u, v)
@@ -4735,9 +4739,9 @@ const enclosed_same = let same_there = same_value, same_through = same_value
             t = w
             x = 2 * same_there(t, w)
         end
-        arrays_through!() = begin
+        arrays_by_hidden!() = begin
             t = w
-            x = 2 * same_through(t, w)
+            x = by_value(t, w)
         end
     end
     encloses_same
@@ -12996,6 +13000,35 @@ end
         hand_on!(taker)
     end
 end
+# Two held states of different texts that were given the same quantity and keep nothing of their own. The call of an
+# update on one of them has a step in its other argument, or takes the value of that step from the line before.
+@kernel adds_by(t) = begin
+    step!(by=1.0) = begin
+        t = t + by
+        return t
+    end
+end
+@kernel doubles_by(t) = begin
+    step!(by=1.0) = begin
+        t = 2t * by
+        return t
+    end
+end
+@kernel steps_beside(n, t) = begin
+    up = adds_by(t)
+    twice = doubles_by(t)
+    free!() = begin
+        n = n + 1
+        return n
+    end
+    steps_with_a_step!() = begin
+        step!(twice, free!())
+    end
+    steps_with_a_value!() = begin
+        v = free!()
+        step!(twice, v)
+    end
+end
 # A state with an update of the name that the state which its other update is handed has too.
 @kernel steps_its_own(t) = begin
     step!(p) = begin
@@ -14567,7 +14600,7 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
     # A kernel of the block around the text. In Julia each of the texts with an array compares one array with itself.
     enclosed_same(update) = compile_state_transition(S.enclosed_same, update, (; u=4.0, v=-4.0, w=[4.0, 8.0], x=0.0); outputs=(:x,))
     @test both_values(enclosed_same(:numbers!)) == (4.0, 4.0)
-    for (update, name) in ((:arrays!, "same_there"), (:arrays_through!, "same_through"))
+    for (update, name) in ((:arrays!, "same_there"), (:arrays_by_hidden!, "by_value"))
         @test_throws one_object("a === b", "two arrays") enclosed_same(update)
         @test_throws "The comparison is made by the kernel `$name`, which is called here" enclosed_same(update)
     end
@@ -14593,7 +14626,7 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
     @testset "$name" for (name, equations) in pairs(S.LATE_EQUATIONS)
         in_julia = Core.eval(S, :((u, w, x) -> ($(equations.args...); same ? 1.0 : 2.0)))
         @test Base.invokelatest(in_julia, 4.0, [1.0, 2.0], 0.0) == 1.0
-        kernel = Core.eval(S, :(@kernel $name(u, w, x) = $equations))
+        kernel = Core.eval(S, :(@kernel $name(u, w, x) = begin $(equations.args...) end))
         late(update; more...) = Base.invokelatest(compile_state_transition, kernel, update, (; u=4.0, w=[1.0, 2.0], x=0.0);
             outputs=(:x,), more...)
         @test_throws "`s === t`: `===` is built between two numbers alone, and the build does not know here whether" late(S.reads_same!;
@@ -20644,6 +20677,13 @@ end
         "tell which of these it is: `up`, a state `adds_one`; `mine`, a state `doubles`.")
     @test occursin("by the state's name there, as in `step!(up)` or `step!(mine)`; or give one of the definitions another " *
         "input name or a field of its own.", text)
+    # Refused as well: a step in a later argument of the call. The statement then holds the state under a name of its
+    # own, and the build knows it by the values alone, which are those of `up` too. The step in a line before is built.
+    beside(name) = compile_state_transition(UpdateSyntax.steps_beside, name, (; n=2.0, t=3.0); outputs=(:n, :t))
+    @test_throws "and the build cannot tell which of these it is: `up`, a state `adds_by`; `twice`, a state `doubles_by`." beside(:steps_with_a_step!)
+    before = beside(:steps_with_a_value!)
+    @test Tuple(values(run!(before))) == (3.0, 18.0)
+    @test Tuple(values(transition!(prepare_julia(before)))) == (3.0, 18.0)
 end
 
 # Up to 0.1.96 a state had no field for a name that its text assigns by `(; a, b) = pair`, in a tuple inside a tuple or
