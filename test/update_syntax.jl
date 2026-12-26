@@ -11639,6 +11639,59 @@ held_copies(made) = quote
             x += t.inner.inner.n
         end
     end
+    # The copy is written first and goes into the named tuple then.
+    written_first!() = begin
+        c = copy(p)
+        c.n += 4.0
+        t = $(made(:c))
+        x = t.inner.n
+    end
+    written_in_rounds!() = begin
+        for i in 1:3
+            c = copy(p)
+            c.n += i
+            t = $(made(:c))
+            x += t.inner.n
+        end
+    end
+    two_written!() = begin
+        c = copy(p)
+        c.n += 4.0
+        first_one = $(made(:c))
+        c = copy(p)
+        c.n += 6.0
+        second_one = $(made(:c))
+        x = first_one.inner.n + 10 * second_one.inner.n
+    end
+    written_deeper!() = begin
+        c = copy(p)
+        c.n += 4.0
+        t = $(made(made(:c)))
+        x = t.inner.inner.n
+    end
+    written_array!() = begin
+        c = copy(p)
+        c.w .+= 4.0
+        t = $(made(:c))
+        x = sum(t.inner.w)
+    end
+    number_inside(t) = begin
+        return t.inner.n
+    end
+    written_and_told!() = begin
+        c = copy(p)
+        c.n += 4.0
+        x = number_inside($(made(:c)))
+    end
+    written_beside_a_branch!() = begin
+        c = copy(p)
+        c.n += 4.0
+        t = $(made(:c))
+        if x > 5
+            t = $(made(:(copy(p))))
+        end
+        x = t.inner.n
+    end
 end
 @eval @kernel copies_each_round(p, x) = begin
     $(held_copies(copied -> :((; inner=$copied))).args...)
@@ -11646,7 +11699,8 @@ end
 @eval function julia_copies_each_round(update, p, x)
     copy(q::BesideFields) = BesideFields(q.n, Base.copy(q.w), Base.copy(q.v))
     $(held_copies(copied -> :(HoldsCopy($copied))).args...)
-    (; by_method!, by_update!, in_the_loop!, twice_in_one!, array_inside!, one_deeper!)[update]()
+    (; by_method!, by_update!, in_the_loop!, twice_in_one!, array_inside!, one_deeper!, written_first!, written_in_rounds!,
+        two_written!, written_deeper!, written_array!, written_and_told!, written_beside_a_branch!)[update]()
     (x, p.n, p.w)
 end
 # An equation makes `node` a name for reading `next` and `mu`, and the update gives it an entry (`reads_ends`).
@@ -22121,11 +22175,15 @@ end
 
 # In 0.1.97 the first two were built for the first time. The build kept one quantity for a copy and for what it was made
 # of, although the text writes a field of the copy, and the second round went on from the first one's value.
-@testset "a named tuple that holds a copy has a new one in each round" begin
+# From `written_first!` on, the copy is written before it goes into the named tuple. The build took the two for one there
+# as well, without the equation that has the written fields, and `t.inner` kept the values of `p`.
+@testset "a named tuple that holds a copy has a new one in each round, and what was written into it" begin
     S = UpdateSyntax
     fields = (; n=1.0, w=[1.0, 2.0], v=[7.0])
     @testset "$update" for (update, x) in ((:by_method!, 9.0), (:by_update!, 9.0), (:in_the_loop!, 9.0), (:twice_in_one!, 1.0),
-            (:array_inside!, 21.0), (:one_deeper!, 9.0))
+            (:array_inside!, 21.0), (:one_deeper!, 9.0), (:written_first!, 5.0), (:written_in_rounds!, 9.0),
+            (:two_written!, 75.0), (:written_deeper!, 5.0), (:written_array!, 11.0), (:written_and_told!, 5.0),
+            (:written_beside_a_branch!, 5.0))
         expected = (x, 1.0, [1.0, 2.0])
         @test S.julia_copies_each_round(update, S.BesideFields(1.0, [1.0, 2.0], [7.0]), 0.0) == expected
         s = compile_state_transition(S.copies_each_round, update, (; p=fields, x=0.0); outputs=(:x, :p))

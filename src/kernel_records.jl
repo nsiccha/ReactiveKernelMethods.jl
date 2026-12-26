@@ -2384,8 +2384,9 @@ function _merge_copies!(ctx, bodies::Vector)
         for (n, from) in Iterators.flatten((copies, starts))
             from in separate && push!(separate, n)
         end
+        # What is packed from written fields is a value of its own, also where the named tuple itself was given a value.
         for (name, pack) in packs
-            pack in separate || any(in(separate), _quantity(ctx, name).dependencies) && push!(separate, name)
+            (pack in separate || any(in(separate), _quantity(ctx, name).dependencies)) && push!(separate, name)
         end
         empty!(parent)
         for (a, b) in Iterators.flatten((copies, identities, packs))
