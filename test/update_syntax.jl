@@ -11961,6 +11961,14 @@ end
         r.mu = 5.0
         out = q.mu
     end
+    gives_new!(q; r=q) = begin
+        r = (; mu=5.0, n=4.0)
+        out = q.mu
+    end
+    gives_spliced!(q; r=q) = begin
+        r = (; q..., mu=5.0)
+        out = q.mu
+    end
     raise_third!(q; r=q, t=r) = begin
         t.mu = 5.0
         out = q.mu
@@ -12087,6 +12095,21 @@ end
     raised_fields!() = begin
         made = (; mu=2 * x, n=x)
         raise_both!(made)
+        out += made.mu
+    end
+    opaque_given_new!() = begin
+        made = opaque(x)
+        gives_new!(made)
+        out += made.mu
+    end
+    opaque_given_spliced!() = begin
+        made = opaque(x)
+        gives_spliced!(made)
+        out += made.mu
+    end
+    fields_given_new!() = begin
+        made = (; mu=2 * x, n=x)
+        gives_new!(made)
         out += made.mu
     end
     opaque_literal!() = begin
@@ -17856,6 +17879,14 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         s = copying(update; hints)
         @test values(run!(s)) == (expected,)
         @test values(transition!(prepare_julia(s))) == (expected,)
+    end
+    # The same where the second name is given a new named tuple. In Julia `out` would be the 2.0 of before the line, and so
+    # would `made.mu`: there `r = ...` gives the name another value. Here it writes the value that the caller gave.
+    @testset "a new named tuple under the name whose default names another argument is that one's too: $update" for
+            (update, hints) in ((:opaque_given_new!, known.hints), (:opaque_given_spliced!, known.hints), (:fields_given_new!, (;)))
+        s = copying(update; hints)
+        @test values(run!(s)) == (10.0,)
+        @test values(transition!(prepare_julia(s))) == (10.0,)
     end
     # 5.0 from the copy, and the 4.0 of `stats`, which nobody wrote.
     @testset "the same for a copy that the call makes of an input" begin

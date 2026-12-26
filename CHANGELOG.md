@@ -1781,8 +1781,10 @@ each with what to write. No default of a keyword changes.
   tuple that the holder gives, as in `stats = moments(; x, a=summary)`, as
   the held state left it ("A named tuple or a random stream that a method
   writes comes back as written"). The carried one is tested here. It is one
-  value where the state is held, as one that the holder gives, so an update
-  that is told it whole keeps the value of the call, as in 0.1.96.
+  value where the state is held, as one that the holder has as one value. An
+  update that is told it whole there keeps the value of the call, as in
+  0.1.96. Where the state is compiled alone, the method holds it by its
+  fields, and a change shows under both names.
 - A bank of a held state is part of the storage of its holder's transition.
   Before, a held state that reads an entry of its bank on a path that has not
   written it was refused ("local ... is read before assignment"), while the
