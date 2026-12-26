@@ -6260,17 +6260,17 @@ end
     end
 end
 # The same fields, one of them of another length.
-@traceable three_of(x) = [x, x, x]
+@traceable thrice_of(x) = [x, x, x]
 @traceable two_means_of(x) = (; mu=[x, 2 * x], n=x)
 @kernel follows_two_means(x, out) = begin
     a = two_means_of(x)
     b = sum(a.mu)
     longer!() = begin
-        a = (; mu=three_of(x), n=a.n)
+        a = (; mu=thrice_of(x), n=a.n)
         out = b
     end
     longer_own!() = begin
-        made = (; mu=three_of(x), n=a.n)
+        made = (; mu=thrice_of(x), n=a.n)
         out = sum(made.mu) + b
     end
 end
