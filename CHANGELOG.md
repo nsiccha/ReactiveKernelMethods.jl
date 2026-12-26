@@ -3403,28 +3403,34 @@ caller's factor holds.
     after it.
   - No text has the form. Julia's parser finds no line outside the tests that
     writes `.U`, `.L` or `.UL`.
-- **Breaking: so is a write to a value that can be such a factor, where the
-  build does not know what it is.** This is a value that a function `f` of
-  `bindings` gives, without an example in `hints`, and that has the name of an
-  input. In an update that is written outside the state that is `r = f(s.A)`,
-  where the caller has an input `r`. A value that a method without `!` returns,
-  as `gives(A) = f(A)` does, has the name `result`. The example of the input says
-  nothing of the value. The text is refused where it writes to the value and uses
-  no other names of it than a factor has, with `U`, `L` or `UL` among them, or
-  `V` of an SVD, which is computed from `Vt`. The words begin "the method writes a
-  field or a property of `r` and uses `.U` of it".
-  - 0.1.96 built these where the input is a named tuple with such fields, and
-    refused them else. For a factor it lost the write as above, in either order:
-    a write to `r.factors` did not reach `r.U`. **Make such results again.** For
-    a named tuple its result was right.
-  - What to change: for a factor, write and read `r.factors` alone. For a named
-    tuple, give the value a name that no input has and an example by that name,
-    as in `hints=(; drawn=(; U=zeros(2, 2), factors=zeros(2, 2)))`, or give an
-    example of the function's result, `hints=(; f=...)`.
-  - A value of which the text uses another name too, as `r.n`, is built as
-    before.
-  - No text has the form. Julia's parser finds no line outside the tests that
-    writes one of these properties or `.factors` or `.Vt`.
+- **Breaking: the same holds for a value of which only the name is that of an
+  input.** This is a value that a function `f` of `bindings` gives, without an
+  example in `hints`. In an update that is written outside the state that is
+  `r = f(s.A)`, where the caller has an input `r`. What a method without `!`
+  returns, as `gives(A) = f(A)` does, has the name `result`. The example of the
+  input says nothing of the value, so the build asks Julia for the type that `f`
+  returns. A write is built to a field that this type has, and refused:
+  - to a property that is no field, as `r.U` of a Cholesky factor, `r.V` of an
+    SVD or `r.p` of a pivoted Cholesky factor, or into a part of one, as
+    `r.U.data`;
+  - to one of two fields that can share memory by their types, where the update
+    uses the other too, as `H` and `factors` of a Hessenberg factor ("whose two
+    fields can share memory");
+  - to any property, where Julia infers no type for what `f` returns ("the build
+    does not know what `r` is").
+  - 0.1.96 built these where the example of the input has such fields, and
+    refused them else. For a factor it lost the write, and so it did where a
+    field is written and the property is read after it. **Make such results
+    again.** For a named tuple its result was right.
+  - What to change: for a factor, write its fields and read them. Where Julia
+    infers no type, write `f` so that it does, as with
+    `f(A) = g(A)::typeof(svd(A))`. For a named tuple an example does as well: give
+    the value a name that no input has, and `hints` an example by that name, as in
+    `hints=(; drawn=(; U=zeros(2, 2), factors=zeros(2, 2)))`, or give an example of
+    what the function returns, `hints=(; f=...)`.
+  - No text has the form. Julia's parser finds one kernel outside the tests that
+    writes a field of what a call gave, `y = copy(x)` in `src/metropolis.jl`, and
+    `copy` is no function of `bindings`.
 - **New: the build knows the shape of a field of a factor.** `F.factors` needs
   no `hints` any more, and neither does the field of a copy that an update has
   of a factor, which no hint could name.
