@@ -289,7 +289,7 @@ end
         at = _ring_place(latest, visits, span_length)
         seen = visited[at]
         fallback = 1 ./ sqrt.(abs.(seen.gradient))
-        fallback = ifelse.(isfinite.(fallback), fallback, zero(fallback) .+ 1)
+        fallback = ifelse.(isfinite.(fallback), fallback, zero.(fallback) .+ 1)
         measured = sqrt.(sqrt.(moved ./ turned))
         best_unit = ifelse.(isfinite.(measured) .& (measured .> 0), measured, fallback)
     end
@@ -355,7 +355,7 @@ end
         first_gradient = gradient
         refused_point = position
         refused_score = oftype(logdensity, -Inf)
-        unit = zero(position) .+ 1
+        unit = zero.(position) .+ 1
         again = false
         trying = true
         while trying
@@ -386,7 +386,7 @@ end
     # What the chain starts with while no path has given a start: the point that was handed in and a unit metric.
     no_start!() = begin
         start_position = position
-        start_variance = zero(position) .+ 1
+        start_variance = zero.(position) .+ 1
         start_elbo = oftype(first_step, -Inf)
         chosen = false
         batches = 0
