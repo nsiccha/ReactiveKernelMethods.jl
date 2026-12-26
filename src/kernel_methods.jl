@@ -2215,10 +2215,11 @@ function _kr_bank(x)
 end
 
 # `f(x; a, b.c, :d => v)` is `f(x; a=a, c=b.c, d=v)`. Written out, a keyword keeps its name
-# when its value is replaced by a quantity.
+# when its value is replaced by a quantity. The left side of a `let` or of a loop, as `(; a, b) = r`, and the header of a
+# function, as `f(x; a) = ...`, stay as they are written: they say what they bind.
 function _kr_name_keywords(x)
     x isa Expr || return x
-    args = Any[_kr_name_keywords(a) for a in x.args]
+    args = Any[i == 1 && x.head in (:(=),:function) ? a : _kr_name_keywords(a) for (i,a) in enumerate(x.args)]
     x.head === :parameters || return Expr(x.head,args...)
     given = Any[]
     for a in args
@@ -2249,7 +2250,8 @@ _kr_root(x) = Meta.isexpr(x,(:.,:ref,:kr_at)) ? _kr_root(first(x.args)) : x
 _kernel_nested_entry(what) = throw(ArgumentError(
     "$what stands inside a larger expression; give the entry a name first, as in `entry = rows[i]`"))
 _kernel_inner_entry(what) = throw(ArgumentError(
-    "$what reads the field of an entry inside a function or a generator; read the entries in a loop of a method, as in `entry = rows[i]` there"))
+    "$what reads the field of an entry inside a function, a generator, a loop or a `let`; read the entries in a loop of a method, as in " *
+    "`entry = rows[i]` there"))
 
 # A field that a right side reads of a name which it gives a value itself, as `r.b` in `let r = (; b=y); sum(r.b) end`, or
 # nothing. An equation has the fields of quantities alone (`_kr_expr`), so this one would be the field of the state's `r`.
@@ -2314,11 +2316,23 @@ end
 # An equation that reads `rows[i].moment` in a larger expression, or at a
 # computed index, becomes several: the entry and its index get names of their
 # own, as `_entry_field!` gives them in an update. A read under a condition stays,
-# because taking the entry first would read it on every path.
-function _kr_name_entries!(eqs, x; whole=false)
+# because taking the entry first would read it on every path. One that reads a
+# name of a `let` around it, which `own` lists, has no value in front of the line,
+# and neither has one at a name of a loop or a function around it, as in `each`.
+function _kr_name_entries!(eqs, x; whole=false, own=(), each=())
     x isa Expr && x.head ∉ (:->, :generator, :quote, :if, :&&, :||) || return x
+    _binds_names(x) && return _walk_names(x) do part, names
+        x.head === :let ? _kr_name_entries!(eqs, part; own=(own..., names...), each) :
+            _kr_name_entries!(eqs, part; own, each=(each..., names...))
+    end
     name(value, stem) = (push!(eqs, Expr(:(=), gensym(stem), value)); first(last(eqs).args))
     if _is_entry_field(x)
+        (_kr_root(x) in own || _kr_root(x) in each) && return x
+        _reads_any(x, each) && throw(ArgumentError("`$(_said_text(x))` reads the field of an entry at a name that a loop or a " *
+            "function around it binds; read the entries in a loop of a method, as in `entry = rows[i]` there"))
+        _reads_any(x, own) && throw(ArgumentError(
+            "`$(_said_text(x))` reads the field of an entry at a name that a `let` around it binds; write what the `let` " *
+            "binds as lines before this one, under names that the state does not have"))
         bank, i = x.args[1].args
         _kr_is_open_index(i) && return x
         i = _kr_name_entries!(eqs, i)
@@ -2326,7 +2340,7 @@ function _kr_name_entries!(eqs, x; whole=false)
         x = Expr(:., Expr(:ref, bank, i), x.args[2])
         return whole ? x : name(x, :entry)
     end
-    Expr(x.head, (_kr_name_entries!(eqs, a; whole=whole && x.head in (:tuple, :parameters, :kw, :(=))) for a in x.args)...)
+    Expr(x.head, (_kr_name_entries!(eqs, a; own, each, whole=whole && x.head in (:tuple, :parameters, :kw, :(=))) for a in x.args)...)
 end
 
 # How the name begins that such an equation makes for the whole value; the names on the left follow (`_said_holder`).
@@ -2363,7 +2377,7 @@ end
 function _kr_expr(x, env, caller, own=(); target=false, whole=true)
     x isa Union{Symbol,Expr} && _kr_isfield(x) && _kr_root(x) in own && return x
     # Such a field has a name by now (`_entry_field!`, `_kr_name_entries!`),
-    # which it cannot get inside a function or a generator.
+    # which it cannot get inside a function, a generator or a loop, or in an arm.
     _is_entry_field(x) && _kr_root(x) ∉ own && (isempty(own) ? _kernel_nested_entry("`$x`") : _kernel_inner_entry("`$x`"))
     _kr_root(x) in own || (x = _kr_bank(x))
     x isa QuoteNode && return x
@@ -2389,9 +2403,10 @@ function _kr_expr(x, env, caller, own=(); target=false, whole=true)
     x.head === :... && return Expr(:...,operand(only(x.args)))
     if x.head === :->
         header, body = x.args
-        return Expr(:->,header,operand(body,(own...,_kr_own_names(header)...)))
+        return Expr(:->,header,operand(body,(own...,_arrow_names(x)...)))
     end
     x.head === :generator && return _walk_generator((part,names) -> operand(part,(own...,names...)),x)
+    _binds_names(x) && return _walk_names((part,names) -> operand(part,(own...,names...)),x)
     if x.head === :call || (x.head === :. && Meta.isexpr(last(x.args), :tuple))
         f, args... = x.args
         ys = Any[operand(a) for a in args]
@@ -2802,17 +2817,22 @@ end
 # A binding inside a larger arithmetic expression must not resolve to a
 # same-named Julia global. Lift nested calls, in operand order, only when
 # that expression actually uses a binding. Keep ordinary RK recipes intact.
-function _kr_lift_calls!(eqs, callees, x; top=false)
+# A call that reads a name which a `let`, a loop or a function around it binds
+# stays where it is: `own` are these names, and nothing has them in front of the
+# line.
+function _kr_lift_calls!(eqs, callees, x; top=false, own=())
     x isa Expr || return x
     x.head in (:if,:&&,:||,:->,:generator) && return x
+    _binds_names(x) &&
+        return _walk_names((part,names) -> _kr_lift_calls!(eqs,callees,part; own=(own...,names...)),x)
     # The call in front of a `do` stays there, and what it is given can take names.
-    x.head === :do && return Expr(:do,_kr_lift_calls!(eqs,callees,first(x.args);top=true),last(x.args))
+    x.head === :do && return Expr(:do,_kr_lift_calls!(eqs,callees,first(x.args);top=true,own),last(x.args))
     # What `f(x)[1] = b` writes is the call's value, and a name for it would be an input of the equation, which writes none.
-    _writes_left(x) && return Expr(x.head,first(x.args),_kr_lift_calls!(eqs,callees,last(x.args)))
+    _writes_left(x) && return Expr(x.head,first(x.args),_kr_lift_calls!(eqs,callees,last(x.args); own))
     if x.head === :call
         f, args... = x.args
-        call = Expr(:call,f,(_kr_lift_calls!(eqs,callees,a) for a in args)...)
-        if !top && f isa Symbol
+        call = Expr(:call,f,(_kr_lift_calls!(eqs,callees,a; own) for a in args)...)
+        if !top && f isa Symbol && !_reads_any(call,own)
             name = gensym(:call)
             push!(eqs, name=>call)
             push!(callees,f)
@@ -2820,7 +2840,7 @@ function _kr_lift_calls!(eqs, callees, x; top=false)
         end
         return call
     end
-    Expr(x.head,(_kr_lift_calls!(eqs,callees,a) for a in x.args)...)
+    Expr(x.head,(_kr_lift_calls!(eqs,callees,a; own) for a in x.args)...)
 end
 
 # Whether `x` is an assignment inside a larger expression, as `x[1] = b`, `x .+= b` or `a, b = c`.
@@ -2829,12 +2849,15 @@ _writes_left(x) = x isa Expr && (x.head in (:(=),:.=) || haskey(_kr_updates,x.he
 # Lifting a short-circuited operand would make the callback eager. A dotted
 # call and a higher-order reduction need a mapped callable on both backends.
 # Reject these uses explicitly until they have corresponding instructions.
-function _kr_unsupported_bindings!(names,x,lazy=false)
+# The same for a call that reads one of the names `own`, as above.
+function _kr_unsupported_bindings!(names,x,lazy=false,own=())
     x isa Expr || return
+    _binds_names(x) &&
+        return foreach(((part,bound),) -> _kr_unsupported_bindings!(names,part,lazy,(own...,bound...)),_named_parts(x))
     lazy |= x.head in (:if,:&&,:||,:->,:generator)
     if x.head === :call
         f = first(x.args)
-        lazy && f isa Symbol && push!(names,f)
+        (lazy || _reads_any(x,own)) && f isa Symbol && push!(names,f)
         if f in (:sum,:prod,:maximum,:minimum,:all,:any) && length(x.args) >= 3 && x.args[2] isa Symbol
             push!(names,x.args[2])
         end
@@ -2844,7 +2867,7 @@ function _kr_unsupported_bindings!(names,x,lazy=false)
         push!(names,first(x.args))
     end
     # A call on the left side of an assignment inside of `x` is not lifted either.
-    foreach(((i,a),) -> _kr_unsupported_bindings!(names,a,lazy || (i == 1 && _writes_left(x))),enumerate(x.args))
+    foreach(((i,a),) -> _kr_unsupported_bindings!(names,a,lazy || (i == 1 && _writes_left(x)),own),enumerate(x.args))
     nothing
 end
 
@@ -3134,8 +3157,9 @@ function _kr_module(x, caller::Module)
     x isa Module ? x : nothing
 end
 # The names that the calls in `x` call and that `caller` does not bind now: `f` as a symbol, and `M.f` as it is
-# written. `own` are the names of the anonymous functions and generators around `x` (`_kr_expr`). The function that
-# a reduction is given, as in `sum(f, x)`, is no called name: a text whose module has no `f` reads a quantity there.
+# written. `own` are the names that the functions, generators, loops and `let`s around `x` bind (`_kr_expr`). The
+# function that a reduction is given, as in `sum(f, x)`, is no called name: a text whose module has no `f` reads a
+# quantity there.
 function _kr_unbound!(names::Vector{Any}, x, caller::Module, own=())
     x isa Expr && x.head !== :quote && !_src_splice(x) || return names
     if x.head === :macrocall
@@ -3145,6 +3169,9 @@ function _kr_unbound!(names::Vector{Any}, x, caller::Module, own=())
         return _kr_unbound!(names,last(x.args),caller,(own...,_kr_own_names(first(x.args))...))
     elseif x.head === :generator
         _walk_generator((part,bound) -> (_kr_unbound!(names,part,caller,(own...,bound...)); part),x)
+        return names
+    elseif _binds_names(x)
+        foreach(((part,bound),) -> _kr_unbound!(names,part,caller,(own...,bound...)),_named_parts(x))
         return names
     end
     if x.head === :call || (x.head === :. && Meta.isexpr(last(x.args),:tuple))
@@ -4447,8 +4474,23 @@ end
 # collects what a text assigns asks here, in the author's text and in the lowered one: a name that is missed is taken
 # for one of whoever holds or calls the text, and written there.
 _left_places(lhs) = Meta.isexpr(lhs,(:tuple,:parameters)) ? Any[p for t in lhs.args for p in _left_places(t)] : Any[lhs]
-function _kernel_locals!(names, x)
+function _kernel_locals!(names, x, inside=false)
     x isa Expr && x.head !== :generator || return
+    # The variable of a loop among the statements is a name of the method, and that of a loop inside an expression is not.
+    if x.head === :let || Meta.isexpr(x,:function,2) || _kr_method(x) || inside && _binds_names(x)
+        for (part,own) in _named_parts(x)
+            inner = Symbol[]
+            _kernel_locals!(inner,part,true)
+            append!(names,filter!(!in(own),inner))
+        end
+        return
+    elseif x.head === :->
+        # What the function declares by a `local` is its own, and so are its arguments.
+        inner, own = Symbol[], _declared_names!(collect(_syntax_names!(Set{Symbol}(),first(x.args))),last(x.args))
+        _kernel_locals!(inner,last(x.args),inside)
+        append!(names,filter!(!in(own),inner))
+        return
+    end
     if x.head === :(=) || haskey(_kr_updates,x.head)
         for place in _left_places(first(x.args))
             place isa Symbol && place !== :_ && push!(names,place)
@@ -4456,9 +4498,12 @@ function _kernel_locals!(names, x)
     elseif x.head === :kr_call
         append!(names,(t for t in first(x.args) if t isa Symbol))
     end
-    foreach(a -> _kernel_locals!(names,a), x.args)
+    foreach(((i,a),) -> _kernel_locals!(names,a,inside || _is_value_part(x,i)), enumerate(x.args))
     nothing
 end
+# Whether the part `i` of the statement `x` is read as a value: what is assigned, a condition, and what a call is given.
+_is_value_part(x::Expr, i) = x.head in (:call,:.,:ref,:tuple,:comparison,:return,:kr_call) ||
+    i == 1 && x.head in (:if,:elseif,:while) || i == 2 && (x.head in (:(=),:.=) || haskey(_kr_updates,x.head))
 
 # The names of `arguments` into which the lowered text `x` writes itself: it assigns a field or an entry of one, or
 # copies into it, also with `r .= q`. What an update that it calls writes is not among them.
@@ -4821,7 +4866,7 @@ _kr_owns(def, layered) = (name = first(first(def.args).args); !endswith(String(n
 # the author's. The answer is the names with a read that some path may come to without an assignment, each with the
 # lines of these reads: whether there is such a path the build says (`_unassigned_own`).
 function _kr_check_own(name, body, arguments, added, returns, line)
-    reached, found = _OwnReached(Set{Symbol}(arguments), Set{Symbol}(arguments)), _OwnReads(Symbol[], Pair{Symbol,String}[], Ref(line))
+    reached, found = _OwnReached(Set{Symbol}(arguments), Set{Symbol}(arguments), false), _OwnReads(Symbol[], Pair{Symbol,String}[], Ref(line))
     _kr_own_reads!(found, reached, body)
     # A method that returns one name leaves no statement for its `return`: the name is read where the text ends.
     foreach(n -> _kr_own_reads!(found, reached, n), returns)
@@ -4865,9 +4910,9 @@ function _kr_check_carried(name, text, carried, owned, arguments, line)
         "`$(name)!` if it is to set that one. Or give the method's own value another name"))
 end
 # The line of the first `local` in the author's text `x` that declares `n`, or `nothing`: `local n`, `local n = v`,
-# `local n::T`, and `n` as a part of a tuple on the left. What a closure or a generator declares is its own, and so
-# is what a function declares that the text defines, as `f(u) = ...`: the walk for an assignment leaves the same out
-# (`_kr_carried_assignment`), so the two agree on whose a name is.
+# `local n::T`, and `n` as a part of a tuple on the left. What a closure, a generator or a `let` declares is its own,
+# and so is what a function declares that the text defines, as `f(u) = ...`: the walk for an assignment leaves the same
+# out (`_kr_carried_assignment`), so the two agree on whose a name is.
 function _kr_local_declaration(line::Base.RefValue{LineNumberNode}, x, n::Symbol)
     x isa LineNumberNode && (line[] = x)
     x isa Expr && x.head ∉ (:->,:generator,:quote,:function) || return nothing
@@ -4875,7 +4920,7 @@ function _kr_local_declaration(line::Base.RefValue{LineNumberNode}, x, n::Symbol
     if x.head === :local
         return any(a -> _kr_declares(Meta.isexpr(a,:(=)) ? first(a.args) : a, n), x.args) ? line[] : nothing
     end
-    for a in x.args
+    for a in (x.head === :let ? Any[part for (part,own) in _named_parts(x) if n ∉ own] : x.args)
         found = _kr_local_declaration(line,a,n)
         isnothing(found) || return found
     end
@@ -4885,8 +4930,8 @@ _kr_declares(t, n::Symbol) = t === n || (t isa Expr && (t.head === :(::) ? _kr_d
     t.head in (:tuple,:parameters) && any(p -> _kr_declares(p,n), t.args)))
 # The first assignment in the author's text `x` of a name that `counts` takes, as the name => its line, or `nothing`. A
 # name is assigned by `=` and by an update as `+=`, also as a part of a tuple on the left. `v .= w` and an entry or a
-# field on the left write, and assign no name. The variable of a `for` is the loop's, and what a closure or a generator
-# assigns is its own.
+# field on the left write, and assign no name. The variable of a `for` is the loop's, a name that a `let` binds is the
+# `let`'s, and what a closure or a generator assigns is its own.
 function _kr_carried_assignment(line::Base.RefValue{LineNumberNode}, x, counts)
     x isa LineNumberNode && (line[] = x)
     x isa Expr && x.head ∉ (:->,:generator,:quote,:function) || return nothing
@@ -4896,7 +4941,14 @@ function _kr_carried_assignment(line::Base.RefValue{LineNumberNode}, x, counts)
         name = _kr_target_name(first(x.args),counts)
         isnothing(name) || return name => line[]
     end
-    for a in (x.head in (:for,:let) ? x.args[2:end] : x.args)
+    if x.head === :let
+        for (part,own) in _named_parts(x)
+            found = _kr_carried_assignment(line,part,n -> n ∉ own && counts(n))
+            isnothing(found) || return found
+        end
+        return nothing
+    end
+    for a in (x.head === :for ? x.args[2:end] : x.args)
         found = _kr_carried_assignment(line,a,counts)
         isnothing(found) || return found
     end
@@ -4915,8 +4967,11 @@ end
 struct _OwnReached
     some::Set{Symbol}
     every::Set{Symbol}
+    within::Bool    # inside an expression, where the variable of a loop is none of the method's
 end
-Base.copy(r::_OwnReached) = _OwnReached(copy(r.some), copy(r.every))
+Base.copy(r::_OwnReached, within=r.within) = _OwnReached(copy(r.some), copy(r.every), within)
+# The same sets, for a part that is read as a value (`_is_value_part`).
+_inside_value(r::_OwnReached) = _OwnReached(r.some, r.every, true)
 _reach!(r::_OwnReached, name::Symbol) = (push!(r.some, name); push!(r.every, name); nothing)
 # What the walk finds, in the order of the text: the names read where no assignment has reached them, and every name
 # read where one may not have, with the line of the read.
@@ -4928,8 +4983,10 @@ end
 # Walks `x`, which stands where `reached` says, and adds to `reached` what `x` assigns: after a branch the names
 # of either arm, and on every path those of both; after a loop those of its body, and on every path none of them,
 # since it may run no pass. Each arm starts from what stood before the branch, and a loop's body is read as its first
-# pass. A read in a closure or a generator is no early one, since it can stand for a name of the closure's own. A form
-# that this does not know is read as a sequence of its parts, so it can add no name but by an assignment inside it.
+# pass. A read in a closure or a generator is no early one, since it can stand for a name of the closure's own. A `let`
+# runs where it stands, so a read in it counts, but for the names that it binds, which are its own. So it is with a loop
+# and a `try` inside an expression. A form that this does not know is read as a sequence of its parts, so it can add no
+# name but by an assignment inside it.
 function _kr_own_reads!(found::_OwnReads, reached::_OwnReached, x)
     if x isa Symbol
         x in reached.some || push!(found.early, x)
@@ -4938,7 +4995,7 @@ function _kr_own_reads!(found::_OwnReads, reached::_OwnReached, x)
     elseif x isa LineNumberNode
         found.line[] = x
     elseif x isa Pair                           # a field of `kr_record`: its name => its value
-        _kr_own_reads!(found, reached, last(x))
+        _kr_own_reads!(found, _inside_value(reached), last(x))
     elseif x isa Union{Tuple,AbstractVector}    # the targets of `kr_call` are not read here (see there)
         foreach(a -> _kr_own_reads!(found, reached, a), x)
     elseif x isa Expr
@@ -4948,6 +5005,7 @@ function _kr_own_reads!(found::_OwnReads, reached::_OwnReached, x)
 end
 function _kr_own_expr!(found::_OwnReads, reached::_OwnReached, x::Expr)
     reads(a) = _kr_own_reads!(found, reached, a)
+    part(i) = _kr_own_reads!(found, _is_value_part(x, i) ? _inside_value(reached) : reached, x.args[i])
     # A target: a name is assigned. Of a field or an entry the name that holds it is read.
     assigns(t) = t isa Symbol ? _reach!(reached, t) : Meta.isexpr(t, (:tuple, :parameters)) ? foreach(assigns, t.args) : reads(t)
     # An arm or a body, on its own copy of what was assigned before it.
@@ -4973,25 +5031,45 @@ function _kr_own_expr!(found::_OwnReads, reached::_OwnReached, x::Expr)
         foreach(c -> _syntax_names!(names, c.args[1]), ranged)
         inside((), (c.args[2] for c in ranged)...)
         inside(names, args[1], (Meta.isexpr(args[2], :filter) ? args[2].args[1:1] : ())...)
+    elseif _kr_method(x) || Meta.isexpr(x,:function,2)
+        foreach(((part,names),) -> inside(names,part), _named_parts(x))
+    elseif head === :let
+        inner, own = copy(reached, true), Symbol[]
+        for (part, names) in _named_parts(x)
+            foreach(n -> _reach!(inner, n), names)
+            _kr_own_reads!(found, inner, part)
+            append!(own, names)
+        end
+        union!(reached.some, setdiff(inner.some, own))
+        union!(reached.every, setdiff(inner.every, own))
+    elseif head === :try                        # each part on its own copy, since any of them may stop half way
+        arms = map(_named_parts(x)) do (part, names)
+            inner = copy(reached)
+            foreach(n -> _reach!(inner, n), names)
+            _kr_own_reads!(found, inner, part)
+            union!(reached.some, setdiff(inner.some, names))
+            setdiff(inner.every, names)
+        end
+        length(arms) == 2 && union!(reached.every, intersect(arms...))
     elseif head === :kr_map                     # its arguments are names; the cell and its results are none
         reads(args[2])
     elseif head === :(=)
-        reads(args[2])
+        part(2)
         assigns(args[1])
     elseif haskey(_kr_updates, head)            # `a += b` reads `a`
         reads(args[1])
-        reads(args[2])
+        part(2)
         assigns(args[1])
     elseif head === :kr_call
-        reads(args[2])
+        part(2)
         foreach(assigns, args[1])
     elseif head in (:if, :elseif)
-        reads(args[1])
+        part(1)
         arms = [apart(arm) for arm in args[2:end]]
         foreach(arm -> union!(reached.some, arm.some), arms)
         length(arms) == 2 && union!(reached.every, intersect(arms[1].every, arms[2].every))
     elseif head === :while
-        reads(args[1])
+        part(1)
         union!(reached.some, apart(args[2]).some)
     elseif head === :kr_while                   # the test runs before each check of the flag
         reads(args[1])
@@ -5001,21 +5079,20 @@ function _kr_own_expr!(found::_OwnReads, reached::_OwnReached, x::Expr)
         inner = copy(reached)
         for h in (Meta.isexpr(args[1], :block) ? args[1].args : (args[1],))
             Meta.isexpr(h, :(=), 2) || continue
-            _kr_own_reads!(found, inner, h.args[2])
+            _kr_own_reads!(found, _inside_value(inner), h.args[2])
             h.args[1] isa Symbol ? _reach!(inner, h.args[1]) : _kr_own_reads!(found, inner, h.args[1])
         end
         _kr_own_reads!(found, inner, args[2])
-        union!(reached.some, inner.some)
+        union!(reached.some, reached.within ? setdiff(inner.some, last(last(_named_parts(x)))) : inner.some)
     elseif head === :call || (head === :. && length(args) == 2 && !(args[2] isa QuoteNode))
         # The function's name is no value that the method reads; `r.f(x)` reads `r`.
-        args[1] isa Symbol || reads(args[1])
-        foreach(reads, args[2:end])
+        foreach(i -> i == 1 && args[1] isa Symbol || part(i), eachindex(args))
     elseif head === :.                          # `a.b` reads `a`
         reads(args[1])
     elseif head === :kw                         # `f(; a=b)` reads `b`
         reads(args[2])
     else
-        foreach(reads, args)
+        foreach(part, eachindex(args))
     end
     nothing
 end

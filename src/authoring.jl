@@ -266,10 +266,11 @@ end
 # equations. Keep the names of those functions and modules available there.
 function _src_globals!(used, x)
     x isa Expr && !_src_splice(x) || return
-    # A port must not take the name of an anonymous function's argument, nor of
-    # a generator's variable.
-    x.head === :-> && union!(used, _kr_own_names(first(x.args)))
-    x.head === :generator && union!(used, _generator_names(x))
+    # A port must not take a name that a part of `x` binds: an anonymous function
+    # or a generator, with what it declares, a `let`, a loop or a function.
+    x.head === :-> && union!(used, _arrow_names(x))
+    x.head === :generator && _walk_generator((part, names) -> (union!(used, names); part), x)
+    _binds_names(x) && foreach(part -> union!(used, last(part)), _named_parts(x))
     if x.head === :call || (x.head === :. && Meta.isexpr(last(x.args), :tuple))
         f = first(x.args)
         while Meta.isexpr(f, :.)
@@ -325,9 +326,11 @@ function _src_operands(x, names, ports, used, caller, own=())
         return Expr(:kw, first(x.args), _src_operands(last(x.args),names,ports,used,caller,own))
     elseif x.head === :->
         header, body = x.args
-        return Expr(:->, header, _src_operands(body,names,ports,used,caller,(own...,_kr_own_names(header)...)))
+        return Expr(:->, header, _src_operands(body,names,ports,used,caller,(own...,_arrow_names(x)...)))
     elseif x.head === :generator
         return _walk_generator((part,bound) -> _src_operands(part,names,ports,used,caller,(own...,bound...)),x)
+    elseif _binds_names(x)
+        return _walk_names((part,bound) -> _src_operands(part,names,ports,used,caller,(own...,bound...)),x)
     end
     Expr(x.head,(_src_operands(y,names,ports,used,caller,own) for y in x.args)...)
 end

@@ -4006,6 +4006,205 @@ end
         y = both_results()
     end
 end
+# A name that a `let` binds is the `let`'s own, as in Julia. So `n` and `pair` are neither the state's there nor names of
+# the method around it: only `later` has an `m` of its own, which it assigns below a `let` that binds an `m`.
+@kernel let_names(x, n, pair, other, a) = begin
+    around(u) = begin
+        b = n + (let n = 2u; n end)
+        return b
+    end
+    alone(u) = begin
+        b = let n = 2u; n end
+        return b
+    end
+    repeated(u) = begin
+        b = 0.0
+        for i in 1:2
+            b += (let n = 2u; n end)
+        end
+        return b + n
+    end
+    stepped(u) = begin
+        b = let n = u
+            n = n + 1
+            n
+        end
+        return b
+    end
+    declared(u) = begin
+        b = let
+            local n = 2u
+            n
+        end
+        return b
+    end
+    later(u) = begin
+        b = zero(u)
+        b = u + (let m = 2u; m end)
+        m = u + 1
+        return m + b
+    end
+    whole(u) = begin
+        b = zero(u)
+        b = u + (let pair = other; pair.mu end)
+        return b
+    end
+    made(u) = begin
+        b = zero(u)
+        b = u + (let pair = (; n=u, mu=2u); pair.mu end)
+        return b
+    end
+    told(r) = begin
+        b = zero(x)
+        b = r.mu + (let r = r.n; 2r end)
+        return b
+    end
+    around!() = begin
+        a = around(x)
+    end
+    alone!() = begin
+        a = alone(x)
+    end
+    repeated!() = begin
+        a = repeated(x)
+    end
+    stepped!() = begin
+        a = stepped(x)
+    end
+    declared!() = begin
+        a = declared(x)
+    end
+    later!() = begin
+        a = later(x)
+    end
+    whole!() = begin
+        a = whole(x)
+    end
+    made!() = begin
+        a = made(x)
+    end
+    told!() = begin
+        a = told(pair)
+    end
+    # An argument of an operator, in the body and in the head.
+    used(u) = begin
+        b = zero(u)
+        b = u + (let n = 2u, m = n + 1; n * m end)
+        return b
+    end
+    used!() = begin
+        a = used(x)
+    end
+    # The function of `bindings` stands before the line, and what reads the `let`'s name stays.
+    bound!() = begin
+        a = x + (let n = 2x; scale(x) + n end)
+    end
+    bound_inside!() = begin
+        a = x + (let n = 2x; scale(n) end)
+    end
+    # The same in a method with `!`, and a name that the state does not have.
+    here!() = begin
+        a = x + (let pair = other; pair.mu end)
+    end
+    unknown!() = begin
+        a = x + (let k = 2x, (l, m) = (k, 3k); l + m end)
+    end
+    twice(u) = begin
+        return 2u
+    end
+    # A call of a method goes in front of the line, where it can read what the `let` does not bind. One that reads a name of
+    # the `let` is refused, and `made_before!` is what the message says to write.
+    beside!() = begin
+        a = x + (let n = 2x; twice(x) * n end)
+    end
+    made_before!() = begin
+        m = 2x
+        a = x + twice(m)
+    end
+    # So are the variable of a loop and the arguments of a function in an expression. The range and the default of a
+    # keyword are read outside: they have the state's `n`, `pair` and `x`.
+    counted!() = begin
+        a = x + (let s = 0.0; for n in 1:4 s += n * x end; s end)
+    end
+    over!() = begin
+        a = x + (let s = 0.0; for pair in (other, pair) s += pair.mu end; s end)
+    end
+    given_one!() = begin
+        a = x + (let first_of(pair) = pair.mu; first_of(other) end)
+    end
+    given_two!() = begin
+        a = x + (let; function times(u; n=x) u * n end; times(n) end)
+    end
+    looped(u) = begin
+        b = zero(u)
+        b = u + (let s = 0.0; for n in 1:n s += n * u end; s end)
+        return b
+    end
+    looped!() = begin
+        a = looped(x)
+    end
+    # The `m` of the function is no read of the method's own, which is assigned below.
+    defined(u) = begin
+        b = zero(u)
+        b = u + (let abs(m) = 2m; abs(u) end)
+        m = b + 1
+        return m * b
+    end
+    defined!() = begin
+        a = defined(x)
+    end
+    # The names of a left side that has a `;` or a `...`, and a `local` in an arm, which is the `let`'s too.
+    taken!() = begin
+        a = x + (let (; mu, n) = other; mu * n end)
+    end
+    rest!() = begin
+        a = x + (let (n, m...) = (x, 2x, 3x); n + sum(m) * m[1] end)
+    end
+    armed!() = begin
+        a = x + (let k = 2x; if k > 1; local n = k + 1; n * k else 0.0 end end)
+    end
+    # A `local` in an anonymous function and in the term of a generator.
+    mapped!() = begin
+        a = x + sum(map(u -> (local n = 2u; n + 1), (x, 2x)))
+    end
+    summed!() = begin
+        a = x + sum((local n = 2u; n + 1) for u in (x, 2x))
+    end
+    # In a method without `!` the `n` at the end is the state's, and it is no name of the method.
+    named(u) = begin
+        b = zero(u)
+        b = u + sum(map(n -> (n += 1; n), (u, 2u))) + sum(map(v -> (local n = 2v; n + 1), (u, 2u))) + n
+        return b
+    end
+    named!() = begin
+        a = named(x)
+    end
+    # So is the variable of a loop in an expression that no `let` is around, and the name of a `try`.
+    passed(u) = begin
+        b = zero(u)
+        b = u + n + (begin; for n in 1:2; sin(n); end; u end)
+        b += abs(begin; for n in 1:2; sin(n); end; u end) + (try; local n = 1.0; n catch; 2.0 end) + n
+        return b
+    end
+    passed!() = begin
+        a = passed(x)
+    end
+    # What the term of a generator declares, beside a field of the same name.
+    beside_field!() = begin
+        a = x + sum((local n = 2u; n + other.n) for u in (x, 2x))
+    end
+    # The block behind `catch` reads the name there.
+    caught!() = begin
+        a = x + (try sqrt(-n) catch n; n.val end)
+    end
+end
+# The same in an equation of a state. The `a` that takes its value says its shape.
+@kernel let_equation(x, n, pair, other, a) = begin
+    given = x + (let pair = other, n = 2x; pair.mu * n end)
+    given!() = begin
+        a = given
+    end
+end
 # Each of the four methods without `!` would change the state: by an entry of a value of the state, by an
 # entry of its argument, through a routine that it calls, and by a field of the stream that it is given.
 @kernel own_writes(v, w, rng) = begin
@@ -15051,7 +15250,7 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
                     total = sum(randn(rng) * v[k] for k in eachindex(v); init=0.0)
                 end
             end)),
-        "the field of an entry in a generator of an equation" => ("`(rows[k]).weight` reads the field of an entry inside a function or a generator; " *
+        "the field of an entry in a generator of an equation" => ("`(rows[k]).weight` reads the field of an entry inside a function, a generator, a loop or a `let`; " *
             "read the entries in a loop of a method, as in `entry = rows[i]` there",
             :(@kernel entries_summed(rows) = begin
                 energy = sum(rows[k].weight for k in 1:2; init=0.0)
@@ -15134,6 +15333,119 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
                     n += 1
                     return n
                 end
+            end)),
+        # The `m` of the `let` is gone with it, so nothing has given the method's own `m` a value where it is read.
+        "a method's own name read below a `let` that binds one" => ("the method `behind` reads `m` before it assigns it.",
+            :(@kernel let_behind(x) = begin
+                behind() = begin
+                    b = let m = 2x; m end
+                    c = m + b
+                    m = 1.0
+                    return c
+                end
+            end)),
+        "an entry at a `let`'s name, in an equation" => (" reads the field of an entry at a name that a `let` around it binds; " *
+                "write what the `let` binds as lines before this one, under names that the state does not have",
+            :(@kernel let_entry(x, rows) = begin
+                y = x + (let k = 2; rows[k].mu end)
+                step!() = begin
+                    x = y
+                end
+            end)),
+        # An update takes a method, a draw and the field of an entry in front of the line, where the state's `n` would be read.
+        "a method given a `let`'s name" => ("a kernel update cannot use `twice(n)`, with a method, a draw or the field of an entry, " *
+                "inside `let n = 2x ... end`; write `n = 2x` before the line, under a name that the state does not have, and the " *
+                "line without the `let`",
+            :(@kernel let_call(x, n, a) = begin
+                twice(u) = begin return 2u end
+                step!() = begin
+                    a = x + (let n = 2x; twice(n) end)
+                end
+            end)),
+        "a method given a `let`'s name in its head" => ("inside `let n = 2x, m = twice(n) ... end`; write `n = 2x` and `m = twice(n)` " *
+                "before the line, under names that the state does not have, and the line without the `let`",
+            :(@kernel let_head(x, n, a) = begin
+                twice(u) = begin return 2u end
+                step!() = begin
+                    a = x + (let n = 2x, m = twice(n); m end)
+                end
+            end)),
+        # Its value is right without the refusal, since both names have one value. `twice(n)` is what to write.
+        "a method given a name that a `let` binds to itself" => ("inside `let n = n ... end`; write `n = n` before the line",
+            :(@kernel let_same(x, n, a) = begin
+                twice(u) = begin return 2u end
+                step!() = begin
+                    a = x + (let n = n; twice(n) end)
+                end
+            end)),
+        "a method given a `local` of a `let`" => ("cannot use `twice(n)`, with a method, a draw or the field of an entry, inside `let ... end`; " *
+                "write what the `let` binds before the line, under names that the state does not have, and the line without the `let`",
+            :(@kernel let_local(x, n, a) = begin
+                twice(u) = begin return 2u end
+                step!() = begin
+                    a = x + (let
+                        local n = 2x
+                        twice(n)
+                    end)
+                end
+            end)),
+        "a choice at a `let`'s name with a method in an arm" => ("cannot use `n > 1 ? twice(x) : 0.0`, with a method,",
+            :(@kernel let_choice(x, n, a) = begin
+                twice(u) = begin return 2u end
+                step!() = begin
+                    a = x + (let n = 2x; n > 1 ? twice(x) : 0.0 end)
+                end
+            end)),
+        "a method given the variable of a loop in an expression" => ("cannot use `twice(n)`, with a method, a draw or the field of an " *
+                "entry, inside a loop of an expression; write the loop as a statement before the line",
+            :(@kernel let_loop(x, n, a) = begin
+                twice(u) = begin return 2u end
+                step!() = begin
+                    a = x + begin
+                        for n in 1:2 twice(n) end
+                        x
+                    end
+                end
+            end)),
+        "a method given the argument of a function in a `let`" => (" ... end`; write what the `let` binds before the line, under " *
+                "names that the state does not have, a function as a method of the state, and the line without the `let`",
+            :(@kernel let_function(x, n, a) = begin
+                twice(u) = begin return 2u end
+                step!() = begin
+                    a = x + (let abs(n) = twice(n); abs(x) end)
+                end
+            end)),
+        "a draw at a `let`'s name" => ("cannot use `randn(rng, length(v))`, with a method,",
+            :(@kernel let_draw(v, rng, a) = begin
+                step!() = begin
+                    a = let v = [v; v]; sum(randn(rng, length(v))) end
+                end
+            end)),
+        "an entry at a `let`'s name, in an update" => (".mu`, with a method, a draw or the field of an entry, inside `let k = 2 ... end`",
+            :(@kernel let_index(x, k, rows, a) = begin
+                step!() = begin
+                    a = x + (let k = 2; rows[k].mu end)
+                end
+            end)),
+        "an entry at the variable of a loop, in an equation" => (" reads the field of an entry at a name that a loop or a function " *
+                "around it binds; read the entries in a loop of a method, as in `entry = rows[i]` there",
+            :(@kernel let_entries(x, k, rows) = begin
+                y = x + (let s = 0.0; for k in 1:2 s += rows[k].mu end; s end)
+                step!() = begin
+                    x = y
+                end
+            end)),
+        "a loop of an expression over an entry" => ("an expression of a kernel cannot give a value to `x[1]` where a name begins; write a " *
+                "plain name there, or plain names in a tuple",
+            :(@kernel let_target(x, a) = begin
+                step!() = begin
+                    a = let s = 0.0; for x[1] in 1:2 s += x[1] end; s end
+                end
+            end)),
+        "a `let`'s name returned" => ("returns m, which is not one of its local values or arguments",
+            :(@kernel let_gone!(s, x) = begin
+                s.out = let m = 2x; m end
+                return m
             end)),
         # A method without `!` that assigns a name which the state carries: the state's value would stay as it is, and
         # the method would go on with its own. Up to 0.1.96 the assignment set the state's.
@@ -15577,6 +15889,20 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
     # The arguments of an anonymous function with defaults have the same form, and stay arguments.
     plain = Base.remove_linenums!
     @test plain(ReactiveKernelMethods._kr_semicolons(:((a=1, b=2) -> (c=a, d=b)))) == plain(:((a=1, b=2) -> (; c=a, d=b)))
+    let_inputs = (; x=1.5, n=2.0, pair=(; mu=1.0, n=3.0), other=(; mu=7.0, n=11.0), a=0.0)
+    @testset "a name that a `let` binds is its own: $update" for (update, expected) in ((:around!, 5.0), (:alone!, 3.0),
+            (:repeated!, 8.0), (:stepped!, 2.5), (:declared!, 3.0), (:later!, 7.0), (:whole!, 8.5), (:made!, 4.5), (:told!, 7.0),
+            (:here!, 8.5), (:unknown!, 13.5), (:used!, 13.5), (:given!, 22.5), (:bound!, 9.0), (:beside!, 10.5), (:made_before!, 7.5),
+            (:counted!, 16.5), (:over!, 9.5), (:given_one!, 8.5), (:given_two!, 4.5), (:looped!, 6.0), (:defined!, 24.75), (:taken!, 78.5),
+            (:rest!, 25.5), (:armed!, 13.5), (:mapped!, 12.5), (:summed!, 12.5),
+            (:named!, 21.0), (:passed!, 9.5), (:beside_field!, 32.5), (:caught!, -0.5))
+        state = update === :given! ? S.let_equation : S.let_names
+        s = compile_state_transition(state, update, let_inputs; outputs=(:a,), bindings=(; scale=u -> 3u))
+        @test only(values(run!(s))) == expected
+        @test only(values(transition!(prepare_julia(s)))) == expected
+    end
+    @test_throws "write the bound call to scale as a direct field equation or inside an if statement" compile_state_transition(
+        S.let_names, :bound_inside!, let_inputs; outputs=(:a,), bindings=(; scale=u -> 3u))
     # A name of the method's own that a path has not assigned where it is read. Up to the version before, the read gave
     # what the state held under that name, which an earlier call may have left there.
     @testset "a method's own name is assigned on every path to its read" begin
