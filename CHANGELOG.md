@@ -131,7 +131,7 @@ this file. An entry that breaks something a dependant relies on says
     `update!(a=n, step!(), k=1)`, where nothing stands after the `;`.
   - A field one dot deep, `a=m.n`, is read as the name is. Julia 1.10 to 1.13
     do so. Julia 1.14.0-beta2 reads the field where it stands, before the
-    step.
+    step, and means to: its new lowering counts a field as a call.
   - A call of a Julia function, `f(a=n, step!(); k=1)`, gives `a` 2 as well
     with ReactiveKernels 0.2.330 or later, which takes a call with a keyword
     on each side of the `;`. With 0.2.267, which 0.1.95 and 0.1.96 pin, the

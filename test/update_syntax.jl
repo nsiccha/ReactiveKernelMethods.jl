@@ -6321,8 +6321,10 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
     end
     @testset "a field one dot deep before the `;` is read when the call is made" begin
         # Julia 1.10 to 1.13 read `m.n` when they make the call, after the keyword's step: 2. Julia 1.14.0-beta2
-        # reads it before the step and gives 1, so the next line fails there. The build follows the released
-        # versions (`_read_when`), and this line is where a run on 1.14 shows it.
+        # reads it before the step and gives 1, so the next line fails there. Julia means that change: its new
+        # lowering computes the arguments of a call with a keyword from left to right, a field among them, and only
+        # a name that stands alone is still read late. The build follows the released versions (`_read_when`), and
+        # this line is where a run on 1.14 shows it.
         @test S.julia_beside_field(S.BesideRecord(1.0), 0.0, 0.0) == (2.0, 20.0, 2.0)
         s = owned(S.beside_a_field, :step_by_call!, (; m=(; n=1.0), x=0.0, y=0.0), (:x, :y))
         for out in (run!(s), transition!(prepare_julia(s)))
@@ -6347,8 +6349,9 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
     end
     @testset "a field one dot deep in a keyword written with a comma is read where the keywords are gathered" begin
         # Julia 1.10 to 1.13 read `m.n` after the step before the `;`: 2. Julia 1.14.0-beta2 reads it where it
-        # stands, before the step, and gives 1, so the next line fails there. The build follows the released
-        # versions (`_read_when`), and this line is where a run on 1.14 shows it.
+        # stands, before the step, and gives 1, so the next line fails there. Julia means that change, as at
+        # `julia_beside_field` above. The build follows the released versions (`_read_when`), and this line is
+        # where a run on 1.14 shows it.
         @test S.julia_gathered_field(S.BesideRecord(1.0), 0.0, 0.0) == (2.0, 21.0, 2.0)
         s = owned(S.gathered_field, :comma_after_step!, (; m=(; n=1.0), x=0.0, y=0.0), (:x, :y))
         for out in (run!(s), transition!(prepare_julia(s)))
