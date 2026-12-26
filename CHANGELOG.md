@@ -124,6 +124,8 @@ this file. An entry that breaks something a dependant relies on says
     refused that is right in Julia, where the function returns a new array.**
   - A line in which the function is given no array of the text is built, as
     `y = sort!(mine(copy(x)))`.
+  - A line that writes into the call itself is asked the same, as
+    `y = begin mine(x)[1] = 0.0; sum(x) end`.
 
   An assignment is no such line: `y = mine(x)` gives `y` a value of its own.
 - **Repaired: a function of the module let `sort!` write into `x` itself.** By
@@ -144,13 +146,39 @@ this file. An entry that breaks something a dependant relies on says
   stay as it is. Refused in the same way are
   - an entry, as in `put_field!(rows[i], 2.0)`. Write `row = rows[i]`,
     `put_field!(row, 2.0)` and `rows[i] = row`; and
-  - what a call returns, as in `put_field!(mine(m), 2.0)`, if it can hold an
-    array of `m`, by the rule for `sort!(mine(x))`. Give it a name first,
-    `kept = mine(m)`, if the write is to stay there.
+  - what a function of your own returns, as in `put_field!(mine(m), 2.0)`, if
+    it can be `m` or a named tuple inside of `m`. The value has no name, so
+    nothing reads the write after the call. By its source, 0.1.96 builds this
+    line, and where `mine` returns its argument, `m` stays as it was. Call
+    the update with `m`, or give the value a name first, `r = mine(m)`, and
+    call it with `r`.
+
+  A method of a state writes its argument also where it assigns the name:
+
+  ```julia
+  widen!(r) = begin
+      r = (; mu=r.mu, extra=1.0)
+      out = r.mu + r.extra
+  end
+  go!() = begin
+      widen!(mine(m))
+  end
+  ```
+
+  0.1.96 builds `go!`. It is refused now if `mine(m)` can be `m`. Here `widen!`
+  alone needs the new value, so give that a name of its own there, as in
+  `wider = (; mu=r.mu, extra=1.0)`.
+
+  A method and a kernel are read by their text, and the line is built where
+  that writes out a new named tuple. Any other function is asked for the type
+  of its value alone. **So a line is refused also where the function returns a
+  new named tuple, if that has the fields and types of the one it was given,**
+  and where the build does not know the type.
 
   Built as before are an update that only reads its argument, one that is told
-  a number or an array, as in `move!(ifelse(forward, h, -h))`, and one that
-  writes into a named tuple of numbers which a function computes.
+  a number or an array, as in `move!(ifelse(forward, h, -h))`, and one that is
+  told what a function makes of other things: `draw!(random_stream(seed, t, 0))`,
+  or a named tuple with other fields.
 - **Repaired: a named tuple that is a part of a larger value,** as in
   `(flag ? p : q).shift`, `f((p, q))`, `f(p...)` and `r = flag ? p : q`. By
   its source, 0.1.96 stops there with a `TypeError` if a method of the state

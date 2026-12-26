@@ -10,6 +10,9 @@
 #      and neither does a tuple of numbers. Every other value can hold what the function was given.
 #   3. A call that is given no array of the text is built: `sort!(mine(copy(x)))` writes into what the line makes.
 #
+# `raise!(keep(p), 2.0)`, where the update `raise!` writes what it is told, is the same question for the named tuple `p`. The
+# value can be `p`, or a part of it, where it has the type of one: `draw!(random_stream(seed, t, 0))` is built.
+#
 # An assignment is another matter. `y = mine(x)` gives `y` a value of its own.
 #
 # There are two parts. The macro reads the texts, and says what a value is made of in the names around the text
@@ -21,6 +24,8 @@
 # assigned, so the value of `b` after `b = vec(x)` is `vec(x)`. Two forms stand for what no expression says:
 #   Expr(:kr_of, parts...)    a value of which nothing is known but the parts that it can hold
 #   Expr(:kr_new, T)          a value of the type `T` that holds nothing of the text
+# and one stands for a condition of a text that is run as it stands, such as the body of a function:
+#   Expr(:kr_run, c)
 struct _TextValues
     caller::Module
     owns::Any                    # whether a name that the text assigns is its own, and no field of a state
@@ -29,13 +34,15 @@ struct _TextValues
     path::Vector{Any}            # the conditions around the statement that is read, each with whether it holds
     taken::Vector{Pair{Symbol,Any}}  # every value that a name was given
     visit::Any                   # is told each call and each read of an entry or a field, with its value
+    runs::Bool                   # whether the text is run as it stands, so that the build decides no branch of it
 end
-_TextValues(caller, owns, names=Dict{Symbol,Any}(), visit=(x, value) -> nothing) =
-    _TextValues(caller, owns, names, Any[], Any[], Pair{Symbol,Any}[], visit)
+_TextValues(caller, owns, names=Dict{Symbol,Any}(), visit=(x, value) -> nothing; runs=false) =
+    _TextValues(caller, owns, names, Any[], Any[], Pair{Symbol,Any}[], visit, runs)
 
 # The value of `x`, after which `t` has what the names stand for behind it.
 function _value_in!(t::_TextValues, x)
     value(a) = _value_in!(t, a)
+    condition(a) = t.runs ? Expr(:kr_run, value(a)) : value(a)
     x isa Symbol && return get(t.names, x, x)
     x isa LineNumberNode && return nothing
     x isa Expr || return x
@@ -57,14 +64,18 @@ function _value_in!(t::_TextValues, x)
         foreach(a -> Meta.isexpr(a, :(=)) && value(a), args)
         return nothing
     elseif head in (:(=), :.=) || haskey(_kr_updates, head)
-        given = value(last(args))
+        given, target = value(last(args)), first(args)
+        # `mine(x)[1] = b` writes into what the call returns, and so does `mine(x) .= b`.
+        for a in _targets(target)
+            Meta.isexpr(a, (:ref, :.)) ? foreach(value, a.args) : Meta.isexpr(a, :call) && value(a)
+        end
         # `a .= b` and `a .+= b` write numbers into the array that `a` is.
         (head === :.= || startswith(String(head), ".")) && return nothing
-        head === :(=) || (given = Expr(:call, _kr_updates[head], value(first(args)), given))
-        _takes_value!(t, first(args), given)
+        head === :(=) || (given = Expr(:call, _kr_updates[head], target isa Symbol ? value(target) : target, given))
+        _takes_value!(t, target, given)
         return given
     elseif head in (:if, :elseif)
-        c, before, depth = value(first(args)), copy(t.names), length(t.path)
+        c, before, depth = condition(first(args)), copy(t.names), length(t.path)
         values, after, left = Any[], Any[], Any[]
         for (i, arm) in enumerate(args[2:end])
             copy!(t.names, before)
@@ -79,7 +90,7 @@ function _value_in!(t::_TextValues, x)
         _is_short(c, 12) && append!(t.path, left)
         return length(values) == 2 ? Expr(:if, c, values...) : nothing
     elseif head in (:&&, :||)
-        c, before, depth = value(first(args)), copy(t.names), length(t.path)
+        c, before, depth = condition(first(args)), copy(t.names), length(t.path)
         _is_short(c, 12) && push!(t.path, (c, head === :&&))
         rest = value(last(args))
         resize!(t.path, depth)
@@ -143,14 +154,15 @@ function _value_of_call!(t::_TextValues, x, f, args)
     found
 end
 const _ENTRYWISE = (:foreach, :map, :sum, :prod, :maximum, :minimum, :any, :all, :count, :filter)
-# One entry of what `range` runs over: a number for `1:n` and `eachindex(x)`.
-_entry_of(range) = Meta.isexpr(range, :call) && _called_name(first(range.args)) in (:(:), :eachindex, :axes) ? 1 :
-    Expr(:ref, range, 1)
+# One entry of what `range` runs over: a number for `1:n` and `eachindex(x)`. Nothing is known of which one it is.
+_entry_of(range) = Meta.isexpr(range, :call) && _called_name(first(range.args)) in (:(:), :eachindex, :axes) ? _SOME_INDEX :
+    Expr(:ref, range, _SOME_INDEX)
+const _SOME_INDEX = Expr(:kr_new, Int)
 # What a function that the text writes out can return, where `given` has what its parameters stand for, one by one, or one
 # value for each of them. With nothing given they stand for themselves.
 function _value_of_function(t::_TextValues, x, given)
     header, body = x.args
-    inner = _TextValues(t.caller, n -> true, copy(t.names), t.visit)
+    inner = _TextValues(t.caller, n -> true, copy(t.names), t.visit; runs=true)
     parameters = Meta.isexpr(header, (:tuple, :block)) ? header.args : Any[header]
     for (i, p) in enumerate(filter(p -> !(p isa LineNumberNode), parameters))
         one = given isa Vector ? get(given, i, nothing) : given
@@ -163,7 +175,7 @@ end
 function _value_of_generator(t::_TextValues, x)
     term, ranges... = x.args
     x.head === :flatten && return _value_in!(t, term)
-    inner = _TextValues(t.caller, n -> true, copy(t.names), t.visit)
+    inner = _TextValues(t.caller, n -> true, copy(t.names), t.visit; runs=true)
     for range in ranges, r in (Meta.isexpr(range, (:filter, :block)) ? Iterators.reverse(range.args) : (range,))
         Meta.isexpr(r, :(=)) && _takes_entry!(inner, r.args[1], _value_in!(inner, r.args[2]))
     end
@@ -173,7 +185,7 @@ end
 function _takes_entry!(t::_TextValues, target, range)
     called = Meta.isexpr(range, :call) ? _called_name(first(range.args)) : nothing
     if Meta.isexpr(target, :tuple) && called in (:enumerate, :pairs) && length(target.args) == 2 && length(range.args) == 2
-        _takes_value!(t, target.args[1], 1)
+        _takes_value!(t, target.args[1], _SOME_INDEX)
         _takes_value!(t, target.args[2], _entry_of(range.args[2]))
     elseif Meta.isexpr(target, :tuple) && called === :zip && length(target.args) == length(range.args) - 1
         foreach((a, r) -> _takes_value!(t, a, _entry_of(r)), target.args, range.args[2:end])
@@ -238,8 +250,9 @@ function _value_of_loop!(t::_TextValues, x)
         settled = true
         for (n, value) in t.taken[taken+1:end]
             n in carried || continue
-            # Two rounds say which parts a third one adds. From then on a name of the text stands for all that is read of it.
-            parts = rounds > 2 ? _held_names(value, t.caller) : _held_parts(value, t.caller)
+            # A part goes from name to name, one in each round. After that a new one is a read of a read, and from then on
+            # a name of the text stands for all that is read of it.
+            parts = rounds > length(carried) + 1 ? _held_names(value, t.caller) : _held_parts(value, t.caller)
             new = setdiff(parts, held[n])
             isempty(new) || (settled = false; append!(held[n], new))
         end
@@ -361,7 +374,12 @@ function _given_questions(updates, caller, counting, x, said)
     x isa Expr && (_has_write(x) || any(_is_writing_name, _syntax_names!(Set{Symbol}(), x))) || return Any[]
     # Each call, and each read of an entry or a field, the innermost first.
     nodes = Pair{Any,Any}[]
-    _value_in!(_TextValues(caller, n -> true, Dict{Symbol,Any}(), (node, value) -> push!(nodes, node => value)), x)
+    # What stands in a loop is read once for each round, and the last one has all that it can be.
+    function visit(node, value)
+        k = findfirst(p -> first(p) === node, nodes)
+        isnothing(k) ? push!(nodes, node => value) : (nodes[k] = node => value)
+    end
+    _value_in!(_TextValues(caller, n -> true, Dict{Symbol,Any}(), visit), x)
     asked, parts = Any[], Any[]
     for (k, (call, its)) in enumerate(nodes)
         Meta.isexpr(call, (:call, :do)) && Meta.isexpr(its, :call) && _is_asked(its, caller) || continue
@@ -373,7 +391,7 @@ function _given_questions(updates, caller, counting, x, said)
         any(p -> p === part, parts) && continue
         entry = gensym(:entry)
         reads = _spelled_out(_without_updates(updates, _replace_node(x, part, entry)), caller)
-        entry in ReactiveKernels._written_values(reads, caller, (entry,), counting) || continue
+        entry in _written_names(reads, caller, (entry,), counting) || continue
         push!(parts, part)
         push!(asked, Expr(:kr_given, QuoteNode(something(_where_reached(x, part, value))), QuoteNode(part), QuoteNode(said)))
     end
@@ -382,13 +400,15 @@ end
 _reads_entry(x, part) = (Meta.isexpr(x, (:ref, :.)) && first(x.args) === part) || (Meta.isexpr(x, :call) && length(x.args) > 1 &&
     x.args[2] === part && _called_name(first(x.args)) in (:first, :last, :only, :getindex, :getfield, :getproperty))
 # `value` where the choices of `x` lead to its `part`, and no value where they do not; or nothing if `x` has no such part.
-function _where_reached(x, part, value)
+# A choice inside a function or a generator is made in each of its calls, and says nothing here.
+function _where_reached(x, part, value, within=false)
     x === part && return Some(value)
     x isa Expr || return nothing
+    within = within || x.head in (:->, :generator)
     for (i, a) in enumerate(x.args)
-        found = _where_reached(a, part, value)
+        found = _where_reached(a, part, value, within)
         isnothing(found) && continue
-        x.head in (:if, :elseif, :&&, :||) && i > 1 || return found
+        !within && x.head in (:if, :elseif, :&&, :||) && i > 1 || return found
         holds = x.head === :|| ? false : x.head === :&& || i == 2
         return Some(_where(first(x.args), holds, something(found)))
     end
@@ -472,7 +492,7 @@ Base.@nospecializeinfer function _followed(t::_HeldText, @nospecialize(x))
 end
 function _followed_name(t::_HeldText, n::Symbol)
     haskey(t.names, n) && return t.names[n]
-    n in (:end, :begin) && return 1
+    n in (:end, :begin) && return _SOME_INDEX
     n === Symbol(":") && return Colon()
     n in _KERNEL_CONSTANTS && return getfield(Base, n)
     s = t.scope
@@ -539,8 +559,12 @@ function _followed_call(t::_HeldText, f, args)
     end
     _followed_value(t, s, nothing, _function_named(f, t.caller), given, keywords)
 end
-_draw_type(given) = length(given) == 1 ? Float64 : last(given) isa GlobalRef ? Bool :
-    Meta.isexpr(last(given), :call) && _called_name(first(last(given).args)) === :(:) ? Int : Vector{Float64}
+# One number, `rand(rng, Bool)`, `rand(rng, 1:n)`, or an array with `rand(rng, n)`.
+function _draw_type(given)
+    of = last(given)
+    length(given) == 1 ? Float64 : of isa GlobalRef && isdefined(of.mod, of.name) && getglobal(of.mod, of.name) isa Type ? Bool :
+        Meta.isexpr(of, :call) && _called_name(first(of.args)) === :(:) ? Int : Vector{Float64}
+end
 
 # The value of a call of `found` in the scope `s`: what a method or a kernel says of it, or the call itself. `actual` is
 # the name that `bindings` has for it.
@@ -554,6 +578,8 @@ Base.@nospecializeinfer function _followed_value(t::_HeldText, s, actual, @nospe
     if found isa PureKernel && getfield(found, :spec) isa ReactiveKernels.KernelSpec && isempty(keywords)
         return _followed_kernel(t, getfield(found, :spec), getfield(found, :have), getfield(found, :want), given)
     end
+    # Its results are stacked, one for each entry, in an array of their own.
+    found isa MappedKernel && return Expr(:kr_new, Any)
     found isa BlackBoxKernel && (found = getfield(getfield(found, :native), :callable))
     found isa Function && _makes_values(found, t.caller) || return _HeldCall(found, hint, given, keywords)
     # A function of Julia's under a name of `bindings`, or given to an update.
@@ -583,15 +609,14 @@ Base.@nospecializeinfer function _followed_kernel(t::_HeldText, @nospecialize(sp
     ports = getfield(spec, :ports)
     all(n -> haskey(ports, n), names) || return Expr(:kr_of, given...)
     plan = ReactiveKernels.plan(spec; have=Tuple(have), want=Tuple(names))
-    id(v) = ReactiveKernels.canon_id(getfield(spec, :graph), v.id)
+    id(v) = _field_id(spec, v)
     values = Dict{Any,Any}(id(ports[n]) => a for (n, a) in zip(have, given))
     for r in plan.recipes
         inputs = Any[get(values, id(v), Expr(:kr_of)) for v in r.inputs]
         value = Expr(:kr_of, inputs...)
-        if r.source isa Union{Symbol,Expr,Number} && !(applicable(ReactiveKernels.kernel_sourceop_form, r.op) &&
-                ReactiveKernels.kernel_sourceop_form(r.op) === :portcall)
+        if r.source isa Union{Symbol,Expr,Number} && !_is_portcall(r)
             caller = _recipe_module(r)
-            text = _value_in!(_TextValues(caller, n -> true), r.source)
+            text = _value_in!(_TextValues(caller, n -> true; runs=true), r.source)
             read = Dict{Symbol,Any}(zip(_recipe_parameters(r), inputs))
             value = _followed(_HeldText(t.scope, caller, read, t.within, t.active, true), text)
         end
@@ -605,7 +630,9 @@ Base.@nospecializeinfer function _followed_kernel(t::_HeldText, @nospecialize(sp
 end
 
 # What the build knows of a condition with its names put in, or `_not_built` (`_kr_static`). The sizes that it compares are
-# noted where the build decides a branch by them, and nothing is decided here.
+# noted where the build decides a branch by them, and nothing is decided here. A condition that is asked when the method
+# runs (`:kr_run`) has no such note, and other sizes and types can come than those of the example: of these only the
+# values that the build fixes are known.
 Base.@nospecializeinfer function _decided(s, @nospecialize(c))
     reading = s.source.build.reading
     noted = length(reading)
@@ -613,28 +640,32 @@ Base.@nospecializeinfer function _decided(s, @nospecialize(c))
     resize!(reading, noted)
     known
 end
-Base.@nospecializeinfer function _known_condition(s, @nospecialize(c))
+Base.@nospecializeinfer function _known_condition(s, @nospecialize(c), runs::Bool=false)
+    place(@nospecialize(of)) = !runs || of isa Union{_Built,NamedTuple} ? of : of isa Symbol ? _fixed_part(s, of) : ()
     c isa Union{Bool,Integer,Nothing} && return c
-    c isa _HeldPlace && return _kernel_static(s, c.of)
+    c isa _HeldPlace && return _kernel_static(s, place(c.of))
     c isa Expr || return _not_built
     args = c.args
+    c.head === :kr_run && return _known_condition(s, only(args), true)
     if c.head in (:if, :elseif) && length(args) == 3
-        yes, no = _known_condition(s, args[2]), _known_condition(s, args[3])
+        yes, no = _known_condition(s, args[2], runs), _known_condition(s, args[3], runs)
         return yes === no ? yes : _not_built
     end
     c.head === :call || return _not_built
     f, given = _called_name(first(args)), args[2:end]
-    of(a) = a isa _HeldPlace ? a.of : ()
-    f === :! && length(given) == 1 && return _static_not(_known_condition(s, only(given)))
+    of(a) = a isa _HeldPlace ? place(a.of) : ()
+    f === :! && length(given) == 1 && return _static_not(_known_condition(s, only(given), runs))
     f === :isnothing && length(given) == 1 && return isnothing(only(given)) ? true : _static_isnothing(s, of(only(given)))
     f === :isa && length(given) == 2 && last(given) isa GlobalRef &&
         return _static_isa(s, of(first(given)), getglobal(last(given).mod, last(given).name))
     f === :length && length(given) == 1 && return _static_size(s, of(only(given)), 0)
     f === :size && length(given) == 2 && last(given) isa Int && return _static_size(s, of(first(given)), last(given))
     f in _STATIC_COMPARISONS && length(given) == 2 &&
-        return _static_compare(s, getfield(Base, f), _known_condition(s, first(given)), _known_condition(s, last(given)))
+        return _static_compare(s, getfield(Base, f), _known_condition(s, first(given), runs), _known_condition(s, last(given), runs))
     _not_built
 end
+# The value that `constants` gives the quantity `n`, or `()`.
+_fixed_part(s, n::Symbol) = (value = _constant_value(s, n); value === _not_built ? () : _Built(value))
 
 # ---- The types ------------------------------------------------------------
 
@@ -718,10 +749,24 @@ Base.@nospecializeinfer function _holds_no_array(@nospecialize(T))
     isbitstype(T) || (T <: Union{Tuple,NamedTuple} && all(i -> _holds_no_array(fieldtype(T, i)), 1:fieldcount(T)))
 end
 
-# The places of the text (`_HeldPlace`) whose array the followed value `x` can be or hold.
-Base.@nospecializeinfer function _given_places!(places::Vector{Any}, ctx, @nospecialize(x))
-    again(@nospecialize(a)) = _given_places!(places, ctx, a)
-    x isa Union{_HeldPlace,_HeldCall,Expr} && !_holds_no_array(_held_type(ctx, x)) || return places
+# Whether a value of the type `A` can be one of the type `T`, a tuple or a named tuple, or have it as a part. `around` are the
+# types whose part `A` is.
+Base.@nospecializeinfer function _can_have(@nospecialize(A), @nospecialize(T), around::Tuple=())
+    (A === Union{} || A in around) && return false
+    A isa Union && return _can_have(A.a, T, around) || _can_have(A.b, T, around)
+    typeintersect(A, T) === Union{} || return true
+    A <: AbstractArray && return _can_have(eltype(A), T, (around..., A))
+    A <: Union{Number,Symbol,AbstractString,Function,Type,Module} && return false
+    isconcretetype(A) || return true
+    any(i -> _can_have(fieldtype(A, i), T, (around..., A)), 1:fieldcount(A))
+end
+
+# The places of the text (`_HeldPlace`) that the followed value `x` can be or hold, where `can(T)` says of a type whether a
+# value of it can: be or hold an array, or a certain named tuple. A function that is not Julia's own hands on all that it was
+# given and that its value can be.
+Base.@nospecializeinfer function _given_places!(places::Vector{Any}, ctx, @nospecialize(x), @nospecialize(can))
+    again(@nospecialize(a)) = _given_places!(places, ctx, a, can)
+    x isa Union{_HeldPlace,_HeldCall,Expr} && can(_held_type(ctx, x)) || return places
     if x isa _HeldPlace
         any(p -> p.said == x.said, places) || push!(places, x)
     elseif x isa _HeldCall
@@ -733,12 +778,12 @@ Base.@nospecializeinfer function _given_places!(places::Vector{Any}, ctx, @nospe
     places
 end
 # Whether `x`, as `a[order]` or `a[1:2]`, is an array of its own. That of an array of arrays holds its entries, but the build
-# has no such array.
+# has no such array. A name as an index is that of a field.
 function _takes_entries(ctx, x)
     Meta.isexpr(first(x.args), (:tuple, :vect)) && return false
     any(x.args[2:end]) do i
         T = _held_type(ctx, i)
-        T !== Any && !(T <: Integer)
+        T !== Any && !(T <: Union{Integer,Symbol})
     end
 end
 
@@ -765,7 +810,7 @@ Base.@nospecializeinfer function _kernel_asks_given(s, caller::Module, @nospecia
         line::LineNumberNode)
     ctx, f, x = s.source, _kernel_update(s), _followed_here(s, caller, value)
     _ask!(ctx) do
-        places, T = _given_places!(Any[], ctx, x), _held_type(ctx, x)
+        places, T = _given_places!(Any[], ctx, x, A -> !_holds_no_array(A)), _held_type(ctx, x)
         isempty(places) && return
         several = T <: Union{Tuple,NamedTuple}
         # One column of a matrix is not the matrix, and an array of a named tuple is not the named tuple.
@@ -775,20 +820,25 @@ Base.@nospecializeinfer function _kernel_asks_given(s, caller::Module, @nospecia
             is=several ? "can hold" : whole ? "can be" : "can share memory with", copied=several ? :deepcopy : :copy)
     end
 end
-# The update `called` writes a field of `part`, which it is told as the value `given` of its own. That is refused where
-# `part` is a named tuple which the caller has: one of `places`, or with `value`, the text of a call, one that this can hold.
-# A number or an array is told in a copy.
+# The update `called` writes `part`, which it is told as the value `given` of its own: a copy of one of `places`, or with
+# `value`, the text of a call, what the call returned. If that is a named tuple, nothing reads the write after the call. So
+# the statement is refused where the named tuple can be one of the text. A number or an array is told in a copy.
 Base.@nospecializeinfer function _kernel_tells_field(s, caller::Module, @nospecialize(given), places, called::Symbol,
         @nospecialize(part), @nospecialize(value), line::LineNumberNode)
-    ctx, f = s.source, _kernel_update(s)
-    x = isnothing(value) ? nothing : _followed_here(s, caller, value)
+    ctx, f, returned = s.source, _kernel_update(s), !isnothing(value)
+    x = returned ? _followed_here(s, caller, value) : nothing
+    # A named tuple that a method writes out is new.
+    new(@nospecialize(a)) = Meta.isexpr(a, :tuple) || (Meta.isexpr(a, (:if, :elseif), 3) && new(a.args[2]) && new(a.args[3]))
+    new(x) && return nothing
     _ask!(ctx) do
         T = _place_type(ctx, given)
-        T === Any && !isnothing(x) && (T = _held_type(ctx, x))
-        typeintersect(T, Union{Tuple,NamedTuple}) === Union{} && return
-        # Two named tuples of numbers are apart in Julia too, once a function has made the second.
-        !isnothing(x) && _holds_no_array(T) && return
-        theirs = isnothing(x) ? places : Any[p.said for p in _given_places!(Any[], ctx, x)]
-        isempty(theirs) || _refuse_told(isnothing(f) ? nothing : f.name, called, part, theirs, line; returned=!isnothing(x))
+        T === Any && returned && (T = _held_type(ctx, x))
+        T = typeintersect(T, Union{Tuple,NamedTuple})
+        T === Union{} && return
+        found = returned ? _given_places!(Any[], ctx, x, A -> _can_have(A, T)) : places
+        isempty(found) && return
+        # What the author can have meant.
+        meant = returned ? Any[p.said for p in found if _place_type(ctx, p.of) === T] : places
+        _refuse_told(isnothing(f) ? nothing : f.name, called, part, meant, line; returned)
     end
 end

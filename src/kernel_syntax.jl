@@ -189,7 +189,9 @@ function _writes_arguments(args)
 end
 _has_write(x) = x isa Expr && ((x.head in (:call, :.) && _is_writing_name(first(x.args))) ||
     ((x.head in (:(=), :.=) || haskey(_kr_updates, x.head)) &&
-        (startswith(String(x.head), ".") || Meta.isexpr(first(x.args), (:ref, :.)))) || any(_has_write, x.args))
+        (startswith(String(x.head), ".") || any(a -> Meta.isexpr(a, (:ref, :.)), _targets(first(x.args))))) || any(_has_write, x.args))
+# What `a = ...` and `(a, b[1]) = ...` write to.
+_targets(x) = Meta.isexpr(x, :tuple) ? x.args : Any[x]
 # `x` with its calls that write into an argument, where each argument that is one of the names `made`, or is read from
 # one, is a value of its own. Every argument is asked: `map!(f, a, b)` writes into its second. An anonymous function and
 # a generator run more than once and hold no such name.
@@ -501,6 +503,8 @@ function _check_writes(updates, caller, update, known, x, line=LineNumberNode(0,
     end
     line
 end
+# The names among `names` into whose values the text `x` writes, by ReactiveKernels' own check of an equation.
+_written_names(x, caller, names, counting=()) = ReactiveKernels._written_values(x, caller, names, counting)
 function _check_write(updates, caller, update, known, x, said, line)
     plain = _without_updates(updates, x)
     spelled = _spelled_out(plain, caller)
@@ -508,7 +512,7 @@ function _check_write(updates, caller, update, known, x, said, line)
     quantities = filter!(_syntax_names!(Set{Symbol}(), spelled)) do n
         n in known || !(n in _KERNEL_CONSTANTS || (isdefined(caller, n) && getglobal(caller, n) isa Union{Function,Type,Module}))
     end
-    written(e) = ReactiveKernels._written_values(e, caller, quantities)
+    written(e) = _written_names(e, caller, quantities)
     # The names that `e` writes into only through such a call.
     behind(e) = (e = _without_updates(updates, e); setdiff(written(_spelled_out(e, caller)), written(e)))
     names = behind(x)
@@ -565,24 +569,26 @@ _with_copies(x, parts) = any(p -> p === x, parts) ? Expr(:call, GlobalRef(Base, 
         "and assign `$(first(places))` its new value where it has to change.", _place_said(line))))
 end
 
-# `called` is an update that writes a field of `part`, which holds what `places` name; or which is the value of a call and
-# can hold it, with `returned`.
+# `called` is an update that writes a field of `part`, a copy of what `places` name; or with `returned` one that writes `part`,
+# the value of a call, where `places` has what the author can have meant.
 @noinline function _refuse_told(update, called, part, places, line; returned=false)
-    said, one, place = _statement_said(part), length(places) == 1, first(places)
+    said, one = _statement_said(part), length(places) == 1
     all_of_them(last) = join(("`$n`" for n in places), ", ", last)
-    way = if returned
-        "Call `$called` with the name of what it is to write, as `$place`; or give the value a name of its own first, as in " *
-            "`kept = $said`, and call `$called` with that"
-    elseif Meta.isexpr(place, :ref)
-        "Give the entry a name, as in `row = $place`, call `$called` with that name, and then write `$place = row`"
+    lost, way = if returned
+        "The value of `$said` has no name, so nothing reads the write after the call",
+        "Call `$called` with the name of what it is to write$(isempty(places) ? "" : ", as `$(first(places))`"); or give the " *
+            "value a name first, as in `r = $said`, and call `$called` with `r`; or, if `$called` alone needs the new value, " *
+            "give that a name of its own there"
     else
-        "Call `$called` with the name of what it is to write, as `$place`" *
-            (one ? "" : ", in an `if` with a call for each of them") * "; or with `copy($place)` where `$place` is to stay as it is"
+        place = first(places)
+        "That is a named tuple of its own, so $(all_of_them(" and ")) would stay as $(one ? "it is" : "they are")",
+        Meta.isexpr(place, :ref) ?
+            "Give the entry a name, as in `row = $place`, call `$called` with that name, and then write `$place = row`" :
+            "Call `$called` with the name of what it is to write, as `$place`" *
+                (one ? "" : ", in an `if` with a call for each of them") * "; or with `copy($place)` where `$place` is to stay as it is"
     end
     throw(ArgumentError(string(isnothing(update) ? "an equation" : "`$update`", " calls `$called` with `$said`, and `$called` ",
-        "writes a field of what it is told there. ", returned ? "It can hold what $(all_of_them(" and ")) $(one ? "holds" : "hold"), and it is " :
-        "That is ", "a named tuple of its own, so ", all_of_them(" and "), one ? " would stay as it is" : " would stay as they are",
-        ". ", way, ".", _place_said(line))))
+        "writes $(returned ? "" : "a field of ")what it is told there. ", lost, ". ", way, ".", _place_said(line))))
 end
 
 # ---- Expressions ---------------------------------------------------------

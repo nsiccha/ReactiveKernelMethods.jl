@@ -195,6 +195,9 @@ function _tuple_part(i)
     PureKernel(kept; have=(:x,), want=:result)
 end
 
+# Whether the equation calls one of the kernel's inputs, as `value = f(x)` does for an input `f`.
+_is_portcall(recipe) = applicable(ReactiveKernels.kernel_sourceop_form, recipe.op) &&
+    ReactiveKernels.kernel_sourceop_form(recipe.op) === :portcall
 function _attach_kernel!(ctx, @nospecialize(spec::ReactiveKernels.KernelSpec), @nospecialize(bindings::NamedTuple);
         requested=getfield(spec,:port_order), names=_phase_names(spec), prefix=nothing, absent=Symbol[])
     graph, ports, order = getfield(spec,:graph), getfield(spec,:ports), getfield(spec,:port_order)
@@ -208,8 +211,7 @@ function _attach_kernel!(ctx, @nospecialize(spec::ReactiveKernels.KernelSpec), @
         outputs = map(field, recipe.outputs)
         joint = length(outputs) > 1
         dest = joint ? Symbol("#joint", length(ctx.quantities) + 1) : only(outputs)
-        portcall = applicable(ReactiveKernels.kernel_sourceop_form, recipe.op) &&
-            ReactiveKernels.kernel_sourceop_form(recipe.op) === :portcall
+        portcall = _is_portcall(recipe)
         if portcall
             port = first(inputs)
             isdefined(bindings, port) || throw(ArgumentError("supply a binding for callable field $port"))
@@ -242,8 +244,7 @@ function _attach_kernel!(ctx, @nospecialize(spec::ReactiveKernels.KernelSpec), @
         (isnothing(producer) || producer === recipe || length(producer.outputs) == 1) && continue
         inputs = map(field, recipe.inputs)
         any(in(absent), inputs) && continue
-        portcall = applicable(ReactiveKernels.kernel_sourceop_form, recipe.op) &&
-            ReactiveKernels.kernel_sourceop_form(recipe.op) === :portcall
+        portcall = _is_portcall(recipe)
         all(n -> _declared(ctx, n), portcall ? Base.tail(Tuple(inputs)) : inputs) || continue
         portcall && !isdefined(bindings, first(inputs)) && continue
         second = _free_slot(ctx, Symbol("#second_", field(v)))

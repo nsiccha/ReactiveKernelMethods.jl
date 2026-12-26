@@ -2170,7 +2170,7 @@ function _kr_picks_field(x, env, line, caller)
     for field in _kr_picked!(Any[],last(x.args))
         entry = gensym(:entry)
         reads = _spelled_out(_kr_unpicked(_replace_node(last(x.args),field,entry)),caller)
-        entry in ReactiveKernels._written_values(reads,caller,(entry,)) || continue
+        entry in _written_names(reads,caller,(entry,)) || continue
         return _kr_call(:_kernel_picks_no_field,env,_kr_known(last(field.args),env),QuoteNode(_kr_unpicked(field)),
             QuoteNode(_kr_unpicked(x)),QuoteNode(line))
     end
@@ -2178,11 +2178,11 @@ function _kr_picks_field(x, env, line, caller)
 end
 # A call of the update `called` is told `part`, as `flag ? p : q`, under `name`, which the pass made for it. `ways` has each
 # place of the text that this can be with what it holds, as `p` and `q`, and `nothing` for one that the build has decided
-# against. `value` is the text of `part` where a call in it can hand on what it is given, as `keep(p)`. A number or an array
-# is told in a copy, by the rule for every call. A field of a named tuple is written where the caller has it, and `name` is
-# a value of its own, unless the build gave it the quantities of a place. Whether the update writes there is collected with
-# a mark in the place of the value, as in `_writes_told`: the build may not know the type of `identity(p)`. `writes_of`
-# notes what the call writes.
+# against. `value` is the text of `part` where that can be what a call returned, as `keep(p)`. A number or an array is told
+# in a copy, by the rule for every call. A field of a named tuple is written where the caller has it, and `name` is a value
+# of its own, unless the build gave it the quantities of a place. Whether the update writes there is collected with a mark
+# in the place of the value, as in `_writes_told`: the build may not know the type of `identity(p)`. `writes_of` notes what
+# the call writes.
 Base.@nospecializeinfer function _kernel_tells_no_part(@nospecialize(writes_of), s, caller::Module, name::Symbol,
         @nospecialize(ways::Tuple), called::Symbol, @nospecialize(part), @nospecialize(value), line::LineNumberNode)
     given, places, theirs = _kernel_ref(s,name), Any[], Any[]

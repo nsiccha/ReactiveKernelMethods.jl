@@ -331,6 +331,46 @@ end
         y = 2 .* made
     end
 end
+# What `lent` is given in each of these lines can be `x`, or a field of `values`, although one thing or another makes it look
+# new: another round of a loop, another entry, another size than that of the example, the left side of an assignment.
+@kernel hands_on(x, y, t, values, family) = begin
+    found(v) = begin
+        for i in 1:3
+            if i > 1
+                return v
+            end
+        end
+        return 2 .* v
+    end
+    in_a_loop!() = begin
+        y = sort!(found(x))
+    end
+    one_of_two!() = begin
+        t = sum(v -> maximum(sort!(lent(v))), (2 .* x, x))
+    end
+    last_of_two!() = begin
+        y = sort!(lent((2 .* x, x)[end]))
+    end
+    by_size!() = begin
+        t = sum(v -> maximum(sort!(lent(length(v) == 3 ? 2 .* v : v))), (x, y))
+    end
+    by_kernel!() = begin
+        y = sort!(doubled_if_three(x))
+    end
+    by_entry!() = begin
+        t = begin
+            lent(x)[1] = 0.0
+            sum(x)
+        end
+    end
+    by_name!() = begin
+        y = sort!(lent(values[family.scale]))
+    end
+    # Both entries are new.
+    new_ones!() = begin
+        t = sum(v -> maximum(sort!(lent(v))), (2 .* x, 3 .* x))
+    end
+end
 # `parts[place.at]` is a field of `parts` where the build knows the name `place.at`, one entry where it is a whole number,
 # and an array of its own where it holds indices.
 @kernel picks_a_part(y, parts, place, A, rng) = begin
@@ -690,6 +730,9 @@ end
 end
 # Twice a number: the function that the cases below give in `bindings` under
 # the name of a value.
+ReactiveKernels.@kernel three_doubled(x) = begin
+    value = length(x) == 3 ? 2 .* x : x
+end
 ReactiveKernels.@kernel two_times(x) = begin
     value = 2 * x
 end
@@ -1761,6 +1804,10 @@ end
     raises_by_a_draw!() = begin
         raise!(ifelse(rand(rng) > 0.5, p, q), 2.0)
     end
+    # What `lent` returns can be `p`, by its type.
+    raises_what_is_lent!() = begin
+        raise!(lent(p), 2.0)
+    end
     # A number that is read out of a choice is told in a copy.
     bump!(v) = begin
         v = v + 1.0
@@ -1802,7 +1849,8 @@ end
         x = both_seconds((p, q))
     end
 end
-# An update that is told what a function returns: `same` hands back the named tuple with the caller's array.
+# An update that is told what a function returns. `same` and `scaled` return a named tuple like `h`, and by the type each can
+# be `h` itself. `made` is given a number, and `renamed` returns other fields.
 @kernel told_a_value(h, x) = begin
     rescale!(r) = begin
         r.mean = 2 .* r.mean
@@ -1814,6 +1862,26 @@ end
         kept = same(h)
         rescale!(kept)
         x = kept.mean[1]
+    end
+    rescales_a_new_one!() = begin
+        rescale!(scaled(h))
+    end
+    settle!(r) = begin
+        r = (; mean=3 .* r.mean, count=r.count)
+        x = r.mean[1]
+    end
+    settles_what_is_given!() = begin
+        settle!(same(h))
+    end
+    first_rescaled!(r) = begin
+        r.mean = 2 .* r.mean
+        return r.mean[1]
+    end
+    rescales_what_a_number_gives!() = begin
+        x = first_rescaled!(made(x))
+    end
+    rescales_other_fields!() = begin
+        x = first_rescaled!(renamed(h))
     end
 end
 # The texts that are refused for a plain value, told a named tuple and a random stream that the state carries. A
@@ -3575,6 +3643,14 @@ end
     more_of_result!() = begin
         widen!(moved_mean(stats))
     end
+    # The wider named tuple has a name of its own, so the update writes nothing that it was told.
+    read_wider!(r) = begin
+        wider = (; mu=r.mu + 1.0, n=r.n, extra=1.0)
+        out = wider.mu + wider.extra
+    end
+    wider_than_result!() = begin
+        read_wider!(moved_mean(stats))
+    end
     same!() = begin
         best = stats
         set_mean!(best)
@@ -4697,12 +4773,17 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
             (:more_of_input!, "widen!", "(:mu, :n, :extra)",
                 "no reactive field extra declared by the state kernel; available fields: (:mu, :n)"),
             (:grown!, "grow!", "(:mu, :n, :extra)", (1.0, (; mu=1.0, n=3))),
-            # What a function returned in the call itself, which nobody else holds. `clear!` is refused by the rule for an
-            # argument that was told as a value and that nothing reads, in that rule's words. `widen!` reads its `r` and
-            # is built. No refusal is wanted there, so no fields are named: nothing of a caller's is lost.
+            # What a function returned in the call itself. `clear!` is refused by the rule for an argument that was told as
+            # a value and that nothing reads, in that rule's words. `widen!` reads its `r`. Its line is refused since the
+            # value has the type of `stats`. An update that writes nothing of what it is told is built.
             (:fewer_of_result!, "clear!", "(:mu,)", "`clear!` assigns `r`, the name of one of its arguments, in " *
                 "`r = (; mu = 0.0)`, and nothing else in it reads `r` after that"),
-            (:more_of_result!, "widen!", nothing, (7.0, (; mu=1.0, n=3))))
+            (:more_of_result!, "widen!", "(:mu, :n, :extra)", "`more_of_result!` calls `widen!` with `moved_mean(stats)`, " *
+                "and `widen!` writes what it is told there. The value of `moved_mean(stats)` has no name, so nothing reads " *
+                "the write after the call. Call `widen!` with the name of what it is to write, as `stats`; or give the " *
+                "value a name first, as in `r = moved_mean(stats)`, and call `widen!` with `r`; or, if `widen!` alone " *
+                "needs the new value, give that a name of its own there."),
+            (:wider_than_result!, "read_wider!", nothing, (7.0, (; mu=1.0, n=3))))
         wanted = "`r = ...` in `$name` gives a named tuple with the fields $fields to `r`, an argument that was told a " *
             "named tuple with the fields (:mu, :n)"
         built = try
@@ -5516,14 +5597,25 @@ end
     end
     @test_throws "That is a named tuple of its own, so `rows[1]` would stay as it is. Give the entry a name, as in " *
         "`row = rows[1]`, call `raise!` with that name, and then write `rows[1] = row`." build(:raises_an_entry!)
-    # What a function returns can hold the caller's array.
+    # What a function returns can be what it is given, or a part of it, if the types say so.
+    unnamed(name, update, part, meant) = "`$name` calls `$update` with `$part`, and `$update` writes what it is told there. " *
+        "The value of `$part` has no name, so nothing reads the write after the call. Call `$update` with the name of what " *
+        "it is to write, as `$meant`; or give the value a name first, as in `r = $part`, and call `$update` with `r`; or, " *
+        "if `$update` alone needs the new value, give that a name of its own there."
+    @test_throws unnamed("raises_what_is_lent!", "raise!", "lent(p)", "p") build(:raises_what_is_lent!)
     h = (; mean=[1.0, 2.0], count=2)
-    given(name) = compile_state_transition(UpdateSyntax.told_a_value, name, (; h=deepcopy(h), x=0.0); outputs=(:h, :x),
-        bindings=(; same=v -> v), hints=(; same=h))
-    @test_throws "`rescales_what_is_given!` calls `rescale!` with `same(h)`, and `rescale!` writes a field of what it is told " *
-        "there. It can hold what `h` holds, and it is a named tuple of its own, so `h` would stay as it is. Call `rescale!` " *
-        "with the name of what it is to write, as `h`; or give the value a name of its own first, as in `kept = same(h)`, and " *
-        "call `rescale!` with that." given(:rescales_what_is_given!)
+    given(name) = compile_state_transition(UpdateSyntax.told_a_value, name, (; h=deepcopy(h), x=1.5); outputs=(:h, :x),
+        bindings=(; same=v -> v, scaled=v -> (; mean=5 .* v.mean, v.count), made=x -> (; mean=[x, x], count=2),
+            renamed=v -> (; v.mean, n=v.count)), hints=(; same=h, scaled=h, made=h, renamed=(; h.mean, n=2)))
+    @testset "refused: $name" for (name, update, part) in ((:rescales_what_is_given!, "rescale!", "same(h)"),
+            (:rescales_a_new_one!, "rescale!", "scaled(h)"), (:settles_what_is_given!, "settle!", "same(h)"))
+        @test_throws unnamed(name, update, part, "h") given(name)
+    end
+    @testset "$name" for (name, expected) in ((:rescales_what_a_number_gives!, 3.0), (:rescales_other_fields!, 2.0))
+        s = given(name)
+        @test isapprox_values(Tuple(values(run!(s))), (h, expected))
+        @test isapprox_values(Tuple(values(transition!(prepare_julia(s)))), (h, expected))
+    end
     s = given(:rescales_its_own!)
     @test isapprox_values(Tuple(values(run!(s))), (h, 2.0))
     @test isapprox_values(Tuple(values(transition!(prepare_julia(s)))), (h, 2.0))
@@ -5717,6 +5809,28 @@ end
     end
     @test built(S.equation_of_what_is_given, :last_one!, (; x, t=0.0); outputs=(:t,), hints=(; same=x, turned=x)) ==
         refusal("an equation", "turned = turn!(same(x))", "same(x)", ["x"])
+    handed(name) = (S.hands_on, name, (; x=copy(x), y=zeros(3), t=0.0, values=(; low=copy(x), high=2 .* x)))
+    fixed = (; constants=(; family=(; scale=:low)))
+    doubled_if_three = PureKernel(S.three_doubled; have=(:x,), want=:value)
+    @testset "refused where the value only looks new: $name" for (name, part, place, is) in (
+            (:in_a_loop!, "found(x)", "`x`", "`x` itself"), (:one_of_two!, "lent(v)", "`x`", "`x` itself"),
+            (:last_of_two!, "lent((2 .* x, x)[end])", "`x`", "`x` itself"),
+            (:by_size!, "lent(length(v) == 3 ? 2 .* v : v)", "`x` or `y`", "one of them itself"),
+            (:by_kernel!, "doubled_if_three(x)", "`x`", "`x` itself"), (:by_entry!, "lent(x)", "`x`", "`x` itself"))
+        state, update, inputs = handed(name)
+        said = try
+            compile_state_transition(state, update, inputs; outputs=(:y, :t), bindings=(; doubled_if_three), fixed...)
+            "a method was built"
+        catch err
+            first(split(err.msg, '\n'))
+        end
+        @test startswith(said, "`$name` writes into $place in `")
+        @test occursin("where `$(ReactiveKernelMethods._statement_said(Meta.parse(part)))` can be $is", said)
+    end
+    @test_throws "`by_name!` writes into `values" compile_state_transition(handed(:by_name!)...; outputs=(:y,), fixed...)
+    s = compile_state_transition(handed(:new_ones!)...; outputs=(:t, :x), fixed...)
+    @test isapprox_values(values(run!(s)), (15.0, x))
+    @test isapprox_values(values(transition!(prepare_julia(s))), (15.0, x))
     @test in_update(:(y = lmul!(2.0, Bidiagonal(x, w, :U)))) ==
         refusal("`go!`", "y = lmul!(2.0, Bidiagonal(x, w, :U))", "Bidiagonal(x, w, :U)", ["x", "w"])
     @test in_update(:(if sum(sort!(float(x))) > 0; t = 1.0; end)) ==
