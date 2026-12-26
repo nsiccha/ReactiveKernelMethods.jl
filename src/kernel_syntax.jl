@@ -26,7 +26,7 @@ struct _SyntaxScope
     kept::Vector{Symbol}          # those among `early` that hold a name where the text keeps a name (`_hold_name!`)
     results::Vector{Symbol}       # where `return` leaves its values
     returned::Base.RefValue{Union{Nothing,Symbol}}
-    written::Dict{Symbol,Any}     # what the author wrote where one of `fresh` stands now, for the words of a refusal (`_as_written`)
+    written::Dict{Symbol,Any}     # what the author wrote where one of `fresh` stands now, for the words of a refusal (`_with_texts`)
     state::Any                    # the methods and equations of the enclosing state as they are written (`_StateTexts`)
     arguments::Vector{Symbol}     # `formals` in their order
     beside::Vector{Any}           # the names before the step that is being lowered of which the build can be asked
@@ -1165,7 +1165,7 @@ end
 _is_dotted_operator(f) = f isa Symbol && ncodeunits(String(f)) > 1 && startswith(String(f), ".")
 
 # The name that is asked about, by its parts, as `_outer_parts` gives them.
-struct _Asked
+struct _AskedName
     name::Vector{Symbol}
     reading::Vector{Symbol}          # the methods whose text is being read
     record::Bool                     # read as a record, which a call hands on as itself (`_touched`)
@@ -1173,7 +1173,7 @@ struct _Asked
                                      # for the same value, which the build knows (`_kernel_beside`)
     result::Bool                     # what a call returns that can be the name's value (`_ways`)
 end
-_Asked(name, reading, record, others) = _Asked(name, reading, record, others, false)
+_AskedName(name, reading, record, others) = _AskedName(name, reading, record, others, false)
 # The text that is being read: what each of its arguments was given, in the names of the method that is being lowered.
 struct _Reading
     given::Dict{Symbol,Any}
@@ -1222,7 +1222,7 @@ end
 
 # What one thing done to the dotted name `target` does to the name asked about: an assignment (`:anew`), a write in
 # place (`:written`), or a draw from it (`:drawn`).
-function _touched(s, q::_Asked, target, kind::Symbol, r::_Reading)
+function _touched(s, q::_AskedName, target, kind::Symbol, r::_Reading)
     parts, argument = _outer_parts(s, target, r)
     isnothing(parts) && return _NOTHING_DONE
     parts === :unread && return _UNREAD
@@ -1250,14 +1250,14 @@ function _touched(s, q::_Asked, target, kind::Symbol, r::_Reading)
     end
 end
 # Whether `parts` name neither the name asked about, nor a part of it, nor what holds it. Such a name is kept for the build.
-function _apart!(q::_Asked, parts::Vector{Symbol})
+function _apart!(q::_AskedName, parts::Vector{Symbol})
     n = min(length(q.name), length(parts))
     q.name[1:n] == parts[1:n] && return false
     parts in q.others || push!(q.others, parts)
     true
 end
 # The same for the left side of an assignment, which can index into the name, name several, and hold steps.
-function _assigned(s, q::_Asked, lhs, kind::Symbol, r::_Reading)
+function _assigned(s, q::_AskedName, lhs, kind::Symbol, r::_Reading)
     if Meta.isexpr(lhs, :tuple)
         targets = length(lhs.args) == 1 && Meta.isexpr(only(lhs.args), :parameters) ? only(lhs.args).args : lhs.args
         return foldl((d, t) -> _then(d, _assigned(s, q, t, kind, r)), targets; init=_NOTHING_DONE)
@@ -1278,7 +1278,7 @@ function _assigned(s, q::_Asked, lhs, kind::Symbol, r::_Reading)
 end
 # What the assignment `x` itself does, apart from the steps in its value: `=` and `w += y` assign the name, and
 # `w .= y` and `w .+= y` write into it. `a = b = y` assigns both.
-function _assigns(s, q::_Asked, x, r::_Reading)
+function _assigns(s, q::_AskedName, x, r::_Reading)
     inner = Meta.isexpr(x.args[2], :(=), 2) ? _assigns(s, q, x.args[2], r) : _NOTHING_DONE
     _then(inner, _assigned(s, q, x.args[1], startswith(String(x.head), ".") ? :written : :anew, r))
 end
@@ -1325,7 +1325,7 @@ end
 # method: a call that is a value is no statement.
 _method_body(s, f, text::_MethodText) = _block(_implicit_return(s, _statements(text.body), endswith(String(f), "!")))
 # What the call `x` itself does, apart from its arguments.
-function _called(s, q::_Asked, x, r::_Reading, statement::Bool)
+function _called(s, q::_AskedName, x, r::_Reading, statement::Bool)
     f, formals = first(x.args), keys(r.given)
     if f in _COPIES && length(x.args) == 3
         return _assigned(s, q, x.args[2], :written, r)
@@ -1371,7 +1371,7 @@ end
 # What the call `x` does of an update whose text the state does not have: one from outside, or one of a state that it
 # holds. The update knows a name of this state only by what it is given. A record it can write into, on some path; a
 # number or an array is its own copy. A method of this state that it is given can write each of the state's fields.
-function _handed_over(s, q::_Asked, x, r::_Reading)
+function _handed_over(s, q::_AskedName, x, r::_Reading)
     done = _NOTHING_DONE
     function hand!(a)
         if Meta.isexpr(a, :tuple)
@@ -1410,7 +1410,7 @@ function _gives(x, n, text::_MethodText)
 end
 # What the text `x` does to the name asked about. `statement` says that `x` stands as a statement, where a call is
 # an update by more names than inside an expression (`_is_statement_call`).
-function _does(s, q::_Asked, x, r::_Reading, statement::Bool=false)
+function _does(s, q::_AskedName, x, r::_Reading, statement::Bool=false)
     x isa Expr || return _NOTHING_DONE
     h = x.head
     h in (:->, :generator, :quote, :inert) && return _NOTHING_DONE
@@ -1483,7 +1483,7 @@ function _beside(s, a, later, x)
     r, others = _own_reading(s), Vector{Symbol}[]
     name = first(_outer_parts(s, a, r))
     function read(record)
-        q = _Asked(name, Symbol[], record, others)
+        q = _AskedName(name, Symbol[], record, others)
         done = foldl((d, b) -> _then(d, _does(s, q, b, r)), later; init=_NOTHING_DONE)
         all = done.falls | done.leaves
         what = all & _WRITTEN_THEN_ANEW != 0x00 || (all & _ANEW != 0x00 && all & _WRITTEN != 0x00) ? :both :
@@ -1555,7 +1555,7 @@ end
 function _copy_beside!(s, n, v, later, x, instead::String)
     _reads_quantity(s, n) || return nothing
     found = _beside(s, n, later, x)
-    found.plain === :itself && _refuse("`$(_text_said(_as_written(s.written, v)))` before a later step of `$(_text_said(x))` that writes into `$n`", instead)
+    found.plain === :itself && _refuse("`$(_text_said(_with_texts(s.written, v)))` before a later step of `$(_text_said(x))` that writes into `$n`", instead)
     _note_beside!(s, n, found, :copy, found.given || found.what === :itself)
 end
 _note_beside!(s, a, found, held::Symbol, assigned::Bool) = (found.asks || assigned) &&
@@ -1563,7 +1563,7 @@ _note_beside!(s, a, found, held::Symbol, assigned::Bool) = (found.asks || assign
 # The build is asked what `result` holds, the value of `call`: a number is a value of its own, and anything else can be
 # what the name of the way stands for (`_kernel_beside`).
 _note_lent!(s, w::_Way, result::Symbol, call) = push!(s.beside, (; w.name, held=:result, assigned=false, result,
-    call=_text_said(_as_written(s.written, call)), w.calls, within=copy(s.within)))
+    call=_text_said(_with_texts(s.written, call)), w.calls, within=copy(s.within)))
 # Those of `ways` into whose value one of the steps `later` can write, as far as the pass can say.
 _reached(s, ways, later) = _Way[w for w in ways
     if _reaches(s, w.name, later) && (isempty(w.before) || _reaches(s, w.name, Any[w.before; later]))]
@@ -1572,7 +1572,7 @@ function _reaches(s, n, later)
     r, others = _own_reading(s), Vector{Symbol}[]
     name = first(_outer_parts(s, n, r))
     any((false, true)) do record
-        q = _Asked(name, Symbol[], record, others, true)
+        q = _AskedName(name, Symbol[], record, others, true)
         done = foldl((d, b) -> _then(d, _does(s, q, b, r)), later; init=_NOTHING_DONE)
         _writes_into(done) || done.unread || done.as_own || !isempty(others)
     end
@@ -1651,7 +1651,7 @@ function _writes_argument(s, x, formal)
         parts isa Vector{Symbol} && length(parts) == 1 && haskey(s.state.methods, only(parts)) || (given[n] = nothing)
     end
     given[formal] = Symbol[_argument_part(formal)]
-    done = _does(s, _Asked(given[formal], Symbol[f], true, Vector{Symbol}[]), _method_body(s, f, text),
+    done = _does(s, _AskedName(given[formal], Symbol[f], true, Vector{Symbol}[]), _method_body(s, f, text),
         _Reading(given, true, text.layered), true)
     done.unread || (done.falls | done.leaves) != _UNTOUCHED
 end
@@ -1674,7 +1674,7 @@ function _asked_beside(s, x)
     for e in s.beside
         name, others = first(_outer_parts(s, e.name, r)), Vector{Symbol}[]
         done = map((false, true)) do record
-            q = _Asked(name, Symbol[], record, others, e.held === :result)
+            q = _AskedName(name, Symbol[], record, others, e.held === :result)
             _is_assigning(x) ? _assigns(s, q, x, r) : _called(s, q, x, r, true)
         end
         unread, as_own = any(d -> d.unread, done), any(d -> d.as_own, done)
@@ -2771,7 +2771,7 @@ function _lower_method(caller, name, formals, body; methods=Set{Symbol}(), pure=
         lowered = next
     end
     inner = _assignment_within(lowered)
-    isnothing(inner) || _refuse("the assignment `$(_text_said(_as_written(s.written, inner)))` inside an expression",
+    isnothing(inner) || _refuse("the assignment `$(_text_said(_with_texts(s.written, inner)))` inside an expression",
         "$_ASSIGN_BEFORE, as a statement of its own. One in an arm of `c ? a : b` goes into an arm of `if c ... else ... end`")
     lowered, Tuple(s.results), Tuple(s.fresh), Tuple(s.early), Tuple(s.kept),
         identity ? collect(Pair{Symbol,Any}, s.written) : Pair{Symbol,Any}[]

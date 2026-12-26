@@ -551,7 +551,7 @@ function _compares_as(@nospecialize(f), place::_TextPlace, taken)
     op = _written_comparison(f)
     isnothing(op) || return op
     f isa Union{Symbol,Expr} && taken(_kr_root(f)) && return nothing
-    as = _value_compares(_called_here(f, place))
+    as = _value_compares(_value_called(f, place))
     # `a .≅ b` calls what `≅` stands for, with the entries of both.
     f isa Symbol && _kr_undotted(f) !== f || return as
     as === :(===) ? :.=== : as === :(!==) ? :.!== : isnothing(as) ? nothing : :kernels
@@ -839,10 +839,10 @@ Base.@nospecializeinfer function _kernel_written!(s, @nospecialize(names::Tuple)
     nothing
 end
 # `x` as the author wrote it: each name that the lowering made gives way to the text that it stands for.
-function _as_written(written::Dict{Symbol,Any}, @nospecialize(x))
-    x isa Symbol && return haskey(written, x) ? _as_written(written, written[x]) : x
+function _with_texts(written::Dict{Symbol,Any}, @nospecialize(x))
+    x isa Symbol && return haskey(written, x) ? _with_texts(written, written[x]) : x
     x isa Expr || return x
-    args = Any[_as_written(written, a) for a in x.args]
+    args = Any[_with_texts(written, a) for a in x.args]
     x.head === :kr_at && return Expr(:ref, args...)
     x.head === :call && args[1] in values(_DRAW_METHODS) || return Expr(x.head, args...)
     # The syntax pass calls a draw by its form, as `randn(rng, length(x))`, with the stream and `x` after it.
@@ -973,13 +973,13 @@ end
 Base.@nospecializeinfer function _kernel_compares_records(s, op::Symbol, written::Expr, @nospecialize(a), @nospecialize(b))
     record(x) = x isa Union{NamedTuple,Tuple} && x !== ()       # `()` is a local, while collecting what an update can write
     record(a) || record(b) || return nothing
-    written = _as_written(s.source.build.frame.written, written)
+    written = _with_texts(s.source.build.frame.written, written)
     throw(ArgumentError(_identity_refused(op, written, _known_type(s, a), _known_type(s, b), nothing)))
 end
 # `===` that the text hands on. As with every other question, a build without examples asks nothing.
 Base.@nospecializeinfer function _kernel_handed_on(s, @nospecialize(f), @nospecialize(inside_of))
     isnothing(s.source.layouts) && return nothing
-    throw(ArgumentError(_handed_refused(f, _as_written(s.source.build.frame.written, inside_of))))
+    throw(ArgumentError(_handed_refused(f, _with_texts(s.source.build.frame.written, inside_of))))
 end
 
 """
@@ -997,7 +997,7 @@ Base.@nospecializeinfer function _kernel_identity!(s, op::Symbol, written::Expr,
         # What is no quantity is refused where the equation reads it.
         getfield(names, i) isa Symbol || return nothing
     end
-    written = _as_written(ctx.build.frame.written, written)
+    written = _with_texts(ctx.build.frame.written, written)
     free = isempty(around) ? _advised_name(written, n -> _declared(ctx, n)) : nothing
     _layout_rule!(_IdentityRule(op, written, _julia_names(ports), sides, around, place, free), ctx, (), names)
 end
@@ -1155,12 +1155,12 @@ end
 
 # What `f`, the head of a call in an equation at `place`, stands for. ReactiveKernels writes the callable itself into the
 # text where it puts a kernel's equations into an arm of a choice or into a function.
-function _called_here(@nospecialize(f), place::_TextPlace)
+function _value_called(@nospecialize(f), place::_TextPlace)
     bound(mod, name) = isdefined(mod, name) ? getglobal(mod, name) : nothing
     f isa QuoteNode && return f.value
     f isa GlobalRef && return bound(f.mod, f.name)
     if Meta.isexpr(f, :., 2) && f.args[2] isa QuoteNode && f.args[2].value isa Symbol
-        owner, name = _called_here(f.args[1], place), f.args[2].value
+        owner, name = _value_called(f.args[1], place), f.args[2].value
         owner isa Module && return bound(owner, name)
         # A kernel in a named tuple, or in a field of another constant. `getproperty` could run code of the author.
         return name in fieldnames(typeof(owner)) && isdefined(owner, name) ? getfield(owner, name) : nothing
@@ -1218,7 +1218,7 @@ _recipe_compares(recipe, seen=Base.IdSet{Any}()) = _compares(_recipe_cell(recipe
     _text_compares(_asked_text(recipe), _asked_place(recipe), seen)
 function _text_compares(@nospecialize(x), place::_TextPlace, seen=Base.IdSet{Any}())
     _is_name(x) || return any(a -> _text_compares(a, place, seen), x.args)
-    !isnothing(_written_comparison(x)) || !isnothing(_value_compares(_called_here(x, place), seen))
+    !isnothing(_written_comparison(x)) || !isnothing(_value_compares(_value_called(x, place), seen))
 end
 
 # The kernel that a `plate` or a scan runs for each of its cells or rounds, or `nothing`.
@@ -1307,7 +1307,7 @@ Base.@nospecializeinfer function _called_identities!(ctx, @nospecialize(expressi
     params, inputs, written = _julia_names(ports), Any[names...], ctx.build.frame.written
     # A port that stands for a name of the lowering shows what the author wrote there.
     made = Dict{Symbol,Symbol}(p => n for (p, n) in zip(params, inputs) if n isa Symbol && haskey(written, n))
-    said(@nospecialize(x)) = _as_written(written, _with_names(x, made))
+    said(@nospecialize(x)) = _with_texts(written, _with_names(x, made))
     for x in Any[expressions...]
         _text_compares(x, place) || continue
         own = unique!(_equation_names!(Symbol[], x))
@@ -1363,7 +1363,7 @@ function _ask_call(call::Expr, env, types, place::_TextPlace, kernel::String)
             end
         end
     end
-    _ask_kernel(_called_here(call.args[1], place), given, named, kernel)
+    _ask_kernel(_value_called(call.args[1], place), given, named, kernel)
 end
 function _ask_kernel(@nospecialize(f), given::Vector{Any}, named::Dict{Symbol,Any}, kernel)
     rk = ReactiveKernels

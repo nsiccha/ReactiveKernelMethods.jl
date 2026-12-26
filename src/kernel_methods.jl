@@ -182,7 +182,7 @@ mutable struct _BuildFrame
     told::Set{Symbol}                # the arguments that the call gives or whose default names a named tuple (`_kernel_taking`)
     kept::Set{Symbol}                # those of `early` that hold a name where the text keeps a name (`_hold_name!`, `_kernel_keeps`)
     copies::Set{Symbol}              # the quantities of those among `kept` that hold a copy (`_check_held_copy`)
-    written::Dict{Symbol,Any}        # a name that the lowering of a text with `===` made => what the author wrote there (`_as_written`)
+    written::Dict{Symbol,Any}        # a name that the lowering of a text with `===` made => what the author wrote there (`_with_texts`)
 end
 _BuildFrame(floor::Int=0) = _BuildFrame(Dict{Symbol,Any}(), Set{Symbol}(), Dict{Symbol,Any}(), floor, Dict{Symbol,Symbol}(),
     Set{Symbol}(), Set{Symbol}(), Set{Symbol}(), Set{Symbol}(), Dict{Symbol,Any}())
@@ -453,7 +453,7 @@ end
 # Whether the name `k` means something where no argument of an update has it: a record or a field of the state, a
 # state that it holds, one of its methods, a name of `constants` or of `bindings`, an input or a quantity of the
 # method, or a name that one of its texts assigns.
-function _kernel_outside(s, k::Symbol)
+function _kernel_known_outside(s, k::Symbol)
     ctx = s.source
     haskey(s.records, k) || haskey(s.members, k) || isdefined(s.groups, k) || isdefined(s.methods, k) ||
         isdefined(s.constants, k) || isdefined(s.bindings, k) || k in ctx.entries || _declared(ctx, k) ||
@@ -478,7 +478,7 @@ function _kernel_hide_later!(s, routine::Symbol, n::Symbol, later::Tuple, called
     end
     for k in _julia_names(later)
         haskey(s.arguments, k) && (hidden[k] = pop!(s.arguments, k))
-        _kernel_outside(s, k) && continue
+        _kernel_known_outside(s, k) && continue
         _kernel_show_later!(s, (hidden, before))
         throw(ArgumentError("the default of `$n` in `$routine` names `$k`, an argument declared after `$n`. A default sees " *
             "only the arguments declared before it, as in Julia, and `$k` is nothing outside the call: no field of the " *
@@ -535,7 +535,7 @@ Base.@nospecializeinfer function _named_default(s, @nospecialize(f), formals::Di
     # name means outside the call, also where the call gives the later argument. Where it means nothing there, the
     # default is none of these, and its assignment is refused where it is built (`_kernel_hide_later!`).
     later = root in _declared_after(f, name)
-    later && !_kernel_outside(s, root) && return nothing
+    later && !_kernel_known_outside(s, root) && return nothing
     later || haskey(formals, root) || root ∉ _julia_names(f.positional) && root ∉ _julia_names(f.keywords) || return nothing
     scope = _kernel_subscope(s, later ? Dict{Symbol,Any}(k => v for (k, v) in formals if k !== root) : formals)
     x = _kernel_ref(scope, root)

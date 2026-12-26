@@ -1706,7 +1706,7 @@ beside_names(made, double, near, under) = quote
     named_in_call!() = put_m!(m, (m=2.0, c=1.0))
     argument_of_that_name!() = put_other!(q)
 end
-@eval @kernel beside_named(w, n, m, q, x) = begin
+@eval @kernel beside_by_name(w, n, m, q, x) = begin
     double = 2 * n
     near = m
     $(beside_names((n, w, v) -> :((; n=$n, w=$w, v=$v)), :double, :near, :(__self__.w)).args...)
@@ -1962,7 +1962,7 @@ end
 @kernel sum_in(v) = begin
     total = sum(v)
 end
-@kernel twice_of(v) = begin
+@kernel twice_each(v) = begin
     doubled = 2 .* v
 end
 const BESIDE_MORE = quote
@@ -2002,7 +2002,7 @@ const BESIDE_MORE = quote
         x = total_with(sum_in(w), poke!())
     end
     array_first!() = begin
-        x = total_with(twice_of(w), poke!())
+        x = total_with(twice_each(w), poke!())
     end
     put_beside_an_arm!() = put_field!(m, isnothing(part) ? (m = q; 1.0) : 2.0)
     read_beside_an_arm!(p) = begin
@@ -2023,7 +2023,7 @@ end
 end
 @eval function julia_beside_more(update, w, m, q, x, flag, part)
     sum_in(v) = sum(v)
-    twice_of(v) = 2 .* v
+    twice_each(v) = 2 .* v
     $(BESIDE_MORE.args...)
     (; identity_of_it!, either_of_them!, first_given!, number_first!, array_first!, put_beside_an_arm!, read_it!, read_other!,
         held_before_two!, two_statements!)[update]()
@@ -2046,7 +2046,7 @@ end
     out = v
 end
 @kernel twice_inside(v) = begin
-    made = twice_of(v)
+    made = twice_each(v)
     out = vec(made)
 end
 @kernel same_inside(v) = begin
@@ -2110,7 +2110,7 @@ const LENT_BUILT = (;
     method_array=(:(x = total_with(fresh(w), poke!())), 7.0), method_record=(:(x = count_with(moved(m), nudge!(m))), 3.0),
     method_before_another_write=(:(x = total_with(own_array(), nudge!(m))), 4.0),
     method_before_a_new_value=(:(x = total_with(own_array(), renew!())), 4.0),
-    kernel=(:(x = total_with(twice_of(w), poke!())), 7.0), kernel_inside=(:(x = total_with(twice_inside(w), poke!())), 7.0),
+    kernel=(:(x = total_with(twice_each(w), poke!())), 7.0), kernel_inside=(:(x = total_with(twice_inside(w), poke!())), 7.0),
     update=(:(x = total_with(twice_outside!(w), poke!())), 7.0),
     update_later_kernel=(:(x = total_with(by_a_later_kernel!(w), poke!())), 7.0),
     update_of_an_update=(:(x = total_with(by_an_update!(w), poke!())), 7.0),
@@ -2162,13 +2162,13 @@ const LENT_WITHOUT_SHAPE = (;
 # What `bindings` gives is called in place of what the module or Julia has under the name. The line, `bindings`, and what
 # Julia gives.
 const LENT_BOUND = (;
-    another_name=(:(x = total_with(doubled(w), poke!())), (; doubled=twice_of), 7.0),
-    name_of_julia=(:(x = total_with(cumsum(w), poke!())), (; cumsum=twice_of), 7.0),
-    in_place_of_the_module=(:(x = total_with(same_array(w), poke!())), (; same_array=twice_of), 7.0),
-    inside_an_update=(:(x = total_with(doubled_outside!(w), poke!())), (; doubled=twice_of), 7.0))
+    another_name=(:(x = total_with(doubled(w), poke!())), (; doubled=twice_each), 7.0),
+    name_of_julia=(:(x = total_with(cumsum(w), poke!())), (; cumsum=twice_each), 7.0),
+    in_place_of_the_module=(:(x = total_with(same_array(w), poke!())), (; same_array=twice_each), 7.0),
+    inside_an_update=(:(x = total_with(doubled_outside!(w), poke!())), (; doubled=twice_each), 7.0))
 # The line, `bindings`, `hints`, the call, and what Julia gives.
 const LENT_BOUND_REFUSED = (;
-    in_place_of_the_module=(:(x = total_with(twice_of(w), poke!())), (; twice_of=same_array), (;), "twice_of(w)", 8.0),
+    in_place_of_the_module=(:(x = total_with(twice_each(w), poke!())), (; twice_each=same_array), (;), "twice_each(w)", 8.0),
     name_of_julia=(:(x = total_with(cumsum(w), poke!())), (; cumsum=same_array), (;), "cumsum(w)", 8.0),
     inside_an_update=(:(x = total_with(doubled_outside!(w), poke!())), (; doubled=same_array), (;), "doubled_outside!(w)", 4.0),
     with_a_hint=(:(x = total_with(mine(w), poke!())), (; mine=handed_back), (; mine=zeros(2)), "mine(w)", 8.0),
@@ -2184,8 +2184,8 @@ for (rows, before) in ((LENT_BUILT, :lent_), (LENT_REFUSED, :lent_refused_), (LE
     end
     # In Julia a function of `bindings` is one that is defined around the line, in place of the module's.
     given = before in (:lent_bound_, :lent_bound_refused_) ? row[2] : (;)
-    around = Dict{Symbol,Any}(:twice_of => :(2 .* v), :same_array => :v,
-        (f => given[f] in (twice_of, twice_as_much) ? :(2 .* v) : :v for f in keys(given))...)
+    around = Dict{Symbol,Any}(:twice_each => :(2 .* v), :same_array => :v,
+        (f => given[f] in (twice_each, twice_as_much) ? :(2 .* v) : :v for f in keys(given))...)
     @eval function $(Symbol(:julia_, before, name))(w, v, m, r, part, x, order)
         $(LENT_METHODS.args...)
         copy(p::BesideNumbers) = BesideNumbers(p.n, p.k)
@@ -6512,7 +6512,7 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
             (:let_in_step!, (11.0, 1.0, 1.0)), (:arm_not_built!, (4.0, 1.0, 1.0)), (:named_in_call!, (0.0, 2.0, 1.0)),
             (:argument_of_that_name!, (0.0, 5.0, 20.0)))
         @test S.julia_beside_named(update, copy(old), 3.0, object(), object(), 0.0) == expected
-        s = owned(S.beside_named, update, (; w=old, n=3.0, m=fields, q=fields, x=0.0), (:x, :m, :q))
+        s = owned(S.beside_by_name, update, (; w=old, n=3.0, m=fields, q=fields, x=0.0), (:x, :m, :q))
         for out in (run!(s), transition!(prepare_julia(s)))
             @test (out.x, out.m.n, out.q.n) == expected
         end
