@@ -5122,7 +5122,18 @@ end
     a = noted(sum_a)
     b = noted(sum_b)
     c = noted(sum_c)
-    # A try that is taken back. Julia gives `x + 1`: from the second round on, `a` is as it was.
+    # A try that is taken back, and `a.seen` read in the round. Julia gives `x + 1`: from the second round on, `a` is as it was.
+    taken_back_in_round!() = begin
+        for i in 1:n
+            saved = a
+            note!(a, x + i)
+            if i > 1
+                copy!(a, saved)
+            end
+            out = a.seen
+        end
+    end
+    # The same, read behind the loop.
     taken_back!() = begin
         for i in 1:n
             saved = a
@@ -5190,7 +5201,13 @@ end
         total += x
         pair = (; low=x, high=2 * x)
     end
+    # The same value, as one result of a function.
+    take!(x) = begin
+        total += x
+        pair = low_high_of(x)
+    end
 end
+@traceable low_high_of(x) = (; low=x, high=2 * x)
 @kernel holds_seeds(sum_a, sum_b, x, n, out) = begin
     a = seeds(sum_a)
     b = seeds(sum_b)
@@ -5276,6 +5293,16 @@ end
     a = seeds(sum_a)
     b = seeds(sum_b)
     c = seeds(sum_c)
+    pair_taken_back_in_round!() = begin
+        for i in 1:n
+            saved = a
+            seed!(a, x + i)
+            if i > 1
+                copy!(a, saved)
+            end
+            out = a.pair.high
+        end
+    end
     pair_taken_back!() = begin
         for i in 1:n
             saved = a
@@ -5312,6 +5339,61 @@ end
         copy!(b, a)
         copy!(c, b)
         out = c.pair.high
+    end
+    # In each round `c` gets what `b` was left with. The lines behind the two copies give `c.pair` no value.
+    pair_carried_on!() = begin
+        seed!(b, x)
+        seed!(c, x)
+        for i in 1:n
+            copy!(b, a)
+            copy!(c, b)
+            seed!(a, x + i)
+        end
+        out = c.pair.high
+    end
+    pair_carried_into_one!() = begin
+        seed!(b, x)
+        take!(c, x)
+        for i in 1:n
+            copy!(b, a)
+            copy!(c, b)
+            seed!(a, x + i)
+        end
+        out = low_and_high(c.pair)
+    end
+    low_between_high!() = begin
+        seed!(b, x)
+        seed!(c, x)
+        for i in 1:n
+            copy!(b, a)
+            b.pair.low = 1.0
+            copy!(c, b)
+            seed!(a, x + i)
+        end
+        out = c.pair.high
+    end
+    # Built. `b.pair.low` has a value between the two copies, and nothing reads the other field.
+    low_between!() = begin
+        seed!(b, x)
+        seed!(c, x)
+        for i in 1:n
+            copy!(b, a)
+            b.pair.low = 1.0
+            copy!(c, b)
+            seed!(a, x + i)
+        end
+        out = c.pair.low
+    end
+    low_between_into_one!() = begin
+        seed!(b, x)
+        take!(c, x)
+        for i in 1:n
+            copy!(b, a)
+            b.pair.low = 1.0
+            copy!(c, b)
+            seed!(a, x + i)
+        end
+        out = c.pair.low
     end
     # The named tuple is read whole. Refused: `low` is as it was, and no line names it.
     one_field_again!() = begin
@@ -10961,9 +11043,10 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
             (:in_loop!, (:out,), "b_seen"), (:returned!, (:out, :b_seen), "b_seen"), (:under_new_name!, (:out,), "snap_seen"))
         @test_throws "a copy leaves out the field `$field`, which is read or returned after it" left_out(update; outputs)
     end
-    # The same for a field that is a named tuple. By reading its source, 0.1.96 built each of the texts that are refused here
-    # with `hints` for the two fields, and left the field out without a word. The values are those of plain Julia, but for
-    # `from_unseeded!`: a copy there takes a field without a value, and the build leaves out such a field.
+    # The same for a field that is a named tuple. By reading its source, 0.1.96 refused these texts without `hints` for the two
+    # fields. With them it built `seeded_in_rounds!` and left the field out without a word: `b.pair` has a value above the
+    # copy. Where it has none the resolver refused the read. The values are those of plain Julia, but for `from_unseeded!`: a
+    # copy there takes a field without a value, and the build leaves out such a field.
     seeded(update; outputs=(:out,), hints=(;)) = compile_state_transition(S.holds_seeds, update,
         (; sum_a=0.0, sum_b=0.0, x=2.0, n=3, out=0.0); outputs, hints)
     pair_hints = (; a_pair=(; low=0.0, high=0.0), b_pair=(; low=0.0, high=0.0))
@@ -10982,31 +11065,45 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         @test only(run!(prepare_julia(step), given...)) == expected
     end
     # The value goes on through a third state, or back from it. No line reads the field there, so it has no quantity, and
-    # the next copy leaves it out as well. By reading its source, 0.1.96 built each of the texts that are refused here, those
-    # with a named tuple with `hints` alone, and `out` was an older value without a word.
-    of_one_value = (:taken_back!, :through_b!, :taken_back_first!, :through_b_first!, :through_b_again!, :through_b_unread!,
+    # the next copy leaves it out as well. By reading its source, 0.1.96 built these with a value of another round or from above
+    # the copies, those with a named tuple with `hints` alone: the two that read the field in the round, the two through `b`,
+    # and the three in which `c` is carried on in a loop. It refused the others, in which nothing gives the field a value on
+    # one way to the read, in the words "is read before it is assigned".
+    of_one_value = (:taken_back_in_round!, :taken_back!, :through_b!, :taken_back_first!, :through_b_first!, :through_b_again!, :through_b_unread!,
         :through_b_unnoted!)
     passed(update; hints=(;)) = compile_state_transition(update in of_one_value ? S.passes_noted : S.passes_seeds, update,
         (; sum_a=0.0, sum_b=0.0, sum_c=0.0, x=2.0, n=3, out=0.0); outputs=(:out,), hints)
     seen_hints = (; a_seen=0.0, b_seen=0.0, c_seen=0.0)
-    three_hints = (; pair_hints..., c_pair=(; low=0.0, high=0.0))
+    c_hints = (; c_pair=(; low=0.0, high=0.0))
+    three_hints = (; pair_hints..., c_hints...)
     @testset "a field left out twice is not read: $update, $(keys(hints))" for (update, field, hints) in (
+            (:taken_back_in_round!, "a_seen", (;)), (:taken_back_in_round!, "a_seen", seen_hints),
             (:taken_back!, "a_seen", (;)), (:taken_back!, "a_seen", seen_hints),
             (:through_b!, "c_seen", (;)), (:through_b!, "c_seen", seen_hints),
+            (:pair_taken_back_in_round!, "a_pair", (;)), (:pair_taken_back_in_round!, "a_pair", three_hints),
             (:pair_taken_back!, "a_pair", (;)), (:pair_taken_back!, "a_pair", three_hints),
             (:pair_through_b!, "c_pair", (;)), (:pair_through_b!, "c_pair", three_hints),
+            (:pair_carried_on!, "c_pair", (;)), (:pair_carried_on!, "c_pair", three_hints),
+            (:pair_carried_into_one!, "c_pair", c_hints), (:low_between_high!, "c_pair", (;)),
+            (:low_between_high!, "c_pair", three_hints),
             (:one_field_again!, "b_pair", three_hints))
         @test_throws "a copy leaves out the field `$field`, which is read or returned after it" passed(update; hints)
     end
     # The words name the state that the last copy reads.
     @test_throws "there `saved_seen` or `a_seen` has none" passed(:taken_back!)
     @test_throws "there `b_seen` or `c_seen` has none" passed(:through_b!)
+    # With `hints` for a named tuple the build has it as one value. `pair_taken_back_first!`, which the words advise, is
+    # refused with them by the resolver, since only the copy in the arm gives `a_pair` a value whole. So they are to go.
+    @test_throws "Where `hints` say which fields they have, leave these `hints` out" passed(:pair_taken_back!; hints=three_hints)
+    @test_throws r"above the first copy between the two states$" passed(:pair_taken_back!)
+    @test_throws r"above the first copy between the two states$" passed(:taken_back!; hints=seen_hints)
     @testset "a field left out twice and not read as it was: $update, $(keys(hints))" for (update, expected, hints) in (
             (:taken_back_first!, 3.0, (;)), (:taken_back_first!, 3.0, seen_hints),
             (:through_b_first!, 20.0, (;)), (:through_b_first!, 20.0, seen_hints),
             (:through_b_again!, 10.0, (;)), (:through_b_again!, 10.0, seen_hints),
             (:through_b_unread!, 20.0, (;)), (:through_b_unnoted!, 2.0, (;)),
-            (:pair_taken_back_first!, 6.0, (;)), (:pair_taken_back_first!, 6.0, three_hints),
+            (:pair_taken_back_first!, 6.0, (;)), (:low_between!, 1.0, (;)), (:low_between!, 1.0, three_hints),
+            (:low_between_into_one!, 1.0, c_hints), (:low_between_into_one!, 1.0, three_hints),
             (:pair_through_b_first!, 40.0, (;)), (:pair_through_b_first!, 40.0, three_hints),
             (:both_fields_again!, 8.0, three_hints), (:pair_again!, 60.0, (;)), (:pair_again!, 60.0, three_hints))
         given = Any[0.0, 0.0, 0.0, 2.0, 3, 0.0]
