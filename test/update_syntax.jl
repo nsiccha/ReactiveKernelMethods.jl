@@ -3561,6 +3561,13 @@ end
         flags .|= v .> 0
     end
 end
+# An update outside the state, whose author calls the number of the round `index`.
+@kernel sums_entries!(s, v) = begin
+    for index in eachindex(v)
+        entry = v[index]
+        s.a += entry
+    end
+end
 # The lowering names a loop's number of rounds `count`, and `index` its counter where the author has no name for the
 # number of the round. The state's inputs of these names are arrays, and no loop mentions them.
 @kernel round_names(count, index, x, X, a) = begin
@@ -3593,6 +3600,9 @@ end
         for (i, _) in enumerate(x)
             a += i
         end
+    end
+    handed!() = begin
+        sums_entries!(__self__, x)
     end
     # A condition on the size of what the round reads.
     asked!() = begin
@@ -9593,7 +9603,7 @@ end))
         # Loops of a state with inputs named `count` and `index`.
         ("round_$name" => (owned(S.round_names, Symbol(name, :!), rounds, (:a,)), (expected,), 0) for (name, expected) in
             (("entries", 14.0), ("columns", 5.0), ("numbered", 14.0), ("plain", 6.0), ("parts", 12.0),
-                ("asked", 3.0), ("reassigned", 12.0), ("left", 3.0)))...,
+                ("handed", 6.0), ("asked", 3.0), ("reassigned", 12.0), ("left", 3.0)))...,
         # `&=` on a field and on an entry, `.&=` and `.|=` on a whole array.
         "narrowed_field" => (owned(S.nests, :narrowed_field!, nested, (:a,)), (0.0,), 0),
         "narrowed_entries" => (owned(S.narrowed, :entries!, flagged, (:flags,)), ([true, false, false],), 0),
