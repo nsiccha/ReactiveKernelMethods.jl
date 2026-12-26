@@ -224,6 +224,8 @@ end
 @traceable width!(ends) = ends[2] - ends[1]
 @traceable lent(v) = v
 @traceable applied(f, v) = f(v)
+@traceable raise_by!(f, v) = (v .= f.(v); v)
+@traceable lower_by_it!(f, v) = (v .-= f.(v); v)
 @traceable applied_in(r, v) = r.f(v)
 const CHOICES = (applied, applied)
 @kernel into_its_own(x, y, t, A, rng, w, order) = begin
@@ -524,6 +526,10 @@ end
     by_a_first_argument!() = begin
         y = copyto!.((x, y), (y, 2 .* x))[1]
     end
+    # These write into the argument after the function.
+    by_a_second_argument!() = begin
+        y = (true ? raise_by! : lower_by_it!)(v -> 2v, x)
+    end
     by_a_chosen_name!() = begin
         y = (true ? sort! : copy)(x)
     end
@@ -586,6 +592,16 @@ end
     # `copyto!` writes into its first argument.
     read_argument!() = begin
         y = copyto!.((zeros(3), zeros(3)), (x, 2 .* x))[2]
+    end
+    # The first argument has the name of a function of Julia's.
+    named_as_julias!() = begin
+        y = foldl((last, v) -> (copyto!(last, v); last), (x, 2 .* x); init=zeros(3))
+    end
+    lent_to_julias!() = begin
+        y = foldl((last, v) -> (copyto!(last, lent(v)); last), (x, 2 .* x); init=zeros(3))
+    end
+    behind_a_function!() = begin
+        y = (true ? raise_by! : lower_by_it!)(v -> 2v, copy(x))
     end
     # `foldl` gives `a` first `init`, and then what it returned.
     added_up!() = begin
@@ -6099,7 +6115,8 @@ end
     # The author has not written the argument, so the message shows the line alone.
     @testset "refused without a part to show: $name" for (name, place) in ((:by_a_composed_name!, "`x`"),
             (:by_a_summed_name!, "`x` or `y`"), (:by_a_dotted_name!, "`x` or `y`"), (:by_an_own_name!, "`x` or `y`"),
-            (:by_a_chosen_name!, "`x`"), (:by_a_first_argument!, "`x` or `y`"))
+            (:by_a_chosen_name!, "`x`"), (:by_a_first_argument!, "`x` or `y`"),
+            (:by_a_second_argument!, "`x`"))
         said = try
             compile_state_transition(handed(name)...; outputs=(:y, :t), fixed...)
             "a method was built"
@@ -6117,6 +6134,7 @@ end
     @testset "built where the value is new: $name" for (name, want, value) in ((:after_a_loop!, :y, 4 .* sort(x) .+ 1),
             (:of_no_type!, :t, sum(x) + 3), (:folded!, :t, 3 * maximum(x)), (:joined!, :y, 3 .* sort(x)),
             (:written_argument!, :t, 3 * sum(x)), (:added_up!, :y, 3 .* x), (:read_argument!, :y, 2 .* x),
+            (:named_as_julias!, :y, 2 .* x), (:lent_to_julias!, :y, 2 .* x), (:behind_a_function!, :y, 2 .* x),
             (:held_function!, :t, 2 * sum(x)), (:given_a_sum!, :t, 3 * sum(x)),
             (:by_a_known_place!, :t, 2 * sum(x)), (:called_twice!, :t, 3 * sum(x)), (:composed!, :t, 3 * sum(x)))
         s = compile_state_transition(handed(name)...; outputs=(want, :x), fixed...)

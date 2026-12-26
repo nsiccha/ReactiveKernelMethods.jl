@@ -898,6 +898,14 @@ function _splats_as_arguments(x, name=nothing, each=())
     end
     Expr(x.head, args...)
 end
+# The names that a function, a loop or an assignment in `x` binds. In `(last, v) -> copyto!(last, v)` the name `last` is no
+# function of Julia's, which ReactiveKernels takes it for if it is not told.
+function _names_bound_in!(names, x)
+    x isa Expr && x.head ∉ (:quote, :inert) || return names
+    x.head in (:->, :function, :(=)) && _syntax_names!(names, first(x.args))
+    foreach(a -> _names_bound_in!(names, a), x.args)
+    names
+end
 # `choices(x)` has the choices of `x` that the build can decide, or nothing where `x` is a statement, as
 # `flag && sort!(mine(x))`.
 function _given_questions(updates, caller, counting, x, said, choices=_choices)
@@ -910,6 +918,7 @@ function _given_questions(updates, caller, counting, x, said, choices=_choices)
     called = IdDict{Any,Nothing}(r.node => nothing for r in text.read if r.called)
     readings = filter(r -> r.called || !haskey(called, r.node), text.read)
     asked, unnamed, written, done = Any[], Any[], IdDict{Any,Any}(), Tuple{Any,Any,Any}[]
+    bound = _names_bound_in!(Set{Symbol}(), x)
     # Asks whether `value`, which `part` has in the text at `node`, can be an array of the text. `part` is written there.
     function ask!(node, part, value)
         value = _as_followed(value)
@@ -928,15 +937,19 @@ function _given_questions(updates, caller, counting, x, said, choices=_choices)
             isempty(_held_names(its, caller)) && continue
             # The text has the body of a function, and no `arguments -> body` where it writes `function`.
             body = last(call.args)
-            # `(a...) -> copyto!(a...)` writes into the first that it is given.
-            n = Meta.isexpr(its, :tuple) ? length(its.args) : 0
-            whole, places = get!(written, (call, r.name, n)) do
-                each = n == 0 ? (r.name,) : Tuple(gensym(:given) for _ in 1:n)
+            # `(a...) -> copyto!(a...)` writes into the first that it is given, and `(a...) -> raise_by!(a...)` into the one
+            # after a function. Where an entry only holds a function, a write counts as one into any of them.
+            entries = Meta.isexpr(its, :tuple) ? its.args : Any[]
+            apart = !any(a -> Meta.isexpr(a, (:..., :parameters)) || (_holds_function(a) && !_is_written(a)), entries)
+            functions = apart ? Tuple(_is_written(a) for a in entries) : ()
+            whole, places = get!(written, (call, r.name, functions)) do
+                each = isempty(functions) ? Any[r.name] : Any[f ? :(() -> nothing) : gensym(:given) for f in functions]
                 reads = _spelled_out(_without_updates(updates, _splats_as_arguments(body, r.name, each)), caller)
-                into = _written_names(reads, caller, (r.name, each...), counting)
-                r.name in into, findall(in(into), collect(each))
+                into = _written_names(reads, caller, union(bound, (r.name,), Iterators.filter(n -> n isa Symbol, each)), counting)
+                r.name in into, findall(in(into), each)
             end
-            whole ? ask!(body, r.name, its) : isempty(places) || ask!(body, r.name, _any_of(its.args[places]))
+            whole && !isempty(entries) && haskey(made, r.name) && (its = _any_of(entries))
+            whole ? ask!(body, r.name, its) : isempty(places) || ask!(body, r.name, _any_of(entries[places]))
             continue
         end
         # The value of a function that the text writes out is what it returns, and no call.
@@ -954,7 +967,8 @@ function _given_questions(updates, caller, counting, x, said, choices=_choices)
             reads = _spelled_out(_without_updates(updates, _splats_as_arguments(_replace_node(x, part, entry))), caller)
             # The whole text does not show a write in a function that another one returns, as in `a -> (b -> sort!(f(b)))`,
             # and none in what is called, as in `pick(sort!(f(x)))(y)`.
-            any(e -> entry in _written_names(e, caller, (entry,), counting), _texts_around(reads, entry))
+            names = union(bound, (entry,))
+            any(e -> entry in _written_names(e, caller, names, counting), _texts_around(reads, entry))
         end || continue
         ask!(part, part, value)
     end
