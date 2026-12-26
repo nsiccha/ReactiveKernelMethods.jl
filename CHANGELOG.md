@@ -3129,11 +3129,25 @@ caller's factor holds.
   as it is for a field of a named tuple. With `r.factors = 2 * r.factors` in
   `rescaled(r)` and `out = rescaled(F)` the words are "the method `rescaled`
   writes `F_factors`, which this call gives it as `r`".
-  - By reading its source, 0.1.96 built the text, and the call changed `F`.
+  - By reading its source, 0.1.96 built the text where `hints` gave
+    `F_factors`, and the call changed `F`. Without them it stopped with "cannot
+    infer sampler layout".
   - What to change: name the method with `!`, or give the new matrix a name of
     its own, as in `scaled = 2 * r.factors`.
   - No text has the form. Julia's parser finds no line outside the tests that
     writes a field of a factor.
+- **Breaking: an update that writes a field of a factor gives the name of that
+  argument no other value.** With `r.factors .= 2 .* A` and
+  `r = cholesky(Symmetric(2 * A))` in `renew!(r)`, Julia writes the matrix of
+  the caller's `F`, and only the name `r` has the new factor. The words are
+  "`r = ...` in `renew!` gives another value to `r`, an argument of which the
+  update writes a field".
+  - By reading its source, 0.1.96 built the text where `hints` gave
+    `F_factors`, and the write to the field was lost without a word.
+  - What to change: give the new factor a name of its own, as in
+    `mine = cholesky(Symmetric(2 * A))`.
+  - An update that writes no field of `r` can give the name another factor, as
+    before. No text has the form.
 - **New: the build knows the shape of a field of a factor.** `F.factors` needs
   no `hints` any more, and neither does the field of a copy that an update has
   of a factor, which no hint could name.

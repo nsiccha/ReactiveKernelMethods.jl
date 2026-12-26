@@ -445,10 +445,12 @@ end
 # holds, of which the build knew nothing at the call. That is right for an array and a number. A named tuple is the
 # caller's. With `hints` the same line writes it, or is refused in a free update (`_check_free_argument`). `how` is
 # `:copied` for `copy!` (`_hands_unknown!`), and `:given` for a line that gives the name another value, `:free` in a free
-# update (`_note_given!`).
+# update (`_note_given!`). `:handed` is the other way round: the name stood for what `slot` holds, which is right for a
+# named tuple and for no other value with fields (`_check_handed_whole`).
 function _check_copied_onto(layouts, slot::Symbol, update::Symbol, name::Symbol, how::Symbol)
     held = get(layouts.values, slot, nothing)
-    held isa NamedTuple || return
+    how === :handed && _other_fields(typeof(held)) && throw(ArgumentError(_handed_whole_said(update, name)))
+    held isa NamedTuple && how !== :handed || return
     own = get(layouts.owned, slot, nothing)
     isnothing(own) || throw(ArgumentError(_owned_said(own, true)))
     whose = Base.isidentifier(slot) ? "which was told `$slot`" : "which the call gave"

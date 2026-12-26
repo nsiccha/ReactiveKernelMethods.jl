@@ -278,7 +278,7 @@ mutable struct _BuildFrame
     early::Set{Symbol}               # the names in which the syntax pass holds what a call reads before a step (`_hold!`)
     told::Set{Symbol}                # the arguments that the call gives, unless it made the value itself, or whose default names a named tuple (`_kernel_taking`)
     made::Vector{Any}                # the names in which the syntax pass holds what an argument of a call made itself, with the scope's names (`_kernel_made!`)
-    callers::Dict{Symbol,Symbol}     # an argument of an update => the caller's quantity that the call gave for it as one value, or that its default names (`_check_told_unknown`)
+    callers::Dict{Symbol,Symbol}     # an argument of an update => the caller's quantity that the call gave for it as one value, or that its default names (`_check_told_unknown`, `_check_handed_whole`)
     ofcall::Dict{Symbol,Any}         # an argument whose value the call itself made => `nothing`, or the refusal that waits where nothing reads the name after (`_made_anew`)
 end
 _BuildFrame(floor::Int=0) = _BuildFrame(Dict{Symbol,Any}(), Set{Symbol}(), Dict{Symbol,Any}(), floor, Dict{Symbol,Symbol}(),
@@ -1055,7 +1055,7 @@ Base.@nospecializeinfer function _kernel_expand(s, @nospecialize(f::_KernelRouti
             (formals[name] = _named_default(s, f, asked, name, false))
         haskey(formals, name) || !hands || (formals[name] = value)
         haskey(formals, name) || isnothing(other) || _writes_unknown(s, f, formals, handed, name) !== :field ||
-            (formals[name] = other)
+            (formals[name] = unknown[name] = other)
         haskey(formals, name) && (told[name] = formals[name]; continue)
         given = _default_names(s, f, told, name, false)
         isnothing(given) || given === () || given === :self || given isa NamedTuple && !isnothing(_kernel_held(s, given)) ||
@@ -1197,8 +1197,27 @@ end
 # A line gives `name`, which stands for the quantity `slot`, another value. Under a name of its own the method has a value of
 # its own from there on. An update that was handed `slot` itself writes the whole of what the method holds, and that is the
 # copy (`_check_owned_write`). It is handed a copy of an array and of a number, so there it has another quantity.
-_own_assigned!(s, name::Symbol, slot::Symbol) =
-    _own_name(s, name) ? _own_given!(s, slot) : _check_owned_write(s.source, slot)
+function _own_assigned!(s, name::Symbol, slot::Symbol)
+    _own_name(s, name) && return _own_given!(s, slot)
+    _check_owned_write(s.source, slot)
+    _check_handed_whole(s, name, slot)
+end
+# The name of an argument stands for the caller's quantity `slot` itself where the update writes a field under that name
+# (`_kernel_expand`). A line that gives the name another value writes a named tuple whole, and that is the caller's. A value
+# with other fields, as a Cholesky factor, is not written by such a line: in Julia the name has another value from there on
+# and the caller's stays. One name cannot be both, so the line is refused. Where the build does not know yet what the caller
+# holds, its end does (`_check_copied_onto`).
+function _check_handed_whole(s, name::Symbol, slot::Symbol)
+    ctx = s.source
+    !isnothing(ctx.layouts) && get(ctx.build.frame.callers, name, nothing) === slot || return
+    update = _kernel_update(s).name
+    _other_fields(ctx, slot) && throw(ArgumentError(_handed_whole_said(update, name)))
+    _unknown_value(ctx, slot) && push!(ctx.layouts.copied, (slot, update, name, :handed))
+    nothing
+end
+_handed_whole_said(update::Symbol, name::Symbol) = "`$name = ...` in `$update` gives another value to `$name`, an argument " *
+    "of which the update writes a field. `$name` stands for the caller's value in the whole update, so the caller would " *
+    "have the new one too. Give the new value a name of its own"
 # The name in the quantity `slot` has a value of the method's own from here on: to the end of the branch or loop of the run
 # that the line stands in.
 function _own_given!(s, slot::Symbol)
