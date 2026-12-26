@@ -136,8 +136,9 @@ In the environment:
 - **The package needs ReactiveKernels 0.2.349 or later,** where it needed
   0.2.267. A kernel of your own meets what ReactiveKernels changed between
   the two; four of its changes can reach a text written for this package.
-- **The environment has one more package, ReactiveKernelsCpp,** which an
-  environment that names the sources by hand adds.
+- **The environment has one more package, ReactiveKernelsCpp.** An
+  environment that names the sources by hand adds it, if the Pkg of
+  Julia 1.12 or older resolves it.
 
 What each of the first five meets is counted on the tree of this version, by
 Julia's parser over the texts under `@kernel` of this package, outside its
