@@ -1711,6 +1711,30 @@ each with what to write. No default of a keyword changes.
   as before, in new words: for `ends.both = (; low, high)`, "among a state's
   equations a named tuple of names is given to one name, as in
   `ends = (; low, high)`, and not to `ends.both`".
+- **Breaking: such a name takes no other value in an update, and neither does a
+  field of it.** After `ends = (; low, high)` the line
+  `ends = (; low=2.0, high=20.0)` gives the name a new named tuple in Julia,
+  and `low` and `high` stay as they are. Here it would write them, so it is
+  refused when the method is built: "`go!` gives `ends` another value. An
+  equation of the state makes `ends` a name for reading `low` and `high`, and
+  the line would write `low` and `high`, which Julia leaves alone".
+  - Refused are `ends = other`, `ends = merge(ends, (; high=2.0))`,
+    `copy!(ends, other)`, `ends .= other` and `ends.high = 2.0`, also under a
+    condition, through an update that is told `ends`, through a second name
+    `again = ends`, and in a state that another one holds, at any depth.
+  - **What to change:** to write the quantities, assign them by their own
+    names, `high = 2.0`. For another named tuple take a new name,
+    `mine = (; ends..., high=2.0)`.
+  - Built is every read, a write to a name of the update's own that starts as
+    this one, `mine = ends` and `mine.high = 2.0`, and a write into an array
+    that the name reads, `parts.v[1] = 9.0` and `parts.v .= 2 .* v` with
+    `parts = (; v, high)`. That writes `v`, as in Julia. An input whose fields
+    the name reads, `again = (; low=r.low, high=r.high)`, takes `r.high = 2.0`.
+  - No text that 0.1.96 built is lost: it refuses the equation. The package's
+    own source has no such equation.
+  - **Tested,** and not run yet: each refused form with its words, at three
+    depths of held states, and each form that is built, on the interpreter and
+    as compiled Julia, with Julia's values.
 - A state reads a record that an update of a state it holds has made, and a
   transition returns a record of a held state. When an update of the held
   state assigns `right = (; x, v)`, its holder reads `path.right.x` after
@@ -2834,8 +2858,7 @@ value stood for the entry alone from the line on.
   entry. By reading its source, 0.1.96 read the index again for each field: the
   first field that it wrote was `next`, and `mu` came from the entry that
   `place` meant after that, without a word. The entry is read whole now before
-  the name takes it. The same where the index is a field of the name itself, as
-  in `node = rows[next]` with the equation `node = (; next, mu)`.
+  the name takes it.
 - **An input of the state takes an entry with its fields,** as in
   `stats = rows[1]`. It was refused where the build holds the input as one
   value ("cannot assign an entry of rows to the input stats").

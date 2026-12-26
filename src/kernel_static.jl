@@ -2178,6 +2178,7 @@ end
 # stands for a quantity again from here on.
 function _kernel_target(s, name::Symbol)
     held = _kernel_ref(s, name)
+    _check_only_read(s, held)
     facts = s.source.build
     frame = facts.frame
     push!(frame.set, name)
