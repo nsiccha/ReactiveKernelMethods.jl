@@ -136,8 +136,9 @@ In the environment:
 - **The package needs ReactiveKernels 0.2.349 or later,** where it needed
   0.2.267. A kernel of your own meets what ReactiveKernels changed between
   the two; four of its changes can reach a text written for this package.
-- **The environment has one more package, ReactiveKernelsCpp,** which an
-  environment that names the sources by hand adds.
+- **The environment has one more package, ReactiveKernelsCpp.** An
+  environment that names the sources by hand adds it, if the Pkg of
+  Julia 1.12 or older resolves it.
 
 What each of the first five meets is counted on the tree of this version, by
 Julia's parser over the texts under `@kernel` of this package, outside its
@@ -728,7 +729,8 @@ What each of the last eleven of the same list meets is counted in its section.
   differs: "inconsistent sampler layout for r.high: Vector{Int64} and
   Vector{Float64} must agree in type and array axes" for `r = f(x)`, where
   it said "for r_high", and "for the result `high` of `f`" for `(; low,
-  high) = f(x)`.
+  high) = f(x)`. For `(; high) = f(x)` with an `f` that names one result it
+  says the same.
 - **The stop of a name without a shape names ways out that build for a
   function that names its results.** With `r = f(x)`, an example of each
   result does it, wherever the line stands: `hints=(; f=(; low=value,
@@ -754,10 +756,50 @@ What each of the last eleven of the same list meets is counted in its section.
   field of a record under a name of the method (`r_low`), except in the stop
   of a name without a shape where a line reads the field or a function that
   names its results gives it; and a name that this package made inside the
-  right side of a line that a stop shows. Two kinds of value keep the
-  build's name, `#name_<number>`, which has no method in it: an argument
-  that was `nothing` when the method was built and is assigned, and a name
-  that takes a record with other fields.
+  right side of a line that a stop shows.
+- **Words: more refusals say a quantity as the text has it.** They showed
+  the build's name for a value of a called method, as `#gap_3_kept`, and say
+  `kept`, or the words above for a value that has no name. An author's own
+  name is shown as before. These are the refusals of: a write at a vector of
+  indices whose sizes do not fit; an entry of an array where a whole
+  quantity is named; a copy between two values that do not fit, or that
+  writes one twice; a record that is given to a field with one value or to
+  an input; the read of a field that a value does not have; a write to a
+  name that is fixed when the method is built; a bank that is declared
+  twice, or whose entry holds what it cannot; and a second equation for one
+  name.
+  - A bank that is declared twice with a power as its length showed
+    `ReactiveKernelMethods._BankPower(2, :depth)`, and says `2^depth`.
+  - A copy that does not fit listed the quantities of a named tuple, and
+    says its fields.
+  - One place is left as it is: the refusal of an instruction that a caller
+    attaches to a built method and that gives the length of a declared array
+    another value. Such an instruction is written with the names of the
+    method's graph, and the refusal says them.
+- **Words: a name that comes to stand for another value keeps its name.** An
+  argument that was `nothing` when the method was built and is assigned, and
+  a name that takes a named tuple with other fields, were shown as
+  `#mine_15`. They are `mine`, and a field of the second is `mine_low`. A
+  field of a value that has no name in the text is "the field `low` of the
+  value of `f(x)` in `gap`", where it was `value_low`.
+- **Words: a refusal says the author's statement where the build makes a
+  line of a part of it.** Four forms were left:
+  - with a field that `constants` names, `x = f(values[family.scale])` was
+    shown as `x = f($(Expr(:kr_at, :values, :(family.scale))))`;
+  - of an arm that is only a name, as `y` in `x = c ? f(x) : y`, it showed
+    the line `x = y`, and says "the arm `y` of `x = c ? f(x) : y`";
+  - `(; a, b) = f(x)` was shown as `(a, b) = (record.a, record.b)`. So were
+    lines such as `value = y` for the `y` of `y += step!(x)`, and `result =
+    r` for `return r`;
+  - a draw in the refusal of a loop or of a comprehension was shown as
+    `var"randn(rng)"(rng)`, and is `randn(rng)`.
+- **Words: two `return`s of a method that do not fit.** Where one gives a
+  named tuple and an earlier one a single value, or a named tuple with other
+  fields, under a condition of the run, the words were about a name `result`
+  that the text does not have, and advised a line that assigns it. They show
+  the `return`, and say what to write there. So do they where the two differ
+  inside a named tuple, and where one of them gives a value that is `nothing`
+  when the method is built, by itself or in a field.
 - **No name of emitted code changes.** The Julia driver, the JAX module and
   the text of a program take their names as before, and none asks these
   words.
@@ -771,12 +813,16 @@ What each of the last eleven of the same list meets is counted in its section.
   kept argument, a value of an expression and a result of two `return`s;
   both ways out for an own name of a method without `!`, the earlier line
   and the example in `hints`; the whole message of the stop of two shapes
-  that do not agree, for three texts; and the form that the stop of values
+  that do not agree, for four texts; and the form that the stop of values
   taken by their place names in a method without `!` of a state which has
   those names. For the last three: an own name of a method without `!` that
   is given a transposed vector, a result of two `return`s that is one, and
   the function that finds the equation which does not fit other sizes, asked
-  by itself.
+  by itself. The refusals that were added to these are tested by themselves,
+  with names made by hand, and one of them by a build; each of the four forms
+  of a statement and the two `return`s by the whole message of a refusal; and
+  what the words advise for the `return`s is built. The two places of a bank
+  that name a field of an entry have no test of their own.
 
 ### A function that names one result, and two results that an equation takes by their place
 
@@ -2548,6 +2594,14 @@ value stood for the entry alone from the line on.
 - **Fixed: in a loop the name takes the entry of each round.** With
   `out += r.mu` and then `r = rows[i]` in `for i in 1:n`, every round read
   the value of before the loop, without a word.
+- **Fixed: every field of an entry comes from one place, also where the line
+  changes the index.** With the equation `place = node.next + 1` and
+  `node = (; next=1, mu=0.0)`, the line `node = rows[place]` means the second
+  entry. By reading its source, 0.1.96 read the index again for each field: the
+  first field that it wrote was `next`, and `mu` came from the entry that
+  `place` meant after that, without a word. The entry is read whole now before
+  the name takes it. The same where the index is a field of the name itself, as
+  in `node = rows[next]` with the equation `node = (; next, mu)`.
 - **An input of the state takes an entry with its fields,** as in
   `stats = rows[1]`. It was refused where the build holds the input as one
   value ("cannot assign an entry of rows to the input stats").
@@ -3362,14 +3416,46 @@ the write, and `var` is gone without a word. The same for a spread, as in
     build cannot ask the equation of `made` for its fields.
   - What to change: give `hints` for the value. Where the value has the name
     of the input itself, give it a name that no input has first.
+- **Breaking: no condition is decided by the example of such an input.**
+  `isnothing(x)`, `x isa T` and a comparison of `size(x, i)` or `length(x)`
+  are asked when the method is built, of a name and of a field, and the other
+  arm is left out. With an input `result = (; mu=1.0, extra=nothing)`, a
+  function `opaque` of `bindings` that returns `(; mu=u, extra=5.0)`, and a
+  method `opened` that returns what `opaque` gives:
+
+  ```julia
+  made = opened(x)
+  if isnothing(made.extra)
+      out = -1.0
+  else
+      out = made.extra
+  end
+  ```
+
+  By reading its source, 0.1.96 gives -1.0 without a word, where the text means
+  5.0. Now the condition is refused when the method is built: "A condition asks
+  whether `made.extra` is `nothing`, and the build decides that. It does not
+  know what `made` is: no line of the text says it, and the example of the
+  input `result` is that of another value with the same name. Say which fields
+  `made` has with `hints`, as in `hints=(; made=(; field=0.0))`".
+  - **A text that is right is refused with it:** where the value is of the kind
+    that the input's example is, 0.1.96 takes the right arm. The build cannot
+    know that.
+  - What to change: give `hints` for the value, as the words say. Where the
+    value has the name of the input itself, give it a name that no input has
+    first.
+  - Built as before: a condition, or a part of one, that is decided without
+    the question, as `fast && isnothing(made.extra)` with `fast=false` in
+    `constants`; one for which an equation says what the value is; and one that
+    compares values of the run, as `made.mu > 1.0`.
+  - No text has the form. Outside the tests Julia's parser finds twelve
+    conditions that ask this of a name which the text itself assigns, two of
+    them in the archived NUTS text. By reading, no such name is that of an
+    input of a state that runs the text. One more compares such a size with a
+    count that the run changes, so the run decides it.
 - What stays as it was: a read of single fields after the write, as
   `made.mu + made.n`, and the example of an input for a number or an array that
   no equation gives a shape.
-- **One place still takes the example of such an input for the value,** where no
-  line of the text and no hint says its fields: a condition that the build
-  decides. `if isnothing(made.extra)` is decided by the `extra` of the input.
-  By reading its source, 0.1.96 does the same. What to change: give `hints` for
-  the value, under a name that no input has.
 - No text has the form. Julia's parser finds two states outside the tests with
   an input of a name that the build gives too, `count` of `shifted_sums` and
   `index` of `stan_windows`, and both are numbers. No free update outside the
@@ -3841,11 +3927,14 @@ tests, its examples and its pages had before it.
   lives in the same repository. This package depends on it and loads it, so
   the C++ of a method needs nothing new in your text. Whoever names the
   sources of the unregistered dependencies by hand, as the recipe in the
-  README does, adds it: the repository of ReactiveKernels at the pinned
-  commit, with `subdir = "packages/ReactiveKernelsCpp"`. The same holds
-  for the environment of a package that depends on this one. The
-  dependency is a stopgap: a later version will load the C++ of a method
-  only together with ReactiveKernelsCpp, so that a caller writes
+  README does, and resolves with the Pkg of Julia 1.12 or older, adds
+  it: the repository of ReactiveKernels at the pinned commit, with
+  `subdir = "packages/ReactiveKernelsCpp"`. The same holds for the
+  environment of a package that depends on this one. A tool that reads
+  this package's own `[sources]` finds it there, as the Pkg of Julia
+  1.13 and later does for a package added by its URL. The dependency is
+  a stopgap: a later version will load the C++ of a method only together
+  with ReactiveKernelsCpp, so that a caller writes
   `using ReactiveKernelsCpp`, and that change will stand under
   **Breaking**.
 - **The bound for ReactiveKernelsPPL is 0.2.150.** It was 0.2. An earlier
@@ -3884,6 +3973,43 @@ tests, its examples and its pages had before it.
   the warm-up's sums and of L-BFGS. The values are the same. ReactiveKernels
   0.2.289 gives `zero(x)` of an array a step of its own there, which the
   compiled Julia form does not write out.
+
+### The manual is built on GitHub and is online
+
+- **New: the manual of `master` is online at
+  <https://nsiccha.github.io/ReactiveKernelMethods.jl/>.**
+  `.github/workflows/Docs.yml` builds it at every push to `master` and puts it
+  online, and "Run workflow" does so on demand. Nothing runs on a pull
+  request, on a tag or on a push to another branch: the site has one version,
+  under `dev/`, and its root leads there.
+- **New: `docs/environment.jl <directory>` builds the manual's environment.**
+  Julia 1.10 reads no `[sources]` table. The script hands Pkg this checkout by
+  path and every pinned package at the commit that the nearest table names, by
+  the rule of `test/environment.jl` with `docs/Project.toml` in the place of
+  `test/Project.toml`; `julia --project=<directory> docs/make.jl` then builds
+  the manual. `docs/environment.jl --pins` prints each pin and the table it
+  comes from and builds nothing. The recipe in the README stands as it was.
+- **New: `docs/deploy.jl` writes the built pages to the branch `gh-pages`.**
+  The workflow runs it in a step of its own, the one step with the token that
+  can write the repository. The build before it, which installs the site's
+  npm packages and runs them, has no token in its environment. In a local
+  build `docs/deploy.jl` says that it found nothing to deploy and writes
+  nothing. `docs/make.jl` builds the pages and writes to no branch; on
+  GitHub's runner, for `master`, it builds them for the address under `dev/`.
+- `test/environment.jl` reads the tables for both: `collect_pins` takes the
+  nearest tables as an argument, and the file's command line is read only
+  where the file is the script that Julia was started with. For the tests,
+  `--pins` prints what it printed, and the build is unchanged.
+- **What to make of a red run of `Docs`,** by the step that failed. "Build the
+  manual's environment": a table names a commit that cannot be fetched, Pkg
+  refuses the pins together, or a package does not compile, this one
+  included: that step compiles every package, so a push to `master` that does
+  not compile fails there. For the first two, `docs/environment.jl --pins`
+  shows the pins and any conflict. "Build the manual": a page's program is
+  stale or a page gives a warning, which a local build shows too, or the
+  download of the site's npm packages failed. "Write the pages to gh-pages":
+  the write was refused. A later step: GitHub did not take the site; the
+  pages are on `gh-pages`, and a second run puts them online.
 
 ## 0.1.96
 

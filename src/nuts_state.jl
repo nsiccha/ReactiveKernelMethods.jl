@@ -283,8 +283,9 @@ end
 function _own_value_said(source, n::Symbol)
     update = _said_update(source, n)
     isnothing(update) && return occursin('#', String(n)) ? "a value that an update computes" : nothing
-    said = get(source.build.said, n, nothing)
-    said === :_ ? "a result that `$update` drops" : said isa String ? said : "$(_said_name(source, n)) of `$update`"
+    said = _said_words(source, n)
+    get(source.build.said, n, nothing) === :_ ? "a result that `$update` drops" :
+        isnothing(said) ? "$(_said_name(source, n)) of `$update`" : said
 end
 _has_array(@nospecialize(x)) = x isa AbstractArray || x isa Union{Tuple,NamedTuple} && any(_has_array, Tuple(x))
 

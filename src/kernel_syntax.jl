@@ -124,22 +124,24 @@ function _names_made!(made, s, x)
     x isa Expr && foreach(a -> _names_made!(made, s, a), x.args)
     made
 end
-# `built` is about to be a statement, and `computed` is the part of it that is computed. A name, a number and a flag
-# are refused for nothing.
-function _tell_written!(s, out, built, computed=built)
+# `built` is about to be a statement, and `computed` is the part of it that is computed. A number is refused for nothing,
+# and a flag too, which is a condition by its name (`_branch!`). A name can be: where it holds one value, a name that
+# holds a named tuple does not take it. `names` is the part whose names of this pass a refusal can show, and `made` is
+# what the author wrote for one that `texts` does not have.
+function _tell_written!(s, out, built, computed=built, made...; names=computed)
     said = s.said[]
-    (isnothing(said) || !(computed isa Expr)) && return
+    (isnothing(said) || !(computed isa Union{Expr,Symbol})) && return
     written, arm = _as_written(s, said.args[1]), said.args[2]
     isnothing(arm) && written == built && return
-    push!(out, _Authored(Expr(:kr_arm, written, _as_written(s, arm), _names_made!(Any[], s, computed)...)))
+    push!(out, _Authored(Expr(:kr_arm, written, _as_written(s, arm), _names_made!(Any[], s, names)..., made...)))
 end
-function _assign!(s, out, lhs, rhs)
+function _assign!(s, out, lhs, rhs, made...)
     built = Expr(:(=), lhs, rhs)
-    _tell_written!(s, out, built, rhs)
+    _tell_written!(s, out, built, rhs, made...)
     push!(out, built)
 end
 function _branch!(s, out, condition, arms...)
-    _tell_written!(s, out, _condition_said(condition), condition)
+    condition isa Symbol || _tell_written!(s, out, _condition_said(condition), condition)
     push!(out, Expr(:if, condition, arms...))
 end
 # A condition is said without the `!` in front, as `_kr_block` builds its test.
@@ -720,20 +722,20 @@ function _slice_map(s, x, results)
     cell, (j, array, axis) = generator.args[1], _slice_range(generator.args[2])
     Meta.isexpr(cell, :call) && cell.args[1] isa Symbol && !Base.isoperator(cell.args[1]) &&
         !any(a -> Meta.isexpr(a, :parameters) || Meta.isexpr(a, :kw) || Meta.isexpr(a, :...), cell.args[2:end]) ||
-        _refuse("the comprehension `$(x.args[2])`", "call one kernel in its cell, with its inputs by position, as in $supported")
+        _refuse("the comprehension `$(_as_written(s, x.args[2]))`", "call one kernel in its cell, with its inputs by position, as in $supported")
     cell.args[1] in s.methods && _refuse("the method $(cell.args[1]) in the cell of a comprehension",
         "call a kernel there, as in $supported, and a method in a loop")
     arguments, ranks = Any[], Int[]
     for a in cell.args[2:end]
         sliced = Meta.isexpr(a, :ref) && length(a.args) >= 2 && a.args[end] === j && all(==(:(:)), a.args[2:end-1])
         whole = sliced ? a.args[1] : a
-        _mentions(whole, j) && _refuse("`$a` in the cell of a comprehension",
+        _mentions(whole, j) && _refuse("`$(_as_written(s, a))` in the cell of a comprehension",
             "give the cell a whole value, or a slice that counts along the last axis, as in `A[:, $j]`")
         push!(arguments, whole)
         push!(ranks, sliced ? length(a.args) - 1 : 0)
     end
     any(i -> arguments[i] == array && ranks[i] == axis, eachindex(ranks)) ||
-        _refuse("`for $j in $(generator.args[2].args[2])` without a slice of that axis in the cell",
+        _refuse("`for $j in $(_as_written(s, generator.args[2].args[2]))` without a slice of that axis in the cell",
             "slice the array it counts, as in $supported")
     isempty(results) && _refuse("the comprehension `$name` without a read of its results",
         "read each result by name, as in `[t.value for t in $name]` or `stack(t.slope for t in $name)`")
@@ -1112,7 +1114,10 @@ function _lower_assignment!(s, out, x)
         all(n -> n isa Symbol, names) || _refuse("`$lhs` on the left of an assignment", "name each field")
         record = _lift!(s, out, rhs)
         _is_dotted_name(record) || (record = _save!(s, out, record, :record))
-        push!(out, Expr(:(=), Expr(:tuple, names...), Expr(:tuple, (Expr(:., record, QuoteNode(n)) for n in names)...)))
+        built = Expr(:(=), Expr(:tuple, names...), Expr(:tuple, (Expr(:., record, QuoteNode(n)) for n in names)...))
+        # The words go by the names of the text on the left, and never by that of the value with these fields.
+        _tell_written!(s, out, built; names=nothing)
+        push!(out, built)
     elseif Meta.isexpr(rhs, :kr_map)
         # The mapped kernel takes names: evaluate every other argument first.
         arguments = Any[]
@@ -1122,12 +1127,15 @@ function _lower_assignment!(s, out, x)
         end
         push!(out, Expr(:(=), lhs, Expr(:kr_map, rhs.args[1], Expr(:tuple, arguments...), rhs.args[3:end]...)))
     elseif _is_record(rhs) && _is_dotted_name(lhs)
-        push!(out, Expr(:(=), lhs, _record_literal(s, out, rhs)))
+        record = _record_literal(s, out, rhs)
+        # `return (; a, b)`: the text has no name on the left.
+        lhs in s.results && _tell_written!(s, out, Expr(:(=), lhs, rhs))
+        push!(out, Expr(:(=), lhs, record))
     elseif _is_record(rhs) && Meta.isexpr(lhs, :ref)
         # pending[level] = (; value, moment): an entry takes the record by a name
         name = _fresh!(s, :entry)
         push!(out, Expr(:(=), name, _record_literal(s, out, rhs)))
-        push!(out, Expr(:(=), lhs, name))
+        _assign!(s, out, lhs, name)
     elseif _is_method_call(s, rhs)
         targets = Meta.isexpr(lhs, :tuple) ? Tuple(lhs.args) : (lhs,)
         call = _method_call!(s, out, rhs)
@@ -1136,7 +1144,8 @@ function _lower_assignment!(s, out, x)
         else                         # an indexed target takes the value in a second step
             names = map(_ -> _fresh!(s, :value), targets)
             push!(out, Expr(:kr_call, names, call))
-            foreach((t, n) -> push!(out, Expr(:(=), t, n)), targets, names)
+            wrote = _as_written(s, rhs)
+            foreach((t, n) -> _assign!(s, out, t, n, Expr(:(=), n, wrote)), targets, names)
         end
     elseif _is_entry_field(rhs)
         push!(out, Expr(:(=), lhs, _entry_field!(s, out, rhs)))
@@ -1259,7 +1268,7 @@ function _iteration!(s, out, target, range, k)
     elseif _is_dotted_name(range)
         return Expr(:call, :length, range), Any[Expr(:(=), target, Expr(:ref, range, k))]
     end
-    _refuse("the loop `$target in $range`",
+    _refuse("the loop `$target in $(_as_written(s, range))`",
         "loop over `a:b`, `a:step:b`, `eachindex(v)`, `axes(X, d)`, `eachcol(X)`, `eachrow(X)`, `enumerate(...)` or a vector")
 end
 

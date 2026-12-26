@@ -668,16 +668,18 @@ function _resolved_procedure(entry::Symbol, program::ResolvedMethod, prototypes:
         bindings::NamedTuple, outputs, output_names, name::Symbol, hints::Bool, open::Bool)
     outputs, output_names = _resolved_selection(entry, program, outputs, output_names)
     # One procedure goes to every printer of ReactiveKernels, JAX among them,
-    # and the method form of the pinned ReactiveKernels has no word for a
-    # guard, so the statements under an `only_saves_work` run always here.
+    # and this package does not hand the mark of a guard on to the method
+    # form yet, so the statements under an `only_saves_work` run always here.
     # One kind of guard stays a branch that the form tests as an ordinary
     # `If`: one around a call that no target sees into, as a rule the model
-    # (the docstring of `only_saves_work`, `_stays_tested`).
-    # ReactiveKernels has written that word (`if only_saves_work(c) ... end`
-    # in a kernel's text: its JAX printer runs the first arm, every other
-    # printer tests). When the floor of ReactiveKernels has it, drop this
-    # line and make a guarded `ResolvedIf` that form in `_procedure_steps`;
-    # C, C++ and WebAssembly then test the guard.
+    # (the docstring of `check_only_saves_work`, `_stays_tested`).
+    # ReactiveKernels' method form has a word for a guard,
+    # `If(condition, yes, no; mark = :only_saves_work)` (its changelog,
+    # 0.2.281): its JAX printer runs the first arm, every other printer
+    # tests. The floor of ReactiveKernels is above that since 0.1.97. What is
+    # left: drop this line and make a guarded `ResolvedIf` that form in
+    # `_procedure_steps`; C, C++ and WebAssembly then test the guard. That
+    # changes emitted code, so it is a change of its own.
     program = _run_guarded(program)
     graph = _resolved_storage_graph(program)
     # Two merges of two with the first result stated. A merge of three leaves

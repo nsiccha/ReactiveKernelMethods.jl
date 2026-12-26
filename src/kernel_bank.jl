@@ -22,6 +22,10 @@ struct _BankPower
     base::Int
     exponent::Symbol
 end
+# The number of entries as a refusal says it.
+_capacity_said(ctx, n::Symbol) = _said_bare(ctx, n)
+_capacity_said(ctx, n::_BankPower) = "$(n.base)^$(_said_bare(ctx, n.exponent))"
+_capacity_said(ctx, n) = string(n)
 # An entry in an expression, `2 .* rows[i]`: the bank has no array of its own.
 _kernel_slots(::_KernelBank) = _kernel_nested_entry("an entry of a bank")
 
@@ -399,7 +403,8 @@ Base.@nospecializeinfer function _kernel_bank!(s, name::Symbol, @nospecialize(li
         # A method that is called at two places declares its bank at both.
         stem.like == like || throw(ArgumentError("the bank $name is declared twice, with different entries"))
         stem.capacity == capacity || throw(ArgumentError(
-            "the bank $name is declared twice, with $(stem.capacity) and with $capacity entries"))
+            "the bank $name is declared twice, with $(_capacity_said(ctx, stem.capacity)) and with " *
+            "$(_capacity_said(ctx, capacity)) entries"))
         return stem
     end
     stem isa Symbol && stem !== :self ||
@@ -414,7 +419,7 @@ Base.@nospecializeinfer function _kernel_bank!(s, name::Symbol, @nospecialize(li
             "an entry of the bank $name holds numbers and arrays; $(_said_bare(ctx, field)) is $(repr(_known_value(ctx, known))), " *
             "fixed when the method is built, so store a named tuple of the values to keep, such as `(; z.position, z.momentum)`"))
         _declared(ctx, field) && _is_root(ctx, field) || throw(ArgumentError(
-            "an entry of the bank $name must hold values; $field is computed from other fields, " *
+            "an entry of the bank $name must hold values; $(_said_bare(ctx, field)) is computed from other fields, " *
             "so store a named tuple of the values to keep, such as `(; z.position, z.momentum)`"))
         slot = _source_slot(ctx, _free_slot(ctx, slot))
         if isnothing(ctx.layouts)
@@ -428,7 +433,7 @@ Base.@nospecializeinfer function _kernel_bank!(s, name::Symbol, @nospecialize(li
                 x, n = args[1], max(Int(n), 1)
                 x isa AbstractArray && return zeros(eltype(typeof(x)), n, size(x)...)
                 x isa Number && isbits(x) || throw(ArgumentError(
-                    "an entry of the bank $name must hold numbers and arrays; $field is a $(typeof(x))"))
+                    "an entry of the bank $name must hold numbers and arrays; $(_said_bare(ctx, field)) is a $(typeof(x))"))
                 zeros(typeof(x), n)
             end
         end
@@ -497,14 +502,15 @@ end
 # `target = name[level]`, or `name[level + 1]` with `origin = 0`. The entry is read where the name keeps it: into the record
 # that the name stands for, where that has these fields, and into a new one, where the line gives the name its first value.
 # Any other name takes the entry as it takes any other named tuple (`_kernel_store!`), from a record of its own: a name that
-# holds one value, or a named tuple with other fields, and one whose value somebody else holds or reads.
+# holds one value, or a named tuple with other fields, and one whose value somebody else holds or reads. So does one from
+# whose fields the index is computed: the entry is read by a step for each field, and each reads the index.
 Base.@nospecializeinfer function _kernel_bank_load!(s, target::Symbol, name::Symbol, level::Symbol, origin::Int)
     bank = _kernel_bank_of(s, name)
     dest = _kernel_ref(s, target)
-    if _holds_record(bank.like) && !_entry_fits(bank.slots, dest)
+    if _holds_record(bank.like) && (!_entry_fits(bank.slots, dest) || _moves_index(s.source, dest, level))
         dest === :self && throw(ArgumentError("cannot assign an entry of $name to the state"))
         if !_first_value(s, target, dest)
-            entry = _clone_record!(s, Symbol("#", target, "_", length(s.source.index) + 1), bank.like)
+            entry = _clone_record!(s, _said_anew!(s, _anew_name(s, target), target), bank.like)
             return Sequence(_kernel_bank_read(s, target, name, bank, entry, level, origin),
                 _kernel_store!(s, (_Name(target),), (entry,), "", String(target), "$name[...]"))
         end
@@ -522,6 +528,9 @@ Base.@nospecializeinfer function _first_value(s, target::Symbol, @nospecialize(d
     frame = s.source.build.frame
     !(target in frame.told || haskey(frame.ofcall, target) || dest in s.source.entries || _one_place(s, _Name(target), dest))
 end
+# Whether a line that writes the fields of the record `dest` changes the value of `level`, the index in that line.
+Base.@nospecializeinfer _moves_index(ctx, @nospecialize(dest), level::Symbol) =
+    _kernel_affected(ctx, level, Set{Symbol}(_record_slots(dest)), _wholes(ctx))
 # The steps that read the entry into `dest`, for the line that gives it to `target`.
 Base.@nospecializeinfer function _kernel_bank_read(s, target::Symbol, name::Symbol, bank::_KernelBank, @nospecialize(dest),
         level::Symbol, origin::Int)
@@ -532,7 +541,7 @@ Base.@nospecializeinfer function _kernel_bank_read(s, target::Symbol, name::Symb
     steps = _kernel_bank_transfers!(MethodInstruction[], name, bank.slots, dest) do from, to
         isnothing(_kernel_copied(s, to, from)) && return nothing
         _declared(ctx, to) && !_is_root(ctx, to) && throw(ArgumentError(
-            "cannot assign an entry of $name to $target: its field $to is computed from other fields"))
+            "cannot assign an entry of $name to $target: its field $(_said_bare(ctx, to)) is computed from other fields"))
         _source_recipe(ctx, false, _source_slot(ctx, to), _ReadSlice{1}(origin), (from, level))
     end
     _kernel_returned(ctx, asked, Sequence(steps...))

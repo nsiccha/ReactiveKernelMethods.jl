@@ -152,20 +152,22 @@ function _record_layout!(s, name::Symbol, @nospecialize(value))
 end
 # Two layouts of `name` that do not agree. The results of a function together have a name of the build's own and are a
 # tuple of the results that the text names (`_layout_tuple`). There the words are about the first result that differs,
-# by the name that the text has for it, and by its name in the function where the text has none (`_listed`).
+# by the name that the text has for it, and by its name in the function where the text has none (`_listed`). The one
+# result of a function that names one is no tuple, and has the same words.
 @noinline function _layouts_apart_said(s, name::Symbol, @nospecialize(held), @nospecialize(value))
-    said = _listed_or_value(s, name)
-    rules = s.layouts.rules
+    rules, slot, result = s.layouts.rules, name, 1
     at = findfirst(rule -> rule.infer === _layout_tuple && rule.outputs == (name,), rules)
     parts = isnothing(at) ? () : rules[at].inputs
     if held isa Tuple && value isa Tuple && length(parts) == nfields(held) == nfields(value)
         i = findfirst(i -> !_same_layout(getfield(held,i), getfield(value,i)), 1:length(parts))
-        if !isnothing(i)
-            held, value, listed = getfield(held,i), getfield(value,i), _listed(s, parts[i])
-            called = findfirst(rule -> rule.outputs == (name,) && !isnothing(_named_results(rule)), rules)
-            said = !isnothing(listed) ? listed : isnothing(called) ? _listed_or_value(s, parts[i]) :
-                "the result `$(_named_results(rules[called]).fields[i])` of `$(rules[called].infer.name)`"
-        end
+        isnothing(i) || ((held, value, slot, result) = (getfield(held,i), getfield(value,i), parts[i], i))
+    end
+    said = _listed(s, slot)
+    if isnothing(said)
+        called = findfirst(rule -> rule.outputs == (name,) && !isnothing(_named_results(rule)), rules)
+        fields = isnothing(called) ? Symbol[] : _named_results(rules[called]).fields
+        said = !isempty(fields) && (slot !== name || length(fields) == 1) ?
+            "the result `$(fields[result])` of `$(rules[called].infer.name)`" : _listed_or_value(s, slot)
     end
     "inconsistent sampler layout for $said: $(typeof(held)) and $(typeof(value)) must agree in type and array axes"
 end
@@ -279,9 +281,9 @@ end
 function _check_told(s, name::Symbol, @nospecialize(value))
     haskey(s.layouts.told, name) || return
     input, example = s.layouts.told[name]
-    _same_layout(example, value) || throw(ArgumentError("a line of the text was read by the example of the input `$input`, " *
-        "`$(summary(example))`, since a value that it reads has that name and no layout of its own there, and another line " *
-        "says that the value is `$(summary(value))`. $_NAME_THE_VALUE"))
+    _same_layout(example, value) || throw(ArgumentError("a line of the text was read by the example of " *
+        "$(_lender_said(s, input)), `$(summary(example))`, since a value that it reads has that name and no layout of its own " *
+        "there, and another line says that the value is `$(summary(value))`. $_NAME_THE_VALUE"))
 end
 
 Base.@nospecializeinfer function _layout_rule!(@nospecialize(infer), s, @nospecialize(outputs::Tuple), @nospecialize(inputs::Tuple))
