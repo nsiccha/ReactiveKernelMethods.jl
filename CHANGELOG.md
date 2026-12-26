@@ -76,7 +76,8 @@ In the text of a kernel or of a state:
   of them, nor spread,** where only an input that shares its name has fields.
 - **A call whose function is read out of a value of the method is refused,**
   as in `model.scale(x)` for an input `model`, and in `(y -> y * n)(2.0)` for
-  a quantity `n`.
+  a quantity `n`. A function of `bindings` is called in the index of an entry
+  that is written and in an entry of a bank, where the module's was.
 - **A quantity of another state that the module of the text also defines is
   refused where the build would read it after a step that changes it.**
 - **A call that a kernel cannot take is refused where the text is defined,**
@@ -3876,20 +3877,42 @@ or a draw.
   refused where the method is built,** as in `y = model.scale(x)` for an input
   `model`, `y = steps[n](x)` and `y = (u -> u * n)(x)` for a quantity `n`,
   alone or inside a larger right side. The value can also be an argument or a
-  name of the update, or come from `bindings` or `constants`.
+  name of the update, or come from `bindings` or `constants`. So is a call
+  whose function is computed with a function of `bindings`, as `maker` in
+  `y = maker(2.0)(x)` and `pick` in `y = steps[pick(2)](x)`.
   - **What 0.1.96 did,** by its source and not by a run: it left the function
-    of a call as it is written, and so read `model` and `n` from the module.
-    Where the module has a value under that name, `y = 2 .* model.scale(x)`
-    and `y = (u -> u * n)(x)` used it without a word, in the place of the
-    method's own. Elsewhere the call stopped with an `UndefVarError`.
+    of a call as it is written, and so read `model`, `n` and `maker` from the
+    module. Where the module has them, `y = 2 .* model.scale(x)`,
+    `y = (u -> u * n)(x)` and `y = maker(2.0)(x)` used the module's without a
+    word, in the place of the method's own. Elsewhere the call stopped with
+    an `UndefVarError`.
     `y = model.scale(x)` alone stopped in both cases, for a function.
   - **What to change:** give the function itself, as in
-    `bindings=(; scale=...)`, and call `scale(x)`. For a function that is
+    `bindings=(; scale=...)` or `bindings=(; twice=maker(2.0))`, and call
+    `scale(x)` or `twice(x)`. For a function that is
     computed in the call, write its text in its place, as `x = 2.0 * n`, or
     call a function of the module that takes `n` as an argument, as
     `x = scaled_by(2.0, n)` with `scaled_by(y, n) = y * n`.
   - No text of the package has the form. A function that a value of the
     module holds is called as before.
+- **Breaking: a function of `bindings` is called in two places where an update
+  called the module's function of that name.** One is the index of an entry,
+  a row or a slice that the update writes, where the call is a part of the
+  index, as `pick` in `x[pick(k) + 1] = 5.0`. The other is a bank: the value
+  that an entry takes, where the call is a part of it, as `scale` in
+  `rows[i] = v .+ scale(v)`, and the index of an entry, as in
+  `y = rows[pick(k) + 1]`.
+  - By the source of 0.1.96 and not by a run, such an update used the
+    module's function without a word, and wrote or read another entry or
+    another value. Where the module has no function of that name, it stopped
+    with an `UndefVarError`. `x[pick(k)] = 5.0` was right.
+  - What to change: nothing, unless the module's function is meant. Then give
+    the one in `bindings` another name.
+  - Under a condition inside the value of a bank's entry, as in
+    `rows[i] = c ? scale(v) : v`, such a call is refused where the build does
+    not make two branches of the line, as in any other expression.
+  - No text of the package calls a function in such an index, or inside the
+    value of a bank's entry.
 - **Breaking: a quantity of another state that the module of the text also
   defines is refused where the build would read it after a step that changes
   it.** It is so where a method is built from several states, and a text

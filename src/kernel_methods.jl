@@ -297,6 +297,7 @@ mutable struct _BuildFacts
     scratch::Dict{Symbol,Vector{Symbol}} # a name that the lowering of an equation made => its slots so far, the last one its own now (`_kernel_scratch!`)
     lengths::Vector{_BankLength}     # the banks declared by a name (`_check_bank_lengths`)
     held_states::Vector{Any}         # the states that a state of the method holds, each as its name there => the state as it is held (`_kernel_held`)
+    texts::IdDict{Any,Any}           # the table of records of a held state's scope => the state, from before its equations are built (`_state_has`)
     constants::Dict{Symbol,Any}      # the names of `constants` that give one value => the value (`_known_name`)
     fixed::Dict{Symbol,Any}          # a name in a held state's record whose field an equation of that state fixed => the `_Built`
     kept::Dict{Symbol,Any}           # a name that a copy made for a field which the build knew => what the build knew (`_known_origin`)
@@ -314,7 +315,8 @@ mutable struct _BuildFacts
     starts::Vector{Pair{String,Symbol}} # how the names begin that the build gave the quantities of one call of an update, as `#update_12_` => that update (`_said_update`)
 end
 _BuildFacts() = _BuildFacts(_BuildFrame(), Dict{Any,Symbol}(), Any[], Any[], 0, Set{Symbol}(), identity, Set{Symbol}(), Symbol[],
-    Dict{Symbol,Vector{Symbol}}(), _BankLength[], Any[], Dict{Symbol,Any}(), Dict{Symbol,Any}(), Dict{Symbol,Any}(), Any[], Pair{Symbol,Symbol}[],
+    Dict{Symbol,Vector{Symbol}}(), _BankLength[], Any[], IdDict{Any,Any}(), Dict{Symbol,Any}(), Dict{Symbol,Any}(), Dict{Symbol,Any}(), Any[],
+    Pair{Symbol,Symbol}[],
     Any[], (), nothing, Set{Any}(), Dict{Any,Any}(), Dict{Symbol,String}(), Dict{Symbol,Union{Symbol,String}}(),
     Set{Symbol}(), Dict{Symbol,Pair{Symbol,Symbol}}(), Pair{String,Symbol}[])
 
@@ -1721,10 +1723,7 @@ end
 # Whether the state whose text the scope reads has a value `name`. Of a state that another holds, and of an extension, the
 # text says it. The method's own states are not kept apart: what one of them has, the other can read.
 function _state_has(s, name::Symbol)
-    state = isnothing(s.reader) ? nothing : s.reader.owner
-    for (_, member) in s.source.build.held_states
-        member.scope.records === s.records && (state = member.state)
-    end
+    state = get(s.source.build.texts,s.records,isnothing(s.reader) ? nothing : s.reader.owner)
     state isa _KernelState && return name in state.inputs || name in state.fields
     name in s.source.entries || name in s.source.build.assigned || _declared(s.source,name)
 end
@@ -2670,8 +2669,9 @@ function _kr_entry_write(lhs,rhs,env,line,caller,said)
     # The steps are pushed one by one: `Any[eqs; entry => rhs]` and a comprehension over it are calls
     # on values of unknown type, which another package's `similar` takes out of the package image.
     steps = Any[]
+    # The left side is asked for functions of `bindings` here. The right side was asked with the statement.
     for (n,v) in eqs
-        push!(steps,_kr_assign_leaf(n,v,scope,line,caller,false,said))
+        push!(steps,(n === entry.args[k] ? _kr_assign : _kr_assign_leaf)(n,v,scope,line,caller,false,said))
     end
     push!(steps,_kr_assign_leaf(entry,rhs,scope,line,caller,false,said))
     _kr_call(:_kernel_temps,Expr(:->,scope,_kr_call(:Sequence,steps...)),env,
@@ -3217,10 +3217,10 @@ function _kr_whole_targets!(targets, lhs)
     targets
 end
 
-# The calls in `x` whose function is no plain name, as `a.f(y)`, `fs[1](y)` and `(u -> u * n)(y)`: the names that the head
-# reads, what the author wrote for each of them, and the call as its author wrote it. An equation keeps a head as it is
-# written (`_src_operands`), so such a name is the module's there. `own` are the names of the functions and generators
-# around the call.
+# The calls in `x` whose function is no plain name, as `a.f(y)`, `fs[1](y)`, `maker(2.0)(y)` and `(u -> u * n)(y)`: the
+# names that the head reads, what the author wrote for each of them, the names of the functions that the head calls, and
+# the call as its author wrote it. An equation keeps a head as it is written (`_src_operands`), so such a name is the
+# module's there. `own` are the names of the functions and generators around the call.
 function _kr_heads!(found, x, said, own=())
     x isa Expr && x.head ∉ (:quote,:inert,:$,:macrocall) || return found
     if x.head === :->
@@ -3230,35 +3230,37 @@ function _kr_heads!(found, x, said, own=())
         return found
     end
     if (x.head === :call || (x.head === :. && Meta.isexpr(last(x.args),:tuple))) && first(x.args) isa Expr
-        names = _kr_head_names!(Symbol[],first(x.args),own)
-        isempty(names) ||
-            push!(found,(Tuple(names),Tuple(Any[_one_line(_said_written(n,said)) for n in names]),_said_written(x,said)))
+        names, called = Symbol[], Symbol[]
+        _kr_head_names!(names,called,first(x.args),own)
+        isempty(names) && isempty(called) || push!(found,(Tuple(names),
+            Tuple(Any[_one_line(_said_written(n,said)) for n in names]),Tuple(called),_said_written(x,said)))
     end
     foreach(a -> _kr_heads!(found,a,said,own),x.args)
     found
 end
-# The names that the head `x` of a call reads as values. The name of a function that it calls is none.
-function _kr_head_names!(names, x, own)
+# The names that the head `x` of a call reads as values, and in `called` those of the functions that it calls.
+function _kr_head_names!(names, called, x, own)
     if x isa Symbol
         x in own || x in _KERNEL_CONSTANTS || x in names || push!(names,x)
     elseif x isa Expr && x.head ∉ (:quote,:inert,:$,:macrocall)
         if x.head === :->
-            _kr_head_names!(names,last(x.args),(own...,_kr_own_names(first(x.args))...))
+            _kr_head_names!(names,called,last(x.args),(own...,_kr_own_names(first(x.args))...))
         elseif x.head === :generator
-            _walk_generator((part,bound) -> (_kr_head_names!(names,part,(own...,bound...)); part),x)
+            _walk_generator((part,bound) -> (_kr_head_names!(names,called,part,(own...,bound...)); part),x)
         else
-            called = x.head === :call || (x.head === :. && Meta.isexpr(last(x.args),:tuple))
-            parts = x.head === :kw || called && first(x.args) isa Symbol ? x.args[2:end] : x.args
-            foreach(a -> _kr_head_names!(names,a,own),parts)
+            f = first(x.args)
+            calls = f isa Symbol && (x.head === :call || (x.head === :. && Meta.isexpr(last(x.args),:tuple)))
+            calls && f ∉ own && f ∉ called && push!(called,f)
+            foreach(a -> _kr_head_names!(names,called,a,own),calls || x.head === :kw ? x.args[2:end] : x.args)
         end
     end
-    names
+    nothing
 end
 # Refuses such a call where one of these names is a name of the method: the equation would take what the module has under
 # that name, and pass over the value that the text means.
 Base.@nospecializeinfer function _kernel_heads(s, @nospecialize(heads::Tuple))
     for i in 1:nfields(heads)
-        names, wrote, call = getfield(heads,i)
+        names, wrote, called, call = getfield(heads,i)
         for (name,shown) in zip(_julia_names(names),wrote)
             _is_named_here(s,name) || continue
             f, said = first(call.args), _statement_said(call)
@@ -3269,6 +3271,12 @@ Base.@nospecializeinfer function _kernel_heads(s, @nospecialize(heads::Tuple))
                 "the function that `$said` calls is computed from `$shown`, a value of the method here. The build computes " *
                 "no function from a value. Write the function's text in the place of the call, or call a function of the " *
                 "module that takes `$shown` as an argument"))
+        end
+        for name in _julia_names(called)
+            _kernel_has_binding(s,name) || isdefined(s.methods,name) || continue
+            throw(ArgumentError("the function that `$(_statement_said(call))` calls is computed with `$name`, a function " *
+                "of the method here. A method computes no function while it runs. Put the function that the call needs " *
+                "into `bindings`, as in `bindings=(; f=...)`, and call it by that name"))
         end
     end
 end
@@ -3776,7 +3784,7 @@ function _kr_block(x, env, line, caller, derived, of=nothing)
                 derived ? assigned : _kr_apart(assigned,x.args...,env,said)
             end
             x.head === :(=) && !derived ? _kr_bank_assignment(x.args...,env,plain,
-                (name,value,scope) -> _kr_assign_leaf(name,value,scope,line,caller,false,_kr_said(x,of))) : plain()
+                (name,value,scope) -> _kr_assign(name,value,scope,line,caller,false,_kr_said(x,of))) : plain()
         end
         # `r .= other` writes into what the name holds, as `copy!` does.
         onto = !derived && x.head === :.= && first(x.args) isa Symbol

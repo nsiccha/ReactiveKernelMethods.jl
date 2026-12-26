@@ -2099,6 +2099,69 @@ const k = 1
         x = (y -> k .* y)(x)
     end
 end
+# The held state calls a function that a value of the module holds. The holder has a value under that name, and the text
+# of the held state does not take it.
+const tools = (; twice=v -> 2 .* v)
+@kernel part(x) = begin
+    y = tools.twice(x)
+end
+@kernel holder(tools, x) = begin
+    mine = part(x)
+    go!() = begin
+        x = tools .* mine.y
+    end
+end
+end
+# Places of a statement that the build makes an equation of by itself. The module has a function under each name that a
+# caller gives in `bindings`, and the one of `bindings` is meant.
+module BoundPlaces
+using ReactiveKernelMethods: @kernel
+pick(i) = i
+scale(v) = 2 * v
+maker(c) = v -> c * v
+const turned = (v -> v, v -> -v)
+@kernel places(x, rows, a, k, heights, out) = begin
+    entry!() = begin
+        x[pick(k) + 1] = 5.0
+    end
+    added_entry!() = begin
+        x[pick(k) + 1] += 5.0
+    end
+    column!() = begin
+        rows[:, pick(k) + 1] = x
+    end
+    bank_value!() = begin
+        kept = Vector{typeof(a)}(undef, heights)
+        for i in 1:heights
+            kept[i] = i + scale(a)
+        end
+        out = kept[heights]
+    end
+    bank_write!() = begin
+        kept = Vector{typeof(a)}(undef, heights)
+        for i in 1:heights
+            kept[i] = i * a
+        end
+        kept[pick(k) + 1] = -a
+        out = kept[2] + kept[3]
+    end
+    bank_read!() = begin
+        kept = Vector{typeof(a)}(undef, heights)
+        for i in 1:heights
+            kept[i] = i * a
+        end
+        out = kept[pick(k) + 1]
+    end
+    made!() = begin
+        out = maker(2.0)(a)
+    end
+    picked!() = begin
+        out = turned[pick(1)](a)
+    end
+    made_entry!() = begin
+        x[1] = 1 + maker(2.0)(a)
+    end
+end
 end
 # An equation gives the name here.
 @kernel equation_named_as_function(position, x) = begin
@@ -11948,6 +12011,31 @@ const REFUSED_ARGUMENT_TEXTS = (;
             :of_a_list! => "` calls is computed from `rates`, a value of the method here",
             :computed! => "` calls is computed from `k`, a value of the method here")
         @test_throws said owned(S.CallHeads.heads, update, (; shelf=(; scale=3.0), rates=[1.0, 2.0], k=2, x=[1.0, 2.0]), (:x,))
+    end
+    @testset "a held state calls what its module has, whatever its holder has under that name" begin
+        built = owned(S.CallHeads.holder, :go!, (; tools=3.0, x=[1.0, 2.0]), (:x,))
+        # twice the vector, and three times that
+        @test only(values(run!(built))) == [6.0, 12.0]
+        @test only(values(transition!(prepare_julia(built)))) == [6.0, 12.0]
+    end
+    bound_places(update, output) = compile_state_transition(S.BoundPlaces.places, update,
+        (; x=[1.0, 2.0, 3.0], rows=zeros(3, 3), a=1.5, k=1, heights=4, out=0.0); outputs=(output,),
+        bindings=(; pick=i -> i + 1, scale=v -> 10 * v, maker=c -> (v -> 10 * c * v)))
+    # `pick(k) + 1` is 3, and 2 with the module's `pick`.
+    @testset "a function of `bindings` is called before the module's: $update" for (update, output, expected) in (
+            (:entry!, :x, [1.0, 2.0, 5.0]),
+            (:added_entry!, :x, [1.0, 2.0, 8.0]),
+            (:column!, :rows, [0.0 0.0 1.0; 0.0 0.0 2.0; 0.0 0.0 3.0]),
+            (:bank_value!, :out, 19.0),   # 4 + 10 a
+            (:bank_write!, :out, 1.5),    # 2 a - a
+            (:bank_read!, :out, 4.5))     # 3 a
+        built = bound_places(update, output)
+        @test only(values(run!(built))) == expected
+        @test only(values(transition!(prepare_julia(built)))) == expected
+    end
+    @testset "no function is computed with one of `bindings`: $update" for (update, output, name) in (
+            (:made!, :out, "maker"), (:picked!, :out, "pick"), (:made_entry!, :x, "maker"))
+        @test_throws "` calls is computed with `$name`, a function of the method here" bound_places(update, output)
     end
     @testset "what the syntax pass takes for a quantity before a later step" begin
         lowered(statements...; fields=()) = filter(a -> a isa Expr, Base.remove_linenums!(first(ReactiveKernelMethods._lower_method(

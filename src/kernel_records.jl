@@ -1645,6 +1645,7 @@ Base.@nospecializeinfer function _kernel_instance!(s, name::Symbol, @nospecializ
     isnothing(reader) || _note_keeps!(reader, s, record, actual, names)
     scope = _KernelScope(ctx, s.bindings, s.constants, record, methods, Dict{Symbol,Any}(), nothing,
         Dict{Symbol,Any}(), Dict{Symbol,Any}(), s.prologue, s.active, reader)
+    ctx.build.texts[scope.records] = state
     for n in inputs
         haskey(actual, n) && continue
         slot = getfield(record, n)::Symbol
