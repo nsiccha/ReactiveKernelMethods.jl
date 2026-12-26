@@ -396,9 +396,14 @@ function _value_of_dotted!(t::_TextValues, f, args)
     _is_function_name(f) || return Expr(:kr_of, one)
     Expr(:., f, Expr(:tuple, (_is_written(a) || _is_keyword(a) ? b : a for (a, b) in zip(given, one.args[2:end]))...))
 end
-# `(f, g)[1]` is `f`, and so is `identity(f)`.
+# `(f, g)[1]` is `f`, also where another entry writes, and so is `identity(f)`.
 function _function_itself(f, caller)
     f isa Expr || return f
+    Meta.isexpr(f, :if, 3) && return Expr(:if, first(f.args), (_function_itself(a, caller) for a in f.args[2:3])...)
+    if Meta.isexpr(f, :ref, 2) && Meta.isexpr(first(f.args), (:tuple, :vect)) && last(f.args) isa Integer
+        entry = get(first(f.args).args, last(f.args), nothing)
+        _is_written(entry) && !any(a -> Meta.isexpr(a, (:..., :parameters)), first(f.args).args) && return entry
+    end
     itself = Meta.isexpr(f, :call, 2) && _julias_name(first(f.args), caller) === :identity ? last(f.args) :
         _spelled_out(f, caller, true)
     itself == f ? f : _function_itself(itself, caller)
@@ -502,14 +507,15 @@ function _with_functions(t::_TextValues, name, given)
     places = findall(!_is_keyword, given)
     # `reduce(op, x)` and `mapreduce(f, op, x)` have functions in front, which can be names.
     front = name in _MAP_REDUCING ? 2 : name in _REDUCING ? 1 : 0
-    given = copy(given)
-    for i in (name in _CALLING ? places[1:min(end, max(front, 1))] : ())
-        itself = _function_itself(given[i], t.caller)
-        _is_written(itself) && (given[i] = itself)
-    end
-    values = Any[given[i] for (k, i) in enumerate(places) if k > front && !_is_written(given[i])]
+    given, in_front = copy(given), places[1:min(end, max(front, 1))]
+    # In a choice in front, as `c ? (v -> 2v) : Returns(0)`, each arm is a function, also one that is not written out.
+    is_called(i) = _is_written(given[i]) ||
+        (name in _CALLING && i in in_front && Meta.isexpr(given[i], :if, 3) && _holds_function(given[i]))
+    name in _CALLING && foreach(i -> given[i] = _function_itself(given[i], t.caller), in_front)
+    values = Any[given[i] for (k, i) in enumerate(places) if k > front && !is_called(i)]
     entries, start = Any[_entry_of(v) for v in values], _keyword(given, :init)
     read(v, takes) = Meta.isexpr(v, :if) ? Expr(:if, first(v.args), read(v.args[2], takes), read(v.args[3], takes)) :
+        !_is_written(v) ? Expr(:kr_gives, _returned_by(t, v, takes isa Vector ? takes : Any[takes])) :
         Expr(:kr_gives, _value_of_written(last(v.args), takes, true), (name in _CALLING ? () : (last(v.args),))...)
     returned(v) = Meta.isexpr(v, :if) ? Expr(:if, first(v.args), returned(v.args[2]), returned(v.args[3])) : first(v.args)
     # Such a function can be given again what it returned. `foldl` gives it first and an entry second, and begins with `init`.
@@ -524,7 +530,7 @@ function _with_functions(t::_TextValues, name, given)
     end
     for (k, i) in enumerate(places)
         v = given[i]
-        _is_written(v) || continue
+        is_called(i) || continue
         given[i] = k == 1 && name in (_ENTRYWISE..., _MAP_REDUCING...) ?
                 read(v, any(a -> Meta.isexpr(a, :...), values) ? _any_of(entries) : entries) :
             k == 2 && name in _MAP_REDUCING ? (one = given[first(places)];
@@ -533,7 +539,6 @@ function _with_functions(t::_TextValues, name, given)
     end
     keyword(a) = Meta.isexpr(a, :parameters) ? Expr(:parameters, Any[keyword(b) for b in a.args]...) :
         Meta.isexpr(a, :kw) && _is_written(last(a.args)) ? Expr(:kw, first(a.args), read(last(a.args), _any_of(entries))) : a
-    in_front = places[1:min(end, max(front, 1))]
     seen = name in _CALLING && all(i -> _is_written(given[i]), in_front)
     given = Any[_is_keyword(a) ? keyword(a) : a for a in given]
     # What is done with a function among the entries stands in the text of the one in front.
@@ -883,9 +888,16 @@ function _functions_written_out(x, caller, made)
 end
 _in_authors_words(x, made) = haskey(made, x) ? something(made[x], x) :
     x isa Expr ? Expr(x.head, Any[_in_authors_words(a, made) for a in x.args]...) : x
-# `x`, which calls `f(a...)`, as if it called `f(a)`: a write into an argument is one into what `a` holds.
-_splats_as_arguments(x) = x isa Expr && x.head ∉ (:quote, :inert) ? Expr(x.head, Any[_splats_as_arguments(
-    x.head === :call && Meta.isexpr(a, :...) ? only(a.args) : a) for a in x.args]...) : x
+# `x` with `f(a)` for `f(a...)`: a write into an argument is one into what `a` holds. The names `each` stand for `name...`.
+function _splats_as_arguments(x, name=nothing, each=())
+    x isa Expr && x.head ∉ (:quote, :inert) || return x
+    args = Any[]
+    for a in x.args
+        Meta.isexpr(a, :...) && !isnothing(name) && only(a.args) === name ? append!(args, each) :
+            push!(args, _splats_as_arguments(Meta.isexpr(a, :...) ? only(a.args) : a, name, each))
+    end
+    Expr(x.head, args...)
+end
 # `choices(x)` has the choices of `x` that the build can decide, or nothing where `x` is a statement, as
 # `flag && sort!(mine(x))`.
 function _given_questions(updates, caller, counting, x, said, choices=_choices)
@@ -916,11 +928,15 @@ function _given_questions(updates, caller, counting, x, said, choices=_choices)
             isempty(_held_names(its, caller)) && continue
             # The text has the body of a function, and no `arguments -> body` where it writes `function`.
             body = last(call.args)
-            into = get!(() -> _written_names(_spelled_out(_without_updates(updates, _splats_as_arguments(body)), caller), caller,
-                Tuple(unique(q.name for q in readings if q.node === call)), counting), written, call)
-            # `(a...) -> sort!(a...)` writes into one that it is given, and `a` is no name of the author's.
-            haskey(made, r.name) && Meta.isexpr(its, :tuple) && (its = _any_of(its.args))
-            r.name in into && ask!(body, r.name, its)
+            # `(a...) -> copyto!(a...)` writes into the first that it is given.
+            n = Meta.isexpr(its, :tuple) ? length(its.args) : 0
+            whole, places = get!(written, (call, r.name, n)) do
+                each = n == 0 ? (r.name,) : Tuple(gensym(:given) for _ in 1:n)
+                reads = _spelled_out(_without_updates(updates, _splats_as_arguments(body, r.name, each)), caller)
+                into = _written_names(reads, caller, (r.name, each...), counting)
+                r.name in into, findall(in(into), collect(each))
+            end
+            whole ? ask!(body, r.name, its) : isempty(places) || ask!(body, r.name, _any_of(its.args[places]))
             continue
         end
         # The value of a function that the text writes out is what it returns, and no call.

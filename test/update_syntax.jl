@@ -505,6 +505,9 @@ end
     by_a_full_function!() = begin
         t = sum(function (v) sum(sort!(v)) end, (x, y))
     end
+    by_one_arm!() = begin
+        t = sum(true ? (v -> sum(sort!(v))) : Returns(0.0), (x, y))
+    end
     by_a_typed_list!() = begin
         y = sort!(lent(Any[2 .* x, x][2]))
     end
@@ -517,6 +520,9 @@ end
     end
     by_a_dotted_name!() = begin
         y = sort!.((x, y))[1]
+    end
+    by_a_first_argument!() = begin
+        y = copyto!.((x, y), (y, 2 .* x))[1]
     end
     by_a_chosen_name!() = begin
         y = (true ? sort! : copy)(x)
@@ -576,6 +582,10 @@ end
     end
     written_argument!() = begin
         t = sum(v -> sum(sort!(v)), (2 .* x, copy(x)))
+    end
+    # `copyto!` writes into its first argument.
+    read_argument!() = begin
+        y = copyto!.((zeros(3), zeros(3)), (x, 2 .* x))[2]
     end
     # `foldl` gives `a` first `init`, and then what it returned.
     added_up!() = begin
@@ -6061,6 +6071,7 @@ end
             (:by_an_argument!, "v", "`x` or `y`", "one of them itself"),
             (:by_a_composed_one!, "v", "`x` or `y`", "one of them itself"),
             (:by_two_arguments!, "(lent ∘ ((p, q) -> q))(2 .* x, x)", "`x`", "`x` itself"),
+            (:by_one_arm!, "v", "`x` or `y`", "one of them itself"),
             (:by_a_running_one!, "a", "`x` or `y`", "one of them itself"),
             (:by_a_full_function!, "v", "`x` or `y`", "one of them itself"),
             (:by_a_first_one!, "a", "`x` or `y`", "one of them itself"),
@@ -6088,7 +6099,7 @@ end
     # The author has not written the argument, so the message shows the line alone.
     @testset "refused without a part to show: $name" for (name, place) in ((:by_a_composed_name!, "`x`"),
             (:by_a_summed_name!, "`x` or `y`"), (:by_a_dotted_name!, "`x` or `y`"), (:by_an_own_name!, "`x` or `y`"),
-            (:by_a_chosen_name!, "`x`"))
+            (:by_a_chosen_name!, "`x`"), (:by_a_first_argument!, "`x` or `y`"))
         said = try
             compile_state_transition(handed(name)...; outputs=(:y, :t), fixed...)
             "a method was built"
@@ -6105,7 +6116,7 @@ end
         bindings=(; diff=v -> v), hints=(; diff=x), fixed...)
     @testset "built where the value is new: $name" for (name, want, value) in ((:after_a_loop!, :y, 4 .* sort(x) .+ 1),
             (:of_no_type!, :t, sum(x) + 3), (:folded!, :t, 3 * maximum(x)), (:joined!, :y, 3 .* sort(x)),
-            (:written_argument!, :t, 3 * sum(x)), (:added_up!, :y, 3 .* x),
+            (:written_argument!, :t, 3 * sum(x)), (:added_up!, :y, 3 .* x), (:read_argument!, :y, 2 .* x),
             (:held_function!, :t, 2 * sum(x)), (:given_a_sum!, :t, 3 * sum(x)),
             (:by_a_known_place!, :t, 2 * sum(x)), (:called_twice!, :t, 3 * sum(x)), (:composed!, :t, 3 * sum(x)))
         s = compile_state_transition(handed(name)...; outputs=(want, :x), fixed...)
