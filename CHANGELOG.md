@@ -5710,6 +5710,12 @@ tests, its examples and its pages had before it.
     `a = b = 1.0`, and the arms of a choice that the build decides, as in
     `x = isnothing(p) ? (n += 1.0; 2.0) : 3.0`. So is a name that a `let`, a
     function or a generator in the expression binds itself.
+  - So is a write through a call into an array that a function of the
+    expression is given, as `view(a, 1:1) .= 0.0` in
+    `x = sum(map(a -> (view(a, 1:1) .= 0.0; sum(a)), (2w, 3w)))`. Other left
+    sides are refused there too, though they write nothing of the state:
+    `a'[1]`, `identity.(a)[1]`, `[a, 2a][1][1]` and a choice. Write such a
+    function in the module, and call it.
   - **Fixed: what stands before such a choice in the line is read before its
     assignment,** as in Julia. With `n = 3.0` and a `p` that is not there,
     `x = n + (isnothing(p) ? (n += 1.0; 2.0) : 3.0)` is 5.0. With 0.1.96 it
@@ -5797,6 +5803,31 @@ tests, its examples and its pages had before it.
   change for which `let` the build knows a shape.
 - The name of a keyword is no read of a name: in
   `x = let n = 2u; n + raised(u; n=u) end` the method `raised` is given `u`.
+
+### Known: three forms of Julia that stop
+
+None gives a wrong value, and 0.1.97 repairs none. The same is in the source of
+0.1.96: its functions write the same equations for the first two forms, and it
+hands the third's values on in the same way. Read there, and not run.
+
+- **A macro inside an expression,** as `@.` in `x = sum((@. 2 * w))` or `@view`
+  in `x = sum(@view w[1:2])`. The equation has a quantity in the place of the
+  macro's name, and the definition stops with an `UndefVarError` on a name that
+  the text does not have, as `input_1`. It is the same where the macro is the
+  whole right side, as in `x = @. 2 * w`.
+  **What to write:** what the macro stands for, as `x = sum(2 .* w)` or
+  `x = sum(view(w, 1:2))`. `@. x = 2 * w`, with the assignment behind the macro,
+  is built.
+- **A function in its long form as an argument,** as in
+  `x = sum(map(function (v) 2 * v end, w))`. The definition stops with
+  "unsupported @kernel statement".
+  **What to write:** the short form, `x = sum(map(v -> 2 * v, w))`.
+- **Values under names, taken by their place,** as `left, right = f(x)` where
+  `f` returns `(; low, high)`. Where `left` and `right` have their shapes from
+  other lines, the method is built, and it stops when it runs: with a
+  `MethodError` of `assign!`, and prepared for Julia with "Julia transition
+  result arity". Where they have none, the build stops, as before.
+  **What to write:** `r = f(x)`, and `r.low` and `r.high`.
 
 ### `===` and `!==` have Julia's meaning, and the build decides them where it knows both sides
 

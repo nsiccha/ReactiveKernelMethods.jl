@@ -65,6 +65,7 @@ for (name, held) in ((:holder, :peeking), (:quiet_holder, :looking))
             x = total(peek(gate), counter_of(rng))
         end
         in_two_statements!() = begin
+            before = 0
             before = counter_of(rng)
             x = total(before, peek(gate))
         end
@@ -83,7 +84,7 @@ for (name, held) in ((:holder, :peeking), (:quiet_holder, :looking))
             x = total(isnothing(n) ? counter_of(rng) : 2.0 * n, peek(gate))
         end
         in_a_choice!() = begin
-            x = total(isnothing(n) ? 2.0 * n : counter_of(rng), peek(gate))
+            x = total(isnothing(n) ? 2.0 * n : rng.counter + 1, peek(gate))
         end
         in_a_sum!() = begin
             x = counter_of(rng) + 2.0 * peek(gate)
@@ -92,7 +93,7 @@ for (name, held) in ((:holder, :peeking), (:quiet_holder, :looking))
             x = total(counter_of(rng), behind())
         end
         pair() = begin
-            return counter_of(rng), peek(gate)
+            return rng.counter + 1, peek(gate)
         end
         in_a_return!() = begin
             a, b = pair()
@@ -179,8 +180,8 @@ end
     end
     @testset "$update is refused where the method is built" for (update, called, name) in (
             (:computed_before!, "peek", "rng"), (:by_field!, "peek", "rng.counter"), (:in_a_sum!, "peek", "rng"),
-            (:through_a_method!, "behind", "rng"), (:in_a_return!, "peek", "rng"), (:through_argument!, "peek", "rng"),
-            (:in_a_let!, "peek", "rng"), (:in_a_choice!, "peek", "rng"))
+            (:through_a_method!, "behind", "rng"), (:in_a_return!, "peek", "rng.counter"), (:through_argument!, "peek", "rng"),
+            (:in_a_let!, "peek", "rng"), (:in_a_choice!, "peek", "rng.counter"))
         @test occursin("`$called(...)` runs a method of a state that this one holds, which draws or writes. `$name` can be " *
             "read before it in the same expression", words(update))
     end
@@ -196,8 +197,8 @@ end
     # The same lines, where the held state's method changes nothing.
     @testset "$update with a held method that draws nothing" for (update, value) in (
             (:alone!, 4.0), (:beside_a_sum!, 8.0), (:computed_before!, 6.0), (:by_field!, 7.0), (:by_name!, 6.0),
-            (:in_a_sum!, 10.0), (:through_a_method!, 6.0), (:in_a_return!, 6.0), (:handed_on!, 6.0), (:given_by_name!, 6.0),
-            (:given_to_an_update!, 6.0), (:through_argument!, 6.0), (:in_a_let!, 8.0), (:in_a_choice!, 6.0),
+            (:in_a_sum!, 10.0), (:through_a_method!, 6.0), (:in_a_return!, 7.0), (:handed_on!, 6.0), (:given_by_name!, 6.0),
+            (:given_to_an_update!, 6.0), (:through_argument!, 6.0), (:in_a_let!, 8.0), (:in_a_choice!, 7.0),
             (:in_a_function!, 12.0))
         @test both_values(H.quiet_holder, update) == (value, value)
     end

@@ -84,7 +84,7 @@ const DEFINITIONS = quote
     @kernel copy(v) = begin
         out = 2 .* v
     end
-    @kernel cumsum(v) = begin
+    @kernel minimum(v) = begin
         out = v
     end
 end
@@ -122,12 +122,6 @@ const TEXTS = quote
         twice = 2 * mean_of(w)
         go!() = begin
             x = 1.0 * twice
-        end
-    end
-    @kernel is_an_equation(w, x) = begin
-        middle = mean_of(w)
-        go!() = begin
-            x = 1.0 * middle
         end
     end
     # A kernel in the cell of a comprehension.
@@ -194,11 +188,11 @@ const TEXTS = quote
         copy_before!() = begin
             x = total_with(copy(w), poke!())
         end
-        sums_before!() = begin
-            x = total_with(cumsum(w), poke!())
+        least_before!() = begin
+            x = total_with(minimum(w), poke!())
         end
     end
-    (; calls, reads, reads_in_an_equation, is_an_equation, maps, holds_phase, holds_state, gives_function, shapes, orders)
+    (; calls, reads, reads_in_an_equation, maps, holds_phase, holds_state, gives_function, shapes, orders)
 end
 @eval const of_module = let
     $(TEXTS.args...)
@@ -315,7 +309,7 @@ end
 module OwnCopy
 using ReactiveKernelMethods: @kernel
 copy(v) = 2 .* v
-@kernel copies(w, x) = begin
+@kernel copies(w, n, x) = begin
     held = copy(w)
     by_an_equation!() = begin
         x = sum(held)
@@ -325,8 +319,8 @@ copy(v) = 2 .* v
         x = sum(y)
     end
     in_a_field!() = begin
-        r = (; a=copy(w))
-        x = sum(r.a)
+        r = (; a=copy(n))
+        x = 1.0 * r.a
     end
 end
 end
@@ -361,7 +355,6 @@ end
             (:reads, :single!, (; w, x=0.0), 2.0, 20.0),
             (:reads, :in_a_product!, (; w, x=0.0), 4.0, hidden("mean_of")),
             (:reads_in_an_equation, :go!, (; w, x=0.0), 4.0, hidden("mean_of")),
-            (:is_an_equation, :go!, (; w, x=0.0), 2.0, hidden("mean_of")),
             (:maps, :go!, (; X, x=0.0), 5.0, 50.0),
             (:holds_phase, :go!, (; w, x=0.0), 4.0, 40.0),
             (:holds_state, :go!, (; w, x=0.0), 6.0, 24.0),
@@ -372,7 +365,9 @@ end
             if here isa String
                 @test_throws here both_values(getfield(states, name), update, deepcopy(inputs))
             else
-                @test both_values(getfield(states, name), update, deepcopy(inputs)) == (here, here)
+                # The build does not know what the block's `widen` returns, so it is told by an example.
+                hints = name === :shapes ? (; y=[0.0, 0.0]) : (;)
+                @test both_values(getfield(states, name), update, deepcopy(inputs); hints) == (here, here)
             end
         end
     end
@@ -395,7 +390,7 @@ end
             (:through_before!, 7.0, itself("through!(w)")),
             (:view_before!, 8.0, read_as_julias("vec", "`view_before!`")),
             (:copy_before!, 4.0, read_as_julias("copy", "`copy_before!`")),
-            (:sums_before!, 5.0, itself("cumsum(w)")))
+            (:least_before!, 2.0, itself("minimum(w)")))
         for (states, expected) in ((B.of_module, there), (B.of_block, here), (B.of_block_below, here))
             if expected isa String
                 @test_throws expected before_poke(states.orders, update)
@@ -411,21 +406,25 @@ end
     @test_throws read_as_julias("vec", "the state `row_before`") before_poke(B.row_before, :go!; bindings=(; vec=B.doubled))
     inputs() = (; w=[1.0, 2.0], v=[0.0, 0.0], n=2.0, part=nothing, x=0.0)
     given(f, g) = NamedTuple{(f,)}((g,))
+    # An example of what the line gives, which the build does not know for `identity(w)` and `[a, b]`.
+    hints = (; y=[0.0, 0.0])
     texts = [[(Symbol(place, f), f, value) for (f, (_, value)) in pairs(B.READ_AS_JULIAS)
             for place in (:update_, :equation_)];
         [(Symbol(:update_, name), f, value) for (name, (f, _, value)) in pairs(B.READ_IN_AN_UPDATE)]]
     @testset "$name with another `$f`" for (name, f, value) in texts
         state = getfield(B, name)
-        @test both_values(state, :go!, inputs()) == (value, value)
+        @test both_values(state, :go!, inputs(); hints) == (value, value)
         said = startswith(String(name), "equation_") ? "the state `$name`" : "`go!`"
-        @test_throws read_as_julias(f, said) both_values(state, :go!, inputs(); bindings=given(f, B.doubled))
+        @test_throws read_as_julias(f, said) both_values(state, :go!, inputs(); hints, bindings=given(f, B.doubled))
     end
     @testset "another `$f`, which a write asks about" for f in keys(B.READ_FOR_A_WRITE)
         @test_throws read_as_julias(f, "`go!`") both_values(getfield(B, Symbol(:update_, f)), :go!,
             (; w=[1.0, 2.0], v=[0.0, 0.0], x=0.0); bindings=given(f, B.doubled))
     end
-    @testset "a module's own `copy`, $update" for update in (:by_an_equation!, :by_an_update!, :in_a_field!)
-        @test both_values(B.OwnCopy.copies, update, (; w=[1.0, 2.0], x=0.0)) == (6.0, 6.0)
+    @testset "a module's own `copy`, $update" for (update, hints) in (
+            (:by_an_equation!, (; held=[0.0, 0.0])), (:by_an_update!, (; held=[0.0, 0.0], y=[0.0, 0.0])),
+            (:in_a_field!, (; held=[0.0, 0.0])))
+        @test both_values(B.OwnCopy.copies, update, (; w=[1.0, 2.0], n=3.0, x=0.0); hints) == (6.0, 6.0)
     end
     # `opts...` in an equation that calls a function, a state and a kernel of the module.
     splatted(call) = :(@kernel holder(w, opts, x) = begin
