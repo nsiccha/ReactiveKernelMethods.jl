@@ -446,11 +446,14 @@ end
 # caller's. With `hints` the same line writes it, or is refused in a free update (`_check_free_argument`). `how` is
 # `:copied` for `copy!` (`_hands_unknown!`), and `:given` for a line that gives the name another value, `:free` in a free
 # update (`_note_given!`). `:handed` is the other way round: the name stood for what `slot` holds, which is right for a
-# named tuple and for no other value with fields (`_check_handed_whole`).
+# named tuple and for no other value with fields (`_check_handed_whole`). So does `:beside`, where the update gives what
+# `slot` holds another value by another name (`_check_given_beside`).
 function _check_copied_onto(layouts, slot::Symbol, update::Symbol, name::Symbol, how::Symbol)
     held = get(layouts.values, slot, nothing)
     how === :handed && _other_fields(typeof(held)) && throw(ArgumentError(_handed_whole_said(update, name)))
-    held isa NamedTuple && how !== :handed || return
+    how === :beside && _other_fields(typeof(held)) && throw(ArgumentError(_given_beside_said(update, name,
+        Base.isidentifier(slot) ? "`$slot`" : "what the caller gave for it")))
+    held isa NamedTuple && how ∉ (:handed, :beside) || return
     own = get(layouts.owned, slot, nothing)
     isnothing(own) || throw(ArgumentError(_owned_said(own, true)))
     whose = Base.isidentifier(slot) ? "which was told `$slot`" : "which the call gave"

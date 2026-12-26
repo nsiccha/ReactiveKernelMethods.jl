@@ -3119,8 +3119,9 @@ caller's factor holds.
 - **Fixed: an argument whose default names a factor writes that factor.** With
   `rescale!(; r=F) = begin r.factors .= 2 .* A end` the call `rescale!()` writes
   `F.factors`, as `rescale!(F)` does. By reading its source, 0.1.96 wrote a copy
-  without a word where `hints` gave `F_factors`. Where the line reads the field
-  too, as `2 .* r.factors`, 0.1.96 stopped with "cannot infer sampler layout".
+  without a word. It needed `hints` for `F_factors` only where a line reads
+  `F.factors`. Where the line of the update reads the field too, as
+  `2 .* r.factors`, 0.1.96 stopped with "cannot infer sampler layout".
   - The same for a free update with `r=s.F`, and for an update that hands `r`
     on to another one.
   - What to make again: results of an update that is called without such an
@@ -3142,12 +3143,30 @@ caller's factor holds.
   the caller's `F`, and only the name `r` has the new factor. The words are
   "`r = ...` in `renew!` gives another value to `r`, an argument of which the
   update writes a field".
-  - By reading its source, 0.1.96 built the text where `hints` gave
-    `F_factors`, and the write to the field was lost without a word.
+  - By reading its source, 0.1.96 built the text, and the write to the field was
+    lost without a word. It needed `hints` for `F_factors` where the call gives
+    the argument, and where a line reads `F.factors`.
   - What to change: give the new factor a name of its own, as in
     `mine = cholesky(Symmetric(2 * A))`.
   - An update that writes no field of `r` can give the name another factor, as
     before. No text has the form.
+- **Breaking: nor does such an update give the state's own name another factor.**
+  With `r.factors .= 2 .* A` and `F = cholesky(Symmetric(2 * A))` in
+  `renew!(r)`, called as `renew!(F)`, `r` stands for `F` in the whole update, so
+  `r.factors` would be read of the new factor. In Julia it is still the matrix
+  that was written. The words are "`renew!` writes a field of its argument `r`
+  and gives `F` another value".
+  - The same in either order, under a condition, with `s.F = ...` in an update
+    that is handed the state, and where another update that `renew!` calls has
+    the line.
+  - By reading its source, 0.1.96 built the text and had Julia's value for
+    `r.factors`, since `r` was a copy. It needed the same `hints`. Under a
+    condition that does not hold, the write to the field was lost.
+  - What to change: give `F` its new value after the call, as in `renew!(F)` and
+    then `F = cholesky(Symmetric(2 * A))`.
+  - An update that writes no field of `r` can give `F` another factor, as before.
+    No text has the form. Julia's parser finds no line outside the tests that
+    writes a field of a factor.
 - **New: the build knows the shape of a field of a factor.** `F.factors` needs
   no `hints` any more, and neither does the field of a copy that an update has
   of a factor, which no hint could name.

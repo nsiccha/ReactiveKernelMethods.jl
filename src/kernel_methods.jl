@@ -278,7 +278,7 @@ mutable struct _BuildFrame
     early::Set{Symbol}               # the names in which the syntax pass holds what a call reads before a step (`_hold!`)
     told::Set{Symbol}                # the arguments that the call gives, unless it made the value itself, or whose default names a named tuple (`_kernel_taking`)
     made::Vector{Any}                # the names in which the syntax pass holds what an argument of a call made itself, with the scope's names (`_kernel_made!`)
-    callers::Dict{Symbol,Symbol}     # an argument of an update => the caller's quantity that the call gave for it as one value, or that its default names (`_check_told_unknown`, `_check_handed_whole`)
+    callers::Dict{Symbol,Symbol}     # an argument of an update => the caller's quantity that the call gave for it as one value, or that its default names (`_check_told_unknown`, `_check_handed_whole`, `_check_given_beside`)
     ofcall::Dict{Symbol,Any}         # an argument whose value the call itself made => `nothing`, or the refusal that waits where nothing reads the name after (`_made_anew`)
 end
 _BuildFrame(floor::Int=0) = _BuildFrame(Dict{Symbol,Any}(), Set{Symbol}(), Dict{Symbol,Any}(), floor, Dict{Symbol,Symbol}(),
@@ -1321,6 +1321,37 @@ Base.@nospecializeinfer function _note_given!(s, @nospecialize(f::_KernelRoutine
         slot in given && push!(layouts.copied, (layouts.unsure[slot], f.name, name, name in f.locals ? :free : :given))
     end
 end
+# An argument of which `f` writes a field stands for the caller's quantity itself (`_kernel_expand`). Where a line of `body`
+# gives that quantity a whole value, under the state's own name, by the state or in an update that `f` calls, the argument
+# would stand for the new value. In Julia it is still the one that the caller gave, with what was written into it. For a
+# named tuple the two are the same, since such a line writes its fields. A value with other fields is refused, here or at
+# the end of the build (`_check_copied_onto`). `once` are the arguments that only the first statement reads: no line writes
+# a field of them, and they are read before the body gives anything a value. A line that gives the argument's own name
+# another value has words of its own (`_check_handed_whole`).
+Base.@nospecializeinfer function _check_given_beside(s, @nospecialize(f::_KernelRoutine), arguments, once::Vector{Symbol}, body)
+    ctx = s.source
+    isnothing(ctx.layouts) && return
+    held = Pair{Symbol,Symbol}[name => slot for (name, slot) in ctx.build.frame.callers if name ∉ once &&
+        get(arguments, name, nothing) === slot && (_other_fields(ctx, slot) || _unknown_value(ctx, slot)) &&
+        (slot, f.name, name, :handed) ∉ ctx.layouts.copied]
+    isempty(held) && return
+    given, whole = Set{Symbol}(), _wholes(ctx)
+    _each_write(n -> push!(given, n), body)
+    _each_copy((n, _) -> push!(given, n), body)
+    for (name, slot) in held
+        # The quantity itself, or a named tuple that has it as a field.
+        n = slot
+        while n ∉ given && haskey(whole, n)
+            n = whole[n]
+        end
+        n in given || continue
+        _other_fields(ctx, slot) && throw(ArgumentError(_given_beside_said(f.name, name, _said_name(ctx, slot))))
+        push!(ctx.layouts.copied, (slot, f.name, name, :beside))
+    end
+end
+_given_beside_said(update::Symbol, name::Symbol, of::String) = "`$update` writes a field of its argument `$name` and gives " *
+    "$of another value. `$name` stands for $of in the whole update, so it would be the new one too, and what was written " *
+    "would be lost. Give $of its new value after the call of `$update`"
 # A method of a state without `!` changes nothing but the streams that it draws from, and that is checked by
 # what its call can write and not by the name. A draw is no change that the name has to tell: `rand(rng)` of
 # Julia has no `!` either. `writes` is what a routine can write, collected as before every call
@@ -1574,6 +1605,7 @@ Base.@nospecializeinfer function _kernel_expanded(s, @nospecialize(f::_KernelRou
         pop!(s.active)
     end
     isempty(held) || _note_given!(s, f, held, body)
+    _check_given_beside(s, f, scope.arguments, [first(read) for read in read_first], body)
     for (name, slot, _) in read_first
         scope.arguments[name] === slot && (body = _kernel_own_value(body, slot))
     end
