@@ -14484,12 +14484,15 @@ end
         end))
         @test state.fields == ()
     end
-    # Wherever it stands, it gives the code that it gives with the `;`.
-    code(line) = replace(string(Base.remove_linenums!(macroexpand(UpdateSyntax, :(@kernel named_elsewhere(y, r) = begin
+    # Wherever it stands, it gives the code that it gives with the `;`. The code also quotes the author's text for the words
+    # of a refusal, as it was written, and that is left out here.
+    unquoted(x) = x isa String || x isa QuoteNode && x.value isa Expr ? "" :
+        x isa Expr ? Expr(x.head, map(unquoted, x.args)...) : x
+    code(line) = replace(string(unquoted(Base.remove_linenums!(macroexpand(UpdateSyntax, :(@kernel named_elsewhere(y, r) = begin
         go!() = begin
             $line
         end
-    end); recursive=false))), r"#\d+" => "")
+    end); recursive=false)))), r"#\d+" => "")
     @testset "$place" for (place, line) in (
             "a keyword's value" => parts -> :(y = shifted(y; scale=sum($parts))),
             "a condition" => parts -> :(sum($parts) > y && (y = 1.0)),
