@@ -182,6 +182,34 @@ Base.@nospecializeinfer function _is_stream(s, @nospecialize(generator))
     end
     generator isa NamedTuple && isdefined(generator, :key) && isdefined(generator, :counter)
 end
+# The same for a value of which the build knows nothing yet, as `made` of `made = stream_at(n)`. The equations are asked
+# once more what it holds (`_ask_fields!`). The first pass over a free update has none, and asks only what the update
+# reads: there the value is a stream, and the second pass decides.
+Base.@nospecializeinfer function _asked_stream(s, @nospecialize(generator))
+    ctx = s.source
+    generator isa Symbol && generator !== :self && _unknown_value(ctx, generator) || return false
+    if isnothing(ctx.layouts)
+        ctx.types[generator] = NamedTuple{(:key, :counter),Tuple{Int64,Int64}}
+    else
+        _ask_fields!(ctx, generator) || return false
+    end
+    _is_stream(s, generator)
+end
+# The refusal of a draw from what is no stream. Of a value that no equation gives an example of, as the result of a
+# function of `bindings`, the build cannot say that. Then the words name what takes `hints`: for a field, the value that
+# it is read of, where the build does not know that one either.
+Base.@nospecializeinfer function _no_stream_said(s, name::Symbol, @nospecialize(generator))
+    ctx = s.source
+    generator isa Symbol && generator !== :self && !isnothing(ctx.layouts) && _nothing_says(ctx, generator) ||
+        return "`$name` draws from a stream, and this step was given none: pass the update `random_stream(key)` as that argument"
+    whole, of = _wholes(ctx), generator
+    while haskey(whole, of) && _nothing_says(ctx, whole[of])
+        of = whole[of]
+    end
+    "`$name` draws from a stream, and the build does not know what $(_said_name(ctx, generator)) holds. " *
+        (of === generator && Base.isidentifier(of) ?
+            "Say that it is one with `hints`, as in `hints=(; $of=random_stream(0))`" : _name_or_hint_said(of))
+end
 """The update that the draw `name` calls on `generator`, for a vector draw as long as `like`."""
 Base.@nospecializeinfer function _kernel_draw(s, name::Symbol, @nospecialize(generator), @nospecialize(like=nothing))
     routine = _draw_routine(s, name, generator, like)
@@ -211,9 +239,7 @@ Base.@nospecializeinfer function _check_unsure_draw(s, name::Symbol, @nospeciali
     end
 end
 Base.@nospecializeinfer function _draw_routine(s, name::Symbol, @nospecialize(generator), @nospecialize(like))
-    _is_stream(s, generator) ||
-        throw(ArgumentError("`$name` draws from a stream, and this step was given none: pass the update " *
-            "`random_stream(key)` as that argument"))
+    _is_stream(s, generator) || _asked_stream(s, generator) || throw(ArgumentError(_no_stream_said(s, name, generator)))
     kind = _draw_kind(name)
     draws = like isa Symbol && haskey(_COUNTER_DRAWS32, kind) ? _vector_draws(s.source, like) : _COUNTER_DRAWS
     getfield(draws, kind)

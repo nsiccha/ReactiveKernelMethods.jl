@@ -3110,6 +3110,25 @@ text had two results, by whether `hints` named the caller's quantity.
   in the line. By reading, those among them that are told a caller's value
   whose fields the build does not know are the tests of this section.
 
+### A text draws from a stream that it has made itself
+
+With `stream_at(n) = (; key=n + 4, counter=n)` a text can make a stream of its
+own, as in `made = stream_at(n)`.
+
+- **Fixed: `x = randn(made)` is built without `hints`.** By reading its source,
+  0.1.96 refused it: "`randn(rng)` draws from a stream, and this step was given
+  none". The build now asks once more what `stream_at` gives. The same for every
+  other draw, for a second name of the stream, and for a draw under a condition
+  or in a loop.
+  - A method without `!` can make such a stream and draw from it, and so can the
+    text of an extension. Such a draw leaves every other stream where it is.
+  - A free update can too. There 0.1.96 refused the draw with `hints` as well.
+- **The words are new where the build cannot know what the value is,** as for a
+  function of `bindings`. They name the value and what `hints` takes: "the build
+  does not know what `made` holds. Say that it is one with `hints`, as in
+  `hints=(; made=random_stream(0))`".
+- What stays as it was: a draw from a number is refused in the words of 0.1.96.
+
 ### A write to a field of a Cholesky factor is one to the factor that the update was given
 
 A value with fields that is no named tuple, as `F = cholesky(Symmetric(A))`, is
@@ -3203,9 +3222,8 @@ and the point `after_lane!(; lane)`, the build does not know at the point that
     step was given none", as long as no line before it had found the fields.
     After such a line the draw moved the method's stream without a word.
   - What to change: give the extension a stream of its own, as in
-    `mine = lane_at(lane.counter)`, and draw from `mine` in an update that is
-    told it. Where `hints` names `mine` the text of the extension can draw from
-    it itself.
+    `mine = lane_at(lane.counter)`, and draw from `mine`, in the text itself or
+    in an update that is told it.
   - No text has the form. Julia's parser finds 2 texts outside the tests that
     listen at a point or replace a routine. Neither draws, and neither holds a
     state that does. The same holds for those of the tests, besides the ones
