@@ -29,9 +29,11 @@ WarmupHMC = "60658175-6863-4866-a322-ab51a11c0cfe"
 SpecialFunctions = "276daf66-3868-5448-9aa4-cd146d93841b"
 StatsFuns = "4c63d2b9-4356-54db-8cca-17b64c39e42c"
 CompilerCaching = "9db33cc3-5358-4881-8759-fa4194144afd"
+MutatingFunctions = "8a4c2d94-4b3b-4f9e-be63-a3c0cd816e3a"
+PowerScaling = "ea5902b9-87b7-4ea4-9e46-f9c5bf9e0b31"
 
 [compat]
-BayesianRegressionModels = "0.3.151"
+BayesianRegressionModels = "0.3.166"
 CategoricalArrays = "1.1.1"
 DifferentiationInterface = "0.7.22"
 Distributions = "0.25.136"
@@ -56,6 +58,8 @@ SpecialFunctions = "2.9.2"
 StatsFuns = "2.3.1"
 CompilerCaching = "0.6.1"
 EnzymeCore = "0.8.29"
+MutatingFunctions = "0.1.14"
+PowerScaling = "0.1.4"
 
 # WarmupHMC's bounded-memory initialization is not in the registered release.
 [sources.Pathfinder]
@@ -97,7 +101,7 @@ rev = "12e056b8a3c84f77bd773361f986d5dad3dcc1ab"
 
 [sources.ReactiveKernels]
 url = "https://github.com/nsiccha/ReactiveKernels.jl.git"
-rev = "3c80b3acfb091d9d39b3c48f96da074035c55c72"
+rev = "fc55b2eba88c42ac80a66331c975b1296e5cedba"
 
 [sources.BayesianRegressionModels]
 url = "https://github.com/nsiccha/BayesianRegressionModels.jl.git"
@@ -109,8 +113,27 @@ rev = "d5119c56e68c7af0aab5f7dce84ef509b8950dc6"
 
 [sources.ReactiveKernelsDistributionKernels]
 url = "https://github.com/nsiccha/ReactiveKernels.jl.git"
-rev = "3c80b3acfb091d9d39b3c48f96da074035c55c72"
+rev = "fc55b2eba88c42ac80a66331c975b1296e5cedba"
 subdir = "packages/ReactiveKernelsDistributionKernels"
+
+# The four packages below are at their published heads. Without a pin here, the
+# hosted jobs took older commits from BayesianRegressionModels' and this
+# package's tables, and our own hosts took the heads.
+[sources.MutatingFunctions]
+url = "https://github.com/nsiccha/MutatingFunctions.jl.git"
+rev = "b70db297bdd908680c412c0ae1158d95ae9a4c61"
+
+[sources.WarmupHMC]
+url = "https://github.com/nsiccha/WarmupHMC.jl.git"
+rev = "dc8dc569a9017e473859bfa58059a0a41e29d2a2"
+
+[sources.PowerScaling]
+url = "https://github.com/nsiccha/PowerScaling.jl"
+rev = "a026bac6cfc2ddd56552a388b3b195309f37e199"
+
+[sources.ReparametrizableDistributions]
+url = "https://github.com/nsiccha/ReparametrizableDistributions.jl"
+rev = "6653e7b2e816f1665c591b12df270dabfa294c79"
 
 # The package's own pin (Project.toml), named here so that every host builds the
 # tests with the commit that a user installs.

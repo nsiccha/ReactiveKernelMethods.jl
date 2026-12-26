@@ -61,10 +61,17 @@ In the text of a kernel or of a state:
 - **A name of a state that an equation makes or reads has one place.** A line
   that gives it a named tuple writes the fields of the value there, and is
   refused where that value has other fields or the build finds none for it.
+  So has a name that several methods of one `kernel_method` give or read.
+- **A field of a Cholesky factor that an update was given is the caller's.** An
+  update that writes one gives its argument no other value and changes nothing
+  that the factor comes from, and a method without `!` writes none.
 - **An entry of a bank goes into a name as any other named tuple does,** and
   is refused where that one is.
 - **A copy between two named tuples of values takes the same fields,** and
   `to = from` between a state and a value with other fields is refused.
+- **A copy between two held states leaves out a named tuple that only one of
+  them has made,** and a method that reads the field after it is refused. So
+  is one that reads a field which a second copy took on from there.
 - **A named tuple that an update writes with `(; ...)` takes no equation
   with it.**
 - **A name that holds a named tuple takes one with other fields only where
@@ -74,11 +81,15 @@ In the text of a kernel or of a state:
   of the module returned, or a number.
 - **A value whose fields no line says is not read whole after a write of one
   of them, nor spread,** where only an input that shares its name has fields.
-- **A call whose function is computed in the call, and which reads a quantity
-  there, stops the build where a step follows it,** as in
-  `(y -> y * n)(2.0) + tick!()`.
+- **A call whose function is read out of a value of the method is refused,**
+  as in `model.scale(x)` for an input `model`, and in `(y -> y * n)(2.0)` for
+  a quantity `n`. A function of `bindings` is called in the index of an entry
+  that is written and in an entry of a bank, where the module's was.
 - **A quantity of another state that the module of the text also defines is
   refused where the build would read it after a step that changes it.**
+- **A call that a kernel cannot take is refused where the text is defined,**
+  also in an arm, a loop or a function that no run comes to, and in an update
+  that no method is built from.
 
 In what is made of a built method:
 
@@ -90,6 +101,15 @@ In what is made of a built method:
   axis with one entry in the example stays one entry.
 - **`prepare_data` of a JAX module refuses a value that the cast would
   change,** and `bind` refuses a name that the module does not take.
+
+In centring kernels:
+
+- **The optional integration needs BayesianRegressionModels 0.3.166 or
+  later,** where it took 0.3.151.
+- **`centering_kernels(rows)` on rows with an HSGP cell needs
+  BayesianRegressionModels loaded,** also for rows written by hand.
+- **A `:car` or `:cdar` cell whose hyperparameter has `kind=:log_predictor`
+  is refused.** Only rows written by hand have one.
 
 In the warm-up:
 
@@ -137,13 +157,13 @@ In fits from Python:
 
 - **A fit that an earlier version began is not resumed,** as in 0.1.96: four
   of the files whose digests a fit's restart identity holds change, and one is
-  new.
+  new; for a fit by replica exchange `python/rkm_replica.py` changes too.
 
 In the environment:
 
-- **The package needs ReactiveKernels 0.2.349 or later,** where it needed
+- **The package needs ReactiveKernels 0.2.366 or later,** where it needed
   0.2.267. A kernel of your own meets what ReactiveKernels changed between
-  the two; four of its changes can reach a text written for this package.
+  the two; six of its changes can reach a text written for this package.
 - **The environment has one more package, ReactiveKernelsCpp.** An
   environment that names the sources by hand adds it, if the Pkg of
   Julia 1.12 or older resolves it.
@@ -153,7 +173,7 @@ Julia's parser over the texts under `@kernel` of this package, outside its
 tests where an item does not say otherwise, and for a refusal where the
 definition is read by this version's reading of each text. No method was
 built for a count. No refusal of the first five meets a text of PreWarmupHMC.
-What each of the last eleven of the same list meets is counted in its section.
+What each of the last twelve of the same list meets is counted in its section.
 
 ### A method without `!` owns the names that it assigns
 
@@ -269,6 +289,23 @@ What each of the last eleven of the same list meets is counted in its section.
     own, and the call would change nothing without a word. The same for a
     method of a state that another state holds, called as `reset(inner)`. Name
     the method with `!`, or use what it returns.
+    - **Refused also:** such a call that only computes, whose value is lost, as
+      `halved(x)` here. Up to 0.1.96 it was built and did nothing:
+
+      ```julia
+      halved(v) = begin
+          for _ in 1:3
+              v = v / 2
+          end
+          return v
+      end
+      step!() = begin
+          halved(x)
+          x = x + 1
+      end
+      ```
+
+      Use the value, as in `x = halved(x)`, or take the line out.
     - **Refused also:** such a call where the method assigns a name that the
       state has, as `best` here, whatever else it does. It may draw, or call a
       function given in `bindings`: the state's `best` would still stay, and
@@ -1599,7 +1636,12 @@ each with what to write. No default of a keyword changes.
   state that another state holds"): there the read named a quantity that did
   not exist ("cannot infer sampler layout for path_right"), and the output
   was unknown. A copy of the whole state after such an update, as in
-  `snap = path`, has the record with the rest. Where the state gave itself
+  `snap = path`, has the record with the rest. By reading its source, 0.1.96
+  left a record that an update makes with `(; ...)` out of every copy between
+  two held states when no `hints` gave its fields, also where both had it. So
+  `copy!(path, saved)` did not take `right` back, and an update of `path` that
+  read it went on with the value to be replaced, without a word. **Make such
+  results again.** Where the state gave itself
   whole to a state that it holds, the holder of `snap.inner` is `snap`, as it
   is in 0.1.96 for a state that has made no such record.
 - A held state carries a named tuple that its updates write. Where
@@ -2079,42 +2121,98 @@ each with what to write. No default of a keyword changes.
     For `mine(transpose(x), y)` they are asked with a transposed vector, as
     an equation that has `transpose(x)` in it is, and where they have no
     shape for it the call is refused with `cannot infer sampler layout for`.
-- **New words: a keyword or a splat among the arguments of a kernel's
-  call,** as in `y = mine(v=x)` and `y = mine(both...)`. Such a call was
-  refused where the text is defined, in the words of ReactiveKernels:
-  `nested KernelSpec call arguments must be declared graph ports; assign an
-  expression to a port before passing it to the nested kernel`. The refusal
-  now names the statement, the kernel, the argument and its kind, and says
-  what to write: the value by position for a keyword, the arguments written
-  out for a splat. Where the text says which value each input takes, it
-  gives the call, as in `mine(x)`, with a call of a kernel inside it by
-  position too; where it does not, it gives the kernel's inputs in their
-  order. Where no call is known to build, it says what the argument or the
-  kernel is and advises nothing: a keyword that names no input, as `have`
-  and `want` do, and a kernel that is defined with a keyword of its own.
-  The same texts are refused as before, so nothing that was built is
-  refused now.
-  - **The refusal reaches** a call in an arm of `c ? a : b` where the build
-    may know the condition: a name, `isnothing(x)`, `x isa T`, a size or a
-    length, a comparison of two of these or of one with an integer, `!` of
-    one, and `&&` or `||` with one of them on a side. Each arm is built
-    there as an assignment of its own when the text is read, whichever arm
-    a method takes. In an update it also reaches a call in a choice, an
-    `&&` or an `||` that holds a step, as a call of an update or a draw,
-    whatever the condition: `y = sum(x) > 0 ? mine(v=x) : step!()`.
-  - **It does not reach** a call in an arm of any other `c ? a : b` on a
-    computed condition, as `sum(x) > 0`, on the right of any other `&&` or
-    `||`, in a loop or in a function of the statement, nor a kernel that is
-    defined below the text. A kernel without methods is a text of
-    ReactiveKernels and keeps its words.
+- **New: a call of a kernel takes a keyword, leaves out an argument that has a
+  default, and takes a splat,** as a call of a Julia function does:
+  `y = mine(x; rate=0.25)`, `y = mine(x)` and `y = mine(both...)`, for
+  `@kernel mine(x; rate=0.5) = ...` above the text. 0.1.96 refused all three,
+  as a statement and inside a larger right side: the keyword and the splat
+  where the text is defined, and the default that is left out where the
+  method is built. ReactiveKernels takes them since 0.2.338, and a text of
+  this package hands them on.
+  - **For a kernel with several results too.** After
+    `r = parted(x; rate=0.25)`, `r.low` and `r.high` are quantities of the
+    method, as they are for a call that gives every argument by position.
+    `low, high = parted(x; rate=0.25)` takes them by their place, and
+    `y = parted(x; rate=0.25).high` takes one of them. In an update
+    `(; low, high) = parted(x; rate=0.25)` takes them by their names. A
+    kernel of another module is called through its module, as in
+    `low, high = M.parted(x)` or `y = Outer.Inner.mine(x)`. By its source,
+    0.1.96 stopped at a call through two modules with a `MethodError`.
+  - **Among the equations of a state** such a call can stand inside a larger
+    right side, and `low, high = parted(x; rate=0.25)` takes the results by
+    their place. By its source, 0.1.96 took that line for a phase point and
+    refused it, also with every argument by position. `p = parted(x, rate)`
+    alone makes a phase point there, as before, and so does
+    `(; low, high) = parted(x, rate)`: a phase point takes the name of a
+    quantity for every input, and no other argument.
+  - **Also in an arm of `c ? a : b`, in a loop and in a function of the
+    statement.** There a keyword stopped the run that came to the call.
+  - **A keyword that is given twice** has its later value, as in Julia, where
+    a splat gives one of the two: `mine(x; rate=0.5, more...)` takes the
+    `rate` of `more`. `mine(x; :rate => 0.25)` is `mine(x; rate=0.25)`.
+  - **The build finds the shape of the result itself,** also where the
+    default that is left out is a number, as `rate=0.5` and `last=length(x)`.
+    It runs no default, and the type that Julia infers for one says nothing
+    of the size of an array. For a default like `slopes=[0.5, 2.0]` the
+    refusal names the argument and the way out: "Hand the argument over, as
+    in `mine(x; slopes = value)`".
+  - **A kernel that is defined below the text** is called when the method
+    runs. Its keywords and its splats are taken there too, and a default can
+    be left out where it gives one result. The names of several results are
+    found only where the call gives every argument by position and stands
+    alone. The refusal of any other call of such a kernel says to define it
+    above the text.
+  - **So is a kernel of a module that is defined below the text,** as in
+    `y = Below.mine(x)`. By its source, 0.1.96 stopped at that line with a
+    `MethodError` where the method is built. The build finds no names for
+    several results of such a kernel: `low, high = Below.parted(x)` needs a
+    shape for each name, from an earlier line or from `hints`.
+  - **`a, b = M.f(x)` among the equations of a state** takes several results
+    of a function of Julia through its module, as `a, b = f(x)` does. By its
+    source, 0.1.96 stopped there with an error of Julia's own.
+  - **What is still refused,** in words of this package, is a keyword or a
+    splat in a call of a function of `bindings`, and in a call of a kernel
+    that is given one. Such a kernel takes every argument too: for
+    `@kernel g(x, f, n=3)`, a call `g(x, f)` that hands it a function is
+    refused with "g takes the arguments (:x, :f, :n); the call gives 2".
+- **Fixed: `y = f(both...)` for a function `f` of Julia, and the same with
+  other arguments before the splat.** The build of 0.1.96 made a line of its
+  own from each argument that is no name, and `both...` alone is no line of
+  Julia, so the text stopped where it is defined, also with the call inside a
+  larger right side. That is read from the source of 0.1.96; no run of it is
+  on record.
+- **Breaking: a call that the kernel cannot take is refused where the text is
+  defined, wherever the call stands.** That is a keyword that the kernel
+  takes by position or does not have, and another number of arguments than
+  it takes. In a statement of its own, 0.1.96 refused the keyword there too,
+  and the wrong number where the method is built, so an update that no method
+  was built from could have one. In an arm, a loop or a function, such a call
+  stopped only a run that came to it. With `@kernel mine(v) = ...` above it,
+  the smallest text that ran is `y = sum(x) > 0 ? mine(v=x) : x`, for an `x`
+  whose sum is not positive. That is read from the sources, and not run.
+  - Write `mine(x)`. The refusal is ReactiveKernels' own and shows the call
+    as you wrote it: "`mine(v = x)` gives the keyword `v`, but the kernel
+    `mine` takes `v` by position: write `mine(x)`".
+  - The text is read before a method is built from it, so a call has to fit
+    the kernel of the module also where its name stands for another function.
+    With `@kernel mine(v) = ...` above it, `y = mine(x, k)` for two numbers
+    was built with `bindings=(; mine=(x, k) -> k * x)`. So was the same line
+    in an update `relax!(mine, x)` that is handed a function of `bindings` in
+    the place of its argument `mine`. Give one of the two another name.
+  - A call of a kernel that is defined below the text is asked where the
+    method is built, in every place of a statement that the build takes. So
+    is, as before, a kernel that a comprehension calls for each slice and
+    whose results the text reads by name.
+  - It meets one text of this package, its tests included: an update of a
+    test that calls a kernel with too few arguments and is refused where the
+    method is built. The kernel stands below that text now.
 - **Corrected words: a refusal names the statement that the author wrote,
   where the build made an assignment of its own from a part of it.** For
   `y = fast ? nowhere(x) : x` with `fast` in `constants`, the refusal of the
   undefined `nowhere` named `y = nowhere(x)`, an assignment that the text
   does not have. It now names the arm `nowhere(x)` of
-  `y = fast ? nowhere(x) : x`, and so does the refusal of a keyword or a
-  splat in an arm. A choice in a statement is said `c ? a : b`; it was
-  printed as an `if`, its lines joined into one.
+  `y = fast ? nowhere(x) : x`. A choice in a statement is said `c ? a : b`;
+  it was printed as an `if`, its lines joined into one.
   - **For every choice of an update and of the equations of a state,**
     whatever its condition, also for one that holds a step and for one
     inside a larger right side. The last two were said under a name that the
@@ -2125,8 +2223,8 @@ each with what to write. No default of a keyword changes.
     `y = nowhere(x) + step!()` the words had `y = nowhere(x) + value`, for
     `step!(nowhere(x))` they had `argument = nowhere(x)`, and in a condition
     they had such a name too. They have the statement, or the condition, as
-    it is written, and what they say of an argument has it too, as the
-    keyword `v = step!()` of `mine(v=step!())`.
+    it is written. The refusal of a call that a kernel cannot take has the
+    call as it is written too, as `mine(v = step!())`.
   - **For what a method returns,** which was said as `result = nowhere(x)`,
     for `y += nowhere(x)`, which was said as `y = y + nowhere(x)`, and for
     `y .= nowhere.(x)`, which was said with `=`.
@@ -2598,9 +2696,32 @@ it. This version gives the line one meaning in both forms.
   `a.mu`, and stops at the first run with "Julia transition result axes".
 - What stays as it was: a name of a method without `!`, and a name that only
   methods with `!` give and read. Such a name comes to stand for the new named
-  tuple in the method that has the line. **Not repaired:** another method that
-  is built with it by `kernel_method` reads the value before, where the first
-  one had such a name hold one value.
+  tuple in the method that has the line.
+- **Breaking: the methods that `kernel_method` builds together have one value
+  under such a name.** With `kept = moments_of(x)` in `first!`,
+  `kept = (; mu=0.0, n=x)` in `clear!` and `out = kept.mu` in `see!`, a method
+  that was built before `clear!` read the value of `first!`, without a word. A
+  method that is built after another one now writes the fields of the value
+  that the other one has.
+  - Such a line is refused where the value of the other method is a number or
+    an array: "Another method of this build gives or reads `kept` as one value,
+    so `kept` cannot come to stand for one". Give the named tuple a name of its
+    own. The same for other fields, and for a value of which nothing says the
+    fields, where `hints=(; kept=(; mu=0.0, n=0.0))` says them. By reading its
+    source, 0.1.96 built these, with two values under the one name.
+  - The order in which the methods are named counts. `(:first!, :clear!, :see!)`
+    is built. `(:clear!, :first!, :see!)` is refused at `kept = moments_of(x)`,
+    since `kept` holds a named tuple from its first line on (see "A name that
+    holds a named tuple takes no one value"). Name the method first that gives
+    the result of the function.
+  - **Not repaired:** `see_and_clear!`, with `out = kept.mu` and
+    `kept = (; mu=0.0, n=x)` after it, reads the old value in its next call
+    where the caller gives `kept` its first value by `assign!` and no method
+    before it in the list has the name. By reading its source, 0.1.96 does the
+    same. Name a method first that gives `kept` or reads it.
+  - `compile_state_transition` builds one update, so nothing changes there. The
+    warmup chain is the one build of several methods in this repository, and
+    none of its lines gives such a name a named tuple.
 - Julia's parser finds 739 states in this repository. Outside the tests no line
   gives a named tuple to a name that an equation of the state makes or reads:
   the names that a method with `!` assigns there hold numbers and arrays. The
@@ -2825,6 +2946,10 @@ text had two results, by whether `hints` named the caller's quantity.
     the fields (:mu, :n), so `r` would be a copy, and the caller's value
     would stay as it is. Say which fields `made` has with `hints`, as in
     `hints=(; made=(; field=0.0))`". With these `hints` it is built.
+  - Where no later line reads the name `r`, 0.1.96 refused the copy already:
+    "an argument that is a plain value in this call". Of the result of a
+    function of `bindings` the build does not know that. The words now say so,
+    and how `hints` give its fields.
   - An array or a number that an update is told is a copy of its own, as
     before, with `hints` and without. No text is refused for one.
   - `copy!` between a value of unknown fields and a named tuple of which the
@@ -3106,6 +3231,151 @@ text had two results, by whether `hints` named the caller's quantity.
   in the line. By reading, those among them that are told a caller's value
   whose fields the build does not know are the tests of this section.
 
+### A text draws from a stream that it has made itself
+
+With `stream_at(n) = (; key=n + 4, counter=n)` a text can make a stream of its
+own, as in `made = stream_at(n)`.
+
+- **Fixed: `x = randn(made)` is built without `hints`.** By reading its source,
+  0.1.96 refused it: "`randn(rng)` draws from a stream, and this step was given
+  none". The build now asks once more what `stream_at` gives. The same for every
+  other draw, for a second name of the stream, and for a draw under a condition
+  or in a loop.
+  - A method without `!` can make such a stream and draw from it, and so can the
+    text of an extension. Such a draw leaves every other stream where it is.
+  - A free update can too. There 0.1.96 refused the draw with `hints` as well.
+    Not repaired: where such a stream has more fields than `key` and `counter`,
+    a free update that reads one of them after the draw is refused with "has no
+    field". Read it before the draw.
+- **The words are new where the build cannot know what the value is,** as for a
+  function of `bindings`. They name the value and what `hints` takes: "the build
+  does not know what `made` holds. Say that it is one with `hints`, as in
+  `hints=(; made=random_stream(0))`".
+- What stays as it was: a draw from a number is refused in the words of 0.1.96.
+
+### A named tuple that only an update of a held state makes
+
+Where the text of a state has `a = seeds(x)` and `b = seeds(x)`, and
+`seed!(x) = begin pair = (; low=x, high=2 * x) end` is an update of `seeds`,
+`a.pair` is a name without a value until `seed!(a, x)` stands in the text.
+
+- **Breaking: a method that reads `b.pair` after `copy!(b, a)` is refused where
+  only `a` had the named tuple by then.** The same for `b = a`, for `b.pair` as
+  an output, and for a copy in a loop that stands above the first `seed!(a, x)`.
+  The words are "a copy leaves out the field `b_pair`, which is read or returned
+  after it", as for a field that holds one value.
+  - By reading its source, 0.1.96 built these where `hints` gave the fields of
+    `a_pair` and `b_pair` and `b.pair` had a value above the copy: it left the
+    field out, and `b.pair` kept that value without a word. **Make such results
+    again.** Where `b.pair` had no value on one way to the read, it said "source
+    b_pair is read before it is assigned". Without `hints` it stopped with
+    "cannot infer sampler layout for b_pair". Where a function gives `b` its
+    named tuple, as in `pair = moments_of(x)`, it built the method without
+    `hints` too, and `b.pair` kept its value in the same way.
+  - What to change: give both states the named tuple above the first copy, as
+    with `seed!(b, x)`, and leave out the `hints` for it. The copy then takes
+    the field. With the `hints`, a copy in an arm can still be refused as
+    before, in the words "validity of a_pair depends on the incoming path".
+  - A method that does not read the field after the copy, or gives it another
+    value first, is built as before. `b.pair.high = 7.0` gives one field a value
+    and not `b.pair`: with `low` as it was, a read of `b.pair` whole is refused.
+- **Breaking: a method is refused where such a field goes on through a second
+  copy and is read there,** also a field that holds one value. With an update
+  `note!(x) = begin seen = x end` of the held states these are:
+  - a try that is taken back, with `saved = a`, `note!(a, x + i)` and
+    `copy!(a, saved)` in a loop, and `a.seen` read in the round after it;
+  - `copy!(b, a)` and `copy!(c, b)`, and `c.seen` read after them.
+  - By reading its source, 0.1.96 built both. With a named tuple from
+    `(; ...)` it needed `hints` for that. `a.seen` was the value of the last
+    try, and `c.seen` the one from before the copies, without a word. **Make
+    such results again.** Where `a.seen` is read behind the loop alone, it was
+    refused as "read before it is assigned".
+  - What to change: give the field a value above the first copy, as with
+    `note!(a, x)` above the loop, and with `note!(b, x)`.
+- **Breaking: such a copy is refused where the two named tuples have other
+  fields, or one of the two is a number or a value whose fields the build does
+  not know.** 0.1.96 left the field out where nothing read it. The words are
+  "incompatible reactive fields" and "incompatible reactive copy fields". Copy
+  the other fields one by one, or say with `hints` which fields the value has.
+- **New: a holder reads the named tuple one state further in too.** With
+  `m = holder(x)`, where that state holds `inner = seeds(x)`, `m.inner.pair.high`
+  can be read and written after the update, `copy!` and `snap = m` take it, and
+  an update that is told `m` reads it. 0.1.96 needed `hints` for `m_inner_pair`.
+- The package copies phase points and named tuples inside the text of one state,
+  and no held state onto another.
+
+### A write to a field of a Cholesky factor is one to the factor that the update was given
+
+A value with fields that is no named tuple, as `F = cholesky(Symmetric(A))`, is
+written by its fields as in Julia: `r.factors .= v` writes the matrix that the
+caller's factor holds.
+
+- **Fixed: an argument whose default names a factor writes that factor.** With
+  `rescale!(; r=F) = begin r.factors .= 2 .* A end` the call `rescale!()` writes
+  `F.factors`, as `rescale!(F)` does. By reading its source, 0.1.96 wrote a copy
+  without a word. It needed `hints` for `F_factors` only where a line reads
+  `F.factors`. Where the line of the update reads the field too, as
+  `2 .* r.factors`, 0.1.96 stopped with "cannot infer sampler layout".
+  - The same for a free update with `r=s.F`, and for an update that hands `r`
+    on to another one.
+  - What to make again: results of an update that is called without such an
+    argument and only writes the field.
+- **Breaking: a method without `!` that writes a field of a factor is refused,**
+  as it is for a field of a named tuple. With `r.factors = 2 * r.factors` in
+  `rescaled(r)` and `out = rescaled(F)` the words are "the method `rescaled`
+  writes `F_factors`, which this call gives it as `r`".
+  - By reading its source, 0.1.96 built the text where `hints` gave
+    `F_factors`, and the call changed `F`. Without them it stopped with "cannot
+    infer sampler layout".
+  - What to change: name the method with `!`, or give the new matrix a name of
+    its own, as in `scaled = 2 * r.factors`.
+  - No text has the form. Julia's parser finds no line outside the tests that
+    writes a field of a factor.
+- **Breaking: an update that writes a field of a factor gives the name of that
+  argument no other value.** With `r.factors .= 2 .* A` and
+  `r = cholesky(Symmetric(2 * A))` in `renew!(r)`, Julia writes the matrix of
+  the caller's `F`, and only the name `r` has the new factor. The words are
+  "`r = ...` in `renew!` gives another value to `r`, an argument of which the
+  update writes a field".
+  - By reading its source, 0.1.96 built the text, and the write to the field was
+    lost without a word. It needed `hints` for `F_factors` where the call gives
+    the argument, and where a line reads `F.factors`.
+  - What to change: give the new factor a name of its own, as in
+    `mine = cholesky(Symmetric(2 * A))`.
+  - An update that writes no field of `r` can give the name another factor, as
+    before. No text has the form.
+- **Breaking: nor does such an update change what the argument stands for in
+  another way.** In `renew!(r)`, called as `renew!(F)`, the argument `r` stands
+  for `F` in the whole update. In Julia it is the factor of the call, whatever
+  happens to `F`. So these are refused beside `r.factors .= 2 .* A`:
+  - A line `F = cholesky(Symmetric(2 * A))`. The words are "`renew!` writes a
+    field of its argument `r` and gives `F` another value".
+  - A line `A = 3 * A` where the state has `F = cholesky(Symmetric(A))`: "`renew!`
+    writes a field of its argument `r` and changes `A`, from which `F` follows".
+  - The same in either order, under a condition, with `s.F = ...` in an update
+    that is handed the state, in another update that `renew!` calls, and in a
+    call that is the default of an argument after `r`. An argument whose default
+    names `r`, as in `renew!(r; t=anew!(), q=r)`, is the factor of the call too.
+  - By reading its source, 0.1.96 built these texts and had Julia's value for
+    `r.factors`, since `r` was a copy. It needed the same `hints`. Under a
+    condition that does not hold, the write to the field was lost.
+  - What to change: do it after the call, as in `renew!(F)` and then
+    `F = cholesky(Symmetric(2 * A))`.
+  - An update that writes no field of `r` can do all of this, as before. No text
+    has the form. Julia's parser finds no line outside the tests that writes a
+    field of a factor.
+- **New: the build knows the shape of a field of a factor.** `F.factors` needs
+  no `hints` any more, and neither does the field of a copy that an update has
+  of a factor, which no hint could name.
+- **Fixed: `hints` can name the factor itself.** With `hints=(; F=cholesky(B))`
+  every line with `F.factors` was refused: "no reactive fields declared for F".
+  The text now gets the answer that it gets without that hint. The fields of an
+  input that is a factor were refused in the same words, and are read and
+  written now.
+- What stays as it was: a factor of which a field was written is not read whole
+  after that, as in `F \ v`. The build refuses it: "only a named tuple is made of
+  its fields again".
+
 ### What an extension writes is asked again once the build knows the fields, and a stream of its own is its own
 
 With `lane = lane_at(n)` in a method, `lane_at(n) = (; key=n + 4, counter=n)`
@@ -3127,9 +3397,8 @@ and the point `after_lane!(; lane)`, the build does not know at the point that
     step was given none", as long as no line before it had found the fields.
     After such a line the draw moved the method's stream without a word.
   - What to change: give the extension a stream of its own, as in
-    `mine = lane_at(lane.counter)`, and draw from `mine` in an update that is
-    told it. Where `hints` names `mine` the text of the extension can draw from
-    it itself.
+    `mine = lane_at(lane.counter)`, and draw from `mine`, in the text itself or
+    in an update that is told it.
   - No text has the form. Julia's parser finds 2 texts outside the tests that
     listen at a point or replace a routine. Neither draws, and neither holds a
     state that does. The same holds for those of the tests, besides the ones
@@ -3885,14 +4154,48 @@ or a draw.
 - **The sum of a function over a range has a shape,** as the sum of a
   generator over it had. So have `prod`, `maximum` and `minimum`, over
   `a:b`, `eachindex(x)` and `axes(X, d)`. `map` over a range has none.
-- **Breaking: a call whose function is computed in the call, and which reads
-  a quantity there, stops the build where a step follows it,** as in
-  `(y -> y * n)(2.0) + tick!()` or `steps[n](2.0) + tick!()`. The build knows
-  no shape for such a call, and names it. No text of the package has the
-  form. What to change: write the function's text in its place, as
-  `x = 2.0 * n + tick!()`, or call a function of the module that takes `n` as
-  an argument, as `x = scaled_by(2.0, n) + tick!()` with
-  `scaled_by(y, n) = y * n`.
+- **Breaking: a call whose function is read out of a value of the method is
+  refused where the method is built,** as in `y = model.scale(x)` for an input
+  `model`, `y = steps[n](x)` and `y = (u -> u * n)(x)` for a quantity `n`,
+  alone or inside a larger right side. The value can also be an argument or a
+  name of the update, or come from `bindings` or `constants`. So is a call
+  whose function is computed with a function of `bindings`, as `maker` in
+  `y = maker(2.0)(x)` and `pick` in `y = steps[pick(2)](x)`.
+  - **What 0.1.96 did,** by its source and not by a run: it left the function
+    of a call as it is written, and so read `model`, `n` and `maker` from the
+    module. Where the module has them, `y = 2 .* model.scale(x)`,
+    `y = (u -> u * n)(x)` and `y = maker(2.0)(x)` used the module's without a
+    word, in the place of the method's own. Elsewhere the call stopped with
+    an `UndefVarError`.
+    `y = model.scale(x)` alone stopped in both cases, for a function.
+  - **What to change:** give the function itself, as in
+    `bindings=(; scale=...)` or `bindings=(; twice=maker(2.0))`, and call
+    `scale(x)` or `twice(x)`. For a function that is
+    computed in the call, write its text in its place, as `x = 2.0 * n`, or
+    call a function of the module that takes `n` as an argument, as
+    `x = scaled_by(2.0, n)` with `scaled_by(y, n) = y * n`.
+  - No text of the package has the form. A function that a value of the
+    module holds is called as before.
+- **Breaking: a function of `bindings` is called in two places where an update
+  called the module's function of that name.** One is the index of an entry,
+  a row or a slice that the update writes, where the call is a part of the
+  index, as `pick` in `x[pick(k) + 1] = 5.0`. The other is a bank: the value
+  that an entry takes, where the call is a part of it, as `scale` in
+  `rows[i] = v .+ scale(v)`, and the index of an entry, as in
+  `y = rows[pick(k) + 1]`.
+  - By the source of 0.1.96 and not by a run, such an update used the
+    module's function without a word, and wrote or read another entry or
+    another value. Where the module has no function of that name, it stopped
+    with an `UndefVarError`. `x[pick(k)] = 5.0` was right.
+  - What to change: nothing, unless the module's function is meant. Then give
+    the one in `bindings` another name.
+  - Three forms are refused in these places, as in any other expression: a
+    call under a condition, as in `rows[i] = c ? scale(v) : v`, where the
+    build does not make two branches of the line; a dotted call, as in
+    `rows[i] = scale.(v)`; and a function that a reduction takes, as in
+    `rows[i] = sum(scale, v)`.
+  - No text of the package calls a function in such an index, or inside the
+    value of a bank's entry.
 - **Breaking: a quantity of another state that the module of the text also
   defines is refused where the build would read it after a step that changes
   it.** It is so where a method is built from several states, and a text
@@ -4042,15 +4345,15 @@ tests, its examples and its pages had before it.
   anew. A replica batch holds `python/rkm_replica.py` as well, and it changes
   too.
 
-### ReactiveKernels 0.2.349
+### ReactiveKernels 0.2.370
 
-- **Breaking: the package needs ReactiveKernels 0.2.349 or later.** It needed
-  0.2.267. The pin is commit `3c80b3ac`, and the recipe in the README names
-  it. A package that depends on this one and has a `[compat]` bound of its
-  own for ReactiveKernels raises that bound if it excludes 0.2.349. A kernel
+- **Breaking: the package needs ReactiveKernels 0.2.366 or later.** It needed
+  0.2.267. The pin is 0.2.370, commit `fc55b2eb`, and the recipe in the README
+  names it. A package that depends on this one and has a `[compat]` bound of
+  its own for ReactiveKernels raises that bound if it excludes 0.2.366. A kernel
   of your own meets what ReactiveKernels changed between the two; its
   changelog marks each such change **Breaking** and says what to write.
-  Four of them can reach a text written for this package:
+  Six of them can reach a text written for this package:
   - **A call of a function whose name ends in `!` counts as a write into its
     first argument** (ReactiveKernels 0.2.305), and a write into an input, or
     into an array that another statement made, is refused where the text is
@@ -4058,7 +4361,17 @@ tests, its examples and its pages had before it.
     and no update, but `return doubled!(scale)` with an input `scale` is
     refused now. Write the argument as a value that the statement makes
     itself, `return doubled!(1 * scale)`, or give the function a name
-    without `!`.
+    without `!`. Since 0.2.363 the write is also seen where the argument picks
+    one of your arrays, as in `sort!(ifelse(flag, x, w))` or
+    `append!(rows[k], z)`; copy the array in that line,
+    `append!(copy(rows[k]), z)`.
+  - **A function that a kernel calls gives no result back through an input of
+    the kernel** (0.2.366). A function that writes into its argument works on
+    a copy now, and the caller's array stays as it was. Return the new array,
+    or fill one of your own with ReactiveKernels' `prepare_into`.
+  - **A call that a kernel cannot take is refused where the text is defined,
+    wherever the call stands** (0.2.338): see "The build of a method" for the
+    smallest text that ran.
   - **In a function that a kernel defines, `g(p = 2a; q = 5.0) = ...` has an
     optional argument `p`,** as in Julia (0.2.330). A call `g(p = b)` that
     meant the keyword is now written `g(b)`.
@@ -4067,8 +4380,8 @@ tests, its examples and its pages had before it.
     message; `replace = (:y,)` takes the second kernel's `y`.
   - **A JAX module is refused for a function or a kernel that stores into
     an array and then reads that array under another name** (0.2.281,
-    0.2.316), where the store cannot be followed to that name. Store into
-    a `copy`, or read the name that was written.
+    0.2.316, 0.2.357), where the store cannot be followed to that name. Store
+    into a `copy`, or read the name that was written.
 - **Breaking: the environment has one more package, ReactiveKernelsCpp.**
   ReactiveKernels 0.2.346 moved its C++ back end into that package, which
   lives in the same repository. This package depends on it and loads it, so
@@ -4094,11 +4407,13 @@ tests, its examples and its pages had before it.
   first call threw `UndefVarError`. What a kernel computes does not change.
 - **A value can change in its last digits, and a wrong value can become a
   right one.** ReactiveKernels' repairs of wrong results stand under
-  **Fixed** in its changelog. A sum can be added in another order, so it
-  can end in other last digits: in a C++ text since ReactiveKernels 0.2.303
-  (`sum` of 16 or more numbers, and matrix products), and in compiled Julia
-  since 0.2.343 (neighbouring elementwise steps and the sums over them run
-  as one loop).
+  **Fixed** in its changelog. Emit a JAX module again that an earlier version
+  wrote: 0.2.350, 0.2.351, 0.2.357, 0.2.359, 0.2.364, 0.2.368 and 0.2.370 each
+  repair a value that such a module gave wrong without a message. A sum can
+  be added in another order, so it can end in other last digits: in a C++
+  text since ReactiveKernels 0.2.303 (`sum` of 16 or more numbers, and matrix
+  products), and in compiled Julia since 0.2.343 (neighbouring elementwise
+  steps and the sums over them run as one loop).
 - A call of a Julia function with a keyword before the `;` and one after it,
   as in `f(k=randn(rng), randn(rng); scale=2)`, builds. 0.1.96 stopped there
   with Julia's "invalid syntax", because ReactiveKernels 0.2.267 wrote that
@@ -4110,12 +4425,20 @@ tests, its examples and its pages had before it.
   the docstring of `check_only_saves_work` and in the README: which targets
   run the guarded statements always, the exception around a call of the
   model, and the fixed form. Nothing changes in what a method does.
+- **The package pins MutatingFunctions at `b70db297` (0.1.14), its published
+  head.** It pinned `ec7c2c24` (0.1.13). Its `apply!!` with `copy` fills the
+  cache for a matrix too, where it made a new array. The lowest version stays
+  0.1.10.
 - **The package pins Treebars at `1c5de062` (0.1.21), its published head.**
   It pinned `36a24268` (0.1.14), while its tests on our own hosts ran with a
   later commit. The tests' environment now names the pinned commit, so every
   host builds with what the recipe installs.
 - The tests run against BayesianRegressionModels 0.3.167 (`c18289e7`) and
-  ReactiveKernelsPPL 0.2.153 (`d5119c56`).
+  ReactiveKernelsPPL 0.2.153 (`d5119c56`). The tests' environment names four
+  more packages at their published heads, where the hosted tests ran with older
+  commits than our own hosts: MutatingFunctions 0.1.14, WarmupHMC 0.3.63
+  (`dc8dc569`), PowerScaling 0.1.4 (`a026bac6`) and
+  ReparametrizableDistributions 0.4.0 (`6653e7b2`).
 - `zero.(x)` stands for `zero(x)` beside a dotted operation at four places of
   the warm-up's sums and of L-BFGS. The values are the same. ReactiveKernels
   0.2.289 gives `zero(x)` of an array a step of its own there, which the
@@ -4355,6 +4678,74 @@ tests, its examples and its pages had before it.
     failed for another reason, which Python's words say.
   - Where Julia found no such directory, the refusal says so and advises to
     put it on PYTHONPATH.
+
+### The scale of an HSGP cell is BayesianRegressionModels' function
+
+- **Fixed: `brm_centering_kernels` centred two kinds of HSGP term on a scale
+  that was not the model's, without a message.** The draws were of the right
+  posterior, because the map and its Jacobian used the same scale; the
+  warm-up adapted the centring of these cells on a wrong one.
+  - A term over space and a period,
+    `hsgp(east, north, month; periodic=:month)`: the frame read the spatial
+    length scale as the period's and left out the spatial spectrum.
+  - A grouped term whose level predictor has a covariate,
+    `log(sd(hsgp(x))) ~ 1 + z + (1 | g)` with `hsgp_levels=true`: the frame
+    left out the covariate's slope.
+
+  The rows of BayesianRegressionModels up to 0.3.165 did not say either, and
+  this package had formulas of its own for the squared-exponential and the
+  periodic spectrum only. From BayesianRegressionModels 0.3.166 the rows name
+  both (`spectrum = :space_periodic`, `kind = :log_linear_predictor`), and the
+  scale of every HSGP cell is that package's function of the cell's scale
+  record, `adaptive_centering_log_scale`, which a frame calls. This package
+  has no formulas for the spectra any more.
+- **New: a Matérn HSGP term is centred** (`cov=:matern32` and the other
+  orders). Up to 0.1.96 `brm_centering_kernels` refused such a model with
+  `unsupported HSGP spectrum matern`. A spectrum or a hyperparameter kind that
+  BayesianRegressionModels adds later is covered once its function has it; a
+  record the function has no formula for is refused there, with an
+  `ArgumentError` that names it.
+- **Breaking: the optional integration requires BayesianRegressionModels
+  0.3.166 or later.** Versions 0.3.151 to 0.3.165 are no longer accepted:
+  0.3.166 is the first with `adaptive_centering_scale_table` and
+  `adaptive_centering_log_scale`. The test and held-out panel projects name a
+  commit of 0.3.167.
+- **Breaking: `centering_kernels(rows)` on rows with an HSGP cell needs
+  BayesianRegressionModels loaded.** Up to 0.1.96 rows written by hand built a
+  frame with the package alone. Without BayesianRegressionModels the call now
+  raises an `ArgumentError`: "an HSGP centering cell takes its scale from
+  BayesianRegressionModels' `adaptive_centering_log_scale`: load that package
+  (`using BayesianRegressionModels`)". `brm_centering_kernels` is a method of
+  the extension and has the package loaded. Rows without an HSGP cell build as
+  before.
+- **Breaking, for rows written by hand only: a `:car` or `:cdar` cell whose
+  hyperparameter has `kind=:log_predictor` is refused** (`unsupported
+  centering hyperparameter kind log_predictor`). Up to 0.1.96 such a row
+  built, because the field cells read their hyperparameters as the HSGP cells
+  did. BayesianRegressionModels gives these cells bounded records only.
+- To emit a frame with HSGP cells (`jax_kernels`, `cpp_source`),
+  ReactiveKernels reads the source of that function from
+  BayesianRegressionModels' ReactiveKernels extension, which loads once
+  ReactiveKernelsPPL is loaded too. A session that built an `RKBRMI` model
+  has both.
+- The numbers of a frame that built before can differ in their last bits:
+  the scale is summed in BayesianRegressionModels' order. That package
+  computes it with double-precision constants, and a frame with
+  `float_type=Float32` converts the result, so a single-precision frame
+  decides whether a cell is on its floor (a spectral log scale at or below
+  -110) on the single-precision number, natively as in an emitted program.
+- The package calls no function of SpecialFunctions any more (it called
+  `besselix` for the periodic spectrum). Its entries in `[deps]`, `[sources]`
+  and `[compat]` stay in this version. The package's own code needs none of
+  them any more, and ReactiveKernels has SpecialFunctions as a weak dependency
+  only; taking a dependency out is a change of its own.
+- Tests: `test/brm_centering.jl` holds the map, its inverse, the Jacobian and
+  the geometry of a Matérn term, of a term over space and a period and of a
+  grouped term with a covariate slope to BayesianRegressionModels' own map,
+  in double precision to 1e-12 and in single precision to 1e-4.
+  `test/centering_floor.jl` loads BayesianRegressionModels for its frames and
+  runs in the group `brm`; `test/centering.jl` holds the refusal without the
+  package; `test/logexp/runtests.jl` has no HSGP cell any more.
 
 ## 0.1.96
 

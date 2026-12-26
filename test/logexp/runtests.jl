@@ -14,8 +14,10 @@ serializable(x::AbstractMatrix) = collect.(eachrow(x))
 serializable(x) = x
 close(x, y, T) = isapprox(x, y; rtol=32eps(T), atol=8eps(T), nans=true)
 
-# Three independent cells exercise unit and stick-breaking scales, the CAR
-# complement and the HSGP smooth floor without importing a model package.
+# Two independent cells exercise unit and stick-breaking scales and the CAR
+# complement without importing a model package. An HSGP cell is not among them:
+# its scale and smooth floor are BayesianRegressionModels' function, which that
+# package tests and `test/centering_floor.jl` runs through a frame.
 function synthetic_plan()
     location = (; coefficient=8, terms=[], containers=Int[], walks=[])
     scale = (; constant=0.0, linear=[], bounded=[],
@@ -23,16 +25,13 @@ function synthetic_plan()
         simplex=[(; coordinates=[5, 6], entry=2, weight=0.3, transform=:stick_breaking)])
     known(x) = (; coordinate=0, lower=x, upper=x)
     blocks = [(; target=1.0, log_scales=[scale], correlation=(; free=Int[], cpc=Float64[]), mixing=Int[]),
-        (; target=1.0), (; target=1.0, kind=:basis)]
+        (; target=1.0)]
     cells = [(; cell=1, block=1, effect=1, family=:ranef, term=1, level_index=1,
                  conditioning=Int[], location),
         (; cell=2, block=2, effect=2, family=:car,
             scale=(; sigma=known(1.0), rho=(; coordinate=4, lower=0.0, upper=1.0),
                 share=true, log_scale_shift=0.0),
-            location=(; phi=0, log_inv_scale=0.0, intercept=0)),
-        (; cell=3, block=3, effect=3, family=:hsgp,
-            scale=(; spectrum=:exp_quad, sigma=(; kind=:log_predictor, intercept=7, z=0, sd=known(0.0)),
-                length_scales=[known(1.0)], omega2=[1.0]))]
+            location=(; phi=0, log_inv_scale=0.0, intercept=0))]
     (; blocks, cells)
 end
 
@@ -85,22 +84,21 @@ function check_centering(T, directory)
     write(joinpath(directory, "centering_$(T).py"),
         jax_kernels((; kernels.map, kernels.from_model, kernels.geometry, kernels.log_jacobian)))
     rows = Any[]
-    for unit in (-20, 0, 20), sigma in (-100, -150, -200)
-        q = T[0.3, -0.2, 0.1, unit, -0.4, 0.7, sigma, 0.2]
-        control = T[0.3, 0.5, 0.8]
+    for unit in (-20, 0, 20)
+        q = T[0.3, -0.2, 0.1, unit, -0.4, 0.7, 0.4, 0.2]
+        control = T[0.3, 0.5]
         model, jac = invoke_kernel(kernels.map, q, control)
         @test eltype(model) == T && jac isa T
         @test invoke_kernel(kernels.from_model, model, control) ≈ q rtol=32eps(T)
         locations, scales = invoke_kernel(kernels.geometry, model)
         @test eltype(locations) == eltype(scales) == T
-        @test locations ≈ T[0.2, 0, 0]
-        # Independent high-precision equations for the three synthetic scales.
-        u, z1, z2, s = BigFloat.(q[[4, 5, 6, 7]])
+        @test locations ≈ T[0.2, 0]
+        # Independent high-precision equations for the two synthetic scales.
+        u, z1, z2 = BigFloat.(q[[4, 5, 6]])
         logistic(x) = inv(1 + exp(-x))
         stick = (1 - logistic(z1 + log(BigFloat(2)))) * logistic(z2)
-        raw = s + log(sqrt(2big(pi))) / 2 - BigFloat(1)/4
         expected = T[log(logistic(u))/2 + log(1-logistic(u))/4 + 0.3big(1)*log(stick),
-                     log(1-logistic(u))/2, raw > -110 ? raw : -150 + log1p(exp(raw+150))]
+                     log(1-logistic(u))/2]
         @test close(scales, expected, T)
         @test close(jac, sum((1 .- control) .* expected), T)
         gradient = zeros(T, length(q))
@@ -109,7 +107,7 @@ function check_centering(T, directory)
         @test all(isfinite, gradient)
         # Check the active coordinates against central differences of the
         # actual prepared map, with a precision-appropriate perturbation.
-        for i in (4, 5, 6, 7)
+        for i in (4, 5, 6)
             h = cbrt(eps(T)) * max(one(T), abs(q[i]))
             plus, minus = copy(q), copy(q)
             plus[i] += h; minus[i] -= h

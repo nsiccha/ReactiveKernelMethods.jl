@@ -1,5 +1,7 @@
-# Scales of BRM's HSGP (Hilbert-space Gaussian process) and field cells, from
-# the hyperparameter arrays `_centering_spectral_arrays` prepares.
+# Scales of BRM's field cells (`car`, `cdar`), from the hyperparameter arrays
+# `_centering_field_arrays` prepares. The scale of an HSGP (Hilbert-space
+# Gaussian process) cell is not here: BayesianRegressionModels computes it
+# (`_centering_hsgp_scales` in centering_metadata.jl).
 @traceable function _centering_constrain(x, coordinate, lower, upper)
     if coordinate == 0
         lower
@@ -22,43 +24,8 @@ end
     end
 end
 
-@traceable function _centering_hyper_log(x, m, p, j)
-    value = zero(eltype(x))
-    if m.hpred[p, j] == 0
-        value = log(_centering_constrain(x, m.hi[p, j], m.hlo[p, j], m.hhi[p, j]))
-    else
-        if m.hintercept[p, j] > 0
-            value += x[m.hintercept[p, j]]
-        end
-        if m.hz[p, j] > 0
-            sd = _centering_constrain(x, m.hsdi[p, j], m.hsdlo[p, j], m.hsdhi[p, j])
-            value += sd * x[m.hz[p, j]]
-        end
-    end
-    value
-end
-
-@traceable function _centering_spectral_logscale(x, m, p)
-    value = _centering_hyper_log(x, m, p, 1)
-    if m.spectrum[p] == 1
-        for a in axes(m.omega2, 2)
-            if a <= m.n_axes[p]
-                j = m.n_rho[p] == 1 ? 2 : a + 1
-                rho = exp(_centering_hyper_log(x, m, p, j))
-                if m.hpred[p, j] != 0
-                    rho = max(rho, m.rho_floor[p])
-                end
-                value += log(rho * sqrt(convert(eltype(x), 2pi))) / 2 -
-                         rho^2 * m.omega2[p, a] / 4
-            end
-        end
-    else
-        rho = exp(_centering_hyper_log(x, m, p, 2))
-        value += (log(convert(eltype(x), 2)) + log(besselix(m.harmonic[p], 1 / rho^2))) / 2
-    end
-    # BRM's smooth floor: the scale stays a normal number at every control.
-    value > -110 ? value : -150 + LogExpFunctions.log1pexp(value + 150)
-end
+@traceable _centering_hyper_log(x, m, p, j) =
+    log(_centering_constrain(x, m.hi[p, j], m.hlo[p, j], m.hhi[p, j]))
 
 @traceable function _centering_field_logscale(x, m, p)
     value = _centering_hyper_log(x, m, p, 1)

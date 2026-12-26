@@ -288,9 +288,12 @@ transition, `chain_key` and `first_transition`, in place of `variates`. A
 chain counts its transitions from 1, and the returned state has
 `first_transition` moved on by `n_transitions`, so a run split into calls
 makes the same transitions as one call. A warm-up that drew from the same
-integer has used the numbers of its own transitions: go on from its
-`transitions + 1`. Every other mode of
-[`nuts_randomness`](@ref) reads the key of one transition and is refused.
+integer has used the numbers of its own transitions, and with a
+`stepsize_adaptation_limit` of 0 or 1 one more for each search after a
+restart: go on from its `transitions + restarts + 1`. At a higher limit that
+leaves a number unused for each restart, which costs nothing. Every other
+mode of [`nuts_randomness`](@ref) reads the key of one transition and is
+refused.
 
 `keep_velocities=true` is for `metric=:lowrank` under `:dynamichmc` and
 `:stan`. A run of the tree that waits to be joined then keeps the velocities

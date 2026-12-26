@@ -230,6 +230,27 @@ function check_hsgp_and_field_cells()
     end)
     @test all(c -> c.scale.spectrum === :periodic, periodic.rows.cells)
     check_float32(periodic)
+    # Every HSGP scale is BayesianRegressionModels' `adaptive_centering_log_scale`,
+    # so a spectrum that package adds is mapped here without a formula of this
+    # package's own: a Matérn spectrum, and space by period, which has one length
+    # scale for its two spatial axes and one for its period.
+    matern = check_brm_centering("hsgp_matern", @brm data begin
+        mu ~ 1 + hsgp(x, x2; k=(2, 2), cov=:matern32)
+        y .~ Normal.(mu, 0.2)
+    end)
+    @test all(c -> c.scale.spectrum === :matern, matern.rows.cells)
+    check_float32(matern)
+    places = merge(data, (; east=[-0.8, 0.1, 0.9], north=[0.2, -0.6, 0.7],
+        place=mod1.(eachindex(data.y), 3)))
+    space_periodic = check_brm_centering("hsgp_space_periodic", @brm places begin
+        mu ~ 1 + hsgp(east, north, t; periodic=:t, period=24.0, k=(2, 2, 2),
+                      domain=((-2.0, 2.0), (-2.0, 2.0)), at=place)
+        y .~ Normal.(mu, 0.2)
+    end)
+    @test length(space_periodic.rows.cells) == 16
+    @test all(c -> c.scale.spectrum === :space_periodic && length(c.scale.omega2) == 2 &&
+        length(c.scale.length_scales) == 2, space_periodic.rows.cells)
+    check_float32(space_periodic)
     check_brm_centering("hsgp_known_bounded", @brm data begin
         mu ~ 1 + hsgp(x; k=4)
         length_scale(mu, hsgp(x)) = 0.8
@@ -265,6 +286,21 @@ function check_hsgp_and_field_cells()
         length_scale(mu, hsgp(x)) = 0.8
         y .~ Normal.(mu, 0.3)
     end); hsgp_levels=true)
+    # A covariate of a level predictor, constant within a level: each level's
+    # log SD and log length scale have a slope at the level's own value.
+    dosed = merge(data, (; dose=[(-0.5, 0.4, 1.5)[level] for level in data.g]))
+    slopes = check_brm_centering("hsgp_levels_slope", @brm(dosed, begin
+        mu ~ 1 + hsgp(x; k=2, by=g)
+        log(sd(hsgp(x))) ~ 1 + dose + (1 | g)
+        log(length_scale(hsgp(x))) ~ 1 + dose
+        y .~ Normal.(mu, 0.3)
+    end); hsgp_levels=true)
+    sloped = [c for c in slopes.rows.cells if c.family === :hsgp]
+    @test length(sloped) == 6
+    @test all(c -> c.scale.sigma.kind === :log_linear_predictor &&
+        only(c.scale.length_scales).kind === :log_linear_predictor, sloped)
+    @test sort(unique(only(c.scale.sigma.slopes).value for c in sloped)) == [-0.5, 0.4, 1.5]
+    check_float32(slopes; hsgp_levels=true)
     # A per-innovation oracle alongside the level-frame tests.
     walk = check_brm_centering("cdar", @brm(data, begin
         mu ~ 1 + (1 | g) + cdar(step; by=g, cor=C)

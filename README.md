@@ -17,9 +17,9 @@ using Pkg
 Pkg.activate("rkm-env")
 Pkg.add([
     PackageSpec(url="https://github.com/nsiccha/LogExpFunctions.jl.git", rev="e6105c2f6238776e6e78883deea2820479eb267b"),
-    PackageSpec(url="https://github.com/nsiccha/MutatingFunctions.jl.git", rev="ec7c2c24103eaf4f298c5925c204c8e6a492bf6d"),
-    PackageSpec(url="https://github.com/nsiccha/ReactiveKernels.jl.git", rev="3c80b3acfb091d9d39b3c48f96da074035c55c72"),
-    PackageSpec(url="https://github.com/nsiccha/ReactiveKernels.jl.git", rev="3c80b3acfb091d9d39b3c48f96da074035c55c72", subdir="packages/ReactiveKernelsCpp"),
+    PackageSpec(url="https://github.com/nsiccha/MutatingFunctions.jl.git", rev="b70db297bdd908680c412c0ae1158d95ae9a4c61"),
+    PackageSpec(url="https://github.com/nsiccha/ReactiveKernels.jl.git", rev="fc55b2eba88c42ac80a66331c975b1296e5cedba"),
+    PackageSpec(url="https://github.com/nsiccha/ReactiveKernels.jl.git", rev="fc55b2eba88c42ac80a66331c975b1296e5cedba", subdir="packages/ReactiveKernelsCpp"),
     PackageSpec(url="https://github.com/nsiccha/SpecialFunctions.jl.git", rev="dogfood"),
     PackageSpec(url="https://github.com/nsiccha/Treebars.jl.git", rev="1c5de062c7fbbe54ac507232f84341b674a79bc9"),
     PackageSpec(url="https://github.com/nsiccha/OutputSignatures.jl.git", rev="3c8788e3aaed0a7b2ad2c73181e5af6bbb4e0b3b"),
@@ -79,7 +79,7 @@ package paths and keeps it active for later imports in that interpreter.
 
 ## Author a sampler
 
-RKM needs ReactiveKernels 0.2.349 or a later 0.2 release.
+RKM needs ReactiveKernels 0.2.366 or a later 0.2 release.
 In a pure `@kernel`, define names before use and give each new value its
 own name. When `energy = potential(q)` already defines `energy`, write
 `@recipe (energy, force) = joint(q)` to offer a second way to compute it.
@@ -381,7 +381,7 @@ the inputs and retry with the same RNG. A target or proposal that fails
 after the draw can still advance the RNG.
 
 Prepared ReactiveKernels calls use MutatingFunctions 0.1.10 or later for dense-array
-addition and subtraction, with ReactiveKernels 0.2.349 or later. Each workspace owns its
+addition and subtraction, with ReactiveKernels 0.2.366 or later. Each workspace owns its
 kernel caches and retains borrowed results in fixed-shape state buffers.
 Caller inputs remain unchanged, and low-level `transition!` fills the
 disjoint output destinations supplied by the caller.
@@ -1203,7 +1203,8 @@ was evaluated at every retained row as well, up to 1,000 times per change with
 the default `recording_target`.
 
 An HSGP cell reads its spectral log scale as it is above -110 and floored
-smoothly at -150 below. A cell on that floor (spectral log scale at or below
+smoothly at -150 below; the scale and its floor are BRM's function
+`adaptive_centering_log_scale`. A cell on that floor (spectral log scale at or below
 -110) is scored with scale 1 and location 0 for every candidate: each
 candidate sees the cell's innovation, the gradient with respect to it and no
 change in log-Jacobian. This is BRM's rule for such a cell. Near -150 the
@@ -1269,12 +1270,21 @@ the simplex transform each R2D2 row names. From 0.1.4 (BRM 0.2.332 or newer)
 they also include every other cell family an RKBRMI's rows describe:
 
 - HSGP (Hilbert-space Gaussian process) basis weights, each centred on zero at
-  its squared-exponential or periodic spectral scale, with sampled, known or
-  bounded hyperparameters. BRM adapts these by default, so
-  `brm_centering_kernels(rk)` covers them without a switch.
+  its spectral scale, with sampled, known or bounded hyperparameters. BRM
+  adapts these by default, so `brm_centering_kernels(rk)` covers them without
+  a switch.
 - Grouped HSGP level cells (`hsgp_levels = true`): one correlated block per
   basis function across the levels, each level centred on its conditional mean
   given the earlier levels, with bounded or predicted hyperparameters.
+- From 0.1.97 (BRM 0.3.166 or newer) the scale of an HSGP cell is BRM's own
+  function of the cell's scale record, `adaptive_centering_log_scale`, and
+  this package has no formulas for the spectra. A frame therefore covers every
+  spectrum and hyperparameter kind that function has. In BRM 0.3.166 these
+  are the squared-exponential, Matérn and periodic spectra and space by
+  period (`hsgp(east, north, month; periodic=:month)`), and a level's
+  predicted SD or length scale with covariates
+  (`log(sd(hsgp(x))) ~ 1 + z + (1 | g)`). BRM refuses a record it has no
+  formula for with an `ArgumentError` that names it.
 - Areal `car` fields (conditional autoregressive, `:icar` and `:bym2`) and
   `cdar` walks (per-group stationary AR(1) deviations), under `fields = true`.
   The level frame also covers population cells with a sampled prior scale.
@@ -1288,8 +1298,17 @@ random-effect cells.
 
 The kernels follow the model coverage of BRM’s native wrapper.
 
-The optional integration requires BRM 0.3.151 or later in the 0.3 series.
-BRM 0.3.151 requires ReactiveKernels 0.2.235 or later in the 0.2 series.
+The optional integration requires BRM 0.3.166 or later in the 0.3 series,
+the first version with `adaptive_centering_log_scale`.
+BRM 0.3.166 requires ReactiveKernels 0.2.235 or later in the 0.2 series.
+
+Rows with an HSGP cell need BRM loaded, also where `centering_kernels(rows)`
+takes rows written by hand: without it the call raises an `ArgumentError` that
+names the package. To emit such a frame, ReactiveKernels reads the source of
+BRM's function from BRM's ReactiveKernels extension, which loads once
+ReactiveKernelsPPL is loaded too. A session that built an `RKBRMI` model has
+both. BRM computes the scale with double-precision constants; a frame with
+`float_type=Float32` converts it to single precision.
 BRM reads model code outside formulas as plain Julia. Write one observation
 per row as `y .~ Normal.(mu, sigma)`.
 

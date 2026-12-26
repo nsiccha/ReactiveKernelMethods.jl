@@ -1,18 +1,19 @@
 # Normalize the public BRM rows on the host. Numerical transformations stay
 # in the RK kernels; no BRM implementation types or private functions enter.
+# The one function of BRM that the kernels call is public: the scale of an
+# HSGP cell, `adaptive_centering_log_scale` (`_centering_hsgp_scales` below).
 _centering_empty_scale() = (; constant=0.0, linear=[], unit=[], simplex=[], bounded=[])
 _centering_empty_location() = (; coefficient=0, terms=[], containers=Int[], walks=[])
-_centering_known(value) = (; coordinate=0, lower=value, upper=value)
 
 # Every family fills the same row; a field a family does not use keeps the
-# neutral value its kernel branch never reads.
+# neutral value its kernel branch never reads. `hsgp` is an HSGP cell's scale
+# record as BayesianRegressionModels gives it, and `nothing` for another family.
 function _centering_base(c, b)
     (; effect=c.effect, target=hasproperty(c, :target) ? c.target : b.target,
        log_scale=_centering_empty_scale(), location=_centering_empty_location(),
        conditioning=Int[], correlation=(; free=Int[], cpc=Float64[]), mixing=0,
-       spectrum=0, hyperparameters=[], omega2=Float64[], harmonic=0.0,
-       rho_floor=0.0, field=0, share=false, phi=0, log_inv_scale=0.0,
-       cdiag=1.0, step=1, log_scale_shift=0.0)
+       hsgp=nothing, hyperparameters=[], field=0, share=false, phi=0,
+       log_inv_scale=0.0, cdiag=1.0, step=1, log_scale_shift=0.0)
 end
 
 _centering_row(c, b) = _centering_row(c, b, Val(c.family))
@@ -32,17 +33,11 @@ end
 # one term, the walk's SD as its log scale, target 0 and an empty location.
 _centering_row(c, b, ::Val{:rw}) = _centering_row(c, b, Val(:ranef))
 
-_centering_spectrum(::Val{:exp_quad}) = 1
-_centering_spectrum(::Val{:periodic}) = 2
-_centering_spectrum(::Val{S}) where S = throw(ArgumentError("unsupported HSGP spectrum $S"))
-
-function _centering_row(c, b, ::Val{:hsgp})
-    sc = c.scale
-    row = merge(_centering_base(c, b), (; spectrum=_centering_spectrum(Val(sc.spectrum)),
-        hyperparameters=Any[sc.sigma, sc.length_scales...], omega2=sc.omega2,
-        harmonic=get(sc, :harmonic, 0.0), rho_floor=get(sc, :rho_floor, 0.0)))
-    _centering_hsgp_row(c, b, row, Val(b.kind))
-end
+# An HSGP cell's scale record is kept whole: BayesianRegressionModels' own
+# function turns it into the cell's log scale (`_centering_hsgp_scales`), and
+# that package refuses a spectrum or a hyperparameter kind it has no formula for.
+_centering_row(c, b, ::Val{:hsgp}) =
+    _centering_hsgp_row(c, b, merge(_centering_base(c, b), (; hsgp=c.scale)), Val(b.kind))
 
 _centering_hsgp_row(c, b, row, ::Val{:basis}) = row
 function _centering_hsgp_row(c, b, row, ::Val{:levels})
@@ -69,41 +64,52 @@ end
 _centering_row(c, b, ::Val{F}) where F =
     throw(ArgumentError("unsupported centering cell family $F (block $(c.block))"))
 
-function _centering_hyperparameter(h)
-    _centering_hyperparameter(h, Val(get(h, :kind, :bounded)))
+# The scale of an HSGP cell is BayesianRegressionModels' function of the cell's
+# scale record, `adaptive_centering_log_scale`, so that this package holds no
+# second copy of the spectra. The package extension for BayesianRegressionModels
+# holds the one method: from the records of a frame's HSGP cells, in cell order,
+# to `(; table, add)`, where `table` is that package's table of the records
+# (`adaptive_centering_scale_table`) and `add(value, x, m, p)` adds cell `p`'s
+# floored log scale. The metadata `m` holds the table's arrays under their own
+# names beside `m.hsgp`, a cell's record in the table or 0.
+function _centering_hsgp_scales end
+
+# The table's arrays and the cells' own are fields of one record, which the
+# kernels and every emitted program read as before.
+function _centering_hsgp_metadata(data, rows, ::Type{T}) where T
+    cells = findall(r -> !isnothing(r.hsgp), rows)
+    records = Any[rows[p].hsgp for p in cells]
+    applicable(_centering_hsgp_scales, records, T) || throw(ArgumentError(
+        "an HSGP centering cell takes its scale from BayesianRegressionModels' " *
+        "`adaptive_centering_log_scale`: load that package (`using BayesianRegressionModels`)"))
+    scales = _centering_hsgp_scales(records, T)
+    shared = intersect(keys(scales.table), (keys(data)..., :hsgp))
+    isempty(shared) || throw(ArgumentError(
+        "BayesianRegressionModels' scale table and the centering cells both have a field " *
+        join(shared, ", ")))
+    record = zeros(Int, length(rows))
+    record[cells] .= eachindex(cells)
+    (; data=merge(data, (; hsgp=record), scales.table), add=scales.add)
 end
-_centering_hyperparameter(h, ::Val{:bounded}) =
-    (; coordinate=h.coordinate, lower=h.lower, upper=h.upper, predicted=false,
-       intercept=0, z=0, sd=_centering_known(0.0))
-_centering_hyperparameter(h, ::Val{:log_predictor}) =
-    (; coordinate=0, lower=1.0, upper=1.0, predicted=true,
-       intercept=h.intercept, z=h.sd.coordinate == 0 ? 0 : h.z, sd=h.sd)
+
+# A field cell's hyperparameter: a constrained coordinate, or a known value.
+_centering_hyperparameter(h) = _centering_hyperparameter(h, Val(get(h, :kind, :bounded)))
+_centering_hyperparameter(h, ::Val{:bounded}) = (; coordinate=h.coordinate, lower=h.lower, upper=h.upper)
 _centering_hyperparameter(h, ::Val{K}) where K =
     throw(ArgumentError("unsupported centering hyperparameter kind $K"))
 
 # Padding is a known value of one, so a branch a cell does not take still
 # evaluates to finite numbers with zero derivative in an emitted program.
-function _centering_spectral_arrays(rows, ::Type{T}) where T
+function _centering_field_arrays(rows, ::Type{T}) where T
     n = length(rows)
     width = max(2, maximum(length(r.hyperparameters) for r in rows))
-    hi, hpred, hintercept, hz, hsdi = (zeros(Int, n, width) for _ in 1:5)
+    hi = zeros(Int, n, width)
     hlo, hhi = ones(T, n, width), ones(T, n, width)
-    hsdlo, hsdhi = zeros(T, n, width), zeros(T, n, width)
-    omega2 = zeros(T, n, max(1, maximum(length(r.omega2) for r in rows)))
-    for (p, row) in enumerate(rows)
-        for (j, h) in enumerate(row.hyperparameters)
-            v = _centering_hyperparameter(h)
-            hi[p, j], hlo[p, j], hhi[p, j] = v.coordinate, v.lower, v.upper
-            hpred[p, j], hintercept[p, j], hz[p, j] = v.predicted, v.intercept, v.z
-            hsdi[p, j], hsdlo[p, j], hsdhi[p, j] = v.sd.coordinate, v.sd.lower, v.sd.upper
-        end
-        omega2[p, 1:length(row.omega2)] .= row.omega2
+    for (p, row) in enumerate(rows), (j, h) in enumerate(row.hyperparameters)
+        v = _centering_hyperparameter(h)
+        hi[p, j], hlo[p, j], hhi[p, j] = v.coordinate, v.lower, v.upper
     end
-    (; hi, hlo, hhi, hpred, hintercept, hz, hsdi, hsdlo, hsdhi, omega2,
-       spectrum=Int[r.spectrum for r in rows], harmonic=T[r.harmonic for r in rows],
-       n_axes=Int[length(r.omega2) for r in rows],
-       n_rho=Int[max(0, length(r.hyperparameters) - 1) for r in rows],
-       rho_floor=T[r.rho_floor for r in rows], field=Int[r.field for r in rows],
+    (; hi, hlo, hhi, field=Int[r.field for r in rows],
        share=Int[r.share for r in rows], phi=Int[r.phi for r in rows],
        log_inv_scale=T[r.log_inv_scale for r in rows],
        cdiag=T[r.cdiag for r in rows], step=Int[r.step for r in rows],

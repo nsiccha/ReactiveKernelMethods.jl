@@ -445,6 +445,66 @@ end
     @test_throws ArgumentError transition_method(:stream; observers=(numbered,), inputs=(; transition=5))
 end
 
+# An observer of a caller with an array of its own: a table with a column for each coordinate and rows of its
+# own. Its field has a number for each row, the table times the position at which the transition began.
+@kernel scores_start(table) = begin
+    observe_initial!(; z) = begin
+        scores = table * z.position
+    end
+end
+
+@testset "with a stream an observer's field has the size of the array that the caller gives" begin
+    # A builder asks the shapes at two examples, of 5 and of 18 coordinates, and the example of the table has 4
+    # rows. The chain here has 3 coordinates and its table 6 rows, so the field has a size that no example had.
+    # `axes` says that the table's columns follow the position. An observer draws nothing, so the chain is the
+    # one without it.
+    @test DIMENSION ∉ (RKM._NUTS_EXAMPLE.dimension, RKM._NUTS_SECOND.dimension)
+    randomness, options, rows = nuts_randomness(:stream), start(Float64, :diagonal), 6
+    more = (; observers=(scores_start,), inputs=(; table=zeros(4, 9)), axes=(; table=(:own, :dimension)))
+    table = [i - j / 4 for i in 1:rows, j in 1:DIMENSION]
+    @testset "a transition" begin
+        plain, watched = transition_method(:stream), transition_method(:stream; more...)
+        alone = reactive_nuts_state(plain; options..., chain_key=KEY)
+        state = reactive_nuts_state(watched; options..., chain_key=KEY, inputs=(; table))
+        began = copy(options.position)
+        for _ in 1:3
+            run!(alone, plain)
+            run!(state, watched)
+            # The field is that of the position at which this transition began.
+            @test size(read!(state, :scores)) == (rows,) && read!(state, :scores) ≈ table * began
+            @test isequal(results(state, nuts_outputs(plain)), results(alone, nuts_outputs(plain)))
+            began = copy(read!(state, :position))
+        end
+    end
+    @testset "a segment" begin
+        # Two transitions, where the examples have 3 and 20. The second began where the first ended.
+        n = 2
+        call = (; options..., adapting(Float64, false)..., n_transitions=n, chain_key=KEY)
+        plain, watched = segment_method(randomness), segment_method(randomness; more...)
+        outputs = (nuts_segment_outputs(watched)..., :scores)
+        program = resolve_method(watched; valid=nuts_segment_inputs(watched; outputs), outputs)
+        whole = scheduled(program, nuts_segment_prototypes(watched; call..., inputs=(; table)))
+        @test size(whole.scores) == (rows,) && whole.scores ≈ table * whole.positions[:, n - 1]
+        @test isequal(whole[nuts_segment_outputs(plain)], segment(plain, call))
+    end
+    @testset "one leapfrog step" begin
+        watched = nuts_advance_method(; value_and_gradient=TARGET, randomness, more...)
+        outputs = (nuts_advance_outputs(watched)..., :scores)
+        program = resolve_method(watched; valid=nuts_advance_inputs(watched; outputs), outputs)
+        prototypes = nuts_advance_prototypes(watched; options..., chain_key=KEY, inputs=(; table))
+        # The call that begins a transition gives the field.
+        first_step = scheduled(program, prototypes)
+        @test size(first_step.scores) == (rows,) && first_step.scores ≈ table * options.position
+        # One leaf does not end this tree: the count stays, and the next call goes on with the same transition.
+        @test first_step.transition === 1
+        # The caller carries the field with the tree, and the call of the next leaf leaves it as it is. That call
+        # is handed the array of the first one, so its field is held against the value of Julia and not against
+        # that array, which a call that wrote into it would have changed too.
+        carried = merge(prototypes, NamedTuple{filter(in(keys(prototypes)), outputs)}(first_step))
+        @test scheduled(program, carried).scores ≈ table * options.position
+    end
+end
+
 # ---- The step-size search -------------------------------------------------
 
 search_method(randomness; more...) = nuts_step_size_search_method(; value_and_gradient=TARGET, randomness, more...)
