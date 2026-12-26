@@ -680,6 +680,177 @@ finding(update; kw...) = compile_state_transition(draws_when_found, update, (; k
         @test out.drawn == drawn
     end
 end
+# The text itself draws from a stream that it has made, or a method without `!` from one of its own, which `hints` name by
+# the name that it has there. `stream_at` says that its result is a stream when the build asks once more. A function of
+# `bindings` says nothing before the run.
+@traceable pair_at(n) = (; rng=(; key=n + 4, counter=n), low=1.0)
+@traceable number_at(n) = 2 * n
+@kernel draws_from_made(x, xs, n, drawn) = begin
+    held = stream_at(n)
+    noise() = begin
+        mine = stream_at(n)
+        z = randn(mine)
+        return z + randn(mine)
+    end
+    shared() = begin
+        return randn(made)
+    end
+    fresh() = begin
+        return stream_at(n)
+    end
+    noise_of(r) = begin
+        return randn(r)
+    end
+    opaque_noise() = begin
+        mine = opaque_stream(n)
+        return randn(mine)
+    end
+    once!() = begin
+        made = stream_at(n)
+        x += randn(made)
+        drawn = made.counter
+    end
+    uniform!() = begin
+        made = stream_at(n)
+        x += rand(made)
+        drawn = made.counter
+    end
+    twice!() = begin
+        made = stream_at(n)
+        x += randn(made)
+        x += randn(made)
+        drawn = made.counter
+    end
+    vector!() = begin
+        made = stream_at(n)
+        xs .+= randn(made, length(xs))
+        x = xs[2]
+        drawn = made.counter
+    end
+    guarded!() = begin
+        made = stream_at(n)
+        if x > 0
+            x += randn(made)
+        end
+        if x > 100
+            x += randn(made)
+        end
+        drawn = made.counter
+    end
+    looped!() = begin
+        made = stream_at(n)
+        while made.counter < 3
+            x += randn(made)
+        end
+        drawn = made.counter
+    end
+    second!() = begin
+        made = stream_at(n)
+        other = made
+        x += randn(other)
+        drawn = made.counter
+    end
+    by_equation!() = begin
+        x += randn(held)
+        drawn = held.counter
+    end
+    by_method!() = begin
+        x += noise()
+        x += noise()
+    end
+    by_shared!() = begin
+        made = stream_at(n)
+        x += shared()
+        x += shared()
+        drawn = made.counter
+    end
+    by_result!() = begin
+        made = fresh()
+        x += randn(made)
+        drawn = made.counter
+    end
+    of_number!() = begin
+        made = number_at(n)
+        x += randn(made)
+    end
+    of_field!() = begin
+        made = pair_at(n)
+        x += randn(made.rng)
+        drawn = made.rng.counter
+    end
+    opaque!() = begin
+        made = opaque_stream(n)
+        x += randn(made)
+        drawn = made.counter
+    end
+    opaque_told!() = begin
+        made = opaque_stream(n)
+        x += noise_of(made)
+        drawn = made.counter
+    end
+    opaque_own!() = begin
+        x += opaque_noise()
+    end
+end
+# A free update gets a pass that has no equations before the one that builds it.
+@kernel holds_x(x) = begin
+    twice = 2 * x
+end
+@kernel draws_free!(s; n) = begin
+    made = stream_at(n)
+    s.x += randn(made)
+    left = made.counter
+    return left
+end
+drawing(update; kw...) = compile_state_transition(draws_from_made, update, (; x=.5, xs=[1.0, 2.0], n=1, drawn=0);
+    outputs=(:x, :drawn), bindings=(; opaque_stream=n -> (; key=n + 4, counter=n)), kw...)
+# The same texts in Julia: `stream` moves on with each draw.
+in_julia(f) = (stream = Ref(1); x = f(draw -> (value = draw(5, stream[]); stream[] += 1; value)); (x, stream[]))
+@testset "a draw from a stream that the text has made: $update, with `hints` for $(keys(hints))" for (update, expected) in (
+        (:once!, in_julia(next -> .5 + next(random_normal))), (:uniform!, in_julia(next -> .5 + next(random_uniform))),
+        (:twice!, in_julia(next -> .5 + next(random_normal) + next(random_normal))),
+        (:vector!, in_julia(next -> (next(random_normal); 2.0 + next(random_normal)))),
+        (:guarded!, in_julia(next -> .5 + next(random_normal))),
+        (:looped!, in_julia(next -> .5 + next(random_normal) + next(random_normal))),
+        (:second!, (first(in_julia(next -> .5 + next(random_normal))), 1)),
+        (:by_equation!, in_julia(next -> .5 + next(random_normal))),
+        (:by_method!, (.5 + 2 * (random_normal(5, 1) + random_normal(5, 2)), 0)),
+        (:by_shared!, in_julia(next -> .5 + next(random_normal) + next(random_normal))),
+        (:by_result!, in_julia(next -> .5 + next(random_normal)))),
+        hints in ((;), (; made=random_stream(0)), (; mine=random_stream(0)), (; held=random_stream(0)))
+    step = drawing(update; hints)
+    for out in (run!(step), transition!(prepare_julia(step)))
+        @test out.x ≈ first(expected)
+        @test out.drawn == last(expected)
+    end
+end
+@testset "a free update draws from a stream that it has made" for hints in ((;), (; made=random_stream(0)))
+    step = compile_state_transition(holds_x, draws_free!, (; x=.5, n=1); outputs=(:x, :left), hints)
+    for out in (run!(step), transition!(prepare_julia(step)))
+        @test out.x ≈ .5 + random_normal(5, 1)
+        @test out.left == 2
+    end
+end
+# What is no stream is refused as before. Where nothing says what the value is, the words say which name takes `hints`, and
+# with them the text is built.
+@testset "a draw from a number" begin
+    @test_throws "`randn(rng)` draws from a stream, and this step was given none" drawing(:of_number!)
+end
+@testset "a draw from a value of which the build knows nothing: $update" for (update, said, hints) in (
+        (:opaque!, "does not know what `made` holds. Say that it is one with `hints`, as in " *
+            "`hints=(; made=random_stream(0))`", (; made=random_stream(0))),
+        (:of_field!, "does not know what `made_rng` holds. Say which fields `made` has with `hints`",
+            (; made=(; rng=random_stream(0), low=0.0))),
+        (:opaque_told!, "does not know what the argument `r` of `noise_of` holds. Give the value a name that no input has",
+            (; made=random_stream(0))),
+        (:opaque_own!, "does not know what `mine` holds. Give the value a name that no input has", (; mine=random_stream(0))))
+    @test_throws "`randn(rng)` draws from a stream, and the build $said" drawing(update)
+    step = drawing(update; hints)
+    for out in (run!(step), transition!(prepare_julia(step)))
+        @test out.x ≈ .5 + random_normal(5, 1)
+        @test out.drawn == (update === :opaque_own! ? 0 : 2)
+    end
+end
 # An update has a copy of a number, also where an arm that the build leaves out draws from the argument. The field `on` is
 # fixed by a table of `constants`. The build leaves the arm out once it has `rule`, and it collects what the update writes
 # before that, with the draw.

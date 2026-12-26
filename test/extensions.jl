@@ -1694,12 +1694,10 @@ end
         @test (out.drawn, out.left) == (1, left)
         @test out.seen ≈ R.random_normal(5, 1)
     end
-    # The observer's own text can draw from it where `hints` names it.
-    if found != "late"
-        out = built(merge(pieces, draws_by_itself), :go!, (:drawn, :seen, :left), (:mine,))
-        @test (out.drawn, out.left) == (1, 2)
-        @test out.seen ≈ R.random_normal(5, 1)
-    end
+    # The observer's own text can draw from it too.
+    out = built(merge(pieces, draws_by_itself), :go!, (:drawn, :seen, :left), (:mine,))
+    @test (out.drawn, out.left) == (1, 2)
+    @test out.seen ≈ R.random_normal(5, 1)
     # The same for a line that writes a field of it, also without `hints`.
     out = built(merge(pieces, moves_its_own), :go!, (:drawn, :seen, :left), (:lane, :mine))
     @test (out.drawn, out.seen, out.left) == (1, 5, 2)
