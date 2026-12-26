@@ -249,9 +249,11 @@ end
     ordinary = ifelse.(use_slope, slope_scale, curvature_scale)
     moved = ifelse.(at_rest, max.(old, 1 ./ s2), ordinary)
     estimate = ifelse.(constant, slope_scale, moved)
-    # `usable = _is_scale.(estimate)` says the same, and waits for a repair in
-    # ReactiveKernels: at 0.2.371 `jax_source` takes a name that is given a call
-    # with a dot for one that may hold a function, and never ends on `limited`.
+    # `usable = _is_scale.(estimate)` says the same. At ReactiveKernels 0.2.371
+    # `jax_source` ends in a `StackOverflowError` on it: it takes what a
+    # `@traceable` function gives when it is called with a dot for a possible
+    # function, and orders `limited` for ever. The one line goes back once
+    # ReactiveKernels has the repair.
     skipped = .!_is_scale.(estimate)
     usable = .!skipped
     determined = usable .& (s2 .!= 0) .& (s1 .!= 0)
