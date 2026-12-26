@@ -3221,6 +3221,19 @@ end
         x = spare.first
     end
 end
+# A draw writes the stream that it is told. What `lent` returns can be `rng`, by its type, and `random_stream` makes a
+# stream of two numbers.
+@kernel draws_from_unnamed(rng, seed, t, x) = begin
+    draw!(r) = begin
+        x = rand(r)
+    end
+    from_what_is_lent!() = begin
+        draw!(lent(rng))
+    end
+    from_a_new_one!() = begin
+        draw!(random_stream(seed, t, 0))
+    end
+end
 # `p` and `q` are held by their fields, since a method writes one of each. As a part of a larger value each is one value.
 @traceable both_seconds(pair) = pair[1].second + pair[2].second
 @kernel holds_by_fields(p, q, x) = begin
@@ -8001,7 +8014,7 @@ end
         take!(made)
         out += made.mu
     end
-    # Nobody else holds what a function returned in the call.
+    # What a function returned in the call, which can be `stats` by its type.
     of_result!() = begin
         take!(moved_mean(stats))
         out += stats.mu
@@ -16890,6 +16903,15 @@ end
     # A draw writes the stream's counter.
     @test_throws "`draws_from_the_same!` calls `draw!` with `identity(rng)`, and `draw!` writes a field of what it is told " *
         "there. That is a named tuple of its own, so `rng` would stay as it is." build(:draws_from_the_same!)
+    unnamed_draw(name) = compile_state_transition(UpdateSyntax.draws_from_unnamed, name, (; rng=random_stream(7), seed=3, t=2,
+        x=0.0); outputs=(:rng, :x))
+    @test_throws unnamed("from_what_is_lent!", "draw!", "lent(rng)", "rng") unnamed_draw(:from_what_is_lent!)
+    @testset "a draw from a stream that the call makes of two numbers" begin
+        s = unnamed_draw(:from_a_new_one!)
+        expected = (random_stream(7), ReactiveKernels.random_uniform(random_stream(3, 2, 0).key, 0))
+        @test Tuple(values(run!(s))) == expected
+        @test Tuple(values(transition!(prepare_julia(s)))) == expected
+    end
 end
 
 @testset "an argument that holds a named tuple or a random stream can be assigned: a method of the state writes the caller's" begin
@@ -17315,7 +17337,8 @@ end
             (:(lmul!.(total_of(w), both(copy(x)))[1]), 0, 2),
             (:(((s, r) -> lmul!(s, r.a))(total_of(w), named(copy(x)))), 0, 2),
             # A `do` block can hand on what it is given.
-            (:(foldl((u, v) -> (u .+= v; u), map((copy(x), total_of(w) .* x)) do v; vec(v) end)), 1, 1))
+            (:(foldl((u, v) -> (u .+= v; u), map((copy(x), total_of(w) .* x)) do v; vec(v) end)), 1, 1),
+            (:(lmul!((total_of(w), copy(x))...)), 0, 1))
         state = Core.eval(S, :(@kernel scales_twice(x, w, t) = begin
             scaled = $line
             go!() = begin

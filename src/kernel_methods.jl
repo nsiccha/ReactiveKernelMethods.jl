@@ -38,7 +38,7 @@ end
 _KernelRoutine(name, positional, keywords, locals, returns, build, writes!, defaults, unpacked, read_first, layered, own, open,
         assigned, written) =
     _KernelRoutine(name, positional, keywords, locals, returns, build, writes!, defaults, unpacked, read_first, layered, own, open,
-        assigned, written, ())
+        assigned, written, (), nothing)
 _KernelRoutine(name, positional, keywords, locals, returns, build, writes!, defaults, unpacked, read_first, layered) =
     _KernelRoutine(name, positional, keywords, locals, returns, build, writes!, defaults, unpacked, read_first, layered, nothing,
         Pair{Symbol,String}[], (), ())
@@ -2874,7 +2874,7 @@ function _kr_assign(lhs, rhs, env, line, caller, derived, said=Expr(:(=),lhs,rhs
             $equations
         end
     end
-    _kr_ask_kernels(rhs,said,caller)
+    _kr_ask_kernels(_without_own_values(rhs),_without_own_values(said),caller)
     below = _kr_calls_below(rhs,said,caller)
     asked(code) = isempty(below) ? code : Expr(:block,_kr_call(:_kernel_asked,env,caller,QuoteNode(below)),code)
     fallback = _kr_assign_leaf(lhs,rhs,env,line,caller,derived,said; joint)
@@ -3300,11 +3300,9 @@ function _undefined_advice(s, caller::Module, @nospecialize(name), @nospecialize
 end
 # A field of a name that the right side gives a value itself (`_kr_field_of_own`).
 @noinline function _kernel_field_of_own(s, @nospecialize(field), @nospecialize(said), line::LineNumberNode)
-    update, name, target = _kernel_update(s), _kr_root(field), first(said.args)
-    # As above, a condition has a name that is none of the text.
-    statement = target isa Symbol && startswith(String(target),'#') ? last(said.args) : said
-    throw(ArgumentError(string(isnothing(update) ? "an equation" : "`$(update.name)`", " reads `$field` in `",
-        _statement_said(statement), "`, which gives `$name` a value itself", _place_said(line), "\n",
+    update, name = _kernel_update(s), _kr_root(field)
+    throw(ArgumentError(string(isnothing(update) ? "an equation" : "`$(update.name)`", " reads `$field` in ",
+        _said_where(said), ", which gives `$name` a value itself", _place_said(line), "\n",
         "The build knows the fields of the state's quantities alone, so this would be the field of a `$name` of the state. ",
         isnothing(update) ? "Write" : "Give the value a name that the state does not have, in a line of its own before, or write",
         " the work as a function of the module, and call that.")))
@@ -4029,8 +4027,8 @@ Base.@nospecializeinfer function _kernel_tells_no_part(@nospecialize(writes_of),
     # One of several named tuples, as in `first(rows)`, has fields that nothing here knows, and so has the value of a call.
     told[name] = isnothing(k) || values[k] isa Tuple ? _Part(own,Any) :
         values[k] isa _Part ? stand(values[k]) : _map_record(stand,values[k])
-    writes_of(writes,_kernel_subscope(s,told))
-    own in writes || return nothing
+    writes_of(writes,_kernel_subscope(s,told,s.handed))
+    own in writes || _DRAWN_FROM in writes || return nothing
     _kernel_tells_field(s,caller,given,unique!(places),called,part,isnothing(k) ? value : nothing,line)
 end
 function _kr_picked!(fields, x)

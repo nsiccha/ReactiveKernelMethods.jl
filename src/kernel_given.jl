@@ -1210,7 +1210,7 @@ Base.@nospecializeinfer function _followed_update(t::_HeldText, s, @nospecialize
     names = Dict{Symbol,Any}(zip(f.positional, given))
     foreach(((k, v),) -> names[k] = v, keywords)
     # The names of the text around the call are none of the update's.
-    inner = _HeldText(_kernel_subscope(s, Dict{Symbol,Any}()), values.caller, names, t.within, Any[t.active; f], false)
+    inner = _HeldText(_kernel_subscope(s, Dict{Symbol,Any}(), nothing), values.caller, names, t.within, Any[t.active; f], false)
     for (n, x) in values.defaults
         haskey(names, n) || (names[n] = _followed(inner, x))
     end

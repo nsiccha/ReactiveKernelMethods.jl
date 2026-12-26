@@ -2391,11 +2391,13 @@ The points, each with the point of 0.1.96 that it answers:
     can be widened to that without breaking a text.
 - What stays as it was. A named tuple that a function returned in the call
   itself, as in `widen!(moments(x))`, is held by nobody else, and an update
-  of a state may give its name other fields. The section on the name of an
-  argument below says the same of every named tuple that the call itself
-  made, for both kinds of update. An argument of such an update
-  that the call leaves out is the update's own, unless its default names a
-  named tuple. The copy `t = (; t..., r=spare)` after which a result of a
+  of a state may give its name other fields. If the value can be a named
+  tuple that the function was given, the call is refused now; the section "A
+  function `f!` can be given what its own line makes" has the rule. The
+  section on the name of an argument below says the same of every named
+  tuple that the call itself made, for both kinds of update. An argument of
+  such an update that the call leaves out is the update's own, unless its
+  default names a named tuple. The copy `t = (; t..., r=spare)` after which a result of a
   kernel is still the old one is built as in 0.1.96.
 
 ### A field of a held state that is read above the line which makes the state is refused
@@ -3118,8 +3120,12 @@ text had two results, by whether `hints` named the caller's quantity.
   of an argument that was told a named tuple. For a record, as the literal,
   it stopped where the text read the new field ("no reactive field extra
   declared by the state kernel"). The section on someone else's named tuple
-  asks the same of a record as of one value, and would refuse both. Now all
-  three calls are built. The name of the argument stands for a named tuple
+  asks the same of a record as of one value, and would refuse both. Now the
+  first two calls are built, and the third in a free update. In an update of
+  a state the third is refused: what `moved_mean` returns has the type of
+  `stats`, so it can be `stats` itself. The section "A function `f!` can be
+  given what its own line makes" has the rule, and `widen!(moments(x))` for a
+  number `x` is built. The name of the argument stands for a named tuple
   of the update's own from the assignment on, as in plain Julia: with
   `r = (; mu=r.mu + 1.0, n=r.n, extra=1.0)` and `out = r.mu + r.extra` in
   `widen!(r)`, the first call above gives 7.0.
