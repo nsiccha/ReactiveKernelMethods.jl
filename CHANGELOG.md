@@ -2825,6 +2825,10 @@ text had two results, by whether `hints` named the caller's quantity.
     the fields (:mu, :n), so `r` would be a copy, and the caller's value
     would stay as it is. Say which fields `made` has with `hints`, as in
     `hints=(; made=(; field=0.0))`". With these `hints` it is built.
+  - Where no later line reads the name `r`, 0.1.96 refused the copy already:
+    "an argument that is a plain value in this call". Of the result of a
+    function of `bindings` the build does not know that. The words now say so,
+    and how `hints` give its fields.
   - An array or a number that an update is told is a copy of its own, as
     before, with `hints` and without. No text is refused for one.
   - `copy!` between a value of unknown fields and a named tuple of which the

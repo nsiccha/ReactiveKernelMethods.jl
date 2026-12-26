@@ -4251,9 +4251,14 @@ function _kernel_lost(s, private::Bool, update::Symbol, name::Symbol, @nospecial
     slot = get(s.arguments,name,nothing)
     slot isa Symbol && slot !== :self && !_kernel_told_record(s,name,private) || return
     instead = Meta.isexpr(statement,:call) ? "$(first(statement.args))(s.$name, ...)" : "s.$name[...] = ..."
-    throw(ArgumentError("`$update` writes into `$name`, an argument that is a plain value in this call, in " *
+    # A value that no equation gives an example of can be a named tuple, as the result of a function of `bindings`. With
+    # `hints` that say its fields the call would write them.
+    unsure = !isnothing(s.source.layouts) && Meta.isexpr(statement,:call) && _nothing_says(s.source,slot)
+    throw(ArgumentError("`$update` writes into `$name`, an argument " *
+        (unsure ? "of which the build does not know what it holds in this call" : "that is a plain value in this call") * ", in " *
         "`$(_statement_said(statement))`, and nothing else in it reads `$name` after that$(_place_said(line))\n" *
-        "Such a write changes the update's copy of what it was told, and not the caller's value. " *
+        (unsure ? "If it is a named tuple, the write is one to its fields. $(_name_or_hint_said(slot)). Else such" : "Such") *
+        " a write changes the update's copy of what it was told, and not the caller's value. " *
         something(_replacing_ways(s,name,statement), "Return the value and let the caller take it, as in `$name = $update(...)`; or have " *
         "the update handed the state that holds the value, and write through a dot, as in `$instead`.")))
 end
