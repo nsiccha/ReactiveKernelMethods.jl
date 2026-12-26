@@ -1520,6 +1520,9 @@ Base.@nospecializeinfer function _kernel_known!(frame::_BuildFrame, outer::_Buil
     end
     nothing
 end
+# Whether an update is told a state here: its own, the holder of its own (`_KernelWhole`), or one that a state holds.
+Base.@nospecializeinfer _is_state(s, @nospecialize(x)) =
+    x === :self || x isa _KernelWhole || x isa NamedTuple && !isnothing(_kernel_held(s, x))
 Base.@nospecializeinfer function _kernel_expanded(s, @nospecialize(f::_KernelRoutine), formals::Dict{Symbol,Any},
         told::Dict{Symbol,Any}, unknown_in::Dict{Symbol,Any}, handed::Union{Nothing,Dict{Symbol,Any}}, prefix::Symbol,
         prelude::Vector, read_first::Vector{Tuple{Symbol,Symbol,Int}}, called)
@@ -1582,13 +1585,14 @@ Base.@nospecializeinfer function _kernel_expanded(s, @nospecialize(f::_KernelRou
     facts = s.source.build
     around, facts.default = facts.default, (f, length(s.active))
     # An argument that the call leaves out, not one of `called`, has its value from its place among them on. Where its
-    # default names another argument, it is the value which that one has, and from there on.
+    # default names another argument, it is the value which that one has, and from there on. A field of a state is read
+    # where the default runs.
     starts = Dict{Symbol,Int}()
     try
         for name in _julia_names(fieldnames(typeof(f.defaults)))
             name in called && continue
             default = getfield(f.defaults, name)
-            root = default isa _NamedDefault ? default.root : name
+            root = default isa _NamedDefault && !_is_state(s, get(formals, default.root, nothing)) ? default.root : name
             starts[name] = root in called ? drawn : get(starts, root, length(prelude))
             haskey(formals, name) && continue
             scope.arguments[name] = Symbol(prefix, name)
