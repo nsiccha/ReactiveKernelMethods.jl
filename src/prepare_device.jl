@@ -89,10 +89,11 @@ host waits for the device at every step.
   as an answer in `bindings`, or called by a `PureKernel`, also by one that the
   method has itself, as in `warmuphmc_method` with `logdensity` and
   `ad_backend=AutoEnzyme()`. Load Enzyme for it. The other derivative kernels, and
-  this one with another backend, run as ordinary Julia, which a graphics card
-  refuses. `CPU()` of KernelAbstractions 0.10 cannot compile the derivative of
-  every density that a card can, of one with `exp` for example: ReactiveKernels'
-  guide on devices names the limits.
+  this one with another backend, run as ordinary Julia: only ordinary arrays take
+  them, and a graphics card and `CPU()` of KernelAbstractions 0.10 refuse them.
+  That `CPU()` also cannot compile the derivative of every density that a card
+  can, of one with `exp` for example: ReactiveKernels' guide on devices names the
+  limits.
 - `storage` is the number of entries of each element type that a chain gets, such
   as `[Float64 => 200, Int => 20, Bool => 10]`. Without it ReactiveKernels works
   it out from the method's steps, for every branch of the method and any number
