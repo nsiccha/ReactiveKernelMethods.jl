@@ -11,9 +11,9 @@
 #   goes through the scale as well (`_chain_density`, `src/warmup_target.jl`).
 #
 # The first test set emits the warm-up as an exported fit has it, with its target as a function. The second gives the
-# warm-up a log density, so that the module needs no target from Python, and holds the module's move into a new frame
-# and the round after it against the interpreter's values. The Python check is test/warmuphmc_log_density.py, which
-# reads the directory written here as it reads that of test/warmuphmc_log_density.jl.
+# warm-up a log density, so that the module needs no target from Python. The module makes a chain's first move into a
+# new frame, and one more round, and its values after each of the two are held to the interpreter's. The Python check
+# is that of test/warmuphmc_log_density.jl (test/warmuphmc_in_jax.jl).
 #
 # test/centering_floor.jl has the rule for a cell on its scale floor, and test/brm_centering.jl the frames of models.
 #
@@ -29,9 +29,9 @@ using BayesianRegressionModels, ReactiveKernelsPPL
 import ReactiveKernelMethods as RKM
 import DifferentiationInterface as DI
 import Enzyme
-import JSON
 
 include(joinpath(@__DIR__, "warmuphmc_rounds.jl"))
+include(joinpath(@__DIR__, "warmuphmc_in_jax.jl"))
 
 const AD = DI.AutoEnzyme()
 
@@ -83,36 +83,18 @@ end
 end
 const OBSERVED = (; y=1.5, sigma=0.1, shift=log(sqrt(2pi)) / 2 - OMEGA2[2] / 4)
 
-# What a chain carries, and the directory that test/warmuphmc_log_density.py reads: one emitted module that goes from
-# the interpreter's values `start` to its values `stop`, by a move into a new frame and by `rounds` rounds. These are
-# `snapshot` and `rounds_in_jax` of test/warmuphmc_log_density.jl, which has them inside its own module.
-snapshot(state, method) = (; position=copy(read!(state, :position)), inverse_mass=copy(read!(state, :inverse_mass)),
-    spec=[(; name=String(name), RKM._whmc_spec_value(value)...)
-        for (name, value) in zip(warmuphmc_carried(method), values_of(state, method))])
-function rounds_in_jax(method, cases...)
-    haskey(ENV, "RK_JAX_PYTHON") ||
-        return @test_skip "set RK_JAX_PYTHON to run the emitted warm-up of a frame with HSGP cells"
-    mktempdir() do directory
-        write(joinpath(directory, "interpreted.py"), jax_source(method, warmuphmc_carried(method)))
-        write(joinpath(directory, "interpreted.json"), JSON.json(collect(cases)))
-        script = joinpath(@__DIR__, "warmuphmc_log_density.py")
-        environment = merge(ENV, Dict("JAX_PLATFORMS" => "cpu",
-            "PYTHONPATH" => joinpath(pkgdir(ReactiveKernelMethods), "python")))
-        @test success(pipeline(setenv(`$(ENV["RK_JAX_PYTHON"]) $script $directory`, environment); stdout, stderr))
-    end
-end
-
 # One chain up to its first selection that changes a control, the move, and the round after it. Until the move the
 # chain does not evaluate. Weight 1 goes to 0 by the rule for a cell on its floor, and weight 2 to a candidate. The
 # move takes the halo's gradients through both maps, the metric is fitted again from the moved rows, and the round
-# after it runs under the new controls: the module's values after that round are the interpreter's.
+# after it runs under the new controls. The module starts from what the chain carried before the move, and its values
+# are held to the interpreter's twice: after the move alone, and after the move and the round.
 @testset "a chain under HSGP cells moves into its first new frame in JAX as in Julia" begin
     frame = two_weights()
     prototype = warmuphmc_prototype(Float64, 3; settings(; key=0, data=OBSERVED)...)
     method = warmuphmc_method(; logdensity=weights_density, ad_backend=AD, prototype, centering=frame,
         randomness=warmuphmc_randomness(:stream))
-    # The coordinate of weight 1 and its inverse mass are at the scale e^-45 of its frame, as in
-    # test/centering_floor.jl.
+    # The coordinate of weight 1 and the square root of its inverse mass are at the scale e^-45 of its frame, with the
+    # numbers of test/centering_floor.jl.
     state = warmuphmc_state(method, prototype; key=7, position=[0.4 * exp(0.3 * -150), 0.6, 0.2],
         inverse_mass=[exp(0.6 * -150), 1.0, 1.0])
     rounds = 0
@@ -129,11 +111,13 @@ end
     control = copy(read!(state, :control))
     @test control[1] === 0.0
     @test control[2] != 0.25
+    moved = snapshot(state, method)
     evaluations = read!(state, :evaluations)
     run!(state, method.method)
     @test read!(state, :evaluations) > evaluations
     @info "the first change of centring under HSGP cells" rounds control
-    rounds_in_jax(method, (; data=OBSERVED, start=before, stop=snapshot(state, method), rounds=1, move=true))
+    rounds_in_jax(method, (; data=OBSERVED, start=before, stop=moved, rounds=0, move=true),
+        (; data=OBSERVED, start=before, stop=snapshot(state, method), rounds=1, move=true))
 end
 
 end
