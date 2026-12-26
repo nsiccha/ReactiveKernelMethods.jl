@@ -444,7 +444,7 @@ end
         y = sort!((v -> v)(x))
     end
     by_dots!() = begin
-        y = sort!(max((x, y)...))
+        y = sort!((v -> max(v...))((x, y)))
     end
     # A function can stand inside another value, and what is called can be read from one.
     by_a_held_function!() = begin
@@ -543,7 +543,7 @@ end
         t = foldl((a, b) -> a + maximum(sort!(copy(b))), (x, 2 .* x); init=0.0)
     end
     joined!() = begin
-        y = sort!(+((x, 2 .* x)...))
+        y = sort!((v -> +(v...))((x, 2 .* x)))
     end
     held_function!() = begin
         t = applied_in((; f=v -> sum(sort!(lent(v)))), 2 .* x)
@@ -6078,7 +6078,7 @@ end
             (:by_a_dotted_call!, "lent(v)", "`x` or `y`", "one of them itself"),
             ((n, p, "`x` or `y`", "one of them itself") for (n, p) in ((:by_a_list!, "collect((x, y))[1]"),
                 (:by_a_fold!, "lent(b)"), (:by_its_start!, "reduce((a, b) -> b, (x, y); init=nothing)"),
-                (:by_two_functions!, "mapreduce(v -> v, (a, b) -> b, (x, y); init=nothing)"), (:by_dots!, "max((x, y)...)"),
+                (:by_two_functions!, "mapreduce(v -> v, (a, b) -> b, (x, y); init=nothing)"), (:by_dots!, "(v -> max(v...))((x, y))"),
                 (:by_reverse!, "reverse((x, y))[1]"), (:by_a_map!, "map(v -> v, (x, y))[1]"),
                 (:by_a_dot!, "lent.((x, y))[1]"), (:by_reduce!, "reduce((a, b) -> b, (x, y))")))...)
         state, update, inputs = handed(name)
