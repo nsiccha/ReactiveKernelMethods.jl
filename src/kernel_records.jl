@@ -2002,14 +2002,15 @@ struct _GapWalk{C}
     fields::Set{Symbol}                      # the quantities that are a field of one of `others`, and no other property
     results::Dict{Symbol,Vector{Symbol}}     # a named tuple of a kernel's results => these (`_kernel_results`)
     parts::Dict{Symbol,Vector{Symbol}}       # a name that a copy left out => it, and the quantities of its fields (`_left_parts`)
+    made_of::Dict{Symbol,Vector{Symbol}}     # a named tuple among these of which each field has a name => these (`_left_parts`)
 end
 function _GapWalk(ctx, whole=Dict{Symbol,Symbol}(), others=Dict{Symbol,String}(), fields=Set{Symbol}(),
-        results=Dict{Symbol,Vector{Symbol}}(), parts=Dict{Symbol,Vector{Symbol}}())
+        results=Dict{Symbol,Vector{Symbol}}(), parts=Dict{Symbol,Vector{Symbol}}(), made_of=Dict{Symbol,Vector{Symbol}}())
     readers = Dict{Symbol,Vector{Symbol}}()
     for q in ctx.quantities
         isnothing(q.kernel) || foreach(n -> push!(get!(Vector{Symbol}, readers, n), q.name), q.dependencies)
     end
-    _GapWalk(ctx, readers, whole, others, fields, results, parts)
+    _GapWalk(ctx, readers, whole, others, fields, results, parts, made_of)
 end
 _has_equation(w::_GapWalk, n::Symbol) = _declared(w.ctx, n) && !isnothing(_quantity(w.ctx, n).kernel)
 # The field left as it was that a read of `n` comes to, by itself or through equations, or `nothing`.
@@ -2065,9 +2066,15 @@ function _gives!(w::_GapWalk, at::_Gaps, names; whole=true)
         delete!(at.held, n)
         append!(pending, get(w.readers, n, ()))
     end
-    # A named tuple of which each field has a value again has one too.
-    for (d, parts) in w.parts
-        haskey(at.open, d) && length(parts) > 1 && !any(p -> p !== d && haskey(at.open, p), parts) && delete!(at.open, d)
+    # A named tuple of which each field has a value again has one too, and so has the one that it is a field of.
+    again = !isempty(at.open)
+    while again
+        again = false
+        for (d, fields) in w.made_of
+            haskey(at.open, d) && !any(p -> haskey(at.open, p), fields) || continue
+            delete!(at.open, d)
+            again = true
+        end
     end
     foreach(n -> _has_equation(w, n) && push!(at.held, n), names)
     if whole
@@ -2090,16 +2097,16 @@ function _gives!(w::_GapWalk, at::_Gaps, names; whole=true)
     at
 end
 
-# A field that holds a named tuple is given by its own fields, and read by them.
+# A field that holds a named tuple is given by its own fields, and read by them. The target can be a name without a
+# quantity, as `saved_seen` where no line reads `saved.seen`. It is noted too: `copy!(a, saved)` takes the field from it.
 function _gaps_after!(w, at, x::_LeftOut)
     for (d, n) in @view w.ctx.build.left_out[x.first:x.last]
         source = w.parts[n]
         given = findfirst(in(at.given), source)
         left = isnothing(given) ? findfirst(p -> haskey(at.open, p), source) : nothing
         isnothing(given) && isnothing(left) && continue
-        from = isnothing(given) ? at.open[source[left]] : source[given]
-        # Nothing reads a name without a quantity.
-        foreach(p -> _declared(w.ctx, p) && (at.open[p] = from), w.parts[d])
+        from = source[something(given, left)]
+        foreach(p -> at.open[p] = from, w.parts[d])
     end
     at
 end
@@ -2159,13 +2166,20 @@ end
 
 # What the pairs that a copy left out stand for at the end of the build. `whole` is the quantity of a field => the name of
 # the named tuple that it is a field of: a quantity that holds it (`_wholes`), or a name of a held state that an update
-# came to give one (`_made_record`). `parts` has each name of a pair, with the quantities of its fields.
+# came to give one (`_made_record`). `parts` has each name of a pair, with the quantities of its fields at every depth.
+# `made_of` has the named tuples among all these names, each with the names of its own fields. One of which a field has
+# no name is not there: no line gives that field a value by itself, so it can only have one with the whole.
 function _left_parts(ctx, pairs)
-    whole, parts = _wholes(ctx), Dict{Symbol,Vector{Symbol}}()
+    whole, parts, made_of = _wholes(ctx), Dict{Symbol,Vector{Symbol}}(), Dict{Symbol,Vector{Symbol}}()
+    foreach(((slot, n),) -> push!(get!(Vector{Symbol}, made_of, n), slot), whole)
+    filter!(((n, fields),) -> (T = _whole_type(ctx, n); !isnothing(T) && length(fields) == fieldcount(T)), made_of)
     for (_, member) in ctx.build.held_states, field in _julia_names(fieldnames(typeof(member.record)))
         name, made = getfield(member.record, field), _made_record(member, field)
         name isa Symbol && !isnothing(made) || continue
-        foreach(slot -> slot === name || haskey(whole, slot) || (whole[slot] = name), _record_slots(made))
+        slots = Symbol[slot for slot in _record_slots(made) if slot !== name && !haskey(whole, slot)]
+        isempty(slots) && continue
+        foreach(slot -> whole[slot] = name, slots)
+        made_of[name] = slots
     end
     asked = Set{Symbol}()
     foreach(((d, n),) -> push!(asked, _whole_of(whole, d), _whole_of(whole, n), d, n), pairs)
@@ -2177,7 +2191,7 @@ function _left_parts(ctx, pairs)
             n in asked && push!(parts[n], slot)
         end
     end
-    whole, parts
+    whole, parts, made_of
 end
 function _whole_of(whole::Dict{Symbol,Symbol}, n::Symbol)
     while haskey(whole, n)
@@ -2195,9 +2209,9 @@ function _check_left_out!(ctx, bodies, outputs::Dict{Symbol,Any})
         _each_write(n -> push!(given, n), body)
         _each_copy((d, _) -> push!(given, d), body)
     end
-    whole, parts = _left_parts(ctx, pairs)
-    if any(((d, n),) -> any(in(given), parts[n]) && any(p -> _declared(ctx, p), parts[d]), pairs)
-        _walk_gaps!(_GapWalk(ctx, whole, Dict{Symbol,String}(), Set{Symbol}(), Dict{Symbol,Vector{Symbol}}(), parts),
+    whole, parts, made_of = _left_parts(ctx, pairs)
+    if any(((_, n),) -> any(in(given), parts[n]), pairs)
+        _walk_gaps!(_GapWalk(ctx, whole, Dict{Symbol,String}(), Set{Symbol}(), Dict{Symbol,Vector{Symbol}}(), parts, made_of),
             bodies, outputs)
     end
     MethodInstruction[_without_marks(_LeftOut, body) for body in bodies]

@@ -70,7 +70,8 @@ In the text of a kernel or of a state:
 - **A copy between two named tuples of values takes the same fields,** and
   `to = from` between a state and a value with other fields is refused.
 - **A copy between two held states leaves out a named tuple that only one of
-  them has made,** and a method that reads the field after it is refused.
+  them has made,** and a method that reads the field after it is refused. So
+  is one that reads a field which a second copy took on from there.
 - **A named tuple that an update writes with `(; ...)` takes no equation
   with it.**
 - **A name that holds a named tuple takes one with other fields only where
@@ -3178,7 +3179,19 @@ Where the text of a state has `a = seeds(x)` and `b = seeds(x)`, and
   - What to change: give both states the named tuple above the first copy, as
     with `seed!(b, x)`. The copy then takes it.
   - A method that does not read the field after the copy, or gives it another
-    value first, is built as before.
+    value first, is built as before. `b.pair.high = 7.0` gives one field a value
+    and not `b.pair`: with `low` as it was, a read of `b.pair` whole is refused.
+- **Breaking: a method is refused where such a field goes on through a second
+  copy and is read there,** also a field that holds one value. With an update
+  `note!(x) = begin seen = x end` of the held states these are:
+  - a try that is taken back, with `saved = a`, `note!(a, x + i)` and
+    `copy!(a, saved)` in a loop, and `a.seen` read after it;
+  - `copy!(b, a)` and `copy!(c, b)`, and `c.seen` read after them.
+  - By reading its source, 0.1.96 built both, those with a named tuple with
+    `hints` alone. `a.seen` was the value of the last try, and `c.seen` the one
+    from before the copies, without a word. **Make such results again.**
+  - What to change: give the field a value above the first copy, as with
+    `note!(a, x)` above the loop, and with `note!(b, x)`.
 - **Breaking: such a copy is refused where the two named tuples have other
   fields, or one of the two is a number.** 0.1.96 left the field out where
   nothing read it. The words are "incompatible reactive fields" and
