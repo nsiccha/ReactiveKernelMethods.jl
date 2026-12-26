@@ -4,7 +4,7 @@ module ClaimsGuards
 # exceptions recorded on the day they were written and fail when that list
 # grows. An entry that no longer applies is printed, not failed, so a branch
 # that removes exceptions passes; delete the entry when you see the line. The
-# third has no exceptions. A further guard, on what the emitters pass on
+# third has one exception and wants exactly it. A further guard, on what the emitters pass on
 # whole, is in `claims_samplers.jl`, which prepares the samplers anyway.
 #
 # 1. `python/` holds host code. A module there that computes with JAX is
@@ -14,7 +14,8 @@ module ClaimsGuards
 #    that only a later ReactiveKernels has is recorded as well, and is taken
 #    under a static test of that name.
 # 3. The package does not depend on a back-end package of ReactiveKernels, and
-#    only an extension that loads with such a package names it.
+#    only an extension that loads with such a package names it. The C++ back
+#    end is the one exception, recorded where the guard stands.
 using Test, TOML
 import ReactiveKernels
 import ReactiveKernelMethods as RKM
@@ -66,10 +67,19 @@ const PYTHON_NUMERICS = Dict(
             "jax.scipy.linalg.cholesky", "jax.scipy.linalg.solve_triangular", "jnp.any", "jnp.broadcast_to",
             "jnp.dot", "jnp.eye", "jnp.sqrt", "jnp.where"]),
     "rkm_replica.py" => (computes="runs replica exchange: one HMC step per temperature on a fresh target " *
-            "evaluation, and even-odd pair swaps with label and visit bookkeeping",
+            "evaluation, which a chain at a point that HMC cannot start from sits out, the log likelihood that an " *
+            "exchange reads, with NaN and Inf as -Inf, and even-odd pair swaps with label and visit bookkeeping",
         names=["jax.lax.cond", "jax.lax.scan", "jax.random.fold_in", "jax.random.split", "jax.random.uniform",
-            "jax.value_and_grad", "jnp.arange", "jnp.isfinite", "jnp.minimum", "jnp.tile", "jnp.where",
-            "jnp.zeros", "jnp.zeros_like"]),
+            "jax.value_and_grad", "jnp.all", "jnp.arange", "jnp.inf", "jnp.isfinite", "jnp.minimum", "jnp.tile",
+            "jnp.where", "jnp.zeros", "jnp.zeros_like"]),
+    "rkm_stream.py" => (computes="a stream's key as a 64-bit integer, the key that ReactiveKernels' " *
+            "`random_fold` gives for it, for a dense chain's second key, and the key's two words as a typed JAX " *
+            "key, for the keys that a round of a `Float32` module computes",
+        # ReactiveKernels gives Python no function for the fold. `test/warmup_draws.jl` holds the two together.
+        names=["jax.extend.random.threefry_2x32", # the block that the fold is, JAX's own
+            "jax.lax.bitcast_convert_type",    # a signed key as unsigned bits, and the block's bits as a key
+            "jnp.uint64",                      # those bits, which are shifted into words without a sign
+            "jnp.uint32"]),                    # the two words of a key and of a counter, as the block takes them
     "rkm_svi.py" => (computes="BRM's SVI optimizer around the emitted kernels: centring transforms with their " *
             "tangents, the carried density terms, Newton re-optimization of unit copies, the loading update " *
             "and the optimizer's loop",
@@ -91,17 +101,11 @@ const PYTHON_NUMERICS = Dict(
             "jnp.concatenate", "jnp.empty", "jnp.eye", "jnp.isfinite", "jnp.sum", "jnp.where", "jnp.zeros",
             "jnp.zeros_like"]),
     "rkm_warmuphmc.py" => (computes="the warm-up's keys, halo uniforms and start: per-transition key folds, " *
-            "a stream's second key, the kind of a given key, " *
+            "the kind of a given key, " *
             "the Pathfinder start with its redraw loop and covariance diagonal, and the momentum of a replayed tape",
         names=["jax.lax.cond", "jax.lax.while_loop", "jax.random.fold_in", "jax.random.normal",
             "jax.random.split", "jax.random.uniform", "jax.value_and_grad", "jnp.all", "jnp.any", "jnp.full",
             "jnp.isfinite", "jnp.logical_and", "jnp.ones", "jnp.sqrt", "jnp.sum", "jnp.where", "jnp.zeros",
-            # `stream_fold` is ReactiveKernels' `random_fold` in Python, for a chain's second key.
-            # ReactiveKernels gives Python no function for it. `test/warmup_draws.jl` holds the two together.
-            "jax.extend.random.threefry_2x32", # the block that the fold is, JAX's own
-            "jax.lax.bitcast_convert_type",    # a signed key as unsigned bits, and the block's bits as a key
-            "jnp.uint64",                      # those bits, which are shifted into words without a sign
-            "jnp.uint32",                      # the two words of a key and of a counter, as the block takes them
             # `_key_kind` and `_check_key` refuse a key of the other kind by name. They read types, not numbers.
             "jnp.issubdtype",                  # whether a key's type is JAX's key type or an integer type
             "jnp.integer",                     # the integer types it is compared with
@@ -144,11 +148,14 @@ end
 # submodule) is asked of that submodule and would stand here as
 # `Symbol("Procedures.name")`. None is private today.
 const RK_PRIVATE = Dict(
-    :_GatherStep => 1, :_KernelSignatureCallable => 1, :_KernelSource => 2, :_KernelSplit => 1,
+    :_GatherStep => 1, :_KernelCallSignature => 1, :_KernelSignatureCallable => 1, :_KernelSource => 2, :_KernelSplit => 1,
     :_MatMulStep => 1, :_MaterializeStep => 1, :_jax_identifier => 4, :_jax_param_name => 1,
-    :_kernel_eval_construction => 1, :_kernel_eval_definition => 1, :_native_mul => 1,
-    :_recipe_source_names => 4, :_source_captures => 1, :_source_record => 1, :_stable_generated_name => 1,
-    :kernel_sourceop_form => 4,
+    :_kernel_eval_construction => 1, :_kernel_eval_definition => 1, :_kernel_straight_child => 1, :_native_mul => 1,
+    :_recipe_source_names => 4, :_record_struct => 3, :_source_captures => 1, :_source_record => 1,
+    :_stable_generated_name => 1, :kernel_sourceop_form => 4,
+    # src/nuts_random.jl: the rule by which JAX gets no `Float32` module of a NUTS method with a stream.
+    # The first three are the form in which ReactiveKernels documents such a rule. All four go with the refusal.
+    :_jax_function_call => 1, :_JaxContext => 1, :_PyVal => 1, :_jax_float_type => 1,
 )
 
 # Names that `src/` and `ext/` take from ReactiveKernels only where it has
@@ -172,22 +179,43 @@ const RK_FIELD_READS = Dict(
     # NonAllocatingKernel (ast, callables), _KernelSplit (call), _KernelSource
     # (captures, companion), _KernelSignatureCallable (target)
     "src/julia_math.jl" => [:ast => 1, :call => 1, :callables => 1, :captures => 1, :companion => 1, :target => 1],
-    # KernelSpec
+    # KernelSpec. Where a method is built, a kernel's fields are read with `getfield`: `spec.ports` would call
+    # ReactiveKernels' own `getproperty`, which Julia compiles once for each kernel's specification, and this
+    # scanner does not see a read with a dot.
+    # `_separate_results`, which finds the one producer of each result of a kernel.
+    "src/authoring.jl" => [:graph => 1, :ports => 2],
+    # `_factor_operation`, which asks whether a kernel is one operation on a factor.
+    "src/bindings.jl" => [:graph => 1],
     # `_equation_end` and `_value_end`, which follow a length to its end
     # through a kernel that the text calls.
     "src/kernel_bank.jl" => [:graph => 1, :ports => 1],
-    "src/kernel_methods.jl" => [:graph => 1, :ports => 1],
-    "src/kernel_transition.jl" => [:graph => 4, :have_names => 1, :port_order => 2, :ports => 2],
+    # `_kr_kernel_arguments`, which reads a kernel's inputs and the type of its signature for the words of a refusal;
+    # and the reads of a kernel that a text calls: in a phase point (`_renamed_ports`), in the cell of a
+    # comprehension (`_kernel_map`), by name (`_kernel_calls_named`, `_kernel_named_call`) and with a function of
+    # `bindings` among its arguments (`_kernel_passed_call`).
+    "src/kernel_methods.jl" => [:call_signature => 1, :graph => 1, :have_names => 4, :port_order => 2, :ports => 6,
+        :want_names => 2],
+    # A phase point inside a state: `_kernel_instance!` and `_phase_record`.
+    "src/kernel_records.jl" => [:have_names => 2, :port_order => 1, :ports => 3],
+    "src/kernel_transition.jl" => [:graph => 4, :have_names => 5, :port_order => 4, :ports => 5, :want_names => 1],
+    # `_is_dead_literal_compute`, which asks whether a kernel is one literal.
+    "src/resolve_liveness.jl" => [:graph => 1],
     # `_literal_bool` and `_const_bool_recipe`: `spec.graph` would call
     # ReactiveKernels' own `getproperty`, which Julia compiles once for each
     # kernel's specification.
     "src/resolve_method.jl" => [:graph => 2, :ports => 1],
+    # `_sampler_binding`, which makes a kernel of the module a kernel of a method, with its inputs and results.
+    "src/sampler_transition.jl" => [:have_names => 1, :want_names => 1],
     # `_kernel_example`, which asks a kernel of one result for the layout of
     # that result.
     "src/source_layout.jl" => [:graph => 1, :have_names => 1, :ports => 1, :want_names => 1],
-    # `_name_returned`, which asks the type of the port that holds what a
-    # target returns.
-    "src/warmuphmc.jl" => [:ports => 1],
+    # `_name_returned` and `_known_result`, which ask the type of the port that
+    # holds what a target returns, and the second also the layout of that
+    # result for examples of the inputs; `_check_chain_types`, which asks the
+    # type that a kernel declares for an input; `_model_boundary`, which reads
+    # the inputs and the result of a model's kernel; and `_join_part!`, which
+    # names the ports of a kernel that it joins to others.
+    "src/warmup_target.jl" => [:graph => 1, :have_names => 1, :port_order => 1, :ports => 6, :want_names => 1],
 )
 
 # Whether `mod` documents `name`. Julia keeps the docstring of a module in the
@@ -343,10 +371,25 @@ end
 # loads none of them: a back end stands in `[weakdeps]`, never in `[deps]`, and
 # the code that needs one is in an extension that loads with it.
 #
+# The C++ back end is the one exception, since 0.1.97. ReactiveKernels 0.2.346
+# moved it into ReactiveKernelsCpp, and `cpp_source`, `cpp_header`, `cpp_entry`
+# and `cpp_wasm_bindings` of a kernel stop with an error until that package is
+# loaded. The code of this package that writes C++ is in its module, so the
+# module loads the back end, and a change to the C++ printer builds this
+# package again. The exception ends when the module no longer loads the back
+# end and a caller writes `using ReactiveKernelsCpp` (todo 050cv5x); the two
+# entries below go then. The guard wants exactly them: a second back end in
+# `[deps]`, or a second place in `src` that names one, fails. For the three
+# other back ends the rule holds as it stands.
+#
 # Not caught here: a back end that another package in `[deps]` loads, which
 # `Project.toml` does not show, and a package loaded by a name that is put
 # together or held in a string (`Symbol("...")`, `Base.require` with a name).
 const RK_BACKENDS = (:ReactiveKernelsJAX, :ReactiveKernelsCpp, :ReactiveKernelsJS, :ReactiveKernelsFlatPPL)
+# The exception: the back ends in `[deps]`, and for a file of `src` the names
+# it spells, one for each place.
+const RK_BACKENDS_IN_DEPS = [:ReactiveKernelsCpp]
+const RK_BACKENDS_IN_SRC = Dict("src/ReactiveKernelMethods.jl" => [:ReactiveKernelsCpp])
 
 @testset "only an extension that loads with a back end of ReactiveKernels names it" begin
     # The scan sees a name in code, quoted or not, and ignores strings and comments.
@@ -375,9 +418,13 @@ const RK_BACKENDS = (:ReactiveKernelsJAX, :ReactiveKernelsCpp, :ReactiveKernelsJ
     end
 
     project = TOML.parsefile(joinpath(ROOT, "Project.toml"))
-    @test [name for name in RK_BACKENDS if haskey(project["deps"], String(name))] == Symbol[]
-    for file in julia_sources(ROOT, ("src",))
-        @test (file, spelled_symbols(parse_julia(joinpath(ROOT, file)), RK_BACKENDS)) == (file, Symbol[])
+    @test [name for name in RK_BACKENDS if haskey(project["deps"], String(name))] == RK_BACKENDS_IN_DEPS
+    sources = julia_sources(ROOT, ("src",))
+    # An entry for a file that is gone would hold nothing.
+    @test setdiff(collect(keys(RK_BACKENDS_IN_SRC)), sources) == String[]
+    for file in sources
+        @test (file, spelled_symbols(parse_julia(joinpath(ROOT, file)), RK_BACKENDS)) ==
+            (file, get(RK_BACKENDS_IN_SRC, file, Symbol[]))
     end
     # In `ext/` a file may name the back ends that every extension it is loaded
     # with has among its triggers. A file no extension reaches may name none.

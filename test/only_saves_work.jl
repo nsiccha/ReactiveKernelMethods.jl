@@ -97,9 +97,8 @@ end
 
     @testset "the form" begin
         @test only_saves_work(true) && !only_saves_work(false)      # in ordinary Julia it is its argument
-        # One binding of the name, whichever package defines it.
-        @test isdefined(ReactiveKernels, :only_saves_work) ? only_saves_work === ReactiveKernels.only_saves_work :
-            parentmodule(only_saves_work) === ReactiveKernelMethods
+        # One binding of the name: ReactiveKernels', which this package exports too.
+        @test only_saves_work === ReactiveKernels.only_saves_work
         refused(x) = try
             R._check_guards(x)
             ""

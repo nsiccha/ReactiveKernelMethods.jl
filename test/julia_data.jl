@@ -842,12 +842,14 @@ end
     @test without_call == []
     @test all(c -> R._reads_only(first(c)), READS_ONLY_CALLS)
     @test !R._reads_only(sum) && !R._reads_only(R._nuts_momentum)
-    # A stream has six draws: the four of a transition, and for the warm-ups the transition's key and the
-    # halo's uniform number. Five of them are left off the list because they are given no array: keys,
-    # counts and a probability. A seventh draw, or one that gains an array argument, is to be read again
-    # for the list. The sixth is the momentum's, which the list's comment speaks of.
+    # A stream has eight draws. Six are held here: the five of a transition, and for the warm-ups the halo's
+    # uniform number. Five of them are left off the list because they are given no array: keys, counts and a
+    # probability. A further draw, or one that gains an array argument, is to be read again for the list. The
+    # sixth is the momentum's, which the list's comment speaks of. The other two are the momentum of a dense
+    # and of a low-rank metric, which the comment names as not read for the list: a third is to be named there.
     stream = R._WHMC_STREAM_DRAWS
     @test keys(stream) == (:momentum_and_tree, :doubling, :choose_leaf, :choose_doubling, :transition_key, :halo_uniform)
+    @test keys(R._STREAM_MOMENTA) == (:dense, :lowrank)
     @test all(name -> all(isbitstype, values(stream[name].types(Float64))), filter(!=(:momentum_and_tree), keys(stream)))
     # The probe tells a written argument from one that was left alone.
     probe = ([1.0, NaN], (; n=2, flags=[true, false]))

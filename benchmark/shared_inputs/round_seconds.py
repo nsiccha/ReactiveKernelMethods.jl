@@ -40,7 +40,8 @@ the median and the least seconds a round, and the ratio of the medians,
 stacked over once. Above 1, passing equal arrays once is faster. The first line
 names the inputs that the fits share.
 
-No receipt is beside this script yet: it has not run.
+`receipts/` beside this script holds the lines of its one run so far, with
+the conditions and what they show: no gain on that model.
 """
 import sys
 

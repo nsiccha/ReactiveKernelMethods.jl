@@ -1,8 +1,8 @@
-method: 22 instructions
+method: 24 instructions
 
 quantities
   stored: position, momentum, uniform, step_size, n_steps, inverse_mass, control, z0_position,
-      z0_momentum, energy_error, log_acceptance, accepted
+      z0_momentum, finite_gradient, energy0, energy_error, log_acceptance, accepted
   logdensity = #joint10[1]
   gradient = #joint10[2]
   #joint10 = value_and_gradient(position, control)
@@ -32,14 +32,16 @@ body
       z0_velocity = velocity
       z0_energy = energy
       z0_#joint10 = #joint10
+  update finite_gradient = all(isfinite.(z0_gradient))
+  update energy0 = _from_usable_point(z0_energy, z0_logdensity, finite_gradient)
   repeat n_steps times
     body:
       materialize step_size  # compute it unless it is current
       update momentum = momentum .+ (step_size / 2) .* gradient
       update position = position .+ step_size .* velocity
       update momentum = momentum .+ (step_size / 2) .* gradient
-  update energy_error = energy - z0_energy
-  update log_acceptance = ifelse(isfinite(energy_error), min(zero(energy_error), -energy_error), oftype(energy_error, -Inf))
+  update energy_error = energy - energy0
+  update log_acceptance = _proposal_log_acceptance(-energy_error, logdensity)
   update accepted = log(uniform) < log_acceptance
   if accepted
     then: (nothing)

@@ -12,9 +12,14 @@ is checked by itself: the uniform numbers have the bits of compiled Julia's,
 alone and in a batch, which is their definition.
 
 The stream of a transition has a key beyond 32 bits, which enters a module
-here as one of JAX's typed keys. That form is not among the checks that must
-hold: what the `hmc` module does with such a key is written to
-`typed_keys_answer.txt` for Julia's test to report.
+here as one of JAX's typed keys. What the `hmc` module does with such a key
+is written in words to `typed_keys_answer.txt`. Julia's test prints the
+answer and asks that the module agrees with compiled Julia for every such
+stream, in what the step computes and in the stream that it returns: the key
+it was given, as a typed key, and Julia's counter. Where JAX refuses the key,
+the answer has JAX's words and the statements of the module's text at which
+they were raised. This script's own exit is the verdict on the other checks
+alone.
 """
 import importlib
 import os
@@ -28,6 +33,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from module_frames import refusal
 from random_draws_vectors import check_vectors
 
 assert not jax.config.jax_enable_x64, "this check is for JAX's 32-bit mode"
@@ -56,7 +62,7 @@ def density(q, control):
 
 
 def stream(key):
-    # A small key enters as an integer; a key beyond 32 bits would be a typed JAX key.
+    # A small key enters as an integer; a key beyond 32 bits is a typed JAX key (`typed_key`).
     return dict(key=jnp.asarray(key, jnp.int32), counter=jnp.asarray(0, jnp.int32))
 
 
@@ -94,24 +100,40 @@ def typed_key(bits):
     return jax.random.wrap_key_data(jnp.asarray(words), impl="threefry2x32")
 
 
+def same_stream(returned, given, counter):
+    """Whether the stream that a step returns is the one it was given, moved on to `counter`.
+
+    The key has to come back as a typed JAX key with the two words of `given`:
+    the step that joins the stream of its key and its counter hands the key on.
+    """
+    key, moved = (returned["key"], returned["counter"]) if isinstance(returned, dict) else returned
+    if not (hasattr(key, "dtype") and jnp.issubdtype(key.dtype, jax.dtypes.prng_key)):
+        return False
+    words, wanted = np.asarray(jax.random.key_data(key)), np.asarray(jax.random.key_data(given))
+    return np.array_equal(words, wanted) and int(moved) == counter
+
+
 def typed_keys(path):
     """What the `hmc` module gives for streams whose key is beyond 32 bits, against compiled Julia: in words."""
     module = importlib.import_module("hmc")
     step = jax.jit(module.bind(value_and_gradient=target).transition)
     rows = [line.split() for line in open(path)]
     differing = []
-    for name, key, accepted, log_acceptance, *position in rows:
-        rng = dict(key=typed_key(key), counter=jnp.asarray(0, jnp.int32))
+    for name, key, counter, accepted, log_acceptance, *position in rows:
+        given = typed_key(key)
+        rng = dict(key=given, counter=jnp.asarray(0, jnp.int32))
         try:
             out = step(*((INPUTS[name] | dict(rng=rng))[n] for n in module.INPUTS))
         except Exception as error:  # the module's step alone runs here
-            return f"refused. {type(error).__name__}: {error}"[:800]
+            return "refused. " + refusal(error, module.__file__)
         out = dict(zip(module.OUTPUTS, out, strict=True))
         same = (bool(out["accepted"]) == (accepted == "true")
                 and np.allclose(out["position"], np.array(position, np.float32), rtol=TOLERANCE, atol=TOLERANCE)
                 and np.allclose(out["log_acceptance"], float(log_acceptance), rtol=TOLERANCE, atol=TOLERANCE))
         if not same:
             differing.append(key)
+        elif not same_stream(out["rng"], given, int(counter)):
+            differing.append(f"{key} (in the stream that the step returns)")
     if differing:
         return f"differs from compiled Julia for the keys {', '.join(differing)}"
     return f"agrees with compiled Julia for {len(rows)} keys, to Float32 rounding"

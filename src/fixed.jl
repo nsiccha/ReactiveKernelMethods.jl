@@ -167,6 +167,8 @@ end
         if evaluations == 0
             initial_step = step_size
             restart!(da, step_size)
+            # Once in a chain, in its first round: every round of an active chain evaluates the model.
+            observe_chain_start!(; position)
         end
         for _ in 1:segment_evaluations
             momentum_factor = refresh_factor(inverse_mass, momentum_factor, metric_changed)
@@ -178,10 +180,14 @@ end
     end
 end
 
-"""Initial layout and settings for one dense, evaluation-stepped NUTS chain."""
+"""
+Initial layout and settings for one dense, evaluation-stepped NUTS chain. `data` is a named tuple of the model's data,
+for a target that reads them, as in [`warmuphmc_prototype`](@ref).
+"""
 function fixed_dense_prototype(::Type{T}, d; warmup=1000, n_draws=1000, segment_evaluations=100,
         segment_length=segment_evaluations, max_tree_depth=10, target_acceptance=0.8,
-        key=UInt64(0), chain_key=key, sampling_key=key) where {T<:AbstractFloat}
+        key=UInt64(0), chain_key=key, sampling_key=key,
+        data::Union{Nothing,NamedTuple}=nothing) where {T<:AbstractFloat}
     D = _whmc_depth(max_tree_depth)
     all(x -> x isa Integer && !(x isa Bool), (d, warmup, n_draws, segment_length, segment_evaluations)) &&
         d > 0 && warmup >= 3 && n_draws >= 0 && segment_length >= segment_evaluations > 0 &&
@@ -201,17 +207,23 @@ function fixed_dense_prototype(::Type{T}, d; warmup=1000, n_draws=1000, segment_
         warmup_depths=zeros(Int, D+1), sampling_depths=zeros(Int, D+1), restarts=0, gate_restarts=0,
         warmup_divergences=0, sampling_divergences=0, draw_index=0, draws=zeros(T, d, S),
         log_densities=zeros(T, S), zero_jacobian=zero(T), _stream_initial(T, d, S)...,
-        verdict=T[0, NaN, NaN, NaN])
+        verdict=T[0, NaN, NaN, NaN],
+        # Last, as in `warmuphmc_prototype`.
+        (isnothing(data) ? (;) : (; data))...)
 end
 
 """
-    fixed_dense_method(; value_and_gradient, prototype, randomness=warmuphmc_randomness(),
-                       observers=(), inputs=(;))
+    fixed_dense_method(; value_and_gradient, prototype, logdensity=nothing, ad_backend=nothing,
+                       randomness=warmuphmc_randomness(), observers=(), inputs=(;))
 
 Run one BlackJAX-rule NUTS leaf per evaluation. Each chain finishes the
 Stan windows and continues step-size adaptation until the fit can freeze
 its mean inverse mass and minimum averaged step. All chains contribute.
 `value_and_gradient` is a function or a kernel, as for [`warmuphmc_method`](@ref).
+In its place `logdensity` takes the model's log density, which `ad_backend`
+differentiates, and a prototype with `data` gives either of them the model's
+data. Both are as described there. There are no centring cells here, so a
+chain moves in the model's own coordinates.
 
 With `randomness=warmuphmc_randomness(:stream)` and a prototype built with
 `Int64` keys (`fixed_dense_prototype(T, d; key=0)`), every draw and the
@@ -222,12 +234,16 @@ the only function of the host that a round calls
 `observers` and `inputs` are those of [`reactive_nuts_method`](@ref). On a chain the example is the
 input's value unless the prototype that a chain's state is made from has a field of the name. The chain
 keeps an observer's fields in its state: zero in a new state, and kept from one transition and one round
-to the next. In its header an observer may name `step_size` and `max_depth` of the transition under way,
-and a setting of the prototype.
+to the next. An observer may also listen at `observe_chain_start!`, which the chain calls once, before its
+first transition, with the `position` that it starts from. In its header an observer may name `step_size`
+and `max_depth` of the transition under way, and a setting of the prototype.
 """
-function fixed_dense_method(; value_and_gradient, prototype, randomness=warmuphmc_randomness(),
-        pieces=nothing, layers=(), observers=(), inputs=(;))
+function fixed_dense_method(; value_and_gradient=nothing, prototype,
+        logdensity::Union{Nothing,ReactiveKernels.KernelSpec,PureKernel}=nothing, ad_backend=nothing,
+        randomness=warmuphmc_randomness(), pieces=nothing, layers=(), observers=(), inputs=(;))
+    _check_target_given("fixed_dense_method", value_and_gradient, logdensity, ad_backend)
     T, d = eltype(prototype.position), length(prototype.position)
+    holds_data = haskey(prototype, :data)
     k = _nuts_kernels(T, :dense, :blackjax)
     V, M = Vector{T}, Matrix{T}
     rk = _typed_kernel
@@ -238,7 +254,8 @@ function fixed_dense_method(; value_and_gradient, prototype, randomness=warmuphm
         BlackBoxKernel(:refresh_factor; native=NativeBinding(_refresh_factor),
             jax=JAXBinding("rkm_nuts_random", "refresh_factor"))
     randomness = _whmc_randomness(randomness, prototype)
-    bindings = (; target=_warmup_target(value_and_gradient, T), kinetic_velocity=k.velocity, drift=k.drift_velocity,
+    target = _chain_target(value_and_gradient, logdensity, nothing, ad_backend, prototype)
+    bindings = (; target, kinetic_velocity=k.velocity, drift=k.drift_velocity,
         hamiltonian_difference=k.energy_error, k.logaddexp, randomness..., refresh_factor,
         record_sample=_stream_kernels(T).record,
         count_depth=rk(_count_at, :counted; counts=Vector{Int}, depth=Int),
@@ -258,24 +275,29 @@ function fixed_dense_method(; value_and_gradient, prototype, randomness=warmuphm
     added = _chain_examples(T, inputs)
     _add_inputs!(ctx, added)
     texts = _nuts_method_pieces(:blackjax, :dense, (_dense_chain,); pieces, layers, observers,
-        offered=_NUTS_CHAIN_OFFERED, added=keys(added), ruled=false)
+        offered=_NUTS_CHAIN_OFFERED, points=_NUTS_CHAIN_POINTS, added=keys(added), ruled=false)
     groups = (; point=_POINT)
     settings = _chain_settings(fixed_dense_prototype, prototype, texts, groups)
     round = kernel_method(ctx, texts, :round!;
         bindings, groups, constants=(; record=false, observe=_listens(texts)),
-        phases=(; z=euclidean_phasepoint), kept=_kept_fields(prototype, settings), settings)
+        phases=(; z=holds_data ? _data_phasepoint : euclidean_phasepoint), kept=_kept_fields(prototype, settings),
+        settings)
     share = rk(_freeze_dense, (:steps, :masses, :phases, :cleared, :stopped, :changed, :positions, :densities, :gradients);
         averages=V, metrics=Array{T,3}, draws=Vector{Int}, positions=M, densities=V, gradients=M)
     sync = Transition((:step_size, :inverse_mass, :phase, :ready, :in_transition, :metric_changed,
             :position, :logdensity, :gradient),
         share, (:average_step, :inverse_mass, :n_draws, :model_position, :model_density, :model_gradient))
     admission = rk(_fixed_admission, (:result, :admitted, :active); summaries=M, verdicts=M, settle=Bool, thresholds=V)
+    prototypes = method_prototypes(ctx)
     QuorumMethod(round, admission; summary=:summary, verdict=:verdict, phases=CENTERING_PHASES,
-        statuses=CENTERING_STATUSES, prototypes=method_prototypes(ctx), synchronize=sync, synchronize_when=:ready,
-        inputs=added)
+        statuses=CENTERING_STATUSES, prototypes, synchronize=sync, synchronize_when=:ready,
+        data=holds_data ? (:data,) : (), inputs=added, extension_fields=_extension_fields(ctx, prototypes))
 end
 
-"""Start one dense chain with separate root keys for warm-up and sampling."""
+"""
+Start one dense chain with separate root keys for warm-up and sampling. It holds the `data` of the prototype as they
+are, as in [`warmuphmc_state`](@ref).
+"""
 function fixed_dense_state(method, prototype; key, sampling_key, position=prototype.position,
         step_size=prototype.step_size, inverse_mass=prototype.inverse_mass)
     T = eltype(prototype.position)
@@ -285,9 +307,7 @@ function fixed_dense_state(method, prototype; key, sampling_key, position=protot
         LinearAlgebra.issymmetric(inverse_mass) && LinearAlgebra.isposdef(inverse_mass) ||
         throw(ArgumentError("invalid dense chain start"))
     _whmc_check_inputs(method, prototype)
-    values = merge(_whmc_workspace(method), _whmc_added(method, prototype),
+    _whmc_start(method, merge(_whmc_workspace(method), _whmc_added(method, prototype),
         (; chain_key=_whmc_root_key(prototype.chain_key, key),
-            sampling_key=_whmc_root_key(prototype.sampling_key, sampling_key), position, step_size, inverse_mass))
-    graph = method.method.graph
-    MethodState(graph; (q.name => deepcopy(values[q.name]) for q in graph.quantities if q.kernel === nothing)...)
+            sampling_key=_whmc_root_key(prototype.sampling_key, sampling_key), position, step_size, inverse_mass)))
 end

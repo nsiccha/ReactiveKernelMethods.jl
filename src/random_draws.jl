@@ -38,8 +38,9 @@ counter-based draw at the stream's counter and advances the counter, so
 compiled Julia, the interpreter, JAX and C++ compute it from the same
 definition. Uniforms, coins and indices have the same bits on every target;
 normals and exponentials can differ in the last places where a target rounds
-differently. The draws are 64-bit numbers. A vector of draws as long as an
-input of the method that is a `Float32` vector is `Float32`: the same normal
+differently. The draws are 64-bit numbers. A vector of draws as long as a
+`Float32` vector is `Float32`, for an input of the method and for a vector
+that the method computes in the lines before the draw: the same normal
 numbers rounded, and the same uniform numbers rounded toward zero. Written
 with the type, `rand(rng, Float64, length(x))` or
 `randn(rng, Float64, length(x))`, the vector is 64-bit numbers for every `x`.
@@ -96,9 +97,9 @@ const _COUNTER_DRAWS = (; uniform=counter_uniform!, bool=counter_bool!, uniforms
 
 # A vector of draws as long as a `Float32` vector is the same draws in
 # `Float32`, so that it can stand where the vector stands. The build takes
-# these where it knows the vector's type as it builds the draw
-# (`_kernel_draw`), which it does for an input of the method, and not where
-# the draw is written with `Float64`. A normal number is
+# these where it finds the vector's type as it builds the draw
+# (`_vector_draws`), and not where the draw is written with `Float64`. A
+# normal number is
 # rounded to the nearest one. A uniform number is rounded toward zero, which
 # keeps it inside (0, 1) and is the number that a 32-bit JAX module draws.
 # Where rounding to the nearest went up, the number is the next `Float32`
@@ -120,39 +121,140 @@ end
 end
 const _COUNTER_DRAWS32 = (; uniforms=counter_uniforms32!, normals=counter_normals32!)
 
+# The same vector where the build finds no type for the length-giver as it
+# builds the draw: neither a recorded type nor the lines before the draw give
+# one (`_vector_draws`). These convert when the method runs, to the float type
+# of the length-giver's elements. `vec(like) ./ 1` is a vector of that type,
+# as long as the draws: `Float32` for `Float32` elements, and `Float64` for
+# `Float64` ones, for integers and for Bools. So a `Float32` vector gets the
+# numbers of the two updates above, and a `Float64` vector and a vector of
+# integers the 64-bit numbers as they are.
+#   * `oftype.(like, …)` would give a vector of integers its draws as
+#     integers.
+#   * Without `vec`, a matrix would be set against a vector of as many
+#     numbers, and the two do not broadcast to that vector. With it a
+#     `Float32` array of any shape gets `Float32` numbers here. That differs
+#     from the place with a type, where a `Float32` matrix gets the 64-bit
+#     numbers: the rank is not known here, and no text chooses by it.
+#   * A number of the element's type, `zero(eltype(like)) / 1`, would do for
+#     Julia, and the build has no layout for it: `eltype(like)` is no number
+#     (`_layout_start`, source_layout.jl). It has one for `vec` and for a
+#     dotted division.
+@kernel counter_uniforms_like!(rng, like) = begin
+    exact = random_uniforms(rng.key, rng.counter, length(like))
+    nearest = oftype.(vec(like) ./ 1, exact)
+    drawn = ifelse.(nearest .> exact, nearest .* 0.99999994f0, nearest)
+    rng.counter += length(like)
+    return drawn
+end
+@kernel counter_normals_like!(rng, like) = begin
+    drawn = oftype.(vec(like) ./ 1, random_normals(rng.key, rng.counter, length(like)))
+    rng.counter += length(like)
+    return drawn
+end
+const _COUNTER_DRAWS_LIKE = (; uniforms=counter_uniforms_like!, normals=counter_normals_like!)
+# Whether the routine `f` is what a draw calls. All of its writes move a stream on.
+const _DRAW_ROUTINES = Any[_COUNTER_DRAWS..., _COUNTER_DRAWS32..., _COUNTER_DRAWS_LIKE...]
+function _is_draw(@nospecialize(f))
+    for draw in _DRAW_ROUTINES      # a closure over `f` would be of a type of its own for each routine
+        draw === f && return true
+    end
+    false
+end
+
 # ---- The update a draw calls ---------------------------------------------
 
 _draw_kind(name::Symbol) = keys(_DRAW_METHODS)[findfirst(==(name), values(_DRAW_METHODS))]
 
+_has_stream_fields(@nospecialize(T)) = !isnothing(T) && hasfield(T, :key) && hasfield(T, :counter)
 # Whether a draw can take its number from `generator`, as far as the build knows it.
 Base.@nospecializeinfer function _is_stream(s, @nospecialize(generator))
     if generator isa Symbol
         # A stream that reaches the draw as one value is held as a record from here on, also a copy of one, as `mine` of
-        # `mine = rng`, whose type is known by what it copies.
-        generator = _parts!(s.source, generator)
+        # `mine = rng`, whose type is known by what it copies. The example of an input that has only the name in common
+        # with it says that it can be a stream, and not which fields it has. So it stays one value then.
+        record = _parts!(s.source, generator)
+        record isa Symbol && return _has_stream_fields(_whole_type(s.source, generator; spare=true))
+        generator = record
     elseif generator isa _Part
         # While what a call can write is collected, a stream that no quantity holds by itself: its fields are asked for.
-        T = _whole_type(s.source, generator)
-        return !isnothing(T) && hasfield(T, :key) && hasfield(T, :counter)
+        return _has_stream_fields(_whole_type(s.source, generator; spare=true))
     end
     generator isa NamedTuple && isdefined(generator, :key) && isdefined(generator, :counter)
 end
 """The update that the draw `name` calls on `generator`, for a vector draw as long as `like`."""
 Base.@nospecializeinfer function _kernel_draw(s, name::Symbol, @nospecialize(generator), @nospecialize(like=nothing))
+    routine = _draw_routine(s, name, generator, like)
+    _check_unsure_draw(s, name, generator)
+    routine
+end
+# A draw moves its stream on. An argument is a copy of what the call gave, or of what its default names, where the equations
+# did not say at the call that this is a stream (`_hands_unknown!`). A line of the update can have found it since, as
+# `noted = r` does where `noted` is one, and the draw would move the copy. Asked where the draw is built, since the build
+# can cut the arm that it stands in.
+Base.@nospecializeinfer function _check_unsure_draw(s, name::Symbol, @nospecialize(generator))
+    ctx = s.source
+    generator isa Symbol && !isnothing(ctx.layouts) || return
+    # A draw writes the stream, so it is asked as every write into the copy of a method without `!` is.
+    _check_owned_write(ctx, generator)
+    for (held, caller) in ctx.layouts.unsure
+        _is_part_of(ctx, generator, held) || continue
+        # A free update has the name to itself, also after a line that gives it another stream. With `hints` it is refused
+        # at the call, in these words.
+        own = get(ctx.layouts.owned, held, nothing)
+        isnothing(own) || throw(ArgumentError(_owned_said(own, true)))
+        # An update that such a method hands the name to has a copy of its copy.
+        _check_owned_write(ctx, caller)
+        update = _kernel_update(s)
+        throw(ArgumentError("`$name`$(isnothing(update) ? "" : " in `$(update.name)`") draws from an argument that " *
+            "$(_unsure_said(caller)), so the caller's stream would stay where it is. $(_hints_said(caller))"))
+    end
+end
+Base.@nospecializeinfer function _draw_routine(s, name::Symbol, @nospecialize(generator), @nospecialize(like))
     _is_stream(s, generator) ||
         throw(ArgumentError("`$name` draws from a stream, and this step was given none: pass the update " *
             "`random_stream(key)` as that argument"))
     kind = _draw_kind(name)
-    single = like isa Symbol && haskey(_COUNTER_DRAWS32, kind) &&
-        get(s.source.types, like, Any) <: AbstractArray{Float32}
-    getfield(single ? _COUNTER_DRAWS32 : _COUNTER_DRAWS, kind)
+    draws = like isa Symbol && haskey(_COUNTER_DRAWS32, kind) ? _vector_draws(s.source, like) : _COUNTER_DRAWS
+    getfield(draws, kind)
+end
+# The updates of a vector of draws as long as `like`, where the build builds the draw: those of the type that the
+# build has for `like`. With a type, they are the `Float32` ones for a `Float32` vector and the 64-bit ones for any
+# other. A `Float32` matrix is such another: the `Float32` updates set `like` against a vector of as many numbers,
+# which only a vector broadcasts with, and only a vector can stand where the draws stand. The source has the type of
+# an input, of a hint and of a copy of either from their examples. For a vector that the method computes it has no
+# type yet, and for a name that a routine has to itself it has a spare example at most (`_type_so_far`). The lines
+# before the draw are then asked for the vector's layout (`_layout_so_far`), which records nothing but an answer by a
+# spare example.
+#
+# Where neither gives a type, the draw takes the updates that convert when the method runs, so that no vector gets
+# numbers of another float type than its own without a word. No method that could be written for a test reaches this
+# place with a draw that runs, and the tests call the two updates by name. The probe that finds the fields an update
+# reads has no layouts and gets here. It takes every quantity's dependencies, and the kernel of each draw has
+# `rng.key`, `rng.counter` and `like` among them in all three: the plain one reads `length(like)`.
+function _vector_draws(source, like::Symbol)
+    T = get(source.types, like, nothing)
+    if isnothing(T)
+        example = _layout_so_far(source, like)
+        isnothing(example) && return _COUNTER_DRAWS_LIKE
+        T = typeof(example)
+    end
+    T <: AbstractVector{Float32} ? _COUNTER_DRAWS32 : _COUNTER_DRAWS
 end
 # What the draw `name` can write, while what a call can write is collected (`_kernel_writes!`). No statement of the update
 # has run by then, and an arm that the build cuts can be among those collected. So a draw from what is no stream here
 # writes nothing: `mine` of `mine = (; r..., counter=0)` has no value yet, and `p.rng` can be `nothing` under
-# `if !isnothing(p.rng)`. Whether a stream is there is asked where the draw is built (`_kernel_draw`).
+# `if !isnothing(p.rng)`. Whether a stream is there is asked where the draw is built (`_kernel_draw`). A value of which
+# the build knows nothing can be one: the draw may write it (`_may_draw!`).
 Base.@nospecializeinfer function _kernel_draw_writes!(writes, s, name::Symbol, @nospecialize(args::Tuple))
-    _is_stream(s, getfield(args, 1)) && _kernel_writes!(writes, s, _kernel_draw(s, name, args...), args, (;))
+    generator, like = getfield(args, 1), nfields(args) > 1 ? getfield(args, 2) : nothing
+    if _is_stream(s, generator)
+        _kernel_writes!(writes, s, _draw_routine(s, name, generator, like), args, (;))
+    elseif generator isa _Part
+        isconcretetype(generator.type) || _may_draw!(writes, generator.of)
+    elseif generator isa Symbol && _unknown_value(s.source, generator)
+        _may_draw!(writes, generator)
+    end
     nothing
 end
 

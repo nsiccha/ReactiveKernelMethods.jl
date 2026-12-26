@@ -125,8 +125,8 @@ def _installed_version(package):
 
 def _environment(bundle):
     files = ("rkm_fits.py", "rkm_bundle.py", "rkm_checks.py", "rkm_jax.py", "rkm_state.py", "rkm_nuts_random.py",
-             "rkm_storage.py", "rkm_trace.py", "rkm_warmuphmc.py", "rkm_lanes.py", "rkm_diagnostics.py",
-             "rkm_compaction.py")
+             "rkm_storage.py", "rkm_trace.py", "rkm_warmuphmc.py", "rkm_stream.py", "rkm_lanes.py",
+             "rkm_diagnostics.py", "rkm_compaction.py")
     environment = dict(python=platform.python_version(),
         packages={n: importlib.metadata.version(n) for n in ("jax", "jaxlib", "numpy", "scipy", "blackjax", "arviz-stats")},
         accelerator_packages={d.metadata["Name"]: d.version for d in importlib.metadata.distributions()
