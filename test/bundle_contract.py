@@ -231,12 +231,17 @@ class BundleContract(unittest.TestCase):
                 ExportBundle(tmp)
             with self.assertRaisesRegex(ValueError, r"^unknown exported method kind 'warmuphmc'. Please choose"):
                 ExportBundle(tmp, kind="warmuphmc")
-            with self.assertRaisesRegex(ValueError, "retired.*kind=:warmuphmc.*centering=:adapt.*WarmupHMCBundle"):
-                ExportBundle(tmp, kind="centering")
-            # A setting of the retired centring is refused, not taken and left unused: a dense fit
-            # keeps every chain, so `min_completed=1` would otherwise ask for what the fit does not do.
-            for setting in ("min_completed", "window_length"):
-                with self.assertRaisesRegex(TypeError, setting):
+            for settings in ({}, dict(window_length=100, min_completed=3)):
+                with self.assertRaisesRegex(ValueError, "retired.*kind=:warmuphmc.*centering=:adapt.*WarmupHMCBundle"):
+                    ExportBundle(tmp, kind="centering", **settings)
+
+    def test_dense_rejects_unused_settings(self):
+        # A dense fit keeps every chain. Silently accepting min_completed=1
+        # would promise a quorum the runner cannot honor.
+        with TemporaryDirectory() as tmp:
+            for setting in ("window_length", "max_windows", "min_completed", "initial_control",
+                            "variance_cond_target", "thresholds", "typo"):
+                with self.subTest(setting=setting), self.assertRaisesRegex(TypeError, setting):
                     ExportBundle(tmp, kind="fixed_dense", **{setting: 1})
 
 

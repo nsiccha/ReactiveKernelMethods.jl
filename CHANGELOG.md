@@ -11,6 +11,16 @@ this file. An entry that breaks something a dependant relies on says
 
 ## Unreleased
 
+### Dense Python fits reject unused settings
+
+- **Breaking for callers that pass settings from fixed-window centring.**
+  Remove `window_length`, `max_windows`, `min_completed`, `initial_control`,
+  `variance_cond_target` and `thresholds` from calls to
+  `ExportBundle(..., kind="fixed_dense")`. These settings used to have no
+  effect and now raise `TypeError`. Dense fits keep every chain.
+  For adaptive centring, export with `kind=:warmuphmc` and
+  `centering=:adapt`, then use `WarmupHMCBundle`.
+
 ### The device SVI iteration takes no coupling baseline while the coupling's rate is zero
 
 - A station's linear coupling to the global draw is updated from the gradient
