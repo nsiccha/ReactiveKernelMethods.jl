@@ -1413,9 +1413,18 @@ end
 @kernel lends_lane(n) = begin
     judge(r) = 1.0
     judge_by_draw(r) = randn(r)
+    kick!(r) = begin
+        kicked = randn(r)
+    end
     go!() = begin
         lane = lane_at(n)
         after_lane!(; lane)
+        drawn = lane.counter
+    end
+    kick_it!() = begin
+        lane = lane_at(n)
+        first_key = lane.key
+        kick!(lane)
         drawn = lane.counter
     end
     ask!() = begin
@@ -1567,10 +1576,86 @@ end
         return next(r) + randn(r)
     end
 end
+# So does `kick!`, which moves the counter and leaves the key as it is.
+@kernel kick_sets_key() = begin
+    lends_lane.kick!(r) = begin
+        r.key = 5
+        next(r)
+    end
+end
+@kernel kick_sets_key_alone() = begin
+    lends_lane.kick!(r) = begin
+        r.key = 5
+    end
+end
+@kernel kick_draws_too() = begin
+    lends_lane.kick!(r) = begin
+        early = randn(r)
+        next(r)
+    end
+end
+# A state that keeps a value of its own, and three that are given the observer whole. The equations of two of them give
+# that value a name, and their updates write it by that name. The third one reads a value of the observer's in this way.
+@kernel sums_up(total) = begin
+    add!(v) = begin
+        delta = 2.0 * v
+        total += delta
+    end
+end
+@kernel clears_by_name(whole) = begin
+    pack = (; d=whole.sums.delta)
+    clear!() = begin
+        pack.d = 0.0
+        cleared = 1
+    end
+end
+@kernel clears_by_second_name(whole) = begin
+    view = whole.sums
+    clear!() = begin
+        view.delta = 0.0
+        cleared = 1
+    end
+end
+@kernel shows_by_name(whole) = begin
+    pack = (; t=whole.kept_total)
+    show!() = begin
+        shown = pack.t
+    end
+end
+@kernel sums_cleared_by_name() = begin
+    sums = sums_up(kept_total)
+    cleaner = clears_by_name(__self__)
+    after_lane!(; lane) = begin
+        kept_total = 0.0
+        add!(sums, 3.0)
+        clear!(cleaner)
+        seen = sums.delta
+    end
+end
+@kernel sums_cleared_by_second_name() = begin
+    sums = sums_up(kept_total)
+    cleaner = clears_by_second_name(__self__)
+    after_lane!(; lane) = begin
+        kept_total = 0.0
+        add!(sums, 3.0)
+        clear!(cleaner)
+        seen = sums.delta
+    end
+end
+@kernel sums_shown_by_name() = begin
+    sums = sums_up(kept_total)
+    looker = shows_by_name(__self__)
+    after_lane!(; lane) = begin
+        kept_total = 1.0
+        add!(sums, 3.0)
+        show!(looker)
+        seen = looker.shown
+    end
+end
 
 @testset "what an extension may write, where the build finds the fields $found" for (found, known) in
         (("late", _ -> (;)), ("in `hints`", names -> NamedTuple{names}(map(_ -> R.random_stream(0), names))))
-    pieces = R._KernelPieces((lends_lane,); points=(:after_lane!,), open=(:judge, :judge_by_draw))
+    pieces = R._KernelPieces((lends_lane,); points=(:after_lane!,), open=(:judge, :judge_by_draw, :kick!))
     built(pieces, entry, outputs, names=(:lane,)) = begin
         ctx = R.MethodSource(; inputs=(; n=1), hints=known(names))
         method = R.kernel_method(ctx, pieces, entry)
@@ -1627,6 +1712,27 @@ end
     out = built(merge(pieces, judge_draws_again; replace=(:judge_by_draw,)), :ask_by_draw!, (:drawn, :weight))
     @test out.drawn == 3
     @test out.weight ≈ R.random_normal(5, 1) + R.random_normal(5, 2)
+    # The same in place of an update. The layer moves the counter, as the update does, and writes no other field.
+    out = built(merge(pieces, kick_draws_too; replace=(:kick!,)), :kick_it!, (:drawn, :kicked, :early))
+    @test out.drawn == 3
+    @test out.early ≈ R.random_normal(5, 1)
+    @test out.kicked ≈ R.random_normal(5, 2)
+    for layer in (kick_sets_key, kick_sets_key_alone)
+        text = refused(merge(pieces, layer; replace=(:kick!,)), :kick_it!, (:drawn,))
+        @test occursin("writes `lane_key` in `kick!`, which is not its own and which the routine it replaces does not write",
+            text)
+    end
+    # A name that an equation of a held state gives to a value of another state makes that value none of its own.
+    @testset "a value of `sums` by a name of another state: $state" for (observer, state) in (
+            (sums_cleared_by_name, "clears_by_name"), (sums_cleared_by_second_name, "clears_by_second_name"))
+        text = refused(merge(pieces, observer), :go!, (:drawn, :seen))
+        @test occursin("the state `$state`, which an extension holds, writes `sums_delta` in its update `clear!`, which is " *
+            "not its own", text)
+        @test occursin("`sums`, another state that the same text holds, keeps it as its own, as `sums.delta`", text)
+    end
+    # And a state that only reads by such a name takes nothing from the one that writes: 1.0 and twice 3.0.
+    out = built(merge(pieces, sums_shown_by_name), :go!, (:drawn, :seen))
+    @test (out.drawn, out.seen) == (1, 7.0)
 end
 
 # How many equations the builds in `f` asked a second time for the shape of their result.
@@ -4634,6 +4740,24 @@ end
         clear!(inner)
     end
 end
+# The same by a name that an equation of the state gives the target.
+@kernel resets_by_name(whole) = begin
+    pack = (; t=whole.target)
+    clear!() = begin
+        pack.t = zero(pack.t)
+    end
+end
+@kernel rule_resets_by_name(log_step; target) = begin
+    inner = resets_by_name(__self__)
+    step = exp(log_step)
+    average = exp(log_step)
+    restart!(step_size) = begin
+        log_step = log(step_size)
+    end
+    fit!(acceptance) = begin
+        clear!(inner)
+    end
+end
 # `holds_averaging` with a second state, which has nothing of its own and is given `inner.t`: a value that
 # the dual averaging keeps as its own, and none of the five that the rule gave it. The chain's check of
 # the rule's `fit!` passes the write, since what a state holds is among the values that the rule's updates
@@ -5005,6 +5129,8 @@ end
     # update has no slot of the state's to compare with, and the write of the target is refused all the same.
     @test occursin(r"writes `target_acceptance` in its update `\w+!`, which is not its own",
         refusal(() -> warmuphmc_method(; value_and_gradient=unit, prototype=peeking, step_size_rule=rule_resets_target)))
+    @test occursin(r"writes `target_acceptance` in its update `\w+!`, which is not its own",
+        refusal(() -> warmuphmc_method(; value_and_gradient=unit, prototype=peeking, step_size_rule=rule_resets_by_name)))
     # Nor does it write what another state of the same rule keeps as its own. The chain's check of the rule's
     # `fit!` passes that write, and the check of the held state's update refuses by itself: the refusal names
     # that state and not the rule. The prototype is that of `holds_averaging`, which has the same header.
