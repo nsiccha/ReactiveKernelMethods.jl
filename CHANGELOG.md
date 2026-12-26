@@ -3174,10 +3174,15 @@ Where the text of a state has `a = seeds(x)` and `b = seeds(x)`, and
   The words are "a copy leaves out the field `b_pair`, which is read or returned
   after it", as for a field that holds one value.
   - By reading its source, 0.1.96 built these where `hints` gave the fields of
-    `a_pair` and `b_pair`, and left the field out without a word. Without
-    `hints` it stopped with "cannot infer sampler layout for b_pair".
+    `a_pair` and `b_pair` and `b.pair` had a value above the copy: it left the
+    field out, and `b.pair` kept that value without a word. **Make such results
+    again.** Where `b.pair` had no value on one way to the read, it said "source
+    b_pair is read before it is assigned". Without `hints` it stopped with
+    "cannot infer sampler layout for b_pair".
   - What to change: give both states the named tuple above the first copy, as
-    with `seed!(b, x)`. The copy then takes it.
+    with `seed!(b, x)`, and leave out the `hints` for it. The copy then takes
+    the field. With the `hints`, a copy in an arm can still be refused as
+    before, in the words "validity of a_pair depends on the incoming path".
   - A method that does not read the field after the copy, or gives it another
     value first, is built as before. `b.pair.high = 7.0` gives one field a value
     and not `b.pair`: with `low` as it was, a read of `b.pair` whole is refused.
@@ -3185,17 +3190,20 @@ Where the text of a state has `a = seeds(x)` and `b = seeds(x)`, and
   copy and is read there,** also a field that holds one value. With an update
   `note!(x) = begin seen = x end` of the held states these are:
   - a try that is taken back, with `saved = a`, `note!(a, x + i)` and
-    `copy!(a, saved)` in a loop, and `a.seen` read after it;
+    `copy!(a, saved)` in a loop, and `a.seen` read in the round after it;
   - `copy!(b, a)` and `copy!(c, b)`, and `c.seen` read after them.
   - By reading its source, 0.1.96 built both, those with a named tuple with
     `hints` alone. `a.seen` was the value of the last try, and `c.seen` the one
-    from before the copies, without a word. **Make such results again.**
+    from before the copies, without a word. **Make such results again.** Where
+    `a.seen` is read behind the loop alone, it was refused as "read before it is
+    assigned".
   - What to change: give the field a value above the first copy, as with
     `note!(a, x)` above the loop, and with `note!(b, x)`.
 - **Breaking: such a copy is refused where the two named tuples have other
-  fields, or one of the two is a number.** 0.1.96 left the field out where
-  nothing read it. The words are "incompatible reactive fields" and
-  "incompatible reactive copy fields". Copy the other fields one by one.
+  fields, or one of the two is a number or a value whose fields the build does
+  not know.** 0.1.96 left the field out where nothing read it. The words are
+  "incompatible reactive fields" and "incompatible reactive copy fields". Copy
+  the other fields one by one, or say with `hints` which fields the value has.
 - **New: a holder reads the named tuple one state further in too.** With
   `m = holder(x)`, where that state holds `inner = seeds(x)`, `m.inner.pair.high`
   can be read and written after the update, `copy!` and `snap = m` take it, and

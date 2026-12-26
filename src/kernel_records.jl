@@ -2002,22 +2002,31 @@ struct _GapWalk{C}
     fields::Set{Symbol}                      # the quantities that are a field of one of `others`, and no other property
     results::Dict{Symbol,Vector{Symbol}}     # a named tuple of a kernel's results => these (`_kernel_results`)
     parts::Dict{Symbol,Vector{Symbol}}       # a name that a copy left out => it, and the quantities of its fields (`_left_parts`)
-    made_of::Dict{Symbol,Vector{Symbol}}     # a named tuple among these of which each field has a name => these (`_left_parts`)
+    inside::Dict{Symbol,Vector{Pair{Symbol,Symbol}}}     # a named tuple among these => each of its fields that has a name, with it
+    complete::Set{Symbol}                    # those of `inside` of which each field has a name
 end
 function _GapWalk(ctx, whole=Dict{Symbol,Symbol}(), others=Dict{Symbol,String}(), fields=Set{Symbol}(),
-        results=Dict{Symbol,Vector{Symbol}}(), parts=Dict{Symbol,Vector{Symbol}}(), made_of=Dict{Symbol,Vector{Symbol}}())
+        results=Dict{Symbol,Vector{Symbol}}(), parts=Dict{Symbol,Vector{Symbol}}(),
+        inside=Dict{Symbol,Vector{Pair{Symbol,Symbol}}}(), complete=Set{Symbol}())
     readers = Dict{Symbol,Vector{Symbol}}()
     for q in ctx.quantities
         isnothing(q.kernel) || foreach(n -> push!(get!(Vector{Symbol}, readers, n), q.name), q.dependencies)
     end
-    _GapWalk(ctx, readers, whole, others, fields, results, parts, made_of)
+    _GapWalk(ctx, readers, whole, others, fields, results, parts, inside, complete)
 end
+const _NO_FIELDS = Pair{Symbol,Symbol}[]
+_inside(w::_GapWalk, n::Symbol) = get(w.inside, n, _NO_FIELDS)
 _has_equation(w::_GapWalk, n::Symbol) = _declared(w.ctx, n) && !isnothing(_quantity(w.ctx, n).kernel)
 # The field left as it was that a read of `n` comes to, by itself or through equations, or `nothing`.
 function _gap_behind(w::_GapWalk, at::_Gaps, n::Symbol, seen=Set{Symbol}())
     n in seen && return nothing
     push!(seen, n)
     haskey(at.open, n) && return n
+    # A named tuple is read with each of its fields.
+    for (_, p) in _inside(w, n)
+        found = _gap_behind(w, at, p, seen)
+        isnothing(found) || return found
+    end
     (n in at.held || !_has_equation(w, n)) && return nothing
     # The named tuple of a kernel's results that one way to come here gave a whole value: it is that value or, on another
     # way, the one of its equation, and both are right.
@@ -2027,7 +2036,9 @@ function _gap_behind(w::_GapWalk, at::_Gaps, n::Symbol, seen=Set{Symbol}())
         # Another field of a value of which one was written is as it was. A property that is no field, as `L` of a
         # Cholesky factor, is computed from the fields.
         haskey(w.others, d) && n in w.fields && continue
-        found = _gap_behind(w, at, d, seen)
+        # One field of a named tuple is read without the others.
+        beside = _inside(w, d)
+        found = _gap_behind(w, at, d, any(x -> last(x) === n, beside) ? union(seen, last.(beside)) : seen)
         isnothing(found) || return found
     end
     nothing
@@ -2041,17 +2052,27 @@ function _gap_said(w::_GapWalk, at::_Gaps, d::Symbol)
             "kernel's arguments and not from $whole, so it would not be that of the whole value. Give the whole value a " *
             "name of its own"
     end
-    to, from = (_said_name(w.ctx, _whole_of(w.whole, n)) for n in (d, at.open[d]))
+    wholes = map(n -> _whole_of(w.whole, n), (d, at.open[d]))
+    to, from = map(n -> _said_name(w.ctx, n), wholes)
+    # A named tuple that the build has as one value is written by its fields where an update makes it, and copied whole. In an
+    # arm or a loop the resolver finds no value for it then.
+    hinted = any(n -> haskey(w.inside, n) && !isnothing(_whole_type(w.ctx, n)), wholes) ? ". Where `hints` say which fields " *
+        "they have, leave these `hints` out: the update that makes the named tuple says it" : ""
     "a copy leaves out the field $to, which is read or returned after it. A copy takes the fields that have a value " *
         "in both states where it stands in the text, and there $from or $to has none. $(uppercasefirst(from)) can have " *
         "one when the copy runs, as in the next round of a loop, and $to would keep what it was. Give both fields a " *
-        "value above the first copy between the two states"
+        "value above the first copy between the two states$hinted"
 end
 function _asks!(w::_GapWalk, at::_Gaps, names)
     for n in names
         d = _gap_behind(w, at, n)
         isnothing(d) || throw(ArgumentError(_gap_said(w, at, d)))
     end
+end
+# `n` has the value that a statement gave it, and so have the fields of a named tuple.
+function _holds!(w::_GapWalk, at::_Gaps, n::Symbol)
+    _has_equation(w, n) && push!(at.held, n)
+    foreach(((_, p),) -> _holds!(w, at, p), _inside(w, n))
 end
 # A statement gives `names` a value. What is computed from them is computed again. `whole` says that it is no copy of a
 # record: such a copy takes what a kernel's results are computed from with it.
@@ -2070,13 +2091,13 @@ function _gives!(w::_GapWalk, at::_Gaps, names; whole=true)
     again = !isempty(at.open)
     while again
         again = false
-        for (d, fields) in w.made_of
-            haskey(at.open, d) && !any(p -> haskey(at.open, p), fields) || continue
+        for d in w.complete
+            haskey(at.open, d) && !any(x -> haskey(at.open, last(x)), w.inside[d]) || continue
             delete!(at.open, d)
             again = true
         end
     end
-    foreach(n -> _has_equation(w, n) && push!(at.held, n), names)
+    foreach(n -> _holds!(w, at, n), names)
     if whole
         for x in names, result in get(w.results, x, ())
             result in seen || (at.open[result] = x)
@@ -2122,17 +2143,36 @@ function _gaps_after!(w, at, x::CopyFields)
     for gap in found
         !isnothing(gap) && haskey(w.others, gap) && throw(ArgumentError(_gap_said(w, at, gap)))
     end
-    left = Pair{Symbol,Symbol}[d => at.open[gap] for (d, gap) in zip(x.destinations, found) if !isnothing(gap)]
+    left, kept = Pair{Symbol,Symbol}[], Symbol[]
+    foreach(((d, n),) -> _copied_gaps!(left, kept, w, at, d, n), zip(x.destinations, x.sources))
     given = Symbol[d for (d, n) in zip(x.destinations, x.sources) if any(r -> haskey(at.open, r), get(w.results, n, ()))]
     _gives!(w, at, x.destinations; whole=false)
     for d in given, result in get(w.results, d, ())
         at.open[result] = d
     end
     for (d, n) in left
-        delete!(at.held, d)
         at.open[d] = n
     end
+    foreach(p -> _holds!(w, at, p), kept)
+    foreach(((d, _),) -> delete!(at.held, d), left)
     at
+end
+# What a copy of `n` onto `d` leaves open, with a name for the refusal. A named tuple that is copied as one value is open with
+# its fields, or the next line would find each of them given (`_gives!`). A field that its source has is not: `kept`.
+function _copied_gaps!(left, kept, w, at, d::Symbol, n::Symbol)
+    gap = _gap_behind(w, at, n)
+    isnothing(gap) && return push!(kept, d)
+    push!(left, d => at.open[gap])
+    for (field, p) in _inside(w, d)
+        k = findfirst(x -> first(x) === field, _inside(w, n))
+        # A field without a name in `n` has the value that `n` was given whole, or none.
+        isnothing(k) ? haskey(at.open, n) ? _open_whole!(left, w, p, at.open[n]) : push!(kept, p) :
+            _copied_gaps!(left, kept, w, at, p, last(_inside(w, n)[k]))
+    end
+end
+function _open_whole!(left, w, d::Symbol, from::Symbol)
+    push!(left, d => from)
+    foreach(((_, p),) -> _open_whole!(left, w, p, from), _inside(w, d))
 end
 function _gaps_after!(w, at, x::MethodInstruction)
     names = Symbol[]
@@ -2167,19 +2207,24 @@ end
 # What the pairs that a copy left out stand for at the end of the build. `whole` is the quantity of a field => the name of
 # the named tuple that it is a field of: a quantity that holds it (`_wholes`), or a name of a held state that an update
 # came to give one (`_made_record`). `parts` has each name of a pair, with the quantities of its fields at every depth.
-# `made_of` has the named tuples among all these names, each with the names of its own fields. One of which a field has
-# no name is not there: no line gives that field a value by itself, so it can only have one with the whole.
+# `inside` has the named tuples among all these names, each with its own fields that have a name. `complete` are those of
+# which each field has one. No line gives a field without a name a value by itself, so it can only have one with the whole.
 function _left_parts(ctx, pairs)
-    whole, parts, made_of = _wholes(ctx), Dict{Symbol,Vector{Symbol}}(), Dict{Symbol,Vector{Symbol}}()
-    foreach(((slot, n),) -> push!(get!(Vector{Symbol}, made_of, n), slot), whole)
-    filter!(((n, fields),) -> (T = _whole_type(ctx, n); !isnothing(T) && length(fields) == fieldcount(T)), made_of)
+    whole, parts = _wholes(ctx), Dict{Symbol,Vector{Symbol}}()
+    inside, complete = Dict{Symbol,Vector{Pair{Symbol,Symbol}}}(), Set{Symbol}()
+    for ((n, field), slot) in ctx.projections
+        haskey(whole, slot) && !isnothing(_whole_type(ctx, n)) &&
+            push!(get!(Vector{Pair{Symbol,Symbol}}, inside, n), field => slot)
+    end
+    foreach(((n, fields),) -> length(fields) == fieldcount(_whole_type(ctx, n)) && push!(complete, n), inside)
     for (_, member) in ctx.build.held_states, field in _julia_names(fieldnames(typeof(member.record)))
         name, made = getfield(member.record, field), _made_record(member, field)
         name isa Symbol && !isnothing(made) || continue
         slots = Symbol[slot for slot in _record_slots(made) if slot !== name && !haskey(whole, slot)]
         isempty(slots) && continue
         foreach(slot -> whole[slot] = name, slots)
-        made_of[name] = slots
+        inside[name] = Pair{Symbol,Symbol}[slot => slot for slot in slots]
+        push!(complete, name)
     end
     asked = Set{Symbol}()
     foreach(((d, n),) -> push!(asked, _whole_of(whole, d), _whole_of(whole, n), d, n), pairs)
@@ -2191,7 +2236,7 @@ function _left_parts(ctx, pairs)
             n in asked && push!(parts[n], slot)
         end
     end
-    whole, parts, made_of
+    whole, parts, inside, complete
 end
 function _whole_of(whole::Dict{Symbol,Symbol}, n::Symbol)
     while haskey(whole, n)
@@ -2209,10 +2254,10 @@ function _check_left_out!(ctx, bodies, outputs::Dict{Symbol,Any})
         _each_write(n -> push!(given, n), body)
         _each_copy((d, _) -> push!(given, d), body)
     end
-    whole, parts, made_of = _left_parts(ctx, pairs)
+    whole, parts, inside, complete = _left_parts(ctx, pairs)
     if any(((_, n),) -> any(in(given), parts[n]), pairs)
-        _walk_gaps!(_GapWalk(ctx, whole, Dict{Symbol,String}(), Set{Symbol}(), Dict{Symbol,Vector{Symbol}}(), parts, made_of),
-            bodies, outputs)
+        _walk_gaps!(_GapWalk(ctx, whole, Dict{Symbol,String}(), Set{Symbol}(), Dict{Symbol,Vector{Symbol}}(), parts, inside,
+            complete), bodies, outputs)
     end
     MethodInstruction[_without_marks(_LeftOut, body) for body in bodies]
 end
