@@ -6021,6 +6021,8 @@ end
             ("float(x)", ["x"]), ("real(x)", ["x"]), ("conj(x)", ["x"]), ("values(x)", ["x"]), ("something(w, x)", ["w", "x"]),
             ("coalesce(w, x)", ["w", "x"]), ("max(x, w)", ["x", "w"]), ("first((x, w))", ["x", "w"]), ("last(w)", ["w"]),
             ("repeat(x)", ["x"]),
+            # Several entries of a tuple are the same arrays.
+            ("(x, w)[2:2][1]", ["w"]), ("(x, w)[[2, 1]][1]", ["w"]), ("(x, w)[:][1]", ["x"]), ("(x, w)[1:length(x)][1]", ["x", "w"]),
             ("getindex(w, 1)", ["w"]), ("get(w, 1, x)", ["w", "x"]), ("promote(w, x)[2]", ["x"]), ("reim(x)[1]", ["x"]),
             ("minmax(x, w)[1]", ["x", "w"]), ("x |> identity", ["x"]),
             ("dropdims(A; dims=1)", ["A"]), ("Base.float(x)", ["x"]), ("permutedims(x)", ["x"]))
@@ -6125,11 +6127,22 @@ end
             (:(t = sum(function (v) sum(sort!(v)) end, (x, y))), "`x` or `y`", "v"),
             (:(y = sum(sort!, (x, y))), "`x` or `y`", "x"), (:(y = sort!.((x, y))[1]), "`x` or `y`", "x"),
             (:(y = copyto!.((x, y), (y, 2 .* x))[1]), "`x` or `y`", "x"), (:(t = sum(width!, (x, y))), "`x` or `y`", "x"),
+            # Several entries of a tuple, or of an array of arrays, are the same arrays.
+            (:(y = foldl((u, v) -> (u .+= v; u), (x, 2 .* x)[1:2])), "`x`", "x"),
+            (:(y = foldl((u, v) -> (u .+= v; u), (x, 2 .* x)[:])), "`x`", "x"),
+            (:(y = foldl((u, v) -> (u .+= v; u), (2 .* x, y)[[2, 1]])), "`y`", "y"),
+            (:(y = map(sort!, (2 .* x, y)[1:length((x, y))][:])[1]), "`y`", "y"),
+            (:(y = foldl((u, v) -> (u .+= v; u), map(vec, (x, 2 .* x))[1:2])), "`x`", "x"),
+            (:(y = foldl((u, v) -> (u .+= v; u), collect((x, 2 .* x))[1:2])), "`x`", "x"),
             # These write into the argument after the function, and into the one argument that there is.
             (:(y = (true ? raise_by! : lower_by_it!)(v -> 2v, x)), "`x`", "x"), (:(y = (true ? sort! : copy)(x)), "`x`", "x"))
         said = refused_alone(line)
         @test startswith(said, "`go!` writes into $places in `") ||
             startswith(said, "@kernel: `") && occursin("` writes into `$named`, an input of the kernel.", said)
+    end
+    @testset "built alone: $line" for line in (:(y = foldl((u, v) -> (u .+= v; u), (2 .* x, 2 .* y)[1:2])),
+            :(y = foldl((u, v) -> (u .+= v; u), (2 .* x, 3 .* x, x)[1:2])), :(y = sort!(x[1:3])), :(y = sort!([x, y][1:2][1][1:3])))
+        @test refused_alone(line) == "a method was built"
     end
     @testset "refused with `values`: $name" for name in (:by_name!, :by_fields!)
         @test_throws "`$name` writes into `values" compile_state_transition(handed(name)...; outputs=(:y,), fixed...)

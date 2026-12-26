@@ -90,8 +90,10 @@ this file. An entry that breaks something a dependant relies on says
 - **A tuple, a named tuple or an array of arrays is given with a copy of each
   array in it.** In an equation of a state, so is any other value that can
   hold an array, as the factor in
-  `F = lowrankupdate!(cholesky(A), total_of(w) .* v)`. In an update it is
-  given as it is, since the line computes it anew each time.
+  `F = lowrankupdate!(cholesky(A), total_of(w) .* v)`. By its source,
+  ReactiveKernels translates no copy of such a value to JAX, and stops with an
+  error. In an update the value is given as it is, since the line computes it
+  anew each time.
 - **An equation of a state has the right value each time.** With `total_of`
   given in `bindings`, `scaled = lmul!(total_of(w), copy(x))` keeps `copy(x)`
   for the next value of `scaled`. By its source, 0.1.96 lets `lmul!` write
@@ -106,8 +108,8 @@ this file. An entry that breaks something a dependant relies on says
   sorts `x` or `w` itself. The other calls are
   - `oftype(w, x)`, `convert(T, x)`, `float(x)`, `real(x)`, `conj(x)`,
     `values(x)`, `something(w, x)`, `coalesce(w, x)` and `x |> identity`;
-  - an entry of what the line writes out, as `(x, w)[1]` or `first((x, w))`,
-    and one of `promote(w, x)`, `minmax(x, w)` or `reim(x)`;
+  - an entry of what the line writes out, as `(x, w)[1]`, `(x, w)[1:2][1]` or
+    `first((x, w))`, and one of `promote(w, x)`, `minmax(x, w)` or `reim(x)`;
   - `permutedims(x)`, `dropdims(A; dims=1)`, and `Bidiagonal`,
     `Tridiagonal`, `SymTridiagonal` and `UpperHessenberg` of the text's
     arrays; and
@@ -148,9 +150,10 @@ this file. An entry that breaks something a dependant relies on says
     argument and a function of Julia's own gives it one of your arrays, as in
     `t = sum(v -> sum(sort!(v)), (x, w))`. By its source, 0.1.96 builds this
     line, which writes into `x` and `w`. Refused in the same way are
-    `y = sum(sort!, (x, w))`, `y = (sort! ∘ vec)(x)` and
-    `y = sort!.((x, w))[1]`. Write into a copy, as in `sort!(copy(v))`. A
-    function that you hand to one of your own, as in
+    `y = sum(sort!, (x, w))`, `y = (sort! ∘ vec)(x)`,
+    `y = sort!.((x, w))[1]` and
+    `y = foldl((u, v) -> (u .+= v; u), (x, w)[1:2])`. Write into a copy, as in
+    `sort!(copy(v))`. A function that you hand to one of your own, as in
     `solve(v -> sort!(v), x)`, is not asked: `solve` can call it with an array
     that it made.
   - A condition says that the value is new only where the build decides it:

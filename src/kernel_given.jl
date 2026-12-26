@@ -1470,14 +1470,20 @@ Base.@nospecializeinfer function _has_several(ctx, @nospecialize(a))
     T = _type_held(ctx, a)
     T <: Union{Tuple,NamedTuple} && isconcretetype(T) && fieldcount(T) > 1
 end
-# Whether `x`, as `a[order]` or `a[1:2]`, is an array of its own. That of an array of arrays holds its entries, but the build
-# has no such array. A name as an index is that of a field.
+# Whether `x`, as `a[order]` or `a[1:2]`, is an array of its own. Several entries of a tuple of arrays, or of an array of
+# arrays, are the same arrays. A name as an index is that of a field.
 function _takes_entries(ctx, x)
     Meta.isexpr(first(x.args), (:tuple, :vect)) && return false
-    any(x.args[2:end]) do i
+    several = any(x.args[2:end]) do i
         T = _type_held(ctx, i)
         T !== Any && !(T <: Union{Integer,Symbol})
     end
+    several && !_type_has_arrays(_type_held(ctx, first(x.args)))
+end
+# Whether a value of the type `T` is known to have entries that can hold an array.
+Base.@nospecializeinfer function _type_has_arrays(@nospecialize(T))
+    T isa Union && return _type_has_arrays(T.a) || _type_has_arrays(T.b)
+    T <: Union{Tuple,NamedTuple} ? !_holds_no_array(T) : eltype(T) !== Any && !_holds_no_array(eltype(T))
 end
 
 # ---- The answer ------------------------------------------------------------

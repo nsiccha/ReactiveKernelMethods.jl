@@ -181,6 +181,7 @@ _writes_state(s, x) = x isa Expr && x.head !== :-> &&
 @traceable _own_quantity(x) = deepcopy(x)
 @traceable _own_quantity(x::Union{Number,Symbol,AbstractString,Nothing}) = x
 @traceable _own_quantity(x::AbstractArray{<:Number}) = copy(x)
+@traceable _own_quantity(x::AbstractArray{<:Union{AbstractArray,Tuple,NamedTuple}}) = map(_own_quantity, x)
 @traceable _own_quantity(x::Union{Tuple,NamedTuple}) = map(_own_quantity, x)
 const _OWN_VALUE = GlobalRef(@__MODULE__, :_own_value)
 const _OWN_QUANTITY = GlobalRef(@__MODULE__, :_own_quantity)
@@ -509,8 +510,10 @@ function _spelled_out(x, caller, julias=false)
     parts = Any[_spelled_out(a, caller, julias) for a in x.args]
     whole = Expr(x.head, parts...)
     listed(a) = _is_typed_list(a, caller) ? Expr(:vect, a.args[2:end]...) : a
-    x.head === :ref && return _entry_spelled_out(listed(first(parts)), parts[2:end], whole)
-    x.head === :. && last(parts) isa QuoteNode && return _entry_spelled_out(first(parts), parts[2:end], whole)
+    # The names of a value that the build follows are not those of a text, so it is read in `Base` (`_given_places!`).
+    entry(all, at, whole) = _entry_spelled_out(all, at, whole, caller === Base)
+    x.head === :ref && return entry(listed(first(parts)), parts[2:end], whole)
+    x.head === :. && last(parts) isa QuoteNode && return entry(first(parts), parts[2:end], whole)
     isnothing(called) && return whole
     given = Any[a for a in parts[2:end] if !Meta.isexpr(a, (:parameters, :kw))]
     n = length(given)
@@ -521,12 +524,12 @@ function _spelled_out(x, caller, julias=false)
         called === :repeat && length(x.args) == 2 ? only(given) :        # with nothing said of how often
         called in _HANDS_ON_ANY || (julias && called in _HANDS_ON_LARGEST) ? _one_of(given) :
         called in _HANDS_ON_ENTRY && n == 1 ?
-            _entry_spelled_out(listed(only(given)), [], julias ? Expr(:ref, only(given), 1) : whole) :
-        called === :getindex && n > 1 ? _entry_spelled_out(listed(first(given)), given[2:end], Expr(:ref, given...)) :
+            entry(listed(only(given)), [], julias ? Expr(:ref, only(given), 1) : whole) :
+        called === :getindex && n > 1 ? entry(listed(first(given)), given[2:end], Expr(:ref, given...)) :
         called in (:getfield, :getproperty) && n == 2 && last(given) isa QuoteNode ?
-            _entry_spelled_out(first(given), given[2:2], Expr(:., given...)) :
+            entry(first(given), given[2:2], Expr(:., given...)) :
         called === :get && n == 3 ?
-            _one_of(Any[_entry_spelled_out(first(given), given[2:2], julias ? Expr(:ref, first(given), 1) : nothing), last(given)]) :
+            _one_of(Any[entry(first(given), given[2:2], julias ? Expr(:ref, first(given), 1) : nothing), last(given)]) :
         called in (:promote, :reim) ? Expr(:tuple, given...) :
         called === :minmax ? Expr(:tuple, _one_of(given), _one_of(given)) : whole
 end
@@ -538,8 +541,13 @@ function _is_typed_list(x, caller)
     _function_named(Meta.isexpr(T, :curly) ? first(T.args) : T, caller) isa Type
 end
 # One entry of `(x, w)`, `[x, w]` or `(; a=x)`, which the text writes out: the one at a number or a name, and any of them
-# at an index that the text does not say. `whole` stands for the entry of any other value.
-function _entry_spelled_out(all, at, whole)
+# at an index that the text does not say. `(x, w)[2:2]` is `(w,)`, and stays as it is where the text does not say which
+# entries these are. `whole` stands for the entry of any other value. In a value that the build follows (`built`) an index
+# that is no number can be a vector of them, as a field can.
+function _entry_spelled_out(all, at, whole, built)
+    # One entry of `(x, w)[1:n]` can be any of the list.
+    some = Meta.isexpr(all, :ref, 2) && _names_several(all.args[2:2]) && length(at) < 2 && !_names_several(at)
+    some && return (one = _entry_spelled_out(first(all.args), [], nothing, false); isnothing(one) ? whole : one)
     Meta.isexpr(all, (:tuple, :vect)) && !isempty(all.args) && length(at) < 2 || return whole
     entries = Meta.isexpr(first(all.args), :parameters) ? first(all.args).args : all.args
     # The other entries are not read, but a write in one of them is made.
@@ -549,7 +557,23 @@ function _entry_spelled_out(all, at, whole)
     i = isempty(at) ? nothing : only(at)
     i isa Integer && return i in eachindex(entries) ? value(entries[i]) : whole
     i isa QuoteNode && return (k = findfirst(a -> named(a) === i.value, entries); isnothing(k) ? whole : value(entries[k]))
-    i === :(:) || Meta.isexpr(i, :vect) || (Meta.isexpr(i, :call) && first(i.args) === :(:)) ? whole : _one_of(Any[value(a) for a in entries])
+    if _names_several(at)
+        places = _places_named(i, eachindex(entries))
+        return isnothing(places) || entries !== all.args ? Expr(:ref, all, i) : Expr(all.head, entries[places]...)
+    end
+    built && !isnothing(i) ? whole : _one_of(Any[value(a) for a in entries])
+end
+# Whether the index `at` is written as one of several entries: `:`, `1:n` or `[2, 1]`.
+_names_several(at) = length(at) == 1 && (i = only(at);
+    i isa Colon || Meta.isexpr(i, :vect) || _called_name(Meta.isexpr(i, :call) ? first(i.args) : i) === :(:))
+# The places among `all` that such an index names, or nothing if the text does not say them.
+function _places_named(i, all)
+    Meta.isexpr(i, (:vect, :call)) || return all
+    numbers = i.head === :vect ? i.args : i.args[2:end]
+    Base.all(n -> n isa Integer && !(n isa Bool), numbers) || return nothing
+    places = i.head === :vect ? Int[numbers...] : length(numbers) == 2 ? range(numbers...) :
+        length(numbers) == 3 && !iszero(numbers[2]) ? (numbers[1]:numbers[2]:numbers[3]) : return nothing
+    issubset(places, all) ? places : nothing
 end
 
 # Refuse each statement of a text that writes into what the text names through such a call, whichever update or equation
