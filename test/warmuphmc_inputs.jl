@@ -1,6 +1,7 @@
 module WarmupHMCInputs
 
 using Test, Random, ReactiveKernelMethods
+using ReactiveKernels: random_fold, random_normals
 import ReactiveKernelMethods as RKM
 include("warmuphmc_bundle.jl")
 
@@ -228,6 +229,13 @@ end
 # restart is no start: the observer below counts the calls and keeps the position of the last one, and
 # both stay those of the first search. Its count has to outlive a second call, so its own start stands
 # behind a flag, which is `false` in a new state. test/extensions.jl holds the point at the default limit.
+#
+# The set runs for both kinds of draws, the native keys and a stream (`warmuphmc_randomness(:stream)`). The
+# numbers of the steps are the same in both, and so is everything that the set asks of a chain. What differs
+# is a chain's key, the key of a step, and how a momentum comes from that key. With a stream the set computes
+# them by ReactiveKernels' own draws at their named places, and by no kernel of the package: the key of step
+# `number` is the chain's integer with the number folded in, and a momentum is the normal numbers at counter
+# 0 under that key with purpose 0 folded in, each divided by the square root of its entry of `inverse_mass`.
 RKM.@kernel counts_starts() = begin
     observe_chain_start!(; position) = begin
         if !started
@@ -238,14 +246,18 @@ RKM.@kernel counts_starts() = begin
         start_position = position
     end
 end
-@testset "adaptation limits of 1 and 0: a chain samples with a step size that passed its search, after a restart too" begin
-    d = 3
+@testset "adaptation limits of 1 and 0: a chain samples with a step size that passed its search, after a restart too, $draws" for
+        draws in (:native, :stream)
+    d, stream = 3, draws === :stream
     wide = ScaledGaussian(exp.(range(-1, 1; length=d)))
     narrow = ScaledGaussian(exp.(range(-5, -3; length=d)))
     prototype(limit) = warmuphmc_prototype(Float64, d; segment_evaluations=1, max_tree_depth=3, halo=:ring,
-        recording_target=1, n_evaluations=20, stepsize_adaptation_limit=limit)
+        recording_target=1, n_evaluations=20, stepsize_adaptation_limit=limit, (stream ? (; key=0) : (;))...)
     seed = 7
     start = randn(Xoshiro(seed), d)
+    # A chain's key, and the key of its step `number`.
+    chain_key = stream ? seed : UInt64(seed)
+    step_key(number) = stream ? random_fold(seed, number) : RKM._whmc_transition_key(UInt64(seed), number)
     # One leapfrog step of size `step` from `q` with the momentum `p` under the diagonal `inverse_mass`: the
     # logarithm of its acceptance ratio, the energy before the step minus the energy after it.
     function trial_ratio(g, q, p, inverse_mass, step)
@@ -257,13 +269,14 @@ end
         (moved_value - sum(inverse_mass .* abs2.(arrived)) / 2) - (value - sum(inverse_mass .* abs2.(p)) / 2)
     end
     # The momentum of the search that drew under the key of step `number`.
-    search_momentum(number, q, inverse_mass) =
-        first(RKM._nuts_momentum(RKM._whmc_transition_key(UInt64(seed), number), q, inverse_mass))
+    search_momentum(number, q, inverse_mass) = stream ?
+        random_normals(random_fold(step_key(number), 0), 0, d) ./ sqrt.(inverse_mass) :
+        first(RKM._nuts_momentum(step_key(number), q, inverse_mass))
 
     for (g, doubles) in ((wide, true), (narrow, false))
         # One method for both chains: the limit is a setting, which a chain's state takes from its prototype.
         method = warmuphmc_method(; value_and_gradient=gaussian_target(g), prototype=prototype(0),
-            observers=(counts_starts,))
+            observers=(counts_starts,), randomness=warmuphmc_randomness(draws))
         round!(state) = (RKM._run!(state, method.method.body); RKM._between!(state, method); state)
         # Rounds of one evaluation until `reached` holds. The second value says whether the chain had the
         # step size `step` after every one of them.
@@ -297,7 +310,7 @@ end
         end
 
         for limit in (1, 0)
-            state = warmuphmc_state(method, prototype(limit); key=UInt64(seed), position=start, inverse_mass=ones(d))
+            state = warmuphmc_state(method, prototype(limit); key=chain_key, position=start, inverse_mass=ones(d))
             @test read!(state, :stepsize_adaptation_limit) == limit
             # A new chain searches at the start of its first round, under the key of step 0.
             @test read!(state, :phase) == 2
@@ -340,7 +353,7 @@ end
             end
             # Every transition draws under a key of its own, also after a search that took a number: the
             # transition under way is step `transitions + restarts`.
-            @test read!(state, :key) == RKM._whmc_transition_key(UInt64(seed), read!(state, :transitions) + 3)
+            @test read!(state, :key) == step_key(read!(state, :transitions) + 3)
         end
     end
 end
