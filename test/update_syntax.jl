@@ -2039,7 +2039,7 @@ end
     (x, position, count)
 end
 const NAMED_FACTOR = 3.0
-# The head of the call reads `n`, so its value is wanted before the step, and the build has no shape for it.
+# The head of the call reads `n`, a value of the method, and the build computes no function from a value.
 @kernel computed_head(n, x) = begin
     move!() = begin
         n += 1
@@ -2048,6 +2048,128 @@ const NAMED_FACTOR = 3.0
     go!() = begin
         x = (y -> y * n)(2.0) + move!()
     end
+end
+# Calls whose function is no plain name. The module has a value under each name that such a function is read from, and so
+# has the state, or the update.
+module CallHeads
+using ReactiveKernelMethods: @kernel
+const shelf = (; scale=(v; by=2) -> by .* v)
+const given, later = shelf, shelf
+const scales = (v -> v, v -> 2 .* v)
+const rates = scales
+const k = 1
+@kernel heads(shelf, rates, k, x) = begin
+    by_field!() = begin
+        x = shelf.scale(x)
+    end
+    in_a_sum!() = begin
+        x = x .+ 2 .* shelf.scale(x)
+    end
+    by_keyword!() = begin
+        x = shelf.scale(x; by=1)
+    end
+    by_entries!() = begin
+        x = shelf.scale.(x)
+    end
+    in_an_arm!() = begin
+        x = sum(x) > 0 ? shelf.scale(x) : x
+    end
+    in_a_test!() = begin
+        if sum(shelf.scale(x)) > 0
+            x = 2 .* x
+        end
+    end
+    scaled_by!(given) = begin
+        x = given.scale(x)
+    end
+    of_an_argument!() = begin
+        scaled_by!(shelf)
+    end
+    of_a_later_name!() = begin
+        x = later.scale(x)
+        later = 2 .* x
+    end
+    by_index!() = begin
+        x = scales[k](x)
+    end
+    of_a_list!() = begin
+        x = rates[1](x)
+    end
+    computed!() = begin
+        x = (y -> k .* y)(x)
+    end
+end
+# The held state calls a function of the module `Tools`. The holder has a value under that name, and the text of the held
+# state does not take it.
+module Tools
+twice(v) = 2 * v
+end
+@kernel part(x) = begin
+    y = Tools.twice(x)
+end
+@kernel holder(Tools, x) = begin
+    mine = part(x)
+    go!() = begin
+        x = Tools * mine.y
+    end
+end
+end
+# Places of a statement that the build makes an equation of by itself. The module has a function under each name that a
+# caller gives in `bindings`, and the one of `bindings` is meant.
+module BoundPlaces
+using ReactiveKernelMethods: @kernel
+pick(i) = i
+scale(v) = 2 * v
+maker(c) = v -> c * v
+const turned = (v -> v, v -> -v)
+@kernel places(x, rows, a, k, heights, out) = begin
+    entry!() = begin
+        x[pick(k) + 1] = 5.0
+    end
+    added_entry!() = begin
+        x[pick(k) + 1] += 5.0
+    end
+    column!() = begin
+        rows[:, pick(k) + 1] = x
+    end
+    bank_value!() = begin
+        kept = Vector{typeof(a)}(undef, heights)
+        for i in 1:heights
+            kept[i] = i + scale(a)
+        end
+        out = kept[heights]
+    end
+    bank_write!() = begin
+        kept = Vector{typeof(a)}(undef, heights)
+        for i in 1:heights
+            kept[i] = i * a
+        end
+        kept[pick(k) + 1] = -a
+        low = kept[2]
+        high = kept[3]
+        out = low + high
+    end
+    bank_read!() = begin
+        kept = Vector{typeof(a)}(undef, heights)
+        for i in 1:heights
+            kept[i] = i * a
+        end
+        out = kept[pick(k) + 1]
+    end
+    made!() = begin
+        out = maker(2.0)(a)
+    end
+    picked!() = begin
+        out = turned[pick(1)](a)
+    end
+    made_entry!() = begin
+        x[1] = 1 + maker(2.0)(a)
+    end
+    # Parentheses with nothing in them have no first part to ask.
+    made_of_nothing!() = begin
+        out = maker(())(a) + maker([])(a) + maker(;)(a)
+    end
+end
 end
 # An equation gives the name here.
 @kernel equation_named_as_function(position, x) = begin
@@ -3687,9 +3809,18 @@ end
 end
 # A kernel that an update calls by name, and a function it is given.
 along(x, f; shift=0.0) = x + shift
+@kernel tangent_or_default(x, curve, rate=1.5) = begin
+    r = curve(x, rate)
+    line = r.value + r.slope * (1 - x)
+end
 @kernel called(x, rate, y) = begin
+    # The kernel stands below this text. A call of one above it is refused where the text is defined.
     too_few!() = begin
-        y = tangent(x, curve)
+        y = tangent_below(x, curve)
+    end
+    # ReactiveKernels takes this call, and the build makes it itself, since it hands over a function.
+    default_beside_a_function!() = begin
+        y = tangent_or_default(x, curve)
     end
     two_names!() = begin
         line, height = tangent(x, rate, curve)
@@ -3716,6 +3847,16 @@ along(x, f; shift=0.0) = x + shift
     group_to_a_function!() = begin
         along_of!((x, rate))
     end
+    splat_to_a_function!() = begin
+        y = along((x, rate)...)
+    end
+    splat_to_a_kernel!() = begin
+        y = tangent((x, rate)..., curve)
+    end
+end
+ReactiveKernels.@kernel tangent_below(x, rate, curve) = begin
+    r = curve(x, rate)
+    line = r.value + r.slope * (1 - x)
 end
 # What the build fixed, where a value of the run is asked for, and the other way round.
 @kernel recenter!(t, v) = begin
@@ -9997,13 +10138,69 @@ end
 @kernel orders(r) = begin
     ordered = sort(r)
 end
+# Kernels that a text calls through their module, as `Within.grown(x)`.
+module Within
+using ReactiveKernelMethods: @kernel
+@kernel grown(x; factor=2.0) = begin
+    grew = factor .* x
 end
+@kernel slanted(v; slopes=[0.5, 2.0, 1.0]) = begin
+    slant = v .* slopes
+end
+@kernel apart(v; rate=0.5) = begin
+    low = rate .* v
+    high = v .- low
+    return low, high
+end
+# A function of Julia with two results, and a module of its own.
+halves(v) = (v / 2, v / 2)
+module Inner
+using ReactiveKernelMethods: @kernel
+@kernel tripled(v) = begin
+    triple = 3 .* v
+end
+end
+end
+# A function of Julia with a keyword.
+raised(v; by=1.0) = v + by
+end
+# What a refusal says is the message of the error itself. Around that of a macro Julia puts the place of the text.
 argument_text(text::Expr) = try
     Core.eval(KernelArguments, text)
     "defined"
 catch err
-    sprint(showerror, err)
+    sprint(showerror, err isa LoadError ? err.error : err)
 end
+# Kernels with arguments that a call can leave out, by position and by keyword. The second default of `ranged` reads
+# the first. `parted` and `parted_by` have two results, and the default of `bent` and `bent_parts` is an array.
+const ARGUMENT_KERNELS = (;
+    stretches=argument_text(:(@kernel stretches(x; factor=2.0) = begin
+        stretched = factor .* x
+    end)),
+    shifted=argument_text(:(@kernel shifted(v, by=1.5) = begin
+        moved = v .+ by
+    end)),
+    ranged=argument_text(:(@kernel ranged(v; low=length(v), high=low + 1) = begin
+        inside = v .* low .+ high
+    end)),
+    parted=argument_text(:(@kernel parted(v, rate=0.5) = begin
+        low = rate .* v
+        high = v .- low
+        return low, high
+    end)),
+    parted_by=argument_text(:(@kernel parted_by(v; rate=0.5) = begin
+        low = rate .* v
+        high = v .- low
+        return low, high
+    end)),
+    bent=argument_text(:(@kernel bent(v; slopes=[0.5, 2.0, 1.0]) = begin
+        bend = v .* slopes
+    end)),
+    bent_parts=argument_text(:(@kernel bent_parts(v; slopes=[0.5, 2.0, 1.0]) = begin
+        low = v .* slopes
+        high = v .- low
+        return low, high
+    end)))
 const ARGUMENT_TEXTS = (;
     # The argument is an expression. Beside it the two lines that name the argument first.
     alone=argument_text(:(@kernel alone(x) = begin
@@ -10055,56 +10252,313 @@ const ARGUMENT_TEXTS = (;
             total = orders(transpose(x))
         end
     end)),
-    # A call of a kernel in an arm of a choice, with a splat and with a keyword. The condition is computed, which the
-    # build never knows: the statement is built whole, and no arm is a statement of its own. The line before starts
-    # the name: the build has no shape for a choice.
-    splat_in_arm=argument_text(:(@kernel splat_in_arm(x, y, other) = begin
+    # The value of the keyword is what a step returns.
+    keyword_of_a_step=argument_text(:(@kernel keyword_of_a_step(x) = begin
+        given!() = begin
+            return 3.0
+        end
         go!() = begin
-            total = zero(other)
-            total = sum(x) > 0 ? weighs((transpose(x), y)...) : other
+            total = stretches(x; factor=given!())
         end
     end)),
-    keyword_in_arm=argument_text(:(@kernel keyword_in_arm(x) = begin
-        go!() = begin
-            total = zero(x)
-            total = sum(x) > 0 ? times_sum(v=x) : x
-        end
-    end)),
-    # The other places that the refusal of a keyword does not reach: the right of an `&&` on a computed condition, a loop
-    # and a function of the statement, and a kernel that is defined below the text.
-    keyword_after_and=argument_text(:(@kernel keyword_after_and(x) = begin
-        go!() = begin
-            total = sum(x) > 0 && sum(times_sum(v=x)) > 0
-        end
-    end)),
-    keyword_in_loop=argument_text(:(@kernel keyword_in_loop(x) = begin
-        go!() = begin
-            total = sum(k * sum(times_sum(v=x)) for k in 1:3; init=0.0)
-        end
-    end)),
-    keyword_in_function=argument_text(:(@kernel keyword_in_function(x) = begin
-        go!() = begin
-            total = map(u -> u * sum(times_sum(v=x)), x)
-        end
-    end)),
+    # Kernels that are defined below the texts. A call is asked there where the method is built.
     keyword_of_a_kernel_below=argument_text(:(@kernel keyword_of_a_kernel_below(x) = begin
         go!() = begin
             total = times_below(v=x)
         end
+    end)),
+    default_of_a_kernel_below=argument_text(:(@kernel default_of_a_kernel_below(x) = begin
+        go!() = begin
+            total = stretches_below(x)
+        end
+    end)),
+    several_of_a_kernel_below=argument_text(:(@kernel several_of_a_kernel_below(x) = begin
+        go!() = begin
+            r = parted_below(x; rate=0.25)
+            total = r.low .+ 2 .* r.high
+        end
+    end)),
+    several_left_out_below=argument_text(:(@kernel several_left_out_below(x) = begin
+        go!() = begin
+            r = parted_below(x)
+            total = r.low .+ 2 .* r.high
+        end
+    end)),
+    # The results by their place, each with a shape from the lines above.
+    several_by_place_below=argument_text(:(@kernel several_by_place_below(x) = begin
+        go!() = begin
+            low = zero(x)
+            high = zero(x)
+            low, high = parted_below(x; rate=0.25)
+            total = low .+ 2 .* high
+        end
+    end)),
+    # A line before gives the name its shape, so nothing but the call itself is left to ask.
+    started_keyword_of_a_kernel_below=argument_text(:(@kernel started_keyword_of_a_kernel_below(x) = begin
+        go!() = begin
+            total = zero(x)
+            total = times_below(v=x)
+        end
+    end)),
+    keyword_below_in_an_arm=argument_text(:(@kernel keyword_below_in_an_arm(x) = begin
+        go!() = begin
+            total = zero(x)
+            total = sum(x) > 0 ? x : times_below(v=x)
+        end
+    end)),
+    # The module is defined below the text, with its kernels.
+    several_of_a_module_below=argument_text(:(@kernel several_of_a_module_below(x) = begin
+        go!() = begin
+            total = Below.apart(x).high
+        end
+    end)),
+    keyword_of_a_module_below=argument_text(:(@kernel keyword_of_a_module_below(x) = begin
+        go!() = begin
+            total = zero(x)
+            total = Below.lowered(v=x)
+        end
+    end)),
+    # By position too, for one result, and for two that names with a shape take by their place.
+    module_below=argument_text(:(@kernel module_below(x) = begin
+        go!() = begin
+            total = Below.lowered(x)
+        end
+    end)),
+    module_below_by_place=argument_text(:(@kernel module_below_by_place(x) = begin
+        go!() = begin
+            low, high = zero(x), zero(x)
+            low, high = Below.apart(x)
+            total = low .+ 2 .* high
+        end
+    end)),
+    state_module_below=argument_text(:(@kernel state_module_below(x) = begin
+        low, high = Below.apart(x)
+        twice = Below.lowered(x)
+        go!() = begin
+            total = low .+ 2 .* high .+ twice
+        end
+    end)),
+    # `TOOLS` is a value, defined below the text. It holds a step's own kernel and a function of Julia.
+    value_with_functions=argument_text(:(@kernel value_with_functions(x) = begin
+        go!() = begin
+            twice, total = zero(x), zero(x)
+            twice = TOOLS.lowered(x)
+            total = TOOLS.more(twice)
+        end
+    end)),
+    # Among the equations of a state: two results by their place, by a keyword, by position, with a default left out and
+    # through a module, also from a function of Julia; and one result inside an expression. (`r = parted(x)` alone makes a
+    # phase point there.)
+    state_by_keyword=argument_text(:(@kernel state_by_keyword(x) = begin
+        low, high = parted_by(x; rate=0.25)
+        go!() = begin
+            total = low .+ 2 .* high
+        end
+    end)),
+    state_by_position=argument_text(:(@kernel state_by_position(x) = begin
+        low, high = parted(x, 0.25)
+        go!() = begin
+            total = low .+ 2 .* high
+        end
+    end)),
+    state_default=argument_text(:(@kernel state_default(x) = begin
+        low, high = parted(x)
+        go!() = begin
+            total = low .+ 2 .* high
+        end
+    end)),
+    state_through_a_module=argument_text(:(@kernel state_through_a_module(x) = begin
+        low, high = Within.apart(x; rate=0.25)
+        go!() = begin
+            total = low .+ 2 .* high
+        end
+    end)),
+    state_inside_a_sum=argument_text(:(@kernel state_inside_a_sum(x) = begin
+        moved = x .+ stretches(x; factor=3.0)
+        go!() = begin
+            total = 2 .* moved
+        end
+    end)),
+    # Three names for two results, and a default without a shape.
+    state_function_of_a_module=argument_text(:(@kernel state_function_of_a_module(x, rate) = begin
+        low, high = Within.halves(rate)
+        go!() = begin
+            total = (low + 2 * high) .* x
+        end
+    end)),
+    state_with_three_names=argument_text(:(@kernel state_with_three_names(x) = begin
+        low, high, rest = parted(x)
+        go!() = begin
+            total = low .+ 2 .* high
+        end
+    end)),
+    state_array_left_out=argument_text(:(@kernel state_array_left_out(x) = begin
+        low, high = bent_parts(x)
+        go!() = begin
+            total = low .+ high
+        end
+    end)),
+    # The build computes no default, and an array's type does not say its size. The third hands the array over.
+    array_left_out=argument_text(:(@kernel array_left_out(x) = begin
+        go!() = begin
+            total = bent(2 .* x)
+        end
+    end)),
+    array_of_several_left_out=argument_text(:(@kernel array_of_several_left_out(x) = begin
+        go!() = begin
+            r = bent_parts(x)
+            total = r.low .+ r.high
+        end
+    end)),
+    array_given=argument_text(:(@kernel array_given(x, y) = begin
+        go!() = begin
+            total = bent(2 .* x; slopes=y)
+        end
+    end)),
+    array_left_out_through_a_module=argument_text(:(@kernel array_left_out_through_a_module(x) = begin
+        go!() = begin
+            total = Within.slanted(2 .* x)
+        end
+    end)),
+    # Three values for the two arguments of `weighs`. ReactiveKernels sees no length where the text is read.
+    splat_too_long=argument_text(:(@kernel splat_too_long(both) = begin
+        go!() = begin
+            total = weighs(both...)
+        end
     end)))
-# The kernel that `keyword_of_a_kernel_below` calls.
+# The kernels that the texts with `below` in their names call.
 argument_text(:(@kernel times_below(v) = begin
     lower = v .* 2
 end))
-# A kernel with a keyword of its own, defined as the texts are. ReactiveKernels takes no call of such a kernel where
-# it puts the kernel's equations in the place of the call, with the keyword or by position.
-const KEYWORD_KERNEL = argument_text(:(@kernel stretches(x; factor=2.0) = begin
+argument_text(:(@kernel stretches_below(x; factor=2.0) = begin
     stretched = factor .* x
 end))
-# A keyword and a splat among the arguments, each with a name and with an expression. ReactiveKernels gives no
-# argument of such a call a recipe, and this package refuses the call where the text is defined, in words that name
-# the kernel and the argument and say what to write. The call that the words give for `keyword_of_expression` is the
-# statement of `alone`, and the one for `splatted_expression` and for `keyword_beside` is that of `turned`.
+argument_text(:(@kernel parted_below(v; rate=0.5) = begin
+    low = rate .* v
+    high = v .- low
+    return low, high
+end))
+argument_text(:(module Below
+using ReactiveKernelMethods: @kernel
+@kernel lowered(v) = begin
+    lower = v .* 2
+end
+@kernel apart(v; rate=0.5) = begin
+    low = rate .* v
+    high = v .- low
+    return low, high
+end
+end))
+argument_text(:(const TOOLS = (; more=v -> v .+ 1,
+    lowered=$PureKernel(Below.lowered; have=(:v,), want=:lower))))
+# The kernels of `KernelArguments` as functions of Julia, with the same names, arguments and defaults.
+module JuliaArguments
+weighs(r, y) = r * y
+stretches(x; factor=2.0) = factor .* x
+shifted(v, by=1.5) = v .+ by
+ranged(v; low=length(v), high=low + 1) = v .* low .+ high
+parted(v, rate=0.5) = (; low=rate .* v, high=v .- rate .* v)
+parted_by(v; rate=0.5) = parted(v, rate)
+raised(v; by=1.0) = v + by
+module Within
+grown(x; factor=2.0) = factor .* x
+apart(v; rate=0.5) = (; low=rate .* v, high=v .- rate .* v)
+module Inner
+tripled(v) = 3 .* v
+end
+end
+end
+# The calls that a kernel takes as a function of Julia does: `name => (statements, inputs, total)`. The statements are
+# those of an update, and those of a function of `JuliaArguments`, which gives the value that the update has to give.
+const TAKEN_CALLS = let x = [1.0, 2.0, 5.0], y = [0.5, 0.5, 1.0]
+    (;
+    # A keyword that the kernel has: behind a `;`, without one, by the name of a value, inside an expression.
+    own_keyword=(:(total = stretches(x; factor=3.0)), (; x), [3.0, 6.0, 15.0]),
+    keyword_without_semicolon=(:(total = stretches(x, factor=3.0)), (; x), [3.0, 6.0, 15.0]),
+    keyword_by_its_name=(:(factor = 3.0; total = stretches(x; factor)), (; x), [3.0, 6.0, 15.0]),
+    keyword_inside_a_sum=(:(total = y .+ stretches(2 .* x; factor=3.0) ./ 2), (; x, y), [3.5, 6.5, 16.0]),
+    # A default that is left out, by keyword and by position, and one that reads another.
+    default_left_out=(:(total = stretches(x)), (; x), [2.0, 4.0, 10.0]),
+    default_inside_a_sum=(:(total = y .+ stretches(x) ./ 2), (; x, y), [1.5, 2.5, 6.0]),
+    default_by_place=(:(total = shifted(x)), (; x), [2.5, 3.5, 6.5]),
+    default_by_place_given=(:(total = shifted(x, 2.0)), (; x), [3.0, 4.0, 7.0]),
+    defaults_in_turn=(:(total = ranged(x)), (; x), [7.0, 10.0, 19.0]),
+    first_default_given=(:(total = ranged(x; low=2)), (; x), [5.0, 7.0, 13.0]),
+    second_default_given=(:(total = ranged(x; high=0)), (; x), [3.0, 6.0, 15.0]),
+    # A splat: of an input, of a tuple that the line before made, of one written there, behind another argument, inside
+    # an expression, with a default left out, and of keywords.
+    splat=(:(total = weighs(both...)), (; both=(2.0, y)), [1.0, 1.0, 2.0]),
+    splat_of_a_line=(:(both = (2.0, y); total = weighs(both...)), (; y), [1.0, 1.0, 2.0]),
+    splat_written_there=(:(total = weighs((transpose(x), y)...)), (; x, y), 6.5),
+    splat_behind=(:(total = weighs(2.0, rest...)), (; rest=(y,)), [1.0, 1.0, 2.0]),
+    splat_inside_a_sum=(:(total = y .+ weighs(both...)), (; y, both=(2.0, y)), [1.5, 1.5, 3.0]),
+    splat_and_default=(:(total = shifted(alone...)), (; alone=(x,)), [2.5, 3.5, 6.5]),
+    splat_of_keywords=(:(total = stretches(x; more...)), (; x, more=(; factor=3.0)), [3.0, 6.0, 15.0]),
+    # A keyword that a splat gives too: the later one of the two counts. And a keyword as a pair behind the `;`.
+    keyword_before_a_splat=(:(total = stretches(x; factor=2.5, more...)), (; x, more=(; factor=3.0)), [3.0, 6.0, 15.0]),
+    keyword_after_a_splat=(:(total = stretches(x; more..., factor=3.0)), (; x, more=(; factor=2.5)), [3.0, 6.0, 15.0]),
+    keyword_among_the_arguments=(:(total = stretches(x, factor=2.5; more...)), (; x, more=(; factor=3.0)), [3.0, 6.0, 15.0]),
+    keyword_as_a_pair=(:(total = stretches(x; :factor => 3.0)), (; x), [3.0, 6.0, 15.0]),
+    keywords_as_pairs=(:(total = ranged(x; :high => 0, :low => 2)), (; x), [2.0, 4.0, 10.0]),
+    keyword_before_a_pair=(:(total = stretches(x; factor=2.5, :factor => 3.0)), (; x), [3.0, 6.0, 15.0]),
+    # Where a call is made when the run comes to it: an arm, a loop, a function. The build has no shape for a choice, so
+    # the line before starts the name.
+    keyword_in_an_arm=(:(total = zero(x); total = sum(x) > 0 ? stretches(x; factor=3.0) : x), (; x), [3.0, 6.0, 15.0]),
+    default_in_an_arm=(:(total = zero(x); total = sum(x) > 0 ? stretches(x) : x), (; x), [2.0, 4.0, 10.0]),
+    splat_in_an_arm=(:(total = zero(other); total = sum(x) > 0 ? weighs((transpose(x), y)...) : other),
+        (; x, y, other=0.25), 6.5),
+    splat_in_another_arm=(:(total = zero(other); total = sum(x) > 0 ? weighs((transpose(x), y)...) : other),
+        (; x=-x, y, other=0.25), 0.25),
+    keyword_in_a_loop=(:(total = sum(k * sum(stretches(x; factor=3.0)) for k in 1:3; init=0.0)), (; x), 144.0),
+    default_in_a_function=(:(total = map(u -> u * sum(stretches(x)), x)), (; x), [16.0, 32.0, 80.0]),
+    # A kernel with several results: under one name, by their names, by their place, and one of them alone.
+    several_by_keyword=(:(r = parted_by(x; rate=0.25); total = r.low .+ 2 .* r.high), (; x), [1.75, 3.5, 8.75]),
+    several_default=(:(r = parted_by(x); total = r.low .+ 2 .* r.high), (; x), [1.5, 3.0, 7.5]),
+    several_default_by_place=(:(r = parted(x); total = r.low .+ 2 .* r.high), (; x), [1.5, 3.0, 7.5]),
+    several_of_an_expression=(:(r = parted_by(2 .* x; rate=0.25); total = r.low .+ 2 .* r.high), (; x), [3.5, 7.0, 17.5]),
+    several_by_their_names=(:((; high, low) = parted_by(x; rate=0.25); total = low .+ 2 .* high), (; x), [1.75, 3.5, 8.75]),
+    several_by_their_place=(:((low, high) = parted_by(x; rate=0.25); total = low .+ 2 .* high), (; x), [1.75, 3.5, 8.75]),
+    several_default_taken_apart=(:((low, high) = parted(x); total = low .+ 2 .* high), (; x), [1.5, 3.0, 7.5]),
+    several_splat=(:(r = parted(both...); total = r.low .+ 2 .* r.high), (; both=(x, 0.25)), [1.75, 3.5, 8.75]),
+    several_splat_of_keywords=(:(r = parted_by(x; more...); total = r.low .+ 2 .* r.high), (; x, more=(; rate=0.25)),
+        [1.75, 3.5, 8.75]),
+    one_of_several=(:(total = parted_by(x; rate=0.25).high), (; x), [0.75, 1.5, 3.75]),
+    one_of_several_by_place=(:(total = parted(x, 0.25).high), (; x), [0.75, 1.5, 3.75]),
+    # A kernel of another module, by the name of the module.
+    keyword_through_a_module=(:(total = Within.grown(x; factor=3.0)), (; x), [3.0, 6.0, 15.0]),
+    default_through_a_module=(:(total = y .+ Within.grown(x) ./ 2), (; x, y), [1.5, 2.5, 6.0]),
+    several_through_a_module=(:(r = Within.apart(x; rate=0.25); total = r.low .+ 2 .* r.high), (; x), [1.75, 3.5, 8.75]),
+    several_by_place_through_a_module=(:((low, high) = Within.apart(x; rate=0.25); total = low .+ 2 .* high), (; x),
+        [1.75, 3.5, 8.75]),
+    through_two_modules=(:(total = Within.Inner.tripled(x)), (; x), [3.0, 6.0, 15.0]),
+    several_default_by_place_through_a_module=(:((low, high) = Within.apart(x); total = low .+ 2 .* high), (; x),
+        [1.5, 3.0, 7.5]),
+    # A function of Julia with a splat. The build has no length for an array's entries, so a line starts the last.
+    julia_splat=(:(total = muladd(given...)), (; given=(2.0, 3.0, 0.5)), 6.5),
+    julia_splat_inside_a_sum=(:(total = y .+ muladd(given...)), (; y, given=(2.0, 3.0, 0.5)), [7.0, 7.0, 7.5]),
+    julia_splat_behind=(:(total = muladd(2.0, given...)), (; given=(3.0, 0.5)), 6.5),
+    julia_splat_of_an_array=(:(total = 0.0; total = max(x...)), (; x), 5.0),
+    julia_keyword_before_a_splat=(:(total = raised(first; by=0.5, more...)), (; first=2.0, more=(; by=0.25)), 2.25),
+    julia_keyword_as_a_pair=(:(total = raised(first; :by => 0.25)), (; first=2.0), 2.25))
+end
+statements_of(x) = Meta.isexpr(x, (:block, :toplevel)) ? x.args : Any[x]
+taken_name(name) = Symbol(:taken_, name)
+const TAKEN_TEXTS = NamedTuple{keys(TAKEN_CALLS)}(map(keys(TAKEN_CALLS), values(TAKEN_CALLS)) do name, (body, inputs, _)
+    argument_text(:(@kernel $(taken_name(name))($(keys(inputs)...)) = begin
+        go!() = begin
+            $(statements_of(body)...)
+        end
+    end))
+end)
+taken_by_julia(name) = begin
+    body, inputs, _ = TAKEN_CALLS[name]
+    Core.eval(JuliaArguments, :(let $((:($k = $(QuoteNode(v))) for (k, v) in pairs(inputs))...)
+        $(statements_of(body)...)
+        total
+    end))
+end
+# A call that the kernel cannot take. ReactiveKernels refuses it where the text is defined, in every place of a
+# statement, and this package asks it for the call as the author wrote it.
 const REFUSED_ARGUMENT_TEXTS = (;
     keyword=argument_text(:(@kernel keyword(x) = begin
         go!() = begin
@@ -10114,16 +10568,6 @@ const REFUSED_ARGUMENT_TEXTS = (;
     keyword_of_expression=argument_text(:(@kernel keyword_of_expression(x) = begin
         go!() = begin
             total = times_sum(v=2 .* x)
-        end
-    end)),
-    splatted=argument_text(:(@kernel splatted(both) = begin
-        go!() = begin
-            total = weighs(both...)
-        end
-    end)),
-    splatted_expression=argument_text(:(@kernel splatted_expression(x, y) = begin
-        go!() = begin
-            total = weighs((transpose(x), y)...)
         end
     end)),
     # The call stands inside an expression; the keyword names no input of the kernel; one argument of two is a keyword.
@@ -10142,15 +10586,37 @@ const REFUSED_ARGUMENT_TEXTS = (;
             total = weighs(transpose(x), y=y)
         end
     end)),
-    # The arms of `splat_in_arm` and of `keyword_in_arm` under a condition that the build may know, here a name. Each
-    # arm is built as an assignment of its own when the text is read, so the call in it is refused there, whichever
-    # arm a method would take.
-    splat_in_known_arm=argument_text(:(@kernel splat_in_known_arm(x, y, flag, other) = begin
+    # The value of the keyword is a field of an input that holds a named tuple.
+    keyword_of_a_field=argument_text(:(@kernel keyword_of_a_field(at) = begin
         go!() = begin
-            total = zero(other)
-            total = flag ? weighs((transpose(x), y)...) : other
+            total = times_sum(v=at.x)
         end
     end)),
+    # The places where a call is made when the run comes to it: an arm on a computed condition, the right of an `&&`, a
+    # loop and a function of the statement.
+    keyword_in_arm=argument_text(:(@kernel keyword_in_arm(x) = begin
+        go!() = begin
+            total = zero(x)
+            total = sum(x) > 0 ? times_sum(v=x) : x
+        end
+    end)),
+    keyword_after_and=argument_text(:(@kernel keyword_after_and(x) = begin
+        go!() = begin
+            total = sum(x) > 0 && sum(times_sum(v=x)) > 0
+        end
+    end)),
+    keyword_in_loop=argument_text(:(@kernel keyword_in_loop(x) = begin
+        go!() = begin
+            total = sum(k * sum(times_sum(v=x)) for k in 1:3; init=0.0)
+        end
+    end)),
+    keyword_in_function=argument_text(:(@kernel keyword_in_function(x) = begin
+        go!() = begin
+            total = map(u -> u * sum(times_sum(v=x)), x)
+        end
+    end)),
+    # An arm under a condition that the build may know, here a name. Each arm is built as an assignment of its own when
+    # the text is read.
     keyword_in_known_arm=argument_text(:(@kernel keyword_in_known_arm(x, flag) = begin
         go!() = begin
             total = zero(x)
@@ -10158,9 +10624,8 @@ const REFUSED_ARGUMENT_TEXTS = (;
         end
     end)),
     # The same arm under a condition that the build always decides: `isnothing`, `isa`, a size. The syntax pass takes
-    # such a choice apart before the build reads the text, into an `if` with an assignment in each arm, so the call is
-    # refused there too. In the last the choice stands inside a larger right side, and the syntax pass names it first.
-    # It hands the author's statement on, so the words are those of the arms above.
+    # such a choice apart before the build reads the text, into an `if` with an assignment in each arm. In the last the
+    # choice stands inside a larger right side, and the syntax pass names it first.
     keyword_in_absent_arm=argument_text(:(@kernel keyword_in_absent_arm(x, other) = begin
         go!() = begin
             total = zero(x)
@@ -10186,7 +10651,7 @@ const REFUSED_ARGUMENT_TEXTS = (;
         end
     end)),
     # A choice, or an `&&`, that holds a step. The syntax pass writes it out as an `if` of statements, whatever its
-    # condition, so the call beside the step is refused under a computed one too.
+    # condition.
     keyword_beside_step=argument_text(:(@kernel keyword_beside_step(x) = begin
         given!() = begin
             return x
@@ -10219,29 +10684,51 @@ const REFUSED_ARGUMENT_TEXTS = (;
             total = sum(x) > 0 ? times_sum(v=randn(rng, Float64, length(x))) : x
         end
     end)),
-    # The value of a keyword holds a call of a kernel with a keyword. The call that the words give has both by position.
+    # The value of a keyword holds a call of a kernel with a keyword. The outer call is refused first.
     keyword_in_keyword=argument_text(:(@kernel keyword_in_keyword(x, y) = begin
         go!() = begin
             total = weighs(r=transpose(times_sum(v=x)), y=y)
         end
     end)),
-    # `want` names a quantity of the kernel and no input of it; the kernel has a keyword of its own.
+    # `want` names a quantity of the kernel and no input of it.
     keyword_of_a_view=argument_text(:(@kernel keyword_of_a_view(x) = begin
         go!() = begin
             total = times_sum(; want=:whole)(x)
         end
     end)),
-    keyword_of_its_own=argument_text(:(@kernel keyword_of_its_own(x) = begin
+    # An argument too many, a keyword by position, and none of the arguments that the kernel needs. The last two are of
+    # a kernel with two results.
+    one_too_many=argument_text(:(@kernel one_too_many(x, y) = begin
         go!() = begin
-            total = stretches(x; factor=3.0)
+            total = times_sum(x, y)
+        end
+    end)),
+    keyword_by_position=argument_text(:(@kernel keyword_by_position(x) = begin
+        go!() = begin
+            total = stretches(x, 3.0)
+        end
+    end)),
+    several_by_position=argument_text(:(@kernel several_by_position(x) = begin
+        go!() = begin
+            r = parted_by(x, 0.25)
+            total = r.low
+        end
+    end)),
+    several_without_the_first=argument_text(:(@kernel several_without_the_first(x) = begin
+        go!() = begin
+            low, high = parted_by(rate=x)
+            total = low
+        end
+    end)),
+    # A kernel of another module. The value of the keyword has a name of the build's making in the equation.
+    keyword_through_a_module=argument_text(:(@kernel keyword_through_a_module(x) = begin
+        given!() = begin
+            return x
+        end
+        go!() = begin
+            total = Within.grown(x=given!())
         end
     end)))
-# The kernel with a keyword of its own, called by position.
-const BY_POSITION_OF_ITS_OWN = argument_text(:(@kernel by_position_of_its_own(x) = begin
-    go!() = begin
-        total = stretches(x, 3.0)
-    end
-end))
 
 # Two calls, the second from the results of the first, on the interpreter and as compiled Julia.
 function two_calls(state, update, inputs, outputs; kw...)
@@ -12751,7 +13238,49 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         @test isapprox_values(values(run!(built)), (7.0, [2.0, 3.0]))
         @test isapprox_values(values(transition!(prepare_julia(built))), (7.0, [2.0, 3.0]))
     end
-    @test_throws "the build knows no shape for the result of `(" owned(S.computed_head, :go!, (; n=3.0, x=0.0), (:x,))
+    @test_throws r"^ArgumentError: the function that `.*` calls is computed from `n`, a value of the method here\. " owned(
+        S.computed_head, :go!, (; n=3.0, x=0.0), (:x,))
+    # Each of these names is one of the module too, and the call would take the module's without a word.
+    @testset "`$update` calls no function out of a value of the method" for (update, said) in (
+            :by_field! => "`shelf.scale(x)` calls a function that `shelf` holds",
+            :in_a_sum! => "`shelf.scale(x)` calls a function that `shelf` holds",
+            :by_keyword! => "`shelf.scale(x; by = 1)` calls a function that `shelf` holds",
+            :by_entries! => "`shelf.scale.(x)` calls a function that `shelf` holds",
+            :in_an_arm! => "`shelf.scale(x)` calls a function that `shelf` holds",
+            :in_a_test! => "`shelf.scale(x)` calls a function that `shelf` holds",
+            :of_an_argument! => "`given.scale(x)` calls a function that `given` holds",
+            :of_a_later_name! => "`later.scale(x)` calls a function that `later` holds",
+            :by_index! => "` calls is computed from `k`, a value of the method here",
+            :of_a_list! => "` calls is computed from `rates`, a value of the method here",
+            :computed! => "` calls is computed from `k`, a value of the method here")
+        @test_throws said owned(S.CallHeads.heads, update, (; shelf=(; scale=3.0), rates=[1.0, 2.0], k=2, x=[1.0, 2.0]), (:x,))
+    end
+    @testset "a held state calls what its module has, whatever its holder has under that name" begin
+        built = owned(S.CallHeads.holder, :go!, (; Tools=3.0, x=1.5), (:x,))
+        # twice 1.5, and three times that
+        @test only(values(run!(built))) == 9.0
+        @test only(values(transition!(prepare_julia(built)))) == 9.0
+    end
+    bound_places(update, output) = compile_state_transition(S.BoundPlaces.places, update,
+        (; x=[1.0, 2.0, 3.0], rows=zeros(3, 3), a=1.5, k=1, heights=4, out=0.0); outputs=(output,),
+        bindings=(; pick=i -> i + 1, scale=v -> 10 * v, maker=c -> (v -> 10 * c * v)))
+    # `pick(k) + 1` is 3, and 2 with the module's `pick`.
+    @testset "a function of `bindings` is called before the module's: $update" for (update, output, expected) in (
+            (:entry!, :x, [1.0, 2.0, 5.0]),
+            (:added_entry!, :x, [1.0, 2.0, 8.0]),
+            (:column!, :rows, [0.0 0.0 1.0; 0.0 0.0 2.0; 0.0 0.0 3.0]),
+            (:bank_value!, :out, 19.0),   # 4 + 10 a
+            (:bank_write!, :out, 1.5),    # 2 a - a
+            (:bank_read!, :out, 4.5))     # 3 a
+        built = bound_places(update, output)
+        @test only(values(run!(built))) == expected
+        @test only(values(transition!(prepare_julia(built)))) == expected
+    end
+    @testset "no function is computed with one of `bindings`: $update" for (update, output, name) in (
+            (:made!, :out, "maker"), (:picked!, :out, "pick"), (:made_entry!, :x, "maker"),
+            (:made_of_nothing!, :out, "maker"))
+        @test_throws "` calls is computed with `$name`, a function of the method here" bound_places(update, output)
+    end
     @testset "what the syntax pass takes for a quantity before a later step" begin
         lowered(statements...; fields=()) = filter(a -> a isa Expr, Base.remove_linenums!(first(ReactiveKernelMethods._lower_method(
             UpdateSyntax, :text!, [:z], Expr(:block, statements...); methods=Set((:step!,)), fields))).args)
@@ -13856,12 +14385,19 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         # A kernel that an update calls by name, and the function it is given.
         called(update; more...) = compile_state_transition(S.called, update, (; x=0.5, rate=1.5, y=0.0);
             bindings=(; curve), outputs=(:y,), more...)
-        @test_throws "tangent takes the arguments (:x, :rate, :curve); the call gives 2" called(:too_few!)
+        @test_throws "nested KernelSpec call has 2 argument(s), but its default HAVE boundary has 3 port(s)" called(:too_few!)
+        @test_throws "tangent_or_default takes the arguments (:x, :curve, :rate); the call gives 2" called(:default_beside_a_function!)
         @test_throws "tangent returns line, but the call assigns 2 names" called(:two_names!)
         @test_throws "curve returns the record (; value, slope), which a record with the fields (:value, :other) cannot take" called(
             :other_record!)
         @test_throws "along is given a function of `bindings`, and such a call takes its arguments by position; write them " *
             "without keywords" called(:keywords!)
+        @test_throws "along is a function given in `bindings`, which takes its arguments by position; write them without " *
+            "keywords" called(:keywords!; bindings=(; curve, along=S.along))
+        @test_throws "tangent is given a function of `bindings`, and such a call takes its arguments by position; write each " *
+            "of them out, without `...`" called(:splat_to_a_kernel!)
+        @test_throws "along is a function given in `bindings`, which takes its arguments by position; write each of them " *
+            "out, without `...`" called(:splat_to_a_function!; bindings=(; curve, along=S.along))
         @test_throws "tangent is given a function of `bindings`, and one of its other arguments is a group of values; give it " *
             "one value for each of (:x, :rate, :curve)" called(:group_to_a_kernel!)
         @test_throws "along is given a function of `bindings`, and one of its other arguments is a group of values; give it " *
@@ -14149,140 +14685,42 @@ end
     catch err
         first(sprint(showerror, err), 300)
     end
-    @testset "the text `$name` is defined" for name in keys(ARGUMENT_TEXTS)
-        @test ARGUMENT_TEXTS[name] == "defined"
+    @testset "the text `$name` is defined" for texts in (ARGUMENT_KERNELS, ARGUMENT_TEXTS, TAKEN_TEXTS), name in keys(texts)
+        @test texts[name] == "defined"
     end
-    # With a keyword or a splat among the arguments the call is refused where the text is defined, also where every
-    # argument is a name. The first line has the statement, the kernel, the argument and its kind, and the last says
-    # what to write: the value by position for a keyword, the arguments written out for a splat. The words give the
-    # call itself where the text says which value each input takes, and the inputs in their order where it does not.
-    # Where no call is known to build, they say what the argument or the kernel is and advise nothing.
-    by_position(statement, argument) = "`total = $statement` calls the kernel $argument, and a kernel takes its " *
-        "arguments by position\n"
-    # In an arm that the build made a statement of its own, the first line has the author's statement and the arm.
-    arm_line(arm, statement, argument) = "The arm `$arm` of `total = $statement` calls the kernel $argument, and a " *
-        "kernel takes its arguments by position\n"
+    # A call that the kernel cannot take is refused where the text is defined, in the words of ReactiveKernels and with
+    # the call as the author wrote it: a step, a draw and a field `at.x` have names of the build's making in the equation.
+    placed(call, instead, name="v", kernel="times_sum") = "ArgumentError: `$call` gives the keyword `$name`, but the kernel " *
+        "`$kernel` takes `$name` by position: write `$instead`"
+    foreign(call, name) = "ArgumentError: `$call` gives the keyword `$name`, which the kernel `times_sum` does not take; its " *
+        "call is `times_sum(v)`"
+    counted_out(call, n, kernel, instead) = "ArgumentError: `$call` gives $n argument(s) by position, but the kernel " *
+        "`$kernel` takes 1; its call is `$instead`"
+    named = placed("times_sum(v = x)", "times_sum(x)")
+    drawn = "randn(rng, Float64, length(x))"
     refusals = (;
-        keyword=(by_position("times_sum(v = x)", "`times_sum` with the keyword `v = x`"),
-            "\nWrite the value by position, as in `times_sum(x)`."),
-        keyword_of_expression=(by_position("times_sum(v = 2 .* x)", "`times_sum` with the keyword `v = 2 .* x`"),
-            "\nWrite the value by position, as in `times_sum(2 .* x)`."),
-        splatted=(by_position("weighs(both...)", "`weighs` with the splat `both...`"),
-            "\nWrite each argument out. `weighs` takes its arguments in the order `r` and `y`."),
-        splatted_expression=(by_position("weighs((transpose(x), y)...)", "`weighs` with the splat `(transpose(x), y)...`"),
-            "\nWrite the entries of the tuple out, as in `weighs(transpose(x), y)`."),
-        keyword_inside=(by_position("y .+ times_sum(v = x) ./ 2", "`times_sum` with the keyword `v = x`"),
-            "\nWrite the value by position, as in `times_sum(x)`."),
-        keyword_of_no_input=(by_position("times_sum(w = x)", "`times_sum` with the keyword `w = x`"),
-            "\n`times_sum` has no input `w`. `times_sum` takes one argument, `v`."),
-        keyword_beside=(by_position("weighs(transpose(x), y = y)", "`weighs` with the keyword `y = y`"),
-            "\nWrite the value by position, as in `weighs(transpose(x), y)`."),
-        splat_in_known_arm=(arm_line("weighs((transpose(x), y)...)", "flag ? weighs((transpose(x), y)...) : other",
-                "`weighs` with the splat `(transpose(x), y)...`"),
-            "\nWrite the entries of the tuple out, as in `weighs(transpose(x), y)`."),
-        keyword_in_known_arm=(arm_line("times_sum(v = x)", "flag ? times_sum(v = x) : x", "`times_sum` with the keyword `v = x`"),
-            "\nWrite the value by position, as in `times_sum(x)`."),
-        # The syntax pass made each of these arms an assignment before the build read it.
-        keyword_in_absent_arm=(arm_line("times_sum(v = x)", "isnothing(other) ? x : times_sum(v = x)",
-                "`times_sum` with the keyword `v = x`"), "\nWrite the value by position, as in `times_sum(x)`."),
-        keyword_in_typed_arm=(arm_line("times_sum(v = x)", "x isa AbstractVector ? times_sum(v = x) : x",
-                "`times_sum` with the keyword `v = x`"), "\nWrite the value by position, as in `times_sum(x)`."),
-        keyword_in_sized_arm=(arm_line("times_sum(v = x)", "length(x) > 2 ? times_sum(v = x) : x",
-                "`times_sum` with the keyword `v = x`"), "\nWrite the value by position, as in `times_sum(x)`."),
-        keyword_in_named_arm=(arm_line("times_sum(v = x)", "y .+ (isnothing(other) ? times_sum(v = x) : x)",
-                "`times_sum` with the keyword `v = x`"), "\nWrite the value by position, as in `times_sum(x)`."),
-        keyword_beside_step=(arm_line("times_sum(v = x)", "sum(x) > 0 ? times_sum(v = x) : given!()",
-                "`times_sum` with the keyword `v = x`"), "\nWrite the value by position, as in `times_sum(x)`."),
-        # A side of `&&` is no arm: the words have the statement.
-        keyword_after_step=(by_position("given!() > 0 && sum(times_sum(v = x)) > 0", "`times_sum` with the keyword `v = x`"),
-            "\nWrite the value by position, as in `times_sum(x)`."),
-        keyword_of_step=(by_position("times_sum(v = given!())", "`times_sum` with the keyword `v = given!()`"),
-            "\nWrite the value by position, as in `times_sum(given!())`."),
-        keyword_of_draw=(arm_line("times_sum(v = randn(rng, Float64, length(x)))",
-                "sum(x) > 0 ? times_sum(v = randn(rng, Float64, length(x))) : x",
-                "`times_sum` with the keyword `v = randn(rng, Float64, length(x))`"),
-            "\nWrite the value by position, as in `times_sum(randn(rng, Float64, length(x)))`."),
-        keyword_in_keyword=(by_position("weighs(r = transpose(times_sum(v = x)), y = y)",
-                "`weighs` with the keywords `r = transpose(times_sum(v = x)), y = y`"),
-            "\nWrite the values by position, as in `weighs(transpose(times_sum(x)), y)`."),
-        keyword_of_a_view=(by_position("(times_sum(; want = :whole))(x)", "`times_sum` with the keyword `; want = :whole`"),
-            "\n`want` names no input of `times_sum`. Outside a text, `have` and `want` ask ReactiveKernels for a kernel " *
-            "that takes other inputs or gives other results than `times_sum`; a text calls a kernel with the inputs and " *
-            "the result of its definition."),
-        keyword_of_its_own=(by_position("stretches(x; factor = 3.0)", "`stretches` with the keyword `; factor = 3.0`"),
-            "\n`stretches` is defined with the keyword `factor` of its own, and ReactiveKernels takes a call of such a " *
-            "kernel in this place neither with a keyword nor by position."))
+        keyword=named,
+        keyword_of_expression=placed("times_sum(v = 2 .* x)", "times_sum(2 .* x)"),
+        keyword_inside=named,
+        keyword_of_no_input=foreign("times_sum(w = x)", "w"),
+        keyword_beside=placed("weighs(transpose(x); y = y)", "weighs(transpose(x), y)", "y", "weighs"),
+        keyword_of_a_field=placed("times_sum(v = at.x)", "times_sum(at.x)"),
+        keyword_in_arm=named, keyword_after_and=named, keyword_in_loop=named, keyword_in_function=named,
+        keyword_in_known_arm=named, keyword_in_absent_arm=named, keyword_in_typed_arm=named, keyword_in_sized_arm=named,
+        keyword_in_named_arm=named, keyword_beside_step=named, keyword_after_step=named,
+        keyword_of_step=placed("times_sum(v = given!())", "times_sum(given!())"),
+        keyword_of_draw=placed("times_sum(v = $drawn)", "times_sum($drawn)"),
+        keyword_in_keyword=placed("weighs(r = transpose(times_sum(v = x)), y = y)", "weighs(transpose(times_sum(v = x)), y)",
+            "r", "weighs"),
+        keyword_of_a_view=foreign("times_sum(want = :whole)", "want"),
+        one_too_many="ArgumentError: nested KernelSpec call has 2 argument(s), but its default HAVE boundary has 1 port(s)",
+        keyword_by_position=counted_out("stretches(x, 3.0)", 2, "stretches", "stretches(x; factor)"),
+        several_by_position=counted_out("parted_by(x, 0.25)", 2, "parted_by", "parted_by(v; rate)"),
+        several_without_the_first=counted_out("parted_by(rate = x)", 0, "parted_by", "parted_by(v; rate)"),
+        keyword_through_a_module=placed("Within.grown(x = given!())", "Within.grown(given!())", "x", "Within.grown"))
     @test keys(refusals) == keys(REFUSED_ARGUMENT_TEXTS)
-    @testset "the text `$name` is refused where it is defined" for name in keys(REFUSED_ARGUMENT_TEXTS)
-        said, (first_line, advice) = REFUSED_ARGUMENT_TEXTS[name], refusals[name]
-        @test occursin(first_line, said)
-        @test occursin(advice, said)
-        @test !occursin("graph ports", said)
-    end
-    # In an arm that the build took for a statement the words name no assignment that it made of the arm, and where a
-    # keyword names no input or the kernel has a keyword of its own they say nothing to write.
-    @test !occursin("`total = times_sum(v = x)`", REFUSED_ARGUMENT_TEXTS.keyword_in_known_arm)
-    @test !occursin("`total = weighs((transpose(x), y)...)`", REFUSED_ARGUMENT_TEXTS.splat_in_known_arm)
-    for name in (:keyword_of_no_input, :keyword_of_a_view, :keyword_of_its_own)
-        @test !occursin("Write ", REFUSED_ARGUMENT_TEXTS[name]) && !occursin("as in", REFUSED_ARGUMENT_TEXTS[name])
-    end
-    # What the words rest on for a kernel: its inputs in the order of a call by position, the keywords of its own
-    # definition, and whether every input is an argument by position of that definition. ReactiveKernels keeps the
-    # last two in the type of the kernel's signature.
-    arguments = ReactiveKernelMethods._kr_kernel_arguments
-    @test arguments(K.times_sum) == ([:v], Symbol[], true)
-    @test arguments(K.weighs) == ([:r, :y], Symbol[], true)
-    @test KEYWORD_KERNEL == "defined"
-    isdefined(K, :stretches) && @test arguments(K.stretches) == ([:x, :factor], [:factor], false)
-    # The words for a kernel that this file defines none of, from what they rest on: one whose inputs are not just
-    # the arguments of its definition gets no order and no call, and a keyword that names no input is said first.
-    words(call, inputs, own, ordered) = last(split(ReactiveKernelMethods._kr_unplaced_said(call, inputs, own, ordered,
-        :(total = $call), nothing, K), '\n'))
-    @test words(:(lined(a=x, b=y)), [:a, :b], Symbol[], false) == "Write each value by position. `lined` has the inputs " *
-        "`a` and `b`, and its definition does not have just these as its arguments, so no order of a call is given here."
-    @test words(:(lined(both...)), [:a, :b], Symbol[], false) == "Write each argument out. `lined` has the inputs `a` " *
-        "and `b`, and its definition does not have just these as its arguments, so no order of a call is given here."
-    @test words(:(weighs(r=x, q=y)), [:r, :y], Symbol[], true) == "`weighs` has no input `q`. `weighs` takes its " *
-        "arguments in the order `r` and `y`."
-    @test words(:(weighs(; have=(:r,))), [:r, :y], Symbol[], true) == "`have` names no input of `weighs`. Outside a " *
-        "text, `have` and `want` ask ReactiveKernels for a kernel that takes other inputs or gives other results than " *
-        "`weighs`; a text calls a kernel with the inputs and the result of its definition."
-    # Every keyword of the call is said, with a `;` between them or without one.
-    kinds(call) = first(split(ReactiveKernelMethods._kr_unplaced_said(call, [:r, :y], Symbol[], true, :(total = $call),
-        nothing, K), '\n'))
-    @test kinds(:(weighs(r=x, y=y))) == "`total = weighs(r = x, y = y)` calls the kernel `weighs` with the keywords " *
-        "`r = x, y = y`, and a kernel takes its arguments by position"
-    @test kinds(:(weighs(r=x; y=y))) == "`total = weighs(r = x; y = y)` calls the kernel `weighs` with the keywords " *
-        "`r = x; y = y`, and a kernel takes its arguments by position"
-    @test kinds(:(weighs(x, y=y))) == "`total = weighs(x, y = y)` calls the kernel `weighs` with the keyword `y = y`, " *
-        "and a kernel takes its arguments by position"
-    # Where the text does not say which value an input of the inner call takes, no call is given, and none where a
-    # call with a keyword is left in an arm.
-    @test words(:(weighs(r=times_sum(both...), y=y)), [:r, :y], Symbol[], true) == "Write each value by position. " *
-        "`weighs` takes its arguments in the order `r` and `y`."
-    @test words(:(weighs(r=(c ? times_sum(v=x) : x), y=y)), [:r, :y], Symbol[], true) == "Write each value by position. " *
-        "`weighs` takes its arguments in the order `r` and `y`."
-    # Only a call that ReactiveKernels takes out of its statement as a recipe of its own is refused so: one in the
-    # condition of a choice, among the arguments of another call, in a tuple. A call in an arm that may not run, in a
-    # loop or in a function of the text is left as it was, and so is a dotted call and a call of a function of Julia.
-    # This is the walk over one right side. Where the build may know the condition of a choice, each arm is a right
-    # side of its own, and the walk goes over it too: the two texts with `known_arm` in their names, above. So it does
-    # where a choice or an `&&` holds a step: the two texts with `step` in their names.
-    unplaced(text) = ReactiveKernelMethods._kr_unplaced_call(text, K)
-    for text in (:(times_sum(v=x) > 0 ? x : y), :(weighs(times_sum(v=x), y)), :((times_sum(v=x), y)),
-            :(sort(x; by=times_sum(v=x))))
-        @test first(unplaced(text)) == :(times_sum(v=x))
-    end
-    for text in (:(c ? times_sum(v=x) : y), :(c && times_sum(v=x)), :(c || weighs(both...)),
-            :(sum(times_sum(v=z) for z in zs)), :(map(z -> times_sum(v=z), zs)), :(begin times_sum(v=x) end),
-            :(times_sum.(v=x)), :(sort(x; rev=true)), :(vcat(both...)), :(times_sum(2 .* x)))
-        @test isnothing(unplaced(text))
-    end
-    # The call that the words give holds no call that is refused in its turn.
-    calls_given = [match(r"as in `([^`]*)`", REFUSED_ARGUMENT_TEXTS[name]) for name in keys(REFUSED_ARGUMENT_TEXTS)]
-    @test count(!isnothing, calls_given) == 14
-    for call in calls_given
-        isnothing(call) || @test isnothing(unplaced(Meta.parse(only(call.captures))))
+    @testset "the text `$name` is refused where it is defined" for name in keys(refusals)
+        @test REFUSED_ARGUMENT_TEXTS[name] == refusals[name]
     end
     # A statement is said on one line, and a choice in it as it is written: Julia prints `c ? a : b` as an `if` over
     # several lines. Parentheses stand where the choice is no whole right side, argument or arm.
@@ -14302,14 +14740,8 @@ end
     @test said_as(:(y = (fast ? x : 2 * x) + nowhere(x))) == "y = (fast ? x : 2x) + nowhere(x)"
     built(name, inputs) = attempt(() -> compile_state_transition(getfield(K, name), :go!, inputs; outputs=(:total,)))
     x, y = [1.0, 2.0, 5.0], [0.5, 0.5, 1.0]
-    # By position the kernel with a keyword of its own is refused too, in the words of ReactiveKernels, where the text
-    # is defined or where its method is built. The words of `keyword_of_its_own` say so, and no run has shown it yet.
-    by_position_said = BY_POSITION_OF_ITS_OWN == "defined" ? last(built(:by_position_of_its_own, (; x))) :
-        BY_POSITION_OF_ITS_OWN
-    @test occursin("positional-only boundary", by_position_said)
-
     # The shape of such a statement is the kernel's own for the shape of the argument. A kernel is asked in the
-    # second pass (`_layout_call_more`), so the first pass has none, as for a name in that place.
+    # second pass (`_layout_expr`), so the first pass has none, as for a name in that place.
     example(text, again) = ReactiveKernelMethods._kept_example(
         ReactiveKernelMethods._MathLayout([:x, :y], Any[text], K)(Any[x, y]; again))
     for text in (:(times_sum(2 .* x)), :(y .+ times_sum(2 .* x) ./ 2), :(times_sum(times_sum(x))))
@@ -14317,6 +14749,10 @@ end
         @test example(text, true) isa Vector{Float64} && size(example(text, true)) == (3,)
     end
     @test example(:(weighs(transpose(x), y)), true) isa Float64
+    # Several results are a named tuple, and each has the shape that the kernel's equations give it.
+    parts = example(:(parted_by(x; rate=0.25)), true)
+    @test keys(parts) == (:low, :high) && all(part -> part isa Vector{Float64} && size(part) == (3,), parts)
+    @test example(:(parted_by(x; rate=0.25)), false) === example(:(bent(x)), true) === ReactiveKernelMethods._unknown_layout
     @test example(:(orders(transpose(x))), true) === ReactiveKernelMethods._unknown_layout
 
     # Twice x is [2, 4, 10] and its sum is 16, so `times_sum` gives [32, 64, 160]. Handed `x` in the place of the
@@ -14371,31 +14807,89 @@ end
     @test isnothing(unordered) && occursin("cannot infer sampler layout for total: the build knows no shape for the " *
         "result of `total = orders(transpose(x))`", said)
 
-    # A call of a kernel in an arm of a choice on a computed condition is no call that ReactiveKernels takes out of
-    # its statement, and the statement is built whole: neither package refuses it where the text is defined, and the
-    # two texts are among those that are defined, above. (Under a condition that the build may know the same arms are
-    # refused, among the refused texts.) What follows is read from the two packages and from Julia, and no run has
-    # shown it yet. It is for the interpreter alone. The sum of `x` is 8 and that of `-x` is -8.
-    #   - The kernel is called when the arm is taken. With a splat it gets the entries of the tuple and gives what
-    #     plain Julia gives, here x'y. Where the arm is not taken the statement has the other value.
-    #   - With a keyword the call finds no method of the kernel, which takes its arguments by position, and the run
-    #     stops there in Julia's words for it. Where the arm is not taken the method runs.
-    @test transpose(x) * y == 6.5 && sum(x) > 0 && !(sum(-x) > 0)
-    for (given, expected) in ((x, 6.5), (-x, 0.25))
-        in_arm, why_in_arm = built(:splat_in_arm, (; x=given, y, other=0.25))
-        @test why_in_arm == ""
-        isnothing(in_arm) || @test only(values(run!(in_arm))) == expected
+    # A call with a keyword, without an argument that has a default, or with a splat gives what the same statements give
+    # in plain Julia. That value is written out beside each, so that a function of `JuliaArguments` cannot be wrong with
+    # its kernel. Where a call is made as the run comes to it, in an arm, a loop or a function, the same holds.
+    both_ways(s) = (only(values(run!(s))), only(values(transition!(prepare_julia(s)))))
+    @testset "`$name` gives what plain Julia gives" for (name, (_, inputs, expected)) in pairs(TAKEN_CALLS)
+        @test taken_by_julia(name) == expected
+        s, why = built(taken_name(name), inputs)
+        @test why == ""
+        isnothing(s) && continue
+        # The module of JAX is asked below for a keyword on a straight line.
+        name in (:own_keyword, :keyword_inside_a_sum, :several_by_keyword) && push!(transitions, (string(name), s, expected))
+        @test all(value -> value ≈ expected, both_ways(s))
     end
-    left_alone, why_left_alone = built(:keyword_in_arm, (; x=-x))
-    @test why_left_alone == ""
-    isnothing(left_alone) || @test only(values(run!(left_alone))) == -x
-    taken, why_taken = built(:keyword_in_arm, (; x))
-    @test why_taken == ""
-    if !isnothing(taken)
-        ran, stopped = attempt(() -> run!(taken))
-        @test isnothing(ran)
-        @test occursin("MethodError", stopped) && occursin("unsupported keyword argument \"v\"", stopped)
+    # The value of a keyword is what a step returns.
+    @test all(==([3.0, 6.0, 15.0]), both_ways(first(built(:keyword_of_a_step, (; x)))))
+    # A splat has a length where the method is built.
+    @test last(built(:splat_too_long, (; both=(2.0, y, 3.0)))) == "ArgumentError: nested KernelSpec call has 3 argument(s), " *
+        "but its default HAVE boundary has 2 port(s)"
+
+    # The build computes no default. A number has a shape by its type, and an array has none: the refusal says so, and
+    # each way out that it names builds the method. The defaults of `bent` and `bent_parts` are [0.5, 2.0, 1.0].
+    no_shape(listed, line) = "ArgumentError: cannot infer sampler layout for $listed: the build knows no shape for the result " *
+        "of `$line`. "
+    left_out(call, instead) = "The call `$call` leaves out `slopes`. The build computes no default and knows no shape for " *
+        "this one. Hand the argument over, as in `$instead`. "
+    @test last(built(:array_left_out, (; x))) == no_shape("total", "total = bent(2 .* x)") *
+        left_out("bent(2 .* x)", "bent(2 .* x; slopes = value)") * "In an update, an earlier line can start the name from a " *
+        "value whose shape is known, as `total = zero(x)` does. Where the function that builds the method takes `hints`, an " *
+        "example of the value does it too: `hints=(; total=value)`"
+    @test startswith(last(built(:array_left_out_through_a_module, (; x))), no_shape("total", "total = Within.slanted(2 .* x)") *
+        left_out("Within.slanted(2 .* x)", "Within.slanted(2 .* x; slopes = value)"))
+    @test last(built(:array_of_several_left_out, (; x))) == no_shape("r.low, r.high, total", "r = bent_parts(x)") *
+        left_out("bent_parts(x)", "bent_parts(x; slopes = value)") * "In an update, an earlier line can start the name from " *
+        "values whose shapes are known, as `r = (; low=zero(x), high=zero(x))` does. Where the function that builds the " *
+        "method takes `hints`, an example of each result does it too: `hints=(; bent_parts=(; low=value, high=value))`"
+    @test all(==([1.0, 2.0, 10.0]), both_ways(first(built(:array_given, (; x, y)))))
+    hinted(name, hints) = compile_state_transition(getfield(K, name), :go!, (; x); outputs=(:total,), hints)
+    @test all(==([1.0, 8.0, 10.0]), both_ways(hinted(:array_left_out, (; total=x))))
+    @test all(==(x), both_ways(hinted(:array_of_several_left_out, (; bent_parts=(; low=x, high=x)))))
+
+    # A kernel that is defined below the text is called when the method runs. The build asks ReactiveKernels for the call
+    # too, in the same words. Its several results have names only in a call that gives every argument by position.
+    # It asks every such call: also after a line that gave the name its shape, and in an arm that a run may not come to.
+    below = placed("times_below(v = x)", "times_below(x)", "v", "times_below")
+    @test last(built(:keyword_of_a_kernel_below, (; x))) == below
+    @test last(built(:started_keyword_of_a_kernel_below, (; x))) == below
+    @test last(built(:keyword_below_in_an_arm, (; x))) == below
+    @test last(built(:keyword_of_a_module_below, (; x))) == placed("Below.lowered(v = x)", "Below.lowered(x)", "v", "Below.lowered")
+    @test last(built(:several_of_a_module_below, (; x))) == no_shape("total", "total = (Below.apart(x)).high") * "The kernel " *
+        "`Below.apart` has several results and is defined below the text, so ReactiveKernels did not find their names where " *
+        "it read this call. Define `Below.apart` above the text"
+    @test all(==([2.0, 4.0, 10.0]), both_ways(first(built(:default_of_a_kernel_below, (; x)))))
+    @test all(==([2.0, 4.0, 10.0]), both_ways(first(built(:module_below, (; x)))))
+    @test all(==([1.5, 3.0, 7.5]), both_ways(first(built(:module_below_by_place, (; x)))))
+    @test all(==([3.0, 5.0, 11.0]), both_ways(first(built(:value_with_functions, (; x)))))
+    @test last(built(:several_of_a_kernel_below, (; x))) == no_shape("r, r.low, r.high, total",
+        "r = parted_below(x; rate = 0.25)") * "The kernel `parted_below` has several results and is defined below the text, so " *
+        "ReactiveKernels did not find their names where it read this call. Define `parted_below` above the text"
+    @test last(built(:several_left_out_below, (; x))) == "ArgumentError: parted_below takes the arguments (:v, :rate); the " *
+        "call gives 1. An argument with a default can be left out where `parted_below` is defined above the text that calls it"
+    @test all(==([1.75, 3.5, 8.75]), both_ways(first(built(:several_by_place_below, (; x)))))
+
+    # The equations of a state take the results of a kernel by their place, as an update does: a quarter of x and the rest
+    # of it, and two halves for the default of `parted`.
+    quarters = [1.75, 3.5, 8.75]
+    @testset "`$name` among the equations of a state" for (name, expected) in pairs((; state_by_keyword=quarters,
+            state_by_position=quarters, state_default=[1.5, 3.0, 7.5], state_through_a_module=quarters,
+            state_inside_a_sum=[8.0, 16.0, 40.0]))
+        s, why = built(name, (; x))
+        @test why == ""
+        isnothing(s) || @test all(==(expected), both_ways(s))
     end
+    # Two halves of 2, so three times x.
+    @test all(==([3.0, 6.0, 15.0]), both_ways(first(built(:state_function_of_a_module, (; x, rate=2.0)))))
+    @test last(built(:state_with_three_names, (; x))) == "ArgumentError: parted returns the 2 results low, high, and the " *
+        "line has 3 names; give each result a name, as in `low, high = parted(...)`"
+    # Two halves of x from a kernel that is defined below the text, with an example of each, and twice x.
+    @test all(==([3.5, 7.0, 17.5]), both_ways(hinted(:state_module_below, (; low=x, high=x))))
+    @test occursin(left_out("bent_parts(x)", "bent_parts(x; slopes = value)") * "Where the function that builds the method " *
+        "takes `hints`, an example of each result does it: `hints=(; bent_parts=(; low=value, high=value))`",
+        last(built(:state_array_left_out, (; x))))
+    # The second result is what the first leaves of x, so the two add up to x.
+    @test all(==(x), both_ways(hinted(:state_array_left_out, (; bent_parts=(; low=x, high=x)))))
 
     python = get(ENV, "RK_JAX_PYTHON", "")
     if isempty(python)

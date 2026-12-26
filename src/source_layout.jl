@@ -368,6 +368,7 @@ end
 # `inputs` and `outputs` are the quantities that it reads and gives.
 _equation_text(@nospecialize(infer), inputs, outputs) = nothing
 _equation_text(c::_CallLayout, inputs, outputs) = isnothing(c.name) ? nothing :
+    c.own isa _ResultsLayout ? _equation_text(c.own, inputs, outputs) :
     _equation_text(outputs, "$(c.name)($(all(_plain_name, inputs) ? join(inputs, ", ") : "..."))")
 # A result with a name of the build's own is shown without it. `_` is no name of a quantity: a refusal gives it for a
 # result that the text drops (`_text_name`).
@@ -399,7 +400,7 @@ function _refuse_absent(s, rules, missing::Vector{Int}, absent::Vector{Symbol})
         said in listed || push!(listed, said)
     end
     shown = isempty(listed) ? "it" : length(listed) == 1 ? "this name" : "any of these names"
-    results = nothing
+    results, reason, elsewhere = nothing, "", false
     for (i, rule) in enumerate(rules)
         iszero(missing[i]) || continue
         at = findfirst(in(absent), rule.outputs)
@@ -409,11 +410,12 @@ function _refuse_absent(s, rules, missing::Vector{Int}, absent::Vector{Symbol})
         text = _equation_text(rule.infer, rule.inputs, map(n -> _text_name(s, n), outputs))
         text isa String || continue
         name, shown = rule.outputs[at], "the result of `$text`"
+        reason, elsewhere = _kernel_call_said(s, rule)
         break
     end
     what = isempty(listed) ? "a value that has no name in the text" : join(listed, ", ")
-    throw(ArgumentError("cannot infer sampler layout for $what: the build knows no shape for $shown. " *
-        (isnothing(results) ? _ways_out(s, name) : _ways_out(s, results))))
+    throw(ArgumentError("cannot infer sampler layout for $what: the build knows no shape for $shown. " * reason *
+        (elsewhere ? "" : isnothing(results) ? _ways_out(s, name) : _ways_out(s, results))))
 end
 _named_results(rule::_LayoutRule) = rule.infer isa _CallLayout ? rule.infer.results : nothing
 # The quantity `n` as that refusal lists it, or nothing for a name of the build's own that has no words, as `#joint7` for
@@ -1025,8 +1027,8 @@ end
 
 # What the name `op` of a call stands for in a text of the module `author`. A
 # name that the module gives a value itself is never Base's, also where it is
-# no constant, as the name of a kernel is not. Then there is no answer here,
-# and a kernel is asked for its own layout (`_layout_call_more`).
+# no constant, as the name of a kernel is not. Then there is no answer here.
+# A kernel is asked for its own layout before that (`_layout_expr`).
 function _layout_callee(author, op)
     if isdefined(author, op)
         isconst(author, op) ? getglobal(author, op) : nothing
@@ -1137,9 +1139,6 @@ end
 function _layout_call_more(author, op, args::Vector{Any}, broadcasted)
     fn = _layout_callee(author, op)
     broadcasted && return _unknown_layout
-    # `_layout_callee` has no answer for a kernel, whose name is no constant of its module.
-    kernel = isdefined(author, op) ? getglobal(author, op) : nothing
-    kernel isa ReactiveKernels.KernelSpec && return _kernel_example(kernel, args)
     fn === (*) && length(args) == 2 && return _outer_example(args[1], args[2])
     # Three factors and more, two at a time from the left. Julia can take another order, with the same shape.
     fn === (*) && length(args) > 2 && return foldl(args) do product, factor
@@ -1156,17 +1155,168 @@ function _layout_call_more(author, op, args::Vector{Any}, broadcasted)
 end
 _number_or_unknown(@nospecialize(T)) = isconcretetype(T) && T <: Number ? zero(T) : _unknown_layout
 
-# A kernel of the module with one result, as `y = k(x)`. ReactiveKernels puts
-# the kernel's equations in the place of such a call, so the result has the
-# layout that these equations give it. They are asked with the rules of both
-# passes. A kernel with several results is no equation of the text that calls it
-# (`_kernel_calls_named`), and has its layouts there.
+# A kernel of the module, as in `y = k(x)`, for the examples of its inputs in their
+# order (`_kernel_inputs`). ReactiveKernels puts the kernel's equations in the
+# place of such a call, so the result has the layout that these equations give it.
+# They are asked with the rules of both passes. Several results are a named tuple,
+# in which one can lack a layout. An update gives each of them a quantity of its
+# own (`_kernel_calls_named`, `_ResultsLayout`).
 Base.@nospecializeinfer function _kernel_example(@nospecialize(spec::ReactiveKernels.KernelSpec), args::Vector{Any})
     have, want = getfield(spec, :have_names), getfield(spec, :want_names)
-    length(want) == 1 && length(have) == length(args) || return _unknown_layout
+    length(have) == length(args) && !isempty(want) && allunique(want) || return _unknown_layout
     plan = ReactiveKernels.plan(spec; have, want)
     length(plan.have) == length(args) || return _unknown_layout
-    _CutLayout(getfield(spec, :graph), getfield(spec, :ports), plan, copy(want), true)(args; again=true)
+    results = _CutLayout(getfield(spec, :graph), getfield(spec, :ports), plan, copy(want), length(want) == 1)(args; again=true)
+    length(want) == 1 ? results : NamedTuple{Tuple(want)}(results)
+end
+
+# The examples of the inputs of the kernel `spec` in the call `f(operands...)`, in
+# their order, and the first input that the call leaves out and that has no example,
+# or 0. ReactiveKernels says which argument goes to which input, as it does for the
+# equation, and refuses a call that the kernel cannot take: a splat has a length here.
+# There are no examples where it cannot say so before the run.
+Base.@nospecializeinfer function _kernel_inputs(@nospecialize(spec::ReactiveKernels.KernelSpec), @nospecialize(f),
+        operands::Vector{Any}, env, author)
+    call = Expr(:call, f, operands...)
+    bound, placed = ReactiveKernels._kernel_bind_call(call, spec, call, true)
+    placed || return nothing, 0
+    inputs, lacking = Any[], 0
+    for a in bound.args[2:end]
+        left_out = a isa ReactiveKernels._KernelOmittedArgument
+        push!(inputs, left_out ? _default_example(getfield(a, :provider), copy(inputs)) : _layout_expr(a, env, author))
+        left_out && lacking == 0 && !_layout_known(last(inputs)) && (lacking = length(inputs))
+    end
+    inputs, lacking
+end
+# The default of an argument, which ReactiveKernels keeps as a function of the
+# arguments before it. Inference reads its code, as that of any other function, and
+# nothing runs it. A number has a layout then, and so have several numbers together
+# and a value that is the only one of its type, as `nothing` and `π`. An array has
+# none, since its type does not say its size, and neither has a draw or the time,
+# which another reading would not give again.
+Base.@nospecializeinfer function _default_example(@nospecialize(provider), before::Vector{Any})
+    types = Any[_layout_known(a) ? typeof(a) : Any for a in before]
+    T = Base.promote_op(provider, types...)
+    isconcretetype(T) && isbitstype(T) &&
+        Core.Compiler.is_effect_free(Base.infer_effects(provider, Tuple{types...})) || return _unknown_layout
+    _default_of(T)
+end
+_default_of(@nospecialize(T)) = Base.issingletontype(T) ? T.instance :
+    T <: Tuple ? Tuple(Any[_default_of(P) for P in fieldtypes(T)]) :
+    T <: NamedTuple ? NamedTuple{fieldnames(T)}(Tuple(Any[_default_of(P) for P in fieldtypes(T)])) : _typed_example(T)
+
+# The arguments of a call with each splat written out, as `both[1]` and `both[2]` for
+# `both...`, or as `s = more.s` for a keyword of `more...`. `nothing` where the build
+# does not know how many values there are, as for an array, or what a keyword is
+# called, as for `name => v` behind the `;`.
+_has_splat(operands) = any(a -> Meta.isexpr(a, :..., 1) || Meta.isexpr(a, :parameters) &&
+    any(k -> !Meta.isexpr(k, :kw), a.args), operands)
+function _without_splats(operands, env, author)
+    # Julia reads a keyword among the arguments before those behind the `;`.
+    written, keywords, behind = Any[], Any[], nothing
+    for a in operands
+        if Meta.isexpr(a, :parameters)
+            behind = a.args
+        elseif Meta.isexpr(a, :kw)
+            push!(keywords, a)
+        elseif !Meta.isexpr(a, :..., 1)
+            push!(written, a)
+        elseif Meta.isexpr(only(a.args), :tuple) && !_is_record(only(a.args))
+            values = _without_splats(only(a.args).args, env, author)
+            isnothing(values) && return nothing
+            append!(written, values)
+        else
+            whole = _layout_expr(only(a.args), env, author)
+            whole isa Union{Tuple,NamedTuple} || return nothing
+            for k in keys(whole)
+                push!(written, k isa Symbol ? Expr(:., only(a.args), QuoteNode(k)) : Expr(:ref, only(a.args), k))
+            end
+        end
+    end
+    isnothing(behind) && return append!(written, keywords)
+    keywords = _keywords_written(append!(keywords, behind), env, author)
+    isnothing(keywords) ? nothing : pushfirst!(written, Expr(:parameters, keywords...))
+end
+# The keywords of a call, with those of a splat by their names (`_give_keyword!`).
+function _keywords_written(keywords::Vector{Any}, env, author)
+    given = Any[]
+    for a in keywords
+        if Meta.isexpr(a, :kw, 2)
+            _give_keyword!(given, first(a.args), a, false)
+        elseif Meta.isexpr(a, :..., 1)
+            whole = _layout_expr(only(a.args), env, author)
+            whole isa NamedTuple || return nothing
+            foreach(k -> _give_keyword!(given, k, Expr(:kw, k, Expr(:., only(a.args), QuoteNode(k))), true), keys(whole))
+        else
+            return nothing
+        end
+    end
+    Any[a for (_, a, _) in given]
+end
+
+# The first call of a kernel in `x` that leaves out an argument whose default has no
+# layout, for a refusal (`_refuse_absent`): the call, the argument, and the call that
+# hands it over.
+function _default_wanted(@nospecialize(x), env, author::Module)
+    x isa Expr && x.head ∉ (:quote, :inert, :->, :generator) || return nothing
+    for a in x.args
+        found = _default_wanted(a, env, author)
+        isnothing(found) || return found
+    end
+    f = x.head === :call ? first(x.args) : nothing
+    kernel = haskey(env, f) ? nothing : _kr_kernel_called(f, author)
+    operands = isnothing(kernel) ? nothing : _without_splats(x.args[2:end], env, author)
+    isnothing(operands) && return nothing
+    _, at = _kernel_inputs(kernel, f, operands, env, author)
+    iszero(at) && return nothing
+    have = getfield(kernel, :have_names)
+    keywords = Any[k for a in operands for k in (Meta.isexpr(a, :parameters) ? a.args : Meta.isexpr(a, :kw) ? (a,) : ())]
+    placed = Any[a for a in operands if !Meta.isexpr(a, (:parameters, :kw))]
+    if have[at] in getfield(ReactiveKernels._kernel_call_formals(kernel), :keywords)
+        push!(keywords, Expr(:kw, have[at], :value))
+    else
+        append!(placed, have[length(placed)+1:at-1])
+        push!(placed, :value)
+    end
+    x, have[at], Expr(:call, f, (isempty(keywords) ? () : (Expr(:parameters, keywords...),))..., placed...)
+end
+# Whether the kernel that an equation calls by `name` gives several results without their names. ReactiveKernels names
+# them where it finds the kernel as it reads the text. The call of one that is defined below the text is made when the
+# method runs, and its results are a plain tuple then.
+_without_names(@nospecialize(kernel::ReactiveKernels.KernelSpec), @nospecialize(name), env) =
+    length(getfield(kernel, :want_names)) > 1 && haskey(env, _CALLED_LATER) && name in env[_CALLED_LATER]
+_calls_kernel(@nospecialize(x), author::Module) = x isa Expr && (any(a -> _calls_kernel(a, author), x.args) ||
+    x.head === :call && !isnothing(_kr_kernel_called(first(x.args), author)))
+function _called_later(@nospecialize(x), env, author::Module)
+    x isa Expr && x.head ∉ (:quote, :inert) || return nothing
+    f = x.head === :call ? first(x.args) : nothing
+    kernel = haskey(env, f) ? nothing : _kr_kernel_called(f, author)
+    !isnothing(kernel) && _without_names(kernel, f, env) && return f
+    for a in x.args
+        found = _called_later(a, env, author)
+        isnothing(found) || return found
+    end
+    nothing
+end
+# What the call of a kernel in the equation of `rule` lacks for a layout, as a sentence of the refusal, and whether it
+# names the only way out. Empty where the equation calls no kernel, and where no call lacks one of the two things that
+# are told apart here.
+function _kernel_call_said(s, rule::_LayoutRule)
+    own = rule.infer isa _CallLayout ? rule.infer.own : rule.infer
+    math = own isa _ResultsLayout ? own.call : own
+    math isa _MathLayout && any(x -> _calls_kernel(x, math.author), math.expressions) || return "", false
+    env = _math_values(math, _operands(rule, s.layouts.values), true)
+    for x in math.expressions
+        later = _called_later(x, env, math.author)
+        isnothing(later) || return "The kernel `$later` has several results and is defined below the text, so " *
+            "ReactiveKernels did not find their names where it read this call. Define `$later` above the text", true
+        found = _default_wanted(x, env, math.author)
+        isnothing(found) && continue
+        call, name, whole = found
+        return "The call `$call` leaves out `$name`. The build computes no default and knows no shape for this one. Hand " *
+            "the argument over, as in `$whole`. ", false
+    end
+    "", false
 end
 
 # A vector times a matrix of one row, as `x * transpose(y)`. A name that is given
@@ -1331,6 +1481,8 @@ end
 # In the second pass the names of an equation hold this one too, which no text
 # can spell. It reaches every part of the equation with them.
 const _SECOND_PASS = Symbol("#second pass")
+# The functions of `_MathLayout`'s `later` go the same way.
+const _CALLED_LATER = Symbol("#called later")
 
 function _layout_expr(@nospecialize(x), env::Dict{Symbol,Any}, author::Module)
     x isa Number && return x
@@ -1395,6 +1547,9 @@ function _layout_expr(@nospecialize(x), env::Dict{Symbol,Any}, author::Module)
     (x.head === :call || dotted) || return _unknown_layout
     f = first(x.args)
     f isa Symbol && haskey(env, f) && return _unknown_layout
+    # The default of an argument that a kernel's own text leaves out of a call (`_default_example`).
+    f isa QuoteNode && f.value isa Function && !dotted && haskey(env, _SECOND_PASS) &&
+        return _default_example(f.value, Any[_layout_expr(a, env, author) for a in x.args[2:end]])
     scope = author
     if f isa GlobalRef
         scope, f = f.mod, f.name
@@ -1404,6 +1559,9 @@ function _layout_expr(@nospecialize(x), env::Dict{Symbol,Any}, author::Module)
             getglobal(owner.mod, owner.name)
         elseif owner isa Symbol && isdefined(author, owner)
             getglobal(author, owner)
+        elseif haskey(env, _SECOND_PASS)
+            # `Outer.Inner.f(x)`.
+            _kr_module(owner, author)
         else
             return _unknown_layout
         end
@@ -1412,6 +1570,19 @@ function _layout_expr(@nospecialize(x), env::Dict{Symbol,Any}, author::Module)
     end
     f isa Symbol || return _unknown_layout
     operands = dotted ? last(x.args).args : x.args[2:end]
+    if _has_splat(operands)
+        operands = haskey(env, _SECOND_PASS) ? _without_splats(operands, env, author) : nothing
+        isnothing(operands) && return _unknown_layout
+    end
+    if !dotted && haskey(env, _SECOND_PASS) && isdefined(scope, f)
+        # `_layout_callee` has no answer for a kernel, whose name is no constant of its module.
+        kernel = getglobal(scope, f)
+        if kernel isa ReactiveKernels.KernelSpec
+            _without_names(kernel, first(x.args), env) && return _unknown_layout
+            inputs, _ = _kernel_inputs(kernel, f, operands, env, author)
+            return isnothing(inputs) ? _unknown_layout : _kernel_example(kernel, inputs)
+        end
+    end
     if !dotted && f in (:map,:sum,:prod,:maximum,:minimum) && length(operands) >= 2 && Meta.isexpr(first(operands),:->) &&
             isdefined(scope, f) && getglobal(scope, f) === getglobal(Base, f)
         arrays = Any[f === :map ? _layout_expr(a,env,author) : _layout_run_over(a,env,author) for a in operands[2:end]]

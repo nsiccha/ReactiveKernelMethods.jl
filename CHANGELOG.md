@@ -81,11 +81,15 @@ In the text of a kernel or of a state:
   of the module returned, or a number.
 - **A value whose fields no line says is not read whole after a write of one
   of them, nor spread,** where only an input that shares its name has fields.
-- **A call whose function is computed in the call, and which reads a quantity
-  there, stops the build where a step follows it,** as in
-  `(y -> y * n)(2.0) + tick!()`.
+- **A call whose function is read out of a value of the method is refused,**
+  as in `model.scale(x)` for an input `model`, and in `(y -> y * n)(2.0)` for
+  a quantity `n`. A function of `bindings` is called in the index of an entry
+  that is written and in an entry of a bank, where the module's was.
 - **A quantity of another state that the module of the text also defines is
   refused where the build would read it after a step that changes it.**
+- **A call that a kernel cannot take is refused where the text is defined,**
+  also in an arm, a loop or a function that no run comes to, and in an update
+  that no method is built from.
 
 In what is made of a built method:
 
@@ -159,7 +163,7 @@ In the environment:
 
 - **The package needs ReactiveKernels 0.2.349 or later,** where it needed
   0.2.267. A kernel of your own meets what ReactiveKernels changed between
-  the two; four of its changes can reach a text written for this package.
+  the two; five of its changes can reach a text written for this package.
 - **The environment has one more package, ReactiveKernelsCpp.** An
   environment that names the sources by hand adds it, if the Pkg of
   Julia 1.12 or older resolves it.
@@ -169,7 +173,7 @@ Julia's parser over the texts under `@kernel` of this package, outside its
 tests where an item does not say otherwise, and for a refusal where the
 definition is read by this version's reading of each text. No method was
 built for a count. No refusal of the first five meets a text of PreWarmupHMC.
-What each of the last eleven of the same list meets is counted in its section.
+What each of the last twelve of the same list meets is counted in its section.
 
 ### A method without `!` owns the names that it assigns
 
@@ -2117,42 +2121,98 @@ each with what to write. No default of a keyword changes.
     For `mine(transpose(x), y)` they are asked with a transposed vector, as
     an equation that has `transpose(x)` in it is, and where they have no
     shape for it the call is refused with `cannot infer sampler layout for`.
-- **New words: a keyword or a splat among the arguments of a kernel's
-  call,** as in `y = mine(v=x)` and `y = mine(both...)`. Such a call was
-  refused where the text is defined, in the words of ReactiveKernels:
-  `nested KernelSpec call arguments must be declared graph ports; assign an
-  expression to a port before passing it to the nested kernel`. The refusal
-  now names the statement, the kernel, the argument and its kind, and says
-  what to write: the value by position for a keyword, the arguments written
-  out for a splat. Where the text says which value each input takes, it
-  gives the call, as in `mine(x)`, with a call of a kernel inside it by
-  position too; where it does not, it gives the kernel's inputs in their
-  order. Where no call is known to build, it says what the argument or the
-  kernel is and advises nothing: a keyword that names no input, as `have`
-  and `want` do, and a kernel that is defined with a keyword of its own.
-  The same texts are refused as before, so nothing that was built is
-  refused now.
-  - **The refusal reaches** a call in an arm of `c ? a : b` where the build
-    may know the condition: a name, `isnothing(x)`, `x isa T`, a size or a
-    length, a comparison of two of these or of one with an integer, `!` of
-    one, and `&&` or `||` with one of them on a side. Each arm is built
-    there as an assignment of its own when the text is read, whichever arm
-    a method takes. In an update it also reaches a call in a choice, an
-    `&&` or an `||` that holds a step, as a call of an update or a draw,
-    whatever the condition: `y = sum(x) > 0 ? mine(v=x) : step!()`.
-  - **It does not reach** a call in an arm of any other `c ? a : b` on a
-    computed condition, as `sum(x) > 0`, on the right of any other `&&` or
-    `||`, in a loop or in a function of the statement, nor a kernel that is
-    defined below the text. A kernel without methods is a text of
-    ReactiveKernels and keeps its words.
+- **New: a call of a kernel takes a keyword, leaves out an argument that has a
+  default, and takes a splat,** as a call of a Julia function does:
+  `y = mine(x; rate=0.25)`, `y = mine(x)` and `y = mine(both...)`, for
+  `@kernel mine(x; rate=0.5) = ...` above the text. 0.1.96 refused all three,
+  as a statement and inside a larger right side: the keyword and the splat
+  where the text is defined, and the default that is left out where the
+  method is built. ReactiveKernels takes them since 0.2.338, and a text of
+  this package hands them on.
+  - **For a kernel with several results too.** After
+    `r = parted(x; rate=0.25)`, `r.low` and `r.high` are quantities of the
+    method, as they are for a call that gives every argument by position.
+    `low, high = parted(x; rate=0.25)` takes them by their place, and
+    `y = parted(x; rate=0.25).high` takes one of them. In an update
+    `(; low, high) = parted(x; rate=0.25)` takes them by their names. A
+    kernel of another module is called through its module, as in
+    `low, high = M.parted(x)` or `y = Outer.Inner.mine(x)`. By its source,
+    0.1.96 stopped at a call through two modules with a `MethodError`.
+  - **Among the equations of a state** such a call can stand inside a larger
+    right side, and `low, high = parted(x; rate=0.25)` takes the results by
+    their place. By its source, 0.1.96 took that line for a phase point and
+    refused it, also with every argument by position. `p = parted(x, rate)`
+    alone makes a phase point there, as before, and so does
+    `(; low, high) = parted(x, rate)`: a phase point takes the name of a
+    quantity for every input, and no other argument.
+  - **Also in an arm of `c ? a : b`, in a loop and in a function of the
+    statement.** There a keyword stopped the run that came to the call.
+  - **A keyword that is given twice** has its later value, as in Julia, where
+    a splat gives one of the two: `mine(x; rate=0.5, more...)` takes the
+    `rate` of `more`. `mine(x; :rate => 0.25)` is `mine(x; rate=0.25)`.
+  - **The build finds the shape of the result itself,** also where the
+    default that is left out is a number, as `rate=0.5` and `last=length(x)`.
+    It runs no default, and the type that Julia infers for one says nothing
+    of the size of an array. For a default like `slopes=[0.5, 2.0]` the
+    refusal names the argument and the way out: "Hand the argument over, as
+    in `mine(x; slopes = value)`".
+  - **A kernel that is defined below the text** is called when the method
+    runs. Its keywords and its splats are taken there too, and a default can
+    be left out where it gives one result. The names of several results are
+    found only where the call gives every argument by position and stands
+    alone. The refusal of any other call of such a kernel says to define it
+    above the text.
+  - **So is a kernel of a module that is defined below the text,** as in
+    `y = Below.mine(x)`. By its source, 0.1.96 stopped at that line with a
+    `MethodError` where the method is built. The build finds no names for
+    several results of such a kernel: `low, high = Below.parted(x)` needs a
+    shape for each name, from an earlier line or from `hints`.
+  - **`a, b = M.f(x)` among the equations of a state** takes several results
+    of a function of Julia through its module, as `a, b = f(x)` does. By its
+    source, 0.1.96 stopped there with an error of Julia's own.
+  - **What is still refused,** in words of this package, is a keyword or a
+    splat in a call of a function of `bindings`, and in a call of a kernel
+    that is given one. Such a kernel takes every argument too: for
+    `@kernel g(x, f, n=3)`, a call `g(x, f)` that hands it a function is
+    refused with "g takes the arguments (:x, :f, :n); the call gives 2".
+- **Fixed: `y = f(both...)` for a function `f` of Julia, and the same with
+  other arguments before the splat.** The build of 0.1.96 made a line of its
+  own from each argument that is no name, and `both...` alone is no line of
+  Julia, so the text stopped where it is defined, also with the call inside a
+  larger right side. That is read from the source of 0.1.96; no run of it is
+  on record.
+- **Breaking: a call that the kernel cannot take is refused where the text is
+  defined, wherever the call stands.** That is a keyword that the kernel
+  takes by position or does not have, and another number of arguments than
+  it takes. In a statement of its own, 0.1.96 refused the keyword there too,
+  and the wrong number where the method is built, so an update that no method
+  was built from could have one. In an arm, a loop or a function, such a call
+  stopped only a run that came to it. With `@kernel mine(v) = ...` above it,
+  the smallest text that ran is `y = sum(x) > 0 ? mine(v=x) : x`, for an `x`
+  whose sum is not positive. That is read from the sources, and not run.
+  - Write `mine(x)`. The refusal is ReactiveKernels' own and shows the call
+    as you wrote it: "`mine(v = x)` gives the keyword `v`, but the kernel
+    `mine` takes `v` by position: write `mine(x)`".
+  - The text is read before a method is built from it, so a call has to fit
+    the kernel of the module also where its name stands for another function.
+    With `@kernel mine(v) = ...` above it, `y = mine(x, k)` for two numbers
+    was built with `bindings=(; mine=(x, k) -> k * x)`. So was the same line
+    in an update `relax!(mine, x)` that is handed a function of `bindings` in
+    the place of its argument `mine`. Give one of the two another name.
+  - A call of a kernel that is defined below the text is asked where the
+    method is built, in every place of a statement that the build takes. So
+    is, as before, a kernel that a comprehension calls for each slice and
+    whose results the text reads by name.
+  - It meets one text of this package, its tests included: an update of a
+    test that calls a kernel with too few arguments and is refused where the
+    method is built. The kernel stands below that text now.
 - **Corrected words: a refusal names the statement that the author wrote,
   where the build made an assignment of its own from a part of it.** For
   `y = fast ? nowhere(x) : x` with `fast` in `constants`, the refusal of the
   undefined `nowhere` named `y = nowhere(x)`, an assignment that the text
   does not have. It now names the arm `nowhere(x)` of
-  `y = fast ? nowhere(x) : x`, and so does the refusal of a keyword or a
-  splat in an arm. A choice in a statement is said `c ? a : b`; it was
-  printed as an `if`, its lines joined into one.
+  `y = fast ? nowhere(x) : x`. A choice in a statement is said `c ? a : b`;
+  it was printed as an `if`, its lines joined into one.
   - **For every choice of an update and of the equations of a state,**
     whatever its condition, also for one that holds a step and for one
     inside a larger right side. The last two were said under a name that the
@@ -2163,8 +2223,8 @@ each with what to write. No default of a keyword changes.
     `y = nowhere(x) + step!()` the words had `y = nowhere(x) + value`, for
     `step!(nowhere(x))` they had `argument = nowhere(x)`, and in a condition
     they had such a name too. They have the statement, or the condition, as
-    it is written, and what they say of an argument has it too, as the
-    keyword `v = step!()` of `mine(v=step!())`.
+    it is written. The refusal of a call that a kernel cannot take has the
+    call as it is written too, as `mine(v = step!())`.
   - **For what a method returns,** which was said as `result = nowhere(x)`,
     for `y += nowhere(x)`, which was said as `y = y + nowhere(x)`, and for
     `y .= nowhere.(x)`, which was said with `=`.
@@ -4094,14 +4154,48 @@ or a draw.
 - **The sum of a function over a range has a shape,** as the sum of a
   generator over it had. So have `prod`, `maximum` and `minimum`, over
   `a:b`, `eachindex(x)` and `axes(X, d)`. `map` over a range has none.
-- **Breaking: a call whose function is computed in the call, and which reads
-  a quantity there, stops the build where a step follows it,** as in
-  `(y -> y * n)(2.0) + tick!()` or `steps[n](2.0) + tick!()`. The build knows
-  no shape for such a call, and names it. No text of the package has the
-  form. What to change: write the function's text in its place, as
-  `x = 2.0 * n + tick!()`, or call a function of the module that takes `n` as
-  an argument, as `x = scaled_by(2.0, n) + tick!()` with
-  `scaled_by(y, n) = y * n`.
+- **Breaking: a call whose function is read out of a value of the method is
+  refused where the method is built,** as in `y = model.scale(x)` for an input
+  `model`, `y = steps[n](x)` and `y = (u -> u * n)(x)` for a quantity `n`,
+  alone or inside a larger right side. The value can also be an argument or a
+  name of the update, or come from `bindings` or `constants`. So is a call
+  whose function is computed with a function of `bindings`, as `maker` in
+  `y = maker(2.0)(x)` and `pick` in `y = steps[pick(2)](x)`.
+  - **What 0.1.96 did,** by its source and not by a run: it left the function
+    of a call as it is written, and so read `model`, `n` and `maker` from the
+    module. Where the module has them, `y = 2 .* model.scale(x)`,
+    `y = (u -> u * n)(x)` and `y = maker(2.0)(x)` used the module's without a
+    word, in the place of the method's own. Elsewhere the call stopped with
+    an `UndefVarError`.
+    `y = model.scale(x)` alone stopped in both cases, for a function.
+  - **What to change:** give the function itself, as in
+    `bindings=(; scale=...)` or `bindings=(; twice=maker(2.0))`, and call
+    `scale(x)` or `twice(x)`. For a function that is
+    computed in the call, write its text in its place, as `x = 2.0 * n`, or
+    call a function of the module that takes `n` as an argument, as
+    `x = scaled_by(2.0, n)` with `scaled_by(y, n) = y * n`.
+  - No text of the package has the form. A function that a value of the
+    module holds is called as before.
+- **Breaking: a function of `bindings` is called in two places where an update
+  called the module's function of that name.** One is the index of an entry,
+  a row or a slice that the update writes, where the call is a part of the
+  index, as `pick` in `x[pick(k) + 1] = 5.0`. The other is a bank: the value
+  that an entry takes, where the call is a part of it, as `scale` in
+  `rows[i] = v .+ scale(v)`, and the index of an entry, as in
+  `y = rows[pick(k) + 1]`.
+  - By the source of 0.1.96 and not by a run, such an update used the
+    module's function without a word, and wrote or read another entry or
+    another value. Where the module has no function of that name, it stopped
+    with an `UndefVarError`. `x[pick(k)] = 5.0` was right.
+  - What to change: nothing, unless the module's function is meant. Then give
+    the one in `bindings` another name.
+  - Three forms are refused in these places, as in any other expression: a
+    call under a condition, as in `rows[i] = c ? scale(v) : v`, where the
+    build does not make two branches of the line; a dotted call, as in
+    `rows[i] = scale.(v)`; and a function that a reduction takes, as in
+    `rows[i] = sum(scale, v)`.
+  - No text of the package calls a function in such an index, or inside the
+    value of a bank's entry.
 - **Breaking: a quantity of another state that the module of the text also
   defines is refused where the build would read it after a step that changes
   it.** It is so where a method is built from several states, and a text
@@ -4259,7 +4353,7 @@ tests, its examples and its pages had before it.
   own for ReactiveKernels raises that bound if it excludes 0.2.349. A kernel
   of your own meets what ReactiveKernels changed between the two; its
   changelog marks each such change **Breaking** and says what to write.
-  Four of them can reach a text written for this package:
+  Five of them can reach a text written for this package:
   - **A call of a function whose name ends in `!` counts as a write into its
     first argument** (ReactiveKernels 0.2.305), and a write into an input, or
     into an array that another statement made, is refused where the text is
@@ -4268,6 +4362,9 @@ tests, its examples and its pages had before it.
     refused now. Write the argument as a value that the statement makes
     itself, `return doubled!(1 * scale)`, or give the function a name
     without `!`.
+  - **A call that a kernel cannot take is refused where the text is defined,
+    wherever the call stands** (0.2.338): see "The build of a method" for the
+    smallest text that ran.
   - **In a function that a kernel defines, `g(p = 2a; q = 5.0) = ...` has an
     optional argument `p`,** as in Julia (0.2.330). A call `g(p = b)` that
     meant the keyword is now written `g(b)`.

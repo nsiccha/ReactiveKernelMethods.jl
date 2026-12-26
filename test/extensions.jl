@@ -2471,9 +2471,10 @@ end
     x, y = [1.0, 2.0, 4.0], [0.5, 0.5, 1.0]
     @test size(R._kernel_example(spread_of, Any[x, y])) == (3, 3)
     @test typeof(R._kernel_example(emptied, Any[Float32[1, 2]])) === Vector{Float32}
-    # Another number of arguments, a kernel with several results, and an equation without a shape.
-    @test all(e -> e === R._unknown_layout, (R._kernel_example(emptied, Any[x, y]), R._kernel_example(two_of, Any[x]),
-        R._kernel_example(sorted_of, Any[x])))
+    # Several results are a named tuple of their shapes.
+    @test map(size, R._kernel_example(two_of, Any[x])) == (; once=(3,), twice=(3,))
+    # Another number of arguments, and an equation without a shape.
+    @test all(e -> e === R._unknown_layout, (R._kernel_example(emptied, Any[x, y]), R._kernel_example(sorted_of, Any[x])))
     # A kernel of the module with the name of a function of Base has its own shape, and not that function's.
     named = compile_state_transition(NamedAsBase.calls_them, :go!, (; x, k=5, n=2); outputs=(:table, :part, :parts))
     @test values(run!(named)) == (x * x', 2.5, [2.5, 2.5, 2.5])
