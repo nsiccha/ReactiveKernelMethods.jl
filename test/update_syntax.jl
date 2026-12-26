@@ -3223,6 +3223,117 @@ end
         y = both_results()
     end
 end
+# A name that a `let` binds is the `let`'s own, as in Julia. So `n` and `pair` are neither the state's there nor names of
+# the method around it: only `later` has an `m` of its own, which it assigns below a `let` that binds an `m`.
+@kernel let_names(x, n, pair, other, a) = begin
+    around(u) = begin
+        b = n + (let n = 2u; n end)
+        return b
+    end
+    alone(u) = begin
+        b = let n = 2u; n end
+        return b
+    end
+    repeated(u) = begin
+        b = 0.0
+        for i in 1:2
+            b += (let n = 2u; n end)
+        end
+        return b + n
+    end
+    stepped(u) = begin
+        b = let n = u
+            n = n + 1
+            n
+        end
+        return b
+    end
+    declared(u) = begin
+        b = let
+            local n = 2u
+            n
+        end
+        return b
+    end
+    later(u) = begin
+        b = zero(u)
+        b = u + (let m = 2u; m end)
+        m = u + 1
+        return m + b
+    end
+    whole(u) = begin
+        b = zero(u)
+        b = u + (let pair = other; pair.mu end)
+        return b
+    end
+    made(u) = begin
+        b = zero(u)
+        b = u + (let pair = (; n=u, mu=2u); pair.mu end)
+        return b
+    end
+    told(r) = begin
+        b = zero(x)
+        b = r.mu + (let r = r.n; 2r end)
+        return b
+    end
+    around!() = begin
+        a = around(x)
+    end
+    alone!() = begin
+        a = alone(x)
+    end
+    repeated!() = begin
+        a = repeated(x)
+    end
+    stepped!() = begin
+        a = stepped(x)
+    end
+    declared!() = begin
+        a = declared(x)
+    end
+    later!() = begin
+        a = later(x)
+    end
+    whole!() = begin
+        a = whole(x)
+    end
+    made!() = begin
+        a = made(x)
+    end
+    told!() = begin
+        a = told(pair)
+    end
+    # An argument of an operator, in the body and in the head.
+    used(u) = begin
+        b = zero(u)
+        b = u + (let n = 2u, m = n + 1; n * m end)
+        return b
+    end
+    used!() = begin
+        a = used(x)
+    end
+    # The function of `bindings` stands before the line, and what reads the `let`'s name stays.
+    bound!() = begin
+        a = x + (let n = 2x; scale(x) + n end)
+    end
+    bound_inside!() = begin
+        a = x + (let n = 2x; scale(n) end)
+    end
+    # The same in a method with `!`, and a name that the state does not have.
+    here!() = begin
+        a = x + (let pair = other; pair.mu end)
+    end
+    unknown!() = begin
+        a = x + (let k = 2x, (l, m) = (k, 3k); l + m end)
+    end
+end
+# The same in an equation of a state. The `a` that takes its value says its shape.
+@kernel let_equation(x, n, pair, other, a) = begin
+    given = x + (let pair = other, n = 2x; pair.mu * n end)
+    given!() = begin
+        a = given
+    end
+end
 # Each of the four methods without `!` would change the state: by an entry of a value of the state, by an
 # entry of its argument, through a routine that it calls, and by a field of the stream that it is given.
 @kernel own_writes(v, w, rng) = begin
@@ -13846,6 +13957,29 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
                     return n
                 end
             end)),
+        # The `m` of the `let` is gone with it, so nothing has given the method's own `m` a value where it is read.
+        "a method's own name read below a `let` that binds one" => ("the method `behind` reads `m` before it assigns it.",
+            :(@kernel let_behind(x) = begin
+                behind() = begin
+                    b = let m = 2x; m end
+                    c = m + b
+                    m = 1.0
+                    return c
+                end
+            end)),
+        "an entry at a `let`'s name, in an equation" => (" reads the field of an entry at a name that a `let` around it binds; " *
+                "write what the `let` binds as lines before this one, under names that the state does not have",
+            :(@kernel let_entry(x, rows) = begin
+                y = x + (let k = 2; rows[k].mu end)
+                step!() = begin
+                    x = y
+                end
+            end)),
+        "a `let`'s name returned" => ("returns m, which is not one of its local values or arguments",
+            :(@kernel let_gone!(s, x) = begin
+                s.out = let m = 2x; m end
+                return m
+            end)),
         # A method without `!` that assigns a name which the state carries: the state's value would stay as it is, and
         # the method would go on with its own. Up to 0.1.96 the assignment set the state's.
         "an input assigned by a method without `!`" => (r"the method `reset` assigns `best` \(at [^)]*update_syntax\.jl:[0-9]+\), " *
@@ -14288,6 +14422,17 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
     # The arguments of an anonymous function with defaults have the same form, and stay arguments.
     plain = Base.remove_linenums!
     @test plain(ReactiveKernelMethods._kr_semicolons(:((a=1, b=2) -> (c=a, d=b)))) == plain(:((a=1, b=2) -> (; c=a, d=b)))
+    let_inputs = (; x=1.5, n=2.0, pair=(; mu=1.0, n=3.0), other=(; mu=7.0, n=11.0), a=0.0)
+    @testset "a name that a `let` binds is its own: $update" for (update, expected) in ((:around!, 5.0), (:alone!, 3.0),
+            (:repeated!, 8.0), (:stepped!, 2.5), (:declared!, 3.0), (:later!, 7.0), (:whole!, 8.5), (:made!, 4.5), (:told!, 7.0),
+            (:here!, 8.5), (:unknown!, 13.5), (:used!, 13.5), (:given!, 22.5), (:bound!, 9.0))
+        state = update === :given! ? S.let_equation : S.let_names
+        s = compile_state_transition(state, update, let_inputs; outputs=(:a,), bindings=(; scale=u -> 3u))
+        @test only(values(run!(s))) == expected
+        @test only(values(transition!(prepare_julia(s)))) == expected
+    end
+    @test_throws "write the bound call to scale as a direct field equation or inside an if statement" compile_state_transition(
+        S.let_names, :bound_inside!, let_inputs; outputs=(:a,), bindings=(; scale=u -> 3u))
     # A name of the method's own that a path has not assigned where it is read. Up to the version before, the read gave
     # what the state held under that name, which an earlier call may have left there.
     @testset "a method's own name is assigned on every path to its read" begin

@@ -670,6 +670,37 @@ function _walk_generator(walk, x::Expr)
     isnothing(condition) && return Expr(:generator, term, clauses...)
     Expr(:generator, term, Expr(:filter, walk(condition, names), clauses...))
 end
+# The same for a `let`, in the order in which its parts run: each value that its head gives, with the names that the head
+# has bound before it, and the body with all of them. A `local` among the statements of the body makes a name of the
+# `let` too. Such a name is gone with the `let`, so it is none of the method's or of the state's, which may have one that
+# is called the same. What stands on the left in the head stays as it is written, and a function that the head defines,
+# as `f(u) = 2u`, is one part.
+function _walk_let(walk, x::Expr)
+    head, body = x.args
+    names = Symbol[]
+    bind(target) = for place in _left_places(target)
+        name = Meta.isexpr(place, :(::), 2) ? first(place.args) : place
+        name isa Symbol && push!(names, name)
+    end
+    function line(a)
+        method = _kr_method(a)
+        made = method ? walk(a, copy(names)) :
+            Meta.isexpr(a, :(=), 2) ? Expr(:(=), first(a.args), walk(last(a.args), copy(names))) : a
+        bind(method ? first(_kr_signature_call(first(a.args)).args) : Meta.isexpr(a, :(=), 2) ? first(a.args) : a)
+        made
+    end
+    head = Meta.isexpr(head, :block) ? Expr(:block, Any[line(a) for a in head.args]...) : line(head)
+    for a in _statements(body)
+        Meta.isexpr(a, :local) && foreach(d -> bind(Meta.isexpr(d, :(=)) ? first(d.args) : d), a.args)
+    end
+    Expr(:let, head, walk(body, names))
+end
+# These parts, each with its names, for whoever collects something of them.
+function _let_parts(x::Expr)
+    parts = Pair{Any,Vector{Symbol}}[]
+    _walk_let((part, names) -> (push!(parts, part => names); part), x)
+    parts
+end
 
 # ---- Comprehensions ------------------------------------------------------
 

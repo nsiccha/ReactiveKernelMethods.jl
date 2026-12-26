@@ -81,6 +81,9 @@ In the text of a kernel or of a state:
   of the module returned, or a number.
 - **A value whose fields no line says is not read whole after a write of one
   of them, nor spread,** where only an input that shares its name has fields.
+- **A function of `bindings` that is called with a name which a `let` of the
+  line binds is refused,** and so is the field of an entry at such a name in an
+  equation of a state.
 - **A call whose function is read out of a value of the method is refused,**
   as in `model.scale(x)` for an input `model`, and in `(y -> y * n)(2.0)` for
   a quantity `n`. A function of `bindings` is called in the index of an entry
@@ -173,7 +176,7 @@ Julia's parser over the texts under `@kernel` of this package, outside its
 tests where an item does not say otherwise, and for a refusal where the
 definition is read by this version's reading of each text. No method was
 built for a count. No refusal of the first five meets a text of PreWarmupHMC.
-What each of the last twelve of the same list meets is counted in its section.
+What each of the last thirteen of the same list meets is counted in its section.
 
 ### A method without `!` owns the names that it assigns
 
@@ -223,9 +226,10 @@ What each of the last twelve of the same list meets is counted in its section.
     which is what a forgotten `!` looks like. The refusal names the method,
     the name, the line, and both ways out: name the method with `!`, or give
     its own value another name.
-    - **Not counted:** an argument of the method, the variable of a `for`, and
-      a name inside an anonymous function or a generator. These are the
-      method's already, whatever the state has under the name.
+    - **Not counted:** an argument of the method, the variable of a `for`, a
+      name that a `let` binds, and a name inside an anonymous function or a
+      generator. These are the method's already, whatever the state has under
+      the name.
     - **Refused too, in words of its own:** `local best = x` in such a
       method, and `local best` with an assignment below it. In Julia the
       declaration makes a `best` of the method's own, which hides the state's
@@ -3871,6 +3875,47 @@ the write, and `var` is gone without a word. The same for a spread, as in
   `index` of `stan_windows`, and both are numbers. No free update outside the
   tests assigns a name that is an input of a state which calls it. In the tests
   of 0.1.96 nine states have such an input, and none of them is a named tuple.
+
+### A name that a `let` binds is the `let`'s own
+
+The build looked up every name in an expression among the values of the method
+and of its state. It did so with a name that a `let` in the expression binds.
+Here `n` is an input of the state too:
+
+```julia
+a = x + (let n = 2x; n + 1 end)
+```
+
+- **Fixed: a wrong value.** The equation that 0.1.96 makes of this line adds
+  the state's `n` and 1, without a word. What an operator or a call was given
+  was read from the state, and so was a field, as in
+  `let pair = other; pair.mu end`. Only a bare `n`, as in `let n = 2x; n end`,
+  was the `let`'s. Each of them is the `let`'s now, as in Julia, in an update
+  and in an equation of a state. What an update takes in front of the line is
+  left, as said below.
+- **Built now, where it was refused:** a name of a `let` that the state does not
+  have, as in `let k = 2x; k end`. It was refused in the words "cannot infer
+  sampler layout for k". In an update, a `let` that binds the name of an
+  argument which holds a named tuple was refused as an assignment to that
+  argument.
+- **Breaking: a function of `bindings` that is called with a name of the `let`
+  is refused,** as `scale` in `let n = 2x; scale(n) end`, and in an equation of
+  a state so is the field of an entry at such a name, as in
+  `let k = 2; rows[k].mu end`. The build takes both in front of the line, where
+  the `let` has bound nothing, so 0.1.96 gave them the state's `n` and `k`.
+  Write `m = 2x` and `s = scale(m)` as lines before.
+- **Left as it was, a wrong value:** in an update, a method of the state, a draw
+  and the field of an entry are taken in front of the line too. One that is
+  given a name of the `let`, as `twice(n)` in `let n = 2x; twice(n) end`, takes
+  the state's `n`, without a word. Write `m = 2x` as a line before and call
+  `twice(m)`.
+- A `local` among the statements of its body makes a name of the `let` too.
+- What stays as it was: the build finds no shape for the value of a `let`.
+  Where no other line of an update says it, start the result from a value whose
+  shape is known, as in `b = zero(x)` before `b = x + (let k = 2x; k end)`.
+- No text has a `let`, but for the tests of this change. Julia's parser finds
+  none under `@kernel` in this package, its other tests and its manual, or in
+  PreWarmupHMC.
 
 ### The manual page on code added to a sampler: what four texts of an observer meet
 

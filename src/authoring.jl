@@ -267,9 +267,10 @@ end
 function _src_globals!(used, x)
     x isa Expr && !_src_splice(x) || return
     # A port must not take the name of an anonymous function's argument, nor of
-    # a generator's variable.
+    # a generator's variable, nor one that a `let` binds.
     x.head === :-> && union!(used, _kr_own_names(first(x.args)))
     x.head === :generator && union!(used, _generator_names(x))
+    x.head === :let && union!(used, last(last(_let_parts(x))))
     if x.head === :call || (x.head === :. && Meta.isexpr(last(x.args), :tuple))
         f = first(x.args)
         while Meta.isexpr(f, :.)
@@ -328,6 +329,8 @@ function _src_operands(x, names, ports, used, caller, own=())
         return Expr(:->, header, _src_operands(body,names,ports,used,caller,(own...,_kr_own_names(header)...)))
     elseif x.head === :generator
         return _walk_generator((part,bound) -> _src_operands(part,names,ports,used,caller,(own...,bound...)),x)
+    elseif x.head === :let
+        return _walk_let((part,bound) -> _src_operands(part,names,ports,used,caller,(own...,bound...)),x)
     end
     Expr(x.head,(_src_operands(y,names,ports,used,caller,own) for y in x.args)...)
 end
