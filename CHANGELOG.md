@@ -222,6 +222,16 @@ this file. An entry that breaks something a dependant relies on says
   its source, 0.1.96 stops there with a `TypeError` if a method of the state
   writes a field of `p`. The last form needs an example of `r` in `hints`,
   like every choice that the run makes.
+- **Breaking: a field of a name that the same right side gives a value is
+  refused** where the method is built, as `r.b` in
+  `t = let r = (; b=y); sum(r.b) end`. The build knows the fields of the
+  state's quantities alone, and would read the field of a state's `r`.
+  - By its source, 0.1.96 stops there too, with a `TypeError` or with a shape
+    that it does not know. One form it builds, if the state has an `r` with a
+    field `b`: `map(function (r) sum(r.b) end, records)` reads the state's.
+  - **What to change:** give `r` its value in a line of its own before, or
+    write the work as a function of the module. The argument of `r -> sum(r.b)`
+    and the variable of a generator are read as in Julia, as before.
 - **Repaired: a write into `values[family.scale]`, if `constants` fixes
   `family.scale` as the name of a field.** The entry is then the field of
   `values` itself, and the line is refused where the method is built. By its

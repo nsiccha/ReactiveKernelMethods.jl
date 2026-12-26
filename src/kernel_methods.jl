@@ -1083,10 +1083,66 @@ function _kr_own_names(header)
     throw(ArgumentError("write the arguments of the function `$header -> ...` as plain names"))
 end
 _kr_root(x) = Meta.isexpr(x,(:.,:ref,:kr_at)) ? _kr_root(first(x.args)) : x
-_kernel_nested_entry(what) = throw(ArgumentError(
-    "$what stands inside a larger expression; give the entry a name first, as in `entry = rows[i]`"))
-_kernel_inner_entry(what) = throw(ArgumentError(
-    "$what reads the field of an entry inside a function or a generator; read the entries in a loop of a method, as in `entry = rows[i]` there"))
+
+# A field that a right side reads of a name which it gives a value itself, as `r.b` in `let r = (; b=y); sum(r.b) end`, or
+# nothing. An equation has the fields of quantities alone (`_kr_expr`), so this one would be the field of the state's `r`.
+# `own` are the arguments of the functions and the generators around `x`, whose fields stay as they are written, and `bound`
+# the other names that the text around `x` gives a value.
+function _kr_field_of_own(x, bound=_kr_assigned!(Set{Symbol}(),x), own=())
+    x isa Expr && x.head ∉ (:quote,:inert,:$) || return nothing
+    head, args = x.head, x.args
+    look(part; bound=bound, own=own) = _kr_field_of_own(part,_kr_assigned!(copy(bound),part),own)
+    if head === :call || (head === :. && Meta.isexpr(last(args),:tuple))
+        # The function that a call calls stays as it is written.
+        return _first_found(look,args[2:end])
+    elseif head in (:.,:kr_at) && _kr_root(x) in bound && _kr_root(x) ∉ own
+        return x
+    elseif head === :->
+        return look(last(args); own=(own...,_kr_own_names(first(args))...))
+    elseif head === :generator
+        found = Any[]
+        _walk_generator((part,names) -> (push!(found,look(part; own=(own...,names...))); part),x)
+        return _first_found(identity,found)
+    elseif head === :function || (head === :(=) && Meta.isexpr(first(args),(:call,:where)))
+        return look(last(args); bound=_syntax_names!(copy(bound),first(args)))
+    elseif head in (:let,:for)
+        # A name of the head has its value in what follows it.
+        bound = copy(bound)
+        for given in (Meta.isexpr(first(args),:block) ? first(args).args : args[1:1])
+            Meta.isexpr(given,:(=)) || continue
+            found = look(last(given.args); bound)
+            isnothing(found) || return found
+            _kr_names_given!(bound,first(given.args))
+        end
+        return look(last(args); bound)
+    end
+    _first_found(look,args)
+end
+function _first_found(look, parts)
+    for part in parts
+        found = look(part)
+        isnothing(found) || return found
+    end
+    nothing
+end
+# The names that `x` gives a value, without those of a function, a loop or a `let` inside it.
+function _kr_assigned!(names, x)
+    x isa Expr && x.head ∉ (:quote,:inert,:$,:->,:function,:generator,:let,:for,:while) || return names
+    if x.head in (:tuple,:parameters)
+        # `=` names a field here.
+        foreach(a -> _kr_assigned!(names,Meta.isexpr(a,(:(=),:kw)) ? last(a.args) : a),x.args)
+        return names
+    end
+    (x.head === :(=) || haskey(_kr_updates,x.head)) && _kr_names_given!(names,first(x.args))
+    foreach(a -> _kr_assigned!(names,a),x.args)
+    names
+end
+function _kr_names_given!(names, x)
+    x isa Symbol && push!(names,x)
+    Meta.isexpr(x,(:tuple,:parameters,:...)) && foreach(a -> _kr_names_given!(names,a),x.args)
+    Meta.isexpr(x,:(::)) && _kr_names_given!(names,first(x.args))
+    names
+end
 
 # An equation that reads `rows[i].moment` in a larger expression, or at a
 # computed index, becomes several: the entry and its index get names of their
@@ -1517,6 +1573,8 @@ end
 function _kr_assign(lhs, rhs, env, line, caller, derived)
     ctx = _kr_scope_field(env,:source)
     said = Expr(:(=),lhs,rhs)      # the statement as a refusal says it (`_kernel_undefined`)
+    field = _kr_field_of_own(rhs)
+    isnothing(field) || return _kr_call(:_kernel_field_of_own,env,QuoteNode(field),QuoteNode(_without_own_values(said)),QuoteNode(line))
     lhs, rhs = _kr_bank(lhs), _kr_bank(_kr_name_keywords(rhs))
     l = _kr_expr(lhs,env,caller; target=true)
     if Meta.isexpr(lhs,:tuple) && derived && Meta.isexpr(rhs,:call)
@@ -1807,6 +1865,8 @@ end
 
 # How a refusal says a statement, on one line, and the place of it, on a line of its own.
 _statement_said(@nospecialize(x)) = replace(string(Base.remove_linenums!(deepcopy(x))),r"\s+" => " ")
+# A condition has a name of the build's making, which is none of the text.
+_without_made_name(said::Expr) = first(said.args) isa Symbol && startswith(String(first(said.args)),'#') ? last(said.args) : said
 _place_said(line::LineNumberNode) = isnothing(line.file) ? "" : "\n  at $(line.file):$(line.line)"
 
 # The update whose text is being built, for the words of a refusal, and nothing among the equations of a state. The
@@ -1822,13 +1882,20 @@ end
 # nothing that moves with the file: `test/extensions.jl` compares two of them.
 @noinline function _kernel_undefined(s, caller::Module, @nospecialize(name), @nospecialize(said), line::LineNumberNode)
     update = _kernel_update(s)
-    lhs, rhs = said.args
-    # A condition has a name of the build's making, which is none of the text.
-    statement = lhs isa Symbol && startswith(String(lhs),'#') ? rhs : said
+    rhs, statement = last(said.args), _without_made_name(said)
     throw(ArgumentError(string(isnothing(update) ? "an equation" : "`$(update.name)`",
         " calls `$name` in `", _statement_said(statement), "`, and nothing in its reach defines `$name`",
         _place_said(line), "\n",
         _undefined_advice(s,caller,name,update,_call_arguments(rhs,name)))))
+end
+# A field of a name that the right side gives a value itself (`_kr_field_of_own`).
+@noinline function _kernel_field_of_own(s, @nospecialize(field), @nospecialize(said), line::LineNumberNode)
+    update, name = _kernel_update(s), _kr_root(field)
+    throw(ArgumentError(string(isnothing(update) ? "an equation" : "`$(update.name)`", " reads `$field` in `",
+        _statement_said(_without_made_name(said)), "`, which gives `$name` a value itself", _place_said(line), "\n",
+        "The build knows the fields of the state's quantities alone, so this would be the field of a `$name` of the state. ",
+        isnothing(update) ? "Write" : "Give `$name` its value in a line of its own before, or write",
+        " the work as a function of the module, and call that.")))
 end
 function _undefined_advice(s, caller::Module, @nospecialize(name), @nospecialize(update), arguments::Vector{Any})
     if !(name isa Symbol)

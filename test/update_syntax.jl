@@ -6110,13 +6110,13 @@ end
     # ReactiveKernels refuses some of these lines itself where the text is defined, and its 0.2.363 more of them than 0.2.349.
     # A refusal there would keep this file from loading, so each line has a state of its own, defined here. The third entry is
     # the name that ReactiveKernels says.
-    refused_alone(line) = try
-        state = Core.eval(S, :(@kernel hands_one_on(x, y, t) = begin
+    refused_alone(line; more...) = try
+        state = Core.eval(S, :(@kernel hands_one_on(x, y, t, $(keys(more)...)) = begin
             go!() = begin
                 $line
             end
         end))
-        Base.invokelatest(compile_state_transition, state, :go!, (; x=copy(x), y=zeros(3), t=0.0); outputs=(:y, :t))
+        Base.invokelatest(compile_state_transition, state, :go!, (; x=copy(x), y=zeros(3), t=0.0, more...); outputs=(:y, :t))
         "a method was built"
     catch err
         (err isa LoadError ? err.error : err).msg
@@ -6151,6 +6151,24 @@ end
             :(y = foldl((u, v) -> (u .+= v; u), (2 .* x, 3 .* x, x)[1:2])), :(y = sort!(x[1:3])), :(y = sort!(vec([x, y][1:2][1])[1:3])),
             :(t = sum(map(v -> maximum(sort!(v[1:2][1])), ((2 .* x, 2 .* y), (3 .* x, 4 .* x))))))
         @test refused_alone(line) == "a method was built"
+    end
+    # A right side gives `r` a value and reads a field of it, and the state has an `r` with such a field. The build would read
+    # that one.
+    r = (; b=[9.0, 9.0, 9.0])
+    @testset "refused with a field of a name of its own: $line" for line in (:(t = let r = (; b=y); sum(r.b) end),
+            :(t = sum(map(v -> (r = (; a=2 .* v, b=v); sum(r.b)), (x, x)))),
+            :(t = sum(map(v -> (r = (; b=y); sum(sort!(r.b))), (x, x)))),
+            :(t = let u = 0.0; for r in ((; b=x), (; b=y)); u += sum(r.b); end; u end),
+            :(t = sum(map(function (r) sum(r.b) end, ((; b=x), (; b=y))))), :(y .= let r = (; b=x); 2 .* r.b end))
+        for said in (refused_alone(line; r), refused_alone(line))
+            @test startswith(said, "`go!` reads `r.b` in `") && occursin("`, which gives `r` a value itself\n", said)
+        end
+    end
+    # These read the argument of a function, and the state's `r` outside of the function that has one of its own.
+    @testset "not refused for a name of its own: $line" for line in (:(t = sum(map(r -> sum(r.b), ((; b=x), (; b=2 .* x))))),
+            :(t = sum(sum(r.b) for r in ((; b=x), (; b=2 .* x)))), :(t = sum(map(v -> (r = 2 .* v; sum(r)), (x, x))) + sum(r.b)),
+            :(t = let r = r.b; sum(r) end))
+        @test !occursin("gives `r` a value itself", refused_alone(line; r))
     end
     @testset "refused with `values`: $name" for name in (:by_name!, :by_fields!)
         @test_throws "`$name` writes into `values" compile_state_transition(handed(name)...; outputs=(:y,), fixed...)
