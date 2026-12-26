@@ -5117,6 +5117,139 @@ end
         out = b.seen
     end
 end
+# The same with a field that is a named tuple, `pair`: until `seed!` has run it is a name without a value.
+@kernel seeds(total) = begin
+    seed!(x) = begin
+        total += x
+        pair = (; low=x, high=2 * x)
+    end
+end
+@kernel holds_seeds(sum_a, sum_b, x, n, out) = begin
+    a = seeds(sum_a)
+    b = seeds(sum_b)
+    # Only `a` has the named tuple where the copy stands.
+    from_seeded!() = begin
+        seed!(a, x)
+        copy!(b, a)
+        out = b.pair.high
+    end
+    from_seeded_named!() = begin
+        seed!(a, x)
+        b = a
+        out = b.pair.high
+    end
+    # From the second round on, `a` has the one of the round before.
+    seeded_in_rounds!() = begin
+        seed!(b, x)
+        for i in 1:n
+            if i > 1
+                copy!(b, a)
+            end
+            seed!(a, x + i)
+        end
+        out = b.pair.high
+    end
+    # Neither has it above the loop.
+    first_in_rounds!() = begin
+        for i in 1:n
+            if i > 1
+                copy!(b, a)
+            end
+            seed!(a, x + i)
+        end
+        out = b.pair.high
+    end
+    # Built. The text does not read the field after the copy.
+    seeded_unread!() = begin
+        seed!(a, x)
+        copy!(b, a)
+        out = b.total
+    end
+    seeded_unread_named!() = begin
+        seed!(a, x)
+        b = a
+        out = b.total
+    end
+    seeded_rounds_unread!() = begin
+        seed!(b, x)
+        for i in 1:n
+            if i > 1
+                copy!(b, a)
+            end
+            seed!(a, x + i)
+        end
+        out = b.total
+    end
+    # Built. `b` has another one before the field is read.
+    seeded_again!() = begin
+        seed!(a, x)
+        copy!(b, a)
+        seed!(b, 10 * x)
+        out = b.pair.high
+    end
+    # Built. The copy runs once, and nothing can have given `a` the named tuple by then.
+    from_unseeded!() = begin
+        seed!(b, x)
+        copy!(b, a)
+        out = b.pair.high + b.total
+    end
+    # Built. Both have it above the loop, as the refusal advises.
+    seeded_both!() = begin
+        seed!(a, x)
+        seed!(b, x)
+        for i in 1:n
+            copy!(b, a)
+            seed!(a, x + i)
+        end
+        out = b.pair.high
+    end
+end
+# The same one state further in.
+@kernel holds_inner_seeds(total) = begin
+    inner = seeds(total)
+    seed_inner!(x) = begin
+        seed!(inner, x)
+    end
+end
+@kernel holds_seeds_deep(sum_a, sum_b, x, out) = begin
+    a = holds_inner_seeds(sum_a)
+    b = holds_inner_seeds(sum_b)
+    read_deep!() = begin
+        seed_inner!(a, x)
+        out = a.inner.pair.high
+    end
+    written_deep!() = begin
+        seed_inner!(a, x)
+        a.inner.pair.high = 7.0
+        out = a.inner.pair.high + a.inner.total
+    end
+    copied_deep!() = begin
+        seed_inner!(a, x)
+        seed_inner!(b, 10 * x)
+        copy!(b, a)
+        out = b.inner.pair.high
+    end
+    renamed_deep!() = begin
+        seed_inner!(a, x)
+        snap = a
+        seed_inner!(a, 10 * x)
+        out = snap.inner.pair.high
+    end
+    use!(m) = begin
+        seed_inner!(m, 3 * x)
+        out = m.inner.pair.high + m.inner.total
+    end
+    told_deep!() = begin
+        seed_inner!(a, x)
+        use!(a)
+    end
+    # Refused: only `a` has the named tuple.
+    from_seeded_deep!() = begin
+        seed_inner!(a, x)
+        copy!(b, a)
+        out = b.inner.pair.high
+    end
+end
 # A method without `!` that writes into a named tuple which its caller made.
 @kernel resets_mean(stats, out) = begin
     reset(p) = begin
@@ -10670,6 +10803,43 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
     @testset "a field that a copy leaves out is not read: $update" for (update, outputs, field) in (
             (:in_loop!, (:out,), "b_seen"), (:returned!, (:out, :b_seen), "b_seen"), (:under_new_name!, (:out,), "snap_seen"))
         @test_throws "a copy leaves out the field `$field`, which is read or returned after it" left_out(update; outputs)
+    end
+    # The same for a field that is a named tuple. By reading its source, 0.1.96 built each of the texts that are refused here
+    # with `hints` for the two fields, and left the field out without a word. The values are those of plain Julia, but for
+    # `from_unseeded!`: a copy there takes a field without a value, and the build leaves out such a field.
+    seeded(update; outputs=(:out,), hints=(;)) = compile_state_transition(S.holds_seeds, update,
+        (; sum_a=0.0, sum_b=0.0, x=2.0, n=3, out=0.0); outputs, hints)
+    pair_hints = (; a_pair=(; low=0.0, high=0.0), b_pair=(; low=0.0, high=0.0))
+    @testset "a named tuple that a copy leaves out is not read: $update, $(keys(hints))" for (update, outputs) in (
+            (:from_seeded!, (:out,)), (:from_seeded_named!, (:out,)), (:seeded_in_rounds!, (:out,)),
+            (:first_in_rounds!, (:out,)), (:seeded_rounds_unread!, (:out, :b_pair))), hints in ((;), pair_hints)
+        @test_throws "a copy leaves out the field `b_pair`, which is read or returned after it" seeded(update; outputs, hints)
+    end
+    @testset "a named tuple that a copy leaves out and that nothing reads as it was: $update, $(keys(hints))" for
+            (update, expected) in ((:seeded_unread!, 2.0), (:seeded_unread_named!, 2.0), (:seeded_rounds_unread!, 7.0),
+                (:seeded_again!, 40.0), (:from_unseeded!, 4.0), (:seeded_both!, 8.0)),
+            hints in ((;), pair_hints)
+        given = Any[0.0, 0.0, 2.0, 3, 0.0]
+        step = seeded(update; hints)
+        @test only(run!(step, given...)) == expected
+        @test only(run!(prepare_julia(step), given...)) == expected
+    end
+    # The state that has the named tuple stands inside another held state. By reading its source, 0.1.96 built these texts
+    # only with `hints` for `a_inner_pair` and `b_inner_pair`.
+    seeded_deep(update; hints=(;)) = compile_state_transition(S.holds_seeds_deep, update,
+        (; sum_a=0.0, sum_b=0.0, x=2.0, out=0.0); outputs=(:out,), hints)
+    deep_hints = (; a_inner_pair=(; low=0.0, high=0.0), b_inner_pair=(; low=0.0, high=0.0))
+    @testset "a named tuple that a state inside a held state has made: $update, $(keys(hints))" for (update, expected) in (
+            (:read_deep!, 4.0), (:written_deep!, 9.0), (:copied_deep!, 4.0), (:renamed_deep!, 4.0), (:told_deep!, 20.0)),
+            hints in ((;), deep_hints)
+        given = Any[0.0, 0.0, 2.0, 0.0]
+        step = seeded_deep(update; hints)
+        @test only(run!(step, given...)) == expected
+        @test only(run!(prepare_julia(step), given...)) == expected
+    end
+    @testset "a copy leaves out the named tuple of a state inside: $(keys(hints))" for hints in ((;), deep_hints)
+        @test_throws "a copy leaves out the field `b_inner_pair`, which is read or returned after it" seeded_deep(
+            :from_seeded_deep!; hints)
     end
     # Between two named tuples of which neither is a state, a copy takes the same fields: with fewer, a field of the
     # target would keep its value without a word, and with more, a field of the source would be left out. None of
