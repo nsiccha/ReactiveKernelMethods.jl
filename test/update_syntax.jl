@@ -7644,55 +7644,117 @@ const ASSIGNED_ELSEWHERE = (:(x = let n = 2u; n + 1.0 end), :(x = let n = 2u; is
     :(x = begin g(n) = (isnothing(part) ? (n += 1.0; n) : 0.0); g(u) end),
     :(x = let n = 2u, w = (isnothing(part) ? n : 0.0); n + w end), :(x = sum(n -> (n = 2n; n + 1.0), w)),
     :(x = sum((n = 2n; n) for n in w)), :(x = sum((n=u, m=2u))))
+# The texts `parts` of a state as Julia runs them, with `x`, `n` and `w` after `go!()`, and as a kernel.
+julia_within(parts) = Base.invokelatest(Core.eval(UpdateSyntax, :(function (n, u, w, flag, part, x)
+    tick!() = begin
+        n += 1
+        return 2n
+    end
+    $(parts...)
+    go!()
+    (x, n, w)
+end)), 3.0, 1.0, [1.0, 2.0], true, nothing, 0.0)
+kernel_within(parts) = :(@kernel assigned_within(n, u, w, flag, part, x) = begin
+    $(filter(p -> !(Meta.isexpr(first(p.args), :call)), collect(parts))...)
+    tick!() = begin
+        n += 1
+        return 2n
+    end
+    $(filter(p -> Meta.isexpr(first(p.args), :call), collect(parts))...)
+end)
+function run_within(parts)
+    state = Core.eval(UpdateSyntax, kernel_within(parts))
+    s = Base.invokelatest(compile_state_transition, state, :go!, (; n=3.0, u=1.0, w=[1.0, 2.0], flag=true, part=nothing, x=0.0);
+        outputs=(:x, :n))
+    values(Base.invokelatest(run!, s)), values(Base.invokelatest(transition!, Base.invokelatest(prepare_julia, s)))
+end
+refused_within(parts) = try
+    macroexpand(UpdateSyntax, kernel_within(parts))
+catch e
+    e isa ArgumentError ? e.msg : e
+end
 @testset "an assignment inside an expression is refused where the text is defined" begin
-    julia(parts) = Base.invokelatest(Core.eval(UpdateSyntax, :(function (n, u, w, flag, part, x)
-        tick!() = begin
-            n += 1
-            return 2n
-        end
-        $(parts...)
-        go!()
-        (x, n, w)
-    end)), 3.0, 1.0, [1.0, 2.0], true, nothing, 0.0)
-    kernel(parts) = :(@kernel assigned_within(n, u, w, flag, part, x) = begin
-        $(filter(p -> !(Meta.isexpr(first(p.args), :call)), collect(parts))...)
-        tick!() = begin
-            n += 1
-            return 2n
-        end
-        $(filter(p -> Meta.isexpr(first(p.args), :call), collect(parts))...)
-    end)
     @testset "$name" for (name, said, expected, parts) in ASSIGNED_WITHIN
-        @test julia(parts) == expected
+        @test julia_within(parts) == expected
         @test_throws "cannot use the assignment `$said` inside an expression; write it before the line that uses the value" macroexpand(
-            UpdateSyntax, kernel(parts))
+            UpdateSyntax, kernel_within(parts))
     end
     @testset "$name" for (name, expected, parts) in ASSIGNED_BESIDE
-        @test first(julia(parts), 2) == expected
-        state = Core.eval(UpdateSyntax, kernel(parts))
-        s = Base.invokelatest(compile_state_transition, state, :go!, (; n=3.0, u=1.0, w=[1.0, 2.0], flag=true, part=nothing, x=0.0);
-            outputs=(:x, :n))
-        @test values(Base.invokelatest(run!, s)) == expected
-        @test values(Base.invokelatest(transition!, Base.invokelatest(prepare_julia, s))) == expected
+        @test first(julia_within(parts), 2) == expected
+        @test run_within(parts) == (expected, expected)
     end
     @testset "$statement" for (statement, expected, said) in ASSIGNED_IN_LET
-        @test first(julia((:(go!() = $statement),)), 2) == expected
-        refusal = try
-            macroexpand(UpdateSyntax, kernel((:(go!() = $statement),)))
-        catch e
-            e
-        end
-        @test refusal isa ArgumentError && refusal.msg == said
+        @test first(julia_within((:(go!() = $statement),)), 2) == expected
+        @test refused_within((:(go!() = $statement),)) == said
     end
     @testset "$statement" for statement in ASSIGNED_ELSEWHERE
-        @test julia((:(go!() = $statement),))[2] == 3.0
-        @test macroexpand(UpdateSyntax, kernel((:(go!() = $statement),))) isa Expr
+        @test julia_within((:(go!() = $statement),))[2] == 3.0
+        @test macroexpand(UpdateSyntax, kernel_within((:(go!() = $statement),))) isa Expr
     end
     @testset "in a free update" begin
         @test_throws "a kernel update cannot use the assignment `z.n += 1.0` inside an expression" macroexpand(UpdateSyntax,
             :(@kernel assigned_within!(z) = begin
                 z.x = z.flag ? (z.n += 1.0; 2.0) : 3.0
             end))
+    end
+end
+
+# What a line holds of the methods of the state is moved in front of it. Out of a `let`, a loop or a function in the line
+# it can only be moved where it reads no name that is bound there, and an update only where Julia runs it once and before
+# everything else: as the first value of a `let`. Every text has Julia's `x` and `n`, and `plus(a) = a + 1.0`.
+const _MOVED_OUT = "with a method, a draw or the field of an entry, inside"
+const STEP_REFUSED = (
+    # The method would read the state's `n`.
+    (:(x = let n = 2u; plus(n) end), (3.0, 3.0), "a kernel update cannot use `plus(n)`, $_MOVED_OUT `let n = 2u ... end`; " *
+        "write `n = 2u` before the line, under a name that the state does not have, and the line without the `let`"),
+    (:(x = let n = 2u, w = plus(n); n + w end), (5.0, 3.0), "a kernel update cannot use `plus(n)`, $_MOVED_OUT " *
+        "`let n = 2u, w = plus(n) ... end`; write `n = 2u` and `w = plus(n)` before the line, under names that the state " *
+        "does not have, and the line without the `let`"),
+    (:(x = begin g(n) = plus(n); g(u) end), (2.0, 3.0), "a kernel update cannot use `plus(n)`, $_MOVED_OUT a function of an " *
+        "expression; make the function a method of the state"),
+    # The same name on both sides: the state's value is the right one, and the text is refused with the others.
+    (:(x = let n = n; plus(n) end), (4.0, 3.0), "a kernel update cannot use `plus(n)`, $_MOVED_OUT `let n = n ... end`; " *
+        "write `n = n` before the line, under a name that the state does not have, and the line without the `let`"),
+    # The update would run before the first value of the `let`.
+    (:(x = let u = n; tick!() + u end), (11.0, 4.0), "a kernel update cannot use `tick!()`, $_MOVED_OUT `let u = n ... end`; " *
+        "write `u = n` before the line, under a name that the state does not have, and the line without the `let`"),
+    # The update would run once.
+    (:(x = u + begin for i in 1:2 tick!() end; n end), (6.0, 5.0), "a kernel update cannot use `tick!()`, $_MOVED_OUT a loop " *
+        "of an expression; write the loop as a statement before the line"),
+    (:(x = u + begin while n < 5.0 tick!() end; n end), (6.0, 5.0), "a kernel update cannot use `tick!()`, $_MOVED_OUT a loop " *
+        "of an expression; write the loop as a statement before the line"),
+    (:(x = begin g(a) = a + tick!(); g(u) + g(u) end), (20.0, 5.0), "a kernel update cannot use `tick!()`, $_MOVED_OUT a " *
+        "function of an expression; make the function a method of the state"),
+    # Julia calls `g` before the update, and the function would have to stand in front of the line with that call.
+    (:(x = begin g(a) = a + n; g(u) + tick!() end), (12.0, 4.0), "a kernel update cannot use `tick!()`, with a method, a " *
+        "draw or the field of an entry, after a function of an expression; make the function a method of the state"),
+    (:(x = begin g(a) = 2a; plus(g(u)) end), (3.0, 3.0), "a kernel update cannot use `plus(g(u))`, with a method, a draw or " *
+        "the field of an entry, after a function of an expression; make the function a method of the state"),
+)
+const STEP_BUILT = (
+    # As the first message says to write it.
+    ("a line before", (3.0, 3.0), quote m = 2u; x = plus(m) end),
+    ("a method of another name, inside a `let`", (4.0, 3.0), :(x = let n = 2u; n + plus(u) end)),
+    ("an update as the first value of a `let`", (9.0, 4.0), :(x = let n = tick!(); n + u end)),
+    ("the same, after a value of the line", (15.0, 4.0), :(x = 2n + let n = tick!(); n + u end)),
+)
+# These are lowered. An assignment to a name of the `let` is no write into the state, and the fields of a named tuple are
+# no assignments.
+const STEP_TAKEN = (:(x = let x = 0.0; for i in 1:2 x += plus(n) end; x end), :(x = let x = 1.0; x = x + plus(n); x end),
+    :(x = let u = tick!() + n, w = n; u + w + plus(n) end), :(x = begin tick!(); g(a) = a + n; g(u) end),
+    :(x = sum((n=u, u=tick!()))), :(x = u + (a=n, b=tick!()).b))
+@testset "a method inside a `let`, a loop or a function of an expression" begin
+    parts(statement) = (:(plus(a) = a + 1.0), :(go!() = $statement))
+    @testset "$statement" for (statement, expected, said) in STEP_REFUSED
+        @test first(julia_within(parts(statement)), 2) == expected
+        @test refused_within(parts(statement)) == said
+    end
+    @testset "$name" for (name, expected, statement) in STEP_BUILT
+        @test first(julia_within(parts(statement)), 2) == expected
+        @test run_within(parts(statement)) == (expected, expected)
+    end
+    @testset "$statement" for statement in STEP_TAKEN
+        @test refused_within(parts(statement)) isa Expr
     end
 end
 
@@ -7711,6 +7773,8 @@ const CHOICES_WITHIN = (
     (:(let n = 0.0; for i in 1:(length(w) == 2 ? 2 : 3); n += 1.0 end; n end), true, true),
     (:(begin g(w) = length(w) == 2 ? 1.0 : 2.0; g(u) end), false, false),
     (:(begin g(a) = length(w) == 2 ? a : 2.0; g(u) end), true, true),
+    (:(begin g(a) = 2a; length(w) == 2 ? g(u) : 2.0 end), true, true),
+    (:(begin w(a) = 2a; length(w) == 2 ? 1.0 : 2.0 end), false, false),
     (:(begin function g(w) length(w) == 2 ? 1.0 : 2.0 end; g(u) end), false, false),
     (:(sum(length(w) == 2 ? 1.0 : 2.0 for w in v)), false, false),
     (:(sum(w -> length(w) == 2 ? 1.0 : 2.0, v)), false, false),

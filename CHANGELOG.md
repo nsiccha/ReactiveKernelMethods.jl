@@ -352,6 +352,47 @@ this file. An entry that breaks something a dependant relies on says
     such an assignment, by Julia's parser and by the pass that reads the
     updates.
 
+### A method inside a `let`, a loop or a function of an expression no longer reads the state's name
+
+- **Breaking: a method, a draw or the field of an entry is refused inside a
+  `let`, a loop or a function of an expression,** where the text is defined,
+  if it reads a name that is bound there, as in `x = let n = 2u; plus(n) end`.
+  An update computes such a call in front of the line, where `n` is the
+  state's `n`. A method that changes the state, or a draw, is refused there in
+  any case, but for the one that gives the first value of a `let`: in front of
+  the line it runs once, and before what the `let` reads.
+  - **It gave a wrong value without a word where the state has the name too.**
+    With `n = 3.0`, `u = 1.0`, `plus(a) = a + 1.0` and a `tick!()` that adds
+    one to `n` and returns `2n`:
+
+    | Text | Julia: `x`, `n` | 0.1.96 |
+    | :-- | :-- | :-- |
+    | `x = let n = 2u; plus(n) end` | 3.0, 3.0 | 4.0, 3.0 |
+    | `x = begin g(n) = plus(n); g(u) end` | 2.0, 3.0 | 4.0, 3.0 |
+    | `x = let n = 2u; tick!() + n end` | 10.0, 4.0 | 9.0, 3.0 |
+    | `x = let n = tick!(); n + u end` | 9.0, 4.0 | 5.0, 4.0 |
+
+    The pass of 0.1.96 that reads the updates was run alone, and its
+    statements were run as plain Julia. How its build takes a `let` was read,
+    and no method was built. Of an update in a `while` inside an expression
+    that pass makes one call in front of the line, and the loop does not end.
+  - **The last text of the table is built now,** and has Julia's value.
+  - **What to write.** The refusal says it with the names of the line: `n = 2u`
+    on a line before, under a name that the state does not have, as in
+    `m = 2u` and then `x = plus(m)`; a loop as a statement; and a function as
+    a method of the state.
+  - **One form is refused that is right in 0.1.96:** a `let` that gives a name
+    its own value, as `x = let n = n; plus(n) end`. Write `x = plus(n)`.
+  - Of the texts looked through, in this package, its tests, its examples and
+    PreWarmupHMC, none has a `let`, by Julia's parser, and none is refused or
+    lowered in another way.
+- **Fixed: the fields of `(a=x, b=step!())` in an argument are no
+  assignments.** `x = sum((n=u, u=tick!()))` is 9.0. The pass of 0.1.96 made
+  an assignment to the state's `n` of the first field and gave 5.0. With a `;`
+  in front, as in `(; a=x, b=step!())`, it was right.
+- A name that the `let` itself binds can be given another value beside a
+  method: `x = let v = 0.0; for i in 1:2 v += plus(n) end; v end`.
+
 ### `===` and `!==` have Julia's meaning, and the build decides them where it knows both sides
 
 - Between two values that the build knows, `===` and `!==` are decided where

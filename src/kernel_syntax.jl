@@ -272,13 +272,61 @@ end
 function _check_let_choice(s, found, lhs, rhs)
     inner = _first_found(arm -> _assignment_in(arm, found.own), found.choice.args[2:3])
     isnothing(inner) && return nothing
-    heads = String[_text_said(a) for a in _let_lines(found.outer) if Meta.isexpr(a, :(=), 2)]
     ours = rhs !== found.outer || lhs isa Symbol && (lhs in s.fresh || lhs in s.results)
-    line = string(ours ? "" : "$(_text_said(lhs)) = ", "let ", join(heads, ", "), isempty(heads) ? "" : " ", "... end")
+    line, instead = _let_said(found.outer)
+    _refuse("the assignment `$(_text_said(inner))` inside the `let` of `$(ours ? "" : "$(_text_said(lhs)) = ")$line`", instead)
+end
+# A `let` up to its head, and what to write in its place.
+function _let_said(x)
+    heads = String[_text_said(a) for a in _let_lines(x) if Meta.isexpr(a, :(=), 2)]
     before = isempty(heads) ? "" : "$(join(("`$h`" for h in heads), ", ", " and ")) before the line, under " *
         "$(length(heads) == 1 ? "a name" : "names") that the state does not have, and "
-    _refuse("the assignment `$(_text_said(inner))` inside the `let` of `$line`",
-        "write $(before)the line without the `let`")
+    string("let ", join(heads, ", "), isempty(heads) ? "" : " ", "... end"), "write $(before)the line without the `let`"
+end
+# What a line holds of the methods of the state is moved in front of it (`_lift!`). Out of a `let`, a loop or a function
+# it cannot be moved where it reads a name that is bound there, and an update would run once and at another time.
+function _check_lifted(s, x)
+    found = _bound_step(s, x, Symbol[], false)
+    isnothing(found) && return nothing
+    what = "`$(_text_said(found))`, with a method, a draw or the field of an entry,"
+    if x.head === :let
+        line, instead = _let_said(x)
+        _refuse("$what inside `$line`", instead)
+    elseif x.head in (:for, :while)
+        _refuse("$what inside a loop of an expression", "write the loop as a statement before the line")
+    end
+    holds(y) = y === found || y isa Expr && any(holds, y.args)
+    place = x.head === :block && !any(line -> _defines(line) && holds(line), x.args) ? "after" : "inside"
+    _refuse("$what $place a function of an expression", "make the function a method of the state")
+end
+# The first part of `x` that cannot be moved. `bound` says that a loop or a function is around it, or that names are bound.
+function _bound_step(s, x, own, bound::Bool)
+    x isa Expr && x.head !== :-> && _holds_call(s, x) || return nothing
+    moved = _is_method_call(s, x) || _is_entry_field(x) || x.head in (:if, :elseif, :&&, :||)
+    (moved && _reads_any(x, own) || bound && _is_method_call(s, x) && first(x.args) ∉ s.pure) && return x
+    inside = bound || _is_function(x) || x.head in (:for, :while)
+    _first_found(((part, names),) -> _bound_step(s, part, names, inside || !isempty(names)), _parts_with_names(x, own))
+end
+# `x` binds names, and `_check_lifted` has let it pass: an update in it stands before all of them, in the first value of a
+# `let` or in a line before a function. So nothing that Julia reads after the names are bound has to be held. An assignment
+# in `x` gives one of these names another value, or is refused with the whole line (`_assignment_within`).
+function _lift_bound!(s, out, x)
+    if x.head === :block
+        from = findfirst(_defines, x.args)
+        return Expr(:block, Any[(i < from ? _lift! : _lift_unheld!)(s, out, line) for (i, line) in enumerate(x.args)]...)
+    end
+    head, body = x.args
+    lines = x.head === :let ? _let_lines(x) : ()
+    if !isempty(lines) && Meta.isexpr(first(lines), :(=), 2) && !_is_function(first(lines))
+        name, value = first(lines).args
+        head = Expr(:block, Expr(:(=), name, _lift!(s, out, value)), lines[2:end]...)
+    end
+    Expr(x.head, _lift_unheld!(s, out, head), _lift_unheld!(s, out, body))
+end
+function _lift_unheld!(s, out, x)
+    _holds_step(s, x) || return x
+    taken = _is_method_call(s, x) || _broadcasts_method(s, x) || _is_entry_field(x) || x.head in (:if, :elseif, :&&, :||, :generator)
+    taken ? _lift!(s, out, x) : Expr(x.head, Any[_lift_unheld!(s, out, a) for a in x.args]...)
 end
 
 # The field's array has the entries along its first axis, so the read is a step
@@ -349,7 +397,7 @@ end
 # is told the name, which stands for such a value itself (`_kernel_bind!`).
 # `later` are the steps that it is held before, where the statement can have another one after these (`_held_beside!`).
 function _hold!(s, out, x, later=Any[])
-    Meta.isexpr(x, :kw, 2) && return Expr(:kw, first(x.args), _hold!(s, out, last(x.args), later))
+    Meta.isexpr(x, (:kw, :(=)), 2) && return Expr(x.head, first(x.args), _hold!(s, out, last(x.args), later))
     Meta.isexpr(x, :..., 1) && return Expr(:..., _hold!(s, out, only(x.args), later))
     _reads_quantity(s, x) && x ∉ s.fresh || return x
     name = _save!(s, out, x)
@@ -1032,8 +1080,8 @@ function _hold_lent!(s, out, v, later, x)
     end
     _each_handed(identity, held, s, v)
 end
-_value_of(a) = Meta.isexpr(a, :kw, 2) ? _value_of(last(a.args)) : Meta.isexpr(a, :..., 1) ? _value_of(only(a.args)) : a
-_on_value(f, a) = Meta.isexpr(a, :kw, 2) ? Expr(:kw, first(a.args), _on_value(f, last(a.args))) :
+_value_of(a) = Meta.isexpr(a, (:kw, :(=)), 2) ? _value_of(last(a.args)) : Meta.isexpr(a, :..., 1) ? _value_of(only(a.args)) : a
+_on_value(f, a) = Meta.isexpr(a, (:kw, :(=)), 2) ? Expr(a.head, first(a.args), _on_value(f, last(a.args))) :
     Meta.isexpr(a, :..., 1) ? Expr(:..., _on_value(f, only(a.args))) : f(a)
 _is_names(a) = Meta.isexpr(a, :tuple) && !isempty(a.args) && all(_is_dotted_name, a.args)
 # The value `v`, which is no name, before the later steps `later`. Where it hands on a name whose value they write into,
@@ -1140,6 +1188,10 @@ end
 # order of evaluation.
 function _lift!(s, out, x)
     _holds_step(s, x) || return x
+    if x.head === :while || _binds_names(x) && x.head !== :generator
+        _check_lifted(s, x)
+        any(!isempty ∘ last, _parts_with_names(x, Symbol[])) && return _lift_bound!(s, out, x)
+    end
     if x.head in (:&&, :||)
         name = _save!(s, out, _lift!(s, out, x.args[1]), :holds, x)
         rest = Any[]
@@ -1187,7 +1239,8 @@ function _lift!(s, out, x)
     x.head === :parameters && (x = _kr_name_keywords(x))
     args = copy(x.args)
     operands = x.head === :tuple && any(a -> Meta.isexpr(a, :kw), args) ? _in_dotted_order(args) :
-        _in_order(args, x.head in (:call, :.) ? (2:length(args)) : x.head === :kw ? (2:2) :
+        _in_order(args, x.head === :. && x.args[2] isa QuoteNode ? (1:1) : x.head in (:call, :.) ? (2:length(args)) :
+            x.head in (:kw, :(=)) ? (2:2) :
             x.head === :comparison ? (1:2:length(args)) : (1:length(args)))
     gathered, pending = Int[], length(s.beside)
     for (n, i) in enumerate(operands)
@@ -2033,7 +2086,7 @@ function _assignment_in(x, own=Symbol[])
     _first_found(((part, names),) -> _assignment_in(part, names), _parts_with_names(x, own))
 end
 # The parts of the expression `x` in Julia's order, each with the names that are bound where it stands: `own`, which are
-# those around `x`, and what a function, a generator, a loop or a `let` binds for it.
+# those around `x`, and what a function, a generator, a loop, a `let` or a line `g(a) = ...` of a block binds for it.
 function _parts_with_names(x::Expr, own::Vector{Symbol})
     if _is_function(x)
         header = _kr_signature_call(first(x.args))
@@ -2055,10 +2108,19 @@ function _parts_with_names(x::Expr, own::Vector{Symbol})
             names = append!(copy(names), _let_targets(line))
         end
         return push!(parts, (x.args[2], append!(copy(names), _let_locals(x))))
+    elseif x.head === :block
+        # `g(a) = ...` gives the lines from there on a `g`.
+        parts, names = Any[], own
+        for line in x.args
+            _defines(line) && (names = append!(copy(names), _let_targets(line)))
+            push!(parts, (line, names))
+        end
+        return parts
     end
     Any[(part, own) for part in x.args]
 end
-_binds_names(x::Expr) = _is_function(x) || x.head in (:generator, :for, :let)
+_binds_names(x::Expr) = _is_function(x) || x.head in (:generator, :for, :let) || x.head === :block && any(_defines, x.args)
+_defines(line) = _is_function(line) && line.head !== :->
 # Whether `x` reads one of `names`. A field of another name, as `n` in `q.n`, is none of them.
 _reads_any(x, names) = x isa Symbol ? x in names : x isa Expr && any(a -> _reads_any(a, names), x.args)
 function _assigns_own(target, own)
