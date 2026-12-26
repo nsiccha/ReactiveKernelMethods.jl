@@ -138,12 +138,14 @@ const KNOWN_UNPREPARED = Set{String}()
 #   called on a line that is no assignment.
 # - The sums a recorder empties or replaces (`halo_sum_*`, `moved_sum_*`,
 #   `halo_*_added`, `halo_*_dropped`) are in neither list. For Julia that rests
-#   on RK 0.2.267 writing `zero(x)` of an array as a plain call of `zero`. If a
-#   later RK gives that call a step with a buffer of its own, the Julia driver
-#   passes on the kernels that have the zeros among the operands of `ifelse.`
-#   (`replace!` of `shifted_sums`), and `halo_*_added` and `halo_*_dropped`
-#   come back with adaptive centring: `_julia_math_fused` joins such a buffer
-#   to a loop under `+`, `-`, `*` and `/` only.
+#   on how `shifted_sums` writes its zeros. `empty!` has `zero(total)` as the
+#   whole of a line, one broadcast in RK's text, which the driver writes.
+#   `replace!` has `zero.(shift)` with the dot, a part of the broadcast of
+#   `ifelse.`. Without the dot the zeros would be a step of their own (since RK
+#   0.2.289), RK would join the two steps into one call that the driver does not
+#   read (since RK 0.2.343), and `halo_*_added` and `halo_*_dropped` would be
+#   passed on with adaptive centring. `test/julia.jl` has such kernels, under
+#   `@test_broken`.
 # Dual averaging since 0.1.96, where its arithmetic is functions over the record
 # of its state (`src/dual_averaging.jl`) and the state gives a function the
 # fields as a record written in the call: the calls in `restart!` and `fit!` are
