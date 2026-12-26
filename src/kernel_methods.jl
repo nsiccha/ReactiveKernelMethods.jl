@@ -310,13 +310,14 @@ mutable struct _BuildFacts
     unassigned::Dict{Symbol,String}  # the quantity of a method's own name that a read may find unassigned => the refusal of that read (`_unassigned_own`)
     said::Dict{Symbol,Union{Symbol,String}} # a quantity that the build named => the name that the text has for it, or the words for a value without one (`_said_name`)
     placed::Set{Symbol}              # the quantities that an equation of the states makes or reads, or a held state was given (`_note_places!`)
+    second::Vector{Any}              # a second name that an equation gives a record: the table of records it is in => the name (`_member_own`)
     results::Dict{Symbol,Pair{Symbol,Symbol}} # a quantity that an update made for one result of `r = f(x)` => what the build calls `r`, and the result's name (`_listed`)
     starts::Vector{Pair{String,Symbol}} # how the names begin that the build gave the quantities of one call of an update, as `#update_12_` => that update (`_said_update`)
 end
 _BuildFacts() = _BuildFacts(_BuildFrame(), Dict{Any,Symbol}(), Any[], Any[], 0, Set{Symbol}(), identity, Set{Symbol}(), Symbol[],
     Dict{Symbol,Vector{Symbol}}(), _BankLength[], Any[], Dict{Symbol,Any}(), Dict{Symbol,Any}(), Dict{Symbol,Any}(), Any[], Pair{Symbol,Symbol}[],
     Any[], (), nothing, Set{Any}(), Dict{Any,Any}(), Dict{Symbol,String}(), Dict{Symbol,Union{Symbol,String}}(),
-    Set{Symbol}(), Dict{Symbol,Pair{Symbol,Symbol}}(), Pair{String,Symbol}[])
+    Set{Symbol}(), Any[], Dict{Symbol,Pair{Symbol,Symbol}}(), Pair{String,Symbol}[])
 
 # The arguments are a dictionary, since each call and each lifted operand adds
 # names: a `NamedTuple` of them would be a new type, and new code, every time.
@@ -417,20 +418,17 @@ function _made_record(m::_KernelMember, n::Symbol)
     made isa _NamedQuantities && (made = made.fields)
     made isa NamedTuple ? made : nothing
 end
-# The quantities that the state has to itself, with those of the named tuples that it has made so far under its own names
-# (`_made_record`): a name that takes one stands for its fields from there on. A name of the state can stand for what the
-# holder gave it, as `mine` of an equation `mine = given` does, and that stays the holder's.
+# The quantities that the state has to itself, with those of the named tuples that a line of it has made so far under its
+# own names: a name that takes one stands for its fields from there on. What a name stands for without a copy adds
+# nothing. `b = a` in the state's equations is a second name for a record (`_kernel_declare!`), and `pack = (; d=x)` one
+# for the quantities in it (`_NamedQuantities`). What they name is the state's own under the name that made it, or it is
+# the holder's, as with `x` read of a holder that gave itself whole.
 function _member_own(m::_KernelMember)
-    own, given, theirs = Set{Symbol}(m.own), m.scope.groups, Set{Symbol}()
+    own, records, second = Set{Symbol}(m.own), m.scope.records, m.scope.source.build.second
     for n in _julia_names(m.state.fields)
-        made = _made_record(m, n)
-        isnothing(made) || _kernel_write!(own, made)
+        made = get(records, n, nothing)
+        made isa NamedTuple && !any(x -> first(x) === records && last(x) === n, second) && _kernel_write!(own, made)
     end
-    for i in 1:nfields(given)
-        x = getfield(given, i)
-        x isa Union{Symbol,NamedTuple} && isdisjoint(_record_slots(x), m.own) && union!(theirs, _record_slots(x))
-    end
-    filter!(slot -> isnothing(_part_in(m.scope.source, slot, theirs)), own)
     foreach(inner -> union!(own, _member_own(inner)), values(m.scope.members))
     own
 end

@@ -3104,8 +3104,9 @@ and the point `after_lane!(; lane)`, the build does not know at the point that
     told it. Where `hints` names `mine` the text of the extension can draw from
     it itself.
   - No text has the form. Julia's parser finds 2 texts outside the tests that
-    listen at a point or replace a routine, and 174 in the tests besides those
-    of this section. None of them draws, and none holds a state that does.
+    listen at a point or replace a routine. Neither draws, and neither holds a
+    state that does. The same holds for those of the tests, besides the ones
+    written for this.
 - **Fixed: an extension writes a field of its own named tuple or stream, also
   where the build holds that as one value.** With `mine = lane_at(lane.counter)`
   a draw from `mine` and `mine.counter += 1` are built. By reading its source,

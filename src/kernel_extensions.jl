@@ -1592,14 +1592,20 @@ Base.@nospecializeinfer _kernel_expand(s, layer::_KernelLayer, @nospecialize(arg
 # arguments. For a test of a turn that is nothing. Its own fields are refused
 # too where the method calls the routine under `only_saves_work`, which is
 # known when the bodies are built (`_check_guarded`). `writes` are the
-# quantities that the layer writes (`_asked_twice`). What the routine below may
-# write, though the build does not know it yet, the layer may write too.
+# quantities that the layer writes (`_asked_twice`). Where the build does not
+# know yet what the routine below writes, as with a draw from a value of unknown
+# fields, the equations are asked for the fields before the layer is refused.
 Base.@nospecializeinfer function _check_layer(s, layer::_KernelLayer, writes::Set{Symbol}, @nospecialize(args),
         @nospecialize(kws))
     reader, below = layer.reader, _no_writes()
     _kernel_writes!(below, s, layer.next, args, kws)
     own = reader.owner isa _KernelState ? _extension_own(s, reader.owner) : Set{Symbol}()
-    foreign = _foreign(s.source, writes, union!(own, below.slots, below.open))
+    foreign = _foreign(s.source, writes, union!(own, below.slots))
+    if !isempty(foreign) && count(slot -> _ask_fields!(s.source, slot), below.open) > 0
+        below = _no_writes()
+        _kernel_writes!(below, s, layer.next, args, kws)
+        foreign = _foreign(s.source, writes, union!(own, below.slots))
+    end
     isempty(foreign) || throw(ArgumentError(
         "$(_reader_said(reader)) writes `$(first(foreign))` in `$(layer.routine.name)`, which is not its own and which " *
         "the routine it replaces does not write. A routine that replaces another writes its own fields and, of its " *
