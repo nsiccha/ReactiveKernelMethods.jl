@@ -2851,6 +2851,40 @@ text had two results, by whether `hints` named the caller's quantity.
   - No text has the form. The assignments to the name of an argument outside
     the tests are the 14 that are counted at the end of this section, and all
     assign numbers.
+- **Breaking: a free update that writes a field of an argument, or draws from
+  it, and assigns its name as well is refused, also where the build does not
+  know the fields at the call.** With
+
+  ```julia
+  @kernel moves_free!(t, a) = begin
+      a.mu = 0.0
+      low = a.mu
+      a = moments_of(5.0)
+      t.out = low + a.mu
+  end
+  ```
+
+  and `made = moments_of(x)`, `moves_free!(__self__, made)` is refused as it is
+  with `hints` for `made`: "`a = ...` in `moves_free!` gives another value to
+  `a`, an argument that was told a named tuple or a stream. A free update has
+  every name that it assigns to itself, so the caller's value would stay as it
+  is". By reading its source, 0.1.96 wrote the update's copy, and `made.mu`
+  stayed as it was without a word.
+  - The same for `a = t.stats` after the write, for another update that writes a
+    field of what it is told and that is handed `a`, for a draw from `a` before
+    the line or after it, and where the call leaves `a` out and its default
+    names the value.
+  - The same for a value with fields that is no named tuple, as a Cholesky
+    factor, with `hints` and without: `r.factors = 2 * r.factors` and then
+    `r = cholesky(B)`. The words are "an argument of which the update writes a
+    field" there. By reading its source, 0.1.96 left the caller's factor as it
+    was without a word.
+  - What to change: give the new value a name of its own, as `mine`, or write
+    `copy!(a, ...)`.
+  - No text has the form. Outside the tests Julia's parser finds no method, no
+    free update and no other text under `@kernel` that assigns the name of an
+    argument and also writes a field of it, draws from it or hands it to a call
+    that ends in `!`.
 - **Breaking: `r = (; mu=0.0, n=r.n)` in a free update is refused too.** A free
   update has every name that it assigns to itself, so there the caller's
   value stays as it is in any case, and the section on someone else's

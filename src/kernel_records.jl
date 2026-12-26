@@ -388,7 +388,7 @@ function _check_copied_onto(layouts, slot::Symbol, update::Symbol, name::Symbol,
     held = get(layouts.values, slot, nothing)
     held isa NamedTuple || return
     own = get(layouts.owned, slot, nothing)
-    isnothing(own) || throw(ArgumentError(_own_argument_said(own.method, own.name)))
+    isnothing(own) || throw(ArgumentError(_owned_said(own, true)))
     whose = Base.isidentifier(slot) ? "which was told `$slot`" : "which the call gave"
     fields = fieldnames(typeof(held))
     how === :copied && throw(ArgumentError("`$update` copies another value onto its argument `$name`, $whose. The build " *

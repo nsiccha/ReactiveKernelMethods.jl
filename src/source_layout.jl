@@ -45,17 +45,19 @@ _CallLayout(name, own) = _CallLayout(name, own, nothing)
 (c::_CallLayout)(args; again::Bool=false) = c.own isa _EquationLayout ? c.own(args; again) :
     c.own isa _CallableLayout ? c.own(args) : _unknown_layout
 
-# The copy that the method `method` without `!` has of `given`, what the call gave for its argument `name`, where it assigns
-# that name as well. A value that the build knows to be a named tuple is refused at the call. A line that gives the name
-# another value ends that: `since` is the number of branches and loops of the run around such a line (`_own_given!`), and
-# `typemax(Int)` while there was none.
+# The copy that the routine `method` has of `given`, what the call gave for its argument `name`, where it assigns that name
+# as well: a method without `!`, or a free update. `how` is `:own` for the first, and for a free update `:told` where the
+# call gave the value and `:default` where the default of the argument names it. A value that the build knows to be a named
+# tuple is refused at the call. A line that gives the name another value ends that: `since` is the number of branches and
+# loops of the run around such a line (`_own_given!`), and `typemax(Int)` while there was none.
 struct _OwnedCopy
     method::Symbol
     name::Symbol
     given::Symbol
+    how::Symbol
     since::Int
 end
-_OwnedCopy(own::_OwnedCopy, since::Int) = _OwnedCopy(own.method, own.name, own.given, since)
+_OwnedCopy(own::_OwnedCopy, since::Int) = _OwnedCopy(own.method, own.name, own.given, own.how, since)
 struct _SourceLayouts
     values::Dict{Symbol,Any}
     rules::Vector{_LayoutRule}
@@ -75,8 +77,8 @@ struct _SourceLayouts
     # Each such copy that an update has of a value of which the build knew nothing where the update was called => the
     # caller's quantity. A line of the update can find the fields after that (`_check_unsure`).
     unsure::Dict{Symbol,Symbol}
-    # The copy under a name that a method without `!` assigns, and has to itself, also of a value that the build knows. Such
-    # a name takes any named tuple. A write into the copy is refused, and so is a draw from it (`_check_owned_write`).
+    # The copy under a name that a method without `!` or a free update assigns, and has to itself, also of a value that the
+    # build knows. A write into the copy is refused, and so is a draw from it (`_check_owned_write`).
     owned::Dict{Symbol,_OwnedCopy}
 end
 _SourceLayouts() = _SourceLayouts(Dict{Symbol,Any}(), _LayoutRule[], Dict{Symbol,Pair{Symbol,Any}}(),

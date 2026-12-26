@@ -977,9 +977,8 @@ Base.@nospecializeinfer function _kernel_expand(s, @nospecialize(f::_KernelRouti
     # names: a later default can name that argument, as in `kick!(; q=made, r=q)`, and `r` is told `made` too. Whether an
     # argument is handed over does not follow from this. The first one was asked with what is written under the second. A
     # state is not among them: the copy of one that another state holds is a state of its own.
-    # `unknown_in` has what the build knows nothing of in each that gets a copy, and the whole of what a name of the
-    # method's own is given. It is taken here, where that is decided: a default that is built before the copy can say more
-    # (`_keep_unsure_default!`).
+    # `unknown_in` has what the build knows nothing of in each that gets a copy. It is taken here, where that is decided: a
+    # default that is built before the copy can say more (`_keep_unsure_default!`).
     told, unknown_in = copy(formals), Dict{Symbol,Any}()
     for name in _julia_names(fieldnames(typeof(f.defaults)))
         haskey(formals, name) && continue
@@ -995,8 +994,8 @@ Base.@nospecializeinfer function _kernel_expand(s, @nospecialize(f::_KernelRouti
         given = _default_names(s, f, told, name, false)
         isnothing(given) || given === () || given === :self || given isa NamedTuple && !isnothing(_kernel_held(s, given)) ||
             (told[name] = given)
-        # A method without `!` that assigns the name writes nothing into the copy, also where the build knows the value.
-        parts = given isa Symbol && given !== :self && name in something(f.own, ()) ? given : _unknown_parts(s, given)
+        # A method without `!` that assigns the name has the whole of it to itself (`_keep_owned!`).
+        parts = name in something(f.own, ()) ? nothing : _unknown_parts(s, given)
         isnothing(parts) && continue
         unknown_in[name] = parts
         parts isa Symbol && (unknown[name] = parts)
@@ -1044,11 +1043,12 @@ Base.@nospecializeinfer function _kernel_expand(s, @nospecialize(f::_KernelRouti
             end
             callers[name] = slot
             if name in f.locals     # its private binding is initialized below
-                # It starts with a copy. A free update refuses a line that gives it a named tuple (`_check_unsure`), and
-                # both refuse a draw from the copy (`_check_unsure_draw`). A method without `!` refuses every write into
-                # the copy, also of a value that the build knows: a Cholesky factor has fields and is no named tuple.
-                (name in something(f.own,()) || _unknown_value(s.source,slot)) &&
-                    !_made_by_call(s.source.build.frame,slot) && _keep_unsure!(s, f, name, Symbol(prefix,name), slot)
+                # It starts with a copy. Every write of a field into the copy is refused and every draw from it, also of a
+                # value that the build knows (`_keep_owned!`): a Cholesky factor has fields and is no named tuple. A free
+                # update refuses a line that gives the copy a named tuple as well (`_check_unsure`).
+                _made_by_call(s.source.build.frame,slot) && continue
+                _keep_owned!(s, f, name, Symbol(prefix,name), slot, isnothing(f.own) ? :told : :own)
+                isnothing(f.own) && _unknown_value(s.source,slot) && _keep_unsure!(s, Symbol(prefix,name), slot)
                 continue
             end
             # What the value is, is asked only where the method changes it: an answer by the example of an input has to
@@ -1069,7 +1069,7 @@ Base.@nospecializeinfer function _kernel_expand(s, @nospecialize(f::_KernelRouti
             else
                 push!(prelude, _kernel_hold(s, f, prefix, name, slot))
                 formals[name] = last(prelude).destination
-                unsure && !_made_by_call(s.source.build.frame,slot) && _keep_unsure!(s, f, name, formals[name], slot)
+                unsure && !_made_by_call(s.source.build.frame,slot) && _keep_unsure!(s, formals[name], slot)
             end
         end
     end
@@ -1111,19 +1111,20 @@ Base.@nospecializeinfer function _kernel_expand(s, @nospecialize(f::_KernelRouti
     end
     built
 end
-# Notes that `held` is the copy that the routine `f` has of the caller's `slot`, of which the build knows nothing at the
-# call, for its argument `name` (`_check_unsure`, `_check_unsure_draw`). For a name that a method without `!` has to itself
-# the build can know the value (`_check_owned_write`). Nobody else holds what the call itself made, so for
-# an argument that is given such a value this is not asked. A default that names that argument gives the value a second
+# Notes that `held` is the copy that an update has of the caller's `slot`, of which the build knows nothing at the call
+# (`_check_unsure`, `_check_unsure_draw`). Nobody else holds what the call itself made, so for an argument that is given such
+# a value this is not asked, nor is what `_keep_owned!` notes. A default that names that argument gives the value a second
 # name, and is asked.
-Base.@nospecializeinfer function _keep_unsure!(s, @nospecialize(f), name::Symbol, held::Symbol, slot::Symbol)
+function _keep_unsure!(s, held::Symbol, slot::Symbol)
     layouts = s.source.layouts
-    isnothing(layouts) && return
-    if name in something(f.own, ())
-        layouts.owned[held] = _OwnedCopy(f.name, name, slot, typemax(Int))
-    else
-        layouts.unsure[held] = get(layouts.unsure, slot, slot)
-    end
+    isnothing(layouts) || (layouts.unsure[held] = get(layouts.unsure, slot, slot))
+    nothing
+end
+# Notes that `held` is the copy of `slot` under `name`, an argument that the routine `f` assigns and has to itself: a method
+# without `!`, or a free update (`_check_owned_write`). The build can know the value. `how` is as in `_OwnedCopy`.
+Base.@nospecializeinfer function _keep_owned!(s, @nospecialize(f), name::Symbol, held::Symbol, slot::Symbol, how::Symbol)
+    layouts = s.source.layouts
+    isnothing(layouts) || (layouts.owned[held] = _OwnedCopy(f.name, name, slot, how, typemax(Int)))
     nothing
 end
 # A line gives `name`, which stands for the quantity `slot`, another value. Under a name of its own the method has a value of
@@ -1152,18 +1153,28 @@ function _own_left!(s)
     left
 end
 # A line writes a field of the value in `slot`, or a part of that field. Where `slot` is the copy that a method without `!`
-# has under the name of an argument that it assigns, or a part of it, the caller's value would stay as it is without a word.
-# With `hints` the build refuses the line that assigns the name (`_check_own_argument`), so the write is refused in the same
-# words, also where an update makes it that the method hands the name to. A value with fields that is no named tuple is not
-# refused by that line, and has words of its own: `(; r..., field=value)` does not make it anew.
+# or a free update has under the name of an argument that it assigns, or a part of it, the caller's value would stay as it is
+# without a word. With `hints` the build refuses the line that assigns the name (`_check_own_argument`,
+# `_check_free_argument`), so the write is refused in the same words, also where an update makes it that the name is handed
+# to. A value with fields that is no named tuple is not refused by that line, and has words of its own:
+# `(; r..., field=value)` does not make it anew.
 function _check_owned_write(ctx, slot::Symbol)
     isnothing(ctx.layouts) && return
     for (held, own) in ctx.layouts.owned
         own.since == typemax(Int) && _is_part_of(ctx, slot, held) || continue
         found = _layout_found(ctx, own.given; again=true, spare=false)
-        throw(ArgumentError(isnothing(found) || something(found) isa NamedTuple ?
-            _own_argument_said(own.method, own.name) : _own_fields_said(own.method, own.name)))
+        throw(ArgumentError(_owned_said(own, isnothing(found) || something(found) isa NamedTuple)))
     end
+end
+# What is said of the copy `own`. `named` is false where the build knows that the value there is no named tuple.
+function _owned_said(own::_OwnedCopy, named::Bool)
+    own.how === :own && return named ? _own_argument_said(own.method, own.name) : _own_fields_said(own.method, own.name)
+    given = own.how === :told
+    stays = given ? "the caller's value" : "the value that the default names"
+    named && return _free_argument_said(own.method, own.name, given ? "that was told a named tuple or a stream" :
+        "whose default names a named tuple or a stream", stays)
+    "$(_free_assigned_said(own.method, own.name, "of which the update writes a field", stays)). Give the new value a name " *
+        "of its own"
 end
 _own_fields_said(method::Symbol, name::Symbol) = "`$name = ...` in `$method` gives another value to the name of an " *
     "argument of which the method writes a field. The method has a copy under that name, so the caller's value would stay " *
@@ -1190,15 +1201,15 @@ Base.@nospecializeinfer function _unknown_parts(s, @nospecialize(x))
     x isa NamedTuple && isnothing(_kernel_held(s, x)) && any(open, _record_slots(x)) || return nothing
     _map_record(slot -> open(slot) ? slot : (), x)
 end
-# The same for the argument `name` that the call leaves out, once its default is built: `held` is the copy that the routine
-# has, and `parts` what the build knew nothing of where that was decided (`_unknown_parts`). A named tuple that the build
-# holds field by field is copied field by field.
-Base.@nospecializeinfer function _keep_unsure_default!(s, @nospecialize(f), name::Symbol, @nospecialize(held), @nospecialize(parts))
+# The same for an argument that the call leaves out, once its default is built: `held` is the copy that the update has, and
+# `parts` what the build knew nothing of where that was decided (`_unknown_parts`). A named tuple that the build holds
+# field by field is copied field by field.
+Base.@nospecializeinfer function _keep_unsure_default!(s, @nospecialize(held), @nospecialize(parts))
     if parts isa Symbol
-        foreach(slot -> _keep_unsure!(s, f, name, slot, parts), _record_slots(held))
+        foreach(slot -> _keep_unsure!(s, slot, parts), _record_slots(held))
     elseif held isa Union{NamedTuple,Tuple} && parts isa Union{NamedTuple,Tuple}
         for i in 1:min(nfields(held), nfields(parts))
-            _keep_unsure_default!(s, f, name, getfield(held, i), getfield(parts, i))
+            _keep_unsure_default!(s, getfield(held, i), getfield(parts, i))
         end
     end
     nothing
@@ -1328,11 +1339,15 @@ Base.@nospecializeinfer function _check_free_argument(s, @nospecialize(f::_Kerne
     stays = held ? "the caller's state" : given ? "the caller's value" : "the value that the default names"
     # `copy!` first: for `to = from` it is what the text means, and it writes the caller's in a free update
     # (`_kernel_expand`).
-    throw(ArgumentError("`$name = ...` in `$(f.name)` gives another value to `$name`, an argument $whose. A free update " *
-        "has every name that it assigns to itself, so $stays would stay as it is. Write `copy!($name, ...)` to give it " *
-        "the fields of another value, assign the fields that change, as in `$name.field = value`, or give the new " *
-        "value a name of its own, as in `mine = (; $name..., field=value)`"))
+    throw(ArgumentError(_free_argument_said(f.name, name, whose, stays)))
 end
+_free_assigned_said(update::Symbol, name::Symbol, whose::String, stays::String) = "`$name = ...` in `$update` gives " *
+    "another value to `$name`, an argument $whose. A free update has every name that it assigns to itself, so $stays " *
+    "would stay as it is"
+_free_argument_said(update::Symbol, name::Symbol, whose::String, stays::String) =
+    "$(_free_assigned_said(update, name, whose, stays)). Write `copy!($name, ...)` to give it the fields of another " *
+    "value, assign the fields that change, as in `$name.field = value`, or give the new value a name of its own, as in " *
+    "`mine = (; $name..., field=value)`"
 # Whether the argument `name` of a free update is a named tuple that the call itself made, as a record or as one value.
 # The name then stands for it, or for a copy of it. A state that another state holds is none.
 Base.@nospecializeinfer function _free_takes_made(s, name::Symbol, @nospecialize(given))
@@ -1423,7 +1438,12 @@ Base.@nospecializeinfer function _kernel_expanded(s, @nospecialize(f::_KernelRou
             scope.arguments[name] = Symbol(prefix, name)
             s.source.build.said[Symbol(prefix, name)] = _said_argument(f.name, name)
             push!(prelude, getfield(f.defaults, name)(scope))
-            haskey(unknown_in, name) && _keep_unsure_default!(s, f, name, _kernel_ref(scope, name), unknown_in[name])
+            copied = _kernel_ref(scope, name)
+            # A name that the routine assigns starts with a copy of what the default names.
+            given = name in f.locals ? get(told, name, nothing) : nothing
+            given isa Symbol && foreach(slot -> _keep_owned!(s, f, name, slot, given, isnothing(f.own) ? :default : :own),
+                _record_slots(copied))
+            haskey(unknown_in, name) && _keep_unsure_default!(s, copied, unknown_in[name])
         end
     finally
         facts.default = around

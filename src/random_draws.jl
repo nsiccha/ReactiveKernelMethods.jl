@@ -165,6 +165,10 @@ Base.@nospecializeinfer function _check_unsure_draw(s, name::Symbol, @nospeciali
     _check_owned_write(ctx, generator)
     for (held, caller) in ctx.layouts.unsure
         _is_part_of(ctx, generator, held) || continue
+        # A free update has the name to itself, also after a line that gives it another stream. With `hints` it is refused
+        # at the call, in these words.
+        own = get(ctx.layouts.owned, held, nothing)
+        isnothing(own) || throw(ArgumentError(_owned_said(own, true)))
         # An update that such a method hands the name to has a copy of its copy.
         _check_owned_write(ctx, caller)
         update = _kernel_update(s)
