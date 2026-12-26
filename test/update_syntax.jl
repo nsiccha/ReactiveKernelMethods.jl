@@ -4716,6 +4716,10 @@ end
     value = c > 0 ? same_value(a, b) : 3.0
 end
 @kernel same_cell(a, b) = begin
+    value = ifelse(a === b, 1.0, 2.0)
+end
+# The same question in a choice, for whose value the build has no shape (`numbers_chosen!`).
+@kernel chosen_cell(a, b) = begin
     value = a === b ? 1.0 : 2.0
 end
 # A kernel that is `===` itself. In the arm of `object_through` ReactiveKernels has that function and not its name.
@@ -4765,6 +4769,10 @@ const CALLED_KERNELS = quote
     end
     number_cells!() = begin
         terms = [same_cell(w[j], u) for j in eachindex(w)]
+        x = sum(stack(r.value for r in terms))
+    end
+    numbers_chosen!() = begin
+        terms = [chosen_cell(w[j], u) for j in eachindex(w)]
         x = sum(stack(r.value for r in terms))
     end
     numbers_given!() = begin
@@ -4868,6 +4876,7 @@ end
     same_value(a, b) = a === b ? 1.0 : 2.0
     same_through(c, a, b) = c > 0 ? same_value(a, b) : 3.0
     same_cell(a, b) = (; value=same_value(a, b))
+    chosen_cell(a, b) = (; value=same_value(a, b))
     same_identity(a, b) = a === b
     object_through(c, a, b) = c > 0 ? (same_identity(a, b) ? 1.0 : 2.0) : 3.0
     same_reduced(a, b) = mapreduce(same_value, +, (a,), (b,))
@@ -4881,10 +4890,11 @@ end
     given = same_value
     applied(a, b, f) = f(a, b)
     $(CALLED_KERNELS.args...)
-    (; numbers!, numbers_through!, number_cells!, numbers_given!, numbers_object!, numbers_dotted!, arrays!, arrays_through!,
-        arrays_in_arm!, arrays_in_sum!, array_cells!, arrays_given!, object_in_arm!, arrays_object!, arrays_in_group!,
-        arrays_reduced!, arrays_dotted!, arrays_applied!, number_entries!, numbers_in_tuples!, numbers_by_object!,
-        numbers_by_macro!, arrays_by_value!, arrays_by_macro!, arrays_by_object!, arrays_in_tuples!, arrays_listed!)[update]()
+    (; numbers!, numbers_through!, number_cells!, numbers_chosen!, numbers_given!, numbers_object!, numbers_dotted!, arrays!,
+        arrays_through!, arrays_in_arm!, arrays_in_sum!, array_cells!, arrays_given!, object_in_arm!, arrays_object!,
+        arrays_in_group!, arrays_reduced!, arrays_dotted!, arrays_applied!, number_entries!, numbers_in_tuples!,
+        numbers_by_object!, numbers_by_macro!, arrays_by_value!, arrays_by_macro!, arrays_by_object!, arrays_in_tuples!,
+        arrays_listed!)[update]()
     x
 end
 # A kernel that the block around the text of a method binds. `by_value` is one of the module too, which compares with `==`,
@@ -14980,10 +14990,14 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
             @test_throws "The comparison is made by the kernel `$kernel`, which is called here" called_same(update)
         end
     end
-    # A place where nobody knows what `===` or a kernel is given, and a comparison of the entries of two values.
+    # A place where nobody knows what `===` or a kernel is given, and a comparison of the entries of two values. In the
+    # cell of `numbers_chosen!` both are numbers, and the build knows no shape for the value of a choice.
     not_told_there(text, name) = "`$text`: the build does not know what `$name` is given there"
     @testset "called_$(chop(string(update)))" for (update, value, words) in (
-            (:arrays_reduced!, 1.0, not_told_there("mapreduce(same_value, +, (a,), (b,))", "same_value")),
+            (:arrays_reduced!, 1.0, "`a === b`: `===` is built between two numbers alone, and the build does not know here " *
+                "whether `a` is a number. The comparison is made by the kernel `same_reduced`, which is called here"),
+            (:numbers_chosen!, 3.0, "for the value of `stack((r.value for r = terms))` in `numbers_chosen!`: the build knows " *
+                "no shape for this name"),
             (:arrays_listed!, 2.0, not_told_there("listed_kernels[1]", "listed_kernels")),
             (:arrays_by_object!, 1.0, one_object("op(a, b)", "two arrays")),
             (:arrays_in_tuples!, 1.0, one_object("map(===, (a,), (b,))", "two arrays")),
