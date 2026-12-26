@@ -532,9 +532,16 @@ Base.@nospecializeinfer function _kernel_noted(s, name::Symbol, @nospecialize(va
     slot isa Symbol ? _source_literal(s.source, slot, value) : written()
 end
 
-_built_refusal(name, value, what) = throw(ArgumentError(
-    "`$name` $what under a condition or in a loop that the run decides, and whether `$name` is $(repr(value)) is " *
-    "decided when the method is built; assign it before the condition or the loop, or give the two cases two names"))
+# `line` is the author's line where `name` is one that the syntax pass gave (`_said_taker`): no line of the text can assign
+# that before, or give it another name.
+function _built_refusal(s, name::Symbol, @nospecialize(value), what::String, line::String="")
+    taker = "$(_said_taker(s, name, line)) $what under a condition or in a loop that the run decides"
+    throw(ArgumentError(_is_made_name(s, name) ? "$taker, in a place that holds a value fixed when the method is built, as " *
+        "`nothing`, or a named tuple with one. Which of the two stands there is decided when the method is built. Give that " *
+        "place values of the run alone" :
+        "$taker, and whether `$name` is $(repr(value)) is decided when the method is built; assign it before the condition " *
+        "or the loop, or give the two cases two names"))
+end
 
 """
 `name = nothing`, and a name that takes a value fixed at build from another,
@@ -547,9 +554,10 @@ the run could leave the name with another value than the build decides by.
 The one exception is a name in which the syntax pass holds what a call reads
 before a later step (`_hold!`). The statement after it reads it and nothing
 else does, so it can stand for the value, while it stands for nothing else: a
-condition of the run that gives it two values is refused.
+condition of the run that gives it two values is refused. `line` is the author's
+line where `name` is one that the syntax pass gave.
 """
-Base.@nospecializeinfer function _kernel_bind!(s, name::Symbol, @nospecialize(value), derived::Bool=false)
+Base.@nospecializeinfer function _kernel_bind!(s, name::Symbol, @nospecialize(value), derived::Bool=false, line::String="")
     held = _kernel_ref(s, name)
     new = _Built(value)
     held === new && return Sequence()
@@ -559,11 +567,12 @@ Base.@nospecializeinfer function _kernel_bind!(s, name::Symbol, @nospecialize(va
         return Sequence()
     end
     derived || throw(ArgumentError(
-        "`$name` takes $(repr(value)) in an update, as a name, as an argument of a call or as a field of a named tuple, and " *
+        "$(_said_taker(s, name, line)) takes $(repr(value)) in an update, as a name, as an argument of a call or as a field " *
+        "of a named tuple, and " *
         "$(repr(value)) is fixed when the method is built: that is not taken yet. A name holds such a value where an " *
         "equation of the state gives it, or as a parameter with the default `nothing` that the call leaves out. " *
         "Leave the argument or the field out, or ask where the value is read what decided it"))
-    s.source.build.depth > 0 && _built_refusal(name, value, "takes $(repr(value))")
+    s.source.build.depth > 0 && _built_refusal(s, name, value, "takes $(repr(value))", line)
     s.records[name] = new
     Sequence()
 end
@@ -843,7 +852,7 @@ function _kernel_target(s, name::Symbol)
     haskey(s.arguments, name) || throw(ArgumentError(
         "`$name` of the state is `nothing`, fixed when the method is built, and an update gives it a value; " *
         "give the value of the update another name"))
-    facts.depth > frame.floor && _built_refusal(name, nothing, "takes a value of the run")
+    facts.depth > frame.floor && _built_refusal(s, name, nothing, "takes a value of the run")
     home = pop!(frame.homes, name, _not_built)
     if home isa Symbol
         s.arguments[name] = home

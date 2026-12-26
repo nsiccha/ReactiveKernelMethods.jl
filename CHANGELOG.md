@@ -796,7 +796,9 @@ What each of the last eleven of the same list meets is counted in its section.
   named tuple and an earlier one a single value, or a named tuple with other
   fields, under a condition of the run, the words were about a name `result`
   that the text does not have, and advised a line that assigns it. They show
-  the `return`, and say what to write there.
+  the `return`, and say what to write there. So do they where the two differ
+  inside a named tuple, and where one of them gives a value that is `nothing`
+  when the method is built, by itself or in a field.
 - **No name of emitted code changes.** The Julia driver, the JAX module and
   the text of a program take their names as before, and none asks these
   words.

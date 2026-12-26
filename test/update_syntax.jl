@@ -7390,7 +7390,7 @@ end
 end
 # Lines that the build makes of a part of a statement: with a field that `constants` names, of an arm that is only a
 # name, of the names of a named tuple, and of a `return`. `family` is fixed by `constants`.
-@traceable two_of(x) = (; t=less_of(x), k=x)
+@traceable less_and_same(x) = (; t=less_of(x), k=x)
 @kernel says_the_statement(x, k0, values, family, part, out) = begin
     fixed_field!() = begin
         t = (; mu=2 * x)
@@ -7411,7 +7411,7 @@ end
     end
     fields!() = begin
         t = (; mu=2 * x)
-        (; t, k) = two_of(x)
+        (; t, k) = less_and_same(x)
         out = t.mu + k
     end
     # Two returns, of which the second gives a named tuple where the first one gives one value, or other fields.
@@ -7447,8 +7447,61 @@ end
         p = late_made(x)
         out = p.mu
     end
+    # One of two returns gives a value that is `nothing` when the method is built, by itself or in a field.
+    absent(u) = begin
+        if u > 0
+            return part
+        end
+        return less_of(u)
+    end
+    absent!() = begin
+        out = absent(x)
+    end
+    shifted(u) = begin
+        if u > 0
+            return (; mu=2 * u, shift=part)
+        end
+        return (; mu=2 * u, shift=u)
+    end
+    shifted!() = begin
+        p = shifted(x)
+        out = p.mu
+    end
+    # Two returns with the same fields, of which one holds a named tuple and the other one value.
+    ends_apart(u) = begin
+        if u > 0
+            return (; ends=(; low=2 * u), n=u)
+        end
+        return (; ends=2 * u, n=u)
+    end
+    ends_apart!() = begin
+        p = ends_apart(x)
+        out = p.n
+    end
+    # What these two refusals advise.
+    shifted_made(u) = begin
+        if u > 0
+            return (; mu=2 * u, shift=0.0)
+        end
+        return (; mu=2 * u, shift=u)
+    end
+    shifted_made!() = begin
+        p = shifted_made(x)
+        out = p.mu + p.shift
+    end
+    ends_made(u) = begin
+        if u > 0
+            return (; ends=(; low=2 * u), n=u)
+        end
+        return (; ends=(; low=-u), n=u)
+    end
+    ends_made!() = begin
+        p = ends_made(x)
+        out = p.ends.low
+    end
 end
-# A method without `!` that writes entries of a value of its own at a vector of indices.
+# Methods without `!` that write entries of a value of their own at a vector of indices. The second takes them from a named
+# tuple that a function gives, inside one that is the second value of its name.
 @kernel replaces_entries(x, rows, w, out) = begin
     replaced(u) = begin
         mine = copy(u)
@@ -7457,6 +7510,16 @@ end
     end
     go!() = begin
         out = replaced(x)
+    end
+    replaced_inside(u) = begin
+        kept = copy(u)
+        mine = (; low=u)
+        mine = (; part=moments_of(u), n=1.0)
+        kept[rows] = mine.part.mu
+        return kept
+    end
+    go_inside!() = begin
+        out = replaced_inside(x)
     end
 end
 # An input is held field by field too, where an update of the state writes one of its fields, as `nudge!` does.
@@ -10775,14 +10838,25 @@ end))
             (:name_if_absent!, "the arm `made` of `t = isnothing(part) ? made : less_of(x)` in `name_if_absent!` gives one " *
                 "value to `t`, which holds a named tuple with the fields (:mu,). $unknown_there Where `made` is a named tuple " *
                 "with these fields, write `t = (; mu=made.mu)`"),
-            (:fields!, one_value("`(; t, k) = two_of(x)` in `fields!`", "t", "(:mu,)", "t_made", "(; mu=t_made.mu)")),
+            (:fields!, one_value("`(; t, k) = less_and_same(x)` in `fields!`", "t", "(:mu,)", "t_made", "(; mu=t_made.mu)")),
             (:late!, "`return (; mu = 2u)` in `late` gives a named tuple with the fields (:mu,) under a condition or in a " *
                 "loop that the run decides, in a place that holds one value. Which of the two stands there is decided when " *
                 "the method is built. Give the one value a name of its own, as `made`, and where it is a named tuple with " *
                 "these fields, write `(; mu=made.mu)` in its place"),
             (:apart!, "`return (; mu = 2u, n = u)` in `apart` gives a value with the fields (:mu, :n) under a condition or in " *
                 "a loop that the run decides, in a place that holds one with the fields (:mu,). Which fields the value there " *
-                "has is decided when the method is built. Give that place values with the same fields alone"))
+                "has is decided when the method is built. Give that place values with the same fields alone"),
+            (:absent!, "a value of `return part` in `absent` takes nothing in an update, as a name, as an argument of a call " *
+                "or as a field of a named tuple, and nothing is fixed when the method is built: that is not taken yet. A name " *
+                "holds such a value where an equation of the state gives it, or as a parameter with the default `nothing` " *
+                "that the call leaves out. Leave the argument or the field out, or ask where the value is read what decided it"),
+            (:shifted!, "a value of `return (; mu = 2u, shift = u)` in `shifted` takes a record with other fields under a " *
+                "condition or in a loop that the run decides, in a place that holds a value fixed when the method is built, as " *
+                "`nothing`, or a named tuple with one. Which of the two stands there is decided when the method is built. Give " *
+                "that place values of the run alone"),
+            (:ends_apart!, "`return (; ends = 2u, n = u)` in `ends_apart` gives one value in `ends` under a condition or in a " *
+                "loop that the run decides, in a place that holds a named tuple with the fields (:low,) there. Which of the " *
+                "two stands there is decided when the method is built. Give that place values with the same fields alone"))
         said = try
             says(update)
             "a method was built"
@@ -10798,6 +10872,8 @@ end))
             ("by the name that it has", puts_one(:by_its_name!), (-2.0,)),
             ("returned", puts_one(:two_returns_made!), (2.0,)), ("returned, the other", puts_one(:two_returns_made!; x=-1.0), (2.0,)),
             ("returned first", says(:late_made!), (-2.0,)), ("returned second", says(:late_made!; x=-1.0), (-2.0,)),
+            ("a field of the run in each", says(:shifted_made!), (2.0,)), ("the other", says(:shifted_made!; x=-1.0), (-3.0,)),
+            ("fields inside in each", says(:ends_made!), (2.0,)), ("fields inside, the other", says(:ends_made!; x=-1.0), (1.0,)),
             ("a field of a state", puts_in_state(:by_field!), (-2.0,)),
             ("with a dot", puts_one(:made_with_dot!), (-1.0,)), ("first value", puts_one(:result_first!), (-1.0,)),
             ("input", puts_in_input(:made_first!), (2.0, (; mu=2.0, n=1.0))),
@@ -12176,9 +12252,11 @@ end))
         @test_throws "point is written with 1 index, which is not its number of axes" run!(owned(S.placed, :place!,
             (; point=[1.0 2.0; 3.0 4.0], entries=[4, 2], values=[10.0, 20.0], shift=[1.0, 0.5]), (:point,)))
         # The same of a value that a method without `!` has to itself, by the name that its text has.
-        entries_of(x, w) = owned(S.replaces_entries, :go!, (; x, rows=[1, 3], w, out=[0.0, 0.0, 0.0]), (:out,))
+        entries_of(x, w, update=:go!) = owned(S.replaces_entries, update, (; x, rows=[1, 3], w, out=[0.0, 0.0, 0.0]), (:out,))
         @test_throws "mine at 2 indices takes an array of size (2,); w has size (1,)" entries_of([1.0, 2.0, 3.0], [5.0])
         @test only(values(run!(entries_of([1.0, 2.0, 3.0], [5.0, 6.0])))) == [5.0, 2.0, 6.0]
+        @test_throws "kept at 2 indices takes an array of size (2,); mine_part_mu has size (3,)" entries_of(
+            [1.0, 2.0, 3.0], [5.0, 6.0], :go_inside!)
     end
 
     python = get(ENV, "RK_JAX_PYTHON", "")
@@ -13601,6 +13679,22 @@ end
     R._say_fields!(ctx, (; low=slot(:value_low), pair=(slot(:value_pair_1),)), facts.said[slot(:value)])
     @test R._said_name(ctx, slot(:value_low)) == "the field `low` of the value of `a - k * b` in `gap`"
     @test R._said_name(ctx, slot(:value_pair_1)) == "entry 1 of the field `pair` of the value of `a - k * b` in `gap`"
+    # A field has its words from these, and one of a name that the text has in `gap` needs none: it stands behind the start
+    # of the call. The way out of a stop about it is then a name that the author gives, since no line starts `kept_far`.
+    @test R._field_words(ctx, anew) === :mine && R._field_words(ctx, slot(:value)) == facts.said[slot(:value)]
+    R._say_fields!(ctx, (; far=slot(:kept_far)), R._field_words(ctx, slot(:kept)))
+    @test R._said_name(ctx, slot(:kept_far)) == "`kept_far`"
+    @test endswith(R._ways_out(ctx, slot(:kept_far)), "as `name = zero(x)` does")
+    # One result of a call whose value has no name is a field of that value.
+    @test R._said_name(ctx, slot(:record_low)) == "the field `low` of the value of `parted(x)` in `gap`"
+    @test R._said_name(ctx, slot(:kept_low)) == "`kept_low`"
+    # What takes a value: a name of the text, or a value of the author's line where the syntax pass gave the name.
+    # An update has the words of its call; among the equations of a state every name is the text's.
+    equations = (; source=(; build=(; default=nothing)), active=Any[])
+    in_gap = (; source=(; build=(; default=(; name=:gap, made=names) => 0)), active=Any[])
+    @test R._said_taker(equations, :result) == "`result`" && R._said_taker(in_gap, :scale) == "`scale`"
+    @test R._said_taker(in_gap, :result, "`return a`") == "a value of `return a` in `gap`"
+    @test R._said_taker(in_gap, :result) == "a value that `gap` computes"
     # What the author wrote stands in front of a statement and is none: an argument that the first statement alone reads
     # is found behind it, so the caller's value is not copied for the call.
     low = R._lower_method(@__MODULE__, :noisy, [:x, :r], :(begin; return x + rand(r); end); methods=Set{Symbol}())

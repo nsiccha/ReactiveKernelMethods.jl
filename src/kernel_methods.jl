@@ -3570,7 +3570,9 @@ function _kr_chosen(plainly, x, env, derived, tried=(), of=nothing)
             "an update gives no field `nothing`, and no name: that is not taken yet. A part that is not there is an input " *
             "that is `nothing`, a name that an equation of the state gives `nothing`, or a parameter with the default " *
             "`nothing` that the call leaves out")))
-        return _kr_call(:_kernel_bind!,env,QuoteNode(lhs),nothing,derived)
+        # The words for a line of the syntax pass, as that of `return nothing`.
+        words = derived ? () : _kr_line_words(lhs,rhs,_kr_said(x,of))
+        return _kr_call(:_kernel_bind!,env,QuoteNode(lhs),nothing,derived,(length(words) == 3 ? words[3:3] : ())...)
     end
     found = length(tried) < 3 ? _kr_find_choice(rhs,env,tried) : nothing
     isnothing(found) && return plainly(x,of)

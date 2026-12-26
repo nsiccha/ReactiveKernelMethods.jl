@@ -509,7 +509,7 @@ Base.@nospecializeinfer function _kernel_bank_load!(s, target::Symbol, name::Sym
     if _holds_record(bank.like) && !_entry_fits(bank.slots, dest)
         dest === :self && throw(ArgumentError("cannot assign an entry of $name to the state"))
         if !_first_value(s, target, dest)
-            entry = _clone_record!(s, Symbol("#", target, "_", length(s.source.index) + 1), bank.like)
+            entry = _clone_record!(s, _said_anew!(s, _anew_name(s, target), target), bank.like)
             return Sequence(_kernel_bank_read(s, target, name, bank, entry, level, origin),
                 _kernel_store!(s, (_Name(target),), (entry,), "", String(target), "$name[...]"))
         end
