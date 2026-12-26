@@ -187,7 +187,7 @@ function _writes_arguments(args)
     f = args[given + 1]
     _is_writing_name(f) || (Meta.isexpr(f, :->) && _has_write(last(f.args)))
 end
-_has_write(x) = x isa Expr && ((x.head in (:call, :.) && _is_writing_name(first(x.args))) ||
+_has_write(x) = x isa Expr && x.head !== :kr_gives && ((x.head in (:call, :.) && _is_writing_name(first(x.args))) ||
     ((x.head in (:(=), :.=) || haskey(_kr_updates, x.head)) &&
         (startswith(String(x.head), ".") || any(a -> Meta.isexpr(a, (:ref, :.)), _targets(first(x.args))))) || any(_has_write, x.args))
 # What `a = ...` and `(a, b[1]) = ...` write to.

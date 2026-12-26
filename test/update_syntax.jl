@@ -224,6 +224,8 @@ end
 @traceable width!(ends) = ends[2] - ends[1]
 @traceable lent(v) = v
 @traceable applied(f, v) = f(v)
+@traceable applied_in(r, v) = r.f(v)
+const CHOICES = (applied, applied)
 @kernel into_its_own(x, y, t, A, rng, w, order) = begin
     doubled_x() = begin
         return 2 .* x
@@ -442,6 +444,26 @@ end
     by_dots!() = begin
         y = sort!(max((x, y)...))
     end
+    # A function can stand inside another value, and what is called can be read from one.
+    by_a_held_function!() = begin
+        t = applied_in((; f=v -> sum(sort!(lent(v)))), x)
+    end
+    by_a_chosen_call!() = begin
+        t = CHOICES[1](v -> sum(sort!(lent(v))), x)
+    end
+    # The first of two calls is given `x`, and the second a new array.
+    by_two_calls!() = begin
+        t = ((b, a) -> b(a) + b(2 .* a))(v -> sum(sort!(lent(v))), x)
+    end
+    by_a_dotted_call!() = begin
+        t = sum((v -> sum(sort!(lent(v)))).((x, y)))
+    end
+    by_what_is_called!() = begin
+        y = (v -> copy)(sort!(lent(x)))(y)
+    end
+    by_a_constant!() = begin
+        y = sort!(Returns(x)(1))
+    end
     # `bindings` has a function of this name of Julia's.
     by_a_bound_name!() = begin
         y = sort!(diff(x))
@@ -478,6 +500,15 @@ end
     end
     joined!() = begin
         y = sort!(+((x, 2 .* x)...))
+    end
+    held_function!() = begin
+        t = applied_in((; f=v -> sum(sort!(lent(v)))), 2 .* x)
+    end
+    called_twice!() = begin
+        t = ((b, a) -> b(copy(a)) + b(2 .* a))(v -> sum(sort!(lent(v))), x)
+    end
+    composed!() = begin
+        t = sum((v -> sum(sort!(lent(v)))) ∘ copy, (x, 2 .* x))
     end
 end
 # `parts[place.at]` is a field of `parts` where the build knows the name `place.at`, one entry where it is a whole number,
@@ -5937,6 +5968,10 @@ end
             (:by_its_count!, "counted(x)", "`x`", "`x` itself"), (:by_a_count!, "picked(x, length(x))", "`x`", "`x` itself"),
             (:by_a_sum!, "sum((x,))", "`x`", "`x` itself"), (:by_fill!, "fill(x, 2)[1]", "`x`", "`x` itself"),
             (:by_a_function!, "(v -> v)(x)", "`x`", "`x` itself"),
+            (:by_a_held_function!, "lent(v)", "`x`", "`x` itself"), (:by_a_chosen_call!, "lent(v)", "`x`", "`x` itself"),
+            (:by_two_calls!, "lent(v)", "`x`", "`x` itself"), (:by_what_is_called!, "lent(x)", "`x`", "`x` itself"),
+            (:by_a_constant!, "Returns(x)(1)", "`x`", "`x` itself"),
+            (:by_a_dotted_call!, "lent(v)", "`x` or `y`", "one of them itself"),
             ((n, p, "`x` or `y`", "one of them itself") for (n, p) in ((:by_a_list!, "collect((x, y))[1]"),
                 (:by_a_fold!, "lent(b)"), (:by_its_start!, "reduce((a, b) -> b, (x, y); init=nothing)"),
                 (:by_two_functions!, "mapreduce(v -> v, (a, b) -> b, (x, y); init=nothing)"), (:by_dots!, "max((x, y)...)"),
@@ -5958,7 +5993,8 @@ end
     @test_throws "where `diff(x)` can be `x` itself" compile_state_transition(handed(:by_a_bound_name!)...; outputs=(:y,),
         bindings=(; diff=v -> v), hints=(; diff=x), fixed...)
     @testset "built where the value is new: $name" for (name, want, value) in ((:after_a_loop!, :y, 4 .* sort(x) .+ 1),
-            (:of_no_type!, :t, sum(x) + 3), (:folded!, :t, 3 * maximum(x)), (:joined!, :y, 3 .* sort(x)))
+            (:of_no_type!, :t, sum(x) + 3), (:folded!, :t, 3 * maximum(x)), (:joined!, :y, 3 .* sort(x)),
+            (:held_function!, :t, 2 * sum(x)), (:called_twice!, :t, 3 * sum(x)), (:composed!, :t, 3 * sum(x)))
         s = compile_state_transition(handed(name)...; outputs=(want, :x), fixed...)
         @test isapprox_values(values(run!(s)), (value, x))
         @test isapprox_values(values(transition!(prepare_julia(s))), (value, x))
