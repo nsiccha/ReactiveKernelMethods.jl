@@ -402,7 +402,8 @@ end
 
 # ---- The condition as written -------------------------------------------------
 
-const _STATIC_COMPARISONS = (:(==), :(!=), :≠, :<, :(<=), :≤, :>, :(>=), :≥)
+# The comparisons decided here are those a build condition is written with
+# (`_SIZE_COMPARISONS`, kernel_syntax.jl): one list, so that the two cannot differ.
 _is_not_built(code) = code isa GlobalRef && code.name === :_not_built
 
 # What a name or a path stands for when the method is built.
@@ -437,7 +438,7 @@ function _kr_static(x, env)
             return _kr_call(:_static_size, env, _kr_known(args[1], env), args[2])
         elseif f === :length && length(args) == 1 && _is_dotted_name(args[1])
             return _kr_call(:_static_size, env, _kr_known(args[1], env), 0)
-        elseif f in _STATIC_COMPARISONS && length(args) == 2
+        elseif f in _SIZE_COMPARISONS && length(args) == 2
             a, b = _kr_static(args[1], env), _kr_static(args[2], env)
             (_is_not_built(a) || _is_not_built(b)) && return unknown
             return _kr_call(:_static_compare, env, GlobalRef(Base, f), a, b)
