@@ -9486,6 +9486,13 @@ struct HoldsMatrix
 end
 Base.copy(h::HoldsMatrix) = HoldsMatrix(h.factors)
 diagonal_of(h::HoldsMatrix) = sum(diag(h.factors))
+# A factorization of another package, with such a `copy` too.
+struct OutsideFactor <: LinearAlgebra.Factorization{Float64}
+    factors::Matrix{Float64}
+end
+Base.copy(F::OutsideFactor) = OutsideFactor(F.factors)
+diagonal_of(F::LinearAlgebra.Factorization) = sum(diag(F.factors))
+pivots_of(F) = 1.0 * sum(F.piv)
 diagonal_of(factors::Vector) = sum(diag(first(factors).factors))
 diagonal_of(factors::Dict) = sum(diag(factors[:a].factors))
 first_diagonal(matrices) = sum(diag(first(matrices)))
@@ -9622,6 +9629,28 @@ end
     end
     deepcopied_struct!() = begin
         mine = deepcopy(held)
+        triple!(mine)
+        out = 100 * sum(diag(mine.factors)) + diagonal_of(held)
+    end
+    # Julia's `copy` of a pivoted Cholesky factor keeps the array `piv` and copies `factors`.
+    copied_pivots!() = begin
+        mine = copy(held)
+        mine.piv .= 2 .* mine.piv
+        out = pivots_of(held)
+    end
+    pivots_beside_copy!() = begin
+        mine = deepcopy(held)
+        other = copy(mine)
+        mine.piv .= 2 .* mine.piv
+        out = pivots_of(other)
+    end
+    deepcopied_pivots!() = begin
+        mine = deepcopy(held)
+        mine.piv .= 2 .* mine.piv
+        out = 100.0 * sum(mine.piv) + pivots_of(held)
+    end
+    copied_pivoted!() = begin
+        mine = copy(held)
         triple!(mine)
         out = 100 * sum(diag(mine.factors)) + diagonal_of(held)
     end
@@ -16989,6 +17018,23 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
             @test_throws "take a copy in a line, `q = deepcopy(F)`, and then write `q.factors`" names_factor(update; held)
         end
         @test only(values(run!(names_factor(:deepcopied_struct!; held, mine_factors=zeros(2, 2))))) ≈ 1204
+    end
+    @testset "the words name no copy for a factorization of another package: $update" for
+            update in (:into_named_struct!, :into_copied_struct!)
+        held = S.OutsideFactor([1.0 0.0; 0.0 3.0])
+        @test_throws second_name names_factor(update; held)
+        @test_throws (said -> !occursin("copy(", said)) names_factor(update; held)
+    end
+    @testset "`copy` of a pivoted Cholesky factor keeps `piv`" begin
+        held = cholesky(Symmetric(upper), RowMaximum())
+        for update in (:copied_pivots!, :pivots_beside_copy!)
+            @test_throws second_name names_factor(update; held, mine_piv=[1, 2])
+            @test_throws "take a copy in a line, `q = deepcopy(F)`, and then write `q.piv`" names_factor(update; held,
+                mine_piv=[1, 2])
+        end
+        @test only(values(run!(names_factor(:deepcopied_pivots!; held, mine_piv=[1, 2])))) ≈ 603
+        diagonal = sum(diag(held.factors))
+        @test only(values(run!(names_factor(:copied_pivoted!; held, mine_factors=zeros(2, 2))))) ≈ 301 * diagonal
     end
     @test_throws "and give an update that value itself, as in `rescale!(F)` and not in `rescale!((; a=F))`. For a value of " *
         "its own, take a copy in a line, `q = copy(F)`, and then write `q.factors` or call `rescale!(q)`" names_factor(:in_call!)

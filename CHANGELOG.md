@@ -3494,21 +3494,24 @@ caller's factor holds.
     `q`.
   - `copy` is a way out for a factorization and for an array of numbers. For any
     other value take `q = deepcopy(F)`: the `copy` of a list, a `Dict` or a
-    `struct` of your own can hold what the value held. Julia has no `copy` for
-    an SVD, so `deepcopy` is the way there too. The words of the refusal name
-    the one that fits.
+    `struct` of your own can hold what the value held. Take it too for an SVD,
+    of which Julia has no `copy`, and for a write to `q.piv` of a pivoted
+    Cholesky factor, which Julia's `copy` shares with `F`. The words of the
+    refusal name the one that fits. They name none for a factorization that is
+    no type of `LinearAlgebra`: the `copy` of a sparse LU factor keeps its
+    arrays, and `deepcopy` does not copy what it holds in C. Write its field
+    under the name that has the value.
   - Built as before: `rescale!(F)`, an argument left out whose default is `F`,
     `both!(F, G)`, a write to `n.F.factors` of an input `n`, and beside a write
     what holds no factor, as `2 .* F.factors` and `logdet(F)`.
   - The same for any other value with fields that is no named tuple, as an SVD
     that a function returns, or `V = Symmetric(v)` with `V.data .= ...`. There
     `v` is the other name, and a read of `v` had the old matrix in 0.1.96.
-  - Not refused, by the source: three forms that lose a write as in 0.1.96. The
+  - Not refused, by the source: two forms that lose a write as in 0.1.96. The
     matrix alone, written under a name of its own, as `M = F.factors` and
-    `M .= 2 .* M`. Two updates of which one has `q = F` and the other writes
+    `M .= 2 .* M`. And two updates of which one has `q = F` and the other writes
     `q.factors`: `F` keeps the old matrix, since a second name holds a copy, as
-    for arrays. And a write to `q.piv` after `q = copy(F)` of a pivoted Cholesky
-    factor: Julia's `copy` shares that one array, so take `deepcopy(F)` there.
+    for arrays.
   - No text has the form. Julia's parser finds no line outside the tests that
     writes a field of a factor.
 - **Breaking: a method without `!` that writes a field of a factor is refused,**

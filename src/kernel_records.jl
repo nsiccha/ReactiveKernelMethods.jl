@@ -2483,7 +2483,8 @@ function _join_parts!(ctx, bodies, outputs::Dict{Symbol,Any})
         used = Pair{Symbol,Symbol}[field => slot for ((x, field), slot) in ctx.projections if x === n]
         for (field, slot) in sort!(used)
             writes = slot in written || slot in partly
-            alone = !writes || !known || T <: NamedTuple || _has_one_name(ctx, bodies, outputs, n, T, slot, whole, written)
+            alone = !writes || !known || T <: NamedTuple ||
+                _has_one_name(ctx, bodies, outputs, n, T, field => slot, whole, written)
             if known && hasfield(T, field)
                 alone || throw(ArgumentError(_second_name_said(ctx, n, T, field)))
                 push!(fields, slot)
@@ -2491,9 +2492,10 @@ function _join_parts!(ctx, bodies, outputs::Dict{Symbol,Any})
                 isnothing(other) || throw(ArgumentError(_shared_fields_said(ctx, n, T, field, first(used[other]))))
             elseif writes
                 # What is written to a property that Julia computes, or into a part of one, does not reach the fields.
+                copied = _copy_advised(T, field)
                 throw(ArgumentError(!known ? _unknown_written_said(ctx, n, field) : _no_field_said(ctx, n, T, field) *
-                    (alone ? "" : ". Another name can have this value too, so do it with a copy, as in " *
-                        "`q = $(_copy_advised(T))(F)`")))
+                    (alone ? "" : ". Another name can have this value too" *
+                        (isnothing(copied) ? "" : ", so do it with a copy, as in `q = $copied(F)`"))))
             end
         end
     end
@@ -2556,55 +2558,67 @@ function _names_used(ctx, bodies, written, outputs)
     end
     union!(seen, filter(!own, written))
 end
-# Whether `x`, a `T` that is no named tuple and of which the method writes the field in the quantity `slot`, has one name in the
-# method. In Julia `q = F` and the `a` of `(; a=F)` are the factor `F`, and in the build each is a copy: what is written to
-# one does not reach the other. So one of the `lines` that computes from `x`, by whatever function, a value that can hold a
-# `T` refuses the write, and so does a name for the array of the field or for a view of it, as `m = F.factors`. The order of
-# the lines is not asked. `whole` says of what a quantity is a field, and `written` which ones the method writes. A method
-# that writes no field of such a value does not come here.
-Base.@nospecializeinfer function _has_one_name(ctx, bodies, outputs, x::Symbol, @nospecialize(T), slot::Symbol, whole, written)
+# Whether `x`, a `T` that is no named tuple and of which the method writes a field, has one name in the method. `place` is the
+# name of that field and its quantity. In Julia `q = F` and the `a` of `(; a=F)` are the factor `F`, and in the build each is
+# a copy: what is written to one does not reach the other. So one of the `lines` that computes from `x`, by whatever
+# function, a value that can hold a `T` refuses the write, and so does a name for the array of the field or for a view of
+# it, as `m = F.factors`. The order of the lines is not asked. `whole` says of what a quantity is a field, and `written`
+# which ones the method writes. A method that writes no field of such a value does not come here.
+Base.@nospecializeinfer function _has_one_name(ctx, bodies, outputs, x::Symbol, @nospecialize(T), place::Pair, whole, written)
+    (field, slot) = place
     lines, names = _lines_built(ctx, bodies), _names_used(ctx, bodies, written, outputs)
     # The value with the named tuples around it, and what is read of it: these stand for one place.
     around = Symbol[x]
     while haskey(whole, last(around))
         push!(around, whole[last(around)])
     end
-    parts = Symbol[part for ((of, field), part) in ctx.projections if of === x && (part === slot || !hasfield(T, field))]
+    parts = Symbol[part for ((of, f), part) in ctx.projections if of === x && (part === slot || !hasfield(T, f))]
     # A field of what stands around `x` is that place too, for a line that reads it from there. A line that gives one field
     # another one's value, as `n = (; n..., b=n.a)`, makes a second name.
     inside(y, n) = haskey(whole, y) && (whole[y] === n || inside(whole[y], n))
-    place(y, n) = y in around || y in parts || inside(y, n)
+    same(y, n) = y in around || y in parts || inside(y, n)
     hands_on(n) = any(lines) do line
         n in line.inputs && any(line.outputs) do y
-            y in names && !place(y, n) && !_makes_new(ctx, line, y) &&
+            y in names && !same(y, n) && !_makes_new(ctx, line, y, field) &&
                 (_can_have(_made_type(ctx, y), T) || n in _arrays_from(ctx, line, y))
         end
     end
-    !any(hands_on, around) && !any(hands_on, parts) && all(n -> _has_itself(ctx, lines, n, whole, written), around)
+    !any(hands_on, around) && !any(hands_on, parts) && all(n -> _has_itself(ctx, lines, n, field, whole, written), around)
 end
 _lines_reading(lines, n::Symbol) = count(line -> n in line.inputs && line.infer !== _layout_back, lines)
-# Whether each line that gives `x` makes a new value, or is given no array that the value could hold. An input that no line
-# gives has its own. A name that the build made on the way, as for `cholesky(A)` in `(; F=cholesky(A))`, hands on what it
-# holds where one line alone reads it.
-function _has_itself(ctx, lines, x::Symbol, whole, written)
+# Whether each line that gives `x` makes a new value, as far as a write to `field` asks, or is given no array that the value
+# could hold. An input that no line gives has its own. A name that the build made on the way, as for `cholesky(A)` in
+# `(; F=cholesky(A))`, hands on what it holds where one line alone reads it.
+function _has_itself(ctx, lines, x::Symbol, field::Symbol, whole, written)
     given = [line for line in lines if x in line.outputs && line.infer !== _layout_back && line.inputs != (get(whole, x, nothing),)]
     isempty(given) && return haskey(whole, x) || x ∉ written
     all(given) do line
-        from = _makes_new(ctx, line, x) ? Symbol[] : Symbol[n for n in line.inputs if !_holds_no_array(_made_type(ctx, n))]
+        _makes_new(ctx, line, x, field) && return true
+        from = Symbol[n for n in line.inputs if !_holds_no_array(_made_type(ctx, n))]
         isempty(from) || line.infer === only && startswith(String(only(from)), '#') && _lines_reading(lines, only(from)) == 1 &&
-            _has_itself(ctx, lines, only(from), whole, written)
+            _has_itself(ctx, lines, only(from), field, whole, written)
     end
 end
-# Whether the `copy` of a `T` shares nothing with it. That of a list, a table or a `struct` of the author's can hold what the
-# value held, as that of `[F, G]` holds `F`. That of a named tuple is the build's own and copies each field.
-Base.@nospecializeinfer _copied_apart(@nospecialize(T)) =
-    isconcretetype(T) && (T <: LinearAlgebra.Factorization || T <: AbstractArray && isbitstype(eltype(T)) ||
-        T <: NamedTuple && all(t -> isbitstype(t) || _copied_apart(t), fieldtypes(T)))
-# What gives an author a `T` that shares nothing: Julia has no `copy` for some, as an SVD.
-Base.@nospecializeinfer _copy_advised(@nospecialize(T)) = _copied_apart(T) && hasmethod(copy, Tuple{T}) ? "copy" : "deepcopy"
-# Whether `line` gives `y` a value that shares nothing with another one: a factor that Julia computes, or a copy.
-function _makes_new(ctx, line::_LayoutRule, y::Symbol)
-    infer, apart = line.infer, _copied_apart(_made_type(ctx, y))
+# Whether a write to `field` of the `copy` of a `T` leaves the value as it is. The `copy` of a list, a table or a `struct` of
+# the author's can hold what the value held, as that of `[F, G]` holds `F`. That of a named tuple is the build's own and
+# copies each field. That of a factorization copies its arrays, but for `piv` of a pivoted Cholesky factor, from which `p` and
+# `P` come, and those of a sparse LU factor, which is no type of `LinearAlgebra` and can be the `parent` of one.
+Base.@nospecializeinfer function _copied_apart(@nospecialize(T), field::Symbol)
+    isconcretetype(T) || return false
+    T <: NamedTuple && return all(t -> isbitstype(t) || _copied_apart(t, field), fieldtypes(T))
+    T <: LinearAlgebra.CholeskyPivoted && return field ∉ (:piv, :p, :P)
+    T <: LinearAlgebra.Factorization && return parentmodule(T) === LinearAlgebra && !hasfield(T, :parent)
+    T <: AbstractArray && isbitstype(eltype(T))
+end
+# What gives an author a `T` whose `field` is its own: Julia has no `copy` for some, as an SVD. It is `nothing` for a
+# factorization of another package: that of a sparse matrix has memory of C, which `deepcopy` does not copy either.
+Base.@nospecializeinfer function _copy_advised(@nospecialize(T), field::Symbol)
+    T <: LinearAlgebra.Factorization && parentmodule(T) !== LinearAlgebra && return nothing
+    _copied_apart(T, field) && hasmethod(copy, Tuple{T}) ? "copy" : "deepcopy"
+end
+# Whether `line` gives `y` a value of which a write to `field` reaches no other one: a factor that Julia computes, or a copy.
+function _makes_new(ctx, line::_LayoutRule, y::Symbol, field::Symbol)
+    infer, apart = line.infer, _copied_apart(_made_type(ctx, y), field)
     (infer === _layout_back || infer === _copied_deep) && return true
     infer === _copied && return apart
     made = apart ? (LinearAlgebra.cholesky, deepcopy, copy) : (LinearAlgebra.cholesky, deepcopy)
@@ -2636,12 +2650,14 @@ function _with_calls(@nospecialize(x), author::Module)
     keywords = Pair{Symbol,Any}[first(a.args) => last(a.args) for a in args[2:end] if Meta.isexpr(a, :kw)]
     _HeldCall(_function_named(first(x.args), author), nothing, filter(a -> !Meta.isexpr(a, :kw), args[2:end]), keywords)
 end
-Base.@nospecializeinfer _second_name_said(ctx, x::Symbol, @nospecialize(T), field::Symbol) =
+Base.@nospecializeinfer function _second_name_said(ctx, x::Symbol, @nospecialize(T), field::Symbol)
+    copied = _copy_advised(T, field)
     "the method writes `.$field` of $(_said_name(ctx, x)), a $T, and another name can have the same value: what is written " *
         "would not reach it, as it does in Julia. Write the field under the name that has the value itself, as in " *
-        "`F.$field .= ...`, and give an update that value itself, as in `rescale!(F)` and not in `rescale!((; a=F))`. For a " *
-        "value of its own, take a copy in a line, `q = $(_copy_advised(T))(F)`, and then write " *
-        "`q.$field` or call `rescale!(q)`"
+        "`F.$field .= ...`, and give an update that value itself, as in `rescale!(F)` and not in `rescale!((; a=F))`" *
+        (isnothing(copied) ? "" : ". For a value of its own, take a copy in a line, `q = $copied(F)`, and then write " *
+            "`q.$field` or call `rescale!(q)`")
+end
 # Whether nothing but the example of an input that shares its name says what `x` is, a value whose fields are written:
 # `_no_parts` has asked the equations. Without such an example the end of the build refuses the value.
 _parts_by_spare(ctx, x::Symbol) = isnothing(_whole_type(ctx, x)) && !isnothing(ctx.layouts) && !isnothing(_layout_found(ctx, x; again=true))
