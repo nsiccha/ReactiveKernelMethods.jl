@@ -2881,10 +2881,11 @@ text had two results, by whether `hints` named the caller's quantity.
     was without a word.
   - What to change: give the new value a name of its own, as `mine`, or write
     `copy!(a, ...)`.
-  - No text has the form. Outside the tests Julia's parser finds no method, no
-    free update and no other text under `@kernel` that assigns the name of an
-    argument and also writes a field of it, draws from it or hands it to a call
-    that ends in `!`.
+  - No text has the form. Outside the tests Julia's parser finds five updates
+    that assign the name of an argument and also write a field of it, draw from
+    it or hand it to a call that ends in `!`, all in `src/mclmc.jl`. Each hands
+    it on and does neither of the other two. What it hands on is a number, a
+    step size or a length, and no update there writes a field of it.
 - **Breaking: `r = (; mu=0.0, n=r.n)` in a free update is refused too.** A free
   update has every name that it assigns to itself, so there the caller's
   value stays as it is in any case, and the section on someone else's
