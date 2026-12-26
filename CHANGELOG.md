@@ -4429,6 +4429,9 @@ tests, its examples and its pages had before it.
   `test/centering_floor.jl` loads BayesianRegressionModels for its frames and
   runs in the group `brm`; `test/centering.jl` holds the refusal without the
   package; `test/logexp/runtests.jl` has no HSGP cell any more.
+  `test/warmuphmc_hsgp_frame.jl` is new, in the group `brm` too: it emits a
+  warm-up that adapts HSGP cells as a JAX module, and holds the module's first
+  change of centring and the round after it to the interpreter's values.
 
 ## 0.1.96
 
