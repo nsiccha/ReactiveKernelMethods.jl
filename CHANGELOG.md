@@ -4301,7 +4301,7 @@ tests, its examples and its pages had before it.
   chain. `transition!(device, results, inputs)` runs it once for all chains, on
   a graphics card or on the CPU, with named tuples under the method's own names
   and the chains on the last axis of every array. It is a method of
-  ReactiveKernels' function of that name, which this package exports now.
+  ReactiveKernels' function of that name, which this package exports.
   - `shared` names the inputs that all chains read from one value. `keep` names
     values that stay on the device between calls: this package adds methods to
     `ReactiveKernels.ProceduresDevice.keep!` and `kept`, which set and read
