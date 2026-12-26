@@ -49,10 +49,11 @@ JAX compiles it again for data of another size.
 lanes exports with `:checkify` and maps `run`, `summary`, `admit` and
 `between` with `rkm_checks.lanes`. The operations that run rounds themselves
 (`run_quorum`, `advance_quorum`, `round_quorum`) map the chains inside their
-own loop, and JAX's `checkify` refuses a mapped loop that runs a different
-number of times in each chain. With `:checkify` they therefore compile only
-for a round whose loops run equally long in every chain; JAX names the loop
-otherwise.
+own loop, and the `checkify` of JAX 0.12.2 refuses a mapped loop that runs a
+different number of times in each chain. With `:checkify` they therefore
+compile there only for a round whose loops run equally long in every chain; JAX
+names the loop otherwise. The README names a fork of JAX that runs such a loop
+where the loop holds no check of its own.
 
 A loop that counts to one of the method's `common` quantities runs equally
 long in every chain: these operations give the chains of a batch the first

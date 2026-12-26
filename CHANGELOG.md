@@ -1803,8 +1803,10 @@ each with what to write. No default of a keyword changes.
   tuple that the holder gives, as in `stats = moments(; x, a=summary)`, as
   the held state left it ("A named tuple or a random stream that a method
   writes comes back as written"). The carried one is tested here. It is one
-  value where the state is held, as one that the holder gives, so an update
-  that is told it whole keeps the value of the call, as in 0.1.96.
+  value where the state is held, as one that the holder has as one value. An
+  update that is told it whole there keeps the value of the call, as in
+  0.1.96. Where the state is compiled alone, the method holds it by its
+  fields, and a change shows under both names.
 - A bank of a held state is part of the storage of its holder's transition.
   Before, a held state that reads an entry of its bank on a path that has not
   written it was refused ("local ... is read before assignment"), while the
@@ -2969,6 +2971,11 @@ reached it copies `m` again.
     example in `hints`, and a copy that the method holds as one value, as it
     can hold `copy(stats)` in `raise!(copy(stats))` for an input `stats`. A
     named tuple whose fields the method holds one by one was right.
+  - With a line `r = (; mu=5.0, n=4.0)` in such an update, `q.mu` after it is
+    the `mu` from before where the method holds `made` as one value, as in
+    Julia and in 0.1.96. Where it holds `made` by its fields, `q.mu` is 5.0, as
+    in 0.1.96. An update that has such a line and writes a field of `r` as well
+    has the values of 0.1.96.
   - What stays as it was: an argument that the update only reads has the
     value of the call. So with `q.mu = 5.0` and `out = r.mu` in this update,
     `out` is the `mu` from before the write, and Julia would give 5.0. Read

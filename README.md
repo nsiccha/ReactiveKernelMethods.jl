@@ -1147,8 +1147,11 @@ thresholds)`, one `jax.lax.while_loop` over `jax.vmap` rounds;
 round until the loop stops, so each round costs as much as the slowest lane's.
 With `runtime_checks = :checkify`, `run_quorum`, `advance_quorum` and
 `round_quorum` compile only for a round whose loops run equally long in every
-chain: JAX's `checkify` refuses a mapped loop that does not. The fit drivers
-schedule chains on their own lanes and have no such limit.
+chain: the `checkify` of JAX 0.12.2 refuses a mapped loop that does not. The
+fork of JAX that `test/requirements-jax.txt` pins runs such a loop from its
+commit `d9060efac` on, where neither the loop's condition nor its body holds a
+check of its own, as inside `rkm_checks.lanes`. The fit drivers schedule chains
+on their own lanes and have no such limit.
 
 A method can name source quantities that every chain of a batch holds with the
 same value: `QuorumMethod(...; common = (:steps,))`. `warmuphmc_method` names
