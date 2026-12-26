@@ -2879,6 +2879,31 @@ reached it copies `m` again.
 - The build keeps one quantity for a copy that nothing writes and for what it
   was made of. It now asks for the fields of a copied named tuple too.
 
+### A copy that a line has written goes into a named tuple with what was written
+
+- **Fixed: a wrong value.** By its source, 0.1.96 put the values from before
+  the write into the named tuple, without a word, where no line of the state
+  writes a field of `m`. In
+
+  ```julia
+  c = copy(m)
+  c.mu += 1
+  t = (; inner=c)
+  out = t.inner.mu
+  ```
+
+  `out` had the value of `m.mu`. With `m.mu = 1.0` that is 1.0, and Julia gives
+  2.0. The same in a loop, for an array of the copy, as in `c.w .+= 1`, for a
+  copy that goes in deeper, as in `(; a=(; inner=c))`, for a copy of the copy,
+  and for a named tuple in the argument of a call, as in `f((; inner=c))`.
+  **Make the results of such an update again.**
+- **Not affected:** a read of the copy itself, `out = c.mu`, a second name for
+  it, `t = c`, a field of it, `t = (; mu=c.mu)`, and a `c` that is written out,
+  `c = (; m.mu, m.n)`.
+- With Julia's parser, no kernel of this package outside its tests has the
+  form, and none of BayesianRegressionModels, ReactiveKernelsPPL,
+  PreWarmupHMC and WarmupHMC.
+
 ### An entry of a bank goes into a name as any other named tuple does
 
 `rows = Vector{typeof(part)}(undef, n)` holds a named tuple in each entry,
