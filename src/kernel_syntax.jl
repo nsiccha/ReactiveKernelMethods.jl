@@ -577,9 +577,10 @@ function _state_texts(caller, defs, layered=(), equations=(), defaults=())
     for x in equations
         Meta.isexpr(x, :(=), 2) || continue
         lhs, rhs = x.args
-        lhs isa Symbol && _can_make_state(caller, rhs) && push!(texts.held, lhs)
+        make!(n, v) = n isa Symbol && _can_make_state(caller, v) && push!(texts.held, n)
+        make!(lhs, rhs)
         if Meta.isexpr(lhs, :tuple) && Meta.isexpr(rhs, :tuple) && length(lhs.args) == length(rhs.args)
-            foreach((n, v) -> share!(n, v, true), lhs.args, rhs.args)
+            foreach((n, v) -> (make!(n, v); share!(n, v, true)), lhs.args, rhs.args)
         else
             share!(lhs, rhs, true)
         end
@@ -605,8 +606,14 @@ function _state_texts(caller, defs, layered=(), equations=(), defaults=())
     end
 end
 # Can `x` be the call of a state, as `averaging(rng)`? The module can get the name later, and the block around the text can
-# give it to a state, whatever the module has under it. No state has the name of one of Julia's functions.
-_can_make_state(caller, x) = Meta.isexpr(x, :call) && first(x.args) isa Symbol && isnothing(_julia_name(caller, first(x.args)))
+# give it to a state, whatever the module has under it. No state has the name of one of Julia's functions. The build can
+# choose between two such calls, or between one and `nothing` (`_kr_chosen`).
+function _can_make_state(caller, x)
+    x isa Expr || return false
+    x.head === :block && return !isempty(x.args) && _can_make_state(caller, last(x.args))
+    x.head in (:if, :elseif) && return any(a -> _can_make_state(caller, a), x.args[2:end])
+    x.head === :call && first(x.args) isa Symbol && isnothing(_julia_name(caller, first(x.args)))
+end
 
 # The parts of an expression that Julia hands on without a copy. The value of `c ? a : b` is that of `a` or of `b`, a
 # tuple and a named tuple hold what stands in them, and `vec(a)`, `a'` and `@view a[1:2]` are other views of `a`.
@@ -619,6 +626,15 @@ const _SHARING = (_VIEWS..., :identity)
 # `caller` is the module of the text, or the scope of a method, whose names hide the module's.
 const _SHARING_EACH = (:ifelse, :something, :coalesce)
 _is_sharing(caller, f, among=_SHARING) = _julia_name(caller, f) in among
+# The functions of Julia that this package reads itself where a text calls them: a copy that it leaves out or makes, what
+# hands on an argument, what a condition of the build asks, the range of a loop, `map` over a written tuple, `stack` of the
+# results of a kernel, and a draw. For the module of the text `_julia_name` says whether the name is Julia's there.
+# `bindings` and the block around the text can give the name another function too, and the pass sees neither. So every text
+# with such a call asks the build once (`_kr_reads_julia`).
+const _READ_BY_NAME = (:copy, :deepcopy, :copy!, :copyto!, _SHARING..., _SHARING_EACH..., :oftype, :convert,
+    :isnothing, :isa, :!, :length, :size, _SIZE_COMPARISONS...,
+    :(:), :axes, :eachindex, :eachcol, :eachrow, :enumerate, :map, :stack)
+_is_read_by_name(caller::Module, f::Symbol) = f in _DRAW_FUNCTIONS || _julia_name(caller, f) in _READ_BY_NAME
 # The name that Base or LinearAlgebra has for the function that `f` is there, or `nothing`: `:copy` for `copy`, for
 # `Base.copy` and for `again` after `const again = copy`.
 function _julia_name(caller::Module, @nospecialize(f))
@@ -667,7 +683,7 @@ function _each_handed(name, other, caller, x, arms=(condition, yes, no) -> (yes(
         return Expr(:call, x.args[1],
             (i == first_given ? again(a) : _each_name(other, caller, a) for (i, a) in enumerate(x.args[2:end]))...)
     elseif x.head === :call && _is_sharing(caller, x.args[1], _SHARING_EACH)
-        chosen = x.args[1] === :ifelse ? 2 : 1
+        chosen = _julia_name(caller, x.args[1]) === :ifelse ? 2 : 1
         return Expr(:call, x.args[1], (i < chosen ? other(a) : again(a) for (i, a) in enumerate(x.args[2:end]))...)
     elseif x.head === :macrocall && x.args[1] === Symbol("@view") && Meta.isexpr(last(x.args), :ref)
         array, at... = last(x.args).args
@@ -752,8 +768,7 @@ struct _Way
                                      #   `false` for a function, `:bound` for one that counts only if `bindings` or the
                                      #   block around the text gives `f`, `:held` where only an update of such a state
                                      #   counts, and `nothing` for a function that hands on the entries of a tuple alone
-                                     #   (`_OF_ENTRIES`). `:anew` and `:left_out` ask whether a name of Julia's stands for
-                                     #   another function (`_PLACED`, and the copy that `_hold_lent!` leaves out);
+                                     #   (`_OF_ENTRIES`);
                                      # - a condition of the build and the arm in which the way stands, `condition => taken`;
                                      # - at most one `_Among`, at the front
     before::Vector{Any}              # the steps that the pass held the name before
@@ -1663,34 +1678,9 @@ function _reaches(s, n, later, on_held=false)
     end
 end
 _writes_into(done::_Done) = (done.falls | done.leaves) & (_WRITTEN | _WRITTEN_THEN_ANEW) != 0x00
-# A call of one of these functions has its place in the order from what Julia's function does: a view and an argument that is
-# chosen are taken after the later steps. `bindings` and the block around the text can give such a name another function. The
-# build is asked about each name that the call hands on and that a later step can write into, and only where the name has
-# another function there (`_named_anew`).
-const _PLACED = (_SHARING..., _SHARING_EACH..., :oftype)
-function _note_placed!(s, v, later)
-    v isa Expr || return nothing
-    visit(y) = _note_placed!(s, y, later)
-    if Meta.isexpr(v, (:if, :elseif), 3)
-        visit(v.args[1])
-        _arm_by_arm(s, Ref(Any[]))(v.args[1], () -> visit(v.args[2]), () -> visit(v.args[3]))
-        return nothing
-    end
-    f = v.head === :call ? first(v.args) : nothing
-    if f isa Symbol && _julia_name(s, f) in _PLACED
-        parts = _julia_name(s, f) === :oftype ? Any[last(a) for a in _call_given(v)] : Any[v]
-        for part in parts, n in _handed_on(s, part)
-            n in s.fresh || isempty(_reached(s, [_Way(n)], later)) || _ask_named!(s, n, f, :anew)
-        end
-    end
-    foreach(visit, v.args)
-end
-_ask_named!(s, name, f::Symbol, asked::Symbol) = push!(s.beside, (; name, held=:placed, assigned=false, result=nothing,
-    call=String(f), calls=Any[(f, asked, nothing, nothing)], within=copy(s.within)))
 # `v` with a name in the place of each part that can be the value of one of its names itself (`_lent`), where a later
 # step can write into that value. The name holds what the part gives before the steps.
 function _hold_lent!(s, out, v, later, x)
-    _note_placed!(s, v, later)
     at = Ref(out)
     function held(y)
         # A name that stands for a condition or for an index is not handed on.
@@ -1699,7 +1689,6 @@ function _hold_lent!(s, out, v, later, x)
         if Meta.isexpr(y, :call, 2) && _julia_name(s, y.args[1]) in (:copy, :deepcopy)
             value = y.args[2]
             isempty(_reached(s, _ways(s, value), later)) && return y
-            y.args[1] isa Symbol && _ask_named!(s, :__self__, y.args[1], :left_out)
             value in s.fresh || return _hold!(s, at[], value, later, y)
             s.written[value] = Expr(:call, y.args[1], s.written[value])
             return value
@@ -1771,8 +1760,7 @@ end
 # What the build is asked of the names that stand before the step `x` in a larger expression, for `_kernel_beside`:
 # - `held`: how the pass holds the name, `:no`, `:copy` or `:name` (`_hold_name!`), or `:result` where `result` holds what
 #   `call` makes of it (`_hold_lent!`). `:late` and `:moved` are asked at a call that can run the method of a held state
-#   and is taken for one that changes nothing (`_note_late!`, `_note_moved!`). `:placed` is asked where `call` is
-#   the name of one of Julia's functions and stands for another one, which is given the name (`_note_placed!`);
+#   and is taken for one that changes nothing (`_note_late!`, `_note_moved!`);
 # - `unread`: the pass cannot say what the step does to the name's value;
 # - `as_own`: it can, if the name is no state that this one holds;
 # - `through`: an equation of the state can give the name the value of another one, and which one is not known here;
@@ -1796,12 +1784,12 @@ function _asked_beside(s, x)
         end
         name, others = first(_outer_parts(s, e.name, r)), Vector{Symbol}[]
         done = map((false, true)) do record
-            q = _AskedName(name, Symbol[], record, others, e.held in (:result, :placed), true)
+            q = _AskedName(name, Symbol[], record, others, e.held === :result, true)
             _is_assigning(x) ? _assigns(s, q, x, r) : _called(s, q, x, r, true)
         end
         unread, as_own = any(d -> d.unread, done), any(d -> d.as_own, done)
         # Whether a result is the name's value itself, the pass does not know, so what the step does goes to the build.
-        e.held in (:result, :placed) && (unread |= any(_writes_into, done))
+        e.held === :result && (unread |= any(_writes_into, done))
         assigned = e.assigned && any(d -> (d.falls | d.leaves) != _UNTOUCHED, done)
         unread || as_own || assigned || !isempty(others) || continue
         through = !isempty(name) && get(s.state.shared, first(name), nothing) === :some
@@ -1945,7 +1933,7 @@ function _record_literal(s, out, x)
     function named(v, stem, later)
         steps = any(b -> _writes_state(s, b), later)
         # `copy(w)` is `w` here, since the fields of a named tuple are copied. Before a step it is copied at once.
-        _is_copy(v) && return steps ? _hold!(s, out, last(v.args)) : last(v.args)
+        _is_copy(s, v) && return steps ? _hold!(s, out, last(v.args)) : last(v.args)
         _is_record(v) || (v = _hold_lent!(s, out, _lift!(s, out, v), later, x))
         _is_dotted_name(v) && return _name_beside!(s, out, v, later, x, steps, true)
         apart = _value_beside!(s, out, v, later, x, steps, true)
@@ -1973,7 +1961,8 @@ function _record_literal(s, out, x)
     foreach(((name, v),) -> _lower_assignment!(s, out, Expr(:(=), name, v)), after)
     record
 end
-_is_copy(x) = Meta.isexpr(x, :call, 2) && first(x.args) in (:copy, :deepcopy) && _is_dotted_name(last(x.args))
+_is_copy(caller, x) = Meta.isexpr(x, :call, 2) && first(x.args) isa Symbol && _is_dotted_name(last(x.args)) &&
+    _julia_name(caller, first(x.args)) in (:copy, :deepcopy)
 
 # A method takes names: evaluate every other argument first. Julia reads a name when it comes to it. `later` are
 # the arguments that it computes after `a`: where one of them has a step that can overwrite what `a` names, the
@@ -1996,7 +1985,7 @@ function _method_call!(s, out, x)
             push!(late, _fresh!(s, stem) => apart)
             return first(last(late))
         end
-        if _is_record(a) || _is_copy(a)
+        if _is_record(a) || _is_copy(s, a)
             name = _fresh!(s, stem)
             _lower_assignment!(s, out, Expr(:(=), name, a))
             return name
@@ -2485,7 +2474,7 @@ function _lower_return!(s, out, x)
     length(values) == length(s.results) || throw(ArgumentError(
         "every `return` of a kernel update must return the same number of values"))
     isempty(values) && return
-    if length(values) == 1 && (_is_method_call(s, only(values)) || _is_record(only(values)) || _is_copy(only(values)))
+    if length(values) == 1 && (_is_method_call(s, only(values)) || _is_record(only(values)) || _is_copy(s, only(values)))
         _lower_assignment!(s, out, Expr(:(=), only(s.results), only(values)))
         return
     end

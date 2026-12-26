@@ -185,8 +185,19 @@ end
 _with_names(@nospecialize(x), names) = x isa Symbol ? get(names, x, x) :
     x isa Expr ? Expr(x.head, Any[_with_names(a, names) for a in x.args]...) : x
 
+# ReactiveKernels puts the equations of a kernel in the place of its call, and finds the kernel in the module of the text
+# alone. An equation that calls one is refused where the block around the text gives the name another value.
+function _check_kernels_there(place)
+    for (f, held) in place.held
+        isdefined(place.author, f) || continue
+        of_module = getglobal(place.author, f)
+        of_module isa ReactiveKernels.KernelSpec && held !== of_module && _refuse_hidden(f)
+    end
+end
+
 Base.@nospecializeinfer function _source_math(s, derived, @nospecialize(dest), @nospecialize(spec), @nospecialize(ports::Tuple),
         @nospecialize(names::Tuple), @nospecialize(want), @nospecialize(expressions::Tuple), place)
+    _check_kernels_there(place)
     types = _source_ports(s,ports,names)
     if !isnothing(s.layouts)
         _called_identities!(s,expressions,ports,names,place)

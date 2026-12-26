@@ -1701,17 +1701,20 @@ Base.@nospecializeinfer _kernel_of_module(s, @nospecialize(outer), f::Symbol) =
 # in `bindings`, or one of the plain names `given` among its arguments hands it
 # a function of `bindings` (`_kernel_is_function`), or `f` is a kernel of the
 # module with several results. A kernel of the module with one result and no
-# function among its arguments stays the equation it was.
-Base.@nospecializeinfer function _kernel_calls_named(s, @nospecialize(outer), f::Symbol, @nospecialize(given::Tuple))
+# function among its arguments stays the equation it was. In an equation
+# ReactiveKernels puts the kernel that the module has under `f`, so where
+# `hides` says that the block around the text gives that name another value,
+# the build makes the call of a kernel of the block too.
+Base.@nospecializeinfer function _kernel_calls_named(s, @nospecialize(outer), hides::Bool, f::Symbol, @nospecialize(given::Tuple))
     (_kernel_has_binding(s,f) || _kernel_given_function(s,given)) && return true
     spec = _kernel_of_module(s,outer,f)
-    !isnothing(spec) && length(spec.want_names) > 1
+    !isnothing(spec) && (hides || length(spec.want_names) > 1)
 end
 # The same question where the module did not bind every called name when the text was read: a call that is
 # left to the equation is refused if nothing defines one of them (`_kernel_defined`).
-Base.@nospecializeinfer function _kernel_calls_named(s, @nospecialize(outer), f::Symbol, @nospecialize(given::Tuple),
+Base.@nospecializeinfer function _kernel_calls_named(s, @nospecialize(outer), hides::Bool, f::Symbol, @nospecialize(given::Tuple),
         caller::Module, @nospecialize(names::Tuple), @nospecialize(flags::Tuple), @nospecialize(said), line::LineNumberNode)
-    _kernel_calls_named(s,outer,f,given) && return true
+    _kernel_calls_named(s,outer,hides,f,given) && return true
     _kernel_defined(s,caller,names,flags,said,line)
     false
 end
@@ -2050,8 +2053,9 @@ function _kr_assign_leaf(lhs,rhs,env,line,caller,derived,said=Expr(:(=),lhs,rhs)
         # An equation calls a function of `bindings`. An update also calls a
         # kernel of the module that is given one, or that has several results,
         # and that lookup asks for the names too.
-        named_here = derived ? bound_here :
-            _kr_call(:_kernel_calls_named,env,_kr_outer(f,caller),QuoteNode(f),given,(isempty(asked) ? () : (caller,asked...))...)
+        hides = _named_there(caller,f) isa ReactiveKernels.KernelSpec ? Expr(:islocal,f) : false
+        named_here = derived ? bound_here : _kr_call(:_kernel_calls_named,env,_kr_outer(f,caller),hides,QuoteNode(f),given,
+            (isempty(asked) ? () : (caller,asked...))...)
         derived || (fallback = equation)
         scope = gensym(:callargs)
         temps = Symbol[]
@@ -2098,6 +2102,17 @@ function _kr_argument(x,env,caller; peek=false)
     outer = endswith(String(x),"!") ? _kr_outer(x,caller) :
         Expr(:if,Expr(:islocal,x),nothing,_kr_call(:_kernel_outer,caller,QuoteNode(x),_src_ref(:_not_built)))
     _kr_call(:_kernel_argument,env,QuoteNode(x),outer)
+end
+# The question of a text whether each name that is read as one of Julia's functions is that here (`_READ_BY_NAME`), or
+# nothing where the text calls none. `parts` is what the text is made of, and `own` are the names of its arguments and methods.
+# `map(copy, (a, b))` calls `copy` too.
+function _kr_reads_julia(parts, own, env, caller)
+    called = Set{Symbol}()
+    foreach(x -> (_src_called!(called,x); _src_called!(called,_expand_maps(x))),parts)
+    names = sort!(Symbol[f for f in called if f ∉ own && _is_read_by_name(caller,f)])
+    isempty(names) && return nothing
+    theirs = (isdefined(caller,f) ? GlobalRef(caller,f) : isdefined(Base,f) ? GlobalRef(Base,f) : nothing for f in names)
+    _kr_call(:_kernel_reads_julia,env,QuoteNode(Tuple(names)),Expr(:tuple,theirs...),_src_place_of(names,caller))
 end
 # What an update hands on (`_Gives`), as the update keeps it. The functions that the build looks up for it can be those of
 # the block around the text, and the block can give them their values below the text.
@@ -2160,14 +2175,14 @@ function _kr_names_assignment(lhs, rhs, env, line, caller, derived)
     targets = Meta.isexpr(lhs,:tuple) ? lhs.args : Any[lhs]
     given = Meta.isexpr(rhs,:tuple) && !_is_record(rhs) ? rhs.args : Any[rhs]
     length(targets) == length(given) || return nothing
-    values = Any[_is_copy(v) ? last(v.args) : v for v in given]
+    values = Any[_is_copy(caller,v) ? last(v.args) : v for v in given]
     named(v) = _is_dotted_name(v) || (Meta.isexpr(v,:ref,2) && last(v.args) isa Int && _is_dotted_name(first(v.args)))
     all(named,targets) && all(named,values) || return nothing
     if derived
         lhs isa Symbol && Meta.isexpr(rhs,:tuple) == false || return nothing
         value, plain = only(values), _kr_assign(lhs,rhs,env,line,caller,true)
         declared = _kr_call(:_kernel_declare!,Expr(:->,Expr(:tuple),plain),
-            env,QuoteNode(lhs),_is_copy(rhs),_kr_member(value,env))
+            env,QuoteNode(lhs),_is_copy(caller,rhs),_kr_member(value,env))
         # `x[1]` can be an entry of an array or of a tuple of records.
         return Meta.isexpr(value,:ref) ? :($(_kr_call(:_kernel_is_tuple,_kr_member(first(value.args),env))) ? $declared : $plain) : declared
     end
@@ -2242,17 +2257,24 @@ _makes_state(@nospecialize(x)) = x isa Union{ReactiveKernels.KernelSpec,_KernelS
 Base.@nospecializeinfer function _kernel_maker(f::Symbol, @nospecialize(held), @nospecialize(of_module))
     held === _not_built && return of_module
     held === _unknown_layout && throw(UndefVarError(f))
-    _makes_state(held) || throw(ArgumentError("`$f` is a state or a kernel of the module, and the block around this text " *
-        "gives the name another value. The equation that calls `$f` was read for that of the module; give the one of the " *
-        "block another name"))
+    _makes_state(held) || _refuse_hidden(f)
     held
 end
+_refuse_hidden(f) = throw(ArgumentError("`$f` is a state or a kernel of the module, and the block around this text " *
+    "gives the name another value. The equation that calls `$f` was read for that of the module; give the one of the " *
+    "block another name"))
 function _kr_make_instance(lhs, rhs, env, caller, maker)
     args, kws = Any[], Any[]
     for a in rhs.args[2:end]
         for kw in (Meta.isexpr(a,:parameters) ? a.args : (a,))
-            if Meta.isexpr(kw,:kw) || Meta.isexpr(a,:parameters)
-                k,v = kw isa Symbol ? (kw,kw) : kw.args
+            Meta.isexpr(kw,:...) && throw(ArgumentError("`$kw` in `$rhs`: a state and a phase point are given each input by " *
+                "itself, by position or by its name"))
+            if Meta.isexpr(kw,:kw)
+                push!(kws,Expr(:kw,first(kw.args),_kr_member(last(kw.args),env)))
+            elseif Meta.isexpr(a,:parameters)
+                # `f(x; w, s.scale)` gives the inputs `w` and `scale`.
+                _is_dotted_name(kw) || throw(ArgumentError("`$kw` in `$rhs`: write `name=value` for an input by its name"))
+                k,v = kw isa Symbol ? (kw,kw) : (last(kw.args).value,kw)
                 push!(kws,Expr(:kw,k,_kr_member(v,env)))
             else
                 push!(args,_kr_member(a,env))
@@ -2480,7 +2502,7 @@ function _kr_beside(step, asked, said, made, env, caller)
     for a in asked
         # The value of the name, and those of what holds it. One that a call can return is a name of that method's text,
         # and can be one that this build does not have. So can a name that an operand reads (`:late`).
-        value(x) = isnothing(a.result) && !is_late(a) && a.held !== :placed ? _kr_member(x,env) : named(x)
+        value(x) = isnothing(a.result) && !is_late(a) ? _kr_member(x,env) : named(x)
         values, x = Any[value(a.name)], a.name
         while x isa Expr
             x = first(x.args)
@@ -2489,18 +2511,13 @@ function _kr_beside(step, asked, said, made, env, caller)
         question = _kr_call(:_kernel_beside,env,is_late(a) ? called : writes,QuoteNode(a.name),Expr(:tuple,values...),
             QuoteNode(a.held),a.unread,a.as_own,a.through,a.assigned,
             Expr(:tuple,(named(o) for o in a.others)...),said,
-            (a.held === :placed ? (nothing,a.call) : isnothing(a.result) ? () : (_kr_member(a.result,env),a.call))...)
+            (isnothing(a.result) ? () : (_kr_member(a.result,env),a.call))...)
         # No question is left where a call returns a new value, and where the build does not take the arm.
         in_arm((condition,taken)) = :($(_kr_static(condition,env)) !== $(!taken))
         function holds(call)
             call isa Pair && return in_arm(call)
             f,update,on,at = call
             isnothing(update) && return _kr_call(:_kernel_has_entries,env,first(values))
-            if update in (:anew,:left_out)
-                n = _julia_name(caller,f)
-                of_julia = GlobalRef(isdefined(Base,n) ? Base : LinearAlgebra,n)
-                return _kr_call(update === :anew ? :_named_anew : :_left_out,env,QuoteNode(f),of_julia,_src_held(f))
-            end
             on = on isa Symbol ? QuoteNode(on) : on isa Expr ? _kr_call(:_kernel_receiver,named(on)) : nothing
             outer = update === :bound ? _src_held(f) : _kr_outer(f,caller)
             _kr_call(:_kernel_hands_on,env,QuoteNode(f),QuoteNode(update),outer,on,QuoteNode(at))
@@ -2906,7 +2923,7 @@ end
 
 # The inputs of a state to hold as records: a method writes a field of theirs,
 # or assigns them a named tuple, directly or through other names.
-function _state_records(bodies, inputs)
+function _state_records(caller, bodies, inputs)
     names, links = Set{Symbol}(), Pair{Symbol,Symbol}[]
     function visit(x)
         x isa Expr && x.head !== :generator || return
@@ -2916,7 +2933,7 @@ function _state_records(bodies, inputs)
             values = Meta.isexpr(rhs,:tuple) && !_is_record(rhs) ? rhs.args : Any[rhs]
             length(targets) == length(values) && for (t,v) in zip(targets,values)
                 t isa Symbol || continue
-                _is_copy(v) && (v = last(v.args))
+                _is_copy(caller,v) && (v = last(v.args))
                 _is_record(v) && push!(names,t)
                 v isa Symbol && push!(links,t => v)
             end
@@ -3042,6 +3059,7 @@ function _kr_routine(def, line, caller; free=false, changes=true, methods=Set{Sy
     refuses(f,found) = _kr_call(f,env,first(found) in locals,QuoteNode(name),QuoteNode.(found)...)
     isempty(lost) || (built = Expr(:block,(refuses(:_kernel_lost,l) for l in lost)...,built))
     isnothing(unread) || (built = Expr(:block,refuses(:_kernel_unread,unread),built))
+    built = Expr(:block,_kr_reads_julia(Any[authored;last.(stated)],(pos...,kw...,methods...),env,caller),built)
     with_name(n,build) = haskey(named,n) ? _kr_call(:_NamedDefault,QuoteNode.(named[n])...,build) : build
     _kr_call(:_KernelRoutine,QuoteNode(name),QuoteNode(Tuple(pos)),QuoteNode(Tuple(kw)),QuoteNode(Tuple(unique(locals))),
         QuoteNode(returns),
@@ -3144,7 +3162,9 @@ macro kernel(given)
     isnothing(inner) || throw(ArgumentError("an equation of a state cannot use the assignment `$(_text_said(inner))` " *
         "inside an expression; $_ASSIGN_BEFORE, as an equation of its own"))
     env = gensym(:scope)
-    setup = Expr(:->,env,_kr_block(equations,env,__source__,__module__,true))
+    setup = Expr(:->,env,Expr(:block,
+        _kr_reads_julia(Any[equations;last.(defaults)],(pos...,keywords...,methods...),env,__module__),
+        _kr_block(equations,env,__source__,__module__,true)))
     # The fields that one assignment of one method gives their value.
     counts = _assignments!(Dict{Symbol,Int}(),equations)
     foreach(d -> _assignments!(counts,last(d.args)),defs)
@@ -3158,7 +3178,7 @@ macro kernel(given)
     table = Expr(:tuple,Expr(:parameters,(Expr(:kw,first(first(x.args).args),
         _kr_routine(x,__source__,__module__; named(x)...,single,changes=changes(x),state)) for x in defs)...))
     inputs = (pos...,keywords...)
-    unpacked = _state_records([last(d.args) for d in defs],inputs)
+    unpacked = _state_records(__module__,[last(d.args) for d in defs],inputs)
     fields = _state_fields(equations,defs,inputs)
     esc(Expr(:(=),name,_kr_call(:_KernelState,QuoteNode(inputs),setup,table,
         _kr_defaults(defaults,env,__source__,__module__,true),QuoteNode(unpacked),QuoteNode(fields),QuoteNode(name),

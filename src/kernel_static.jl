@@ -1578,9 +1578,6 @@ With `held === :result` the call does not get the name's value but `result`, whi
 `keep(m)` does. That can be the value itself. A number is one of its own, and so are several numbers in a tuple. Anything
 else is refused.
 
-With `held === :placed` the name is given to the function `call`, which has the name of one of Julia's and is another one
-(`_named_anew`). The pass has placed the call for that of Julia, before the step or after it.
-
 With `held === :late` or `:moved` the pass took the step for a call that changes nothing (`_late_beside`).
 """
 Base.@nospecializeinfer function _kernel_beside(s, writes::Set{Symbol}, @nospecialize(name), @nospecialize(values::Tuple),
@@ -1602,7 +1599,7 @@ Base.@nospecializeinfer function _kernel_beside(s, writes::Set{Symbol}, @nospeci
     held in (:no, :name) && (value === :self || value isa _KernelWhole || _on_held_state(s, (value,))) && return nothing
     # What the build fixed is no value of the name.
     held === :result && result isa _Built && return nothing
-    of_call = held in (:result, :placed)
+    of_call = held === :result
     slots, whole = Set{Symbol}(), _wholes(s.source)
     _kernel_write!(slots, value isa _KernelWhole ? value.scope.groups : value === :self ? s.groups : value)
     counts = unread || as_own && _on_held_state(s, values) ? writes : _written_as(writes, others, slots, whole)
@@ -1631,8 +1628,6 @@ Base.@nospecializeinfer function _kernel_beside(s, writes::Set{Symbol}, @nospeci
             "what `$call` gives can be the value of `$name` itself, where Julia's call sees the write; write the step in a " *
             "statement before this one"
         asked, or_copied = (result, value), ", or `copy($call)` for the value from before the step"
-    elseif held === :placed
-        words, asked, or_copied = _placed_said(call), (value,), ""
     else
         words *= "can write into it or give the name another value; " * _say_which(name)
         asked, or_copied = copied && of_run ? (value,) : (), ""
@@ -1642,18 +1637,20 @@ Base.@nospecializeinfer function _kernel_beside(s, writes::Set{Symbol}, @nospeci
     # Whether one of them is a number is known with the layouts.
     _layout_rule!(_BesideRule(words, or_copied), s.source, (), asked)
 end
-# Whether `name` stands for another function than `of_julia`, which Julia has under that name. `held` is what the block around
-# the text gives it.
-Base.@nospecializeinfer function _named_anew(s, name::Symbol, @nospecialize(of_julia), @nospecialize(held))
-    given = _kernel_has_binding(s, name) ? getfield(s.bindings, _kernel_called(s, name)::Symbol) : held
-    given !== _not_built && given !== of_julia
+# The pass reads the calls of some of Julia's functions itself (`_READ_BY_NAME`), and `names` are those that a text has.
+# `theirs` is what the pass took each for, and `place` has what the block around the text gives it. `bindings` goes first.
+Base.@nospecializeinfer function _kernel_reads_julia(s, @nospecialize(names::Tuple), @nospecialize(theirs::Tuple), place::_TextPlace)
+    for i in 1:nfields(names)
+        name = getfield(names, i)::Symbol
+        bound = _kernel_has_binding(s, name)
+        given = bound ? getfield(s.bindings, _kernel_called(s, name)::Symbol) : get(place.held, name, _not_built)
+        given === _not_built || given === getfield(theirs, i) || throw(ArgumentError(
+            "a text calls `$name`, and this package reads that call as one of the function that Julia has under the name: when " *
+            "the call runs and what it hands on follow from what that function does. Here " *
+            (bound ? "`bindings` gives" : "the block around the text gives") * " the name `$name` another value. Give that " *
+            "one another name"))
+    end
 end
-_placed_said(f) = "`$f(...)` stands before a later step of the same statement, which can write into what it is given. The two " *
-    "are ordered for the `$f` of Julia, and here the name has another function, from `bindings` or from the block around this " *
-    "text; write the call in a statement before this one, or give that function another name"
-# The pass holds the value of `copy(keep(m))` without the copy, which is right for the `copy` of Julia alone.
-_left_out(s, name::Symbol, @nospecialize(of_julia), @nospecialize(held)) =
-    _named_anew(s, name, of_julia, held) && throw(ArgumentError(_placed_said(name)))
 # The call `step` has the name of a method of this state that changes nothing, and it can run one of a state that this one
 # holds (`_can_run_held`). What stands before it in the expression is read after it: `name`, which stands for `value`
 # (`:late`). Or Julia would not run it once in front of the line (`:moved`). Where the method that runs writes nothing,
@@ -1670,7 +1667,7 @@ Base.@nospecializeinfer function _late_beside(s, writes::Set{Symbol}, @nospecial
     _kernel_write!(slots, value isa _KernelWhole ? value.scope.groups : value === :self ? s.groups : value)
     changes(slot) = any(in(writes), _slot_and_holders(whole, slot)) || _kernel_affected(s.source, slot, writes, whole)
     any(changes, slots) || return nothing
-    throw(ArgumentError(words * "`$name` is read before it in the same expression and would have the value from after it; " *
+    throw(ArgumentError(words * "`$name` can be read before it in the same expression and would have the value from after it; " *
         "compute what reads `$name` in a statement before this one"))
 end
 # The quantity `slot`, and the named tuples that it is a field of, one in the other.

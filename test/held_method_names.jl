@@ -139,6 +139,20 @@ for (name, held) in ((:holder, :peeking), (:quiet_holder, :looking))
         end
     end
 end
+# The build chooses which of two states the equation makes, or whether it makes one.
+for (name, made) in ((:holds_one_of_two, :(isnothing(other) ? looking(rng) : peeking(rng))),
+        (:holds_the_other, :(isnothing(other) ? begin peeking(rng) end : looking(rng))),
+        (:can_hold_one, :(isnothing(other) ? nothing : peeking(rng))))
+    @eval @kernel $name(rng, other, x) = begin
+        gate = $made
+        peek(p) = begin
+            2.0
+        end
+        computed_before!() = begin
+            x = total(counter_of(rng), peek(gate))
+        end
+    end
+end
 end
 
 @testset "a held state's method that draws, under the name of the state's own" begin
@@ -167,8 +181,8 @@ end
             (:computed_before!, "peek", "rng"), (:by_field!, "peek", "rng.counter"), (:in_a_sum!, "peek", "rng"),
             (:through_a_method!, "behind", "rng"), (:in_a_return!, "peek", "rng"), (:through_argument!, "peek", "rng"),
             (:in_a_let!, "peek", "rng"), (:in_a_choice!, "peek", "rng"))
-        @test occursin("`$called(...)` runs a method of a state that this one holds, which draws or writes. `$name` is read " *
-            "before it in the same expression", words(update))
+        @test occursin("`$called(...)` runs a method of a state that this one holds, which draws or writes. `$name` can be " *
+            "read before it in the same expression", words(update))
     end
     @test occursin("`rng.counter` is read before the later step `peek(...)` of the same statement", words(:by_name!))
     @testset "$update is refused where the method is built" for (update, call) in (
@@ -186,5 +200,18 @@ end
             (:given_to_an_update!, 6.0), (:through_argument!, 6.0), (:in_a_let!, 8.0), (:in_a_choice!, 6.0),
             (:in_a_function!, 12.0))
         @test both_values(H.quiet_holder, update) == (value, value)
+    end
+    # `:refused` where the state that the build takes has the method that draws.
+    @testset "$name with other=$other" for (name, other, value) in (
+            (:holds_one_of_two, nothing, 6.0), (:holds_one_of_two, 1.0, :refused), (:holds_the_other, nothing, :refused),
+            (:holds_the_other, 1.0, 6.0), (:can_hold_one, nothing, 4.0), (:can_hold_one, 1.0, :refused))
+        chosen() = compile_state_transition(getfield(H, name), :computed_before!,
+            (; rng=random_stream(3, 2), other, x=0.0); outputs=(:x,))
+        if value === :refused
+            @test_throws "`peek(...)` runs a method of a state that this one holds, which draws or writes. `rng` " chosen()
+        else
+            @test only(values(run!(chosen()))) == value
+            @test only(values(transition!(prepare_julia(chosen())))) == value
+        end
     end
 end

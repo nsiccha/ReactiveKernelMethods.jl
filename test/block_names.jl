@@ -114,6 +114,15 @@ const TEXTS = quote
         single!() = begin
             x = mean_of(w)
         end
+        in_a_product!() = begin
+            x = 2 * mean_of(w)
+        end
+    end
+    @kernel reads_in_an_equation(w, x) = begin
+        twice = 2 * mean_of(w)
+        go!() = begin
+            x = 1.0 * twice
+        end
     end
     # A kernel in the cell of a comprehension.
     @kernel maps(X, x) = begin
@@ -183,7 +192,7 @@ const TEXTS = quote
             x = total_with(cumsum(w), poke!())
         end
     end
-    (; calls, reads, maps, holds_phase, holds_state, gives_function, shapes, orders)
+    (; calls, reads, reads_in_an_equation, maps, holds_phase, holds_state, gives_function, shapes, orders)
 end
 @eval const of_module = let
     $(TEXTS.args...)
@@ -233,6 +242,74 @@ const other_kinds = let
     end
     (; function_there, phase_there)
 end
+# Lines with a call that the package reads itself as one of Julia's functions, by the name of the function: what it is given
+# in `bindings`, in a block or in the module is another one. Each stands in an update, and those that a state can have as an
+# equation stand in one too. `w` is `[1.0, 2.0]`, `n` is `2.0` and `part` is `nothing`.
+const READ_AS_JULIAS = (
+    vec=(:(y = vec(w)), 3.0), copy=(:(y = copy(w)), 3.0), deepcopy=(:(y = deepcopy(w)), 3.0),
+    identity=(:(y = identity(w)), 3.0),
+    isnothing=(:(y = isnothing(part) ? 2 .* w : w), 6.0), length=(:(y = length(w) > 1 ? 2 .* w : w), 6.0),
+    size=(:(y = size(w, 1) == 2 ? 2 .* w : w), 6.0))
+const READ_IN_AN_UPDATE = (
+    copy_in_a_field=(:copy, :(r = (; a=copy(w)); y = r.a), 3.0),
+    copy_over_a_tuple=(:copy, :((a, b) = map(copy, (w, v)); y = a .+ b), 3.0),
+    map=(:map, :((a, b) = map(abs2, (n, 3.0)); y = [a, b]), 13.0),
+    copyto=(:copyto!, :(copyto!(v, w); y = 1.0 .* v), 3.0),
+    eachindex=(:eachindex, :(for i in eachindex(w); v[i] = 2 * w[i]; end; y = 1.0 .* v), 6.0),
+    axes=(:axes, :(for i in axes(w, 1); v[i] = 2 * w[i]; end; y = 1.0 .* v), 6.0),
+    enumerate=(:enumerate, :(for (i, a) in enumerate(w); v[i] = 2 * a; end; y = 1.0 .* v), 6.0))
+for (f, (line, _)) in pairs(READ_AS_JULIAS)
+    @eval @kernel $(Symbol(:update_, f))(w, v, n, part, x) = begin
+        go!() = begin
+            $line
+            x = sum(y)
+        end
+    end
+    @eval @kernel $(Symbol(:equation_, f))(w, v, n, part, x) = begin
+        $line
+        go!() = begin
+            x = sum(y)
+        end
+    end
+end
+for (name, (_, lines, _)) in pairs(READ_IN_AN_UPDATE)
+    @eval @kernel $(Symbol(:update_, name))(w, v, n, part, x) = begin
+        go!() = begin
+            $(lines.args...)
+            x = sum(y)
+        end
+    end
+end
+# `row` is `w` itself where `vec` is the function of Julia.
+@kernel row_before(w, x) = begin
+    row = vec(w)
+    poke!() = begin
+        w[1] = 5.0
+        return 1.0
+    end
+    go!() = begin
+        x = total_with(row, poke!())
+    end
+end
+# A module's own `copy` is the one that is called.
+module OwnCopy
+using ReactiveKernelMethods: @kernel
+copy(v) = 2 .* v
+@kernel copies(w, x) = begin
+    held = copy(w)
+    by_an_equation!() = begin
+        x = sum(held)
+    end
+    by_an_update!() = begin
+        y = copy(w)
+        x = sum(y)
+    end
+    in_a_field!() = begin
+        r = (; a=copy(w))
+        x = sum(r.a)
+    end
+end
+end
 # A name that the module does not have.
 const only_there = let
     @kernel shift_there!(p) = begin
@@ -254,40 +331,49 @@ end
         only(values(run!(method))), only(values(transition!(prepare_julia(method))))
     end
     w, X = [1.0, 3.0], [1.0 2.0; 3.0 4.0]
+    # ReactiveKernels puts the equations of the module's kernel in the place of a call in a larger expression.
+    hidden(f) = "`$f` is a state or a kernel of the module, and the block around this text gives the name another value"
     @testset "$name $update" for (name, update, inputs, there, here) in (
             (:calls, :go!, (; x=1.0), 2.0, 11.0),
             (:calls, :hand_on!, (; x=1.0), 2.0, 11.0),
             (:reads, :several!, (; w, x=0.0), 5.0, 50.0),
             (:reads, :by_name!, (; w, x=0.0), 3.0, 30.0),
             (:reads, :single!, (; w, x=0.0), 2.0, 20.0),
+            (:reads, :in_a_product!, (; w, x=0.0), 4.0, hidden("mean_of")),
+            (:reads_in_an_equation, :go!, (; w, x=0.0), 4.0, hidden("mean_of")),
             (:maps, :go!, (; X, x=0.0), 5.0, 50.0),
             (:holds_phase, :go!, (; w, x=0.0), 4.0, 40.0),
             (:holds_state, :go!, (; w, x=0.0), 6.0, 24.0),
             (:gives_function, :go!, (; u=2.0, x=0.0), 4.0, 20.0),
             (:shapes, :go!, (; u=2.0, x=0.0), 2.0, 6.0))
         @test both_values(getfield(B.of_module, name), update, deepcopy(inputs)) == (there, there)
-        @test both_values(getfield(B.of_block, name), update, deepcopy(inputs)) == (here, here)
-        @test both_values(getfield(B.of_block_below, name), update, deepcopy(inputs)) == (here, here)
+        for states in (B.of_block, B.of_block_below)
+            if here isa String
+                @test_throws here both_values(getfield(states, name), update, deepcopy(inputs))
+            else
+                @test both_values(getfield(states, name), update, deepcopy(inputs)) == (here, here)
+            end
+        end
     end
     @test both_values(B.given_update(B.shift_by_hundred!), :go!, (; x=1.0)) == (101.0, 101.0)
     @test both_values(B.given_update(B.shift!), :go!, (; x=1.0)) == (2.0, 2.0)
     @test both_values(B.only_there, :go!, (; x=1.0)) == (11.0, 11.0)
     @test both_values(B.other_kinds.phase_there, :go!, (; w, x=0.0)) == (40.0, 40.0)
-    @test_throws "`part` is a state or a kernel of the module, and the block around this text gives the name another value" (
-        both_values(B.other_kinds.function_there, :go!, (; w, x=0.0)))
+    @test_throws hidden("part") both_values(B.other_kinds.function_there, :go!, (; w, x=0.0))
 
     before_poke(state, update; more...) = both_values(state, update, (; w=[1.0, 2.0], x=0.0); more...)
     itself(call) = "`$call` is computed before the later step `poke!(...)` of the same statement, which can write into `w`, " *
         "and what `$call` gives can be the value of `w` itself"
-    placed(f) = "The two are ordered for the `$f` of Julia, and here the name has another function"
+    read_as_julias(f) =
+        "a text calls `$f`, and this package reads that call as one of the function that Julia has under the name"
     # `there` and `here` are the value, or the words of the refusal.
     @testset "orders $update" for (update, there, here) in (
             (:doubled_before!, 7.0, itself("doubled(w)")),
             (:itself_before!, itself("itself(w)"), 7.0),
             (:made_before!, 7.0, itself("made!(w)")),
             (:through_before!, 7.0, itself("through!(w)")),
-            (:view_before!, 8.0, placed("vec")),
-            (:copy_before!, 4.0, placed("copy")),
+            (:view_before!, 8.0, read_as_julias("vec")),
+            (:copy_before!, 4.0, read_as_julias("copy")),
             (:sums_before!, 5.0, itself("cumsum(w)")))
         for (states, expected) in ((B.of_module, there), (B.of_block, here), (B.of_block_below, here))
             if expected isa String
@@ -297,7 +383,33 @@ end
             end
         end
     end
-    # A function of `bindings` with the name of one of Julia's.
-    @test_throws placed("vec") before_poke(B.of_module.orders, :view_before!; bindings=(; vec=B.doubled))
-    @test_throws placed("copy") before_poke(B.of_module.orders, :copy_before!; bindings=(; copy=B.doubled))
+    # A function of `bindings` with the name of one of Julia's, in every place where the package reads the call itself.
+    @test_throws read_as_julias("vec") before_poke(B.of_module.orders, :view_before!; bindings=(; vec=B.doubled))
+    @test_throws read_as_julias("copy") before_poke(B.of_module.orders, :copy_before!; bindings=(; copy=B.doubled))
+    @test before_poke(B.row_before, :go!) == (8.0, 8.0)
+    @test_throws read_as_julias("vec") before_poke(B.row_before, :go!; bindings=(; vec=B.doubled))
+    inputs() = (; w=[1.0, 2.0], v=[0.0, 0.0], n=2.0, part=nothing, x=0.0)
+    given(f, g) = NamedTuple{(f,)}((g,))
+    texts = [[(Symbol(place, f), f, value) for (f, (_, value)) in pairs(B.READ_AS_JULIAS)
+            for place in (:update_, :equation_)];
+        [(Symbol(:update_, name), f, value) for (name, (f, _, value)) in pairs(B.READ_IN_AN_UPDATE)]]
+    @testset "$name with another `$f`" for (name, f, value) in texts
+        state = getfield(B, name)
+        @test both_values(state, :go!, inputs()) == (value, value)
+        @test_throws read_as_julias(f) both_values(state, :go!, inputs(); bindings=given(f, B.doubled))
+    end
+    @testset "a module's own `copy`, $update" for update in (:by_an_equation!, :by_an_update!, :in_a_field!)
+        @test both_values(B.OwnCopy.copies, update, (; w=[1.0, 2.0], x=0.0)) == (6.0, 6.0)
+    end
+    # `opts...` in an equation that calls a function, a state and a kernel of the module.
+    splatted(call) = :(@kernel holder(w, opts, x) = begin
+        y = $call
+        go!() = begin
+            x = 1.0 * y
+        end
+    end)
+    @test macroexpand(B, splatted(:(scaled(w; opts...)))) isa Expr
+    for call in (:(counter(; opts...)), :(part(opts...)))
+        @test_throws "a state and a phase point are given each input by itself" macroexpand(B, splatted(call))
+    end
 end

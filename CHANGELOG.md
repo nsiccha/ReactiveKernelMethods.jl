@@ -365,10 +365,10 @@ this file. An entry that breaks something a dependant relies on says
 - A text can stand in a `let` or in a function, and the block can give a name
   that the module has too to something else. Julia then takes the one of the
   block. Up to 0.1.96 the build took the module's at these places, without a
-  word: an update that is called or handed to another update, a kernel with
-  several results, the kernel in the cell of a comprehension, a state or a
-  phase point that an equation makes, a function that is given to one, and the
-  shape of what a function returns. Read in the source of 0.1.96, and not run.
+  word: an update that is called or handed to another update, a kernel that an
+  update calls, the kernel in the cell of a comprehension, a state or a phase
+  point that an equation makes, a function that is given to a phase point, and
+  the shape of what a function returns. Read in the source of 0.1.96, and not run.
   Each of them now takes the one of the block, also where the block gives the
   name its value below the text. An update that is an argument of the function
   around the text can be called by its name.
@@ -377,16 +377,39 @@ this file. An entry that breaks something a dependant relies on says
   the module has a state or a kernel under the name that it calls and the block
   has something else there, as a function. The equation was read for that of
   the module. Give the one of the block another name.
-- **Breaking: a call before a later step of its statement is refused where the
-  method is built**, if it has the name of one of these functions of Julia and
-  the block or `bindings` gives the name another function: `copy`, `deepcopy`,
-  `identity`, `ifelse`, `something`, `coalesce`, `oftype`, and those that give a
-  view of an array, as `vec`, `view` and `reshape`. The step has to be one that
-  can write into what the call is given, as in `total(vec(w), poke!())`. What
-  Julia's function does decides which of the two comes first. Write the call in
-  a statement before the line.
+- **Breaking: the same for a kernel of the module that a larger expression
+  calls**, as in `x = 2 * mean_of(w)`, if the block has another value under its
+  name, also another kernel. ReactiveKernels puts in the equations of the
+  module's kernel there, and did so up to 0.1.96 without a word. Read in the
+  source, and not run. Write `m = mean_of(w)` before the line in an update:
+  such a call runs the kernel of the block.
+- **Breaking: a text is refused where the method is built if it calls a
+  function of Julia that this package reads itself, and `bindings` or the block
+  around the text gives the name another value.** When such a call runs, what
+  it hands on and which arm of a choice is built follow from what Julia's
+  function does. The names are
+  - `copy`, `deepcopy`, `copy!` and `copyto!`;
+  - `identity`, `ifelse`, `something`, `coalesce`, `oftype`, `convert`, and
+    those that give a view of an array or a factor, as `vec`, `view`, `reshape`
+    and `Symmetric`;
+  - `isnothing`, `isa`, `!`, `length`, `size` and the comparisons, which a
+    condition of the build asks;
+  - `:`, `axes`, `eachindex`, `eachcol`, `eachrow` and `enumerate`, the ranges
+    of a loop, `map` and `stack`;
+  - `rand`, `randn` and `randexp`.
+
+  Up to 0.1.96 `bindings=(; copy=twice)` was passed over in `y = copy(w)`
+  without a word, and `vec` in `row = vec(w)` was called. Both are refused now,
+  since a line further down can depend on what `row` shares with `w`. Give the
+  function another name. Read in the source of 0.1.96, and not run.
+- **Fixed: `y = copy(w)` calls a `copy` that the module of the text defines
+  itself.** Up to 0.1.96 `y` was `w`, also for a field, as in `(; a=copy(w))`.
+  Read in the source of 0.1.96, and not run.
+- `f(x; opts...)` and `f(xs...)` in an equation that makes a state or a phase
+  point are refused in words, and `f(x; s.scale)` gives the input `scale`.
 - Of the texts of the package, its examples and documentation and PreWarmupHMC
-  none is refused by one of these two.
+  none is refused by one of these. No `bindings` and no block among them gives
+  one of the names above.
 
 ### An assignment inside an expression of an update or of an equation is refused
 
