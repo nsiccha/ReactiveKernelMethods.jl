@@ -11575,6 +11575,70 @@ end
         end
     end
 end
+# A named tuple that holds a copy. Each line that makes one copies anew, so a later round does not go on from what the
+# one before wrote into its copy. No update here writes a field of `p` itself: that would give `p` fields of its own, and
+# the build would then copy field by field. On the Julia side a named tuple is an object with that field.
+mutable struct HoldsCopy
+    inner::Any
+end
+held_copies(made) = quote
+    raised(q, i) = begin
+        t = $(made(:(copy(q))))
+        t.inner.n += i
+        return t.inner.n
+    end
+    raise_once!(i) = begin
+        t = $(made(:(copy(p))))
+        t.inner.n += i
+        x += t.inner.n
+    end
+    by_method!() = begin
+        for i in 1:3
+            x += raised(p, i)
+        end
+    end
+    by_update!() = begin
+        for i in 1:3
+            raise_once!(i)
+        end
+    end
+    in_the_loop!() = begin
+        for i in 1:3
+            t = $(made(:(copy(p))))
+            t.inner.n += i
+            x += t.inner.n
+        end
+    end
+    twice_in_one!() = begin
+        t = $(made(:(copy(p))))
+        t.inner.n = 9.0
+        t = $(made(:(copy(p))))
+        x = t.inner.n
+    end
+    array_inside!() = begin
+        for i in 1:3
+            t = $(made(:(copy(p))))
+            t.inner.w .+= i
+            x += sum(t.inner.w)
+        end
+    end
+    one_deeper!() = begin
+        for i in 1:3
+            t = $(made(made(:(copy(p)))))
+            t.inner.inner.n += i
+            x += t.inner.inner.n
+        end
+    end
+end
+@eval @kernel copies_each_round(p, x) = begin
+    $(held_copies(copied -> :((; inner=$copied))).args...)
+end
+@eval function julia_copies_each_round(update, p, x)
+    copy(q::BesideFields) = BesideFields(q.n, Base.copy(q.w), Base.copy(q.v))
+    $(held_copies(copied -> :(HoldsCopy($copied))).args...)
+    (; by_method!, by_update!, in_the_loop!, twice_in_one!, array_inside!, one_deeper!)[update]()
+    (x, p.n, p.w)
+end
 # An equation makes `node` a name for reading `next` and `mu`, and the update gives it an entry (`reads_ends`).
 @kernel walks_by_field(next, mu, out) = begin
     node = (; next, mu)
@@ -22034,6 +22098,22 @@ end
     with, without = recorded(:(told((; low=low, high=s, gap_of=1.0), s))), recorded(:(told((low=low, high=s, gap_of=1.0), s)))
     @test with == without
     @test [field.args[1] for field in without.args[2].args[1].args] == [:low, :high, :gap_of]
+end
+
+# In 0.1.97 the first two were built for the first time. The build kept one quantity for a copy and for what it was made
+# of, although the text writes a field of the copy, and the second round went on from the first one's value.
+@testset "a named tuple that holds a copy has a new one in each round" begin
+    S = UpdateSyntax
+    fields = (; n=1.0, w=[1.0, 2.0], v=[7.0])
+    @testset "$update" for (update, x) in ((:by_method!, 9.0), (:by_update!, 9.0), (:in_the_loop!, 9.0), (:twice_in_one!, 1.0),
+            (:array_inside!, 21.0), (:one_deeper!, 9.0))
+        expected = (x, 1.0, [1.0, 2.0])
+        @test S.julia_copies_each_round(update, S.BesideFields(1.0, [1.0, 2.0], [7.0]), 0.0) == expected
+        s = compile_state_transition(S.copies_each_round, update, (; p=fields, x=0.0); outputs=(:x, :p))
+        for out in (run!(s), transition!(prepare_julia(s)))
+            @test (out.x, out.p.n, out.p.w) == expected
+        end
+    end
 end
 
 @testset "an argument that an update assigns and does not read again is refused where the method is built" begin

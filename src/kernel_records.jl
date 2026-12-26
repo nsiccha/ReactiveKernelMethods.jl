@@ -2370,13 +2370,22 @@ function _merge_copies!(ctx, bodies::Vector)
         end
     end
     classes = Dict{Symbol,Vector{Symbol}}()
+    # A named tuple that holds a copy is a value of its own where the text writes a field of it, at any depth: with one
+    # quantity for both, the next copy would not give that field its value again.
+    taken, whole = Set(first.(copies)), _wholes(ctx)
     while true
         count = length(separate)
+        for n in collect(separate)
+            while haskey(whole, n)
+                n = whole[n]
+                n in taken && push!(separate, n)
+            end
+        end
         for (n, from) in Iterators.flatten((copies, starts))
             from in separate && push!(separate, n)
         end
-        for (name, whole) in packs
-            whole in separate || any(in(separate), _quantity(ctx, name).dependencies) && push!(separate, name)
+        for (name, pack) in packs
+            pack in separate || any(in(separate), _quantity(ctx, name).dependencies) && push!(separate, name)
         end
         empty!(parent)
         for (a, b) in Iterators.flatten((copies, identities, packs))

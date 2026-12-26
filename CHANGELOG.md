@@ -2849,6 +2849,36 @@ it. This version gives the line one meaning in both forms.
   archived NUTS text in `docs/examples`, which no method is built from, has two
   lines that give such a name an entry of an array.
 
+### A copy inside a named tuple is a new one each time
+
+`t = (; inner=copy(m))` gives `t` a copy of the named tuple `m`, and a line
+such as `t.inner.mu += i` writes into that copy. The next time the line is
+reached it copies `m` again.
+
+- **Fixed: a wrong value.** By its source, 0.1.96 made the copy only once
+  where no line of the state writes a field of `m`. In
+
+  ```julia
+  for i in 1:3
+      t = (; inner=copy(m))
+      t.inner.mu += i
+      out += t.inner.mu
+  end
+  ```
+
+  the second round went on from what the first one wrote, without a word. With
+  `m.mu = 1.0` and `out = 0.0` that is 13.0, and Julia gives 9.0. The same for
+  two such lines one below the other in an update, for an array of the copy, as
+  in `t.inner.w .+= i`, for a copy that stands deeper, as in
+  `(; a=(; inner=copy(m)))`, and for one in the argument of a call, as in
+  `raise!((; inner=copy(m)), i)`. **Make the results of such an update again.**
+- **Not affected:** `t = copy(m)`, a copy of an array, as in
+  `(; w=copy(w))`, and a copy that no line writes into.
+- **Built now:** the same lines in an update or a method that the loop calls.
+  There 0.1.96 stopped with "cannot infer sampler layout for t".
+- The build keeps one quantity for a copy that nothing writes and for what it
+  was made of. It now asks for the fields of a copied named tuple too.
+
 ### An entry of a bank goes into a name as any other named tuple does
 
 `rows = Vector{typeof(part)}(undef, n)` holds a named tuple in each entry,
