@@ -569,9 +569,7 @@ end
     end
     # The name around the function says which entry is taken.
     by_a_known_place!() = begin
-        t = let k = 2
-            applied(v -> sum(sort!(lent((y, 2 .* x)[k]))), x)
-        end
+        t = ((k, a, b) -> applied(v -> sum(sort!(lent((a, 2 .* b)[k]))), b))(2, y, x)
     end
     given_a_sum!() = begin
         t = applied(v -> sum(sort!(lent(v))), map((a, b) -> a + b, x, 2 .* x))
