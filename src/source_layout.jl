@@ -266,7 +266,7 @@ function _names_of_value(s, name::Symbol, found::Dict{Symbol,Any})
     while !isempty(pending)
         at = pop!(pending)
         for rule in s.layouts.rules
-            rule.infer === only || continue
+            rule.infer === only || rule.infer === _copied || continue
             ends = (only(rule.inputs), only(rule.outputs))
             at in ends || continue
             for n in ends
@@ -761,6 +761,8 @@ end
 # The rule from the result of a copy back to what is copied. What is copied is
 # no transposed vector for that.
 _layout_back(args) = _kept_example(only(args))
+# That of `q = copy(p)`, a line that the build has as `q = p`. A write to a field asks for the difference (`_has_itself`).
+_copied(args) = only(args)
 
 # The rule from a plain value to the name that takes it beside a named tuple, as `lead` in `lead, r = u, s`
 # (`_kernel_store!`). It answers in the second pass alone, so it gives a shape only to a name that no other line gives

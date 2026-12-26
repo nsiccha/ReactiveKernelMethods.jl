@@ -3981,8 +3981,19 @@ function _kr_names_assignment(lhs, rhs, env, line, caller, derived, said=Expr(:(
     records = isempty(items) ?
         _kr_call(:_kernel_holds,env,Expr(:tuple,(_kr_member(v,env) for v in values)...),_kr_targets(targets,env)) :
         Expr(:&&,(_kr_call(:_kernel_is_tuple,_kr_member(first(v.args),env)) for v in items)...)
-    :($records ? $(_kr_call(:_kernel_store!,env,_kr_targets(targets,env),
+    built = :($records ? $(_kr_call(:_kernel_store!,env,_kr_targets(targets,env),
         Expr(:tuple,(_kr_member(v,env) for v in values)...),"",_kr_line_words(lhs,rhs,said)...)) : $plain)
+    all(v -> _is_copy(caller,v),given) ? _kr_call(:_kernel_copies!,env,_kr_call(:_kernel_lines,env),built) : built
+end
+# The line `x` between names was built after the first `before` rules, and each value of its right side is a `copy`.
+_kernel_lines(s) = isnothing(s.source.layouts) ? 0 : length(s.source.layouts.rules)
+function _kernel_copies!(s, before::Int, x)
+    isnothing(s.source.layouts) && return x
+    rules = s.source.layouts.rules
+    for i in before+1:length(rules)
+        rules[i].infer === only && (rules[i] = _LayoutRule(rules[i].inputs, rules[i].outputs, _copied))
+    end
+    x
 end
 # The words of a refusal for a line between names: its two sides as the text has them, and the whole line where these
 # two do not say it, since the build made the line of a part of the author's statement (`_kr_said`): an arm of a choice,

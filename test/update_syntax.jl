@@ -8756,7 +8756,7 @@ end
         rescale_told!(F)
         out = sum(diag(F.factors)) - before
     end
-    # Built. `r` is what the update was told: the field is written by another name than `r`.
+    # Refused. `r` is the factor `F`, and `m` holds it too: the field is written by that name and read by the other.
     keeps_told!(r) = begin
         rescale!(m)
         out = sum(diag(r.factors))
@@ -8875,6 +8875,12 @@ end
         hand_on!(F, note!())
         out = sum(diag(F.factors))
     end
+    # Built with an example of `F`: the update writes a copy.
+    copied_beside_a_step!() = begin
+        q = copy(F)
+        hand_on!(q, note!())
+        out = sum(diag(q.factors))
+    end
 end
 # A method that the call gives a plain value, by an update and by a method that returns one.
 @kernel gives_a_number(x, t, out) = begin
@@ -8947,7 +8953,7 @@ end
         rescales_default!(__self__)
         out = sum(diag(F.factors))
     end
-    # `r` is what the update was told, and the field is written by another name than `r`.
+    # Refused. `r` is the factor `F`, and the field is written by the held state and read by the name `r`.
     keep_told!(r) = begin
         rescale!(m)
         out = sum(diag(r.factors))
@@ -9255,7 +9261,7 @@ end
         out = rescaled_own()
     end
 end
-# A function of the module makes the factor. Without `hints` the build learns only at its end what `F` holds, by the line
+# A function of the module makes the factor. Without `hints` the build learns only at its end what `q` holds, by the line
 # `r = ...` of `renew_written!`.
 @traceable factor_of(A) = cholesky(Symmetric(A))
 @kernel writes_made_factor(A, out) = begin
@@ -9286,6 +9292,199 @@ end
         renew_apart!(F)
         out += sum(diag(F.factors))
     end
+    copied_renewed!() = begin
+        q = copy(F)
+        renew_written!(q)
+        out += sum(diag(q.factors))
+    end
+    # Built: the update writes a copy of what the function gave.
+    copied_apart!() = begin
+        q = copy(F)
+        renew_apart!(q)
+        out += sum(diag(q.factors))
+    end
+end
+# A write to a field of a factor `F` reaches every name of `F` in Julia, and in the build the one that the line has. `F` and `G`
+# have 4.0 and 5.0 for the sum of the diagonal of `factors`, and each update multiplies that of one of them by 3.
+struct HoldsFactor{T}
+    factor::T
+    n::Float64
+end
+diagonal_of(h::HoldsFactor) = sum(diag(h.factor.factors))
+diagonal_of(factors::Vector) = sum(diag(first(factors).factors))
+diagonal_of(pair::Tuple) = sum(diag(first(pair).factors))
+same_factor(F) = F
+new_factor(F) = cholesky(Symmetric(F.factors))
+@kernel triples_of_state!(s, r) = begin
+    s.F.factors .= 3 .* s.F.factors
+    s.out = sum(diag(r.factors))
+end
+@kernel names_a_factor(A, B, G, n, held, list, x, out) = begin
+    F = cholesky(Symmetric(A))
+    P = F
+    triple!(r) = begin
+        r.factors .= 3 .* r.factors
+    end
+    triple_in!(r) = begin
+        r.a.factors .= 3 .* r.a.factors
+    end
+    triple_by_default!(r; q=r) = begin
+        q.factors .= 3 .* q.factors
+    end
+    triple_packed!(r) = begin
+        triple_in!((; a=r))
+    end
+    triple_first!(r, q) = begin
+        r.factors .= 3 .* r.factors
+        out = sum(diag(q.factors))
+    end
+    gives_back(r) = begin
+        return r
+    end
+    # Refused. Julia gives 12.0 for `out`, and 4.0 is the value from before the write.
+    named!() = begin
+        q = F
+        q.factors .= 3 .* q.factors
+        out = sum(diag(F.factors))
+    end
+    named_and_read!() = begin
+        q = F
+        triple!(F)
+        out = sum(diag(q.factors))
+    end
+    in_tuple!() = begin
+        r = (; a=F, b=x)
+        r.a.factors .= 3 .* r.a.factors
+        out = sum(diag(F.factors))
+    end
+    in_call!() = begin
+        triple_in!((; a=F))
+        out = sum(diag(F.factors))
+    end
+    by_places!() = begin
+        q, y = F, x
+        q.factors .= 3 .* q.factors
+        out = sum(diag(F.factors))
+    end
+    given_back!() = begin
+        triple!(gives_back(F))
+        out = sum(diag(F.factors))
+    end
+    chosen!() = begin
+        q = ifelse(x > 0, F, G)
+        q.factors .= 3 .* q.factors
+        out = sum(diag(F.factors))
+    end
+    in_arm!() = begin
+        if x > 0
+            q = F
+        else
+            q = G
+        end
+        q.factors .= 3 .* q.factors
+        out = sum(diag(F.factors))
+    end
+    packed_on!() = begin
+        triple_packed!(F)
+        out = sum(diag(F.factors))
+    end
+    told_twice!() = begin
+        triple_first!(F, F)
+    end
+    by_equation!() = begin
+        P.factors .= 3 .* P.factors
+        out = sum(diag(F.factors))
+    end
+    by_function!() = begin
+        G = same_factor(F)
+        G.factors .= 3 .* G.factors
+        out = sum(diag(F.factors))
+    end
+    into_struct!() = begin
+        held = HoldsFactor(F, 1.0)
+        F.factors .= 3 .* F.factors
+        out = diagonal_of(held)
+    end
+    into_list!() = begin
+        list = [F, G]
+        F.factors .= 3 .* F.factors
+        out = diagonal_of(list)
+    end
+    into_input!() = begin
+        n = (; F, b=2.0)
+        F.factors .= 3 .* F.factors
+        out = sum(diag(n.F.factors))
+    end
+    of_state!() = begin
+        triples_of_state!(__self__, F)
+    end
+    its_matrix!() = begin
+        M = F.factors
+        F.factors .= 3 .* F.factors
+        out = sum(diag(M))
+    end
+    its_view!() = begin
+        U = F.U
+        F.factors .= 3 .* F.factors
+        out = sum(U)
+    end
+    # Refused too, and right in Julia: the build does not know that the function makes a new factor.
+    from_new_factor!() = begin
+        G = new_factor(F)
+        G.factors .= 3 .* G.factors
+        out = sum(diag(F.factors))
+    end
+    # Built. A copy is a factor of its own: `out` has 100 times what `F` holds and what the copy holds.
+    copied!() = begin
+        q = copy(F)
+        q.factors .= 3 .* q.factors
+        out = 100 * sum(diag(F.factors)) + sum(diag(q.factors))
+    end
+    copied_and_read!() = begin
+        q = copy(F)
+        F.factors .= 3 .* F.factors
+        out = 100 * sum(diag(F.factors)) + sum(diag(q.factors))
+    end
+    copied_and_told!() = begin
+        q = copy(F)
+        triple!(q)
+        out = 100 * sum(diag(F.factors)) + sum(diag(q.factors))
+    end
+    copied_in_call!() = begin
+        triple!(copy(F))
+        out = sum(diag(F.factors))
+    end
+    copied_from_function!() = begin
+        G = same_factor(F)
+        q = copy(G)
+        q.factors .= 3 .* q.factors
+        out = 100 * sum(diag(F.factors)) + sum(diag(q.factors))
+    end
+    # Built. One name, also where an argument or its default stands for it, and where the name is a field of an input.
+    by_default!() = begin
+        triple_by_default!(F)
+        out = sum(diag(F.factors))
+    end
+    two_factors!() = begin
+        triple_first!(F, G)
+        out += 100 * sum(diag(F.factors))
+    end
+    of_input!() = begin
+        n.F.factors .= 3 .* n.F.factors
+        out = sum(diag(n.F.factors))
+    end
+    # Built. A new matrix and a number are computed from the factor, and hold nothing of it.
+    computed_from!() = begin
+        M = 2 .* F.factors
+        y = logdet(F)
+        F.factors .= 3 .* F.factors
+        out = sum(diag(M)) + y
+    end
+    # Built. The method writes no field, and `q` is `F`.
+    only_read!() = begin
+        q = F
+        out = sum(diag(q.factors))
+    end
 end
 # `U`, `L` and `UL` are no fields of a factor. Julia computes them from `factors`, and `F.U` is a view of that matrix here.
 @kernel writes_view_free!(s; r=s.F) = begin
@@ -9301,6 +9500,31 @@ end
     lent = opaque_factor(s.A)
     lent.factors .= 2 .* s.A
     s.out = sum(diag(lent.factors))
+end
+# Built whatever the function gives: the fields that are written are those of a copy.
+@kernel copies_opaque_factor!(s) = begin
+    made = opaque_factor(s.A)
+    lent = copy(made)
+    lent.factors .= 2 .* s.A
+    s.out = sum(diag(lent.factors))
+end
+@kernel copies_opaque_vt!(s) = begin
+    made = opaque_factor(s.A)
+    lent = copy(made)
+    lent.Vt .= 2 .* s.A
+    s.out = sum(diag(lent.Vt))
+end
+@kernel copies_opaque_h!(s) = begin
+    made = opaque_factor(s.A)
+    lent = copy(made)
+    lent.H .= 2 .* lent.H
+    s.out = sum(diag(lent.factors))
+end
+@kernel copies_opaque_h_alone!(s) = begin
+    made = opaque_factor(s.A)
+    lent = copy(made)
+    lent.H .= 2 .* lent.H
+    s.out = sum(diag(lent.H))
 end
 @kernel reads_opaque_view!(s) = begin
     lent = opaque_factor(s.A)
@@ -9515,6 +9739,18 @@ end
     end
     opaque_by_field!() = begin
         writes_opaque_factor!(__self__)
+    end
+    copied_by_field!() = begin
+        copies_opaque_factor!(__self__)
+    end
+    copied_vt!() = begin
+        copies_opaque_vt!(__self__)
+    end
+    copied_h!() = begin
+        copies_opaque_h!(__self__)
+    end
+    copied_h_alone!() = begin
+        copies_opaque_h_alone!(__self__)
     end
     opaque_reversed!() = begin
         reads_opaque_view!(__self__)
@@ -15705,6 +15941,13 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         @test_throws ("the update `$routine` can write a field of its argument `r`", "read before a later step of the same statement",
             "Say which fields `F` has with `hints`") unread_factor(update)
     end
+    # The build knows then that `F` is a factor, and not whether the function has given it to another name as well.
+    second_name = "and another name can have the same value"
+    @testset "a factor of which the build does not know whose it is: $update" for update in (:beside_a_step!, :handed_beside_a_step!)
+        @test_throws second_name unread_factor(update; hints=(; F=cholesky(Symmetric(spd))))
+    end
+    # In Julia `out` is twice the sum of before: the held state has the factor that `r` is.
+    @test_throws second_name factor(:told_beside!)
     @testset "$name" for (name, build, expected) in [
             # A copy from a held state whose field stands for a name of `constants` into one whose field is a
             # value of the run sets that value: `flag` is `true` after it, and `add!` takes the arm for it.
@@ -15886,13 +16129,10 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
             # A field of a value that is no named tuple is written, and the whole is not read after that: built.
             ("factor_told", () -> factor(:told!), (3 * sum(diag(cholesky(Symmetric(spd)).U)),)),
             ("factor_beside_a_step", () -> factor(:beside_a_step!), (3 * sum(diag(cholesky(Symmetric(spd)).U)),)),
-            ("factor_opaque_beside_a_step", () -> unread_factor(:beside_a_step!; hints=(; F=cholesky(Symmetric(spd)))),
-                (3 * sum(diag(cholesky(Symmetric(spd)).U)),)),
-            ("factor_opaque_handed_beside_a_step", () -> unread_factor(:handed_beside_a_step!; hints=(; F=cholesky(Symmetric(spd)))),
+            ("factor_opaque_copied_beside_a_step", () -> unread_factor(:copied_beside_a_step!; hints=(; F=cholesky(Symmetric(spd)))),
                 (3 * sum(diag(cholesky(Symmetric(spd)).U)),)),
             ("number_to_an_update", () -> owned(S.gives_a_number, :put!, (; x=1.5, t=0.0, out=0.0), (:t,)), (1.5,)),
             ("number_to_a_method", () -> owned(S.gives_a_number, :ask!, (; x=1.5, t=0.0, out=0.0), (:out,)), (3.0,)),
-            ("factor_told_beside", () -> factor(:told_beside!), (sum(diag(cholesky(Symmetric(spd)).U)),)),
             ("factor_read_before", () -> factor(:read_before!), (logdet(Symmetric(spd)),)),
             ("factor_by_field", () -> factor(:by_field!), (2 * sum(diag(cholesky(Symmetric(spd)).U)),)),
             ("factor_by_other_field", () -> factor(:by_other_field!), (1.0,)),
@@ -16228,13 +16468,14 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         @test values(transition!(prepare_julia(s))) == expected
     end
     # `out`, `size_of` or `F` would be that of the factor before the write. The same for `by_property!`: `L` is no field,
-    # and it is computed from the whole. `copied!` reads nothing from its copy of the whole state: the copy counts as a
-    # read of the whole.
+    # and it is computed from the whole. `copied!` reads nothing from its copy of the whole state: the copy is another name
+    # for the factor.
     @testset "a value that is no named tuple is not read whole after a write: $update, $outputs" for (update, outputs) in (
             (:rescaled!, (:out,)), (:in_rounds!, (:out,)), (:by_field!, (:out, :size_of)), (:read_before!, (:F,)),
-            (:by_property!, (:out,)), (:copied!, (:out,)))
+            (:by_property!, (:out,)))
         @test_throws "only a named tuple is made of its fields again" factor(update; outputs)
     end
+    @test_throws second_name factor(:copied!)
     # Built without a word, `replaced!` would give `out` the kernel's own result, and `one_of_whole!` that of 1.0 and
     # the kernel's slope.
     @testset "a result of a kernel is not read after its named tuple took a whole value: $update" for (update, read) in (
@@ -16454,8 +16695,7 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
     end
     # A write to a field of a factor is one to the factor that the update was told or that a default names, also where no
     # line has read the field before, and whatever `hints` name. The values are those of plain Julia where the line has
-    # `.=`. In `kept!` and `kept_left_out!` a held state gives the field a new value by another name, with a line that Julia
-    # does not take, and `r` is the value at the call, as for a named tuple.
+    # `.=`.
     once = sum(diag(cholesky(Symmetric(spd)).factors))
     writes_field(update; kw...) = compile_state_transition(S.writes_factor, update, (; A=spd, out=0.0); outputs=(:out,),
         hints=(; kw...))
@@ -16463,7 +16703,7 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
             (update, expected) in ((:left_out!, 2 * once), (:told!, 2 * once), (:handed_on!, 2 * once), (:free!, 2 * once),
                 (:replaced_left_out!, 2 * sum(diag(spd))), (:replaced_told!, 2 * sum(diag(spd))),
                 (:replaced_free!, 2 * sum(diag(spd))),
-                (:kept!, once), (:kept_left_out!, once), (:renewed!, logdet(Symmetric(2 * spd)) + once),
+                (:renewed!, logdet(Symmetric(2 * spd)) + once),
                 (:apart_renewed!, logdet(Symmetric(2 * spd)) + 2 * sum(diag(spd))),
                 (:apart_left_out_renewed!, logdet(Symmetric(2 * spd)) + 2 * sum(diag(spd))),
                 (:moved_on_after!, 2 * sum(diag(spd)) + logdet(Symmetric(2 * spd))),
@@ -16476,6 +16716,34 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
                 (:plain_apart!, 3 * once)),
             kw in ((;), (; F_factors=zeros(2, 2)), (; F=cholesky(Symmetric(spd))))
         s = writes_field(update; kw...)
+        @test only(values(run!(s))) ≈ expected
+        @test only(values(transition!(prepare_julia(s)))) ≈ expected
+    end
+    # A held state writes the field, and the update reads it by the name `r`: in Julia `out` is twice the value of before.
+    @testset "the factor of an argument is written by another name: $update, with `hints` for $(keys(kw))" for
+            update in (:kept!, :kept_left_out!), kw in ((;), (; F_factors=zeros(2, 2)), (; F=cholesky(Symmetric(spd))))
+        @test_throws second_name writes_field(update; kw...)
+    end
+    upper, lower = [4.0 2.0; 2.0 5.0], [9.0 3.0; 3.0 5.0]
+    names_factor(update; kw...) = compile_state_transition(S.names_a_factor, update, (; A=upper, B=lower,
+        G=cholesky(Symmetric(lower)), n=(; F=cholesky(Symmetric(upper)), b=2.0), held=S.HoldsFactor(cholesky(Symmetric(upper)), 1.0),
+        list=[cholesky(Symmetric(upper)), cholesky(Symmetric(lower))], x=1.0, out=0.0); outputs=(:out,), hints=(; kw...))
+    @testset "a field of a factor with two names is not written: $update, with `hints` for $(keys(kw))" for
+            update in (:named!, :named_and_read!, :in_tuple!, :in_call!, :by_places!, :given_back!, :chosen!, :in_arm!,
+                :packed_on!, :told_twice!, :by_equation!, :by_function!, :into_struct!, :into_list!, :into_input!, :of_state!,
+                :its_matrix!, :its_view!, :from_new_factor!),
+            kw in ((;), (; F=cholesky(Symmetric(upper))))
+        @test_throws second_name names_factor(update; kw...)
+    end
+    @test_throws "and give an update that value itself, as in `rescale!(F)` and not in `rescale!((; a=F))`. For a value of " *
+        "its own, take a copy in a line, `q = copy(F)`, and then write `q.factors` or call `rescale!(q)`" names_factor(:in_call!)
+    # Were the word `copy` lost on the way to the question, the first five would be refused.
+    @testset "a field of a factor with one name is written: $update, with `hints` for $(keys(kw))" for (update, expected) in (
+                (:copied!, 412.0), (:copied_and_read!, 1204.0), (:copied_and_told!, 412.0), (:copied_in_call!, 4.0),
+                (:copied_from_function!, 412.0), (:by_default!, 12.0), (:two_factors!, 1205.0), (:of_input!, 12.0),
+                (:computed_from!, 8.0 + log(16.0)), (:only_read!, 4.0)),
+            kw in ((;), (; F=cholesky(Symmetric(upper))))
+        s = names_factor(update; kw...)
         @test only(values(run!(s))) ≈ expected
         @test only(values(transition!(prepare_julia(s)))) ≈ expected
     end
@@ -16527,11 +16795,14 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         writes_made(update; kw...) = compile_state_transition(S.writes_made_factor, update, (; A=spd, out=0.0);
             outputs=(:out,), kw...)
         known_factor = (; hints=(; F=cholesky(Symmetric(spd))))
-        @test_throws renewed("renew_written!") writes_made(:written_renewed!)
+        @test_throws renewed("renew_written!") writes_made(:copied_renewed!)
+        @test_throws second_name writes_made(:written_renewed!)
         @test_throws renewed("renew_written!") writes_made(:written_renewed!; known_factor...)
         @test_throws moved_on("moves_on!") writes_made(:moved_on!)
         @test_throws moved_on("moves_on!") writes_made(:moved_on!; known_factor...)
-        s = writes_made(:apart_renewed!; known_factor...)
+        # The function can have given a factor that another name has.
+        @test_throws second_name writes_made(:apart_renewed!; known_factor...)
+        s = writes_made(:copied_apart!; known_factor...)
         @test only(values(run!(s))) ≈ logdet(Symmetric(2 * spd)) + 2 * sum(diag(spd))
         @test only(values(transition!(prepare_julia(s)))) ≈ logdet(Symmetric(2 * spd)) + 2 * sum(diag(spd))
     end
@@ -16570,39 +16841,38 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
     pair_of(A) = (; U=2 .* A, factors=3 .* A)
     pivoted(A) = cholesky(Symmetric(A), RowMaximum())
     lenders = (cholesky(Symmetric(spd)), pair_of(spd), (; V=copy(spd), Vt=copy(spd)), (; U=copy(spd), n=1.0), 0.0)
-    by_property = "or a property that is no field of it is read"
     @testset "the example of an input does not say that a value is no factor: $update, $(typeof(lent))" for lent in lenders,
             (update, opaque_factor, said) in ((:opaque!, A -> cholesky(Symmetric(A)), no_field(:U, :lent)),
-                (:opaque_reversed!, A -> cholesky(Symmetric(A)), by_property), (:opaque_v!, svd, no_field(:V, :lent, svd(spd))))
+                (:opaque_reversed!, A -> cholesky(Symmetric(A)), second_name), (:opaque_v!, svd, no_field(:V, :lent, svd(spd))))
         @test_throws said writes_view(update; lent, opaque_factor)
     end
     @testset "nor do the names that the text uses: $update" for (update, lent, opaque_factor, said) in (
             (:opaque_arm!, (; pair_of(spd)..., n=1.0), A -> cholesky(Symmetric(A)), no_field(:U, :lent)),
             (:opaque_part!, (; U=(; data=copy(spd)), factors=copy(spd)), A -> cholesky(Symmetric(A)), no_field(:U, :lent)),
             (:opaque_p!, (; p=[1, 2], piv=[1, 2]), pivoted, no_field(:p, :lent, pivoted(spd))),
-            (:opaque_piv!, (; p=[1, 2], piv=[1, 2]), pivoted, by_property))
+            (:opaque_piv!, (; p=[1, 2], piv=[1, 2]), pivoted, second_name))
         @test_throws said writes_view(update; lent, opaque_factor)
     end
-    # In Julia `out` of `opaque_h!` is 14.0, and 7.0 is the value from before.
+    # In Julia `out` of `copied_h!` is 14.0, and 7.0 is the value from before.
     @testset "two fields that share memory" begin
         lent = (; H=copy(spd), factors=copy(spd))
         @test_throws "the method writes `.H` of `lent` and uses `.factors` of it. `lent` is a $(typeof(hessenberg(spd))), " *
             "whose two fields can share memory, and what is written to one of them would not reach the other. Write and " *
-            "read one of them alone" writes_view(:opaque_h!; lent, opaque_factor=hessenberg)
-        s = writes_view(:opaque_h_alone!; lent, opaque_factor=hessenberg)
+            "read one of them alone" writes_view(:copied_h!; lent, opaque_factor=hessenberg)
+        @test_throws second_name writes_view(:opaque_h_alone!; lent, opaque_factor=hessenberg)
+        s = writes_view(:copied_h_alone!; lent, opaque_factor=hessenberg)
         @test only(values(run!(s))) ≈ 2 * sum(diag(spd))
     end
     # The shape of a field that is read before the write is that of the example. Compiled Julia holds the whole value
     # against that example, so it takes only one of the value's own type, and it takes no SVD.
     @testset "the fields of a value whose type Julia infers are written: $update, $(typeof(lent))" for
             (update, lent, opaque_factor, expected) in (
-                (:opaque_by_field!, cholesky(Symmetric(spd)), A -> cholesky(Symmetric(A)), 2 * sum(diag(spd))),
-                (:opaque_by_field!, pair_of(spd), A -> cholesky(Symmetric(A)), 2 * sum(diag(spd))),
-                (:opaque_by_field!, 0.0, A -> cholesky(Symmetric(A)), 2 * sum(diag(spd))),
-                (:opaque_vt!, svd(spd), svd, 2 * sum(diag(spd))), (:opaque_vt!, pair_of(spd), svd, 2 * sum(diag(spd))),
+                (:copied_by_field!, cholesky(Symmetric(spd)), A -> cholesky(Symmetric(A)), 2 * sum(diag(spd))),
+                (:copied_by_field!, pair_of(spd), A -> cholesky(Symmetric(A)), 2 * sum(diag(spd))),
+                (:copied_by_field!, 0.0, A -> cholesky(Symmetric(A)), 2 * sum(diag(spd))),
+                (:copied_vt!, svd(spd), svd, 2 * sum(diag(spd))), (:copied_vt!, pair_of(spd), svd, 2 * sum(diag(spd))),
                 (:opaque!, pair_of(spd), pair_of, 3 * sum(diag(spd))),
                 (:opaque_reversed!, pair_of(spd), pair_of, 2 * sum(diag(spd))),
-                (:opaque_svd!, (; U=copy(spd), Vt=copy(spd)), svd, sum(diag(svd(spd).Vt))),
                 (:opaque_u!, 0.0, A -> (; U=copy(A), n=1.0), 2 * sum(diag(spd)) + 5),
                 (:opaque_u!, (; U=copy(spd), n=1.0), A -> (; U=copy(A), n=1.0), 2 * sum(diag(spd)) + 5),
                 (:opaque_u!, pair_of(spd), A -> (; U=copy(A), n=1.0), 2 * sum(diag(spd)) + 5))
@@ -16610,6 +16880,11 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         @test only(values(run!(s))) ≈ expected
         typeof(lent) === typeof(opaque_factor(spd)) && !(lent isa SVD) || continue
         @test only(values(transition!(prepare_julia(s)))) ≈ expected
+    end
+    # The function can have given its value to another name too.
+    @testset "the fields of what a function gives are written in a copy: $update" for (update, opaque_factor) in (
+            (:opaque_by_field!, A -> cholesky(Symmetric(A))), (:opaque_vt!, svd), (:opaque_svd!, svd))
+        @test_throws second_name writes_view(update; lent=pair_of(spd), opaque_factor)
     end
     gives_stats(update; kw...) = compile_state_transition(S.gives_stats, update,
         (; A=spd, out=0.0, lent=S.stats_of(spd), held=copy(spd)); outputs=(:out,),
@@ -16646,7 +16921,7 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         @test_throws unknown_written(property, :lent, :lent, named_anew) writes_view(update; lent, opaque_factor=hidden(f))
     end
     @testset "it is built where the function says its type" begin
-        s = writes_view(:opaque_vt!; opaque_factor=A -> Base.invokelatest(svd, A)::typeof(svd(spd)))
+        s = writes_view(:copied_vt!; opaque_factor=A -> Base.invokelatest(svd, A)::typeof(svd(spd)))
         @test only(values(run!(s))) ≈ 2 * sum(diag(spd))
     end
     returned(f; kw...) = compile_state_transition(S.returns_a_factor, :go!, (; A=spd, out=0.0, result=pair_of(spd));
@@ -16671,7 +16946,7 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
     end
     @testset "`hints` say that a value is a factor: $update" for (update, name, said) in (
             (:drawn!, :drawn, no_field(:U, :drawn)), (:opaque!, :opaque_factor, no_field(:U, :lent)),
-            (:drawn_reversed!, :drawn, by_property), (:opaque_reversed!, :opaque_factor, by_property))
+            (:drawn_reversed!, :drawn, second_name), (:opaque_reversed!, :opaque_factor, second_name))
         @test_throws said writes_view(update; hints=NamedTuple{(name,)}((cholesky(Symmetric(spd)),)))
     end
     # An input that is a factor is read and written by its fields, and is not given back after that. A number and a range

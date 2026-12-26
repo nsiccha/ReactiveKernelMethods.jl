@@ -2457,13 +2457,16 @@ function _join_parts!(ctx, bodies, outputs::Dict{Symbol,Any})
         used = Pair{Symbol,Symbol}[field => slot for ((x, field), slot) in ctx.projections if x === n]
         for (field, slot) in sort!(used)
             writes = slot in written || slot in partly
+            alone = !writes || !known || T <: NamedTuple || _has_one_name(ctx, bodies, outputs, n, T, slot, whole, written)
             if known && hasfield(T, field)
+                alone || throw(ArgumentError(_second_name_said(ctx, n, T, field)))
                 push!(fields, slot)
                 other = writes ? findfirst(((f, _),) -> f !== field && _fields_share(T, field, f), used) : nothing
                 isnothing(other) || throw(ArgumentError(_shared_fields_said(ctx, n, T, field, first(used[other]))))
             elseif writes
                 # What is written to a property that Julia computes, or into a part of one, does not reach the fields.
-                throw(ArgumentError(known ? _no_field_said(ctx, n, T, field) : _unknown_written_said(ctx, n, field)))
+                throw(ArgumentError(!known ? _unknown_written_said(ctx, n, field) : _no_field_said(ctx, n, T, field) *
+                    (alone ? "" : ". Another name can have this value too, so do it with a copy, as in `q = copy(F)`")))
             end
         end
     end
@@ -2503,6 +2506,102 @@ function _no_parts(ctx, x::Symbol)
     T <: NamedTuple && return (ctx.types[x] = T; nothing)
     T
 end
+# The lines of the method as the rules of the values that they give (`_layout_rule!`), and the copies of fields that need none.
+function _lines_built(ctx, bodies)
+    isnothing(ctx.layouts) && return _LayoutRule[]
+    lines = copy(ctx.layouts.rules)
+    ends = Set{Any}((line.inputs, line.outputs) for line in lines)
+    foreach(body -> _each_copy((d, n) -> ((n,), (d,)) in ends || push!(lines, _LayoutRule((n,), (d,), only)), body), bodies)
+    lines
+end
+# The names that the method reads, by itself or through equations, those that it writes, and its outputs. One of the build's
+# own, as the copy that a call makes for an argument, counts only where something reads it.
+function _names_used(ctx, bodies, written, outputs)
+    seen = Set{Symbol}()
+    own(n) = startswith(String(n), '#')
+    pending = Symbol[n for n in values(outputs) if n isa Symbol && !own(n)]
+    foreach(body -> _joining(ctx, n -> (push!(pending, n); n), body), bodies)
+    while !isempty(pending)
+        n = pop!(pending)
+        n in seen && continue
+        push!(seen, n)
+        _declared(ctx, n) && append!(pending, _quantity(ctx, n).dependencies)
+    end
+    union!(seen, filter(!own, written))
+end
+# Whether `x`, a `T` that is no named tuple and of which the method writes the field in the quantity `slot`, has one name in the
+# method. In Julia `q = F` and the `a` of `(; a=F)` are the factor `F`, and in the build each is a copy: what is written to
+# one does not reach the other. So one of the `lines` that computes from `x`, by whatever function, a value that can hold a
+# `T` refuses the write, and so does a name for the array of the field or for a view of it, as `m = F.factors`. The order of
+# the lines is not asked. `whole` says of what a quantity is a field, and `written` which ones the method writes. A method
+# that writes no field of such a value does not come here.
+Base.@nospecializeinfer function _has_one_name(ctx, bodies, outputs, x::Symbol, @nospecialize(T), slot::Symbol, whole, written)
+    lines, names = _lines_built(ctx, bodies), _names_used(ctx, bodies, written, outputs)
+    # The value with the named tuples around it, and what is read of it: these stand for one place.
+    around = Symbol[x]
+    while haskey(whole, last(around))
+        push!(around, whole[last(around)])
+    end
+    parts = Symbol[part for ((of, field), part) in ctx.projections if of === x && (part === slot || !hasfield(T, field))]
+    place(y) = y in around || y in parts || get(whole, y, nothing) in around
+    hands_on(n) = any(lines) do line
+        n in line.inputs && any(line.outputs) do y
+            y in names && !place(y) && !_makes_new(line, y) &&
+                (_can_have(_made_type(ctx, y), T) || n in _arrays_from(ctx, line, y))
+        end
+    end
+    !any(hands_on, around) && !any(hands_on, parts) && all(n -> _has_itself(ctx, lines, n, whole, written), around)
+end
+_lines_reading(lines, n::Symbol) = count(line -> n in line.inputs && line.infer !== _layout_back, lines)
+# Whether each line that gives `x` makes a new value, or is given no array that the value could hold. An input that no line
+# gives has its own. A name that the build made on the way, as for `cholesky(A)` in `(; F=cholesky(A))`, hands on what it
+# holds where one line alone reads it.
+function _has_itself(ctx, lines, x::Symbol, whole, written)
+    given = [line for line in lines if x in line.outputs && line.infer !== _layout_back && line.inputs != (get(whole, x, nothing),)]
+    isempty(given) && return haskey(whole, x) || x ∉ written
+    all(given) do line
+        from = _makes_new(line, x) ? Symbol[] : Symbol[n for n in line.inputs if !_holds_no_array(_made_type(ctx, n))]
+        isempty(from) || line.infer === only && startswith(String(only(from)), '#') && _lines_reading(lines, only(from)) == 1 &&
+            _has_itself(ctx, lines, only(from), whole, written)
+    end
+end
+# Whether `line` gives `y` a value that shares nothing with another one: a factor that Julia computes, or a copy.
+function _makes_new(line::_LayoutRule, y::Symbol)
+    infer, made = line.infer, (LinearAlgebra.cholesky, copy, deepcopy)
+    (infer === _layout_back || infer === _copied) && return true
+    infer isa _CallLayout && return infer.own isa _CallableLayout && infer.own.callable in made
+    infer isa _MathLayout && length(infer.expressions) == length(line.outputs) || return false
+    x = infer.expressions[findfirst(==(y), line.outputs)]
+    Meta.isexpr(x, :call) && first(x.args) ∉ infer.ports && _function_named(first(x.args), infer.author) in made
+end
+# The names of which `line` hands on an array to `y`, as `F_factors` in `y = vec(F.factors)` (`_given_places!`).
+function _arrays_from(ctx, line::_LayoutRule, y::Symbol)
+    infer = line.infer
+    given = Any[_HeldPlace(n, _Part(n, _made_type(ctx, n))) for n in line.inputs]
+    if infer isa _MathLayout
+        k = length(infer.expressions) == length(line.outputs) ? findfirst(==(y), line.outputs) : 1
+        value = _with_calls(_typed_text(infer.expressions[k], Dict{Symbol,Any}(zip(infer.ports, given)), infer.author), infer.author)
+    elseif infer isa _CallLayout
+        own = infer.own isa Union{_EquationLayout,_CallableLayout} ? infer.own : _own_layout(infer.own)
+        value = own isa _CallableLayout ? _applied(own.callable, given) : _HeldCall(nothing, nothing, given, Pair{Symbol,Any}[])
+    else
+        return _holds_no_array(_made_type(ctx, y)) ? Symbol[] : collect(Symbol, line.inputs)
+    end
+    Symbol[place.said for place in _given_places!(Any[], ctx, value, A -> !_holds_no_array(A))]
+end
+# The text `x` with each call of a function that is not Julia's own as a call that can hand on what it is given.
+function _with_calls(@nospecialize(x), author::Module)
+    x isa Expr || return x
+    args = Any[_with_calls(a, author) for a in x.args]
+    x.head === :call && !_makes_values(first(x.args), author) || return Expr(x.head, args...)
+    keywords = Pair{Symbol,Any}[first(a.args) => last(a.args) for a in args[2:end] if Meta.isexpr(a, :kw)]
+    _HeldCall(_function_named(first(x.args), author), nothing, filter(a -> !Meta.isexpr(a, :kw), args[2:end]), keywords)
+end
+Base.@nospecializeinfer _second_name_said(ctx, x::Symbol, @nospecialize(T), field::Symbol) =
+    "the method writes `.$field` of $(_said_name(ctx, x)), a $T, and another name can have the same value: what is written " *
+        "would not reach it, as it does in Julia. Write the field under the name that has the value itself, as in " *
+        "`F.$field .= ...`, and give an update that value itself, as in `rescale!(F)` and not in `rescale!((; a=F))`. For a " *
+        "value of its own, take a copy in a line, `q = copy(F)`, and then write `q.$field` or call `rescale!(q)`"
 # Whether nothing but the example of an input that shares its name says what `x` is, a value whose fields are written:
 # `_no_parts` has asked the equations. Without such an example the end of the build refuses the value.
 _parts_by_spare(ctx, x::Symbol) = isnothing(_whole_type(ctx, x)) && !isnothing(ctx.layouts) && !isnothing(_layout_found(ctx, x; again=true))
@@ -2546,7 +2645,7 @@ function _given_type(ctx, rule::_LayoutRule, x::Symbol, held::Dict{Symbol,Any}, 
     types = Any[_made_type(ctx, n, held, again) for n in rule.inputs]
     any(==(Union{}), types) && return Union{}
     infer, k = rule.infer, findfirst(==(x), rule.outputs)
-    infer === only && return only(types)
+    (infer === only || infer === _copied) && return only(types)
     if infer isa _MathLayout
         several = length(infer.expressions) == length(rule.outputs)
         T = _type_held(ctx, _typed_text(infer.expressions[several ? k : 1], Dict{Symbol,Any}(zip(infer.ports, types)), infer.author))
@@ -2562,7 +2661,8 @@ function _given_type(ctx, rule::_LayoutRule, x::Symbol, held::Dict{Symbol,Any}, 
 end
 # The expression `x` of an equation with the type of each value in the place of its name, as `_type_held` reads it.
 function _typed_text(@nospecialize(x), types::Dict{Symbol,Any}, author::Module)
-    x isa Symbol && return haskey(types, x) ? Expr(:kr_new, types[x]) : GlobalRef(author, x)
+    x isa Symbol && haskey(types, x) && return types[x] isa _HeldPlace ? types[x] : Expr(:kr_new, types[x])
+    x isa Symbol && return GlobalRef(author, x)
     x isa Expr || return x
     typed(@nospecialize(a)) = _typed_text(a, types, author)
     head, args = x.head, x.args
