@@ -328,6 +328,7 @@ end
     set_to!(r, q) = begin
         r = q
     end
+    # Refused: a method without `!` writes the stream by its draws alone, also where an update that it calls does more.
     restarted(r) = begin
         restart!(r)
         coin = rand(r)
@@ -442,7 +443,6 @@ end
             (:by_copy!, () -> random_uniform(9, 5), random_stream(9, 6)),
             (:by_record!, () -> random_uniform(7, 3), random_stream(7, 4)),
             (:by_name!, () -> random_uniform(9, 5), random_stream(9, 6)),
-            (:in_a_function!, () -> random_uniform(7, 0), random_stream(7, 1)),
             (:in_an_update!, () -> random_uniform(7, 0), random_stream(7, 1)),
             (:by_default!, () -> random_normal(7, 2), random_stream(7, 3)),
             (:by_draw!, () -> random_uniform(7, 0), random_stream(7, 1)),
@@ -456,6 +456,14 @@ end
         @test out.rng == stream
         @test out.spare == spare
     end
+end
+# A method without `!` changes nothing but the stream that it draws from, also not through an update that it calls.
+# Up to 0.1.96 `restarted` was built, and set the caller's counter through `restart!`. With a `!` of its own it does
+# (`in_an_update!`).
+@testset "a method without `!` that writes the stream through an update is refused, held as $held" for (held, state) in (
+        ("a record", restarts), ("one value", holds_restarts))
+    @test_throws r"the method `restarted` writes `[^`]*`.* It changes nothing else: it writes no field of the state, no part of one and no argument, also not through a routine that it calls\. .*`restarted!`" compile_state_transition(
+        state, :in_a_function!, (; rng=random_stream(7, 2), spare=random_stream(9, 5), x=0.0); outputs=(:x, :rng, :spare))
 end
 
 # A copy of the stream in a free update that is the transition itself is a stream of its own, and so is one that is made
@@ -491,7 +499,7 @@ end
 end
 
 # What the build knows of a stream only where the draw stands: `pack.rng` is `nothing` here and the build cuts the arm,
-# and `r` of `start_anew!` has a value by the line before the draw. These were built up to 0.1.95 too.
+# and `mine` of `start_own!` has a value by the line before the draw.
 @kernel kicks_if_given(x, pack) = begin
     kick!(; p=pack) = begin
         if !isnothing(p.rng)
@@ -523,6 +531,13 @@ end
         told!(inner)
     end
 end
+# A free update that gives the stream a new counter under a name of its own, and one that assigns the name of its
+# argument, whose default names the stream. `skip!` writes a field of `rng`, so the build holds `rng` as a record in
+# `starts_anew`. In `starts_anew_whole` no method does, and `rng` is one value.
+@kernel start_own!(z; r=z.rng) = begin
+    mine = (; r..., counter=0)
+    z.x += randn(mine)
+end
 @kernel start_anew!(z; r=z.rng) = begin
     r = (; r..., counter=0)
     z.x += randn(r)
@@ -531,8 +546,26 @@ end
     skip!() = begin
         rng.counter += 1
     end
+    own!() = begin
+        start_own!(__self__)
+    end
     go!() = begin
         start_anew!(__self__)
+    end
+end
+@kernel starts_anew_whole(x, rng) = begin
+    go!() = begin
+        start_anew!(__self__)
+    end
+end
+# The default names a stream two dots deep, in `pack`, which is one value. No line has read that field before.
+@kernel start_deep!(z; r=z.pack.rng) = begin
+    r = (; r..., counter=0)
+    z.x += randn(r)
+end
+@kernel starts_deep(x, pack) = begin
+    go!() = begin
+        start_deep!(__self__)
     end
 end
 @testset "a draw that has no stream while the writes of a call are collected" begin
@@ -541,10 +574,611 @@ end
         step = compile_state_transition(holds_kicks, update, (; x=.5, pack); outputs=(:x,))
         @test run!(step).x == transition!(prepare_julia(step)).x == x
     end
-    step = compile_state_transition(starts_anew, :go!, (; x=.5, rng=random_stream(7, 2)); outputs=(:x, :rng))
+    # The draw takes its number from the stream `mine`, and the state's stream stays where it is.
+    step = compile_state_transition(starts_anew, :own!, (; x=.5, rng=random_stream(7, 2)); outputs=(:x, :rng))
     for out in (run!(step), transition!(prepare_julia(step)))
         @test out.x ≈ .5 + random_normal(7, 0)
         @test out.rng == random_stream(7, 2)
+    end
+end
+# A free update has every name that it assigns to itself. With `r = (; r..., counter=0)` the stream that the default of
+# `r` names would stay where it is without a word, where an update of a state writes it with the same line. The line is
+# refused in the same words however the build holds the stream.
+@testset "a free update does not assign the name of an argument whose default names a stream, held as $held" for (held, state) in
+        (("a record", starts_anew), ("one value", starts_anew_whole))
+    @test_throws "`r = ...` in `start_anew!` gives another value to `r`, an argument whose default names a named tuple or a " *
+        "stream. A free update has every name that it assigns to itself, so the value that the default names would stay as " *
+        "it is. Write `copy!(r, ...)` to give it the fields of another value, assign the fields that change, as in " *
+        "`r.field = value`, or give the new value a name of its own" compile_state_transition(
+            state, :go!, (; x=.5, rng=random_stream(7, 2)); outputs=(:x, :rng))
+end
+@testset "nor where the default names a stream in a part of the state" begin
+    @test_throws "`r = ...` in `start_deep!` gives another value to `r`, an argument whose default names a named tuple or a " *
+        "stream" compile_state_transition(starts_deep, :go!, (; x=.5, pack=(; rng=random_stream(7, 2))); outputs=(:x, :pack))
+end
+
+# The build knows no fields of `made` where an update is called, and asks `stream_at` for them where the update draws from
+# it. An argument stands for the caller's stream then, which the draw moves on, whether the call gives it or its default
+# names it. What another argument was told of the stream is the stream before the draw.
+@traceable stream_at(n) = (; key=n + 4, counter=n)
+@kernel draws_when_found(kept, x, n, drawn) = begin
+    kick!(; r=made) = begin
+        copy!(kept, r)
+        x += randn(r)
+    end
+    kick_told!(r) = begin
+        copy!(kept, r)
+        x += randn(r)
+    end
+    noise(; r=made) = begin
+        mine = (; key=kept.key, counter=kept.counter)
+        copy!(mine, r)
+        z = randn(r)
+        return mine.counter * z
+    end
+    kick_alone!(; r=made) = begin
+        x += randn(r)
+    end
+    # The draw is from a field of `p`, which the build holds field by field.
+    kick_part!(; p=pair) = begin
+        x += randn(p.rng)
+    end
+    keeps!(a) = begin
+        copy!(kept, a)
+        kick_alone!()
+        drawn = a.counter
+    end
+    keeps_by_name!(a) = begin
+        copy!(kept, a)
+        x += randn(made)
+        drawn = a.counter
+    end
+    by_default!() = begin
+        made = stream_at(n)
+        kick!()
+        drawn = made.counter
+    end
+    by_method!() = begin
+        made = stream_at(n)
+        x += noise()
+        drawn = made.counter
+    end
+    told!() = begin
+        made = stream_at(n)
+        kick_told!(made)
+        drawn = made.counter
+    end
+    alone!() = begin
+        made = stream_at(n)
+        kick_alone!()
+        drawn = made.counter
+    end
+    by_part!() = begin
+        made = stream_at(n)
+        pair = (; rng=made, n)
+        kick_part!()
+        drawn = pair.rng.counter
+    end
+    kept!() = begin
+        made = stream_at(n)
+        keeps!(made)
+    end
+    kept_by_name!() = begin
+        made = stream_at(n)
+        keeps_by_name!(made)
+    end
+end
+finding(update; kw...) = compile_state_transition(draws_when_found, update, (; kept=random_stream(3), x=.5, n=1, drawn=0);
+    outputs=(:x, :drawn), kw...)
+# The counter is 1 before the draw and 2 after it.
+@testset "a draw from a stream of which the build knows no fields at the call: $update" for (update, drawn) in ((:told!, 2),
+        (:by_default!, 2), (:by_method!, 2), (:alone!, 2), (:by_part!, 2), (:kept!, 1), (:kept_by_name!, 1)),
+        kw in ((;), (; hints=(; made=random_stream(0))))
+    step = finding(update; kw...)
+    for out in (run!(step), transition!(prepare_julia(step)))
+        @test out.x ≈ .5 + random_normal(5, 1)
+        @test out.drawn == drawn
+    end
+end
+# The text itself draws from a stream that it has made, or a method without `!` from one of its own, which `hints` name by
+# the name that it has there. `stream_at` says that its result is a stream when the build asks once more. A function of
+# `bindings` says nothing before the run.
+@traceable pair_at(n) = (; rng=(; key=n + 4, counter=n), low=1.0)
+@traceable number_at(n) = 2 * n
+@kernel draws_from_made(x, xs, n, drawn) = begin
+    held = stream_at(n)
+    noise() = begin
+        mine = stream_at(n)
+        z = randn(mine)
+        return z + randn(mine)
+    end
+    shared() = begin
+        return randn(made)
+    end
+    fresh() = begin
+        return stream_at(n)
+    end
+    noise_of(r) = begin
+        return randn(r)
+    end
+    opaque_noise() = begin
+        mine = opaque_stream(n)
+        return randn(mine)
+    end
+    once!() = begin
+        made = stream_at(n)
+        x += randn(made)
+        drawn = made.counter
+    end
+    uniform!() = begin
+        made = stream_at(n)
+        x += rand(made)
+        drawn = made.counter
+    end
+    twice!() = begin
+        made = stream_at(n)
+        x += randn(made)
+        x += randn(made)
+        drawn = made.counter
+    end
+    vector!() = begin
+        made = stream_at(n)
+        xs .+= randn(made, length(xs))
+        x = xs[2]
+        drawn = made.counter
+    end
+    guarded!() = begin
+        made = stream_at(n)
+        if x > 0
+            x += randn(made)
+        end
+        if x > 100
+            x += randn(made)
+        end
+        drawn = made.counter
+    end
+    looped!() = begin
+        made = stream_at(n)
+        while made.counter < 3
+            x += randn(made)
+        end
+        drawn = made.counter
+    end
+    second!() = begin
+        made = stream_at(n)
+        other = made
+        x += randn(other)
+        drawn = made.counter
+    end
+    by_equation!() = begin
+        x += randn(held)
+        drawn = held.counter
+    end
+    by_method!() = begin
+        x += noise()
+        x += noise()
+    end
+    by_shared!() = begin
+        made = stream_at(n)
+        x += shared()
+        x += shared()
+        drawn = made.counter
+    end
+    by_result!() = begin
+        made = fresh()
+        x += randn(made)
+        drawn = made.counter
+    end
+    of_number!() = begin
+        made = number_at(n)
+        x += randn(made)
+    end
+    of_field!() = begin
+        made = pair_at(n)
+        x += randn(made.rng)
+        drawn = made.rng.counter
+    end
+    opaque!() = begin
+        made = opaque_stream(n)
+        x += randn(made)
+        drawn = made.counter
+    end
+    opaque_told!() = begin
+        made = opaque_stream(n)
+        x += noise_of(made)
+        drawn = made.counter
+    end
+    opaque_own!() = begin
+        x += opaque_noise()
+    end
+end
+# A free update gets a pass that has no equations before the one that builds it.
+@kernel holds_x(x) = begin
+    twice = 2 * x
+end
+@kernel draws_free!(s; n) = begin
+    made = stream_at(n)
+    s.x += randn(made)
+    left = made.counter
+    return left
+end
+drawing(update; kw...) = compile_state_transition(draws_from_made, update, (; x=.5, xs=[1.0, 2.0], n=1, drawn=0);
+    outputs=(:x, :drawn), bindings=(; opaque_stream=n -> (; key=n + 4, counter=n)), kw...)
+# The same texts in Julia: `stream` moves on with each draw.
+in_julia(f) = (stream = Ref(1); x = f(draw -> (value = draw(5, stream[]); stream[] += 1; value)); (x, stream[]))
+@testset "a draw from a stream that the text has made: $update, with `hints` for $(keys(hints))" for (update, expected) in (
+        (:once!, in_julia(next -> .5 + next(random_normal))), (:uniform!, in_julia(next -> .5 + next(random_uniform))),
+        (:twice!, in_julia(next -> .5 + next(random_normal) + next(random_normal))),
+        (:vector!, in_julia(next -> (next(random_normal); 2.0 + next(random_normal)))),
+        (:guarded!, in_julia(next -> .5 + next(random_normal))),
+        (:looped!, in_julia(next -> .5 + next(random_normal) + next(random_normal))),
+        (:second!, (first(in_julia(next -> .5 + next(random_normal))), 1)),
+        (:by_equation!, in_julia(next -> .5 + next(random_normal))),
+        (:by_method!, (.5 + 2 * (random_normal(5, 1) + random_normal(5, 2)), 0)),
+        (:by_shared!, in_julia(next -> .5 + next(random_normal) + next(random_normal))),
+        (:by_result!, in_julia(next -> .5 + next(random_normal)))),
+        hints in ((;), (; made=random_stream(0)), (; mine=random_stream(0)), (; held=random_stream(0)))
+    step = drawing(update; hints)
+    for out in (run!(step), transition!(prepare_julia(step)))
+        @test out.x ≈ first(expected)
+        @test out.drawn == last(expected)
+    end
+end
+@testset "a free update draws from a stream that it has made" for hints in ((;), (; made=random_stream(0)))
+    step = compile_state_transition(holds_x, draws_free!, (; x=.5, n=1); outputs=(:x, :left), hints)
+    for out in (run!(step), transition!(prepare_julia(step)))
+        @test out.x ≈ .5 + random_normal(5, 1)
+        @test out.left == 2
+    end
+end
+# What is no stream is refused as before. Where nothing says what the value is, the words say which name takes `hints`, and
+# with them the text is built.
+@testset "a draw from a number" begin
+    @test_throws "`randn(rng)` draws from a stream, and this step was given none" drawing(:of_number!)
+end
+@testset "a draw from a value of which the build knows nothing: $update" for (update, said, hints) in (
+        (:opaque!, "does not know what `made` holds. Say that it is one with `hints`, as in " *
+            "`hints=(; made=random_stream(0))`", (; made=random_stream(0))),
+        (:of_field!, "does not know what `made_rng` holds. Say which fields `made` has with `hints`",
+            (; made=(; rng=random_stream(0), low=0.0))),
+        (:opaque_told!, "does not know what the argument `r` of `noise_of` holds. Give the value a name that no input has",
+            (; made=random_stream(0))),
+        (:opaque_own!, "does not know what `mine` holds. Give the value a name that no input has", (; mine=random_stream(0))))
+    @test_throws "`randn(rng)` draws from a stream, and the build $said" drawing(update)
+    step = drawing(update; hints)
+    for out in (run!(step), transition!(prepare_julia(step)))
+        @test out.x ≈ .5 + random_normal(5, 1)
+        @test out.drawn == (update === :opaque_own! ? 0 : 2)
+    end
+end
+# An update has a copy of a number, also where an arm that the build leaves out draws from the argument. The field `on` is
+# fixed by a table of `constants`. The build leaves the arm out once it has `rule`, and it collects what the update writes
+# before that, with the draw.
+@kernel draws_in_no_arm(x, n, table, drawn) = begin
+    halts!(r) = begin
+        rule = (; on=table.on, left=n)
+        if rule.on
+            x += randn(r)
+        end
+        r = 2 * r
+        x += r
+    end
+    halted!() = begin
+        size_made = counted(n)
+        halts!(size_made)
+        drawn = size_made
+    end
+end
+@testset "a draw in an arm that the build leaves out" for kw in ((;), (; hints=(; size_made=0)))
+    step = compile_state_transition(draws_in_no_arm, :halted!, (; x=.5, n=1, drawn=0); outputs=(:x, :drawn),
+        bindings=(; counted=n -> 3 * n), constants=(; table=(; on=false)), kw...)
+    @test values(run!(step)) == values(transition!(prepare_julia(step))) == (6.5, 3)
+end
+
+# What the function of `bindings` returns the build cannot ask. `noted = r` says that the copy `r` is a stream, once the
+# update has been called.
+@kernel draws_when_alike(noted, x, n, drawn) = begin
+    kick!(r) = begin
+        noted = r
+        x += randn(r)
+    end
+    kick_default!(; r=made) = begin
+        noted = r
+        x += randn(r)
+    end
+    told!() = begin
+        made = opaque_stream(n)
+        kick!(made)
+        drawn = made.counter
+    end
+    left_out!() = begin
+        made = opaque_stream(n)
+        kick_default!()
+        drawn = made.counter
+    end
+end
+@testset "a draw from a copy that a line of the update has found to be a stream: $name" for (update, name) in
+        ((:told!, "kick!"), (:left_out!, "kick_default!"))
+    alike(; kw...) = compile_state_transition(draws_when_alike, update, (; noted=random_stream(3), x=.5, n=1, drawn=0);
+        outputs=(:x, :drawn), bindings=(; opaque_stream=n -> (; key=n + 4, counter=n)), kw...)
+    @test_throws "`randn` in `$name` draws from an argument that holds a copy of `made`. The build did not know the fields " *
+        "of `made` where the update was called, so the caller's stream would stay where it is. Say which fields `made` has " *
+        "with `hints`" alike()
+    step = alike(; hints=(; made=random_stream(0)))
+    for out in (run!(step), transition!(prepare_julia(step)))
+        @test out.x ≈ .5 + random_normal(5, 1)
+        @test out.drawn == 2
+    end
+end
+
+# A free update has the name of an argument that it assigns to itself, and starts it with a copy. With `hints` for the
+# stream it is refused where it is called, so the words for a draw from the copy do not advise `hints`.
+@kernel noise_free!(t, r) = begin
+    mine = t.noted
+    mine = r
+    t.x += randn(r)
+    r = mine
+    t.drawn = r.counter
+end
+@kernel noise_free_left_out!(t; r=t.made) = begin
+    mine = t.noted
+    mine = r
+    t.x += randn(r)
+    r = mine
+    t.drawn = r.counter
+end
+# The draw comes after the line that gives the name another value.
+@kernel noise_free_after!(t, r) = begin
+    mine = t.noted
+    mine = r
+    r = mine
+    t.x += randn(r)
+    t.drawn = r.counter
+end
+# The same for a field of a named tuple that a default names. The build holds `pair` field by field and knows nothing of
+# `pair.rng`, and `p` has a copy of each field. `noted = made` says at the end what `made` holds, so nothing else stops the
+# build: by reading its source, 0.1.96 draws from the copy, and `drawn` is 1. `kick_again!` draws from the argument `q` and
+# from `r`, whose default names `q`. The call made the value of `q` itself, and the two names stand for one stream.
+@kernel draws_part_alike(noted, x, n, drawn) = begin
+    kick_part!(; p=pair) = begin
+        noted = p.rng
+        x += randn(p.rng)
+    end
+    kick_deep!(; p=nest) = begin
+        noted = p.pair.rng
+        x += randn(p.pair.rng)
+    end
+    kick_other!(; p=pair) = begin
+        x += p.n
+        noted = p.rng
+    end
+    kick_again!(q; r=q) = begin
+        noted = r
+        x += randn(r)
+        x += randn(q)
+    end
+    # The call leaves out both arguments, and the default of the second names the first, or a field of it.
+    kick_second!(; q=made, r=q) = begin
+        noted = r
+        x += randn(r)
+        drawn = q.counter
+    end
+    kick_field!(; p=pair, r=p.rng) = begin
+        noted = r
+        x += randn(r)
+        drawn = p.rng.counter
+    end
+    kick_whole!(; p=pair, r=p) = begin
+        noted = r.rng
+        x += randn(r.rng)
+        drawn = p.rng.counter
+    end
+    # The default of `u` tells the build what `made` is, and by it `pair.rng`, before that of `p` is built.
+    learn(a) = begin
+        mine = noted
+        mine = a
+        return mine.counter
+    end
+    kick_learned!(; u=learn(made), p=pair) = begin
+        x += u * randn(p.rng)
+    end
+    # A method without `!` has the name of an argument that it assigns to itself, and starts it with a copy.
+    noise(r) = begin
+        mine = noted
+        mine = r
+        z = randn(r)
+        r = mine
+        return r.counter * z
+    end
+    noise_left_out(; r=made) = begin
+        mine = noted
+        mine = r
+        z = randn(r)
+        r = mine
+        return r.counter * z
+    end
+    noise_second(; q=made, r=q) = begin
+        mine = noted
+        mine = r
+        z = randn(r)
+        r = mine
+        return r.counter * z
+    end
+    noise_by_update(r) = begin
+        mine = noted
+        mine = r
+        z = noise_of(r)
+        r = mine
+        return r.counter * z
+    end
+    noise_of(r) = begin
+        return randn(r)
+    end
+    part!() = begin
+        made = opaque_stream(n)
+        pair = (; rng=made, n)
+        kick_part!()
+        noted = made
+        drawn = pair.rng.counter
+    end
+    deep!() = begin
+        made = opaque_stream(n)
+        pair = (; rng=made, n)
+        nest = (; pair, n)
+        kick_deep!()
+        noted = made
+        drawn = nest.pair.rng.counter
+    end
+    # No line draws from the copy.
+    other!() = begin
+        made = opaque_stream(n)
+        pair = (; rng=made, n)
+        kick_other!()
+        noted = made
+        drawn = pair.rng.counter
+    end
+    again!() = begin
+        made = opaque_stream(n)
+        kick_again!(copy(made))
+        drawn = made.counter
+    end
+    second!() = begin
+        made = opaque_stream(n)
+        kick_second!()
+    end
+    second_field!() = begin
+        made = opaque_stream(n)
+        pair = (; rng=made, n)
+        kick_field!()
+        noted = made
+    end
+    second_whole!() = begin
+        made = opaque_stream(n)
+        pair = (; rng=made, n)
+        kick_whole!()
+        noted = made
+    end
+    learned!() = begin
+        made = opaque_stream(n)
+        pair = (; rng=made, n)
+        kick_learned!()
+        drawn = pair.rng.counter
+    end
+    own!() = begin
+        made = opaque_stream(n)
+        x += noise(made)
+        drawn = made.counter
+    end
+    own_left_out!() = begin
+        made = opaque_stream(n)
+        x += noise_left_out()
+        drawn = made.counter
+    end
+    own_second!() = begin
+        made = opaque_stream(n)
+        x += noise_second()
+        drawn = made.counter
+    end
+    own_by_update!() = begin
+        made = opaque_stream(n)
+        x += noise_by_update(made)
+        drawn = made.counter
+    end
+    free!() = begin
+        made = opaque_stream(n)
+        noise_free!(__self__, made)
+        drawn += made.counter
+    end
+    free_left_out!() = begin
+        made = opaque_stream(n)
+        noise_free_left_out!(__self__)
+        drawn += made.counter
+    end
+    free_after!() = begin
+        made = opaque_stream(n)
+        noise_free_after!(__self__, made)
+        drawn += made.counter
+    end
+    # An update that is handed the name gives the method's copy another stream.
+    restream!(a) = begin
+        a = noted
+    end
+    noise_restreamed(r) = begin
+        kept = noted
+        copy!(kept, r)
+        restream!(r)
+        z = randn(r)
+        r = kept
+        return z
+    end
+    own_restreamed!() = begin
+        made = stream_at(n)
+        x += noise_restreamed(made)
+        drawn = made.counter
+    end
+    # The draw is from the stream that the line before it gives the name, and nobody else has that one.
+    noise_anew(r) = begin
+        low = r.counter
+        r = noted
+        z = randn(r)
+        return low + r.counter * z
+    end
+    own_anew!() = begin
+        made = stream_at(n)
+        x = noise_anew(made)
+        drawn = made.counter
+    end
+end
+part_alike(update; kw...) = compile_state_transition(draws_part_alike, update, (; noted=random_stream(3), x=.5, n=1, drawn=0);
+    outputs=(:x, :drawn), bindings=(; opaque_stream=n -> (; key=n + 4, counter=n)), kw...)
+@testset "a draw from a copy of a field that a line of the update has found to be a stream: $update" for (update, name, field) in
+        ((:part!, "kick_part!", :pair_rng), (:deep!, "kick_deep!", :nest_pair_rng), (:second!, "kick_second!", :made),
+        (:second_field!, "kick_field!", :pair_rng), (:second_whole!, "kick_whole!", :pair_rng),
+        (:learned!, "kick_learned!", :pair_rng))
+    @test_throws "`randn` in `$name` draws from an argument that holds a copy of `$field`. The build did not know the fields " *
+        "of `$field` where the update was called, so the caller's stream would stay where it is. Say which fields `$field` " *
+        "has with `hints`" part_alike(update)
+    # The words advise the field by the name that the build has for it. The value that it was made of does as well.
+    for named in (field, :made)
+        step = part_alike(update; hints=NamedTuple{(named,)}((random_stream(0),)))
+        for out in (run!(step), transition!(prepare_julia(step)))
+            @test out.x ≈ .5 + random_normal(5, 1)
+            @test out.drawn == 2
+        end
+    end
+end
+@testset "a copy of a field from which nothing draws" for kw in ((;), (; hints=(; made=random_stream(0))))
+    step = part_alike(:other!; kw...)
+    @test values(run!(step)) == values(transition!(prepare_julia(step))) == (1.5, 1)
+end
+# With `hints` for `made` the build knows at the call that `r` holds a stream, and refuses `r = mine`. A draw from the copy
+# is refused in the same words, whichever of the two the build meets.
+@testset "a method without `!` draws from the name of an argument that it assigns: $update" for (update, name) in
+        ((:own!, "noise"), (:own_left_out!, "noise_left_out"), (:own_second!, "noise_second"),
+        (:own_by_update!, "noise_by_update"), (:own_restreamed!, "noise_restreamed")), kw in
+        ((;), (; hints=(; made=random_stream(0))))
+    @test_throws "`r = ...` in `$name` gives another value to the name of an argument that holds a named tuple or a stream. " *
+        "Give the new value a name of its own" part_alike(update; kw...)
+end
+@testset "a free update draws from the name of an argument that it assigns: $update" for (update, name, whose) in
+        ((:free!, "noise_free!", "that was told"), (:free_left_out!, "noise_free_left_out!", "whose default names"),
+        (:free_after!, "noise_free_after!", "that was told")), kw in ((;), (; hints=(; made=random_stream(0))))
+    @test_throws "`r = ...` in `$name` gives another value to `r`, an argument $whose a named tuple or a stream. A free " *
+        "update has every name that it assigns to itself" part_alike(update; kw...)
+end
+@testset "a method without `!` draws from the name of an argument after it gave the name another stream" begin
+    step = part_alike(:own_anew!)
+    for out in (run!(step), transition!(prepare_julia(step)))
+        @test out.x ≈ 1 + 2 * random_normal(3, 1)
+        @test out.drawn == 1
+    end
+end
+@testset "a draw from an argument whose default names another argument" begin
+    @test_throws "`randn` in `kick_again!` draws from an argument that holds a copy of" part_alike(:again!)
+    step = part_alike(:again!; hints=(; made=random_stream(0)))
+    for out in (run!(step), transition!(prepare_julia(step)))
+        @test out.x ≈ .5 + random_normal(5, 1) + random_normal(5, 2)
+        @test out.drawn == 1
     end
 end
 
@@ -644,36 +1278,122 @@ end
     end
 end
 
-# As long as a vector that the update computes. The build chooses a draw's
-# type where it builds the draw, and by reading it knows no type for a
-# computed vector there, so that the draws would be 64-bit numbers. Nothing
-# has run this form. The test holds the numbers in whichever type they come,
-# and counts the form as broken where they are not `Float32`.
+# As long as a vector that the update computes. The draws have that vector's
+# type, as they have for an input. The build chooses a draw's type where it
+# builds the draw. It has recorded the type of an input by then, and for a
+# computed vector it asks the lines before the draw. 0.1.96 did not ask, and
+# drew 64-bit numbers as long as a computed `Float32` vector.
 @kernel computed32!(s; rng) = begin
     doubled = 2f0 .* s.x
+    uniforms = rand(rng, length(doubled))
     normals = randn(rng, length(doubled))
-    return normals
+    return uniforms, normals
 end
-function computed_draws(key)
-    step = compile_state_transition(like32, computed32!, (; x=ones(Float32, D), rng=random_stream(0));
-        outputs=(:normals, :rng))
-    out = run!(step; rng=random_stream(key))
-    T = eltype(out.normals)
-    (; T, same=out.normals == T.(random_normals(key, 0, D)) && out.rng == random_stream(key, D))
+# The same lines for a `Float64` vector, whose draws are the 64-bit numbers as before.
+@kernel computed64!(s; rng) = begin
+    doubled = 2 .* s.x
+    uniforms = rand(rng, length(doubled))
+    normals = randn(rng, length(doubled))
+    return uniforms, normals
+end
+# The updates that the build wrote into `step` for its draws, by name. A local
+# of an update is a quantity of the method under the update's name and a
+# number, as in `#counter_uniforms32!_12_exact`, and each update of uniform
+# numbers that converts has locals. This reads how the build names its
+# quantities, which no page states.
+draw_updates(step) = sort!(unique!([String(m[1]) for name in keys(step.method.graph.index)
+    for m in (match(r"^#(counter_\w+!)_\d+_", String(name)),) if !isnothing(m)]))
+# What the step draws, interpreted and compiled: the type the numbers come
+# in, whether they are the stream's numbers in that type for every key, and
+# the updates that the build took.
+function computed_draws(update, x)
+    n = length(x)
+    step = compile_state_transition(like32, update, (; x, rng=random_stream(0)); outputs=(:uniforms, :normals, :rng))
+    prepared = prepare_julia(step)
+    T = eltype(run!(step; rng=random_stream(first(VECTOR_KEYS))).normals)
+    same = all(VECTOR_KEYS) do key
+        exact = random_uniforms(key, 0, n)
+        expected = (; uniforms=T === Float32 ? Float32.(exact, RoundToZero) : exact,
+            normals=T.(random_normals(key, n, n)), rng=random_stream(key, 2n))
+        all((run!(step; rng=random_stream(key)), transition!(prepared; rng=random_stream(key)))) do out
+            out.uniforms isa Vector{T} && out.normals isa Vector{T} && out == expected
+        end
+    end
+    (; T, same, updates=draw_updates(step))
 end
 
-@testset "a vector of draws as long as a Float32 vector that the update computes" begin
+# The vectors that the update computes, each with its update. The draws are
+# `Float32` for a `Float32` vector and 64-bit numbers for every other. With an
+# `Int` vector for `x`, `2 .* s.x` is a vector of integers.
+const COMPUTED = (("Float32 vector", computed32!, ones(Float32, D)), ("Float64 vector", computed64!, ones(D)),
+    ("Int vector", computed64!, ones(Int, D)))
+@testset "a vector of draws as long as a $label that the update computes" for (label, update, x) in COMPUTED
+    T = x isa Vector{Float32} ? Float32 : Float64
+    # The answer is printed whatever it is, so that a build that fails is read in the log with its words.
     answer = try
-        computed_draws(first(KEYS))
+        computed_draws(update, x)
     catch error
         sprint(showerror, error)
     end
-    println("A vector of draws as long as a computed Float32 vector: ", answer)
+    println("A vector of draws as long as a computed $label: ", answer)
     built = answer isa NamedTuple
-    # The numbers are the stream's, in the type they come in.
-    @test !built || answer.same
-    float32 = built && answer.T === Float32
-    @test float32 broken=!float32
+    @test built
+    # The numbers are the stream's, in the type they come in, and that type is the vector's float type.
+    @test built && answer.same
+    @test built && answer.T === T
+    # The build found the vector's type in the lines before the draw. Where it finds none it takes the update
+    # that converts when the method runs, which gives these vectors the same numbers.
+    @test built && ("counter_uniforms32!" in answer.updates) == (T === Float32)
+    @test built && "counter_uniforms_like!" ∉ answer.updates
+end
+
+# As long as a `Float32` matrix, given to the method or computed in it: a
+# vector of 64-bit numbers, as for a `Float64` matrix. The `Float32` numbers
+# are for a draw as long as a `Float32` vector, which alone can stand where
+# the vector of draws stands. With a matrix for `x`, `2f0 .* s.x` is a matrix.
+const MATRICES = (("one row", ones(Float32, 1, D)), ("several rows", ones(Float32, 2, D)))
+@testset "a vector of draws as long as a Float32 matrix of $rows, $place" for (rows, x) in MATRICES,
+        (place, update) in (("given", vectors32!), ("computed", computed32!))
+    answer = try
+        computed_draws(update, x)
+    catch error
+        sprint(showerror, error)
+    end
+    println("A vector of draws as long as a Float32 matrix of $rows, $place: ", answer)
+    built = answer isa NamedTuple
+    @test built
+    # As many 64-bit numbers as the matrix has entries, in a vector.
+    @test built && answer.same
+    @test built && answer.T === Float64
+    # The build took the update of the 64-bit numbers, and no update that converts.
+    @test built && "counter_uniforms32!" ∉ answer.updates && "counter_uniforms_like!" ∉ answer.updates
+end
+
+# The draw of the place where the build has no type for the vector as it
+# builds the draw. No method of the tests reaches that place, so its two
+# updates are called by name. They convert when the method runs, to the float
+# type of the vector's elements: `Float32` stays, and integers give 64-bit
+# numbers.
+using ReactiveKernelMethods: counter_uniforms_like!, counter_normals_like!
+@kernel named_draws!(s; rng) = begin
+    uniforms = counter_uniforms_like!(rng, s.x)
+    normals = counter_normals_like!(rng, s.x)
+    return uniforms, normals
+end
+@testset "the draw that converts when the method runs, as long as a $T vector" for T in (Float32, Float64, Int)
+    answer = try
+        computed_draws(named_draws!, ones(T, D))
+    catch error
+        sprint(showerror, error)
+    end
+    println("The draw that converts when the method runs, as long as a $T vector: ", answer)
+    built = answer isa NamedTuple
+    @test built
+    @test built && answer.same
+    @test built && answer.T === float(T)
+    # The update is among the names of the step's quantities. So where the test above does not find it, the build
+    # took another.
+    @test built && "counter_uniforms_like!" in answer.updates
 end
 
 @testset "a refused draw lists the calls that the page on draws lists" begin
@@ -746,6 +1466,23 @@ end
     @test RandomDraws.hmc_chain(joint, POSITION, seed, n; Base.tail(HMC_OPTIONS)...) == position
 end
 
+@testset "the example's step and the package's treat a start alike, also one that a chain cannot leave" begin
+    # The log density is -Inf where the first coordinate is 3, NaN where it is 4, and the gradient has a NaN where it is 5.
+    edge(x, c) = (x[1] == 3 ? -Inf : x[1] == 4 ? NaN : -sum(abs2, x) / 2, x[1] == 5 ? [NaN, -x[2], -x[3]] : -x)
+    steps = map(make -> prepare_julia(make(edge; HMC_OPTIONS..., rng=random_stream(0))),
+        (hamiltonian_monte_carlo, RandomDraws.hmc_in_body))
+    from(first, key) = map(step -> transition!(step; position=[first, 0.5, -0.5], rng=random_stream(key)), steps)
+    for key in KEYS
+        ours, example = from(3.0, key)
+        @test ours.accepted && ours.position[1] != 3 && isfinite(ours.logdensity)
+        @test same(HMC_OUTPUTS, example, ours)
+    end
+    for step in steps
+        @test_throws "the log density at `position` is NaN or Inf" transition!(step; position=[4.0, 0.5, -0.5])
+        @test_throws "the gradient at `position` is not finite" transition!(step; position=[5.0, 0.5, -0.5])
+    end
+end
+
 @testset "a Julia generator at the call gives the step its key" begin
     for step in (hamiltonian_monte_carlo(joint; HMC_OPTIONS..., rng=random_stream(0)),
             RandomDraws.hmc_in_body(joint; HMC_OPTIONS..., rng=random_stream(0)))
@@ -802,6 +1539,12 @@ end
     end
     @test !held(stored)
     @test held(later)
+    # The copy has a name of the build's in the two other texts too. What a refusal says of such a value, "the
+    # argument `a` of `read_later!`", is asked by no emitter.
+    for text in (jax_source(later), program_text(later.program))
+        @test occursin("arg_a", text)
+        @test !occursin("of `read_later!`", text)
+    end
     # The stream's counter at the call, not after the default's draw.
     noted = compile_state_transition(tally, note_counter!, (; n=0, rng=random_stream(0)); outputs=(:n, :coin, :rng))
     @test occursin("arg_before", string(julia_expr(prepare_julia(noted))))
@@ -886,24 +1629,20 @@ end
     same_as_julia(called(by_default!, (:x,)), default_numbers, 3)
 end
 
-# The same texts as calls of a Julia function, all but `both_kinds`. A call of a Julia function with a keyword
-# before the `;` and one after it does not build: ReactiveKernels, at the version this package pins, writes such a
-# call with two parts after a `;`, and Julia refuses it where the text is defined. The call of an update with
-# both builds (`by_update!`), because this package writes that call itself.
-of_a_function(calls) = NamedTuple{filter(!=(:both_kinds), keys(calls))}(calls)
-const FUNCTION_CALLS = of_a_function(CALLS)
+# The same texts as calls of a Julia function. `both_kinds`, a keyword before the `;` and one after it, is among
+# them since ReactiveKernels 0.2.330, which writes such a call as Julia reads it. Before that it wrote the call
+# with two parts after a `;`, which Julia refuses where the text is defined, and this list left the case out.
 @eval @kernel by_function!(s; rng) = begin
-    $((:($name = $call) for (name, call) in pairs(FUNCTION_CALLS))...)
-    return $(Expr(:tuple, keys(FUNCTION_CALLS)...))
+    $((:($name = $call) for (name, call) in pairs(CALLS))...)
+    return $(Expr(:tuple, keys(CALLS)...))
 end
-function_numbers(rng) = call_numbers(rng, of_a_function(JULIA_CALLS))
-function_step() = called(by_function!, keys(FUNCTION_CALLS))
+function_step() = called(by_function!, keys(CALLS))
 # Each step with what Julia gives for it, for the checks of C++ and JAX.
-ordered_steps() = (; by_update=(called(by_update!), call_numbers), by_function=(function_step(), function_numbers),
+ordered_steps() = (; by_update=(called(by_update!), call_numbers), by_function=(function_step(), call_numbers),
     by_default=(called(by_default!, (:x,)), default_numbers))
 
 @testset "the draws of one call of a Julia function come in Julia's order" begin
-    same_as_julia(function_step(), function_numbers, 10)
+    same_as_julia(function_step(), call_numbers, 13)
     # A splat stands beside the named arguments in the order of the text, and its record is not copied.
     lowered(x) = first(ReactiveKernelMethods._lower_method(@__MODULE__, :text!, [:s, :rng, :extra], Expr(:block, x)))
     for (text, call) in (:(s.x = weighed(randn(rng); extra..., k=randn(rng))) => :(s.x = weighed(draw; extra..., k=draw_2)),
@@ -1239,12 +1978,16 @@ end
                     push!(cases, join((name, key, out.accepted, out.log_acceptance, out.position...), ' '))
                 end
                 # The stream of a transition, which the page advises for a
-                # chain. Its key is a fold and so beyond 32 bits.
+                # chain. Its key is a fold and so beyond 32 bits. A row has
+                # the counter of the stream that the step returns, too: the
+                # module has to return the key it was given and that counter.
                 name === :hmc || continue
                 for (seed, transition) in TRANSITION_STREAMS
                     stream = random_stream(seed, transition, 0)
                     out = transition!(prepared; rng=stream)
-                    push!(typed, join((name, stream.key, out.accepted, out.log_acceptance, out.position...), ' '))
+                    @test out.rng == random_stream(stream.key, D + 1)
+                    push!(typed, join((name, stream.key, out.rng.counter, out.accepted, out.log_acceptance,
+                        out.position...), ' '))
                 end
             end
             write(joinpath(dir, "julia_results.txt"), join(cases, '\n'))
@@ -1255,15 +1998,19 @@ end
             script = joinpath(@__DIR__, "random_draws_float32.py")
             @test success(pipeline(`$python $script $dir $D`; stdout, stderr))
             # A key beyond 32 bits enters a 32-bit module as a typed JAX key,
-            # by the page. No test passed one before, so the form is not among
-            # the checks that must hold: it counts as broken where the module
-            # does not take the key or gives other numbers than compiled Julia.
+            # by the page. The script writes in words what the `hmc` module
+            # gave for such streams against compiled Julia, and where JAX
+            # refused the key, JAX's words with the statements of the module.
+            # The answer is printed whatever it is, and the module has to
+            # agree for every stream, in what the step computes and in the
+            # stream that it returns. The step that reads the key out of the
+            # stream draws nothing, and neither does the one that joins the
+            # stream again. ReactiveKernels hands a typed key on in such a
+            # step from 0.2.345.
             file = joinpath(dir, "typed_keys_answer.txt")
             answer = isfile(file) ? read(file, String) : "no answer"
             println("The stream of a transition in a 32-bit JAX module, its key as a typed JAX key: ", answer)
-            agrees = startswith(answer, "agrees")
-            @test agrees || startswith(answer, "differs") || startswith(answer, "refused")
-            @test agrees broken=!agrees
+            @test startswith(answer, "agrees with compiled Julia for $(length(TRANSITION_STREAMS)) keys")
         end
     end
 end

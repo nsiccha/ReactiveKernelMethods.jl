@@ -65,11 +65,17 @@ class _ExportedModel:
     def _target_name(self):
         """The name under which method.py takes its target.
 
-        `bind` ignores a name that the module does not ask for, and a fit would
-        then sample what the module has inside, so such a module is refused.
+        A module that does not ask for the bundle's model is refused here. Its
+        own `bind` refuses a name that it does not take, but one that an earlier
+        version exported leaves such a name out, and a fit would then sample
+        what the module has inside.
         """
         text = (self.directory / "method.py").read_text(encoding="utf-8")
         name = getattr(self.module, "TARGET_BINDING", "value_and_gradient")
+        data = getattr(self.module, "DATA", ())
+        if data:
+            raise ValueError(f"method.py takes data of its own ({', '.join(data)}), and a bundle gives a fit's data to "
+                             "model.py. Export the method from a prototype without data")
         # A module of 0.1.95 or earlier does not say that its target is inside
         # or has another name. Every version asks for a function in these words.
         silent = (not hasattr(self.module, "TARGET_BINDING")

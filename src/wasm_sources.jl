@@ -15,10 +15,10 @@ const _LAYOUT_READER = joinpath(dirname(@__DIR__), "js", "layout.mjs")
 _js_literal(x::Bool) = x ? "true" : "false"
 _js_literal(x::Integer) = string(x)
 _js_literal(x::AbstractFloat) = isnan(x) ? "NaN" : isinf(x) ? (x > 0 ? "Infinity" : "-Infinity") : repr(Float64(x))
-# A float vector is built from an array literal, which JavaScript reads at any length; `Float64Array.of(x1, x2, ...)`
-# would pass every number as an argument, which V8 refuses to parse past about 65,500 of them (Node 26: 65,525) and
-# which overflows a Chrome Web Worker's stack with fewer (32,768, the size of a first report buffer, fails). One of
-# +0.0s only, as such a buffer often is, is written as its length: a new `Float64Array` holds +0.0s.
+# A float vector is built from an array literal, which JavaScript reads at any length (test/wasm_sources.jl reads
+# 65,536 numbers back); `Float64Array.of(x1, x2, ...)` would pass every number as an argument, and an engine takes only
+# so many. One of +0.0s only, as a first report buffer often is, is written as its length: a new `Float64Array` holds
+# +0.0s.
 _js_literal(x::AbstractVector{<:AbstractFloat}) = all(v -> iszero(v) && !signbit(v), x) ?
     "new Float64Array($(length(x)))" : "new Float64Array([" * join(_js_literal.(x), ", ") * "])"
 _js_literal(x::AbstractVector{<:Integer}) = "[" * join(_js_literal.(x), ", ") * "]"

@@ -80,9 +80,11 @@ step-size state, so its windows end at its own transitions.
   quorum's early stop compares the larger of the two with the siblings'
   median.
 - **Large arrays are written outside every branch.** Under `vmap` a branch's
-  outputs are selected whole, so a halo row or a retained draw's column is
-  recorded as pending inside its branch and stored once per evaluation at the
-  round's top level (`store!(halo)`, `store_draw!`). Kernels compute whole
+  outputs are selected whole. The text writes a halo row and a retained
+  draw's column in the branch where its rule says so, and the method names
+  the ring and the draws in `stored_outside`: the branch then notes an index
+  and an entry, and one store follows the outermost branch
+  (`src/stored_outside.jl`). Kernels compute whole
   vectors: a loop over coordinates emits a JAX loop of `d` iterations, and
   every branch runs at every evaluation.
 - **The round's loops stay on the device.** The lane runner passes the
@@ -91,7 +93,11 @@ step-size state, so its windows end at its own transitions.
   iteration) and compiles the round with XLA command buffers for loops and
   conditionals, so the host does not test each loop condition. On the
   pretest model (d = 1,205, 80–160 lanes) an evaluation then costs about as
-  much as the vmapped gradient alone.
+  much as the vmapped gradient alone. The module's own round does the same
+  for its batch: the method names `segment_evaluations` as a `common`
+  quantity of its `QuorumMethod`, the emitted `_run_batch` reads it from the
+  first chain and gives it to every chain as a value that is not mapped, and
+  `begin_quorum` refuses a batch whose chains differ in it.
 - **Online halo (`halo=:online`).** WarmupHMC's ring holds the last
   `recording_target` picks: two `recording_target × d` matrices per chain.
   The online halo picks the same leaves and adds each block's pick to running
@@ -176,13 +182,30 @@ B. Centring with WarmupHMC's online leaf scoring (`record_nonlinear!`,
      executable over the lanes with the flag set (masked), between rounds.
    - **Online halo.** It has no rows to transport, so `halo=:online` refuses
      centring cells until a frame-change rule for its sums is chosen.
-   - **Transport by re-evaluation.** A moved halo row's gradient is the new
-     frame's own gradient at the moved position, which WarmupHMC obtains by
-     differentiating the frame maps; the method evaluates the target there
-     instead (equal to rounding, no derivatives of the maps on either target).
+   - **Transport by differentiating the frame maps.** A moved halo row's
+     gradient is the new frame's own gradient at the moved position. As in
+     WarmupHMC (`_jointly_transport_halo!`, `src/Reparametrizations.jl`) it
+     comes from the stored gradient and the two maps. With
+     `S(x) = from_model(to_model(x, c1).model, c0)` it is the gradient in `x`
+     of the one number `lj1(x) - lj0(S(x)) + dot(g_old, S(x))`, with `g_old`
+     fixed. The rule stands once, as `_centering_transport` in
+     `src/centering.jl`, formed from the frame's two kernels when the method
+     is built. ReactiveKernels differentiates it
+     (`ad_value_and_gradient_kernel`): natively with the backend the caller
+     names as `ad_backend`, in emitted JAX with `jax.value_and_grad`. The
+     target is evaluated once per change, for the current point. The trial
+     frames of the whole-chain comparison of level walks use the same rule.
+     Through 0.1.96 the method evaluated the target at every moved row
+     instead: up to 1,000 evaluations per change with the default
+     `recording_target`, and up to 2,000 per group of walks in the trial
+     frames, none of them counted in `evaluations`.
      The moved rows only feed the metric refit, as WarmupHMC empties the halo
      after it, so their sums are formed without overwriting the ring, and a
      rejection leaves everything as it was.
+     C++, C and wasm do not emit this warm-up today. An emission would need
+     ReactiveKernels' portable runtime, which gives the derivative a static
+     Enzyme entry and so needs the Enzyme plugin at build time. ReactiveKernels
+     refuses a derivative in JavaScript.
    - **Verification.** The oracle replays the method's transitions through
      WarmupHMC's own window code with `nonlinear_adapt = true` on a one-cell
      funnel: controls, the metric refit from the moved halo, step sizes,

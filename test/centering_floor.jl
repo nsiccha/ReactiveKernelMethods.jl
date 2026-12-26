@@ -1,7 +1,8 @@
 # The score of an HSGP cell on its scale floor.
 #
 # An HSGP cell reads its spectral log scale as it is above -110, and floored
-# smoothly at -150 once it is at or below -110 (`_centering_spectral_logscale`).
+# smoothly at -150 once it is at or below -110. The scale is
+# BayesianRegressionModels' `adaptive_centering_log_scale`, which a frame calls.
 # Near -150 the floored scale is practically the same number at every point, so
 # the candidate frames `s^t * z` are fixed multiples of each other: their losses
 # tie up to rounding, and rounding would pick the control. A control above 0
@@ -29,18 +30,24 @@
 
 using Test
 using ReactiveKernelMethods
+# The scale of an HSGP cell is BayesianRegressionModels' function. ReactiveKernels
+# reads that function's source from the package's ReactiveKernels extension,
+# which loads with ReactiveKernelsPPL, when it emits a frame's score.
+using BayesianRegressionModels, ReactiveKernelsPPL
+import DifferentiationInterface as DI
+import Enzyme
 
 const FLOOR_RKM = ReactiveKernelMethods
 
 floor_known(v) = (; coordinate=0, lower=v, upper=v)
 
 # An HSGP cell's scale as BayesianRegressionModels' rows give it: a
-# squared-exponential spectrum on one axis with the known length scale 1, and
-# the log of the marginal SD at coordinate `sd`. Its spectral log scale is
-# x[sd] + FLOOR_SHIFT - omega2 / 4 before the floor.
-floor_scale(sd, omega2) = (; spectrum=:exp_quad,
+# squared-exponential spectrum on one axis with the known length scale `rho`,
+# and the log of the marginal SD at coordinate `sd`. With `rho = 1` its spectral
+# log scale is x[sd] + FLOOR_SHIFT - omega2 / 4 before the floor.
+floor_scale(sd, omega2; rho=1.0) = (; spectrum=:exp_quad,
     sigma=(; kind=:log_predictor, intercept=sd, z=0, sd=floor_known(0.0)),
-    length_scales=[floor_known(1.0)], omega2=[omega2])
+    length_scales=[floor_known(rho)], omega2=[omega2])
 const FLOOR_SHIFT = log(sqrt(2pi)) / 2
 
 # Four basis weights of one term, each a block of one cell, with the log SD at
@@ -414,12 +421,17 @@ end
 end
 
 # Four basis weights whose spectral log scale is their own log SD coordinate,
-# to the bit: with omega2 = 4 * log(sqrt(2pi)) / 2 the squared-exponential
-# spectrum adds log(sqrt(2pi)) / 2 - omega2 / 4 = 0. Weight b has effect b and
-# its log SD at coordinate 4 + b, so a test gives each weight the raw spectral
-# log scale it wants. A level frame reads each weight's `c` as its first control.
+# to the bit: at the frequency 0 and the known length scale 1 / sqrt(2pi) the
+# squared-exponential spectrum adds log(rho * sqrt(2pi)) / 2 - rho^2 * 0 / 4 = 0.
+# The product rho * sqrt(2pi) is 1 in double and in single precision, and a
+# single-precision length scale in double-precision arithmetic leaves 1.4e-8,
+# below half a unit in the last place of every log SD used here. Weight b has
+# effect b and its log SD at coordinate 4 + b, so a test gives each weight the
+# raw spectral log scale it wants. A level frame reads each weight's `c` as its
+# first control.
+const FLOOR_EXACT_RHO = inv(sqrt(2pi))
 floor_exact_cells(::Type{T}) where {T} = [(; cell=b, block=1, effect=b, family=:hsgp, c=0.0,
-    scale=floor_scale(4 + b, Float64(4 * (log(sqrt(T(2pi))) / 2)))) for b in 1:4]
+    scale=floor_scale(4 + b, 0.0; rho=FLOOR_EXACT_RHO)) for b in 1:4]
 # The raw spectral log scales: far below the floor, above it, exactly -110, and
 # the next number above -110. The first and the third are on the floor.
 floor_exact_log_sd(::Type{T}) where {T} = T[-200, 0.5, -110, nextfloat(T(-110))]
@@ -579,7 +591,8 @@ function floor_fit_run(frame, target, indices, control, position, inverse_mass)
         n_draws=60, n_evaluations=200, recording_target=200, stepsize_adaptation_limit=20,
         variance_cond_target=1.0, segment_evaluations=64, segment_length=32)
     native = FLOOR_RKM.BlackBoxKernel(:value_and_gradient; native=FLOOR_RKM.NativeBinding(target))
-    method = warmuphmc_method(; value_and_gradient=native, prototype=proto, centering=frame)
+    method = warmuphmc_method(; value_and_gradient=native, prototype=proto, centering=frame,
+        ad_backend=DI.AutoEnzyme())
     state = warmuphmc_state(method, proto; key=UInt64(7), position, inverse_mass)
     carry = advance!(quorum_state([state], method), 20_000)
     (; carry, state, control=copy(read!(state, :control)), position=copy(read!(state, :position)),

@@ -63,7 +63,7 @@ end
 
     # H = I, no pair, and the gradient test at the first point.
     open_path!() = begin
-        scale = zero(position) .+ 1
+        scale = zero.(position) .+ 1
         if scalar_path
             gauge = one(logdensity)
         end
@@ -176,7 +176,7 @@ end
                 scale = 1 ./ (a ./ (curve .* scale) .* max.(1 .- shift .* shift ./ (c .* scale), 0) .+
                     drop .* drop ./ curve)
             else
-                scale = zero(scale) .+ curve / bend
+                scale = zero.(scale) .+ curve / bend
             end
             if scalar_path
                 gauge = curve / bend

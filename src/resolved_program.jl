@@ -94,20 +94,25 @@ struct ResolvedMethod
 end
 ResolvedMethod(graph, inputs, outputs, body) = ResolvedMethod(graph, inputs, outputs, body, ())
 
-# The place among the program's inputs of an entry whose size or type decided a branch.
+# The place among the program's inputs of an entry that a condition of the build names.
 function _entry_index(program::ResolvedMethod, name::Symbol)
     i = findfirst(==(name), program.inputs)
     isnothing(i) && throw(ArgumentError(
-        "a size or the type of $name decided a branch when the method was built, and $name is no input of this program"))
+        "$(_entry_reason(program.graph.conditions, name)), and $name is no input of this program"))
     i
 end
 
 # Compiler-owned Boolean slots never become authored graph quantities or public
-# inputs. Only the resolved storage/emission views include them.
+# inputs. Only the resolved storage/emission views include them. The view keeps
+# the lengths that the method's graph keeps (`_KeptLength`) and not its second
+# producers (`seconds`). An instruction attached to the view is asked what one
+# attached to the method's graph is, with one difference: a `Supply` of a name
+# on the way of a length, which the method's graph takes, is refused over the
+# view. Nothing makes a `MethodSpec` over the view.
 function _resolved_storage_graph(program::ResolvedMethod)
     isempty(program.cache_flags) && return program.graph
     MethodGraph([program.graph.quantities; Quantity.(collect(program.cache_flags))];
-        implicit=program.graph.implicit)
+        implicit=program.graph.implicit, lengths=program.graph.lengths)
 end
 
 # The call an instruction makes. A `ResolvedCompute` calls its quantity's
@@ -267,26 +272,34 @@ struct _CountSkipped <: ResolvedInstruction
 end
 _execute_resolved!(values, graph, node::_CountSkipped) = (node.count[] += 1; nothing)
 
-# ReactiveKernels has the same mark for the text of a kernel, and it owns the
-# name from the version that has it. Two packages must not export two
-# functions of one name, so this one exists only where ReactiveKernels has
-# none; where it has one, the name exported here is that binding. A method's
-# text is read by name, so it does not matter which of the two it is. When the
-# floor of ReactiveKernels has the mark, only the `using` stays.
-@static if isdefined(ReactiveKernels, :only_saves_work)
-    using ReactiveKernels: only_saves_work
-else
-    @doc """
+# ReactiveKernels owns the name (since its 0.2.281, which the floor is past),
+# and the name exported here is its binding: two packages must not export two
+# functions of one name. A method's text is read by name. Its docstring speaks
+# of the text of a kernel; what the mark means in a method of a state is said
+# in the docstring of `check_only_saves_work`.
+using ReactiveKernels: only_saves_work
+
+"""
+    check_only_saves_work(program, args...) -> (; guards, skipped, differ)
+
+Test the claim of every [`only_saves_work`](@ref) in a scheduled program on
+the entry values `args` (as for [`run_resolved`](@ref)).
+
     if only_saves_work(condition)
         statements
     end
 
-In a method of a state, the author's word that `statements` change no result
-of the method when `condition` is false: skipping them only saves work.
+In a method of a state this is the author's word that `statements` change no
+result of the method when `condition` is false: skipping them only saves work.
+The name is ReactiveKernels'; its own docstring says what it means in the text
+of a kernel. In a method:
 
-- Compiled Julia (`prepare_julia`) tests the condition and skips the statements.
-- Emitted JAX does not test it and runs the statements always. A branch there
-  costs more than these statements, above all with many chains.
+- Compiled Julia (`prepare_julia`) and the interpreters test the condition and
+  skip the statements.
+- Emitted JAX does not test it and runs the statements always. Under
+  `jax.vmap` a branch computes both of its sides where every chain has its own
+  condition, so a test would save nothing there. The emitted text is the same
+  for one chain and for many.
 - C, C++ and WebAssembly run the statements always as well.
 - Statements that call a kernel no target sees into (a `BlackBoxKernel`, as a
   rule the model), or that write what its value depends on, are the
@@ -294,35 +307,28 @@ of the method when `condition` is false: skipping them only saves work.
   Every target tests such a guard as an ordinary `if`, and the printed program
   says so on the line of the branch.
 
-No emitter can check the claim. [`check_only_saves_work`](@ref) runs a program
-both ways and compares every output with `isequal`; run it on entry values on
-which the condition is false at least once. Statements whose results agree
-only to rounding are not this construct: write an ordinary `if`, which every
-target tests. The statements must also be able to run where the condition is
-false: an index out of range, a runtime check that fails or a loop that needs
-the condition to end is an error on the targets that run them always, and
-`check_only_saves_work` then throws, or does not return, instead of reporting.
-
-The form is fixed: no `else`, no `return`, `break` or `continue` in the
-statements, and no other use of the name in a method. In ordinary Julia
-`only_saves_work(condition)` returns `condition`.
-""" only_saves_work(condition::Bool) = condition
-end
-
-"""
-    check_only_saves_work(program, args...) -> (; guards, skipped, differ)
-
-Test the claim of every [`only_saves_work`](@ref) in a scheduled program on
-the entry values `args` (as for [`run_resolved`](@ref)). The interpreter runs
-the program twice: once it tests each guard, as compiled Julia does, and once
-it runs the guarded statements always, as emitted JAX does.
+No emitter can check the claim. This function tests it on the values it is
+given. The interpreter runs the program twice: once it tests each guard, as
+compiled Julia does, and once it runs the guarded statements always, as
+emitted JAX does.
 
 - `guards`: how many guarded branches the program has. With none, nothing
   runs.
 - `skipped`: how often a guard was false in the first run. With 0 these
-  values did not exercise the claim.
+  values did not exercise the claim, so run it on entry values on which the
+  condition is false at least once.
 - `differ`: the outputs that are not `isequal` between the two runs. The
   claim held on these values if it is empty.
+
+Statements whose results agree only to rounding are not this construct: write
+an ordinary `if`, which every target tests. The statements must also be able
+to run where the condition is false: an index out of range, a runtime check
+that fails or a loop that needs the condition to end is an error on the
+targets that run them always, and this function then throws, or does not
+return, instead of reporting.
+
+The form is fixed: no `else`, no `return`, `break` or `continue` in the
+statements, and no other use of the name in a method.
 
 For a transition `s` of `compile_state_transition` the program is `s.program`
 and its entry values are `(s.inputs[n] for n in s.program.inputs)`.
@@ -351,7 +357,9 @@ order. Return the requested values in `program.outputs` order. All recipe
 calls are explicit in the instruction stream. This reference interpreter
 keeps the ordinary kernel and publication semantics of [`run!`](@ref), and
 like it refuses entries for which a branch that the build decided would go
-the other way.
+the other way. Like `run!` it keeps its own copy of each array that a black
+box returns, so a bound function may fill and return the same array at
+every call.
 """
 function run_resolved(program::ResolvedMethod, args...)
     conditions = program.graph.conditions
@@ -386,7 +394,9 @@ end
 
 function _execute_resolved!(values, graph, node::_ResolvedCalling)
     call = _resolved_call(graph, node)
-    result = invoke_kernel(call.kernel, _resolved_values(values, graph, call.inputs)...)
+    args = _resolved_values(values, graph, call.inputs)
+    # The table's own copy of what a black box returns, as a state keeps it (`_kept`, state.jl).
+    result = _kept(call.kernel, invoke_kernel(call.kernel, args...), args)
     _store_resolved!(values, graph, call.outputs, length(call.outputs) == 1 ? (result,) : result)
 end
 

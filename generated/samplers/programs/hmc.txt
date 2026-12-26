@@ -1,13 +1,13 @@
-scheduled program: 25 instructions
+scheduled program: 27 instructions
   inputs: position, momentum, uniform, step_size, n_steps, inverse_mass, control, logdensity,
       gradient
   outputs: position, logdensity, gradient, accepted, log_acceptance, energy_error
-  call sites: velocity 4, energy 2, momentum 4, position 2, value_and_gradient() 2, gradient 2,
-      logdensity 1, energy_error 2, log_acceptance 1, accepted 1
+  call sites: velocity 4, energy 2, finite_gradient 1, energy0 1, momentum 4, position 2,
+      value_and_gradient() 2, gradient 2, logdensity 1, energy_error 2, log_acceptance 1, accepted 1
 
 quantities
   stored: position, momentum, uniform, step_size, n_steps, inverse_mass, control, z0_position,
-      z0_momentum, energy_error, log_acceptance, accepted
+      z0_momentum, finite_gradient, energy0, energy_error, log_acceptance, accepted
   logdensity = #joint10[1]
   gradient = #joint10[2]
   #joint10 = value_and_gradient(position, control)
@@ -27,6 +27,8 @@ program
       z0_logdensity = logdensity
       z0_gradient = gradient
       z0_energy = energy
+  update finite_gradient = all(isfinite.(z0_gradient))
+  update energy0 = _from_usable_point(z0_energy, z0_logdensity, finite_gradient)
   repeat n_steps times, the first one apart
     carried: position, momentum, gradient, #joint10
     merged: position, logdensity, gradient, energy_error
@@ -48,10 +50,10 @@ program
       compute velocity = inverse_mass .* momentum
       compute logdensity = #joint10[1]
       compute energy = dot(momentum, velocity) / 2 - logdensity
-      update energy_error = energy - z0_energy
+      update energy_error = energy - energy0
     empty:  # when n_steps == 0
-      update energy_error = energy - z0_energy
-  update log_acceptance = ifelse(isfinite(energy_error), min(zero(energy_error), -energy_error), oftype(energy_error, -Inf))
+      update energy_error = energy - energy0
+  update log_acceptance = _proposal_log_acceptance(-energy_error, logdensity)
   update accepted = log(uniform) < log_acceptance
   if accepted
     merged: position, logdensity, gradient

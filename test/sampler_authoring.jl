@@ -46,6 +46,149 @@ forced_step(target_force, x, v; dt) = compile_state_transition(forced_point, kic
 end
 using .HarmonicExample: harmonic_trajectory, forced_step
 
+module SecondProducerExample
+using ReactiveKernelMethods: @kernel
+
+const CALLS = Dict(:joint => 0, :alone => 0)
+joint(q) = (CALLS[:joint] += 1; (sum(abs2, q) / 2, -q))
+energy_alone(q) = (CALLS[:alone] += 1; sum(abs2, q) / 2)
+
+# A caller binds `both` to `joint`. The second producer is a function of this module.
+@kernel unmarked(q, both) = begin
+    energy, force = both(q)
+    @recipe energy = energy_alone(q)
+end
+@kernel marked(q, both) = begin
+    energy, force = both(q)
+    @recipe (effectful = true) energy = energy_alone(q)
+end
+# Reads the energy alone, then writes what both producers read, before the force is read.
+@kernel use_energy!(s; dt) = begin
+    s.q = s.q .- dt .* s.energy
+end
+
+# A value of the state that an update keeps under a name of its own, then computes again.
+@kernel doubled_point(x, model) = begin
+    y = model(x)
+end
+@kernel keep_and_move!(s; dx) = begin
+    before = s.y
+    s.x = s.x .+ dx
+    after = s.y
+    return before, after
+end
+
+# A bound function that is given another bound function, `curve`, and fills and returns one array.
+import ReactiveKernels
+ReactiveKernels.@kernel exponential(x, rate) = begin
+    value = exp(rate * x)
+    slope = rate * value
+end
+const TANGENT = zeros(2)
+tangent(x, rate, curve) = (r = curve(x, rate); TANGENT[1] = r.value; TANGENT[2] = r.slope; TANGENT)
+@kernel tangents(x, rate, near, far) = begin
+    both!() = begin
+        near = tangent(x, rate, curve)
+        far = tangent(rate, x, curve)
+    end
+end
+
+@kernel sort_statement!(s) = begin
+    sort!(s.x)
+end
+# The two forms that the refusal of that statement names.
+sorted(x) = sort!(copy(x))
+@kernel sort_by_julia_function!(s) = begin
+    s.x = sort(s.x)
+end
+@kernel sort_by_own_function!(s) = begin
+    s.x = sorted(s.x)
+end
+end
+
+@testset "A recipe marked `effectful = true` is no second producer" begin
+    A = SecondProducerExample
+    function calls(state)
+        q = [1.0, 2.0]
+        step = compile_state_transition(state, A.use_energy!, (; q, dt=0.1); outputs=(:q, :force),
+            bindings=(; both=A.joint), hints=(; energy=0.0, force=q))
+        native = prepare_julia(step)
+        foreach(n -> A.CALLS[n] = 0, (:joint, :alone))
+        compiled = map(copy, transition!(native))
+        by_native = copy(A.CALLS)
+        foreach(n -> A.CALLS[n] = 0, (:joint, :alone))
+        interpreted = run!(step)
+        @test compiled.q ≈ [0.75, 1.75] && compiled.force ≈ [-0.75, -1.75]
+        @test interpreted.q ≈ compiled.q && interpreted.force ≈ compiled.force
+        @test q == [1.0, 2.0]
+        (; native=by_native, interpreted=copy(A.CALLS))
+    end
+    # The control: a second producer without the mark computes the energy that is read alone.
+    control = calls(A.unmarked)
+    @test control.native[:alone] == 1 && control.interpreted[:alone] == 1
+    # ReactiveKernels' planner never chooses a recipe marked `effectful = true`, and a method does not either.
+    marked = calls(A.marked)
+    @test marked.native == Dict(:joint => 2, :alone => 0)
+    @test marked.interpreted == Dict(:joint => 2, :alone => 0)
+end
+
+@testset "A bound function may fill and return the same array at every call" begin
+    A = SecondProducerExample
+    buffer = zeros(2)
+    model(x) = (buffer .= 2 .* x; buffer)
+    step = compile_state_transition(A.doubled_point, A.keep_and_move!, (; x=[1.0, 2.0], dx=1.0);
+        bindings=(; model), hints=(; y=zeros(2)), outputs=(:before, :after))
+    expected = (; before=[2.0, 4.0], after=[4.0, 6.0])
+    @test run!(step) == expected
+    @test transition!(prepare_julia(step)) == expected
+end
+
+@testset "A bound function that is given a bound function may return the same array at every call too" begin
+    A = SecondProducerExample
+    curve = PureKernel(A.exponential; have=(:x, :rate), want=(; value=:value, slope=:slope))
+    step = compile_state_transition(A.tangents, :both!, (; x=0.5, rate=1.5, near=zeros(2), far=zeros(2));
+        bindings=(; curve, tangent=A.tangent), outputs=(:near, :far))
+    # The value and the slope of exp(rate * x) at x = 0.5 with rate 1.5, and with the two exchanged.
+    expected = (; near=[exp(0.75), 1.5exp(0.75)], far=[exp(0.75), 0.5exp(0.75)])
+    scheduled() = NamedTuple{Tuple(step.program.outputs)}(
+        run_resolved(step.program, (deepcopy(step.inputs[n]) for n in step.program.inputs)...))
+    @testset "$name" for (name, evaluate) in (("run!", () -> run!(step)),
+            ("transition!", () -> transition!(prepare_julia(step))), ("run_resolved", scheduled))
+        result = evaluate()
+        @test result.near ≈ expected.near && result.far ≈ expected.far
+        @test result.near !== A.TANGENT && result.far !== A.TANGENT
+    end
+end
+
+@testset "The refusal of an ordinary function's statement names forms that leave the argument alone" begin
+    A = SecondProducerExample
+    err = try
+        compile_state_transition(A.doubled_point, A.sort_statement!, (; x=[3.0, 1.0, 2.0]);
+            bindings=(; model=identity), hints=(; y=zeros(3)), outputs=(:x,))
+        nothing
+    catch e
+        e
+    end
+    @test err isa ArgumentError
+    text = sprint(showerror, err)
+    @test occursin("`sort!` is an ordinary Julia function, which cannot write a field", text)
+    @test occursin("a function of your own that calls `sort!` on a copy, as in `g(x) = sort!(copy(x))` with `x = g(x)`", text)
+    @test occursin("a function of Julia that does the same work on a copy, as `sort` does for `sort!`", text)
+    # The name without `!` is no advice by itself: `fill(x)` is an array that holds `x`.
+    @test occursin("`fill(x)` and `rand(x)` do other work than `fill!` and `rand!`", text)
+    @test !occursin("where Julia has a function of that name", text)
+    @test occursin("`x = sort!(x)` is no such form: it writes the array that the method was given", text)
+    @test !occursin("assign the value it returns", text)
+    # Both forms that the text names build, give the sorted array and leave the caller's array as it was.
+    for update in (A.sort_by_julia_function!, A.sort_by_own_function!), evaluate in (run!, transition!)
+        x = [3.0, 1.0, 2.0]
+        step = compile_state_transition(A.doubled_point, update, (; x); bindings=(; model=identity),
+            hints=(; y=zeros(3)), outputs=(:x,))
+        @test evaluate(evaluate === run! ? step : prepare_julia(step)).x == [1.0, 2.0, 3.0]
+        @test x == [3.0, 1.0, 2.0]
+    end
+end
+
 module LocalOutputExample
 using ReactiveKernelMethods: @kernel
 

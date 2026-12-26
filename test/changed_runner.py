@@ -22,8 +22,8 @@ import rkm_fits
 import rkm_replica
 
 RUNNER_FILES = ("rkm_fits.py", "rkm_bundle.py", "rkm_checks.py", "rkm_jax.py", "rkm_state.py",
-                "rkm_nuts_random.py", "rkm_storage.py", "rkm_trace.py", "rkm_warmuphmc.py", "rkm_lanes.py",
-                "rkm_diagnostics.py", "rkm_compaction.py")
+                "rkm_nuts_random.py", "rkm_storage.py", "rkm_trace.py", "rkm_warmuphmc.py", "rkm_stream.py",
+                "rkm_lanes.py", "rkm_diagnostics.py", "rkm_compaction.py")
 REPLICA_FILES = ("rkm_replica.py", "rkm_replica_memory.py", "rkm_nuts_random.py")
 # Loaded with the runner and in no digest: `rkm_fits` hands `run_reader` on to a
 # caller who reads finished draws, and no fit calls it.

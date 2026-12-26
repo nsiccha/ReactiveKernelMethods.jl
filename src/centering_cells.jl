@@ -77,7 +77,7 @@ function _centering_arrays(plan, ::Type{T}, extra=NamedTuple[]) where T
         containers[p, 1:length(c.location.containers)] .= c.location.containers
         mixing[p] = c.mixing
     end
-    spectral = _centering_spectral_arrays(rows, T)
+    fields = _centering_field_arrays(rows, T)
     coefficient = Int[r.location.coefficient for r in rows]
     has_linear = any(>(0), li)
     has_unit = any(>(0), ui)
@@ -86,9 +86,9 @@ function _centering_arrays(plan, ::Type{T}, extra=NamedTuple[]) where T
     has_stick = any(i -> se[i] > 0 && stick[i] == 1, eachindex(se))
     has_ilr = any(i -> se[i] > 0 && stick[i] == 0, eachindex(se))
     has_mixing = any(>(0), mixing)
-    has_spectrum = any(!=(0), spectral.spectrum)
-    has_field = any(!=(0), spectral.field)
-    has_phi = any(>(0), spectral.phi)
+    has_spectrum = any(r -> !isnothing(r.hsgp), rows)
+    has_field = any(!=(0), fields.field)
+    has_phi = any(>(0), fields.phi)
     has_offset = any(r -> hasproperty(r, :offset), rows)
     has_conditioning = any(>(0), conditioning)
     has_coefficient = any(>(0), coefficient)
@@ -110,7 +110,13 @@ function _centering_arrays(plan, ::Type{T}, extra=NamedTuple[]) where T
     has_terms && (data = merge(data, (has_term_logscale ? (; tc, tw, tl) : (; tc, tw))))
     has_containers && (data = merge(data, (; containers)))
     has_walks && (data = merge(data, (; wc, ww)))
-    (has_spectrum || has_field || has_phi) && (data = merge(data, spectral))
+    (has_field || has_phi) && (data = merge(data, fields))
+    # The scale of an HSGP cell: BayesianRegressionModels' table and function.
+    spectrum_fn = _centering_noop_scale
+    if has_spectrum
+        hsgp = _centering_hsgp_metadata(data, rows, T)
+        data, spectrum_fn = hsgp.data, hsgp.add
+    end
     simplex_fn = !has_simplex ? _centering_noop_scale :
         (has_stick && has_ilr ? _centering_add_simplex_both :
          has_stick ? _centering_add_simplex_stick : _centering_add_simplex_ilr)
@@ -122,7 +128,7 @@ function _centering_arrays(plan, ::Type{T}, extra=NamedTuple[]) where T
        f_bnd = has_bounded ? _centering_add_bounded : _centering_noop_scale,
        f_smp = simplex_fn,
        f_mix = has_mixing ? _centering_add_mixing : _centering_noop_scale,
-       f_spec = has_spectrum ? _centering_add_spectrum : _centering_noop_scale,
+       f_spec = spectrum_fn,
        f_fld = has_field ? _centering_add_field : _centering_noop_scale,
        f_loc = has_offset ? (has_phi ? _centering_field_offset : _centering_offset) :
            (has_phi ? _centering_field_location : _centering_zero_location),
@@ -221,9 +227,6 @@ end
 @traceable _centering_add_mixing(value, x, m, p) =
     m.mixing[p] > 0 ? value + x[m.mixing[p]] / 2 : value
 
-@traceable _centering_add_spectrum(value, x, m, p) =
-    m.spectrum[p] != 0 ? value + _centering_spectral_logscale(x, m, p) : value
-
 @traceable _centering_add_field(value, x, m, p) =
     m.field[p] != 0 ? value + _centering_field_logscale(x, m, p) : value
 
@@ -286,9 +289,9 @@ end
 @traceable function _centering_block_gradient(x, gradient, control, log_scale, m,
         f_lin::F1, f_unit::F2, f_bnd::F3, f_smp::F4, f_mix::F5, f_spec::F6, f_fld::F7) where {F1,F2,F3,F4,F5,F6,F7}
     # One vector of the position's length per scored leaf on the native path:
-    # 80 bytes at two coordinates. The leaf score that reads it allocates 336
-    # at two cells and 11 candidates, prepared alone (`KNOWN_ALLOCATIONS` in
-    # test/claims_samplers.jl).
+    # 80 bytes at two coordinates. The leaf score that reads it made 336 bytes
+    # at two cells and 11 candidates, prepared alone with ReactiveKernels
+    # 0.2.267 (the comment at `KNOWN_ALLOCATIONS` in test/claims_samplers.jl).
     scored = copy(gradient)
     for p in eachindex(m.effect)
         base = _centering_cell_logscale(x, m, p, f_lin, f_unit, f_bnd, f_smp, f_mix, f_spec, f_fld)
@@ -318,7 +321,8 @@ end
 
 # One leaf as a frame with HSGP cells scores it. An HSGP cell's spectral log
 # scale is floored smoothly at -150 once it is at or below -110
-# (`_centering_spectral_logscale`). Near -150 the floored scale is practically
+# (BayesianRegressionModels' `adaptive_centering_log_scale`). Near -150 the
+# floored scale is practically
 # the same number at every point, so every candidate frame `s^t * z` is a fixed
 # multiple of every other: the candidates' losses tie up to rounding, and
 # rounding would pick the control. A control above 0 picked that way is a
@@ -465,6 +469,12 @@ Cells of family `:ranef`, `:rw` (a zero-start walk's innovations), `:hsgp`
 (basis and level blocks), `:car` and `:cdar` are built; any other family raises
 an `ArgumentError` naming it. A random-effect location reads BRM 0.2.387's
 weighted `terms` and the walk cells in `walks`.
+
+The scale of an `:hsgp` cell is BayesianRegressionModels'
+`adaptive_centering_log_scale` of the cell's `scale` record (BRM 0.3.166 or
+later), so rows with such a cell need that package loaded: without it the call
+raises an `ArgumentError` naming it. BRM refuses a spectrum or a hyperparameter
+kind it has no formula for.
 Returns `map(position, control) -> (model_position, log_jacobian)`,
 `to_model`, `log_jacobian`, `from_model`, `geometry(model_position) -> (location, log_scale)`,
 `score`, and the effect `indices` in control order. `score` is the leaf score
@@ -473,7 +483,8 @@ candidates with the gradient with respect to the cell's innovation, which the
 control of no other cell of the block enters. The control of a cell in another
 block still enters if that cell's location contains this one. It is `nothing` where every block has one cell and no cell is an HSGP weight,
 and the warm-up's own score is the right one. An adaptive warm-up takes the
-whole result, `warmuphmc_method(; centering=k)`. Kernels are invoked with
+whole result, and the backend that differentiates its maps:
+`warmuphmc_method(; centering=k, ad_backend)`. Kernels are invoked with
 `invoke_kernel`; their specs remain available for RK composition/emission.
 
 A frame with HSGP cells has a `score` too, also where every block has one

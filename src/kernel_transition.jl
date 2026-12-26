@@ -70,17 +70,27 @@ end
 # A callable bound to an RK graph exposes equations just like the enclosing
 # phase point. Propagate layout exemplars through its selected producers
 # without evaluating the callable. An opaque equation can still take a hint.
-Base.@nospecializeinfer function _bound_field_layout!(ctx, dest, deps, @nospecialize(kernel::PureKernel))
-    isnothing(ctx.layouts) && return
-    outputs = _source_names(ctx, dest)
-    all(n -> haskey(ctx.layouts.values, n), outputs) && return
+Base.@nospecializeinfer function _own_layout(@nospecialize(kernel::PureKernel))
     wants = kernel.want isa Symbol ? (kernel.want,) : kernel.want
-    dest isa Symbol || length(outputs) == length(wants) || return
-    wants isa Tuple && all(n -> n isa Symbol, wants) || return
+    wants isa Tuple && all(n -> n isa Symbol, wants) || return nothing
     spec = getfield(kernel, :spec)
     plan = ReactiveKernels.plan(spec; have=kernel.have, want=wants)
-    _layout_rule!(_CutLayout(getfield(spec,:graph), getfield(spec,:ports), plan,
-        _julia_names(wants), kernel.want isa Symbol), ctx, outputs, deps)
+    # One result is handed as it is, also where its name is given in a tuple.
+    _CutLayout(getfield(spec,:graph), getfield(spec,:ports), plan, _julia_names(wants), length(wants) == 1)
+end
+_own_layout(kernel::BlackBoxKernel) = _CallableLayout(getfield(getfield(kernel, :native), :callable))
+_own_layout(@nospecialize(kernel)) = nothing
+
+# The rule of `dest = name(deps...)` for a bound `kernel`. Every call has one, also
+# where its results have examples already: a transposed vector is looked for there.
+Base.@nospecializeinfer function _bound_layout!(ctx, name::Symbol, @nospecialize(dest), @nospecialize(deps),
+        @nospecialize(kernel), results::Union{Nothing,_NamedResults}=nothing)
+    isnothing(ctx.layouts) && return
+    outputs, own = _source_names(ctx, dest), nothing
+    all(n -> haskey(ctx.layouts.values, n), outputs) || (own = _own_layout(kernel))
+    # `a, b = f(x)` takes the results of a kernel, each by its name.
+    dest isa Symbol || own isa _CutLayout && length(own.wants) == length(outputs) || (own = nothing)
+    _layout_rule!(_CallLayout(name, something(own, kernel), results), ctx, outputs, _source_names(ctx, deps))
 end
 
 # The layouts of a mapped kernel's results: those of one cell, over all slices.
@@ -119,8 +129,8 @@ end
 function _phase_names(spec)
     # The original HAVE or the first authored field owns an alias group.
     names = Dict{ReactiveKernels.ValueId,Symbol}()
-    for n in reverse(union(spec.have_names, spec.port_order))
-        names[_field_id(spec,spec.ports[n])] = n
+    for n in reverse(union(getfield(spec, :have_names), getfield(spec, :port_order)))
+        names[_field_id(spec,getfield(spec, :ports)[n])] = n
     end
     names
 end
@@ -147,13 +157,18 @@ function _field_call_source(x, params, captures, author)
     Expr(x.head, (_field_call_source(a, params, captures, author) for a in x.args)...)
 end
 
+# The text of a call as ReactiveKernels recorded it of a kernel. No `@kernel` of this package has read it, so it passes
+# the rewrite of a named tuple without a `;` here (`_kr_semicolons`), before its names are looked up: the names of the
+# fields are no names of the kernel.
+_field_call_text(source, params, captures, author) = _field_call_source(_kr_semicolons(source), params, captures, author)
+
 function _attach_field_call!(ctx, recipe, inputs, dest, @nospecialize(bindings::NamedTuple))
     rk = ReactiveKernels
     op = recipe.op
     params = _recipe_parameters(recipe)
     # RK can wrap the whole call in split metadata for its argument expressions.
     captures = rk._source_captures(rk._source_record(op.f))
-    rhs = _field_call_source(recipe.source, params, captures, op.mod)
+    rhs = _field_call_text(recipe.source, params, captures, op.mod)
     output = gensym(:result)
     scope = gensym(:scope)
     arguments = _kernel_arguments(params, inputs)
@@ -195,6 +210,9 @@ function _tuple_part(i)
     PureKernel(kept; have=(:x,), want=:result)
 end
 
+# Whether the equation calls one of the kernel's inputs, as `value = f(x)` does for an input `f`.
+_is_portcall(recipe) = applicable(ReactiveKernels.kernel_sourceop_form, recipe.op) &&
+    ReactiveKernels.kernel_sourceop_form(recipe.op) === :portcall
 function _attach_kernel!(ctx, @nospecialize(spec::ReactiveKernels.KernelSpec), @nospecialize(bindings::NamedTuple);
         requested=getfield(spec,:port_order), names=_phase_names(spec), prefix=nothing, absent=Symbol[])
     graph, ports, order = getfield(spec,:graph), getfield(spec,:ports), getfield(spec,:port_order)
@@ -208,8 +226,7 @@ function _attach_kernel!(ctx, @nospecialize(spec::ReactiveKernels.KernelSpec), @
         outputs = map(field, recipe.outputs)
         joint = length(outputs) > 1
         dest = joint ? Symbol("#joint", length(ctx.quantities) + 1) : only(outputs)
-        portcall = applicable(ReactiveKernels.kernel_sourceop_form, recipe.op) &&
-            ReactiveKernels.kernel_sourceop_form(recipe.op) === :portcall
+        portcall = _is_portcall(recipe)
         if portcall
             port = first(inputs)
             isdefined(bindings, port) || throw(ArgumentError("supply a binding for callable field $port"))
@@ -234,16 +251,18 @@ function _attach_kernel!(ctx, @nospecialize(spec::ReactiveKernels.KernelSpec), @
     end
     # An `@recipe` declares a second producer of a field. The plan reads the
     # field from a joint result; a read that needs no other part of it can take
-    # the second producer instead (`_choose_producers`).
+    # the second producer instead (`_choose_producers`). A recipe marked
+    # `effectful = true` is no such producer: ReactiveKernels' planner never
+    # chooses one, so the plan above holds none, and neither does this loop.
     for recipe in graph.recipes
+        recipe.effectful && continue
         (length(recipe.outputs) != 1 || any(r -> r === recipe, plan.recipes)) && continue
         v = only(recipe.outputs)
         producer = get(plan.producer, id(v), nothing)
         (isnothing(producer) || producer === recipe || length(producer.outputs) == 1) && continue
         inputs = map(field, recipe.inputs)
         any(in(absent), inputs) && continue
-        portcall = applicable(ReactiveKernels.kernel_sourceop_form, recipe.op) &&
-            ReactiveKernels.kernel_sourceop_form(recipe.op) === :portcall
+        portcall = _is_portcall(recipe)
         all(n -> _declared(ctx, n), portcall ? Base.tail(Tuple(inputs)) : inputs) || continue
         portcall && !isdefined(bindings, first(inputs)) && continue
         second = _free_slot(ctx, Symbol("#second_", field(v)))
@@ -251,6 +270,7 @@ function _attach_kernel!(ctx, @nospecialize(spec::ReactiveKernels.KernelSpec), @
             _attach_field_call!(ctx, recipe, inputs, second, bindings)
         else
             _source_recipe(ctx, true, second, _field_recipe(recipe), Tuple(inputs))
+            _layout_rule!(_CallLayout(nothing, _field_recipe(recipe)), ctx, (second,), Tuple(inputs))
         end
         _layout_rule!(only, ctx, (second,), (field(v),))
         ctx.seconds[field(v)] = second
@@ -312,8 +332,9 @@ end
 
 """
     compile_state_transition(state, update!, inputs; outputs, bindings=(;), hints=(;))
-    compile_state_transition(state, :method!, inputs; outputs, bindings=(;), hints=(;), constants=(;))
-    compile_state_transition((state, more...), :method!, inputs; outputs, bindings=(;), hints=(;), constants=(;))
+    compile_state_transition(state, :method!, inputs; outputs, bindings=(;), hints=(;), constants=(;), stored_outside=())
+    compile_state_transition((state, more...), :method!, inputs; outputs, bindings=(;), hints=(;), constants=(;),
+        stored_outside=())
 
 Compile a pure RK state definition and a free update kernel into one
 `SamplerTransition`. The first argument of the update method is the state.
@@ -344,7 +365,9 @@ use is then written once, as a state of its own, and each method gives it with
 the state that holds its entry. A function without `!` that a state's text
 defines is a name of that text alone: a function that several states share is
 a function of their module, marked `@traceable` for JAX and C++. Every state
-needs its inputs, and two methods of one name are refused.
+needs its inputs, and two methods of one name are refused. An input of one
+state whose name ends in `!` is an update that the state is given: the method
+of that name where another of the states has it.
 
 A call of a name that nothing defines is refused when the method is built. A
 name is defined by the module, also below the text, by `bindings`, or by the
@@ -392,17 +415,37 @@ arrays are entry values of the transition after `inputs`, named after the
 bank and the field (`pending_first`). The transition holds arrays of the
 example's size.
 
+`stored_outside=(:rows,)` names arrays that an update of the state writes one
+entry at a time inside a branch, as in `if picked; rows[slot] = point; end`.
+Under JAX `vmap` a branch selects each array it writes whole, for every chain.
+For a named array the branch only notes the index and the entry, and one store
+follows the outermost branch, so the branch selects an index and an entry. The
+values are the same when the array holds at least one entry, every path
+through the branch writes it at most once, by index, and nothing in the branch
+reads it after the write. The index is an `Int`, and the entry has the type
+and the size of the one it replaces: where a write stands in its branch the
+store converts what it is given, and the store after the branch takes the
+index and the entry as the branch noted them. A text for which that does not
+hold is refused, with the write named. An array that is not named is written
+where the text says. A
+quantity that no branch writes by index may be named too: there is no write to
+move, and nothing says so.
+
 Bind callable fields by name. A bound `PureKernel` can name its results, as
 `want=(; value=:value, slope=:slope)` does: in an update, `r = f(x)` then reads
 `r.value`, `(; value, slope) = f(x)` names them, and `value, slope = f(x)`
 takes them in that order. An equation `r = f(x)`, of the state or of a pure
-kernel that is given `f`, holds them as a named tuple.
+kernel that is given `f`, holds them as a named tuple, and an equation
+`value, slope = f(x)` takes them in that order too.
 A kernel that the calling module defines is the same thing in an update as
 that kernel given in `bindings`: a name is looked up in `bindings` first and
 in the module second, and the several results of such a kernel are a record
 too. An update gives `f` to a kernel by name, as in `y = g(x + 1, f)`. Only
 the argument that names the function has to be a plain name. `g` is a kernel,
 or a derivative kernel of ReactiveKernels that is given in `bindings`.
+The value of a function of `bindings`, of a method and of a kernel is a value
+of its own: `y = sort!(f(x))` leaves `x` as it was, also where `f` returns its
+argument, which Julia would sort too.
 Such a call of a function without equations of its own becomes a kernel of
 one equation, which names the function and what it is given. Two limits
 follow. JAX and C++ read the code of the function that is called, so a host
@@ -418,7 +461,7 @@ For a dense real SPD matrix, a published Cholesky factor is a
 `L` satisfying `A = L * L'`.
 """
 function compile_state_transition(state::ReactiveKernels.KernelSpec, update!::_KernelRoutine,
-        inputs::NamedTuple; outputs=Tuple(state.want_names), bindings=(;), hints=(;), cache_mode=:auto)
+        inputs::NamedTuple; outputs=Tuple(getfield(state, :want_names)), bindings=(;), hints=(;), cache_mode=:auto)
     selected = _name_tuple(outputs)
     # The builder takes a named tuple. Whatever else gives names and functions
     # by `pairs`, a dictionary for one, is made into one here, as it always was.
@@ -435,8 +478,8 @@ function _alternative_inputs(spec)
     alternative(r) = all(r.outputs) do v
         any(o -> o !== r && any(w -> id(w) == id(v), o.outputs), graph.recipes)
     end
-    filter(spec.have_names) do n
-        input = _field_id(spec, spec.ports[n])
+    filter(getfield(spec, :have_names)) do n
+        input = _field_id(spec, getfield(spec, :ports)[n])
         readers = [r for r in graph.recipes if any(v -> id(v) == input, r.inputs)]
         !isempty(readers) && all(alternative, readers)
     end
@@ -464,14 +507,14 @@ Base.@nospecializeinfer function _update_method(state, update!, inputs, selected
     isempty(update!.positional) && throw(ArgumentError("the first update argument must be the phase point"))
     bound = _julia_names(fieldnames(typeof(bindings)))
     any(n -> haskey(inputs,n), bound) && throw(ArgumentError("bind callable fields separately from numeric inputs"))
-    absent = filter(n -> !haskey(inputs,n) && n ∉ bound, collect(Symbol,state.have_names))
+    absent = filter(n -> !haskey(inputs,n) && n ∉ bound, collect(Symbol,getfield(state, :have_names)))
     missed = setdiff(absent, _alternative_inputs(state))
     for name in (Base.tail(update!.positional)..., update!.keywords...)
         haskey(inputs,name) || name in bound || haskey(update!.defaults,name) ||
             throw(ArgumentError("missing update argument $name"))
     end
     names = _phase_names(state)
-    fields = (; (n => names[_field_id(state,state.ports[n])] for n in state.port_order)...)
+    fields = (; (n => names[_field_id(state,getfield(state, :ports)[n])] for n in getfield(state, :port_order))...)
     group = NamedTuple{(first(update!.positional),)}((fields,))
     all(n -> n isa Symbol,selected) && allunique(selected) ||
         throw(ArgumentError("outputs must select distinct names"))
@@ -504,24 +547,29 @@ compile_state_transition(state::_KernelState, update::Symbol, inputs::NamedTuple
 # one, and hand it on before a `;` (`_standard_transition`,
 # `test/builder_new_target.jl`).
 function compile_state_transition(states::Tuple{_KernelState,Vararg{_KernelState}}, update::Symbol, inputs::NamedTuple;
-        outputs, bindings=(;), hints=(;), constants=(;), cache_mode=:auto)
+        outputs, bindings=(;), hints=(;), constants=(;), cache_mode=:auto, stored_outside=())
     named = bindings isa NamedTuple ? bindings : (; pairs(bindings)...)
-    _state_transition(states, update, inputs, named, outputs, hints, constants, cache_mode)
+    _state_transition(states, update, inputs, named, outputs, hints, constants, cache_mode, _name_tuple(stored_outside))
 end
 # What is asked of `bindings` is asked of its names, `bound`, and a loop makes
 # its kernels (`_update_method`, `_sampler_bindings`).
 Base.@nospecializeinfer function _state_transition(states, update, inputs, @nospecialize(bindings::NamedTuple),
-        outputs, hints, constants, cache_mode)
+        outputs, hints, constants, cache_mode, stored_outside::Tuple)
     bound = _julia_names(fieldnames(typeof(bindings)))
     phases = NamedTuple{filter(n -> inputs[n] isa ReactiveKernels.KernelSpec,keys(inputs))}(inputs)
     inputs = Base.structdiff(inputs,phases)
-    for (name,spec) in pairs(phases), n in spec.have_names
+    for (name,spec) in pairs(phases), n in getfield(spec, :have_names)
         haskey(inputs,n) || n in bound || throw(ArgumentError("missing input $n of the phase point $name"))
     end
+    # An update among the inputs of one state may be an update of another of the states.
+    updates = Symbol[]
+    foreach(state -> append!(updates, keys(getfield(state, :methods))), states)
     for state in states
         available = union(keys(inputs),bound,keys(constants),keys(state.defaults),keys(phases))
         for n in state.inputs
-            n in available || throw(ArgumentError("missing state input $n"))
+            n in available || (_names_update(n) && n in updates) || throw(ArgumentError(_names_update(n) ?
+                "the state has no update for its input `$n`; bind one, as in `bindings=(; $n = ...)`" :
+                "missing state input $n"))
         end
     end
     for n in keys(inputs)
@@ -531,11 +579,12 @@ Base.@nospecializeinfer function _state_transition(states, update, inputs, @nosp
         throw(ArgumentError("numeric input $n was also supplied as a binding or constant"))
     end
     any(n -> haskey(constants,n), bound) && throw(ArgumentError("a name has both a binding and a constant"))
+    selected = _name_tuple(outputs)
+    _check_own_outputs(states, update, selected)
     ctx = MethodSource(; inputs, hints)
     kernels = _sampler_bindings(bindings)
-    (body,), records, storage = _kernel_bodies(ctx, states, (update,), kernels, constants, (;); phases)
+    (body,), records, storage = _kernel_bodies(ctx, states, (update,), kernels, constants, (;); phases, stored_outside)
     method = MethodSpec(method_graph(ctx, body), body)
-    selected = _name_tuple(outputs)
     slots = map(n -> _output_slot(records,n), selected)
     _sampler_transition(method, method_prototypes(ctx), _entry_with_storage(keys(inputs), storage), slots;
         names=selected, cache_mode)

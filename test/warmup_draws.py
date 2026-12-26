@@ -15,9 +15,13 @@ dense bundle builds has two keys. The dense chain's first transition takes the
 target's value and gradient at the start from the state: the builder is given
 both and refuses the chain without them.
 
-A ``Float32`` case, where the directory has one, is not among the cases that
-must agree: what its module does with the builder's state is written to
-``float32_answers.json`` for Julia's test to report.
+A ``Float32`` case, where the directory has one, starts from the builder's
+state too. The builder gives the chain's own key as the 64-bit integer and the
+keys that a round computes as typed JAX keys, which is how a ``float32`` module
+holds a key that a fold made. What the module does with that state is written
+to ``float32_answers.json``, and Julia's test holds that it agrees with the
+interpreter. Where JAX refuses the state, the answer has JAX's words and the
+statements of the module's text at which they were raised.
 Put RKM's ``python`` directory on PYTHONPATH.
 """
 import sys
@@ -36,6 +40,7 @@ jax.config.update("jax_enable_x64", True)
 import jax.numpy as jnp
 import numpy as np
 
+from module_frames import refusal
 from rkm_bundle import ExportBundle
 from rkm_warmuphmc import stream_fold, stream_key, transition_key, warmuphmc_state
 
@@ -254,33 +259,35 @@ def typed_key(bits):
 
 
 def float32_answers(case, directory):
-    """What a ``Float32`` module does with the builder's state, its keys held in each of two ways.
+    """What a ``Float32`` module does with the state that ``warmuphmc_state`` gives it.
 
-    ``integers`` is the state as ``warmuphmc_state`` gives it. In ``typed`` the keys that a round computes are
-    typed JAX keys, which a 32-bit module's ``random_fold`` returns, and the chain's own key stays the integer.
-    An answer is ``agrees`` or ``differs`` (against the interpreter, after the case's rounds) or ``refused``,
-    where JAX does not take the state for its types.
+    The state has the chain's own key as the 64-bit integer, and each key that a round computes as a typed JAX
+    key of the same bits, which a 32-bit module's ``random_fold`` returns. The answer is ``agrees`` or
+    ``differs`` (against the interpreter, after the case's rounds) or ``refused``, where JAX does not take the
+    state for its types.
     """
     method = bound(case, directory)
-    answers = {}
-    for keys in ("integers", "typed"):
-        state = warmuphmc_state(method, case["spec"], key=case["key"], position=case["position"],
-                                inverse_mass=case["inverse_mass"], dtype=jnp.float32)
-        if keys == "typed":
-            for entry in case["spec"]:
-                if entry["kind"] == "stream_key" and entry["name"] not in ("chain_key", "sampling_key"):
-                    state = method.WRITERS[method.QUANTITIES.index(entry["name"])](state, typed_key(0))
-        try:
-            state = advance(method, state, case["rounds"])
-        except Exception as error:  # the module's rounds alone run here, as for the cases that must agree
-            answers[keys] = {"outcome": "refused", "words": f"{type(error).__name__}: {error}"[:800]}
+    state = warmuphmc_state(method, case["spec"], key=case["key"], position=case["position"],
+                            inverse_mass=case["inverse_mass"], dtype=jnp.float32)
+    for entry in case["spec"]:
+        if entry["kind"] != "stream_key":
             continue
-        checked, worst, failures = compare(method, state, case["final"], case["tolerance"])
-        answers[keys] = {"outcome": "differs" if failures else "agrees",
-                         "words": f"{len(failures)} of {checked} carried values differ after {case['rounds']} rounds"
-                                  f"{': ' + ', '.join(failures[:20]) if failures else ''}; "
-                                  f"largest scaled deviation {worst:.1e}"}
-    return answers
+        held = state[0][method.QUANTITIES.index(entry["name"])]
+        if entry["name"] in ("chain_key", "sampling_key"):
+            assert held.dtype == jnp.int64 and int(held) == int(stream_key(case["key"])), entry["name"]
+        else:
+            assert jnp.issubdtype(held.dtype, jax.dtypes.prng_key), entry["name"]
+            np.testing.assert_array_equal(jax.random.key_data(held), jax.random.key_data(typed_key(case["key"])),
+                                          err_msg=entry["name"])
+    try:
+        state = advance(method, state, case["rounds"])
+    except Exception as error:  # the module's rounds alone run here, as for the cases that must agree
+        return {"built": {"outcome": "refused", "words": refusal(error, directory / f"{case['name']}.py")}}
+    checked, worst, failures = compare(method, state, case["final"], case["tolerance"])
+    return {"built": {"outcome": "differs" if failures else "agrees",
+                      "words": f"{len(failures)} of {checked} carried values differ after {case['rounds']} rounds"
+                               f"{': ' + ', '.join(failures[:20]) if failures else ''}; "
+                               f"largest scaled deviation {worst:.1e}"}}
 
 
 def main(directory):
@@ -289,13 +296,13 @@ def main(directory):
         check(case, directory)
     check_bundle_keys()
     # The script's exit is the verdict on the cases above alone. What the
-    # `Float32` case does is written for Julia's test to report.
+    # `Float32` case does is written for Julia's test, which holds it.
     case = directory / "float32.json"
     if case.exists():
         try:
             answers = float32_answers(json.loads(case.read_text()), directory)
         except Exception:
-            answers = {"integers": {"outcome": "fault", "words": traceback.format_exc()[-2000:]}}
+            answers = {"built": {"outcome": "fault", "words": traceback.format_exc()[-2000:]}}
         (directory / "float32_answers.json").write_text(json.dumps(answers))
 
 

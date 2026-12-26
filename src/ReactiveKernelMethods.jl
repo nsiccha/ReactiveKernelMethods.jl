@@ -1,8 +1,14 @@
 module ReactiveKernelMethods
 
+import DifferentiationInterface
 import LinearAlgebra
 import LogExpFunctions
 import ReactiveKernels
+# ReactiveKernels' C++ back end is a package of its own since ReactiveKernels
+# 0.2.346: `cpp_source`, `cpp_header`, `cpp_entry` and `cpp_wasm_bindings` of a
+# kernel stop with an error until it is loaded. It is loaded here, so that the
+# C++ of a method needs no `using` of the caller's.
+import ReactiveKernelsCpp
 import MutatingFunctions
 import TOML
 import Treebars
@@ -11,7 +17,6 @@ RuntimeGeneratedFunctions.init(@__MODULE__)
 import Base: isvalid, read!
 import ReactiveKernels: jax_source, cpp_source, cpp_header
 using ReactiveKernels: @traceable, prepare, random_fold, random_normal, random_uniform, random_bool
-using SpecialFunctions: besselix
 
 export Quantity, MethodGraph, MethodState, read!, assign!, isvalid,
        PureKernel, BlackBoxKernel, MappedKernel, NativeBinding, JAXBinding,
@@ -30,6 +35,7 @@ export SamplerTransition, metropolis_hastings, hamiltonian_monte_carlo, riemanni
 export random_stream, draws_from
 export SYMMETRIC_SPLITTINGS, mclmc_method, mclmc_tuning_method
 export prepare_julia, transition!, julia_expr, bind_julia_oracle, specialize_julia_oracle
+export prepare_device, device_failure
 export compile_state_transition
 export replica_exchange_pair, write_replica_exchange
 export resolve_method, run_resolved, resolved_inputs, resolved_kernel_sites
@@ -68,6 +74,7 @@ include("kernel_syntax.jl")
 include("kernel_bank.jl")
 include("kernel_methods.jl")
 include("kernel_static.jl")
+include("kernel_given.jl")
 include("kernel_extensions.jl")
 include("diagnostics.jl")
 include("psis.jl")
@@ -81,6 +88,7 @@ include("kernel_extension_bodies.jl")
 include("source_layout.jl")
 include("authoring.jl")
 include("kernel_records.jl")
+include("stored_outside.jl")
 include("resolved_program.jl")
 # Before julia.jl, whose plans keep the value flows it computes.
 include("resolve_liveness.jl")
@@ -94,8 +102,10 @@ include("resolve_method.jl")
 include("resolved_entry.jl")
 include("resolved_procedure.jl")
 include("resolved_kernel.jl")
+include("prepare_device.jl")
 include("quorum.jl")
 include("jax.jl")
+include("jax_data.jl")
 include("resolved_jax.jl")
 include("mapped.jl")
 include("resolved_quorum.jl")
@@ -104,6 +114,7 @@ include("streaming.jl")
 include("reader.jl")
 include("adaptation.jl")
 include("window_adaptation.jl")
+include("warmup_target.jl")
 include("fixed.jl")
 include("nuts_random.jl")
 include("nuts_kernels.jl")
@@ -123,6 +134,7 @@ include("sampler_transition.jl")
 include("kernel_transition.jl")
 include("diagnostics_method.jl")
 include("random_draws.jl")
+include("acceptance.jl")
 include("metropolis.jl")
 include("hamiltonian.jl")
 include("splitting.jl")
