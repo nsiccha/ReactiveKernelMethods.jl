@@ -1737,13 +1737,6 @@ Base.@nospecializeinfer function _kernel_instance!(s, name::Symbol, @nospecializ
             ". A carried value that no update writes stays what it was at entry. $_CHANGING_INPUT"))
         getfield(state.defaults, n)(scope)
     end
-    # A named tuple that the instance carries and writes is held as a record, as at the top.
-    for n in _julia_names(state.unpacked)
-        slot = _kernel_ref(scope, n)
-        slot isa Symbol && slot in ctx.entries || continue
-        fields = _unpack!(ctx, slot)
-        fields isa Symbol || (scope.records[n] = fields)
-    end
     getfield(state, :equations)(scope)
     # What an equation of the state fixed stays with the state's scope, and the name that its record has for the field
     # has no quantity. A copy that meets the name in another text asks for it here (`_known_name`).

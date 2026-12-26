@@ -1646,8 +1646,20 @@ function _extensions_own(s)
     own
 end
 Base.@nospecializeinfer _kernel_writes!(writes, s, layer::_KernelLayer, @nospecialize(args), @nospecialize(kws)) =
+    _layer_writes!(writes, s, layer, args, kws)
+Base.@nospecializeinfer function _layer_writes!(writes, s, layer::_KernelLayer, @nospecialize(args), @nospecialize(kws))
     _layer_active(() -> _kernel_writes!(writes, _kernel_reading(s, layer.reader), layer.routine, args, kws), s, layer)
+    writes
+end
 _kernel_routine(layer::_KernelLayer) = layer.routine
+# Asks each layer that a call reaches whether it may write what it writes, and collects nothing. For a call that is
+# refused in any case (`_check_changes_nothing`).
+struct _AsksLayers end
+Base.push!(asks::_AsksLayers, ::Symbol) = asks
+Base.@nospecializeinfer function _kernel_writes!(asks::_AsksLayers, s, layer::_KernelLayer, @nospecialize(args), @nospecialize(kws))
+    _check_layer(s, layer, _layer_writes!(_no_writes(), s, layer, args, kws).slots, args, kws)
+    _layer_writes!(asks, s, layer, args, kws)
+end
 
 # Under the layers the text is the method's again.
 Base.@nospecializeinfer _kernel_expand(s, below::_KernelReplaced, @nospecialize(args), @nospecialize(kws)) =
