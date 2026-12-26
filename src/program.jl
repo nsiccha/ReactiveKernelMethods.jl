@@ -126,12 +126,17 @@ _validate(g, x::Supply) = foreach(n -> _require_quantity(g, n), (x.quantity, x.j
 _validate(g, x::SetValue) = _require_quantity(g, x.destination)
 _validate(g, x::Choose) = (_require_quantity(g, x.condition); _validate(g, x.yes); _validate(g, x.no))
 
+# What several names on the left of a call take: its results by their places. As in Julia that holds for a named tuple
+# too, as in `left, right = f(x)` where `f` returns `(; low, high)`.
+_results_by_place(results) = results
+_results_by_place(results::NamedTuple) = Tuple(results)
+
 _run!(s, x::Materialize) = (read!(s, x.quantity); s)
 _run!(s, x::Assign) = (assign!(s, x.destination, read!(s, x.source)); s)
 function _run!(s, x::Transition)
     args = map(n -> read!(s, n), x.inputs)
     result = _kept(x.kernel, invoke_kernel(x.kernel, args...), args)
-    values = length(x.outputs) == 1 ? (result,) : result
+    values = length(x.outputs) == 1 ? (result,) : _results_by_place(result)
     assign!(s, x.outputs, values)
     s
 end

@@ -747,6 +747,19 @@ What each of the last fourteen of the same list meets is counted in its section.
 
 ### Values under names that a line takes by their place
 
+- **Fixed: `left, right = f(x)` in an update runs where `f` returns
+  `(; low, high)`** and other lines give `left` and `right` their shapes.
+  `left` is the first value and `right` the second, as in Julia. By its source,
+  0.1.96 built such a method, which then stopped: with a `MethodError` of
+  `assign!`, prepared for Julia with "Julia transition result arity", and in
+  JAX code with "kernel must return a tuple of 2 outputs". C++ code reads each
+  value by its place, as before. Where a name on the left has no shape, the
+  build still stops.
+  - JAX code has one statement more for every line that takes the parts of one
+    result so, a tuple's too.
+  - **Tested** on the interpreter and as compiled Julia, with shapes from lines
+    above and from lines below, and as one kernel. The C++ code is made and not
+    compiled. The JAX code runs where the tests have a Python with JAX.
 - **The words of a stop.** `left, right = f(x)`, where `f` returns its values
   under names and a name on the left has no shape, was stopped in 0.1.96 with
   "take them by name, as in `(; low, high) = f(x)`". In a state that has a
@@ -5691,6 +5704,10 @@ tests, its examples and its pages had before it.
     and one in an arm of `c ? a : b` in an arm of `if c ... else ... end`.
     One in the condition of a `while` goes before the loop and to the end of
     its body.
+  - A write whose left side is a choice, as in
+    `t = begin (u > 0 ? x : y)[1] = 0.0; sum(x) end`, is refused as a statement
+    too, as in 0.1.96. Write `if u > 0; x[1] = 0.0; else; y[1] = 0.0; end`
+    before the line.
   - It is so in every expression: a right side, a condition, an argument, a
     value of a `return`, the default of an argument and an anonymous
     function. It holds for `n += 1.0`, `w[1] = 4.0` and `w .= 2.0` as for
@@ -5804,12 +5821,11 @@ tests, its examples and its pages had before it.
 - The name of a keyword is no read of a name: in
   `x = let n = 2u; n + raised(u; n=u) end` the method `raised` is given `u`.
 
-### Known: four forms of Julia that stop
+### Known: three forms of Julia that stop
 
 None gives a wrong value, and 0.1.97 repairs none. The same is in the source of
-0.1.96: its functions write the same equations for the first two forms, stop at
-the third with the same words, and hand the values of the fourth on in the same
-way. No method of 0.1.96 was run for this.
+0.1.96: its functions write the same equations for the first two forms, and stop
+at the third with the same words. No method of 0.1.96 was run for this.
 
 - **A macro inside an expression,** as `@.` in `x = sum((@. 2 * w))` or `@view`
   in `x = sum(@view w[1:2])`. The equation has a quantity in the place of the
@@ -5828,12 +5844,6 @@ way. No method of 0.1.96 was run for this.
   "expected a quantity name or tuple". `w[order]` and `vec(w)[1:2]` are built.
   **What to write:** the value under a name first, as `y = 2w` and then
   `x = sum(y[order])`.
-- **Values under names, taken by their place,** as `left, right = f(x)` where
-  `f` returns `(; low, high)`. Where `left` and `right` have their shapes from
-  other lines, the method is built, and it stops when it runs: with a
-  `MethodError` of `assign!`, and prepared for Julia with "Julia transition
-  result arity". Where they have none, the build stops, as before.
-  **What to write:** `r = f(x)`, and `r.low` and `r.high`.
 
 ### `===` and `!==` have Julia's meaning, and the build decides them where it knows both sides
 

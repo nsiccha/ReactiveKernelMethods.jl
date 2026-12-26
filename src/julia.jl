@@ -753,18 +753,17 @@ function _julia_writes!(p, outputs::Vector{Symbol}, inputs::Vector{Symbol})
     slots, rotations
 end
 
-@inline function _julia_results!(buffers::NTuple{N,Any}, values) where N
+@inline function _julia_parts(::NTuple{N,Any}, results) where N
+    values = _results_by_place(results)
     values isa Tuple && length(values) == N || throw(DimensionMismatch("Julia transition result arity"))
-    _julia_map(_julia_store!, buffers, values)
+    values
 end
-@inline function _julia_results!(buffers::NTuple{N,Any}, values, leaves) where N
-    values isa Tuple && length(values) == N || throw(DimensionMismatch("Julia transition result arity"))
-    _julia_store_fields!(buffers, values, leaves)
-end
-@inline function _julia_results!(buffers::NTuple{N,Any}, values, inputs, leaves) where N
-    values isa Tuple && length(values) == N || throw(DimensionMismatch("Julia transition result arity"))
-    _julia_keep_fields!(buffers, values, inputs, leaves)
-end
+@inline _julia_results!(buffers::NTuple{N,Any}, results) where N =
+    _julia_map(_julia_store!, buffers, _julia_parts(buffers, results))
+@inline _julia_results!(buffers::NTuple{N,Any}, results, leaves) where N =
+    _julia_store_fields!(buffers, _julia_parts(buffers, results), leaves)
+@inline _julia_results!(buffers::NTuple{N,Any}, results, inputs, leaves) where N =
+    _julia_keep_fields!(buffers, _julia_parts(buffers, results), inputs, leaves)
 
 # `filled`: the array of the result is the slot itself, which the call has
 # written. A slot is a bank of the workspace or a destination, and neither is

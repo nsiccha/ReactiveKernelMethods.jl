@@ -14631,6 +14631,8 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         # `_` on the left drops that result: the value exp(rate x), then the slope rate exp(rate x).
         "dropped_second" => (traced(:second!; state=S.dropped), (exp(0.75),), 0),
         "dropped_first" => (traced(:first!; state=S.dropped), (1.5 * exp(0.75),), 0),
+        # Two names take the values of a named tuple by their place.
+        "named_by_place" => (owned(S.record_calls, :widen_started!, (; low=1.0, high=3.5, scale=2.0), (:scale,)), (6.5,), 0),
         "build_longer" => (longer, (5.0,), 0),
         "build_sliced" => (sliced, (6.0,), 0),
         "build_written" => (written, (3.0,), 0),
@@ -19644,6 +19646,9 @@ const ASSIGNED_WITHIN = (
     end)),)),
     ("of the value of a step", "n = tick!()", (9.0, 8.0, [1.0, 2.0]), (:(go!() = (x = (n = tick!(); n + 1.0))),)),
     ("into an entry", "w[1] = 4.0", (6.0, 3.0, [4.0, 2.0]), (:(go!() = (x = (w[1] = 4.0; sum(w)))),)),
+    # The next table has the same write before the line.
+    ("into an entry of a choice", "(u > 0 ? w : 2w)[1] = 4.0", (6.0, 3.0, [4.0, 2.0]),
+        (:(go!() = (x = ((u > 0 ? w : 2w)[1] = 4.0; sum(w)))),)),
     ("into a whole array", "w .= 2.0", (4.0, 3.0, [2.0, 2.0]), (:(go!() = (x = sum(w .= 2.0))),)),
     # Nothing is lost where only the expression names `t`. The build stopped at such a text for want of a shape of `t`.
     ("of a name that only the expression has", "t = 2u", (3.0, 3.0, [1.0, 2.0]), (:(go!() = (x = (t = 2u; t + 1.0))),)),
@@ -19676,6 +19681,12 @@ const ASSIGNED_BESIDE = (
         fills!()
         x = sum(w)
     end))),
+    ("into an entry in an arm of an `if` before the line", (6.0, 3.0), (:(go!() = begin
+        if u > 0
+            w[1] = 4.0
+        end
+        x = sum(w)
+    end),)),
     ("of one value to two names", (2.0, 2.0), (:(go!() = (x = n = 2u)),)),
     # Julia has read what stands before the choice when the arm runs.
     ("in such an arm after a name", (5.0, 4.0), (:(go!() = (x = n + (isnothing(part) ? (n += 1.0; 2.0) : 3.0))),)),
@@ -21109,14 +21120,14 @@ end
         before = ReactiveKernelMethods._LAYOUTS_ASKED_AGAIN[]
         s = build(name, keys(expected); kw...)
         asked_again[name] = ReactiveKernelMethods._LAYOUTS_ASKED_AGAIN[] - before
-        if name in (:widen_started!, :widen_shaped_below!)
-            # Built, and stopped when it runs: neither run takes the named result apart by place yet.
-            @test_broken values(run!(s)) == values(expected)
-            @test_broken values(transition!(prepare_julia(s))) == values(expected)
-        else
-            @test values(run!(s)) == values(expected)
-            @test values(transition!(prepare_julia(s))) == values(expected)
-        end
+        @test values(run!(s)) == values(expected)
+        @test values(transition!(prepare_julia(s))) == values(expected)
+    end
+    # The same line in one kernel and in C++ code, which read each value of the result by its place.
+    let s = build(:widen_started!, (:scale,))
+        kernel = ReactiveKernels.prepare(resolved_kernel(s); want=:result)
+        @test kernel((s.inputs[n] for n in s.program.inputs)...) == 6.5
+        @test occursin("widened_by_place", cpp_source(s; name=:widened_by_place))
     end
     # Which way each of the two by-place builds takes, by the equations that it asks a second time for the shape of
     # their result. `widen_started!` asks none: both names have their shape in the first pass, so nothing is asked
