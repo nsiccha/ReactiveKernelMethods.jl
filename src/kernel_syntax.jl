@@ -462,7 +462,7 @@ function _own_arguments(body, fresh, counting, known, caller, texts)
     function look(x)
         x isa Expr || return
         x.head === :for && Meta.isexpr(first(x.args), :(=)) && _syntax_names!(counting, first(first(x.args).args))
-        if x.head === :(=) && first(x.args) in fresh
+        if x.head === :(=) && first(x.args) in fresh && !_held_copy(last(x.args), get(texts, first(x.args), nothing), caller)
             value = _ValueNames(_spelled_out(last(x.args), caller), counting)
             all(n -> n in fresh && n ∉ named, value.names) || push!(named, first(x.args))
             fields = get!(Vector{Any}, chosen, first(x.args))
@@ -479,12 +479,18 @@ function _own_arguments(body, fresh, counting, known, caller, texts)
     shown(x) = _put_back(Meta.isexpr(x, :(=)) && haskey(said, first(x.args)) ? last(x.args) : x, said)
     _own_statements(body, setdiff(fresh, named), chosen, told, shown, caller)
 end
+# Before a later step a name holds `p` for the author's `copy(p)` (`_hold_lent!`). Its `text` has the copy: what the name
+# holds is a value of its own.
+_makes_copy(x, caller) = Meta.isexpr(x, :call, 2) && _julias_name(first(x.args), caller) in (:copy, :deepcopy)
+_held_copy(x, text, caller) = _makes_copy(text, caller) && !_makes_copy(x, caller)
 # The value of each name in `fresh`, in the author's words. Where the lowering put `argument = p` and `argument = q` into the
 # branches of an `if`, that is `c ? p : q` again. `texts` has what the author wrote for a name (`_SyntaxScope`).
 function _values_said!(said, x, fresh, texts, caller)
     x isa Expr || return said
     if x.head === :(=) && first(x.args) in fresh
-        said[first(x.args)] = _put_back(_record_copies(last(x.args), get(texts, first(x.args), nothing), said, caller), said)
+        n, text = first(x.args), get(texts, first(x.args), nothing)
+        value = _put_back(_record_copies(last(x.args), text, said, caller), said)
+        said[n] = _held_copy(last(x.args), text, caller) ? Expr(:call, first(text.args), value) : value
     elseif x.head === :kr_call
         targets, call = x.args
         call = _as_drawn(_put_back(call, said))
@@ -3876,6 +3882,9 @@ _defines(line) = _is_function(line) && line.head !== :->
 function _assigns_own(target, own)
     target isa Symbol && return target in own
     target isa Expr || return false
+    # A write into what a call gives, as `view(v, 1:2) .= 0.0`, gives no name a value. Whether it can change a quantity of the
+    # state is asked of the whole line (`_kernel_asks_given`).
+    target.head in (:call, :macrocall) && return true
     target.head in (:tuple, :parameters) && return all(a -> _assigns_own(a, own), target.args)
     target.head in (:., :ref, :(::), :...) && _assigns_own(first(target.args), own)
 end

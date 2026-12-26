@@ -304,14 +304,14 @@ mutable struct _BuildFrame
     early::Set{Symbol}               # the names in which the syntax pass holds what a call reads before a step (`_hold!`)
     told::Set{Symbol}                # the arguments that the call gives, unless it made the value itself, or whose default names a named tuple (`_kernel_taking`)
     kept::Set{Symbol}                # those of `early` that hold a name where the text keeps a name (`_hold_name!`, `_kernel_keeps`)
-    copies::Set{Symbol}              # the quantities of those among `kept` that hold a copy (`_check_held_copy`)
+    copies::Dict{Symbol,Symbol}      # the quantities of those among `kept` that hold a copy => what each is a copy of (`_check_held_copy`)
     written::Dict{Symbol,Any}        # a name that the lowering of a text with `===` made => what the author wrote there (`_with_texts`)
     made::Vector{Any}                # the names in which the syntax pass holds what an argument of a call made itself, with the scope's names (`_kernel_made!`)
     callers::Dict{Symbol,Symbol}     # an argument of an update => the caller's quantity that the call gave for it as one value, or that its default names (`_check_told_unknown`, `_check_handed_whole`, `_check_given_beside`)
     ofcall::Dict{Symbol,Any}         # an argument whose value the call itself made => `nothing`, or the refusal that waits where nothing reads the name after (`_made_anew`)
 end
 _BuildFrame(floor::Int=0) = _BuildFrame(Dict{Symbol,Any}(), Set{Symbol}(), Dict{Symbol,Any}(), floor, Dict{Symbol,Symbol}(),
-    Set{Symbol}(), Set{Symbol}(), Set{Symbol}(), Set{Symbol}(), Dict{Symbol,Any}(), Any[], Dict{Symbol,Symbol}(),
+    Set{Symbol}(), Set{Symbol}(), Set{Symbol}(), Dict{Symbol,Symbol}(), Dict{Symbol,Any}(), Any[], Dict{Symbol,Symbol}(),
     Dict{Symbol,Any}())
 # What the build of one method has decided so far.
 mutable struct _BuildFacts
@@ -1248,7 +1248,6 @@ Base.@nospecializeinfer function _kernel_expand(s, @nospecialize(f::_KernelRouti
         for name in byvalue
             slot = formals[name]::Symbol
             _kernel_is_function(s,slot) && continue
-            _check_held_copy(s, f, name, slot, writes, whole)
             if isdefined(s.constants,slot)
                 value = getfield(s.constants,slot)
                 # A number of `constants` is not set here: the call can stand in a branch that the run does not take.
@@ -1278,9 +1277,11 @@ Base.@nospecializeinfer function _kernel_expand(s, @nospecialize(f::_KernelRouti
             # field of it under the argument's name, also one that no line has read before: that write is the caller's too.
             parted = affected && !known && !unsure &&
                 (_other_fields(s.source,slot) || slot in _partly_written(whole,changed))
-            if !affected || (known ? _writes_told(s,f,formals,handed,name,slot) :
-                    unsure ? _hands_unknown!(s,f,formals,handed,name,slot) :
-                    parted && _writes_unknown(s,f,formals,handed,name) === :field)
+            itself = affected && (known ? _writes_told(s,f,formals,handed,name,slot) :
+                unsure ? _hands_unknown!(s,f,formals,handed,name,slot) :
+                parted && _writes_unknown(s,f,formals,handed,name) === :field)
+            itself && _check_held_copy(s, f, name, slot)
+            if !affected || itself
                 push!(prelude, Materialize(slot))
             elseif name in f.read_first
                 push!(prelude, Materialize(slot))
@@ -1330,15 +1331,16 @@ Base.@nospecializeinfer function _kernel_expand(s, @nospecialize(f::_KernelRouti
     end
     built
 end
-# The call gives the update `f` a value that Julia reads before a later step of the same statement, and the build holds
-# it in the copy `slot`: a number, an array, or a value of which it does not know what it is. If `f` writes a field of the
-# argument, the write is the caller's, as it is without the step (`_kernel_told_affected`), and the copy would take it
-# away. A named tuple is no copy here (`_kernel_keeps`).
-function _check_held_copy(s, f::_KernelRoutine, name::Symbol, slot::Symbol, writes::Set{Symbol}, whole::Dict{Symbol,Symbol})
-    slot in s.source.build.frame.copies && slot in _partly_written(whole, writes) && isnothing(_whole_type(s.source, slot)) || return
-    throw(ArgumentError("the update `$(f.name)` writes a field of its argument `$name`, and the call gives it a value " *
-        "that is read before a later step of the same statement. The build holds such a value in a copy, which the write " *
-        "would change instead of yours. Write the step in a statement before the call"))
+# The update `f` can write a field of its argument `name`, so the call hands it the value `slot` itself. Julia reads that value
+# before a later step of the same statement, and the build may hold it in a copy for that (`_kernel_keeps`): of a value of
+# which it does not know what it is, it cannot tell that it has fields. The write is the caller's, and the copy would take
+# it away without a word.
+function _check_held_copy(s, f::_KernelRoutine, name::Symbol, slot::Symbol)
+    value = get(s.source.build.frame.copies, slot, nothing)
+    isnothing(value) && return
+    throw(ArgumentError("the update `$(f.name)` can write a field of its argument `$name`, and the call gives it a value " *
+        "that is read before a later step of the same statement. The build does not know what this value is and holds it " *
+        "in a copy, which the write would change instead of yours. $(_name_or_hint_said(value))"))
 end
 # Notes that `held` is the copy that an update has of the caller's `slot`, of which the build knows nothing at the call
 # (`_check_unsure`, `_check_unsure_draw`). Nobody else holds what the call itself made, so for an argument that is given such
@@ -4041,7 +4043,7 @@ Base.@nospecializeinfer function _kernel_holds(s, @nospecialize(values::Tuple), 
             if held isa _Name && held.name in kept
                 _kernel_keeps(s, value) && return true
                 copy = _kernel_ref(s, held.name)
-                copy isa Symbol && push!(s.source.build.frame.copies, copy)
+                copy isa Symbol && (s.source.build.frame.copies[copy] = value isa Symbol ? value : copy)
             end
         end
         # `r = p`, where `r` is a record and the quantity `p` holds a named tuple as one value.

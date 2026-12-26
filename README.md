@@ -419,12 +419,12 @@ The REPL displays a `MethodSpec` and a `ResolvedMethod` as the same text. The
 scheduled program of `step` begins
 
 ```text
-scheduled program: 19 instructions
+scheduled program: 21 instructions
   inputs: position, momentum, uniform, step_size, n_steps, inverse_mass, control, logdensity,
       gradient
   outputs: position, logdensity, gradient, accepted, log_acceptance, energy_error
-  call sites: velocity 3, energy 2, momentum 2, position 1, value_and_gradient() 1, gradient 1,
-      logdensity 1, energy_error 2, log_acceptance 1, accepted 1
+  call sites: velocity 3, energy 2, finite_gradient 1, energy0 1, momentum 2, position 1,
+      value_and_gradient() 1, gradient 1, logdensity 1, energy_error 2, log_acceptance 1, accepted 1
 ```
 
 and its leapfrog loop reads
@@ -444,9 +444,9 @@ and its leapfrog loop reads
       compute velocity = inverse_mass .* momentum
       compute logdensity = #joint10[1]
       compute energy = dot(momentum, velocity) / 2 - logdensity
-      update energy_error = energy - z0_energy
+      update energy_error = energy - energy0
     empty:  # when n_steps == 0
-      update energy_error = energy - z0_energy
+      update energy_error = energy - energy0
 ```
 
 The first line counts the instructions; a branch or a loop counts as one, and
@@ -471,7 +471,7 @@ docstring of `program_text` explains every word of the text.
 
 `check_program` follows every path through the program and runs no kernel. A
 `ProgramCheckError` names the quantity, the place and the instruction of each
-fault, for example `at program[4].body[3]`. The faults are
+fault, for example `at program[6].body[3]`. The faults are
 
 - a value read where it is not current, or has no value on a path;
 - an output that is not current at the end of every path;

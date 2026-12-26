@@ -1577,7 +1577,7 @@ end
 # What a name of `kept` stands for, held before a later step from a name that stood for `value`. Julia hands on the same
 # object where the name is a record, a stream, a state or a function, so the held name stands for that itself: a draw
 # or a write between the hold and the call is seen through it, as through the name. So it is with another value that has
-# fields, as a Cholesky factor: a write of the call into a field is the caller's (`_kernel_told_affected`). A value fixed
+# fields, as a Cholesky factor: a write of the call into a field is the caller's (`_check_held_copy`). A value fixed
 # at build is itself (`_kernel_bind!`). A name that the method has no quantity for has no value to copy: a function of
 # `bindings`, or an update that is handed on. A number or an array of the run is copied, as every other held value is:
 # `false`.
@@ -1639,8 +1639,7 @@ Base.@nospecializeinfer function _kernel_beside(s, writes::Set{Symbol}, @nospeci
     # What the build fixed is no value of the name.
     held === :result && result isa _Built && return nothing
     of_call = held === :result
-    slots, whole = Set{Symbol}(), _wholes(s.source)
-    _kernel_write!(slots, value isa _KernelWhole ? value.scope.groups : value === :self ? s.groups : value)
+    slots, whole = _slots_of(s, value), _wholes(s.source)
     counts = unread || as_own && _on_held_state(s, values) ? writes : _written_as(writes, others, slots, whole)
     isempty(counts) && return nothing
     of_run = !of_call && is_of_run()
@@ -1704,12 +1703,18 @@ Base.@nospecializeinfer function _late_beside(s, writes::Set{Symbol}, @nospecial
         "expression, where Julia can run it more than once or not at all; write the call in a statement of its own"))
     value isa Union{Symbol,_Part,Tuple,NamedTuple,_KernelWhole} || return nothing
     value isa Symbol && value !== :self && _constant_value(s, value) !== _not_built && return nothing
-    slots, whole = Set{Symbol}(), _wholes(s.source)
-    _kernel_write!(slots, value isa _KernelWhole ? value.scope.groups : value === :self ? s.groups : value)
+    slots, whole = _slots_of(s, value), _wholes(s.source)
     changes(slot) = any(in(writes), _slot_and_holders(whole, slot)) || _kernel_affected(s.source, slot, writes, whole)
     any(changes, slots) || return nothing
     throw(ArgumentError(words * "`$name` can be read before it in the same expression and would have the value from after it; " *
         "compute what reads `$name` in a statement before this one"))
+end
+# The quantities that `value` stands for, what a name reads. A field that no line has read yet is a part of a value of
+# which the build may know nothing, and then a write into that value can be one into the field (`_kernel_peek`).
+Base.@nospecializeinfer function _slots_of(s, @nospecialize(value))
+    found = _no_writes()
+    _kernel_write!(found, value isa _KernelWhole ? value.scope.groups : value === :self ? s.groups : value)
+    union!(found.slots, found.open)
 end
 # The quantity `slot`, and the named tuples that it is a field of, one in the other.
 function _slot_and_holders(whole::Dict{Symbol,Symbol}, slot::Symbol)
@@ -1725,7 +1730,8 @@ end
 # reads where it is built, and not here. An update that the name holds can be a method of the state, which writes any of
 # the state's fields.
 function _kernel_other(s, root::Symbol, fields::Symbol...)
-    x = haskey(s.arguments, root) ? s.arguments[root] : _kernel_named(s, root)
+    # An argument that is a held state has the records that the state made so far (`_kernel_ref`).
+    x = haskey(s.arguments, root) ? _kernel_ref(s, root) : _kernel_named(s, root)
     x isa Union{_KernelRoutine,_KernelLayer,_MemberMethod} && return :self
     for field in fields
         x = x === :self ? _kernel_named(s, field) : x isa _KernelWhole ? _kernel_named(x.scope, field) :

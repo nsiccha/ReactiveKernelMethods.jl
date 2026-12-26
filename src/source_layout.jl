@@ -1328,8 +1328,10 @@ function _kernel_call_said(s, rule::_LayoutRule)
     own = rule.infer isa _CallLayout ? rule.infer.own : rule.infer
     math = own isa _ResultsLayout ? own.call : own
     math isa _MathLayout || return "", false
+    # Whether a kernel is called is a question about names alone.
+    names = _math_values(math, math.ports, true)
+    any(x -> _calls_kernel(x, names, math.author), math.expressions) || return "", false
     env = _math_values(math, _operands(rule, s.layouts.values), true)
-    any(x -> _calls_kernel(x, env, math.author), math.expressions) || return "", false
     for x in math.expressions
         later = _called_later(x, env, math.author)
         isnothing(later) || return "The kernel `$later` has several results and " *

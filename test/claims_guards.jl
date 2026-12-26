@@ -477,8 +477,10 @@ end
 # a wrong value. So one function makes each form, and these are all that name them.
 # Before you add one, read what it does with the question.
 const NAMES_LOWERED = (
-    kr_call=(:_step_statement, [:_assignment_within, :_assignments!, :_kernel_locals!, :_kr_block, :_kr_effects,
-        :_kr_written_arguments!, :_read_names!, :_step_statement, :_written_records!]),
+    # `:none` is the constant `_WITHOUT_VALUE`, the forms of a statement that has no value.
+    kr_call=(:_step_statement, [:_assignment_within, :_assignments!, :_is_value_part, :_kernel_locals!, :_kr_beside,
+        :_kr_block, :_kr_effects, :_kr_own_expr!, :_kr_written_arguments!, :_own_statements, :_read_names!,
+        :_step_statement, :_values_said!, :_written_records!, :none]),
     kr_beside=(:_ask_beside, [:_ask_beside, :_assignment_within, :_kr_block, :_kr_effects, :_read_names!]))
 
 @testset "one function makes the `$form` of a lowered text" for (form, (maker, names)) in pairs(NAMES_LOWERED)

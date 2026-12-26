@@ -177,7 +177,6 @@ function _math_values(m::_MathLayout, args, again::Bool)
     env = _kernel_arguments(m.ports,args)
     isempty(m.held) || (env[_OF_THE_BLOCK] = m.held)
     again && (env[_SECOND_PASS] = true)
-    isempty(m.held) || (env[_OF_THE_BLOCK] = m.held)
     isempty(m.later) || (env[_CALLED_LATER] = m.later)
     env
 end

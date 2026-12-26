@@ -4380,12 +4380,22 @@ or a draw.
     word, in the place of the method's own. Elsewhere the call stopped with
     an `UndefVarError`.
     `y = model.scale(x)` alone stopped in both cases, for a function.
+  - **Some of these texts had Julia's value in 0.1.96, and are refused too.**
+    By its source it is so where one equation reads the quantity itself outside
+    the called function as well, as `u` in `x = head_times(u)(v) + u` and `k` in
+    `x = table[k](v, k)`: the function then found the quantity's value under
+    its name. Close to them stand texts with another value than Julia's, and
+    nothing in 0.1.96 told the two apart: in `x = head_times(u)(v) + p.u` the
+    function got the field `p.u` for `u`.
   - **What to change:** give the function itself, as in
     `bindings=(; scale=...)` or `bindings=(; twice=maker(2.0))`, and call
     `scale(x)` or `twice(x)`. For a function that is
     computed in the call, write its text in its place, as `x = 2.0 * n`, or
     call a function of the module that takes `n` as an argument, as
-    `x = scaled_by(2.0, n)` with `scaled_by(y, n) = y * n`.
+    `x = scaled_by(2.0, n)` with `scaled_by(y, n) = y * n`. So
+    `x = head_times(u)(v) + u` is `x = times_and_more(u, v)` with
+    `times_and_more(a, b) = head_times(a)(b) + a`, and `x = table[k](v, k)` is
+    `x = from_table(k, v, k)` with `from_table(i, a, b) = table[i](a, b)`.
   - No text of the package has the form. A function that a value of the
     module holds is called as before.
 - **Breaking: a function of `bindings` is called in two places where an update
@@ -5106,17 +5116,18 @@ tests, its examples and its pages had before it.
   its source, 0.1.96 stops there with a `TypeError` if a method of the state
   writes a field of `p`. The last form needs an example of `r` in `hints`,
   like every choice that the run makes.
-- **Breaking: a field of a name that the same right side assigns is refused**
-  where the method is built, as `r.b` in
-  `t = sum(map(v -> (r = (; b=v); sum(r.b)), (x, y)))`. The build knows the
-  fields of the state's quantities alone, and would read the field of a
-  state's `r`.
-  - By its source, 0.1.96 stops there too, with a `TypeError` or with a shape
-    that it does not know.
+- **Breaking: a field of a name that the same right side assigns is refused,**
+  as `r.b` in `t = sum(map(v -> (r = (; b=v); sum(r.b)), (x, y)))`. The build
+  knows the fields of the state's quantities alone, and would read the field
+  of a state's `r`. Such a line is refused where it is defined, for its
+  assignment (see "An assignment inside an expression" below).
+  - By its source, 0.1.96 stops where the method is built, with a `TypeError`
+    or with a shape that it does not know.
   - **What to change:** give `r` its value by a `let`, as in
-    `v -> let r = (; b=v); sum(r.b) end`, or write the work as a function of the
-    module. A name that a `let`, a loop or a function binds is read as in Julia
-    ("A name that a line binds for itself is the line's own").
+    `v -> let r = (; b=v); sum(r.b) end`, or by `local r = (; b=v)`, or write
+    the work as a function of the module. A name that a `let`, a loop or a
+    function binds is read as in Julia ("A name that a line binds for itself is
+    the line's own").
 - **Repaired: a write into `values[family.scale]`, if `constants` fixes
   `family.scale` as the name of a field.** The entry is then the field of
   `values` itself, and the line is refused where the method is built. By its
@@ -5545,8 +5556,10 @@ tests, its examples and its pages had before it.
     factor from what the step writes: `read!(stats, move!())`, where
     `stats = moments(x)` and `move!` gives `x` another value. Julia's call has
     the `stats` of before the step.
-  - Where the method is built, if an update writes a field of a value of which
-    the build does not know that it has fields, and a step stands after it.
+  - Where the method is built, if an update can write a field of a value of
+    which the build does not know what it is, and a step stands after it:
+    `rescale!(F, step!())`, where `F` comes from a function that the build
+    cannot read. With an example of `F` in `hints` the text is built.
   - Where the method is built, if one step is given the record and assigns
     its argument, and a later one gives the name another value, as in
     `f(m, reset!(m), renew!())`.
@@ -5680,7 +5693,9 @@ tests, its examples and its pages had before it.
     Julia gives that `n` the exception. The equation gives `x` alone a value, so
     `n` would keep its own, without a word. Write a name that has no value there,
     as in `x = try sqrt(-n) catch err; err.val end`. A `catch n` inside a `let`
-    or a function that binds `n` itself is built.
+    or a function that binds `n` itself is built. Where nothing throws, or
+    nothing reads the name after the line, 0.1.96 has Julia's value, and the
+    text is refused all the same.
   - What Julia runs as a statement is built: `flag && (n += 1.0)`,
     `a = b = 1.0`, and the arms of a choice that the build decides, as in
     `x = isnothing(p) ? (n += 1.0; 2.0) : 3.0`. So is a name that a `let`, a
@@ -5719,7 +5734,7 @@ tests, its examples and its pages had before it.
     refusal names the line and says so. By Julia's parser, no text of a state
     or of an update that was looked through has a `let`, of 1,248.
   - The last line of an update is such a statement too, also with a block or
-    `.=` after the `&&`, as in `flag && (w .= 2.0)`. 0.1.96 read such a line
+    `.=` after the `&&`, as in `flag && (w .= 2 .* w)`. 0.1.96 read such a line
     as the value of the update, and refused it where the method is built, in
     words that name a result which the text does not have.
   - By Julia's parser no kernel text of this package, its tests, its examples
@@ -5727,9 +5742,6 @@ tests, its examples and its pages had before it.
     tests.
   - A kernel without methods is as before: there such a name is the
     expression's own.
-  - No update and no equation of a state of this package that is built has
-    such an assignment, by Julia's parser and by the pass that reads the
-    updates.
 
 ### A step inside a `let`, a loop or a function of an expression is refused
 
