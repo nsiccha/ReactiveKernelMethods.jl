@@ -78,8 +78,7 @@ this file. An entry that breaks something a dependant relies on says
 ### The Pareto smoothing runs once in a call of `pathfinder_method` and of `importance_resampling_method`
 
 - **It ran twice in 0.1.95 and 0.1.96,** once for the weights and once for
-  their Pareto shape. The results are the same. **This needs ReactiveKernels
-  0.2.281 or later.**
+  their Pareto shape. The results are the same.
 
 ## 0.1.96
 
