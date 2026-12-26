@@ -25,7 +25,7 @@ The new half is a binary tree over its states in the order of integration. A sub
 code("src/nuts.jl"; from=r"^\s*join_pending!\(leaf\) = begin", to=r"^    end$")
 ```
 
-A run of states is a record: the momenta at its two ends and the sum of all its momenta. A join also needs the velocities at the ends, and the run that grows carries them. A run that waits has one of two forms, and the metric decides which when the method is built. With a dense metric a velocity is a product with a full matrix: the waiting run keeps its velocities, and no join computes one. With a diagonal or a low-rank metric the waiting run keeps its momenta only, and a join computes the two velocities. A low-rank metric is on that side although its velocity is a product too: with kept velocities a transition in compiled Julia took 0.63 to 0.68 times as long, and a call for 512 chains on a GPU 1.4 to 1.7 times as long. The tree of the one-step form is a state its callers save, so its fields are the same on every target. The tree of a segment lives inside one call, so `nuts_segment_method(; metric=:lowrank, keep_velocities=true)` builds the segment that keeps them, for a caller that runs it as compiled Julia; what goes in and comes out is the same. The text has both forms in four small functions (`span`, `kept`, `moving`, `reversed`), and a built method holds one of them. `pending` holds one record per height. The compiler stores it as one array per field with one row per height. The method can also record one row per leaf when `record_leaves=true`.
+A run of states is a record: the momenta at its two ends and the sum of all its momenta. A join also needs the velocities at the ends, and the run that grows carries them. A run that waits has one of two forms, and the metric decides which when the method is built. With a dense metric a velocity is a product with a full matrix: the waiting run keeps its velocities, and no join computes one. With a diagonal or a low-rank metric the waiting run keeps its momenta only, and a join computes the two velocities. A low-rank metric is on that side although its velocity is a product too: with kept velocities a transition in compiled Julia is faster, and a call for many chains on a GPU slower. The tree of the one-step form is a state its callers save, so its fields are the same on every target. The tree of a segment lives inside one call, so `nuts_segment_method(; metric=:lowrank, keep_velocities=true)` builds the segment that keeps them, for a caller that runs it as compiled Julia; what goes in and comes out is the same. The text has both forms in four small functions (`span`, `kept`, `moving`, `reversed`), and a built method holds one of them. `pending` holds one record per height. The compiler stores it as one array per field with one row per height. The method can also record one row per leaf when `record_leaves=true`.
 
 The tests keep the doubling recursion as ordinary Julia, and the compiled loop must give its draws.
 
@@ -48,7 +48,7 @@ A join tests the run as a whole, and each of the two runs together with the near
 code("src/nuts.jl"; from=r"^\s*join\(a, b, height\) = begin", to=r"^    end$")
 ```
 
-For two single states the three tests are one and the same, on the same numbers. So the two further ones stand under `only_saves_work(height > 0)`: the author's word that they change nothing where the height is zero. Compiled Julia skips them there, which is about half of all joins. Emitted JAX, C, C++ and WebAssembly make all three tests always: written as an ordinary branch on the height, a first call on a GPU took 7 s where it takes 3 s (512 chains, 20 dimensions). `test/claims_samplers.jl` runs every sampler built from this text both ways and holds the outputs to the same bits.
+For two single states the three tests are one and the same, on the same numbers. So the two further ones stand under `only_saves_work(height > 0)`: the author's word that they change nothing where the height is zero. Compiled Julia skips them there, which is about half of all joins. Emitted JAX, C, C++ and WebAssembly make all three tests always: written as an ordinary branch on the height, a first call on a GPU took longer at 20 dimensions, and not at 100. `test/claims_samplers.jl` runs every sampler built from this text both ways and holds the outputs to the same bits.
 
 The BlackJAX rule, `rule=:blackjax`, subtracts half of each endpoint momentum from the summed momentum. It checks the resulting vector against each endpoint velocity, and only for the run as a whole. A dot product of zero or less at either end is a turn.
 
@@ -66,7 +66,7 @@ comparison("Stop when an endpoint turns back";
     ],
     jax = [
         excerpt("generated/samplers/jax/nuts.py";
-            from=r"^\s*rho\w* = half_sum", to=r"^\s*turns_\w+ = "),
+            from=r"^\s*rho\w* = half_sum", to=r"^\s*turns_\d+_result\w* = "),
         "Complete generated JAX module" => "generated/samplers/jax/nuts.py",
     ])
 ```
@@ -98,6 +98,53 @@ results("nuts", ("Returned quantity", "Julia"),
 ```
 
 To replay identical random choices across backends, construct the method with `nuts_randomness(:injected)` and supply the same momentum, directions and choice uniforms to each.
+
+## Draws from a chain's stream
+
+With `randomness=nuts_randomness(:stream)` the method draws its random numbers itself, with the draws of [Random draws](../draws.md). Its caller gives the key of the chain, which is one integer, and the number of the transition:
+
+```julia
+method = reactive_nuts_method(; value_and_gradient, randomness=nuts_randomness(:stream))
+state = reactive_nuts_state(method; chain_key=17, position, control, step_size, inverse_mass)
+run!(state, method)   # transition 1
+run!(state, method)   # transition 2: the state counts
+```
+
+One integer belongs to one chain. The chain's transitions count from 1, and its step-size search has the number 0. A number below 1 is refused, by compiled code too: under 0 a transition would repeat the momentum of the search. A chain is therefore the same whether it is made transition by transition, in one segment or in several, or one leapfrog step at a time:
+
+| Method | It takes, in place of supplied numbers | It returns, to continue from |
+| --- | --- | --- |
+| one transition, `reactive_nuts_method` | `chain_key`, `transition` | `transition`, one higher |
+| a segment, `nuts_segment_method` | `chain_key`, `first_transition` | `first_transition`, higher by `n_transitions` |
+| one leapfrog step, `nuts_advance_kernel` | `chain_key`, `transition` | `transition`, one higher when the tree is done |
+| the step-size search, `nuts_step_size_search_method` | `chain_key` | the step size; it draws the same momentum for the same key |
+
+What else draws under the same integer repeats the chain's keys, and no check can see it:
+
+- Give every chain of a batch its own integer. Neighbours such as 17 and 18 will do.
+- A warm-up with `warmuphmc_randomness(:stream)` counts its transitions from 1 too. One whose step size nothing adapts, with a `stepsize_adaptation_limit` of 0 or 1, searches again after each restart, and each such search takes a number among those of the transitions. A segment that goes on from `warmuphmc_method` under the same integer starts behind them all, at `first_transition = read!(state, :transitions) + read!(state, :restarts) + 1`. At a limit of 2 or more this leaves one number unused for each restart, which costs nothing.
+- `random_stream(17, t, 0)`, the stream of transition `t` of an HMC chain, has the key of transition `t` of the NUTS chain 17. Give the HMC chain another integer.
+
+A draw is named by the transition, by its purpose and by its place, so a draw that is not needed moves no other:
+
+| Purpose | Draw | Place, counted from 0 |
+| --- | --- | --- |
+| 0 | the standard normal numbers of the momentum | the coordinate |
+| 1 | the direction of a doubling | the doubling |
+| 2 | whether a new state becomes the proposal of its half, a stream for each doubling | the state's number in the half |
+| 3 | whether the proposal of the half becomes that of the trajectory, a stream for each doubling | always 0 |
+
+The numbers are those of the same transition in a [warm-up](warmup.md) with `warmuphmc_randomness(:stream)`, where the kernels are printed. They are not those of the default mode. Each draw has one definition for the interpreter, compiled Julia, JAX and C++, so one key gives the same chain on each, up to the rounding of each target's arithmetic. A `Float32` module of this mode for JAX is refused where it is emitted, because no run has shown yet that it draws Julia's numbers.
+
+In Python, `bind_nuts` gives a step that takes the two integers. JAX's 64-bit mode has to be on. The first number is written as an array, because JAX can compile a second time where a Python integer becomes an array:
+
+```python
+step = jax.jit(bind_nuts(module, logdensity=logdensity, max_depth=10))
+draw = step(17, jnp.asarray(1, dtype=jnp.int64), position, value, gradient, step_size, inverse_mass)
+draw = step(17, draw["transition"], draw["position"], draw["logdensity"], draw["gradient"], step_size, inverse_mass)
+```
+
+## The complete examples
 
 From the package checkout, run the Julia script with `julia --project=. examples/samplers/nuts.jl`. The JAX script imports the tracked module from `generated/samplers/jax` and its support modules from `python`.
 

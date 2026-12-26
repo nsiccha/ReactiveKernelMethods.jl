@@ -19,19 +19,51 @@ function _nuts_entry_checks(d, cached, specific)
 end
 
 _tree_depth_check() = quote
-    if max_depth < 0 || max_depth > $(8sizeof(Int) - 2)
-        throw(ArgumentError("max_depth exceeds the integer tree capacity"))
+    if max_depth < $(first(_NUTS_DEPTHS)) || max_depth > $(last(_NUTS_DEPTHS))
+        throw(ArgumentError($_NUTS_DEPTH_REFUSAL))
     end
 end
 
 # The Julia forms of the values that a portable entry makes (`_nuts_starts`).
 # `key` is the entry's example key, for the type of an acceptance uniform.
 # `d` is the entry's name for the dimension (`_entry_own`).
-_entry_axis(n, d) = n === :tape ? :(1 << max_depth) : n === :dimension ? d : n
+_entry_axis(n, d) = n === :tape ? :(1 << max_depth) : n === :dimension ? d :
+    n isa _ArgumentAxis ? :(size($(first(first(n.of))), $(last(first(n.of))))) : n
+# The checks of an entry that takes several axes for one size (`_entry_compares`), and of the axes that the
+# builder was told to follow the position or the depth (`_said_sizes`), and of those whose size at the builder's
+# example a field keeps (`_entry_held`).
+function _entry_agree(graph, names, read, d)
+    checks = Expr[]
+    for of in _entry_compares(graph, names, read), (name, i) in of[2:end]
+        (first_name, first_axis) = first(of)
+        push!(checks, quote
+            if size($name, $i) != size($first_name, $first_axis)
+                throw(DimensionMismatch($(_one_size_said(graph, of))))
+            end
+        end)
+    end
+    for (name, i, word) in _said_sizes(graph, read)
+        push!(checks, quote
+            if size($name, $i) != $(_entry_axis(word, d))
+                throw(DimensionMismatch($(_axis_said(name, i, word))))
+            end
+        end)
+    end
+    for (h, allowed) in _entry_held(graph, names, read)
+        others = [:(size($(h.input), $(h.axis)) != $(_entry_axis(a, d))) for a in allowed]
+        push!(checks, quote
+            if $(foldr((a, b) -> :($a && $b), others))
+                throw(DimensionMismatch($(_held_said(graph, h))))
+            end
+        end)
+    end
+    checks
+end
 _entry_start(name::Symbol, key, d) = name
 _entry_start(x::Number, key, d) = x
 _entry_start(x::Tuple, key, d) = Expr(:tuple, map(v -> _entry_start(v, key, d), x)...)
 _entry_start(x::_Zeros, key, d) = :(zeros($(x.eltype), $(map(n -> _entry_axis(n, d), x.dims)...)))
+_entry_start(::_KeyStart, key::Int64, d) = :chain_key   # with a stream
 _entry_start(x::_KeyStart, key, d) = x.role === :tree ? :key : x.role === :leaves ? :((key[3], 1)) : zero(eltype(key[4]))
 
 # A portable entry for one NUTS transition: the caller passes chain state and
@@ -53,24 +85,32 @@ function _nuts_cpp_spec(method::MethodSpec; cached::Bool=true, bindings::NamedTu
     inputs = _nuts_entry(method, outputs, cached)
     program = resolve_method(method; valid=inputs, outputs)
     values = _with_added(reactive_nuts_prototypes(method; prototypes...), inputs)   # asked for by name
-    values.key isa Tuple{AbstractVector,AbstractVector{Bool},AbstractVector,AbstractVector} ||
-        throw(ArgumentError("portable NUTS takes supplied randomness: key=(momentum, directions, leaf uniforms, doubling uniforms) with nuts_randomness(:injected_graph)"))
+    stream = _nuts_from_stream(graph)
+    stream || values.key isa Tuple{AbstractVector,AbstractVector{Bool},AbstractVector,AbstractVector} ||
+        throw(ArgumentError("portable NUTS draws from a stream, nuts_randomness(:stream), or takes supplied " *
+            "randomness: key=(momentum, directions, leaf uniforms, doubling uniforms) with " *
+            "nuts_randomness(:injected_graph)"))
     transition = resolved_kernel(program, values; bindings, outputs)
     metric_type = _nuts_metric(graph)
-    entry = (_cached_entry(_NUTS_ARGUMENTS, cached)..., _nuts_added(graph, inputs)...)
+    entry = (_cached_entry(_nuts_arguments(graph), cached)..., _nuts_added(graph, inputs)...)
     d = _entry_own(:dimension, entry)
     defaults = Dict{Symbol,Any}(name => _entry_start(start, values.key, d) for (name, start) in _nuts_starts(graph, inputs))
     mass_check = metric_type <: AbstractVector ? :(length(inverse_mass) != $d) :
         :(size(inverse_mass, 1) != $d || size(inverse_mass, 2) != $d)
+    # The program of a method with a stream checks the number itself.
+    draws_check = stream ? quote end : quote
+        if length(key[1]) != $d || length(key[2]) < max_depth ||
+                length(key[3]) < (1 << max_depth) - 1 || length(key[4]) < max_depth
+            throw(DimensionMismatch("injected momentum or draw tape has the wrong shape"))
+        end
+    end
     checks = _nuts_entry_checks(d, cached, quote
         $(_tree_depth_check())
         if $mass_check
             throw(DimensionMismatch("inverse mass shape differs from the emitted metric"))
         end
-        if length(key[1]) != $d || length(key[2]) < max_depth ||
-                length(key[3]) < (1 << max_depth) - 1 || length(key[4]) < max_depth
-            throw(DimensionMismatch("injected momentum or draw tape has the wrong shape"))
-        end
+        $(draws_check.args...)
+        $(_entry_agree(graph, inputs, _nuts_added(graph, inputs), d)...)
     end)
     _portable_entry(:nuts_transition, transition, entry, values, defaults, inputs, checks)
 end
@@ -104,19 +144,19 @@ _cached_entry(names, cached) = filter(n -> cached || n ∉ (:logdensity, :gradie
 # the resolved `kernel` called with every program input, the entry's own by
 # name and the others from `defaults` (workspaces built inside the call).
 function _portable_entry(name::Symbol, kernel, entry, values, defaults, inputs, checks; wrap=identity)
-    arguments = merge(defaults, Dict{Symbol,Any}(n => n for n in entry))
+    # The record of the entry's results is `result` on every target. An input
+    # that an extension added under that name is an argument `v_result`, as it
+    # is in a kernel of the method (`resolved_kernel`).
+    names, _ = _procedure_names(entry; reserved=(:result,))
+    argument(n) = n === :result ? names[n] : n
+    arguments = merge(defaults, Dict{Symbol,Any}(n => argument(n) for n in entry))
     unset = filter(n -> !haskey(arguments, n), collect(inputs))
     isempty(unset) || throw(ArgumentError("the portable entry $name has no value for $unset"))
-    # The entry's record of results has this name on every target, so an
-    # argument cannot have it. No builder makes a method with such an input
-    # today: the lowering names a routine's value `result` and refuses the
-    # input by its layout first.
-    :result in entry && throw(ArgumentError("the portable entry $name cannot take an input named `result`: " *
-        "the record of its results has that name on every target. Give the input of the extension another name"))
     scope = Module(:RKMPortableEntry)
     resolved = _entry_own(:resolved, entry)
     Core.eval(scope, :(const $resolved = $(QuoteNode(kernel))))
-    args = map(n -> Expr(:(::), n, typeof(values[n])), entry)
+    Core.eval(scope, :(const _momentum_errors = $_momentum_errors))      # for `_lowrank_checks`
+    args = map(n -> Expr(:(::), argument(n), typeof(values[n])), entry)
     call = Expr(:call, resolved, (arguments[n] for n in inputs)...)
     definition = Expr(:(=), Expr(:call, name, args...),
         Expr(:block, Expr(:(=), :result, Expr(:block, checks, wrap(call)))))
@@ -133,12 +173,13 @@ _portable_kernel(entry::ReactiveKernels.KernelSpec) = PureKernel(entry; have=Tup
 
 The portable entry [`nuts_cpp_source`](@ref) emits, as a `PureKernel` that
 another closed method binds. Its arguments are the entry's, in its order:
-`key`, `position`, then `logdensity` and `gradient` when `cached`,
-`step_size`, `inverse_mass`, `control`, `max_depth` and
-`divergence_threshold`. Its one result, `result`, is a named tuple of
-`outputs` in that order. Every workspace is created inside the
-call, sized by the arguments. Shape errors throw natively and are status 1
-when emitted. `prototypes` are [`reactive_nuts_prototypes`](@ref)'s keywords;
+`key`, or with a stream `chain_key` and `transition`, `position`, then
+`logdensity` and `gradient` when `cached`, `step_size`, `inverse_mass`,
+`control`, `max_depth` and `divergence_threshold`. Its one result, `result`,
+is a named tuple of `outputs` in that order. Every workspace is
+created inside the call, sized by the arguments. Shape errors, and a
+`transition` below 1, throw natively and are status 1 when emitted.
+`prototypes` are [`reactive_nuts_prototypes`](@ref)'s keywords;
 they fix types only. See [`nuts_segment_kernel`](@ref) for binding one.
 
 `outputs` names what the result carries: the method's own outputs, or those
@@ -154,11 +195,12 @@ nuts_transition_kernel(method::MethodSpec; kwargs...) = _portable_kernel(_nuts_c
                     prototypes...)
 
 Emit one fixed-metric NUTS transition through RK's portable C++ record ABI:
-`int name(const name_inputs*, name_outputs*)`. The inputs are `key`,
-`position`, then `logdensity` and `gradient` when `cached`, `step_size`,
-`inverse_mass`, `control`, `max_depth` and `divergence_threshold`. Every
-workspace is created inside the call. The result record `rk_result` carries
-`outputs` by name. Shape errors return status 1.
+`int name(const name_inputs*, name_outputs*)`. The inputs are `key`, or with a
+stream `chain_key` and `transition`, `position`, then `logdensity` and
+`gradient` when `cached`, `step_size`, `inverse_mass`, `control`, `max_depth`
+and `divergence_threshold`. Every workspace is created inside the call. The
+result record `rk_result` carries `outputs` by name. Shape
+errors, and a `transition` below 1, return status 1.
 
 `outputs` names what the result carries: the method's own outputs, or those
 and fields of its observers, as in `outputs = (nuts_outputs(method)..., :worst)`.
@@ -171,9 +213,12 @@ set: one left unset in a zeroed record is 0, and the call runs with 0.
 `prototypes` are [`reactive_nuts_prototypes`](@ref)'s keywords. They fix
 types only: the emitted bytes do not depend on their values or dimensions.
 The method must be closed over RK graphs: a `PureKernel` target, or a
-`bindings` entry for its black box, and `nuts_randomness(:injected_graph)`,
-whose `key` tuple carries the supplied momentum and uniforms. Nothing is drawn
-or evaluated during emission. Emitted sources take the publication scope of the model and data they embed: code from a private model stays private.
+`bindings` entry for its black box, and a randomness of kernels. That is
+`nuts_randomness(:stream)`, which draws inside the call, or
+`nuts_randomness(:injected_graph)`, whose `key` tuple carries the supplied
+momentum and uniforms. Nothing is drawn or evaluated during emission.
+Emitted sources take the publication scope of the model and data they embed:
+code from a private model stays private.
 """
 function nuts_cpp_source(method::MethodSpec; name=:nuts_transition, kwargs...)
     _portable_cpp_source(_nuts_cpp_spec(method; kwargs...), name)
@@ -188,6 +233,6 @@ comment at the record of inputs names the fields that an extension added.
 """
 function nuts_cpp_header(method::MethodSpec; name=:nuts_transition, kwargs...)
     spec = _nuts_cpp_spec(method; kwargs...)
-    own = _cached_entry(_NUTS_ARGUMENTS, get(kwargs, :cached, true))
+    own = _cached_entry(_nuts_arguments(method.graph), get(kwargs, :cached, true))
     _added_comment(_portable_cpp_header(spec, name), name, Tuple(spec.have_names)[length(own)+1:end])
 end

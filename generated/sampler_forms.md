@@ -45,6 +45,9 @@ MCLMC and its tuning take such a kernel too. They draw inside the method from a
 stream, a record of a key and a counter, which is an input and an output of
 every form. The tuning's stages of 4, 15 and 8 steps are long enough for both
 of its estimates.
+NUTS from a stream draws its random numbers itself (`nuts_randomness(:stream)`).
+The kernels of its draws declare their input types, so every form takes the
+same method.
 Riemannian HMC and the SVI iteration call Julia functions, bound again in JAX.
 The warm-up's target is a Julia function, given as a ReactiveKernels kernel to
 C++ and to the one kernel. Its random draws are kernels of the package
@@ -60,6 +63,7 @@ carried. One round is one step.
 | Riemannian HMC | matches | generated | matches | refused [1] | refused [1] | no entry | matches | no entry |
 | replica exchange pair | matches | generated | matches | generated | built | no entry | matches | no entry |
 | NUTS | matches | generated | matches | generated | built | no entry | matches | matches |
+| NUTS from a stream | not run | not run | not run | not run | not run | not run | not run | not run |
 | MCLMC | matches | generated | matches | generated | built | no entry | matches | no entry |
 | MCLMC tuning | matches | generated | matches | generated | built | no entry | matches | no entry |
 | WarmupHMC warm-up | matches | generated | not tried [2] | refused [3] | built | matches | not tried [2] | no entry |

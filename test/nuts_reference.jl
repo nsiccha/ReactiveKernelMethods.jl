@@ -196,6 +196,68 @@ end
     end
 end
 
+# With a depth limit of 0 a transition would take no step. The refusals of the
+# C++ entries are among the cases of `nuts_cpp.jl` and `nuts_segment.jl`.
+@testset "a depth limit of 0 is refused, and 1 is not" begin
+    still(q) = (0.0, zero(q))
+    refusal = "max_depth must be in 1:$(8sizeof(Int) - 2)"
+    @test_throws refusal one_transition(still, :dynamichmc, ones(2), 0)
+    @test one_transition(still, :dynamichmc, ones(2), 1).n_states == 1
+    @test_throws refusal nuts_advance_state(zeros(2), 0)
+    target = BlackBoxKernel(:eval; native=NativeBinding((q, _) -> still(q)))
+    segment = nuts_segment_method(; value_and_gradient=target)
+    one = (; position=zeros(2), logdensity=0.0, gradient=zeros(2), step_size=0.4, inverse_mass=ones(2), control=(),
+        adaptation=dual_averaging_state(0.4), n_transitions=1)
+    tapes(depth) = nuts_variates(1, 1, 1, 2, depth)
+    @test_throws refusal nuts_segment_prototypes(segment; one..., variates=tapes(0), max_depth=0)
+    @test nuts_segment_prototypes(segment; one..., variates=tapes(1), max_depth=1).max_depth == 1
+    # The variates of depth 0 are the momentum of a step-size search, which has no tree.
+    @test size.(tapes(0)) == ((2, 1), (0, 1), (0, 1), (0, 1))
+    @test_throws "max_depth must be in 0:62" tapes(63)
+end
+
+# The limit that a call is given is asked by the program, on each way of running it. The limit of a state is among the
+# tests of `reactive_nuts.jl`.
+@testset "a depth limit out of range is refused at a call" begin
+    calls = Ref(0)
+    target = BlackBoxKernel(:eval; native=NativeBinding((q, _) -> (calls[] += 1; (0.0, zero(q)))),
+        jax=JAXBinding("target", "value_and_gradient"))
+    start = (; position=zeros(2), logdensity=0.0, gradient=zeros(2), step_size=0.4, inverse_mass=ones(2), control=(),
+        max_depth=1)
+    variates = nuts_variates(1, 1, 1, 2, 1)
+    place(x) = x isa AbstractArray ? similar(x) : x isa Union{Tuple,NamedTuple} ? map(place, x) : nothing
+    transition = reactive_nuts_method(; value_and_gradient=target, randomness=nuts_randomness(:injected))
+    segment = nuts_segment_method(; value_and_gradient=target)
+    leaf = nuts_advance_method(; value_and_gradient=target)
+    cases = (
+        (transition, nuts_inputs, nuts_outputs, reactive_nuts_prototypes(transition; start..., key=map(vec, variates))),
+        (segment, nuts_segment_inputs, nuts_segment_outputs, nuts_segment_prototypes(segment; start..., variates,
+            adaptation=dual_averaging_state(0.4), n_transitions=1)),
+        (leaf, nuts_advance_inputs, nuts_advance_outputs, nuts_advance_prototypes(leaf; start..., variates)))
+    for (method, inputs, outputs, values) in cases
+        program = resolve_method(method; valid=inputs(method), outputs=outputs(method))
+        @test count("holds at entry: ", program_text(program)) == 1
+        @test occursin("\n  holds at entry: max_depth in 1:62\n", program_text(program))
+        given(limit) = map(n -> n === :max_depth ? limit : values[n], program.inputs)
+        prepared = prepare_julia(program, values)
+        room = map(n -> place(values[n]), program.outputs)
+        ways = (args -> run_resolved(program, args...), args -> transition!(prepared, room, nothing; inputs=args))
+        for run in ways
+            run(given(1))
+            calls[] = 0
+            for limit in (0, -1, 63)
+                @test_throws ArgumentError run(given(limit))
+                @test_throws "max_depth must be in 1:62" run(given(limit))
+            end
+            @test calls[] == 0
+        end
+        # JAX asks a number that it knows while it traces, and the words are the same.
+        source = jax_source(program; prototypes=values)
+        @test occursin("if not isinstance(max_depth, jax.core.Tracer) and not 1 <= int(max_depth) <= 62:\n", source)
+        @test occursin("raise ValueError(\"max_depth must be in 1:62\")", source)
+    end
+end
+
 # On a flat target a chain that starts at rest stays at rest, so every dot
 # product of a turn test is exactly zero.
 flat(q) = (0.0, zero(q))

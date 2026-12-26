@@ -70,6 +70,33 @@ end
     end
 end
 
+# The lowering names a loop's number of rounds `count`, and `index` its counter where the author has no name for the
+# number of the round. The state's inputs of these names are arrays, and no loop mentions them.
+@kernel round_names(count, index, x, X, a) = begin
+    entries!() = begin
+        for k in eachindex(x)
+            a += k * x[k]
+        end
+    end
+    columns!() = begin
+        for j in axes(X, 2)
+            a += j * X[1, j]
+        end
+    end
+    numbered!() = begin
+        for (i, v) in enumerate(x)
+            a += i * v
+        end
+    end
+    # The author's name may be assigned in a round, and the next round has its own number.
+    reassigned!() = begin
+        for k in eachindex(x)
+            k = 2k
+            a += k
+        end
+    end
+end
+
 # ---- the named results of a function, and a kernel that is given one -------
 ReactiveKernels.@kernel exponential(x, rate) = begin
     value = exp(rate * x)
@@ -106,6 +133,28 @@ end
     end
     from_equation!() = begin
         y = r.value + r.slope * (1 - x)
+    end
+end
+# An array that a function gives under one name, held by an equation of the state and taken in an update. A call with one
+# result gives it as it is, so nothing may read the first entry of a tuple there.
+ReactiveKernels.@kernel twofold(x) = begin
+    value = 2 .* x
+end
+@kernel one_named_result(x) = begin
+    r = twice(x)
+    held!() = begin
+        x = x .+ r.doubled
+    end
+    taken!() = begin
+        s = twice(x)
+        x = x .+ s.doubled
+    end
+end
+# Two results that an equation takes by their place.
+@kernel results_by_place(x, rate, y) = begin
+    height, incline = curve(x, rate)
+    read!() = begin
+        y = height + 2 * incline
     end
 end
 # A kernel of the module with two results, called by name.
@@ -385,6 +434,12 @@ owned(state, update, inputs, outputs; kwargs...) = compile_state_transition(stat
         owned(stations, :visit!, (; mean=[1.0 2.0 3.0; 4.0 5.0 6.0], total=zeros(4), station=[3, 1, 3, 2],
             mask=[true, false, true, true], gradient=[1.0 2.0 3.0 4.0; 5.0 6.0 7.0 8.0], rate=0.5), (:mean, :total))
     end
+    rounds = (; count=[7, 8], index=[9, 9, 9], x=[1.0, 2.0, 3.0], X=[1.0 2.0; 3.0 4.0], a=0.0)
+    for (update, expected) in ((:entries!, 14.0), (:columns!, 5.0), (:numbered!, 14.0), (:reassigned!, 12.0))
+        on_route("round_" * chop(String(update)), (expected,)) do
+            owned(round_names, update, rounds, (:a,))
+        end
+    end
 
     curve = PureKernel(exponential; have=(:x, :rate), want=(; value=:value, slope=:slope))
     at = (; x=0.5, rate=1.5, y=0.0)
@@ -402,6 +457,16 @@ owned(state, update, inputs, outputs; kwargs...) = compile_state_transition(stat
     end
     on_route("results_in_equation", (1.75 * exp(0.75),)) do
         owned(touched, :from_equation!, at, (:y,); bindings=(; curve))
+    end
+    twice = PureKernel(twofold; have=(:x,), want=(; doubled=:value))
+    on_route("one_result_in_equation", ([3.0, 30.0],); native=true) do
+        owned(one_named_result, :held!, (; x=[1.0, 10.0]), (:x,); bindings=(; twice))
+    end
+    on_route("one_result_in_update", ([3.0, 30.0],); native=true) do
+        owned(one_named_result, :taken!, (; x=[1.0, 10.0]), (:x,); bindings=(; twice))
+    end
+    on_route("results_in_equation_by_place", (4 * exp(0.75),); native=true) do
+        owned(results_by_place, :read!, at, (:y,); bindings=(; curve))
     end
     on_route("kernel_results_by_name", (4 * exp(0.75),)) do
         owned(recorded, :by_name!, at, (:y,))
@@ -426,7 +491,8 @@ owned(state, update, inputs, outputs; kwargs...) = compile_state_transition(stat
     on_route("and_or_update", (1.0,)) do
         owned(flow, :every_and_some!, (; a=0.0, go=true, n=2), (:a,))
     end
-    # A kernel that calls a kernel whose equation is a sum over a generator: printed since ReactiveKernels 0.2.307.
+    # A kernel that calls a kernel whose equation is a sum over a generator. ReactiveKernels 0.2.267 had no C++ text
+    # for it; 0.2.307 is the version in which one was seen, and the first that has one was not looked for.
     on_route("sum_with_init", (16.0,); native=true) do
         owned(summed, :weigh_columns!, (; total=0.0, A=X, v=[1.0, 2.0]), (:total,))
     end

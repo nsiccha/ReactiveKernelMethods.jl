@@ -53,3 +53,20 @@
     end
     @test_throws ArgumentError run_resolved(program, -1, 0)
 end
+
+@testset "the resolved interpreter keeps its own copy of the arrays a black box returns" begin
+    R = ReactiveKernelMethods
+    buffer = zeros(2)
+    # The box fills and returns one array at every call.
+    double = BlackBoxKernel(:double; native=NativeBinding(x -> (buffer .= 2 .* x; buffer)))
+    graph = MethodGraph([Quantity(:x), Quantity(:y), Quantity(:called), Quantity(:computed, (:y,), double)])
+    # A call that the program states, and the declared kernel of a quantity.
+    body = R.ResolvedSequence(R.ResolvedCall((:called,), double, (:x,)), R.ResolvedCompute(:computed))
+    program = R.ResolvedMethod(graph, (:x, :y), (:called, :computed), body)
+    called, computed = run_resolved(program, [1.0, 2.0], [10.0, 20.0])
+    @test called == [2, 4] && computed == [20, 40]
+    @test called !== buffer && computed !== buffer
+    # Another run leaves what the first returned.
+    run_resolved(program, [5.0, 5.0], [5.0, 5.0])
+    @test called == [2, 4] && computed == [20, 40]
+end

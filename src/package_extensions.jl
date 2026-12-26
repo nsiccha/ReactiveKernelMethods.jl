@@ -155,7 +155,7 @@ end
 # A `MethodError` of one of these functions carries the sentence. Julia 1.10
 # hands the hint the error of a call with keywords as a call of the function
 # itself. As raised, that error is one of `Core.kwcall`, whose second argument
-# is the function; this form is read too.
+# is the function; this form is read too (`test/brm_export.jl` has both).
 function _package_extension_error_hint(io, exc, argtypes, kwargs;
         loaded=_package_loaded, extension_loaded=_package_extension_loaded,
         packages=_PACKAGE_EXTENSION_PACKAGES)

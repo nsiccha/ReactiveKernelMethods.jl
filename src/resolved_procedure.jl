@@ -22,9 +22,10 @@ end
 # The name each name of a program has in its procedure. A plain identifier is
 # kept. Any other name (`#turns_70_result`) is spelled `v_` and its word
 # characters, and numbered while that is a name already. So a spelled name is
-# never a name of the program, and no two names share one.
-function _procedure_names(names)
-    spelled = Dict{Symbol,Symbol}(n => n for n in names if _plain_name(n))
+# never a name of the program, and no two names share one. The names `reserved`
+# are the caller's own, and are spelled so too.
+function _procedure_names(names; reserved=())
+    spelled = Dict{Symbol,Symbol}(n => n for n in names if _plain_name(n) && n ∉ reserved)
     taken = Set{Symbol}(values(spelled))
     for n in names
         haskey(spelled, n) && continue
@@ -559,7 +560,9 @@ _procedure_step!(out, b::_ProcedureBuilder, node::ResolvedWhile) = push!(out,
 #     an integer of the comparison as it was written, and, where the size is
 #     that of an array the method computes, the sizes its example gave the
 #     arrays of the entries (`_EntryShape`). No size of `prototypes` goes into
-#     the procedure: they supply types here as everywhere.
+#     the procedure: they supply types here as everywhere;
+#   - a number that has a range (`_EntryRange`): two comparisons, and a failed
+#     one is an `ArgumentError`.
 # A condition names an entry, and the conditions are those of everything the
 # method was built from. A program that does not take that entry as an input
 # cannot test it and is refused (`_entry_index`), also where this method reads
@@ -609,7 +612,8 @@ end
 function _procedure_check!(out, b::_ProcedureBuilder, c, op::Symbol, left::Symbol, right::Symbol)
     holds = _procedure_fresh!(b, :holds_at_entry)
     push!(out, Procedures.Call(holds, _own_callee(:compared, op), Symbol[left, right]))
-    push!(out, Procedures.Check(holds, Procedures.ErrorSite(:dimension, _entry_message(c))))
+    kind = _entry_error(c) === DimensionMismatch ? :dimension : :argument
+    push!(out, Procedures.Check(holds, Procedures.ErrorSite(kind, _entry_message(c))))
 end
 
 function _procedure_condition!(out, b::_ProcedureBuilder, program::ResolvedMethod, c::_EntryComparison)
@@ -625,6 +629,14 @@ function _procedure_condition!(out, b::_ProcedureBuilder, program::ResolvedMetho
     for (axis, n) in enumerate(c.size)
         _procedure_check!(out, b, c, :(==), _procedure_axis!(out, b, array, T, axis),
             _procedure_size!(out, b, program, c, n))
+    end
+    out
+end
+# A number in its range: one comparison with each end.
+function _procedure_condition!(out, b::_ProcedureBuilder, program::ResolvedMethod, c::_EntryRange)
+    number, _ = _procedure_entry_value!(out, b, program, c, c.value, T -> T <: Integer)
+    for (op, bound) in (:(>=) => first(c.range), :(<=) => last(c.range))
+        _procedure_check!(out, b, c, op, number, _procedure_size!(out, b, program, c, bound))
     end
     out
 end
@@ -656,16 +668,18 @@ function _resolved_procedure(entry::Symbol, program::ResolvedMethod, prototypes:
         bindings::NamedTuple, outputs, output_names, name::Symbol, hints::Bool, open::Bool)
     outputs, output_names = _resolved_selection(entry, program, outputs, output_names)
     # One procedure goes to every printer of ReactiveKernels, JAX among them,
-    # and the method form of the pinned ReactiveKernels has no word for a
-    # guard, so the statements under an `only_saves_work` run always here.
+    # and this package does not hand the mark of a guard on to the method
+    # form yet, so the statements under an `only_saves_work` run always here.
     # One kind of guard stays a branch that the form tests as an ordinary
     # `If`: one around a call that no target sees into, as a rule the model
-    # (the docstring of `only_saves_work`, `_stays_tested`).
-    # ReactiveKernels has written that word (`if only_saves_work(c) ... end`
-    # in a kernel's text: its JAX printer runs the first arm, every other
-    # printer tests). When the floor of ReactiveKernels has it, drop this
-    # line and make a guarded `ResolvedIf` that form in `_procedure_steps`;
-    # C, C++ and WebAssembly then test the guard.
+    # (the docstring of `check_only_saves_work`, `_stays_tested`).
+    # ReactiveKernels' method form has a word for a guard,
+    # `If(condition, yes, no; mark = :only_saves_work)` (its changelog,
+    # 0.2.281): its JAX printer runs the first arm, every other printer
+    # tests. The floor of ReactiveKernels is above that since 0.1.97. What is
+    # left: drop this line and make a guarded `ResolvedIf` that form in
+    # `_procedure_steps`; C, C++ and WebAssembly then test the guard. That
+    # changes emitted code, so it is a change of its own.
     program = _run_guarded(program)
     graph = _resolved_storage_graph(program)
     # Two merges of two with the first result stated. A merge of three leaves
@@ -675,7 +689,9 @@ function _resolved_procedure(entry::Symbol, program::ResolvedMethod, prototypes:
     prototypes = merge(implicit, prototypes)
     named = Symbol[q.name for q in graph.quantities]
     append!(named, _julia_names(output_names))
-    names, taken = _procedure_names(unique!(named))
+    # The one result of a kernel is `result`, so no port of it is. A field of that result can have the name.
+    reserved = entry === :resolved_kernel && :result in program.inputs ? (:result,) : ()
+    names, taken = _procedure_names(unique!(named); reserved)
     b = _ProcedureBuilder(entry, graph, prototypes, bindings, open, hints, names, taken,
         Dict{Any,Procedures.Callee}(), Dict{Any,Procedures.Callee}(), Dict{Symbol,Procedures.External}(),
         Dict{Int,Procedures.Callee}(), Dict{Symbol,Vector{Symbol}}(), Dict{Symbol,Type}())
@@ -688,7 +704,8 @@ function _resolved_procedure(entry::Symbol, program::ResolvedMethod, prototypes:
     head = _procedure_conditions(b, program)
     body = prepend!(_procedure_steps(b, program.body), head)
     procedure = Procedures.Procedure(name; inputs, outputs=_procedure_name(b, outputs),
-        output_names=_procedure_name(b, output_names), body, types=_procedure_types!(b, program, body))
+        output_names=Symbol[n in reserved ? n : names[n] for n in _julia_names(output_names)], body,
+        types=_procedure_types!(b, program, body))
     (; procedure, names)
 end
 

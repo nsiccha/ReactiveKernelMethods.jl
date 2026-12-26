@@ -243,6 +243,11 @@ end
         pending = Vector{typeof(path)}(undef, max_depth)    # the subtree that waits at each height
         weight = zero(step_size)
         sum_log_accept = oftype(step_size, -Inf)
+        # The two sums of a half. The first state of every half sets both (`extend!`), so nothing reads
+        # these two values. They are assigned here so that a transition does not take the two at entry:
+        # the schedule cannot show that the loop over a half's states writes them before they are read.
+        half_weight = zero(step_size)
+        half_accept = zero(step_size)
         if record
             zero_weight = zero(step_size)
             for old_row in 1:n_states
@@ -368,6 +373,11 @@ end
         pending = Vector{typeof(tree)}(undef, max_depth)
         weight = zero(step_size)
         sum_log_accept = oftype(step_size, -Inf)
+        # The two sums of a half. The first state of every half sets both (`extend!`), so nothing reads
+        # these two values. They are assigned here so that a transition does not take the two at entry:
+        # the schedule cannot show that the loop over a half's states writes them before they are read.
+        half_weight = zero(step_size)
+        half_accept = zero(step_size)
         if record
             zero_weight = zero(step_size)
             for old_row in 1:n_states
@@ -423,6 +433,18 @@ end
     end
 end
 
+# One transition of a chain whose draws come from a stream. The state carries
+# the number of the transition, counted from 1, and moves it on, so that who
+# runs the chain folds no key and counts nothing.
+@kernel _nuts_chain_step(chain_key, transition) = begin
+    chain_step!() = begin
+        transition = counted_from_one(transition)
+        key = transition_key(chain_key, transition)
+        step!()
+        transition += 1
+    end
+end
+
 const _NUTS_RULES = (:dynamichmc, :stan, :blackjax)
 # A rule type is given as a value of it, `StanRule()`. The type alone is a slip that the words name.
 _nuts_rule(rule) = rule in _NUTS_RULES ? rule : throw(ArgumentError("unknown stopping rule $rule" *
@@ -450,9 +472,18 @@ _nuts_constants(rule, metric; record, observe, keep_velocities=_nuts_keeps_veloc
 # transition's `acceptance_rate` is the mean of `exp(min(energy_error, 0))` over
 # these states: NUTS accepts no single state.
 const _NUTS_POINTS = (:observe_initial!, :observe_leaf!)
+# Where a chain that runs this transition lets added code listen besides: once in a chain, in its first round and
+# before its first transition. There a listener starts what it keeps over the whole run. The point passes the
+# `position` that the chain starts from, which gives a field its shape, and no phase point: no momentum is drawn yet,
+# so a momentum and an energy would belong to no trajectory. The first `observe_initial!` follows from the same
+# position and passes its log density and its gradient.
+# Each chain calls it behind a condition on its own state, which a chain that goes on from stored values has passed.
+# So it is not called there again, and not at a restart of the warm-up either. The loop of a method that takes
+# examples is its caller's, and so is the start of a run: such a method has no such point.
+const _NUTS_CHAIN_POINTS = (:observe_chain_start!,)
 # What a layer may replace: the test of a turn. `nuts` has `turns(u, v, rho)`
 # and `blackjax_nuts` has `turns(p, rho)`, so a layer names the state it is for.
-const _NUTS_OPEN = (:turns,)
+const _NUTS_OPEN = _OPEN_ROUTINES
 # What the header of an extension may name besides the inputs: the number of
 # doublings done, 0 while the first tree is built. A tree of `num_doublings`
 # doublings has `2^num_doublings` states.
@@ -576,9 +607,10 @@ _zero_turns(pieces::_KernelPieces, rule) = something(pieces.rule, rule) === :sta
 # The texts that a builder makes its method from: those of the rule and the
 # metric, or the `pieces` it was given; the builder's own states behind them;
 # and then the extensions given by keyword. `layers` are states that replace a
-# routine of `_NUTS_OPEN`, and `observers` are states that listen at `_NUTS_POINTS`.
+# routine of `_NUTS_OPEN`, and `observers` are states that listen at `_NUTS_POINTS`
+# and at the points that the builder's own states name (`points`).
 function _nuts_method_pieces(rule, metric, more::Tuple=(); pieces=nothing, layers=(), observers=(), offered=(),
-        added=(), ruled::Bool=true)
+        points=(), added=(), ruled::Bool=true)
     # Where the extensions came from that the pieces bring: for the refusal of one that is given again.
     held = isnothing(pieces) ? "the pieces of `rule=$(repr(rule))` hold it" : "the pieces given as `pieces=` hold it"
     pieces = isnothing(pieces) ? nuts_pieces(rule, metric) : pieces
@@ -597,8 +629,8 @@ function _nuts_method_pieces(rule, metric, more::Tuple=(); pieces=nothing, layer
             "`nuts_pieces` on `DynamicHMCRule()` or `StanRule()`" :
             ": build the pieces with `nuts_pieces` on that rule" * (ruled && !isnothing(pieces.rule) ?
                 ", or give the builder `rule=$(repr(pieces.rule))`, which is the rule of these pieces" : ""))))
-    # The builder's own states come with what their author offers for reading.
-    isempty(more) || (pieces = _pieces(pieces; states=(pieces.states..., more...),
+    # The builder's own states come with their points and with what their author offers for reading.
+    isempty(more) || (pieces = _pieces(pieces; states=(pieces.states..., more...), points=(pieces.points..., points...),
         offered=(pieces.offered..., (n for n in offered if n ∉ pieces.offered)...)))
     # The inputs that the builder's caller added for the extensions (`_check_added`).
     _with_extensions(_pieces(pieces; added); layers, observers, held)
@@ -607,7 +639,7 @@ end
 """
     reactive_nuts_method(; value_and_gradient, rule=nothing, metric=:diagonal,
                          float_type=Float64, randomness=nuts_randomness(), record_leaves=false,
-                         pieces=nothing, observers=(), inputs=(;))
+                         pieces=nothing, observers=(), inputs=(;), axes=(;))
 
 Construct one fixed-metric NUTS transition. The target binding takes
 `(position, control)` and returns `(logdensity, gradient)`. With cached
@@ -636,13 +668,27 @@ the method does not have, by name, as in `inputs=(; limit=0.5)`. A floating-poin
 example's type: a real number for a floating-point input, an integer for an integer, a flag for a flag,
 an array of as many dimensions for an array. Any other value is refused, and a whole floating-point
 number such as `2.0` is no integer. `rule` is also a [`NUTSRule`](@ref).
+
+`axes` says what the axes of an array in `inputs` follow, by name and with one word for each axis, as in
+`inputs=(; eye=ones(1, 1)), axes=(; eye=(:dimension, :dimension))`. The words are `:dimension` for the length of
+the position, `:max_depth` for the depth limit and `:own` for a size of the array's own. On an axis with one of the
+first two words the number of entries of the example does not count, and a value given later that has another number
+there is refused. An array that `axes` does not name has sizes of its own, and two axes with one number of entries in
+the examples count as one size. An axis with `:own` has the size of the value that a state is given, whatever its
+example has there. Where a text combines such an axis with another, as `observed .- table * z.position` does for
+`table` given as `(:own, :dimension)`, the two have to agree in the examples and in every state, and the method is
+built by the numbers of the examples on every axis with `:own` (manual: "Adding code to a sampler").
+
+With `randomness=nuts_randomness(:stream)` the method draws its own random numbers. It then takes the chain's
+key, one integer, and the number of the transition, `chain_key` and `transition`, in place of `key`, and
+returns `transition` one higher. See [`nuts_randomness`](@ref).
 """
 function reactive_nuts_method(; value_and_gradient, rule=nothing, metric=:diagonal,
         float_type::Type{T}=Float64, randomness=nuts_randomness(), record_leaves=false,
-        pieces=nothing, layers=(), observers=(), inputs=(;)) where {T<:AbstractFloat}
+        pieces=nothing, layers=(), observers=(), inputs=(;), axes=(;)) where {T<:AbstractFloat}
     # `rule` left out is DynamicHMC's (`_nuts_asked`).
     _nuts_method(T, value_and_gradient, _nuts_asked(rule, pieces), metric, randomness, record_leaves, pieces,
-        layers, observers, inputs)
+        layers, observers, inputs, axes)
 end
 # `value_and_gradient` holds the type of the user's function, and so do the
 # bindings made of it. Here they stand before a `;` and are taken as
@@ -652,7 +698,7 @@ end
 # `rule` as it was asked for (`_nuts_asked`, which takes nothing of a target).
 Base.@nospecializeinfer function _nuts_method(::Type{T}, @nospecialize(value_and_gradient), rule, metric,
         @nospecialize(randomness), record_leaves, @nospecialize(pieces), @nospecialize(layers),
-        @nospecialize(observers), @nospecialize(inputs)) where {T<:AbstractFloat}
+        @nospecialize(observers), @nospecialize(inputs), @nospecialize(axes)) where {T<:AbstractFloat}
     family = nuts_family(rule)
     metric in (:diagonal, :dense) || throw(ArgumentError("unknown metric $metric"))
     # `rule` may be a `NUTSRule`; `observers` extend the method, and so do
@@ -661,12 +707,19 @@ Base.@nospecializeinfer function _nuts_method(::Type{T}, @nospecialize(value_and
     # floating-point example takes `float_type`, on every target (`_examples`);
     # an integer stays an integer. `pieces` takes the texts with what `merge`
     # added to them. No example has a name that the method has (`_add_inputs!`,
-    # `_check_added`).
+    # `_check_added`). `axes` says what the axes of an added array follow.
     added = _examples(T, inputs)
-    pieces = _nuts_method_pieces(rule, metric; pieces, layers, observers, added=keys(added))
-    only(_pieces_method(_nuts_source(T, metric, record_leaves; added), pieces, (:step!,),
-        _nuts_bindings(T, family, metric, value_and_gradient, randomness);
-        constants=_nuts_constants(family, metric; record=record_leaves, observe=_listens(pieces),
+    declared = _declared_axes(added, axes)
+    extended = _nuts_extended(rule, pieces, layers, observers, added)
+    # With a stream the transition runs under a driver of its own, which makes
+    # its key. The texts of every other method stay as they are.
+    stream = _draws_from_stream(randomness)
+    driver, entry, chain = stream ? ((_nuts_chain_step,), :chain_step!, _NUTS_CHAIN) : ((), :step!, (;))
+    pieces = _nuts_method_pieces(rule, metric, driver; pieces, layers, observers, added=keys(added))
+    source(example, added) = _nuts_source(T, metric, record_leaves; example, chain, added)
+    _nuts_from(_NUTSBuild(source, pieces, entry,
+            _nuts_bindings(T, family, metric, value_and_gradient, _nuts_draws(randomness, T, metric)),
+        _nuts_constants(family, metric; record=record_leaves, observe=_listens(pieces),
             zero_turns=_zero_turns(pieces, family)),
-        phases=(; z=euclidean_phasepoint), groups=(; point=_POINT)))
+        (; point=_POINT), ()), added, extended, declared)
 end
