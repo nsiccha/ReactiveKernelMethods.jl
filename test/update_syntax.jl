@@ -12709,8 +12709,8 @@ end))
             "give the value of the update another name" fixes(:state_nothing!)
         @test_throws "a name or a field that is fixed when the method is built stands where a quantity of the run is written; " *
             "give the value of the run another name" fixes(:fixed_field!)
-        @test_throws "`frame` is read in the assignment that gives it its first value of the run; until then it is `nothing`, " *
-            "which is no value of the run" fixes(:own_first_value!)
+        @test_throws "The argument `frame` of `own_first!` is read in the assignment that gives it its first value of the run; " *
+            "until then it is `nothing`, which is no value of the run" fixes(:own_first_value!)
         @test_throws "`.shift` is read of a part that is `nothing` here; read it under `if !isnothing(...)`, which the build decides" fixes(
             :field_of_local_nothing!)
         @test_throws "`.count` is read of 3, a value fixed when the method is built, which has no fields" fixes(:field_of_fixed!)
