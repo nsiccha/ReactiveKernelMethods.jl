@@ -1328,17 +1328,21 @@ end
 # changes nothing else that the quantity comes from. So `f` may not give it a whole value, under the state's own name, by the
 # state or in an update that it calls, nor change a quantity from which it follows. A named tuple has no such second
 # meaning, since a line that gives it a whole value writes its fields. A value with other fields is refused, here or at the
-# end of the build (`parted` in `_SourceLayouts`). `steps(name)` is what runs once the argument `name` has its value: the
-# defaults after it, and the body. `once` are the arguments that only the first statement reads: no line writes a field of
-# them, and they are read before anything changes. A line that gives the argument's own name another value has words of its
-# own (`_check_handed_whole`).
+# end of the build (`parted` in `_SourceLayouts`). `steps(name)` is what runs once the value of the argument `name` is
+# there: the defaults after it, and the body. `once` are the arguments that only the first statement reads: no line writes
+# a field of them, and they are read before anything changes. A line that gives the argument's own name another value has
+# words of its own (`_check_handed_whole`).
 Base.@nospecializeinfer function _check_given_beside(@nospecialize(steps), s, @nospecialize(f::_KernelRoutine), arguments,
         once::Vector{Symbol})
     ctx = s.source
     isnothing(ctx.layouts) && return
-    held = Pair{Symbol,Symbol}[name => slot for (name, slot) in ctx.build.frame.callers if name ∉ once &&
-        get(arguments, name, nothing) === slot && (_other_fields(ctx, slot) || _unknown_value(ctx, slot)) &&
-        !any(noted -> first(noted) === slot, ctx.layouts.parted)]
+    held = Pair{Symbol,Symbol}[]
+    for names in (_julia_names(f.positional), _julia_names(f.keywords)), name in names
+        slot = get(ctx.build.frame.callers, name, nothing)
+        slot isa Symbol && get(arguments, name, nothing) === slot && name ∉ once || continue
+        any(noted -> first(noted) === slot, ctx.layouts.parted) && continue
+        (_other_fields(ctx, slot) || _unknown_value(ctx, slot)) && push!(held, name => slot)
+    end
     isempty(held) && return
     whole = _wholes(ctx)
     within(n, slot) = n === slot || haskey(whole, n) && within(whole[n], slot)
@@ -1577,12 +1581,16 @@ Base.@nospecializeinfer function _kernel_expanded(s, @nospecialize(f::_KernelRou
     drawn = length(prelude)
     facts = s.source.build
     around, facts.default = facts.default, (f, length(s.active))
-    # An argument that the call leaves out, not one of `called`, and that is what its default names has its value from its
-    # place among them on.
+    # An argument that the call leaves out, not one of `called`, has its value from its place among them on. Where its
+    # default names another argument, it is the value which that one has, and from there on.
     starts = Dict{Symbol,Int}()
     try
         for name in _julia_names(fieldnames(typeof(f.defaults)))
-            haskey(formals, name) && (name in called || (starts[name] = length(prelude)); continue)
+            name in called && continue
+            default = getfield(f.defaults, name)
+            root = default isa _NamedDefault ? default.root : name
+            starts[name] = root in called ? drawn : get(starts, root, length(prelude))
+            haskey(formals, name) && continue
             scope.arguments[name] = Symbol(prefix, name)
             s.source.build.said[Symbol(prefix, name)] = _said_argument(f.name, name)
             push!(prelude, getfield(f.defaults, name)(scope))

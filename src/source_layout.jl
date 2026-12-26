@@ -353,6 +353,7 @@ function _resolve_layouts!(s)
     empty!(layouts.spares)
     empty!(layouts.told)
     empty!(layouts.copied)
+    empty!(layouts.parted)
     empty!(layouts.unsure)
     empty!(layouts.owned)
     nothing

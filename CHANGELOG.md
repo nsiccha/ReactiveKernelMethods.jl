@@ -3160,7 +3160,8 @@ caller's factor holds.
     writes a field of its argument `r` and changes `A`, from which `F` follows".
   - The same in either order, under a condition, with `s.F = ...` in an update
     that is handed the state, in another update that `renew!` calls, and in a
-    call that is the default of an argument after `r`.
+    call that is the default of an argument after `r`. An argument whose default
+    names `r`, as in `renew!(r; t=anew!(), q=r)`, is the factor of the call too.
   - By reading its source, 0.1.96 built these texts and had Julia's value for
     `r.factors`, since `r` was a copy. It needed the same `hints`. Under a
     condition that does not hold, the write to the field was lost.
