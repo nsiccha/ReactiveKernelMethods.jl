@@ -15839,10 +15839,10 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
     # the result has a name, stands in a tuple of one, or has neither.
     @testset "one_result_jax_$(chop(string(update)))_$(ndims(x))" for update in (:held!, :taken!, :rounds!),
             x in ([1.0, 10.0], 1.5)
-        plain(want) = jax_source(one_result(update; state=S.one_plain_result, x,
+        unnamed_module(want) = jax_source(one_result(update; state=S.one_plain_result, x,
             twice=PureKernel(S.twofold; have=(:x,), want)))
-        @test jax_source(one_result(update; x)) == plain(:value)
-        @test plain((:value,)) == plain(:value)
+        @test jax_source(one_result(update; x)) == unnamed_module(:value)
+        @test unnamed_module((:value,)) == unnamed_module(:value)
     end
     @test calls[] == 0
     @testset "$name" for (name, (s, expected, n)) in cases
