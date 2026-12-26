@@ -269,6 +269,23 @@ What each of the last eleven of the same list meets is counted in its section.
     own, and the call would change nothing without a word. The same for a
     method of a state that another state holds, called as `reset(inner)`. Name
     the method with `!`, or use what it returns.
+    - **Refused also:** such a call that only computes, whose value is lost, as
+      `halved(x)` here. Up to 0.1.96 it was built and did nothing:
+
+      ```julia
+      halved(v) = begin
+          for _ in 1:3
+              v = v / 2
+          end
+          return v
+      end
+      step!() = begin
+          halved(x)
+          x = x + 1
+      end
+      ```
+
+      Use the value, as in `x = halved(x)`, or take the line out.
     - **Refused also:** such a call where the method assigns a name that the
       state has, as `best` here, whatever else it does. It may draw, or call a
       function given in `bindings`: the state's `best` would still stay, and
