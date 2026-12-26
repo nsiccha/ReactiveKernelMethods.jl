@@ -665,9 +665,10 @@ Base.@nospecializeinfer function _kernel_unheld(@nospecialize(build), @nospecial
 end
 
 # The build is told the names in which the syntax pass holds what an argument of a call made itself, as the result of
-# `g(x)` in `f!(g(x))`, the literal in `f!((; a=1.0))` and the copy in `f!(copy(x))`. Nobody else holds such a value, so
-# an update that is told it loses nothing of a caller's where it gives the name of its argument another value
-# (`_check_told_unknown`, `_made_anew`). The frame keeps the names with the table in which the update's scope has
+# `g(x)` in `f!(g(x))`, the literal in `f!((; a=1.0))` and the copy in `f!(copy(x))`. Nobody else holds such a value, and
+# where `g(x)` can be `x` itself, an update that writes it is refused (`_kernel_tells_no_part`). So one that is told such a
+# value loses nothing of a caller's where it gives the name of its argument another value (`_check_told_unknown`,
+# `_made_anew`). The frame keeps the names with the table in which the update's scope has
 # what they stand for, a quantity or a record: the call of a held state's update is built in that state's scope,
 # which does not have them.
 Base.@nospecializeinfer function _kernel_made!(s, @nospecialize(names::Tuple))

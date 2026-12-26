@@ -3111,8 +3111,10 @@ text had two results, by whether `hints` named the caller's quantity.
   not the build knows them.** The call makes the value where its argument
   is no name: a named tuple that is written in the call, a copy, or what a
   function returns, as in `widen!((; mu=5.0, n=3.0))`, `widen!(copy(stats))`
-  and `widen!(moved_mean(stats))`. Nobody else holds such a value, so no
-  caller's value stays as it was. By reading its source, 0.1.96 built an
+  and `widen!(moved_mean(stats))`. Nobody else holds a named tuple that is
+  written in the call or a copy, so no caller's value stays as it was. What
+  a function returned can be the caller's own, and is refused then where the
+  update writes it. By reading its source, 0.1.96 built an
   update that gives the name of its argument other fields where the build
   knew no fields of the value, as for what a function returns. Where the
   build knew them, 0.1.96 did not build the text. For one value, as the
@@ -4762,7 +4764,10 @@ tests, its examples and its pages had before it.
     `y = sum(sort!, (x, w))`, `y = (sort! ∘ vec)(x)`,
     `y = sort!.((x, w))[1]` and
     `y = foldl((u, v) -> (u .+= v; u), (x, w)[1:2])`. Write into a copy, as in
-    `sort!(copy(v))`. A function that you hand to one of your own, as in
+    `sort!(copy(v))`. Where the function is given the entries of a value, as
+    in `y = map(sort!, mine(x, w))[1]`, a `copy` of that value has the same
+    arrays, and the refusal says `deepcopy(mine(x, w))`. A function that you
+    hand to one of your own, as in
     `solve(v -> sort!(v), x)`, is not asked: `solve` can call it with an array
     that it made.
   - A condition says that the value is new only where the build decides it:
@@ -4797,6 +4802,20 @@ tests, its examples and its pages had before it.
     call. By its source, 0.1.96 builds the first line, and where `mine`
     returns its argument, `m` stays as it was. Call the update with `m`, or
     give the value a name first, `r = mine(m)`, and call it with `r`.
+
+  The same holds for a named tuple inside a new one. Where `raise_inner!`
+  writes `r.inner.first`, `raise_inner!((; inner=m))` and
+  `raise_inner!(wrapped(m))` are refused, if `wrapped(m)` can have `m` as its
+  field `inner`; and so is a draw from `r.stream` in an update that is told
+  `(; stream=rng)`. By its source, 0.1.96 builds these lines, and `m` stays as
+  it was. Give the value a name first, or a copy, as in
+  `raise_inner!((; inner=copy(m)))`.
+
+  An update that only gives the field itself a new value,
+  `r.inner = (; first=2.0)`, is built. With `r.inner.first = 3.0` below that
+  line it is refused, although `m` would stay as it is in Julia too: the build
+  does not ask which of the two comes first. Give the new value a name of its
+  own there, as in `inner = (; first=2.0)`.
 
   A method of a state writes its argument also where it assigns the name:
 

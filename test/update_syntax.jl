@@ -595,6 +595,12 @@ end
     part_before_a_draw!() = begin
         y = mul!(parts[place.at], A, randn(rng, length(y)))
     end
+    part_in_an_unknown_call!() = begin
+        y = defined_nowhere(mul!(parts[place.at], A, randn(rng, length(y))))
+    end
+    draw_in_a_computed_call!() = begin
+        y = (v -> v .* parts[1])(sort!(randn(rng, length(y))))
+    end
 end
 @kernel equations_of_its_own(x, t) = begin
     ordered = sort!(copy(x))
@@ -3232,6 +3238,78 @@ end
     end
     from_a_new_one!() = begin
         draw!(random_stream(seed, t, 0))
+    end
+end
+# An update that writes into a part of what it is told. A new named tuple holds `p` in that part, and has no name.
+# `wrapped` and `held` are given with `bindings`, and return such a one.
+@kernel told_a_part(p, w, rng, x) = begin
+    raise_inner!(r) = begin
+        r.inner.first = r.inner.first + 2.0
+        x = r.inner.first
+    end
+    # The field is given a new value, so `p` is not written.
+    set_inner!(r) = begin
+        r.inner = (; first=x, second=x)
+        x = r.inner.second + 1.0
+    end
+    read_inner!(r) = begin
+        x = r.inner.first + r.inner.second
+    end
+    copy_inner!(r, q) = begin
+        copy!(r.inner, q)
+    end
+    draw_held!(r) = begin
+        x = rand(r.stream)
+    end
+    enclosed(q) = begin
+        return (; inner=q)
+    end
+    enclosed_anew(q) = begin
+        return (; inner=(; first=q.first + 1.0, second=q.second))
+    end
+    raises_in_what_is_returned!() = begin
+        raise_inner!(wrapped(p))
+    end
+    raises_in_what_is_written!() = begin
+        raise_inner!((; inner=p))
+    end
+    raises_in_one_without_a_semicolon!() = begin
+        raise_inner!((inner=p, by=x))
+    end
+    raises_in_what_a_method_returns!() = begin
+        raise_inner!(enclosed(p))
+    end
+    raises_a_field!() = begin
+        raise_inner!((; inner=w.inner))
+    end
+    copies_into_a_part!() = begin
+        copy_inner!((; inner=p), w.inner)
+    end
+    draws_from_what_is_held!() = begin
+        draw_held!(held(rng))
+    end
+    raises_in_its_own!() = begin
+        raise_inner!(w)
+    end
+    raises_in_a_copy!() = begin
+        raise_inner!((; inner=copy(p)))
+    end
+    raises_in_a_new_one!() = begin
+        raise_inner!((; inner=(; p.first, second=x)))
+    end
+    raises_in_what_a_method_makes!() = begin
+        raise_inner!(enclosed_anew(p))
+    end
+    raises_in_a_named_one!() = begin
+        r = enclosed(p)
+        raise_inner!(r)
+        x = x + r.inner.first
+    end
+    sets_the_field!() = begin
+        set_inner!(enclosed(p))
+    end
+    reads_the_part!() = begin
+        read_inner!(enclosed(p))
     end
 end
 # `p` and `q` are held by their fields, since a method writes one of each. As a part of a larger value each is one value.
@@ -16908,6 +16986,33 @@ end
     unnamed_draw(name) = compile_state_transition(UpdateSyntax.draws_from_unnamed, name, (; rng=random_stream(7), seed=3, t=2,
         x=0.0); outputs=(:rng, :x))
     @test_throws unnamed("from_what_is_lent!", "draw!", "lent(rng)", "rng") unnamed_draw(:from_what_is_lent!)
+    # The new named tuple is the update's own, but the part of it that is written is the text's.
+    w, rng = (; inner=q), random_stream(7)
+    in_a_part(name) = compile_state_transition(UpdateSyntax.told_a_part, name, (; p, w, rng, x=0.5); outputs=(:p, :w, :rng, :x),
+        bindings=(; wrapped=v -> (; inner=v), held=v -> (; stream=v)), hints=(; wrapped=(; inner=p), held=(; stream=rng)))
+    @testset "$name" for (name, update, part, field, place) in (
+            (:raises_in_what_is_returned!, "raise_inner!", "wrapped(p)", "inner", "p"),
+            (:raises_in_what_is_written!, "raise_inner!", "(; inner=p)", "inner", "p"),
+            (:raises_in_one_without_a_semicolon!, "raise_inner!", "(inner=p, by=x)", "inner", "p"),
+            (:raises_in_what_a_method_returns!, "raise_inner!", "enclosed(p)", "inner", "p"),
+            (:raises_a_field!, "raise_inner!", "(; inner=w.inner)", "inner", "w.inner"),
+            (:copies_into_a_part!, "copy_inner!", "(; inner=p)", "inner", "p"),
+            (:draws_from_what_is_held!, "draw_held!", "held(rng)", "stream", "rng"))
+        given = shown(part)
+        @test_throws "`$name` calls `$update` with `$given`, and `$update` writes a field of `($given).$field`, which can be " *
+            "`$place`. The value of `$given` has no name, so nothing reads the write after the call. Give the value a name " *
+            "first, as in `r = $given`, and call `$update` with `r`; or, if `$update` alone needs the new value, give that a " *
+            "name of its own there." in_a_part(name)
+    end
+    @testset "$name" for (name, expected) in (
+            (:raises_in_its_own!, (p, (; inner=(; first=q.first + 2.0, q.second)), rng, q.first + 2.0)),
+            (:raises_in_a_copy!, (p, w, rng, p.first + 2.0)), (:raises_in_a_new_one!, (p, w, rng, p.first + 2.0)),
+            (:raises_in_what_a_method_makes!, (p, w, rng, p.first + 3.0)),
+            (:sets_the_field!, (p, w, rng, 1.5)), (:reads_the_part!, (p, w, rng, p.first + p.second)))
+        s = in_a_part(name)
+        @test Tuple(values(run!(s))) == expected
+        @test Tuple(values(transition!(prepare_julia(s)))) == expected
+    end
     @testset "a draw from a stream that the call makes of two numbers" begin
         s = unnamed_draw(:from_a_new_one!)
         expected = (random_stream(7), ReactiveKernels.random_uniform(random_stream(3, 2, 0).key, 0))
@@ -17078,11 +17183,11 @@ end
         end
     end))
     shown(text) = string(Meta.parse(text))
-    refusal(who, line, part, places) = string(who, " writes into ", join(("`$p`" for p in places), " or "), " in `", shown(line),
-        "`, where `", shown(part), "` can be ", length(places) == 1 ? "`$(only(places))` itself" : "one of them itself",
-        ". A value is computed once and shared, so what reads `", first(places), "` could find it as it was before the write or ",
-        "after it. Write into a copy, `copy(", shown(part), ")`, and assign `", first(places),
-        "` its new value where it has to change.")
+    refusal(who, line, part, places; is="can be", copied="copy") = string(who, " writes into ", join(("`$p`" for p in places),
+        " or "), " in `", shown(line), "`, where `", shown(part), "` ", is, " ", length(places) == 1 ?
+        "`$(only(places))` itself" : "one of them itself", ". A value is computed once and shared, so what reads `",
+        first(places), "` could find it as it was before the write or after it. Write into a copy, `", copied, "(",
+        shown(part), ")`, and assign `", first(places), "` its new value where it has to change.")
     @testset "refused: $part" for (part, places) in (("ifelse(flag, x, w)", ["x", "w"]), ("oftype(w, x)", ["x"]),
             ("(x, w)[1]", ["x"]), ("[x, w][2]", ["w"]), ("Any[x, w][2]", ["w"]),
             ("first(Vector{Float64}[x, w])", ["x", "w"]), ("(; a=x, b=w).b", ["w"]), ("convert(Vector{Float64}, x)", ["x"]),
@@ -17287,6 +17392,21 @@ end
         refusal("`go!`", "y = lmul!(2.0, Bidiagonal(x, w, :U))", "Bidiagonal(x, w, :U)", ["x", "w"])
     @test in_update(:(if sum(sort!(float(x))) > 0; t = 1.0; end)) ==
         refusal("`go!`", "sum(sort!(float(x))) > 0", "float(x)", ["x"])
+    # A `copy` of a list of arrays has the same arrays, and it is into these that the function writes.
+    @testset "copied with its arrays: $line" for line in ("y = map(sort!, [f][1])[1]", "y = map(v -> sort!(v), [f][1])[1]",
+            "y = sort!.([f][1])[1]", "t = sum(v -> sum(sort!(v)), [f][1])", "t = sum(sum(sort!(v)) for v in [f][1])",
+            "y = sort!([f][1][1])", "y = sort!(first([f][1]))")
+        said = in_update(Expr(:block, :(f = [x, w]), Meta.parse(line)))
+        @test startswith(said, "`go!` writes into `f` in `")
+        @test occursin("where `$(shown("[f][1]"))` can hold `f` itself. ", said)
+        @test occursin("Write into a copy, `deepcopy($(shown("[f][1]")))`, and assign `f`", said)
+    end
+    # Here the line writes into the array itself.
+    @testset "copied: $line" for line in ("y = begin; [x][1][1] = 0.0; 2 .* x; end", "y = begin; [x][1][1:2] .= 0.0; 2 .* x; end")
+        said = in_update(Meta.parse(line))
+        @test occursin("where `$(shown("[x][1]"))` can be `x` itself. ", said)
+        @test occursin("Write into a copy, `copy($(shown("[x][1]")))`, and assign `x`", said)
+    end
     # The write is made, also where the line reads the other entry.
     @test in_update(:(t = (sum(sort!(float(x))), 1.0)[2])) ==
         refusal("`go!`", "t = (sum(sort!(float(x))), 1.0)[2]", "float(x)", ["x"])
@@ -17332,6 +17452,14 @@ end
             "computed once and shared, so what reads `parts.low` could find it as it was before the write or after it. Write " *
             "into a copy, `copy(parts[place.at])`, and assign `parts.low` its new value where it has to change."
     end
+    # Another refusal of such a line shows it as its author wrote it too.
+    picked(name) = compile_state_transition(S.picks_a_part, name, (; y=zeros(3), A, rng=random_stream(7), parts=x,
+        place=(; at=order)); outputs=(:y,))
+    @test_throws "`part_in_an_unknown_call!` calls `defined_nowhere` in " *
+        "`y = defined_nowhere(mul!(parts[place.at], A, randn(rng, length(y))))`, and nothing in its reach defines " *
+        "`defined_nowhere`" picked(:part_in_an_unknown_call!)
+    @test_throws "the function that `$(ReactiveKernelMethods._statement_said(Meta.parse(
+        "(v -> v .* parts[1])(sort!(randn(rng, length(y))))")))` calls is computed from `parts`" picked(:draw_in_a_computed_call!)
     # `total_of` and `both` are functions of `bindings`, so the values of the calls in such a line are quantities of the
     # state. `copy(x)` is computed once and `scaled` twice. The write goes into a copy, so the second value of `scaled` is not
     # computed from the first. Each is `x` times `a + b * sum(w)`.

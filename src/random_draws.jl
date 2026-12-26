@@ -277,7 +277,7 @@ Base.@nospecializeinfer function _kernel_draw_writes!(writes, s, name::Symbol, @
     if _is_stream(s, generator)
         _kernel_writes!(writes, s, _draw_routine(s, name, generator, like), args, (;))
     elseif generator isa _Part
-        isconcretetype(generator.type) || _may_draw!(writes, generator.of)
+        isconcretetype(generator.type) || _may_draw!(writes, generator)
     elseif generator isa Symbol && _unknown_value(s.source, generator)
         _may_draw!(writes, generator)
     end

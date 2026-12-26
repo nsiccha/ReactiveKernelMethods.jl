@@ -1014,13 +1014,15 @@ function _where_reached(t::_TextValues, own, x, part, value, within=false)
     nothing
 end
 
-# The value of `x`, which an update is told, if the build has to ask about a call that it can come from; or nothing.
+# The value of `x`, which an update is told, if the build has to ask about it: about a call that it can come from, and
+# about a name that a tuple holds, as `p` of `(; inner=p)`; or nothing.
 function _asked_value(x, caller)
     value = _value_in!(_TextValues(caller, n -> true, _choices(x)), x)
-    function leads(a)
-        a isa Expr || return false
+    function leads(a, held=false)
+        a isa Expr || return held && a isa Symbol
+        held && _is_dotted_name(a) && return true
         parts = _is_asked(a, caller) || a.head === :kr_of ? Any[] : _parts_of(a, caller)
-        isempty(parts) ? !isempty(_held_names(a, caller)) : any(leads, parts)
+        isempty(parts) ? !isempty(_held_names(a, caller)) : any(p -> leads(p, held || a.head === :tuple), parts)
     end
     leads(value) ? _as_followed(value) : nothing
 end
@@ -1520,26 +1522,27 @@ Base.@nospecializeinfer function _kernel_asks_given(s, caller::Module, @nospecia
     _ask!(ctx) do
         places, T = _given_places!(Any[], ctx, x, A -> !_holds_no_array(A)), _type_held(ctx, x)
         isempty(places) && return
-        several = T <: Union{Tuple,NamedTuple}
+        several = T <: Union{Tuple,NamedTuple} || (T <: AbstractArray && !_holds_no_array(eltype(T)))
         # One column of a matrix is not the matrix, and an array of a named tuple is not the named tuple.
         whole = all(p -> (other = _place_type(ctx, p.of); T === Any || other === Any || other <: T), places)
-        # `copy` takes an array, and `deepcopy` a tuple of arrays too.
+        # `copy` takes an array of numbers. A tuple or an array of arrays has the same arrays after it.
         _refuse_write(isnothing(f) ? nothing : f.name, Any[p.said for p in places], said, part, line;
             is=several ? "can hold" : whole ? "can be" : "can share memory with", copied=several ? :deepcopy : :copy)
     end
 end
 # The update `called` writes `part`, which it is told as the value `given` of its own: a copy of one of `places`, or with
 # `value`, the text of a call, what the call returned. If that is a named tuple, nothing reads the write after the call. So
-# the statement is refused where the named tuple can be one of the text. A number or an array is told in a copy.
+# the statement is refused where the named tuple can be one of the text. A number or an array is told in a copy. With `way`,
+# as `(:inner,)`, that is asked of `value.inner`, where the update writes a field of it.
 Base.@nospecializeinfer function _kernel_tells_field(s, caller::Module, @nospecialize(given), places, called::Symbol,
-        @nospecialize(part), @nospecialize(value), line::LineNumberNode)
+        @nospecialize(part), @nospecialize(value), line::LineNumberNode, way::Tuple=())
     ctx, f, returned = s.source, _kernel_update(s), !isnothing(value)
-    x = returned ? _followed_here(s, caller, value) : nothing
+    x = returned ? _followed_here(s, caller, _part_said(value, way)) : nothing
     # A named tuple that a method writes out is new.
     new(@nospecialize(a)) = Meta.isexpr(a, :tuple) || (Meta.isexpr(a, (:if, :elseif), 3) && new(a.args[2]) && new(a.args[3]))
     new(x) && return nothing
     _ask!(ctx) do
-        T = _place_type(ctx, given)
+        T = foldl(_part_type, way; init=_place_type(ctx, given))
         T === Any && returned && (T = _type_held(ctx, x))
         T = typeintersect(T, Union{Tuple,NamedTuple})
         T === Union{} && return
@@ -1547,6 +1550,6 @@ Base.@nospecializeinfer function _kernel_tells_field(s, caller::Module, @nospeci
         isempty(found) && return
         # What the author can have meant.
         meant = returned ? Any[p.said for p in found if _place_type(ctx, p.of) === T] : places
-        _refuse_told(isnothing(f) ? nothing : f.name, called, part, meant, line; returned)
+        _refuse_told(isnothing(f) ? nothing : f.name, called, part, meant, line; returned, way)
     end
 end

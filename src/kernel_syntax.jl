@@ -15,7 +15,7 @@
 #   Expr(:kr_picks, index, part, said)  before the statement `said`, which writes into `part`, a `values[index]`
 #   Expr(:kr_told, call, name, part, ways, value)  before `call` of an update, which is told `part` under `name`, a value
 #                                       of its own that can be what a place of the text holds (`_value_ways`), or what a
-#                                       call hands on (`value`, `_asked_value`)
+#                                       call or a tuple hands on (`value`, `_asked_value`)
 #   Expr(:kr_given, value, part, said)  before the statement `said`, which writes into `part`, the value of a call (`_ask_given`)
 
 struct _SyntaxScope
@@ -413,7 +413,7 @@ _without_own_values(x) = !(x isa Expr) ? x : _is_own_value(x) ?
 # The rewritten `body` of an update, in which `fresh` are the names that this pass added, and `counting` those that count
 # a loop of the text. A name that holds what the text names, as `x` before the draw in `append!(x, randn(rng, length(x)))`,
 # gets no copy, and the line is refused like `append!(x, y)`.
-function _own_arguments(body, fresh, counting, known, caller)
+function _own_arguments(body, fresh, counting, known, caller, texts)
     named, chosen = Set{Symbol}(), Dict{Symbol,Vector{Any}}()
     function look(x)
         x isa Expr || return
@@ -429,18 +429,18 @@ function _own_arguments(body, fresh, counting, known, caller)
     end
     look(body)
     isempty(fresh) && return body
-    said = _values_said!(Dict{Symbol,Any}(), body, fresh)
+    said = _values_said!(Dict{Symbol,Any}(), body, fresh, texts)
     told(n) = haskey(said, n) ? (said[n], _value_ways(said[n], counting, known, caller), _asked_value(said[n], caller)) : nothing
     # A name that the pass made is no part of what the author wrote, on the left side either.
     shown(x) = _put_back(Meta.isexpr(x, :(=)) && haskey(said, first(x.args)) ? last(x.args) : x, said)
     _own_statements(body, setdiff(fresh, named), chosen, told, shown, caller)
 end
 # The value of each name in `fresh`, in the author's words. Where the lowering put `argument = p` and `argument = q` into the
-# branches of an `if`, that is `c ? p : q` again.
-function _values_said!(said, x, fresh)
+# branches of an `if`, that is `c ? p : q` again. `texts` has what the author wrote for a name (`_SyntaxScope`).
+function _values_said!(said, x, fresh, texts)
     x isa Expr || return said
     if x.head === :(=) && first(x.args) in fresh
-        said[first(x.args)] = _put_back(last(x.args), said)
+        said[first(x.args)] = _put_back(_record_copies(last(x.args), get(texts, first(x.args), nothing)), said)
     elseif x.head === :kr_call
         targets, call = x.args
         call = _as_drawn(_put_back(call, said))
@@ -448,15 +448,24 @@ function _values_said!(said, x, fresh)
             n in fresh && (said[n] = length(targets) == 1 ? call : Expr(:ref, call, i))
         end
     elseif x.head === :if && length(x.args) == 3
-        yes, no = _values_said!(copy(said), x.args[2], fresh), _values_said!(copy(said), x.args[3], fresh)
+        yes, no = _values_said!(copy(said), x.args[2], fresh, texts), _values_said!(copy(said), x.args[3], fresh, texts)
         for n in union(keys(yes), keys(no))
             a, b = get(yes, n, nothing), get(no, n, nothing)
             said[n] = a == b || isnothing(b) ? a : isnothing(a) ? b : Expr(:if, _put_back(first(x.args), said), a, b)
         end
     else
-        foreach(a -> _values_said!(said, a, fresh), x.args)
+        foreach(a -> _values_said!(said, a, fresh, texts), x.args)
     end
     said
+end
+# The named tuple `x` with each `copy(p)` that its `text` gives a field. The lowering puts `p` there, since a new named
+# tuple has a copy of what it is given (`_record_literal`).
+function _record_copies(x, text)
+    Meta.isexpr(x, :kr_record) && _is_record(text) || return x
+    entries = Meta.isexpr(first(text.args), :parameters) ? first(text.args).args : text.args
+    length(entries) == length(x.args) || return x
+    given = Any[Meta.isexpr(e, :...) ? only(e.args) : last(_entry_pair(e)) for e in entries]
+    Expr(:kr_record, (k => (_is_copy(v) ? v : value) for ((k, value), v) in zip(x.args, given))...)
 end
 function _put_back(x, said)
     x isa Symbol && return get(said, x, x)
@@ -731,7 +740,22 @@ function _check_write(updates, caller, update, known, x, said, line)
     names = behind(x)
     isempty(names) && return
     part, places = something(_part_to_copy(behind, x, caller), (nothing, names))
+    _through_entries(x, part) &&
+        _refuse_write(update, places, said, part, line; is="can hold", copied=:deepcopy)
     _refuse_write(update, places, said, part, line)
+end
+# Whether what `x` writes into is an entry of `part`: in `sort!(part[1])`, and where a function gets each entry, as in
+# `map(sort!, part)`, `sort!.(part)` and `sum(sort!(v)[1] for v in part)`. A `copy` of `part` has the same entries. But
+# `part[1] = 0.0` and `part[1:2] .= 0.0` write into `part` itself.
+function _through_entries(x, part)
+    x isa Expr && x.head ∉ (:quote, :inert) || return false
+    _reads_entry(x, part) && return true
+    (x.head in (:(=), :.=) || haskey(_kr_updates, x.head)) && any(t -> _reads_entry(t, part), _targets(first(x.args))) &&
+        return false
+    given = _is_dotted_call(x) ? last(x.args).args :
+        x.head === :call && _called_name(first(x.args)) in _CALLING ? x.args[2:end] :
+        x.head in (:generator, :filter) ? Any[last(a.args) for a in x.args[2:end] if Meta.isexpr(a, :(=))] : Any[]
+    any(a -> a === part, given) || any(a -> _through_entries(a, part), x.args)
 end
 # `x` with the arguments of each call of an update in the place of the call.
 function _without_updates(updates, x)
@@ -794,6 +818,7 @@ end
 # `is` says whether `part` is what the text names, can be or hold it, or can share memory with it, and `copied` which
 # function copies it.
 @noinline function _refuse_write(update, places, said, part, line; is="can be", copied=:copy)
+    said, part = _kr_written(said), _kr_written(part)
     shown = join(("`$n`" for n in places), ", ", " or ")
     itself = isnothing(part) ? "" : ", where `$(_statement_said(part))` $is " *
         (length(places) == 1 ? shown : "one of them") * (endswith(is, "with") ? "" : " itself")
@@ -804,14 +829,18 @@ end
 end
 
 # `called` is an update that writes a field of `part`, a copy of what `places` name; or with `returned` one that writes `part`,
-# the value of a call, where `places` has what the author can have meant.
-@noinline function _refuse_told(update, called, part, places, line; returned=false)
+# the value of a call, where `places` has what the author can have meant. With `way` it writes a field of a part of that
+# value, as of `wrapped(p).inner`, and `places` has what the part can be.
+@noinline function _refuse_told(update, called, part, places, line; returned=false, way::Tuple=())
     said, one = _statement_said(part), length(places) == 1
     all_of_them(last) = join(("`$n`" for n in places), ", ", last)
-    lost, way = if returned
+    itself = isempty(way) ? "what it is told there" : "`$(_statement_said(_part_said(part, way)))`" *
+        (isempty(places) ? "" : ", which can be $(all_of_them(" or "))")
+    lost, instead = if returned
         "The value of `$said` has no name, so nothing reads the write after the call",
-        "Call `$called` with the name of what it is to write$(isempty(places) ? "" : ", as `$(first(places))`"); or give the " *
-            "value a name first, as in `r = $said`, and call `$called` with `r`; or, if `$called` alone needs the new value, " *
+        (isempty(way) ? "Call `$called` with the name of what it is to write$(isempty(places) ? "" : ", as `$(first(places))`"); " *
+            "or give the value" : "Give the value") *
+            " a name first, as in `r = $said`, and call `$called` with `r`; or, if `$called` alone needs the new value, " *
             "give that a name of its own there"
     else
         place = first(places)
@@ -822,8 +851,10 @@ end
                 (one ? "" : ", in an `if` with a call for each of them") * "; or with `copy($place)` where `$place` is to stay as it is"
     end
     throw(ArgumentError(string(isnothing(update) ? "an equation" : "`$update`", " calls `$called` with `$said`, and `$called` ",
-        "writes $(returned ? "" : "a field of ")what it is told there. ", lost, ". ", way, ".", _place_said(line))))
+        "writes $(returned && isempty(way) ? "" : "a field of ")", itself, ". ", lost, ". ", instead, ".", _place_said(line))))
 end
+# The part of `x` that `way` leads to: `x.inner[1]` for `(:inner, 1)`.
+_part_said(x, way::Tuple) = foldl((a, at) -> at isa Symbol ? Expr(:., a, QuoteNode(at)) : Expr(:ref, a, at), way; init=x)
 
 # ---- Expressions ---------------------------------------------------------
 
@@ -1130,7 +1161,8 @@ _is_copy(x) = Meta.isexpr(x, :call, 2) && first(x.args) in (:copy, :deepcopy) &&
 
 # A method takes names: evaluate every other argument first. An argument that the author gave by a name is a value
 # that someone holds under that name. Every other argument is a value that the call itself made, and the build is
-# told the name that this pass gives it (`s.made`, `_kernel_made!`): nobody else holds it.
+# told the name that this pass gives it (`s.made`, `_kernel_made!`): nobody else holds it, or the build refuses an
+# update that writes it (`_kernel_tells_no_part`).
 function _method_call!(s, out, x)
     function argument(a, stem)
         named = _is_dotted_name(a)
@@ -2080,7 +2112,7 @@ function _lower_method(caller, name, formals, body; methods=Set{Symbol}(), pure=
     end
     isnothing(s.returned[]) || pushfirst!(out, Expr(:(=), s.returned[], false))
     flags = [n for n in s.fresh if n ∉ s.results]
-    lowered = _own_arguments(_block(out), s.fresh, counting, known, caller)
+    lowered = _own_arguments(_block(out), s.fresh, counting, known, caller, s.texts)
     while true
         unread = Set{Symbol}(setdiff(flags, _read_names!(Set{Symbol}(), lowered)))
         next = _drop_unread(lowered, unread)

@@ -541,10 +541,13 @@ _kernel_field(s, x::_Built, field::Symbol) = throw(ArgumentError(isnothing(x.val
 # A field of the named tuple in the quantity `of`, or a field of such a field, that has no quantity so far. It stands
 # for the field while what an update can write is collected: that pass declares nothing. A write to it is noted as one
 # to `of`. With a name for `of` that no quantity has, it is a mark of what was told under one name (`_writes_told`).
+# `way` are the fields and the entries that were read of the mark to come to it.
 struct _Part
     of::Symbol
     type::Any
+    way::Tuple
 end
+_Part(of::Symbol, @nospecialize(type)) = _Part(of, type, ())
 # The type of the mark for the whole of a value of which the build knows nothing and that an update is told, by the call
 # or by the default of an argument that the call leaves out. The update can hold a copy of it under the argument's name,
 # so a write to the whole is its own. A write to a field is one to the value, which has fields then (`_writes_unknown`).
@@ -571,11 +574,11 @@ function _kernel_peek(s, x::Symbol, field::Symbol)
     _declared(s.source, x) && (_unknown_value(s.source, x) || _other_fields(s.source, x)) ? _Part(x, _Unheld) : ()
 end
 _kernel_peek(s, ::_Built, field::Symbol) = ()
-_kernel_field(s, x::_Part, field::Symbol) = _Part(x.of, _part_type(x.type, field))
+_kernel_field(s, x::_Part, field::Symbol) = _Part(x.of, _part_type(x.type, field), (x.way..., field))
 Base.@nospecializeinfer _kernel_peek(s, @nospecialize(x), field::Symbol) = _kernel_field(s, x, field)
 Base.@nospecializeinfer function _kernel_item(s, @nospecialize(x), i::Int)
     x === () && return ()
-    x isa _Part && return x.type === _Fielded ? () : _Part(x.of, _part_type(x.type, i))
+    x isa _Part && return x.type === _Fielded ? () : _Part(x.of, _part_type(x.type, i), (x.way..., i))
     x isa _KernelBank && _kernel_slots(x)
     x isa _Built && throw(ArgumentError("`[$i]` is read of $(repr(x.value)), a value fixed when the method is built, which has no entries"))
     x isa Union{Tuple,NamedTuple} || throw(ArgumentError("$(_entry_said(s.source, x, i)) is one entry of an array, and only " *
@@ -707,7 +710,7 @@ _kernel_write!(writes, ::_Built) = nothing
 # A write is through a field of it (`_kernel_field`); whole, it is refused where the statement is built.
 _kernel_write!(writes, ::_KernelWhole) = nothing
 _kernel_write!(writes, x::_Part) =
-    x.type in (_Asked, _Fielded) ? writes : x.type === _Unheld ? _may_write!(writes, x.of) : push!(writes, x.of)
+    x.type in (_Asked, _Fielded) ? writes : x.type === _Unheld ? _may_write!(writes, x.of) : push!(_way!(writes, x), x.of)
 Base.@nospecializeinfer function _kernel_write!(writes, @nospecialize(record))
     for i in 1:nfields(record)
         _kernel_write!(writes, getfield(record,i))
@@ -717,6 +720,7 @@ end
 # argument that a call leaves out, and whose default names a value of which the build knows nothing, is that value where
 # the equations say that it is a named tuple (`_hands_unknown!`), and the write is one to it then.
 Base.@nospecializeinfer function _kernel_copied!(writes, s, @nospecialize(x))
+    x isa _Part && _way!(writes, x, :)
     x isa _Part && x.type === _Asked && return push!(writes, _COPIED_ONTO)
     x isa _Part && x.type === _Unheld && _ask_fields!(s.source, x.of) && return push!(writes, x.of)
     _kernel_write!(writes, x)
@@ -738,6 +742,7 @@ _may_write!(writes::_Writes, slot::Symbol) = (push!(writes.open, slot); writes)
 # one, and an arm that the build leaves out can be among the lines collected. Of an argument it is noted that the
 # routine draws from it (`_writes_unknown`).
 _may_draw!(writes, slot::Symbol) = slot === _TOLD ? push!(writes, _DRAWN_FROM) : _may_write!(writes, slot)
+_may_draw!(writes, x::_Part) = _may_draw!(_way!(writes, x, :), x.of)
 const _DRAWN_FROM = Symbol("#drawn")
 # Builds a text by `build()`, and asks `check` about the quantities that the text writes, which `collect!` puts into the set
 # that it is handed. They are asked before the text is built. Whether the text writes one of `open` is known only once it is
@@ -760,6 +765,16 @@ struct _BesideDraws
     slots::Set{Symbol}
 end
 Base.push!(writes::_BesideDraws, slot::Symbol) = (push!(writes.slots, slot); writes)
+# What a call can write, and the way to each place that it writes of the value under `_TOLD`: `(:inner, :first)` for
+# `r.inner.first = 0.0`. A copy onto a part, and a draw from it, write the fields of the part: `(:inner, :)`.
+struct _ToldWrites
+    slots::Set{Symbol}
+    ways::Set{Tuple}
+end
+_ToldWrites() = _ToldWrites(Set{Symbol}(), Set{Tuple}())
+Base.push!(writes::_ToldWrites, slot::Symbol) = (push!(writes.slots, slot); writes)
+_way!(writes, ::_Part, fields...) = writes
+_way!(writes::_ToldWrites, x::_Part, fields...) = (x.of === _TOLD && push!(writes.ways, (x.way..., fields...)); writes)
 # Whether a routine can change anything, for a call that stands alone (`_kernel_alone`). A draw is a change, since it moves
 # its stream. A text that changes something in one build is not to be refused in another, so these count too, whatever
 # they come to in this build:
@@ -893,7 +908,7 @@ Base.@nospecializeinfer function _unknown_default(s, @nospecialize(f), formals::
     name ∉ something(f.own, ()) || return nothing
     x = _default_names(s, f, formals, name, peek)
     x isa _Part && return isconcretetype(x.type) || x.type === _Fielded ? nothing :
-        _Part(x.of, x.of === _TOLD ? _Asked : _Unheld)
+        _Part(x.of, x.of === _TOLD ? _Asked : _Unheld, x.way)
     x isa Symbol && x !== :self && _declared(s.source, x) && _unknown_value(s.source, x) || return nothing
     peek ? _Part(x, _Unheld) : x
 end
@@ -902,7 +917,7 @@ end
 # it is the mark of such a value (`_Fielded`).
 Base.@nospecializeinfer function _fielded_default(s, @nospecialize(f), formals::Dict{Symbol,Any}, name::Symbol, peek::Bool)
     x = _default_names(s, f, formals, name, peek)
-    x isa _Part && return x.type === _Fielded || _other_fields(x.type) ? _Part(x.of, _Fielded) : nothing
+    x isa _Part && return x.type === _Fielded || _other_fields(x.type) ? _Part(x.of, _Fielded, x.way) : nothing
     x isa Symbol && x !== :self && _other_fields(s.source, x) || return nothing
     peek ? _Part(x, _Fielded) : x
 end
@@ -2858,7 +2873,7 @@ function _kr_assign(lhs, rhs, env, line, caller, derived, said=Expr(:(=),lhs,rhs
     lhs, rhs = _kr_bank(lhs), _kr_bank(_kr_name_keywords(rhs))
     l = _kr_expr(lhs,env,caller; target=true)
     field = _kr_field_of_own(rhs)
-    isnothing(field) || return _kr_call(:_kernel_field_of_own,env,QuoteNode(field),QuoteNode(_without_own_values(said)),QuoteNode(line))
+    isnothing(field) || return _kr_call(:_kernel_field_of_own,env,QuoteNode(field),QuoteNode(_kr_written(_without_own_values(said))),QuoteNode(line))
     if Meta.isexpr(lhs,:tuple) && derived && Meta.isexpr(rhs,:call)
         # Project callback results by literal index to give RK a static tuple cut.
         t = gensym(:joint)
@@ -2875,7 +2890,7 @@ function _kr_assign(lhs, rhs, env, line, caller, derived, said=Expr(:(=),lhs,rhs
         end
     end
     _kr_ask_kernels(_without_own_values(rhs),_without_own_values(said),caller)
-    below = _kr_calls_below(rhs,said,caller)
+    below = _kr_calls_below(_without_own_values(rhs),_without_own_values(said),caller)
     asked(code) = isempty(below) ? code : Expr(:block,_kr_call(:_kernel_asked,env,caller,QuoteNode(below)),code)
     fallback = _kr_assign_leaf(lhs,rhs,env,line,caller,derived,said; joint)
     eqs,callees = Pair{Symbol,Any}[],Symbol[]
@@ -3553,7 +3568,7 @@ _is_named_here(s, name::Symbol) = haskey(s.arguments,name) || _own_name(s,name) 
 # `_kr_assign`.
 function _kr_assign_leaf(lhs,rhs,env,line,caller,derived,said=Expr(:(=),lhs,rhs); joint::Int=0)
     code = _kr_leaf(lhs,rhs,env,line,caller,derived,said,joint)
-    heads = _kr_heads!(Any[],rhs,said)
+    heads = _kr_heads!(Any[],_without_own_values(rhs),_without_own_values(said))
     isempty(heads) ? code : Expr(:block,_kr_call(:_kernel_heads,env,QuoteNode(Tuple(heads))),code)
 end
 function _kr_leaf(lhs,rhs,env,line,caller,derived,said,joint::Int)
@@ -3991,7 +4006,7 @@ function _kr_picks_field(x, env, line, caller)
         reads = _spelled_out(_kr_unpicked(_replace_node(last(x.args),field,entry)),caller)
         entry in _written_names(reads,caller,(entry,)) || continue
         return _kr_call(:_kernel_picks_no_field,env,_kr_known(last(field.args),env),QuoteNode(_kr_unpicked(field)),
-            QuoteNode(_kr_unpicked(x)),QuoteNode(line))
+            QuoteNode(_kr_written(_kr_unpicked(x))),QuoteNode(line))
     end
     nothing
 end
@@ -4022,14 +4037,20 @@ Base.@nospecializeinfer function _kernel_tells_no_part(@nospecialize(writes_of),
     values = Any[given,theirs...]
     k = isempty(theirs) ? nothing : findfirst(holds,values)
     isnothing(k) && isnothing(value) && return nothing
-    told, writes, own = copy(s.arguments), Set{Symbol}(), Symbol("#told")
-    stand(@nospecialize(x)) = _Part(own,something(_whole_type(s.source,x),Any))
+    told, writes = copy(s.arguments), _ToldWrites()
+    stand(@nospecialize(x)) = _Part(_TOLD,something(_whole_type(s.source,x),Any))
     # One of several named tuples, as in `first(rows)`, has fields that nothing here knows, and so has the value of a call.
-    told[name] = isnothing(k) || values[k] isa Tuple ? _Part(own,Any) :
+    told[name] = isnothing(k) || values[k] isa Tuple ? _Part(_TOLD,Any) :
         values[k] isa _Part ? stand(values[k]) : _map_record(stand,values[k])
     writes_of(writes,_kernel_subscope(s,told,s.handed))
-    own in writes || _DRAWN_FROM in writes || return nothing
-    _kernel_tells_field(s,caller,given,unique!(places),called,part,isnothing(k) ? value : nothing,line)
+    isdisjoint((_TOLD,_DRAWN_FROM),writes.slots) ||
+        _kernel_tells_field(s,caller,given,unique!(places),called,part,isnothing(k) ? value : nothing,line)
+    # The value of a call, or a named tuple that the text writes out, can have a named tuple of the text as a part. Where the
+    # update writes a field of a part, it is asked about that as if it were told it alone.
+    isnothing(k) || return nothing
+    for way in sort!(unique!(Any[way[1:n] for way in writes.ways for n in 1:length(way)-1]);by=way -> (length(way),string(way)))
+        _kernel_tells_field(s,caller,given,places,called,part,value,line,way)
+    end
 end
 function _kr_picked!(fields, x)
     x isa Expr && x.head ∉ (:quote,:inert) || return fields
@@ -4073,13 +4094,15 @@ function _kr_block(x, env, line, caller, derived, of=nothing)
     x isa Expr || throw(ArgumentError("unsupported reactive method statement $x"))
     if x.head === :block
         items, told = Any[], nothing
-        for a in x.args
+        # The front end writes questions in front of a statement, and then `of` is that of the statement.
+        final = findlast(a -> !(a isa Union{LineNumberNode,_Authored}),x.args)
+        for (i,a) in enumerate(x.args)
             if a isa LineNumberNode
                 line = a
             elseif a isa _Authored
                 told = a.said
             else
-                push!(items,_kr_block(a,env,line,caller,derived,told))
+                push!(items,_kr_block(a,env,line,caller,derived,isnothing(told) && i == final ? of : told))
                 told = nothing
             end
         end
@@ -4128,11 +4151,12 @@ function _kr_block(x, env, line, caller, derived, of=nothing)
             Expr(:->,Expr(:tuple),_kr_block(assignment,env,line,caller,derived)))
     elseif x.head === :kr_picks
         index, part, said = x.args
-        return Expr(:block,_kr_call(:_kernel_picks_no_field,env,_kr_known(index,env),part,said,QuoteNode(line)),
+        return Expr(:block,_kr_call(:_kernel_picks_no_field,env,_kr_known(index,env),part,_kr_quoted(said),QuoteNode(line)),
             _kr_call(:Sequence))
     elseif x.head === :kr_given
         value, part, said = x.args
-        return Expr(:block,_kr_call(:_kernel_asks_given,env,caller,value,part,said,QuoteNode(line)),_kr_call(:Sequence))
+        return Expr(:block,_kr_call(:_kernel_asks_given,env,caller,value,_kr_quoted(part),_kr_quoted(said),QuoteNode(line)),
+            _kr_call(:Sequence))
     elseif x.head === :kr_told
         call, name, part, ways, value = (a.value for a in x.args)
         scope, writes = gensym.((:scope,:writes))
@@ -4145,7 +4169,8 @@ function _kr_block(x, env, line, caller, derived, of=nothing)
         theirs = (way(conditions,place) for (conditions, places) in ways for place in places if _kr_isfield(_told_place(place)))
         return Expr(:block,_kr_call(:_kernel_tells_no_part,
             Expr(:->,Expr(:tuple,writes,scope),_kr_invoke(call,scope,caller; writes)),env,caller,QuoteNode(name),
-            Expr(:tuple,theirs...),QuoteNode(first(call.args)),QuoteNode(part),QuoteNode(value),QuoteNode(line)),_kr_call(:Sequence))
+            Expr(:tuple,theirs...),QuoteNode(first(call.args)),QuoteNode(_kr_written(part)),QuoteNode(value),QuoteNode(line)),
+            _kr_call(:Sequence))
     elseif x.head === :kr_early
         # Statements, after the build is told the names of `_hold!` among them, and the names that hold what an
         # argument of a call made itself (`_BuildFrame`).
@@ -5278,6 +5303,7 @@ function _kr_written(x)
     haskey(table,x) && return table[x]
     Meta.isexpr(x,:(=),2) ? Expr(:(=),get(table,x.args[1],x.args[1]),get(table,x.args[2],x.args[2])) : x
 end
+_kr_quoted(x::QuoteNode) = QuoteNode(_kr_written(x.value))
 
 # `state.routine(...) = body` as `routine(...) = body`, noting `routine => state`.
 function _kr_replacing!(replaces, x)
