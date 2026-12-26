@@ -61,6 +61,25 @@ function _python()
        fits=pyimport("rkm_fits"))
 end
 
+# `run_fits` records its packages' versions before it samples, but after the
+# export was written. Asked here, a package that is missing shows at once. Two
+# parts of the runner's environment are read from the bundle, which is not there
+# yet: a model's own packages and its ODE solver. No other part can name a
+# missing package.
+function _check_packages(fits)
+    try
+        fits._runner_packages()
+    catch err
+        err isa PyException && pyisinstance(err.v, pyimport("importlib.metadata").PackageNotFoundError) || rethrow()
+        # PythonCall's own Python. The one on the path is often another.
+        python, requirements = pyimport("sys").executable, joinpath(pkgdir(RKM), "python", "requirements-fits.txt")
+        throw(ArgumentError("device=:gpu: PythonCall's Python lacks a package that RKM's fit runner needs. " *
+            "Install BlackJAX and the packages of `python/requirements-fits.txt` there: " *
+            "`$python -m pip install blackjax -r $requirements`. Python said: " * sprint(showerror, err)))
+    end
+    nothing
+end
+
 # The accelerator JAX places work on by default; a GPU fit refuses anything else.
 function _accelerator(py)
     device = first(py.jax.devices())
@@ -163,11 +182,33 @@ function _read_gpu_draws(py, output, fit_id, ledger)
     py.fits.admitted_draws(output, fit_id)
 end
 
+# A Python value read from JSON, as Julia's own.
+_julia(x::Py) = pyisinstance(x, pybuiltins.dict) ?
+        Dict{String,Any}(pyconvert(String, k) => _julia(x[k]) for k in x) :
+    pyisinstance(x, pybuiltins.list) ? Any[_julia(v) for v in x] : pyconvert(Any, x)
+
+# The attempt's diagnostics with chains counted from 1. Warns unless they read `ok`.
+function _diagnostics(attempt)
+    report = _julia(attempt["diagnostics"])
+    haskey(report, "admitted_chains") && (report["admitted_chains"] = report["admitted_chains"] .+ 1)
+    foreach(left -> left["chain"] += 1, get(report, "left_out", ()))
+    # The one infinite value that the runner spells as a text.
+    get(report, "max_rhat", nothing) == "Infinity" && (report["max_rhat"] = Inf)
+    warning = RKM._diagnostics_warning(report)
+    warning === nothing || @warn warning
+    report
+end
+
+# The runner's bundle of the export in `dir`. A setting left at `nothing` keeps the runner's default.
+_bundle(py, dir, s::WarmupHMCGPU) = py.bundle.WarmupHMCBundle(dir; chains=s.chains, min_completed=s.min_completed,
+    init="start", (s.rhat_threshold === nothing ? (;) : (; s.rhat_threshold))...)
+
 function _sample(s::WarmupHMCGPU, problem, rng, dir, output)
     py = _python()
     execution = _accelerator(py)
+    _check_packages(py.fits)
     data = _write_bundle(dir, s, problem, py)
-    bundle = py.bundle.WarmupHMCBundle(dir; chains=s.chains, min_completed=s.min_completed, init="start")
+    bundle = _bundle(py, dir, s)
     seed = s.seed === nothing ? rand(rng, UInt32) : s.seed
     job = py.bundle.FitJob(_FIT_ID; inputs=_inputs(py.np, data), seed=Int(seed))
     ledger = py.fits.run_fits(bundle, pylist([job]), output; batch_size=1,
@@ -176,13 +217,14 @@ function _sample(s::WarmupHMCGPU, problem, rng, dir, output)
     draws = pyconvert(Matrix{Float64}, py.np.asarray(result["draws"], dtype=py.np.float64))
     log_density = pyconvert(Vector{Float64}, py.np.asarray(result["log_density"], dtype=py.np.float64))
     isempty(draws) && error("the GPU warm-up admitted no chain")
+    diagnostics = _diagnostics(ledger["attempts"][_FIT_ID])
     timing = result["batch_timing"] # This run has one fit in the batch.
     (; draws=permutedims(draws), execution..., log_density,
        compile_seconds=pyconvert(Float64, timing["compile"]), compute_seconds=pyconvert(Float64, timing["device"]),
        transfer_seconds=pyconvert(Float64, timing["transfer"]),
        chains=pyconvert(Vector{Int}, result["chains"]) .+ 1,
        lengths=pyconvert(Vector{Int}, result["lengths"]),
-       outcomes=pyconvert(String, py.json.dumps(result["outcomes"])), seed)
+       outcomes=pyconvert(String, py.json.dumps(result["outcomes"])), diagnostics, seed)
 end
 
 function BRM.brm_fixed_hyper_sample(::Val{:gpu}, s::WarmupHMCGPU, problem, rng)

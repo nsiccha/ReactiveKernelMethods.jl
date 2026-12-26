@@ -1,9 +1,11 @@
 # Bytes that a warm native round of the WarmupHMC warm-up allocates in its first
 # window: without a centring frame, with a frame of one two-cell block scored
 # as two blocks of one, and with the block's own leaf score. The README states
-# the numbers under "With adaptive centring". Run in an environment that has
-# the package, DifferentiationInterface and Enzyme (a warm-up that adapts its
-# centring names the backend that differentiates its frame's maps):
+# the numbers under "With adaptive centring". After the rounds it prints the
+# bytes of one call of each of the frame's three maps alone. Run in an
+# environment that has the package, DifferentiationInterface and Enzyme (a
+# warm-up that adapts its centring names the backend that differentiates its
+# frame's maps):
 #   julia --startup-file=no --project=<environment> benchmark/centering/round_bytes.jl
 using ReactiveKernelMethods
 import ReactiveKernelMethods as RKM
@@ -89,3 +91,40 @@ alone = measure("frame, every cell scored as a block of one", block_target!, fra
     centering=merge(frame, (; score=nothing)), ad_backend=DI.AutoEnzyme())
 block = measure("frame, the block's score", block_target!, framed; centering=frame, ad_backend=DI.AutoEnzyme())
 println("the block's score adds ", block .- alone, " bytes per round")
+
+# Each of the frame's three maps alone, prepared as the Julia program prepares
+# a pure kernel (`_julia_call!` in src/julia.jl), with the bytes of one warm
+# call. In a round the map and the geometry run at every scored leaf, and the
+# map again at every kept draw. The inverse runs in no round: the method calls
+# it between rounds, where a chain's rows move to new controls (`transport!`),
+# and this file runs that step on the interpreted state. So the inverse's line
+# says what a prepared transport would spend at each row, and nothing of the
+# bytes of a round above. All three are one helper, which fills a copy of the
+# point and two vectors of one entry a cell. Here each of those three arrays
+# has two entries, so the bytes of a call beside the bytes of one such vector
+# say how many of them the call makes anew. A kernel that cannot be prepared
+# or called so prints why.
+function call_bytes(kernel::K, arguments::Vararg{Any,N}) where {K,N}
+    kernel(arguments...)
+    kernel(arguments...)
+    @allocated kernel(arguments...)
+end
+function vector_bytes(n)
+    kept = Ref(zeros(n))
+    @allocated kept[] = zeros(n)
+end
+function kernel_bytes(label, kernel, arguments...)
+    bytes = try
+        prepared = RKM.ReactiveKernels.prepare_nonallocating(
+            RKM._julia_source_plan(getfield(kernel, :prepared)), arguments...)
+        string(call_bytes(prepared, arguments...), ", prepared as a ", nameof(typeof(prepared)))
+    catch err
+        "not measured: " * first(split(sprint(showerror, err), '\n'))
+    end
+    println("the frame's ", label, " alone: bytes of one warm call ", bytes)
+end
+point, controls = [0.3, -0.2], [0.3, 0.8]
+println("a vector of two entries: ", vector_bytes(2), " bytes")
+kernel_bytes("map", frame.map, point, controls)
+kernel_bytes("inverse", frame.from_model, point, controls)
+kernel_bytes("geometry", frame.geometry, point)

@@ -295,9 +295,10 @@ end
 end
 
 @testset "BRM fixed-dense export emits a model without centring cells" begin
-    # The model of the set above, emitted. The method is built without the
-    # cells, and the emission takes the method, the model and its bound data,
-    # so the bundle is the three files of a dense export: no centring module.
+    # The statement of the set above with another predictor, emitted. The
+    # method is built without the cells, and the emission takes the method,
+    # the model and its bound data, so the bundle is the three files of a
+    # dense export: no centring module.
     # `export.json` carries the native checkpoint, and the emitted model gives
     # that checkpoint's density and gradient when Python loads the bundle as a
     # fit does (test/brm_export.py, which states the tolerances).
@@ -315,15 +316,24 @@ end
     # Last, the script of test/brm_draws.py fits the export, and its draws are
     # held in distribution to the model's posterior, as test/brm_draws.jl says.
     # That posterior is Gaussian: the model gives both coefficients the prior
-    # Normal(0, 1), which the constant gap to the native target holds. The fit
-    # is 4 chains of 4000 draws from one fixed seed. A fit of 4 chains of 1000
-    # draws of this export had an effective sample size of 3,700 to 3,900 for
-    # the means and of 1,880 to 2,030 for the squares and the product; four
-    # times the draws should give four times that. Then this case catches,
-    # nine times in ten, a mean off by 0.05 posterior standard deviations and
-    # a variance off by 10 %. The two numbers are to be set from the first
-    # run's printed effective sample sizes.
-    data = (; y=[1.0, 1.2, 2.0, 2.2], x=[-1.0, -0.5, 0.5, 1.0])
+    # Normal(0, 1), and its intercept is the coefficient of a column of ones,
+    # so it is `mu` at `x = 0` and not at the mean of `x`. The constant gap to
+    # the native target holds both. The predictor does not sum to zero, so the
+    # posterior has a correlation of -0.78 between the two coefficients, and
+    # the entries of the dense metric off its diagonal have work. The fit is
+    # 4 chains of 4000 draws from one fixed seed. Its first run (a hosted
+    # runner, 25 December 2026) had a predictor that summed to zero, and so a
+    # posterior without correlation. It printed an effective sample size of
+    # 15,000 and 15,900 for the two means, of 7,500 and 7,700 for the squares
+    # and of 8,400 for the product. At these the case catches, nine times in
+    # ten, a mean off by 0.05 posterior standard deviations, a variance 10 %
+    # too small or 10.5 % too large, and a correlation of 0.07 between the two
+    # whitened coordinates. The numbers of the correlated posterior are set
+    # from the first run that has it. There the second whitened coordinate is
+    # the slope given the intercept, so a mean off by some part of a standard
+    # deviation is counted in the slope's standard deviation given the
+    # intercept, which is 0.63 of its own.
+    data = (; y=[1.0, 1.2, 2.0, 2.2], x=[0.0, 0.5, 1.5, 2.0])
     rk = RKBRMI(@brm data begin
         mu ~ 1 + x
         y .~ Normal.(mu, 0.2)
@@ -345,6 +355,9 @@ end
         @test occursin(r"SYNC_WHEN = \d+", method) && occursin("BETWEEN_WHEN = None", method)
         reference = linear_reference(hcat(ones(4), data.x), data.y, 0.2, zeros(2), ones(2))
         @test constant_gap(q -> LogDensityProblems.logdensity(exported.problem, q), reference.logdensity, 2) < 1e-9
+        # The correlation that the comment above names. Data that lose it fail here.
+        correlation = reference.covariance[1, 2] / prod(reference.sd)
+        @test -0.8 < correlation < -0.75
         python = get(ENV, "RK_JAX_PYTHON", "")
         if isempty(python)
             @test_skip "set RK_JAX_PYTHON to evaluate the emitted model at the native checkpoint"
@@ -406,18 +419,21 @@ end
     # in one dimension. The draws are compared through that factorisation, so
     # a mean and a variance below are of the normal score of the log of the
     # scale, and of the intercept and the effects in their standard deviations
-    # given the scale. No fit of this model has been measured. The comparison
-    # assumes that 4 chains of 4,000 draws give every one of its 16 quantities
-    # an effective sample size of 1,000 at least: below that the case fails by
-    # its floor, with correct draws too, and the answer is more draws. Every
-    # run prints each quantity's effective sample size and the least of them.
+    # given the scale. The comparison needs every one of its 16 quantities to
+    # have an effective sample size of 1,000 at least: below that the case
+    # fails by its floor, with correct draws too, and the answer is more
+    # draws. Every run prints each quantity's effective sample size and the
+    # least of them. The first run (a hosted runner, 25 December 2026) printed
+    # 6,000 to 14,600 for the four means, 6,800 to 8,300 for the squares,
+    # 5,700 to 10,300 for the products and 7,500 and 8,400 for the two tails.
+    # At these this case catches, nine times in ten, a mean off by 0.08 of
+    # those standard deviations for the score of the log of the scale (0.07
+    # for the intercept, 0.05 for the effects), a variance 10.5 % too small or
+    # 11 % too large, a product off by 0.08, and a tail of the log of the
+    # scale that holds 7.9 % or 12.2 % of the draws where it should hold 10 %.
     # At an effective sample size of 2,000, below which the draws are to go
-    # up, this case
-    # catches, nine times in ten, a mean off by 0.14 of those standard
-    # deviations, a variance off by 20 % and a tail of the log of the scale
-    # that holds 5.8 % or 14.2 % of the draws where it should hold 10 %; at
-    # 8,000, 0.07, 10 % and 7.9 % or 12.1 %. The numbers are to be set from the
-    # first run's printed effective sample sizes.
+    # up, the numbers are 0.14, a variance 19 % too small or 21 % too large,
+    # and a tail of 6.0 % or 14.4 %.
     #
     # Kind and cells are confounded between this case and the dense one above.
     # When only this case fails, the first thing to run by hand is the model
@@ -471,16 +487,64 @@ end
                 @test !isnothing(fit)
                 isnothing(fit) && return
                 draws = fit_draws(fit)
-                # Whether the cells adapted is printed and not held yet. The export starts every control
-                # at 0, and no fit of this model has shown where a correct warm-up leaves them: the
-                # assertion that a control left its start comes with the first run's numbers.
+                # That the cells adapted is held chain by chain. The export starts every control at 0,
+                # and each chain must end its warm-up with both controls away from 0. In the first run
+                # (a hosted runner, 25 December 2026) each of the four chains ended with both controls
+                # at 1.0, after one centring update. Where the controls end is printed and not held.
+                #
+                # Why a right chain moves both cells, counted from the model in plain arithmetic,
+                # without the package. A candidate's loss is the correlation of position and gradient
+                # in its frame. Under the model's posterior the candidate 0 has a loss of -0.16 and
+                # the candidate 1.0 one of -0.97, for either cell: the worst and the best of the
+                # eleven. (The two numbers keep the log of the scale between its 1e-4 and 1 - 1e-4
+                # quantiles.) A selection over 30 independent draws of the posterior picked 0 for a
+                # cell in none of 666,000 trials, and one over 20 draws in one of 1,000,000. The
+                # count takes each cell as centred on the intercept, as BayesianRegressionModels
+                # describes the cell of a group's intercept. For cells centred on zero the best
+                # candidate is 0.6, and a selection over 100 draws keeps 0 for a cell in 4 % of the
+                # trials: this assertion would then fail right fits. Not counted: a window's leaves
+                # are not independent draws, and its first ones come from the start. No run has
+                # shown more than the one seed.
                 @test !isempty(fit["outcomes"]) && all(o -> length(get(o, "control", [])) == cells, fit["outcomes"])
                 println("controls after the warm-up, chain by chain (every cell starts at 0): ",
                     [get(o, "control", nothing) for o in fit["outcomes"]], "; centring updates: ",
                     [get(o, "centering_updates", nothing) for o in fit["outcomes"]])
+                for (chain, outcome) in enumerate(fit["outcomes"])
+                    control = get(outcome, "control", [])
+                    # A chain that ended with a control at 0 is shown with its number. The script's
+                    # line for that chain has its centring updates, those it rejected and its
+                    # restarts. Both controls at 0, with rejections and no update: every move it
+                    # asked for was refused. With no update and no rejection: no selection asked
+                    # for a move. With two updates or more: it left 0 and came back. One control at
+                    # 0 and the other away from it: a move sets both controls at once, so the last
+                    # move the chain took was to a selection that gave that cell 0. A selection
+                    # does that in two ways. The cell had no finite loss and kept the 0 it stood
+                    # at: a cell whose losses are never finite never moves while the other does,
+                    # and that is the fault this assertion is for. Or the candidate 0 had the
+                    # cell's least finite loss, which is the pick that the count above is of. A
+                    # chain without controls fails here too, with its number.
+                    @test (chain, control, !isempty(control) && all(!iszero, control)) == (chain, control, true)
+                end
                 hold_draws("warmuphmc, adaptive centring", fit,
                     [whitened_moments(draws, reference); tail_shares(draws[2, :], "log tau", reference.tails)],
                     reference)
+                # The same export once more, as someone fits it who gives no setting: each chain
+                # starts at a draw of Pathfinder, and the fit ends once three of the four chains are
+                # admitted. A chain that still runs then is left out, so three or four chains are
+                # held, 12,000 or 16,000 draws, to the same reference and the same 16 quantities.
+                # test/brm_draws.jl says what keeping the first chains to finish can do to a
+                # comparison. Three chains have three quarters of the draws of the case above,
+                # whose least effective sample size was 5,700 in its first run: about 4,300 if the
+                # kept chains mix as those four did, which no run has shown. The script prints
+                # each chain's status and what the fit's diagnostics say of a chain that was left
+                # out, and holds that the diagnostics read `ok` or `unchecked`.
+                default_fit = exported_draws(python, dir; chains=4, draws=4000, seed=20261224, defaults=true)
+                @test !isnothing(default_fit)
+                isnothing(default_fit) && return
+                default_draws = fit_draws(default_fit)
+                hold_draws("warmuphmc, adaptive centring, the bundle's defaults", default_fit,
+                    [whitened_moments(default_draws, reference);
+                     tail_shares(default_draws[2, :], "log tau", reference.tails)], reference)
                 return
             end
             @test saved["check"]["point"] != saved["start"]

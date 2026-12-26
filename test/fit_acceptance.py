@@ -73,9 +73,11 @@ def compare(name):
         assert len({o["step_size"] for o in fit["outcomes"]}) == 1
         steps.append(fit["outcomes"][0]["step_size"])
         diagnostics = fit["diagnostics"]
-        assert diagnostics["finite"] and diagnostics["status"] in ("ok", "disagree", "unavailable")
+        left_out = {left["result"] for left in diagnostics["left_out"]}
+        assert diagnostics["finite"] and diagnostics["status"] in ("ok", "disagree", "unchecked", "unavailable")
         if diagnostics["max_rhat"] is not None:
-            assert (diagnostics["status"] == "disagree") == (float(diagnostics["max_rhat"]) > 1.02)
+            assert (diagnostics["status"] == "disagree") == (
+                float(diagnostics["max_rhat"]) > 1.02 or "disagrees" in left_out)
         assert len(fit["outcomes"]) == 4
         epoch_counts = [dict() for _ in range(4)]
         for reference in fit["traces"]:

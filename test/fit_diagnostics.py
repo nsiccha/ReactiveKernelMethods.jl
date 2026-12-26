@@ -65,10 +65,12 @@ def block(start, epochs):
 old = block(0, [0, 0, 0])
 new = block(0, [1, 1, 0])
 later = block(4, [1, 1, 0])
-outcomes = [dict(status="admitted", restarts=1, retained_draws=8)]*2 + [dict(status="excluded")]
+outcomes = [dict(status="admitted", restarts=1, retained_draws=8)]*2 + [
+    dict(status="stuck_divergence", restarts=0)]
 fit = dict(outcomes=outcomes, traces=[store.write_arrays(b) for b in (old, later, new)])
 trace, finite, divergences = retained_trace(store, "sample", fit, diagnostics=True)
 assert trace["lengths"] == [8, 8] and not finite and divergences == 6
+assert trace["left_out"] == [dict(chain=2, status="stuck_divergence", draws=12, divergences=12, trace=None)]
 bundle = SimpleNamespace(coordinates=["x"], settings={"rhat_threshold": 1.02})
 assert fit_diagnostics(store, "sample", fit, bundle)["status"] == "nonfinite"
 unequal = dict(chains=[0, 1], lengths=[4, 5], draws=draws.reshape(-1, 4)[:9, :1],
