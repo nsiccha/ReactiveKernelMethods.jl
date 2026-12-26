@@ -795,8 +795,10 @@ end
 
 # What gives a search its momentum: the caller's standard normals mapped by the
 # metric, or with a stream the draw of a transition's momentum under number 0,
-# which no transition of the chain has. The warm-ups' search draws there too
-# (`search_stepsize!`).
+# which no transition of the chain has. The search of a warm-up whose
+# transitions adapt the step size draws there too. One whose step size nothing
+# adapts searches again after each restart, under a number between those of
+# its transitions (`search_stepsize!`).
 @kernel _tape_momentum(point, normals, inverse_mass) = begin
     draw_momentum!() = begin
         point.momentum = metric_momentum(inverse_mass, normals)

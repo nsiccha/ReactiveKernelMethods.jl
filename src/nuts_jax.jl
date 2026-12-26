@@ -54,9 +54,6 @@ const _JAX_NUTS_KEY = """
                 or doubling_draws.ndim != 1 or directions.size < max_depth
                 or leaf_draws.size < (1 << max_depth) - 1 or doubling_draws.size < max_depth):
             raise ValueError("injected momentum or draw tape has the wrong shape")
-        if max_depth == 0:
-            # Empty tapes are valid here. Supply exemplars to the traced loop body.
-            key = (momentum, jnp.zeros((1,), dtype=bool), zero[None], zero[None])
         leaf_key = (key[2], jnp.ones_like(counter))
         doubling_key = zero
     else:

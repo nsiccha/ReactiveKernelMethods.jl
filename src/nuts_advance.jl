@@ -359,12 +359,13 @@ function nuts_advance_kernel(; value_and_gradient, rule=:dynamichmc, metric=:dia
     checks = _replay_checks(graph, :dimension, :transition, true; directions=false)
     checkpoint = defaults[:pending_first]
     # The program of a method with a stream checks the number itself.
-    refused, said = stream ? (:(max_depth < 1), "max_depth must be positive") :
-        (:(transition < 1 || max_depth < 1), "transition and max_depth must be positive")
-    push!(checks.args, quote
+    number = stream ? quote end : quote
         if transition < 1
             throw(ArgumentError("transition must be positive"))
         end
+    end
+    push!(checks.args, quote
+        $(number.args...)
         if size($checkpoint, 1) != max_depth || size($checkpoint, 2) != dimension
             throw(DimensionMismatch("tree must match max_depth and position"))
         end

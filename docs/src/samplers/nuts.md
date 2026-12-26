@@ -122,7 +122,7 @@ One integer belongs to one chain. The chain's transitions count from 1, and its 
 What else draws under the same integer repeats the chain's keys, and no check can see it:
 
 - Give every chain of a batch its own integer. Neighbours such as 17 and 18 will do.
-- A warm-up with `warmuphmc_randomness(:stream)` counts its transitions from 1 too. A segment that goes on from `warmuphmc_method` under the same integer starts behind them, at `first_transition = read!(state, :transitions) + 1`.
+- A warm-up with `warmuphmc_randomness(:stream)` counts its transitions from 1 too. One whose step size nothing adapts, with a `stepsize_adaptation_limit` of 0 or 1, searches again after each restart, and each such search takes a number among those of the transitions. A segment that goes on from `warmuphmc_method` under the same integer starts behind them all, at `first_transition = read!(state, :transitions) + read!(state, :restarts) + 1`. At a limit of 2 or more this leaves one number unused for each restart, which costs nothing.
 - `random_stream(17, t, 0)`, the stream of transition `t` of an HMC chain, has the key of transition `t` of the NUTS chain 17. Give the HMC chain another integer.
 
 A draw is named by the transition, by its purpose and by its place, so a draw that is not needed moves no other:

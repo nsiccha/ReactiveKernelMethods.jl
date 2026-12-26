@@ -292,7 +292,7 @@ end
     agrees(stepped(entered, values, n))
     @test last(keys(entered(values))) === :transition
     @test_throws "counts a chain's transitions from 1" entered(merge(values, (; transition=0)))
-    @test_throws "max_depth must be positive" entered(merge(values, (; max_depth=0)))
+    @test_throws "max_depth must be in 1:62" entered(merge(values, (; max_depth=0)))
     # The same step as a method, scheduled.
     method = nuts_advance_method(; value_and_gradient=TARGET, rule, metric, float_type=T, randomness)
     @test nuts_advance_outputs(method) ==
@@ -412,13 +412,14 @@ end
 end
 @testset "a segment with tapes keeps its program, $rule, $metric" for metric in (:diagonal, :lowrank),
         rule in (:dynamichmc, :blackjax)
-    d, n = RKM._NUTS_EXAMPLE.dimension, RKM._NUTS_EXAMPLE.transitions
-    trace = (; positions=zeros(d, n), gradients=zeros(d, n), logdensities=zeros(n), acceptance_rates=zeros(n),
-        depths=zeros(Int, n), gradient_counts=zeros(Int, n), divergences=zeros(Bool, n))
+    function entries(example)
+        d, n = example.dimension, example.transitions
+        (; adaptation=nothing, n_transitions=n, positions=zeros(d, n), gradients=zeros(d, n), logdensities=zeros(n),
+            acceptance_rates=zeros(n), depths=zeros(Int, n), gradient_counts=zeros(Int, n), divergences=zeros(Bool, n))
+    end
     step_size_rule = dual_averaging_rule(Float64)
     alone = RKM._replay_method(Float64, rule, metric, TARGET, (segment_with_tapes,), :segment!,
-        (; adaptation=nothing, n_transitions=n, trace...), (; adaptation=step_size_rule.types.adaptation);
-        adapt_step_size=step_size_rule)
+        entries, (; adaptation=step_size_rule.types.adaptation); adapt_step_size=step_size_rule)
     program(m) = program_text(resolve_method(m; valid=nuts_segment_inputs(m), outputs=nuts_segment_outputs(m)))
     method = segment_method(nothing; rule, metric)
     @test nuts_segment_inputs(method) == nuts_segment_inputs(alone)

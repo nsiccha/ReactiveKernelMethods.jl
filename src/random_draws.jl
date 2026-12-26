@@ -120,14 +120,6 @@ end
     return drawn
 end
 const _COUNTER_DRAWS32 = (; uniforms=counter_uniforms32!, normals=counter_normals32!)
-# Whether the routine `f` is what a draw calls. All of its writes move a stream on.
-const _DRAW_ROUTINES = Any[_COUNTER_DRAWS..., _COUNTER_DRAWS32...]
-function _is_draw(@nospecialize(f))
-    for draw in _DRAW_ROUTINES      # a closure over `f` would be of a type of its own for each routine
-        draw === f && return true
-    end
-    false
-end
 
 # The same vector where the build finds no type for the length-giver as it
 # builds the draw: neither a recorded type nor the lines before the draw give
@@ -161,6 +153,14 @@ end
     return drawn
 end
 const _COUNTER_DRAWS_LIKE = (; uniforms=counter_uniforms_like!, normals=counter_normals_like!)
+# Whether the routine `f` is what a draw calls. All of its writes move a stream on.
+const _DRAW_ROUTINES = Any[_COUNTER_DRAWS..., _COUNTER_DRAWS32..., _COUNTER_DRAWS_LIKE...]
+function _is_draw(@nospecialize(f))
+    for draw in _DRAW_ROUTINES      # a closure over `f` would be of a type of its own for each routine
+        draw === f && return true
+    end
+    false
+end
 
 # ---- The update a draw calls ---------------------------------------------
 
