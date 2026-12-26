@@ -1645,12 +1645,85 @@ end
     marks_handed!() = begin
         mark_handed!(__self__)
     end
+    # An update that is told what a function of Julia's hands on: it reads it, writes its own copy, or loses the write.
+    add_all!(v) = begin
+        a = a + sum(v)
+    end
+    adds_either!() = begin
+        add_all!(ifelse(a > 0, xs, -ys))
+    end
+    adds_the_last!() = begin
+        add_all!(oftype(xs, ys))
+    end
+    takes_marked_copy!() = begin
+        xs = marked!(oftype(ys, xs))
+    end
+    marks_either!() = begin
+        mark!(ifelse(a > 0, xs, ys))
+    end
     # The update of `copies!`, told two records.
     copies_a_record!() = begin
         point = (; first=a, second=2a)
         other = (; first=3a, second=4a)
         onto!(point, other)
         a = point.first + point.second
+    end
+end
+# An update that is told one of two named tuples. What it writes there is the caller's, so it has to be told the name.
+@kernel add_second!(r, x) = begin
+    x = x + r.second
+    return x
+end
+@kernel told_either(p, q, none, rng, x) = begin
+    raise!(r, by) = begin
+        r.first = r.first + by
+    end
+    raised!(r, by) = begin
+        r.first = r.first + by
+        return r.first
+    end
+    take_from!(r) = begin
+        x = x + r.second
+    end
+    takes_either!() = begin
+        take_from!(ifelse(x > 0, p, q))
+    end
+    takes_from_either!() = begin
+        x = add_second!(ifelse(x > 0, p, q), x)
+    end
+    raises_either!() = begin
+        raise!(ifelse(x > 0, p, q), 2.0)
+    end
+    raises_the_first!() = begin
+        raise!((p, q)[1], 2.0)
+    end
+    raises_a_branch!() = begin
+        raise!(x > 0 ? p : q, 2.0)
+    end
+    raises_the_same!() = begin
+        raise!(identity(p), 2.0)
+    end
+    # The build knows that `none` is `nothing`. So the first is told a named tuple that the line makes, and the second `p`.
+    raises_its_own!() = begin
+        x = raised!(isnothing(none) ? (; first=x, second=x) : q, 2.0)
+    end
+    raises_what_is_there!() = begin
+        raise!(isnothing(none) ? p : q, 2.0)
+    end
+    adds_two!(r) = begin
+        raise!(r, 2.0)
+    end
+    raises_in_two_steps!() = begin
+        adds_two!(x > 0 ? last((p, q)) : p)
+    end
+    raises!() = begin
+        raise!(p, 2.0)
+    end
+    draw!(r) = begin
+        x = rand(r)
+    end
+    draws_from_the_same!() = begin
+        draw!(identity(rng))
     end
 end
 # The texts that are refused for a plain value, told a named tuple and a random stream that the state carries. A
@@ -5313,6 +5386,41 @@ end
     end
 end
 
+@testset "an update that is told one of two named tuples reads it, and writes only into one that is told by its name" begin
+    p, q = (; first=1.0, second=2.0), (; first=3.0, second=4.0)
+    build(name) = compile_state_transition(UpdateSyntax.told_either, name, (; p, q, none=nothing, rng=random_stream(7), x=1.0);
+        outputs=(:p, :q, :x))
+    @testset "$name" for (name, expected) in ((:takes_either!, (p, q, 3.0)), (:takes_from_either!, (p, q, 3.0)),
+            (:raises!, ((; first=3.0, second=2.0), q, 1.0)), (:raises_its_own!, (p, q, 3.0)))
+        s = build(name)
+        @test Tuple(values(run!(s))) == expected
+        @test Tuple(values(transition!(prepare_julia(s)))) == expected
+    end
+    shown(text) = ReactiveKernelMethods._statement_said(Meta.parse(text))
+    @testset "$name" for (name, part, lost, instead) in (
+            (:raises_either!, "ifelse(x > 0, p, q)", "`p` and `q` would stay as they are", ", in an `if` with a call for each of them"),
+            (:raises_a_branch!, "x > 0 ? p : q", "`p` and `q` would stay as they are", ", in an `if` with a call for each of them"),
+            (:raises_the_same!, "identity(p)", "`p` would stay as it is", ""),
+            (:raises_what_is_there!, "isnothing(none) ? p : q", "`p` would stay as it is", ""),
+            (:raises_the_first!, "(p, q)[1]", "`p` would stay as it is", ""))
+        said = try
+            build(name)
+            "a method was built"
+        catch err
+            err.msg
+        end
+        @test first(split(said, '\n')) == "`$name` calls `raise!` with `$(shown(part))`, and `raise!` writes a field of " *
+            "what it is told there. That is a named tuple of its own, so $lost. Call `raise!` with the name of what it is " *
+            "to write, as `p`$instead."
+        @test occursin("update_syntax.jl:", said)
+    end
+    @test_throws "`raises_in_two_steps!` calls `adds_two!` with `$(shown("x > 0 ? last((p, q)) : p"))`, and `adds_two!` " *
+        "writes" build(:raises_in_two_steps!)
+    # A draw writes the stream's counter.
+    @test_throws "`draws_from_the_same!` calls `draw!` with `identity(rng)`, and `draw!` writes a field of what it is told " *
+        "there. That is a named tuple of its own, so `rng` would stay as it is." build(:draws_from_the_same!)
+end
+
 @testset "an argument that holds a named tuple or a random stream can be assigned: a method of the state writes the caller's" begin
     p, q, rng = (; first=1.0, second=2.0), (; first=3.0, second=4.0), random_stream(7)
     build(name) = compile_state_transition(UpdateSyntax.told_records, name, (; p, q, rng, x=0.0); outputs=(:p, :rng, :x))
@@ -5435,7 +5543,9 @@ end
             :(y = sort!(isnothing(w) ? x : copy(w))), :(y = sort!(vec(isnothing(w) ? x : copy(w)))),
             :(t = sum(c -> maximum(sort!(c)), eachcol(A))), :(y = mul!(x::Vector{Float64}, A, randn(rng, length(x)))),
             :(for j in 2:3; y = mul!(x[j], A, randn(rng, length(x))); end),
-            :(for j in 1:3; y = mul!(x[j], A, randn(rng, length(x))); t > 0 && break; end))
+            :(for j in 1:3; y = mul!(x[j], A, randn(rng, length(x))); t > 0 && break; end),
+            :(y = sort!(identity(x))), :(y = sort!(t > 0 ? x : y)), :(y = sort!(if t > 0; x; else; y; end)),
+            :(y = mul!(identity(x), A, randn(rng, length(x)))), :(y = mul!(t > 0 ? x : y, A, randn(rng, length(x)))))
         @test_throws "writes into" macroexpand(S, :(@kernel writes(x, y, t, A, rng, w) = begin
             go!() = begin
                 $line
@@ -5467,7 +5577,7 @@ end
             ("coalesce(w, x)", ["w", "x"]), ("max(x, w)", ["x", "w"]), ("first((x, w))", ["x", "w"]), ("last(w)", ["w"]),
             ("getindex(w, 1)", ["w"]), ("get(w, 1, x)", ["w", "x"]), ("promote(w, x)[2]", ["x"]), ("reim(x)[1]", ["x"]),
             ("minmax(x, w)[1]", ["x", "w"]), ("x |> identity", ["x"]),
-            ("dropdims(A; dims=1)", ["A"]), ("Base.float(x)", ["x"]))
+            ("dropdims(A; dims=1)", ["A"]), ("Base.float(x)", ["x"]), ("permutedims(x)", ["x"]))
         for line in ("y = sort!($part)", "y = mul!($part, A, randn(rng, length(x)))", "y .+= sort!($part)")
             @test in_update(Meta.parse(line)) == refusal("`go!`", line, part, places)
         end
@@ -5483,13 +5593,22 @@ end
         refusal("`go!`", "y = lmul!(2.0, Bidiagonal(x, w, :U))", "Bidiagonal(x, w, :U)", ["x", "w"])
     @test in_update(:(if sum(sort!(float(x))) > 0; t = 1.0; end)) ==
         refusal("`go!`", "sum(sort!(float(x))) > 0", "float(x)", ["x"])
+    # The part to copy is named, also beside another one that Julia can hand on.
+    @test in_update(:(y = lmul!(maximum(x), float(x)))) == refusal("`go!`", "y = lmul!(maximum(x), float(x))", "float(x)", ["x"])
+    # A field is one also where Base has a function of its name.
+    @test said_of(:(@kernel writes(position, y) = begin
+        go!() = begin
+            y = sort!(float(position))
+        end
+    end)) == refusal("`go!`", "y = sort!(float(position))", "float(position)", ["position"])
     @test in_update(:(y = x |> sort!)) == "`go!` writes into `x` in `y = x |> sort!`. A value is computed once and shared, so " *
         "what reads `x` could find it as it was before the write or after it. Write into a copy, `copy(x)`, and assign `x` its " *
         "new value where it has to change."
     # Of these no array of the text is written: the function reads it, gets a copy, or gets a number.
     @testset "taken: $line" for line in (:(y = mul!(copy(y), A, ifelse(flag, x, w))), :(y = sort!(copy(ifelse(flag, x, w)))),
             :(y = mul!(copy(oftype(w, x)), A, randn(rng, length(x)))), :(y = sort!((copy(x), w)[1])),
-            :(y = sort!(ifelse(flag, copy(x), copy(w)))), :(y = lmul!(maximum(x), copy(y))), :(y = sort!([x; w])))
+            :(y = sort!(ifelse(flag, copy(x), copy(w)))), :(y = lmul!(maximum(x), copy(y))), :(y = sort!([x; w])),
+            :(for v in eachcol(A); y = mul!(x[v], A, randn(rng, length(x))); end))
         @test in_update(line) == "taken"
     end
     # Which of the three `parts[place.at]` is, the build knows. A shape for an array of arrays would have to bring a refusal
@@ -5557,7 +5676,8 @@ end
             (:marks!, "mark!", "v", "v[1] = 10a", "s.v[...] = ..."),
             (:sums_up!, "sum_up!", "v", "v[i] += v[i - 1]", "s.v[...] = ..."),
             (:copies!, "onto!", "to", "copy!(to, from)", "copy!(s.to, ...)"),
-            (:marks_free!, "mark_free!", "v", "v[1] = 10by", "s.v[...] = ..."))
+            (:marks_free!, "mark_free!", "v", "v[1] = 10by", "s.v[...] = ..."),
+            (:marks_either!, "mark!", "v", "v[1] = 10a", "s.v[...] = ..."))
         text = words(name)
         @test first(split(text, '\n')) == "ArgumentError: `$update` writes into `$argument`, an argument that is a plain value " *
             "in this call, in `$statement`, and nothing else in it reads `$argument` after that"
@@ -5572,7 +5692,8 @@ end
     # record, onto which the same text copies that is refused for a value.
     @testset "$name" for (name, expected) in ((:marks_and_sums!, (12.0, [1.0, 2.0])), (:takes_marked!, (1.0, [10.0, 2.0])),
             (:takes_copied!, (1.0, [3.0, 4.0])), (:marks_handed!, (1.0, [10.0, 2.0])),
-            (:copies_a_record!, (7.0, [1.0, 2.0])))
+            (:copies_a_record!, (7.0, [1.0, 2.0])), (:adds_either!, (4.0, [1.0, 2.0])), (:adds_the_last!, (8.0, [1.0, 2.0])),
+            (:takes_marked_copy!, (1.0, [10.0, 2.0])))
         s = build(name)
         @test Tuple(values(run!(s))) == expected
         @test Tuple(values(transition!(prepare_julia(s)))) == expected

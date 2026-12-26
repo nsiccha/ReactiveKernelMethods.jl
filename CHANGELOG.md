@@ -86,10 +86,11 @@ this file. An entry that breaks something a dependant relies on says
   `p = L * randn(rng, length(p))`.
 - **A value that is no array is given as it is.** An array inside a tuple is
   not copied.
-- **What the text names is not written.** `sort!(x)`, `sort!(vec(x))` and
+- **What the text names is not written.** `sort!(x)`, `sort!(vec(x))`,
+  `sort!(identity(x))`, `sort!(flag ? x : w)` and
   `append!(x, randn(rng, length(x)))` would write into the quantity `x`, and
-  are refused where the text is defined. Give the function a copy, as in
-  `sort!(vec(copy(x)))`.
+  ReactiveKernels refuses them where the text is defined. Give the function a
+  copy, as in `sort!(vec(copy(x)))`.
 - **Breaking: a call of Julia's own that can hand on what the text names is
   refused there too,** as in `sort!(ifelse(flag, x, w))`. In Julia the line
   sorts `x` or `w` itself. The other calls are
@@ -97,20 +98,37 @@ this file. An entry that breaks something a dependant relies on says
     `values(x)`, `something(w, x)`, `coalesce(w, x)` and `x |> identity`;
   - an entry of what the line writes out, as `(x, w)[1]` or `first((x, w))`,
     and one of `promote(w, x)`, `minmax(x, w)` or `reim(x)`;
-  - `dropdims(A; dims=1)` and `Bidiagonal`, `Tridiagonal`, `SymTridiagonal`
-    and `UpperHessenberg` of the text's arrays; and
+  - `permutedims(x)`, `dropdims(A; dims=1)`, and `Bidiagonal`,
+    `Tridiagonal`, `SymTridiagonal` and `UpperHessenberg` of the text's
+    arrays; and
   - where the function that writes is Julia's own, `first(x)`, `last(x)`,
     `only(x)`, `maximum(x)`, `minimum(x)`, `max(x, w)`, `min(x, w)` and
     `clamp(x, w, v)`.
 
-  The refusal goes by the call. So it stops `sort!(float(x))` also for an `x`
-  of whole numbers, of which `float` makes a new array. Write
-  `sort!(copy(float(x)))`. 0.1.96 has no such refusal. Not refused is a write
-  into `permutedims(x)`: for a matrix that is a copy, and for a vector it has
-  the memory of `x`.
-- **A write into `values[family.scale]` is refused where the method is built,
-  if `constants` fixes `family.scale` as the name of a field.** The entry is
-  then the field of `values` itself.
+  Write into a copy, as in `sort!(copy(float(x)))`. The package sees the call
+  in the text, and not the type of `x`. For an `x` of floating-point numbers,
+  `float(x)` is `x` itself, and the line would sort your array. That is the
+  case the refusal is for. For whole numbers `float` makes a new array, and
+  the line is refused all the same. So it is with `convert` and `oftype` to
+  another type, and with `permutedims` of a matrix. 0.1.96 has no such
+  refusal. A `@kernel` without a state is checked by ReactiveKernels alone.
+- **Breaking: an update that writes a field of a named tuple, or draws from a
+  stream, has to be told it by its name.** Where `put_field!` writes a field
+  of its argument, `put_field!(isnothing(part) ? m : q, 2.0)`,
+  `put_field!(ifelse(flag, m, q), 2.0)` and `put_field!(identity(m), 2.0)`
+  are refused when the method is built. The update gets a named tuple of its
+  own there. By its source, 0.1.96 builds the first, the second for two named
+  tuples of one shape and the third for one of numbers, writes into that
+  named tuple, and leaves `m` as it was, without a word. Call the update with
+  `m`, or in an `if` with a call for each. Built as before are an update that
+  only reads its argument, one that is told a number or an array, as in
+  `move!(ifelse(forward, h, -h))`, and one that writes into a named tuple
+  which a function computes.
+- **Repaired: a write into `values[family.scale]`, if `constants` fixes
+  `family.scale` as the name of a field.** The entry is then the field of
+  `values` itself, and the line is refused where the method is built. By its
+  source, 0.1.96 takes it: `y = sort!(values[family.scale])` sorts the field
+  too, and with a draw in the line the write goes into a copy.
 - **The value of a function of `bindings`, of a method and of a kernel is a
   value of its own.** `y = sort!(same(x))` sorts `y` and leaves `x` as it
   was, also where the function `same` returns its argument. In Julia the line
