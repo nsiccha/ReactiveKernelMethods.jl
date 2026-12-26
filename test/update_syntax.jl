@@ -7467,6 +7467,16 @@ end
         p = shifted(x)
         out = p.mu
     end
+    shifted_last(u) = begin
+        if u > 0
+            return (; mu=2 * u, shift=u)
+        end
+        return (; mu=2 * u, shift=part)
+    end
+    shifted_last!() = begin
+        p = shifted_last(x)
+        out = p.mu
+    end
     # Two returns with the same fields, of which one holds a named tuple and the other one value.
     ends_apart(u) = begin
         if u > 0
@@ -10829,6 +10839,9 @@ end))
     # Where the build makes the line of a part of the author's statement, the words say the statement.
     says(update; x=1.0, constants=(; k0=false, family=(; scale=:low))) = compile_state_transition(S.says_the_statement, update,
         (; x, values=(; low=3.0, high=4.0), part=nothing, out=0.0); outputs=(:out,), constants)
+    one_fixed = "takes a record with other fields under a condition or in a loop that the run decides, and one of the two " *
+        "values there is fixed when the method is built, as `nothing`, or has a part that is. Which of the two stands there " *
+        "is decided when the method is built. Give that place values of the run alone"
     @testset "the words say the author's statement: $update" for (update, words) in (
             (:fixed_field!, one_value("`t = less_of(values[family.scale])` in `fixed_field!`", "t", "(:mu,)", "t_made",
                 "(; mu=t_made.mu)")),
@@ -10850,10 +10863,8 @@ end))
                 "or as a field of a named tuple, and nothing is fixed when the method is built: that is not taken yet. A name " *
                 "holds such a value where an equation of the state gives it, or as a parameter with the default `nothing` " *
                 "that the call leaves out. Leave the argument or the field out, or ask where the value is read what decided it"),
-            (:shifted!, "a value of `return (; mu = 2u, shift = u)` in `shifted` takes a record with other fields under a " *
-                "condition or in a loop that the run decides, in a place that holds a value fixed when the method is built, as " *
-                "`nothing`, or a named tuple with one. Which of the two stands there is decided when the method is built. Give " *
-                "that place values of the run alone"),
+            (:shifted!, "a value of `return (; mu = 2u, shift = u)` in `shifted` $one_fixed"),
+            (:shifted_last!, "a value of `return (; mu = 2u, shift = part)` in `shifted_last` $one_fixed"),
             (:ends_apart!, "`return (; ends = 2u, n = u)` in `ends_apart` gives one value in `ends` under a condition or in a " *
                 "loop that the run decides, in a place that holds a named tuple with the fields (:low,) there. Which of the " *
                 "two stands there is decided when the method is built. Give that place values with the same fields alone"))

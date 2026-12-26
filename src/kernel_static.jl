@@ -536,9 +536,10 @@ end
 # that before, or give it another name.
 function _built_refusal(s, name::Symbol, @nospecialize(value), what::String, line::String="")
     taker = "$(_said_taker(s, name, line)) $what under a condition or in a loop that the run decides"
-    throw(ArgumentError(_is_made_name(s, name) ? "$taker, in a place that holds a value fixed when the method is built, as " *
-        "`nothing`, or a named tuple with one. Which of the two stands there is decided when the method is built. Give that " *
-        "place values of the run alone" :
+    # Either of the two can be the fixed one: the value that the place holds, or the one that `line` gives.
+    throw(ArgumentError(_is_made_name(s, name) ? "$taker, and one of the two values there is fixed when the method is " *
+        "built, as `nothing`, or has a part that is. Which of the two stands there is decided when the method is built. " *
+        "Give that place values of the run alone" :
         "$taker, and whether `$name` is $(repr(value)) is decided when the method is built; assign it before the condition " *
         "or the loop, or give the two cases two names"))
 end
