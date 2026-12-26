@@ -6148,7 +6148,7 @@ end
             startswith(said, "@kernel: `") && occursin("` writes into `$named`, an input of the kernel.", said)
     end
     @testset "built alone: $line" for line in (:(y = foldl((u, v) -> (u .+= v; u), (2 .* x, 2 .* y)[1:2])),
-            :(y = foldl((u, v) -> (u .+= v; u), (2 .* x, 3 .* x, x)[1:2])), :(y = sort!(x[1:3])), :(y = sort!([x, y][1:2][1][1:3])),
+            :(y = foldl((u, v) -> (u .+= v; u), (2 .* x, 3 .* x, x)[1:2])), :(y = sort!(x[1:3])), :(y = sort!(vec([x, y][1:2][1])[1:3])),
             :(t = sum(map(v -> maximum(sort!(v[1:2][1])), ((2 .* x, 2 .* y), (3 .* x, 4 .* x))))))
         @test refused_alone(line) == "a method was built"
     end
