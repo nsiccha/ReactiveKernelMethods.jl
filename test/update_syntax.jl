@@ -5410,6 +5410,36 @@ end
     starts_anew!() = begin
         F = cholesky(Symmetric(2 * A))
     end
+    # The default of an argument does it, after the call has given `r`.
+    anew!() = begin
+        F = cholesky(Symmetric(2 * A))
+        size = logdet(F)
+        return size
+    end
+    writes_by_default!(r; t=anew!()) = begin
+        r.factors .= 2 .* A
+        out = t + sum(diag(F.factors))
+    end
+    writes_before_default!(; r=F, t=anew!()) = begin
+        r.factors .= 2 .* A
+        out = t + sum(diag(F.factors))
+    end
+    # Built where the call leaves `r` out: its default then names the new factor, as in Julia.
+    writes_after_default!(; t=anew!(), r=F) = begin
+        r.factors .= 2 .* A
+        out = t + sum(diag(F.factors))
+    end
+    # `F` follows from `A`, and `r` is the factor of the call.
+    follows!(r) = begin
+        r.factors .= 2 .* A
+        A = 3 * A
+        out = sum(diag(r.factors))
+    end
+    follows_first!(r) = begin
+        A = 3 * A
+        r.factors .= 2 .* A
+        out = sum(diag(F.factors))
+    end
     # Built: the state's name has the new factor once the update is over.
     writes_and_reads!(r) = begin
         r.factors .= 2 .* A
@@ -5445,6 +5475,29 @@ end
     end
     moved_on_in_arm!() = begin
         moves_on_in_arm!(F)
+    end
+    defaulted!() = begin
+        writes_by_default!(F)
+    end
+    defaulted_before!() = begin
+        writes_before_default!()
+    end
+    defaulted_given!() = begin
+        writes_after_default!(; r=F)
+    end
+    defaulted_after!() = begin
+        writes_after_default!()
+    end
+    followed!() = begin
+        follows!(F)
+    end
+    followed_first!() = begin
+        follows_first!(F)
+    end
+    followed_after!() = begin
+        writes_and_reads!(F)
+        A = 3 * A
+        out += logdet(F)
     end
     moved_on_after!() = begin
         writes_and_reads!(F)
@@ -10965,6 +11018,8 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
                 (:apart_renewed!, logdet(Symmetric(2 * spd)) + 2 * sum(diag(spd))),
                 (:apart_left_out_renewed!, logdet(Symmetric(2 * spd)) + 2 * sum(diag(spd))),
                 (:moved_on_after!, 2 * sum(diag(spd)) + logdet(Symmetric(2 * spd))),
+                (:followed_after!, 2 * sum(diag(spd)) + logdet(Symmetric(3 * spd))),
+                (:defaulted_after!, logdet(Symmetric(2 * spd)) + 2 * sum(diag(spd))),
                 (:read_and_moved_on!, logdet(Symmetric(spd)) + logdet(Symmetric(2 * spd))),
                 (:moved_on_and_read!, once + logdet(Symmetric(2 * spd))),
                 (:plain_apart!, 3 * once)),
@@ -10994,9 +11049,20 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
             (update, at) in ((:moved_on!, "moves_on!"), (:moved_on_left_out!, "moves_on_left_out!"),
                 (:moved_on_first!, "moves_on_first!"), (:moved_on_below!, "moves_on_below!"),
                 (:moved_on_with_two!, "moves_on_with_two!"), (:moved_on_by_state!, "moves_on_by_state!"),
-                (:moved_on_in_arm!, "moves_on_in_arm!")),
+                (:moved_on_in_arm!, "moves_on_in_arm!"), (:defaulted!, "writes_by_default!"),
+                (:defaulted_before!, "writes_before_default!"), (:defaulted_given!, "writes_after_default!")),
             kw in ((;), (; F_factors=zeros(2, 2)), (; F=cholesky(Symmetric(spd))))
         @test_throws moved_on(at) writes_field(update; kw...)
+    end
+    # `A` changes, from which `F` follows, so `F` is another factor and `r` is not. With the write before that, the trace of
+    # `r.factors` is 14.0 in Julia, and that of the new `F.factors` is 6.34. With the write after it, the write would land in
+    # the new `F`. `followed_after!` above is the form that the words advise.
+    @testset "an update writes a field of a factor and changes what it follows from: $update, with `hints` for $(keys(kw))" for
+            (update, at) in ((:followed!, "follows!"), (:followed_first!, "follows_first!")),
+            kw in ((;), (; F_factors=zeros(2, 2)), (; F=cholesky(Symmetric(spd))))
+        @test_throws "`$at` writes a field of its argument `r` and changes `A`, from which `F` follows. `r` stands for `F` " *
+            "in the whole update, so it would follow `A` too, and what was written would be lost. Change `A` after the " *
+            "call of `$at`" writes_field(update; kw...)
     end
     @testset "the same for a factor that a function makes" begin
         writes_made(update; kw...) = compile_state_transition(S.writes_made_factor, update, (; A=spd, out=0.0);
