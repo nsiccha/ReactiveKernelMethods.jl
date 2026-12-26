@@ -3247,7 +3247,7 @@ function _kr_head_names!(names, called, x, own)
             _kr_head_names!(names,called,last(x.args),(own...,_kr_own_names(first(x.args))...))
         elseif x.head === :generator
             _walk_generator((part,bound) -> (_kr_head_names!(names,called,part,(own...,bound...)); part),x)
-        else
+        elseif !isempty(x.args)
             f = first(x.args)
             calls = f isa Symbol && (x.head === :call || (x.head === :. && Meta.isexpr(last(x.args),:tuple)))
             calls && f ∉ own && f ∉ called && push!(called,f)

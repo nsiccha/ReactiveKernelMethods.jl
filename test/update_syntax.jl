@@ -2099,16 +2099,18 @@ const k = 1
         x = (y -> k .* y)(x)
     end
 end
-# The held state calls a function that a value of the module holds. The holder has a value under that name, and the text
-# of the held state does not take it.
-const tools = (; twice=v -> 2 .* v)
-@kernel part(x) = begin
-    y = tools.twice(x)
+# The held state calls a function of the module `Tools`. The holder has a value under that name, and the text of the held
+# state does not take it.
+module Tools
+twice(v) = 2 * v
 end
-@kernel holder(tools, x) = begin
+@kernel part(x) = begin
+    y = Tools.twice(x)
+end
+@kernel holder(Tools, x) = begin
     mine = part(x)
     go!() = begin
-        x = tools .* mine.y
+        x = Tools * mine.y
     end
 end
 end
@@ -2143,7 +2145,9 @@ const turned = (v -> v, v -> -v)
             kept[i] = i * a
         end
         kept[pick(k) + 1] = -a
-        out = kept[2] + kept[3]
+        low = kept[2]
+        high = kept[3]
+        out = low + high
     end
     bank_read!() = begin
         kept = Vector{typeof(a)}(undef, heights)
@@ -2160,6 +2164,10 @@ const turned = (v -> v, v -> -v)
     end
     made_entry!() = begin
         x[1] = 1 + maker(2.0)(a)
+    end
+    # Parentheses with nothing in them have no first part to ask.
+    made_of_nothing!() = begin
+        out = maker(())(a) + maker([])(a) + maker(;)(a)
     end
 end
 end
@@ -12013,10 +12021,10 @@ const REFUSED_ARGUMENT_TEXTS = (;
         @test_throws said owned(S.CallHeads.heads, update, (; shelf=(; scale=3.0), rates=[1.0, 2.0], k=2, x=[1.0, 2.0]), (:x,))
     end
     @testset "a held state calls what its module has, whatever its holder has under that name" begin
-        built = owned(S.CallHeads.holder, :go!, (; tools=3.0, x=[1.0, 2.0]), (:x,))
-        # twice the vector, and three times that
-        @test only(values(run!(built))) == [6.0, 12.0]
-        @test only(values(transition!(prepare_julia(built)))) == [6.0, 12.0]
+        built = owned(S.CallHeads.holder, :go!, (; Tools=3.0, x=1.5), (:x,))
+        # twice 1.5, and three times that
+        @test only(values(run!(built))) == 9.0
+        @test only(values(transition!(prepare_julia(built)))) == 9.0
     end
     bound_places(update, output) = compile_state_transition(S.BoundPlaces.places, update,
         (; x=[1.0, 2.0, 3.0], rows=zeros(3, 3), a=1.5, k=1, heights=4, out=0.0); outputs=(output,),
@@ -12034,7 +12042,8 @@ const REFUSED_ARGUMENT_TEXTS = (;
         @test only(values(transition!(prepare_julia(built)))) == expected
     end
     @testset "no function is computed with one of `bindings`: $update" for (update, output, name) in (
-            (:made!, :out, "maker"), (:picked!, :out, "pick"), (:made_entry!, :x, "maker"))
+            (:made!, :out, "maker"), (:picked!, :out, "pick"), (:made_entry!, :x, "maker"),
+            (:made_of_nothing!, :out, "maker"))
         @test_throws "` calls is computed with `$name`, a function of the method here" bound_places(update, output)
     end
     @testset "what the syntax pass takes for a quantity before a later step" begin

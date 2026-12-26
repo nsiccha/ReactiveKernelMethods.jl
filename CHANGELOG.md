@@ -3908,9 +3908,11 @@ or a draw.
     with an `UndefVarError`. `x[pick(k)] = 5.0` was right.
   - What to change: nothing, unless the module's function is meant. Then give
     the one in `bindings` another name.
-  - Under a condition inside the value of a bank's entry, as in
-    `rows[i] = c ? scale(v) : v`, such a call is refused where the build does
-    not make two branches of the line, as in any other expression.
+  - Three forms are refused in these places, as in any other expression: a
+    call under a condition, as in `rows[i] = c ? scale(v) : v`, where the
+    build does not make two branches of the line; a dotted call, as in
+    `rows[i] = scale.(v)`; and a function that a reduction takes, as in
+    `rows[i] = sum(scale, v)`.
   - No text of the package calls a function in such an index, or inside the
     value of a bank's entry.
 - **Breaking: a quantity of another state that the module of the text also
