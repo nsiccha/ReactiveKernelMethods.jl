@@ -158,6 +158,12 @@ In fits from Python:
 - **A fit that an earlier version began is not resumed,** as in 0.1.96: four
   of the files whose digests a fit's restart identity holds change, and one is
   new; for a fit by replica exchange `python/rkm_replica.py` changes too.
+- **`WarmupHMCBundle(directory)` refuses a `kind=:warmuphmc` export of an
+  earlier version,** which has no start from Pathfinder. Export the model
+  again, or choose `init="start"`. A chain that starts from Pathfinder starts
+  elsewhere for the same seed.
+- **`pathfinder_start` of `python/rkm_warmuphmc.py` is removed.** The method
+  `pathfinder_start_method`, emitted to JAX, is what takes its place.
 
 In the environment:
 
@@ -4966,9 +4972,17 @@ tests, its examples and its pages had before it.
 - The checks of a point near a maximum are now in `test/pathfinder_start.jl` and
   `test/warmuphmc_lanes.py`, in place of `test/warmuphmc_pathfinder.py`.
   `test/warmuphmc_pathfinder.jl` compares the starts with WarmupHMC's own.
-- **Removed: `pathfinder_start` of `python/rkm_warmuphmc.py`.** Nothing in
-  `python/` imports BlackJAX any more, and a fit's record of its environment
-  does not name its version. The tests still compare with BlackJAX.
+- **Breaking: `pathfinder_start` of `python/rkm_warmuphmc.py` is removed.** For
+  `position, metric, usable = pathfinder_start(key, f, d, dtype)`, write
+  `jax_source(pathfinder_start_method(; value_and_gradient, position, control, rng))`
+  to a file in Julia, bind the target there with
+  `module.bind(value_and_gradient=...)`, and call `transition` with the inputs
+  that `module.INPUTS` names. `rkm_warmuphmc.key_stream(key, dtype)` makes the
+  input `rng` of a typed JAX key (`jax.random.key`), and not of a raw one, as
+  `jax.random.PRNGKey` gives and the removed function took too. The results have
+  the names `position`, `inverse_mass` and `usable`.
+- Nothing in `python/` imports BlackJAX any more, and a fit's record of its
+  environment does not name its version. The tests still compare with BlackJAX.
 
 ### The L-BFGS methods take no root and no logarithm of a negative number
 

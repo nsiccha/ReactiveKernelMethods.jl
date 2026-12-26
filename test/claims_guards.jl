@@ -111,7 +111,10 @@ const PYTHON_NUMERICS = Dict(
             "jnp.ndim",                        # one integer is a stream's key, two are a JAX key's raw words
             # `key_stream` asks which precision the module has that reads the stream. It reads a type.
             "jnp.dtype",                       # the precision as a type, whatever form it was given in
-            "jnp.float32"]),                   # the precision whose module holds the typed key itself
+            "jnp.float32",                     # the precision whose module holds the typed key itself
+            # For the other precision it joins the typed key's two words to the one integer that a stream's key is.
+            "jnp.uint64",                      # the words, which are shifted and joined without a sign
+            "jax.lax.bitcast_convert_type"]),  # the joined bits as a signed key
 )
 
 @testset "python/ computes with JAX only in the recorded modules" begin
