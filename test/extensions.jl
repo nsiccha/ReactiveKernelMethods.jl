@@ -16,7 +16,8 @@ import JSON
 # The backend that a warm-up which adapts its centring names (`ad_backend`).
 import DifferentiationInterface, Enzyme
 using ReactiveKernelMethods
-using ReactiveKernelMethods: @kernel
+using ReactiveKernelMethods: @kernel, only_saves_work
+using ReactiveKernels: @traceable
 # The accumulators of the package, which an extension holds as a state of the method does.
 using ReactiveKernelMethods: welford, dual_averaging, shifted_sums, leaf_recorder, sign_counts
 const R = ReactiveKernelMethods
@@ -1404,6 +1405,336 @@ end
     @test out.heard == 2
 end
 
+# ---- What an extension may write, where the build finds the fields late ----
+#
+# A stream moves on with each draw. The build asks `lane_at` for the fields of its result where an update is told the
+# result and draws from it, so it does not know them where a point or a routine is called. With `hints` it does.
+@traceable lane_at(n) = (; key=n + 4, counter=n)
+@kernel lends_lane(n) = begin
+    judge(r) = 1.0
+    judge_by_draw(r) = randn(r)
+    kick!(r) = begin
+        kicked = randn(r)
+    end
+    go!() = begin
+        lane = lane_at(n)
+        after_lane!(; lane)
+        drawn = lane.counter
+    end
+    kick_it!() = begin
+        lane = lane_at(n)
+        first_key = lane.key
+        kick!(lane)
+        drawn = lane.counter
+    end
+    ask!() = begin
+        lane = lane_at(n)
+        weight = judge(lane)
+        drawn = lane.counter
+    end
+    ask_by_draw!() = begin
+        lane = lane_at(n)
+        weight = judge_by_draw(lane)
+        drawn = lane.counter
+    end
+end
+# A second point stands under a guard, which some targets do not test.
+@kernel lends_rarely(n) = begin
+    go!() = begin
+        lane = lane_at(n)
+        after_lane!(; lane)
+        if only_saves_work(n > 0)
+            rarely!(; n)
+        end
+        drawn = lane.counter
+    end
+end
+@kernel draws_from_lent() = begin
+    after_lane!(; lane) = begin
+        seen = randn(lane)
+    end
+end
+# States for an observer to hold: one draws from what it is told, one from what it is given where it is held, one keeps
+# a stream of its own, and one gives a field of its own a named tuple.
+@kernel draws_when_told() = begin
+    draw_told!(r) = begin
+        drew = randn(r)
+    end
+end
+@kernel draws_from_given(r) = begin
+    draw_given!(; q=r) = begin
+        drew = randn(q)
+    end
+end
+@kernel keeps_lane() = begin
+    open_lane!(n) = begin
+        inside = lane_at(n)
+        opened = inside.counter
+    end
+    draw_inside!(; q=inside) = begin
+        drew = randn(q)
+        left = inside.counter
+    end
+end
+@kernel notes_pair() = begin
+    note!(v) = begin
+        pair = (; low=v, high=2 * v)
+        total = pair.low + pair.high
+    end
+end
+@kernel tells_lent() = begin
+    teller = draws_when_told()
+    after_lane!(; lane) = begin
+        draw_told!(teller, lane)
+        seen = teller.drew
+    end
+end
+# The stream belongs to `keeper`, another state of the same observer.
+@kernel tells_anothers() = begin
+    keeper = keeps_lane()
+    teller = draws_when_told()
+    after_lane!(; lane) = begin
+        open_lane!(keeper, lane.counter)
+        draw_told!(teller, keeper.inside)
+        seen = teller.drew
+    end
+end
+# Two states that are both given one stream, and an update of each draws from it.
+@kernel gives_lane_twice() = begin
+    one = draws_from_given(mine)
+    two = draws_from_given(mine)
+    after_lane!(; lane) = begin
+        mine = lane_at(lane.counter)
+        draw_given!(one)
+        draw_given!(two)
+        seen = one.drew + two.drew
+    end
+end
+# What is right: a stream of the observer's own, one of a state that it holds, and one that it gives to one such state.
+# `noting` is called twice. By the second call its field `pair` is held as a named tuple.
+@kernel draws_its_own() = begin
+    teller = draws_when_told()
+    noting = notes_pair()
+    after_lane!(; lane) = begin
+        mine = lane_at(lane.counter)
+        note!(noting, 1)
+        draw_told!(teller, mine)
+        note!(noting, lane.counter)
+        seen = teller.drew
+        left = mine.counter + noting.total
+    end
+end
+@kernel holds_lane() = begin
+    keeper = keeps_lane()
+    after_lane!(; lane) = begin
+        open_lane!(keeper, lane.counter)
+        draw_inside!(keeper)
+        seen = keeper.drew
+        left = keeper.left
+    end
+end
+@kernel gives_lane() = begin
+    one = draws_from_given(mine)
+    after_lane!(; lane) = begin
+        mine = lane_at(lane.counter)
+        draw_given!(one)
+        seen = one.drew
+        left = mine.counter
+    end
+end
+@kernel draws_by_itself() = begin
+    after_lane!(; lane) = begin
+        mine = lane_at(lane.counter)
+        seen = randn(mine)
+        left = mine.counter
+    end
+end
+@kernel moves_its_own() = begin
+    after_lane!(; lane) = begin
+        mine = lane_at(lane.counter)
+        mine.counter += 1
+        seen = mine.key
+        left = mine.counter
+    end
+end
+@kernel moves_rarely() = begin
+    after_lane!(; lane) = begin
+        mine = lane_at(lane.counter)
+    end
+    rarely!(; n) = begin
+        mine.counter += n
+    end
+end
+@kernel judge_draws() = begin
+    lends_lane.judge(r) = begin
+        return next(r) + randn(r)
+    end
+end
+# The routine that this one replaces draws from its argument itself.
+@kernel judge_draws_again() = begin
+    lends_lane.judge_by_draw(r) = begin
+        return next(r) + randn(r)
+    end
+end
+# So does `kick!`, which moves the counter and leaves the key as it is.
+@kernel kick_sets_key() = begin
+    lends_lane.kick!(r) = begin
+        r.key = 5
+        next(r)
+    end
+end
+@kernel kick_sets_key_alone() = begin
+    lends_lane.kick!(r) = begin
+        r.key = 5
+    end
+end
+@kernel kick_draws_too() = begin
+    lends_lane.kick!(r) = begin
+        early = randn(r)
+        next(r)
+    end
+end
+# A state that keeps a value of its own, and three that are given the observer whole. The equations of two of them give
+# that value a name, and their updates write it by that name. The third one reads a value of the observer's in this way.
+@kernel sums_up(total) = begin
+    add!(v) = begin
+        delta = 2.0 * v
+        total += delta
+    end
+end
+@kernel clears_by_name(whole) = begin
+    pack = (; d=whole.sums.delta)
+    clear!() = begin
+        pack.d = 0.0
+        cleared = 1
+    end
+end
+@kernel clears_by_second_name(whole) = begin
+    view = whole.sums
+    clear!() = begin
+        view.delta = 0.0
+        cleared = 1
+    end
+end
+@kernel shows_by_name(whole) = begin
+    pack = (; t=whole.kept_total)
+    show!() = begin
+        shown = pack.t
+    end
+end
+@kernel sums_cleared_by_name() = begin
+    sums = sums_up(kept_total)
+    cleaner = clears_by_name(__self__)
+    after_lane!(; lane) = begin
+        kept_total = 0.0
+        add!(sums, 3.0)
+        clear!(cleaner)
+        seen = sums.delta
+    end
+end
+@kernel sums_cleared_by_second_name() = begin
+    sums = sums_up(kept_total)
+    cleaner = clears_by_second_name(__self__)
+    after_lane!(; lane) = begin
+        kept_total = 0.0
+        add!(sums, 3.0)
+        clear!(cleaner)
+        seen = sums.delta
+    end
+end
+@kernel sums_shown_by_name() = begin
+    sums = sums_up(kept_total)
+    looker = shows_by_name(__self__)
+    after_lane!(; lane) = begin
+        kept_total = 1.0
+        add!(sums, 3.0)
+        show!(looker)
+        seen = looker.shown
+    end
+end
+
+@testset "what an extension may write, where the build finds the fields $found" for (found, known) in
+        (("late", _ -> (;)), ("in `hints`", names -> NamedTuple{names}(map(_ -> R.random_stream(0), names))))
+    pieces = R._KernelPieces((lends_lane,); points=(:after_lane!,), open=(:judge, :judge_by_draw, :kick!))
+    built(pieces, entry, outputs, names=(:lane,)) = begin
+        ctx = R.MethodSource(; inputs=(; n=1), hints=known(names))
+        method = R.kernel_method(ctx, pieces, entry)
+        R.run!(R._sampler_transition(method, R.method_prototypes(ctx), (:n,), outputs))
+    end
+    refused(args...) = try
+        built(args...)
+        "built"
+    catch err
+        err isa ArgumentError ? err.msg : rethrow()
+    end
+    # An observer does not move the method's stream on, a state that it holds does not, and neither does a layer in
+    # place of a routine that draws nothing. In a method that built one of them `drawn` would be 2, and it is 1.
+    text = refused(merge(pieces, draws_from_lent), :go!, (:drawn, :seen))
+    @test occursin("at the point `after_lane!` the observer `draws_from_lent` writes `lane_counter`, which is not its own", text)
+    # Where the fields are found late, the update of the state that the observer holds is asked first.
+    text = refused(merge(pieces, tells_lent), :go!, (:drawn, :seen))
+    @test occursin(found == "late" ?
+        "the state `draws_when_told`, which an extension holds, writes `lane_counter` in its update `draw_told!`, which is not its own" :
+        "at the point `after_lane!` the observer `tells_lent` writes `lane_counter`, which is not its own", text)
+    text = refused(merge(pieces, judge_draws; replace=(:judge,)), :ask!, (:drawn, :weight))
+    @test occursin("writes `lane_counter` in `judge`, which is not its own and which the routine it replaces does not write", text)
+    # Nor does a state write what another state of the same observer keeps.
+    text = refused(merge(pieces, tells_anothers), :go!, (:drawn, :seen), (:lane, :keeper_inside))
+    @test occursin("the state `draws_when_told`, which an extension holds, writes `keeper_inside_counter` in its update " *
+        "`draw_told!`, which is not its own", text)
+    @test occursin("`keeper`, another state that the same text holds, keeps it as its own, as `keeper.inside.counter`", text)
+    text = refused(merge(pieces, gives_lane_twice), :go!, (:drawn, :seen), (:lane, :mine))
+    @test occursin("the observer `gives_lane_twice` gives `mine` to two states that it holds, `one` and `two`, and an update " *
+        "of each writes it", text)
+    # A stream of the observer's own. The build holds it as one value, and the draw writes a field of it. The method's
+    # `drawn` stays 1.
+    @testset "a stream of the observer's own: $(observer.name)" for (observer, names, left) in ((draws_its_own, (:lane, :mine), 5),
+            (holds_lane, (:lane, :keeper_inside), 2), (gives_lane, (:lane, :mine), 2))
+        out = built(merge(pieces, observer), :go!, (:drawn, :seen, :left), names)
+        @test (out.drawn, out.left) == (1, left)
+        @test out.seen ≈ R.random_normal(5, 1)
+    end
+    # The observer's own text can draw from it where `hints` names it.
+    if found != "late"
+        out = built(merge(pieces, draws_by_itself), :go!, (:drawn, :seen, :left), (:mine,))
+        @test (out.drawn, out.left) == (1, 2)
+        @test out.seen ≈ R.random_normal(5, 1)
+    end
+    # The same for a line that writes a field of it, also without `hints`.
+    out = built(merge(pieces, moves_its_own), :go!, (:drawn, :seen, :left), (:lane, :mine))
+    @test (out.drawn, out.seen, out.left) == (1, 5, 2)
+    # That line assigns a field of the observer's, so it stands under no guard.
+    guarded = merge(R._KernelPieces((lends_rarely,); points=(:after_lane!, :rarely!)), moves_rarely)
+    text = refused(guarded, :go!, (:drawn,), (:lane, :mine))
+    @test occursin("the observer `moves_rarely` assigns its field `mine` at a point, in statements that this method runs under " *
+        "`only_saves_work`", text)
+    # The routine below draws, so the layer may draw too: one draw each.
+    out = built(merge(pieces, judge_draws_again; replace=(:judge_by_draw,)), :ask_by_draw!, (:drawn, :weight))
+    @test out.drawn == 3
+    @test out.weight ≈ R.random_normal(5, 1) + R.random_normal(5, 2)
+    # The same in place of an update. The layer moves the counter, as the update does, and writes no other field.
+    out = built(merge(pieces, kick_draws_too; replace=(:kick!,)), :kick_it!, (:drawn, :kicked, :early))
+    @test out.drawn == 3
+    @test out.early ≈ R.random_normal(5, 1)
+    @test out.kicked ≈ R.random_normal(5, 2)
+    for layer in (kick_sets_key, kick_sets_key_alone)
+        text = refused(merge(pieces, layer; replace=(:kick!,)), :kick_it!, (:drawn,))
+        @test occursin("writes `lane_key` in `kick!`, which is not its own and which the routine it replaces does not write",
+            text)
+    end
+    # A name that an equation of a held state gives to a value of another state makes that value none of its own.
+    @testset "a value of `sums` by a name of another state: $state" for (observer, state) in (
+            (sums_cleared_by_name, "clears_by_name"), (sums_cleared_by_second_name, "clears_by_second_name"))
+        text = refused(merge(pieces, observer), :go!, (:drawn, :seen))
+        @test occursin("the state `$state`, which an extension holds, writes `sums_delta` in its update `clear!`, which is " *
+            "not its own", text)
+        @test occursin("`sums`, another state that the same text holds, keeps it as its own, as `sums.delta`", text)
+    end
+    # And a state that only reads by such a name takes nothing from the one that writes: 1.0 and twice 3.0.
+    out = built(merge(pieces, sums_shown_by_name), :go!, (:drawn, :seen))
+    @test (out.drawn, out.seen) == (1, 7.0)
+end
+
 # How many equations the builds in `f` asked a second time for the shape of their result.
 function asked_again(f)
     before = R._LAYOUTS_ASKED_AGAIN[]
@@ -1591,6 +1922,23 @@ end
         total = inside()
     end
 end
+# A name that takes its value beside a named tuple: a number of another type, and a transposed vector.
+@kernel scales_beside(x, y, n, low, pair) = begin
+    go!() = begin
+        made = (; a=2 * low, b=3.0)
+        low, pair = n, made
+        scaled = x .* y
+    end
+end
+@kernel names_row_beside(x, y, flat, low, pair) = begin
+    go!() = begin
+        made = (; a=2 * low, b=3.0)
+        row = transpose(x)
+        r = zero(flat)
+        r, pair = row, made
+        inner = r * y
+    end
+end
 @kernel names_row_twice(x, y) = begin
     go!() = begin
         r = 2 * transpose(x)
@@ -1724,6 +2072,12 @@ end
     unfit(moved...) = R._unfit_equation(ctx, ctx.layouts.asked, merge(ctx.layouts.values, Dict{Symbol,Any}(moved...)))
     @test unfit() === nothing
     @test unfit(:y => zeros(4)) == "scaled = x .* y"
+    # `low, pair = n, made` gives a whole number to a name that holds a `Float64`. That is no misfit of the sizes.
+    ctx = R.MethodSource(; inputs=(; x=zeros(3), y=zeros(3), n=1, low=0.0, pair=(; a=0.0, b=0.0)))
+    R.kernel_method(ctx, scales_beside, :go!)
+    R.method_prototypes(ctx)
+    @test unfit() === nothing
+    @test unfit(:y => zeros(4)) == "scaled = x .* y"
 end
 
 @testset "an equation is refused where a transposed vector with a name has another shape than its matrix" begin
@@ -1750,6 +2104,7 @@ end
     A, flat = [2.0 1 0; 1 3 0; 0 0 1], [1.0 2.0 3.0]
     @test refused(starts_row, (:inner,); inputs=(; x, y, flat)) == said("r", "inner = r * y")
     @test refused(starts_product, (:inner,); inputs=(; x, y, A)) == said("r", "inner = r * A * y")
+    @test refused(names_row_beside, (:inner,); inputs=(; x, y, flat, low=1.0, pair=(; a=0.0, b=0.0))) == said("r", "inner = r * y")
     @test refused(names_adjoint, (:inner,)) == said("r", "inner = r * y")
     for r in (flat, transpose(x))
         @test refused(names_adjoint, (:inner,); hints=(; r)) == said("r", "inner = r * y")
@@ -4409,6 +4764,24 @@ end
         clear!(inner)
     end
 end
+# The same by a name that an equation of the state gives the target.
+@kernel resets_by_name(whole) = begin
+    pack = (; t=whole.target)
+    clear!() = begin
+        pack.t = zero(pack.t)
+    end
+end
+@kernel rule_resets_by_name(log_step; target) = begin
+    inner = resets_by_name(__self__)
+    step = exp(log_step)
+    average = exp(log_step)
+    restart!(step_size) = begin
+        log_step = log(step_size)
+    end
+    fit!(acceptance) = begin
+        clear!(inner)
+    end
+end
 # `holds_averaging` with a second state, which has nothing of its own and is given `inner.t`: a value that
 # the dual averaging keeps as its own, and none of the five that the rule gave it. The chain's check of
 # the rule's `fit!` passes the write, since what a state holds is among the values that the rule's updates
@@ -4780,6 +5153,8 @@ end
     # update has no slot of the state's to compare with, and the write of the target is refused all the same.
     @test occursin(r"writes `target_acceptance` in its update `\w+!`, which is not its own",
         refusal(() -> warmuphmc_method(; value_and_gradient=unit, prototype=peeking, step_size_rule=rule_resets_target)))
+    @test occursin(r"writes `target_acceptance` in its update `\w+!`, which is not its own",
+        refusal(() -> warmuphmc_method(; value_and_gradient=unit, prototype=peeking, step_size_rule=rule_resets_by_name)))
     # Nor does it write what another state of the same rule keeps as its own. The chain's check of the rule's
     # `fit!` passes that write, and the check of the held state's update refuses by itself: the refusal names
     # that state and not the rule. The prototype is that of `holds_averaging`, which has the same header.

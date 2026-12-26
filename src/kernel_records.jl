@@ -1201,6 +1201,7 @@ Base.@nospecializeinfer function _kernel_store!(s, @nospecialize(targets::Tuple)
     nfields(targets) == nfields(values) ||
         throw(ArgumentError("cannot assign $(nfields(values)) values to $(nfields(targets)) names"))
     outputs, inputs, forced = Symbol[], Symbol[], Symbol[]
+    plain = Pair{Symbol,Symbol}[]
     records, asked = false, length(s.source.build.returned)
     # The two sides of the text are those of a name where the line has one name.
     one = nfields(targets) == 1
@@ -1320,6 +1321,7 @@ Base.@nospecializeinfer function _kernel_store!(s, @nospecialize(targets::Tuple)
             push!(outputs, _source_slot(s.source, dest))
             push!(inputs, _source_slot(s.source, value))
             push!(forced, value)
+            push!(plain, last(outputs) => last(inputs))
         else
             # `r, rest = two`, where `two` has two numbers and `r` is held by its fields: one value of `two` for `r`.
             # The right side is a name for that value only where the line has one name on each side. In
@@ -1334,6 +1336,8 @@ Base.@nospecializeinfer function _kernel_store!(s, @nospecialize(targets::Tuple)
         length(outputs) == 1 && only(outputs) === only(inputs) && return Sequence()
         return _source_copy(s.source, Tuple(outputs), Tuple(inputs))
     end
+    # The fields of a named tuple have their shapes where it was made. A plain name beside one has no other line.
+    foreach(((to, from),) -> _layout_rule!(_BesideLayout(), s.source, (to,), (from,)), plain)
     _kernel_returned(s.source, asked, _copy_lanes(s.source, outputs, inputs, forced))
 end
 
@@ -1778,6 +1782,7 @@ Base.@nospecializeinfer function _kernel_declare!(@nospecialize(fallback), s, na
         push!(s.prologue, _kernel_store!(s, (_Name(name),), (value,)))
     else
         s.records[name] = value
+        push!(s.source.build.second, s.records => name)
     end
     Sequence()
 end

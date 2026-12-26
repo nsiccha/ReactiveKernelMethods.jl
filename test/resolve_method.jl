@@ -652,6 +652,37 @@ end
     for n in (0, 1, 2)
         differential(whole, inputs(n), (:s,), log)
     end
+    # The same method with a `PureKernel` for each field, both made from the
+    # one specification, is refused: two fields have one equation only where
+    # both have the same `PureKernel`. The refusal says so and advises the form
+    # above, `whole`, which differs from this one in nothing else.
+    own() = PureKernel(double_value; have=(:x,), want=:result)
+    each = MethodSpec(MethodGraph([Quantity(:x), Quantity(:x2), Quantity(:s), Quantity(:n),
+            Quantity(:p, (:x,), own()), Quantity(:p2, (:x2,), own())]),
+        Sequence(loops, R.CopyFields((:x2, :p2), (:x, :p)), Assign(:s, :p2)))
+    refusal = try
+        resolve_method(each; valid=keys(inputs(0)), outputs=(:s,))
+    catch err
+        err
+    end
+    @test refusal isa ArgumentError
+    @test sprint(showerror, refusal) == "ArgumentError: validity of p2 depends on the incoming path at " *
+        "method/1 Repeat/rest. `p2` takes the value of `p` in a copy of fields, and the two fields do not have the " *
+        "same `PureKernel`, so `p2` cannot be computed again on the paths where it is not current. Two " *
+        "`PureKernel`s made from one specification count as two equations. Give `p2` and `p` the same `PureKernel` " *
+        "if they have one equation, or pass `cache_mode=:auto`, which keeps a flag at run time for whether `p2` is " *
+        "current."
+    # The other advice: with the flag the method is built, and it gives what
+    # the method on a state gives.
+    flagged = resolve_method(each; valid=keys(inputs(0)), outputs=(:s,), cache_mode=:auto)
+    @test !isempty(flagged.cache_flags)
+    for n in (0, 1, 2)
+        state = MethodState(each.graph, Any[nothing for _ in each.graph.quantities], falses(length(each.graph.quantities)))
+        assign!(state, keys(inputs(n)), values(inputs(n)))
+        run!(state, each)
+        @test read!(state, :s) == 2
+        @test run_resolved(flagged, values(inputs(n))...) == (read!(state, :s),)
+    end
 
     # `p` and `q` have one equation and read the same `x`, and the copy that
     # hands `q` the value of `p` writes `x` too. `q` then holds what the
