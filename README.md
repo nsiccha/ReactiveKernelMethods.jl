@@ -894,10 +894,12 @@ effective = kish_effective_size(log_weights, n)
   of a busy host, for 100 coordinates and 4 chains of 1,000 draws
   (`benchmark/diagnostics/time.jl`). Building the method took 4.2 s,
   `prepare_julia` 1.7 s and the first call 0.5 s: 6.4 s to the first result.
-  A later call took 68.5 ms and allocated 89 MB. `worst_ess_rhat` on the same
-  draws took 64.4 ms and allocated the same 89 MB. The method's state calls
-  the function in one equation, and a compiled method runs such a call as
-  the function is written. So in Julia the method is the function behind a
+  These are the first of each in a new Julia process and include what Julia
+  compiles then. The fastest of five later calls took 68.5 ms and allocated
+  89 MB. The fastest of five calls of `worst_ess_rhat` on the same draws
+  took 64.4 ms and allocated the same 89 MB. The method's kernel calls the
+  function in one equation, and a compiled method runs such a call as the
+  function is written. So in Julia the method is the function behind a
   call, and speed is no reason to take it in place of the function.
 
 `prefix_sortperm(v, n)` is the stable order of the first `n` values:

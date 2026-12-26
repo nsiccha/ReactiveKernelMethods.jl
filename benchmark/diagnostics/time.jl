@@ -14,8 +14,10 @@
 #
 # Nothing is held to a recorded value here; test/diagnostics.jl does that. The ESS of this package is the library's
 # rule with every lag summed, where the library's default ends at lag 250. So the library's `ess` is called both
-# ways: with its default, and with `maxlag = DRAWS`, which is every lag and the pair to this package's numbers.
-# The calls with every lag come after the default ones, so their first call compiles only what is left.
+# ways: with its default, and with `maxlag = DRAWS`. The library then ends at a last lag of its own, four below the
+# length of a half chain (`DRAWS ÷ 2 - 4`), which is this package's last lag too. That is what the table calls
+# every lag, and it is the pair to this package's numbers. These calls come after the default ones, so their first
+# call compiles only what is left.
 #
 # With a directory it also emits the method's JAX modules for `Float64` and for `Float32`, times the emission, and
 # writes them there with the draws. time_jax.py then times them on the device its JAX uses.
