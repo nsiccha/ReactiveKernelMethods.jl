@@ -2598,9 +2598,21 @@ it. This version gives the line one meaning in both forms.
   `a.mu`, and stops at the first run with "Julia transition result axes".
 - What stays as it was: a name of a method without `!`, and a name that only
   methods with `!` give and read. Such a name comes to stand for the new named
-  tuple in the method that has the line. **Not repaired:** another method that
-  is built with it by `kernel_method` reads the value before, where the first
-  one had such a name hold one value.
+  tuple in the method that has the line.
+- **Fixed: several methods that `kernel_method` builds together read one value
+  under such a name.** With `kept = moments_of(x)` in `first!`,
+  `kept = (; mu=0.0, n=x)` in `clear!` and `out = kept.mu` in `see!`, a method
+  that was built before `clear!` read the value of `first!`, without a word. A
+  method that is built after another one now writes the fields of the value
+  that the other one has.
+  - Such a line is refused where the value of the other method is a number or
+    an array: "Another method of this build gives or reads `kept` as one value,
+    so `kept` cannot come to stand for one". Give the named tuple a name of its
+    own. The same for other fields, and for a value of which nothing says the
+    fields, where `hints=(; kept=(; mu=0.0, n=0.0))` says them.
+  - `compile_state_transition` builds one update, so nothing changes there. The
+    warmup chain is the one build of several methods in this repository, and
+    none of its lines gives such a name a named tuple.
 - Julia's parser finds 739 states in this repository. Outside the tests no line
   gives a named tuple to a name that an equation of the state makes or reads:
   the names that a method with `!` assigns there hold numbers and arrays. The

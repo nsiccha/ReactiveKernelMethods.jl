@@ -596,7 +596,8 @@ Base.@nospecializeinfer function _check_tuple_under_condition(s, name::Symbol, d
         "goes: which of the two a name stands for is decided when the method is built. $advice"))
 end
 # A value of a state has one place where someone reads it besides the method that has the line: an equation of the state;
-# a state that this one holds and that was given the value; and, for a value of a held state, the state that holds it.
+# a state that this one holds and that was given the value; for a value of a held state, the state that holds it; and
+# another method of the same build that was built before.
 # They read the quantity, whatever a method gives its name. A name that came to stand for a named tuple of the method's
 # own would be a second place beside it, and whoever reads the first would go on with the old value without a word. By
 # reading its source, that is what 0.1.96 did. So a line writes the fields of the value that is there (`_kernel_taking`),
@@ -617,6 +618,9 @@ function _note_places!(s)
         union!(placed, setdiff!(_record_slots(given), member.own))
     end
 end
+# The same for the methods of one build, which run in any order and go by the same quantities. Called when a method is
+# built, for those that come after it. A name that has had a named tuple from its first line on stands for that in each.
+_note_shared!(s) = (union!(s.source.build.shared, (quantity.name for quantity in s.source.quantities)); nothing)
 # Whether `dest`, which the target of an assignment stands for, is such a value: one that is written with a dot, one of
 # those above, or one that a held state has to itself. That one has its first value from a line as this, and then it has
 # no quantity yet. The name of an argument is none here (`_told_name`), nor is a name that the update has to itself.
@@ -624,7 +628,7 @@ Base.@nospecializeinfer function _one_place(s, @nospecialize(target), dest::Symb
     dest === :self && return false
     target isa _Name || return true
     (haskey(s.arguments, target.name) || _own_name(s, target.name)) && return false
-    dest in s.source.build.placed || _own_of_held(s, dest)
+    dest in s.source.build.placed || dest in s.source.build.shared || _own_of_held(s, dest)
 end
 # Whether `dest` is a value that the held state whose text this scope builds has to itself.
 function _own_of_held(s, dest::Symbol)
@@ -1122,15 +1126,17 @@ end
 # comes after the line.
 # Not met: the first value of a name that a held state has to itself, for which there is no quantity yet, unless an
 # equation of the state reads the name; an input that the state was given (`_check_other_record`); a name of a method
-# without `!`, which owns it; and a name that only methods give and read, in a state that no other holds. That one comes
-# to stand for the new named tuple in the method that has the line.
+# without `!`, which owns it; and a name that only methods give and read, in a state that no other holds, while no method
+# that was built before has it. That one comes to stand for the new named tuple in every method from the line on.
 # `left`, `right`, `whole` and `made` are as in `_check_assigned_fields`.
 Base.@nospecializeinfer function _check_held_value(s, target::_Name, dest::Symbol, @nospecialize(value), left::String,
         right::String, whole::String, made::Bool)
     name, ctx = target.name, s.source
     _holds_record(value) && _one_place(s, target, dest) || return
-    # Who reads the value: the state that holds this one, or those of `_note_places!`.
+    # Who reads the value: the state that holds this one, those of `_note_places!`, or a method that was built before.
     held = _own_of_held(s, dest)
+    reader = dest in ctx.build.placed ? "An equation of the state makes or reads `$name`, or a state that it holds reads it" :
+        "Another method of this build gives or reads `$name` as one value"
     fixed = Symbol[]
     if value isa NamedTuple && !isnothing(_whole_type(ctx, dest))
         # The same words as where the build holds the value as a record.
@@ -1142,21 +1148,16 @@ Base.@nospecializeinfer function _check_held_value(s, target::_Name, dest::Symbo
     line = _line_said(s, left, right, whole)
     # A tuple with a named tuple inside, as `take!((left, right))` tells it: it has no fields to write one by one.
     value isa NamedTuple || throw(ArgumentError("$line gives `$name` a tuple with a named tuple inside. " *
-        (held ? "The state that holds this one would read the old value" :
-            "An equation of the state makes or reads `$name`, or a state that it holds reads it, so `$name` cannot come to " *
-                "stand for one") *
+        (held ? "The state that holds this one would read the old value" : "$reader, so `$name` cannot come to stand for one") *
         ". Give the tuple a name of its own"))
     isempty(fixed) || throw(ArgumentError("$line gives `$name` a named tuple in which " *
         "$(join(("`$f`" for f in fixed), ", ")) $(length(fixed) == 1 ? "is" : "are") fixed when the method is built. " *
         (held ? "The state that holds this one reads `$name` as a value of the run, and would read the old one" :
-            "An equation of the state makes or reads `$name`, or a state that it holds reads it, so `$name` takes values " *
-                "of the run alone") *
+            "$reader, so `$name` takes values of the run alone") *
         ". Give the new value a name of its own"))
     throw(ArgumentError(_nothing_says(ctx, dest) ? _unknown_fields_said(line, String(name), dest, value) :
         "$line gives a named tuple with the fields $(fieldnames(typeof(value))) to `$name`, which holds no named tuple. " *
-        (held ? "The state that holds this one would read the old value" :
-            "An equation of the state makes or reads `$name`, or a state that it holds reads it, so `$name` cannot come to " *
-                "stand for one") *
+        (held ? "The state that holds this one would read the old value" : "$reader, so `$name` cannot come to stand for one") *
         ". Give the named tuple a name of its own"))
 end
 
