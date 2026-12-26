@@ -5368,6 +5368,97 @@ end
         mine = cholesky(Symmetric(2 * A))
         out = logdet(mine)
     end
+    # The other factor goes to the state's own name, for which the argument stands. In Julia `r` is still the factor that
+    # the caller gave.
+    moves_on!(r) = begin
+        r.factors .= 2 .* A
+        F = cholesky(Symmetric(2 * A))
+        out = sum(diag(r.factors))
+    end
+    moves_on_left_out!(; r=F) = begin
+        r.factors .= 2 .* A
+        F = cholesky(Symmetric(2 * A))
+        out = sum(diag(r.factors))
+    end
+    moves_on_first!(r) = begin
+        F = cholesky(Symmetric(2 * A))
+        r.factors .= 2 .* A
+        out = sum(diag(F.factors))
+    end
+    moves_on_below!(r) = begin
+        r.factors .= 2 .* A
+        starts_anew!()
+        out = sum(diag(r.factors))
+    end
+    moves_on_with_two!(r) = begin
+        r.factors .= 2 .* A
+        F, out = cholesky(Symmetric(2 * A)), 1.0
+        out *= sum(diag(r.factors))
+    end
+    moves_on_by_state!(s, r) = begin
+        r.factors .= 2 .* A
+        s.F = cholesky(Symmetric(2 * A))
+        out = sum(diag(r.factors))
+    end
+    moves_on_in_arm!(r) = begin
+        r.factors .= 2 .* A
+        if out < 1.0
+            F = cholesky(Symmetric(2 * A))
+        end
+        out = sum(diag(r.factors))
+    end
+    starts_anew!() = begin
+        F = cholesky(Symmetric(2 * A))
+    end
+    # Built: the state's name has the new factor once the update is over.
+    writes_and_reads!(r) = begin
+        r.factors .= 2 .* A
+        out = sum(diag(r.factors))
+    end
+    # Built: only the first line reads the argument, and nothing writes a field of it.
+    reads_and_moves_on!(r) = begin
+        out = logdet(r)
+        F = cholesky(Symmetric(2 * A))
+    end
+    # Built: the update writes no field of `r`, so it has the value of the call under that name.
+    moves_on_and_reads!(r) = begin
+        F = cholesky(Symmetric(2 * A))
+        out = sum(diag(r.factors))
+    end
+    moved_on!() = begin
+        moves_on!(F)
+    end
+    moved_on_left_out!() = begin
+        moves_on_left_out!()
+    end
+    moved_on_first!() = begin
+        moves_on_first!(F)
+    end
+    moved_on_below!() = begin
+        moves_on_below!(F)
+    end
+    moved_on_with_two!() = begin
+        moves_on_with_two!(F)
+    end
+    moved_on_by_state!() = begin
+        moves_on_by_state!(__self__, F)
+    end
+    moved_on_in_arm!() = begin
+        moves_on_in_arm!(F)
+    end
+    moved_on_after!() = begin
+        writes_and_reads!(F)
+        F = cholesky(Symmetric(2 * A))
+        out += logdet(F)
+    end
+    read_and_moved_on!() = begin
+        reads_and_moves_on!(F)
+        out += logdet(F)
+    end
+    moved_on_and_read!() = begin
+        moves_on_and_reads!(F)
+        out += logdet(F)
+    end
     written_renewed!() = begin
         renew_written!(F)
         out += sum(diag(F.factors))
@@ -5446,6 +5537,14 @@ end
         r.factors .= 2 .* A
         mine = cholesky(Symmetric(2 * A))
         out = logdet(mine)
+    end
+    moves_on!(r) = begin
+        r.factors .= 2 .* A
+        F = cholesky(Symmetric(2 * A))
+        out = sum(diag(r.factors))
+    end
+    moved_on!() = begin
+        moves_on!(F)
     end
     written_renewed!() = begin
         renew_written!(F)
@@ -10865,6 +10964,9 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
                 (:kept!, once), (:kept_left_out!, once), (:renewed!, logdet(Symmetric(2 * spd)) + once),
                 (:apart_renewed!, logdet(Symmetric(2 * spd)) + 2 * sum(diag(spd))),
                 (:apart_left_out_renewed!, logdet(Symmetric(2 * spd)) + 2 * sum(diag(spd))),
+                (:moved_on_after!, 2 * sum(diag(spd)) + logdet(Symmetric(2 * spd))),
+                (:read_and_moved_on!, logdet(Symmetric(spd)) + logdet(Symmetric(2 * spd))),
+                (:moved_on_and_read!, once + logdet(Symmetric(2 * spd))),
                 (:plain_apart!, 3 * once)),
             kw in ((;), (; F_factors=zeros(2, 2)), (; F=cholesky(Symmetric(spd))))
         s = writes_field(update; kw...)
@@ -10882,12 +10984,28 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
             kw in ((;), (; F_factors=zeros(2, 2)), (; F=cholesky(Symmetric(spd))))
         @test_throws renewed(at) writes_field(update; kw...)
     end
+    # The other factor goes to `F`, for which `r` stands. In Julia `r.factors` is still the matrix that was written, with
+    # 14.0 for its trace, where the new factor has 5.17. By reading its source, 0.1.96 has 14.0: `r` was a copy there.
+    # `moved_on_after!` above is the form that the words advise.
+    moved_on(update, name="F") = "`$update` writes a field of its argument `r` and gives `$name` another value. `r` stands " *
+        "for `$name` in the whole update, so it would be the new one too, and what was written would be lost. Give " *
+        "`$name` its new value after the call of `$update`"
+    @testset "an update writes a field of a factor and gives the state another one: $update, with `hints` for $(keys(kw))" for
+            (update, at) in ((:moved_on!, "moves_on!"), (:moved_on_left_out!, "moves_on_left_out!"),
+                (:moved_on_first!, "moves_on_first!"), (:moved_on_below!, "moves_on_below!"),
+                (:moved_on_with_two!, "moves_on_with_two!"), (:moved_on_by_state!, "moves_on_by_state!"),
+                (:moved_on_in_arm!, "moves_on_in_arm!")),
+            kw in ((;), (; F_factors=zeros(2, 2)), (; F=cholesky(Symmetric(spd))))
+        @test_throws moved_on(at) writes_field(update; kw...)
+    end
     @testset "the same for a factor that a function makes" begin
         writes_made(update; kw...) = compile_state_transition(S.writes_made_factor, update, (; A=spd, out=0.0);
             outputs=(:out,), kw...)
         known_factor = (; hints=(; F=cholesky(Symmetric(spd))))
         @test_throws renewed("renew_written!") writes_made(:written_renewed!)
         @test_throws renewed("renew_written!") writes_made(:written_renewed!; known_factor...)
+        @test_throws moved_on("moves_on!") writes_made(:moved_on!)
+        @test_throws moved_on("moves_on!") writes_made(:moved_on!; known_factor...)
         s = writes_made(:apart_renewed!; known_factor...)
         @test only(values(run!(s))) ≈ logdet(Symmetric(2 * spd)) + 2 * sum(diag(spd))
         @test only(values(transition!(prepare_julia(s)))) ≈ logdet(Symmetric(2 * spd)) + 2 * sum(diag(spd))
