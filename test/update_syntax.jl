@@ -9480,7 +9480,17 @@ struct HoldsFactor{T}
     n::Float64
 end
 diagonal_of(h::HoldsFactor) = sum(diag(h.factor.factors))
+# A type of an author with a `copy` that keeps the matrix.
+struct HoldsMatrix
+    factors::Matrix{Float64}
+end
+Base.copy(h::HoldsMatrix) = HoldsMatrix(h.factors)
+diagonal_of(h::HoldsMatrix) = sum(diag(h.factors))
 diagonal_of(factors::Vector) = sum(diag(first(factors).factors))
+diagonal_of(factors::Dict) = sum(diag(factors[:a].factors))
+first_diagonal(matrices) = sum(diag(first(matrices)))
+# Julia infers no type for what this returns.
+things(F) = Base.inferencebarrier(Any[F])
 diagonal_of(pair::Tuple) = sum(diag(first(pair).factors))
 same_factor(F) = F
 new_factor(F) = cholesky(Symmetric(F.factors))
@@ -9488,7 +9498,7 @@ new_factor(F) = cholesky(Symmetric(F.factors))
     s.F.factors .= 3 .* s.F.factors
     s.out = sum(diag(r.factors))
 end
-@kernel names_a_factor(A, B, G, n, held, list, x, out) = begin
+@kernel names_a_factor(A, B, G, n, pair, held, list, x, out) = begin
     F = cholesky(Symmetric(A))
     P = F
     triple!(r) = begin
@@ -9579,6 +9589,58 @@ end
         F.factors .= 3 .* F.factors
         out = diagonal_of(list)
     end
+    # `copy` makes a new list of the same factors, or of the same matrices.
+    into_copied_list!() = begin
+        list = copy([F, G])
+        F.factors .= 3 .* F.factors
+        out = diagonal_of(list)
+    end
+    into_copied_matrices!() = begin
+        list = copy([F.factors])
+        F.factors .= 3 .* F.factors
+        out = first_diagonal(list)
+    end
+    into_copied_table!() = begin
+        list = copy(Dict(:a => F))
+        F.factors .= 3 .* F.factors
+        out = diagonal_of(list)
+    end
+    into_copied_things!() = begin
+        list = copy(things(F))
+        F.factors .= 3 .* F.factors
+        out = diagonal_of(list)
+    end
+    into_named_struct!() = begin
+        mine = held
+        triple!(mine)
+        out = diagonal_of(held)
+    end
+    into_copied_struct!() = begin
+        mine = copy(held)
+        triple!(mine)
+        out = diagonal_of(held)
+    end
+    deepcopied_struct!() = begin
+        mine = deepcopy(held)
+        triple!(mine)
+        out = 100 * sum(diag(mine.factors)) + diagonal_of(held)
+    end
+    copied_in_tuple!() = begin
+        mine = copy(n)
+        triple!(mine.F)
+        out = 100 * sum(diag(mine.F.factors)) + sum(diag(n.F.factors))
+    end
+    # One field has the value of the other one after the first line, and the update writes either of them.
+    into_other_field!() = begin
+        pair = (; pair..., b=pair.a)
+        pair.a.factors .= 3 .* pair.a.factors
+        out = sum(diag(pair.b.factors))
+    end
+    from_other_field!() = begin
+        pair = (; pair..., b=pair.a)
+        triple!(pair.b)
+        out = sum(diag(pair.a.factors))
+    end
     into_input!() = begin
         n = (; F, b=2.0)
         F.factors .= 3 .* F.factors
@@ -9642,6 +9704,10 @@ end
         n.F.factors .= 3 .* n.F.factors
         out = sum(diag(n.F.factors))
     end
+    one_field!() = begin
+        triple!(pair.a)
+        out = 100 * sum(diag(pair.a.factors)) + sum(diag(pair.b.factors))
+    end
     # Built. A new matrix and a number are computed from the factor, and hold nothing of it.
     computed_from!() = begin
         M = 2 .* F.factors
@@ -9677,9 +9743,10 @@ end
     lent.factors .= 2 .* s.A
     s.out = sum(diag(lent.factors))
 end
+# Julia has no `copy` for an SVD.
 @kernel copies_opaque_vt!(s) = begin
     made = opaque_factor(s.A)
-    lent = copy(made)
+    lent = deepcopy(made)
     lent.Vt .= 2 .* s.A
     s.out = sum(diag(lent.Vt))
 end
@@ -16898,15 +16965,30 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         @test_throws second_name writes_field(update; kw...)
     end
     upper, lower = [4.0 2.0; 2.0 5.0], [9.0 3.0; 3.0 5.0]
-    names_factor(update; kw...) = compile_state_transition(S.names_a_factor, update, (; A=upper, B=lower,
-        G=cholesky(Symmetric(lower)), n=(; F=cholesky(Symmetric(upper)), b=2.0), held=S.HoldsFactor(cholesky(Symmetric(upper)), 1.0),
-        list=[cholesky(Symmetric(upper)), cholesky(Symmetric(lower))], x=1.0, out=0.0); outputs=(:out,), hints=(; kw...))
+    # Compiled Julia holds each input against its example, read or not, and takes no array of factors and no such `struct`.
+    names_factor(update; held=0.0, list=0.0, kw...) = compile_state_transition(S.names_a_factor, update, (; A=upper, B=lower,
+        G=cholesky(Symmetric(lower)), n=(; F=cholesky(Symmetric(upper)), b=2.0), pair=(; a=cholesky(Symmetric(upper)),
+        b=cholesky(Symmetric(lower))), held, list, x=1.0, out=0.0); outputs=(:out,), hints=(; kw...))
+    holders = (; held=S.HoldsFactor(cholesky(Symmetric(upper)), 1.0), list=[cholesky(Symmetric(upper)), cholesky(Symmetric(lower))])
     @testset "a field of a factor with two names is not written: $update, with `hints` for $(keys(kw))" for
             update in (:named!, :named_and_read!, :in_tuple!, :in_call!, :by_places!, :given_back!, :chosen!, :in_arm!,
-                :packed_on!, :told_twice!, :by_equation!, :by_function!, :into_struct!, :into_list!, :into_input!, :of_state!,
-                :its_matrix!, :its_view!, :from_new_factor!),
+                :packed_on!, :told_twice!, :by_equation!, :by_function!, :into_struct!, :into_list!,
+                :into_other_field!, :from_other_field!, :into_input!, :of_state!, :its_matrix!, :its_view!, :from_new_factor!),
             kw in ((;), (; F=cholesky(Symmetric(upper))))
-        @test_throws second_name names_factor(update; kw...)
+        @test_throws second_name names_factor(update; holders..., kw...)
+    end
+    @testset "`copy` keeps what a list or a table holds: $update" for (update, list) in ((:into_copied_list!, holders.list),
+            (:into_copied_matrices!, [cholesky(Symmetric(upper)).factors]), (:into_copied_things!, Any[cholesky(Symmetric(upper))]),
+            (:into_copied_table!, Dict(:a => cholesky(Symmetric(upper)))))
+        @test_throws second_name names_factor(update; list)
+    end
+    @testset "a `struct` of the author's is copied by `deepcopy`" begin
+        held = S.HoldsMatrix([1.0 0.0; 0.0 3.0])
+        for update in (:into_named_struct!, :into_copied_struct!)
+            @test_throws second_name names_factor(update; held)
+            @test_throws "take a copy in a line, `q = deepcopy(F)`, and then write `q.factors`" names_factor(update; held)
+        end
+        @test only(values(run!(names_factor(:deepcopied_struct!; held, mine_factors=zeros(2, 2))))) ≈ 1204
     end
     @test_throws "and give an update that value itself, as in `rescale!(F)` and not in `rescale!((; a=F))`. For a value of " *
         "its own, take a copy in a line, `q = copy(F)`, and then write `q.factors` or call `rescale!(q)`" names_factor(:in_call!)
@@ -16914,7 +16996,7 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
     @testset "a field of a factor with one name is written: $update, with `hints` for $(keys(kw))" for (update, expected) in (
                 (:copied!, 412.0), (:copied_and_read!, 1204.0), (:copied_and_told!, 412.0), (:copied_in_call!, 4.0),
                 (:copied_from_function!, 412.0), (:by_default!, 12.0), (:two_factors!, 1205.0), (:of_input!, 12.0),
-                (:computed_from!, 8.0 + log(16.0)), (:only_read!, 4.0)),
+                (:one_field!, 1205.0), (:copied_in_tuple!, 1204.0), (:computed_from!, 8.0 + log(16.0)), (:only_read!, 4.0)),
             kw in ((;), (; F=cholesky(Symmetric(upper))))
         s = names_factor(update; kw...)
         @test only(values(run!(s))) ≈ expected
@@ -17058,6 +17140,8 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
     @testset "the fields of what a function gives are written in a copy: $update" for (update, opaque_factor) in (
             (:opaque_by_field!, A -> cholesky(Symmetric(A))), (:opaque_vt!, svd), (:opaque_svd!, svd))
         @test_throws second_name writes_view(update; lent=pair_of(spd), opaque_factor)
+        way_out = "take a copy in a line, `q = $(opaque_factor === svd ? "deepcopy" : "copy")(F)`"
+        @test_throws way_out writes_view(update; lent=pair_of(spd), opaque_factor)
     end
     gives_stats(update; kw...) = compile_state_transition(S.gives_stats, update,
         (; A=spd, out=0.0, lent=S.stats_of(spd), held=copy(spd)); outputs=(:out,),

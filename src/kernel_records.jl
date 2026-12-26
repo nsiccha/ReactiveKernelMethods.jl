@@ -2492,7 +2492,8 @@ function _join_parts!(ctx, bodies, outputs::Dict{Symbol,Any})
             elseif writes
                 # What is written to a property that Julia computes, or into a part of one, does not reach the fields.
                 throw(ArgumentError(!known ? _unknown_written_said(ctx, n, field) : _no_field_said(ctx, n, T, field) *
-                    (alone ? "" : ". Another name can have this value too, so do it with a copy, as in `q = copy(F)`")))
+                    (alone ? "" : ". Another name can have this value too, so do it with a copy, as in " *
+                        "`q = $(_copy_advised(T))(F)`")))
             end
         end
     end
@@ -2569,10 +2570,13 @@ Base.@nospecializeinfer function _has_one_name(ctx, bodies, outputs, x::Symbol, 
         push!(around, whole[last(around)])
     end
     parts = Symbol[part for ((of, field), part) in ctx.projections if of === x && (part === slot || !hasfield(T, field))]
-    place(y) = y in around || y in parts || get(whole, y, nothing) in around
+    # A field of what stands around `x` is that place too, for a line that reads it from there. A line that gives one field
+    # another one's value, as `n = (; n..., b=n.a)`, makes a second name.
+    inside(y, n) = haskey(whole, y) && (whole[y] === n || inside(whole[y], n))
+    place(y, n) = y in around || y in parts || inside(y, n)
     hands_on(n) = any(lines) do line
         n in line.inputs && any(line.outputs) do y
-            y in names && !place(y) && !_makes_new(line, y) &&
+            y in names && !place(y, n) && !_makes_new(ctx, line, y) &&
                 (_can_have(_made_type(ctx, y), T) || n in _arrays_from(ctx, line, y))
         end
     end
@@ -2586,15 +2590,24 @@ function _has_itself(ctx, lines, x::Symbol, whole, written)
     given = [line for line in lines if x in line.outputs && line.infer !== _layout_back && line.inputs != (get(whole, x, nothing),)]
     isempty(given) && return haskey(whole, x) || x ∉ written
     all(given) do line
-        from = _makes_new(line, x) ? Symbol[] : Symbol[n for n in line.inputs if !_holds_no_array(_made_type(ctx, n))]
+        from = _makes_new(ctx, line, x) ? Symbol[] : Symbol[n for n in line.inputs if !_holds_no_array(_made_type(ctx, n))]
         isempty(from) || line.infer === only && startswith(String(only(from)), '#') && _lines_reading(lines, only(from)) == 1 &&
             _has_itself(ctx, lines, only(from), whole, written)
     end
 end
+# Whether the `copy` of a `T` shares nothing with it. That of a list, a table or a `struct` of the author's can hold what the
+# value held, as that of `[F, G]` holds `F`. That of a named tuple is the build's own and copies each field.
+Base.@nospecializeinfer _copied_apart(@nospecialize(T)) =
+    isconcretetype(T) && (T <: LinearAlgebra.Factorization || T <: AbstractArray && isbitstype(eltype(T)) ||
+        T <: NamedTuple && all(t -> isbitstype(t) || _copied_apart(t), fieldtypes(T)))
+# What gives an author a `T` that shares nothing: Julia has no `copy` for some, as an SVD.
+Base.@nospecializeinfer _copy_advised(@nospecialize(T)) = _copied_apart(T) && hasmethod(copy, Tuple{T}) ? "copy" : "deepcopy"
 # Whether `line` gives `y` a value that shares nothing with another one: a factor that Julia computes, or a copy.
-function _makes_new(line::_LayoutRule, y::Symbol)
-    infer, made = line.infer, (LinearAlgebra.cholesky, copy, deepcopy)
-    (infer === _layout_back || infer === _copied) && return true
+function _makes_new(ctx, line::_LayoutRule, y::Symbol)
+    infer, apart = line.infer, _copied_apart(_made_type(ctx, y))
+    (infer === _layout_back || infer === _copied_deep) && return true
+    infer === _copied && return apart
+    made = apart ? (LinearAlgebra.cholesky, deepcopy, copy) : (LinearAlgebra.cholesky, deepcopy)
     infer isa _CallLayout && return infer.own isa _CallableLayout && infer.own.callable in made
     infer isa _MathLayout && length(infer.expressions) == length(line.outputs) || return false
     x = infer.expressions[findfirst(==(y), line.outputs)]
@@ -2627,7 +2640,8 @@ Base.@nospecializeinfer _second_name_said(ctx, x::Symbol, @nospecialize(T), fiel
     "the method writes `.$field` of $(_said_name(ctx, x)), a $T, and another name can have the same value: what is written " *
         "would not reach it, as it does in Julia. Write the field under the name that has the value itself, as in " *
         "`F.$field .= ...`, and give an update that value itself, as in `rescale!(F)` and not in `rescale!((; a=F))`. For a " *
-        "value of its own, take a copy in a line, `q = copy(F)`, and then write `q.$field` or call `rescale!(q)`"
+        "value of its own, take a copy in a line, `q = $(_copy_advised(T))(F)`, and then write " *
+        "`q.$field` or call `rescale!(q)`"
 # Whether nothing but the example of an input that shares its name says what `x` is, a value whose fields are written:
 # `_no_parts` has asked the equations. Without such an example the end of the build refuses the value.
 _parts_by_spare(ctx, x::Symbol) = isnothing(_whole_type(ctx, x)) && !isnothing(ctx.layouts) && !isnothing(_layout_found(ctx, x; again=true))
@@ -2671,7 +2685,7 @@ function _given_type(ctx, rule::_LayoutRule, x::Symbol, held::Dict{Symbol,Any}, 
     types = Any[_made_type(ctx, n, held, again) for n in rule.inputs]
     any(==(Union{}), types) && return Union{}
     infer, k = rule.infer, findfirst(==(x), rule.outputs)
-    (infer === only || infer === _copied) && return only(types)
+    _gives_same(infer) && return only(types)
     if infer isa _MathLayout
         several = length(infer.expressions) == length(rule.outputs)
         T = _type_held(ctx, _typed_text(infer.expressions[several ? k : 1], Dict{Symbol,Any}(zip(infer.ports, types)), infer.author))

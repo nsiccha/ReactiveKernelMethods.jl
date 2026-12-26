@@ -3993,15 +3993,18 @@ function _kr_names_assignment(lhs, rhs, env, line, caller, derived, said=Expr(:(
         Expr(:&&,(_kr_call(:_kernel_is_tuple,_kr_member(first(v.args),env)) for v in items)...)
     built = :($records ? $(_kr_call(:_kernel_store!,env,_kr_targets(targets,env),
         Expr(:tuple,(_kr_member(v,env) for v in values)...),"",_kr_line_words(lhs,rhs,said)...)) : $plain)
-    all(v -> _is_copy(caller,v),given) ? _kr_call(:_kernel_copies!,env,_kr_call(:_kernel_lines,env),built) : built
+    all(v -> _is_copy(caller,v),given) || return built
+    deep = all(v -> _julias_name(first(v.args),caller) === :deepcopy,given)
+    _kr_call(:_kernel_copies!,env,_kr_call(:_kernel_lines,env),built,deep)
 end
-# The line `x` between names was built after the first `before` rules, and each value of its right side is a `copy`.
+# The line `x` between names was built after the first `before` rules, and each value of its right side is a `copy`, or each
+# a `deepcopy` (`deep`).
 _kernel_lines(s) = isnothing(s.source.layouts) ? 0 : length(s.source.layouts.rules)
-function _kernel_copies!(s, before::Int, x)
+function _kernel_copies!(s, before::Int, x, deep::Bool)
     isnothing(s.source.layouts) && return x
     rules = s.source.layouts.rules
     for i in before+1:length(rules)
-        rules[i].infer === only && (rules[i] = _LayoutRule(rules[i].inputs, rules[i].outputs, _copied))
+        rules[i].infer === only && (rules[i] = _LayoutRule(rules[i].inputs, rules[i].outputs, deep ? _copied_deep : _copied))
     end
     x
 end

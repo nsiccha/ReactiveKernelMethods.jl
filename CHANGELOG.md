@@ -3456,13 +3456,18 @@ caller's factor holds.
   - A second name is what a line, an argument or another equation computes from
     the factor, by whatever function, and that can hold a factor: `q = F`,
     `q, y = F, x`, `r = (; a=F)`, `rescale_in!((; a=F))`, `ifelse(c, F, G)`,
-    `G = same(F)`, `held = Box(F)` and `list = [F, G]`. So is a name for its
-    matrix or for a view of it, as `M = F.factors` and `U = F.U`. The same where
-    a held state has the factor and an update that is told `F` reads it.
+    `G = same(F)`, `held = Box(F)` and `list = [F, G]`, also as
+    `copy([F, G])`, which holds the same factors. So is the field of a named
+    tuple that a line gives another field's value, as in `r = (; r..., b=r.a)`,
+    and a name for the matrix of the factor or for a view of it, as
+    `M = F.factors` and `U = F.U`. The same where a held state has the factor
+    and an update that is told `F` reads it.
   - By reading its source, 0.1.96 built these texts where `hints` gave the
     fields, as `F_factors` and `q_factors`. What it read under the other name
-    was the value from before the write. Without `hints` it stopped with "cannot
-    infer sampler layout". **Make results of such an update again.**
+    was the value from before the write. **Make results of such an update
+    again.** Without `hints` it stopped: with "cannot infer sampler layout"
+    where the factor comes from an equation, and with "no reactive fields
+    declared for F (accessed .factors)" where `F` is an input.
   - The same for `q = F` that is written and read by `q` alone. The read had
     Julia's value there, but the `F` of the state kept the old matrix, so the
     next update was wrong. **Make results of such an update again.** `F = G`,
@@ -3477,23 +3482,33 @@ caller's factor holds.
     in `F.factors .= 2 .* F.factors`, and give an update that value, as in
     `rescale!(F)`. For a factor of its own, take a copy in a line, as in
     `q = copy(F)`, and then write `q.factors` or call `rescale!(q)`. A copy
-    inside the call, `rescale_in!((; a=copy(F)))`, is refused.
+    inside a named tuple is refused, as in `rescale_in!((; a=copy(F)))`,
+    `r = (; a=copy(F))` and `r = (; r..., b=copy(r.a))`.
   - A function that is given `F` or a matrix can hand on what it is given, so
     `G = fresh(F)` and `F = made(A)` are refused beside a write to a field, also
-    where the function makes a new factor. Only `cholesky(...)`, `copy(...)` and
-    `deepcopy(...)` are known to make one. The copy goes on a line of its own
-    here too: `q = copy(G)`.
+    where the function makes a new factor. Known to make one are `cholesky(...)`
+    and the copies. The copy goes on a line of its own here too: `q = copy(G)`.
+    The same for a function of your own that is given `F` and returns a plain
+    array, as in `v = solve_with(F, v)`, since the build cannot know that it
+    does not hand on the matrix. The way out is `q = copy(F)`, and the write to
+    `q`.
+  - `copy` is a way out for a factorization and for an array of numbers. For any
+    other value take `q = deepcopy(F)`: the `copy` of a list, a `Dict` or a
+    `struct` of your own can hold what the value held. Julia has no `copy` for
+    an SVD, so `deepcopy` is the way there too. The words of the refusal name
+    the one that fits.
   - Built as before: `rescale!(F)`, an argument left out whose default is `F`,
     `both!(F, G)`, a write to `n.F.factors` of an input `n`, and beside a write
     what holds no factor, as `2 .* F.factors` and `logdet(F)`.
   - The same for any other value with fields that is no named tuple, as an SVD
     that a function returns, or `V = Symmetric(v)` with `V.data .= ...`. There
     `v` is the other name, and a read of `v` had the old matrix in 0.1.96.
-  - Not refused, by the source: two forms that lose a write as in 0.1.96. The
+  - Not refused, by the source: three forms that lose a write as in 0.1.96. The
     matrix alone, written under a name of its own, as `M = F.factors` and
-    `M .= 2 .* M`. And two updates of which one has `q = F` and the other writes
+    `M .= 2 .* M`. Two updates of which one has `q = F` and the other writes
     `q.factors`: `F` keeps the old matrix, since a second name holds a copy, as
-    for arrays.
+    for arrays. And a write to `q.piv` after `q = copy(F)` of a pivoted Cholesky
+    factor: Julia's `copy` shares that one array, so take `deepcopy(F)` there.
   - No text has the form. Julia's parser finds no line outside the tests that
     writes a field of a factor.
 - **Breaking: a method without `!` that writes a field of a factor is refused,**
@@ -3566,8 +3581,8 @@ caller's factor holds.
   method without `!` returns, as `gives(A) = f(A)` does, has the name `result`.
   The example of the input says nothing of the value, so the build asks Julia for
   the type that `f` returns. A write is built to a field that this type has, for
-  a named tuple directly and for any other value in a copy, `q = copy(r)`, as
-  above. It is refused:
+  a named tuple directly and for any other value in a copy, `q = copy(r)`, or
+  `q = deepcopy(r)` for an SVD, as above. It is refused:
   - to a property that is no field, as `r.U` of a Cholesky factor, `r.V` of an
     SVD or `r.p` of a pivoted Cholesky factor, or into a part of one, as
     `r.U.data`;
@@ -3587,7 +3602,8 @@ caller's factor holds.
     results again.** For a named tuple of separate arrays its result was right, so
     the last of the three refuses texts that worked.
   - What to change: for a factor, take a copy in a line, as in `q = copy(r)`,
-    write the fields of `q` and read them. Call the function by its name, as in
+    or `q = deepcopy(r)` where Julia has no `copy` for it, write the fields of
+    `q` and read them. Call the function by its name, as in
     `r = f(s.A)`. Where Julia infers no type for that, write `f` so that it
     does, as with `const Factor = typeof(svd(zeros(2, 2)))` and
     `f(A) = g(A)::Factor`. For a named tuple an example does as well: give the
@@ -3600,10 +3616,10 @@ caller's factor holds.
     factors of a dense matrix, but no SVD.
   - Not refused: three forms that, by the source, lose a write as in 0.1.96. A
     function can return another type for an input of another type in a later
-    `run!`, since the build asks for the type at the examples. Two fields of a
-    `struct` of your own can be views of one matrix, as an `UpperTriangular` and a
-    `LowerTriangular` of it. And a `getproperty` of your own can compute a name
-    that is a field as well.
+    `run!`, since the build asks for the type at the examples. In a
+    `deepcopy`, two fields of a `struct` of your own can be views of one matrix,
+    as an `UpperTriangular` and a `LowerTriangular` of it. And there a
+    `getproperty` of your own can compute a name that is a field as well.
   - No text has the form. Julia's parser finds one kernel outside the tests that
     writes a field of what a call gave, `y = copy(x)` in `src/metropolis.jl`,
     where `x` is a state.
