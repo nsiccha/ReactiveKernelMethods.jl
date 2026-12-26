@@ -270,8 +270,9 @@ and a method's name says what the method does:
   another name: a field of it that an equation of a state gave keeps its
   value where another field is written. A copy of a state, as in
   `y = copy(x)`, is a state of the update's own: a field of it that has an
-  equation follows a write to the copy's inputs, and `x` stays as it is. An
-  assignment gives a name the whole of the other value, so
+  equation follows a write to the copy's inputs, and `x` stays as it is. A
+  state that stands whole in a named tuple, as in `t = (; part=x)`, is such a
+  copy too. An assignment gives a name the whole of the other value, so
   `to = from` between a state and a value with other fields is refused, in
   words that name the copy. A name that a free update assigns is its own,
   as is one that a method without `!` assigns, and takes another named tuple

@@ -2586,6 +2586,110 @@ end
         inner = rows[1]
     end
 end
+# A name for reading that holds another one, `both`. A copy of it is of values, one for each field, as in Julia. In a copy
+# of the state both names read the copy's own quantities. The same for a state that stands in a named tuple.
+@kernel names_both(low, high) = begin
+    ends = (; low, high)
+    both = (; low, inner=ends)
+    lift!() = begin
+        high = both.inner.high + 1.0
+    end
+end
+@kernel keeps_both(low, high, out) = begin
+    ends = (; low, high)
+    both = (; low, inner=ends)
+    inner = names_both(low, high)
+    outer_field!() = begin
+        mine = both
+        mine.low = 5.0
+        out = mine.low + 10 * mine.inner.low
+    end
+    inner_field!() = begin
+        mine = both
+        mine.inner.low = 5.0
+        out = mine.low + 10 * mine.inner.low
+    end
+    entry_field!() = begin
+        rows = Vector{typeof(both)}(undef, 2)
+        rows[1] = both
+        rows[1].low = 5.0
+        mine = rows[1]
+        out = mine.low + 10 * mine.inner.low
+    end
+    of_a_copy!() = begin
+        saved = inner
+        mine = saved.both
+        mine.low = 5.0
+        out = mine.low + 10 * mine.inner.low
+    end
+    copied_state!() = begin
+        saved = inner
+        saved.low = 5.0
+        out = saved.both.low + 10 * saved.both.inner.low
+    end
+    in_a_tuple!() = begin
+        t = (; inner, low)
+        t.inner.low = 5.0
+        out = t.inner.both.inner.low + 10 * t.low
+    end
+    back_from_a_tuple!() = begin
+        t = (; inner)
+        t.inner.high = 5.0
+        inner = t.inner
+        out = inner.both.inner.high
+    end
+    # This is refused, as it is of the state itself.
+    name_in_a_tuple!() = begin
+        t = (; inner)
+        t.inner.ends.high = 5.0
+        out = t.inner.high
+    end
+end
+# A state can have one quantity in two fields without a name for reading: by an equation that names its input, as two
+# inputs that were given one, and in a state that it holds. It goes into an array and comes back.
+@kernel names_input(r) = begin
+    again = r
+    fill!() = begin
+        r.low = again.high
+    end
+end
+@kernel takes_two(low, high) = begin
+    lift!() = begin
+        high = low + 1.0
+    end
+end
+@kernel holds_taker(low, high) = begin
+    part = takes_two(low, high)
+    lift_both!() = begin
+        high = low + 1.0
+    end
+end
+@kernel keeps_doubled(r, low, high, out) = begin
+    named = names_input(r)
+    given = takes_two(low, low)
+    holder = holds_taker(low, high)
+    named_back!() = begin
+        states = Vector{typeof(named)}(undef, 2)
+        states[1] = named
+        r.low = 9.0
+        named = states[1]
+        out = named.again.low
+    end
+    given_back!() = begin
+        states = Vector{typeof(given)}(undef, 2)
+        states[1] = given
+        low = 9.0
+        given = states[1]
+        out = given.low + 10 * given.high
+    end
+    holder_back!() = begin
+        states = Vector{typeof(holder)}(undef, 2)
+        states[1] = holder
+        low = 9.0
+        holder = states[1]
+        out = holder.low + 10 * holder.part.low
+    end
+end
 # An equation can name every field of an input, in its order. The input takes other values all the same.
 @kernel sees_each_field(r, seen) = begin
     view = (; low=r.low, high=r.high)
@@ -8074,6 +8178,131 @@ end
         y = d
         y.x = 5.0
         out = y.twice
+    end
+end
+# A state that stands whole in a named tuple which an update writes is a copy of that state there: its equation follows a
+# write to the copy's inputs, and the state that was copied stays as it is. What stands around it is of values.
+@kernel moves_low!(t) = begin
+    t.low.x = 5.0
+end
+@kernel puts_scaled(a, k, n, out) = begin
+    d = doubles_scaled(; x=a, scale=k)
+    beside(p) = begin
+        return (; low=p, high=p.twice)
+    end
+    inside!() = begin
+        t = (; low=d, high=d.twice)
+        t.low.x = 5.0
+        out = t.low.twice + 100 * t.high
+    end
+    taken_back!() = begin
+        t = (; low=d)
+        t.low.x = 5.0
+        d = t.low
+        out = d.twice
+    end
+    of_a_copy!() = begin
+        y = copy(d)
+        y.x = 4.0
+        t = (; low=y)
+        t.low.x = 5.0
+        out = t.low.twice + 100 * y.twice
+    end
+    second_name!() = begin
+        t = (; low=d)
+        s = t
+        s.low.x = 5.0
+        out = s.low.twice + 100 * t.low.twice
+    end
+    field_by_name!() = begin
+        t = (; low=d)
+        y = t.low
+        y.x = 5.0
+        out = y.twice + 100 * t.low.twice
+    end
+    deeper!() = begin
+        t = (; part=(; low=d, high=1.0))
+        t.part.low.x = 5.0
+        out = t.part.low.twice + t.part.high
+    end
+    if_many!() = begin
+        t = (; low=d)
+        if n > 1
+            t.low.x = 5.0
+        end
+        out = t.low.twice
+    end
+    in_rounds!() = begin
+        for i in 1:n
+            t = (; low=d)
+            t.low.x = 5.0 * i
+            out = t.low.twice
+        end
+    end
+    side_by_side!() = begin
+        t = (; low=d, high=d)
+        t.low.x = 5.0
+        out = t.low.twice + 100 * t.high.twice
+    end
+    told!() = begin
+        t = (; low=d)
+        moves_low!(t)
+        out = t.low.twice
+    end
+    given_back!() = begin
+        t = beside(d)
+        t.low.x = 5.0
+        out = t.low.twice + 100 * t.high
+    end
+    # A named tuple of values stays one inside another.
+    values_inside!() = begin
+        t = (; low=(; d.x, d.scale, d.twice))
+        t.low.x = 5.0
+        out = t.low.twice
+    end
+    # An entry of an array holds values alone.
+    in_an_array!() = begin
+        t = (; low=d)
+        rows = Vector{typeof(t)}(undef, 2)
+        rows[1] = t
+        s = rows[1]
+        out = s.low.x
+    end
+end
+# The same for a phase point, a kernel without a method. Its inputs are its own, so `a` stays where it is taken back.
+@kernel scaled_point(x, scale) = begin
+    twice = 2 * scale * x
+end
+@kernel puts_point(a, k, n, out) = begin
+    d = scaled_point(a, k)
+    inside!() = begin
+        t = (; low=d, high=d.twice)
+        t.low.x = 5.0
+        out = t.low.twice + 100 * t.high
+    end
+    taken_back!() = begin
+        t = (; low=d)
+        t.low.x = 5.0
+        d = t.low
+        out = d.twice
+    end
+    second_name!() = begin
+        t = (; low=d)
+        s = t
+        s.low.x = 5.0
+        out = s.low.twice + 100 * t.low.twice
+    end
+    in_rounds!() = begin
+        for i in 1:n
+            t = (; low=d)
+            t.low.x = 5.0 * i
+            out = t.low.twice
+        end
+    end
+    told!() = begin
+        t = (; low=d)
+        moves_low!(t)
+        out = t.low.twice
     end
 end
 # Two records, each with a field from a table of `constants`. An entry of a bank has the value of the declaration there.
@@ -16999,6 +17228,26 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         @test values(run!(s)) == expected
         @test values(transition!(prepare_julia(s))) == expected
     end
+    # The same for a state that stands whole in a named tuple: 30.0 after `t.low.x = 5.0`, and 60.0 in the second round
+    # of `in_rounds!`. The fields around it, another name and the state itself keep 6.0, and `y` in `of_a_copy!` 24.0.
+    # Taken back, the state has 5.0, which is `a` for a held state and not for a phase point.
+    put_scaled(state, update) = owned(state, update, (; a=1.0, k=3.0, n=2, out=0.0), (:out, :a))
+    @testset "a state in a named tuple that an update writes: $state, $update" for (state, update, expected) in (
+            (S.puts_scaled, :inside!, (630.0, 1.0)), (S.puts_scaled, :taken_back!, (30.0, 5.0)),
+            (S.puts_scaled, :of_a_copy!, (2430.0, 1.0)), (S.puts_scaled, :second_name!, (630.0, 1.0)),
+            (S.puts_scaled, :field_by_name!, (630.0, 1.0)), (S.puts_scaled, :deeper!, (31.0, 1.0)),
+            (S.puts_scaled, :if_many!, (30.0, 1.0)), (S.puts_scaled, :in_rounds!, (60.0, 1.0)),
+            (S.puts_scaled, :side_by_side!, (630.0, 1.0)), (S.puts_scaled, :told!, (30.0, 1.0)),
+            (S.puts_scaled, :given_back!, (630.0, 1.0)), (S.puts_scaled, :values_inside!, (6.0, 1.0)),
+            (S.puts_point, :inside!, (630.0, 1.0)), (S.puts_point, :taken_back!, (30.0, 1.0)),
+            (S.puts_point, :second_name!, (630.0, 1.0)), (S.puts_point, :in_rounds!, (60.0, 1.0)),
+            (S.puts_point, :told!, (30.0, 1.0)))
+        s = put_scaled(state, update)
+        @test values(run!(s)) == expected
+        @test values(transition!(prepare_julia(s))) == expected
+    end
+    @test_throws "an entry of the bank rows must hold values; t_low_twice is computed from other fields" put_scaled(
+        S.puts_scaled, :in_an_array!)
     # `out`, `size_of` or `F` would be that of the factor before the write. The same for `by_property!`: `L` is no field,
     # and it is computed from the whole. `copied!` reads nothing from its copy of the whole state: the copy is another name
     # for the factor.
@@ -22218,6 +22467,28 @@ end
     for (update, written) in ((:values_stored!, "states_low"), (:values_read!, "low"))
         @test_throws "a record copy writes $written twice: the record that takes the copy has it under two names, and the " *
             "other one has a value for each. Assign the fields that are meant one by one" kept(update)
+    end
+    # A name for reading inside another one (`keeps_both`). A copy of the outer name has two values for `low`, and a copy
+    # of the state has one, also where the state stands in a named tuple. `(; low, high, out)`:
+    by_both(update) = compile_state_transition(UpdateSyntax.keeps_both, update, (; low=1.0, high=3.0, out=0.0);
+        outputs=(:low, :high, :out))
+    @testset "a name for reading inside another one: $update" for (update, expected) in (
+            (:outer_field!, (1.0, 3.0, 15.0)), (:inner_field!, (1.0, 3.0, 51.0)), (:entry_field!, (1.0, 3.0, 15.0)),
+            (:of_a_copy!, (1.0, 3.0, 15.0)), (:copied_state!, (1.0, 3.0, 55.0)), (:in_a_tuple!, (1.0, 3.0, 15.0)),
+            (:back_from_a_tuple!, (1.0, 5.0, 5.0)))
+        s = by_both(update)
+        @test values(run!(s)) == values(transition!(prepare_julia(s))) == expected
+    end
+    @test_throws ends_said(:name_in_a_tuple!, "the field `high` of `ends`", :ends, "`low` and `high`", "`high`",
+        "ends..., high=...") by_both(:name_in_a_tuple!)
+    # One quantity in two fields without such a name (`keeps_doubled`): the array gives the state back. `(; r, low, out)`:
+    kept_doubled(update) = compile_state_transition(UpdateSyntax.keeps_doubled, update,
+        (; r=(; low=1.0, high=3.0), low=1.0, high=3.0, out=0.0); outputs=(:r, :low, :out))
+    @testset "a state with one quantity in two fields, taken back: $update" for (update, expected) in (
+            (:named_back!, ((; low=1.0, high=3.0), 1.0, 1.0)), (:given_back!, ((; low=1.0, high=3.0), 1.0, 11.0)),
+            (:holder_back!, ((; low=1.0, high=3.0), 1.0, 11.0)))
+        s = kept_doubled(update)
+        @test values(run!(s)) == values(transition!(prepare_julia(s))) == expected
     end
     # The name is told from an input whose fields it has: `r` is written, and the name is not. `(; r, out)`:
     of_input(update) = compile_state_transition(UpdateSyntax.names_each_field, update,

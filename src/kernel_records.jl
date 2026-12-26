@@ -170,14 +170,16 @@ the number, and for a `Symbol` or `nothing` a name without one, until a text giv
 
 With `values`, no equation goes with the copy: every field is a source that takes the value of the field it was made
 of. That is a named tuple which an update writes with `(; ...)`. A copy of a state, as `y = copy(x)` or `y = x` in an
-update, keeps every equation.
+update, keeps every equation, and so does a state that stands in such a named tuple, as `x` in `(; a=x, b=2.0)`: it is
+copied as a state (`_is_state_record`), over sources of its own, and the fields around it are values.
 """
 Base.@nospecializeinfer function _clone_record!(s, stem::Symbol, @nospecialize(record), values::Bool=false)
     ctx = s.source
     # A name of `constants` that a text reads as a value has a quantity (`_read_quantity`). Where the name gives a
     # `Symbol` or `nothing`, nothing sets it, and no copy takes it from there.
     number(n) = (known = _known_name(ctx, n); isnothing(known) || _known_value(ctx, known) isa Union{Bool,Integer})
-    fields = filter(n -> _declared(ctx, n) && number(n), _record_slots(record))
+    around = values ? _without_states(s, record) : record
+    fields = filter(n -> _declared(ctx, n) && number(n), _record_slots(around))
     within = Set{Symbol}(fields)
     # An equation moves to the copy if the copy holds everything it depends on, and none where the copy is of values.
     grounded = Dict{Symbol,Bool}()
@@ -199,7 +201,7 @@ Base.@nospecializeinfer function _clone_record!(s, stem::Symbol, @nospecialize(r
             label!(getfield(x, i), Symbol(path, :_, x isa NamedTuple ? fieldname(typeof(x), i) : i))
         end
     end
-    label!(record, stem)
+    label!(around, stem)
     added = Pair{Symbol,Quantity}[]
     function copy!(n)
         haskey(copies, n) && return copies[n]
@@ -221,12 +223,12 @@ Base.@nospecializeinfer function _clone_record!(s, stem::Symbol, @nospecialize(r
     # A value that the record holds in several fields is one value in each: the
     # first field takes the copy with its equation, a later one a slot of its own.
     # `unset` are the fields without a quantity of which nothing is known: no text has given them a value so far.
-    # A name for reading that an equation of a state gives (`_kernel_names!`) is one in the copy too: it names the
-    # quantities of the copy (`reads`), so the two cannot differ, and the copy can be taken back.
+    # In the copy of a state (`state`), a name for reading (`_kernel_names!`) is one too: it names the quantities of the
+    # copy, so the two cannot differ, and the copy can be taken back. A copy of such a name alone is of values.
     placed, unset = Set{Symbol}(), Dict{Symbol,Symbol}()
-    function place(x, path, reads=false)
+    function place(x, path, state=false)
         if x isa Symbol
-            reads && haskey(copies, x) && return copies[x]
+            state && haskey(copies, x) && _is_read(ctx, x) && return copies[x]
             known = _known_origin(ctx, x)
             to = if haskey(copies, x) && x ∉ placed
                 push!(placed, x)
@@ -244,15 +246,38 @@ Base.@nospecializeinfer function _clone_record!(s, stem::Symbol, @nospecialize(r
             return to
         end
         x isa Union{_Built,_KernelWhole} && return x
-        named = values || x === record ? nothing : _only_read(ctx, x)
-        fields = Tuple(Any[place(getfield(x, i), Symbol(path, :_, x isa NamedTuple ? fieldname(typeof(x), i) : i),
-            reads || !isnothing(named)) for i in 1:nfields(x)])
+        values && x !== record && _is_state_record(s, x) && return _clone_record!(s, path, x)
+        named = state ? _only_read(ctx, x) : nothing
+        state = !isnothing(named) || !values && _names_inside(ctx, x)
+        fields = Tuple(Any[place(getfield(x, i), Symbol(path, :_, x isa NamedTuple ? fieldname(typeof(x), i) : i), state)
+            for i in 1:nfields(x)])
         isnothing(named) || return _note_only_read!(ctx, named[1], NamedTuple{fieldnames(typeof(x))}(fields), named[3])
         x isa NamedTuple ? NamedTuple{fieldnames(typeof(x))}(fields) : fields
     end
     copied = _copied_holders(s, record, place(record, stem), Any[])
     _say_fields!(ctx, copied, _field_words(ctx, stem))
     copied
+end
+
+# Whether the record `x` is a state itself: one that the text holds, a phase point, or a copy of one. A copy is known by
+# a field that an equation gives, or by a name for reading (`_only_read`). The build makes the named tuples that a line
+# writes one by one, from the innermost, so one that stands in another is marked by then (`_kernel_store!`).
+Base.@nospecializeinfer function _is_state_record(s, @nospecialize(x))
+    ctx = s.source
+    x isa NamedTuple && _names_inside(ctx, x) || return false
+    isnothing(_kernel_held(s, x)) || return true
+    for i in 1:nfields(x)
+        field = getfield(x, i)
+        (field isa Symbol ? _declared(ctx, field) && !_is_root(ctx, field) : !isnothing(_only_read(ctx, field))) &&
+            return true
+    end
+    false
+end
+# `x` with nothing in the place of each state that stands in it.
+Base.@nospecializeinfer function _without_states(s, @nospecialize(x))
+    x isa Union{Tuple,NamedTuple} || return x
+    parts = Tuple(Any[_is_state_record(s, getfield(x, i)) ? () : _without_states(s, getfield(x, i)) for i in 1:nfields(x)])
+    x isa NamedTuple ? NamedTuple{fieldnames(typeof(x))}(parts) : parts
 end
 
 # A state that gave itself whole to a state it holds, `inner = part(__self__)` in the text of the state held as `m`, is
@@ -303,10 +328,13 @@ Base.@nospecializeinfer function _holds_whole(@nospecialize(x))
 end
 
 # Whether `d` takes `n` for the first time in one copy, whose pairs `given` has. Two fields of a record can name one
-# quantity, and then the copy gives it one value.
-function _first_pair!(ctx, given::Dict{Symbol,Symbol}, d::Symbol, n::Symbol)
+# quantity, and then the copy gives it one value. An array has an entry for each of two inputs that were given one
+# quantity, and for each input of a held state that is one of its holder: there the later value stands (`entry`), but
+# for a quantity that has a name for reading, whose entries are one.
+function _first_pair!(ctx, given::Dict{Symbol,Symbol}, d::Symbol, n::Symbol, entry::Bool=false)
     again = haskey(given, d)
-    get!(given, d, n) === n || throw(ArgumentError("a record copy writes $(_said_bare(ctx, d)) twice: the record that " *
+    get!(given, d, n) === n || entry && !_is_read(ctx, d) && return true
+    given[d] === n || throw(ArgumentError("a record copy writes $(_said_bare(ctx, d)) twice: the record that " *
         "takes the copy has it under two names, and the other one has a value for each. Assign the fields that are " *
         "meant one by one"))
     !again
@@ -385,8 +413,9 @@ end
 # of values, and so is a copy of one: it takes no equation of the fields it was made of (`_clone_record!`). The store
 # marks the record that it makes for such a line (`_kernel_store!`), since the named tuple of the line has the names
 # of the values it was made of. Where the mark is lost, as in an entry of a bank, the record is asked by its
-# equations alone, and has none.
-# One value that holds a named tuple is a record of values. A record with a state in a field is asked as the state is.
+# equations alone, and has none. A state that stands in a marked record is asked by itself, as in `t.a = spare`.
+# One value that holds a named tuple is a record of values. A record with a state in a field is asked as the state is,
+# where no line of an update wrote it.
 Base.@nospecializeinfer function _holds_state(s, @nospecialize(x))
     x isa _KernelWhole && return true
     x isa Union{Tuple,NamedTuple} || return false
@@ -1834,6 +1863,11 @@ Base.@nospecializeinfer function _only_read(ctx, @nospecialize(x))
     end
     nothing
 end
+# Whether one of these names is for reading the quantity `n`.
+_is_read(ctx, n::Symbol) = any(noted -> n in _record_slots(noted[2]), ctx.build.only_read)
+# Whether such a name among the fields of the record `x` names the quantities of a copy of `x` too, as in a state. A copy
+# of a name for reading, or of a named tuple that an update wrote, has a value of its own in every field.
+Base.@nospecializeinfer _names_inside(ctx, @nospecialize(x)) = x ∉ ctx.build.tuples && isnothing(_only_read(ctx, x))
 # Such a name is for reading. An update that gives it another value, or one of its fields (`field`), would write the
 # quantities. In Julia they stay as they are, and the name has a new named tuple from there on. So the line is refused, by
 # whatever name the update has the record `x`. A write into an array that it names is one into the quantity's in Julia too.

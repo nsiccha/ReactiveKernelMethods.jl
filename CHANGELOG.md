@@ -78,7 +78,8 @@ In the text of a kernel or of a state:
   them has made,** and a method that reads the field after it is refused. So
   is one that reads a field which a second copy took on from there.
 - **A named tuple that an update writes with `(; ...)` takes no equation
-  with it.**
+  with it.** A state that stands whole in it is a copy of that state, as in
+  0.1.96.
 - **A name that holds a named tuple takes one with other fields only where
   the update owns the name,** and a name that holds one value takes no named
   tuple under a condition or in a loop that the run decides.
@@ -1746,7 +1747,11 @@ each with what to write. No default of a keyword changes.
     2.0 after that. The copy's name is for reading too, and
     `saved.ends.high = 2.0` is refused as above. A plain named tuple that has
     a value for `high` and another for `ends.high` is no such state, and an
-    array of these states does not take it.
+    array of these states does not take it. A named tuple does take the state,
+    as `t = (; part=inner)`, and it is a copy with one `high` there too.
+  - A copy of such a name is of values, one for each field, also where the name
+    holds another one: with `both = (; low, inner=ends)`, `mine = both` and
+    `mine.low = 5.0`, `mine.inner.low` stays as it was, as in Julia.
   - No text that 0.1.96 built is lost: it refuses the equation. The package's
     own source has no such equation.
   - **Tested,** and not run yet: each refused form with its words, at three
@@ -3878,7 +3883,17 @@ owns the name, and the line is refused where it does not.
     and `y.x = 5.0`, `y.twice` is what the equation gives for the inputs of
     `y`, and `d` stays as it is. `metropolis!` reads the log density at its
     proposal so. A test holds it in a small text, which no test did.
-  - No text has the form beside two tests of this version. Julia's parser
+  - A state that stands whole in such a named tuple is a copy of that state,
+    as in 0.1.96 by its source. After `t = (; part=d, was=d.twice)` and
+    `t.part.x = 5.0`, `t.part.twice` is what the equation gives for
+    `t.part.x`, `t.was` is what `d.twice` was, and `d` stays as it is until
+    `d = t.part` takes the copy back. So it is for a phase point, for a copy
+    of a state, in a named tuple inside another one, and under a second name
+    `s = t`. An array takes no such named tuple, as it takes no state with a
+    computed field: an entry holds values alone.
+  - **Tested,** and not run yet: each of these forms, on the interpreter and as
+    compiled Julia.
+  - No text has the form beside tests of this version. Julia's parser
     finds 78 named tuples that are written in a method of a state or in a
     free update outside the tests. 25 of them take a field of another value,
     with a dot or with `...`. By reading, seven of the 25 take fields of a
@@ -3886,8 +3901,8 @@ owns the name, and the line is refused where it does not.
     which the equations of those fields read. The other 18 take fields of an
     argument or of what a call returned. In the tests of 0.1.96 it finds 75,
     and 38 of them take such a field. By reading, none of these holds every
-    input of an equation. The two tests of this version that do are the one
-    of this point, and the one whose copy the point above refuses.
+    input of an equation. The tests of this version that do are those of this
+    point, and the one whose copy the point above refuses.
 - **Breaking: an assignment between a state and a value with other fields
   is refused.** In Julia `to = from` makes the name stand for the other
   value, whole. By reading its source, 0.1.96 built the line as the copy of

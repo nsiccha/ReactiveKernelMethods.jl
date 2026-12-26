@@ -440,15 +440,11 @@ Base.@nospecializeinfer function _kernel_bank!(s, name::Symbol, @nospecialize(li
         isnothing(known) || (ctx.build.kept[slot] = known)
         slot
     end
-    # Each field has an array of its own, but for a name for reading that an equation of a state gives: it names the
-    # entry's own quantities, as in a copy of the state (`_clone_record!`).
-    arrays, placed = Dict{Symbol,Symbol}(), Set{Symbol}()
-    function slots(@nospecialize(x), path::Symbol, reads::Bool=false)
-        if x isa Symbol
-            reads || x ∉ placed || return declare(x, path)
-            reads || push!(placed, x)
-            return get!(() -> declare(x, path), arrays, x)
-        end
+    # Each field has an array of its own, but for a quantity of a state (`state`) that has a name for reading: that name
+    # names the entry's own quantities, as in a copy of the state (`_clone_record!`).
+    arrays = Dict{Symbol,Symbol}()
+    function slots(@nospecialize(x), path::Symbol, state::Bool=false)
+        x isa Symbol && return state && _is_read(ctx, x) ? get!(() -> declare(x, path), arrays, x) : declare(x, path)
         # A value fixed when the method is built is the same in every entry (`_kernel_bank_transfers!`).
         x isa _Built && return x
         for i in 1:nfields(x)
@@ -457,8 +453,8 @@ Base.@nospecializeinfer function _kernel_bank!(s, name::Symbol, @nospecialize(li
                 "and an entry of a bank holds numbers and arrays; declare it like a named tuple of the values to keep, such " *
                 "as `(; z.position, z.momentum)`"))
         end
-        reads |= x !== like && !isnothing(_only_read(ctx, x))
-        values = Tuple(Any[slots(getfield(x, i), Symbol(path, :_, x isa NamedTuple ? fieldname(typeof(x), i) : i), reads)
+        state = _names_inside(ctx, x) || state && !isnothing(_only_read(ctx, x))
+        values = Tuple(Any[slots(getfield(x, i), Symbol(path, :_, x isa NamedTuple ? fieldname(typeof(x), i) : i), state)
             for i in 1:nfields(x)])
         x isa NamedTuple ? NamedTuple{fieldnames(typeof(x))}(values) : values
     end
@@ -551,7 +547,7 @@ Base.@nospecializeinfer function _kernel_bank_read(s, target::Symbol, name::Symb
     _kernel_copy_asked(s, dest, bank.slots)
     steps = _kernel_bank_transfers!(MethodInstruction[], name, bank.slots, dest) do from, to
         isnothing(_kernel_copied(s, to, from)) && return nothing
-        _first_pair!(ctx, given, to, from) || return nothing
+        _first_pair!(ctx, given, to, from, true) || return nothing
         _declared(ctx, to) && !_is_root(ctx, to) && throw(ArgumentError(
             "cannot assign an entry of $name to $target: its field $(_said_bare(ctx, to)) is computed from other fields"))
         _source_recipe(ctx, false, _source_slot(ctx, to), _ReadSlice{1}(origin), (from, level))
