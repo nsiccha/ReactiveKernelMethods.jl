@@ -48,8 +48,9 @@ const HOST_JAX = (
 # and every JAX name outside `HOST_JAX` it uses.
 const PYTHON_NUMERICS = Dict(
     "rkm_bundle.py" => (computes="differentiates an exported model's log density to give a method its " *
-            "value-and-gradient target",
-        names=["jax.value_and_grad"]),
+            "value-and-gradient target, and fills the position of a Pathfinder start whose paths draw their " *
+            "own points with zeros",
+        names=["jax.value_and_grad", "jnp.zeros"]),
     "rkm_checks.py" => (computes="reduces the runtime checks an emitted program returns to one flag, failed in " *
             "any lane or not, for the host to raise on; it computes nothing of a method",
         names=["jnp.any", "jnp.logical_or"]),
@@ -100,16 +101,20 @@ const PYTHON_NUMERICS = Dict(
             "jax.linearize", "jax.value_and_grad", "jnp.all", "jnp.append", "jnp.arange", "jnp.array",
             "jnp.concatenate", "jnp.empty", "jnp.eye", "jnp.isfinite", "jnp.sum", "jnp.where", "jnp.zeros",
             "jnp.zeros_like"]),
-    "rkm_warmuphmc.py" => (computes="the warm-up's keys, halo uniforms and start: per-transition key folds, " *
-            "the kind of a given key, " *
-            "the Pathfinder start with its redraw loop and covariance diagonal, and the momentum of a replayed tape",
-        names=["jax.lax.cond", "jax.lax.while_loop", "jax.random.fold_in", "jax.random.normal",
-            "jax.random.split", "jax.random.uniform", "jax.value_and_grad", "jnp.all", "jnp.any", "jnp.full",
-            "jnp.isfinite", "jnp.logical_and", "jnp.ones", "jnp.sqrt", "jnp.sum", "jnp.where", "jnp.zeros",
+    "rkm_warmuphmc.py" => (computes="the warm-up's keys and halo uniforms: per-transition key folds, " *
+            "the kind of a given key, the stream of a typed key as a module of either " *
+            "precision reads it, an input filled with one value, and the momentum of a replayed tape",
+        names=["jax.random.fold_in", "jax.random.uniform", "jnp.full", "jnp.sqrt",
             # `_key_kind` and `_check_key` refuse a key of the other kind by name. They read types, not numbers.
             "jnp.issubdtype",                  # whether a key's type is JAX's key type or an integer type
             "jnp.integer",                     # the integer types it is compared with
-            "jnp.ndim"]),                      # one integer is a stream's key, two are a JAX key's raw words
+            "jnp.ndim",                        # one integer is a stream's key, two are a JAX key's raw words
+            # `key_stream` asks which precision the module has that reads the stream. It reads a type.
+            "jnp.dtype",                       # the precision as a type, whatever form it was given in
+            "jnp.float32",                     # the precision whose module holds the typed key itself
+            # For the other precision it joins the typed key's two words to the one integer that a stream's key is.
+            "jnp.uint64",                      # the words, which are shifted and joined without a sign
+            "jax.lax.bitcast_convert_type"]),  # the joined bits as a signed key
 )
 
 @testset "python/ computes with JAX only in the recorded modules" begin
@@ -153,7 +158,9 @@ const RK_PRIVATE = Dict(
     :_kernel_bind_call => 2, :_kernel_call_formals => 1, :_kernel_eval_construction => 1, :_kernel_eval_definition => 1,
     :_native_mul => 1,
     :_recipe_source_names => 4, :_record_struct => 3, :_source_captures => 1, :_source_record => 1,
-    :_stable_generated_name => 1, :kernel_sourceop_form => 4,
+    # `_written_names`, which asks the check of writes about a text in the author's words.
+    :_written_values => 1,
+    :_stable_generated_name => 1, :kernel_sourceop_form => 2,
     # src/nuts_random.jl: the rule by which JAX gets no `Float32` module of a NUTS method with a stream.
     # The first three are the form in which ReactiveKernels documents such a rule. All four go with the refusal.
     :_jax_function_call => 1, :_JaxContext => 1, :_PyVal => 1, :_jax_float_type => 1,
@@ -190,6 +197,8 @@ const RK_FIELD_READS = Dict(
     # `_equation_end` and `_value_end`, which follow a length to its end
     # through a kernel that the text calls.
     "src/kernel_bank.jl" => [:graph => 1, :ports => 1],
+    # `_followed_kernel`, which follows the results of a kernel through its equations.
+    "src/kernel_given.jl" => [:ports => 1],
     # `_kr_several`, which asks for the names of a kernel's results, and `_kr_results_call`, which asks how many inputs it
     # has; and the reads of a kernel that a text calls: in a phase point (`_renamed_ports`), in the cell of a comprehension
     # (`_kernel_map`), by name (`_kernel_calls_named`, `_kernel_named_call`) and with a function of `bindings` among its

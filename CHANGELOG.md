@@ -158,6 +158,12 @@ In fits from Python:
 - **A fit that an earlier version began is not resumed,** as in 0.1.96: four
   of the files whose digests a fit's restart identity holds change, and one is
   new; for a fit by replica exchange `python/rkm_replica.py` changes too.
+- **`WarmupHMCBundle(directory)` refuses a `kind=:warmuphmc` export of an
+  earlier version,** which has no start from Pathfinder. Export the model
+  again, or choose `init="start"`. A chain that starts from Pathfinder starts
+  elsewhere for the same seed.
+- **`pathfinder_start` of `python/rkm_warmuphmc.py` is removed.** The method
+  `pathfinder_start_method`, emitted to JAX, is what takes its place.
 
 In the environment:
 
@@ -2391,11 +2397,13 @@ The points, each with the point of 0.1.96 that it answers:
     can be widened to that without breaking a text.
 - What stays as it was. A named tuple that a function returned in the call
   itself, as in `widen!(moments(x))`, is held by nobody else, and an update
-  of a state may give its name other fields. The section on the name of an
-  argument below says the same of every named tuple that the call itself
-  made, for both kinds of update. An argument of such an update
-  that the call leaves out is the update's own, unless its default names a
-  named tuple. The copy `t = (; t..., r=spare)` after which a result of a
+  of a state may give its name other fields. If the value can be a named
+  tuple that the function was given, the call is refused now; the section "A
+  function `f!` can be given what its own line makes" has the rule. The
+  section on the name of an argument below says the same of every named
+  tuple that the call itself made, for both kinds of update. An argument of
+  such an update that the call leaves out is the update's own, unless its
+  default names a named tuple. The copy `t = (; t..., r=spare)` after which a result of a
   kernel is still the old one is built as in 0.1.96.
 
 ### A field of a held state that is read above the line which makes the state is refused
@@ -3118,8 +3126,12 @@ text had two results, by whether `hints` named the caller's quantity.
   of an argument that was told a named tuple. For a record, as the literal,
   it stopped where the text read the new field ("no reactive field extra
   declared by the state kernel"). The section on someone else's named tuple
-  asks the same of a record as of one value, and would refuse both. Now all
-  three calls are built. The name of the argument stands for a named tuple
+  asks the same of a record as of one value, and would refuse both. Now the
+  first two calls are built, and the third in a free update. In an update of
+  a state the third is refused: what `moved_mean` returns has the type of
+  `stats`, so it can be `stats` itself. The section "A function `f!` can be
+  given what its own line makes" has the rule, and `widen!(moments(x))` for a
+  number `x` is built. The name of the argument stands for a named tuple
   of the update's own from the assignment on, as in plain Julia: with
   `r = (; mu=r.mu + 1.0, n=r.n, extra=1.0)` and `out = r.mu + r.extra` in
   `widen!(r)`, the first call above gives 7.0.
@@ -4683,6 +4695,188 @@ tests, its examples and its pages had before it.
   - Where Julia found no such directory, the refusal says so and advises to
     put it on PYTHONPATH.
 
+### A function `f!` can be given what its own line makes
+
+- **A function whose name ends in `!` can write into an array that the same
+  line makes, in an update and in an equation of a state:**
+  `x = sort!(copy(x))`, `t = sum(sort!(copy(x)))` and
+  `x = mul!(similar(x), A, x)`. So can it where the array is a draw, as in
+  `p = mul!(similar(p), L, randn(rng, length(p)))`, the value of a method, or
+  a choice that the build decides. The package gives the parts of such a line
+  names of their own, and ReactiveKernels refuses a write into a name since
+  0.2.305. The function now gets a copy there. 0.1.96 is pinned to
+  ReactiveKernels 0.2.267, which has no such check.
+- **The same holds**
+  - for a view of such an array, as in
+    `Y = lmul!(2.0, reshape(randn(rng, length(Y)), 2, 3))` and
+    `sort!(vec(copy(x)))`;
+  - for `x[order]` with a vector of indices, which Julia makes anew, also
+    where the index is a field, as in `sort!(x[place.order])`;
+  - for a function that writes and is handed to another one, as in
+    `sum(c -> maximum(sort!(c)), eachcol(copy(A)))`, in the `do` block of
+    such a call and in `foldl((u, v) -> (u .+= v; u), (x, w); init=zero(x))`;
+    and
+  - for one that is called where it is written, as in
+    `(v -> sum(sort!(v)))(copy(x))`.
+- **What it costs: one copy of each array that such a call is given under such
+  a name,** also of one that it only reads. A line with a draw, a call of a
+  method or a choice of the build has such names always. Another line has
+  them only where it also calls a function given in `bindings`, or gives one
+  to a call. A call that writes nothing gets no copy, as in
+  `p = L * randn(rng, length(p))`.
+- **A tuple, a named tuple or an array of arrays is given with a copy of each
+  array in it.** In an equation of a state, so is any other value that can
+  hold an array, as the factor in
+  `F = lowrankupdate!(cholesky(A), total_of(w) .* v)`. By its source,
+  ReactiveKernels translates no copy of such a value to JAX, and stops with an
+  error. In an update the value is given as it is, since the line computes it
+  anew each time.
+- **An equation of a state has the right value each time.** With `total_of`
+  given in `bindings`, `scaled = lmul!(total_of(w), copy(x))` keeps `copy(x)`
+  for the next value of `scaled`. By its source, 0.1.96 lets `lmul!` write
+  into the kept array, so that the second value starts from the first.
+- **What the text names is not written.** `sort!(x)`, `sort!(vec(x))`,
+  `sort!(identity(x))`, `sort!(flag ? x : w)` and
+  `append!(x, randn(rng, length(x)))` would write into the quantity `x`, and
+  ReactiveKernels refuses them where the text is defined. Give the function a
+  copy, as in `sort!(vec(copy(x)))`.
+- **Breaking: a call of Julia's own that can hand on what the text names is
+  refused there too,** as in `sort!(ifelse(flag, x, w))`. In Julia the line
+  sorts `x` or `w` itself. The other calls are
+  - `oftype(w, x)`, `convert(T, x)`, `float(x)`, `real(x)`, `conj(x)`,
+    `values(x)`, `something(w, x)`, `coalesce(w, x)` and `x |> identity`;
+  - an entry of what the line writes out, as `(x, w)[1]`, `(x, w)[1:2][1]` or
+    `first((x, w))`, and one of `promote(w, x)`, `minmax(x, w)` or `reim(x)`;
+  - `permutedims(x)`, `dropdims(A; dims=1)`, and `Bidiagonal`,
+    `Tridiagonal`, `SymTridiagonal` and `UpperHessenberg` of the text's
+    arrays; and
+  - where the function that writes is Julia's own, `first(x)`, `last(x)`,
+    `only(x)`, `maximum(x)`, `minimum(x)`, `max(x, w)`, `min(x, w)` and
+    `clamp(x, w, v)`.
+
+  Write into a copy, as in `sort!(copy(float(x)))`. The package sees the call
+  in the text, and not the type of `x`. For an `x` of floating-point numbers,
+  `float(x)` is `x` itself, and the line would sort your array. That is the
+  case the refusal is for. For whole numbers `float` makes a new array, and
+  the line is refused all the same. So it is with `convert` and `oftype` to
+  another type, and with `permutedims` of a matrix. 0.1.96 has no such
+  refusal. A `@kernel` without a state is checked by ReactiveKernels alone.
+- **Breaking: a call of a function of your own is refused there if its value
+  can hold an array that it was given,** as in `y = sort!(mine(x))`. Write
+  into a copy, `y = sort!(copy(mine(x)))`. The build answers this when it
+  knows the types:
+  - A method of a state, an update and a kernel are read by their text. The
+    line is built where the text returns a new array, as `2 .* v`.
+  - Any other function, of the module or of `bindings`, is asked for the type
+    of its value alone. The line is built where that holds no array: a number
+    or a tuple of numbers, as in `scale!(total(x), copy(y))`. **So a line is
+    refused that is right in Julia, where the function returns a new array.**
+  - A line in which the function is given no array of the text is built, as
+    `y = sort!(mine(copy(x)))`.
+  - A line that writes into the call itself is asked the same, as
+    `y = begin mine(x)[1] = 0.0; sum(x) end`.
+  - A function of Julia's own is asked the same where it can hand on an entry
+    of a tuple, of a named tuple or of an array of arrays, or the value of a
+    function that it calls: `y = sort!(sum((x,)))`,
+    `y = sort!(collect((x, w))[1])`, `y = sort!(map(v -> v, (x, w))[1])`. By
+    its source, 0.1.96 builds the lines and hands them to the run. The sum of
+    two arrays is new, and `sort!(sum((x, w)))` is built. Where the build does
+    not know a type, as after a loop, it builds the line if the function makes
+    a new value of whatever it is given, as in `sort!(s .+ 1)`. A range is no
+    such value, since `s` could be a tuple of arrays: `sort!(vec(s)[1:2])` is
+    refused there, and `sort!(copy(vec(s)[1:2]))` is built.
+  - A function that the line writes out is refused where it writes into its own
+    argument and a function of Julia's own gives it one of your arrays, as in
+    `t = sum(v -> sum(sort!(v)), (x, w))`. By its source, 0.1.96 builds this
+    line, which writes into `x` and `w`. Refused in the same way are
+    `y = sum(sort!, (x, w))`, `y = (sort! ∘ vec)(x)`,
+    `y = sort!.((x, w))[1]` and
+    `y = foldl((u, v) -> (u .+= v; u), (x, w)[1:2])`. Write into a copy, as in
+    `sort!(copy(v))`. A function that you hand to one of your own, as in
+    `solve(v -> sort!(v), x)`, is not asked: `solve` can call it with an array
+    that it made.
+  - A condition says that the value is new only where the build decides it:
+    that of a statement, and that of `c ? a : b`. An `if` without `else`, `&&`
+    and `||` inside a right side are decided by the run, and so is a condition
+    on a name, as on `n` after `n = length(x)`. There the line is refused if
+    any case hands on such an array.
+
+  An assignment is no such line: `y = mine(x)` gives `y` a value of its own.
+- **Repaired: a function of the module let `sort!` write into `x` itself.** By
+  its source, 0.1.96 hands `y = sort!(mine(x))` to the run as one equation.
+  Where `mine` returns its argument, the quantity `x` is sorted without a
+  word, and in the prepared Julia run the caller's own array, if no write has
+  reached the input `x` before. With `mine` in `bindings` the value was
+  copied, and `x` stayed as it was where Julia sorts it.
+- **Breaking: an update that writes a field of a named tuple, or draws from a
+  stream, has to be told it by its name.** Where `put_field!` writes a field
+  of its argument, `put_field!(isnothing(part) ? m : q, 2.0)`,
+  `put_field!(ifelse(flag, m, q), 2.0)` and `put_field!(identity(m), 2.0)`
+  are refused when the method is built. The update gets a named tuple of its
+  own there. By its source, 0.1.96 builds the first, the second for two named
+  tuples of one shape and the third for one of numbers, writes into that
+  named tuple, and leaves `m` as it was, without a word. Call the update with
+  `m`, or in an `if` with a call for each; or with `copy(m)`, if `m` is to
+  stay as it is. Refused in the same way are
+  - an entry, as in `put_field!(rows[i], 2.0)`. Write `row = rows[i]`,
+    `put_field!(row, 2.0)` and `rows[i] = row`; and
+  - what a function of your own returns, as in `put_field!(mine(m), 2.0)`, or
+    what one of Julia's own makes of it, as in
+    `put_field!(ntuple(i -> m, 2)[1], 2.0)`, if it can be `m` or a named tuple
+    inside of `m`. The value has no name, so nothing reads the write after the
+    call. By its source, 0.1.96 builds the first line, and where `mine`
+    returns its argument, `m` stays as it was. Call the update with `m`, or
+    give the value a name first, `r = mine(m)`, and call it with `r`.
+
+  A method of a state writes its argument also where it assigns the name:
+
+  ```julia
+  widen!(r) = begin
+      r = (; mu=r.mu, extra=1.0)
+      out = r.mu + r.extra
+  end
+  go!() = begin
+      widen!(mine(m))
+  end
+  ```
+
+  0.1.96 builds `go!`. It is refused now if `mine(m)` can be `m`. Here `widen!`
+  alone needs the new value, so give that a name of its own there, as in
+  `wider = (; mu=r.mu, extra=1.0)`.
+
+  A method and a kernel are read by their text, and the line is built where
+  that writes out a new named tuple. Any other function is asked for the type
+  of its value alone. **So a line is refused also where the function returns a
+  new named tuple, if that has the fields and types of the one it was given,**
+  and where the build does not know the type.
+
+  Built as before are an update that only reads its argument, one that is told
+  a number or an array, as in `move!(ifelse(forward, h, -h))`, and one that is
+  told what a function makes of other things: `draw!(random_stream(seed, t, 0))`,
+  or a named tuple with other fields.
+- **Repaired: a named tuple that is a part of a larger value,** as in
+  `(flag ? p : q).shift`, `f((p, q))`, `f(p...)` and `r = flag ? p : q`. By
+  its source, 0.1.96 stops there with a `TypeError` if a method of the state
+  writes a field of `p`. The last form needs an example of `r` in `hints`,
+  like every choice that the run makes.
+- **Breaking: a field of a name that the same right side gives a value is
+  refused** where the method is built, as `r.b` in
+  `t = let r = (; b=y); sum(r.b) end`. The build knows the fields of the
+  state's quantities alone, and would read the field of a state's `r`.
+  - By its source, 0.1.96 stops there too, with a `TypeError` or with a shape
+    that it does not know. One form it builds, if the state has an `r` with a
+    field `b`: `map(function (r) sum(r.b) end, records)` reads the state's.
+  - **What to change:** in an update, give the value a name that the state
+    does not have, in a line of its own before: `s = (; b=y)`, then
+    `t = sum(s.b)`. A line `r = (; b=y)` writes into the state's `r`. Or write
+    the work as a function of the module. The argument of `r -> sum(r.b)` and
+    the variable of a generator are read as in Julia, as before.
+- **Repaired: a write into `values[family.scale]`, if `constants` fixes
+  `family.scale` as the name of a field.** The entry is then the field of
+  `values` itself, and the line is refused where the method is built. By its
+  source, 0.1.96 takes it: `y = sort!(values[family.scale])` sorts the field
+  too, and with a draw in the line the write goes into a copy.
+
 ### The scale of an HSGP cell is BayesianRegressionModels' function
 
 - **Fixed: `brm_centering_kernels` centred two kinds of HSGP term on a scale
@@ -4750,6 +4944,83 @@ tests, its examples and its pages had before it.
   `test/centering_floor.jl` loads BayesianRegressionModels for its frames and
   runs in the group `brm`; `test/centering.jl` holds the refusal without the
   package; `test/logexp/runtests.jl` has no HSGP cell any more.
+
+### A chain's start from Pathfinder is a method of this package
+
+- **Added: `pathfinder_start_method`.** It gives a chain its first point and
+  its first diagonal metric, by the rules of WarmupHMC's default start: four
+  paths of Pathfinder from uniform points, of which the one with the largest
+  ELBO is taken, and up to ten batches of them where none gives a start. The
+  point is the draw that the ELBO was taken from, and the metric is the
+  diagonal of that Gaussian's covariance. One text runs in Julia, JAX and C++,
+  for `Float64` and `Float32` positions.
+- **Every outcome is a result, and none is a raise.** `usable` is false where no
+  path gave a start. The method computes no importance weights, whose refusal
+  ends a call of `pathfinder_method`.
+- **Two checks refuse a Gaussian that is far too wide.** The log density at the
+  draw may lie at most `10 * (length(position) + 10)` below the one at the
+  path's iterate, and the Gaussian's variance along a change of the gradient
+  may be at most `1e8` times the one that a step of the path measured there.
+- **Where a Gaussian is refused, a second path runs** from the same point in the
+  units that the first one measured, as in WarmupHMC. A target with the scales
+  1e-12 and 0.5 gets a start with both scales in its metric that way.
+- **From a given point** (`init_radius = nothing`) one path runs. A maximum gives
+  no path, so the next ones start from the point moved by 0.05 and then by 1 in
+  each coordinate, times a standard normal number; the last resort is the point
+  itself with a unit metric.
+- Differences from WarmupHMC: a first point is drawn again up to 100 times until
+  the density is finite there (`max_tries`), where WarmupHMC gives the path up
+  after one. Of the pairs that a path dropped for their curvature, the check
+  asks one: the one with the largest `yᵀdiag(α)y / sᵀy`. And the units of the
+  second path come from the last seven iterates of the first one, where
+  WarmupHMC goes back to its sixth pair from the end that was not dropped. A
+  path ends where the norm of the gradient is at most `sqrt(eps)` times
+  `max(1, norm(position))`, or where a step raises the log density `l` by at
+  most `100eps * max(1, abs(l))`; WarmupHMC's path asks for a gradient whose
+  largest entry is at most 1e-8.
+
+### The JAX runner starts its chains with this package's Pathfinder
+
+- **Breaking: a `kind=:warmuphmc` export of an earlier version starts with
+  `init="start"` alone.** An export now holds the chains' starts from
+  Pathfinder, as `start.py` and `start_at_point.py`, and `WarmupHMCBundle`
+  refuses the default `init="pathfinder"` and `"pathfinder_from_start"` without
+  them. Export the model again. Who writes a bundle by hand calls the new
+  `write_pathfinder_starts(directory, prototype)` and puts its result into
+  `export.json` as `pathfinder`.
+- **Every such start is another one for the same seed.** The runner took one
+  path of BlackJAX's Pathfinder for each chain. It now takes the best of four,
+  as WarmupHMC does, with the two checks and the second path above.
+- **Added: `WarmupHMCBundle(...; pathfinder_paths)`,** the number of paths for
+  each chain with `init="pathfinder"`. The default is the export's, four.
+- The checks of a point near a maximum are now in `test/pathfinder_start.jl` and
+  `test/warmuphmc_lanes.py`, in place of `test/warmuphmc_pathfinder.py`.
+  `test/warmuphmc_pathfinder.jl` compares the starts with WarmupHMC's own.
+- **Breaking: `pathfinder_start` of `python/rkm_warmuphmc.py` is removed.** For
+  `position, metric, usable = pathfinder_start(key, f, d, dtype)`, write
+  `jax_source(pathfinder_start_method(; value_and_gradient, position, control, rng))`
+  to a file in Julia, bind the target there with
+  `module.bind(value_and_gradient=...)`, and call `transition` with the inputs
+  that `module.INPUTS` names. `rkm_warmuphmc.key_stream(key, dtype)` makes the
+  input `rng` of a typed JAX key (`jax.random.key`), and not of a raw one, as
+  `jax.random.PRNGKey` gives and the removed function took too. The results have
+  the names `position`, `inverse_mass` and `usable`.
+- Nothing in `python/` imports BlackJAX any more, and a fit's record of its
+  environment does not name its version. The tests still compare with BlackJAX.
+
+### The L-BFGS methods take no root and no logarithm of a negative number
+
+- **Fixed: rounding could make an entry of the diagonal first inverse Hessian
+  negative,** and `pathfinder_method` then raised a `DomainError` from its
+  logarithm. In a search over eleven million pairs of badly scaled quadratics it
+  happened in 2693. The rule is now written so that no term is negative, and so
+  is the number under the root in the factors of Pathfinder's Gaussians.
+- The last digits of `lbfgs_method` and `pathfinder_method` change with it.
+
+### The Pareto smoothing runs once in a call of `pathfinder_method` and of `importance_resampling_method`
+
+- **It ran twice in 0.1.95 and 0.1.96,** once for the weights and once for
+  their Pareto shape. The results are the same.
 
 ## 0.1.96
 

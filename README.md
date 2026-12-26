@@ -63,7 +63,7 @@ nuts_workload = true
 ```
 
 Python emission is optional. To execute the emitted examples, use a Python
-environment with JAX, NumPy and BlackJAX; ODE examples additionally need Diffrax,
+environment with JAX and NumPy; the tests also need BlackJAX, ODE examples Diffrax,
 and fit diagnostics need `python/requirements-fits.txt`. Select that interpreter
 with `RK_JAX_PYTHON` when a Julia test launches Python. CUDA execution needs a
 CUDA-enabled JAX installation. Core Julia compilation needs no Python or GPU.
@@ -350,6 +350,7 @@ name.
 | `lbfgs_method` | Joint log density and gradient. The maximum by L-BFGS: the two-loop recursion over stored pairs, a diagonal or scalar first inverse Hessian, and a step length that meets the sufficient-increase and the curvature condition by doubling and bisection. |
 | `finite_start_method` | The same target. A start drawn uniformly around zero, again until the value and the gradient are finite there. |
 | `pathfinder_method` | The same target. One path of Pathfinder: a Gaussian at every iterate of the L-BFGS path, its ELBO from draws, and draws from the best Gaussian with their smoothed importance weights and resampled columns. |
+| `pathfinder_start_method` | The same target. A start for a chain: a point and a first diagonal metric from the best of several Pathfinder paths, with a check of the draw and of the Gaussian. A start that was not found is a result, `usable = false`, and raises nothing. |
 | `importance_resampling_method` | Log ratios of draws. Their Pareto-smoothed weights with the Pareto shape and the effective size, and systematic resampling with one uniform number. |
 | `mclmc_method` | Joint log density and gradient. One step of microcanonical Langevin Monte Carlo: a position and a unit direction, a splitting from `SYMMETRIC_SPLITTINGS`, a partial refresh of the direction, and no accept step. The chain is biased by its step size. |
 | `mclmc_tuning_method` | The same target. MCLMC's tuning as one call of three stages: the step size from the variance of the energy error per dimension, a diagonal scale, and the decoherence length from the effective sample size. |
@@ -1391,7 +1392,7 @@ tuple-write support. Native checks alone do not establish BRM parity on JAX.
 The shared Python runner owns fit batching, trace transfer and durable restart.
 The emitted Julia method owns all numerical transitions and admission decisions.
 Add this repository's `python/` directory and Treebars' `python/` directory to
-`PYTHONPATH`; the runtime uses JAX, BlackJAX and NumPy, with no Julia dependency.
+`PYTHONPATH`; the runtime uses JAX and NumPy, with no Julia dependency.
 
 Export a BRM model with bounded output using `export_brm_method`. It is a
 function of this package, and its methods are in an extension that Julia loads
@@ -1420,9 +1421,12 @@ export_brm_method("my-device-export", rk; kind=:fixed_dense, float_type=Float32,
 and defines nothing, for a script that still includes it.
 
 Each export contains `model.py`, `method.py`, `export.json` and, for centring,
-`centering.py`. Metadata names each unconstrained model-frame coordinate,
+`centering.py`. An export of `kind=:warmuphmc` also contains `start.py` and
+`start_at_point.py`, the chains' starts from Pathfinder
+(`pathfinder_start_method`). Metadata names each unconstrained model-frame coordinate,
 the initial point, centring indices and precision. Custom models can emit the
-same contract through RK; `test/orchestration_export.jl` is a small example.
+same contract through RK; `test/orchestration_export.jl` is a small example, and
+`write_pathfinder_starts` writes the two starts for one.
 The fit drivers map a bundle over chains, so `export_brm_method` and
 `write_replica_exchange` write their modules with `runtime_checks = :checkify`.
 `method.py` says so in `RUNTIME_CHECKS` (absent for `:raise`), the drivers map
@@ -1874,8 +1878,7 @@ julia --startup-file=no --project=test test/warmuphmc_ode_bundle.jl /new/ode-bun
 python3 -B test/warmuphmc_ode_bundle.py /new/ode-bundles
 julia --startup-file=no --project=test test/warmuphmc_bundle.jl /new/precision-bundles precision
 python3 -B test/warmuphmc_lanes.py /new/precision-bundles
-python3 -B test/warmuphmc_pathfinder.py /new/targets.json
-julia --startup-file=no --project=test test/warmuphmc_pathfinder.jl /new/targets.json
+julia --startup-file=no --project=test test/warmuphmc_pathfinder.jl
 ```
 
 The import regression checks run on CPU with a Python environment with JAX and BlackJAX:
@@ -1912,10 +1915,11 @@ target once. The whole warm-up with that transport is compared with
 WarmupHMC's window code in `test/warmuphmc_rules.jl`.
 `test/warmuphmc_jax.py` replays the same variates in the emitted module and
 compares every carried value of every chain with the native run; set
-`XLA_FLAGS=--xla_gpu_autotune_level=0` for CUDA. The Pathfinder pair compares
-the JAX start (BlackJAX's Pathfinder with WarmupHMC's settings) with
-WarmupHMC's own on the same Gaussians: where each starts and how far its first
-diagonal metric is from the true variances. The ODE bundle pair exports a
+`XLA_FLAGS=--xla_gpu_autotune_level=0` for CUDA. `test/warmuphmc_pathfinder.jl`
+compares the starts of `pathfinder_start_method` with WarmupHMC's own in
+distribution, 200 of each: on two Gaussians where each starts and how far its
+first diagonal metric is from the true variances, and on a target with slow
+tails how many starts are lost there and how many Gaussians are refused. The ODE bundle pair exports a
 small model with an `rk_ode_rk45_tol` solve in Float32 and Float64 and checks
 that the Float32 density and gradient evaluate in float32 with 64-bit mode on
 and agree with the Float64 ones. Put `python/` (and

@@ -346,7 +346,7 @@ function _src_math(ctx,dest,rhs,derived,line,caller)
         Expr(:(=), Expr(:call,gensym(:equation),ports...),Expr(:block,line,eqs...)))
     want = length(wants)==1 ? only(wants) : Tuple(wants)
     _src_call(:_source_math,ctx,derived,dest,spec,QuoteNode(Tuple(ports)),Expr(:tuple,names...),QuoteNode(want),
-        QuoteNode(Tuple(Any[last(eq.args) for eq in eqs])), Expr(:macrocall,GlobalRef(Base,Symbol("@__MODULE__")),line),
+        QuoteNode(Tuple(Any[_without_own_values(last(eq.args)) for eq in eqs])), Expr(:macrocall,GlobalRef(Base,Symbol("@__MODULE__")),line),
         _src_later(rhs,caller)...)
 end
 # The functions that `rhs` calls and that `caller` does not have now, as the last argument of the two functions that
@@ -370,7 +370,7 @@ function _src_results(rhs, count::Int, line, caller)
     results = Symbol[_src_port!(used,nothing,Symbol(:result_,i),"updated_") for i in 1:count]
     equation = Expr(:macrocall,GlobalRef(ReactiveKernels,Symbol("@kernel")),line,
         Expr(:(=),Expr(:call,gensym(:equation),ports...),Expr(:block,line,Expr(:(=),Expr(:tuple,results...),call))))
-    equation, QuoteNode(Tuple(ports)), Expr(:tuple,names...), QuoteNode(Tuple(results)), QuoteNode(call)
+    equation, QuoteNode(Tuple(ports)), Expr(:tuple,names...), QuoteNode(Tuple(results)), QuoteNode(_without_own_values(call))
 end
 
 # An index selecting a whole row/column has a storage lowering on both

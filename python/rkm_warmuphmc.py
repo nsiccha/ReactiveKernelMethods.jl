@@ -1,8 +1,9 @@
-"""JAX bindings of the emitted WarmupHMC warm-up: keys, halo uniforms and its start.
+"""JAX bindings of the emitted WarmupHMC warm-up: keys, streams, halo uniforms and its state.
 
-The warm-up's numerical method is emitted from Julia (``warmuphmc_method``).
-This module supplies the per-transition keys, the halo recorder's reservoir
-uniforms and the BlackJAX Pathfinder start from uniform or supplied points.
+The numerical methods are emitted from Julia: the warm-up
+(``warmuphmc_method``) and a chain's start (``pathfinder_start_method``). This
+module supplies the per-transition keys, the stream of a start, the halo
+recorder's reservoir uniforms and a chain's state from the exported description.
 """
 import numbers
 
@@ -32,120 +33,23 @@ def halo_uniform(key, leaf):
     return jax.random.uniform(stream, dtype=jnp.result_type(float))
 
 
-def _diagonal_covariance(state):
-    # BlackJAX's inverse-Hessian factorization: diag(alpha) + beta gamma beta'.
-    beta, gamma = state.beta, state.gamma
-    return state.alpha + jnp.sum((beta @ gamma) * beta, axis=1)
-
-
-def _pathfinder_draw(fit_key, draw_key, density, point, dtype, maxiter, history_length,
-                     ndraws_elbo, redraws):
-    from blackjax.vi import pathfinder
-
-    fit, info = pathfinder.approximate(fit_key, density, point, num_samples=ndraws_elbo,
-                                       maxiter=maxiter, maxcor=history_length)
-    # BlackJAX scores the starting point, whose Gaussian is N(point + gradient, I) whatever the
-    # target's scale, and every later iterate but the last. A path of one step has no other score.
-    measured = jnp.any(jnp.isfinite(info.path.elbo[1:]))
-
-    def draw(i):
-        position, _ = pathfinder.sample(jax.random.fold_in(draw_key, i), fit)
-        position = jnp.asarray(position, dtype)
-        return position, jnp.isfinite(density(position))
-
-    def redraw(carry):
-        i, position, finite = carry
-        position, finite = draw(i)
-        return i + 1, position, finite
-
-    first, finite = draw(0)
-    _, position, finite = jax.lax.while_loop(
-        lambda c: jnp.logical_and(~c[2], c[0] < redraws + 1), redraw, (1, first, finite))
-    position = jnp.where(finite, position, fit.position).astype(dtype)
-    squared_scale = _diagonal_covariance(fit).astype(dtype)
-    usable = jnp.all(jnp.isfinite(squared_scale) & (squared_scale > 0)) & jnp.isfinite(density(position))
-    usable = usable & jnp.all(jnp.isfinite(position))
-    return position, squared_scale, usable, jnp.isfinite(fit.elbo), measured
-
-
-def pathfinder_start(key, logdensity, dimension, dtype, *, start=None, **settings):
-    """Return one chain's position, covariance diagonal and success flag.
-
-    With no supplied point, try up to ten uniform starts. A finite supplied
-    point that gives no fit gets two jittered attempts, then a unit metric at
-    that point. A path that ends after one step gives no fit there, as one from
-    a point near a maximum does: it measured no scale of the target. A supplied
-    point with nonfinite density or gradient fails.
-    BlackJAX scores each L-BFGS iterate with one ELBO draw. Draws outside the
-    support get up to ten redraws from the fit, then its iterate stands in.
-    """
-    position, metric, usable, _ = _pathfinder_start(
-        key, logdensity, dimension, dtype, start=start, **settings)
-    return position, metric, usable
-
-
-def _pathfinder_start(key, logdensity, dimension, dtype, *, start=None, init_radius=2.0, maxiter=100,
-                      history_length=6, ndraws_elbo=1, redraws=10, tries=10):
-    if tries < 1:
-        raise ValueError("tries must be positive")
-    start_key, fit_key, draw_key = jax.random.split(key, 3)
-    # Under x64 BlackJAX can hand a float32 bundle float64 ELBO and sample points.
-    def density(q):
-        return logdensity(jnp.asarray(q, dtype))
-
-    ones = jnp.ones(dimension, dtype)
-
-    def attempt(point, fit_key):
-        value, gradient = jax.value_and_grad(density)(point)
-        valid = jnp.all(jnp.isfinite(point)) & jnp.isfinite(value) & jnp.all(jnp.isfinite(gradient))
-        def fit():
-            return _pathfinder_draw(fit_key, draw_key, density, point, dtype, maxiter,
-                                    history_length, ndraws_elbo, redraws)
-        position, metric, usable, fitted, measured = jax.lax.cond(
-            valid & jnp.any(gradient != 0), fit, lambda: (point, ones, False, False, False))
-        return position, metric, usable, fitted & (measured | (not supplied)), valid
-
-    supplied = start is not None
-    if supplied:
-        start = jnp.asarray(start, dtype)
-        if start.shape != (dimension,):
-            raise ValueError("Pathfinder start must match the coordinate layout")
-        # Keep this first point independent of the key: vmap can run the
-        # deterministic L-BFGS path once for chains sharing a point and control.
-        position, metric, usable, fitted, valid = attempt(start, fit_key)
-        first = (1, position, metric, usable, fitted | ~valid)
-        limit = 3
-    else:
-        first = (0, jnp.zeros(dimension, dtype), ones, False, False)
-        limit = tries
-
-    def retry(carry):
-        i = carry[0]
-        if supplied:
-            noise = jax.random.normal(jax.random.fold_in(start_key, i), (dimension,), dtype)
-            point = start + jnp.where(i == 1, jnp.asarray(0.05, dtype), jnp.asarray(1.0, dtype)) * noise
-            trial_fit_key = jax.random.fold_in(fit_key, i)
-        else:
-            # Preserve the first uniform start, fit and draw streams.
-            def trial_key(k):
-                return jax.lax.cond(i == 0, lambda: k, lambda: jax.random.fold_in(k, i))
-            point = jax.random.uniform(trial_key(start_key), (dimension,), dtype, -init_radius, init_radius)
-            trial_fit_key = trial_key(fit_key)
-        position, metric, usable, fitted, _ = attempt(point, trial_fit_key)
-        return i + 1, position, metric, usable, fitted
-
-    _, position, metric, usable, done = jax.lax.while_loop(
-        lambda carry: (carry[0] < limit) & ~jnp.asarray(carry[4]), retry, first)
-    if supplied:
-        position = jnp.where(done, position, start)
-        metric = jnp.where(done, metric, ones)
-        usable = valid & (~done | usable)
-        return position, metric, usable, valid
-    return position, metric, usable & done, jnp.asarray(True)
-
-
 def _float(value):
     return {"nan": float("nan"), "inf": float("inf"), "-inf": float("-inf")}.get(value, value)
+
+
+def key_stream(key, dtype):
+    """The stream that begins under a typed JAX key, as an emitted module of ``dtype`` reads its ``rng``.
+
+    Both precisions draw the same numbers from it. The key's two words are the
+    high and the low word of the stream's 64-bit key. A ``float64`` module holds
+    that key as one integer, and a ``float32`` one, whose integers have 32 bits
+    outside of JAX's 64-bit mode, as the typed key itself.
+    """
+    counter = jnp.asarray(0, dtype=int)
+    if jnp.dtype(dtype) == jnp.float32:
+        return dict(key=key, counter=counter)
+    high, low = jax.random.key_data(key).astype(jnp.uint64)
+    return dict(key=jax.lax.bitcast_convert_type((high << 32) | low, jnp.int64), counter=counter)
 
 
 def _key_kind(value):
@@ -179,6 +83,20 @@ def _check_key(name, value, kinds):
             f"`{name}` is an integer, the key of a stream, and this method reads a JAX key: pass "
             "`jax.random.key(seed)`, or export the method with `randomness=warmuphmc_randomness(:stream)` "
             "from a prototype built with `key=0`")
+
+
+def spec_value(entry, dtype):
+    """The value of a ``bool``, ``int`` or ``float`` entry of a description that Julia wrote (``warmuphmc_state``)."""
+    kind = entry["kind"]
+    dt = {"bool": bool, "int": int, "float": dtype}[kind]
+    if "shape" not in entry:
+        value = _float(entry["value"]) if kind == "float" else entry["value"]
+        return jnp.asarray(value, dtype=dt)
+    if "fill" in entry:
+        fill = _float(entry["fill"]) if kind == "float" else entry["fill"]
+        return jnp.full(tuple(entry["shape"]), fill, dtype=dt)
+    data = [_float(v) for v in entry["values"]] if kind == "float" else entry["values"]
+    return jnp.asarray(data, dtype=dt).reshape(tuple(entry["shape"]))
 
 
 def warmuphmc_state(module, spec, *, key, sampling_key=None, position, inverse_mass, control=None,
@@ -255,16 +173,7 @@ def warmuphmc_state(module, spec, *, key, sampling_key=None, position, inverse_m
         if kind == "stream_key":
             values[name] = stream_key(root) if name in _CHAIN_KEYS or not single else _typed_key(root)
             continue
-        dt = {"bool": bool, "int": int, "float": dtype}[kind]
-        if "shape" not in entry:
-            value = _float(entry["value"]) if kind == "float" else entry["value"]
-            values[name] = jnp.asarray(value, dtype=dt)
-        elif "fill" in entry:
-            fill = _float(entry["fill"]) if kind == "float" else entry["fill"]
-            values[name] = jnp.full(tuple(entry["shape"]), fill, dtype=dt)
-        else:
-            data = [_float(v) for v in entry["values"]] if kind == "float" else entry["values"]
-            values[name] = jnp.asarray(data, dtype=dt).reshape(tuple(entry["shape"]))
+        values[name] = spec_value(entry, dtype)
     position = jnp.asarray(position, dtype=dtype)
     inverse_mass = jnp.asarray(inverse_mass, dtype=dtype)
     if position.shape != values["position"].shape or inverse_mass.shape != values["inverse_mass"].shape:

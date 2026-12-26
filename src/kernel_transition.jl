@@ -210,6 +210,9 @@ function _tuple_part(i)
     PureKernel(kept; have=(:x,), want=:result)
 end
 
+# Whether the equation calls one of the kernel's inputs, as `value = f(x)` does for an input `f`.
+_is_portcall(recipe) = applicable(ReactiveKernels.kernel_sourceop_form, recipe.op) &&
+    ReactiveKernels.kernel_sourceop_form(recipe.op) === :portcall
 function _attach_kernel!(ctx, @nospecialize(spec::ReactiveKernels.KernelSpec), @nospecialize(bindings::NamedTuple);
         requested=getfield(spec,:port_order), names=_phase_names(spec), prefix=nothing, absent=Symbol[])
     graph, ports, order = getfield(spec,:graph), getfield(spec,:ports), getfield(spec,:port_order)
@@ -223,8 +226,7 @@ function _attach_kernel!(ctx, @nospecialize(spec::ReactiveKernels.KernelSpec), @
         outputs = map(field, recipe.outputs)
         joint = length(outputs) > 1
         dest = joint ? Symbol("#joint", length(ctx.quantities) + 1) : only(outputs)
-        portcall = applicable(ReactiveKernels.kernel_sourceop_form, recipe.op) &&
-            ReactiveKernels.kernel_sourceop_form(recipe.op) === :portcall
+        portcall = _is_portcall(recipe)
         if portcall
             port = first(inputs)
             isdefined(bindings, port) || throw(ArgumentError("supply a binding for callable field $port"))
@@ -260,8 +262,7 @@ function _attach_kernel!(ctx, @nospecialize(spec::ReactiveKernels.KernelSpec), @
         (isnothing(producer) || producer === recipe || length(producer.outputs) == 1) && continue
         inputs = map(field, recipe.inputs)
         any(in(absent), inputs) && continue
-        portcall = applicable(ReactiveKernels.kernel_sourceop_form, recipe.op) &&
-            ReactiveKernels.kernel_sourceop_form(recipe.op) === :portcall
+        portcall = _is_portcall(recipe)
         all(n -> _declared(ctx, n), portcall ? Base.tail(Tuple(inputs)) : inputs) || continue
         portcall && !isdefined(bindings, first(inputs)) && continue
         second = _free_slot(ctx, Symbol("#second_", field(v)))
@@ -442,6 +443,9 @@ in the module second, and the several results of such a kernel are a record
 too. An update gives `f` to a kernel by name, as in `y = g(x + 1, f)`. Only
 the argument that names the function has to be a plain name. `g` is a kernel,
 or a derivative kernel of ReactiveKernels that is given in `bindings`.
+The value of a function of `bindings`, of a method and of a kernel is a value
+of its own: `y = sort!(f(x))` leaves `x` as it was, also where `f` returns its
+argument, which Julia would sort too.
 Such a call of a function without equations of its own becomes a kernel of
 one equation, which names the function and what it is given. Two limits
 follow. JAX and C++ read the code of the function that is called, so a host

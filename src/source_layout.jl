@@ -347,6 +347,8 @@ function _resolve_layouts!(s)
     for (slot, said) in layouts.parted
         _other_fields(typeof(get(layouts.values, slot, nothing))) && throw(ArgumentError(said))
     end
+    # A statement that is refused by the type of a value says more than that its result has no layout.
+    _answer_asked!(s)
     isempty(absent) || _refuse_absent(s, layouts.rules, missing, absent)
     # A name that only stands for another value has no quantity by now (`_merge_copies!`), so no line reads it, and
     # nothing asked for its shape.

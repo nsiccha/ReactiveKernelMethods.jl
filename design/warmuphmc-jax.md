@@ -132,10 +132,10 @@ uses (`initialize`, `READERS`, `WRITERS`, `begin_quorum`, `round_quorum`,
 ## 5. Initialization
 
 WarmupHMC's default `init` is Pathfinder from a `Uniform(-2, 2)` start
-(`maxiters=100`). In JAX this is BlackJAX's `blackjax.vi.pathfinder`, run per
-chain before the method. The chain starts at
+(`maxiters=100`). In JAX this is `pathfinder_start_method`, emitted beside the
+warm-up and run per chain before it. The chain starts at
 the selected draw, and the diagonal of Pathfinder's covariance gives the first
-metric (`_initial_diagonal_scale`). The method itself also accepts an explicit
+metric. The method itself also accepts an explicit
 `(position, inverse_mass)` start, like WarmupHMC's `NamedTuple` `init`.
 
 ## 6. Increments
