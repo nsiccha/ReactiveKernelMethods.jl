@@ -21,11 +21,11 @@ Treebars = "e1e568c4-3a56-40a4-95fa-9b9c6c16fccb"
 
 [sources]
 LogExpFunctions = {url = "https://github.com/nsiccha/LogExpFunctions.jl.git", rev = "e6105c2f6238776e6e78883deea2820479eb267b"}
-MutatingFunctions = {url = "https://github.com/nsiccha/MutatingFunctions.jl.git", rev = "ec7c2c24103eaf4f298c5925c204c8e6a492bf6d"}
-ReactiveKernels = {url = "https://github.com/nsiccha/ReactiveKernels.jl.git", rev = "3c80b3acfb091d9d39b3c48f96da074035c55c72"}
+MutatingFunctions = {url = "https://github.com/nsiccha/MutatingFunctions.jl.git", rev = "b70db297bdd908680c412c0ae1158d95ae9a4c61"}
+ReactiveKernels = {url = "https://github.com/nsiccha/ReactiveKernels.jl.git", rev = "fc55b2eba88c42ac80a66331c975b1296e5cedba"}
 # ReactiveKernels' C++ back end, a package of the same repository since its
 # 0.2.346. It is pinned at the commit of ReactiveKernels.
-ReactiveKernelsCpp = {url = "https://github.com/nsiccha/ReactiveKernels.jl.git", rev = "3c80b3acfb091d9d39b3c48f96da074035c55c72", subdir = "packages/ReactiveKernelsCpp"}
+ReactiveKernelsCpp = {url = "https://github.com/nsiccha/ReactiveKernels.jl.git", rev = "fc55b2eba88c42ac80a66331c975b1296e5cedba", subdir = "packages/ReactiveKernelsCpp"}
 # BayesianRegressionModels and its pinned Distributions fork declare this as
 # `rev = "dogfood"`. A consumer's resolver reads every table, so this one must
 # name the same url and rev, or it stops with `[sources] conflict`.
@@ -58,10 +58,11 @@ Preferences = "1"
 # The extension's conversions are run at this version alone. The floor moves
 # down when a round has run an older one.
 PythonCall = "0.9.37"
-ReactiveKernels = "0.2.349"
-# 0.1.2 is the first that holds the C++ back end, which ReactiveKernels 0.2.346
-# moved out of itself.
-ReactiveKernelsCpp = "0.1.2"
+# ReactiveKernelsCpp 0.1.5 asks 0.2.366.
+ReactiveKernels = "0.2.366"
+# 0.1.5 is the first that gives a function which writes into the array of
+# another statement a copy of its own, as ReactiveKernels 0.2.366 does.
+ReactiveKernelsCpp = "0.1.5"
 # The emission of a model takes `runtime_checks` in every 0.2 (first in
 # 0.1.410), and `coordinate_names` is exported. 0.2.150 is the first that
 # loads beside ReactiveKernels 0.2.346 or later, whose C++ back end is a

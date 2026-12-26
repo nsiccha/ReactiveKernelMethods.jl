@@ -161,9 +161,9 @@ In fits from Python:
 
 In the environment:
 
-- **The package needs ReactiveKernels 0.2.349 or later,** where it needed
+- **The package needs ReactiveKernels 0.2.366 or later,** where it needed
   0.2.267. A kernel of your own meets what ReactiveKernels changed between
-  the two; five of its changes can reach a text written for this package.
+  the two; six of its changes can reach a text written for this package.
 - **The environment has one more package, ReactiveKernelsCpp.** An
   environment that names the sources by hand adds it, if the Pkg of
   Julia 1.12 or older resolves it.
@@ -4345,15 +4345,15 @@ tests, its examples and its pages had before it.
   anew. A replica batch holds `python/rkm_replica.py` as well, and it changes
   too.
 
-### ReactiveKernels 0.2.349
+### ReactiveKernels 0.2.370
 
-- **Breaking: the package needs ReactiveKernels 0.2.349 or later.** It needed
-  0.2.267. The pin is commit `3c80b3ac`, and the recipe in the README names
-  it. A package that depends on this one and has a `[compat]` bound of its
-  own for ReactiveKernels raises that bound if it excludes 0.2.349. A kernel
+- **Breaking: the package needs ReactiveKernels 0.2.366 or later.** It needed
+  0.2.267. The pin is 0.2.370, commit `fc55b2eb`, and the recipe in the README
+  names it. A package that depends on this one and has a `[compat]` bound of
+  its own for ReactiveKernels raises that bound if it excludes 0.2.366. A kernel
   of your own meets what ReactiveKernels changed between the two; its
   changelog marks each such change **Breaking** and says what to write.
-  Five of them can reach a text written for this package:
+  Six of them can reach a text written for this package:
   - **A call of a function whose name ends in `!` counts as a write into its
     first argument** (ReactiveKernels 0.2.305), and a write into an input, or
     into an array that another statement made, is refused where the text is
@@ -4361,7 +4361,14 @@ tests, its examples and its pages had before it.
     and no update, but `return doubled!(scale)` with an input `scale` is
     refused now. Write the argument as a value that the statement makes
     itself, `return doubled!(1 * scale)`, or give the function a name
-    without `!`.
+    without `!`. Since 0.2.363 the write is also seen where the argument picks
+    one of your arrays, as in `sort!(ifelse(flag, x, w))` or
+    `append!(rows[k], z)`; copy the array in that line,
+    `append!(copy(rows[k]), z)`.
+  - **A function that a kernel calls gives no result back through an input of
+    the kernel** (0.2.366). A function that writes into its argument works on
+    a copy now, and the caller's array stays as it was. Return the new array,
+    or fill one of your own with ReactiveKernels' `prepare_into`.
   - **A call that a kernel cannot take is refused where the text is defined,
     wherever the call stands** (0.2.338): see "The build of a method" for the
     smallest text that ran.
@@ -4373,8 +4380,8 @@ tests, its examples and its pages had before it.
     message; `replace = (:y,)` takes the second kernel's `y`.
   - **A JAX module is refused for a function or a kernel that stores into
     an array and then reads that array under another name** (0.2.281,
-    0.2.316), where the store cannot be followed to that name. Store into
-    a `copy`, or read the name that was written.
+    0.2.316, 0.2.357), where the store cannot be followed to that name. Store
+    into a `copy`, or read the name that was written.
 - **Breaking: the environment has one more package, ReactiveKernelsCpp.**
   ReactiveKernels 0.2.346 moved its C++ back end into that package, which
   lives in the same repository. This package depends on it and loads it, so
@@ -4400,11 +4407,13 @@ tests, its examples and its pages had before it.
   first call threw `UndefVarError`. What a kernel computes does not change.
 - **A value can change in its last digits, and a wrong value can become a
   right one.** ReactiveKernels' repairs of wrong results stand under
-  **Fixed** in its changelog. A sum can be added in another order, so it
-  can end in other last digits: in a C++ text since ReactiveKernels 0.2.303
-  (`sum` of 16 or more numbers, and matrix products), and in compiled Julia
-  since 0.2.343 (neighbouring elementwise steps and the sums over them run
-  as one loop).
+  **Fixed** in its changelog. Emit a JAX module again that an earlier version
+  wrote: 0.2.350, 0.2.351, 0.2.357, 0.2.359, 0.2.364, 0.2.368 and 0.2.370 each
+  repair a value that such a module gave wrong without a message. A sum can
+  be added in another order, so it can end in other last digits: in a C++
+  text since ReactiveKernels 0.2.303 (`sum` of 16 or more numbers, and matrix
+  products), and in compiled Julia since 0.2.343 (neighbouring elementwise
+  steps and the sums over them run as one loop).
 - A call of a Julia function with a keyword before the `;` and one after it,
   as in `f(k=randn(rng), randn(rng); scale=2)`, builds. 0.1.96 stopped there
   with Julia's "invalid syntax", because ReactiveKernels 0.2.267 wrote that
@@ -4416,12 +4425,20 @@ tests, its examples and its pages had before it.
   the docstring of `check_only_saves_work` and in the README: which targets
   run the guarded statements always, the exception around a call of the
   model, and the fixed form. Nothing changes in what a method does.
+- **The package pins MutatingFunctions at `b70db297` (0.1.14), its published
+  head.** It pinned `ec7c2c24` (0.1.13). Its `apply!!` with `copy` fills the
+  cache for a matrix too, where it made a new array. The lowest version stays
+  0.1.10.
 - **The package pins Treebars at `1c5de062` (0.1.21), its published head.**
   It pinned `36a24268` (0.1.14), while its tests on our own hosts ran with a
   later commit. The tests' environment now names the pinned commit, so every
   host builds with what the recipe installs.
 - The tests run against BayesianRegressionModels 0.3.167 (`c18289e7`) and
-  ReactiveKernelsPPL 0.2.153 (`d5119c56`).
+  ReactiveKernelsPPL 0.2.153 (`d5119c56`). The tests' environment names four
+  more packages at their published heads, where the hosted tests ran with older
+  commits than our own hosts: MutatingFunctions 0.1.14, WarmupHMC 0.3.63
+  (`dc8dc569`), PowerScaling 0.1.4 (`a026bac6`) and
+  ReparametrizableDistributions 0.4.0 (`6653e7b2`).
 - `zero.(x)` stands for `zero(x)` beside a dotted operation at four places of
   the warm-up's sums and of L-BFGS. The values are the same. ReactiveKernels
   0.2.289 gives `zero(x)` of an array a step of its own there, which the
