@@ -3690,6 +3690,9 @@ end
 @kernel retable!(t) = begin
     t.bucket = (; rounds=t.n)
 end
+@kernel retable_alike!(t) = begin
+    t.bucket = (; t.bucket..., rounds=t.n)
+end
 @kernel fixed_parts(a, x, bucket, family, values, prior, n) = begin
     centering = isnothing(prior) ? nothing : prior.shift
     count_as_condition!() = begin
@@ -3760,6 +3763,9 @@ end
     end
     whole_table_anew!() = begin
         retable!(__self__)
+    end
+    whole_table_alike!() = begin
+        retable_alike!(__self__)
     end
 end
 # A free update that is given a state which another state holds, and assigns a field of it that the build
@@ -7070,7 +7076,7 @@ end
 end
 # An update that gives its argument another value as a whole. `moments_of` returns a named tuple, and `made` is one: the
 # line is for a number and an array, of which an update has a copy.
-@kernel gives_anew(stats, v, x, out) = begin
+@kernel gives_anew(stats, v, x, table, out) = begin
     moved!(r) = begin
         r = moments_of(r.mu)
         out = r.mu
@@ -7091,8 +7097,15 @@ end
         r = other
         out = r.mu
     end
-    # The build leaves the arm out.
+    # The build leaves the arm out: `on` is fixed by a table of `constants`.
     skips!(r) = begin
+        if table.on
+            r = moments_of(r.mu)
+        end
+        out = r.mu
+    end
+    # What the text itself writes is a value of the run, so the arm stays.
+    skips_by_text!(r) = begin
         rule = (; on=false)
         if rule.on
             r = moments_of(r.mu)
@@ -7151,6 +7164,11 @@ end
     skipped!() = begin
         made = moments_of(x)
         skips!(made)
+        out += made.mu
+    end
+    skipped_by_text!() = begin
+        made = moments_of(x)
+        skips_by_text!(made)
         out += made.mu
     end
     by_name!() = begin
@@ -7357,7 +7375,7 @@ end
         if isnothing(made)
             out = -1.0
         else
-            out = 2 * made
+            out = 2 * sum(made)
         end
     end
     of_type!() = begin
@@ -10264,13 +10282,17 @@ end))
     # A name that a method with `!` assigns is the state's, and takes another named tuple with the same fields only.
     # By reading its source, 0.1.96 builds each of the three texts and writes the fields that both have.
     renamed(update) = owned(S.renames_tuple, update, (; x=3.0, out=0.0), (:out,))
-    @testset "a name that holds a named tuple takes the same fields: $update" for (update, line, name, given, held) in (
-            (:fewer_again!, "kept = ...", "kept", "(:a,)", "(:a, :b)"), (:more_again!, "slim = ...", "slim", "(:a, :b)", "(:a,)"),
-            (:from_name!, "wide = other", "wide", "(:a,)", "(:a, :b)"))
-        @test_throws "`$line` in `$update` gives `$name` a named tuple with the fields $given, and `$name` holds a " *
-            "named tuple with the fields $held. Other methods of the state may read `$name` with those fields, so " *
-            "it takes a named tuple with the same fields only. Give the new named tuple a name of its own" renamed(update)
+    # Where the line itself has the named tuple, the words say which field it lacks or has too much.
+    @testset "a name that holds a named tuple takes the same fields: $update" for (update, name, given, held, apart) in (
+            (:fewer_again!, "kept", "(:a,)", "(:a, :b)", "`b` would stay as it is"),
+            (:more_again!, "slim", "(:a, :b)", "(:a,)", "`b` would be left out"))
+        @test_throws "`$name = ...` in `$update` gives a named tuple with the fields $given to `$name`, which holds a named " *
+            "tuple with the fields $held. The value would be written in part: $apart. Give `$name` the fields that it has " *
+            "and no others, or assign the fields that change, as in `$name.field = value`" renamed(update)
     end
+    @test_throws "`wide = other` in `from_name!` gives `wide` a named tuple with the fields (:a,), and `wide` holds a named " *
+        "tuple with the fields (:a, :b). Other methods of the state may read `wide` with those fields, so it takes a named " *
+        "tuple with the same fields only. Give the new named tuple a name of its own" renamed(:from_name!)
     @testset "a name of its own for the new named tuple, and the same fields again: $update" for update in
             (:new_name!, :same_again!)
         s = renamed(update)
@@ -10701,7 +10723,11 @@ end))
     end
     # `r` is `q`, and `q.mu` is 4.0 after the line. `made` keeps its 2.0, since the call made the copy.
     @testset "`copy!` onto an argument whose default names another argument" begin
-        @test_throws "`onto_both!` copies another value onto its argument `r`" copying(:opaque_both_names!)
+        # No line reads the name `r` after the copy, and the build does not know that `q.mu` reads a field of it.
+        @test_throws "`onto_both!` writes into `r`, an argument of which the build does not know what it holds in this call, " *
+            "in `copy!(r, other)`, and nothing else in it reads `r` after that" copying(:opaque_both_names!)
+        @test_throws "If it is a named tuple, the write is one to its fields. Give the value a name that no input has, as " *
+            "in `drawn = f(x)`, also where a method returns it, and give its example by that name" copying(:opaque_both_names!)
         s = copying(:opaque_both_names!; known...)
         @test values(run!(s)) == (6.0,)
         @test values(transition!(prepare_julia(s))) == (6.0,)
@@ -10755,12 +10781,13 @@ end))
     # `moments_of(2.0).mu` is 4.0, and `spare.mu` is 6.0.
     giving(update; kw...) = compile_state_transition(S.gives_anew, update,
         (; stats=(; mu=4.0, n=2.0), v=[1.0, 2.0], x=1.0, out=0.0); outputs=(:out,),
-        bindings=(; opaque=u -> (; mu=2 * u, n=u), counted=u -> 3 * u), kw...)
+        bindings=(; opaque=u -> (; mu=2 * u, n=u), counted=u -> 3 * u), constants=(; table=(; on=false)), kw...)
     not_known = ", which was told `made`. That is a named tuple with the fields (:mu, :n), and the build did not know them " *
         "where the update was called"
     @testset "another value for an argument that was told a named tuple of unknown fields: $update" for
             (update, name, argument, expected) in ((:told!, "moved!", :r, 8.0), (:left_out!, "moved_default!", :r, 8.0),
                 (:passed!, "moved!", :r, 12.0), (:told_if!, "moved_if!", :r, 8.0),
+                (:skipped_by_text!, "skips_by_text!", :r, 4.0),
                 (:opaque_told!, "replaces!", :r, 12.0), (:adopted!, "adopts!", :a, 12.0))
         @test_throws "`$name` gives another value to its argument `$argument`$not_known, so `$argument` would be a copy, " *
             "and the caller's value would stay as it is. Say which fields `made` has with `hints`, as in " *
@@ -10901,22 +10928,22 @@ end))
         @test values(transition!(prepare_julia(s))) == (expected,)
     end
     # Where no line says the fields, the value cannot be made whole again from them. `hints` says them.
-    bindings = (; opaque=u -> (; mu=2 * u, n=u, var=u * u))
+    of_opaque = (; bindings=(; opaque=u -> (; mu=2 * u, n=u, var=u * u)))
     told_fields = (; made=(; mu=0.0, n=0.0, var=0.0))
     @testset "a value of unknown fields is not made whole by the example of an input: $update" for update in
             (:writes_opaque!, :told_opaque!)
         @test_throws "the method writes a field of `made`, and `made` is read whole after that or returned. The build " *
             "does not know which fields `made` has: no line of the text says them, and the example of the input " *
             "`result` is that of another value with the same name. Say which fields `made` has with `hints`, as in " *
-            "`hints=(; made=(; field=0.0))`" shared(update; bindings)
-        s = shared(update; bindings, hints=told_fields)
+            "`hints=(; made=(; field=0.0))`" shared(update; of_opaque...)
+        s = shared(update; of_opaque..., hints=told_fields)
         @test values(run!(s)) == (12.0,)
         @test values(transition!(prepare_julia(s))) == (12.0,)
     end
     @testset "nor is it spread by that example" begin
         @test_throws "`made` is not a named tuple whose fields are known here. Say which fields `made` has with `hints`, " *
-            "as in `hints=(; made=(; field=0.0))`" shared(:spreads_opaque!; bindings)
-        s = shared(:spreads_opaque!; bindings, hints=told_fields)
+            "as in `hints=(; made=(; field=0.0))`" shared(:spreads_opaque!; of_opaque...)
+        s = shared(:spreads_opaque!; of_opaque..., hints=told_fields)
         @test values(run!(s)) == (19.0,)
         @test values(transition!(prepare_julia(s))) == (19.0,)
     end
@@ -10924,14 +10951,14 @@ end))
     # without `!` or a free update has to itself while the state assigns the name too.
     @testset "`hints` say the fields of a routine's own value: $update" for (update, expected) in (
             (:fills_in_method!, 12.0), (:fills_in_free!, 12.0), (:spreads_in_free!, 19.0))
-        s = shared(update; bindings, hints=told_fields)
+        s = shared(update; of_opaque..., hints=told_fields)
         @test values(run!(s)) == (expected,)
         @test values(transition!(prepare_julia(s))) == (expected,)
     end
     # No hint can go under the name of an input, so the words advise another name first.
     @test_throws "`result` is not a named tuple whose fields are known here. Give the value a name that no input has, as in " *
         "`drawn = f(x)`, also where a method returns it, and give its example by that name, `hints=(; drawn=...)`" shared(
-            :spreads_named!; bindings)
+            :spreads_named!; of_opaque...)
     # A condition that the build decides is not decided by that example either. By reading its source, 0.1.96 takes the arm
     # that is right for the input: `out` was -1.0 in the first of these. With `hints` it is the value's own 5.0.
     decided(update, result; x=3.0, kw...) = compile_state_transition(S.decides_by_name, update, (; result, x, out=0.0);
@@ -10953,7 +10980,7 @@ end))
                 12.0, "for a size of `made.extra`", fields_of_made),
             (:of_whole_size!, [1.0], [1.0, 2.0, 3.0], u -> 2 .* u, zeros(3), 12.0, "for a size of `made`",
                 "Give an example of `made` with `hints`, as in `hints=(; made=zeros(3))`"),
-            (:of_whole!, nothing, 3.0, u -> 2 * u, 0.0, 12.0, "whether `made` is `nothing`",
+            (:of_whole!, nothing, 3.0, u -> [u, 2 * u], zeros(2), 18.0, "whether `made` is `nothing`",
                 "Give an example of `made` with `hints`, as in `hints=(; made=0.0)`"),
             (:of_type!, 2.0, 3.0, u -> [u, 2 * u], zeros(2), 9.0, "whether `made` is of the type `AbstractArray`",
                 "Give an example of `made` with `hints`, as in `hints=(; made=0.0)`"))
@@ -11240,8 +11267,8 @@ end))
     end
     # A tuple with a named tuple inside is no value that the build writes into the one place. By reading its source, 0.1.96
     # gave the mean of before the call, 2.0, where Julia gives 5.0.
-    with_pair(update) = compile_state_transition(S.follows_pair, update,
-        (; x=1.0, left=(; mu=0.0, n=1.0), right=(; mu=0.0, n=1.0), out=0.0); outputs=(:out,))
+    with_pair(update; kw...) = compile_state_transition(S.follows_pair, update,
+        (; x=1.0, left=(; mu=0.0, n=1.0), right=(; mu=0.0, n=1.0), out=0.0); outputs=(:out,), kw...)
     @test_throws "`pair = p` in `take!` gives `pair` a tuple with a named tuple inside. An equation of the state makes or " *
         "reads `pair`, or a state that it holds reads it, so `pair` cannot come to stand for one. Give the tuple a name of " *
         "its own" with_pair(:from_call!)
@@ -11251,7 +11278,8 @@ end))
         "way the run goes: which of the two a name stands for is decided when the method is built. Give the new value a " *
         "name of its own" with_pair(:under_if!)
     @testset "the tuple has a name of its own" begin
-        s = with_pair(:own_name!)
+        # Two functions of the state give `pair` and `b` with a tuple between them, and `hints` say their shapes.
+        s = with_pair(:own_name!; hints=(; pair=((; mu=0.0, n=0.0), (; mu=0.0, n=0.0)), b=0.0))
         @test values(run!(s)) == (7.0,)
         @test values(transition!(prepare_julia(s))) == (7.0,)
     end
@@ -12717,7 +12745,12 @@ end))
         @test_throws "`bucket` holds a record with fields fixed when the method is built, and takes one here that fixes others; " *
             "give that record another name" fixes(:table_other_fields!)
         @test_throws "a record with 3, fixed when the method is built, cannot take a value of the run in the same field: " *
-            "what a field is when the method is built does not change while it runs" fixes(:whole_table_anew!)
+            "what a field is when the method is built does not change while it runs" fixes(:whole_table_alike!)
+        # With other fields the line is refused for those, and the words advise no field that is fixed.
+        @test_throws "`t.bucket = ...` in `retable!` gives `t.bucket` a named tuple with the fields (:rounds,), and " *
+            "`t.bucket` holds a named tuple with the fields (:loading, :weight, :structured, :baseline, :rounds). Other " *
+            "methods of the state may read `t.bucket` with those fields, so it takes a named tuple with the same fields " *
+            "only. Give the new named tuple a name of its own" fixes(:whole_table_anew!)
         @test_throws "a record with nothing, fixed when the method is built, cannot take a value of the run in the same field: " *
             "what a field is when the method is built does not change while it runs" fixes(:copy_to_nothing!)
         # The state handed whole to a free update: a name that an equation of the state fixed, and a field
