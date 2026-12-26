@@ -35,12 +35,22 @@ ReactiveKernelsCpp is ReactiveKernels' C++ back end, a package in the same
 repository; it is named at the commit of ReactiveKernels.
 The resulting Manifest records the resolved versions.
 
-That copy is installed, so the first `using` builds it with the package's
-precompile workload, once for each version: 428 CPU seconds on one core and an
-image of 209 MB (strato2, 23 December 2026). A fresh session then loads the
-package in 2.6 s, makes a first NUTS transition 3.1 s later and writes a first
-JAX text of NUTS in 1.9 s. Without the workload these take 1.7 s, 15.8 s and
-69 s. `benchmark/nuts/receipts/precompile-workload` has these runs.
+From 0.1.97, `Pkg.add` precompiles Julia sampling with the No-U-Turn Sampler
+(NUTS). Generating JAX code for the first time in each process can take
+minutes. In a test with 100 coordinates, loading the package, preparing the
+warm-up and generating its JAX code took about four minutes in total.
+
+To precompile **both Julia sampling and JAX generation**, add these lines to
+the active project that names ReactiveKernelMethods (`rkm-env/Project.toml`
+above) and start a fresh Julia session.
+
+```toml
+[preferences.ReactiveKernelMethods]
+nuts_workload = true
+```
+
+This trades a larger build for faster first use of JAX. See
+[Development](#development) for memory costs and the other settings.
 
 **To work on the package,** clone it and give the same commands in the clone,
 with `Pkg.activate(".local-env")` and, in place of the last `Pkg.add`,
@@ -51,16 +61,9 @@ Pkg.develop(path=".")
 
 Run the core examples with `julia --project=.local-env`. The larger `test/`
 environment additionally loads optional integrations and their fork sources
-from its Project file. `Pkg.develop` of a clone builds the package without its
-precompile workload for NUTS, because a clone is where the source is edited and
-every edit builds the image again (see [Development](#development)). To have the
-first NUTS compiled there too, add these lines to `.local-env/Project.toml`
-before the first `using`:
-
-```toml
-[preferences.ReactiveKernelMethods]
-nuts_workload = true
-```
+from its Project file. A clone or an unpacked source tree precompiles only
+the small driver by default, since every edit can rebuild the image. The
+same setting in `.local-env/Project.toml` enables both workloads there too.
 
 Python emission is optional. To execute the emitted examples, use a Python
 environment with JAX and NumPy; the tests also need BlackJAX, ODE examples Diffrax,
@@ -1889,35 +1892,41 @@ shared inputs as `shared_prepared_bytes`.
 
 ## Development
 
-An installed ReactiveKernelMethods holds the builders of a first NUTS compiled
-in its package image: the method, its resolved program, its driver and one
-transition under both stopping rules, the JAX text of NUTS, an adapting segment
-and the warm-up method with its JAX text. A precompile workload in
-`src/precompile.jl` goes through them once when the image is built. It makes
-that build four to five times as long (428 CPU seconds on one core in place of
-97) and the image three times as large (209 MB in place of 66), so **a git checkout
-builds without it**: whoever edits the source builds the image after every
-change. `Pkg.develop` of the package counts as a checkout, because its
-directory holds `.git`. A package taken from a registry or by `url` and `rev`
-is installed and builds with the workload.
+### Precompilation
 
-Two preferences of the package decide otherwise:
+The Julia sampler workload builds the NUTS method, resolves it, prepares
+its driver, runs a transition under each stopping rule and prepares and runs
+an adapting segment. The optional JAX work generates code for diagonal and
+dense NUTS and for the warm-up. It needs no Python. All these operations
+remain available at runtime with any setting.
 
-| Preference | What it switches | Where no environment sets it |
+| Preference in `[preferences.ReactiveKernelMethods]` | Installed by `Pkg.add` | Checkout or unpacked path |
 | :-- | :-- | :-- |
-| `nuts_workload` | The precompile workload for NUTS. `true` builds it into a checkout too, `false` leaves it out of an installed package too. | An installed package builds it, a git checkout does not. |
-| `precompile_workload` | Every precompile workload of the package, this one and the small one for a first compiled driver. It is PrecompileTools' switch: `false` builds the image without any. | Each workload runs where the row above lets it. |
+| Unset | Small driver and Julia sampler | Small driver |
+| `nuts_workload = true` | Driver, Julia sampler and JAX | Driver, Julia sampler and JAX |
+| `nuts_workload = false` | Small driver | Small driver |
+| `precompile_workload = false` | No workloads | No workloads |
 
-Set one in a `[preferences.ReactiveKernelMethods]` table of a project that names
-the package, or with `Preferences.set_preferences!`. The root, test and
-documentation projects of this repository set `nuts_workload = false` and
-nothing else, so that a tree without `.git` builds like a checkout there. Julia
-keeps one image for each value, so changing it back costs no second build. A
-first use timed in a checkout is therefore not a user's: time it with
-`nuts_workload` set to `true`.
-`test/precompile_consumer/runtests.jl` is the one check that builds the image
-with the workload on, and `benchmark/nuts/receipts/precompile-workload` holds
-what each part costs and saves.
+An installed copy lives at `packages/ReactiveKernelMethods/<slug>` in any
+Julia depot and has no `.git` file or directory. To measure a user's first
+call with the default settings, use such a copy and leave both preferences
+unset. In a comparison during development of 0.1.97 (Julia 1.10.12,
+ReactiveKernels 0.2.371, one core, dependencies already built), the Julia
+sampler build peaked at
+2.45 GiB of resident memory and took 188 seconds. Including JAX raised
+the peak to 6.82 GiB and the time to 758 seconds.
+
+Set the preferences as shown under [Install](#install) or with
+`Preferences.set_preferences!`. PrecompileTools' `precompile_workload = false`
+takes precedence even over `nuts_workload = true`. On Julia 1.10.12, replacing
+`nuts_workload = false` with `precompile_workload = false` can reuse the old
+image, so run `Base.compilecache(Base.identify_package("ReactiveKernelMethods"))`
+in a fresh session of that project before importing the package to force a
+new build.
+
+`test/precompile_consumer/runtests.jl` checks the full image and the active
+project's settings. The root, test and documentation projects of this
+repository set `nuts_workload = false`.
 
 ## Verification
 
