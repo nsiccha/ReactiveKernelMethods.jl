@@ -3579,6 +3579,12 @@ end
             a += i * v
         end
     end
+    # The round reads its entry by a number that has no name in the text.
+    plain!() = begin
+        for v in x
+            a += v
+        end
+    end
     # A part of a round that nothing reads.
     parts!() = begin
         for (_, v) in enumerate(x)
@@ -9576,7 +9582,8 @@ end))
         "nest_inside_a_loop" => (owned(S.nests, :inside_a_loop!, nested, (:a,)), (6.0,), 0),
         # Loops of a state with inputs named `count` and `index`.
         ("round_$name" => (owned(S.round_names, Symbol(name, :!), rounds, (:a,)), (expected,), 0) for (name, expected) in
-            (("entries", 14.0), ("columns", 5.0), ("numbered", 14.0), ("parts", 12.0), ("reassigned", 12.0), ("left", 3.0)))...,
+            (("entries", 14.0), ("columns", 5.0), ("numbered", 14.0), ("plain", 6.0), ("parts", 12.0),
+                ("reassigned", 12.0), ("left", 3.0)))...,
         # `&=` on a field and on an entry, `.&=` and `.|=` on a whole array.
         "narrowed_field" => (owned(S.nests, :narrowed_field!, nested, (:a,)), (0.0,), 0),
         "narrowed_entries" => (owned(S.narrowed, :entries!, flagged, (:flags,)), ([true, false, false],), 0),

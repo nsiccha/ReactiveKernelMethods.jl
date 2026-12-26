@@ -457,13 +457,13 @@ function _source_literal(s,n,value)
     isnothing(s.layouts) || _hand_example!(s,n,Returns(value))
     SetValue(_source_slot(s,n),value)
 end
-function _source_index(s,n,count)
-    if !isnothing(s.layouts)
-        _layout_rule!(s,(n,),(count,)) do args
-            one(eltype(1:only(args)))
-        end
+# The layout of the number of the round, `n`, is asked for before the body is built: a line of the body that reads an
+# entry with it would else take the example of an input that shares its name, as `index`, which the lowering gives it.
+function _source_round!(s,n,count)
+    n isa Symbol && count isa Symbol && _layout_rule!(s,(n,),(count,)) do args
+        one(eltype(1:only(args)))
     end
-    _source_slot(s,n)
+    nothing
 end
 
 # The condition of an `if only_saves_work(c)` is a predicate of its own kind:

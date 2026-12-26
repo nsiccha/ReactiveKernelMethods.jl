@@ -3865,8 +3865,13 @@ function _kr_block(x, env, line, caller, derived, of=nothing)
         count = _kr_call(:_kernel_slots,env,_kr_member(range.args[3],env))
         # The index is written in each round: no name that the build knows (`_kernel_unfixed`).
         named = i isa Symbol ? _kr_call(:_kernel_unfixed,env,QuoteNode(i),_kr_member(i,env)) : _kr_member(i,env)
-        index = i === :_ ? nothing : _kr_call(:_source_index,ctx,named,count)
-        return _kr_call(:Repeat,_kr_call(:_source_slot,ctx,count),_kr_looped(_kr_block(body,env,line,caller,derived),env),index)
+        looped = _kr_looped(_kr_block(body,env,line,caller,derived),env)
+        i === :_ && return _kr_call(:Repeat,_kr_call(:_source_slot,ctx,count),looped,nothing)
+        rounds = gensym(:rounds)
+        return :(let $rounds = $count
+            $(_kr_call(:_source_round!,ctx,_kr_member(i,env),rounds))
+            $(_kr_call(:Repeat,_kr_call(:_source_slot,ctx,rounds),looped,_kr_call(:_source_slot,ctx,named)))
+        end)
     elseif x.head === :call
         derived && _kr_no_step("`$x` stands by itself", "call")
         return _kr_invoke(x,env,caller; line)
