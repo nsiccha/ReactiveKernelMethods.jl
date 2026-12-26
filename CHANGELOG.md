@@ -4399,7 +4399,7 @@ tests, its examples and its pages had before it.
   **Breaking**.
 - **The bound for ReactiveKernelsPPL is 0.2.150.** It was 0.2. An earlier
   version does not load beside ReactiveKernels 0.2.346 or later, by
-  ReactiveKernels' changelog. The tests run with 0.2.153.
+  ReactiveKernels' changelog. The tests run with 0.2.157.
 - **ReactiveKernels warns about a name that nothing defines** (0.2.348).
   Where the code of a kernel uses a name that its module does not define,
   such as a misspelled function, `prepare` prints a warning once in a
@@ -4429,12 +4429,12 @@ tests, its examples and its pages had before it.
   head.** It pinned `ec7c2c24` (0.1.13). Its `apply!!` with `copy` fills the
   cache for a matrix too, where it made a new array. The lowest version stays
   0.1.10.
-- **The package pins Treebars at `1c5de062` (0.1.21), its published head.**
+- **The package pins Treebars at `896d8144` (0.1.21), its published head.**
   It pinned `36a24268` (0.1.14), while its tests on our own hosts ran with a
   later commit. The tests' environment now names the pinned commit, so every
   host builds with what the recipe installs.
-- The tests run against BayesianRegressionModels 0.3.167 (`c18289e7`) and
-  ReactiveKernelsPPL 0.2.153 (`d5119c56`). The tests' environment names four
+- The tests run against BayesianRegressionModels 0.3.170 (`c4604f60`) and
+  ReactiveKernelsPPL 0.2.157 (`a2d15034`). The tests' environment names four
   more packages at their published heads, where the hosted tests ran with older
   commits than our own hosts: MutatingFunctions 0.1.14, WarmupHMC 0.3.63
   (`dc8dc569`), PowerScaling 0.1.4 (`a026bac6`) and

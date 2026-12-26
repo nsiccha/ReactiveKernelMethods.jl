@@ -22,7 +22,7 @@ LogExpFunctions = {url = "https://github.com/nsiccha/LogExpFunctions.jl.git", re
 MutatingFunctions = {url = "https://github.com/nsiccha/MutatingFunctions.jl.git", rev = "b70db297bdd908680c412c0ae1158d95ae9a4c61"}
 ReactiveKernels = {url = "https://github.com/nsiccha/ReactiveKernels.jl.git", rev = "fc55b2eba88c42ac80a66331c975b1296e5cedba"}
 SpecialFunctions = {url = "https://github.com/nsiccha/SpecialFunctions.jl.git", rev = "34ca7f6c7fd3698bd5db1642f9435124ea8996a1"}
-Treebars = {url = "https://github.com/nsiccha/Treebars.jl.git", rev = "1c5de062c7fbbe54ac507232f84341b674a79bc9"}
+Treebars = {url = "https://github.com/nsiccha/Treebars.jl.git", rev = "896d8144deb6fa19bb86515d4937eee11d04ca8f"}
 
 [sources.Enzyme]
 url = "https://github.com/nsiccha/Enzyme.jl"
