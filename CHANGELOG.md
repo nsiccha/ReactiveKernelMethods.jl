@@ -314,7 +314,12 @@ this file. An entry that breaks something a dependant relies on says
     `n = 3.0`, `u = 1.0`, a `w` of two entries and a `p` that is not there,
     `x = let n = 2u; isnothing(p) ? n + 1.0 : 0.0 end` is 3.0, and
     `x = let w = 2u; length(w) == 2 ? 1.0 : w end` is 2.0. 0.1.96 gives 4.0
-    and 1.0, by its pass run alone as above.
+    and 1.0, by its pass run alone as above. The same holds for a name that a
+    loop or a named function inside the expression has, as in
+    `x = begin g(n) = isnothing(p) ? 2n : n; g(u) end`, which is 2.0 and was
+    6.0, and for the equations of a state, as in
+    `total = let w = 2u; length(w) == 2 ? 1.0 : w end`. For such an equation
+    the search for the choice was read in the source of 0.1.96, and not run.
   - **Breaking: an assignment in such an arm inside a `let` is refused if its
     name is outside the `let`,** as in
     `x = let w = 2u; w + (isnothing(p) ? (n += 1.0; 2.0) : 3.0) end`. 0.1.96

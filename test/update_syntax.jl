@@ -7518,6 +7518,7 @@ const ASSIGNED_IN_LET = (
 )
 # Here `n` is a name of the `let`, of the function, of the generator or of the named tuple, and the method's `n` stays.
 const ASSIGNED_ELSEWHERE = (:(x = let n = 2u; n + 1.0 end), :(x = let n = 2u; isnothing(part) ? (n += 1.0; n) : 0.0 end),
+    :(x = begin g(n) = (isnothing(part) ? (n += 1.0; n) : 0.0); g(u) end),
     :(x = let n = 2u, w = (isnothing(part) ? n : 0.0); n + w end), :(x = sum(n -> (n = 2n; n + 1.0), w)),
     :(x = sum((n = 2n; n) for n in w)), :(x = sum((n=u, m=2u))))
 @testset "an assignment inside an expression is refused where the text is defined" begin
@@ -7570,6 +7571,49 @@ const ASSIGNED_ELSEWHERE = (:(x = let n = 2u; n + 1.0 end), :(x = let n = 2u; is
                 z.x = z.flag ? (z.n += 1.0; 2.0) : 3.0
             end))
     end
+end
+
+# What the build knows of the state's `w`, `part` or `family` says nothing of a name that a `let`, a loop or a function
+# in the expression binds. The two searches for a choice that the build decides, the one of an update's text and the one
+# of a line that is built, find a choice only where its condition reads none of these names. The second one also finds a
+# condition of which it asks the build, as `flag`, one in a later part of `&&`, and a field with a name fixed at build.
+const CHOICES_WITHIN = (
+    (:(let w = 2u; length(w) == 2 ? 1.0 : w end), false, false),
+    (:(let n = 2u; length(w) == 2 ? 1.0 : n end), true, true),
+    (:(let w = 2u; length(q.w) == 2 ? 1.0 : w end), true, true),
+    (:(let w = 2u, k = (length(w) == 2 ? 1.0 : 2.0); k end), false, false),
+    (:(let k = (length(w) == 2 ? 1.0 : 2.0), w = 2u; k + w end), true, true),
+    (:(let; local w = 2u; length(w) == 2 ? 1.0 : 2.0 end), false, false),
+    (:(let n = 0.0; for w in 1:2; n += length(w) == 2 ? 1.0 : 2.0 end; n end), false, false),
+    (:(let n = 0.0; for i in 1:(length(w) == 2 ? 2 : 3); n += 1.0 end; n end), true, true),
+    (:(begin g(w) = length(w) == 2 ? 1.0 : 2.0; g(u) end), false, false),
+    (:(begin g(a) = length(w) == 2 ? a : 2.0; g(u) end), true, true),
+    (:(begin function g(w) length(w) == 2 ? 1.0 : 2.0 end; g(u) end), false, false),
+    (:(sum(length(w) == 2 ? 1.0 : 2.0 for w in v)), false, false),
+    (:(sum(w -> length(w) == 2 ? 1.0 : 2.0, v)), false, false),
+    (:(let family = q; values[family.scale] end), false, false),
+    (:(let values = w; values[family.scale] end), false, false),
+    (:(let k = 1.0; k * values[family.scale] end), false, true),
+    (:(1.0 + (flag ? 1.0 : 2.0)), false, true),
+    (:(u > 0 && (length(w) == 2 ? true : false)), false, true),
+)
+@testset "a choice in `$x`" for (x, in_text, in_line) in CHOICES_WITHIN
+    @test !isnothing(ReactiveKernelMethods._build_choice(x)) == in_text
+    @test !isnothing(ReactiveKernelMethods._kr_find_choice(x, :env, ())) == in_line
+end
+# An equation of a state goes through the second search alone. Its `w` in the condition and in the arm is the `let`'s.
+@kernel let_equation(u, w, x) = begin
+    total = let w = 2u
+        length(w) == 2 ? 1.0 : w
+    end
+    read_total!() = begin
+        x = total + w[1]
+    end
+end
+@testset "an equation with a `let` that has the name of an input" begin
+    s = compile_state_transition(let_equation, :read_total!, (; u=1.5, w=[1.0, 2.0], x=0.0); outputs=(:x,), hints=(; total=1.0))
+    @test only(values(run!(s))) == 4.0
+    @test only(values(transition!(prepare_julia(s)))) == 4.0
 end
 
 # The form that the refusal advises, for two of the refused texts: each has the value that Julia gives for the text

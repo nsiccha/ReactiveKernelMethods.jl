@@ -157,7 +157,7 @@ function _holds_call(s, x)
 end
 # The arms of such a choice are statements in front of the line (`_lower_choices!`). Every other assignment that stays in
 # an expression is refused.
-_holds_assigning_choice(x) = x isa Expr && x.head !== :let && x.head ∉ _KEEPS_CHOICES &&
+_holds_assigning_choice(x) = x isa Expr && !_binds_names(x) && x.head ∉ _KEEPS_CHOICES &&
     (_is_build_choice(x) && any(arm -> !isnothing(_assignment_in(arm)), x.args[2:3]) || any(_holds_assigning_choice, x.args))
 _writes_state(s, x) = _calls_writer(s, x) || !isnothing(_assignment_in(x))
 _calls_writer(s, x) = x isa Expr && x.head !== :-> &&
@@ -216,30 +216,20 @@ _is_size(x) = (Meta.isexpr(x, :call, 3) && x.args[1] === :size && _is_dotted_nam
 # `c ? a : b` with such a `c`. In one of `_KEEPS_CHOICES` it stays where it is.
 _is_build_choice(x) = Meta.isexpr(x, (:if, :elseif), 3) && _is_build_condition(x.args[1])
 const _KEEPS_CHOICES = (:->, :comprehension, :typed_comprehension, :generator, :quote, :kr_map)
-# The first such choice of `x` that is evaluated whenever `x` is: not one
-# inside a function, a comprehension, or a branch of another choice. It is
-# found with the names that a `let` around it binds, `own`, and with the
-# outermost `let` that it stands in, or `nothing`. A condition that reads one
-# of these names is no question for the build.
+# The first such choice of `x` that is evaluated whenever `x` is, or that
+# stands in the body of a loop or of a named function there: not one inside an
+# anonymous function, a comprehension, or a branch of another choice. It comes
+# with the names that are bound around it, `own`, and with the outermost part
+# that binds one, or `nothing`. A condition that reads one of these names is no
+# question for the build.
 function _build_choice(x, own=Symbol[], outer=nothing)
     x isa Expr && x.head ∉ _KEEPS_CHOICES || return nothing
     if x.head in (:if, :elseif)
-        _is_build_choice(x) && isdisjoint(own, _syntax_names!(Set{Symbol}(), x.args[1])) || return nothing
-        return (; choice=x, own, outer)
-    elseif x.head === :let
-        outer, own = something(outer, x), copy(own)
-        for line in _let_lines(x)
-            found = Meta.isexpr(line, :(=), 2) && !_is_function(line) ? _build_choice(last(line.args), own, outer) : nothing
-            isnothing(found) || return found
-            append!(own, _let_targets(line))
-        end
-        return _build_choice(x.args[2], append!(own, _let_locals(x)), outer)
+        return _is_build_choice(x) && !_reads_any(x.args[1], own) ? (; choice=x, own, outer) : nothing
     end
-    for a in (x.head in (:&&, :||) ? x.args[1:1] : x.args)
-        found = _build_choice(a, own, outer)
-        isnothing(found) || return found
-    end
-    nothing
+    _binds_names(x) && (outer = something(outer, x))
+    parts = _parts_with_names(x, own)
+    _first_found(((part, names),) -> _build_choice(part, names, outer), x.head in (:&&, :||) ? parts[1:1] : parts)
 end
 _replace_node(x, node, value) = x === node ? value :
     x isa Expr ? Expr(x.head, (_replace_node(a, node, value) for a in x.args)...) : x
@@ -248,16 +238,18 @@ _replace_node(x, node, value) = x === node ? value :
 # build decides is `if c; x = a; else; x = b; end`: only the chosen branch is
 # built, so the two can differ in shape, be `nothing` or a named tuple, and
 # read a part that the other does not have. Inside a larger expression the
-# choice takes a name first. One inside a `let` goes around the whole right
-# side: in front of the `let`, its arms could not read what the `let` binds,
-# and a name for the `let` would have no shape (`_layout_expr` reads none).
+# choice takes a name first. One inside a `let`, a loop or a function goes
+# around the whole right side: in front of it, its arms could not read what is
+# bound there, and a name for a `let` would have no shape (`_layout_expr` reads
+# none).
 function _lower_choices!(s, out, lhs, rhs)
     found = _build_choice(rhs)
     isnothing(found) && return push!(out, Expr(:(=), lhs, rhs))
     choice = found.choice
     if !isnothing(found.outer)
-        _check_let_choice(s, found, lhs, rhs)
-        choice = Expr(:if, choice.args[1], (_replace_node(rhs, choice, arm) for arm in choice.args[2:3])...)
+        Meta.isexpr(found.outer, :let) && _check_let_choice(s, found, lhs, rhs)
+        # Each arm is one value, also where it is a block with a function in it.
+        choice = Expr(:if, choice.args[1], (_block(Any[_replace_node(rhs, choice, arm)]) for arm in choice.args[2:3])...)
     elseif choice !== rhs
         name = _fresh!(s, :choice)
         s.written[name] = choice
@@ -1940,40 +1932,41 @@ _loop_ranges(x) = filter(a -> Meta.isexpr(a, :(=), 2), Meta.isexpr(first(x.args)
 # an assignment to one of them is no write to a name of the method.
 function _assignment_in(x, own=Symbol[])
     x isa Expr && x.head !== :quote || return nothing
-    within(part, names=own) = _assignment_in(part, names)
+    x.head === :kr_record && return _first_found(field -> _assignment_in(last(field), own), x.args)
+    # `(a=1, b=2)` is a named tuple.
+    x.head === :tuple && return _first_found(a -> _assignment_in(Meta.isexpr(a, :(=), 2) ? last(a.args) : a, own), x.args)
+    _is_assignment(x) && !_is_function(x) && !_assigns_own(first(x.args), own) && return x
+    _first_found(((part, names),) -> _assignment_in(part, names), _parts_with_names(x, own))
+end
+# The parts of the expression `x` in Julia's order, each with the names that are bound where it stands: `own`, which are
+# those around `x`, and what a function, a generator, a loop or a `let` binds for it.
+function _parts_with_names(x::Expr, own::Vector{Symbol})
     if _is_function(x)
         header = _kr_signature_call(first(x.args))
         names = _bound_names!(copy(own), Meta.isexpr(header, :call) ? Expr(:tuple, header.args...) : header)
-        return _first_found(part -> within(part, names), Any[_header_defaults(header); last(x.args)])
+        return Any[(part, names) for part in Any[_header_defaults(header); last(x.args)]]
     elseif x.head === :generator
         term, condition, _, ranges = _generator_parts(x)
-        found = _first_found(within, ranges)
         names = [own; _generator_names(x)]
-        return isnothing(found) ? _first_found(part -> within(part, names), (term, condition)) : found
+        return Any[Any[(range, own) for range in ranges]; (term, names); (condition, names)]
     elseif x.head === :for
         ranges = _loop_ranges(x)
-        found = _first_found(range -> within(last(range.args)), ranges)
         names = foldl((names, range) -> _bound_names!(names, first(range.args)), ranges; init=copy(own))
-        return isnothing(found) ? within(last(x.args), names) : found
+        return Any[Any[(last(range.args), own) for range in ranges]; (last(x.args), names)]
     elseif x.head === :let
-        names, body = copy(own), x.args[2]
+        parts, names = Any[], copy(own)
         for line in _let_lines(x)
             bound = Meta.isexpr(line, :(=), 2)
-            found = bound ? within(last(line.args), names) : nothing
-            isnothing(found) || return found
-            names = _bound_names!(copy(names), bound ? first(line.args) : line)
+            bound && push!(parts, (_is_function(line) ? line : last(line.args), names))
+            names = append!(copy(names), _let_targets(line))
         end
-        foreach(a -> Meta.isexpr(a, :local) && _bound_names!(names, a), _statements(body))
-        return within(body, names)
-    elseif x.head === :tuple
-        # `(a=1, b=2)` is a named tuple.
-        return _first_found(a -> within(Meta.isexpr(a, :(=), 2) ? last(a.args) : a), x.args)
-    elseif x.head === :kr_record
-        return _first_found(field -> within(last(field)), x.args)
+        return push!(parts, (x.args[2], append!(copy(names), _let_locals(x))))
     end
-    _is_assignment(x) && !_assigns_own(first(x.args), own) && return x
-    _first_found(within, x.args)
+    Any[(part, own) for part in x.args]
 end
+_binds_names(x::Expr) = _is_function(x) || x.head in (:generator, :for, :let)
+# Whether `x` reads one of `names`. A field of another name, as `n` in `q.n`, is none of them.
+_reads_any(x, names) = x isa Symbol ? x in names : x isa Expr && any(a -> _reads_any(a, names), x.args)
 function _assigns_own(target, own)
     target isa Symbol && return target in own
     target isa Expr || return false

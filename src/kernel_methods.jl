@@ -2250,22 +2250,20 @@ end
 # The first place in `x` that the build may decide, with the code of what it
 # knows there: a choice `c ? a : b`, or `values[path]` with a path for the name
 # of a field. What an anonymous function or a comprehension holds is its own.
-function _kr_find_choice(x, env, tried)
+# So is a name that a `let`, a loop or a named function in `x` binds, `own`: the
+# build knows nothing of it, whatever the state calls so.
+function _kr_find_choice(x, env, tried, own=Symbol[])
     x isa Expr && x.head ∉ (:->,:comprehension,:typed_comprehension,:generator,:quote,:kr_map) || return nothing
     if !any(t -> t === x,tried)
         if x.head in (:if,:elseif) && length(x.args) == 3
-            flag = _kr_static(first(x.args),env)
+            flag = _reads_any(first(x.args),own) ? _src_ref(:_not_built) : _kr_static(first(x.args),env)
             _is_not_built(flag) || return x, flag
-        elseif x.head === :ref && length(x.args) == 2 && Meta.isexpr(x.args[2],:.,2) && _is_dotted_name(x.args[2]) &&
+        elseif x.head === :ref && !_reads_any(x,own) && length(x.args) == 2 && Meta.isexpr(x.args[2],:.,2) && _is_dotted_name(x.args[2]) &&
                 _kr_isfield(x.args[1])
             return x, _kr_call(:_static_is_name,env,_kr_known(x.args[2],env))
         end
     end
-    for a in x.args
-        found = _kr_find_choice(a,env,tried)
-        isnothing(found) || return found
-    end
-    nothing
+    _first_found(((part,names),) -> _kr_find_choice(part,env,tried,names),_parts_with_names(x,own))
 end
 
 # The body of a loop of the run: what a name stands for at build cannot change there.
