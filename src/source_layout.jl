@@ -1521,6 +1521,34 @@ const _CALLED_LATER = Symbol("#called later")
 # So does this one, where the block around the text binds a name that the equation calls: what stands under it is a
 # dictionary of these names. Such a name goes before one of the module, as in Julia.
 const _OF_THE_BLOCK = Symbol("#of the block")
+# And so does this one, for the question of `_kernel_dotted` alone: whether a value is one number. Only there have a `let`, a
+# `do` block and a choice a layout.
+const _ASKED_FOR_A_NUMBER = Symbol("#asked for a number")
+# The layout of a value of these forms, and `nothing` for any other expression. Of two arms that are a number each, one
+# stands for both.
+function _layout_of_form(x::Expr, env::Dict{Symbol,Any}, author::Module)
+    if x.head === :do && Meta.isexpr(first(x.args), :call)
+        return _layout_expr(_do_as_call(x), env, author)
+    elseif x.head in (:if, :elseif) && length(x.args) == 3
+        arms = Any[_layout_expr(a, env, author) for a in x.args[2:3]]
+        return all(a -> a isa Number, arms) ? first(arms) : _unknown_layout
+    elseif x.head in (:let, :block)
+        # The lines one after the other, those in the head of a `let` first. The last one has the value.
+        names, value = copy(env), _unknown_layout
+        for part in x.args, line in (Meta.isexpr(part, :block) ? part.args : Any[part])
+            line isa LineNumberNode && continue
+            if Meta.isexpr(line, :(=), 2)
+                name, value = first(line.args), _layout_expr(last(line.args), names, author)
+                name isa Symbol || return _unknown_layout
+                names[name] = value
+            else
+                value = _layout_expr(line, names, author)
+            end
+        end
+        return value
+    end
+    nothing
+end
 function _layout_of_block(env::Dict{Symbol,Any}, @nospecialize(f))
     f isa Symbol && haskey(env, _OF_THE_BLOCK) || return _not_built
     get(env[_OF_THE_BLOCK]::Dict{Symbol,Any}, _kr_undotted(f), _not_built)
@@ -1535,6 +1563,8 @@ function _layout_expr(@nospecialize(x), env::Dict{Symbol,Any}, author::Module)
         x in (:Inf,:NaN,:π,:nothing,:missing) && return getfield(Base,x)
     end
     x isa Expr || return _unknown_layout
+    form = haskey(env, _ASKED_FOR_A_NUMBER) ? _layout_of_form(x, env, author) : nothing
+    isnothing(form) || return form
     if x.head === :ref
         a = _layout_expr(first(x.args),env,author)
         idx = x.args[2:end]

@@ -1562,6 +1562,44 @@ Base.@nospecializeinfer function _kernel_asks_given(s, text::_TextPlace, @nospec
             is=several ? "can hold" : whole ? "can be" : "can share memory with", copied=several ? :deepcopy : :copy)
     end
 end
+# `w .= y` fills the array `w` in Julia, also where `y` is one number. The build takes the line as `w = y` (`_kr_block`), which
+# would give the name the number. It compares the layouts of the two sides, but it has none for a `let`, a `do` block or a
+# choice. So the equations of the line are asked once more at the end of the build, with these forms read as well, and the
+# line is refused where `y` is one number on every path.
+function _kernel_dotted(build, s, @nospecialize(target), @nospecialize(said))
+    layouts = s.source.layouts
+    isnothing(layouts) && return build()
+    before = length(layouts.rules)
+    built = build()
+    rules = layouts.rules[before+1:end]
+    _ask!(s.source) do
+        for rule in rules
+            length(rule.outputs) == 1 && get(layouts.values, only(rule.outputs), nothing) isa AbstractArray || continue
+            _gives_one_number(layouts, rule, Symbol[]) || continue
+            throw(ArgumentError("`$(_text_said(_said_built(said)))` has one number on the right. In Julia the line fills the " *
+                "array, and this package would give the name the number. Write `$target = fill(y, size($target))`, with the " *
+                "expression that computes the number in the place of `y`"))
+        end
+    end
+    built
+end
+# Whether the equation `rule` gives its name one number on every path. For `w .= u` the name `u` got its layout from `w`, so
+# the lines that give `u` a value are asked, and each of them has to say so. `seen` are the names on the way.
+function _gives_one_number(layouts, rule::_LayoutRule, seen::Vector{Symbol})
+    all(n -> haskey(layouts.values, n), rule.inputs) || return false
+    infer = rule.infer
+    if infer isa _MathLayout
+        length(infer.expressions) == 1 || return false
+        env = _math_values(infer, _operands(rule, layouts.values), true)
+        env[_ASKED_FOR_A_NUMBER] = true
+        return _layout_expr(only(infer.expressions), env, infer.author) isa Number
+    end
+    !(infer isa _EquationLayout) && length(rule.inputs) == 1 || return false
+    from = only(rule.inputs)
+    from in seen && return false
+    lines = filter(r -> r.outputs == (from,) && r.inputs != rule.outputs, layouts.rules)
+    !isempty(lines) && all(r -> _gives_one_number(layouts, r, Symbol[seen; from]), lines)
+end
 # The update `called` writes `part`, which it is told as the value `given` of its own: a copy of one of `places`, or with
 # `value`, the text of a call, what the call returned. If that is a named tuple, nothing reads the write after the call. So
 # the statement is refused where the named tuple can be one of the text. A number or an array is told in a copy. With `way`,

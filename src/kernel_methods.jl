@@ -4456,6 +4456,9 @@ function _kr_block(x, env, line, caller, derived, of=nothing)
             x.head === :(=) && !derived ? _kr_bank_assignment(x.args...,env,plain,
                 (name,value,scope) -> _kr_assign(name,value,scope,line,caller,false,_kr_said(x,of))) : plain()
         end
+        # `w .= y` with one number on the right is taken as `w = y`, and refused where the build can tell.
+        !derived && x.head === :.= && (code = _kr_call(:_kernel_dotted,Expr(:->,Expr(:tuple),code),env,
+            QuoteNode(first(x.args)),QuoteNode(_kr_said(x,of))))
         # `r .= other` writes into what the name holds, as `copy!` does.
         onto = !derived && x.head === :.= && first(x.args) isa Symbol
         onto && return Expr(:block,_kr_call(:_kernel_onto!,env,_kr_member(first(x.args),env)),code)

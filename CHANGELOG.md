@@ -4363,6 +4363,32 @@ a = x + (let n = 2x; n + 1 end)
 - **Breaking: a loop of an expression whose variable is an entry or a field is
   refused,** as `for w[1] in 1:3`, which Julia takes as a write. The build cannot
   say what such a line binds. Write a plain name there.
+- **Breaking: `w .= y` onto an array is refused where `y` is one number in a
+  form that the build has no shape for:** a `let`, a `do` block, a choice and
+  a block of several lines, as `w .= let e = x; e + 1 end`,
+  `w .= sum(v) do e; e + x end`, `w .= flag ? 1.0 : x` and `w .= (x; x + 1)`.
+  So is `w .= u`, where every line that gives `u` its value is one of these.
+  - Julia fills the array with the number. The build takes the line as `w = y`
+    and would give the name the number, without a word. 0.1.96 does so for a
+    choice and for a block, and stops at a `do` block and at a `let` that
+    binds a new name: its syntax pass and its interpreter were run alone, in
+    plain Julia.
+  - It is refused also where the line stands in a branch that is never taken,
+    and 0.1.96 gave Julia's value there.
+  - Write `w = fill(y, size(w))`, with the expression that computes the number
+    in the place of `y`.
+  - Unchanged: a number that the build knows, as in `w .= x`, is refused in
+    the words "must agree in type and array axes", and an array on the right
+    is built, as `w .= flag ? v : 2 .* v`.
+  - **Known fault, as in 0.1.96:** the name still gets what stands on the
+    right, without a word, for a number that the build cannot tell, as in
+    `w .= something(nothing, x)`, `w .= f(v)[1]` with an `f` of your own, for
+    `w .= flag ? 1.0 : v`, and for an array of one entry, `w .= [x]`. A `let`
+    in the text of a method that the line calls is one of these, and so is a
+    `let` in `a, b = (let e = x; e + 1 end, 2.0)` before `w .= a`. 0.1.96
+    stops at the last two.
+  - **Tested,** and not run yet: each form against plain Julia, in the line
+    and by a name, with the way out, and the same forms with an array.
 - What stays as it was: the build finds no shape for the value of a `let`.
   Where no other line of an update says it, start the result from a value whose
   shape is known, as in `b = zero(x)` before `b = x + (let k = 2x; k end)`.

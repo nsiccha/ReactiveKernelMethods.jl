@@ -4372,6 +4372,31 @@ end
     (; summed!, handed!, beside_a_call!)[update]()
     x
 end
+# One number on the right of `.=` fills the array `w` in Julia. Each of these has the update that fills it by the line, and
+# one by `fill`, which the refusal of the line names.
+const ONE_NUMBER = (; of_let=:(let e = x; e + 1 end), of_two_names=:(let e = x, f = 2e; e + f end),
+    of_do=:(sum(v) do e; e + x end), beside_let=:(2 * let e = x; e + 1 end), of_block=:((x; x + 1)),
+    of_choice=:(flag ? 1.0 : x), of_let_in_arm=:(flag ? (let e = x; e end) : 2.0), of_dotted_choice=:((flag ? x : 1.0) .+ 0))
+# An array on the right in the same forms, which is built.
+const ONE_ARRAY = (; of_let=:(let e = x; e .+ v end), of_do=:(map(e -> 2e, v)), of_do_block=:(map(v) do e; e + x end),
+    of_block=:((x; 2 .* v)), of_choice=:(flag ? v : 2 .* v), beside_let=:(v .+ let e = x; e + 1 end))
+const DOTTED = Expr(:block)
+for (kind, texts) in ((:number, ONE_NUMBER), (:array, ONE_ARRAY)), (name, y) in pairs(texts)
+    dotted, filled, named = (Symbol(kind, :_, name, way) for way in (:!, :_filled!, :_by_name!))
+    push!(DOTTED.args, :($dotted() = begin
+        w .= $y
+    end), :($named() = begin
+        u = $y
+        w .= u
+    end))
+    kind === :number && push!(DOTTED.args, :($filled() = begin
+        w = fill($y, size(w))
+    end))
+    @eval $(Symbol(:julia_, kind, :_, name))(w, v, x, flag) = (w .= $y; w)
+end
+@eval @kernel dotted_numbers(w, v, x, flag) = begin
+    $(DOTTED.args...)
+end
 # The target of a copy whose second argument has a step. Julia takes the array of `w` before the step and writes into it
 # after the step.
 const COPIED_ONTO = quote
@@ -16934,6 +16959,24 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         rng = random_stream(3, 2)
         @test S.julia_two_draws(update, rng, old, 0.0, zeroed) == expected
         both_give((expected,), owned(S.two_draws, update, (; rng, w=old, x=0.0, drawn=zeroed), (:x,)))
+    end
+    # `w .= y` is built as `w = y`. With one number on the right it would give the name the number, where Julia fills the
+    # array. By a stand-in in plain Julia 0.1.96 stops at each of these with a `let` that binds a name or a `do` block, and
+    # gives `w` the number in the others.
+    @testset "one number on the right of `.=` is refused, $name by_name=$by_name" for name in keys(S.ONE_NUMBER), by_name in (false, true)
+        given = (; w=old, v=[10.0, 20.0], x=1.5, flag=true)
+        line = Symbol(:number_, name, by_name ? :_by_name! : :!)
+        @test_throws "has one number on the right. In Julia the line fills the array, and this package would give the name the " *
+            "number. Write `w = fill(y, size(w))`" owned(S.dotted_numbers, line, given, (:w,))
+        expected = getfield(S, Symbol(:julia_number_, name))(copy(old), given.v, given.x, given.flag)
+        @test allequal(expected)
+        both_give((expected,), owned(S.dotted_numbers, Symbol(:number_, name, :_filled!), given, (:w,)))
+    end
+    @testset "an array on the right of `.=` is built, $name flag=$flag" for name in keys(S.ONE_ARRAY), flag in (true, false)
+        given = (; w=old, v=[10.0, 20.0], x=1.5, flag)
+        expected = getfield(S, Symbol(:julia_array_, name))(copy(old), given.v, given.x, flag)
+        both_give((expected,), owned(S.dotted_numbers, Symbol(:array_, name, :!), given, (:w,)))
+        both_give((expected,), owned(S.dotted_numbers, Symbol(:array_, name, :_by_name!), given, (:w,)))
     end
     # The target of a copy is written and not read, so no step before the write takes it from its name. The values are those
     # of the same text in plain Julia: `x`, `w` and `n`. 0.1.96 has them too, by its source, except in `renewed!`, where it
