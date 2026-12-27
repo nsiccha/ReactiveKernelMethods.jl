@@ -924,7 +924,7 @@ end
         ((:told!, "kick!"), (:left_out!, "kick_default!"))
     alike(; kw...) = compile_state_transition(draws_when_alike, update, (; noted=random_stream(3), x=.5, n=1, drawn=0);
         outputs=(:x, :drawn), bindings=(; opaque_stream=n -> (; key=n + 4, counter=n)), kw...)
-    @test_throws "`randn` in `$name` draws from an argument that holds a copy of `made`. The build did not know the fields " *
+    @test_throws "`randn(rng)` in `$name` draws from an argument that holds a copy of `made`. The build did not know the fields " *
         "of `made` where the update was called, so the caller's stream would stay where it is. Say which fields `made` has " *
         "with `hints`" alike()
     step = alike(; hints=(; made=random_stream(0)))
@@ -1158,7 +1158,7 @@ part_alike(update; kw...) = compile_state_transition(draws_part_alike, update, (
         ((:part!, "kick_part!", :pair_rng), (:deep!, "kick_deep!", :nest_pair_rng), (:second!, "kick_second!", :made),
         (:second_field!, "kick_field!", :pair_rng), (:second_whole!, "kick_whole!", :pair_rng),
         (:learned!, "kick_learned!", :pair_rng))
-    @test_throws "`randn` in `$name` draws from an argument that holds a copy of `$field`. The build did not know the fields " *
+    @test_throws "`randn(rng)` in `$name` draws from an argument that holds a copy of `$field`. The build did not know the fields " *
         "of `$field` where the update was called, so the caller's stream would stay where it is. Say which fields `$field` " *
         "has with `hints`" part_alike(update)
     # The words advise the field by the name that the build has for it. The value that it was made of does as well.
@@ -1199,7 +1199,7 @@ end
     end
 end
 @testset "a draw from an argument whose default names another argument" begin
-    @test_throws "`randn` in `kick_again!` draws from an argument that holds a copy of" part_alike(:again!)
+    @test_throws "`randn(rng)` in `kick_again!` draws from an argument that holds a copy of" part_alike(:again!)
     step = part_alike(:again!; hints=(; made=random_stream(0)))
     for out in (run!(step), transition!(prepare_julia(step)))
         @test out.x ≈ .5 + random_normal(5, 1) + random_normal(5, 2)
