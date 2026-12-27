@@ -160,6 +160,8 @@ const RK_PRIVATE = Dict(
     :_MatMulStep => 1, :_MaterializeStep => 1, :_constructor_closure => 1,
     :_kernel_bind_call => 2, :_kernel_call_formals => 1, :_kernel_eval_construction => 1, :_kernel_eval_definition => 1,
     :_native_mul => 1,
+    # `_julia_math_step`, which writes a copy that ReactiveKernels put in straight into the result.
+    :_owned_copy => 1,
     :_recipe_source_names => 4, :_record_struct => 3, :_source_captures => 2, :_source_record => 2,
     # `_written_names`, which asks the check of writes about a text in the author's words.
     :_written_values => 1,
@@ -175,10 +177,8 @@ const RK_PRIVATE = Dict(
 # (`names_where_defined`), so an entry excuses nothing but a name taken in this
 # form. Where the loaded ReactiveKernels has the name, it is asked like every
 # other name and the entry is printed as one that can go.
-const RK_WHERE_DEFINED = Dict(
-    # src/resolved_program.jl: the mark is ReactiveKernels' from the version that exports it.
-    :only_saves_work => 1,
-)
+# None today: `[compat]` starts at a version that has every name in use.
+const RK_WHERE_DEFINED = Dict{Symbol,Int}()
 
 # `getfield(x, :field)` reads of ReactiveKernels structs, by file.
 const RK_FIELD_READS = Dict(

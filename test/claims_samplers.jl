@@ -600,7 +600,7 @@ function leaf_score_bytes()
     arguments = (zeros(2 * length(candidates), 8), [0.3, -0.2], [0.1, 0.4], [0.3, 0.8], [0.0, 0.1], [0.2, -0.3],
         [1, 2], candidates, 1.0)
     prepared = RKM.ReactiveKernels.prepare_nonallocating(
-        RKM._julia_source_plan(getfield(kernel, :prepared)), arguments...)
+        RKM._julia_source_plan(kernel), arguments...)
     # In the newest world: the preparation may have defined the code that it returns.
     Base.invokelatest(alone_bytes, prepared, arguments...)
 end
