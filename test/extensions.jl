@@ -4612,6 +4612,12 @@ end
     step_size = next(z; step_size, max_iterations, tolerance)
     return true
 end
+# Dropping the assignment alone lets the trajectory continue even when the position solve failed.
+@kernel unheeded_step!(z; step_size, max_iterations, tolerance) = begin
+    step_size = step_size / 2
+    next(z; step_size, max_iterations, tolerance)
+    return true
+end
 # Keep the call and return its convergence flag. A failed position solve must stop the trajectory.
 @kernel kept_step!(z; step_size, max_iterations, tolerance) = begin
     step_size = step_size / 2
@@ -4688,6 +4694,9 @@ plain_step(z; step_size, max_iterations, tolerance) = true
             "nothing else in it reads `$argument` after that")
         @test endswith(text, "Read `$argument` after that line, in the call of `next` or in what the routine returns$out")
     end
+    # A failed solve can leave a new position whose gradient the step has yet to ask for.
+    @test_throws "validity of gradient depends on the incoming path" build(0.125, 3;
+        bindings=(; generalized_leapfrog! = unheeded_step!))
     # Reassigning the argument and returning the step's result gives the same half step.
     @test run!(build(0.125, 3; bindings=(; generalized_leapfrog! = kept_step!))) == replaced
 end
