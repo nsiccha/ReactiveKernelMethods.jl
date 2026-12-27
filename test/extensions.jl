@@ -6792,8 +6792,18 @@ json_rows(x) = x
     @test expected.over[1] >= expected.over[2] && 0 < expected.over[1] <= expected.gradient_counts[end]
     same(got) = all(name -> isequal(got[name], expected[name]), outputs)
     workspace = prepare_julia(check_program(program), values)
-    @test same(NamedTuple{outputs}(transition!(workspace, map(name -> destination(values[name]), outputs), nothing;
-        inputs=taken)))
+    prepared = NamedTuple{outputs}(transition!(workspace, map(name -> destination(values[name]), outputs), nothing;
+        inputs=taken))
+    # The interpreter calls dot. The prepared target sums the products in a loop, so the log density
+    # and the next transition's acceptance rate can differ in the last digits.
+    for name in outputs
+        got, want = prepared[name], expected[name]
+        if name in (:logdensities, :acceptance_rates)
+            @test axes(got) == axes(want) && all(isapprox.(got, want; rtol=16eps()))
+        else
+            @test isequal(got, want)
+        end
+    end
     # The entry, alone and from C++.
     portable = nuts_segment_kernel(method; outputs, a..., inputs=own)
     given = merge(a, own)
