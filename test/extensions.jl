@@ -7086,7 +7086,7 @@ end
     # what the other one does.
     first_chain, second_chain = warmuphmc_state(method, prototype; start...), warmuphmc_state(method, prototype; start...)
     foreach(_ -> R._run!(first_chain, method.method.body), 1:3)
-    assign!(second_chain, carried, map(name -> deepcopy(read!(first_chain, name)), carried))
+    R.assign!(second_chain, carried, map(name -> deepcopy(read!(first_chain, name)), carried))
     for chain in (first_chain, second_chain), _ in 1:3
         R._run!(chain, method.method.body)
     end
