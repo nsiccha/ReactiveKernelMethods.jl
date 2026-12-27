@@ -103,11 +103,17 @@ def check_refill_schedule():
     assert sum(widths) < lockstep
 
 
+def copy_export(gaussian, fixture):
+    """The export without its model, with the starts from Pathfinder that it names."""
+    fixture.mkdir(parents=True)
+    starts = json.loads((gaussian / "export.json").read_text()).get("pathfinder", {})
+    for name in ("export.json", "method.py", *starts):
+        shutil.copyfile(gaussian / name, fixture / name)
+
+
 def check(gaussian, methods, output):
     fixture = output / "mixture"
-    fixture.mkdir(parents=True)
-    for name in ("export.json", "method.py"):
-        shutil.copyfile(gaussian / name, fixture / name)
+    copy_export(gaussian, fixture)
     (fixture / "model.py").write_text(MODEL)
     bundle = ReplicaExchangeBundle(fixture, methods=methods, temperatures=[0, .25, .65, 1],
         chains=3, min_completed=2, init="start", steps=5, draws=1200)
@@ -195,8 +201,7 @@ def check_failure(gaussian, methods, output):
     # A constant prior has no step-size crossing at beta zero. Force the search
     # limit low so the test reaches the ladder failure through a genuine warm-up.
     fixture = output / "flat-prior"
-    fixture.mkdir(parents=True)
-    shutil.copyfile(gaussian / "method.py", fixture / "method.py")
+    copy_export(gaussian, fixture)
     metadata = json.loads((gaussian / "export.json").read_text())
     for field in metadata["state_spec"]:
         if field["name"] == "max_search_iterations":
@@ -241,9 +246,7 @@ def check_unusable_points(gaussian, methods, output):
     refuses such a cold chain, and a limit of 1 admits it.
     """
     fixture = output / "unusable-points"
-    fixture.mkdir(parents=True)
-    for name in ("export.json", "method.py"):
-        shutil.copyfile(gaussian / name, fixture / name)
+    copy_export(gaussian, fixture)
     told = """    v = q[0] * separation
     return jnp.logaddexp(v, -v) - jnp.log(2.)
 """
@@ -342,9 +345,7 @@ def check_resume(gaussian, methods, output):
     and leave no checkpoint behind.
     """
     fixture = output / "resume"
-    fixture.mkdir(parents=True)
-    for name in ("export.json", "method.py"):
-        shutil.copyfile(gaussian / name, fixture / name)
+    copy_export(gaussian, fixture)
     (fixture / "model.py").write_text(MODEL)
     bundle = ReplicaExchangeBundle(fixture, methods=methods, temperatures=[0, .5, 1], chains=3,
         min_completed=2, init="start", steps=4, draws=150)
@@ -405,9 +406,7 @@ def check_stop_before_checkpoint(gaussian, methods, output):
     give what a run that never stopped gives.
     """
     fixture = output / "early-stop"
-    fixture.mkdir(parents=True)
-    for name in ("export.json", "method.py"):
-        shutil.copyfile(gaussian / name, fixture / name)
+    copy_export(gaussian, fixture)
     (fixture / "model.py").write_text(MODEL)
     bundle = ReplicaExchangeBundle(fixture, methods=methods, temperatures=[0, .5, 1], chains=2,
         min_completed=1, init="start", steps=4, draws=16)
@@ -461,9 +460,7 @@ def check_shared_inputs(gaussian, methods, output):
     distribution by `check`: its batch of one fit shares every input.
     """
     fixture = output / "shared-inputs"
-    fixture.mkdir(parents=True)
-    for name in ("export.json", "method.py"):
-        shutil.copyfile(gaussian / name, fixture / name)
+    copy_export(gaussian, fixture)
     (fixture / "model.py").write_text(MODEL)
 
     def bundle():
