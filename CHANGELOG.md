@@ -5096,9 +5096,10 @@ tests, its examples and its pages had before it.
   order, so it can end in other last digits: in a C++ text since
   ReactiveKernels 0.2.303 (`sum` of 16 or more numbers, and matrix products),
   and in compiled Julia since 0.2.343, for matrices since 0.2.387
-  (neighbouring elementwise steps and the sums over them run as one loop).
-  Since 0.2.387 a regression in `Float32` whose data are bound gives a
-  `Float32`, where it gave a `Float64`.
+  (neighbouring elementwise steps and the sums over them run as one loop). So a
+  chain that compiled Julia runs from the same seed can leave the path that it
+  took in 0.1.96. Since 0.2.387 a regression in `Float32` whose data are bound
+  gives a `Float32`, where it gave a `Float64`.
 - **Two repairs change values of a kernel with a `@plate`.** Since 0.2.374 a sum
   over the cells keeps whole numbers in their cells, as Julia does. Before, such
   a sum could wrap around in another place, and one over times in nanoseconds
