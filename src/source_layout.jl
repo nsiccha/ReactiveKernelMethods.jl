@@ -694,7 +694,7 @@ function _row_shapes(s, rule::_LayoutRule)
         err isa Union{ArgumentError,DimensionMismatch} || rethrow()
         map(_ -> _unknown_layout, rule.outputs)
     end
-    for (value, other) in zip(row, flat)
+    for (value, other) in zip(row::Tuple, flat::Tuple)
         # Where one of the two has no shape, nothing says that Julia gives them another.
         known = _layout_known(value) && _layout_known(other)
         known && _same_layout(_kept_example(value), _kept_example(other)) || _refuse_row(s, rule, rows, known)
