@@ -157,4 +157,30 @@ end
     drawn_parity(nuts_segment_cpp_source(graph; whole...), nuts_segment_cpp_header(graph; whole...), :nuts_segment,
         all_cases, expected, [merge(whole, (; first_transition=0))]; entry)
 end
+
+# Which entries need the headers of Eigen, as README.md says it under "Portable C++ and C": for a matrix product,
+# unless RK_CPP_MATVEC_LOOP is set as in `compile_and_run`, and for a Cholesky factor in any case.
+@testset "which portable NUTS entries need Eigen" begin
+    needs(source) = (; products=occursin("#include <Eigen/Core>", source), factor=calls_eigen(source))
+    d, n, depth = 3, 5, 4
+    drawn = (; chain_key=Int64(1))
+    for metric in (:diagonal, :dense), randomness in (:injected_graph, :stream)
+        a = case(Xoshiro(5), d, depth, metric)
+        start = randomness === :stream ? (; drawn..., transition=1) : (; a.key)
+        source = nuts_cpp_source(method(:dynamichmc, metric, randomness); start..., Base.structdiff(a, (; key=0))...)
+        @test (metric, randomness, needs(source)) ==
+            (metric, randomness, (; products=metric === :dense, factor=metric === :dense && randomness === :stream))
+    end
+    a = case(Xoshiro(5), d, depth, :diagonal)
+    supplied = (; variates=(ones(d, n), trues(depth, n) |> Matrix, fill(0.5, (1 << depth) - 1, n), fill(0.5, depth, n)))
+    lowrank = (; metric_directions=[1.0 0.0; 0.0 1.0; 0.0 0.0], metric_variances=[2.0, 0.5])
+    for metric in (:diagonal, :lowrank), stream in (false, true)
+        m = nuts_segment_method(; value_and_gradient=TARGET, metric, (stream ? (; randomness=nuts_randomness(:stream)) : (;))...)
+        source = nuts_segment_cpp_source(m; (stream ? (; drawn..., first_transition=1) : supplied)..., a.position,
+            a.logdensity, a.gradient, step_size=0.4, a.inverse_mass, (metric === :lowrank ? lowrank : (;))...,
+            adaptation=(; dual_averaging_state(0.4)..., adapting=true), a.control, n_transitions=n, max_depth=depth,
+            a.divergence_threshold)
+        @test (metric, stream, needs(source)) == (metric, stream, (; products=metric === :lowrank, factor=false))
+    end
+end
 end

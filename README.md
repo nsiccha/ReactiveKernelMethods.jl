@@ -763,6 +763,20 @@ its random numbers itself, and the caller supplies two integers, the chain's
 key and the number of the transition. The call checks shapes first: status 1 is
 a shape error and status 6 a short output buffer, and a failed call writes no
 output.
+
+Some of these sources call [Eigen](https://eigen.tuxfamily.org), a C++ library
+that consists of headers only. Give the compiler their directory
+(`-isystem /path/to/eigen3`), or set the macro where the table names it:
+
+| Metric | What the source needs |
+|---|---|
+| `:diagonal` | nothing |
+| `:dense` with supplied variates, and `:lowrank` (segments) | Eigen's headers, or `-DRK_CPP_MATVEC_LOOP`, which runs the matrix products as plain loops |
+| `:dense` with `nuts_randomness(:stream)` | Eigen's headers, also with the macro: it factors the metric in every transition |
+
+A target with a matrix product or a factorization of its own needs them for
+the same reasons.
+
 `resolved_kernel(program, prototypes)` re-expresses any
 `resolve_method` result as one RK `KernelSpec`; `cpp_source` and `cpp_header`
 emit it the same way. `resolved_procedure(program, prototypes)` gives the same

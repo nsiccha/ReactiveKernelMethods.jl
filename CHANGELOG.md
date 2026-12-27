@@ -5206,6 +5206,11 @@ tests, its examples and its pages had before it.
   a method. `rkm_nuts.bind_nuts` then gives
   `step(chain_key, transition, position, ...)`. The JAX module needs JAX's
   64-bit mode and refuses to run without it.
+  - The C++ of a dense metric that draws from a stream needs the headers of
+    Eigen (`-isystem /path/to/eigen3`), because it factors the metric in every
+    transition. With supplied numbers a dense metric needs them for its matrix
+    products alone, as before, and `-DRK_CPP_MATVEC_LOOP` runs those without
+    Eigen. The README has a table for each metric, under "Portable C++ and C".
 - `stream_key` and `stream_fold` have a Python module of their own,
   `rkm_stream`. `rkm_warmuphmc` has both names as before. A caller who copies
   the package's Python files one by one takes `rkm_stream.py` too;
