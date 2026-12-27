@@ -4289,6 +4289,21 @@ end
 destination(x::AbstractArray) = similar(x)
 destination(x::Union{Tuple,NamedTuple}) = map(destination, x)
 destination(_) = nothing
+
+# The interpreter calls BLAS dot for the Gaussian. The prepared target sums the products in a loop.
+# The last digits can differ by machine. Subtracting energies carries that rounding into errors near zero.
+function check_prepared(got, expected, rounded)
+    @test keys(got) == keys(expected)
+    @testset "$name" for name in keys(expected)
+        a, b = got[name], expected[name]
+        if name in rounded
+            @test axes(a) == axes(b) && all(isapprox.(a, b; atol=16eps(), rtol=16eps()))
+        else
+            @test isequal(a, b)
+        end
+    end
+end
+
 # The bytes that one warm call of a prepared program allocates.
 warm_bytes(workspace, destinations, arguments::A) where {A} =
     (transition!(workspace, destinations, nothing; inputs=arguments);
@@ -4348,8 +4363,9 @@ end
     arguments = Tuple(map(name -> values[name], nuts_inputs(extended; outputs)))
     @test same(NamedTuple{outputs}(run_resolved(program, arguments...)))
     workspace = prepare_julia(check_program(program), values)
-    @test same(NamedTuple{outputs}(transition!(workspace, map(name -> destination(values[name]), outputs), nothing;
-        inputs=arguments)))
+    prepared = NamedTuple{outputs}(transition!(workspace, map(name -> destination(values[name]), outputs), nothing;
+        inputs=arguments))
+    check_prepared(prepared, expected, (:logdensity, :left_logdensity, :energies))
 
     # The whole method as one kernel of ReactiveKernels, which C++ is written from.
     @test same(R.ReactiveKernels.prepare(resolved_kernel(program, values; outputs); want=:result)(arguments...))
@@ -4415,8 +4431,8 @@ end
     a = (; variates, position, logdensity, gradient, step_size=0.35, inverse_mass=[0.9, 1.2, 0.7], control,
         max_depth=depth, divergence_threshold=1000.0, adaptation=(; dual_averaging_state(0.35)..., adapting=false),
         n_transitions=transitions)
-    function segment(; inputs=(;), given=(;), more=(), kwargs...)
-        method = nuts_segment_method(; value_and_gradient=TARGET, inputs, kwargs...)
+    function segment(; value_and_gradient=TARGET, inputs=(;), given=(;), more=(), kwargs...)
+        method = nuts_segment_method(; value_and_gradient, inputs, kwargs...)
         outputs = (nuts_segment_outputs(method)..., more...)
         program = resolve_method(method; valid=nuts_segment_inputs(method; outputs), outputs)
         values = nuts_segment_prototypes(method; a..., inputs=given)
@@ -4431,7 +4447,10 @@ end
     limit = own[(:limit,)]
     watched = segment(layers=(patient_turns,), observers=(leaf_count, error_count), inputs=(; limit=0.5),
         given=limit, more=(:visited, :exceeded))
-    @test all(name -> isequal(usual.got[name], usual.expected[name]), usual.outputs)
+    check_prepared(usual.got, usual.expected, (:logdensities, :logdensity))
+    # With the same Julia function on both paths the sum is the same too.
+    control_segment = segment(; value_and_gradient=gaussian)
+    @test isequal(control_segment.got, control_segment.expected)
     @test all(name -> isequal(watched.got[name], watched.expected[name]), watched.outputs)
     # `next` ends every tree here too, after its fifth doubling began; the observer holds the last one's leaves.
     @test all(count -> 17 < count < (1 << depth) - 1, watched.expected.gradient_counts)
@@ -6451,8 +6470,9 @@ end
         taken = Tuple(map(name -> values[name], nuts_inputs(method; outputs=wanted)))
         @test same(NamedTuple{wanted}(run_resolved(program, taken...)))
         workspace = prepare_julia(check_program(program), values)
-        @test same(NamedTuple{wanted}(transition!(workspace, map(name -> destination(values[name]), wanted), nothing;
-            inputs=taken)))
+        prepared = NamedTuple{wanted}(transition!(workspace, map(name -> destination(values[name]), wanted), nothing;
+            inputs=taken))
+        check_prepared(prepared, expected, (:energy_errors, :leaf_weights))
         # The entry that makes its workspace itself sizes the start of `margin` by the argument.
         portable = nuts_transition_kernel(method; outputs=wanted, args..., inputs=own)
         given = merge(args, own)
@@ -6794,16 +6814,7 @@ json_rows(x) = x
     workspace = prepare_julia(check_program(program), values)
     prepared = NamedTuple{outputs}(transition!(workspace, map(name -> destination(values[name]), outputs), nothing;
         inputs=taken))
-    # The interpreter calls dot. The prepared target sums the products in a loop, so the log density
-    # and the next transition's acceptance rate can differ in the last digits.
-    for name in outputs
-        got, want = prepared[name], expected[name]
-        if name in (:logdensities, :acceptance_rates)
-            @test axes(got) == axes(want) && all(isapprox.(got, want; rtol=16eps()))
-        else
-            @test isequal(got, want)
-        end
-    end
+    check_prepared(prepared, expected, (:logdensities, :acceptance_rates))
     # The entry, alone and from C++.
     portable = nuts_segment_kernel(method; outputs, a..., inputs=own)
     given = merge(a, own)
