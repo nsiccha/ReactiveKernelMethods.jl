@@ -479,6 +479,28 @@ end
     end
 end
 
+# The two names that the lowering gives a routine's value in the method's own text, each as an input of an observer's
+# own, and one as a field. In the method they stand for numbers and for arrays of the position's length, and here
+# `result` is an integer and `value` an array of another length.
+@kernel takes_result(result) = begin
+    observe_initial!() = begin
+        kept = 2 * result
+    end
+end
+@kernel takes_value(value) = begin
+    observe_initial!() = begin
+        shares = sum(value)
+    end
+end
+@kernel keeps_value() = begin
+    observe_initial!() = begin
+        value = 0
+    end
+    observe_leaf!() = begin
+        value += 1
+    end
+end
+
 # An observer whose input is a flag that its text reads as a bare condition:
 # no kernel takes the flag.
 @kernel gated_count(enabled) = begin
@@ -3251,27 +3273,6 @@ end
     inverse = sink_told()
     observe_initial!() = begin
         spoil!(inverse)
-    end
-end
-# The two names that the lowering gives a routine's value in the method's own text, each as an input of an observer's
-# own, and one as a field. In the method they stand for numbers and for arrays of the position's length, and here
-# `result` is an integer and `value` an array of another length.
-@kernel takes_result(result) = begin
-    observe_initial!() = begin
-        kept = 2 * result
-    end
-end
-@kernel takes_value(value) = begin
-    observe_initial!() = begin
-        shares = sum(value)
-    end
-end
-@kernel keeps_value() = begin
-    observe_initial!() = begin
-        value = 0
-    end
-    observe_leaf!() = begin
-        value += 1
     end
 end
 # Takes a record apart by its fields' names, and two other spellings of it.
