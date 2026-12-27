@@ -152,10 +152,11 @@ end
     names = warmuphmc_carried(method)
     program = round_program(method, method.data)
     @test program.inputs == (names..., :data)
-    start = values_of(fresh(), method)
-    prototypes = merge(method.prototypes, NamedTuple{names}(start))
+    prototypes = merge(method.prototypes, NamedTuple{names}(values_of(fresh(), method)))
     workspace = prepare_julia(program, prototypes; method.data)
     results = map((first_data, second_data)) do data
+        # The start holds the log density and the gradient at its point, which are those of its dataset.
+        start = values_of(fresh(; data), method)
         compiled = transition!(workspace, map(destination, start), nothing; inputs=(start..., data))
         interpreted = after(fresh(; data), method, 1)
         @test isempty(disagreeing(names, Tuple(compiled), interpreted))
@@ -191,7 +192,7 @@ end
     start = values_of(fresh(), method)
     workspace = prepare_julia(round_program(method, method.data),
         merge(method.prototypes, NamedTuple{warmuphmc_carried(method)}(start)); method.data)
-    compiled(other) = transition!(workspace, map(destination, start), nothing; inputs=(start..., other))
+    compiled(other, from=start) = transition!(workspace, map(destination, start), nothing; inputs=(from..., other))
     for (other, words) in (
             ((; data.x, counts=[1.5; data.counts[2:end]]), "`data.counts` holds Float64 values, and Int64 values"),
             ((; x=round.(Int, data.x), data.counts),
@@ -212,7 +213,7 @@ end
     end
     # Another length is another dataset of the same model.
     longer = counts(9)
-    @test isempty(disagreeing(warmuphmc_carried(method), Tuple(compiled(longer)),
+    @test isempty(disagreeing(warmuphmc_carried(method), Tuple(compiled(longer, values_of(fresh(; data=longer), method))),
         after(fresh(; data=longer), method, 1)))
     # A batch asks every chain: data that are equal as numbers may be of another kind.
     floating = fresh(; key=18)

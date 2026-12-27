@@ -290,8 +290,9 @@ end
         after = reads_s ? call(:r, MIX, :y, :s) : call(:r, TWICE, :y)
         loop = R.ResolvedPeelRepeat(:n, :i, round(), round(), reads_s ? (:y, :s) : (:y,), sequence(call(:r, TWICE, :y)),
             sequence(after), (:r,))
-        method = R.ResolvedMethod(sources(names...), (:x, :n), (:r,), sequence(call(:y, SHIFT, :x), loop))
-        method, prepare_julia(method, (; x, n=0, i=0, y=x, t=x, s=x, u=x, r=x))
+        # A name of its own: `method` would be the test set's variable below.
+        program = R.ResolvedMethod(sources(names...), (:x, :n), (:r,), sequence(call(:y, SHIFT, :x), loop))
+        program, prepare_julia(program, (; x, n=0, i=0, y=x, t=x, s=x, u=x, r=x))
     end
     method, ws = prepared(true)
     # The driver assigns `t` at one place: it has the round once.

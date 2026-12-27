@@ -152,7 +152,9 @@ end
     cut = Procedures.Cut(cut, Procedures.update_in_place(cut.procedure))
     device = prepare_device(cut, chains, joint, entry(first(prototypes))...)
     supplied = zeros(Int, chains)
-    supply!((values, gradients), (positions, controls), waiting) = for s in findall(waiting)
+    # `supply!` gets one entry for each name that the call returns. The target is an open
+    # call, whose value and gradient are one name that holds the pair.
+    supply!(((values, gradients),), (positions, controls), waiting) = for s in findall(waiting)
         supplied[s] += 1
         values[s], gradients[:, s] = gaussian(positions[:, s], controls[:, s])
     end
