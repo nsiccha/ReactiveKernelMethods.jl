@@ -17,7 +17,7 @@ nuts_workload = false
 Documenter = "1.20.0"
 DocumenterVitepress = "0.3.14"
 NodeJS = "2.0.2"
-ReactiveKernels = "0.1.674, 0.2"
+ReactiveKernels = "0.2.396"
 SpecialFunctions = "2.9.2"
 
 [sources.ReactiveKernelMethods]
@@ -37,4 +37,4 @@ rev = "51941d72276a8838a56c43b2cbe07df9faa1c6d4"
 
 [sources.ReactiveKernels]
 url = "https://github.com/nsiccha/ReactiveKernels.jl.git"
-rev = "0907d7af65a095fc866ee8ff167cbc96f1a4c868"
+rev = "6614dceee54df3d6195e618402d74ddb31b228f6"

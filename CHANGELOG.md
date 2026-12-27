@@ -9,6 +9,27 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.98
+
+- **Breaking for installation.** Replace the 0.1.97 upper bound with
+  ReactiveKernels 0.2.396 or later in the 0.2 series. Add ReactiveKernelsJAX
+  0.1.5 or later and update ReactiveKernelsCpp to 0.1.11 or later. The
+  [installation example](README.md#install) takes all three from commit
+  `6614dcee` of ReactiveKernels.jl. The printers live in
+  `packages/ReactiveKernelsJAX` and `packages/ReactiveKernelsCpp`.
+  ReactiveKernelMethods loads both, so sampler code needs no extra `using`.
+- In a pure `@kernel`, ReactiveKernels now rejects draws from Julia's
+  random generators unless the statement creates the generator from a
+  seed. Use a key and a counter, for example `random_normal(key, i)`.
+  Draws from a method's `random_stream` still use those counter-based
+  operations. Default arguments and `inv` definitions of pure kernels
+  must also leave arrays from other statements and inputs unchanged.
+- Re-export JAX modules to pick up fixes for shared arrays in
+  `prepare_data`, functions applied to vectors of arrays, and `pi` in
+  Float32 calculations. An update leaves saved Python files unchanged.
+  See the [ReactiveKernels changes](https://github.com/nsiccha/ReactiveKernels.jl/blob/6614dceee54df3d6195e618402d74ddb31b228f6/CHANGELOG.md#02396)
+  for operations that can now raise `JAXEmissionError`.
+
 ## 0.1.97
 
 **Breaking in this version.** Each of these says Breaking where it stands

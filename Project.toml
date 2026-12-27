@@ -1,7 +1,7 @@
 name = "ReactiveKernelMethods"
 uuid = "5337a054-8c84-4baa-b1c0-323172177eff"
 authors = ["Nikolas Siccha <nikolassiccha@gmail.com>"]
-version = "0.1.97"
+version = "0.1.98"
 
 [deps]
 DifferentiationInterface = "a0c0ee7d-e4b9-4e03-894e-1c5f64a51d63"
@@ -14,6 +14,7 @@ Preferences = "21216c6a-2e73-6563-6e65-726566657250"
 Random = "9a3f8284-a2c9-5f02-9a11-845980a1fd5c"
 ReactiveKernels = "78e9f072-d36b-4c73-b7a3-751b0eb26cf9"
 ReactiveKernelsCpp = "7aed6336-22ab-4d7f-8166-6ae0ccaa516a"
+ReactiveKernelsJAX = "fa048812-0f9d-4efb-96ab-a06c7e29b4a8"
 RuntimeGeneratedFunctions = "7e49a35a-f44a-4d26-94aa-eba1b4ca6b47"
 SpecialFunctions = "276daf66-3868-5448-9aa4-cd146d93841b"
 TOML = "fa267f1f-6049-4f14-aa54-33bafae1ed76"
@@ -22,10 +23,10 @@ Treebars = "e1e568c4-3a56-40a4-95fa-9b9c6c16fccb"
 [sources]
 LogExpFunctions = {url = "https://github.com/nsiccha/LogExpFunctions.jl.git", rev = "e6105c2f6238776e6e78883deea2820479eb267b"}
 MutatingFunctions = {url = "https://github.com/nsiccha/MutatingFunctions.jl.git", rev = "9a8d312faaf6a66f5e3ecb5d1e2d47b053aa12e8"}
-ReactiveKernels = {url = "https://github.com/nsiccha/ReactiveKernels.jl.git", rev = "0907d7af65a095fc866ee8ff167cbc96f1a4c868"}
-# ReactiveKernels' C++ back end, a package of the same repository since its
-# 0.2.346. It is pinned at the commit of ReactiveKernels.
-ReactiveKernelsCpp = {url = "https://github.com/nsiccha/ReactiveKernels.jl.git", rev = "0907d7af65a095fc866ee8ff167cbc96f1a4c868", subdir = "packages/ReactiveKernelsCpp"}
+# Both printers use the same revision as the core.
+ReactiveKernels = {url = "https://github.com/nsiccha/ReactiveKernels.jl.git", rev = "6614dceee54df3d6195e618402d74ddb31b228f6"}
+ReactiveKernelsCpp = {url = "https://github.com/nsiccha/ReactiveKernels.jl.git", rev = "6614dceee54df3d6195e618402d74ddb31b228f6", subdir = "packages/ReactiveKernelsCpp"}
+ReactiveKernelsJAX = {url = "https://github.com/nsiccha/ReactiveKernels.jl.git", rev = "6614dceee54df3d6195e618402d74ddb31b228f6", subdir = "packages/ReactiveKernelsJAX"}
 # BayesianRegressionModels and its pinned Distributions fork declare this as
 # `rev = "dogfood"`. A consumer's resolver reads every table, so this one must
 # name the same url and rev, or it stops with `[sources] conflict`.
@@ -58,16 +59,13 @@ Preferences = "1"
 # The extension's conversions are run at this version alone. The floor moves
 # down when a round has run an older one.
 PythonCall = "0.9.37"
-# At 0.2.371 `jax_source` never ends on `_diagonal_scale` (src/adaptation.jl), and
-# the package image writes that text. 0.2.373 repairs lines that 0.2.316 brought.
-# 0.2.374 repairs sums of whole numbers over a plate, 0.2.377 a selection by an
-# index that a cell of a plate computes. Both gave wrong values without a word.
-# From 0.2.395 on the JAX printer is a package of its own, ReactiveKernelsJAX, and
-# src/nuts_random.jl does not load. The versions after 0.2.378 have not been run.
-ReactiveKernels = "0.2.378 - 0.2.394"
-# 0.1.5 is the first that gives a function which writes into the array of
-# another statement a copy of its own, as ReactiveKernels 0.2.366 does.
-ReactiveKernelsCpp = "0.1.5"
+# 0.2.395 split off the JAX printer. 0.2.396 protects caller arrays in
+# non-allocating kernels and checks writes in default arguments.
+ReactiveKernels = "0.2.396"
+# Keep the fixes for shared arrays in C++ and for whole rows and Float32
+# constants in JAX.
+ReactiveKernelsCpp = "0.1.11"
+ReactiveKernelsJAX = "0.1.5"
 # The emission of a model takes `runtime_checks` in every 0.2 (first in
 # 0.1.410), and `coordinate_names` is exported. 0.2.150 is the first that
 # loads beside ReactiveKernels 0.2.346 or later, whose C++ back end is a
