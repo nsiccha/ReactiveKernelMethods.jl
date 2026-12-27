@@ -2196,7 +2196,7 @@ end
     # where that one is.
     picks(turned, result) = compile_state_transition(picks_unknown_row, :go!, (; result, y, up=1); bindings=(; turned),
         outputs=(:inner,))
-    @test_throws "a value that `picked` computes is given a transposed vector. A name keeps one as a matrix of one row, and " (
+    @test_throws "the value of `picked()` in `go!` is given a transposed vector. A name keeps one as a matrix of one row, and " (
         picks(unknown_type(transpose), transpose(x)))
     for form in both_forms(picks(unknown_type(x -> reshape(x, 1, :)), flat))
         @test only(values(form())) == [5.25]
