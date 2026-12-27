@@ -3209,11 +3209,11 @@ text had two results, by whether `hints` named the caller's quantity.
     update had found that `made` is a stream, as `copy!(kept, a)` does.
   - The build cannot ask a function of `bindings`. Then the update has a copy.
     Where a line of the update says after the call that this is a stream, as
-    `noted = r` does for a stream `noted`, the draw is refused: "`randn` in
+    `noted = r` does for a stream `noted`, the draw is refused: "`randn(rng)` in
     `kick!` draws from an argument that holds a copy of `made`. The build did
     not know the fields of `made` where the update was called, so the caller's
     stream would stay where it is. Say which fields `made` has with `hints`".
-    With `hints` for `made` it is built.
+    With `hints=(; made=random_stream(0))` it is built.
   - The same for a field of a named tuple that a default names. With
     `x += randn(p.rng)` in `kick!(; p=pair)` and `pair = (; rng=made, n)` the
     draw moves `pair.rng` where the equation of `made` says its fields. Where
