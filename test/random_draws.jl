@@ -1191,8 +1191,10 @@ end
 end
 @testset "a method without `!` draws from the name of an argument after it gave the name another stream" begin
     step = part_alike(:own_anew!)
-    for out in (run!(step), transition!(prepare_julia(step)))
-        @test out.x ≈ 1 + 2 * random_normal(3, 1)
+    # `low` is the counter of `made`. The draw and the counter after it are those of the new stream.
+    noted = random_stream(3, 7)
+    for out in (run!(step; noted), transition!(prepare_julia(step); noted))
+        @test out.x ≈ 1 + 8 * random_normal(3, 7)
         @test out.drawn == 1
     end
 end
