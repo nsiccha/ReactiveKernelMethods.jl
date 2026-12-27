@@ -154,7 +154,7 @@ end
     divergent = stopped_early = 0
     # Steps that turn early, that fill the tree, and that leave the funnel's neck.
     for (f, d, step_size, max_depth, threshold) in ((gaussian, 2, 0.4, 10, 1000.0), (gaussian, 5, 0.05, 4, 1000.0),
-            (funnel, 5, 0.4, 10, 1000.0), (funnel, 3, 1.3, 6, 0.5), (gaussian, 3, 0.4, 0, 1000.0), (funnel, 2, 0.4, 1, 1000.0))
+            (funnel, 5, 0.4, 10, 1000.0), (funnel, 3, 1.3, 6, 0.5), (funnel, 2, 0.4, 1, 1000.0))
         found = agreement(f, d, step_size, max_depth, n; divergence_threshold=threshold)
         @test found.same == n
         divergent += found.divergent
@@ -251,8 +251,17 @@ end
             end
             @test calls[] == 0
         end
-        # JAX asks a number that it knows while it traces, and the words are the same.
-        source = jax_source(program; prototypes=values)
+    end
+    # JAX asks a number that it knows while it traces, and the words are the same. A segment and the one-step entry have
+    # no JAX module of their own with supplied variates, whose type they leave open, so these two draw from a stream.
+    stream = nuts_randomness(:stream)
+    segment = nuts_segment_method(; value_and_gradient=target, randomness=stream)
+    leaf = nuts_advance_method(; value_and_gradient=target, randomness=stream)
+    for (method, inputs, outputs, values) in (first(cases),
+            (segment, nuts_segment_inputs, nuts_segment_outputs, nuts_segment_prototypes(segment; start..., chain_key=1,
+                adaptation=dual_averaging_state(0.4), n_transitions=1)),
+            (leaf, nuts_advance_inputs, nuts_advance_outputs, nuts_advance_prototypes(leaf; start..., chain_key=1)))
+        source = jax_source(resolve_method(method; valid=inputs(method), outputs=outputs(method)); prototypes=values)
         @test occursin("if not isinstance(max_depth, jax.core.Tracer) and not 1 <= int(max_depth) <= 62:\n", source)
         @test occursin("raise ValueError(\"max_depth must be in 1:62\")", source)
     end

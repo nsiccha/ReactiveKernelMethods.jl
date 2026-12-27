@@ -56,7 +56,7 @@ function _mapped_into(k::MappedKernel, exemplars)
     examples = _mapped_args(k, exemplars, 1)
     flags = map(m -> Val(m), k.mapped)
     buffers = map((a, m) -> m && a isa AbstractArray ? copy(a) : nothing, examples, k.mapped)
-    _MappedInto(ReactiveKernels.prepare_nonallocating(k.kernel.prepared, examples...), flags, buffers)
+    _MappedInto(ReactiveKernels.prepare_nonallocating(_julia_source_plan(k.kernel), examples...), flags, buffers)
 end
 @inline _mapped_length(a, ::Val{true}) = size(a, ndims(a))
 @inline _mapped_length(a, ::Val{false}) = 0

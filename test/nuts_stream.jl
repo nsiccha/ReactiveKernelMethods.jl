@@ -10,7 +10,8 @@ module NUTSStream
 # under test. A method with a stream must then make the same transitions, bit
 # for bit.
 using Test, LinearAlgebra, ReactiveKernelMethods
-using ReactiveKernelMethods: @kernel
+# `leapfrog!` for the search that is written out below.
+using ReactiveKernelMethods: @kernel, leapfrog!
 using ReactiveKernels: random_fold, random_uniform, random_bool, random_normals, rk_cholesky_lower
 import ReactiveKernelMethods as RKM
 import JSON
@@ -52,6 +53,7 @@ momentum(z, M::AbstractMatrix) = oftype.(z, transpose(rk_cholesky_lower(M)) \ z)
 injected(v, M) = (momentum(eltype(M).(v.normals), M), v.directions, v.leaves, v.doublings)
 
 destination(x::AbstractArray) = similar(x)
+destination(x::Union{Tuple,NamedTuple}) = map(destination, x)
 destination(_) = nothing
 
 entry(::Type{T}, metric) where {T} = (; position=T.(START), control=T.(CONTROL), step_size=T(0.35),
@@ -651,7 +653,8 @@ end
 
 # A value for Python: its type, its size and its numbers by row. JSON has no
 # number for an infinite one.
-stored(x::Union{Tuple,NamedTuple}) = Dict("tuple" => [stored(v) for v in x])
+stored(x::Tuple) = Dict{String,Any}("tuple" => [stored(v) for v in x])
+stored(x::NamedTuple) = merge!(stored(values(x)), Dict("fields" => collect(String.(keys(x)))))
 stored(x::AbstractArray) = Dict("dtype" => string(eltype(x)), "shape" => collect(size(x)),
     "values" => written.(vec(permutedims(x, ndims(x):-1:1))))
 stored(x::Number) = Dict("dtype" => string(typeof(x)), "values" => written(x))

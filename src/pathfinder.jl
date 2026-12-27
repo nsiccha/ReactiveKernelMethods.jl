@@ -385,6 +385,9 @@ end
 
     # What the chain starts with while no path has given a start: the point that was handed in and a unit metric.
     no_start!() = begin
+        # A batch or a path can make no draw. Read the incoming counter before the loops so that the static
+        # schedule has a counter on every path, including those that return the stream unchanged.
+        rng.counter = rng.counter
         start_position = position
         start_variance = zero.(position) .+ 1
         start_elbo = oftype(first_step, -Inf)

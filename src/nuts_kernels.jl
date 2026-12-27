@@ -44,12 +44,12 @@ end
 # the same normal numbers, rounded to the chain's type and mapped as above.
 @kernel _stream_dense_momentum(key, position, inverse_mass) = begin
     normals = oftype.(position, random_normals(random_fold(key, 0), 0, length(position)))
-    (; momentum) = _dense_momentum(inverse_mass, normals)
+    momentum = _dense_momentum(inverse_mass, normals)
     tree_key = key
 end
 @kernel _stream_lowrank_momentum(key, position, inverse_mass) = begin
     normals = oftype.(position, random_normals(random_fold(key, 0), 0, length(position)))
-    (; momentum) = _nuts_lowrank_momentum(inverse_mass, normals)
+    momentum = _nuts_lowrank_momentum(inverse_mass, normals)
     tree_key = key
 end
 const _STREAM_MOMENTA = (; dense=_stream_dense_momentum, lowrank=_stream_lowrank_momentum)

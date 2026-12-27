@@ -3209,11 +3209,11 @@ text had two results, by whether `hints` named the caller's quantity.
     update had found that `made` is a stream, as `copy!(kept, a)` does.
   - The build cannot ask a function of `bindings`. Then the update has a copy.
     Where a line of the update says after the call that this is a stream, as
-    `noted = r` does for a stream `noted`, the draw is refused: "`randn` in
+    `noted = r` does for a stream `noted`, the draw is refused: "`randn(rng)` in
     `kick!` draws from an argument that holds a copy of `made`. The build did
     not know the fields of `made` where the update was called, so the caller's
     stream would stay where it is. Say which fields `made` has with `hints`".
-    With `hints` for `made` it is built.
+    With `hints=(; made=random_stream(0))` it is built.
   - The same for a field of a named tuple that a default names. With
     `x += randn(p.rng)` in `kick!(; p=pair)` and `pair = (; rng=made, n)` the
     draw moves `pair.rng` where the equation of `made` says its fields. Where
@@ -5035,7 +5035,8 @@ tests, its examples and its pages had before it.
     Since 0.2.396 it is seen in the default value of an argument and in the
     definition of an `inv` too.
   - **A statement that draws from one of Julia's own generators is refused**
-    (0.2.396), as `e = randn()` or `rand(rng)` in a kernel without methods: such
+    (0.2.396), as `e = randn()` or `rand(rng)` in a kernel without methods, and
+    `rand()` or `randn(2)` in an equation, a method or an update of a state: such
     a value is computed once and shared, so all cells of a `@plate` could get
     one number. Take a key as an input and write `random_normal(key, i)`, or
     make the generator in the statement from a seed, `randn(Xoshiro(seed), n)`.
