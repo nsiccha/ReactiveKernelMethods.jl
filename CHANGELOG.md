@@ -243,9 +243,12 @@ In the environment:
 - **Precompilation now leaves JAX generation to first use.** A copy
   installed by `Pkg.add` still precompiles Julia sampling. An unpacked
   source tree now builds only the small driver, like a git checkout.
-- **The package needs ReactiveKernels 0.2.378 or later,** where it needed
-  0.2.267. A kernel of your own meets what ReactiveKernels changed between
-  the two; six of its changes can reach a text written for this package.
+- **The package needs a ReactiveKernels from 0.2.378 to 0.2.394,** where it
+  took every 0.2 from 0.2.267 on. A kernel of your own meets what
+  ReactiveKernels changed between 0.2.267 and 0.2.378; six of its changes can
+  reach a text written for this package. 0.2.395 and later are refused for now:
+  the JAX printer became a package of its own there, ReactiveKernelsJAX, and
+  this version does not load without its names.
 - **The environment has one more package, ReactiveKernelsCpp.** An
   environment that names the sources by hand adds it, if the Pkg of
   Julia 1.12 or older resolves it.
@@ -4998,16 +5001,20 @@ tests, its examples and its pages had before it.
 
 ### ReactiveKernels 0.2.378
 
-- **Breaking: the package needs ReactiveKernels 0.2.378 or later.** It needed
-  0.2.267. The pin is 0.2.378, commit `0907d7af`, and the recipe in the README
-  names it. At 0.2.371 `jax_source` ended in a `StackOverflowError` on the
+- **Breaking: the package needs a ReactiveKernels from 0.2.378 to 0.2.394.** It
+  took every 0.2 from 0.2.267 on. 0.2.395 and later are refused for now. The
+  JAX printer became a package of its own there, ReactiveKernelsJAX, and this
+  version extends a function that went with it: its own installation stopped
+  with 0.2.396. This version was run with 0.2.378 alone. The pin is 0.2.378,
+  commit `0907d7af`, and the recipe in the README names it. At 0.2.371
+  `jax_source` ended in a `StackOverflowError` on the
   metric of a warm-up window, and so did the package's own installation. The
   lines that 0.2.373 repairs are the same from 0.2.316 to 0.2.372. The versions
   up to 0.2.376 also give wrong values without a word, which 0.2.374 and 0.2.377
   repair (below). A package that depends on this one and has a
-  `[compat]` bound of its own for ReactiveKernels raises that bound if it
-  excludes 0.2.378. A kernel
-  of your own meets what ReactiveKernels changed between the two; its
+  `[compat]` bound of its own for ReactiveKernels changes that bound if it
+  takes none of these versions. A kernel
+  of your own meets what ReactiveKernels changed from 0.2.267 to 0.2.378; its
   changelog marks each such change **Breaking** and says what to write.
   Six of them can reach a text written for this package:
   - **A call of a function whose name ends in `!` counts as a write into its

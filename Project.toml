@@ -62,7 +62,9 @@ PythonCall = "0.9.37"
 # the package image writes that text. 0.2.373 repairs lines that 0.2.316 brought.
 # 0.2.374 repairs sums of whole numbers over a plate, 0.2.377 a selection by an
 # index that a cell of a plate computes. Both gave wrong values without a word.
-ReactiveKernels = "0.2.378"
+# From 0.2.395 on the JAX printer is a package of its own, ReactiveKernelsJAX, and
+# src/nuts_random.jl does not load. The versions after 0.2.378 have not been run.
+ReactiveKernels = "0.2.378 - 0.2.394"
 # 0.1.5 is the first that gives a function which writes into the array of
 # another statement a copy of its own, as ReactiveKernels 0.2.366 does.
 ReactiveKernelsCpp = "0.1.5"
