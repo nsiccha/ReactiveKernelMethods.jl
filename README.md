@@ -18,8 +18,9 @@ Pkg.activate("rkm-env")
 Pkg.add([
     PackageSpec(url="https://github.com/nsiccha/LogExpFunctions.jl.git", rev="e6105c2f6238776e6e78883deea2820479eb267b"),
     PackageSpec(url="https://github.com/nsiccha/MutatingFunctions.jl.git", rev="9a8d312faaf6a66f5e3ecb5d1e2d47b053aa12e8"),
-    PackageSpec(url="https://github.com/nsiccha/ReactiveKernels.jl.git", rev="0907d7af65a095fc866ee8ff167cbc96f1a4c868"),
-    PackageSpec(url="https://github.com/nsiccha/ReactiveKernels.jl.git", rev="0907d7af65a095fc866ee8ff167cbc96f1a4c868", subdir="packages/ReactiveKernelsCpp"),
+    PackageSpec(url="https://github.com/nsiccha/ReactiveKernels.jl.git", rev="6614dceee54df3d6195e618402d74ddb31b228f6"),
+    PackageSpec(url="https://github.com/nsiccha/ReactiveKernels.jl.git", rev="6614dceee54df3d6195e618402d74ddb31b228f6", subdir="packages/ReactiveKernelsCpp"),
+    PackageSpec(url="https://github.com/nsiccha/ReactiveKernels.jl.git", rev="6614dceee54df3d6195e618402d74ddb31b228f6", subdir="packages/ReactiveKernelsJAX"),
     PackageSpec(url="https://github.com/nsiccha/SpecialFunctions.jl.git", rev="dogfood"),
     PackageSpec(url="https://github.com/nsiccha/Treebars.jl.git", rev="d0d1b3925d5e7a02f37a364b83ba9ec5a33087e4"),
     PackageSpec(url="https://github.com/nsiccha/OutputSignatures.jl.git", rev="3c8788e3aaed0a7b2ad2c73181e5af6bbb4e0b3b"),
@@ -31,8 +32,9 @@ using ReactiveKernelMethods
 This lists the unregistered transitive dependency OutputSignatures explicitly;
 with the Pkg of Julia 1.12 or older, `Pkg.instantiate()` alone does not
 discover its source from ReactiveKernels.
-ReactiveKernelsCpp is ReactiveKernels' C++ back end, a package in the same
-repository; it is named at the commit of ReactiveKernels.
+ReactiveKernelsCpp and ReactiveKernelsJAX supply the C++ and JAX printers.
+Keep both at the same commit as ReactiveKernels. ReactiveKernelMethods loads
+both automatically, including when you use an existing sampler.
 The resulting Manifest records the resolved versions.
 
 From 0.1.97, `Pkg.add` precompiles Julia sampling with the No-U-Turn Sampler
@@ -82,8 +84,7 @@ package paths and keeps it active for later imports in that interpreter.
 
 ## Author a sampler
 
-RKM needs a ReactiveKernels from 0.2.378 to 0.2.394. It does not load with
-0.2.395 or later yet, where the JAX printer is a package of its own.
+RKM needs ReactiveKernels 0.2.396 or later in the 0.2 series.
 In a pure `@kernel`, define names before use and give each new value its
 own name. When `energy = potential(q)` already defines `energy`, write
 `@recipe (energy, force) = joint(q)` to offer a second way to compute it.
@@ -393,7 +394,7 @@ the inputs and retry with the same RNG. A target or proposal that fails
 after the draw can still advance the RNG.
 
 Prepared ReactiveKernels calls use MutatingFunctions 0.1.10 or later for dense-array
-addition and subtraction, with ReactiveKernels 0.2.378 to 0.2.394. Each workspace owns its
+addition and subtraction. Each workspace owns its
 kernel caches and retains borrowed results in fixed-shape state buffers.
 Caller inputs remain unchanged, and low-level `transition!` fills the
 disjoint output destinations supplied by the caller.

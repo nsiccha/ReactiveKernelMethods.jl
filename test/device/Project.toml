@@ -16,7 +16,7 @@ Treebars = "e1e568c4-3a56-40a4-95fa-9b9c6c16fccb"
 DifferentiationInterface = "0.7.22"
 Enzyme = "0.13.222"
 KernelAbstractions = "0.10"
-ReactiveKernels = "0.2.354"
+ReactiveKernels = "0.2.396"
 julia = "1.10"
 
 # Each of these is named at the commit of test/Project.toml. On a host with a
@@ -24,8 +24,8 @@ julia = "1.10"
 # table of the package's own Project.toml, so a package without an entry here is
 # tested at a commit that the package does not pin. MutatingFunctions and
 # Treebars are dependencies above for their entries here. They move with
-# test/Project.toml. What these tests need of ReactiveKernels is the version in
-# [compat] above. 0.2.289 is the first whose `launch!` takes a
+# test/Project.toml. ReactiveKernels follows the package's floor.
+# 0.2.289 is the first whose `launch!` takes a
 # backend, and its device form takes the one-step NUTS since 0.2.281. 0.2.322
 # is the first that gives a chain the number -9 for an error that it throws on
 # a backend, and that runs a function for a `Vector` alone on ordinary arrays.
@@ -41,7 +41,7 @@ rev = "9a8d312faaf6a66f5e3ecb5d1e2d47b053aa12e8"
 
 [sources.ReactiveKernels]
 url = "https://github.com/nsiccha/ReactiveKernels.jl.git"
-rev = "0907d7af65a095fc866ee8ff167cbc96f1a4c868"
+rev = "6614dceee54df3d6195e618402d74ddb31b228f6"
 
 [sources.Treebars]
 url = "https://github.com/nsiccha/Treebars.jl.git"

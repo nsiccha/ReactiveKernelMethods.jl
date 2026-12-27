@@ -36,11 +36,10 @@ this. Here one process does.
 ## Run
 
 Resolve `test/device` with ReactiveKernelMethods from this checkout, using the
-repository's standard resolver. The project's `[sources]` table names Enzyme
-alone, at the commit of `test/Project.toml`: the resolver takes ReactiveKernels
-and the package's other pinned dependencies from the package's own
-`Project.toml`. The project asks for ReactiveKernels 0.2.354 in `[compat]`, so
-the package has to pin that version or a later one. `launch!` takes a backend
+repository's standard resolver. The project's `[sources]` table pins Enzyme,
+MutatingFunctions, ReactiveKernels and Treebars at the same commits as
+`test/Project.toml`. Like the package, it requires ReactiveKernels 0.2.396
+or later in the 0.2 series. `launch!` takes a backend
 from 0.2.289 on. From 0.2.322 on, an error that a chain throws on a backend ends
 that chain alone, and a function that is only for a `Vector` runs on ordinary
 arrays. From 0.2.354 on, a gradient that ReactiveKernels derives is taken inside

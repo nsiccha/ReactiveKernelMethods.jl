@@ -131,7 +131,7 @@ function _ResolvedJAX(graph, float_type, prototypes=(;); statics=_JAXProducers()
     used = Set{String}(_JAX_RESERVED)
     push!(used, "jsp")
     # The names of inputs and state fields win over those of an update's locals.
-    names = Dict(q.name => ReactiveKernels._jax_param_name(used, _local_name(q.name))
+    names = Dict(q.name => ReactiveKernels.Emission.python_parameter(used, _local_name(q.name))
         for q in sort(graph.quantities; by=q -> _local_name(q.name) !== q.name))
     _ResolvedJAX(graph, names, used, IdDict{Any, _JAXCallee}(),
         IOBuffer(), float_type, runtime_checks, false, prototypes, statics, IdDict{Any, Dict{Any, Any}}(),
@@ -300,7 +300,7 @@ function _jax_callee!(e, k::_IndexedStorage{D}, outputs) where D
     end
 end
 function _jax_callee!(e, k::BlackBoxKernel, outputs)
-    stem = ReactiveKernels._jax_identifier(Set{String}(), k.name)
+    stem = ReactiveKernels.Emission.python_identifier(Set{String}(), k.name)
     private_name = _jax_label!(e,"callback_" * stem)
     name = "callbacks." * private_name[length("callback_")+1:end]
     binding = target_binding(k, Val(:jax))

@@ -23,18 +23,18 @@ end
 function _StatefulJAXEmitter(graph)
     used = Set(["state", "states", "value", "values", "valid", "iteration", "carry",
         "counted_step", "test_condition", "computed_outputs", "ready", "bindings"])
-    fields = Dict(q.name => ReactiveKernels._jax_identifier(used,q.name) for q in graph.quantities)
+    fields = Dict(q.name => ReactiveKernels.Emission.python_identifier(used, q.name) for q in graph.quantities)
     _StatefulJAXEmitter(graph, fields, Any[], String[], Set{String}(), copy(used))
 end
 
 # A name for a function of one block, unused so far in the module.
-_block_name(e,stem) = ReactiveKernels._jax_identifier(e.used_blocks,stem)
+_block_name(e,stem) = ReactiveKernels.Emission.python_identifier(e.used_blocks, stem)
 
 function _state_kernel!(e,kernel,hint)
     i = findfirst(k -> k === kernel, e.kernels)
     isnothing(i) || return e.kernel_names[i]
     name = kernel isa BlackBoxKernel ? kernel.name : hint
-    id = ReactiveKernels._jax_identifier(e.used_kernels, name)
+    id = ReactiveKernels.Emission.python_identifier(e.used_kernels, name)
     push!(e.kernels, kernel)
     push!(e.kernel_names, id)
     id
