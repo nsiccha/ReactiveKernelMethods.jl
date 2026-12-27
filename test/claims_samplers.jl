@@ -49,7 +49,7 @@ include("claims_fixtures.jl")
 
 const DIMENSIONS = (2, 5)
 
-# Bytes per warm call on Julia 1.10.12 with ReactiveKernels 0.2.378.
+# Bytes per warm call on Julia 1.10.12 with ReactiveKernels 0.2.396.
 # A case without an entry must allocate nothing. This includes the leaf score
 # alone at two cells and eleven candidates (336 bytes on 0.2.267 for the
 # unit weights and a permutedims), and rounds with draws at fixed centring.
