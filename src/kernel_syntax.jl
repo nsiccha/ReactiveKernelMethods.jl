@@ -1647,9 +1647,10 @@ function _gather!(found::Vector{_Way}, ways)
     end
     more
 end
-# Whether two lists hold the same calls, whatever their order: each has a call once. Every line of a long text brings
-# hundreds of ways here, each to be compared with all that its name has. So no `Set` is made, and two calls are told
-# apart by their functions first, which are names.
+# Whether the new list `b` says no more than `a`, which the name has already: it is as long and has every call of `a`,
+# in whatever order. Then `b` asks for all that `a` asks for, so leaving it out loses no way, also if a call stood
+# twice in a list. Every line of a long text brings hundreds of ways here, each to be compared with all that its name
+# has. So no `Set` is made, and two calls are told apart by their functions first, which are names.
 function _same_calls(a, b)
     length(a) == length(b) || return false
     for x in a

@@ -1923,11 +1923,11 @@ remain available at runtime with any setting.
 An installed copy lives at `packages/ReactiveKernelMethods/<slug>` in any
 Julia depot and has no `.git` file or directory. To measure a user's first
 call with the default settings, use such a copy and leave both preferences
-unset. In a comparison during development of 0.1.97 (Julia 1.10.12,
-ReactiveKernels 0.2.371, one core, dependencies already built), the Julia
-sampler build peaked at
-2.45 GiB of resident memory and took 188 seconds. Including JAX raised
-the peak to 6.82 GiB and the time to 758 seconds.
+unset. On one core, with Julia 1.10.12, ReactiveKernels 0.2.373 and the
+dependencies already built, the Julia sampler build peaked at 2.94 GiB of
+resident memory and took 254 seconds. The build with JAX was measured on an
+earlier commit of 0.1.97 alone: 6.82 GiB and 758 seconds, where the Julia
+sampler build took 2.45 GiB and 188 seconds. Expect more from this version.
 
 Set the preferences as shown under [Install](#install) or with
 `Preferences.set_preferences!`. PrecompileTools' `precompile_workload = false`
