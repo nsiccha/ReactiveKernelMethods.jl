@@ -325,7 +325,9 @@ function _src_called!(called, x, own=(), head=false)
     called_at(i) = call && i == 1 || x.head === :comparison && iseven(i)
     call && first(x.args) in (:sum, :prod, :maximum, :minimum, :all, :any) && length(x.args) >= 3 &&
         x.args[2] isa Symbol && _src_called!(called, x.args[2], own, true)
-    foreach(i -> _src_called!(called, x.args[i], own, head || called_at(i)), eachindex(x.args))
+    for i in eachindex(x.args)
+        _src_called!(called, x.args[i], own, head || called_at(i))
+    end
 end
 
 # The code that tells the build where the text `x` stands (`_TextPlace`): its module `author`, and of each name that a

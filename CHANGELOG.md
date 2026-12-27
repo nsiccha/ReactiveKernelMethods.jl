@@ -164,7 +164,8 @@ In what is made of a built method:
 - **`resolved_kernel_sites` names each black box of a counted loop's round once,**
   under `:repeat`, where only the loop's two exits differ. The list is shorter.
 - **`prepare_data` of a JAX module refuses a value that the cast would
-  change,** and `bind` refuses a name that the module does not take.
+  change,** and a dictionary with an entry that the method does not have.
+  `bind` refuses a name that the module does not take.
 
 In centring kernels:
 
@@ -243,15 +244,13 @@ In the environment:
 - **Precompilation now leaves JAX generation to first use.** A copy
   installed by `Pkg.add` still precompiles Julia sampling. An unpacked
   source tree now builds only the small driver, like a git checkout.
-- **The package needs a ReactiveKernels from 0.2.378 to 0.2.394,** where it
-  took every 0.2 from 0.2.267 on. A kernel of your own meets what
-  ReactiveKernels changed between 0.2.267 and 0.2.378; six of its changes can
-  reach a text written for this package. 0.2.395 and later are refused for now:
-  the JAX printer became a package of its own there, ReactiveKernelsJAX, and
-  this version does not load without its names.
-- **The environment has one more package, ReactiveKernelsCpp.** An
-  environment that names the sources by hand adds it, if the Pkg of
-  Julia 1.12 or older resolves it.
+- **The package needs ReactiveKernels 0.2.396 or later in the 0.2 series,**
+  where it took every 0.2 from 0.2.267 on. A kernel of your own meets what
+  ReactiveKernels changed between 0.2.267 and 0.2.396; seven of its changes
+  can reach a text written for this package.
+- **The environment has two more packages, ReactiveKernelsCpp and
+  ReactiveKernelsJAX.** An environment that names the sources by hand adds
+  both, if the Pkg of Julia 1.12 or older resolves it.
 
 What each of the first five meets is counted on the tree of this version, by
 Julia's parser over the texts under `@kernel` of this package, outside its
@@ -1381,12 +1380,18 @@ read from its source and was not run.
   Turn JAX's 64-bit mode on for large integers, and give a record as a
   dictionary.
 - Every other call is taken as before: whole floating-point numbers for
-  integers, integers for floating-point numbers, another width, a dictionary
-  with further entries, a tuple in the order of the fields, and rows that can
-  be read only once, such as a generator. A floating-point number is rounded to
+  integers, integers for floating-point numbers, another width, a tuple in the
+  order of the fields, and rows that can be read only once, such as a
+  generator. A floating-point number is rounded to
   the method's type, as in Julia. One that is too small for that type becomes
   zero, as the tail of a table does in single precision, and one that is too
   large is refused.
+- **Breaking: a dictionary with an entry that the method does not have is
+  refused** with a `ValueError` that lists the method's fields, and so are one
+  that lacks an entry and a tuple of another length. Up to 0.1.96
+  `prepare_data` ignored an entry that it did not know. The refusal is that of
+  ReactiveKernels since its 0.2.296. Give the entries of the method alone, as
+  in `{name: table[name] for name in ("counts", "weights")}`.
 - The text of every module with declared data has this check. A module without
   is unchanged.
 - This check covers the methods of this package only. The casts are those of
@@ -4500,7 +4505,7 @@ a = x + (let n = 2x; n + 1 end)
   lines. Some got Julia's value, as this one, and some another without a word:
   `x = let v = copy(v); v[1] = 0.0; sum(v) end` gave the sum of the `v` outside.
   - ReactiveKernels refuses a write into what a kernel is given (see
-    "ReactiveKernels 0.2.378"), and the build gives it the value of `copy(v)`.
+    "ReactiveKernels 0.2.396"), and the build gives it the value of `copy(v)`.
     The message names that value `input_1`.
   - What to write: the lines as statements of the update, as `made = copy(v)`,
     `made .= 2 .* v` and `w = made`.
@@ -4999,24 +5004,22 @@ tests, its examples and its pages had before it.
   `admitted_draws` still read it. A replica batch holds
   `python/rkm_replica.py` as well, and it changes too.
 
-### ReactiveKernels 0.2.378
+### ReactiveKernels 0.2.396
 
-- **Breaking: the package needs a ReactiveKernels from 0.2.378 to 0.2.394.** It
-  took every 0.2 from 0.2.267 on. 0.2.395 and later are refused for now. The
-  JAX printer became a package of its own there, ReactiveKernelsJAX, and this
-  version extends a function that went with it: its own installation stopped
-  with 0.2.396. This version was run with 0.2.378 alone. The pin is 0.2.378,
-  commit `0907d7af`, and the recipe in the README names it. At 0.2.371
-  `jax_source` ended in a `StackOverflowError` on the
-  metric of a warm-up window, and so did the package's own installation. The
-  lines that 0.2.373 repairs are the same from 0.2.316 to 0.2.372. The versions
-  up to 0.2.376 also give wrong values without a word, which 0.2.374 and 0.2.377
-  repair (below). A package that depends on this one and has a
-  `[compat]` bound of its own for ReactiveKernels changes that bound if it
-  takes none of these versions. A kernel
-  of your own meets what ReactiveKernels changed from 0.2.267 to 0.2.378; its
-  changelog marks each such change **Breaking** and says what to write.
-  Six of them can reach a text written for this package:
+- **Breaking: the package needs ReactiveKernels 0.2.396 or later in the 0.2
+  series.** It took every 0.2 from 0.2.267 on. The pin is 0.2.396, commit
+  `6614dcee`, and the recipe in the README names it. At 0.2.371
+  `jax_source` ended in a `StackOverflowError` on the metric of a warm-up
+  window, and so did the package's own installation; the lines that 0.2.373
+  repairs are the same from 0.2.316 to 0.2.372. The versions up to 0.2.376
+  also give wrong values without a word, which 0.2.374 and 0.2.377 repair
+  (below). From 0.2.395 on the code that writes JAX stands in the package
+  ReactiveKernelsJAX, whose public names this package uses. A package that
+  depends on this one and has a `[compat]` bound of its own for
+  ReactiveKernels changes that bound if it takes none of these versions. A
+  kernel of your own meets what ReactiveKernels changed from 0.2.267 to
+  0.2.396; its changelog marks each such change **Breaking** and says what to
+  write. Seven of them can reach a text written for this package:
   - **A call of a function whose name ends in `!` counts as a write into its
     first argument** (ReactiveKernels 0.2.305), and a write into an input, or
     into an array that another statement made, is refused where the text is
@@ -5029,6 +5032,15 @@ tests, its examples and its pages had before it.
     `append!(rows[k], z)`; copy the array in that line,
     `append!(copy(rows[k]), z)`. Since 0.2.378 it is seen in the expression
     that gives the function to call too, as in `scale_by(first(sort!(x)))(v)`.
+    Since 0.2.396 it is seen in the default value of an argument and in the
+    definition of an `inv` too.
+  - **A statement that draws from one of Julia's own generators is refused**
+    (0.2.396), as `e = randn()` or `rand(rng)` in a kernel without methods: such
+    a value is computed once and shared, so all cells of a `@plate` could get
+    one number. Take a key as an input and write `random_normal(key, i)`, or
+    make the generator in the statement from a seed, `randn(Xoshiro(seed), n)`.
+    A draw in an update of a state from a generator that the update is given,
+    as `randn(rng, length(x))`, is this package's own form and stays.
   - **A function that a kernel calls gives no result back through an input of
     the kernel** (0.2.366). A function that writes into its argument works on
     a copy now, and the caller's array stays as it was. Return the new array,
@@ -5045,22 +5057,28 @@ tests, its examples and its pages had before it.
   - **A JAX module is refused for a function or a kernel that stores into
     an array and then reads that array under another name** (0.2.281,
     0.2.316, 0.2.357), where the store cannot be followed to that name. Store
-    into a `copy`, or read the name that was written.
-- **Breaking: the environment has one more package, ReactiveKernelsCpp.**
-  ReactiveKernels 0.2.346 moved its C++ back end into that package, which
-  lives in the same repository. This package depends on it and loads it, so
-  the C++ of a method needs nothing new in your text. Whoever names the
+    into a `copy`, or read the name that was written. Since 0.2.396 the
+    preparation of the data, `prepare_data`, has many more such refusals,
+    where up to then it could give wrong values: among them a vector that
+    grows after it was put into a list or a record, and a function that writes
+    into an array of a record that it is given.
+- **Breaking: the environment has two more packages, ReactiveKernelsCpp and
+  ReactiveKernelsJAX.** ReactiveKernels moved its C++ back end into the first
+  (0.2.346) and its JAX back end into the second (0.2.395); both live in its
+  repository. This package depends on both and loads them, so the C++ and the
+  JAX of a method need nothing new in your text. ReactiveKernelsPPL writes the
+  JAX of a model only where ReactiveKernelsJAX is loaded. Whoever names the
   sources of the unregistered dependencies by hand, as the recipe in the
   README does, and resolves with the Pkg of Julia 1.12 or older, adds
-  it: the repository of ReactiveKernels at the pinned commit, with
-  `subdir = "packages/ReactiveKernelsCpp"`. The same holds for the
+  them: the repository of ReactiveKernels at the pinned commit, with
+  `subdir = "packages/ReactiveKernelsCpp"` and with
+  `subdir = "packages/ReactiveKernelsJAX"`. The same holds for the
   environment of a package that depends on this one. A tool that reads
-  this package's own `[sources]` finds it there, as the Pkg of Julia
-  1.13 and later does for a package added by its URL. The dependency is
-  a stopgap: a later version will load the C++ of a method only together
-  with ReactiveKernelsCpp, so that a caller writes
-  `using ReactiveKernelsCpp`, and that change will stand under
-  **Breaking**.
+  this package's own `[sources]` finds them there, as the Pkg of Julia
+  1.13 and later does for a package added by its URL. That this package loads
+  ReactiveKernelsCpp is a stopgap: a later version will load the C++ of a
+  method only together with it, so that a caller writes
+  `using ReactiveKernelsCpp`, and that change will stand under **Breaking**.
 - **The bound for ReactiveKernelsPPL is 0.2.150.** It was 0.2. An earlier
   version does not load beside ReactiveKernels 0.2.346 or later, by
   ReactiveKernels' changelog. The tests run with 0.2.162.
@@ -5072,12 +5090,14 @@ tests, its examples and its pages had before it.
 - **A value can change in its last digits, and a wrong value can become a
   right one.** ReactiveKernels' repairs of wrong results stand under
   **Fixed** in its changelog. Emit a JAX module again that an earlier version
-  wrote: from 0.2.281 to 0.2.370 ReactiveKernels repaired many values that
+  wrote: from 0.2.281 to 0.2.396 ReactiveKernels repaired many values that
   such a module gave wrong without a message. A sum can be added in another
   order, so it can end in other last digits: in a C++ text since
   ReactiveKernels 0.2.303 (`sum` of 16 or more numbers, and matrix products),
-  and in compiled Julia since 0.2.343 (neighbouring elementwise steps and the
-  sums over them run as one loop).
+  and in compiled Julia since 0.2.343, for matrices since 0.2.387
+  (neighbouring elementwise steps and the sums over them run as one loop).
+  Since 0.2.387 a regression in `Float32` whose data are bound gives a
+  `Float32`, where it gave a `Float64`.
 - **Two repairs change values of a kernel with a `@plate`.** Since 0.2.374 a sum
   over the cells keeps whole numbers in their cells, as Julia does. Before, such
   a sum could wrap around in another place, and one over times in nanoseconds

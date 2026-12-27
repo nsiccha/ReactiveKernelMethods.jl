@@ -764,7 +764,7 @@ function _entries(over, around)
     entries = Symbol[Symbol("#entry", i) for i in eachindex(over)]
     written(@nospecialize(x)) = x isa Union{Number,QuoteNode} || x === :nothing || x === :missing
     held = Int[i for i in eachindex(over) if !written(over[i])]
-    Tuple(Any[written(a) ? a : n for (a, n) in zip(over, entries)]),
+    Tuple(Any[written(over[i]) ? over[i] : entries[i] for i in eachindex(entries)]),
         (around..., (entries[held], Any[over[i] for i in held], false))
 end
 # The lines in the head of a `let`, as `a = u` and `b` in `let a = u, b`; the names that such a line binds; the `local`
@@ -1801,7 +1801,8 @@ Base.@nospecializeinfer _is_apart(@nospecialize(x), @nospecialize(of)) = _holds_
 function _ask_before_the_stop(layouts, missing::Vector{Int})
     known(n) = haskey(layouts.values, n)
     for (i, rule) in enumerate(layouts.rules)
-        rule.infer isa _BesideRule && !isempty(rule.infer.or_copied) && !iszero(missing[i]) && all(known, rule.inputs[2:end]) || continue
+        rule.infer isa _BesideRule && !isempty(rule.infer.or_copied) && !iszero(missing[i]) &&
+            all(known, Iterators.drop(rule.inputs, 1)) || continue
         rule.infer(Any[known(n) ? layouts.values[n] : _unknown_layout for n in rule.inputs])
     end
 end

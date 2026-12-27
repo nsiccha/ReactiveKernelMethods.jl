@@ -771,7 +771,7 @@ function write_search(directory)
 end
 
 const NO_SINGLE = "has no `Float32` module in JAX yet"
-@testset "JAX gets no `Float32` module of a chain with a stream, $T" for T in (Float32, Float64)
+@testset "a stream needs both a Float64 chain and a Float64 JAX module, chain $T" for T in (Float32, Float64)
     # No run has shown that such a module draws Julia's numbers. The sets above play `Float32` chains in Julia.
     options, randomness = start(T, :diagonal), nuts_randomness(:stream)
     single = jax_method(randomness, T)
@@ -783,8 +783,12 @@ const NO_SINGLE = "has no `Float32` module in JAX yet"
                 nuts_step_size_search_prototypes(search; search_start(T, :diagonal)..., chain_key=KEY)))
         program = resolve_method(method; valid=inputs(method), outputs)
         @test_throws NO_SINGLE jax_source(program; prototypes, float_type=Float32)
-        # Without `float_type` the module's own numbers are 64-bit, and a `Float32` chain keeps its type in it.
-        T === Float32 && @test_throws NO_SINGLE jax_source(program; prototypes)
+        # A Float32 chain keeps its type even in a Float64 module.
+        if T === Float32
+            @test_throws NO_SINGLE jax_source(program; prototypes)
+        else
+            @test occursin("def transition(", jax_source(program; prototypes, float_type=Float64))
+        end
     end
     if T === Float32
         @test_throws NO_SINGLE jax_nuts_source(single)
