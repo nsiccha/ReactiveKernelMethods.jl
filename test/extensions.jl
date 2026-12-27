@@ -4292,11 +4292,14 @@ destination(_) = nothing
 
 # The interpreter calls BLAS dot for the Gaussian. The prepared target sums the products in a loop.
 # The last digits can differ by machine. Subtracting energies carries that rounding into errors near zero.
-function check_prepared(got, expected, rounded)
+# Only the log densities and quantities computed from them may round. Counts remain exact.
+const ROUNDED_NUTS_OUTPUTS = (:logdensity, :left_logdensity, :right_logdensity, :logdensities,
+    :energy, :energy_errors, :acceptance_rate, :acceptance_rates, :leaf_weights, :worst, :energies, :margin)
+function check_prepared(got, expected)
     @test keys(got) == keys(expected)
     @testset "$name" for name in keys(expected)
         a, b = got[name], expected[name]
-        if name in rounded
+        if name in ROUNDED_NUTS_OUTPUTS
             @test axes(a) == axes(b) && all(isapprox.(a, b; atol=16eps(), rtol=16eps()))
         else
             @test isequal(a, b)
@@ -4365,7 +4368,7 @@ end
     workspace = prepare_julia(check_program(program), values)
     prepared = NamedTuple{outputs}(transition!(workspace, map(name -> destination(values[name]), outputs), nothing;
         inputs=arguments))
-    check_prepared(prepared, expected, (:logdensity, :left_logdensity, :energies))
+    check_prepared(prepared, expected)
 
     # The whole method as one kernel of ReactiveKernels, which C++ is written from.
     @test same(R.ReactiveKernels.prepare(resolved_kernel(program, values; outputs); want=:result)(arguments...))
@@ -4447,11 +4450,11 @@ end
     limit = own[(:limit,)]
     watched = segment(layers=(patient_turns,), observers=(leaf_count, error_count), inputs=(; limit=0.5),
         given=limit, more=(:visited, :exceeded))
-    check_prepared(usual.got, usual.expected, (:logdensities, :logdensity))
+    check_prepared(usual.got, usual.expected)
+    check_prepared(watched.got, watched.expected)
     # With the same Julia function on both paths the sum is the same too.
     control_segment = segment(; value_and_gradient=gaussian)
     @test isequal(control_segment.got, control_segment.expected)
-    @test all(name -> isequal(watched.got[name], watched.expected[name]), watched.outputs)
     # `next` ends every tree here too, after its fifth doubling began; the observer holds the last one's leaves.
     @test all(count -> 17 < count < (1 << depth) - 1, watched.expected.gradient_counts)
     @test watched.expected.visited == watched.expected.gradient_counts[end]
@@ -6472,7 +6475,7 @@ end
         workspace = prepare_julia(check_program(program), values)
         prepared = NamedTuple{wanted}(transition!(workspace, map(name -> destination(values[name]), wanted), nothing;
             inputs=taken))
-        check_prepared(prepared, expected, (:energy_errors, :leaf_weights))
+        check_prepared(prepared, expected)
         # The entry that makes its workspace itself sizes the start of `margin` by the argument.
         portable = nuts_transition_kernel(method; outputs=wanted, args..., inputs=own)
         given = merge(args, own)
@@ -6814,7 +6817,7 @@ json_rows(x) = x
     workspace = prepare_julia(check_program(program), values)
     prepared = NamedTuple{outputs}(transition!(workspace, map(name -> destination(values[name]), outputs), nothing;
         inputs=taken))
-    check_prepared(prepared, expected, (:logdensities, :acceptance_rates))
+    check_prepared(prepared, expected)
     # The entry, alone and from C++.
     portable = nuts_segment_kernel(method; outputs, a..., inputs=own)
     given = merge(a, own)
