@@ -1751,8 +1751,8 @@ end
         @test typeof(made) === typeof(product) && size(made) == size(product)
     end
     @test R._outer_example([true], permutedims([true])) === R._unknown_layout
-    # Inside one equation the build has Julia's own row, and there it does.
-    @test eltype(R._outer_example([true], transpose([true]))) === Bool
+    # Julia's product with the transposed vector is a BitMatrix, which this rule does not take.
+    @test R._outer_example([true], transpose([true])) === R._unknown_layout
     @test R._outer_example(ones(2, 2), ones(2, 2)) === R._unknown_layout
 
     # As the start of a field, without an example of it. The numbers are 2 x x'.
