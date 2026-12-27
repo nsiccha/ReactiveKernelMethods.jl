@@ -123,6 +123,14 @@ In the text of a kernel or of a state:
 - **A call that a kernel cannot take is refused where the text is defined,**
   also in an arm, a loop or a function that no run comes to, and in an update
   that no method is built from.
+- **`w .= y` onto an array is refused where `y` is one number in a `let`, a `do`
+  block, a choice or a block of several lines,** also in a branch that is never
+  taken, and where the build cannot tell such a `y` from an array.
+- **A copy beside a step, `copy!(w, step!())`, goes into the array that `w` held
+  before the step.** It is refused where only some paths of the step give `w`
+  another value, and where the step can write the array under another name.
+- **A `let` of an update that writes into an array under a name of the text is
+  refused,** as `w = let v = copy(v); v .= 2 .* v; v end`.
 
 In what is made of a built method:
 
@@ -224,7 +232,7 @@ Julia's parser over the texts under `@kernel` of this package, outside its
 tests where an item does not say otherwise, and for a refusal where the
 definition is read by this version's reading of each text. No method was
 built for a count. No refusal of the first five meets a text of PreWarmupHMC.
-What each of the last twenty-one of the same list meets is counted in its
+What each of the last twenty-four of the same list meets is counted in its
 section.
 
 ### What the package precompiles
@@ -808,6 +816,35 @@ everywhere. `precompile_workload = false` still disables both workloads.
     numbers".
   - Where several lines of one update take such a result by place, each is
     asked for the names without a shape. Only the last was asked.
+
+### Several names take what one call of a function of Julia returns, in every method
+
+- **Fixed: `half, rest = divrem(k, 2)` in an update stopped the build** with a
+  `BoundsError` that named no line of the text, where the same method also
+  copies a named tuple or a state, as in `r = (; half, rest)`, or has a loop
+  that can end early, as one with a `break`. There the build follows the paths
+  through the method, and it asked the call for a second result, where the
+  call has one that both names share.
+  - Met is a function that is no kernel, as `divrem`, `sincos` or one of the
+    author's own that returns a tuple, and a function of `bindings` with one
+    result that is a tuple, as `PureKernel(spec; have=(:k,), want=(:value,))`.
+    A kernel with a result for each name is not met.
+  - It was an error in the build and never a wrong value.
+- **Fixed: `check_program` refused a right program,** in which one call gives
+  several names the parts of its result, or one name all its results as a
+  tuple. The `ProgramCheckError` said "passes 1 arguments for 2 results to a
+  kernel of 1 arguments and 1 results", in any method. The two numbers may
+  differ now where one of them is 1. Still refused are two results for three
+  names, and several names for a named tuple of results or for a slice.
+  - The scheduler asks the same check whether a field that it computes a
+    second time is needed there. Beside such a call it had no answer, so a
+    computation that no path needs could stay, and `program_notes` gave an
+    empty list. The values were right.
+- 0.1.96 has both, read in its source; no build and no check of such a line
+  has run.
+- **Tested:** both forms of the line, two calls against plain
+  Julia, on the interpreter and as compiled Julia; a scheduled call with one
+  result for two quantities and with two for one; and the checker on each.
 
 ### What a refusal shows for a value of a called method
 
@@ -4394,9 +4431,9 @@ a = x + (let n = 2x; n + 1 end)
     array.
   - Neither builds where a `let` in `y` writes into a name that a call or a
     dotted expression gave it, as `let e = copy(v); e .= 2 .* v; e end`:
-    ReactiveKernels refuses that write, also with 0.1.96. Write the lines as
-    statements of the update, as `made = copy(v)`, `made .= 2 .* v` and
-    `w .= made`.
+    ReactiveKernels refuses that write. 0.1.96 stops at this line too, since
+    its `let` binds a new name. Write the lines as statements of the update,
+    as `made = copy(v)`, `made .= 2 .* v` and `w .= made`.
   - The build does not follow a name that a part of a line gives another value,
     as in `w .= let e = v; flag && (e = x); e end`, so such a line is refused,
     also where the value is an array on every path.
@@ -4431,6 +4468,18 @@ a = x + (let n = 2x; n + 1 end)
 - What stays as it was: a line that writes into an array which its own `let`
   makes, as `let a = copy(y); a[1] = 0.0; sum(a) end`, is refused. Define a
   function of `y` that does it, and call that.
+- **Breaking: in an update the same is refused where the `let` binds only names
+  that the text has,** as `w = let v = copy(v); v .= 2 .* v; v end`, also with
+  `w .=`, with a write to an entry and with `fill!(v, x)`. 0.1.96 built these
+  lines. Some got Julia's value, as this one, and some another without a word:
+  `x = let v = copy(v); v[1] = 0.0; sum(v) end` gave the sum of the `v` outside.
+  - ReactiveKernels refuses a write into what a kernel is given (see
+    "ReactiveKernels 0.2.378"), and the build gives it the value of `copy(v)`.
+    The message names that value `input_1`.
+  - What to write: the lines as statements of the update, as `made = copy(v)`,
+    `made .= 2 .* v` and `w = made`.
+  - Known from the syntax pass, the build and the interpreter alone, in plain
+    Julia, for this version with ReactiveKernels' check of writes.
 - None of these refusals meets a text. No text of a state or of an update has a
   `let`, or a loop, a named function or a `try` inside an expression, but for
   tests that this version adds, by Julia's parser over the source, the manual,
@@ -7971,35 +8020,6 @@ build in plain Julia; no method was run with the package for them.
 - An argument of the update is no such name. A call of it calls what the
   update was given.
 - Tested in `test/update_syntax.jl`.
-
-### Several names take what one call of a function of Julia returns, in every method
-
-- **Fixed: `half, rest = divrem(k, 2)` in an update stopped the build** with a
-  `BoundsError` that named no line of the text, where the same method also
-  copies a named tuple or a state, as in `r = (; half, rest)`, or has a loop
-  that can end early, as one with a `break`. There the build follows the paths
-  through the method, and it asked the call for a second result, where the
-  call has one that both names share.
-  - Met is a function that is no kernel, as `divrem`, `sincos` or one of the
-    author's own that returns a tuple, and a function of `bindings` with one
-    result that is a tuple, as `PureKernel(spec; have=(:k,), want=(:value,))`.
-    A kernel with a result for each name is not met.
-  - It was an error in the build and never a wrong value.
-- **Fixed: `check_program` refused a right program,** in which one call gives
-  several names the parts of its result, or one name all its results as a
-  tuple. The `ProgramCheckError` said "passes 1 arguments for 2 results to a
-  kernel of 1 arguments and 1 results", in any method. The two numbers may
-  differ now where one of them is 1. Still refused are two results for three
-  names, and several names for a named tuple of results or for a slice.
-  - The scheduler asks the same check whether a field that it computes a
-    second time is needed there. Beside such a call it had no answer, so a
-    computation that no path needs could stay, and `program_notes` gave an
-    empty list. The values were right.
-- 0.1.96 has both, read in its source; no build and no check of such a line
-  has run.
-- **Tested,** and not run yet: both forms of the line, two calls against plain
-  Julia, on the interpreter and as compiled Julia; a scheduled call with one
-  result for two quantities and with two for one; and the checker on each.
 
 ### The arguments of a call are computed in Julia's order
 
