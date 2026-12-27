@@ -27,9 +27,9 @@
 # test/Project.toml is what settles it. An unregistered package that no table
 # pins stops the build with Pkg's "expected package ... to be registered".
 #
-# A table of a pinned package is asked for up to three times: GitHub's file
-# server answers 5xx now and then, and one such answer ended a hosted job
-# before its build. `--read` asks for one address in the same way and prints
+# A table of a pinned package is asked for up to five times, over two and a half
+# minutes: GitHub's file server answers 5xx now and then, and such answers ended
+# hosted jobs before their build. `--read` asks for one address in the same way and prints
 # the name and the version it finds, for a check of that against a server of
 # one's own.
 #
