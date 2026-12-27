@@ -46,8 +46,6 @@ end
     end
     result
 end
-_julia_scatters_last(::Union{typeof(_svi_scatter_columns_impl),typeof(_svi_scatter_slices_impl),
-    typeof(_svi_scatter_entries_impl)}) = true
 
 @kernel _svi_scatter_columns(a, index, mask, values) = begin
     result = _svi_scatter_columns_impl(a, index, mask, values)
@@ -57,6 +55,16 @@ end
 end
 @kernel _svi_scatter_entries(a, index, mask, values) = begin
     result = _svi_scatter_entries_impl(a, index, mask, values)
+end
+
+# Only these specifications in this port order implement the driver's
+# `_julia_scatter_last!(dst, a, index, mask, values)`.
+function _julia_scatters_last(@nospecialize(k::PureKernel), @nospecialize(dest))
+    k.have === (:a, :index, :mask, :values) && k.want === :result || return false
+    spec = k.spec
+    (spec === _svi_scatter_columns && dest isa Matrix) ||
+        (spec === _svi_scatter_slices && dest isa Array{<:Any,3}) ||
+        (spec === _svi_scatter_entries && dest isa Vector)
 end
 
 # One unit's terms on its orthogonal design, from the station terms at the d
