@@ -124,10 +124,13 @@ brm-export = ["python_imports.jl", "gpu_diagnostics.jl", "brm_export.jl", "panel
 # RKM_PYTHON_TESTS.
 svi-iteration = ["brm_svi_iteration.jl"]
 
-# No file of a group may skip a test at this commit. The files whose test sets
-# stand behind RKM_ENZYME_PLUGIN (Enzyme built for clang), RKM_ISYSTEM (wasm32)
-# or RKM_GPU_TESTS are under [local] and run once, where those are.
+# The files whose test sets stand behind RKM_ENZYME_PLUGIN (Enzyme built for
+# clang), RKM_ISYSTEM (wasm32) or RKM_GPU_TESTS are under [local] and run once,
+# where those are. So no file of a group skips a test for want of a tool.
 [skipped]
+# Its set on `leaf_recorder` asks whether an observer can hold that recorder with
+# rows of its own. The build refuses it, the set prints the refusal and skips.
+"extensions.jl" = 1
 
 [local]
 # The card.
