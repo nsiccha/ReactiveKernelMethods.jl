@@ -1822,16 +1822,18 @@ drawn_julia(x, values) = drawn_or_nothing(() -> drawn_value(x, values), Union{Ar
     r = 2 * transpose(x)
     weight = r * y
 end
+is_array(x) = x isa AbstractArray
+is_number(x) = x isa Number
 @kernel reads_product(x, y) = begin
     go!() = begin
         weight = weight_of(x, y)
         inner = transpose(x) * y
         whole = 2 * sum(transpose(x) * y)
         kind = zero(inner)
-        if weight isa AbstractArray
+        if is_array(weight)
             kind = kind - 1
         end
-        if inner isa Number
+        if is_number(inner)
             kind = kind + 1
         end
     end
@@ -2043,7 +2045,7 @@ end
     go!() = begin
         r = transpose(x)
         kind = 0
-        if r * y isa Number
+        if is_number(r * y)
             kind = 1
         end
     end
@@ -2127,7 +2129,7 @@ end
     in_place = "Write the product of two vectors as `dot(x, y)`, or write `transpose(x)` in the equation that uses it, as " *
         "in `transpose(x) * y`"
     @test refused(squares_of_row, (:total,); inputs=(; x, c=1.5)) == unknown("total = sum(abs2, r; init = 0.0)", in_place)
-    @test refused(asks_for_number, (:kind,)) == unknown("r * y isa Number", in_place)
+    @test refused(asks_for_number, (:kind,)) == unknown("is_number(r * y)", in_place)
     @test only(values(run!(compile_state_transition(squares_in_place, :go!, (; x, c=1.5); outputs=(:total,))))) == 14.0
     # A function of `bindings` that is given the row, with an example of its result. The build asks the function's own
     # type or equations, and the example does not say that the two agree.
