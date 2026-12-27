@@ -7,6 +7,8 @@ MutatingFunctions = "8a4c2d94-4b3b-4f9e-be63-a3c0cd816e3a"
 Random = "9a3f8284-a2c9-5f02-9a11-845980a1fd5c"
 ReactiveKernelMethods = "5337a054-8c84-4baa-b1c0-323172177eff"
 ReactiveKernels = "78e9f072-d36b-4c73-b7a3-751b0eb26cf9"
+ReactiveKernelsCpp = "7aed6336-22ab-4d7f-8166-6ae0ccaa516a"
+ReactiveKernelsJAX = "fa048812-0f9d-4efb-96ab-a06c7e29b4a8"
 Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
 Treebars = "e1e568c4-3a56-40a4-95fa-9b9c6c16fccb"
 
@@ -19,11 +21,12 @@ KernelAbstractions = "0.10"
 ReactiveKernels = "0.2.396"
 julia = "1.10"
 
-# Each of these is named at the commit of test/Project.toml. On a host with a
+# Each of these is named at the commit of test/Project.toml, the two back ends
+# of ReactiveKernels at that of ReactiveKernels. On a host with a
 # shared checkout of one of them the resolver takes the checkout before the
 # table of the package's own Project.toml, so a package without an entry here is
-# tested at a commit that the package does not pin. MutatingFunctions and
-# Treebars are dependencies above for their entries here. They move with
+# tested at a commit that the package does not pin. MutatingFunctions, Treebars
+# and the back ends are dependencies above for their entries here. They move with
 # test/Project.toml. ReactiveKernels follows the package's floor.
 # 0.2.289 is the first whose `launch!` takes a
 # backend, and its device form takes the one-step NUTS since 0.2.281. 0.2.322
@@ -42,6 +45,16 @@ rev = "9a8d312faaf6a66f5e3ecb5d1e2d47b053aa12e8"
 [sources.ReactiveKernels]
 url = "https://github.com/nsiccha/ReactiveKernels.jl.git"
 rev = "6614dceee54df3d6195e618402d74ddb31b228f6"
+
+[sources.ReactiveKernelsCpp]
+url = "https://github.com/nsiccha/ReactiveKernels.jl.git"
+rev = "6614dceee54df3d6195e618402d74ddb31b228f6"
+subdir = "packages/ReactiveKernelsCpp"
+
+[sources.ReactiveKernelsJAX]
+url = "https://github.com/nsiccha/ReactiveKernels.jl.git"
+rev = "6614dceee54df3d6195e618402d74ddb31b228f6"
+subdir = "packages/ReactiveKernelsJAX"
 
 [sources.Treebars]
 url = "https://github.com/nsiccha/Treebars.jl.git"
