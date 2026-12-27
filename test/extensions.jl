@@ -1200,6 +1200,7 @@ end
 @kernel tells(k) = begin
     told(n) = begin
         after_pace!(; at=n)
+        return  # A final call would ask the point for a value.
     end
     pace!() = begin
         told(k)
