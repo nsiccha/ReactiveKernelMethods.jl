@@ -394,8 +394,8 @@ the inputs and retry with the same RNG. A target or proposal that fails
 after the draw can still advance the RNG.
 
 Prepared ReactiveKernels calls use MutatingFunctions 0.1.10 or later for dense-array
-addition and subtraction. Each workspace owns its
-kernel caches and retains borrowed results in fixed-shape state buffers.
+addition and subtraction. Each workspace owns its kernel caches and retains
+borrowed results in fixed-shape state buffers.
 Caller inputs remain unchanged, and low-level `transition!` fills the
 disjoint output destinations supplied by the caller.
 

@@ -1,7 +1,7 @@
 name = "ReactiveKernelMethods"
 uuid = "5337a054-8c84-4baa-b1c0-323172177eff"
 authors = ["Nikolas Siccha <nikolassiccha@gmail.com>"]
-version = "0.1.98"
+version = "0.1.97"
 
 [deps]
 DifferentiationInterface = "a0c0ee7d-e4b9-4e03-894e-1c5f64a51d63"
@@ -59,8 +59,9 @@ Preferences = "1"
 # The extension's conversions are run at this version alone. The floor moves
 # down when a round has run an older one.
 PythonCall = "0.9.37"
-# 0.2.395 split off the JAX printer. 0.2.396 protects caller arrays in
-# non-allocating kernels and checks writes in default arguments.
+# From 0.2.395 on the code that writes JAX is in ReactiveKernelsJAX, whose public
+# names this package uses. 0.2.396 protects the caller's arrays in non-allocating
+# kernels and checks the writes in default arguments. The round runs this version.
 ReactiveKernels = "0.2.396"
 # Keep the fixes for shared arrays in C++ and for whole rows and Float32
 # constants in JAX.
