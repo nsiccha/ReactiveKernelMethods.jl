@@ -230,6 +230,14 @@ function _julia_math_step(p,@nospecialize(k),operands,env,temporaries,used)
         all(c -> _julia_is_colon(c, k), arguments[2:end-1]) || return nothing
         out_ax = (Base.front(a.axes)..., idx.axes[1])
         return _JuliaMathTerm((a.expression, idx.expression), a.element, out_ax, :gather_last)
+    elseif operation === ReactiveKernels._owned_copy || operation === copy
+        # A copy of an array that has a name here, or that is a part of a record
+        # held under one. ReactiveKernels gives it a buffer of its own, and here
+        # its values go straight into the result's.
+        length(arguments) == 1 || return nothing
+        a = _julia_math_term(p,k,only(arguments),env,temporaries,used)
+        !isnothing(a) && a.kind === :array || return nothing
+        return _JuliaMathTerm(a.expression,a.element,a.axes,:materialize)
     elseif operation isa Function
         # Undotted array arithmetic has one buffer per call: `q + dt * p` adds
         # the buffered `dt * p` to `q`.
