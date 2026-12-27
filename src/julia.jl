@@ -835,11 +835,18 @@ function _julia_prepare_example(@nospecialize(x))
     x isa _JuliaProduct ? _julia_map_fields(_julia_prepare_example, x) : x
 end
 
-# A prepared kernel contributes its plan, which has one type for all of them. A
-# bound template's kernel goes whole: it shares its program with other bindings.
-_julia_source_plan(@nospecialize(prepared)) =
-    prepared isa ReactiveKernels.PreparedKernel && isnothing(getfield(prepared, :rebinding)) ?
-        getfield(prepared, :plan)::ReactiveKernels.Plan : prepared
+# What `prepare_nonallocating` starts from: a plan, which has one type for all
+# kernels, made from the kernel's specification. The plan inside the prepared
+# kernel does not serve. That one was prepared without types, so ReactiveKernels
+# has put a copy before each argument that a call might write into, and with
+# the types known here most of these copies are not needed. A bound template's
+# kernel goes whole: it shares its program with other bindings.
+function _julia_source_plan(@nospecialize(kernel::PureKernel))
+    prepared = getfield(kernel, :prepared)
+    prepared isa ReactiveKernels.PreparedKernel && isnothing(getfield(prepared, :rebinding)) || return prepared
+    flat = _flat_boundary(getfield(kernel, :spec), getfield(kernel, :have), getfield(kernel, :want))
+    isnothing(flat) ? getfield(prepared, :plan)::ReactiveKernels.Plan : _flat_plan(getfield(kernel, :spec), flat)
+end
 
 function _julia_call!(p, @nospecialize(kernel), outputs::Vector{Symbol}, inputs::Vector{Symbol})
     binding = _julia_binding(p, kernel, inputs)
@@ -871,7 +878,7 @@ function _julia_call!(p, @nospecialize(kernel), outputs::Vector{Symbol}, inputs:
         prepared = get(p.prepared, key, nothing)
         if isnothing(prepared)
             examples = Any[_julia_prepare_example(p.prototypes[n]) for n in inputs]
-            prepared = ReactiveKernels.prepare_nonallocating(_julia_source_plan(getfield(kernel, :prepared)), examples...)
+            prepared = ReactiveKernels.prepare_nonallocating(_julia_source_plan(kernel), examples...)
             p.prepared[key] = prepared
         end
     end

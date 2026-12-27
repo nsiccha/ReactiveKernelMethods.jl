@@ -166,16 +166,20 @@ _filled_kernel(k::PureKernel) = PureKernel(getfield(k, :spec), getfield(k, :prep
     getfield(k, :want), getfield(k, :types), _CalleeSlot(true))
 Base.@nospecializeinfer function _pure_kernel(@nospecialize(spec), @nospecialize(have::Tuple), @nospecialize(want), @nospecialize(types))
     spec isa _KernelState && _state_as_kernel(spec, "`PureKernel` takes a kernel of ReactiveKernels")
-    # `prepare(spec; have, want)` of a flat boundary, whose plan has one type
-    # for every specification. Other boundaries take the general method.
-    flat = want isa Symbol ? Symbol[want] : _symbol_names(want)
-    prepared = if isnothing(flat) || isnothing(_symbol_names(have)) || !(spec isa ReactiveKernels.KernelSpec)
-        prepare(spec; have, want)
-    else
-        prepare(ReactiveKernels.plan(spec; have=_julia_names(have), want=flat))
-    end
+    flat = _flat_boundary(spec, have, want)
+    prepared = isnothing(flat) ? prepare(spec; have, want) : prepare(_flat_plan(spec, flat))
     PureKernel(spec, prepared, have, want, types)
 end
+# The names of a flat boundary, `(have, want)`, whose plan has one type for
+# every specification; `nothing` for another boundary, which takes the general
+# method `prepare(spec; have, want)`.
+Base.@nospecializeinfer function _flat_boundary(@nospecialize(spec), @nospecialize(have::Tuple), @nospecialize(want))
+    spec isa ReactiveKernels.KernelSpec || return nothing
+    given, results = _symbol_names(have), want isa Symbol ? Symbol[want] : _symbol_names(want)
+    isnothing(given) || isnothing(results) ? nothing : (given::Vector{Symbol}, results::Vector{Symbol})
+end
+_flat_plan(@nospecialize(spec), flat::Tuple{Vector{Symbol},Vector{Symbol}}) =
+    ReactiveKernels.plan(spec; have=first(flat), want=last(flat))
 # A kernel whose `types` name its ports, in order.
 _typed_kernel(@nospecialize(spec), @nospecialize(want), @nospecialize(types::NamedTuple)) =
     PureKernel(spec; have=keys(types), want, types)
