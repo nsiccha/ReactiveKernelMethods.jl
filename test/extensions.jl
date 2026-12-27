@@ -4611,11 +4611,10 @@ end
     step_size = next(z; step_size, max_iterations, tolerance)
     return true
 end
-# As the words advise there: the call stays, and the assignment alone is gone.
+# Keep the call and return its convergence flag. A failed position solve must stop the trajectory.
 @kernel kept_step!(z; step_size, max_iterations, tolerance) = begin
     step_size = step_size / 2
-    next(z; step_size, max_iterations, tolerance)
-    return true
+    return next(z; step_size, max_iterations, tolerance)
 end
 # A line that gives another name its value too, and one whose right side is more than the call of `next`. Without
 # either of them more than the lost value would be gone.
@@ -4688,7 +4687,7 @@ plain_step(z; step_size, max_iterations, tolerance) = true
             "nothing else in it reads `$argument` after that")
         @test endswith(text, "Read `$argument` after that line, in the call of `next` or in what the routine returns$out")
     end
-    # With the call kept, the step is the one of half the size.
+    # Reassigning the argument and returning the step's result gives the same half step.
     @test run!(build(0.125, 3; bindings=(; generalized_leapfrog! = kept_step!))) == replaced
 end
 
