@@ -159,8 +159,10 @@ nowhere(x, control) = NaN, -x
         @test out.usable && out.batches == 3 && out.evaluations == 3
         @test out.position == START && out.inverse_mass == ones(N) && out.elbo == -Inf
         # A point that is not finite is no start, and no path runs from it.
-        out = run((; position=fill(NaN, N), control, rng=random_stream(way)))
+        rng = random_stream(way, 7)
+        out = run((; position=fill(NaN, N), control, rng))
         @test !out.usable && out.batches == 0 && out.evaluations == 0
+        @test out.rng == rng
         @test out.inverse_mass == ones(N) && out.elbo == -Inf
     end
     # Nor is one without a finite density, and the result says so.
