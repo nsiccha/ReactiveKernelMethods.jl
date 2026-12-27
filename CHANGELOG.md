@@ -3776,6 +3776,12 @@ caller's factor holds.
 - What stays as it was: a factor of which a field was written is not read whole
   after that, as in `F \ v`. The build refuses it: "only a named tuple is made of
   its fields again".
+- **What stays as it was, and was not said before: in an update, `=` gives a name
+  an array of its own.** After `z = y`, or `r = (; a=y, b=y)`, a write into one of
+  them, as `z .= 2 .* z`, `z[1] = 0.0` or `r.a .= 2 .* r.a`, does not reach the
+  others, as it would in Julia, and no message says so. Write `z = copy(y)` where
+  `z` is to have its own array, and write into `y` itself where both are to
+  change. A `z = y` that is only read is right as it stands.
 
 ### What an extension writes is asked again once the build knows the fields, and a stream of its own is its own
 

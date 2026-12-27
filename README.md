@@ -246,6 +246,11 @@ and a method's name says what the method does:
   `x` as a plain value. To change the caller's value, return the new one
   (`x = add!(x, y)`), or hand the update the state and write through a dot
   (`s.x = ...`, `s.x[i] = ...`).
+- In an update, `z = y` gives `z` an array of its own, and so does a field of a
+  new named tuple, as `a` of `(; a=y)`. A write into it, as `z .= 2 .* z` or
+  `z[1] = 0.0`, does not reach `y`, as it would in Julia. Write `z = copy(y)`
+  where `z` is to have its own array, and write into `y` itself where both are to
+  change. A `z = y` that is only read is right as it stands.
 - A named tuple or a random stream that is handed whole to an update of a
   state, with `!`, is no copy. `r = (; r..., counter=0)`, `r = q` and
   `copy!(r, q)` give the caller's the whole value, `r.counter = 0` writes its
@@ -2045,8 +2050,8 @@ before any centring kernel ran (November 2026). `export_brm_method` on such a
 model prepares the same gradient.
 
 The tests' BlackJAX reference (`test/rkm_blackjax.py`) was checked with BlackJAX 1.7.1
-and JAX 0.12.0.1. It uses the public `window_adaptation.base` interface, which
-BlackJAX has deprecated; migrating it requires a replacement incremental API.
+and JAX 0.12.0.1. Only the extended `fixed_dense` comparison uses BlackJAX's
+deprecated `window_adaptation.base()` to generate reference draws.
 
 ## License and earlier implementation
 
