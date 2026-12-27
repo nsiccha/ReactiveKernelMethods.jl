@@ -285,7 +285,7 @@ function _held_beyond(parts, x, caller)
     all_held(a) = all(is_held, _held_parts(a, caller))
     # `q` with something else in the place of what can be anything that is held.
     is_like(p, q) = p == q || (Meta.isexpr(q, :kr_of) ? all_held(p) : p isa Expr && q isa Expr && p.head === q.head &&
-        length(p.args) == length(q.args) && all(map(is_like, p.args, q.args)))
+        length(p.args) == length(q.args) && all(Any[is_like(p.args[i], q.args[i]) for i in eachindex(p.args)]))
     is_held(p) = get!(known, p) do
         any(q -> is_like(p, q), parts) || (!_is_dotted_name(p) && all(all_held, _read_in(p)))
     end
@@ -361,8 +361,13 @@ _is_same(a, b) = a === b || (_as_followed(a) == _as_followed(b) && _functions_in
 _functions_in(x, found=_WrittenFunction[]) = (_find_functions!(found, x); found)
 function _find_functions!(found, x)
     x isa Expr && x.head ∉ (:quote, :inert) || return
-    Meta.isexpr(x, :kr_gives, 2) || return foreach(a -> _find_functions!(found, a), x.args)
-    last(x.args) in found || push!(found, last(x.args))
+    if Meta.isexpr(x, :kr_gives, 2)
+        last(x.args) in found || push!(found, last(x.args))
+    else
+        for a in x.args
+            _find_functions!(found, a)
+        end
+    end
     nothing
 end
 _holds_function(x) = x isa Expr && x.head ∉ (:quote, :inert) && (Meta.isexpr(x, :kr_gives, 2) || any(_holds_function, x.args))
@@ -1372,7 +1377,7 @@ Base.@nospecializeinfer function _inferred_call(ctx, @nospecialize(f), args, key
     types = Any[_type_held(ctx, a) for a in args]
     isempty(keywords) && return _inferred(f, types)
     names = NamedTuple{Tuple(Symbol[k for (k, _) in keywords]),Tuple{Any[_type_held(ctx, v) for (_, v) in keywords]...}}
-    _inferred(Core.kwcall, Any[names; Core.Typeof(f); types])
+    _inferred(Core.kwcall, Any[names, Core.Typeof(f), types...])
 end
 # `Union{}` is the type of a call that Julia finds no method for. Then nothing is known.
 Base.@nospecializeinfer function _inferred(@nospecialize(f), types)

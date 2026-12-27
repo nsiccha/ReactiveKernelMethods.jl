@@ -4,7 +4,7 @@ module ClaimsGuards
 # exceptions recorded on the day they were written and fail when that list
 # grows. An entry that no longer applies is printed, not failed, so a branch
 # that removes exceptions passes; delete the entry when you see the line. The
-# third has one exception and wants exactly it, and the fourth holds a list as it stands. A further
+# third and fourth require exact matches. A further
 # guard, on what the emitters pass on whole, is in `claims_samplers.jl`, which
 # prepares the samplers anyway.
 #
@@ -14,9 +14,8 @@ module ClaimsGuards
 #    names, except for the recorded private names and field reads. A name
 #    that only a later ReactiveKernels has is recorded as well, and is taken
 #    under a static test of that name.
-# 3. The package does not depend on a back-end package of ReactiveKernels, and
-#    only an extension that loads with such a package names it. The C++ back
-#    end is the one exception, recorded where the guard stands.
+# 3. Only the recorded imports and the NUTS translation need back ends in
+#    the main module. An extension may name a back end only if it loads with it.
 # 4. The form that calls an update in a lowered text is made by one function,
 #    and every function that takes one apart is on the list.
 using Test, TOML
@@ -158,16 +157,13 @@ end
 const RK_PRIVATE = Dict(
     :ADDerivativeKernel => 1, :_GatherStep => 1, :_KernelOmittedArgument => 1, :_KernelPreparedChild => 1,
     :_KernelSignatureCallable => 2, :_KernelSource => 2, :_KernelSourceOp => 1, :_KernelSplit => 1,
-    :_MatMulStep => 1, :_MaterializeStep => 1, :_constructor_closure => 1, :_jax_identifier => 4, :_jax_param_name => 1,
+    :_MatMulStep => 1, :_MaterializeStep => 1, :_constructor_closure => 1,
     :_kernel_bind_call => 2, :_kernel_call_formals => 1, :_kernel_eval_construction => 1, :_kernel_eval_definition => 1,
     :_native_mul => 1,
     :_recipe_source_names => 4, :_record_struct => 3, :_source_captures => 2, :_source_record => 2,
     # `_written_names`, which asks the check of writes about a text in the author's words.
     :_written_values => 1,
     :_stable_generated_name => 1, :kernel_sourceop_form => 2,
-    # src/nuts_random.jl: the rule by which JAX gets no `Float32` module of a NUTS method with a stream.
-    # The first three are the form in which ReactiveKernels documents such a rule. All four go with the refusal.
-    :_jax_function_call => 1, :_JaxContext => 1, :_PyVal => 1, :_jax_float_type => 1,
 )
 
 # Names that `src/` and `ext/` take from ReactiveKernels only where it has
@@ -390,27 +386,23 @@ end
 # loads none of them: a back end stands in `[weakdeps]`, never in `[deps]`, and
 # the code that needs one is in an extension that loads with it.
 #
-# The C++ back end is the one exception, since 0.1.97. ReactiveKernels 0.2.346
-# moved it into ReactiveKernelsCpp, and `cpp_source`, `cpp_header`, `cpp_entry`
-# and `cpp_wasm_bindings` of a kernel stop with an error until that package is
-# loaded. The code of this package that writes C++ is in its module, so the
-# module loads the back end, and a change to the C++ printer builds this
-# package again. The exception ends when the module no longer loads the back
-# end and a caller writes `using ReactiveKernelsCpp`; the two
-# entries below go then. The guard wants exactly them: a second back end in
-# `[deps]`, or a second place in `src` that names one, fails. For the three
-# other back ends the rule holds as it stands.
+# The main module still loads C++ and JAX for callers. A change to either
+# printer therefore rebuilds this package. Remove each exception when that
+# back end moves to a weak dependency. For JAX there is also a translation
+# for the NUTS stream key, using the interface documented by ReactiveKernelsJAX.
 #
 # Not caught here: a back end that another package in `[deps]` loads, which
 # `Project.toml` does not show, and a package loaded by a name that is put
 # together or held in a string (`Symbol("...")`, `Base.require` with a name).
-const RK_BACKENDS = (:ReactiveKernelsJAX, :ReactiveKernelsCpp, :ReactiveKernelsJS, :ReactiveKernelsFlatPPL)
+const RK_BACKENDS = (:ReactiveKernelsCpp, :ReactiveKernelsJAX, :ReactiveKernelsJS, :ReactiveKernelsFlatPPL)
 # The exception: the back ends in `[deps]`, and for a file of `src` the names
 # it spells, one for each place.
-const RK_BACKENDS_IN_DEPS = [:ReactiveKernelsCpp]
-const RK_BACKENDS_IN_SRC = Dict("src/ReactiveKernelMethods.jl" => [:ReactiveKernelsCpp])
+const RK_BACKENDS_IN_DEPS = [:ReactiveKernelsCpp, :ReactiveKernelsJAX]
+const RK_JAX_TRANSLATION = [:translate_call, :Context, :Operand, :dtype_name]
+const RK_BACKENDS_IN_SRC = Dict("src/ReactiveKernelMethods.jl" => RK_BACKENDS_IN_DEPS,
+    "src/nuts_random.jl" => fill(:ReactiveKernelsJAX, length(RK_JAX_TRANSLATION)))
 
-@testset "only an extension that loads with a back end of ReactiveKernels names it" begin
+@testset "back ends of ReactiveKernels in the main module and extensions" begin
     # The scan sees a name in code, quoted or not, and ignores strings and comments.
     @test spelled_symbols(Meta.parseall("""
         using Back
@@ -442,8 +434,11 @@ const RK_BACKENDS_IN_SRC = Dict("src/ReactiveKernelMethods.jl" => [:ReactiveKern
     # An entry for a file that is gone would hold nothing.
     @test setdiff(collect(keys(RK_BACKENDS_IN_SRC)), sources) == String[]
     for file in sources
-        @test (file, spelled_symbols(parse_julia(joinpath(ROOT, file)), RK_BACKENDS)) ==
-            (file, get(RK_BACKENDS_IN_SRC, file, Symbol[]))
+        tree = parse_julia(joinpath(ROOT, file))
+        @test (file, spelled_symbols(tree, RK_BACKENDS)) == (file, get(RK_BACKENDS_IN_SRC, file, Symbol[]))
+        if file == "src/nuts_random.jl"
+            @test sort(module_names(tree, :ReactiveKernelsJAX)) == sort(RK_JAX_TRANSLATION)
+        end
     end
     # In `ext/` a file may name the back ends that every extension it is loaded
     # with has among its triggers. A file no extension reaches may name none.

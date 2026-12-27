@@ -67,7 +67,7 @@ function _with_axes(@nospecialize(a), @nospecialize(b), read)
     a isa NamedTuple && return NamedTuple{fieldnames(typeof(a))}(_with_axes(Tuple(a), Tuple(b), read))
     a isa _ArrayLayout || return a
     T, n = first(typeof(a).parameters), length(a.dims)
-    _AxesLayout{T,n}(ntuple(i -> read(a.dims[i], b.dims[i]), n))
+    _AxesLayout{T,n}(Tuple(Any[read(a.dims[i], b.dims[i]) for i in 1:n]))
 end
 # Of a method without a text of an extension: its axes have the numbers of the
 # first example, and 1 is a fixed size.
@@ -273,7 +273,7 @@ function _held_sizes(source, here::NamedTuple, declared::NamedTuple, held::Bool)
             follows = haskey(from, field) || haskey(together, field) && name in together[field] &&
                 !any(other -> haskey(first(other), field), alone)
             follows || field in unfit && field in apart || continue
-            push!(found, _HeldSize(field, said, name, i, number, follows, held))
+            push!(found, _HeldSize(field, said::Union{Nothing,String}, name, i, number, follows, held))
         end
     end
     found

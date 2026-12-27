@@ -120,7 +120,7 @@ def total(module, table):
 counted = importlib.import_module("counted_data")
 assert counted.DATA == ("table",), counted.DATA
 table = {"counts": [1, 2, 3], "weights": [0.5, 1.0, 1.5]}
-for same in (table, dict(reversed(table.items())), tuple(table.values()), {**table, "label": "unused"},
+for same in (table, dict(reversed(table.items())), tuple(table.values()),
              {**table, "counts": [1.0, 2.0, 3.0]}, {**table, "counts": np.array([1, 2, 3], dtype=np.uint8)},
              {**table, "weights": np.array([0.5, 1.0, 1.5], dtype=np.float32)}, table.values(), iter(table.values())):
     assert total(counted, same) == 16.0, same
@@ -138,6 +138,9 @@ refused("`cfg.modes` holds 2.5, which int64 does not hold", lambda cfg: fixed.pr
         {"n": 3, "modes": [2.5, 3]})
 (O,) = data.transition(np.zeros((3, 4)), **data.prepare_data(2.0))
 np.testing.assert_array_equal(O, np.zeros(5))
+# ReactiveKernels' cast reads the entries of a record by name since its 0.2.296 and refuses a name it does not know.
+refused("expected the fields (counts, weights); unknown: label", counted.prepare_data, {**table, "label": "unused"})
+refused("expected the fields (counts, weights); missing: weights", counted.prepare_data, {"counts": [1, 2, 3]})
 # Rows that can be read only once: the check hands on what it read.
 rowed = importlib.import_module("rowed_data")
 rows = [[1, 2], [3]]
