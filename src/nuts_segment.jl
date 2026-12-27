@@ -1003,6 +1003,10 @@ function nuts_step_size_search_prototypes(method::MethodSpec; normals=_NotGiven(
     if haskey(draws, :normals)
         size(normals) == (d,) || throw(DimensionMismatch("normals must be a vector of length $d"))
         draws = (; normals=convert(Vector{T}, normals))
+    else
+        # _nuts_workspace leaves out the keys. The search writes both before
+        # reading either, and both have the form of the chain's key.
+        draws = (; draws..., key=draws.chain_key, tree_key=draws.chain_key)
     end
     size(inverse_mass) == (d,) || throw(DimensionMismatch("inverse_mass must be a vector of length $d"))
     lowrank = _lowrank_prototypes(graph, T, d, metric_directions, metric_variances)

@@ -340,7 +340,10 @@ end
         if isempty(py)
             @test_skip "set RK_JAX_PYTHON to run compiled sampler checks"
         else
-            @test success(pipeline(`$py $(joinpath(@__DIR__,"standard_mh_hmc.py")) $dir`; stdout,stderr))
+            cmd = `$py $(joinpath(@__DIR__,"standard_mh_hmc.py")) $dir`
+            paths = [joinpath(pkgdir(ReactiveKernelMethods), "python"), get(ENV, "PYTHONPATH", "")]
+            pythonpath = join(filter(!isempty, paths), Sys.iswindows() ? ';' : ':')
+            @test success(pipeline(addenv(cmd, "PYTHONPATH" => pythonpath); stdout, stderr))
         end
     end
 end

@@ -369,10 +369,6 @@ function _julia_math_wrap_lets(let_bindings, expr)
     Expr(:let, Expr(:block, let_bindings...), expr)
 end
 
-# Whether `f(a, index, mask, values)` is a masked scatter along the last axis,
-# which `_julia_scatter_last!` performs in place. Its definition declares it.
-_julia_scatters_last(@nospecialize(f)) = false
-
 # Store `rhs(bank)`, an expression filling `bank`, in `dest`. A staged fill can
 # fail partway or read `dest`, so it writes the spare and the banks then swap.
 function _julia_math_fill!(p, dest, staged, let_bindings, @nospecialize(rhs))
@@ -391,7 +387,7 @@ end
 # on numbers, entry by entry. Of an array held under a name the text may also
 # read the `length`, and one entry at a place written in integers (`x[1]`):
 # both read. The operations on whole arrays are the driver's own (a matrix
-# product, a gather, a scatter), and each fills its destination, a bank of the
+# product or a gather), and each fills its destination, a bank of the
 # driver. A body that is one call of a named function hands that function the
 # arguments, so the call is prepared like any other (`_julia_own_code!`).
 function _julia_math(p,@nospecialize(f),inputs::Vector{Symbol},dest::Symbol,vouched::Bool)
@@ -410,12 +406,6 @@ function _julia_math(p,@nospecialize(f),inputs::Vector{Symbol},dest::Symbol,vouc
         result, call = statements[1].args
         if result === only(statements[2].args) && Meta.isexpr(call,:call) && call.args[2:end] == formals
             op = _julia_math_function(first(call.args),k)
-            if _julia_scatters_last(op) && length(inputs) == 4 && p.prototypes[dest] isa Array
-                slots, rotations = _julia_writes!(p, Symbol[dest], inputs[2:end])
-                field = _julia_value(p, dest)
-                call_expr = Expr(:call, :_julia_scatter_last!, only(slots), (_julia_value(p, n) for n in inputs)...)
-                return Expr(:block, :($field = $call_expr), rotations...)
-            end
             if op isa Function && parentmodule(op) !== Base && op !== LinearAlgebra.dot
                 mod,name = parentmodule(op),nameof(op)
                 if Base.isidentifier(String(name)) && isdefined(mod,name) && isconst(mod,name) && getglobal(mod,name) === op
