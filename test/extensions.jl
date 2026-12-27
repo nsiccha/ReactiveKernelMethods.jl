@@ -6822,7 +6822,16 @@ json_rows(x) = x
     header = nuts_segment_cpp_header(method; outputs, a..., inputs=own)
     lines = output_lines(compile_and_run(source, header, one_call(:nuts_segment, portable.have, given, expected)))
     @test lines[("case", "1")] == "status 0"
-    foreach(name -> @test(parity(lines, 1, "$name", expected[name])), outputs)
+    for name in outputs
+        value = expected[name]
+        if value isa NamedTuple
+            for field in keys(value)
+                @test parity(lines, 1, "$name.$field", value[field])
+            end
+        else
+            @test parity(lines, 1, "$name", value)
+        end
+    end
     # The entry in a method of the caller's own, which is how a segment reaches JAX with supplied draws.
     called = (; position0=position, (n => given[n] for n in portable.have if n !== :position)...)
     bound = compile_state_transition(owns_position, runs_segment!, called;
