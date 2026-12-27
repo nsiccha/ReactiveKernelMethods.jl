@@ -859,6 +859,15 @@ function _julia_call!(p, @nospecialize(kernel), outputs::Vector{Symbol}, inputs:
     vouched = !gradient && _julia_vouched(kernel, binding)
     prepared = nothing
     if kernel isa PureKernel && isnothing(binding)
+        # A masked scatter can fill its first argument's bank. Match the
+        # specification here, before preparation rewrites the helper call.
+        if length(inputs) == 4 && single && _julia_scatters_last(kernel, p.prototypes[only(outputs)]) &&
+                applicable(_julia_scatter_last!, p.prototypes[only(outputs)], (p.prototypes[n] for n in inputs)...)
+            slots, rotations = _julia_writes!(p, outputs, inputs[2:end])
+            field = _julia_value(p, only(outputs))
+            call = Expr(:call, :_julia_scatter_last!, only(slots), args...)
+            return Expr(:block, :($field = $call), rotations...)
+        end
         prepared = get(p.prepared, key, nothing)
         if isnothing(prepared)
             examples = Any[_julia_prepare_example(p.prototypes[n]) for n in inputs]
