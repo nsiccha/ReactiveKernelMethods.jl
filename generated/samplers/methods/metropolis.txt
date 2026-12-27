@@ -1,8 +1,8 @@
 method: 16 instructions
 
 quantities
-  stored: position, noise, uniform, scale, control, start, y_position, log_hastings,
-      accepted, log_acceptance, log_ratio
+  stored: position, noise, uniform, scale, control, start, y_position, log_hastings, accepted,
+      log_acceptance, log_ratio
   logdensity = logdensity(position, control)
   y_logdensity = logdensity(y_position, control)
   #condition1 = true

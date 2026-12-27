@@ -1,4 +1,4 @@
-method: 189 instructions
+method: 190 instructions
 
 quantities
   stored: position, control, noise, uniform, step_size, n_steps, max_iterations, tolerance,
@@ -110,6 +110,7 @@ body
   materialize reverse_tolerance  # compute it unless it is current
   update momentum = factor * noise
   materialize logdensity  # compute it unless it is current
+  materialize gradient  # compute it unless it is current
   materialize metric  # compute it unless it is current
   materialize precision  # compute it unless it is current
   materialize log_volume  # compute it unless it is current

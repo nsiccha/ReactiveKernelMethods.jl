@@ -3,17 +3,27 @@ from __future__ import annotations
 from types import SimpleNamespace
 from collections import namedtuple
 
+BINDINGS = ("choose_doubling", "choose_leaf", "doubling", "eval", "momentum_and_tree",)
+
+def _check_bindings(names):
+    unknown = sorted(set(names).difference(BINDINGS))
+    if unknown:
+        takes = ", ".join(map(repr, BINDINGS)) if BINDINGS else "nothing: what it calls is inside it"
+        raise TypeError("bind() got " + ", ".join(map(repr, unknown))
+                        + ", which this module does not take. It takes " + takes)
+
 def bind(**bindings):
+    _check_bindings(bindings)
     import jax
     import jax.numpy as jnp
     from jax.experimental import checkify
 
-    INPUTS = ("key", "position", "inverse_mass", "control", "step_size", "max_depth", "divergence_threshold", "pending_first", "pending_sum", "half_weight", "half_accept", "logdensity", "gradient",)
+    INPUTS = ("key", "position", "inverse_mass", "control", "step_size", "max_depth", "divergence_threshold", "pending_first", "pending_sum", "logdensity", "gradient",)
     OUTPUTS = ("position", "logdensity", "gradient", "energy", "momentum0", "n_states", "depth", "num_doublings", "diverged", "turning", "acceptance_rate", "left_position", "left_momentum", "left_logdensity", "left_gradient", "right_position", "right_momentum", "right_logdensity", "right_gradient",)
 
     def transition(
         key, position, inverse_mass, control, step_size, max_depth, divergence_threshold,
-        pending_first, pending_sum, half_weight, half_accept, logdensity, gradient,
+        pending_first, pending_sum, logdensity, gradient,
     ):
         if not isinstance(max_depth, jax.core.Tracer) and not 1 <= int(max_depth) <= 62:
             raise ValueError("max_depth must be in 1:62")
@@ -33,6 +43,8 @@ def bind(**bindings):
         half_sum = momentum0
         weight = jnp.asarray(jnp.zeros_like(step_size), dtype=jnp.float64)
         sum_log_accept = jnp.asarray(-jnp.inf, dtype=jnp.float64)
+        half_weight = jnp.asarray(jnp.zeros_like(step_size), dtype=jnp.float64)
+        half_accept = jnp.asarray(jnp.zeros_like(step_size), dtype=jnp.float64)
         n_states = _scalar_like(0, None)
         num_doublings = _scalar_like(0, None)
         diverged = _scalar_like(False, None)
@@ -44,7 +56,7 @@ def bind(**bindings):
                 right_logdensity, right_gradient, proposal_position, proposal_logdensity,
                 proposal_gradient, proposal_energy, candidate_position, candidate_logdensity,
                 candidate_gradient, candidate_energy, total, half_sum, pending_first,
-                pending_sum, weight, sum_log_accept, n_states, half_weight, half_accept,
+                pending_sum, weight, sum_log_accept, half_weight, half_accept, n_states,
             ) = carry
             expanding = jnp.asarray((num_doublings < max_depth) & jnp.logical_not(diverged) & jnp.logical_not(turning), dtype=jnp.bool_)
             return (
@@ -53,7 +65,7 @@ def bind(**bindings):
                 right_logdensity, right_gradient, proposal_position, proposal_logdensity,
                 proposal_gradient, proposal_energy, candidate_position, candidate_logdensity,
                 candidate_gradient, candidate_energy, total, half_sum, pending_first,
-                pending_sum, weight, sum_log_accept, n_states, half_weight, half_accept,
+                pending_sum, weight, sum_log_accept, half_weight, half_accept, n_states,
             )
         def advance_expanding(carry_2):
             (
@@ -62,7 +74,7 @@ def bind(**bindings):
                 right_logdensity, right_gradient, proposal_position, proposal_logdensity,
                 proposal_gradient, proposal_energy, candidate_position, candidate_logdensity,
                 candidate_gradient, candidate_energy, total, half_sum, pending_first,
-                pending_sum, weight, sum_log_accept, n_states, half_weight, half_accept,
+                pending_sum, weight, sum_log_accept, half_weight, half_accept, n_states,
             ) = carry_2
             half_size = _kernel_half_size(num_doublings)
             (forward, subtree_key, choice_key) = _outputs(callbacks.doubling(tree_key, num_doublings), 3)
@@ -81,21 +93,21 @@ def bind(**bindings):
                 (
                     more, position, logdensity, gradient, momentum, diverged, turning,
                     candidate_position, candidate_logdensity, candidate_gradient,
-                    candidate_energy, half_sum, pending_first, pending_sum, n_states, index,
-                    half_weight, half_accept,
+                    candidate_energy, half_sum, pending_first, pending_sum, half_weight,
+                    half_accept, n_states, index,
                 ) = carry_3
                 return (
                     more, position, logdensity, gradient, momentum, diverged, turning,
                     candidate_position, candidate_logdensity, candidate_gradient,
-                    candidate_energy, half_sum, pending_first, pending_sum, n_states, index,
-                    half_weight, half_accept,
+                    candidate_energy, half_sum, pending_first, pending_sum, half_weight,
+                    half_accept, n_states, index,
                 )
             def advance_more(carry_4):
                 (
                     more, position, logdensity, gradient, momentum, diverged, turning,
                     candidate_position, candidate_logdensity, candidate_gradient,
-                    candidate_energy, half_sum, pending_first, pending_sum, n_states, index,
-                    half_weight, half_accept,
+                    candidate_energy, half_sum, pending_first, pending_sum, half_weight,
+                    half_accept, n_states, index,
                 ) = carry_4
                 index = jnp.asarray(index + 1, dtype=jnp.int64)
                 more = jnp.asarray(index < count, dtype=jnp.bool_)
@@ -178,9 +190,9 @@ def bind(**bindings):
                     waiting_sum_array = jnp.asarray(waiting_sum)
                     waiting_first_array = jnp.asarray(waiting_first)
                     rho = half_sum_array_2 - waiting_sum_array + waiting_first_array
-                    inner = rho - (waiting_first_array + momentum) / 2
-                    v_a = inverse_mass_array * waiting_first_array
-                    turns_70_result = jnp.asarray((jnp.vdot(v_a, inner) <= 0) | (jnp.vdot(velocity_2, inner) <= 0), dtype=jnp.bool_)
+                    turns_70_inner = rho - (waiting_first_array + momentum) / 2
+                    turns_70_v_a = inverse_mass_array * waiting_first_array
+                    turns_70_result = jnp.asarray((jnp.vdot(turns_70_v_a, turns_70_inner) <= 0) | (jnp.vdot(velocity_2, turns_70_inner) <= 0), dtype=jnp.bool_)
                     turning = turns_70_result
                     (tree_first, tree_sum) = (waiting_first, waiting_sum)
                     height = jnp.asarray(height + 1, dtype=jnp.int64)
@@ -198,19 +210,19 @@ def bind(**bindings):
                 return test_more((
                     more, position, logdensity, gradient, momentum, diverged, turning,
                     candidate_position, candidate_logdensity, candidate_gradient,
-                    candidate_energy, half_sum, pending_first, pending_sum, n_states, index,
-                    half_weight, half_accept,
+                    candidate_energy, half_sum, pending_first, pending_sum, half_weight,
+                    half_accept, n_states, index,
                 ))
             (
                 more, position_4, logdensity_4, gradient_4, momentum_4, diverged, turning,
                 candidate_position, candidate_logdensity, candidate_gradient,
-                candidate_energy, half_sum, pending_first, pending_sum, n_states, index,
-                half_weight, half_accept,
+                candidate_energy, half_sum, pending_first, pending_sum, half_weight,
+                half_accept, n_states, index,
             ) = jax.lax.while_loop(lambda state: _boolean(state[0]), advance_more, test_more((
                 more, position_4, logdensity_4, gradient_4, momentum_4, diverged, turning,
                 candidate_position, candidate_logdensity, candidate_gradient,
-                candidate_energy, half_sum, pending_first, pending_sum, n_states, index,
-                half_weight, half_accept,
+                candidate_energy, half_sum, pending_first, pending_sum, half_weight,
+                half_accept, n_states, index,
             )))
             sum_log_accept = _kernel_half_weight(sum_log_accept, half_accept)
             condition4 = jnp.asarray(jnp.logical_not(diverged) & jnp.logical_not(turning), dtype=jnp.bool_)
@@ -259,10 +271,10 @@ def bind(**bindings):
             def when_forward_2():
                 left_momentum_array = jnp.asarray(left_momentum)
                 momentum_4_array = jnp.asarray(momentum_4)
-                inner = total - (left_momentum_array + momentum_4_array) / 2
-                v_a = inverse_mass_array * left_momentum_array
+                turns_76_inner = total - (left_momentum_array + momentum_4_array) / 2
+                turns_76_v_a = inverse_mass_array * left_momentum_array
                 velocity_3 = inverse_mass_array * momentum_4_array
-                turns_76_result = jnp.asarray((jnp.vdot(v_a, inner) <= 0) | (jnp.vdot(velocity_3, inner) <= 0), dtype=jnp.bool_)
+                turns_76_result = jnp.asarray((jnp.vdot(turns_76_v_a, turns_76_inner) <= 0) | (jnp.vdot(velocity_3, turns_76_inner) <= 0), dtype=jnp.bool_)
                 far_turn = turns_76_result
                 (right_position_2, right_momentum_2, right_logdensity_2, right_gradient_2) = (position_4, momentum_4, logdensity_4, gradient_4)
                 return (
@@ -273,11 +285,11 @@ def bind(**bindings):
             def unless_forward_2():
                 right_momentum_array = jnp.asarray(right_momentum)
                 momentum_4_array_2 = jnp.asarray(momentum_4)
-                inner = total - (right_momentum_array + momentum_4_array_2) / 2
-                v_a = inverse_mass_array * right_momentum_array
+                turns_80_inner = total - (right_momentum_array + momentum_4_array_2) / 2
+                turns_80_v_a = inverse_mass_array * right_momentum_array
                 velocity_4 = inverse_mass_array * momentum_4_array_2
-                turns_78_result = jnp.asarray((jnp.vdot(v_a, inner) <= 0) | (jnp.vdot(velocity_4, inner) <= 0), dtype=jnp.bool_)
-                far_turn = turns_78_result
+                turns_80_result = jnp.asarray((jnp.vdot(turns_80_v_a, turns_80_inner) <= 0) | (jnp.vdot(velocity_4, turns_80_inner) <= 0), dtype=jnp.bool_)
+                far_turn = turns_80_result
                 (left_position_2, left_momentum_2, left_logdensity_2, left_gradient_2) = (position_4, momentum_4, logdensity_4, gradient_4)
                 return (
                     left_position_2, left_momentum_2, left_logdensity_2, left_gradient_2,
@@ -296,7 +308,7 @@ def bind(**bindings):
                 right_logdensity, right_gradient, proposal_position, proposal_logdensity,
                 proposal_gradient, proposal_energy, candidate_position, candidate_logdensity,
                 candidate_gradient, candidate_energy, total, half_sum, pending_first,
-                pending_sum, weight, sum_log_accept, n_states, half_weight, half_accept,
+                pending_sum, weight, sum_log_accept, half_weight, half_accept, n_states,
             ))
         (
             expanding, num_doublings, diverged, turning, left_position, left_momentum,
@@ -304,14 +316,14 @@ def bind(**bindings):
             right_gradient, proposal_position, proposal_logdensity, proposal_gradient,
             proposal_energy, candidate_position, candidate_logdensity, candidate_gradient,
             candidate_energy, total, half_sum, pending_first, pending_sum, weight,
-            sum_log_accept, n_states, half_weight, half_accept,
+            sum_log_accept, half_weight, half_accept, n_states,
         ) = jax.lax.while_loop(lambda state: _boolean(state[0]), advance_expanding, test_expanding((
             num_doublings, diverged, turning, left_position, left_momentum, left_logdensity,
             left_gradient, right_position, right_momentum, right_logdensity, right_gradient,
             proposal_position, proposal_logdensity, proposal_gradient, proposal_energy,
             candidate_position, candidate_logdensity, candidate_gradient, candidate_energy,
-            total, half_sum, pending_first, pending_sum, weight, sum_log_accept, n_states,
-            half_weight, half_accept,
+            total, half_sum, pending_first, pending_sum, weight, sum_log_accept, half_weight,
+            half_accept, n_states,
         )))
         (position, logdensity, gradient, energy) = (proposal_position, proposal_logdensity, proposal_gradient, proposal_energy)
         depth = num_doublings
@@ -399,7 +411,9 @@ def bind(**bindings):
             @checked.def_vmap
             def checked_batch(axis_size, in_batched, v):
                 if axis_size:
-                    checked(jnp.all(v))
+                    # The lanes' flags are stored first. Without the barrier the GPU
+                    # compiler puts what computes them into the reducing kernel.
+                    checked(jnp.all(jax.lax.optimization_barrier(v)))
                 return (), ()
             # Indexed reads may batch this call: every lane shares its failure guard.
             checked_batch._rk_checks_all_lanes = True
@@ -651,8 +665,6 @@ def pack_inputs(key, position, logdensity, gradient, step_size, inverse_mass, co
         divergence_threshold,  # divergence_threshold
         jnp.zeros((max_depth, d,), dtype=position.dtype),  # pending_first
         jnp.zeros((max_depth, d,), dtype=position.dtype),  # pending_sum
-        zero,  # half_weight
-        zero,  # half_accept
         logdensity,  # logdensity
         gradient,  # gradient
     )

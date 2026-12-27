@@ -108,11 +108,18 @@ def _build_kernel_4():
 
     def _rk_check(valid: ArrayLike, message: str) -> None:
         # ReactiveKernels._runtime_check: raises when the program runs on values
-        # that fail the check.
+        # that fail the check. Tuples hold the checks of one run of code in their
+        # order, and the first that fails raises. None is a check that cannot fail.
+        several = isinstance(message, tuple)
+        if several:
+            held = [(jnp.all(v), m) for v, m in zip(valid, message) if v is not None]
+            if not held:
+                return
+            valid, message = jnp.stack([v for v, _ in held]), tuple(m for _, m in held)
         def check(v):
             import numpy as np
             if not np.all(v):
-                raise ValueError(message)
+                raise ValueError(message[int(np.argmin(v))] if several else message)
         # A plate checks all active lanes together. Re-entering checked
         # batches outer vmap axes too; an empty axis executes no checks.
         @jax.custom_batching.custom_vmap
@@ -123,7 +130,9 @@ def _build_kernel_4():
         @checked.def_vmap
         def checked_batch(axis_size, in_batched, v):
             if axis_size:
-                checked(jnp.all(v))
+                # The lanes' flags are stored first. Without the barrier the GPU
+                # compiler puts what computes them into the reducing kernel.
+                checked(jnp.all(jax.lax.optimization_barrier(v), axis=0 if several else None))
             return (), ()
         # Indexed reads may batch this call: every lane shares its failure guard.
         checked_batch._rk_checks_all_lanes = True
@@ -132,14 +141,15 @@ def _build_kernel_4():
 
     def _candidate_moments(acc: ArrayLike) -> tuple:
         """Compute `_candidate_moments` from its authored source."""
-        if not ((1) >= 1 and (1) <= acc.shape[1]): _rk_check(((1 >= 1) & (1 <= acc.shape[1])), "BoundsError: index outside array axis 2")
-        if not ((2) >= 1 and (2) <= acc.shape[1]): _rk_check(((2 >= 1) & (2 <= acc.shape[1])), "BoundsError: index outside array axis 2")
-        if not ((3) >= 1 and (3) <= acc.shape[1]): _rk_check(((3 >= 1) & (3 <= acc.shape[1])), "BoundsError: index outside array axis 2")
-        if not ((4) >= 1 and (4) <= acc.shape[1]): _rk_check(((4 >= 1) & (4 <= acc.shape[1])), "BoundsError: index outside array axis 2")
-        if not ((5) >= 1 and (5) <= acc.shape[1]): _rk_check(((5 >= 1) & (5 <= acc.shape[1])), "BoundsError: index outside array axis 2")
-        if not ((6) >= 1 and (6) <= acc.shape[1]): _rk_check(((6 >= 1) & (6 <= acc.shape[1])), "BoundsError: index outside array axis 2")
-        if not ((7) >= 1 and (7) <= acc.shape[1]): _rk_check(((7 >= 1) & (7 <= acc.shape[1])), "BoundsError: index outside array axis 2")
-        if not ((8) >= 1 and (8) <= acc.shape[1]): _rk_check(((8 >= 1) & (8 <= acc.shape[1])), "BoundsError: index outside array axis 2")
+        holds = (((1 >= 1) & (1 <= acc.shape[1]))) if not ((1) >= 1 and (1) <= acc.shape[1]) else None
+        holds_2 = (((2 >= 1) & (2 <= acc.shape[1]))) if not ((2) >= 1 and (2) <= acc.shape[1]) else None
+        holds_3 = (((3 >= 1) & (3 <= acc.shape[1]))) if not ((3) >= 1 and (3) <= acc.shape[1]) else None
+        holds_4 = (((4 >= 1) & (4 <= acc.shape[1]))) if not ((4) >= 1 and (4) <= acc.shape[1]) else None
+        holds_5 = (((5 >= 1) & (5 <= acc.shape[1]))) if not ((5) >= 1 and (5) <= acc.shape[1]) else None
+        holds_6 = (((6 >= 1) & (6 <= acc.shape[1]))) if not ((6) >= 1 and (6) <= acc.shape[1]) else None
+        holds_7 = (((7 >= 1) & (7 <= acc.shape[1]))) if not ((7) >= 1 and (7) <= acc.shape[1]) else None
+        holds_8 = (((8 >= 1) & (8 <= acc.shape[1]))) if not ((8) >= 1 and (8) <= acc.shape[1]) else None
+        _rk_check((holds, holds_2, holds_3, holds_4, holds_5, holds_6, holds_7, holds_8), ("BoundsError: index outside array axis 2", "BoundsError: index outside array axis 2", "BoundsError: index outside array axis 2", "BoundsError: index outside array axis 2", "BoundsError: index outside array axis 2", "BoundsError: index outside array axis 2", "BoundsError: index outside array axis 2", "BoundsError: index outside array axis 2"))
         return ((acc[:, 0], acc[:, 1], acc[:, 2], acc[:, 3], acc[:, 4], acc[:, 5], acc[:, 6], acc[:, 7]),)
 
 
@@ -200,11 +210,18 @@ def _build_kernel_5():
 
     def _rk_check(valid: ArrayLike, message: str) -> None:
         # ReactiveKernels._runtime_check: raises when the program runs on values
-        # that fail the check.
+        # that fail the check. Tuples hold the checks of one run of code in their
+        # order, and the first that fails raises. None is a check that cannot fail.
+        several = isinstance(message, tuple)
+        if several:
+            held = [(jnp.all(v), m) for v, m in zip(valid, message) if v is not None]
+            if not held:
+                return
+            valid, message = jnp.stack([v for v, _ in held]), tuple(m for _, m in held)
         def check(v):
             import numpy as np
             if not np.all(v):
-                raise ValueError(message)
+                raise ValueError(message[int(np.argmin(v))] if several else message)
         # A plate checks all active lanes together. Re-entering checked
         # batches outer vmap axes too; an empty axis executes no checks.
         @jax.custom_batching.custom_vmap
@@ -215,7 +232,9 @@ def _build_kernel_5():
         @checked.def_vmap
         def checked_batch(axis_size, in_batched, v):
             if axis_size:
-                checked(jnp.all(v))
+                # The lanes' flags are stored first. Without the barrier the GPU
+                # compiler puts what computes them into the reducing kernel.
+                checked(jnp.all(jax.lax.optimization_barrier(v), axis=0 if several else None))
             return (), ()
         # Indexed reads may batch this call: every lane shares its failure guard.
         checked_batch._rk_checks_all_lanes = True
@@ -224,14 +243,15 @@ def _build_kernel_5():
 
     def _candidate_moments(acc: ArrayLike) -> tuple:
         """Compute `_candidate_moments` from its authored source."""
-        if not ((1) >= 1 and (1) <= acc.shape[1]): _rk_check(((1 >= 1) & (1 <= acc.shape[1])), "BoundsError: index outside array axis 2")
-        if not ((2) >= 1 and (2) <= acc.shape[1]): _rk_check(((2 >= 1) & (2 <= acc.shape[1])), "BoundsError: index outside array axis 2")
-        if not ((3) >= 1 and (3) <= acc.shape[1]): _rk_check(((3 >= 1) & (3 <= acc.shape[1])), "BoundsError: index outside array axis 2")
-        if not ((4) >= 1 and (4) <= acc.shape[1]): _rk_check(((4 >= 1) & (4 <= acc.shape[1])), "BoundsError: index outside array axis 2")
-        if not ((5) >= 1 and (5) <= acc.shape[1]): _rk_check(((5 >= 1) & (5 <= acc.shape[1])), "BoundsError: index outside array axis 2")
-        if not ((6) >= 1 and (6) <= acc.shape[1]): _rk_check(((6 >= 1) & (6 <= acc.shape[1])), "BoundsError: index outside array axis 2")
-        if not ((7) >= 1 and (7) <= acc.shape[1]): _rk_check(((7 >= 1) & (7 <= acc.shape[1])), "BoundsError: index outside array axis 2")
-        if not ((8) >= 1 and (8) <= acc.shape[1]): _rk_check(((8 >= 1) & (8 <= acc.shape[1])), "BoundsError: index outside array axis 2")
+        holds = (((1 >= 1) & (1 <= acc.shape[1]))) if not ((1) >= 1 and (1) <= acc.shape[1]) else None
+        holds_2 = (((2 >= 1) & (2 <= acc.shape[1]))) if not ((2) >= 1 and (2) <= acc.shape[1]) else None
+        holds_3 = (((3 >= 1) & (3 <= acc.shape[1]))) if not ((3) >= 1 and (3) <= acc.shape[1]) else None
+        holds_4 = (((4 >= 1) & (4 <= acc.shape[1]))) if not ((4) >= 1 and (4) <= acc.shape[1]) else None
+        holds_5 = (((5 >= 1) & (5 <= acc.shape[1]))) if not ((5) >= 1 and (5) <= acc.shape[1]) else None
+        holds_6 = (((6 >= 1) & (6 <= acc.shape[1]))) if not ((6) >= 1 and (6) <= acc.shape[1]) else None
+        holds_7 = (((7 >= 1) & (7 <= acc.shape[1]))) if not ((7) >= 1 and (7) <= acc.shape[1]) else None
+        holds_8 = (((8 >= 1) & (8 <= acc.shape[1]))) if not ((8) >= 1 and (8) <= acc.shape[1]) else None
+        _rk_check((holds, holds_2, holds_3, holds_4, holds_5, holds_6, holds_7, holds_8), ("BoundsError: index outside array axis 2", "BoundsError: index outside array axis 2", "BoundsError: index outside array axis 2", "BoundsError: index outside array axis 2", "BoundsError: index outside array axis 2", "BoundsError: index outside array axis 2", "BoundsError: index outside array axis 2", "BoundsError: index outside array axis 2"))
         return ((acc[:, 0], acc[:, 1], acc[:, 2], acc[:, 3], acc[:, 4], acc[:, 5], acc[:, 6], acc[:, 7]),)
 
 
@@ -300,11 +320,18 @@ def _build_kernel_6():
 
     def _rk_check(valid: ArrayLike, message: str) -> None:
         # ReactiveKernels._runtime_check: raises when the program runs on values
-        # that fail the check.
+        # that fail the check. Tuples hold the checks of one run of code in their
+        # order, and the first that fails raises. None is a check that cannot fail.
+        several = isinstance(message, tuple)
+        if several:
+            held = [(jnp.all(v), m) for v, m in zip(valid, message) if v is not None]
+            if not held:
+                return
+            valid, message = jnp.stack([v for v, _ in held]), tuple(m for _, m in held)
         def check(v):
             import numpy as np
             if not np.all(v):
-                raise ValueError(message)
+                raise ValueError(message[int(np.argmin(v))] if several else message)
         # A plate checks all active lanes together. Re-entering checked
         # batches outer vmap axes too; an empty axis executes no checks.
         @jax.custom_batching.custom_vmap
@@ -315,7 +342,9 @@ def _build_kernel_6():
         @checked.def_vmap
         def checked_batch(axis_size, in_batched, v):
             if axis_size:
-                checked(jnp.all(v))
+                # The lanes' flags are stored first. Without the barrier the GPU
+                # compiler puts what computes them into the reducing kernel.
+                checked(jnp.all(jax.lax.optimization_barrier(v), axis=0 if several else None))
             return (), ()
         # Indexed reads may batch this call: every lane shares its failure guard.
         checked_batch._rk_checks_all_lanes = True
@@ -324,14 +353,15 @@ def _build_kernel_6():
 
     def _candidate_moments(acc: ArrayLike) -> tuple:
         """Compute `_candidate_moments` from its authored source."""
-        if not ((1) >= 1 and (1) <= acc.shape[1]): _rk_check(((1 >= 1) & (1 <= acc.shape[1])), "BoundsError: index outside array axis 2")
-        if not ((2) >= 1 and (2) <= acc.shape[1]): _rk_check(((2 >= 1) & (2 <= acc.shape[1])), "BoundsError: index outside array axis 2")
-        if not ((3) >= 1 and (3) <= acc.shape[1]): _rk_check(((3 >= 1) & (3 <= acc.shape[1])), "BoundsError: index outside array axis 2")
-        if not ((4) >= 1 and (4) <= acc.shape[1]): _rk_check(((4 >= 1) & (4 <= acc.shape[1])), "BoundsError: index outside array axis 2")
-        if not ((5) >= 1 and (5) <= acc.shape[1]): _rk_check(((5 >= 1) & (5 <= acc.shape[1])), "BoundsError: index outside array axis 2")
-        if not ((6) >= 1 and (6) <= acc.shape[1]): _rk_check(((6 >= 1) & (6 <= acc.shape[1])), "BoundsError: index outside array axis 2")
-        if not ((7) >= 1 and (7) <= acc.shape[1]): _rk_check(((7 >= 1) & (7 <= acc.shape[1])), "BoundsError: index outside array axis 2")
-        if not ((8) >= 1 and (8) <= acc.shape[1]): _rk_check(((8 >= 1) & (8 <= acc.shape[1])), "BoundsError: index outside array axis 2")
+        holds = (((1 >= 1) & (1 <= acc.shape[1]))) if not ((1) >= 1 and (1) <= acc.shape[1]) else None
+        holds_2 = (((2 >= 1) & (2 <= acc.shape[1]))) if not ((2) >= 1 and (2) <= acc.shape[1]) else None
+        holds_3 = (((3 >= 1) & (3 <= acc.shape[1]))) if not ((3) >= 1 and (3) <= acc.shape[1]) else None
+        holds_4 = (((4 >= 1) & (4 <= acc.shape[1]))) if not ((4) >= 1 and (4) <= acc.shape[1]) else None
+        holds_5 = (((5 >= 1) & (5 <= acc.shape[1]))) if not ((5) >= 1 and (5) <= acc.shape[1]) else None
+        holds_6 = (((6 >= 1) & (6 <= acc.shape[1]))) if not ((6) >= 1 and (6) <= acc.shape[1]) else None
+        holds_7 = (((7 >= 1) & (7 <= acc.shape[1]))) if not ((7) >= 1 and (7) <= acc.shape[1]) else None
+        holds_8 = (((8 >= 1) & (8 <= acc.shape[1]))) if not ((8) >= 1 and (8) <= acc.shape[1]) else None
+        _rk_check((holds, holds_2, holds_3, holds_4, holds_5, holds_6, holds_7, holds_8), ("BoundsError: index outside array axis 2", "BoundsError: index outside array axis 2", "BoundsError: index outside array axis 2", "BoundsError: index outside array axis 2", "BoundsError: index outside array axis 2", "BoundsError: index outside array axis 2", "BoundsError: index outside array axis 2", "BoundsError: index outside array axis 2"))
         return ((acc[:, 0], acc[:, 1], acc[:, 2], acc[:, 3], acc[:, 4], acc[:, 5], acc[:, 6], acc[:, 7]),)
 
 
@@ -341,11 +371,12 @@ def _build_kernel_6():
         m = candidate_moments[0]
         scored = m[7] > 2
         variance_q = m[3] / m[0]
-        _rk_check(jnp.all(jnp.logical_not((m[3] * m[4]) < 0)), "DomainError: sqrt of a negative real value")
+        holds = jnp.all(jnp.logical_not((m[3] * m[4]) < 0))
         correlation = m[5] / jnp.sqrt(m[3] * m[4])
-        _rk_check(jnp.all(jnp.logical_not(jnp.where(scored, variance_q, 1.0) < 0)), "DomainError: log of a negative real value")
+        holds_2 = jnp.all(jnp.logical_not(jnp.where(scored, variance_q, 1.0) < 0))
         log_variance = jnp.log(jnp.where(scored, variance_q, 1.0))
         loss = variance_weight * (-m[6] + log_variance / 2) + (1 - variance_weight) * correlation
+        _rk_check((holds, holds_2), ("DomainError: sqrt of a negative real value", "DomainError: log of a negative real value"))
         return jnp.where(scored, loss, jnp.nan)
 
 
@@ -394,7 +425,9 @@ def _build_kernel_7():
         @checked.def_vmap
         def checked_batch(axis_size, in_batched, v):
             if axis_size:
-                checked(jnp.all(v))
+                # The lanes' flags are stored first. Without the barrier the GPU
+                # compiler puts what computes them into the reducing kernel.
+                checked(jnp.all(jax.lax.optimization_barrier(v)))
             return (), ()
         # Indexed reads may batch this call: every lane shares its failure guard.
         checked_batch._rk_checks_all_lanes = True
@@ -406,15 +439,16 @@ def _build_kernel_7():
         selected = current
         best = jnp.full((current.size,), jnp.inf, dtype=jnp.float64)
         def loop_body(k, carry):
-            (best_2, selected_2) = carry
-            if not ((1) >= 1 and (candidates.shape[0]) <= losses.shape[1]): _rk_check(((k >= 1) & (k <= losses.shape[1])), "BoundsError: index outside array axis 2")
+            (best_2, selected_2, failed) = carry
+            if not ((1) >= 1 and (candidates.shape[0]) <= losses.shape[1]): failed = jnp.where((failed == 0) & jnp.logical_not(jnp.all(((k >= 1) & (k <= losses.shape[1])))), 1, failed)
             loss = losses[:, k - 1]
             better = jnp.isfinite(loss) & (loss < best_2)
             best_3 = jnp.where(better, loss, best_2)
             selected_3 = jnp.where(better, candidates[k - 1], selected_2)
-            return (best_3, selected_3)
-        carry_init = (best, selected)
+            return (best_3, selected_3, failed)
+        carry_init = (best, selected, jnp.int32(0))
         loop_carry = jax.lax.fori_loop(1, candidates.shape[0] + 1, loop_body, carry_init) if 1 <= candidates.shape[0] else carry_init
+        if not ((1) >= 1 and (candidates.shape[0]) <= losses.shape[1]): _rk_check(loop_carry[-1] != 1, "BoundsError: index outside array axis 2")
         return loop_carry[1]
 
 

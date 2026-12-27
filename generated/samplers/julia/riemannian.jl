@@ -11,10 +11,10 @@
         local z0_position_buffer = ws.banks.z0_position_buffer
         local z0_momentum_buffer = ws.banks.z0_momentum_buffer
         local z0_gradient_buffer = ws.banks.z0_gradient_buffer
+        local gradient_buffer = out[3]
         local q0_buffer = ws.banks.q0_buffer
         local p0_buffer = ws.banks.p0_buffer
         local metric_jacobian_buffer = ws.banks.metric_jacobian_buffer
-        local gradient_buffer = out[3]
         local dH_dq_buffer = ws.banks.dH_dq_buffer
         local p_buffer = ws.banks.p_buffer
         local v0_buffer = ws.banks.v0_buffer
@@ -482,7 +482,7 @@
                         proposal_velocity = LinearAlgebra.mul!(proposal_velocity_buffer, proposal_precision, proposal_momentum)
                         proposal_energy = -proposal_logdensity + proposal_log_volume + dot(proposal_momentum, proposal_velocity) / 2
                         energy_change = energy - proposal_energy
-                        log_acceptance = _proposal_log_acceptance(energy_change, proposal_logdensity)
+                        log_acceptance = ifelse(isnan(energy_change) | (proposal_logdensity == oftype(proposal_logdensity, Inf)), oftype(energy_change, -Inf), min(zero(energy_change), energy_change))
                         accepted = log(uniform) < log_acceptance
                     end
                 end
@@ -630,7 +630,7 @@
                 comparable = reversible | (z0_logdensity == oftype(z0_logdensity, -Inf))
                 if comparable
                     energy_change = energy - energy
-                    log_acceptance = _proposal_log_acceptance(energy_change, proposal_logdensity)
+                    log_acceptance = ifelse(isnan(energy_change) | (proposal_logdensity == oftype(proposal_logdensity, Inf)), oftype(energy_change, -Inf), min(zero(energy_change), energy_change))
                     accepted = log(uniform) < log_acceptance
                 end
             end

@@ -1,12 +1,12 @@
 scheduled program: 11 instructions
   inputs: position, noise, uniform, scale, control, logdensity
   outputs: position, logdensity, accepted, log_acceptance
-  call sites: start 1, y_position 1, log_hastings 1, accepted 2, log_acceptance 2,
-      logdensity() 1, log_ratio 1
+  call sites: start 1, y_position 1, log_hastings 1, accepted 2, log_acceptance 2, logdensity() 1,
+      log_ratio 1
 
 quantities
-  stored: position, noise, uniform, scale, control, start, y_position, log_hastings,
-      accepted, log_acceptance, log_ratio
+  stored: position, noise, uniform, scale, control, start, y_position, log_hastings, accepted,
+      log_acceptance, log_ratio
   logdensity = logdensity(position, control)
   y_logdensity = logdensity(y_position, control)
   #condition1 = true

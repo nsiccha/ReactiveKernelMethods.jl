@@ -3,7 +3,17 @@ from __future__ import annotations
 from types import SimpleNamespace
 from collections import namedtuple
 
+BINDINGS = ("metric_and_jacobian", "value_and_gradient",)
+
+def _check_bindings(names):
+    unknown = sorted(set(names).difference(BINDINGS))
+    if unknown:
+        takes = ", ".join(map(repr, BINDINGS)) if BINDINGS else "nothing: what it calls is inside it"
+        raise TypeError("bind() got " + ", ".join(map(repr, unknown))
+                        + ", which this module does not take. It takes " + takes)
+
 def bind(**bindings):
+    _check_bindings(bindings)
     import jax
     import jax.numpy as jnp
     from jax.experimental import checkify
@@ -1541,11 +1551,18 @@ def bind(**bindings):
 
         def _rk_check(valid: ArrayLike, message: str) -> None:
             # ReactiveKernels._runtime_check: raises when the program runs on values
-            # that fail the check.
+            # that fail the check. Tuples hold the checks of one run of code in their
+            # order, and the first that fails raises. None is a check that cannot fail.
+            several = isinstance(message, tuple)
+            if several:
+                held = [(jnp.all(v), m) for v, m in zip(valid, message) if v is not None]
+                if not held:
+                    return
+                valid, message = jnp.stack([v for v, _ in held]), tuple(m for _, m in held)
             def check(v):
                 import numpy as np
                 if not np.all(v):
-                    raise ValueError(message)
+                    raise ValueError(message[int(np.argmin(v))] if several else message)
             # A plate checks all active lanes together. Re-entering checked
             # batches outer vmap axes too; an empty axis executes no checks.
             @jax.custom_batching.custom_vmap
@@ -1556,15 +1573,13 @@ def bind(**bindings):
             @checked.def_vmap
             def checked_batch(axis_size, in_batched, v):
                 if axis_size:
-                    checked(jnp.all(v))
+                    # The lanes' flags are stored first. Without the barrier the GPU
+                    # compiler puts what computes them into the reducing kernel.
+                    checked(jnp.all(jax.lax.optimization_barrier(v), axis=0 if several else None))
                 return (), ()
             # Indexed reads may batch this call: every lane shares its failure guard.
             checked_batch._rk_checks_all_lanes = True
             checked(valid)
-
-
-        def _one(x1):
-            return jnp.ones_like(x1)
 
 
         def _oftype(x1, x2):
@@ -1579,16 +1594,17 @@ def bind(**bindings):
             factor = jnp.linalg.cholesky(jnp.asarray(metric, dtype=jnp.float64), symmetrize_input=False)
             _rk_check(jnp.all(jnp.diagonal(factor) > 0), "rk_cholesky_lower: a pivot is not positive definite")
             lower = factor
-            if not (lower.shape[0] == jnp.diag(jnp.vectorize(_one)(jnp.diag(metric))).shape[0]):
+            if not (lower.shape[0] == jnp.diag(jnp.ones_like(jnp.diag(metric))).shape[0]):
                 raise ValueError("triangular solve: incompatible dimensions")
-            _rk_check(jnp.all(jnp.diag(lower) != 0), "triangular solve: singular matrix")
-            inverse_factor = jax.scipy.linalg.solve_triangular(lower, jnp.diag(jnp.vectorize(_one)(jnp.diag(metric))), lower=True, check_finite=False)
+            holds = jnp.all(jnp.diag(lower) != 0)
+            inverse_factor = jax.scipy.linalg.solve_triangular(lower, jnp.diag(jnp.ones_like(jnp.diag(metric))), lower=True, check_finite=False)
             factor_2 = jnp.vectorize(_oftype)(metric, lower)
             precision = jnp.vectorize(_oftype)(metric, jnp.transpose(inverse_factor) @ inverse_factor)
-            if not ((1) >= 1 and (1) <= metric.shape[0]): _rk_check(((1 >= 1) & (1 <= metric.shape[0])), "BoundsError: index outside array axis 1")
-            if not ((1) >= 1 and (1) <= metric.shape[1]): _rk_check(((1 >= 1) & (1 <= metric.shape[1])), "BoundsError: index outside array axis 2")
-            _rk_check(jnp.all(jnp.logical_not(jnp.diag(lower) < 0)), "DomainError: log of a negative real value")
+            holds_2 = (((1 >= 1) & (1 <= metric.shape[0]))) if not ((1) >= 1 and (1) <= metric.shape[0]) else None
+            holds_3 = (((1 >= 1) & (1 <= metric.shape[1]))) if not ((1) >= 1 and (1) <= metric.shape[1]) else None
+            holds_4 = jnp.all(jnp.logical_not(jnp.diag(lower) < 0))
             log_volume = jnp.sum(jnp.log(jnp.diag(lower)))
+            _rk_check((holds, holds_2, holds_3, holds_4), ("triangular solve: singular matrix", "BoundsError: index outside array axis 1", "BoundsError: index outside array axis 2", "DomainError: log of a negative real value"))
             return (jnp.asarray(factor_2), jnp.asarray(precision), jnp.asarray(log_volume, dtype=jnp.float64))
 
         return kernel
@@ -1696,7 +1712,9 @@ def bind(**bindings):
             @checked.def_vmap
             def checked_batch(axis_size, in_batched, v):
                 if axis_size:
-                    checked(jnp.all(v))
+                    # The lanes' flags are stored first. Without the barrier the GPU
+                    # compiler puts what computes them into the reducing kernel.
+                    checked(jnp.all(jax.lax.optimization_barrier(v)))
                 return (), ()
             # Indexed reads may batch this call: every lane shares its failure guard.
             checked_batch._rk_checks_all_lanes = True
@@ -1705,14 +1723,21 @@ def bind(**bindings):
 
         def _from_usable_start(value: ArrayLike, logdensity: ArrayLike) -> jax.Array:
             """Compute `_from_usable_start` from its authored source."""
-            _rk_check(logdensity < jnp.inf, "ArgumentError: the log density at `position` is NaN or Inf, and a chain never leaves such a start; give another `position`")
+            def else_arm():
+                _rk_check(logdensity < jnp.inf, "the log density at `position` is NaN or Inf, and a chain never leaves such a start; give another `position`")
+                return None
+            branch = jax.lax.cond(logdensity < jnp.inf, lambda: None, else_arm)
             return value
 
 
         def _from_usable_point(value: ArrayLike, logdensity: ArrayLike, finite_gradient: ArrayLike) -> jax.Array:
             """Compute `_from_usable_point` from its authored source."""
-            usable = _from_usable_start(value, logdensity)
-            _rk_check(finite_gradient, "ArgumentError: the gradient at `position` is not finite, and a chain never leaves such a start; give another `position`")
+            from_usable_start = _from_usable_start(value, logdensity)
+            usable = from_usable_start
+            def else_arm():
+                _rk_check(finite_gradient, "the gradient at `position` is not finite, and a chain never leaves such a start; give another `position`")
+                return None
+            branch = jax.lax.cond(finite_gradient, lambda: None, else_arm)
             return usable
 
 
@@ -1887,7 +1912,9 @@ def bind(**bindings):
             @checked.def_vmap
             def checked_batch(axis_size, in_batched, v):
                 if axis_size:
-                    checked(jnp.all(v))
+                    # The lanes' flags are stored first. Without the barrier the GPU
+                    # compiler puts what computes them into the reducing kernel.
+                    checked(jnp.all(jax.lax.optimization_barrier(v)))
                 return (), ()
             # Indexed reads may batch this call: every lane shares its failure guard.
             checked_batch._rk_checks_all_lanes = True
