@@ -2032,13 +2032,13 @@ end
     go!() = begin
         total = zero(c)
         r = transpose(x)
-        total = sum(abs2, r; init=0.0)
+        total = sum(abs2, r, init=0.0)
     end
 end
 @kernel squares_in_place(x, c) = begin
     go!() = begin
         total = zero(c)
-        total = sum(abs2, transpose(x); init=0.0)
+        total = sum(abs2, transpose(x), init=0.0)
     end
 end
 @kernel asks_for_number(x, y) = begin
@@ -2128,7 +2128,7 @@ end
         "knows no shape for `$text`, so it cannot tell whether the targets of this method agree there. $instead"
     in_place = "Write the product of two vectors as `dot(x, y)`, or write `transpose(x)` in the equation that uses it, as " *
         "in `transpose(x) * y`"
-    @test refused(squares_of_row, (:total,); inputs=(; x, c=1.5)) == unknown("total = sum(abs2, r; init = 0.0)", in_place)
+    @test refused(squares_of_row, (:total,); inputs=(; x, c=1.5)) == unknown("total = sum(abs2, r, init = 0.0)", in_place)
     @test refused(asks_for_number, (:kind,)) == unknown("is_number(r * y)", in_place)
     @test only(values(run!(compile_state_transition(squares_in_place, :go!, (; x, c=1.5); outputs=(:total,))))) == 14.0
     # A function of `bindings` that is given the row, with an example of its result. The build asks the function's own
