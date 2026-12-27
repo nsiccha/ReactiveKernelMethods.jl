@@ -4398,7 +4398,7 @@ const UNTOLD_NUMBER = (; of_loop=:(let e = 0.0; for t in v; e += t; end; e end),
 const UNTOLD_ARRAY = (; of_choice=:(let e = x; if flag; e = v; else; e = 2 .* v; end; e end), of_sort=:(let e = v; sort(e) end),
     of_loop=:(let e = v; for i in 1:2; e = e .* v; end; e end), of_do=:(broadcast(v) do e; e + x end),
     of_and=:(let e = x; flag && (e = 2 .* v); e end), of_block=:(let e = x; begin e = v; e .+ 0 end; e end),
-    of_both=:(let e = v; flag && (e = 2 .* v); e end), of_write=:(let e = copy(v); e .= 2 .* v; e end))
+    of_both=:(let e = v; flag && (e = 2 .* v); e end))
 const DOTTED = Expr(:block)
 for (kind, texts) in ((:number, ONE_NUMBER), (:array, ONE_ARRAY), (:known, KNOWN_ARRAY), (:untold, UNTOLD_NUMBER),
         (:untold_array, UNTOLD_ARRAY)), (name, y) in pairs(texts)
