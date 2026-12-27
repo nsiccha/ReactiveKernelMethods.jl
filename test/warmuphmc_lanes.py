@@ -187,7 +187,9 @@ def check_resume(bundle, jobs, output, reference, *, checkpoints=True, **options
     # Superseded checkpoints are removed after each commit.
     assert {p.name for p in store.directory.glob("*.npz")} == {state["checkpoint"]["block"]["file"]}
     committed = {ref["file"] for refs in state["traces"].values() for ref in refs}
-    uncommitted = {p.name for p in store.directory.glob("*.npzpack")} - committed
+    packs = {p.name for p in store.directory.glob("*.npzpack")}
+    assert committed <= packs, sorted(committed - packs)
+    uncommitted = packs - committed
     assert committed == set().union(*kept), (sorted(committed), kept)
     # Each lost round wrote one file, and they are the files that no state names.
     assert all(len(files) == 1 for files in lost), lost
