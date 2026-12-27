@@ -127,7 +127,7 @@ function jax_nuts_source(method::MethodSpec; runtime_checks=:raise, outputs=nuts
     any(startswith("_rk_added("), forms) && print(out, _JAX_ADDED)
     taken = isempty(added) ? "" : "\n    rk_added = (" * join(forms, ", ") * (length(added) == 1 ? ",)" : ")")
     for of in _entry_compares(graph, valid, added)
-        sizes = map(a -> _jax_axis(a, added), of)
+        sizes = String[_jax_axis(a, added) for a in of]
         taken *= "\n    if not (" * join(sizes, " == ") * "):\n        raise ValueError(" * repr(_one_size_said(graph, of)) * ")"
     end
     # The axes that the builder was told to follow the position or the depth, and those whose size at the builder's

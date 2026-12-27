@@ -207,7 +207,7 @@ function _as_drawn(x)
     x isa Expr && x.head ∉ (:quote, :inert) || return x
     args = Any[_as_drawn(a) for a in x.args]
     x.head === :call && first(args) in values(_DRAW_METHODS) || return Expr(x.head, args...)
-    put(a) = a === :rng ? args[2] : a in (:x, :n) ? args[3] : a isa Expr ? Expr(a.head, map(put, a.args)...) : a
+    put(a) = a === :rng ? args[2] : a in (:x, :n) ? args[3] : a isa Expr ? Expr(a.head, Any[put(b) for b in a.args]...) : a
     put(Meta.parse(String(first(args))))
 end
 
@@ -542,7 +542,7 @@ function _record_copies(x, text, said, caller)
     length(entries) == length(x.args) || return x
     given = Any[Meta.isexpr(e, :...) ? only(e.args) : last(_entry_pair(e)) for e in entries]
     copied(v, value) = _is_copy(caller, v) && last(v.args) == _put_back(value, said)
-    Expr(:kr_record, (k => (copied(v, value) ? v : value) for ((k, value), v) in zip(x.args, given))...)
+    Expr(:kr_record, (k => (copied(v, value) ? v : value) for ((k, value), v) in zip((x::Expr).args, given))...)
 end
 function _put_back(x, said)
     x isa Symbol && return get(said, x, x)
@@ -1278,7 +1278,8 @@ end
 # statements after each such place stand in the question (`_ask_unheld!`).
 function _unheld_at!(s, out, from::Int)
     for i in from+1:length(s.unheld)
-        haskey(s.unheld[i], :statements) || (s.unheld[i] = (; s.unheld[i]..., statements=length(out)))
+        entry = s.unheld[i]::NamedTuple
+        haskey(entry, :statements) || (s.unheld[i] = (; entry..., statements=length(out)))
     end
 end
 function _ask_unheld!(s, out, from::Int)
@@ -1515,12 +1516,12 @@ function _each_handed(name, other, caller, x, arms=(condition, yes, no) -> (yes(
     elseif x.head === :tuple
         field(a) = a isa Symbol ? Expr(:kw, a, again(a)) : Meta.isexpr(a, :., 2) && a.args[2] isa QuoteNode ?
             Expr(:kw, a.args[2].value, again(a)) : Meta.isexpr(a, (:kw, :(=)), 2) ? Expr(a.head, a.args[1], again(a.args[2])) : other(a)
-        return Expr(:tuple, (Meta.isexpr(a, :parameters) ? Expr(:parameters, map(field, a.args)...) :
+        return Expr(:tuple, (Meta.isexpr(a, :parameters) ? Expr(:parameters, Any[field(b) for b in a.args]...) :
             Meta.isexpr(a, :(=)) ? field(a) : Meta.isexpr(a, :...) ? other(a) : again(a) for a in x.args)...)
     elseif x.head === Symbol("'")
         return Expr(x.head, again(only(x.args)))
     elseif x.head === :ref && _is_tuple(x.args[1])
-        return Expr(:ref, again(x.args[1]), map(a -> _each_name(other, caller, a), x.args[2:end])...)
+        return Expr(:ref, again(x.args[1]), Any[_each_name(other, caller, a) for a in x.args[2:end]]...)
     elseif Meta.isexpr(x, :., 2) && x.args[2] isa QuoteNode && _is_tuple(x.args[1])
         return Expr(:., again(x.args[1]), x.args[2])
     elseif x.head === :call && any(a -> Meta.isexpr(a, :...), x.args)
@@ -1535,7 +1536,7 @@ function _each_handed(name, other, caller, x, arms=(condition, yes, no) -> (yes(
         return Expr(:call, x.args[1], (i < chosen ? other(a) : again(a) for (i, a) in enumerate(x.args[2:end]))...)
     elseif x.head === :macrocall && x.args[1] === Symbol("@view") && Meta.isexpr(last(x.args), :ref)
         array, at... = last(x.args).args
-        return Expr(:macrocall, x.args[1:end-1]..., Expr(:ref, again(array), map(a -> _each_name(other, caller, a), at)...))
+        return Expr(:macrocall, x.args[1:end-1]..., Expr(:ref, again(array), Any[_each_name(other, caller, a) for a in at]...))
     end
     other(x)
 end
@@ -1550,8 +1551,8 @@ function _each_name(f, caller, x)
     again(a) = _each_name(f, caller, a)
     _is_dotted_name(x) && return _is_function_of(caller, x) || x in (:end, :begin) ? x : f(x)
     x isa Expr || return x
-    x.head === :call && return Expr(:call, x.args[1], map(again, x.args[2:end])...)
-    x.head === :tuple && return Expr(:tuple, map(again, x.args)...)
+    x.head === :call && return Expr(:call, x.args[1], Any[again(a) for a in x.args[2:end]]...)
+    x.head === :tuple && return Expr(:tuple, Any[again(a) for a in x.args]...)
     x.head === :parameters && return Expr(:parameters, (a isa Symbol ? Expr(:kw, a, again(a)) : again(a) for a in x.args)...)
     x.head in (:kw, :(=)) && return Expr(x.head, x.args[1], again(x.args[2]))
     _reads_end(x) ? x : f(x)
@@ -1691,7 +1692,7 @@ function _way_table(roots, known=_ -> nothing)
             answers = Any[c isa _Among ? nothing : known(c) for c in calls]
             any(a -> a === false, answers) && continue
             line = Int[]
-            for (c, answer) in zip(calls, answers)
+            for (c, answer) in zip(calls::Vector, answers)
                 answer === true && continue
                 c isa _Among || c in asked || push!(asked, c)
                 push!(line, c isa _Among ? -place(c) : findfirst(==(c), asked))
@@ -1783,7 +1784,7 @@ _name_holds_values(s, x, t) = _is_dotted_name(x) && haskey(t.given, first(_name_
 function _ways(s, x, t::_WayText=_WayText())
     x = _strip_block(x)
     ways(y) = _ways(s, y, t)
-    all_ways(ys) = reduce(vcat, map(ways, ys); init=_Way[])
+    all_ways(ys) = reduce(vcat, Any[ways(y) for y in ys]; init=_Way[])
     _is_dotted_name(x) && return _name_ways(s, x, t)
     x isa Expr || return _Way[]
     h = x.head
@@ -1792,7 +1793,8 @@ function _ways(s, x, t::_WayText=_WayText())
         # In another text the names of a condition can be that text's own.
         _is_build_condition(condition) && !any(n -> haskey(t.given, n) || (!isempty(t.reading) && n in s.formals),
             _syntax_names!(Set{Symbol}(), condition)) || return all_ways(arms)
-        return _Way[_way_with(w; calls=unique(Any[w.calls; condition => i == 1])) for (i, arm) in enumerate(arms) for w in ways(arm)]
+        return _Way[_way_with(w; calls=unique(Any[w.calls..., condition => i == 1]))
+            for (i, arm) in enumerate(arms) for w in ways(arm)]
     elseif h === :call
         return _call_ways(s, x, t)
     elseif h === :. && Meta.isexpr(last(x.args), :tuple)
@@ -2688,12 +2690,18 @@ function _asked_beside(s, x)
     end
     # A value can be that of a name by several ways, and one that holds is enough to ask about it. The question stands in
     # the arms `within`.
-    map(found) do (question, ways)
-        isempty(ways) && return (; question..., table=Any[], calls=Any[])
-        table, calls = _way_table([ways], call -> call in question.within ? true : nothing)
-        _comes_back(table, 1, _ -> false) && empty!(calls)
-        (; question..., table, calls)
+    asked = NamedTuple[]
+    for (q, ways) in found
+        question = q::NamedTuple
+        if isempty(ways)
+            push!(asked, (; question..., table=Any[], calls=Any[]))
+        else
+            table, calls = _way_table([ways], call -> call in question.within ? true : nothing)
+            _comes_back(table, 1, _ -> false) && empty!(calls)
+            push!(asked, (; question..., table, calls))
+        end
     end
+    asked
 end
 # The lowered statement of the step `x`, with what the build is asked there. This is the one place that makes the form.
 function _ask_beside(s, statement, x)
@@ -3922,7 +3930,8 @@ function _parts_with_names(x::Expr, own::Vector{Symbol})
     if x.head === :->
         header, body = x.args
         names = _bound_names!(Symbol[], header)
-        return Any[Any[(default, with(names)) for default in _header_defaults(header)]; (body, with(_declared_names!(names, body)))]
+        parts = Any[(default, with(names)) for default in _header_defaults(header)]
+        return push!(parts, (body, with(_declared_names!(names, body))))
     elseif x.head === :generator
         parts = Any[]
         _walk_generator((part, names) -> (push!(parts, (part, with(names))); part), x)
@@ -4122,7 +4131,7 @@ function _lower_method(caller, name, formals, body; methods=Set{Symbol}(), pure=
     inner = _assignment_within(lowered)
     isnothing(inner) || _refuse("the assignment `$(_text_said(_as_written(s, inner)))` inside an expression",
         "$_ASSIGN_BEFORE, as a statement of its own. One in an arm of `c ? a : b` goes into an arm of `if c ... else ... end`")
-    lowered, Tuple(s.results), Tuple(s.fresh), Tuple(s.early), Tuple(n => _made_text(s, n) for n in s.fresh), Tuple(s.made),
+    lowered, Tuple(s.results), Tuple(s.fresh), Tuple(s.early), Tuple(Any[n => _made_text(s, n) for n in s.fresh]), Tuple(s.made),
         Tuple(s.kept), Pair{Symbol,Any}[n => _as_written(s, n) for n in (identity ? s.fresh : ()) if haskey(s.texts, n)],
         isempty(s.results) ? Any[] : _returned_values(caller, formals, own, _as_drawn(_block(statements)), length(s.results))
 end

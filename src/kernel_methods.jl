@@ -2135,7 +2135,7 @@ Base.@nospecializeinfer function _kernel_bodies(ctx, @nospecialize(states::Tuple
         added = getfield(spec, :methods)
         overlap = intersect(_julia_names(fieldnames(typeof(members))), _julia_names(fieldnames(typeof(added))))
         isempty(overlap) || throw(ArgumentError("duplicate reactive methods $(Tuple(overlap))"))
-        members = merge(members, added)
+        members = merge(members::NamedTuple, added)
     end
     # The listeners at the method's points, and the states that bring them (kernel_extensions.jl).
     readers = nothing
@@ -2154,7 +2154,7 @@ Base.@nospecializeinfer function _kernel_bodies(ctx, @nospecialize(states::Tuple
             _names_update(n) && !isdefined(members, n) && !isdefined(bindings, n) || continue
             isdefined(spec.defaults, n) || throw(ArgumentError(
                 "the state has no update for its input `$n`; bind one, as in `bindings=(; $n = ...)`"))
-            members = merge(members, NamedTuple{(n,)}((_NoUpdate(n, false),)))
+            members = merge(members::NamedTuple, NamedTuple{(n,)}((_NoUpdate(n, false),)))
         end
     end
     env = _KernelScope(ctx, bindings, constants, groups, members, Dict{Symbol,Any}())
@@ -3042,7 +3042,7 @@ _by_place(splat::Bool) = splat ? "write each of them out, without `...`" : "writ
 
 function _kr_temp_block(eqs, callees, lhs, rhs, env, line, caller, derived, said; joint::Int=0)
     scope = gensym(:operands)
-    instructions = [_kr_assign_leaf(n,v,scope,line,caller,derived,said) for (n,v) in eqs]
+    instructions = Any[_kr_assign_leaf(n,v,scope,line,caller,derived,said) for (n,v) in eqs]
     push!(instructions,_kr_assign_leaf(lhs,rhs,scope,line,caller,derived,said; joint))
     temps = _kr_call(:_kernel_temps,Expr(:->,scope,_kr_call(:Sequence,instructions...)),env,
         QuoteNode(Tuple(first.(eqs))),QuoteNode(Tuple(callees)))
@@ -3293,8 +3293,8 @@ Base.@nospecializeinfer function _kernel_filled_call(s, home, @nospecialize(dest
     spec = ReactiveKernels.KernelSpec(definition; mod=@__MODULE__, bindings=(; named...))
     # The kernel hands back what `f` returns, and `f` may return the same array at every call.
     filled = _filled_kernel(PureKernel(spec; have=Tuple(inputs),want=length(results) == 1 ? only(results) : Tuple(results)))
-    _whole_identities!(ctx,f,callable,Tuple(passed[i] ? QuoteNode(_kernel_function(getfield(s.bindings,a))) : a
-        for (i,a) in enumerate(operands)))
+    _whole_identities!(ctx,f,callable,Tuple(Any[passed[i] ? QuoteNode(_kernel_function(getfield(s.bindings,a))) : a
+        for (i,a) in enumerate(operands)]))
     _kernel_bound_kernel(s,home,false,dest,f,actual,filled,Tuple(data),target)
 end
 
@@ -3612,7 +3612,11 @@ _ask_kernel(kernel, call::Expr) = (ReactiveKernels._kernel_bind_call(call,kernel
 # are no functions of the module.
 function _kr_each_call(visit, x, own=())
     x isa Expr && x.head ∉ (:quote,:inert,:$,:macrocall) || return
-    each(parts, own) = foreach(a -> _kr_each_call(visit,a,own),parts)
+    function each(parts, own)
+        for a in parts
+            _kr_each_call(visit,a,own)
+        end
+    end
     if x.head === :->
         return each(x.args[2:end],(own...,_kr_own_names(first(x.args))...))
     elseif x.head === :generator
@@ -4023,8 +4027,10 @@ function _kr_names_assignment(lhs, rhs, env, line, caller, derived, said=Expr(:(
         # Entries of an array are written one by one, after every value is read.
         scope = gensym(:entries)
         held = [gensym(:entry) for _ in targets]
-        steps = [[_kr_assign_leaf(n,v,scope,line,caller,false,said) for (n,v) in zip(held,values)];
-            [_kr_assign_leaf(t,n,scope,line,caller,false,said) for (t,n) in zip(targets,held)]]
+        steps = Any[_kr_assign_leaf(n,v,scope,line,caller,false,said) for (n,v) in zip(held,values)]
+        for (t,n) in zip(targets,held)
+            push!(steps,_kr_assign_leaf(t,n,scope,line,caller,false,said))
+        end
         _kr_call(:_kernel_temps,Expr(:->,scope,_kr_call(:Sequence,steps...)),env,
             QuoteNode(Tuple(held)),QuoteNode(ntuple(_ -> nothing,length(held))))
     else
@@ -4255,7 +4261,7 @@ function _kr_chosen(plainly, x, env, derived, tried=(), of=nothing)
             "`nothing` that the call leaves out")))
         # The words for a line of the syntax pass, as that of `return nothing`.
         words = derived ? () : _kr_line_words(lhs,rhs,_kr_said(x,of))
-        return _kr_call(:_kernel_bind!,env,QuoteNode(lhs),nothing,derived,(length(words) == 3 ? words[3:3] : ())...)
+        return _kr_call(:_kernel_bind!,env,QuoteNode(lhs),nothing,derived,(length(words) == 3 ? (words[3],) : ())...)
     end
     found = length(tried) < 3 ? _kr_find_choice(rhs,env,tried) : nothing
     isnothing(found) && return plainly(x,of)
@@ -5472,12 +5478,13 @@ function _kr_own_expr!(found::_OwnReads, reached::_OwnReached, x::Expr)
         union!(reached.some, setdiff(inner.some, own))
         union!(reached.every, setdiff(inner.every, own))
     elseif head === :try                        # each part on its own copy, since any of them may stop half way
-        arms = map(_named_parts(x)) do (part, names)
+        arms = Set{Symbol}[]
+        for (part, names) in _named_parts(x)
             inner = copy(reached)
             foreach(n -> _reach!(inner, n), names)
             _kr_own_reads!(found, inner, part)
             union!(reached.some, setdiff(inner.some, names))
-            setdiff(inner.every, names)
+            push!(arms, setdiff(inner.every, names))
         end
         length(arms) == 2 && union!(reached.every, intersect(arms...))
     elseif head === :kr_map                     # its arguments are names; the cell and its results are none
@@ -5494,7 +5501,7 @@ function _kr_own_expr!(found::_OwnReads, reached::_OwnReached, x::Expr)
         foreach(assigns, args[1])
     elseif head in (:if, :elseif)
         part(1)
-        arms = [apart(arm) for arm in args[2:end]]
+        arms = _OwnReached[apart(arm) for arm in args[2:end]]
         foreach(arm -> union!(reached.some, arm.some), arms)
         length(arms) == 2 && union!(reached.every, intersect(arms[1].every, arms[2].every))
     elseif head === :while
@@ -5796,7 +5803,7 @@ function _kr_kernel(given, def, __source__, __module__)
         (; methods=union(methods,(:next,)), pure=setdiff(pure_methods,(:next,))) : (; methods, pure=pure_methods)
     inputs = (pos...,keywords...)
     # Before the text of a method is read: what that refuses names the method, and the name would be an input's too.
-    both = intersect(inputs,[first(first(x.args).args) for x in defs])
+    both = intersect(inputs,Any[first(first(x.args).args) for x in defs])
     isempty(both) || throw(ArgumentError("`$(first(both))` is an input of `$name` and one of its updates; " *
         "give one of the two another name"))
     # What the state carries whoever is called: such a method assigns none of these names (`_kr_check_carried`).
