@@ -164,7 +164,8 @@ In what is made of a built method:
 - **`resolved_kernel_sites` names each black box of a counted loop's round once,**
   under `:repeat`, where only the loop's two exits differ. The list is shorter.
 - **`prepare_data` of a JAX module refuses a value that the cast would
-  change,** and `bind` refuses a name that the module does not take.
+  change,** and a dictionary with an entry that the method does not have.
+  `bind` refuses a name that the module does not take.
 
 In centring kernels:
 
@@ -1379,12 +1380,18 @@ read from its source and was not run.
   Turn JAX's 64-bit mode on for large integers, and give a record as a
   dictionary.
 - Every other call is taken as before: whole floating-point numbers for
-  integers, integers for floating-point numbers, another width, a dictionary
-  with further entries, a tuple in the order of the fields, and rows that can
-  be read only once, such as a generator. A floating-point number is rounded to
+  integers, integers for floating-point numbers, another width, a tuple in the
+  order of the fields, and rows that can be read only once, such as a
+  generator. A floating-point number is rounded to
   the method's type, as in Julia. One that is too small for that type becomes
   zero, as the tail of a table does in single precision, and one that is too
   large is refused.
+- **Breaking: a dictionary with an entry that the method does not have is
+  refused** with a `ValueError` that lists the method's fields, and so are one
+  that lacks an entry and a tuple of another length. Up to 0.1.96
+  `prepare_data` ignored an entry that it did not know. The refusal is that of
+  ReactiveKernels since its 0.2.296. Give the entries of the method alone, as
+  in `{name: table[name] for name in ("counts", "weights")}`.
 - The text of every module with declared data has this check. A module without
   is unchanged.
 - This check covers the methods of this package only. The casts are those of
