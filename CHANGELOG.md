@@ -51,7 +51,8 @@ In the text of a kernel or of a state:
   a held state to the name of an input that it was given. A free update that
   gives another value to the name of an argument which holds a named tuple or
   a stream is refused, and so is an update that does so where the build does
-  not know the fields of the caller's value.
+  not know the fields of the caller's value. Nor does it take another value
+  for a field that is fixed when the method is built.
 - **An argument that a layer's routine adds to those of the routine it
   replaces, assigns and then does not read is refused.**
 - **A field of a held state or of a phase point that is read above the line
@@ -131,6 +132,26 @@ In the text of a kernel or of a state:
   another value, and where the step can write the array under another name.
 - **A `let` of an update that writes into an array under a name of the text is
   refused,** as `w = let v = copy(v); v .= 2 .* v; v end`.
+- **A function that writes into its argument, as `sort!`, is refused where
+  another call can hand it an array that the text names,** as in
+  `sort!(ifelse(flag, x, w))`, and in `sort!(mine(x))` where the value of `mine`
+  can hold an array. Write into a copy. An update that writes a field of a named
+  tuple, or draws from a stream, is told it by its name.
+- **A write to `F.U`, `F.L` or `F.UL` of a Cholesky factor is refused.** Write
+  the field `factors`. **Make results again** of an update that had such a write.
+  Refused as well is a write to what is no field of a value that a function gave
+  to a name which an input has too, and one where the build knows no type for
+  that value.
+- **`copy!(r, other)` in an update writes the named tuple that the update was
+  told, also where the build does not know its fields at the call. Make results
+  again** where `hints` does not name that value. A method without `!` that
+  writes or draws there is refused, as it is with `hints`.
+- **An extension that draws from a stream of the method's is refused** also where
+  the build does not know at the point that it is a stream.
+- **A condition that the build decides, as `isnothing(made.extra)`, is refused
+  where only an input that shares the name of `made` says what it is.**
+- **A step or a draw in a chained comparison is refused,** as `a < step!() < b`.
+  Write the comparisons with `&&`.
 
 In what is made of a built method:
 
@@ -140,6 +161,8 @@ In what is made of a built method:
 - **The size of an observer's field in a NUTS state is read at two
   examples:** 5 entries are no longer the dimension, nor 7 the depth, and an
   axis with one entry in the example stays one entry.
+- **`resolved_kernel_sites` names each black box of a counted loop's round once,**
+  under `:repeat`, where only the loop's two exits differ. The list is shorter.
 - **`prepare_data` of a JAX module refuses a value that the cast would
   change,** and `bind` refuses a name that the module does not take.
 
@@ -232,7 +255,7 @@ Julia's parser over the texts under `@kernel` of this package, outside its
 tests where an item does not say otherwise, and for a refusal where the
 definition is read by this version's reading of each text. No method was
 built for a count. No refusal of the first five meets a text of PreWarmupHMC.
-What each of the last twenty-four of the same list meets is counted in its
+What each of the last thirty of the same list meets is counted in its
 section.
 
 ### What the package precompiles
@@ -5554,6 +5577,12 @@ tests, its examples and its pages had before it.
   `values` itself, and the line is refused where the method is built. By its
   source, 0.1.96 takes it: `y = sort!(values[family.scale])` sorts the field
   too, and with a draw in the line the write goes into a copy.
+- No text of the package gives a function that writes what another call can hand
+  on. Outside the tests Julia's parser finds 18 calls of a name that ends in `!`
+  in which an argument is more than a name, a field or an entry of one. By
+  reading, one of them names an entry at a computed index, and the others give
+  numbers, new arrays or what the update only reads. PreWarmupHMC has no such
+  call.
 
 ### The scale of an HSGP cell is BayesianRegressionModels' function
 
