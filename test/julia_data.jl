@@ -833,7 +833,7 @@ const READS_ONLY_CALLS = (
 function call_forms(entry, ports)
     isnothing(ports) && return (; called=entry)
     kernel = R.PureKernel(entry; ports...)
-    plan = R._julia_source_plan(getfield(kernel, :prepared))
+    plan = R._julia_source_plan(kernel)
     (; interpreted=(args...) -> R.invoke_kernel(kernel, args...),
        driven=(args...) -> ReactiveKernels.prepare_nonallocating(plan, args...)(args...))
 end

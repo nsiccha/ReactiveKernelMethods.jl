@@ -118,7 +118,7 @@ end
 function kernel_bytes(label, kernel, arguments...)
     bytes = try
         prepared = RKM.ReactiveKernels.prepare_nonallocating(
-            RKM._julia_source_plan(getfield(kernel, :prepared)), arguments...)
+            RKM._julia_source_plan(kernel), arguments...)
         string(call_bytes(prepared, arguments...), ", prepared as a ", nameof(typeof(prepared)))
     catch err
         "not measured: " * first(split(sprint(showerror, err), '\n'))
