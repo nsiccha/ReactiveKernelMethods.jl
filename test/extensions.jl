@@ -5434,7 +5434,7 @@ end
 end
 @kernel joins_tables(table, offsets) = begin
     observe_leaf!() = begin
-        joined = vec(table) .+ offsets
+        entries_with_offsets = vec(table) .+ offsets
     end
 end
 # A square table times a vector, both of the caller's.
@@ -6646,11 +6646,11 @@ end
     state, _, off = ran(built(adds_tables, (; table=zeros(2, 3), offsets=zeros(6))), given)
     @test read!(state, :shifted) ≈ sum(vec(given.table) .+ given.offsets) * off
     joins = built(joins_tables, (; table=zeros(2, 3), offsets=zeros(6)))
-    @test read!(first(ran(joins, (; table=ones(2, 3), offsets=ones(6)))), :joined) == fill(2.0, 6)
+    @test read!(first(ran(joins, (; table=ones(2, 3), offsets=ones(6)))), :entries_with_offsets) == fill(2.0, 6)
     # The table of `given` has 2 rows, as the example has, and 2 columns where the example has 3. So the state stops
     # at axis 2, and the words say which axis and both numbers.
     said = message(() -> ran(joins, given))
-    @test occursin("the field `joined` " * kept * "2 of the input `table` had 3 entries. The value given here has 2 there. " *
+    @test occursin("the field `entries_with_offsets` " * kept * "2 of the input `table` had 3 entries. The value given here has 2 there. " *
         "Build the method with examples of the sizes that are given here", said)
     @test !occursin("(:own", said)
     # Such a text keeps the sizes of the examples for every array that `axes` does not name, so a field from another
@@ -6663,7 +6663,7 @@ end
         "examples of the sizes that are given here. If no text combines `edges` with another array, " *
         "`axes=(; edges=(:own,))` does it too, and the field has the size of the array that a state is given", said)
     state, _, _ = ran(keeps((; edges=(:own,))), fits)
-    @test size(read!(state, :over)) == (3,) && read!(state, :joined) == fill(2.0, 6)
+    @test size(read!(state, :over)) == (3,) && read!(state, :entries_with_offsets) == fill(2.0, 6)
     # An example of one entry is kept there as any other number is, and so is one of two, which refuses a state of
     # three again. So the refusal names the sizes that are given here, which are taken, and no example with more
     # entries. Of the example of an array that `axes` calls `:own` no size counts, so that way out is the build above.
