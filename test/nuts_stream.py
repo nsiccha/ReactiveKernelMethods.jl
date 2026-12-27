@@ -62,12 +62,20 @@ def load(directory, name):
     return module
 
 
+def by_name(result, fields):
+    """The values of a record that a module returns: a dict, whose keys ``jax.jit`` sorts."""
+    assert set(result) == set(fields), (list(result), list(fields))
+    return {name: result[name] for name in fields}
+
+
 def differences(got, expected, tolerance):
     """The names of the values that differ from Julia's."""
     names = []
     for name, entry in expected.items():
-        if "tuple" in entry:  # a record of Julia's: JAX has its values in the same order
-            have, want = dict(enumerate(got[name])), dict(enumerate(entry["tuple"]))
+        if "tuple" in entry:
+            fields = entry.get("fields", range(len(entry["tuple"])))
+            have = got[name] if isinstance(got[name], dict) else dict(zip(fields, got[name], strict=True))
+            want = dict(zip(fields, entry["tuple"], strict=True))
             if have.keys() != want.keys() or differences(have, want, tolerance):
                 names.append(name)
             continue
@@ -189,7 +197,7 @@ def check_segment(case, directory):
 
     def play(now):
         (result,) = step(*(now[name] for name in module.INPUTS))
-        return dict(zip(case["fields"], result, strict=True))
+        return by_name(result, case["fields"])
 
     now, count = start, int(start["n_transitions"])
     for part, expected in enumerate(case["expected"], start=1):
@@ -222,7 +230,7 @@ def batch(case, kind, directory):
 
     def advance(state):
         (result,) = step(*(state[name] for name in module.INPUTS))
-        out = dict(zip(fields, result, strict=True))
+        out = by_name(result, fields)
         if "transition" in out:
             number = out["transition"]
         else:

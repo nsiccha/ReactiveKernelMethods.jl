@@ -5035,7 +5035,8 @@ tests, its examples and its pages had before it.
     Since 0.2.396 it is seen in the default value of an argument and in the
     definition of an `inv` too.
   - **A statement that draws from one of Julia's own generators is refused**
-    (0.2.396), as `e = randn()` or `rand(rng)` in a kernel without methods: such
+    (0.2.396), as `e = randn()` or `rand(rng)` in a kernel without methods, and
+    `rand()` or `randn(2)` in an equation, a method or an update of a state: such
     a value is computed once and shared, so all cells of a `@plate` could get
     one number. Take a key as an input and write `random_normal(key, i)`, or
     make the generator in the statement from a seed, `randn(Xoshiro(seed), n)`.
