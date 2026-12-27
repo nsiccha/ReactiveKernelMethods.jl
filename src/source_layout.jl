@@ -1537,17 +1537,16 @@ function _layout_of_form(x::Expr, env::Dict{Symbol,Any}, author::Module)
         names, value = copy(env), _unknown_layout
         for part in x.args, line in (Meta.isexpr(part, :block) ? part.args : Any[part])
             line isa LineNumberNode && continue
-            if Meta.isexpr(line, (:if, :for, :while)) || haskey(_kr_updates, line isa Expr ? line.head : :none)
-                # What such a line gives a name is not read. As the last one, an `if` can have the value.
-                value = _layout_expr(line, names, author)
-                foreach(n -> names[n] = _unknown_layout, _given_names!(Symbol[], line))
-            elseif Meta.isexpr(line, :(=), 2)
-                name, value = first(line.args), _layout_expr(last(line.args), names, author)
-                name isa Symbol || return _unknown_layout
-                names[name] = value
-            else
-                value = _layout_expr(line, names, author)
-            end
+            name, given = Meta.isexpr(line, :(=), 2) ? line.args : (nothing, line)
+            name isa Union{Nothing,Symbol} || return _unknown_layout
+            # What a part of the line gives a name is not followed, as in `flag && (e = x)` or in a loop. A block and a `let`
+            # are read in their order, and what they give a name counts after them.
+            forget() = foreach(n -> names[n] = _unknown_layout, _assigned_outside!(Symbol[], given))
+            in_order = Meta.isexpr(given, (:block, :let))
+            in_order || forget()
+            value = _layout_expr(given, names, author)
+            in_order && forget()
+            isnothing(name) || (names[name] = value)
         end
         return value
     end

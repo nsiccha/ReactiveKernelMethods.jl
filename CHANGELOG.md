@@ -4389,6 +4389,9 @@ a = x + (let n = 2x; n + 1 end)
     `w .= let e = v; sort(e) end`, which would get Julia's. The message gives
     both ways out: `w = fill(y, size(w))` for a number and `w = y` for an
     array.
+  - The build does not follow a name that a part of a line gives another value,
+    as in `w .= let e = v; flag && (e = x); e end`, so such a line is refused,
+    also where the value is an array on every path.
   - An array that the build knows for one is built, as
     `w .= let e = x; e .+ v end` and `w .= map(e -> 2e, v)`. So is a `let`
     of names that the text has, as `w .= let v = v; sort(v) end`, which 0.1.96

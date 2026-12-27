@@ -4388,9 +4388,17 @@ const KNOWN_ARRAY = (; of_let=:(let v = v; sort(v) end), of_function=:(sort(map(
 # What the build cannot tell from an array or from a number, with a form at which 0.1.96 stops.
 const UNTOLD_NUMBER = (; of_loop=:(let e = 0.0; for t in v; e += t; end; e end), of_entries=:(let e = [x, 2x]; sum(e) end),
     of_do=:(sum([x, 2x]) do e; e end), of_type=:(let e::Float64 = x; e + 1 end), of_method=:(let; g(t) = 2t; g(x) end),
-    of_local=:(let; local e = x; e + 1 end), of_tuple=:(let (e, f) = (x, 2x); e + f end))
+    of_local=:(let; local e = x; e + 1 end), of_tuple=:(let (e, f) = (x, 2x); e + f end),
+    # A part of a line gives the array `e` a number.
+    of_and=:(let e = v; flag && (e = x); e end), of_or=:(let e = v; !flag || (e = x); e end),
+    of_block=:(let e = v; begin e = x; e + 0 end; e end), of_last_block=:(let e = v; (flag && (e = x); e) end),
+    of_inner=:(let e = v; let; e = x; end; e end), of_inner_name=:(let e = v; let k = 2x; e = k; end; e end),
+    of_closure=:(let e = v; foreach(t -> (e = x), v); e end), of_closure_do=:(let e = v; foreach(v) do t; e = x; end; e end),
+    of_operand=:(let e = v; (e = x; 1.0) .+ e end), of_compared=:(let e = v; (e = x) > 0; e end))
 const UNTOLD_ARRAY = (; of_choice=:(let e = x; if flag; e = v; else; e = 2 .* v; end; e end), of_sort=:(let e = v; sort(e) end),
-    of_loop=:(let e = v; for i in 1:2; e = e .* v; end; e end), of_do=:(broadcast(v) do e; e + x end))
+    of_loop=:(let e = v; for i in 1:2; e = e .* v; end; e end), of_do=:(broadcast(v) do e; e + x end),
+    of_and=:(let e = x; flag && (e = 2 .* v); e end), of_block=:(let e = x; begin e = v; e .+ 0 end; e end),
+    of_both=:(let e = v; flag && (e = 2 .* v); e end), of_write=:(let e = copy(v); e .= 2 .* v; e end))
 const DOTTED = Expr(:block)
 for (kind, texts) in ((:number, ONE_NUMBER), (:array, ONE_ARRAY), (:known, KNOWN_ARRAY), (:untold, UNTOLD_NUMBER),
         (:untold_array, UNTOLD_ARRAY)), (name, y) in pairs(texts)
