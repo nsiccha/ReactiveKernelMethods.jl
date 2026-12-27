@@ -70,15 +70,16 @@ function pin(source, from)
     (url = String(source["url"]), rev = String(source["rev"]), subdir = String(get(source, "subdir", "")), from = from)
 end
 
-# How often a table is asked for, and the seconds between two tries.
-const ATTEMPTS, PAUSE = 3, 5
+# The seconds between two tries of one table, which is asked for once more than
+# there are pauses. GitHub has answered 503 for longer than ten seconds.
+const PAUSES = (5, 15, 45, 90)
 
 # The Project.toml at `url`. An answer that says the fault is the server's
 # (5xx), or no answer, is tried again after a pause. Every other answer is
 # final: a 404 is the private or missing commit that the hint is about.
 function read_table(url, what)
     answer = ""
-    for attempt in 1:ATTEMPTS
+    for pause in (PAUSES..., nothing)
         io = IOBuffer()
         try
             Downloads.download(url, io)
@@ -87,10 +88,10 @@ function read_table(url, what)
             err isa Downloads.RequestError || rethrow()
             answer = sprint(showerror, err)
             0 < err.response.status < 500 && error("cannot read $url ($what): is that commit public? ", answer)
-            attempt < ATTEMPTS && sleep(PAUSE)
+            isnothing(pause) || sleep(pause)
         end
     end
-    error("cannot read $url ($what) in $ATTEMPTS attempts; the last answer: ", answer)
+    error("cannot read $url ($what) in $(length(PAUSES) + 1) attempts; the last answer: ", answer)
 end
 
 # The Project.toml of a pinned package at its pinned commit.
