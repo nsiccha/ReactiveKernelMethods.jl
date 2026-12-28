@@ -54,8 +54,8 @@ held(got, want) = distance(got, want) <= 1e-9
 # Two results, each a number, a tuple or an array, entry by entry within a tolerance.
 near(a, b; tolerance=1e-9) = length(a) == length(b) && all(distance(x, y) <= tolerance for (x, y) in zip(a, b))
 # `chain_autocovariances` as it was written up to 0.1.97: the reversed order by swaps in one array, and one loop that
-# updates `re` and `im` from one another. The package splits both for JAX, with the same arithmetic in the same
-# order, so in Julia the two agree to the last bit.
+# updates `re` and `im` from one another. The package's loops write other arrays than they read, for JAX, with the same
+# arithmetic in the same order, so in Julia the two agree to the last bit.
 function autocovariances_in_one_loop(Z, m, n, means)
     width = 1
     while width < 2 * n
@@ -433,9 +433,12 @@ end
         @test all(abs(together[t+1] - chain_autocovariance(z, m, n, means, t)) <= 1e-12 * max(1.0, together[1])
                   for t in 0:n-1)
     end
-    # And against its own earlier text, to the last bit: widths from 2 to 1,024, one chain and several, entries after
-    # the chains that are not read, `Float32` values, and a NaN, which reaches every lag of the result.
-    for (m, n) in ((1, 1), (1, 2), (3, 5), (5, 9), (1, 64), (4, 129), (8, 500)), T in (Float64, Float32)
+    # And against its own earlier text, to the last bit: every width from 2 to 2,048, so an odd and an even number of
+    # stages, one chain and several, entries after the chains that are not read, `Float32` values, and a NaN, which
+    # reaches every lag of the result.
+    for (m, n) in ((1, 1), (1, 2), (3, 4), (3, 5), (5, 9), (2, 31), (1, 64), (4, 129), (2, 256), (8, 500), (2, 1000)),
+        T in (Float64, Float32)
+
         z = T.([reference_draws(:long_memory, m, n, 702); 1.0; 2.0])
         means = chain_variances(z, m, n)[3]
         @test isequal(chain_autocovariances(z, m, n, means), autocovariances_in_one_loop(z, m, n, means))
