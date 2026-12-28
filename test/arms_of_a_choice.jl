@@ -8,6 +8,7 @@ module ArmsOfAChoice
 using LinearAlgebra: dot
 using ReactiveKernelMethods: @kernel
 const choose = Base.ifelse
+unread(xs...) = first(xs)
 
 # The lines of an update, the examples in `hints`, and the choice as the refusal shows it.
 texts(a, b) = (
@@ -19,7 +20,6 @@ texts(a, b) = (
     in_one_line = (:(x = ifelse(u > 0, $a, $b) * w == 5.0 ? 1.0 : 2.0), (;), "ifelse(u > 0, $a, $b)"),
     in_a_sum = (:(r = ifelse(u > 0, $a, $b); x = sum(r)), (;), "ifelse(u > 0, $a, $b)"),
     of_a_name = (:(r = zero(A); r = u > 0 ? $a : $b; x = sum(r)), (;), "u > 0 ? $a : $b"),
-    in_a_tuple = (:(x = sum(last(ifelse(u > 0, (u, $a), (u, $b))))), (;), "ifelse(u > 0, (u, $a), (u, $b))"),
     in_a_let = (:(x = let v = 2 .* w; sum(ifelse(u > 0, $a, $b) * v) end), (;), "ifelse(u > 0, $a, $b)"))
 const REFUSED = [(name, order, text...) for (order, arms) in (("the matrix first", (:A, :(transpose(w)))),
     ("the vector first", (:(transpose(w)), :A))) for (name, text) in pairs(texts(arms...))]
@@ -39,6 +39,13 @@ end
 @kernel of_the_state(x, u, w, A) = begin
     r = ifelse(u > 0, A, transpose(w))
     go!() = (x = sum(r))
+end
+# The build decides this choice.
+@kernel decided(x, w, A, flag) = begin
+    go!() = begin
+        r = flag ? A : transpose(w)
+        x = sum(r)
+    end
 end
 # The block around the text gives the function its name.
 const of_a_block = let pick = Base.ifelse
@@ -85,6 +92,21 @@ end
         # The refusal shows the function, since the text has a name for it that is gone with the block.
         @test_throws "is a matrix and the other a transposed vector. " build(C.of_a_block, without_b(1.0))
     end
+    # The choices that the walk over a text finds, with the values that it has for the names.
+    @testset "found: $x" for (x, found) in (
+            (:(last(ifelse(u > 0, (u, A), (u, transpose(w))))), [:(ifelse(u > 0, (u, A), (u, transpose(w))))]),
+            (:(u > 0 ? (; k=u, r=transpose(w)) : (; k=u, r=A)), [:(u > 0 ? (; k=u, r=transpose(w)) : (; k=u, r=A))]),
+            (:(unread(A, ifelse(u > 0, A, w')) > 0 && u > 0), [:(ifelse(u > 0, A, w'))]),
+            (:(unread(A) * sum(ifelse(u > 0, A, w'))), [:(ifelse(u > 0, A, w'))]),
+            (:(ifelse(u > 0, A, w') * w == 5.0 ? 1.0 : 2.0), [:(ifelse(u > 0, A, w'))]),
+            (:(ifelse(u > 0, A, 2 .* A) * w), []), (:(ifelse(u > 0, w', transpose(w)) * w), []), (:(u > 0 ? 1.0 : A), []),
+            (:(ifelse.(u > 0, A, w')), []))
+        arms = Any[]
+        names = Dict{Symbol,Any}(:u => 1.0, :w => [1.0, 2.0], :A => [1.0 2.0], ReactiveKernelMethods._SECOND_PASS => true,
+            ReactiveKernelMethods._ARMS_APART => arms)
+        ReactiveKernelMethods._layout_expr(x, names, C)
+        @test arms == found
+    end
     # Both arms are transposed vectors, so the name holds one, whatever its example says.
     @testset "a name with an example that is given a transposed vector by each arm" begin
         lines = :(r = u > 0 ? transpose(w) : transpose(2 .* w); p = r * w; x = sum(p))
@@ -98,7 +120,7 @@ end
     end
     # The build decides this choice, so only one arm is there.
     @testset "built: a choice by a name of `constants`, $flag" for flag in (true, false)
-        s = build(C.state(:decided, :(r = flag ? A : transpose(w); x = sum(r))), inputs(1.0); constants=(; flag))
+        s = build(C.decided, (; x=0.0, w=[1.0, 2.0], A=[1.0 2.0]); constants=(; flag))
         @test (only(values(run!(s))), only(values(transition!(prepare_julia(s))))) == (3.0, 3.0)
     end
 end
