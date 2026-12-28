@@ -30,7 +30,7 @@ function _field_layout(recipe, args, again::Bool, arms=nothing)
     env = Dict{Symbol,Any}(n => a for (n,a) in zip(_recipe_parameters(recipe), args))
     again && (env[_SECOND_PASS] = true)
     isnothing(arms) || (env[_ARMS_APART] = arms)
-    _layout_expr(recipe.source, env, _recipe_module(recipe))
+    _layout_of_text(recipe.source, env, _recipe_module(recipe))
 end
 # The layout of the values that one recipe of a kernel computes.
 struct _RecipeLayout <: _EquationLayout
@@ -55,7 +55,8 @@ function (c::_CutLayout)(args; again::Bool=false, arms=nothing)
     values = Dict{ReactiveKernels.ValueId,Any}(id(v) => a for (v,a) in zip(c.plan.have, args))
     for r in c.plan.recipes
         operands = Any[get(values, id(v), _unknown_layout) for v in r.inputs]
-        all(_layout_known, operands) || continue
+        # A choice can stand beside an operand without a layout.
+        all(_layout_known, operands) || !isnothing(arms) || continue
         result = _field_layout(r, operands, again, arms)
         _layout_known(result) || continue
         fields = length(r.outputs) == 1 ? (result,) : result

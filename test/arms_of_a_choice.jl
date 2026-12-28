@@ -20,37 +20,46 @@ texts(a, b) = (
     in_one_line = (:(x = ifelse(u > 0, $a, $b) * w == 5.0 ? 1.0 : 2.0), (;), "ifelse(u > 0, $a, $b)"),
     in_a_sum = (:(r = ifelse(u > 0, $a, $b); x = sum(r)), (;), "ifelse(u > 0, $a, $b)"),
     of_a_name = (:(r = zero(A); r = u > 0 ? $a : $b; x = sum(r)), (;), "u > 0 ? $a : $b"),
-    in_a_let = (:(x = let v = 2 .* w; sum(ifelse(u > 0, $a, $b) * v) end), (;), "ifelse(u > 0, $a, $b)"))
+    in_a_let = (:(x = let v = 2 .* w; sum(ifelse(u > 0, $a, $b) * v) end), (;), "ifelse(u > 0, $a, $b)"),
+    # The build follows no name of `(m, n)`, and the choice reads none.
+    behind_a_pair = (:(r = let (m, n) = (u, u); ifelse(u > 0, $a, $b) end; p = r * w; x = p == 5.0 ? 1.0 : 2.0),
+        (; r=[1.0 2.0]), "ifelse(u > 0, $a, $b)"),
+    in_a_condition = (:(x = (let t = ifelse(u > 0, $a, $b); sum(t) > 0 end) ? 1.0 : 2.0), (;), "ifelse(u > 0, $a, $b)"),
+    handed_on = (:(r = ifelse(u > 0, identity($a), identity($b)); p = r * w; x = p == 5.0 ? 1.0 : 2.0), (; r=[1.0 2.0]),
+        "ifelse(u > 0, identity($a), identity($b))"))
 const REFUSED = [(name, order, text...) for (order, arms) in (("the matrix first", (:A, :(transpose(w)))),
     ("the vector first", (:(transpose(w)), :A))) for (name, text) in pairs(texts(arms...))]
 
 # The transposed vector has a name.
 named(first) = :(t = transpose(w); r = $(first ? :(ifelse(u > 0, t, A)) : :(ifelse(u > 0, A, t))); x = sum(r))
 
-# The choice stands in the equations of a kernel that the line calls, and in one of the state.
-@kernel picked(u, w, A) = begin
-    r = u > 0 ? A : transpose(w)
-    value = sum(r)
-end
-@kernel picked_product(u, w, A) = begin
-    r = ifelse(u > 0, transpose(w), A)
-    value = r * w
-end
-@kernel of_the_state(x, u, w, A) = begin
-    r = ifelse(u > 0, A, transpose(w))
-    go!() = (x = sum(r))
+# The choice stands in the equations of a kernel that the line calls, in one of the state, and in a text where the block
+# around it gives the function its name.
+const ORDERS = (matrix_first=(:A, :(transpose(w))), vector_first=(:(transpose(w)), :A))
+for (order, (a, b)) in pairs(ORDERS)
+    @eval @kernel $(Symbol(:picked_, order))(u, w, A) = begin
+        r = u > 0 ? $a : $b
+        value = sum(r)
+    end
+    @eval @kernel $(Symbol(:picked_product_, order))(u, w, A) = begin
+        r = ifelse(u > 0, $a, $b)
+        value = r * w
+    end
+    @eval @kernel $(Symbol(:of_the_state_, order))(x, u, w, A) = begin
+        r = ifelse(u > 0, $a, $b)
+        go!() = (x = sum(r))
+    end
+    @eval const $(Symbol(:of_a_block_, order)) = let pick = Base.ifelse
+        @kernel of_a_block(x, u, w, A) = begin
+            go!() = (x = sum(pick(u > 0, $a, $b)))
+        end
+    end
 end
 # The build decides this choice.
 @kernel decided(x, w, A, flag) = begin
     go!() = begin
         r = flag ? A : transpose(w)
         x = sum(r)
-    end
-end
-# The block around the text gives the function its name.
-const of_a_block = let pick = Base.ifelse
-    @kernel of_a_block(x, u, w, A) = begin
-        go!() = (x = sum(pick(u > 0, A, transpose(w))))
     end
 end
 
@@ -81,16 +90,17 @@ end
     @testset "a transposed vector under a name, first: $first" for first in (true, false)
         @test_throws apart(first ? "ifelse(u > 0, t, A)" : "ifelse(u > 0, A, t)") build(C.state(:refused, C.named(first)), inputs(1.0))
     end
-    @testset "a choice in a kernel" begin
+    @testset "a choice in a kernel, $order" for (order, (a, b)) in pairs(C.ORDERS)
+        of(name) = Symbol(name, order)
         called(lines) = Core.eval(C, :(@kernel calls(x, u, w, A, B) = begin
             go!() = $lines
         end))
-        @test_throws apart("u > 0 ? A : transpose(w)") build(called(:(x = picked(u, w, A))), inputs(1.0))
-        @test_throws apart("ifelse(u > 0, transpose(w), A)") build(called(:(p = picked_product(u, w, A); x = sum(p))), inputs(1.0);
+        @test_throws apart("u > 0 ? $a : $b") build(called(:(x = $(of(:picked_))(u, w, A))), inputs(1.0))
+        @test_throws apart("ifelse(u > 0, $a, $b)") build(called(:(p = $(of(:picked_product_))(u, w, A); x = sum(p))), inputs(1.0);
             hints=(; p=[0.0]))
-        @test_throws apart("ifelse(u > 0, A, transpose(w))") build(C.of_the_state, without_b(1.0))
+        @test_throws apart("ifelse(u > 0, $a, $b)") build(getfield(C, of(:of_the_state_)), without_b(1.0))
         # The refusal shows the function, since the text has a name for it that is gone with the block.
-        @test_throws "is a matrix and the other a transposed vector. " build(C.of_a_block, without_b(1.0))
+        @test_throws "is a matrix and the other a transposed vector. " build(getfield(C, of(:of_a_block_)), without_b(1.0))
     end
     # The choices that the walk over a text finds, with the values that it has for the names.
     @testset "found: $x" for (x, found) in (
@@ -100,11 +110,27 @@ end
             (:(unread(A) * sum(ifelse(u > 0, A, w'))), [:(ifelse(u > 0, A, w'))]),
             (:(ifelse(u > 0, A, w') * w == 5.0 ? 1.0 : 2.0), [:(ifelse(u > 0, A, w'))]),
             (:(ifelse(u > 0, A, 2 .* A) * w), []), (:(ifelse(u > 0, w', transpose(w)) * w), []), (:(u > 0 ? 1.0 : A), []),
-            (:(ifelse.(u > 0, A, w')), []))
+            (:(ifelse.(u > 0, A, w')), []),
+            (:(ifelse(u > 0, A, transpose(identity(w)))), [:(ifelse(u > 0, A, transpose(identity(w))))]),
+            # An `elseif` is a choice of its own.
+            (:(if u > 1; A; elseif u > 0; w'; else; A; end), [:(u > 0 ? w' : A)]),
+            # The names of a `let`: those that the choice does not read, one with a value, and ones that hide those outside.
+            (:(let (m, n) = (u, u); ifelse(u > 0, A, w') end), [:(ifelse(u > 0, A, w'))]),
+            (:((let t = ifelse(u > 0, A, w'); sum(t) > 0 end) ? 1.0 : 2.0), [:(ifelse(u > 0, A, w'))]),
+            (:(let t = w'; ifelse(u > 0, A, t) end), [:(ifelse(u > 0, A, t))]),
+            (:(let A = w'; ifelse(u > 0, A, transpose(w)) end), []),
+            (:(let (A, n) = (w', u); ifelse(u > 0, A, w') end), []),
+            # The names of a function and of a generator.
+            (:(sum(v -> v * sum(ifelse(v > 0, A, w')), w)), [:(ifelse(v > 0, A, w'))]),
+            (:(sum(v * sum(ifelse(v > 0, A, w')) for v in w)), [:(ifelse(v > 0, A, w'))]),
+            (:(let f(A) = ifelse(u > 0, A, w'); f(2.0) end), []),
+            # What is refused in one part, or has no value there, hides no other choice.
+            (:(size(A, 2) == 1 ? sum(A * A) : sum(ifelse(u > 0, A, w'))), [:(ifelse(u > 0, A, w'))]),
+            (:(u > 0 ? 1.0 : (u, u)[3]), []))
         arms = Any[]
         names = Dict{Symbol,Any}(:u => 1.0, :w => [1.0, 2.0], :A => [1.0 2.0], ReactiveKernelMethods._SECOND_PASS => true,
             ReactiveKernelMethods._ARMS_APART => arms)
-        ReactiveKernelMethods._layout_expr(x, names, C)
+        ReactiveKernelMethods._find_apart!(x, names, C)
         @test arms == found
     end
     # Both arms are transposed vectors, so the name holds one, whatever its example says.
