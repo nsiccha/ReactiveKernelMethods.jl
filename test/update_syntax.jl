@@ -19438,10 +19438,11 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
     known_kept = (; hints=(; kept=(; mu=0.0, n=0.0)))
     keeps(entries; bindings=(;), kw...) = ReactiveKernelMethods.kernel_method(ReactiveKernelMethods.MethodSource(;
         inputs=(; x=1.0, out=5.0), kw...), S.keeps_moments, entries; bindings)
-    function in_turn(built, called...)
+    function in_turn(built, called...; given=(;))
         graph = first(built).graph
         kept_state = MethodState(graph, Any[nothing for _ in graph.quantities], falses(length(graph.quantities)))
         assign!(kept_state, (:x, :out), (1.0, 5.0))
+        isempty(given) || assign!(kept_state, keys(given), values(given))
         foreach(name -> run!(kept_state, built[name]), called)
         read!(kept_state, :out)
     end
@@ -19458,6 +19459,16 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         built = keeps((gives, :see_and_clear!); kw...)
         @test in_turn(built, gives, :see_and_clear!) == 2.0
         @test in_turn(built, gives, :see_and_clear!, :see_and_clear!) == 0.0
+    end
+    # The caller gives `kept` its first value, and no method that is built before `see_and_clear!` has the name. That one
+    # reads the name before its line gives it a named tuple, so its next call reads what the line gave.
+    @testset "a method reads a name of the caller's before it gives it a named tuple: $entries" for entries in
+            ((:see_and_clear!,), (:see_and_clear!, :see!), (:see!, :see_and_clear!))
+        built = keeps(entries; known_kept...)
+        given = (; kept=(; mu=2.0, n=3.0))
+        @test in_turn(built, :see_and_clear!; given) == 2.0
+        @test in_turn(built, :see_and_clear!, :see_and_clear!; given) == 0.0
+        :see! in entries && @test in_turn(built, :see_and_clear!, :see!; given) == 0.0
     end
     # A name that has a named tuple from its first line on is built as before.
     @testset "a name that only takes named tuples: $entries" for entries in
