@@ -654,18 +654,6 @@ end
         R.ResolvedSequence(handed, compute(:a), compute(:q)))) == [:q]
 end
 
-@testset "a cache check identifies the split without interpreting a generated name" begin
-    slot = Symbol("#gap_3_kept_4_x")
-    graph = MethodGraph([Quantity(:x), Quantity(slot, (:x,), binding(:evaluate, identity))])
-    join = R._cached_join(R._ValidityJoin("method/2 While"))
-    read = R._PathDependentRead(slot, join, false, false, false)
-    message = R._path_dependent_error(graph, Sequence(), read, :auto).msg
-    @test occursin("the binding `evaluate`", message)
-    @test occursin("cache check after method/2 While", message)
-    @test endswith(message, "In the compiled method this quantity is `$slot`.")
-    @test count("#", message) == 1
-end
-
 @testset "a field copied without what its equation reads keeps the copied value" begin
     # `p2` takes the value of `p`, computed from `x`, while its own equation
     # reads `x2`. Whether `p` is current depends on a join that no copy of the
@@ -1251,6 +1239,11 @@ end
     parts = divrem(k, 2)
 end
 
+@testset "a refusal names a kernel by its results when it takes several equations" begin
+    kernel = PureKernel(flag_and_parts; have=(:k,), want=(:half, :parts))
+    @test R._read_producer(kernel) == "the kernel returning `(half, parts)` (2 equations)"
+end
+
 # One result goes to several quantities, which take its parts, and several results go to one quantity as a tuple. A copy
 # of fields makes the scheduler follow the paths, where it asks of each quantity whether its value is a literal. Up to
 # 0.1.96, by reading, it asked one result for its second name there: a `BoundsError`.
@@ -1442,7 +1435,9 @@ end
     refused(() -> resolve_method(copies; valid=(:x, :c, :out), outputs=(:out,)), :scratch)
     # Copied where only one branch has assigned it: refused as any such read.
     one_arm = MethodSpec(graph, Sequence(Choose(:c, Assign(:scratch, :x), Sequence()), copy_and_read...))
-    refused(() -> resolve_method(one_arm; valid=(:x, :c, :out), outputs=(:out,)), :scratch)
+    message = refused(() -> resolve_method(one_arm; valid=(:x, :c, :out), outputs=(:out,)), :scratch)
+    @test occursin("Only some paths at method/1 Choose assign this value before it is read.", message)
+    @test endswith(message, "In the compiled method source scratch has no entry value.")
     # Assigned on both branches, it is copied with no entry value.
     both_arms = MethodSpec(graph, Sequence(Choose(:c, Assign(:scratch, :x), SetValue(:scratch, 3)), copy_and_read...))
     program = resolve_method(both_arms; valid=(:x, :c, :out), outputs=(:out,))

@@ -4741,7 +4741,7 @@ plain_step(z; step_size, max_iterations, tolerance) = true
         @test endswith(text, "Read `$argument` after that line, in the call of `next` or in what the routine returns$out")
     end
     # A failed solve can leave a new position whose gradient the step has yet to ask for.
-    @test_throws r"In the compiled method.*`gradient`" build(0.125, 3;
+    @test_throws r"Whether result 2 of the binding `value_and_gradient` is current depends on the incoming path at .*In the compiled method.*`gradient`" build(0.125, 3;
         bindings=(; generalized_leapfrog! = unheeded_step!))
     # Reassigning the argument and returning the step's result gives the same half step.
     @test run!(build(0.125, 3; bindings=(; generalized_leapfrog! = kept_step!))) == replaced
