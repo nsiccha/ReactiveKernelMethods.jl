@@ -671,10 +671,17 @@ end
 # And for the lines of one method, which runs again: where it reads a value of the state before a line of it gives one, as
 # in `out = kept.mu` and then `kept = (; mu=0.0, n=x)`, the first call reads the caller's value and the next one the
 # line's. Called where a line gives the quantity `dest` a value.
-Base.@nospecializeinfer _note_given!(s, @nospecialize(dest)) = dest isa Symbol && dest !== :self &&
-    get!(() -> _declared(s.source, dest), s.source.build.given, dest)
+Base.@nospecializeinfer _note_first_given!(s, @nospecialize(dest)) = dest isa Symbol && dest !== :self &&
+    get!(() -> _declared(s.source, dest) ? -1 : s.source.build.depth, s.source.build.given, dest)
 _read_before_given(ctx, dest::Symbol) = dest ∉ ctx.entries &&
-    (get(() -> _declared(ctx, dest), ctx.build.given, dest) || _given_from_itself(ctx, dest))
+    (get(() -> _declared(ctx, dest) ? -1 : 0, ctx.build.given, dest) < 0 || _given_from_itself(ctx, dest))
+# Where an arm or the body of a loop ends: the quantities that it was the first to give a value. The run can leave it out, so
+# a line after it can read what they held before.
+function _first_given_left!(facts)
+    left = Symbol[name for (name, depth) in facts.given if depth == facts.depth]
+    foreach(name -> delete!(facts.given, name), left)
+    left
+end
 # Whether the first value that a line gives `dest` is computed from `dest` or a field of it, as in `kept = shifted(kept)`.
 # There the build asks for the target before it reads the right side.
 function _given_from_itself(ctx, dest::Symbol)
@@ -1298,7 +1305,7 @@ Base.@nospecializeinfer function _kernel_store!(s, @nospecialize(targets::Tuple)
         _check_only_read(s, dest)
         # A name of `constants` takes no value of the run, here as in a plain assignment.
         dest isa Symbol && _kernel_unfixed(s, target isa _Name ? target.name : dest, dest)
-        target isa _Name && _note_given!(s, dest)
+        target isa _Name && _note_first_given!(s, dest)
         dest isa Symbol && (target isa _Name ? _own_assigned!(s, target.name, dest) : _check_owned_write(s.source, dest))
         if value isa _Built
             # `b = a`, where the build fixed `a`: an update gives no name such a value (`_kernel_bind!`).
