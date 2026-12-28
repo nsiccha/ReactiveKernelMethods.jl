@@ -53,7 +53,7 @@ end
 # and as the driver call it, and compares every argument with its copy bit for
 # bit. It fails for an entry without a call.
 #
-# The draws of a stream are not here, and none of the eight is given a
+# The eight draws of a stream are not here, and none of them is given a
 # caller's variates: a stream's key is an `Int64`, where the key of a segment
 # or of a replayed transition holds the caller's arrays. A transition has
 # five (nuts_random.jl), a dense and a low-rank metric have a momentum of
