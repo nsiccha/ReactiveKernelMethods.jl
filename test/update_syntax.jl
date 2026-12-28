@@ -8835,7 +8835,8 @@ end
         end
         out = t.mu
     end
-    # The first assignment on its way of the run, and the second in the text.
+    # The first assignment on its way of the run, and the second in the text: each arm gives the whole value, and the second
+    # writes its fields.
     in_other_arm!() = begin
         if x > 0
             t = moments_of(x)
@@ -18536,12 +18537,18 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
     # know at the line what comes after it, so it is refused with the others until the build can carry them all.
     renamed_under(update, x) = owned(S.renames_under, update, (; x, out=5.0), (:out,))
     @testset "a name that holds one value takes no named tuple under a condition of the run: $update" for update in
-            (:again_if!, :in_other_arm!, :in_loop!, :inside_alone!)
+            (:again_if!, :in_loop!, :inside_alone!)
         @test_throws "`t = ...` in `$update` gives `t` a named tuple under a condition or in a loop that the run " *
             "decides, where `t` holds one value. `t` would stand for the named tuple from that line on, whichever way " *
             "the run goes: which of the two a name stands for is decided when the method is built. Let `t` hold named " *
             "tuples alone: give the one value another name, as `t_made`, and write `t = (; mu=t_made.mu, n=t_made.n)`. " *
             "Or give the new value a name of its own" renamed_under(update, 1.0)
+    end
+    # `moments_of(x)` has `2x` as `mu`, and the other arm gives 0.
+    @testset "a name takes one value in one arm and a named tuple in the other" for (x, expected) in ((1.0, 2.0), (-1.0, 0.0))
+        s = renamed_under(:in_other_arm!, x)
+        @test values(run!(s)) == (expected,)
+        @test values(transition!(prepare_julia(s))) == (expected,)
     end
     # Where the build knows that the value has other fields, that line would read a field that is not there, and the
     # words do not advise it.
