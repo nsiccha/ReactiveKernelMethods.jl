@@ -1497,7 +1497,7 @@ function _project!(ctx, x::Symbol, field::Symbol)
         _say_fields!(ctx, NamedTuple{(field,)}((name,)), _field_words(ctx, x))
         value = Expr(:., :x, QuoteNode(field))
         ctx.quantities[ctx.index[name]] = Quantity(name, (x,), _record_equation(ctx, [:x], value, (x,)))
-        T <: NamedTuple && isconcretetype(T) && (ctx.types[name] = fieldtype(T, field))
+        T <: NamedTuple && isconcretetype(T) && hasfield(T, field) && (ctx.types[name] = fieldtype(T, field))
         _layout_rule!(_MathLayout([:x], Any[value], @__MODULE__), ctx, (name,), (x,))
         name
     end
