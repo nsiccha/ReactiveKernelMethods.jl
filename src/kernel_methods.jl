@@ -333,6 +333,7 @@ mutable struct _BuildFacts
     kept::Dict{Symbol,Any}           # a name that a copy made for a field which the build knew => what the build knew (`_known_origin`)
     returned::Vector{Any}            # each copy that gives a field which the build knows its own value again (`_KnownAgain`)
     left_out::Vector{Pair{Symbol,Symbol}} # each field that a copy left out => the name that its source has for it (`_LeftOut`)
+    given::Dict{Symbol,Bool}         # a quantity to which a line of the method being built gave a value => whether the method had read it before (`_note_given!`)
     holders::Vector{Any}             # the record of a copy of a holder => the scope that stands for the copy (`_copied_holders`)
     states::Tuple                    # the states that the method is built from, for the words of a refusal (`_kernel_owner`)
     default::Any                     # the update whose argument's default is being built, with the updates open then (`_kernel_update`)
@@ -353,7 +354,7 @@ mutable struct _BuildFacts
 end
 _BuildFacts() = _BuildFacts(_BuildFrame(), Dict{Any,Symbol}(), Any[], Any[], 0, Set{Symbol}(), identity, Set{Symbol}(), Symbol[],
     Dict{Symbol,Vector{Symbol}}(), _BankLength[], Any[], IdDict{Any,Any}(), Dict{Symbol,Any}(), Dict{Symbol,Any}(), Dict{Symbol,Any}(), Any[],
-    Pair{Symbol,Symbol}[],
+    Pair{Symbol,Symbol}[], Dict{Symbol,Bool}(),
     Any[], (), nothing, Dict{Symbol,Any}(), Set{Any}(), Dict{Any,Any}(), Dict{Symbol,String}(), Dict{Symbol,Union{Symbol,String}}(),
     Set{Symbol}(), Set{Symbol}(), Any[], Dict{Symbol,Pair{Symbol,Symbol}}(), Any[], Pair{String,Symbol}[], Any[], Any[])
 

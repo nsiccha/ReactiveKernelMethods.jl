@@ -12430,6 +12430,24 @@ end
         out = kept.mu
         kept = (; mu=0.0, n=x)
     end
+    # Each reads `kept` first too: in the line that gives it, for the argument of a function, and before an update that gives it.
+    turn_and_see!() = begin
+        kept = (; mu=kept.n, n=x)
+        out = kept.mu
+    end
+    make_from_itself!() = begin
+        kept = moments_of(kept.n)
+        out = kept.mu
+        kept = (; mu=0.0, n=x)
+    end
+    see_and_call!() = begin
+        out = kept.mu
+        clear!()
+    end
+    see_and_give_fewer!() = begin
+        out = kept.mu
+        kept = (; mu=0.0)
+    end
     # Other fields than those of `kept`.
     fewer!() = begin
         kept = (; mu=0.0)
@@ -19673,10 +19691,11 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
     known_kept = (; hints=(; kept=(; mu=0.0, n=0.0)))
     keeps(entries; bindings=(;), kw...) = ReactiveKernelMethods.kernel_method(ReactiveKernelMethods.MethodSource(;
         inputs=(; x=1.0, out=5.0), kw...), S.keeps_moments, entries; bindings)
-    function in_turn(built, called...)
+    function in_turn(built, called...; given=(;))
         graph = first(built).graph
         kept_state = MethodState(graph, Any[nothing for _ in graph.quantities], falses(length(graph.quantities)))
         assign!(kept_state, (:x, :out), (1.0, 5.0))
+        isempty(given) || assign!(kept_state, keys(given), values(given))
         foreach(name -> run!(kept_state, built[name]), called)
         read!(kept_state, :out)
     end
@@ -19694,6 +19713,26 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         @test in_turn(built, gives, :see_and_clear!) == 2.0
         @test in_turn(built, gives, :see_and_clear!, :see_and_clear!) == 0.0
     end
+    # The caller gives `kept` its first value, and no method that is built before `see_and_clear!` has the name. That one
+    # reads the name before its line gives it a named tuple, so its next call reads what the line gave.
+    @testset "a method reads a name of the caller's before it gives it a named tuple: $entries" for entries in
+            ((:see_and_clear!,), (:see_and_clear!, :see!), (:see!, :see_and_clear!))
+        built = keeps(entries; known_kept...)
+        given = (; kept=(; mu=2.0, n=3.0))
+        @test in_turn(built, :see_and_clear!; given) == 2.0
+        @test in_turn(built, :see_and_clear!, :see_and_clear!; given) == 0.0
+        :see! in entries && @test in_turn(built, :see_and_clear!, :see!; given) == 0.0
+    end
+    # `moments_of(x)` gives twice `x` as `mu`, and `x` is 1.
+    @testset "the next call of $update reads what its line gave" for (update, first_out, next_out) in
+            ((:turn_and_see!, 3.0, 1.0), (:make_from_itself!, 6.0, 2.0), (:see_and_call!, 2.0, 0.0))
+        built = keeps((update,); known_kept...)
+        given = (; kept=(; mu=2.0, n=3.0))
+        @test in_turn(built, update; given) == first_out
+        @test in_turn(built, update, update; given) == next_out
+    end
+    @test_throws "gives a named tuple with the fields (:mu,) to `kept`, which holds a named tuple with the fields (:mu, :n)" keeps(
+        (:see_and_give_fewer!,); known_kept...)
     # A name that has a named tuple from its first line on is built as before.
     @testset "a name that only takes named tuples: $entries" for entries in
             ((:clear!, :see!), (:clear_named!, :see!), (:clear!, :clear_named!, :see!))
