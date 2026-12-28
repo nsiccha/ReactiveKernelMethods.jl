@@ -184,6 +184,15 @@ _flat_plan(@nospecialize(spec), flat::Tuple{Vector{Symbol},Vector{Symbol}}) =
 _typed_kernel(@nospecialize(spec), @nospecialize(want), @nospecialize(types::NamedTuple)) =
     PureKernel(spec; have=keys(types), want, types)
 _typed_kernel(@nospecialize(spec), @nospecialize(want); types...) = _typed_kernel(spec, want, (; types...))
+# The ports that a kernel takes, in order, as a vector. A port of a record is no `Symbol`.
+Base.@nospecializeinfer function _taken_ports(@nospecialize(k::PureKernel))
+    have = getfield(k, :have)
+    ports = Any[]
+    for i in 1:nfields(have)
+        push!(ports, getfield(have, i))
+    end
+    ports
+end
 _symbol_names(@nospecialize(names)) =
     names isa Tuple && all(n -> n isa Symbol, Any[names...]) ? _julia_names(names) : nothing
 invoke_kernel(k::PureKernel, args...) = k.prepared(args...)
@@ -255,24 +264,25 @@ end
 
 # Require the actual numerical function and the same ordered ports as the
 # whole selected cut. An unrelated call or a compound RK recipe uses RK.
-function _factor_operation(kernel, types)
+Base.@nospecializeinfer function _factor_operation(@nospecialize(kernel::PureKernel), @nospecialize(types))
     types isa Union{NamedTuple,Tuple} || return nothing
-    spec = kernel.spec
+    spec = getfield(kernel, :spec)
     # A kernel's graph is read as a field; a specification of another kind is read as before (`_const_bool_recipe`).
     recipes = (spec isa ReactiveKernels.KernelSpec ? getfield(spec, :graph) : spec.graph).recipes
     length(recipes) == 1 || return nothing
     recipe = only(recipes)
-    kernel.have == map(v -> v.name, recipe.inputs) || return nothing
-    length(recipe.outputs) == 1 && kernel.want === only(recipe.outputs).name || return nothing
+    _taken_ports(kernel) == Symbol[v.name for v in recipe.inputs] || return nothing
+    length(recipe.outputs) == 1 && getfield(kernel, :want) === only(recipe.outputs).name || return nothing
     op = _direct_operator(recipe)
-    if op === LinearAlgebra.cholesky && length(types) == 1 &&
-            only(types) <: Union{Matrix{<:Union{Float32,Float64}}, LinearAlgebra.Symmetric{<:Union{Float32,Float64},<:Matrix}}
+    n = nfields(types)
+    if op === LinearAlgebra.cholesky && n == 1 &&
+            getfield(types, 1) <: Union{Matrix{<:Union{Float32,Float64}}, LinearAlgebra.Symmetric{<:Union{Float32,Float64},<:Matrix}}
         return :factor
-    elseif op === LinearAlgebra.logdet && length(types) == 1 && only(types) <: _DenseCholesky
+    elseif op === LinearAlgebra.logdet && n == 1 && getfield(types, 1) <: _DenseCholesky
         return :logdet
-    elseif op === (\) && length(types) == 2 && first(types) <: _DenseCholesky
-        T = eltype(first(types))
-        last(types) <: Union{Vector{T},Matrix{T}} && return :solve
+    elseif op === (\) && n == 2 && getfield(types, 1) <: _DenseCholesky
+        T = eltype(getfield(types, 1))
+        getfield(types, 2) <: Union{Vector{T},Matrix{T}} && return :solve
     end
     nothing
 end

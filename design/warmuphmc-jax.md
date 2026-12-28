@@ -192,11 +192,18 @@ B. Centring with WarmupHMC's online leaf scoring (`record_nonlinear!`,
      `src/centering.jl`, formed from the frame's two kernels when the method
      is built. ReactiveKernels differentiates it
      (`ad_value_and_gradient_kernel`): natively with the backend the caller
-     names as `ad_backend`, in emitted JAX with `jax.value_and_grad`. The
-     target is evaluated once per change, for the current point. The trial
+     names as `ad_backend`, in emitted JAX with `jax.value_and_grad`. The trial
      frames of the whole-chain comparison of level walks use the same rule.
-     Through 0.1.96 the method evaluated the target at every moved row
-     instead: up to 1,000 evaluations per change with the default
+     At the current point the step between rounds calls the target to check
+     the proposed frame. With `advance!` or `advance_streaming!` the
+     interpreter's `_between!` makes one call on acceptance or rejection.
+     The compiled Julia step returning the carried values and the JAX
+     `between` emitted in both 0.1.96 and 0.1.97 make one call on rejection
+     and two on acceptance. On acceptance they evaluate the target again
+     after assigning the new control and position, to return the current
+     log density and gradient.
+     Through 0.1.96 the method also evaluated the target at every moved row.
+     This added up to 1,000 evaluations per change with the default
      `recording_target`, and up to 2,000 per group of walks in the trial
      frames, none of them counted in `evaluations`.
      The moved rows only feed the metric refit, as WarmupHMC empties the halo

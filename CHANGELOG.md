@@ -72,6 +72,23 @@ next section says how.
   times in 0.1.97. No call allocates.
 - Kernels with `ifelse.`, with undotted `+` and `-` of arrays, or over matrices
   are still copied.
+- **The first build takes longer,** because ReactiveKernels prepares such a
+  kernel a second time to give the answer. In a new session that is about 1.5 s
+  for the first kernel (0.4 to 2.6 s for the six measured), and 0.3 to 0.6 s for
+  each further one, also where the answer is no. To build the same kernel again
+  takes 1 to 2 ms longer.
+
+### The first JAX text and the first NUTS method of a session compile less
+
+- **The JAX text of a warm-up takes about 11 % less time** to generate its code:
+  151 s in place of 170 s on one CPU, where 0.1.96 took 134 s. Julia compiled
+  parts of the JAX writer again for every kernel of a method, and now compiles
+  them once: 4,134 functions in place of 5,208.
+- **The builder of a NUTS method generates about 15 % less code.** It compared
+  the states of its pieces in code that Julia compiled for the types of all
+  their fields, and now compares them one by one.
+- No emitted text changes. The first use of both still takes longer than in
+  0.1.96.
 
 ### The JAX form of `ess_rhat_method` is much faster
 
@@ -116,6 +133,11 @@ next section says how.
 
 - Its tables are aligned to the left, and its comparison window opens in the
   middle of the screen.
+- **Corrected: how often a warm-up evaluates the target when a chain changes
+  its centring.** The manual, the docstring of `warmuphmc_method` and the
+  changelog of 0.1.97 said once. A rejected change takes one evaluation. An
+  accepted one takes two in the compiled Julia step and in the emitted JAX
+  `between`, and one in the interpreter. Nothing that is computed has changed.
 
 ### Tests and benchmarks
 
@@ -1774,8 +1796,11 @@ each with what to write. No default of a keyword changes.
   `warmuphmc_method` and by `fixed_dense_method` with what was given.
 - When a chain changes its centring controls, each retained halo row's
   gradient is taken into the new frame through the derivative of the frame's
-  two maps, as WarmupHMC does, and the target is evaluated once, for the
-  chain's current point. Before, the target was evaluated at every moved row
+  two maps, as WarmupHMC does, and no longer by an evaluation of the target.
+  At the chain's current point the target is evaluated once for a rejected
+  change. For an accepted one it is evaluated twice in the compiled Julia step
+  and in the emitted JAX `between`, and once in the interpreter (corrected in
+  0.1.98). Before, the target was evaluated at every moved row
   as well: up to 1,000 times per change with the default `recording_target`,
   and up to 2,000 times per group of walks in the whole-chain comparisons of
   level walks. Those evaluations were not counted in `evaluations`. The moved

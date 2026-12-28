@@ -214,6 +214,8 @@ const RK_FIELD_READS = Dict(
     "src/kernel_transition.jl" => [:graph => 4, :have_names => 5, :port_order => 4, :ports => 5, :want_names => 1],
     # `_is_dead_literal_compute`, which asks whether a kernel is one literal.
     "src/resolve_liveness.jl" => [:graph => 1],
+    # `_jax_same_static_kernel` and `_jax_static_kernel`, which ask for the values behind a kernel's ports.
+    "src/resolved_jax.jl" => [:ports => 3],
     # `_literal_bool` and `_const_bool_recipe`: `spec.graph` would call
     # ReactiveKernels' own `getproperty`, which Julia compiles once for each
     # kernel's specification.
