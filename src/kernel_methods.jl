@@ -1756,17 +1756,20 @@ Base.@nospecializeinfer function _kernel_expanded(s, @nospecialize(f::_KernelRou
         # name stands for it and needs no copy.
         haskey(formals, name) && formals[name] isa NamedTuple && continue
         slot = scope.arguments[name] = Symbol(prefix, name)
-        s.source.build.said[slot] = _said_local(f.name, f.made, name)
+        said = s.source.build.said[slot] = _said_local(f.name, f.made, name)
+        # An explicit local takes a hint under its written name. A field it hides supplies no example,
+        # even as a spare. A dropped result or another temporary keeps the name the lowering gave it.
+        hint = said isa Symbol && said !== :_ ? said : name
         # An example that the caller gave under the name is the example of the routine's name too (`hints`),
         # unless the state has a value of that name. The two have nothing to do with each other then: the
         # routine's name is one that the lowering gave, as `result` or `value`, or the author's for a value of
         # the routine alone. The example is kept as a spare one, for a value that no equation gives a layout.
         # A name that a method of a state without `!` assigns does not take that of an input (`_kr_owns`).
         layouts = s.source.layouts
-        if !isnothing(layouts) && haskey(layouts.values, name)
-            if !(name in s.source.entries || name in s.source.build.assigned || _declared(s.source, name))
-                _hand_example!(s.source,slot,x -> _given_example(x,name))
-            elseif name ∉ something(f.own, ()) || name ∉ s.source.entries
+        if !isnothing(layouts) && haskey(layouts.values, hint)
+            if !(hint in s.source.entries || hint in s.source.build.assigned || _declared(s.source, hint))
+                _hand_example!(s.source,slot,x -> _given_example(x,hint))
+            elseif hint === name && (name ∉ something(f.own, ()) || name ∉ s.source.entries)
                 # As it was given, so with Julia's own row. The equations may give the input's name another one later.
                 layouts.spares[slot] = name => _given_example(layouts, name)
             end
