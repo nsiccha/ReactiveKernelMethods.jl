@@ -130,13 +130,13 @@ const _ADVANCE_OUTPUTS = (:position, :logdensity, :gradient, :depth, :diverged, 
 # The outputs that a method with a stream has behind the fields of its tree.
 _advance_counted(stream::Bool) = stream ? (:transition,) : ()
 
-function _advance_result(call, slots, stream::Bool)
+function _advance_result(call, slots, stream::Bool, updated::Symbol=:updated)
     counted = _advance_counted(stream)
     fields = (_ADVANCE_OUTPUTS..., slots..., counted...)
-    read(n) = :(updated[$(findfirst(==(n), fields))])
+    read(n) = :($updated[$(findfirst(==(n), fields))])
     tree = Expr(:tuple, (Expr(:(=), n, read(n)) for n in slots)...)
     quote
-        updated = $call
+        $updated = $call
         (tree=$tree, position=$(read(:position)), logdensity=$(read(:logdensity)),
          gradient=$(read(:gradient)), done=!$(read(:in_transition)), n_states=$(read(:n_states)),
          depth=$(read(:depth)), diverged=$(read(:diverged)), acceptance_rate=$(read(:acceptance_rate)),
@@ -408,6 +408,7 @@ function nuts_advance_kernel(method::MethodSpec; bindings::NamedTuple=(;), varia
             throw(DimensionMismatch("tree must match max_depth and position"))
         end
     end)
+    updated = _entry_own(:updated, added)
     _portable_kernel(_portable_entry(:nuts_advance, advance, (entry..., added...), (; tree, prototypes...),
-        defaults, names, checks; wrap=call -> _advance_result(call, slots, stream)))
+        defaults, names, checks; wrap=call -> _advance_result(call, slots, stream, updated)))
 end
