@@ -9498,6 +9498,12 @@ end
     end
 end
 @traceable low_high_of(x) = (; low=x, high=2 * x)
+@kernel named_equation_by_place(x, out) = begin
+    left, right = low_high_of(x)
+    take!() = begin
+        out = right - left
+    end
+end
 @kernel holds_seeds(sum_a, sum_b, x, n, out) = begin
     a = seeds(sum_a)
     b = seeds(sum_b)
@@ -20137,6 +20143,28 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
     @test_throws "the state was given no update `measure!` here, so the call returns no value; give it one where the " *
         "state is held" owned(S.gives_no_update, :run!, measured, (:y,))
     expanded(text) = macroexpand(S, Meta.parse(text))
+    # In a state's equations a call under one name makes a phase point or a held state.
+    # A name may stand for the input by position or after a keyword.
+    @testset "an input to a phase point or a held state needs a name" begin
+        equation(line) = expanded("@kernel unnamed(x) = begin\n $line\n run!() = begin\n x += 1\n end\nend")
+        @test_throws "`point = measured_point(; measure = cos, q = 0.25)` makes a phase point. Give `0.25` a name " *
+            "first and pass that name as the input" equation("point = measured_point(; measure=cos, q=0.25)")
+        @test_throws "`point = measured_point(cos, x + 1)` makes a phase point. Give `x + 1` a name first and pass " *
+            "that name as the input" equation("point = measured_point(cos, x + 1)")
+        @test_throws "`path = walk(x, 2; step = x)` makes a held state. Give `2` a name first and pass that name as " *
+            "the input" equation("path = walk(x, 2; step=x)")
+        @test equation("point = measured_point(; measure=cos, q=x)") isa Expr
+    end
+    @testset "an indexed assignment that cannot be made together" begin
+        indexed_targets(line) = macroexpand(S.BoundPlaces, Meta.parse(
+            "@kernel targets(x, i, a, b) = begin\n run!() = begin\n $line\n end\nend"))
+        @test_throws "`(x[pick(2) + 1], x[1]) = (1.0, 2.0)`. Write each entry on its own line" indexed_targets(
+            "x[pick(2) + 1], x[1] = 1.0, 2.0")
+        @test_throws "Write each entry on its own line" indexed_targets("x[i], x[1] = a, b")
+        @test indexed_targets("x[pick(2) + 1] = 1.0\n x[1] = 2.0") isa Expr
+        # A swap between fixed entries already works (case `swap_entries`).
+        @test indexed_targets("x[1], x[2] = x[2], x[1]") isa Expr
+    end
     @test_throws "the input `observe!` is an update, which can only default to `nothing`" expanded(
         "@kernel defaulted(x; observe! = see!) = begin\n go!() = begin\n observe!(x)\n end\nend")
     @test_throws "`observe!` is an input of `named_twice` and one of its updates" expanded(
@@ -23315,6 +23343,9 @@ end
 end
 
 @testset "a named tuple written in the argument of a call" begin
+    @test_throws "`left, right = low_high_of(x)` takes the results by position, but the function returns them under " *
+        "the names low, high. Have the function return a plain tuple in that order" compile_state_transition(
+            UpdateSyntax.named_equation_by_place, :take!, (; x=2.0, out=0.0); outputs=(:out,))
     build(name, outputs; kw...) = compile_state_transition(UpdateSyntax.record_calls, name, (; low=1.0, high=3.5, scale=2.0); outputs, kw...)
     bindings = (; given=UpdateSyntax.gap_of)
     asked_again = Dict{Symbol,Int}()

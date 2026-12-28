@@ -166,6 +166,18 @@ end
     rules, slot, result = s.layouts.rules, name, 1
     at = findfirst(rule -> rule.infer === _layout_tuple && rule.outputs == (name,), rules)
     parts = isnothing(at) ? () : rules[at].inputs
+    # In a state's equation `a, b = f(x)`, the build gives the results together a temporary name.
+    # A Julia function can give that name a named tuple while the two projections give it a plain tuple.
+    if !isempty(parts) && ((held isa NamedTuple && value isa Tuple) || (value isa NamedTuple && held isa Tuple))
+        called = findfirst(rule -> rule.outputs == (name,) && rule.infer isa _MathLayout, rules)
+        if !isnothing(called)
+            rule = rules[called]
+            text = _equation_text(rule.infer, rule.inputs, map(n -> _text_name(s, n), parts))
+            names = fieldnames(typeof(held isa NamedTuple ? held : value))
+            isnothing(text) || return "`$text` takes the results by position, but the function returns them under the " *
+                "names $(join(names, ", ")). Have the function return a plain tuple in that order"
+        end
+    end
     if held isa Tuple && value isa Tuple && length(parts) == nfields(held) == nfields(value)
         i = findfirst(i -> !_same_layout(getfield(held,i), getfield(value,i)), 1:length(parts))
         isnothing(i) || ((held, value, slot, result) = (getfield(held,i), getfield(value,i), parts[i], i))
