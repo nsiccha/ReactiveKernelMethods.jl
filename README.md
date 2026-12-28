@@ -1367,16 +1367,21 @@ mean and contrasts. The population coefficient absorbs the weighted mean effect
 of each matching grouping. Even at control zero, convert a model point with
 `invoke_kernel(k.from_model, start, control)` before using it in the sampler.
 Pass `block_means=false` to both functions for the previous per-level coordinates.
-`export_brm_method` uses the same default, `block_means=true`, for new exports.
+
+`export_brm_method` chooses `block_means=true` by default for new exports.
 It records the choice in `centering_options` and applies it to the native
-checkpoint, kernels and exported inventory together. A saved sampler position
-depends on this choice. Supply `start` in model coordinates in either case.
-For `kind=:fixed_dense` only the checkpoint uses the centring map.
+checkpoint, kernels and exported inventory together. Existing exports keep
+their own maps. For `kind=:fixed_dense` only the checkpoint uses the centring map.
+
+Supply `start` in model coordinates. A Python `FitJob.initial["position"]`
+is already in sampler coordinates. To reuse an old sampler position, keep
+the same controls and coordinate choice, including `block_means=false` for
+the per-level frame. Keep the original bundle for an exact resume.
 
 ### Stationary walks in level coordinates
 
 ```julia
-k = brm_centering_kernels(rk; fields=true, block_means=false)
+k = brm_centering_kernels(rk; fields=true, block_means=true)
 point = invoke_kernel(k.from_model, start, k.initial_control)
 model_point, logjac = invoke_kernel(k.map, point, k.initial_control)
 export_brm_method(dir, rk; kind=:warmuphmc, fields=true,
