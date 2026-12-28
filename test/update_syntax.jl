@@ -9504,6 +9504,18 @@ end
         out = right - left
     end
 end
+@kernel named_equation_whole(x, out) = begin
+    r = low_high_of(x)
+    take!() = begin
+        out = r.high - r.low
+    end
+end
+@kernel named_equation_by_field(x, out) = begin
+    (; low, high) = low_high_of(x)
+    take!() = begin
+        out = high - low
+    end
+end
 @kernel holds_seeds(sum_a, sum_b, x, n, out) = begin
     a = seeds(sum_a)
     b = seeds(sum_b)
@@ -23147,6 +23159,8 @@ end
     # The names of a called update are its own, and `(; low, high) = f(x)` writes no field of the state there. Where
     # a name on the left is the state's, the words say that it does, as before.
     @test endswith(by_place, "as in `r = f(x)` and `r.low`. `(; low, high) = f(x)` takes them by name too")
+    @test endswith(words(() -> R._refuse_by_place(ctx, rule(slot(:kept), slot(:dropped)), (), [slot(:kept)])),
+        "gives an empty named tuple with no values to take")
     # Where a state of the build has one of these names, a method without `!` that assigns it is refused where the
     # state is defined. The words then name the one form that is built there.
     carries(inputs, fields) = R._KernelState(inputs, nothing, (;), (;), (), fields, :carries, (), ())
@@ -23343,9 +23357,16 @@ end
 end
 
 @testset "a named tuple written in the argument of a call" begin
-    @test_throws "`left, right = low_high_of(x)` takes the results by position, but the function returns them under " *
-        "the names low, high. Have the function return a plain tuple in that order" compile_state_transition(
-            UpdateSyntax.named_equation_by_place, :take!, (; x=2.0, out=0.0); outputs=(:out,))
+    equation(state) = compile_state_transition(state, :take!, (; x=2.0, out=0.0); outputs=(:out,))
+    @test_throws "the right side of `left, right = low_high_of(x)` has its values under the names low, high, and " *
+        "names on the left with a comma between them take values by their place. Keep the values under one name and " *
+        "read each by its name, as in `r = f(x)` and `r.low`. `(; low, high) = f(x)` takes them by name too" equation(
+            UpdateSyntax.named_equation_by_place)
+    for state in (UpdateSyntax.named_equation_whole, UpdateSyntax.named_equation_by_field)
+        s = equation(state)
+        @test values(run!(s)) == (2.0,)
+        @test values(transition!(prepare_julia(s))) == (2.0,)
+    end
     build(name, outputs; kw...) = compile_state_transition(UpdateSyntax.record_calls, name, (; low=1.0, high=3.5, scale=2.0); outputs, kw...)
     bindings = (; given=UpdateSyntax.gap_of)
     asked_again = Dict{Symbol,Int}()

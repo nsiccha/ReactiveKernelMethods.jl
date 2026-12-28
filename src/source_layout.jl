@@ -174,8 +174,7 @@ end
             rule = rules[called]
             text = _equation_text(rule.infer, rule.inputs, map(n -> _text_name(s, n), parts))
             names = fieldnames(typeof(held isa NamedTuple ? held : value))
-            isnothing(text) || return "`$text` takes the results by position, but the function returns them under the " *
-                "names $(join(names, ", ")). Have the function return a plain tuple in that order"
+            isnothing(text) || return _by_place_said(text, names)
         end
     end
     if held isa Tuple && value isa Tuple && length(parts) == nfields(held) == nfields(value)
@@ -615,6 +614,17 @@ function _more_layouts!(s, waiting, missing, ready)
     end
 end
 
+# In a state's equations and in an update the same two forms read a function's result without changing the function.
+function _by_place_said(text, names; take_fields=true, writes_state=false)
+    isempty(names) && return "the right side of `$text` gives an empty named tuple with no values to take"
+    listed = join(names, ", ")
+    more = take_fields ? ". `(; $listed) = f(x)` takes them by name too" : ""
+    writes_state && (more *= ", and where the state has a field of one of these names, it writes that field")
+    "the right side of `$text` has its values under the names $listed, and names on the left with a comma between them " *
+        "take values by their place. Keep the values under one name and read each by its name, as in `r = f(x)` and " *
+        "`r.$(first(names))`$more"
+end
+
 # `lacking` are the names on the left that have no shape, shown as the text has them (`_text_name`): a name of an
 # update has a name of the build's, with a `!` in the update's name and without one, and a `_` on the left has the
 # name `dropped` from the lowering, with a number where the update has several (`_lower_assignment!`). A name
@@ -631,15 +641,9 @@ end
 #   (`_states_have`).
 function _refuse_by_place(s, rule::_LayoutRule, names, lacking::Vector{Symbol})
     text = something(_equation_text(rule.infer, rule.inputs, map(n -> _text_name(s, n), rule.outputs)), "a, b = ...")
-    listed = join(names, ", ")
-    by_name = ". `(; $listed) = f(x)` takes them by name too"
-    more = any(n -> isnothing(_said_update(s, n)), rule.outputs) ?
-        by_name * ", and where the state has a field of one of these names, it writes that field" :
-        _states_have(s, names) ? "" : by_name
-    throw(ArgumentError("cannot infer sampler layout for $(join(map(n -> _said_bare(s, n), lacking), ", ")): the right side of " *
-        "`$text` has its values under the names $listed, and names on the left with a comma between them take values " *
-        "by their place. Keep the values under one name and read each by its name, as in `r = f(x)` and " *
-        "`r.$(first(names))`$more"))
+    writes_state = any(n -> isnothing(_said_update(s, n)), rule.outputs)
+    said = _by_place_said(text, names; take_fields=writes_state || !_states_have(s, names), writes_state)
+    throw(ArgumentError("cannot infer sampler layout for $(join(map(n -> _said_bare(s, n), lacking), ", ")): $said"))
 end
 # Whether a state of the build has one of `names`, as an input or as a name that its texts assign: a state that
 # the method is built from, or one that such a state holds, whose methods are built with it. That is every name
