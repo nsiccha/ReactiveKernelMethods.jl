@@ -4593,6 +4593,10 @@ function _kr_beside(step, asked, said, made, env, caller)
     is_late(a) = a.held in (:late,:moved)
     call = Meta.isexpr(step,:kr_call) ? last(step.args) : step
     apart = any(is_late,asked) ? :($called = $(_kr_call(:_no_writes)); $(_kr_effects(call,env,called,caller))) : nothing
+    # The layers that the call reaches, for the questions on a name that the step gives another value (`_kernel_left_out`).
+    is_anew(a) = a.held in (:anew,:onto_anew)
+    under = gensym(:under)
+    layers = any(is_anew,asked) ? :($under = $(_kr_call(:_UnderLayers)); $(_kr_effects(call,env,under,caller))) : nothing
     before, questions = Any[], Any[]
     named(x) = _kr_call(:_kernel_other,env,QuoteNode.(_name_parts(x))...)
     for a in asked
@@ -4627,11 +4631,16 @@ function _kr_beside(step, asked, said, made, env, caller)
         given = gensym(:given)
         push!(before,Expr(:(=),given,standing))
         part(i) = :(getfield($given,$i))
+        if is_anew(a)
+            push!(questions,:(isnothing($given) || $(_kr_call(:_kernel_left_out,env,under,QuoteNode(a.name),part(1),
+                QuoteNode(a.held),said))))
+            continue
+        end
         changed = is_late(a) ? :(getfield($called,:slots)) : writes
         push!(questions,:(isnothing($given) || $(_kr_call(:_kernel_beside,env,changed,QuoteNode(a.name),part(1),QuoteNode(a.held),
             a.unread,a.as_own,a.through,a.assigned,part(2),said,part(3),a.call))))
     end
-    Expr(:let,Expr(:block,before...),Expr(:block,_kr_call(:_asked_twice,Expr(:->,writes,Expr(:block,apart,questions...)),
+    Expr(:let,Expr(:block,before...),Expr(:block,_kr_call(:_asked_twice,Expr(:->,writes,Expr(:block,apart,layers,questions...)),
         Expr(:->,Expr(:tuple),made),Expr(:->,collected,_kr_effects(step,env,collected,caller)))))
 end
 

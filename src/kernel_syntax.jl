@@ -2574,8 +2574,14 @@ function _copy_beside!(s, n, v, later, x, instead::String)
     found.plain === :itself && _refuse("`$(_text_said(_as_written(s, v)))` before a later step of `$(_text_said(x))` that writes into `$n`", instead)
     _note_beside!(s, n, found, :copy, found.given || found.what === :itself)
 end
-_note_beside!(s, a, found, held::Symbol, assigned::Bool) = (found.asks || assigned) &&
-    push!(s.beside, (; name=a, held, assigned, result=nothing, call="", calls=Any[], within=copy(s.within)))
+# A name is held as the value from before where a step gives it another one. A layer in the place of that step can leave
+# this out, so the build is asked whether one stands there (`_kernel_left_out`).
+function _note_beside!(s, a, found, held::Symbol, assigned::Bool)
+    note!(held, assigned) = push!(s.beside, (; name=a, held, assigned, result=nothing, call="", calls=Any[], within=copy(s.within)))
+    (found.asks || assigned) && note!(held, assigned)
+    held in (:copy, :name, :onto_copy) && found.what in (:before, :maybe) && note!(held === :onto_copy ? :onto_anew : :anew, false)
+    nothing
+end
 # The build is asked what `result` holds, the value of `call`: a number is a value of its own, and anything else can be
 # what the name of the way stands for (`_kernel_beside`).
 _note_lent!(s, w::_Way, result::Symbol, call) = push!(s.beside, (; w.name, held=:result, assigned=false, result,
@@ -2710,7 +2716,8 @@ end
 # What the build is asked of the names that stand before the step `x` in a larger expression, for `_kernel_beside`:
 # - `held`: how the pass holds the name, `:no`, `:copy` or `:name` (`_hold_name!`), or `:result` where `result` holds what
 #   `call` makes of it (`_hold_lent!`). `:late` and `:moved` are asked at a call that can run the method of a held state
-#   and is taken for one that changes nothing (`_note_late!`, `_note_moved!`);
+#   and is taken for one that changes nothing (`_note_late!`, `_note_moved!`). `:anew`, and `:onto_anew` for the target of
+#   a copy, are asked at a step that gives the name another value, for a layer that leaves this out (`_note_beside!`);
 # - `unread`: the pass cannot say what the step does to the name's value;
 # - `as_own`: it can, if the name is no state that this one holds;
 # - `through`: an equation of the state can give the name the value of another one, and which one is not known here;
@@ -2738,6 +2745,13 @@ function _asked_beside(s, x)
             _is_assigning(x) ? _assigns(s, q, x, r) : _called(s, q, x, r, true)
         end
         unread, as_own = any(d -> d.unread, done), any(d -> d.as_own, done)
+        if e.held in (:anew, :onto_anew)
+            any(d -> (d.falls | d.leaves) & (_ANEW | _WRITTEN_THEN_ANEW) != 0x00, done) || continue
+            question = (; e.name, e.held, unread=false, as_own=false, through=false, assigned=true, others=(), e.result, e.call,
+                e.within)
+            all(o -> first(o) != question, found) && push!(found, question => Any[])
+            continue
+        end
         # Whether a result is the name's value itself, the pass does not know, so what the step does goes to the build.
         e.held === :result && (unread |= any(_writes_into, done))
         assigned = e.assigned && any(d -> (d.falls | d.leaves) != _UNTOUCHED, done)
