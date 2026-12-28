@@ -2000,6 +2000,38 @@ end
     end
 end
 
+# The names of a free update are local to each call. The literals have no names in the text.
+@kernel write_local_weight!(s) = begin
+    amount = s.μ
+    at = s._w
+    s.weights[at] = amount
+end
+@kernel write_literal_weight!(s) = begin
+    s.weights[2] = 1
+end
+@kernel weight_names(weights, μ, _w, picked) = begin
+    by_name!() = begin
+        if picked
+            weights[_w] = μ
+        end
+    end
+    reversed!() = begin
+        if picked
+            weights[μ] = _w
+        end
+    end
+    by_local!() = begin
+        if picked
+            write_local_weight!(__self__)
+        end
+    end
+    by_literal!() = begin
+        if picked
+            write_literal_weight!(__self__)
+        end
+    end
+end
+
 # ---- arrays stored outside their branches --------------------------------
 # A ring of rows and a matrix of columns, each written where the rule says so.
 @kernel stored(rows, draws, slot, x, picked, n, count) = begin
@@ -5854,6 +5886,15 @@ end
     lose!(x) = begin
         x = x + 1
     end
+    # Neither second assignment makes use of the first outside the lost result.
+    negate!(flag) = begin
+        flag = false
+        flag = !flag
+    end
+    increment!(flag) = begin
+        flag = false
+        flag = flag + 1
+    end
     # The next round reads `total` for its own next value alone, and the sum is lost.
     total!(total, terms) = begin
         for i in eachindex(terms)
@@ -5898,6 +5939,12 @@ end
     end
     loses!() = begin
         lose!(a)
+    end
+    negates!() = begin
+        negate!(a > 0)
+    end
+    increments!() = begin
+        increment!(a > 0)
     end
     totals!() = begin
         total!(a, xs)
@@ -5951,6 +5998,11 @@ end
     onto!(to, from) = begin
         copy!(to, from)
     end
+    # A negation nested in the source of a copy cannot keep the first write either.
+    overwrite!(v) = begin
+        v[1] = a
+        copy!(v, ifelse(!iszero(a), v, ys))
+    end
     # What the first statement gives the name is lost with the entry.
     start_anew!(v) = begin
         v = zero(v)
@@ -5976,6 +6028,9 @@ end
     end
     copies!() = begin
         onto!(xs, ys)
+    end
+    overwrites!() = begin
+        overwrite!(xs)
     end
     starts_anew!() = begin
         start_anew!(xs)
@@ -21692,6 +21747,16 @@ end
         @test_throws said("$write to `weights` at index `slot`", "gives a value of type `$Int`, and what it replaces " *
             "in `weights` is a value of type `Float64`") weighted(update; stored_outside=(:weights,))
     end
+    @testset "the names in the write: $update" for (update, write) in (
+            (:by_name!, "`μ` to `weights` at index `_w`"),
+            (:reversed!, "`_w` to `weights` at index `μ`"),
+            (:by_local!, "`amount` to `weights` at index `at`"),
+            (:by_literal!, "a computed value to `weights` at a computed index"))
+        with_names(; kw...) = compile_state_transition(S.weight_names, update,
+            (; weights=[0.5, 0.25, 0.25], μ=1, _w=2, picked=true); outputs=(:weights,), kw...)
+        @test with_names() isa SamplerTransition
+        @test_throws said(write, "gives a value of type `$Int`") with_names(; stored_outside=(:weights,))
+    end
     # A name that no branch writes by index is taken without a word: there is nothing to move.
     @test only(values(run!(build(:keep!, :rows; stored_outside=(:x,))))) == only(values(run!(build(:keep!, :rows))))
     @test_throws "`stored_outside` names `absent`, which is no quantity of this method" build(:keep!, :rows;
@@ -23616,6 +23681,7 @@ end
     # An assignment to the name of an argument changes the update's copy of what it was told. The first line
     # says the update, the name and the statement, and the place stands below it.
     @testset "$name" for (name, update, argument, statement) in ((:loses!, "lose!", "x", "x = x + 1"),
+            (:negates!, "negate!", "flag", "flag = false"), (:increments!, "increment!", "flag", "flag = false"),
             (:totals!, "total!", "total", "total += terms[i]"), (:in_other_arm!, "other_arm!", "x", "x = 2x"),
             (:in_nested!, "nested!", "x", "(one, (x, two)) = (a, (xs, a))"),
             (:frees!, "lose_free!", "x", "x = x + state.a"))
@@ -24335,6 +24401,7 @@ end
             (:marks!, "mark!", "v", "v[1] = 10a", "s.v[...] = ..."),
             (:sums_up!, "sum_up!", "v", "v[i] += v[i - 1]", "s.v[...] = ..."),
             (:copies!, "onto!", "to", "copy!(to, from)", "copy!(s.to, ...)"),
+            (:overwrites!, "overwrite!", "v", "v[1] = a", "s.v[...] = ..."),
             (:marks_free!, "mark_free!", "v", "v[1] = 10by", "s.v[...] = ..."),
             (:marks_either!, "mark!", "v", "v[1] = 10a", "s.v[...] = ..."))
         text = words(name)
