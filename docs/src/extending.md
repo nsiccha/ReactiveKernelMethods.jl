@@ -46,7 +46,7 @@ Observers run in the order given, which the test reads off the method's text. A 
 
 ## What an observer reads and writes
 
-An observer **reads** the values that a point passes, its own fields, and the names in its header. It **writes** its own fields, which are the names that its text assigns. It writes nothing else: no quantity of the method, no field of another observer, no name of its header, and nothing through a value that a point passes. The method therefore computes with an observer what it computes without one, and the draws are the same.
+An observer **reads** the values that a point passes, its own fields, and the names in its header. It **writes** its own fields. An assignment to a name declared with `local` stays inside the call. For instance, `local count = 0` in one method gives it a private counter. Another method and an output named `count` still see the observer's field. It writes nothing else: no quantity of the method, no field of another observer, no name of its header, and nothing through a value that a point passes. The method therefore computes with an observer what it computes without one, and the draws are the same.
 
 A header names what the observer depends on besides the points:
 

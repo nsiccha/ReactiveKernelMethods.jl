@@ -11,6 +11,18 @@ this file. An entry that breaks something a dependant relies on says
 
 ## After 0.1.98
 
+### Explicit locals in a state method
+
+- **Breaking:** In a method with `!`, `local a = v` used to set the state's
+  `a`, even inside a loop. To keep setting the field, remove `local` and
+  write `a = v`. A method without `!` now accepts an explicit local with
+  the name of an input or equation of the state.
+- The declaration covers its whole scope, including the lines above it.
+  An `if` shares that scope. A loop body has its own. Each path must give
+  the local a value before reading it. The local may have a different shape
+  from the field. Declare and assign each name separately. Typed declarations
+  and a tuple after `local` are refused.
+
 ### A `let` whose names a method reads, and the shape of a choice
 
 - **Built now, where 0.1.97 refused it:** in an update, a method of the state or

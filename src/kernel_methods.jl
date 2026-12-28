@@ -5649,13 +5649,17 @@ Capture a state and its methods, a free update, or a kernel of ReactiveKernels.
   its methods changes it. `compile_state_transition(name, :method, inputs)`
   builds one of its methods. A method is written `method(args) = ...` or
   `function method(args) ... end`, without a return type and without `where`.
-  - A method named with a final `!` changes the state: a name that it assigns
-    and that is none of its arguments is a field of the state.
+  - A method named with a final `!` changes the state. A name it assigns
+    is a field of the state unless it is an argument or a declared local.
+  - In either kind of method, `local a = v` or `local a` gives each call a
+    private `a` throughout the enclosing scope, even above the declaration.
+    A loop body has its own scope. An `if` or a `begin` shares the surrounding
+    scope. Every path to a read must assign `a` first. Other methods and an
+    output named `a` still see the state's value.
   - A method without `!` returns its value and changes nothing but a stream
     that it draws from, as `rand(rng)` does. The names it assigns are its own
-    for the whole body, one set for each call. One that assigns an input of
-    the state, or a name that an equation of the state gives, is refused where
-    it is defined: the state's value would stay as it is. A name that only
+    for the whole body, one set for each call. Assigning the name of an input
+    or equation of the state requires an explicit `local` declaration. A name that only
     methods with `!` give may be the method's own too. It cannot read one of
     its names before it assigns it. One that writes a field of the state, an
     entry of an argument or a field of a stream is refused, also where a
