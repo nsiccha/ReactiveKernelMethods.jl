@@ -869,6 +869,37 @@ rounding_equal(got::NamedTuple, want::NamedTuple) =
     keys(got) == keys(want) && all(k -> rounding_equal(got[k], want[k]), keys(want))
 rounding_equal(got, want) = isequal(got, want)
 
+@testset "turns pair both endpoints with sums in standard coordinates" begin
+    # The first kick, drift and kick take w₂ from 1 to -5/8. Reversing
+    # the second coordinate's trajectory takes it from 5/8 to -1. In one
+    # case Cw at the new end would turn immediately, in the other Cw at
+    # the initial end would. With w at both ends every pair of momenta
+    # has positive dot product through 15 leaves (w₁ > 1.97, |w₂| ≤ 1.625).
+    kept = nuts_segment_method(; value_and_gradient=TARGET, rule=:dynamichmc, metric=:lowrank, keep_velocities=true)
+    for (q₂, w₂) in ((1.5, 1.0), (1.75, 0.625))
+        position, control = [0.0, q₂], ones(2)
+        logdensity, gradient = gaussian(position, control)
+        variates = (reshape([2.0, w₂], 2, 1), fill(true, 4, 1), fill(0.5, 15, 1), fill(0.5, 4, 1))
+        a = (; position, control, logdensity, gradient, variates, step_size=0.1, inverse_mass=ones(2),
+            metric_directions=Matrix(1.0I, 2, 2), metric_variances=[1e-2, 1e2],
+            n_transitions=1, max_depth=4, divergence_threshold=1000.0,
+            adaptation=merge(dual_averaging_state(0.1), (; adapting=false)))
+        for rule in (:blackjax, :dynamichmc)
+            dense = dense_reference(rule, a)
+            got = native(lowrank_segment(rule), a)
+            @test got.gradient_counts == dense.gradient_counts == [15]
+            @test got.depths == dense.depths == [4]
+            @test rounding_equal(got, dense)
+            if rule === :dynamichmc
+                saved = native(kept, a)
+                @test saved.gradient_counts == got.gradient_counts
+                @test saved.depths == got.depths
+                @test rounding_equal(saved, got)
+            end
+        end
+    end
+end
+
 @testset "NUTS segment, low-rank metric, native: $rule" for rule in (:dynamichmc, :blackjax)
     m, diagonal = lowrank_segment(rule), segment(rule)
     # The low-rank method takes two more inputs, after the diagonal part, and
