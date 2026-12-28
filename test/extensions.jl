@@ -1229,6 +1229,22 @@ end
         at = k + 1
     end
 end
+# The same without that `return`, and a line that takes the value by name.
+@kernel tells_at_last(k) = begin
+    told(n) = begin
+        after_pace!(; at=n)
+    end
+    pace!() = begin
+        told(k)
+        at = k + 1
+    end
+end
+@kernel takes_from_point(k) = begin
+    pace!() = begin
+        at = k + 1
+        heeded = after_pace!(; at)
+    end
+end
 @kernel hears() = begin
     after_pace!(; at) = begin
         heard = at
@@ -1428,6 +1444,13 @@ end
     out = built(merge(pieces, hears), (:at, :heard))
     @test out.at == 3
     @test out.heard == 2
+    # A point has no value. The text that takes one is refused in words, whether anything listens there or not.
+    for (text, outputs) in ((tells_at_last, (:at,)), (takes_from_point, (:at, :heeded))), listener in ((), (hears,))
+        @test_throws "`after_pace!` is a point, where the method's text only tells what listens there, and a call of it has no " *
+            "value. This text takes one from it. A method without `!` returns the value of its last line: where the call of " *
+            "`after_pace!` is that line, write `return` on a line after it" built(
+                foldl(merge, listener; init=R._KernelPieces((text,); points=(:after_pace!,))), outputs)
+    end
 end
 
 # ---- What an extension may write, where the build finds the fields late ----
@@ -4703,12 +4726,13 @@ plain_step(z; step_size, max_iterations, tolerance) = true
         "which is not its own and which the routine it replaces does not write",
         refusal(bindings=(; generalized_leapfrog! = loud_step!)))
     # An argument that it assigns and loses is refused, with the line that loses it and what such a routine can do.
-    # The words say to leave the assignment out where that loses nothing else, and to keep a call of `next`.
+    # The words say to leave the assignment out where that loses nothing else. A call of `next` stays, and what it gives is
+    # returned: `kept_step!` is that text, and `unheeded_step!` is the one that keeps the call alone.
     called = "next(z; step_size, max_iterations, tolerance)"
     for (step, name, argument, line, out) in (
             (forgetful_step!, "forgetful_step!", "step_size", "step_size = step_size / 2", ", or leave the assignment out."),
             (mistaken_step!, "mistaken_step!", "step_size", "step_size = $called",
-                ", or leave the assignment out and keep the call `$called`."),
+                ", or leave the assignment out and return what the call gives, as in `return $called`."),
             (paired_step!, "paired_step!", "step_size", "(shorter, step_size) = (step_size / 2, 0.0)", "."),
             (counted_step!, "counted_step!", "max_iterations", "max_iterations = 2 * $called", "."))
         text = refusal(bindings=(; generalized_leapfrog! = step))

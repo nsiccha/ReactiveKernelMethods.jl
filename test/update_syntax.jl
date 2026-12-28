@@ -955,6 +955,47 @@ nearest_whole(x) = round(Int, x)
         total = sum(curve(v[k]) for k in eachindex(v); init=0.0)
     end
 end
+# A reduction by a function with a start. Julia's parser puts a keyword after a `;` before the function, and one after a
+# comma behind the array.
+@kernel reduced(total, v, start) = begin
+    squares = sum(abs2, v; init=start)
+    after_semicolon!() = begin
+        total = sum(abs2, v; init=0.5)
+    end
+    after_comma!() = begin
+        total = sum(abs2, v, init=0.5)
+    end
+    largest!() = begin
+        total = maximum(abs, v; init=start)
+    end
+    inside!() = begin
+        total = 1 + sum(abs2, v; init=0.5) / 2
+    end
+    of_equation!() = begin
+        total = squares
+    end
+    # Beside the call of an update, and as the default of an argument.
+    bump!() = begin
+        start = start + 1
+        return 1.0
+    end
+    beside_update!() = begin
+        total = sum(abs2, v; init=0.5) + bump!()
+    end
+    add!(x=sum(abs2, v; init=0.5)) = begin
+        total = total + x
+    end
+    by_default!() = begin
+        add!()
+    end
+    # No function stands here: the only argument by position is the array.
+    values_after_semicolon!() = begin
+        total = sum(v; init=0.5)
+    end
+    values_after_comma!() = begin
+        total = sum(v, init=0.5)
+    end
+end
 # A comprehension over the values of an array is no kernel at every slice of
 # an axis. It is one equation, which Julia owns as it owns a generator under
 # `sum`, and its variable is its own.
@@ -16550,6 +16591,11 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         "sum_makes_value" => (owned(S.summed, :halved!, (; total=0.0, A=X, v=[1.0, 2.0]), (:total,)), (2.5,), 0),
         # the mean is 1.5, and both entries are 0.5 away from it
         "sum_from_zero_of_terms" => (owned(S.summed, :centred!, (; total=0.0, A=X, v=[1.0, 2.0]), (:total,)), (1.0,), 0),
+        # A start of 0.5 and the squares 1 and 4; the larger of 1 and 2; 1 + 5.5 / 2; 5.5 + 1; 1 + 5.5; 0.5 + 1 - 2
+        ("reduced_$name" => (owned(S.reduced, Symbol(name, "!"), (; total=1.0, v=[1.0, -2.0], start=0.5), (:total,)), (want,), 0)
+            for (name, want) in (("after_semicolon", 5.5), ("after_comma", 5.5), ("largest", 2.0), ("inside", 3.75),
+                ("of_equation", 5.5), ("beside_update", 6.5), ("by_default", 6.5), ("values_after_semicolon", -0.5),
+                ("values_after_comma", -0.5)))...,
         # One equation that Julia owns, with a variable of its own.
         "comprehension_over_values" => (owned(S.squared, :square!, (; v=[1.0, 2.0], w=zeros(2)), (:w,)), ([1.0, 4.0],), 0),
         "same_value_twice" => (owned(S.swapped, :ends!, (; a=[1.0, 2.0], b=[3.0, 4.0]), (:total,)), ([4.0, 6.0],), 0),
