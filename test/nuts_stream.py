@@ -17,9 +17,6 @@ round differently).
   own transition, and their trees end at different rounds. The time of a round
   is printed, beside that of the same chains with tapes.
 - The step-size search, whose momentum is the draw under number 0.
-- A ``Float32`` module, where Julia emitted one with the package's refusal set
-  aside. It is not among the cases that must agree: what became of it is
-  written to ``single.json`` for Julia's test to report.
 Put RKM's ``python`` directory on PYTHONPATH.
 """
 import sys
@@ -34,7 +31,6 @@ from pathlib import Path
 
 import jax
 
-jax.config.update("jax_enable_x64", True)
 import jax.numpy as jnp
 import numpy as np
 
@@ -283,19 +279,8 @@ def report_times(case, directory, chains=1024, rounds=50, repeats=5):
           f"{tapes:.0f} us with tapes ({stream / tapes:.2f} times)")
 
 
-def report_single(case, directory):
-    """What a ``Float32`` module does in JAX's 64-bit mode."""
-    try:
-        step = jax.jit(bind_nuts(load(directory, case["name"]), max_depth=case["max_depth"]))
-        done, wrong = chain(step, case, 1e-3)
-        answer = {"outcome": "differs" if wrong else "agrees",
-                  "words": f"transition {done} differs in {wrong}" if wrong else f"{done} transitions"}
-    except Exception as error:  # any refusal is an answer here
-        answer = {"outcome": "refused", "words": f"{type(error).__name__}: {error}"[:800]}
-    (directory / "single.json").write_text(json.dumps(answer))
-
-
 def main(directory):
+    jax.config.update("jax_enable_x64", True)
     directory = Path(directory)
     cases = json.loads((directory / "cases.json").read_text())
     for case in cases["transitions"]:
@@ -304,8 +289,6 @@ def main(directory):
     check_search(cases["search"], directory)
     check_batch(cases["batch"], directory)
     report_times(cases["batch"], directory)
-    if cases["single"] is not None:
-        report_single(cases["single"], directory)
 
 
 if __name__ == "__main__":

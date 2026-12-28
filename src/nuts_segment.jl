@@ -239,6 +239,7 @@ end
         first_transition = counted_from_one(first_transition)
         segment!()
         first_transition += n_transitions
+        first_transition = counted_from_one(first_transition)
     end
 end
 

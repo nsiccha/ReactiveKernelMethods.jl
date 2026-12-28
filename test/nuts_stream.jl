@@ -9,55 +9,8 @@ module NUTSStream
 # `docs/src/samplers/nuts.md` gives it, and shares no code with the kernels
 # under test. A method with a stream must then make the same transitions, bit
 # for bit.
-using Test, LinearAlgebra, ReactiveKernelMethods
-# `leapfrog!` for the search that is written out below.
-using ReactiveKernelMethods: @kernel, leapfrog!
-using ReactiveKernels: random_fold, random_uniform, random_bool, random_normals, rk_cholesky_lower
-import ReactiveKernelMethods as RKM
-import JSON
+include("nuts_stream_cases.jl")
 
-include("portable_gaussian.jl")
-
-const DIMENSION, DEPTH, KEY = 3, 4, 17
-# The transitions that a comparison plays. A draw that decides nothing in them is not held by it, so the
-# set that shows what each kind of draw decides plays the same ones.
-const PLAYED = 8
-# Every rule with every metric of an entry, and `Float32` under one rule: the
-# number type changes how a draw is rounded and no text of a rule.
-cases(metrics...) = [(rule, metric, T) for T in (Float64, Float32) for metric in metrics
-    for rule in (:dynamichmc, :stan, :blackjax) if T === Float64 || rule === :dynamichmc]
-const DIAGONAL = [0.5, 1.0, 1.5]
-const DENSE = [1.5 0.3 0.0; 0.3 1.0 -0.2; 0.0 -0.2 0.8]
-# Orthonormal directions and a variance along each.
-const DIRECTIONS, VARIANCES = [0.6 0.0; 0.8 0.0; 0.0 1.0], [1.6, 0.7]
-const CONTROL, START = [0.5, 1.0, 1.5], [0.2, -0.5, 0.7]
-mass(metric, ::Type{T}=Float64) where {T} = T.(metric === :dense ? DENSE : DIAGONAL)
-
-# The variates of transition `t` of the chain `root`, read off the table. A tape
-# holds the uniform of leaf l of doubling s at 2^s + l. Leaf 0 needs none, and
-# its place holds a number that no draw gives it.
-function tapes(root, t; depth=DEPTH)
-    key = random_fold(root, t)
-    doubling(purpose, s) = random_fold(random_fold(key, purpose), s)
-    leaves = fill(0.5, (1 << depth) - 1)
-    for s in 0:depth-1, l in 1:(1 << s) - 1
-        leaves[(1 << s) + l] = random_uniform(doubling(2, s), l)
-    end
-    (; normals=random_normals(random_fold(key, 0), 0, DIMENSION),
-        directions=[random_bool(random_fold(key, 1), s) for s in 0:depth-1], leaves,
-        doublings=[random_uniform(doubling(3, s), 0) for s in 0:depth-1])
-end
-# The momentum of standard normal numbers of the chain's type, for each metric.
-momentum(z, M::AbstractVector) = z ./ sqrt.(M)
-momentum(z, M::AbstractMatrix) = oftype.(z, transpose(rk_cholesky_lower(M)) \ z)
-injected(v, M) = (momentum(eltype(M).(v.normals), M), v.directions, v.leaves, v.doublings)
-
-destination(x::AbstractArray) = similar(x)
-destination(x::Union{Tuple,NamedTuple}) = map(destination, x)
-destination(_) = nothing
-
-entry(::Type{T}, metric) where {T} = (; position=T.(START), control=T.(CONTROL), step_size=T(0.35),
-    inverse_mass=mass(metric, T), max_depth=DEPTH)
 transition_method(mode; more...) =
     reactive_nuts_method(; value_and_gradient=TARGET, randomness=nuts_randomness(mode), more...)
 # A scheduled program on the entry values `values`: interpreted, or as compiled Julia.
@@ -186,12 +139,6 @@ function columns(::Type{T}, root, numbers) where {T}
     side(name) = reduce(hcat, (reshape(v[name], :, 1) for v in each))
     (T.(side(:normals)), side(:directions), side(:leaves), side(:doublings))
 end
-function start(::Type{T}, metric) where {T}
-    logdensity, gradient = gaussian(T.(START), T.(CONTROL))
-    directions = metric === :lowrank ? (; metric_directions=T.(DIRECTIONS), metric_variances=T.(VARIANCES)) : (;)
-    (; entry(T, :diagonal)..., directions..., logdensity, gradient)
-end
-adapting(::Type{T}, on=true) where {T} = (; adaptation=(; dual_averaging_state(T(0.35))..., adapting=on))
 segment_method(randomness; more...) = nuts_segment_method(; value_and_gradient=TARGET, randomness, more...)
 segment(method, options; compiled=false) = scheduled(
     resolve_method(method; valid=nuts_segment_inputs(method), outputs=nuts_segment_outputs(method)),
@@ -336,7 +283,7 @@ end
     @test all(((out, want),) -> isequal(out.position, want.position), zip(done, expected))
 end
 
-@testset "the program itself refuses a number below 1, interpreted and compiled" begin
+@testset "the program checks the first and next numbers, interpreted and compiled" begin
     # The prototypes refuse it by name. A program that is prepared already takes
     # its numbers from the caller as they are.
     options, randomness = start(Float64, :diagonal), nuts_randomness(:stream)
@@ -357,6 +304,10 @@ end
         for call in (n -> run_resolved(program, given(n)...), n -> transition!(prepared, into, nothing; inputs=given(n)))
             for n in (0, -3)
                 @test_throws "counts a chain's transitions from 1" call(n)
+            end
+            # A single leapfrog step can leave the number unchanged.
+            if method !== step
+                @test_throws "Leave room for the next number" call(typemax(Int))
             end
             # The same call runs with a number that a chain has.
             @test call(1) isa Tuple
@@ -637,12 +588,6 @@ end
         entry(Float64, :diagonal)..., key=UInt64(1))
 end
 
-# Emission to JAX needs the types of the target's arguments.
-typed_target(::Type{T}) where {T} = PureKernel(portable_gaussian; have=(:position, :control),
-    want=(:logdensity, :gradient), types=(; position=Vector{T}, control=Vector{T}))
-jax_method(randomness, ::Type{T}=Float64; more...) where {T} = reactive_nuts_method(;
-    value_and_gradient=typed_target(T), float_type=T, randomness, more...)
-
 @testset "the module of one transition names the chain and imports nothing of the package" begin
     stream, tape = jax_nuts_source.(jax_method.(nuts_randomness.((:stream, :injected))))
     @test occursin("\nDRAWS_FROM_STREAM = True\n", stream) && !occursin("DRAWS_FROM_STREAM", tape)
@@ -651,24 +596,13 @@ jax_method(randomness, ::Type{T}=Float64; more...) where {T} = reactive_nuts_met
     @test !occursin("rkm_", stream)
 end
 
-# A value for Python: its type, its size and its numbers by row. JSON has no
-# number for an infinite one.
-stored(x::Tuple) = Dict{String,Any}("tuple" => [stored(v) for v in x])
-stored(x::NamedTuple) = merge!(stored(values(x)), Dict("fields" => collect(String.(keys(x)))))
-stored(x::AbstractArray) = Dict("dtype" => string(eltype(x)), "shape" => collect(size(x)),
-    "values" => written.(vec(permutedims(x, ndims(x):-1:1))))
-stored(x::Number) = Dict("dtype" => string(typeof(x)), "values" => written(x))
-written(x::AbstractFloat) = isfinite(x) ? x : string(x)
-written(x) = x
-by_name(x::NamedTuple) = Dict(String(name) => stored(value) for (name, value) in pairs(x))
-
 # What both entries return of a transition.
 const COMPARED = (:position, :logdensity, :gradient, :depth, :n_states, :diverged, :acceptance_rate)
 
 # The module of one transition, and a chain from its first transition on.
-function write_transitions(directory, name, metric, ::Type{T}, n; randomness=nuts_randomness(:stream)) where {T}
+function write_transitions(directory, name, metric, ::Type{T}, n) where {T}
     options = entry(T, metric)
-    method = jax_method(randomness, T; metric)
+    method = jax_method(nuts_randomness(:stream), T; metric)
     write(joinpath(directory, "$name.py"), jax_nuts_source(method))
     write(joinpath(directory, "$(name)_checked.py"), jax_nuts_source(method; runtime_checks=:checkify))
     logdensity, gradient = gaussian(options.position, options.control)
@@ -773,9 +707,7 @@ function write_search(directory)
         "inputs" => by_name(NamedTuple{program.inputs}(map(name -> prototypes[name], program.inputs))))
 end
 
-const NO_SINGLE = "has no `Float32` module in JAX yet"
-@testset "a stream needs both a Float64 chain and a Float64 JAX module, chain $T" for T in (Float32, Float64)
-    # No run has shown that such a module draws Julia's numbers. The sets above play `Float32` chains in Julia.
+@testset "the entries of a stream emit to JAX, $T" for T in (Float32, Float64)
     options, randomness = start(T, :diagonal), nuts_randomness(:stream)
     single = jax_method(randomness, T)
     search = nuts_step_size_search_method(; value_and_gradient=typed_target(T), float_type=T, randomness)
@@ -785,16 +717,10 @@ const NO_SINGLE = "has no `Float32` module in JAX yet"
             (search, nuts_step_size_search_inputs, (:step_size, :momentum),
                 nuts_step_size_search_prototypes(search; search_start(T, :diagonal)..., chain_key=KEY)))
         program = resolve_method(method; valid=inputs(method), outputs)
-        @test_throws NO_SINGLE jax_source(program; prototypes, float_type=Float32)
-        # A Float32 chain keeps its type even in a Float64 module.
-        if T === Float32
-            @test_throws NO_SINGLE jax_source(program; prototypes)
-        else
-            @test occursin("def transition(", jax_source(program; prototypes, float_type=Float64))
-        end
+        @test occursin("def transition(", jax_source(program; prototypes, float_type=T))
     end
     if T === Float32
-        @test_throws NO_SINGLE jax_nuts_source(single)
+        @test occursin("def pack_inputs(chain_key,", jax_nuts_source(single))
         # The one-step entry as a kernel that a method of the caller's calls.
         kernel = nuts_advance_kernel(; value_and_gradient=TARGET, float_type=T, randomness, options...,
             chain_key=KEY)
@@ -802,50 +728,25 @@ const NO_SINGLE = "has no `Float32` module in JAX yet"
             tree=nuts_advance_state(options.position, DEPTH), options.logdensity, options.gradient,
             options.step_size, options.inverse_mass, options.control, options.max_depth,
             divergence_threshold=T(1000)))
-        @test_throws NO_SINGLE jax_source(called; data=(:max_depth,))
+        @test occursin("def transition(", jax_source(called; data=(:max_depth,), float_type=T))
     end
 end
-
-# The same fold as a draw of the caller's own. The refusal stands in the
-# package's draw of the key, so a method with this one shows what a `Float32`
-# module does.
-@kernel own_key(chain_key, transition) = begin
-    key = random_fold(chain_key, transition)
-end
-const OWN_KEY = merge(nuts_randomness(:stream), (; transition_key=PureKernel(own_key;
-    have=(:chain_key, :transition), want=:key, types=(; chain_key=Int64, transition=Int))))
 
 @testset "the entries in JAX" begin
     if haskey(ENV, "RK_JAX_PYTHON")
         mktempdir() do directory
-            # A `Float32` module, with the refusal set aside. It holds what a
-            # fold gives as one of JAX's typed keys, and the entry takes an
-            # integer. Python tries it and the test reports what happened.
-            single = try
-                write_transitions(directory, "single", :diagonal, Float32, 3; randomness=OWN_KEY)
-            catch error
-                sprint(showerror, error)
-            end
             cases = Dict("transitions" => [write_transitions(directory, String(metric), metric, Float64, 4)
                     for metric in (:diagonal, :dense)],
                 "segment" => write_segment(directory, 4), "batch" => write_batch(directory, 4),
-                "search" => write_search(directory),
-                "single" => single isa String ? nothing : single)
+                "search" => write_search(directory))
             write(joinpath(directory, "cases.json"), JSON.json(cases))
-            script = joinpath(@__DIR__, "nuts_stream.py")
             environment = merge(ENV, Dict("JAX_PLATFORMS" => "cpu",
                 "PYTHONPATH" => joinpath(pkgdir(ReactiveKernelMethods), "python")))
-            @test success(pipeline(setenv(`$(ENV["RK_JAX_PYTHON"]) $script $directory`, environment); stdout, stderr))
-            file = joinpath(directory, "single.json")
-            answer = single isa String ? Dict("outcome" => "not emitted", "words" => single) :
-                isfile(file) ? JSON.parsefile(file) : Dict("outcome" => "no answer", "words" => "")
-            outcome = answer["outcome"]
-            println("a Float32 chain in JAX, with the refusal set aside: ", outcome, ". ", answer["words"])
-            @test outcome in ("agrees", "differs", "refused", "not emitted")
-            @test !occursin(NO_SINGLE, answer["words"])
-            # No caller gets such a module, so this set passes whatever it does. Once it agrees, the refusal
-            # goes (`_key_of_single`, nuts_random.jl), and this set holds the numbers in its place.
-            @test outcome == "agrees" broken=(outcome != "agrees")
+            write_float32_cases(directory)
+            for name in ("nuts_stream.py", "nuts_stream_float32.py")
+                script = joinpath(@__DIR__, name)
+                @test success(pipeline(setenv(`$(ENV["RK_JAX_PYTHON"]) $script $directory`, environment); stdout, stderr))
+            end
         end
     else
         @test_skip "set RK_JAX_PYTHON to run the entries that draw from a stream in JAX"
