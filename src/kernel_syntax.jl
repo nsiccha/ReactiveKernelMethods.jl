@@ -1212,7 +1212,10 @@ _in_dotted_order(args) = Int[Int[i for i in eachindex(args) if !Meta.isexpr(args
 # generator, so before a keyword that draws only what reads the generator is
 # held, and a table of data is not copied.
 function _overwrites(s, x, a)
-    Meta.isexpr(x, (:kw, :parameters)) && isnothing(_assignment_in(x)) || return _writes_state(s, x)
+    Meta.isexpr(x, (:kw, :parameters)) && isnothing(_assignment_in(x)) ? _writes_apart(s, x, a) : _writes_state(s, x)
+end
+# Whether `x` calls a method that writes something, other than a draw from a stream that `a` does not read.
+function _writes_apart(s, x, a)
     read = _syntax_names!(Set{Symbol}(), a)
     apart(call) = first(call.args) in values(_DRAW_METHODS) && _kr_root(call.args[2]) ∉ read
     writes(y) = y isa Expr && y.head !== :-> &&
@@ -2639,8 +2642,9 @@ end
 # such an operand is computed with it, after the steps, and before them Julia reads the operands of that one. That makes a
 # difference where a step can write into a value that `a` reads. Elsewhere its value is held whole, as any other.
 function _operand_beside!(s, out, a, later, x, joined::Bool=false)
-    joined && _is_joined(a) && any(n -> _reaches(s, n, later), _paths_read!(Any[], s, a)) &&
-        return _joined_beside!(s, out, a, later, x)
+    # A draw writes into its stream alone.
+    steps = joined && _is_joined(a) ? filter(b -> !isnothing(_assignment_in(b)) || _writes_apart(s, b, a), later) : Any[]
+    any(n -> _reaches(s, n, steps), _paths_read!(Any[], s, a)) && return _joined_beside!(s, out, a, later, x)
     a = _on_value(v -> _hold_lent!(s, out, v, later, x), a)
     tip = any(b -> _overwrites(s, b, a), later)
     v = _value_of(a)
