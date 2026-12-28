@@ -267,6 +267,27 @@ end
     refused("x = randn(other)\nat = made.counter")
     refused("x = randn(other)\nat = 2 * made.counter")
     refused("at = 0\nx = 0.0\nfor i in 1:3\nat += made.counter\nx += randn(other)\nend")
+    # The loop would not end: the draws never reach the counter that its condition reads.
+    refused("at = 0\nx = 0.0\nwhile made.counter < 6\nx += randn(other)\nend")
+    # One branch does not read after the other.
+    right("other = made\nat = 0\nif c\nx = randn(other)\nelse\nat = made.counter\nend")
+    right("other = made\nat = 0\nif c\nat = made.counter\nelse\nx = randn(other)\nend")
+    refused("at = 0\nx = 0.0\nfor i in 1:3\nif c\nx += randn(other)\nelse\nat += made.counter\nend\nend")
+end
+# The same where an update reads it, and where an equation of the state does.
+@testset "an update or an equation reads the counter of a stream" begin
+    at_of = "at_of!(s) = begin\nout = 1.0 * s.counter\nend"
+    @test gives_julias_values("made = stream_at(n)\nother = made\nat_of!(made)\nx = randn(other)", (:x, :out); updates=at_of)
+    @test_throws "`go!` gives the stream `made` a second name, `other`, and the method draws from `other` and uses `made` as well" build(
+        at_of, "made = stream_at(n)\nother = made\nx = randn(other)\nat_of!(made)", (:x, :out))
+    # A line that hands on the value of the equation is asked in its place. Any other read of it is taken for a use of the
+    # stream, also before the draw, where Julia gives the same number.
+    seen = "seen = 2.0 * rng.counter"
+    @test gives_julias_values("other = rng\nout = seen\nx = randn(other)", (:x, :out); updates=seen)
+    for body in ("x = randn(other)\nout = seen", "x = randn(other)\nout = 3.0 * seen", "out = 3.0 * seen\nx = randn(other)")
+        @test_throws "`go!` gives the stream `rng` a second name, `other`, and the method draws from `other` and uses `rng` " *
+            "as well" build(seen, "other = rng\n$body", (:x, :out))
+    end
 end
 
 # `r = s` in an update writes what the call gave for `r`. The two are one value until the call ends, and the caller's are two.
@@ -278,6 +299,7 @@ end
         "act!($(occursin("randn", line) ? "rng" : "z"), made)", (:x, :out))
     refused("s.b = 5.0\nout = r.b", "named tuple `s` a second name, `r`, writes `s.b` and reads `r.b` after that")
     refused("x = randn(s)\nout = randn(r)", "stream `s` a second name, `r`, and the method draws from ")
+    refused("x = randn(s)\nout = 1.0 * r.counter", "stream `s` a second name, `r`, and the method draws from ")
 end
 
 # The text of `act!(s; r=z)` does not say that the call `act!(z)` gives `s` the value that the default names. `r` has the value

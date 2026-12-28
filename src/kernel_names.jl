@@ -191,12 +191,10 @@ struct _NameUses{C}
     counters::Set{Symbol}                         # the counters of streams
     calls::Vector{Tuple{Vector{Int},MethodInstruction}} # each call that has lines of its own with an argument on the left
     own::Union{Nothing,Vector{Int}}               # in the uses of one such call alone: these lines
-    clock::Base.RefValue{Int}                     # how many instructions came before
-    first_draw::Dict{Symbol,Int}                  # for `drawn`: the instruction that draws first
-    numbers::Dict{Symbol,Int}                     # a counter that is read as a number => the last instruction that does
+    numbers::Set{Symbol}                          # the counters that are read by themselves, which are numbers
 end
 _NameUses(ctx, whole, counters, own) = _NameUses(ctx, whole, Tuple{Int,Vector{Pair{Symbol,Symbol}}}[], Set{Symbol}(), Set{Symbol}(),
-    Symbol[], counters, Tuple{Vector{Int},MethodInstruction}[], own, Ref(0), Dict{Symbol,Int}(), Dict{Symbol,Int}())
+    Symbol[], counters, Tuple{Vector{Int},MethodInstruction}[], own, Set{Symbol}())
 # The caller reads the outputs that it selected, each a value of `outputs`.
 function _NameUses(ctx, bodies, outputs; own=nothing)
     u = _NameUses(ctx, _wholes(ctx), _stream_counters(ctx), own)
@@ -204,7 +202,7 @@ function _NameUses(ctx, bodies, outputs; own=nothing)
     reads = copy(u.back)
     foreach(body -> _uses!(u, reads, body), bodies)
     # Whoever reads the counter as a number reads what the stream is made from, and not the stream.
-    for n in keys(u.numbers), d in _dependencies(ctx, n)
+    for n in u.numbers, d in _dependencies(ctx, n)
         d === get(u.whole, n, nothing) ? append!(reads, _dependencies(ctx, d)) : push!(reads, d)
     end
     while !isempty(reads)
@@ -220,25 +218,17 @@ function _NameUses(ctx, bodies, outputs; own=nothing)
 end
 _dependencies(ctx, n::Symbol) = _declared(ctx, n) ? _quantity(ctx, n).dependencies : ()
 _uses!(u, reads, x::MethodInstruction) = (_joining(u.ctx, n -> (push!(reads, n); n), x); nothing)
-_uses!(u, reads, x::Assign) = x.source in u.counters && x.destination ∉ u.counters ? _number!(u, x.source) : push!(reads, x.source)
+_uses!(u, reads, x::Assign) = push!(x.source in u.counters && x.destination ∉ u.counters ? u.numbers : reads, x.source)
 # A value that is computed early is no read of its own.
 _uses!(u, reads, ::Materialize) = nothing
 function _uses!(u, reads, x::Transition)
-    u.clock[] += 1
     for n in x.inputs
-        n in u.counters && n ∉ x.outputs && !_reads_key(u, n, x.inputs) ? _number!(u, n) : push!(reads, n)
+        n in u.counters && n ∉ x.outputs && !_reads_key(u, n, x.inputs) ? push!(u.numbers, n) : push!(reads, n)
     end
-    for n in x.outputs
-        n in x.inputs || continue
-        push!(u.drawn, n)
-        get!(u.first_draw, n, u.clock[])
-    end
+    foreach(n -> n in x.inputs && push!(u.drawn, n), x.outputs)
 end
-# A counter by itself, as in `at = rng.counter` or `2 * rng.counter`, is a number. Read before the first draw it is Julia's
-# number under each name. Beside the key it is the stream.
-_number!(u, n::Symbol) = (u.numbers[n] = (u.clock[] += 1); nothing)
+# Beside the key the counter is the stream.
 _reads_key(u, n::Symbol, inputs) = !haskey(u.whole, n) || get(u.ctx.projections, u.whole[n] => :key, nothing) in inputs
-_late_number(u, n::Symbol, drawn::Symbol) = get(u.numbers, n, 0) > get(u.first_draw, drawn, 0)
 function _uses!(u, reads, x::Sequence)
     line = _marked_line(x)
     isnothing(line) && return foreach(i -> _uses!(u, reads, i), x.instructions)
@@ -255,7 +245,7 @@ function _uses!(u, reads, x::Sequence)
     _ended(u, at) && return append!(reads, Symbol[last(p) for p in pairs])
     # A value of `copy(x)` beside another one is read. The line can also take the counter of a stream as a number.
     for ((_, n), side) in zip(pairs, _sides(u, facts, pairs))
-        isnothing(side) ? push!(reads, n) : _is_number_of(u, facts, n, side) && _number!(u, n)
+        isnothing(side) ? push!(reads, n) : _is_number_of(u, facts, n, side) && push!(u.numbers, n)
     end
 end
 _ended(u::_NameUses, at::Int) = u.ctx.build.name_lines[at].callers && at ∉ something(u.own, ())
@@ -305,19 +295,8 @@ end
 _marked_line(x::Sequence) = length(x.instructions) == 2 && first(x.instructions) isa _NameLine ?
     (first(x.instructions).at, last(x.instructions)) : nothing
 _uses!(u, reads, x::Choose) = (push!(reads, x.condition); _uses!(u, reads, x.yes); _uses!(u, reads, x.no))
-_uses!(u, reads, x::Repeat) = (push!(reads, x.count); _in_rounds!(() -> _uses!(u, reads, x.body), u))
-_uses!(u, reads, x::While) = _in_rounds!(u) do
-    push!(reads, x.condition)
-    isnothing(x.test) || _uses!(u, reads, x.test)
-    _uses!(u, reads, x.body)
-end
-# What a round reads, the next one reads after the draws of this one.
-function _in_rounds!(f, u)
-    before = u.clock[]
-    f()
-    after = (u.clock[] += 1)
-    foreach(n -> u.numbers[n] > before && (u.numbers[n] = after), collect(keys(u.numbers)))
-end
+_uses!(u, reads, x::Repeat) = (push!(reads, x.count); _uses!(u, reads, x.body))
+_uses!(u, reads, x::While) = (push!(reads, x.condition); isnothing(x.test) || _uses!(u, reads, x.test); _uses!(u, reads, x.body))
 # What a line between names copies: each name that it gives a value, with the one that had this value before the line, also
 # where the line takes it through a name between the two.
 function _handed(x::MethodInstruction)
@@ -352,8 +331,8 @@ end
 # draw under one leaves the other where it was: the next draw there gives the same number again, or the caller gets back a
 # stream that has not moved and draws the same numbers in the next call. Neither is seen in the numbers of one call. So a
 # draw from a stream of which another name is used as well refuses the method. The order of the lines is not asked: a
-# stream has one name in a method that draws from it. It is asked for the counter alone, which is a number: `rng.counter`
-# read before the first draw under another name is Julia's number.
+# stream has one name in a method that draws from it. The counter by itself, as in `at = rng.counter` or `2 * rng.counter`, is
+# a number and no use of the stream. Whether it is read too late is asked line by line (`_writes_under_two_names`).
 #
 # A stream stands here for its counter, which a draw writes and whose quantity it has also where the build holds the
 # stream field by field. A stream that no line has taken apart stands for itself.
@@ -416,13 +395,13 @@ function _ask_streams(u::_NameUses)
     isempty(links) && return
     behind = _names_behind(links)
     names = sort!(collect(keys(behind)))
-    used(n, drawn) = n in u.read || get(u.whole, n, n) in u.read || _comes_back(u, n) || _late_number(u, n, drawn)
+    used(n) = n in u.read || get(u.whole, n, n) in u.read || _comes_back(u, n)
     # The words name a line that gives one of the two its name. Of several, they take one that the text names on both
     # sides, then one between the two names themselves, and then the one that names the stream of the draw: an update that is
     # called twice has such a name in each call.
     best, words = typemax(Int), nothing
     for drawn in names, other in names
-        drawn !== other && drawn in u.drawn && used(other, drawn) && !isdisjoint(behind[drawn], behind[other]) || continue
+        drawn !== other && drawn in u.drawn && used(other) && !isdisjoint(behind[drawn], behind[other]) || continue
         for l in links
             l.new === drawn || l.new === other || continue
             unnamed = count(n -> startswith(get(said, (n, l.update), "."), '.'), (l.new, l.old))
@@ -837,11 +816,9 @@ function _of_its_own!(w::_NameWalk, at::_Known, d::Symbol)
 end
 function _reads_of(w::_NameWalk, x::MethodInstruction)
     reads = Symbol[]
-    u = w.uses
-    alone = _NameUses(u.ctx, u.whole, u.counters, Int[])
+    alone = _NameUses(w.uses.ctx, w.uses.whole, w.uses.counters, Int[])
     _uses!(alone, reads, x)
-    append!(reads, keys(alone.numbers))
-    reads
+    append!(reads, alone.numbers)
 end
 _names_after!(w::_NameWalk, at::_Known, x::Materialize) = at
 function _names_after!(w::_NameWalk, at::_Known, x::Union{Assign,CopyFields,Publish})
