@@ -223,6 +223,11 @@ end
     mktempdir() do dir
         exported = export_brm_method(dir, rk; emit=false, kind=:fixed_dense)
         saved = JSON.parsefile(joinpath(dir, "native-check.json"))
+        @test exported.rows.fixed.kind === :block_means
+        @test saved["centering_options"]["block_means"]
+        @test count(c -> c["level"] == "mean", saved["cells"]) == 1
+        @test saved["check"]["map_max_error"] < 1e-11
+        @test saved["check"]["jacobian_error"] < 1e-11
         @test saved["check"]["value"] == exported.payload.check.value
         @test Float64.(saved["check"]["gradient"]) == exported.payload.check.gradient
         @test saved["check"]["settings"] == Dict("step"=>1e-5, "atol"=>1e-4, "rtol"=>1e-4)
@@ -239,10 +244,26 @@ end
                 exported.payload.check.value)
     end
     mktempdir() do dir
-        export_brm_method(dir, rk; emit=false, kind=:fixed_dense, checkpoint=(; rtol=2e-4))
-        check = JSON.parsefile(joinpath(dir, "native-check.json"))["check"]
+        exported = export_brm_method(dir, rk; emit=false, kind=:fixed_dense,
+            block_means=false, checkpoint=(; rtol=2e-4))
+        saved = JSON.parsefile(joinpath(dir, "native-check.json"))
+        @test isnothing(exported.rows.fixed)
+        @test !saved["centering_options"]["block_means"]
+        check = saved["check"]
         @test check["settings"] == Dict("step"=>1e-5, "atol"=>1e-4, "rtol"=>2e-4)
         @test length(check["directions"]) == 4
+    end
+    mktempdir() do dir
+        # Even at zero controls the split moves a nonzero model start.
+        start = 0.1 .* collect(1:length(coordinate_names(rk.model.layout)))
+        out = export_brm_method(dir, rk; start, emit=false, kind=:warmuphmc,
+            warmuphmc=(; centering=:adapt))
+        check = out.payload.check
+        @test out.payload.centering_options.block_means
+        @test all(iszero, check.control)
+        @test !isapprox(check.point, start)
+        @test invoke_kernel(out.native_kernels.to_model, check.point, check.control) ≈ start
+        @test check.map_max_error < 1e-11
     end
     if haskey(ENV, "RKM_BRM_FIT_EXPORT")
         let kind = :fixed_dense
@@ -445,9 +466,13 @@ end
             given = centering === :fixed ? (; n_draws=100, segment_length=32, control=fill(0.5, cells)) :
                 (; n_draws=4000)
             start = centering === :fixed ? median .+ 0.1 .* eachindex(median) : median
+            # The adaptation test below counts the selection of two per-level
+            # effects centred on the intercept. The fixed case uses the default.
+            options = centering === :adapt ? (; block_means=false) : (;)
             exported = export_brm_method(dir, rk; kind=:warmuphmc, start, checkpoint=(; step=1e-3),
-                warmuphmc=(; centering, given...))
+                warmuphmc=(; centering, given...), options...)
             saved = JSON.parsefile(joinpath(dir, "export.json"))
+            @test saved["centering_options"]["block_means"] == (centering === :fixed)
             method = read(joinpath(dir, "method.py"), String)
             @test saved["settings"]["centering"] == String(centering)
             @test saved["check"]["settings"] == Dict("step"=>1e-3, "atol"=>1e-4, "rtol"=>1e-4)
@@ -574,7 +599,7 @@ end
             exported = export_brm_method(dir, rk; emit=false, kind=:fixed_dense, hsgp)
             saved = JSON.parsefile(joinpath(dir, "native-check.json"))
             @test saved["centering_options"]["hsgp"] == hsgp
-            @test !saved["centering_options"]["block_means"]
+            @test saved["centering_options"]["block_means"]
             @test length(saved["cells"]) == length(exported.kernels.indices) == (hsgp ? 6 : 3)
             @test count(c -> c["family"] == "hsgp", saved["cells"]) == (hsgp ? 3 : 0)
         end

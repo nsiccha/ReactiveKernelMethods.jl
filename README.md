@@ -1362,8 +1362,11 @@ mean and contrasts. The population coefficient absorbs the weighted mean effect
 of each matching grouping. Even at control zero, convert a model point with
 `invoke_kernel(k.from_model, start, control)` before using it in the sampler.
 Pass `block_means=false` to both functions for the previous per-level coordinates.
-`export_brm_method` applies the options to the native checkpoint, kernels and
-exported inventory together, with `block_means=false`.
+`export_brm_method` uses the same default, `block_means=true`, for new exports.
+It records the choice in `centering_options` and applies it to the native
+checkpoint, kernels and exported inventory together. A saved sampler position
+depends on this choice. Supply `start` in model coordinates in either case.
+For `kind=:fixed_dense` only the checkpoint uses the centring map.
 
 ### Stationary walks in level coordinates
 
@@ -1417,7 +1420,8 @@ sum-to-zero rows (`family = :scalar`), which an RKBRMI never returns.
 and priors, asserts its fingerprints, and records both native reference
 environments. Prior parameters are runtime inputs with the benchmark's defaults.
 Panel exports use `kind=:warmuphmc` with `centering=:adapt` and
-400 draws. Load them with `WarmupHMCBundle`.
+400 draws. They specify `block_means=false` to preserve the benchmark's
+per-level coordinates. Load them with `WarmupHMCBundle`.
 
 `generated/panel/` holds this panel's emitted model and centring map with its
 native checkpoint and reference metadata. The NUTS benchmark

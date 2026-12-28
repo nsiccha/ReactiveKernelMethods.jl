@@ -32,13 +32,12 @@ function brm_method_kind(kind)
 end
 
 function prepare_brm_method(rk; kind=nothing,
-        float_type::Type{T}=Float64, hsgp=true, hsgp_levels=false, fields=false, cdar_coordinates=nothing,
-        warmuphmc=(;)) where {T<:AbstractFloat}
+        float_type::Type{T}=Float64, hsgp=true, hsgp_levels=false, fields=false,
+        block_means=true, cdar_coordinates=nothing, warmuphmc=(;)) where {T<:AbstractFloat}
     brm_method_kind(kind)
-    # The metadata and the native map take the same options. BayesianRegressionModels
-    # has another default for `block_means` in each, and `centering_kernels` reads the
-    # frame without the separate means.
-    centering_options = (; hsgp, hsgp_levels, fields, block_means=false,
+    # BRM's frame and wrapper have different defaults. Record the choice
+    # and use it for the kernels and native checkpoints alike.
+    centering_options = (; hsgp, hsgp_levels, fields, block_means,
         (isnothing(cdar_coordinates) ? (;) : (; cdar_coordinates))...)
     backend = AutoEnzyme(; mode=Enzyme.Reverse)
     problem = rk_logdensity_problem(rk; ad_backend=backend)
@@ -239,13 +238,14 @@ end
 
 function export_brm_method_body(dir, rk, start, emit, progress; kind=nothing,
         float_type::Type{T}=Float64, values=(), hsgp=true, hsgp_levels=false,
-        fields=false, cdar_coordinates=nothing, warmuphmc=(;), checkpoint=(;),
+        fields=false, block_means=true, cdar_coordinates=nothing, warmuphmc=(;), checkpoint=(;),
         runtime_checks=:checkify) where {T<:AbstractFloat}
     brm_method_kind(kind)
     T in (Float32, Float64) || throw(ArgumentError("float_type must be Float32 or Float64"))
     settings = brm_checkpoint_settings(; checkpoint...)
     prepared = with_progress(progress; description="Prepare native target and centering kernels") do _
-        prepare_brm_method(rk; kind, float_type=T, hsgp, hsgp_levels, fields, cdar_coordinates, warmuphmc)
+        prepare_brm_method(rk; kind, float_type=T, hsgp, hsgp_levels, fields,
+            block_means, cdar_coordinates, warmuphmc)
     end
     (; method, prototype, kernels, rows) = prepared
     adaptive = kind === :warmuphmc
@@ -294,8 +294,8 @@ end
 # declaration, where it is read before this extension is loaded.
 function ReactiveKernelMethods.export_brm_method(dir, rk; start=brm_start(rk, (;); base=:prior_median),
         emit=true, progress=:state, kind=nothing,
-        float_type=Float64, values=(), hsgp=true, hsgp_levels=false, fields=false, cdar_coordinates=nothing,
-        warmuphmc=(;), checkpoint=(;), runtime_checks=:checkify)
+        float_type=Float64, values=(), hsgp=true, hsgp_levels=false, fields=false,
+        block_means=true, cdar_coordinates=nothing, warmuphmc=(;), checkpoint=(;), runtime_checks=:checkify)
     brm_method_kind(kind)
     mkpath(dir)
     snapshot = nothing
@@ -303,7 +303,7 @@ function ReactiveKernelMethods.export_brm_method(dir, rk; start=brm_start(rk, (;
         with_progress(progress; description="BRM centering export") do root
             snapshot = snapshot_progress(root, get(ENV, "KB_PROGRESS_FILE", joinpath(dir, "export.progress")))
             export_brm_method_body(dir, rk, start, emit, root; kind, float_type, values,
-                hsgp, hsgp_levels, fields, cdar_coordinates, warmuphmc, checkpoint, runtime_checks)
+                hsgp, hsgp_levels, fields, block_means, cdar_coordinates, warmuphmc, checkpoint, runtime_checks)
         end
     finally
         snapshot === nothing || close(snapshot)
