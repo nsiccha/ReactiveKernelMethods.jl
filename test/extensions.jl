@@ -2091,8 +2091,9 @@ end
     end
 end
 
-# Beside a number under the name of the product. Two equations whose shape the build does not know, with a number for
-# the result: on the first the row and the matrix agree, on the second they do not. The same through a function.
+# Beside a number under the name of the product. A sum of squares from a start, which is one number for the row and the
+# matrix. Two equations whose shape the build does not know, with a number for the result: a start of another type than
+# the sum, where the two agree, and a function, where they do not. The same through a function of `bindings`.
 @kernel starts_number(x, y, c) = begin
     go!() = begin
         inner = zero(c)
@@ -2105,6 +2106,13 @@ end
         total = zero(c)
         r = transpose(x)
         total = sum(abs2, r, init=0.0)
+    end
+end
+@kernel squares_from_whole(x, c) = begin
+    go!() = begin
+        total = zero(c)
+        r = transpose(x)
+        total = sum(abs2, r, init=0)
     end
 end
 @kernel squares_in_place(x, c) = begin
@@ -2200,9 +2208,11 @@ end
         "knows no shape for `$text`, so it cannot tell whether the targets of this method agree there. $instead"
     in_place = "Write the product of two vectors as `dot(x, y)`, or write `transpose(x)` in the equation that uses it, as " *
         "in `transpose(x) * y`"
-    @test refused(squares_of_row, (:total,); inputs=(; x, c=1.5)) == unknown("total = sum(abs2, r, init = 0.0)", in_place)
+    @test refused(squares_from_whole, (:total,); inputs=(; x, c=1.5)) == unknown("total = sum(abs2, r, init = 0)", in_place)
     @test refused(asks_for_number, (:kind,)) == unknown("is_number(r * y)", in_place)
-    @test only(values(run!(compile_state_transition(squares_in_place, :go!, (; x, c=1.5); outputs=(:total,))))) == 14.0
+    for squares in (squares_of_row, squares_in_place)
+        @test only(values(run!(compile_state_transition(squares, :go!, (; x, c=1.5); outputs=(:total,))))) == 14.0
+    end
     # A function of `bindings` that is given the row, with an example of its result. The build asks the function's own
     # type or equations, and the example does not say that the two agree.
     handed(energy, example) = refused(hands_row_on, (:inner,); bindings=(; energy), hints=(; energy=example))
@@ -6828,18 +6838,6 @@ end
     @test size(source.layouts.values[value]) == (1, 2)
 end
 
-# A probe asserts nothing. It is for one round: its line in the log begins "probe:", and after the round it becomes a
-# test of what was seen, or goes.
-@testset "probe, nothing asserted: what the second example adds to the build of a method" begin
-    added = (; limit=0.5)
-    build = nuts_build((error_count,), added)
-    # No array is added, so `axes` has nothing to say.
-    timed(extended) = @elapsed(R._nuts_from(build, added, extended, (;)))
-    seconds(extended) = (timed(extended); minimum(timed(extended) for _ in 1:5))
-    one_example, two_examples = seconds(false), seconds(true)
-    @info "probe: seconds for the build of a method with an observer" one_example two_examples ratio = two_examples / one_example
-end
-
 # Values as nuts_lowrank.py reads them: a matrix by its rows, a record by its names.
 json_rows(x::AbstractMatrix) = [json_rows(x[i, :]) for i in axes(x, 1)]
 json_rows(x::Union{AbstractVector,Tuple,NamedTuple}) = map(json_rows, x)
@@ -7074,7 +7072,7 @@ end
     # Not in the recorder's mode without rows, as the warm-up holds it. The warm-up fixes `online` when it is
     # built, by a name of its `constants`, so that only one of the recorder's two ways is built. An equation of
     # an extension gives a state that it holds names, and no literal, and no name of `constants` is open to it.
-    @test_throws "expected a reactive field or method argument, got true" macroexpand(@__MODULE__,
+    @test_throws "makes a held state. Give `true` a name first and pass that name as the input" macroexpand(@__MODULE__,
         :(@kernel holds_recorder(rows, thin, capacity, pick) = begin
             seen = two_arrays(seen_q, seen_g)
             recorder = leaf_recorder(; point=seen, rows, thin, capacity, pick, online=true)
