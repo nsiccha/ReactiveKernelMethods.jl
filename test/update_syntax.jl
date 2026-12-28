@@ -9164,16 +9164,27 @@ end
         nudge!(m)
         out = mean_of(stats)
     end
+    from_copy!() = begin
+        stats = copy(spare)
+        nudge!(m)
+        out = mean_of(stats)
+    end
     from_function!() = begin
         nudge!(m)
         moved = moved_mean(stats)
         stats = moved
         out = mean_of(stats)
     end
-    # The copy is read whole after the write, so it is the named tuple of the fields as they are.
     kept!() = begin
         nudge!(m)
         spare = stats
+        nudge!(m)
+        out = mean_of(spare)
+    end
+    # The copy is read whole after the write, so it is the named tuple of the fields as they are.
+    kept_copy!() = begin
+        nudge!(m)
+        spare = copy(stats)
         nudge!(m)
         out = mean_of(spare)
     end
@@ -17587,6 +17598,12 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
     @testset "a factor of which the build does not know whose it is: $update" for update in (:beside_a_step!, :handed_beside_a_step!)
         @test_throws second_name unread_factor(update; hints=(; F=cholesky(Symmetric(spd))))
     end
+    # After `stats = spare` both names are one named tuple in Julia, and `nudge!` writes into it (kernel_names.jl).
+    @testset "a named tuple with two names, written by a held state: $update" for (update, words) in (
+            (:from_spare!, "gives the named tuple `spare` a second name, `stats`, writes `stats.mu`, and the caller gets `spare.mu` back"),
+            (:kept!, "gives the named tuple `stats` a second name, `spare`, writes `stats.mu` and reads `spare.mu` after that"))
+        @test_throws words means(update)
+    end
     # In Julia `out` is twice the sum of before: the held state has the factor that `r` is.
     @test_throws second_name factor(:told_beside!)
     @testset "$name" for (name, build, expected) in [
@@ -17727,10 +17744,10 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
             ("carried_whole", () -> means(:whole!), (3.0, (; mu=3.0, n=3), (; mu=9.0, n=8))),
             ("carried_handed", () -> means(:handed!), (2.0, (; mu=2.0, n=3), (; mu=9.0, n=8))),
             ("carried_then_assigned", () -> means(:then_spare!), (2.0, (; mu=9.0, n=8), (; mu=9.0, n=8))),
-            ("carried_after_assigned", () -> means(:from_spare!), (10.0, (; mu=10.0, n=8), (; mu=9.0, n=8))),
+            ("carried_after_assigned", () -> means(:from_copy!), (10.0, (; mu=10.0, n=8), (; mu=9.0, n=8))),
             ("carried_from_function", () -> means(:from_function!), (6.0, (; mu=6.0, n=3), (; mu=9.0, n=8))),
             ("carried_filled", () -> means(:filled!; state=S.fills_mean), (9.0, (; mu=9.0, n=8), (; mu=9.0, n=8))),
-            ("carried_kept", () -> means(:kept!), (2.0, (; mu=3.0, n=3), (; mu=2.0, n=3))),
+            ("carried_kept", () -> means(:kept_copy!), (2.0, (; mu=3.0, n=3), (; mu=2.0, n=3))),
             ("carried_told", () -> means(:told!), (1.0, (; mu=2.0, n=3), (; mu=9.0, n=8))),
             # Told whole as `before`, it stays the value of the call.
             ("carried_told_whole", () -> owned(S.holds_keeps_mean, :go!, (; stats=(; mu=1.0, n=3), out=0.0), (:out, :stats)),
