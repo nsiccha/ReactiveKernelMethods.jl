@@ -30,6 +30,7 @@ struct _SyntaxScope
     pure::Set{Symbol}             # those among them that write nothing
     given::Set{Symbol}            # names to which the text or its state gives a value, and their arguments
     used::Set{Symbol}             # names the author wrote
+    declared::Union{Nothing,Dict{Symbol,Symbol}}  # private name => field selected in `(; a) = record`
     fresh::Vector{Symbol}         # names this pass added; they are private locals
     early::Vector{Symbol}         # those among them that hold what a call reads before a later step (`_hold!`)
     made::Vector{Symbol}          # those among them that hold what an argument of a call made itself (`_method_call!`)
@@ -51,8 +52,8 @@ struct _SyntaxScope
     outside::Set{Symbol}          # the names that the text knows outside of a `let` and a `do` block (`_names_outside`)
 end
 _SyntaxScope(caller, formals; methods=Set{Symbol}(), pure=Set{Symbol}(), given=Set{Symbol}(formals), used=Set{Symbol}(),
-        state=_StateTexts(), outside=Set{Symbol}()) =
-    _SyntaxScope(caller, Set{Symbol}(formals), methods, pure, given, used, Symbol[], Symbol[], Symbol[], Symbol[], Symbol[],
+        state=_StateTexts(), outside=Set{Symbol}(), declared=nothing) =
+    _SyntaxScope(caller, Set{Symbol}(formals), methods, pure, given, used, declared, Symbol[], Symbol[], Symbol[], Symbol[], Symbol[],
         Ref{Union{Nothing,Symbol}}(nothing), Dict{Any,Any}(), Ref{Union{Nothing,Expr}}(nothing), IdDict{Any,Expr}(), state,
         collect(Symbol, formals), Any[], Dict{Symbol,Vector{Any}}(), Pair{Any,Bool}[], Any[], outside)
 
@@ -1209,8 +1210,13 @@ function _explicit_name(a)
     target
 end
 
+# On the left of `(; a) = record`, `a` names a destination as well as a field. Keep the destination a plain
+# name here. The original field name comes from `declared` when the record is taken apart.
+_local_target(x, names) = Meta.isexpr(x, (:tuple, :parameters)) ?
+    Expr(x.head, Any[_local_target(a, names) for a in x.args]...) : _put_names(x, names)
+
 # Give each declaration a private name before the state collects its fields and follows its methods' calls.
-# `declared` keeps the spelling for diagnostics. Defaults and other methods still see the state's name.
+# `declared` keeps the spelling for field selection and diagnostics. Defaults and other methods see the state's name.
 function _local_scope(body, outer, used, declared, arguments)
     names = copy(outer)
     for n in unique!(_declared_names!(Symbol[], body; explicit=true))
@@ -1236,7 +1242,7 @@ function _local_scope(body, outer, used, declared, arguments)
             return Expr(x.head, Any[statement(a) for a in x.args]...)
         elseif Meta.isexpr(x, :(=), 2) && !_kr_method(x)
             # Here the left side is a target. In a keyword or named tuple it is a label.
-            return Expr(:(=), _put_names(first(x.args), names), statement(last(x.args)))
+            return Expr(:(=), _local_target(first(x.args), names), statement(last(x.args)))
         end
         _put_names(x, names)
     end
@@ -3680,7 +3686,8 @@ function _lower_assignment!(s, out, x)
         all(n -> n isa Symbol, names) || _refuse("`$lhs` on the left of an assignment", "name each field")
         record = _lift!(s, out, rhs)
         _is_dotted_name(record) || (record = _save!(s, out, record, :record))
-        built = Expr(:(=), Expr(:tuple, names...), Expr(:tuple, (Expr(:., record, QuoteNode(n)) for n in names)...))
+        field(n) = isnothing(s.declared) ? n : get(s.declared, n, n)
+        built = Expr(:(=), Expr(:tuple, names...), Expr(:tuple, (Expr(:., record, QuoteNode(field(n))) for n in names)...))
         # The words go by the names of the text on the left, and never by that of the value with these fields.
         _tell_written!(s, out, built; names=nothing)
         push!(out, built)
@@ -4182,10 +4189,10 @@ its texts. With `changes` a name that the body assigns can be a field of the
 state.
 """
 function _lower_method(caller, name, formals, body; methods=Set{Symbol}(), pure=Set{Symbol}(), reserved=Symbol[], fields=(),
-        changes=false, state=_StateTexts(), declared=())
+        changes=false, state=_StateTexts(), declared=(;))
     used = union!(_syntax_names!(Set{Symbol}(formals), body), reserved)
     s = _SyntaxScope(caller, formals; methods, pure, given=_given_names!(union!(Set{Symbol}(formals), fields), body), used, state,
-        outside=_names_outside(fields, formals, body))
+        outside=_names_outside(fields, formals, body), declared=isempty(declared) ? nothing : declared)
     identity = _holds_identity(body)
     _check_guards(body)
     # A name that a loop counts and nothing else assigns is one index, in every pass of the loop.
@@ -4228,7 +4235,7 @@ function _lower_method(caller, name, formals, body; methods=Set{Symbol}(), pure=
         next == lowered && break
         lowered = next
     end
-    own(n) = !changes || n in s.fresh || n in s.formals || n in declared
+    own(n) = !changes || n in s.fresh || n in s.formals || haskey(declared, n)
     given = _assigned_outside!(union!(Set{Symbol}(formals), fields), written)
     caught = _caught_name(written, given)
     isnothing(caught) || throw(ArgumentError("a kernel update cannot use " * _caught_said(caught, given)))
