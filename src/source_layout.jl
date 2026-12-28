@@ -968,6 +968,9 @@ function _has_flat(@nospecialize(x))
     end
     false
 end
+# Whether `x` is or holds a matrix of one row of any kind, a transposed vector among them.
+_has_one_row(@nospecialize(x)) = x isa Union{Tuple,NamedTuple} ? any(i -> _has_one_row(getfield(x, i)), 1:nfields(x)) :
+    x isa AbstractMatrix && size(x, 1) == 1
 function _kept_example(@nospecialize(x), entries::Bool=false)
     _has_row(x) || return x
     x isa _Row && return entries ? _row_matrix(x) : _array_example(_layout_eltype(x), axes(x), ())
@@ -1363,6 +1366,8 @@ function _choice_said(s, rule::_LayoutRule)
     env = _math_values(math, _operands(rule, s.layouts.values), true)
     a, b = _layout_expr(x.args[2], env, math.author), _layout_expr(x.args[3], env, math.author)
     _layout_known(a) && _layout_known(b) || return ""
+    _same_layout(a, b) && return "An arm of this choice is or holds a matrix of one row or a transposed vector. Julia can " *
+        "calculate in different ways with the two, so the build gives such a choice no shape. "
     "The arms of this choice, $(typeof(a)) and $(typeof(b)), must agree in type and array axes. "
 end
 
@@ -1540,6 +1545,9 @@ const _ASKED_FOR_A_NUMBER = Symbol("#asked for a number")
 # the second pass asks, so no name that has a shape from elsewhere is given another one by these.
 # - The arms of a choice must have one layout, which is then that of the choice, whichever arm runs or is built. For the
 #   question whether the value is one number, two numbers of any type are enough.
+#   No arm may be a matrix of one row: a transposed vector has the same layout (`_same_layout`), and Julia can give what
+#   reads the choice another shape for the two, as `A * w` and `transpose(v) * w`. `_check_rows` knows a name as the one or
+#   the other, and not as either.
 # - What a `let` or a block binds has the layout of its value there. A function that it defines has none, also where the
 #   module has one of that name, and neither has a name that a loop or an arm gives a value.
 function _layout_of_form(x::Expr, env::Dict{Symbol,Any}, author::Module)
@@ -1548,14 +1556,21 @@ function _layout_of_form(x::Expr, env::Dict{Symbol,Any}, author::Module)
     elseif x.head in (:if, :elseif) && length(x.args) == 3
         a, b = _layout_expr(x.args[2], env, author), _layout_expr(x.args[3], env, author)
         haskey(env, _ASKED_FOR_A_NUMBER) && a isa Number && b isa Number && return a
-        return _layout_known(a) && _layout_known(b) && _same_layout(a, b) ? a : _unknown_layout
+        return _layout_known(a) && _layout_known(b) && _same_layout(a, b) && !_has_one_row(a) ? a : _unknown_layout
     elseif x.head in (:&&, :||)
         return all(a -> _layout_expr(a, env, author) isa Bool, x.args) ? false : _unknown_layout
     elseif x.head in (:let, :block)
-        # The lines one after the other, those in the head of a `let` first. The last one has the value.
+        # The lines one after the other, those in the head of a `let` first. The last one has the value. What the body of a
+        # `let` declares is its own from the body on: the `z` of `let v = z; local z = 1.0; v end` is the one from around it.
         names, value = copy(env), _unknown_layout
-        foreach(n -> names[n] = _unknown_layout, _declared_names!(Symbol[], Expr(:block, x.args...)))
-        for part in x.args, line in (Meta.isexpr(part, :block) ? part.args : Any[part])
+        hide!(declared) = foreach(n -> names[n] = _unknown_layout, declared)
+        x.head === :block && hide!(_declared_names!(Symbol[], x))
+        lines = Tuple{Bool,Any}[(x.head === :let && i == 1, line) for (i, part) in enumerate(x.args)
+            for line in (Meta.isexpr(part, :block) ? part.args : Any[part])]
+        in_head = x.head === :let
+        for (of_head, line) in lines
+            in_head && !of_head && hide!(_let_locals(x))
+            in_head = of_head
             line isa LineNumberNode && continue
             Meta.isexpr(line, :local, 1) && Meta.isexpr(only(line.args), :(=), 2) && (line = only(line.args))
             name, given = Meta.isexpr(line, :(=), 2) ? line.args : (nothing, line)

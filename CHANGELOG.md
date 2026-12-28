@@ -44,12 +44,21 @@ this file. An entry that breaks something a dependant relies on says
     any, as before.
   - `a && b` and `a || b` have a shape where every part is true or false.
   - A name to which a loop or an arm gives a value inside the `let` has no shape.
+  - A choice with a matrix of one row or a transposed vector in an arm, as
+    `r = u > 0 ? A : transpose(w)`, has no shape and is refused as before. For
+    `r * w` Julia gives a vector with `A` and a number with `transpose(w)`.
   - So the build can tell the right side of `w .= let; local e = v; e .+ 1 end`
     from one number and builds it. With a number for `v` the refusal says that
     the right side is one number, in place of "the build cannot tell".
-- No text that 0.1.97 builds gets another value by this: the `let` is taken apart
-  only where it was refused, and these shapes are asked only where nothing else
-  gives a value one.
+- **Breaking:** a name that has a matrix of one row from an earlier line or from
+  `hints`, and that a `let` or a block then gives a transposed vector, counts as
+  one that holds a transposed vector, as it does after `r = transpose(w)`. So
+  `r = zero(A); r = let v = w; transpose(v) end; p = r * w` is refused, where
+  0.1.97 built it: Julia gives a number there, and compiled Julia gave a vector
+  of one entry. Write `dot(v, w)` for the product of two vectors.
+- No other text that 0.1.97 builds is changed by this: the `let` is taken apart
+  only where it was refused, and apart from the case above these shapes are asked
+  only where nothing else gives a value one.
 
 ## 0.1.97
 
