@@ -22,7 +22,8 @@ Base.keys(x::Fields) = keys(of(x))
 Base.merge(a::NamedTuple, x::Fields) = merge(a, NamedTuple(of(x)))
 apart(x) = x isa Union{Fields,AbstractArray} ? copy(x) : x
 Base.copy(x::Fields) = Fields(Dict{Symbol,Any}(k => apart(v) for (k, v) in of(x)))
-Base.copy!(x::Fields, y::Fields) = (foreach(((k, v),) -> of(x)[k] = apart(v), of(y)); x)
+# `copy!` gives each field a value of its own, and the array that the field had stays as it was.
+Base.copy!(x::Fields, y::Fields) = (foreach(((k, v),) -> v isa Fields ? copy!(of(x)[k], v) : (of(x)[k] = apart(v)), of(y)); x)
 Base.copy!(x::Fields, y::NamedTuple) = copy!(x, fields(y))
 randn(rng::Fields) = (at = rng.counter; rng.counter = at + 1; random_normal(rng.key, at))
 stream_at(n) = fields((; key=n + 4, counter=n))
@@ -222,6 +223,7 @@ end
     refused("z", "t", "`t.p`", "z.p", "t = z\nt.p = w\nout = sum(z.p)")
     refused("z", "t", "into `t.p`", "z.p", "t = z\nt.p[1] = 7.0\nout = sum(z.p)")
     refused("z", "s.in", "`s.in.b`", "z.b", "s = (; in=z, k=1.0)\ns.in.b = 5.0\nout = z.b")
+    refused("z", "t", "`z.b`", "t.b", "t = z\ncopy!(z, (; p=w, b=1.0))\nout = t.b")
     refused("s", "r", "`z.b`, which stands for a part of it,", "r.in.b", "s = (; in=z, k=1.0)\nr = s\nz.b = 5.0\nout = r.in.b")
     @test_throws "gives the named tuple `r` a second name, `s`, writes into `y`, which stands for a part of it, and reads " *
         "`s.a` after that" build("", "r = (; a=y, b=1.0)\ns = r\ny[1] = 9.0\nout = sum(s.a)", (:out,))
@@ -252,6 +254,10 @@ end
     right("t = z\nt = (; t..., b=8.0)\nt.b = 7.0\nout = z.b")
     right("t = z\nt.p = w\nout = sum(t.p)", (:out,))
     right("keep = z.p\nz.p = w\nout = sum(keep)")
+    # `copy!` between named tuples gives each field a new value. The array that `keep` names stays as it was.
+    right("keep = z.p\ncopy!(z, (; p=w, b=1.0))\nout = sum(keep)")
+    right("saved = copy(z)\nkeep = z.p\nz.b = 5.0\ncopy!(z, saved)\nout = sum(keep) + z.b")
+    right("copy!(z, (; p=w, b=1.0))\nz.p[1] = 9.0\nout = sum(w)", (:out, :z, :w))
     # `copy!` writes the values and gives no name: what is saved comes back.
     right("t = copy(z)\nz.b = 5.0\ncopy!(z, t)\nout = z.b")
     @testset "told to an update" begin

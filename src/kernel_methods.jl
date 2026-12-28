@@ -3945,7 +3945,7 @@ function _kr_invoke(x,env,caller; writes=nothing, targets=nothing, line=nothing)
         # The call and its two sides as the text has them, for the words of a refusal.
         return _kr_call(:_kernel_into!,env,_kr_call(name === :copy!! ? :_kernel_copy : :_kernel_copy_record,env,
             _kr_call(:_kernel_onto!,env,_kr_member(x.args[2],env)),_kr_member(x.args[3],env),
-            Expr(:tuple,string(name),string(x.args[2]),string(x.args[3]))),_kr_place(line))
+            Expr(:tuple,string(name),string(x.args[2]),string(x.args[3]))),_kr_place(line),_kr_member(x.args[2],env))
     end
     name isa Symbol || throw(ArgumentError("expected a named stateful method, got $name"))
     args, kws = Any[], Any[]

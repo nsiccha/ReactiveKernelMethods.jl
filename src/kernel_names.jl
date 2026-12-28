@@ -11,7 +11,6 @@
 #
 # - `:built`: the quantities say what Julia does.
 # - `:elsewhere`: another place of the build asks. The comment beside the cell says which one, and why there.
-# - `:open`: nobody asks yet.
 # - a rule: a function of the uses of all names (`_NameUses`) and of the bodies, which refuses the method in words or does
 #   nothing. Two rows can have one rule, which is asked once.
 #
@@ -38,7 +37,8 @@ _each_write(f, ::_NameLine) = nothing
 # - `bound` are the quantities of the names on the left that stand for another value from the line on. `z = y` binds `z`, and
 #   `r.a = y` binds no name: it writes into what `r` stands for.
 # - `into` says that the line writes into the value that its name stands for, as `z .= y` and `copy!(z, y)`. For `z = y .+ 1`
-#   and `z .= y .+ 1` the build has the same instructions.
+#   and `z .= y .+ 1` the build has the same instructions. `onto` is what a `copy!` writes. Where that is a named tuple, each field
+#   gets a new value, and the array that the field had stays as it was.
 struct _NameLineFacts
     values::Vector{Any}
     left::Vector{String}
@@ -46,6 +46,7 @@ struct _NameLineFacts
     to::Vector{Vector{Symbol}}
     bound::Vector{Symbol}
     into::Bool
+    onto::Any
     update::Union{Nothing,Symbol}
     place::String
 end
@@ -54,9 +55,9 @@ struct _CopyOf
     value::Any
 end
 function _name_line!(s, line::MethodInstruction, values::Vector{Any}, left::Vector{String}, right::Vector{String},
-        to::Vector{Vector{Symbol}}, bound::Vector{Symbol}, into::Bool, place::String)
+        to::Vector{Vector{Symbol}}, bound::Vector{Symbol}, place::String; into::Bool=false, onto=nothing)
     lines, update = s.source.build.name_lines, _kernel_update(s)
-    push!(lines, _NameLineFacts(values, left, right, to, bound, into, isnothing(update) ? nothing : update.name, place))
+    push!(lines, _NameLineFacts(values, left, right, to, bound, into, onto, isnothing(update) ? nothing : update.name, place))
     Sequence(_NameLine(length(lines)), line)
 end
 # The line `left = right` between names, or the named tuple `left = (; ...)`. `values`, `left` and `right` belong together,
@@ -76,7 +77,7 @@ Base.@nospecializeinfer function _kernel_second!(s, @nospecialize(targets::Tuple
     bound = reduce(vcat, map(slots, named); init=Symbol[])
     isempty(kept) && isempty(bound) && return line
     to(i) = isempty(fields) ? slots(named[i]) : slots(_name_field(s, only(named), fields[i]))
-    _name_line!(s, line, values[kept], left[kept], right[kept], Vector{Symbol}[to(i) for i in kept], bound, false, place)
+    _name_line!(s, line, values[kept], left[kept], right[kept], Vector{Symbol}[to(i) for i in kept], bound, place)
 end
 _name_field(s, x::NamedTuple, field::Symbol) = isdefined(x, field) ? getfield(x, field) : nothing
 _name_field(s, x::Symbol, field::Symbol) = get(s.source.projections, x => field, nothing)
@@ -91,9 +92,10 @@ Base.@nospecializeinfer function _kernel_second!(s, @nospecialize(targets::Tuple
     _kernel_second!(s, targets, Any[held(i) ? nothing : getfield(values, i) for i in 1:nfields(values)], collect(String, left),
         collect(String, right), line, place)
 end
-# A line that writes into what its name stands for.
-_kernel_into!(s, line::MethodInstruction, place::String="") = isnothing(s.source.layouts) ? line :
-    _name_line!(s, line, Any[], String[], String[], Vector{Symbol}[], Symbol[], true, place)
+# A line that writes into what its name stands for: into `onto` where the line is a `copy!`.
+Base.@nospecializeinfer _kernel_into!(s, line::MethodInstruction, place::String="", @nospecialize(onto=nothing)) =
+    isnothing(s.source.layouts) ? line : _name_line!(s, line, Any[], String[], String[], Vector{Symbol}[], Symbol[], place;
+        into=true, onto)
 
 # The name that a refusal gives the place `t` which takes a result of a call: a field, or a value of the state.
 Base.@nospecializeinfer _said_target(s, @nospecialize(t)) = t isa Symbol && t !== :self ? _said_bare(s.source, t) : ""
@@ -514,6 +516,14 @@ function _writes_into!(w::_NameWalk, at::_Known, d::Symbol; entry::Bool=false)
     _held_now!(w, at, d)
     entry || foreach(p -> _writes_into!(w, at, p), values(_places_in(w, d)))
 end
+# `copy!` gives each field of `d` a new value, or the field `d`. That is seen under every name of the named tuple.
+function _fills!(w::_NameWalk, at::_Known, d::Symbol)
+    _name_kind(w, d) === :named_tuple || return _new_value!(w, at, d, false)
+    foreach(((m, x),) -> _misses!(w, at, m, d, x.link, false), _same_as(at, d))
+    delete!(at.missed, d)
+    _held_now!(w, at, d)
+    foreach(p -> _fills!(w, at, p), values(_places_in(w, d)))
+end
 # `d` stands for another value from here on, or is a field that takes one. `bound` says that it is a name.
 function _new_value!(w::_NameWalk, at::_Known, d::Symbol, bound::Bool, also=())
     for (m, x) in _same_as(at, d)
@@ -565,7 +575,7 @@ function _flat_pairs!(flat, w::_NameWalk, d::Symbol, n::Symbol, x::Union{Nothing
     d === n && return
     kind = _kind_of_either(w, d, n)
     # A number is a value of its own, but in a field that both names have. A factor is asked elsewhere (`_NAMES`).
-    alone = isnothing(x) || kind === :factor || !x.shared && kind in (:number, :named_tuple)
+    alone = isnothing(x) || kind === :factor || !x.shared && kind === :number
     push!(flat, (d, n, alone ? nothing : x))
     for (field, p) in _places_in(w, d)
         from = get(_places_in(w, n), field, nothing)
@@ -604,8 +614,11 @@ function _names_after!(w::_NameWalk, at::_Known, x::Sequence)
     if facts.into
         # The line reads what it reads, and writes into the value of each name that it gives one.
         _asks!(w, at, _reads_of(w, i))
-        _each_write(d -> _writes_into!(w, at, d), i)
-        foreach(((d, _),) -> _writes_into!(w, at, d), _handed(i))
+        written = Symbol[first(p) for p in _handed(i)]
+        _each_write(d -> d in written || push!(written, d), i)
+        of_tuple(d) = _name_kind(w, d) === :named_tuple || facts.onto isa NamedTuple ||
+            facts.onto isa Symbol && facts.onto !== d && _is_part_of(w, d, facts.onto)
+        foreach(d -> of_tuple(d) ? _fills!(w, at, d) : _writes_into!(w, at, d), written)
         return at
     end
     pairs, others = _handed(i), Symbol[]
@@ -799,7 +812,9 @@ const _NAMES = (;
         state=:built,
         # A name for a function has no value of the run.
         function_name=:built,
-        unknown=:open,
+        # Nothing says what the value is. It is asked like an array: a line that writes into it, or into a field of it, says
+        # that it can be written, and a number that gets another value gives no refusal.
+        unknown=_writes_under_two_names,
     ),
 )
 
