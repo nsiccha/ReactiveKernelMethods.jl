@@ -12,7 +12,8 @@ this file. An entry that breaks something a dependant relies on says
 ## After 0.1.98
 
 When only some paths leave a result current, `resolve_method` now names
-where the paths split and which binding or equation computed the result.
+the binding or equation that computed it alongside the place the paths split.
+For a source it explains which paths need an assignment.
 For a joint call it gives the result number. For a kernel with several
 equations it lists the results and counts the equations. When a call assigns
 the wrong number of results, `resolved_procedure` gives both counts and

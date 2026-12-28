@@ -1424,7 +1424,8 @@ end
 @testset "a copy of fields asks for a field without an equation" begin
     # `p` has an equation and takes the value of `scratch`, which has none.
     double = PureKernel(double_value; have=(:x,), want=:result)
-    graph = MethodGraph([Quantity(:x), Quantity(:c), Quantity(:scratch), Quantity(:out), Quantity(:p, (:x,), double)])
+    graph = MethodGraph([Quantity(:x), Quantity(:c), Quantity(:scratch), Quantity(:out), Quantity(:p, (:x,), double),
+        Quantity(:ok, (), PureKernel(always_true; have=(), want=:ok))])
     copy_and_read = (R.CopyFields((:p,), (:scratch,)), Assign(:out, :p))
     copies = MethodSpec(graph, Sequence(copy_and_read...))
     # With an entry value the program copies it, as the method does on a state.
@@ -1435,8 +1436,13 @@ end
     refused(() -> resolve_method(copies; valid=(:x, :c, :out), outputs=(:out,)), :scratch)
     # Copied where only one branch has assigned it: refused as any such read.
     one_arm = MethodSpec(graph, Sequence(Choose(:c, Assign(:scratch, :x), Sequence()), copy_and_read...))
-    message = refused(() -> resolve_method(one_arm; valid=(:x, :c, :out), outputs=(:out,)), :scratch)
-    @test occursin("Only some paths at method/1 Choose assign this value before it is read.", message)
+    refused(() -> resolve_method(one_arm; valid=(:x, :c, :out), outputs=(:out,)), :scratch)
+    # The outer condition is known. The block that reads scratch cannot
+    # move that read into the arms of the inner branch.
+    hidden = MethodSpec(graph, Sequence(
+        Choose(:ok, Choose(:c, Assign(:scratch, :x), Sequence()), Sequence()), Assign(:out, :scratch)))
+    message = refused(() -> resolve_method(hidden; valid=(:x, :c, :out), outputs=(:out,)), :scratch)
+    @test occursin("Only some paths at method/1 Choose/yes/1 Choose assign this value before it is read.", message)
     @test endswith(message, "In the compiled method source scratch has no entry value.")
     # Assigned on both branches, it is copied with no entry value.
     both_arms = MethodSpec(graph, Sequence(Choose(:c, Assign(:scratch, :x), SetValue(:scratch, 3)), copy_and_read...))
