@@ -6767,6 +6767,109 @@ end
     end
 end
 
+# An input, an equation and the names of two nested scopes. The Julia functions close over the same state.
+function local_reference(a, v, c)
+    twice, seen, out = 2a, 0.0, 0.0
+    function amount()
+        local a = v .+ 1
+        local twice
+        twice = sum(a)
+        return twice
+    end
+    function observe!()
+        seen = a
+    end
+    function change!()
+        a += 2
+    end
+    function step!()
+        a = 5.0
+        local a
+        out = a + amount() + twice
+        change!()
+        observe!()
+        out += a
+    end
+    function loop!()
+        for i in 1:2
+            local a = 10.0 * i
+            out += a
+        end
+        out += a
+    end
+    function branch!()
+        if c
+            local a = 3.0
+        else
+            a = 4.0
+        end
+        for i in 1:2
+            local a = 2.0 * i
+            out += a
+        end
+        out += a
+    end
+    (; step!, loop!, branch!, result=() -> (a, seen, out))
+end
+@kernel local_names(a, v, c, seen, out) = begin
+    twice = 2a
+    amount() = begin
+        local a = v .+ 1
+        local twice
+        twice = sum(a)
+        return twice
+    end
+    observe!() = begin
+        seen = a
+    end
+    change!() = begin
+        a += 2
+    end
+    step!() = begin
+        a = 5.0
+        local a
+        out = a + amount() + twice
+        change!()
+        observe!()
+        out += a
+    end
+    loop!() = begin
+        for i in 1:2
+            local a = 10.0 * i
+            out += a
+        end
+        out += a
+    end
+    branch!() = begin
+        if c
+            local a = 3.0
+        else
+            a = 4.0
+        end
+        for i in 1:2
+            local a = 2.0 * i
+            out += a
+        end
+        out += a
+    end
+    missing!() = begin
+        if c
+            local a = 3.0
+        end
+        out = a
+    end
+    supplied(; a) = a + 1
+    beside!() = begin
+        local a = v .+ 1
+        out = sum(a)
+        local k = 5.0
+        out += let k = k + 1
+            k
+        end
+        out += supplied(; a=k)
+    end
+end
+
 # ---- a method without `!` owns the names that it assigns -------------------
 # `shifted` is called with a vector and with a matrix, so its `moved` has a shape for each call. `doubled` has
 # a `moved` of its own. Its `total` is an array and is not the state's `total`, which is a number. Only a method with
@@ -20522,34 +20625,6 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
                     x = ends() + high
                 end
             end)),
-        # `local best = x` asks for a `best` of the method's own. It is refused too, in words of its own: that the
-        # state's `best` would stay is what the author wrote. Up to 0.1.96 the line set the state's `best`.
-        "an input declared `local` with a value" => (r"the method `reset` declares `local best` \(at [^)]*update_syntax\.jl:[0-9]+\), " *
-            r"and the state has a `best` too: it is an input of the state\. In Julia the declaration makes a `best` of the " *
-            r"method's own, which hides the state's in this method\. The build makes no name of a method's own " *
-            r"that the state carries too\. Give the method's own value another name",
-            :(@kernel hides_best(x, best) = begin
-                reset() = begin
-                    local best = x
-                    return 2 * best
-                end
-                step!() = begin
-                    x = reset() + best
-                end
-            end)),
-        "a name of an equation declared `local`, and assigned in a later line" => (r"the method `again` declares `local twice` " *
-            r"\(at [^)]*update_syntax\.jl:[0-9]+\), and the state has a `twice` too: it is given by an equation of the state\. ",
-            :(@kernel hides_twice(x) = begin
-                twice = 2 * x
-                again() = begin
-                    local twice
-                    twice = 4 * x
-                    return twice
-                end
-                go!() = begin
-                    x = again() + twice
-                end
-            end)),
         # A function that the text of a method defines has names of its own, and a `local` in it declares none of the
         # method's. So the assignment below it is refused as an assignment, with its own line, and not as a
         # declaration with the line of the function. No function inside a method is built: without the assignment
@@ -20789,35 +20864,8 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
             a = c
         end))
         @test line isa LineNumberNode && occursin("update_syntax.jl", String(line.file))
-        # A `local` that declares the name, and the line of the declaration. A declaration of another name, one in a
-        # closure and a plain assignment are none.
-        declared(text) = ReactiveKernelMethods._kr_local_declaration(Ref(LineNumberNode(1, :here)), text, :a)
-        @testset "`$text` declares `a` with `local`" for text in (:(local a = 1), :(local a), :(local a::Int = 1),
-                :(local c, a = pair), :(if c; local a = 1; end))
-            @test declared(text) isa LineNumberNode
-        end
-        @testset "`$text` declares no `a` with `local`" for text in (:(a = 1), :(local c = a), :(local c),
-                :(c = map(x -> (local a = x; a), v)), :(f(u) = (local a = u; a)), :(f(u) = begin local a; a = u end),
-                :(function f(u) local a = u; a end))
-            @test isnothing(declared(text))
-        end
-        # The declaration in a function that the text defines is that function's, and the one below it is the text's.
-        inside = quote
-            f(u) = begin
-                local a = u
-                a
-            end
-            local a = f(1)
-        end
-        @test declared(inside).line == inside.args[end-1].line
-        # The two walks agree: neither takes what a function of the text assigns or declares.
         @test isnothing(ReactiveKernelMethods._kr_carried_assignment(Ref(LineNumberNode(1, :here)),
             :(f(u) = (local a = u; a)), ==(:a)))
-        declared_below = declared(quote
-            c = 1
-            local a = c
-        end)
-        @test declared_below.line > 1 && occursin("update_syntax.jl", String(declared_below.file))
     end
     # A call that stands alone and changes nothing. Up to the version before, the names that such a method assigns were the
     # state's, and the call set them.
@@ -21271,6 +21319,42 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
             end
         end
     end
+end
+
+@testset "A local belongs to its whole scope in a method of a state" begin
+    S = UpdateSyntax
+    inputs(c) = (; a=1.0, v=[2.0, 4.0], c, seen=0.0, out=0.0)
+    built(update, c) = compile_state_transition(S.local_names, update, inputs(c); outputs=(:a, :seen, :out))
+    for (update, c) in ((:step!, true), (:loop!, true), (:branch!, true), (:branch!, false))
+        t = inputs(c)
+        ref = S.local_reference(t.a, t.v, t.c)
+        getproperty(ref, update)()
+        s = built(update, c)
+        @test Tuple(values(run!(s))) == ref.result()
+        @test Tuple(values(transition!(prepare_julia(s)))) == ref.result()
+    end
+    @test Tuple(values(run!(built(:beside!, true)))) == (1.0, 0.0, 20.0)
+    @test_throws r"the method `missing!` reads `a`.*a path to that read does not assign it" built(:missing!, true)
+    for name in (:read, :read!), body in (:(out = a; local a = 2.0), :(local a = a + 1; out = a), :(local a; out = a))
+        text = :(@kernel too_soon(a, out) = begin
+            $name() = begin
+                $body
+                return out
+            end
+        end)
+        @test_throws "the method `$name` reads `a` before it assigns it" macroexpand(S, text)
+    end
+    @test_throws "a typed `local`" macroexpand(S, :(@kernel typed(a, x) = begin
+        go!() = begin
+            local a::Int = x
+            x = a
+        end
+    end))
+    @test_throws "a tuple after `local`" macroexpand(S, :(@kernel unpack(a, b, pair) = begin
+        go!() = begin
+            local a, b = pair
+        end
+    end))
 end
 
 @testset "An input may have a name that the lowering gives a value of its own" begin
