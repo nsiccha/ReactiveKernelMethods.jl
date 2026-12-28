@@ -78,6 +78,18 @@ next section says how.
   each further one, also where the answer is no. To build the same kernel again
   takes 1 to 2 ms longer.
 
+### The first JAX text and the first NUTS method of a session compile less
+
+- **The JAX text of a warm-up takes about 11 % less time** to generate its code:
+  151 s in place of 170 s on one CPU, where 0.1.96 took 134 s. Julia compiled
+  parts of the JAX writer again for every kernel of a method, and now compiles
+  them once: 4,134 functions in place of 5,208.
+- **The builder of a NUTS method generates about 15 % less code.** It compared
+  the states of its pieces in code that Julia compiled for the types of all
+  their fields, and now compares them one by one.
+- No emitted text changes. The first use of both still takes longer than in
+  0.1.96.
+
 ### The JAX form of `ess_rhat_method` is much faster
 
 - A later call takes 0.78 s in place of 28.1 s in `Float64`, and 0.73 s in

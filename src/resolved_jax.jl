@@ -261,7 +261,7 @@ end
 # module with those ports as its prepared data (`jax_source(spec; data)`): its
 # `prepare_data` computes what depends on them alone, once per run, and its
 # integers that set sizes, loop bounds or branches are static to `jax.jit`.
-function _jax_callee!(e, k::PureKernel, outputs, data=())
+Base.@nospecializeinfer function _jax_callee!(e, @nospecialize(k::PureKernel), @nospecialize(outputs), @nospecialize(data=()))
     if !isempty(data)
         _emitter_fallback!(:jax_inline, isempty(outputs) ? :effect : first(outputs))
         source = _method_jax_source(k; float_type=e.float_type, runtime_checks=e.runtime_checks, data)
@@ -445,13 +445,24 @@ function _jax_fixed!(found, writes, inputs, data, name)
     how = _jax_one_write(get(writes, name, Any[]))
     how isa _JAXIntLiteral && return (found[name] = :literal)
     how isa _JAXAlias && return (found[name] = _jax_fixed!(found, writes, inputs, data, how.source))
-    how isa Tuple || return nothing
-    kernel, args = how
-    kernel isa PureKernel && kernel.spec isa ReactiveKernels.KernelSpec || return nothing
-    kinds = map(a -> _jax_fixed!(found, writes, inputs, data, a), args)
+    how isa _JAXWritingCall || return nothing
+    _jax_has_spec(how.kernel) || return nothing
+    kinds = Any[_jax_fixed!(found, writes, inputs, data, a) for a in how.inputs]
     all(!isnothing, kinds) && any(!=(:literal), kinds) || return nothing
-    found[name] = (kernel, Tuple(args))
+    found[name] = (how.kernel, Tuple(how.inputs))
 end
+
+# A pure call that writes a quantity. A tuple of the two would have a type of its
+# own for each kernel, and so would every closure and pair that holds it.
+struct _JAXWritingCall
+    kernel::Any
+    inputs::Vector{Symbol}
+end
+# Whether two writes of a quantity are the same one.
+_jax_same_write(a, b) = isequal(a, b)
+_jax_same_write(a::_JAXWritingCall, b::_JAXWritingCall) = a.kernel === b.kernel && a.inputs == b.inputs
+Base.@nospecializeinfer _jax_has_spec(@nospecialize(k)) =
+    k isa PureKernel && getfield(k, :spec) isa ReactiveKernels.KernelSpec
 
 # The one write of a quantity, when all its writes are the same: equal, or
 # for an integer known while JAX traces also the same recipes from the same
@@ -460,13 +471,11 @@ function _jax_one_write(hows; static=false)
     isempty(hows) && return nothing
     how = first(hows)
     isnothing(how) && return nothing
-    all(h -> isequal(how, h) || static && _jax_same_static(how, h), hows) ? how : nothing
+    all(h -> _jax_same_write(how, h) || static && _jax_same_static(how, h), hows) ? how : nothing
 end
 _jax_same_static(a, b) = false
-function _jax_same_static(a::Tuple, b::Tuple)
-    (ka, xa), (kb, xb) = a, b
-    Tuple(xa) == Tuple(xb) && ka isa PureKernel && kb isa PureKernel && _jax_same_static_kernel(ka, kb)
-end
+_jax_same_static(a::_JAXWritingCall, b::_JAXWritingCall) = a.inputs == b.inputs &&
+    a.kernel isa PureKernel && b.kernel isa PureKernel && _jax_same_static_kernel(a.kernel, b.kernel)
 
 # Two kernels of a static integer's writes (`_jax_static_kernel`) compute the
 # same integer from the same arguments when they take and give the same ports
@@ -474,17 +483,20 @@ end
 # order, from the corresponding values: such a recipe combines integer
 # literals, its inputs and global functions of that module alone. RK keeps
 # separately written recipes apart, so this compares their sources.
-function _jax_same_static_kernel(a::PureKernel, b::PureKernel)
-    a.spec isa ReactiveKernels.KernelSpec && b.spec isa ReactiveKernels.KernelSpec || return false
-    a.have == b.have && a.want == b.want && isequal(a.types, b.types) || return false
-    pa = ReactiveKernels.plan(a.spec; have=a.have, want=_name_tuple(a.want))
-    pb = ReactiveKernels.plan(b.spec; have=b.have, want=_name_tuple(b.want))
+Base.@nospecializeinfer function _jax_same_static_kernel(@nospecialize(a::PureKernel), @nospecialize(b::PureKernel))
+    _jax_has_spec(a) && _jax_has_spec(b) || return false
+    have, want = _taken_ports(a), _name_tuple(getfield(a, :want))
+    have == _taken_ports(b) && getfield(a, :want) == getfield(b, :want) || return false
+    isequal(getfield(a, :types), getfield(b, :types)) || return false
+    porta, portb = getfield(getfield(a, :spec), :ports), getfield(getfield(b, :spec), :ports)
+    pa = ReactiveKernels.plan(getfield(a, :spec); have=getfield(a, :have), want)
+    pb = ReactiveKernels.plan(getfield(b, :spec); have=getfield(b, :have), want)
     length(pa.recipes) == length(pb.recipes) || return false
     ida(v) = ReactiveKernels.canon_id(pa.graph, v.id)
     idb(v) = ReactiveKernels.canon_id(pb.graph, v.id)
     same = Dict{Any, Any}()
-    for p in a.have
-        i, j = ida(a.spec.ports[p]), idb(b.spec.ports[p])
+    for p in have
+        i, j = ida(porta[p]), idb(portb[p])
         get!(same, i, j) == j || return false
     end
     for (r, s) in zip(pa.recipes, pb.recipes)
@@ -497,7 +509,7 @@ function _jax_same_static_kernel(a::PureKernel, b::PureKernel)
             get!(same, ida(v), idb(w)) == idb(w) || return false
         end
     end
-    all(p -> get(same, ida(a.spec.ports[p]), nothing) == idb(b.spec.ports[p]), _name_tuple(a.want))
+    all(p -> get(same, ida(porta[p]), nothing) == idb(portb[p]), want)
 end
 
 # What an instruction itself writes, not its regions: each quantity with its
@@ -511,8 +523,8 @@ struct _JAXAlias
 end
 function _jax_written(graph, x::_ResolvedCalling)
     call = _resolved_call(graph, x)
-    how = length(call.outputs) == 1 ? (call.kernel, call.inputs) : nothing
-    map(o -> o => how, call.outputs)
+    how = length(call.outputs) == 1 ? _JAXWritingCall(call.kernel, _julia_names(call.inputs)) : nothing
+    Pair{Symbol, Any}[o => how for o in _julia_names(call.outputs)]
 end
 _jax_written(graph, x::ResolvedPublish) = map((d, s) -> d => _JAXAlias(s), x.destinations, x.sources)
 _jax_written(graph, x::ResolvedConst) = (x.destination => (x.value isa Int ? _JAXIntLiteral(x.value) : nothing),)
@@ -529,14 +541,11 @@ function _jax_static!(statics, writes, prototypes, inputs, name, data=())
     isnothing(how) && return nothing
     how isa _JAXIntLiteral && return (statics[name] = (_jax_literal_kernel(how.value), ()))
     how isa _JAXAlias && return (statics[name] = _jax_static!(statics, writes, prototypes, inputs, how.source, data))
-    kernel, args = how
-    kernel isa PureKernel && kernel.spec isa ReactiveKernels.KernelSpec || return nothing
-    kinds = map(args) do a
-        get(prototypes, a, nothing) isa AbstractArray ? :array :
-            isnothing(_jax_static!(statics, writes, prototypes, inputs, a, data)) ? :data : :static
-    end
-    _jax_static_kernel(kernel, kinds) || return nothing
-    statics[name] = (kernel, Tuple(args))
+    _jax_has_spec(how.kernel) || return nothing
+    kinds = Symbol[get(prototypes, a, nothing) isa AbstractArray ? :array :
+        isnothing(_jax_static!(statics, writes, prototypes, inputs, a, data)) ? :data : :static for a in how.inputs]
+    _jax_static_kernel(how.kernel, kinds) || return nothing
+    statics[name] = (how.kernel, Tuple(how.inputs))
 end
 
 # The producer of an integer literal, for `_jax_fused_kernel` to compose into
@@ -561,14 +570,16 @@ function _jax_literal_kernel(literal::Int)
     PureKernel(spec, nothing, (), :value, NamedTuple())
 end
 
-function _jax_static_kernel(kernel::PureKernel, kinds)
-    wants = _name_tuple(kernel.want)
-    p = ReactiveKernels.plan(kernel.spec; have=kernel.have, want=wants)
+Base.@nospecializeinfer function _jax_static_kernel(@nospecialize(kernel::PureKernel), kinds)
+    wants = _name_tuple(getfield(kernel, :want))
+    spec = getfield(kernel, :spec)
+    ports = getfield(spec, :ports)
+    p = ReactiveKernels.plan(spec; have=getfield(kernel, :have), want=wants)
     id(v) = ReactiveKernels.canon_id(p.graph, v.id)
     # By port, not by `p.have`, which keeps one of the ports that alias a value.
     known = Dict{Any, Symbol}()
-    for (h, k) in zip(kernel.have, kinds)
-        i = id(kernel.spec.ports[h])
+    for (h, k) in zip(_taken_ports(kernel), kinds)
+        i = id(ports[h])
         # Ports that alias one value keep a kind only if all their inputs share it.
         known[i] = get(known, i, k) === k ? k : :data
     end
@@ -713,9 +724,10 @@ end
 function _jax_data_ports(e, x::ResolvedCall)
     isempty(e.data) && return Pair{Symbol, Symbol}[]
     k = x.kernel
-    k isa PureKernel && k.spec isa ReactiveKernels.KernelSpec &&
-        isnothing(_factor_operation(k, _port_types(k.types))) || return Pair{Symbol, Symbol}[]
-    [p => get(e.aliases, q, q) for (p, q) in zip(k.have, x.inputs) if get(e.aliases, q, q) in e.data]
+    _jax_has_spec(k) &&
+        isnothing(_factor_operation(k, _port_types(getfield(k, :types)))) || return Pair{Symbol, Symbol}[]
+    Pair{Symbol, Symbol}[p => get(e.aliases, q, q) for (p, q) in zip(_taken_ports(k), _julia_names(x.inputs))
+        if get(e.aliases, q, q) in e.data]
 end
 
 # The name `transition` takes a call's prepared data by: one per kernel and
@@ -841,12 +853,16 @@ end
 
 function _jax_call_values(env, x; data=())
     x.kernel isa PureKernel || return _jax_values(env, x.inputs)
-    types = _port_types(x.kernel.types)
-    [begin
+    # The types of the ports are the kernel's own: read as fields, so that no closure holds them.
+    types = _port_types(getfield(x.kernel, :types))
+    values = String[]
+    for (p, q) in zip(_taken_ports(x.kernel), _julia_names(x.inputs))
+        p in data && continue
         value = _jax_read(env, q)
-        layout = types isa NamedTuple && haskey(types, p) ? _jax_record_layout(types[p]) : "None"
-        layout == "None" ? value : "_record_input(" * value * ", " * layout * ")"
-    end for (p, q) in zip(x.kernel.have, x.inputs) if !(p in data)]
+        layout = types isa NamedTuple && isdefined(types, p) ? _jax_record_layout(getfield(types, p)) : "None"
+        push!(values, layout == "None" ? value : "_record_input(" * value * ", " * layout * ")")
+    end
+    values
 end
 
 # Only a call that needs more static information expands mixed producers.
