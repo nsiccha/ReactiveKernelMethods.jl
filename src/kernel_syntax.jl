@@ -1198,6 +1198,51 @@ function _put_names(x, given)
     x.head in (:kw, :(=)) && return Expr(x.head, first(x.args), _put_names(last(x.args), given))
     Expr(x.head, Any[_put_names(a, given) for a in x.args]...)
 end
+_has_explicit_local(x) = x isa Expr && (x.head === :local || any(_has_explicit_local, x.args))
+function _explicit_name(a)
+    target = Meta.isexpr(a, :(=)) ? first(a.args) : a
+    Meta.isexpr(target, :(::)) && throw(ArgumentError("a typed `local` declaration cannot be built. " *
+        "Use an untyped local if the value already has the intended type"))
+    Meta.isexpr(target, :tuple) && throw(ArgumentError("a tuple after `local` cannot be built. " *
+        "Declare each name on its own line and assign each value separately"))
+    target isa Symbol || throw(ArgumentError("expected a name after `local`, got `$target`"))
+    target
+end
+
+# Give each declaration a private name before the state collects its fields and follows its methods' calls.
+# `declared` keeps the spelling for diagnostics. Defaults and other methods still see the state's name.
+function _local_scope(body, outer, used, declared, arguments)
+    names = copy(outer)
+    for n in unique!(_declared_names!(Symbol[], body; explicit=true))
+        n in arguments && throw(ArgumentError("`local $n` conflicts with the argument `$n` of this scope"))
+        i, fresh = 1, Symbol(:local_, n)
+        while fresh in used
+            fresh = Symbol(:local_, n, :_, i += 1)
+        end
+        push!(used, fresh)
+        declared[fresh] = n
+        names[n] = fresh
+    end
+    function statement(x)
+        if Meta.isexpr(x, (:for, :while))
+            # The range sees the surrounding names. In a later range the earlier indices are already bound.
+            return _walk_names(x) do part, bound
+                outside = filter(p -> first(p) ∉ bound, names)
+                part === last(x.args) || return _put_names(part, outside)
+                indices = x.head === :for ? _bound_names!(Symbol[], first(x.args)) : Symbol[]
+                _local_scope(part, outside, used, declared, indices)
+            end
+        elseif x isa Expr && x.head in (:block, :if, :elseif, :&&, :||, :local, :macrocall)
+            return Expr(x.head, Any[statement(a) for a in x.args]...)
+        elseif Meta.isexpr(x, :(=), 2) && !_kr_method(x)
+            # Here the left side is a target. In a keyword or named tuple it is a label.
+            return Expr(:(=), _put_names(first(x.args), names), statement(last(x.args)))
+        end
+        _put_names(x, names)
+    end
+    statement(body)
+end
+
 # Whether a part of `x` binds one of `names` for itself. `own` are the names that are bound around `x`.
 _binds_one_of(x, names, own=Symbol[]) = any(in(own), names) || x isa Expr && x.head !== :quote &&
     any(((part, bound),) -> _binds_one_of(part, names, bound), _parts_with_names(x, own))
@@ -3145,15 +3190,18 @@ function _bound_types!(names, header)
     _bound_types!(names, first(header.args))
 end
 # The names that the body `x` declares for the whole of it: by a `local`, also in a block and in an arm, which bind none
-# themselves, and by the definition of a function.
-function _declared_names!(names, x)
+# themselves, and by the definition of a function. When separating a method's explicit locals, take only `local`
+# declarations and check that each names a variable the method can assign.
+function _declared_names!(names, x; explicit=false)
     x isa Expr && x.head ∉ (:->, :generator, :quote) || return names
     if x.head === :local
-        foreach(a -> _bound_names!(names, a), x.args)
+        for a in x.args
+            explicit ? push!(names, _explicit_name(a)) : _bound_names!(names, a)
+        end
     elseif _binds_names(x)
-        _kr_method(x) && _bound_names!(names, first(x.args))
+        !explicit && _kr_method(x) && _bound_names!(names, first(x.args))
     else
-        foreach(a -> _declared_names!(names, a), x.args)
+        foreach(a -> _declared_names!(names, a; explicit), x.args)
     end
     names
 end
@@ -4134,7 +4182,7 @@ its texts. With `changes` a name that the body assigns can be a field of the
 state.
 """
 function _lower_method(caller, name, formals, body; methods=Set{Symbol}(), pure=Set{Symbol}(), reserved=Symbol[], fields=(),
-        changes=false, state=_StateTexts())
+        changes=false, state=_StateTexts(), declared=())
     used = union!(_syntax_names!(Set{Symbol}(formals), body), reserved)
     s = _SyntaxScope(caller, formals; methods, pure, given=_given_names!(union!(Set{Symbol}(formals), fields), body), used, state,
         outside=_names_outside(fields, formals, body))
@@ -4180,7 +4228,7 @@ function _lower_method(caller, name, formals, body; methods=Set{Symbol}(), pure=
         next == lowered && break
         lowered = next
     end
-    own(n) = !changes || n in s.fresh || n in s.formals
+    own(n) = !changes || n in s.fresh || n in s.formals || n in declared
     given = _assigned_outside!(union!(Set{Symbol}(formals), fields), written)
     caught = _caught_name(written, given)
     isnothing(caught) || throw(ArgumentError("a kernel update cannot use " * _caught_said(caught, given)))
