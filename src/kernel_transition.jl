@@ -375,8 +375,8 @@ A call of a name that nothing defines is refused when the method is built. A
 name is defined by the module, also below the text, by `bindings`, or by the
 block around the text. A call in an arm that the build cuts is not asked.
 
-What `constants` gives is fixed when the method is built: a `Bool`, an integer
-or a `Symbol` by name, or a named tuple that fixes fields.
+What `constants` gives is fixed when the method is built: a `Bool`, an integer,
+a `Symbol` or `nothing` by name, or a named tuple that fixes fields.
 `constants=(; bucket=(; structured=true))` fixes `bucket.structured`, and the
 other fields of an input `bucket` stay values of the run. A field that such a
 table fixes holds for every call of the method: where the input has a field

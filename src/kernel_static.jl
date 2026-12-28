@@ -2247,12 +2247,15 @@ _kernel_slots(::_Built) = throw(ArgumentError(
 function _read_quantity(s, x::Symbol)
     ctx = s.source
     if isdefined(s.constants, x)
+        x in ctx.entries && return x
+        value = getfield(s.constants, x)
+        # The example that `hints` can have under the name is no value of the run, and gives it none.
+        value isa Union{Symbol,Nothing} && throw(ArgumentError(_no_value_said(value, true)))
         # A number given by name in `constants` is set before the first step, once. The place that reads it can stand in
         # a branch or a loop that the run does not take, and any other place reads the same quantity.
-        value = getfield(s.constants, x)
-        if !isnothing(ctx.layouts) && !haskey(ctx.layouts.values, x)
-            value isa Union{Bool,Integer} && push!(s.prologue, _source_literal(ctx, x, value))
-            value isa Union{Symbol,Nothing} && throw(ArgumentError(_no_value_said(value, true)))
+        value isa Union{Bool,Integer} && !isnothing(ctx.layouts) && get!(ctx.build.literals, (x, value)) do
+            push!(s.prologue, _source_literal(ctx, x, value))
+            x
         end
     elseif x in ctx.build.rebound && !_declared(ctx, x)
         throw(ArgumentError("$(uppercasefirst(_said_name(ctx, x))) is read in the assignment that gives it its first " *
