@@ -1463,6 +1463,19 @@ end
         part = v[drawing(v)]
         x = sum(part)
     end
+    local_drawing(u) = begin
+        local drawn = opaque(u)
+        return drawn
+    end
+    at_local!() = begin
+        part = v[local_drawing(v)]
+        x = sum(part)
+    end
+    here!() = begin
+        local drawn = opaque(v)
+        part = v[drawn]
+        x = sum(part)
+    end
 end
 # `at` is a value of this update, and the state has an input of that name. The last line says that it is an array.
 @kernel pick_late!(t, v) = begin
@@ -21434,7 +21447,10 @@ end
         @test occursin(r"those of the inputs `(result|value)` and `(result|value)`, whose examples differ: ", said)
         @test occursin("`result`", said) && occursin("`value`", said) && occursin("hints=(; drawn=...)", said)
         # What the refusal says to do.
-        @test only(values(run!(build(:at_drawn!; given=differ, bindings, hints=(; drawn=[1, 1]))))) == 4.0
+        # An explicit local in either kind of method takes the same hint under its spelling in the text.
+        for update in (:at_drawn!, :at_local!, :here!)
+            @test only(values(run!(build(update; given=differ, bindings, hints=(; drawn=[1, 1]))))) == 4.0
+        end
     end
     # An example that the build has read a line by is the layout at the end too, or the text is refused.
     late(at) = compile_state_transition(UpdateSyntax.late_rows, :go!, (; at, rows=[1, 1], v=[1.0, 2.0], x=0.0);
