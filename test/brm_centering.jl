@@ -216,6 +216,9 @@ function check_hsgp_and_field_cells()
     @test invoke_kernel(custom.from_model, mapped, control) ≈ x
     unknown = merge(basis.rows, (; cells=[merge(c, (; family=:future)) for c in basis.rows.cells]))
     @test_throws r"unsupported centering cell family future" centering_kernels(unknown)
+    # A fixed map without walk paths must not be mistaken for a cdar frame.
+    unsupported = merge(basis.rows, (; fixed=(; kind=:block_means)))
+    @test_throws r"fixed centering map block_means.*block_means=false" centering_kernels(unsupported)
     check_brm_centering("hsgp_anisotropic", @brm data begin
         mu ~ 1 + hsgp(x, x2; k=(3, 2), iso=false)
         y .~ Normal.(mu, 0.2)

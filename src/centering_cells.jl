@@ -499,7 +499,13 @@ control of 0.6 or more, or at -110 with 0.9 or more, has no finite loss and
 keeps its control.
 """
 function centering_kernels(plan; float_type::Type{T}=Float64) where {T<:AbstractFloat}
-    isnothing(get(plan, :fixed, nothing)) || return _cdar_kernels(plan, T)
+    fixed = get(plan, :fixed, nothing)
+    if !isnothing(fixed)
+        hasproperty(fixed, :paths) && return _cdar_kernels(plan, T)
+        throw(ArgumentError("unsupported fixed centering map $(get(fixed, :kind, :unknown)). " *
+            "For per-level effects, pass block_means=false to both " *
+            "adaptive_centering_frame and adaptive_centering_problem."))
+    end
     p = _centering_arrays(plan, T)
     metadata = p.data
     f_lin, f_unit, f_bnd, f_smp = p.f_lin, p.f_unit, p.f_bnd, p.f_smp
