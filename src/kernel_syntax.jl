@@ -30,7 +30,6 @@ struct _SyntaxScope
     pure::Set{Symbol}             # those among them that write nothing
     given::Set{Symbol}            # names to which the text or its state gives a value, and their arguments
     used::Set{Symbol}             # names the author wrote
-    declared::Union{Nothing,Dict{Symbol,Symbol}}  # private name => field selected in `(; a) = record`
     fresh::Vector{Symbol}         # names this pass added; they are private locals
     early::Vector{Symbol}         # those among them that hold what a call reads before a later step (`_hold!`)
     made::Vector{Symbol}          # those among them that hold what an argument of a call made itself (`_method_call!`)
@@ -52,8 +51,8 @@ struct _SyntaxScope
     outside::Set{Symbol}          # the names that the text knows outside of a `let` and a `do` block (`_names_outside`)
 end
 _SyntaxScope(caller, formals; methods=Set{Symbol}(), pure=Set{Symbol}(), given=Set{Symbol}(formals), used=Set{Symbol}(),
-        state=_StateTexts(), outside=Set{Symbol}(), declared=nothing) =
-    _SyntaxScope(caller, Set{Symbol}(formals), methods, pure, given, used, declared, Symbol[], Symbol[], Symbol[], Symbol[], Symbol[],
+        state=_StateTexts(), outside=Set{Symbol}()) =
+    _SyntaxScope(caller, Set{Symbol}(formals), methods, pure, given, used, Symbol[], Symbol[], Symbol[], Symbol[], Symbol[],
         Ref{Union{Nothing,Symbol}}(nothing), Dict{Any,Any}(), Ref{Union{Nothing,Expr}}(nothing), IdDict{Any,Expr}(), state,
         collect(Symbol, formals), Any[], Dict{Symbol,Vector{Any}}(), Pair{Any,Bool}[], Any[], outside)
 
@@ -71,13 +70,17 @@ function _syntax_names!(names, x)
     names
 end
 
-function _fresh!(s::_SyntaxScope, stem::Symbol)
+function _fresh!(used::Set{Symbol}, stem::Symbol)
     name, i = stem, 1
-    while name in s.used
+    while name in used
         i += 1
         name = Symbol(stem, "_", i)
     end
-    push!(s.used, name)
+    push!(used, name)
+    name
+end
+function _fresh!(s::_SyntaxScope, stem::Symbol)
+    name = _fresh!(s.used, stem)
     push!(s.fresh, name)
     name
 end
@@ -1210,22 +1213,20 @@ function _explicit_name(a)
     target
 end
 
-# On the left of `(; a) = record`, `a` names a destination as well as a field. Keep the destination a plain
-# name here. The original field name comes from `declared` when the record is taken apart.
+# In `(; a) = r` the destination can be private while the field is still `a`. Write the field reads
+# before following the returned values and the arrays they may hold, so both see the same `r.a` as the build.
+_field_assignment(targets, fields, record) =
+    Expr(:(=), Expr(:tuple, targets...), Expr(:tuple, (Expr(:., record, QuoteNode(n)) for n in fields)...))
 _local_target(x, names) = Meta.isexpr(x, (:tuple, :parameters)) ?
     Expr(x.head, Any[_local_target(a, names) for a in x.args]...) : _put_names(x, names)
 
 # Give each declaration a private name before the state collects its fields and follows its methods' calls.
-# `declared` keeps the spelling for field selection and diagnostics. Defaults and other methods see the state's name.
+# `declared` keeps the spelling for diagnostics. Defaults and other methods see the state's name.
 function _local_scope(body, outer, used, declared, arguments)
     names = copy(outer)
     for n in unique!(_declared_names!(Symbol[], body; explicit=true))
         n in arguments && throw(ArgumentError("`local $n` conflicts with the argument `$n` of this scope"))
-        i, fresh = 1, Symbol(:local_, n)
-        while fresh in used
-            fresh = Symbol(:local_, n, :_, i += 1)
-        end
-        push!(used, fresh)
+        fresh = _fresh!(used, Symbol(:local_, n))
         declared[fresh] = n
         names[n] = fresh
     end
@@ -1242,7 +1243,18 @@ function _local_scope(body, outer, used, declared, arguments)
             return Expr(x.head, Any[statement(a) for a in x.args]...)
         elseif Meta.isexpr(x, :(=), 2) && !_kr_method(x)
             # Here the left side is a target. In a keyword or named tuple it is a label.
-            return Expr(:(=), _local_target(first(x.args), names), statement(last(x.args)))
+            lhs, rhs = first(x.args), statement(last(x.args))
+            target = _local_target(lhs, names)
+            if target != lhs && Meta.isexpr(lhs, :tuple, 1) && Meta.isexpr(only(lhs.args), :parameters)
+                fields, targets = only(lhs.args).args, only(target.args).args
+                all(n -> n isa Symbol, fields) || _refuse("`$lhs` on the left of an assignment", "name each field")
+                _is_dotted_name(rhs) && return _field_assignment(targets, fields, rhs)
+                # Take a computed record once even when several fields are requested.
+                record = _fresh!(used, :local_record)
+                declared[record] = record
+                return Expr(:block, Expr(:(=), record, rhs), _field_assignment(targets, fields, record))
+            end
+            return Expr(:(=), target, rhs)
         end
         _put_names(x, names)
     end
@@ -3686,8 +3698,7 @@ function _lower_assignment!(s, out, x)
         all(n -> n isa Symbol, names) || _refuse("`$lhs` on the left of an assignment", "name each field")
         record = _lift!(s, out, rhs)
         _is_dotted_name(record) || (record = _save!(s, out, record, :record))
-        field(n) = isnothing(s.declared) ? n : get(s.declared, n, n)
-        built = Expr(:(=), Expr(:tuple, names...), Expr(:tuple, (Expr(:., record, QuoteNode(field(n))) for n in names)...))
+        built = _field_assignment(names, names, record)
         # The words go by the names of the text on the left, and never by that of the value with these fields.
         _tell_written!(s, out, built; names=nothing)
         push!(out, built)
@@ -4192,7 +4203,7 @@ function _lower_method(caller, name, formals, body; methods=Set{Symbol}(), pure=
         changes=false, state=_StateTexts(), declared=(;))
     used = union!(_syntax_names!(Set{Symbol}(formals), body), reserved)
     s = _SyntaxScope(caller, formals; methods, pure, given=_given_names!(union!(Set{Symbol}(formals), fields), body), used, state,
-        outside=_names_outside(fields, formals, body), declared=isempty(declared) ? nothing : declared)
+        outside=_names_outside(fields, formals, body))
     identity = _holds_identity(body)
     _check_guards(body)
     # A name that a loop counts and nothing else assigns is one index, in every pass of the loop.
