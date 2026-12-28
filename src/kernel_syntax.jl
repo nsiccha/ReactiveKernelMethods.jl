@@ -2634,9 +2634,11 @@ function _value_beside!(s, out, v, later, x, tip::Bool, keep::Bool=false, writes
     nothing
 end
 # The operand `a` of `x`, which Julia has read before the operands `later`. Where `x` is computed entry by entry (`joined`),
-# such an operand is computed with it, after the steps, and before them Julia reads the operands of that one.
+# such an operand is computed with it, after the steps, and before them Julia reads the operands of that one. That makes a
+# difference where a step can write into a value that `a` reads. Elsewhere its value is held whole, as any other.
 function _operand_beside!(s, out, a, later, x, joined::Bool=false)
-    joined && _is_joined(a) && return _joined_beside!(s, out, a, later, x)
+    joined && _is_joined(a) && any(n -> _reaches(s, n, later), _paths_read!(Any[], s, a)) &&
+        return _joined_beside!(s, out, a, later, x)
     a = _on_value(v -> _hold_lent!(s, out, v, later, x), a)
     tip = any(b -> _overwrites(s, b, a), later)
     v = _value_of(a)
