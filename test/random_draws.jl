@@ -825,6 +825,14 @@ end
     left = made.counter
     return left
 end
+# The same with a stream that has a third field, which is read after the draw.
+@traceable seeded_at(n) = (; key=n + 4, counter=n, seed=n + 10)
+@kernel draws_seeded!(s; n) = begin
+    made = seeded_at(n)
+    s.x += randn(made)
+    left = made.counter + made.seed
+    return left
+end
 drawing(update; kw...) = compile_state_transition(draws_from_made, update, (; x=.5, xs=[1.0, 2.0], n=1, drawn=0);
     outputs=(:x, :drawn), bindings=(; opaque_stream=n -> (; key=n + 4, counter=n)), kw...)
 # The same texts in Julia: `stream` moves on with each draw.
@@ -852,6 +860,15 @@ end
     for out in (run!(step), transition!(prepare_julia(step)))
         @test out.x ≈ .5 + random_normal(5, 1)
         @test out.left == 2
+    end
+end
+# The counter is 2 after the draw, and the seed is 11.
+@testset "a free update reads a third field of a stream after it has drawn from it" for hints in ((;),
+        (; made=(; random_stream(0)..., seed=0)))
+    step = compile_state_transition(holds_x, draws_seeded!, (; x=.5, n=1); outputs=(:x, :left), hints)
+    for out in (run!(step), transition!(prepare_julia(step)))
+        @test out.x ≈ .5 + random_normal(5, 1)
+        @test out.left == 13
     end
 end
 # What is no stream is refused as before. Where nothing says what the value is, the words say which name takes `hints`, and
