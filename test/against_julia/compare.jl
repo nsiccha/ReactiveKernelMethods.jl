@@ -95,7 +95,7 @@ built(state, whole) = compile_state_transition(state, :go!, deepcopy(whole.input
 
 # What a module is called with: the inputs, and after them the arrays that the text itself makes without values, as
 # `Vector{typeof(x)}(undef, n)`. The module has them from its caller, and they can hold anything.
-entry(s, whole) = Tuple(haskey(whole.inputs, n) ? whole.inputs[n] : ReactiveKernelMethods._exemplar(s.exemplars[n]) for n in s.inputs)
+entry(s, whole) = Tuple(get(whole.inputs, n, x) for (n, x) in pairs(s.inputs))
 
 agrees(a::Number, b::Number) = isequal(a, b) || isapprox(a, b; rtol=1e-12, atol=1e-13)
 agrees(a::AbstractArray, b::AbstractArray) = size(a) == size(b) && all(map(agrees, a, b))
