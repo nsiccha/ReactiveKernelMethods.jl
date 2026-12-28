@@ -1202,6 +1202,16 @@ end
 # argument out: the text has the argument's name alone, and no name for the copy.
 _said_argument(update::Symbol, name::Symbol) = "the argument `$name` of `$update`"
 
+# An argument that is given a name of `constants` holding a `Symbol` or `nothing` is told that value, as it is told one of a
+# table (`_bind_tables!`). No quantity of the run can hold it. A number stays the name of the quantity that holds it.
+function _tell_fixed!(s, formals::Dict{Symbol,Any})
+    for name in collect(keys(formals))
+        given = formals[name]
+        given isa Symbol && given !== :self || continue
+        value = _constant_value(s, given)
+        value isa Union{Symbol,Nothing} && (formals[name] = _Built(value))
+    end
+end
 # The copy that holds the value argument `name` of `f`, bound to `slot`, across a call.
 function _kernel_hold(s, @nospecialize(f::_KernelRoutine), prefix, name, slot)
     saved = Symbol(prefix, :arg_, name)
@@ -1214,6 +1224,7 @@ end
 
 Base.@nospecializeinfer function _kernel_expand(s, @nospecialize(f::_KernelRoutine), @nospecialize(args), @nospecialize(kws))
     formals, order, handed = _kernel_formals(f, args, kws)
+    _tell_fixed!(s, formals)
     # `noisy(; r=rng) = randn(r)`: where the update writes the named tuple that the default names, leaving the argument
     # out is giving it that name. Otherwise it gets a copy, as from every default (`_kernel_expanded`).
     # A method without `!` that assigns the name is given it too, and is refused as with the argument written out

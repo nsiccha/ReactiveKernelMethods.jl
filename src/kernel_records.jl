@@ -1386,6 +1386,9 @@ Base.@nospecializeinfer function _kernel_store!(s, @nospecialize(targets::Tuple)
             # A field of the record whose value the build knows gives that value, as in `copy!`.
             _kernel_copy_known!(s, outputs, inputs, paired + 1)
         elseif dest isa Symbol && value isa Symbol && value !== :self
+            # `x = family`, where `constants` gives `family` a `Symbol` or `nothing`.
+            fixed = value in s.source.entries ? _not_built : _constant_value(s, value)
+            fixed isa Union{Symbol,Nothing} && throw(ArgumentError(_no_value_said(fixed, true)))
             value = _known_quantity(s, value)
             push!(outputs, _source_slot(s.source, dest))
             push!(inputs, _source_slot(s.source, value))
