@@ -1421,9 +1421,10 @@ struct _StateTexts
     held::Set{Symbol}      # the names that an equation can give a state of its own, as `gate = averaging(rng)`
     on_held::Set{Symbol}   # the methods with a call that can run a method of such a state (`_can_run_held`)
     names::Set{Symbol}     # the names of the state
+    computed::Dict{Symbol,Any}   # a name that an equation gives a value => the right side of that equation
 end
 _StateTexts(names=()) =
-    _StateTexts(Dict{Symbol,_MethodText}(), Dict{Symbol,Any}(), Set{Symbol}(), Set{Symbol}(), Set{Symbol}(names))
+    _StateTexts(Dict{Symbol,_MethodText}(), Dict{Symbol,Any}(), Set{Symbol}(), Set{Symbol}(), Set{Symbol}(names), Dict{Symbol,Any}())
 function _state_texts(caller, defs, layered=(), equations=(), defaults=(), fields=())
     # A field with the name of a function of the module is a quantity.
     texts, s = _StateTexts(fields), _SyntaxScope(caller, Symbol[]; given=Set{Symbol}(fields))
@@ -1452,6 +1453,7 @@ function _state_texts(caller, defs, layered=(), equations=(), defaults=(), field
     for x in equations
         Meta.isexpr(x, :(=), 2) || continue
         lhs, rhs = x.args
+        foreach(n -> n isa Symbol && (texts.computed[n] = rhs), Meta.isexpr(lhs, :tuple) ? lhs.args : Any[lhs])
         make!(n, v) = n isa Symbol && _can_make_state(caller, v) && push!(texts.held, n)
         make!(lhs, rhs)
         if Meta.isexpr(lhs, :tuple) && Meta.isexpr(rhs, :tuple) && length(lhs.args) == length(rhs.args)
@@ -3612,21 +3614,43 @@ _name_dropped!(s, t) = t === :_ ? _fresh!(s, :dropped) :
 
 # `n, x = y, step!()`: a name on the left takes a name or a number on the right at once in Julia (1.10 to 1.13), before a
 # later part of the line runs, so `step!` reads and writes the new `n`. It does so where no later part has `n` in its text and
-# where `y` is no name of the left side. What comes back is the rest of the line.
+# where `y` is no name of the left side. What an equation gives is an expression here, on either side: it is computed where
+# the line reads it. Where a step writes into the array `y` and has nothing to do with `n`, the line reads `y` after it, since
+# both names stand for one array. What comes back is the rest of the line.
 function _take_at_once!(s, out, lhs, rhs)
     Meta.isexpr(lhs, :tuple) && Meta.isexpr(rhs, :tuple, length(lhs.args)) && !_is_record(rhs) || return lhs, rhs
     any(a -> Meta.isexpr(a, (:..., :parameters)), Any[lhs.args; rhs.args]) && return lhs, rhs
     left = eachindex(lhs.args)
     taken = filter(left) do i
         n, v, later = lhs.args[i], rhs.args[i], rhs.args[i+1:end]
-        n isa Symbol && !(v isa Expr) && any(a -> _holds_step(s, a), later) && !any(a -> _mentions(a, n), later) &&
-            !any(a -> _mentions(a, v), lhs.args)
+        n isa Symbol && !(v isa Expr) && !haskey(s.state.computed, v) && any(a -> _holds_step(s, a), later) &&
+            !any(a -> _mentions(a, v), lhs.args) && !_reads_name(s, n, later, false) &&
+            (_reads_name(s, n, later, true) || !_reaches(s, v, later))
     end
     isempty(taken) && return lhs, rhs
     foreach(i -> _lower_assignment!(s, out, Expr(:(=), lhs.args[i], rhs.args[i])), taken)
     left = setdiff(left, taken)
     length(left) == 1 && return lhs.args[only(left)], rhs.args[only(left)]
     Expr(:tuple, lhs.args[left]...), Expr(:tuple, rhs.args[left]...)
+end
+# Whether one of `parts` has the name `n` of the state in its text, or in that of an equation whose name it has. With `calls`
+# the texts of the methods that it calls count too.
+function _reads_name(s, n, parts, calls::Bool)
+    asked = Set{Symbol}()
+    function reads(x, own)
+        x === n && return n ∉ own
+        x isa Symbol && return x ∉ own && x ∉ asked && haskey(s.state.computed, x) &&
+            (push!(asked, x); reads(s.state.computed[x], ()))
+        x isa Expr || return false
+        Meta.isexpr(x, :., 2) && x.args[1] === :__self__ && x.args[2] isa QuoteNode && return reads(x.args[2].value, ())
+        if calls && _is_method_call(s, x) && first(x.args) ∉ asked && haskey(s.state.methods, first(x.args))
+            push!(asked, first(x.args))
+            m = s.state.methods[first(x.args)]
+            any(a -> reads(a, [m.positional; m.keywords]), Any[m.body; collect(values(m.defaults))]) && return true
+        end
+        any(a -> reads(a, own), x.args)
+    end
+    any(x -> reads(x, ()), parts)
 end
 function _lower_assignment!(s, out, x)
     lhs, rhs = x.args[1], _expand_maps(x.args[2])

@@ -3732,6 +3732,35 @@ end
     (; name!, number!, computed!, step_first!, read_later!, swapped!)[update]()
     (n, x, y)
 end
+# What an equation gives is computed where the line stands, as an expression is, so `n` waits for the later part. An array
+# that the step writes into is the same array under its second name.
+@kernel taken_after(n, x, y, w, v) = begin
+    double = 2 * n
+    more!() = begin
+        n += 1
+        return n
+    end
+    reads_double!() = begin
+        y = 0.0
+        return double
+    end
+    add!() = begin
+        v .+= 1.0
+        return v[1]
+    end
+    equation!() = begin
+        n, x = double, more!()
+    end
+    beside_equation!() = begin
+        n, x = y, double + more!()
+    end
+    read_by_step!() = begin
+        n, x = y, reads_double!()
+    end
+    array!() = begin
+        w, x = v, add!()
+    end
+end
 # A tuple of names holds what each of its names held. A state of its own, so that a refusal costs these two alone.
 @traceable total_first(t, c) = sum(t[1]) + t[2] + c
 const BESIDE_GROUP = quote
@@ -17168,6 +17197,11 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
             (:read_later!, (7.0, 6.0, 7.0)), (:swapped!, (7.0, 4.0, 3.0)))
         @test S.julia_taken_at_once(update, 3.0, 0.0, 7.0) == expected
         both_give(expected, owned(S.taken_at_once, update, (; n=3.0, x=0.0, y=7.0), (:n, :x, :y)))
+    end
+    @testset "taken_after_$(chop(string(update)))" for (update, expected) in ((:equation!, (6.0, 4.0, 7.0, [3.0, 5.0])),
+            (:beside_equation!, (7.0, 10.0, 7.0, [3.0, 5.0])), (:read_by_step!, (7.0, 14.0, 0.0, [3.0, 5.0])),
+            (:array!, (3.0, 2.0, 7.0, [2.0, 3.0])))
+        both_give(expected, owned(S.taken_after, update, (; n=3.0, x=0.0, y=7.0, w=[3.0, 5.0], v=[1.0, 2.0]), (:n, :x, :y, :w)))
     end
     @testset "beside_group_$(chop(string(update)))" for (update, expected) in ((:in_place!, (11.0, poked)), (:anew!, (7.0, zeroed)))
         @test S.julia_beside_group(update, copy(old), 3.0, 0.0) == expected
