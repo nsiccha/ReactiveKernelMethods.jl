@@ -672,16 +672,17 @@ end
 # Julia gives `A * w` and `transpose(w) * w` other shapes, and a method has one. So
 # the text of every equation that can hold a choice is read once more, by the rules of
 # both passes and with Julia's own row for a name that holds one. `arms` gets the
-# choices whose arms do not go together. What the text refuses beside that is no matter
-# here, since the values have their examples. A name that such an equation gives a
-# transposed vector by each arm holds one, as in `_find_rows!`.
+# choices whose arms do not go together (`_find_apart!`). An arm without a layout says
+# nothing. What the text refuses beside that is no matter here, since the values have
+# their examples. A name that such an equation gives a transposed vector by each arm
+# holds one, as in `_find_rows!`.
 function _check_arms(s, rules)
     layouts = s.layouts::_SourceLayouts
     values, rows = layouts.values, layouts.rows
     for rule in rules
-        all(n -> haskey(values, n), rule.inputs) || continue
         arms = Any[]
-        result = _asked_for_arms(rule.infer, Any[get(rows, n, values[n]) for n in rule.inputs], arms)
+        given = Any[get(rows, n, get(values, n, _unknown_layout)) for n in rule.inputs]
+        result = _asked_for_arms(rule.infer, given, arms)
         isempty(arms) || throw(ArgumentError("One arm of `$(_said_text(first(arms)))` is a matrix and the other a transposed " *
             "vector. Julia calculates in different ways with the two, as `A * v` is a vector and `transpose(v) * v` is a number, " *
             "and a method has one shape for both. Put what reads the choice into its arms, where that gives them one shape: " *
@@ -695,12 +696,15 @@ end
 function _asked_for_arms(@nospecialize(infer), args::Vector{Any}, arms::Vector{Any})
     # A call whose results have examples has the kernel in the place of its rule (`_CallLayout`).
     own = infer isa _CallLayout && !(infer.own isa _EquationLayout) ? _own_layout(infer.own) : infer
-    own isa _EquationLayout || return _unknown_layout
+    own isa _EquationLayout ? _unless_refused(() -> own(args; again=true, arms)) : _unknown_layout
+end
+# What `ask` gives, or `other` where it is refused.
+Base.@nospecializeinfer function _unless_refused(@nospecialize(ask), @nospecialize(other)=_unknown_layout)
     try
-        own(args; again=true, arms)
+        ask()
     catch err
         err isa Union{ArgumentError,DimensionMismatch} || rethrow()
-        _unknown_layout
+        other
     end
 end
 # Whether the text of the rule `infer`, or that of a kernel which it calls, holds a choice.
@@ -712,22 +716,22 @@ _may_choose(@nospecialize(infer)) = infer isa _MathLayout ? any(x -> _has_choice
     infer isa _CallLayout ? infer.own isa PureKernel ? _has_choice(getfield(infer.own, :spec)) : _may_choose(infer.own) : false
 _has_choice(recipe::ReactiveKernels.Recipe) = _has_choice(recipe.source, Dict{Symbol,Any}(), _recipe_module(recipe))
 Base.@nospecializeinfer _has_choice(@nospecialize(spec::ReactiveKernels.KernelSpec)) = any(_has_choice, getfield(spec, :graph).recipes)
-function _has_choice(@nospecialize(x), held::Dict{Symbol,Any}, author::Module)
-    x isa Expr || return false
-    x.head in (:if, :elseif) && length(x.args) == 3 && return true
-    if x.head === :call
-        scope, f = author, first(x.args)
-        if f isa GlobalRef
-            scope, f = f.mod, f.name
-        elseif Meta.isexpr(f, :., 2) && last(f.args) isa QuoteNode
-            scope, f = _kr_module(first(f.args), author), last(f.args).value
-        elseif f isa Symbol && haskey(held, f)
-            f = held[f]
-        end
-        f isa Symbol && (f = scope isa Module && isdefined(scope, f) ? getglobal(scope, f) : nothing)
-        (_chooses(f) || f isa ReactiveKernels.KernelSpec && _has_choice(f)) && return true
+_has_choice(@nospecialize(x), held::Dict{Symbol,Any}, author::Module) =
+    x isa Expr && (_is_choosing(x, held, author) || any(a -> _has_choice(a, held, author), x.args))
+# Whether `x` itself is a choice, or the call of a kernel that holds one.
+function _is_choosing(x::Expr, held::Dict{Symbol,Any}, author::Module)
+    x.head in (:if, :elseif) && return length(x.args) == 3
+    x.head === :call || return false
+    scope, f = author, first(x.args)
+    if f isa GlobalRef
+        scope, f = f.mod, f.name
+    elseif Meta.isexpr(f, :., 2) && last(f.args) isa QuoteNode
+        scope, f = _kr_module(first(f.args), author), last(f.args).value
+    elseif f isa Symbol && haskey(held, f)
+        f = held[f]
     end
-    any(a -> _has_choice(a, held, author), x.args)
+    f isa Symbol && (f = scope isa Module && isdefined(scope, f) ? getglobal(scope, f) : nothing)
+    _chooses(f) || f isa ReactiveKernels.KernelSpec && _has_choice(f)
 end
 _chooses(@nospecialize(f)) = f === Base.ifelse || f === Core.ifelse
 # Whether one of the two is a transposed vector where the other is a matrix, also inside a tuple or a named tuple.
@@ -1619,17 +1623,43 @@ const _OF_THE_BLOCK = Symbol("#of the block")
 # And so does this one, for the question of `_kernel_dotted` alone: whether a value is one number.
 const _ASKED_FOR_A_NUMBER = Symbol("#asked for a number")
 # And so does this one, for `_check_arms` alone: what stands under it is a list, which gets the choices whose arms are a
-# matrix and a transposed vector. Then every part of the text is read, also one that says nothing of the shape.
+# matrix and a transposed vector, each once.
 const _ARMS_APART = Symbol("#arms apart")
 _asks_arms(env::Dict{Symbol,Any}) = haskey(env, _ARMS_APART)
 _arms_of(env::Dict{Symbol,Any}) = get(env, _ARMS_APART, nothing)
-_tell_apart!(env::Dict{Symbol,Any}, x::Expr, @nospecialize(a), @nospecialize(b)) =
-    _asks_arms(env) && _rows_apart(a, b) && push!(env[_ARMS_APART]::Vector{Any}, x)
-# No layout, for an expression with the parts `xs`. The names that a part binds are known to the walks of its own.
-function _no_layout(xs, env::Dict{Symbol,Any}, author::Module)
-    _asks_arms(env) && foreach(a -> a isa Expr && !_binds_names(a) && a.head ∉ (:->, :generator, :quote) &&
-        _layout_expr(a, env, author), xs)
-    _unknown_layout
+function _tell_apart!(env::Dict{Symbol,Any}, x::Expr, @nospecialize(a), @nospecialize(b))
+    _asks_arms(env) && _rows_apart(a, b) || return nothing
+    # An `elseif` is said as the choice that it is.
+    x.head === :elseif && (x = Expr(:if, Any[_strip_block(part) for part in x.args]...))
+    arms = env[_ARMS_APART]::Vector{Any}
+    x in arms || push!(arms, x)
+    nothing
+end
+# The layout of `x`, the right side of an equation. `_check_arms` has every choice in it asked first, each in its own
+# place: a shape needs only some parts of a text, and stops at one that has none or that is refused.
+function _layout_of_text(@nospecialize(x), env::Dict{Symbol,Any}, author::Module)
+    _asks_arms(env) || return _layout_expr(x, env, author)
+    _find_apart!(x, env, author)
+    _unless_refused(() -> _layout_expr(x, env, author))
+end
+# Asks every choice in `x`, and every call of a kernel that holds one, for its layout, which tells the choices whose arms
+# do not go together (`_tell_apart!`). A name that a `let` or a block binds has the layout of its value from there on. Any
+# other name that a part of `x` binds has none there: those of a function, a generator and a loop, and those of
+# `let (a, b) = pair`.
+function _find_apart!(@nospecialize(x), env::Dict{Symbol,Any}, author::Module)
+    x isa Expr && x.head ∉ (:quote, :inert) || return nothing
+    if x.head in (:let, :block)
+        _unless_refused(() -> _layout_of_lines(x, env, author; look=true))
+        return nothing
+    end
+    for (part, names) in _unless_refused(() -> _parts_with_names(x, Symbol[]), ())
+        inner = isempty(names) ? env : copy(env)
+        foreach(n -> inner[n] = _unknown_layout, names)
+        _find_apart!(part, inner, author)
+    end
+    held = get(Dict{Symbol,Any}, env, _OF_THE_BLOCK)::Dict{Symbol,Any}
+    _is_choosing(x, held, author) && _unless_refused(() -> _layout_expr(x, env, author))
+    nothing
 end
 # The layout of a `let`, a block, a `do` block, a choice, `a && b` and `a || b`, and `nothing` for any other expression. Only
 # the second pass asks, so no name that has a shape from elsewhere is given another one by these.
@@ -1644,44 +1674,60 @@ function _layout_of_form(x::Expr, env::Dict{Symbol,Any}, author::Module)
     if x.head === :do && Meta.isexpr(first(x.args), :call)
         return _layout_expr(_do_as_call(x), env, author)
     elseif x.head in (:if, :elseif) && length(x.args) == 3
-        _no_layout(Any[first(x.args)], env, author)     # the condition says nothing of the shape
         a, b = _layout_expr(x.args[2], env, author), _layout_expr(x.args[3], env, author)
         haskey(env, _ASKED_FOR_A_NUMBER) && a isa Number && b isa Number && return a
         _tell_apart!(env, x, a, b)
         _layout_known(a) && _layout_known(b) && _same_layout(a, b) || return _unknown_layout
         return !_has_one_row(a) || _asks_arms(env) && !_rows_apart(a, b) ? a : _unknown_layout
     elseif x.head in (:&&, :||)
-        parts = _asks_arms(env) ? Any[_layout_expr(a, env, author) for a in x.args] :
-            (_layout_expr(a, env, author) for a in x.args)
-        return all(a -> a isa Bool, parts) ? false : _unknown_layout
+        return all(a -> _layout_expr(a, env, author) isa Bool, x.args) ? false : _unknown_layout
     elseif x.head in (:let, :block)
-        # The lines one after the other, those in the head of a `let` first. The last one has the value. What the body of a
-        # `let` declares is its own from the body on: the `z` of `let v = z; local z = 1.0; v end` is the one from around it.
-        names, value = copy(env), _unknown_layout
-        hide!(declared) = foreach(n -> names[n] = _unknown_layout, declared)
-        x.head === :block && hide!(_declared_names!(Symbol[], x))
-        lines = Tuple{Bool,Any}[(x.head === :let && i == 1, line) for (i, part) in enumerate(x.args)
-            for line in (Meta.isexpr(part, :block) ? part.args : Any[part])]
-        in_head = x.head === :let
-        for (of_head, line) in lines
-            in_head && !of_head && hide!(_let_locals(x))
-            in_head = of_head
-            line isa LineNumberNode && continue
-            Meta.isexpr(line, :local, 1) && Meta.isexpr(only(line.args), :(=), 2) && (line = only(line.args))
-            name, given = Meta.isexpr(line, :(=), 2) ? line.args : (nothing, line)
-            name isa Union{Nothing,Symbol} || return _unknown_layout
-            # What a part of the line gives a name is not followed, as in `flag && (e = x)` or in a loop. A block and a `let`
-            # are read in their order, and what they give a name counts after them.
-            forget() = foreach(n -> names[n] = _unknown_layout, _assigned_outside!(Symbol[], given))
-            in_order = Meta.isexpr(given, (:block, :let))
-            in_order || forget()
-            value = _layout_expr(given, names, author)
-            in_order && forget()
-            isnothing(name) || (names[name] = value)
-        end
-        return value
+        return _layout_of_lines(x, env, author)
     end
     nothing
+end
+# The layout of the `let` or the block `x`: its lines one after the other, those in the head of a `let` first. The last one
+# has the value. What the body of a `let` declares is its own from the body on: the `z` of `let v = z; local z = 1.0; v end`
+# is the one from around it. A line that gives something else than a name its value, as `(a, b) = pair`, ends that, and
+# there is no layout. With `look` the lines are read for their choices (`_find_apart!`), and it does not end there: the
+# names of such a line have no layout from it on.
+function _layout_of_lines(x::Expr, env::Dict{Symbol,Any}, author::Module; look::Bool=false)
+    names, value = copy(env), _unknown_layout
+    hide!(declared) = foreach(n -> names[n] = _unknown_layout, declared)
+    x.head === :block && hide!(_declared_names!(Symbol[], x))
+    lines = Tuple{Bool,Any}[(x.head === :let && i == 1, line) for (i, part) in enumerate(x.args)
+        for line in (Meta.isexpr(part, :block) ? part.args : Any[part])]
+    in_head = x.head === :let
+    for (of_head, line) in lines
+        in_head && !of_head && hide!(_let_locals(x))
+        in_head = of_head
+        line isa LineNumberNode && continue
+        Meta.isexpr(line, :local, 1) && Meta.isexpr(only(line.args), :(=), 2) && (line = only(line.args))
+        name, given, others = _given_in_line(line)
+        isnothing(others) || look || return _unknown_layout
+        # What a part of the line gives a name is not followed, as in `flag && (e = x)` or in a loop. A block and a `let`
+        # are read in their order, and what they give a name counts after them.
+        forget() = hide!(_assigned_outside!(Symbol[], given))
+        in_order = Meta.isexpr(given, (:block, :let))
+        in_order || forget()
+        look && _find_apart!(given, names, author)
+        value = !look ? _layout_expr(given, names, author) : isnothing(name) ? _unknown_layout :
+            _unless_refused(() -> _layout_expr(given, names, author))
+        in_order && forget()
+        isnothing(name) || (names[name] = value)
+        isnothing(others) || hide!(others)
+    end
+    value
+end
+# The name to which the line `x` of a `let` or of a block gives a value, or `nothing`; what it gives; and the names of a line
+# that gives one to something else than a name, or `nothing`. A function that a line defines is read whole, since its
+# arguments are its own.
+function _given_in_line(@nospecialize(x))
+    Meta.isexpr(x, :(=), 2) || return nothing, x, nothing
+    left, right = x.args
+    left isa Symbol && return left, right, nothing
+    _is_function(x) ? (nothing, x, _kr_names_given!(Symbol[], _kr_method_name(x))) :
+        (nothing, right, _kr_names_given!(Symbol[], left))
 end
 function _layout_of_block(env::Dict{Symbol,Any}, @nospecialize(f))
     f isa Symbol && haskey(env, _OF_THE_BLOCK) || return _not_built
@@ -1703,7 +1749,8 @@ function _layout_expr(@nospecialize(x), env::Dict{Symbol,Any}, author::Module)
         a = _layout_expr(first(x.args),env,author)
         idx = x.args[2:end]
         if a isa Union{Tuple,NamedTuple} && length(idx) == 1 && only(idx) isa Int
-            return getfield(a, only(idx)::Int)
+            # Julia stops at `(u, v)[3]`, and only where it gets there.
+            return 1 <= only(idx)::Int <= nfields(a) ? getfield(a, only(idx)::Int) : _unknown_layout
         elseif a isa AbstractArray && (length(idx) == 1 || length(idx) == ndims(a))
             T = eltype(typeof(a))
             isbitstype(T) && T <: Number || return _unknown_layout
@@ -1728,7 +1775,7 @@ function _layout_expr(@nospecialize(x), env::Dict{Symbol,Any}, author::Module)
             # A number is read as an array of one entry, as in `_layout_call_more`.
             return all(i -> _layout_expr(i, env, author) isa Integer, idx) ? zero(typeof(a)) : _unknown_layout
         end
-        return _no_layout(idx, env, author)
+        return _unknown_layout
     elseif x.head === :. && last(x.args) isa QuoteNode
         a = _layout_expr(first(x.args),env,author)
         key = last(x.args).value
@@ -1752,9 +1799,9 @@ function _layout_expr(@nospecialize(x), env::Dict{Symbol,Any}, author::Module)
         return _layout_known(turned) ? _layout_call(LinearAlgebra,:adjoint,Any[turned],false) : _unknown_layout
     end
     dotted = x.head === :. && Meta.isexpr(last(x.args),:tuple)
-    (x.head === :call || dotted) || return _no_layout(x.args, env, author)
+    (x.head === :call || dotted) || return _unknown_layout
     f = first(x.args)
-    f isa Symbol && haskey(env, f) && return _no_layout(dotted ? last(x.args).args : x.args[2:end], env, author)
+    f isa Symbol && haskey(env, f) && return _unknown_layout
     # The default of an argument that a kernel's own text leaves out of a call (`_default_example`).
     f isa QuoteNode && f.value isa Function && !dotted && haskey(env, _SECOND_PASS) &&
         return _default_example(f.value, Any[_layout_expr(a, env, author) for a in x.args[2:end]])
@@ -1860,9 +1907,13 @@ function _layout_plain_call(scope::Module, @nospecialize(f), operands, env::Dict
         Meta.isexpr(a,:parameters) ? append!(named,a.args) : Meta.isexpr(a,:kw) && push!(named,a)
     end
     args = Any[_layout_expr(a,env,author) for a in operands if !Meta.isexpr(a,(:parameters,:kw))]
-    dotted || length(args) != 3 || !_asks_arms(env) || !_chooses(_layout_callee(scope, f)) ||
-        _tell_apart!(env, Expr(:call, said, operands...), args[2], args[3])
-    all(_layout_known,args) || return _no_layout(named, env, author)
+    if _asks_arms(env) && !dotted
+        called = _layout_callee(scope, f)
+        _chooses(called) && length(args) == 3 && _tell_apart!(env, Expr(:call, said, operands...), args[2], args[3])
+        # `identity(w)` gives no name a shape, since what it hands on is `w` itself. Here nothing gets a name.
+        called === Base.identity && length(args) == 1 && isempty(named) && return only(args)
+    end
+    all(_layout_known,args) || return _unknown_layout
     if !isempty(named)
         all(a -> Meta.isexpr(a,:kw),named) || return _unknown_layout
         given = Any[_layout_expr(last(a.args),env,author) for a in named]
