@@ -21,13 +21,24 @@ jax.config.update("jax_enable_x64", True)
 
 
 def agrees(actual, expected):
-    """The same shape, and the same numbers up to rounding."""
-    actual, returned = jax.tree_util.tree_flatten(actual)
-    expected, wanted = jax.tree_util.tree_flatten(expected)
-    return returned == wanted and all(
-        np.shape(a) == np.shape(e)
-        and np.allclose(np.asarray(a, dtype=float), np.asarray(e, dtype=float), rtol=1e-12, atol=1e-13, equal_nan=True)
-        for a, e in zip(actual, expected, strict=True)
+    """The same shape, and the same numbers up to rounding.
+
+    A named tuple that the update writes comes back as a dictionary. One that it only reads comes back as it was given,
+    as the tuple of its values in the order of its fields.
+    """
+    if isinstance(expected, dict):
+        if isinstance(actual, tuple):
+            return agrees(actual, tuple(expected.values()))
+        return isinstance(actual, dict) and actual.keys() == expected.keys() and all(
+            agrees(actual[name], value) for name, value in expected.items()
+        )
+    if isinstance(expected, tuple):
+        return isinstance(actual, tuple) and len(actual) == len(expected) and all(map(agrees, actual, expected))
+    if expected is None or actual is None:
+        return actual is expected
+    actual, expected = np.asarray(actual), np.asarray(expected)
+    return actual.shape == expected.shape and np.allclose(
+        actual.astype(float), expected.astype(float), rtol=1e-12, atol=1e-13, equal_nan=True
     )
 
 

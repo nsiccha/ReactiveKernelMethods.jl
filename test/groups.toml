@@ -54,6 +54,9 @@ authoring = [
     "jax_static_sizes.jl", "jax_mixed_ranges.jl", "jax_prepared_metadata.jl", "jax_declared_data.jl",
 ]
 
+# No seconds yet: small texts of updates beside plain Julia, on three routes, with one Python process for all of them.
+against-julia = ["against_julia.jl"]
+
 # 831 s
 samplers = [
     "kernel_methods.jl", "factorizations.jl", "standard_mh_hmc.jl", "builder_new_target.jl",
@@ -150,6 +153,8 @@ svi-iteration = ["brm_svi_iteration.jl"]
 "logexp/runtests.jl" = "an environment of its own (test/logexp/Project.toml)"
 "device/nuts_advance.jl" = "an environment of its own with KernelAbstractions (test/device/Project.toml)"
 "device/prepare_device.jl" = "an environment of its own with KernelAbstractions (test/device/Project.toml)"
+"against_julia/run.jl" = "run by hand: thousands of texts of updates beside plain Julia, and hours of the CPU"
+"against_julia/outcomes.jl" = "writes test/against_julia/outcomes.toml from the tables of test/against_julia/run.jl"
 "fit_diagnostics.jl" = "run by hand beside the Python fit checks"
 "warmuphmc_emit.jl" = "writes the replay cases that test/warmuphmc_jax.py reads"
 "fixed_dense_emit.jl" = "writes the dense replay case that test/warmuphmc_jax.py reads"

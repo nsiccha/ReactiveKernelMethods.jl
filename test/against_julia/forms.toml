@@ -544,7 +544,8 @@ arr = 'arr = [(; mu=arr.mu[1], at=arr.at[1, :]), (; mu=arr.mu[2], at=arr.at[2, :
 
 # Each form is also mixed with what a line beside it can do: read, run a step, write into a value, give a name another
 # value, hand a value on under a second name, make a new one, and bind a name. `before` and `after` are the lines around
-# the text of the form. `seen` is an input that no other text names, and an output.
+# the text of the form. `seen` is an input that no other text names, and an output. A write under a second name is not
+# among them: it is wrong beside every text (known_wrong.toml).
 [beside]
 'read before' = {before = 'seen = x + y + z + sum(w)'}
 'read after' = {after = 'seen = x + y + z + sum(w)'}
@@ -555,7 +556,6 @@ arr = 'arr = [(; mu=arr.mu[1], at=arr.at[1, :]), (; mu=arr.mu[2], at=arr.at[2, :
 'another value before' = {before = 'w = 3 .* w; x = x + 5'}
 'another value after' = {after = 'w = 3 .* w; x = x + 5'}
 'second name read after' = {before = 'same = w', after = 'seen = sum(same)'}
-'second name written after' = {after = 'same = w; same[2] = 9.0; seen = sum(same)'}
 'copy read after' = {before = 'kept = copy(w)', after = 'seen = sum(kept)'}
 'copy written after' = {after = 'kept = copy(w); kept[2] = 9.0; seen = sum(kept)'}
 'name bound before' = {before = 'seen = let e = x; e + 1; end'}

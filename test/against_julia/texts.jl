@@ -6,6 +6,10 @@ using TOML
 const TABLES = TOML.parsefile(joinpath(@__DIR__, "forms.toml"))
 # The forms that the package and its consumers use.
 const USED = Set((place, kind) for (place, kinds) in TOML.parsefile(joinpath(@__DIR__, "used.toml")) for kind in kinds)
+# What became of the texts of each form at the last run of them, a letter for each (outcomes.jl).
+const OUTCOMES = let file = joinpath(@__DIR__, "outcomes.toml")
+    Dict((place, kind) => letters for (place, kinds) in (isfile(file) ? TOML.parsefile(file) : Dict()) for (kind, letters) in kinds)
+end
 # The letters of the types in the order in which the texts of a form are counted.
 const TYPES = "NVBRIXJSFTGQOYMUZELPA"
 
@@ -66,6 +70,21 @@ function forms()
     places = sort!(collect(union(keys(TABLES["places"]), keys(TABLES["pairs"]), ("line",))))
     kinds = sort!(collect(union(keys(TABLES["kinds"]), keys(TABLES["lines"]), (keys(p) for p in values(TABLES["pairs"]))...)))
     [(place, kind) for place in places for kind in kinds if !isempty(texts(place, kind))]
+end
+
+# A few texts that are right on every route and have, together, every place and every kind that such a text has.
+function fixed()
+    right = [form for form in forms() if occursin('R', get(OUTCOMES, form, ""))]
+    left = Set{Any}(x for (place, kind) in right for x in (:place => place, :kind => kind))
+    chosen = Text[]
+    # First the forms that bring both a new place and a new kind.
+    for least in (2, 1), (place, kind) in right
+        both = (:place => place, :kind => kind)
+        count(in(left), both) >= least || continue
+        foreach(x -> delete!(left, x), both)
+        push!(chosen, texts(place, kind)[findfirst('R', OUTCOMES[(place, kind)])])
+    end
+    chosen
 end
 
 # The texts that are known to give another value than plain Julia, each with the outputs that known_wrong.toml says by hand.
