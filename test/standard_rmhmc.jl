@@ -1,5 +1,11 @@
 module TestRiemannianHMC
 using Test, LinearAlgebra, Random, ReactiveKernelMethods
+using ReactiveKernelMethods: @kernel
+include("riemannian_fixture.jl")
+
+same_bits(x, y) = x === y
+same_bits(x::AbstractArray, y::AbstractArray) =
+    eltype(x) === eltype(y) && axes(x) == axes(y) && all(i -> x[i] === y[i], eachindex(x, y))
 
 density(q, c) = (-dot(q,q)/2, -q)
 
@@ -140,11 +146,31 @@ end
 
     small = riemannian_hmc(density,metric;position=Float32.(q),noise=Float32.(noise),
         uniform=0f0,step_size=.11f0,n_steps=3)
-    small_run = transition!(prepare_julia(small))
+    small_prepared = prepare_julia(small)
+    small_run = transition!(small_prepared)
     @test small_run.accepted && small_run.reversible
     @test eltype(small_run.position) === typeof(small_run.logdensity) === Float32
     @test small_run.position ≈ q1 atol=1e-4
     @test small_run.momentum ≈ p1 atol=1e-4
+
+    comparisons = map(((Float32, small, small_prepared), (Float64, s, p))) do (T, sampler, prepared)
+        prior = riemannian_hmc(density, metric; position=T.(q), noise=T.(noise), uniform=zero(T),
+            step_size=T(h), n_steps=3, bindings=(; generalized_leapfrog! = separate_solves!))
+        (T, sampler, prepared, prior)
+    end
+    @testset "same bits with one loop or two, $T" for (T, sampler, prepared, prior) in comparisons
+        prior_prepared = prepare_julia(prior)
+        for kw in ((;), (; step_size=T(0.5), max_iterations=1, tolerance=eps(T)), (; n_steps=0),
+                (; tolerance=T(1e-4), reverse_tolerance=eps(T) / 10))
+            for (f, old, new) in ((run!, prior, sampler), (transition!, prior_prepared, prepared))
+                expected, actual = f(old; kw...), f(new; kw...)
+                @test keys(actual) == keys(expected)
+                for name in keys(expected)
+                    @test same_bits(actual[name], expected[name])
+                end
+            end
+        end
+    end
 
     # A fresh dimension and cached entry must infer every temporary without
     # evaluating either external binding, including when trial G is separate.
@@ -341,10 +367,9 @@ end
 
     if !isempty(get(ENV,"RK_JAX_PYTHON",""))
         mktempdir() do dir
-            for T in (Float32, Float64)
-                st = riemannian_hmc(density,metric;position=T.(q),noise=T.(noise),
-                    uniform=T(0),step_size=T(h),n_steps=3)
+            for (T, st, _, prior) in comparisons
                 write(joinpath(dir,"rmhmc_$(T).py"),jax_source(st))
+                write(joinpath(dir,"separate_$(T).py"),jax_source(prior))
             end
             write(joinpath(dir,"rmhmc_metric_only.py"),jax_source(split))
             cmd = `$(ENV["RK_JAX_PYTHON"]) $(joinpath(@__DIR__,"standard_rmhmc.py")) $dir`
