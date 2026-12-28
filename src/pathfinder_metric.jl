@@ -5,7 +5,7 @@
 #
 # The columns of along and across are a and b, oldest first. An unused column
 # is zero, with gain one. The fit already has gain = 1 + bᵀa as a positive
-# square root. Recomputing it by subtraction can lose the small remainder.
+# square root. Use it in the solve for the refit, never in the momentum draw.
 @traceable function _pf_apply(unit, scale, along, across, x)
     y = scale .* x
     for i in axes(along, 2)
@@ -32,18 +32,28 @@ end
     y ./ scale
 end
 
-@traceable function _pf_solve_transpose(unit, scale, along, across, gain, x)
-    y = x ./ scale
+# In the units of the initial diagonal S, a stretch has a = S⁻¹s and
+# b = Sv. On the span of a and b its two singular values have product
+# g = 1 + bᵀa and difference r = ‖a‖ ‖b‖. Pad a one-dimensional span by
+# the singular value 1. The other singular values are 1 too. Multiplying
+# the reciprocal condition numbers bounds that of the product from below.
+# Check the stored columns as well as the intended gain, since the rank-one
+# addition in the kick and drift can round a positive gain away.
+@traceable function _pf_resolved(scale, along, across, gain)
+    T = eltype(scale)
+    bound = one(T)
     for i in eachindex(gain)
-        y = y .- (dot(along[:, i], y) / gain[i]) .* across[:, i]
+        s = along[:, i]
+        v = across[:, i]
+        a = s ./ scale
+        b = v .* scale
+        r = sqrt(dot(a, a)) * sqrt(dot(b, b))
+        g = one(T) + dot(s, v)
+        largest = (sqrt(r*r + 4 * max(g, gain[i])) + r) / 2
+        bound *= max(zero(T), min(g, gain[i])) / (largest * largest)
     end
-    y ./ unit
-end
-
-# The diagonal m is fitted in the coordinates C⁻¹q. The velocity is C diag(m) Cᵀp.
-@traceable function _pf_velocity(unit, scale, along, across, m, p)
-    v = _pf_transpose(unit, scale, along, across, p)
-    _pf_apply(unit, scale, along, across, m .* v)
+    # Three ulps at one correspond to a variance ratio of 1.28e-13 in Float32.
+    isfinite(bound) & (bound > 3 * eps(T))
 end
 
 function _pf_enabled(metric)
@@ -55,43 +65,23 @@ end
 _pf_columns(T, d, k) = (; pf_along=zeros(T, d, k), pf_across=zeros(T, d, k), pf_gain=ones(T, k))
 _pf_initial(T, d, k) = (; pf_active=false, pf_unit=ones(T, d), pf_scale=ones(T, d), _pf_columns(T, d, k)...)
 
-# The Euclidean phase point and the tree both see one metric, as for the low-rank
-# NUTS segment. Only the two diagonal fits change. The tree's endpoint velocities,
-# the leapfrog drift and the energy all call the same product.
-@kernel _pf_metric(inverse_mass, pf_active, pf_unit, pf_scale, pf_along, pf_across, pf_variance) = begin
-    metric = (inverse_mass, pf_active, pf_unit, pf_scale, pf_along, pf_across, pf_variance)
+# Momentum is w = Cᵀp. The ordinary Euclidean phase point, refresh and tree
+# all use the same diagonal m. In particular a turn compares m .* w against
+# the sum of w, and no energy evaluation reconstructs p from a rounded factor.
+@kernel _pf_mass(diagonal_mass, pf_active, pf_variance) = begin
+    pf_metric = ifelse.(pf_active, pf_variance, diagonal_mass)
 end
-@kernel _pf_kinetic_velocity(metric, p) = begin
-    velocity = metric[2] ? _pf_velocity(metric[3], metric[4], metric[5], metric[6], metric[7], p) :
-        metric[1] .* p
-end
-
-# Draw z ./ sqrt.(m) with the chain's ordinary key or replay tape. C⁻ᵀ then
-# gives the momentum with covariance (C diag(m) Cᵀ)⁻¹. A search draws exactly
-# as a transition does, including the key for the tree.
-@kernel _pf_refresh(z, key, diagonal_mass, pf_active, pf_unit, pf_scale, pf_along, pf_across, pf_gain,
-        pf_variance) = begin
-    refresh!() = begin
-        draw_mass = ifelse.(pf_active, pf_variance, diagonal_mass)
-        momentum0, tree_key = momentum_and_tree(key, z.position, draw_mass)
-        if pf_active
-            z.momentum = _pf_solve_transpose(pf_unit, pf_scale, pf_along, pf_across, pf_gain, momentum0)
-        else
-            z.momentum = momentum0
-        end
-    end
+@kernel _pf_products(pf_active, pf_unit, pf_scale, pf_along, pf_across, gradient, velocity) = begin
+    pulled_gradient = pf_active ? _pf_transpose(pf_unit, pf_scale, pf_along, pf_across, gradient) : gradient
+    pushed_velocity = pf_active ? _pf_apply(pf_unit, pf_scale, pf_along, pf_across, velocity) : velocity
 end
 
-function _pf_phase!(source, specs, ::Type{T}) where {T}
-    parts = (:inverse_mass, :pf_active, :pf_unit, :pf_scale, :pf_along, :pf_across, :pf_variance)
-    _source_recipe(source, true, :pf_metric, PureKernel(_pf_metric; have=parts, want=:metric), parts)
-    _layout_rule!(_layout_tuple, source, (:pf_metric,), parts)
-    V, M = Vector{T}, Matrix{T}
-    velocity = _typed_kernel(_pf_kinetic_velocity, :velocity; metric=Tuple{V,Bool,V,V,M,M,V}, p=V)
-    any(s -> s === euclidean_refresh, specs.states) ||
-        throw(ArgumentError("metric=:pathfinder needs the Euclidean momentum refresh in the NUTS pieces"))
-    states = map(s -> s === euclidean_refresh ? _pf_refresh : s, specs.states)
-    _pieces(specs; states), velocity
+# Both the search (point) and the tree (z) call the same leapfrog routine.
+# Observers see velocity in q. Only the inside of the tree uses m .* w.
+function _pf_groups(groups)
+    fields = (; _POINT..., pulled_gradient=:pulled_gradient, pushed_velocity=:pushed_velocity)
+    (; groups..., inverse_mass=:pf_metric, z=(; fields..., inverse_mass=:pf_metric),
+        point=(; fields..., velocity=:pushed_velocity))
 end
 
 _pf_metric_of(prototype) = haskey(prototype, :pf_active) ? :pathfinder : :diagonal

@@ -875,6 +875,10 @@ positive and finite after conversion to `T`.
 `metric=:diagonal` keeps the diagonal alone. A prototype with `metric=:pathfinder`
 also holds the winning Gaussian's factor, with six pairs. Give [`warmuphmc_state`](@ref)
 the complete result of [`pathfinder_start_method`](@ref) built with that metric.
+While the factor C is active, an observer reads `momentum` in the factor's
+coordinates (w = Cᵀp). With m the diagonal in those coordinates, the energy
+uses wᵀ diag(m) w / 2. The observer's `velocity` is C (m .* w) in the position
+coordinates, and `gradient` is the gradient there.
 
 For an adaptive level frame, `n_cells=length(k.indices)` counts all cells and
 `n_states=length(k.level.effect)` counts the trailing walk states. Pass
@@ -1489,10 +1493,12 @@ function warmuphmc_method(; value_and_gradient::Union{Nothing,BlackBoxKernel,Pur
     specs = _nuts_method_pieces(:dynamichmc, :diagonal, (_whmc_chain,); pieces, layers, observers,
         offered=(_NUTS_CHAIN_OFFERED..., _STEP_SIZE_RULE.offered...), points=_NUTS_CHAIN_POINTS, added=keys(added),
         ruled=false)
+    phase = holds_data ? _data_phasepoint : euclidean_phasepoint
+    phases = (; z=phase)
     if factor_metric
-        specs, velocity = _pf_phase!(ctx, specs, T)
-        groups = (; groups..., inverse_mass=:pf_metric)
-        bindings = (; bindings..., kinetic_velocity=velocity, drift=velocity)
+        groups = _pf_groups(groups)
+        bindings = (; bindings..., leapfrog! = _factor_leapfrog!)
+        phases = (; pf_mass=_pf_mass, pf_base=phase, pf_products=_pf_products)
     end
     settings = _chain_settings(warmuphmc_prototype, prototype, specs, groups)
     kept = _kept_fields(prototype, settings)
@@ -1500,7 +1506,6 @@ function warmuphmc_method(; value_and_gradient::Union{Nothing,BlackBoxKernel,Pur
     constants = (; _nuts_constants(:dynamichmc, :diagonal; record, observe=true,
             zero_turns=_zero_turns(specs, :dynamichmc))...,
         mapped, online_halo, adapt_centering, score_pairs, adapt_chains, holds_data, factor_metric)
-    phases = (; z=holds_data ? _data_phasepoint : euclidean_phasepoint)
     # The text writes a row of the ring and a draw where its rule says so, in a
     # branch. Under `vmap` a branch selects each array it writes whole, so these
     # three are stored after their branches (`stored_outside.jl`).

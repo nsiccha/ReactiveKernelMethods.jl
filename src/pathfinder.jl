@@ -460,7 +460,6 @@ end
     save_winner!() = begin
         clear_factor!()
         if fitted
-            pf_active = true
             pf_unit = unit
             pf_scale = sqrt.(spread)
             for i in 1:rank
@@ -468,6 +467,10 @@ end
                 pf_along[:, i] = turn.along
                 pf_across[:, i] = turn.across
                 pf_gain[i] = turn.gain
+            end
+            pf_active = _pf_resolved(pf_scale, pf_along, pf_across, pf_gain)
+            if !pf_active
+                clear_factor!()
             end
         end
     end
@@ -719,8 +722,11 @@ The results are
 
 With `metric=:pathfinder` the start also returns the winning Gaussian's factor C. Its covariance is C Cᵀ.
 `pf_unit` scales the outside of the product and `pf_scale` the inside. The columns of `pf_along` and
-`pf_across` describe the successive rank-one updates, with determinants `pf_gain`. If the start fell
-back to a diagonal, `pf_active` is false. Both choices return the same marginal variances in `inverse_mass`.
+`pf_across` describe the successive rank-one updates, with determinants `pf_gain`.
+`pf_active` is false for a diagonal fallback or when the updates together could lose
+a direction in the working precision. In the units of the initial diagonal, the product
+of their reciprocal condition numbers must exceed three times machine epsilon.
+In either case the position and the marginal variances in `inverse_mass` are unchanged.
 The default `metric=:diagonal` omits these additional fields.
 
 One ELBO draw for each iterate, the default, is enough to choose a path: for a draw from any Gaussian the logarithm

@@ -58,7 +58,7 @@ function stretch(u, a)
     WH.MatrixFactorization(h, WH.MatrixFactorization(Diagonal([a, 1.0, 1.0]), h'))
 end
 
-@testset "the four products agree with WarmupHMC matrix expressions" begin
+@testset "the drift, kick and refit agree with WarmupHMC matrix expressions" begin
     u, v = normalize([1.0, 2.0, -0.5]), normalize([-0.5, 1.0, 3.0])
     a, b = 0.5, 3.0
     unit, scale = [0.2, 1.0, 1.7], [1.1, 0.5, 2.0]
@@ -75,11 +75,94 @@ end
         @test RKM._pf_apply(unit, scale, along, across, x) ≈ C * x
         @test RKM._pf_transpose(unit, scale, along, across, x) ≈ C' * x
         @test RKM._pf_solve(unit, scale, along, across, gain, x) ≈ C \ x
-        @test RKM._pf_solve_transpose(unit, scale, along, across, gain, x) ≈ C' \ x
-        mass = [0.6, 1.2, 0.9]
-        @test RKM._pf_velocity(unit, scale, along, across, mass, x) ≈ C * (mass .* (C' * x))
-        p = RKM._pf_solve_transpose(unit, scale, along, across, gain, x ./ sqrt.(mass))
-        @test dot(p, RKM._pf_velocity(unit, scale, along, across, mass, p)) ≈ dot(x, x)
+    end
+end
+
+# Test the shared step apart from the tree. A non-symmetric factor and a non-unit
+# diagonal distinguish the two products, their order and the frame of the energy.
+@kernel transformed(position, momentum, C, m) = begin
+    gradient = .-position
+    pulled_gradient = transpose(C) * gradient
+    velocity = m .* momentum
+    pushed_velocity = C * velocity
+    energy = (dot(position, position) + dot(momentum, velocity)) / 2
+end
+@testset "one step holds w, kicks with the pullback and drifts in position coordinates" begin
+    q, w = [0.2, 0.7], [-0.5, 1.4]
+    C, m, h = [0.4 0.2; -0.3 1.1], [1.5, 0.8], 0.125
+    out = (:position, :momentum, :gradient, :energy)
+    step = compile_state_transition(transformed, RKM._factor_leapfrog!,
+        (; position=q, momentum=w, C, m, step_size=h); outputs=out)
+    half = w - (h/2) * (C' * q)
+    q1 = q + h * (C * (m .* half))
+    w1 = half - (h/2) * (C' * q1)
+    result = run!(step)
+    @test result.position ≈ q1
+    @test result.gradient ≈ -q1
+    @test result.momentum ≈ w1
+    @test result.energy ≈ (dot(q1, q1) + dot(w1, m .* w1))/2
+    back = run!(step; position=q1, momentum=w1, step_size=-h)
+    @test back.position ≈ q
+    @test back.momentum ≈ w
+end
+
+@testset "six moderate stretches can lose a direction" begin
+    u = Float32[0.5, 0.5, 0.5, 0.5, 0]
+    scale = ones(Float32, 5)
+    along = repeat(u, 1, 6)
+    resolves(a) = RKM._pf_resolved(scale, along, (a - 1) .* along, fill(a, 6))
+    @test resolves(0.25f0)
+    @test !resolves(0.0625f0)  # variance 2⁻⁴⁸, all six determinants are positive
+    @test !RKM._pf_resolved(scale, along, -along, fill(eps(Float32), 6))
+end
+
+# two4. The first step follows u and the second one moves the fifth coordinate.
+# Accumulate the target and the projection of each draw in Float64 to measure
+# the error in the integrator, with every point, gradient and factor in Float32.
+function narrow(r)
+    u = [0.5, 0.5, 0.5, 0.5, 0.0]
+    function joint(q, control)
+        x = Float64.(q)
+        a = dot(u, x)
+        orthogonal = x .- a .* u
+        -Float32((dot(orthogonal, orthogonal) + a^2 / r)/2), Float32.(-orthogonal .- (a/r) .* u)
+    end
+    target = BlackBoxKernel(:value_and_gradient; native=NativeBinding(joint))
+    entry = pathfinder_start_method(; metric=:pathfinder, value_and_gradient=target, rng=random_stream(7),
+        position=Float32[0.5, 0.5, 0.5, 0.5, 1], control=Float32[], init_radius=nothing, max_iterations=2)
+    start = run!(entry)
+    @test start.usable && start.pf_active
+    @test !iszero(start.pf_along[:, 2])
+    pull = RKM._pf_transpose(start.pf_unit, start.pf_scale, start.pf_along, start.pf_across, Float32.(u))
+    @test dot(pull, pull) ≈ r rtol=0.1
+
+    # One leaf per transition, with a fixed step and no window boundary. Start
+    # at zero so losing the narrow direction gives zero variance, even at full
+    # acceptance. The draws are from the actual warm-up tree and refresh.
+    n, block = 8192, 128
+    proto = warmuphmc_prototype(Float32, 5; metric=:pathfinder, max_tree_depth=1, n_draws=2n,
+        n_evaluations=2n, segment_evaluations=block, segment_length=block, stepsize_adaptation_limit=0)
+    method = warmuphmc_method(; prototype=proto, value_and_gradient=target)
+    state = warmuphmc_state(method, proto; key=UInt64(79), start=merge(start, (; position=zeros(Float32, 5))))
+    assign!(state, :phase, 1)
+    assign!(state, :step_size, 0.9f0)
+    assign!(state, :logdensity, 0f0)
+    assign!(state, :gradient, zeros(Float32, 5))
+    draws = Float64[]
+    for _ in 1:div(n, block)
+        run!(state, method.method)
+        @test read!(state, :trace_count) == block
+        append!(draws, Float64.(read!(state, :draws))' * u)
+    end
+    @test read!(state, :restarts) == 0
+    @test length(draws) == n
+    variance = sum(abs2, draws .- sum(draws)/n)/(n-1)
+    @info "Float32 variance along the narrow direction" r ratio=variance/r
+    @test variance ≈ r rtol=0.15
+end
+@testset "Float32 samples the narrow direction of a two-pair fit" begin
+    for r in (1e-8, 2e-12)
+        narrow(r)
     end
 end
 
@@ -139,9 +222,21 @@ end
     @test read!(state, :pf_active)
     @test read!(state, :pf_along) == y.pf_along
     @test read!(state, :pf_along) !== y.pf_along
+    C = Matrix(Diagonal(y.pf_scale))
+    for (a, v) in zip(eachcol(y.pf_along), eachcol(y.pf_across))
+        C = (I + a * v') * C
+    end
+    C = Diagonal(y.pf_unit) * C
+    m = [0.5, 1.0, 1.5]
+    assign!(state, :pf_variance, m)
     run!(state, b.method)
     @test read!(state, :evaluations) > 0
     @test all(isfinite, read!(state, :position))
+    w = read!(state, :momentum)
+    @test read!(state, :velocity) ≈ m .* w
+    @test read!(state, :pushed_velocity) ≈ C * (m .* w)
+    @test read!(state, :pulled_gradient) ≈ C' * read!(state, :gradient)
+    @test read!(state, :energy) ≈ dot(w, m .* w)/2 - read!(state, :logdensity)
     # A fallback is marked even when the method has room for a factor.
     inactive = merge(y, (; pf_active=false))
     plain, retained = init(a, diagonal, x), init(b, factor, inactive)
