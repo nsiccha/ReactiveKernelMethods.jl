@@ -71,7 +71,7 @@ class SourceImports(unittest.TestCase):
         # that a script imports, and no scripts.
         helpers = {"python_imports.py", "rkm_blackjax.py", "reactive_nuts_candidate.py",
                    "blackjax_gradient_work.py", "emitted.py", "summary.py", "inference_summary.py",
-                   "changed_runner.py"}
+                   "changed_runner.py", "same_shape.py"}
         drivers = [p for area in ("test", "examples", "benchmark")
                    for p in (ROOT / area).rglob("*.py")
                    if "generated" not in p.parts and p.name not in helpers]
