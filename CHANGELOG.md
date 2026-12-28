@@ -5044,8 +5044,10 @@ tests, its examples and its pages had before it.
     as `randn(rng, length(x))`, is this package's own form and stays.
   - **A function that a kernel calls gives no result back through an input of
     the kernel** (0.2.366). A function that writes into its argument works on
-    a copy now, and the caller's array stays as it was. Return the new array,
-    or fill one of your own with ReactiveKernels' `prepare_into`.
+    a copy now, and the caller's array stays as it was, where ReactiveKernels
+    sees the write: in a `@traceable` function, and by a name that ends in
+    `!`. Return the new array, or fill one of your own with ReactiveKernels'
+    `prepare_into`.
   - **A call that a kernel cannot take is refused where the text is defined,
     wherever the call stands** (0.2.338): see "The build of a method" for the
     smallest text that ran.
@@ -6683,6 +6685,12 @@ build in plain Julia; no method was run with the package for them.
   view into a dense array, so a nested `resolved_kernel` rejected a record
   even when the caller supplied the prototype itself. The kernel still
   checks the types of its arguments.
+- Declared data are read-only, as the docstring of `prepare_julia` says, and
+  the copy had hidden a function that breaks this rule. A function that
+  writes into its argument, and that is neither `@traceable` nor named with a
+  `!` at the end, now changes the caller's array through such a view, as it
+  already did for a dense declared array. Let such a function copy its
+  argument first.
 
 ### The device SVI iteration takes no coupling baseline while the coupling's rate is zero
 
