@@ -32,6 +32,7 @@ sys.dont_write_bytecode = True
 import jax
 import jax.numpy as jnp
 import numpy as np
+from same_shape import close
 
 from module_frames import refusal
 from random_draws_vectors import check_vectors
@@ -84,7 +85,7 @@ def main():
             out = dict(zip(module.OUTPUTS, call(key), strict=True))
             assert bool(out["accepted"]) == accepted, (name, key)
             np.testing.assert_allclose(out["position"], position, rtol=TOLERANCE, atol=TOLERANCE, err_msg=f"{name} {key}")
-            np.testing.assert_allclose(out["log_acceptance"], log_acceptance, rtol=TOLERANCE, atol=TOLERANCE)
+            close(out["log_acceptance"], log_acceptance, rtol=TOLERANCE, atol=TOLERANCE)
             # In a batch the key has its own draws: the same decision, the same numbers to rounding.
             assert bool(batch["accepted"][i]) == accepted
             np.testing.assert_allclose(batch["position"][i], out["position"], rtol=TOLERANCE, atol=TOLERANCE,

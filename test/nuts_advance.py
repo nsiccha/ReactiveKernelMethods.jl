@@ -6,6 +6,7 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 import jax
 import numpy as np
+from same_shape import close
 
 jax.config.update("jax_enable_x64", True)
 directory = Path(sys.argv[1])
@@ -44,7 +45,7 @@ for _ in range(16):
                                ("logdensity", "logdensities"), ("acceptance_rate", "acceptance_rates"),
                                ("depth", "depths"), ("diverged", "divergences")):
                 want = np.asarray(expected[trace])[..., j]
-                np.testing.assert_allclose(result[key][i], want, rtol=1e-9, atol=1e-12, err_msg=key)
+                close(result[key][i], want, rtol=1e-9, atol=1e-12, err_msg=key)
             counts[i] = 0
             completed[i] += 1
 

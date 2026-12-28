@@ -37,7 +37,7 @@ def assert_tree(actual, expected):
     assert jax.tree.structure(actual) == jax.tree.structure(expected)
     for a, b in zip(jax.tree.leaves(actual), jax.tree.leaves(expected)):
         np.testing.assert_array_equal(a, b)
-        assert a.dtype == b.dtype, (a.dtype, b.dtype)
+        assert (a.shape, a.dtype) == (b.shape, b.dtype), (a.shape, a.dtype, b.shape, b.dtype)
 
 
 def test_quorum(module):
@@ -214,6 +214,7 @@ def test_side_at(module):
         for place, expected in ((1, 3.0), (2, 6.0)):
             for run in (module.transition, jax.jit(module.transition)):
                 result, = run(sides, jnp.int64(place))
+                assert np.shape(result) == (), np.shape(result)
                 np.testing.assert_array_equal(np.asarray(result), expected)
         # A place outside the record is Julia's bounds error, raised by the
         # module's check, and not a part: without the check an array indexed
