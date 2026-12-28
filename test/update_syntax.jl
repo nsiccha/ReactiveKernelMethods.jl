@@ -6912,6 +6912,18 @@ end
     end
 end
 
+@kernel owns_energy(x) = begin
+    read!() = begin
+        x = let
+            local energy = 1.0
+            energy
+        end
+    end
+    save!() = begin
+        energy = x
+    end
+end
+
 # ---- a method without `!` owns the names that it assigns -------------------
 # `shifted` is called with a vector and with a matrix, so its `moved` has a shape for each call. `doubled` has
 # a `moved` of its own. Its `total` is an array and is not the state's `total`, which is a number. Only a method with
@@ -21378,6 +21390,8 @@ end
     # The head sees the outer vector, the body a scalar. A shorthand keyword retains its name.
     @test Tuple(values(run!(built(:beside!, true)))) == (1.0, 0.0, 19.0)
     @test Tuple(values(run!(built(:shorthand!, true)))) == (1.0, 0.0, 11.0)
+    # A local declaration affects no assignment of the same name in another method.
+    @test S.owns_energy.fields == (:energy,)
     # Property destructuring reads the record once, including when a call supplies it.
     fields = (; a=1.0, r=(; a=3.0, b=7.0), out=0.0, calls=0)
     for (update, expected) in ((:unrelated!, (3.0, 5.0, 0)), (:hidden!, (1.0, 3.0, 0)), (:both!, (1.0, 10.0, 1)))
