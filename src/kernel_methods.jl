@@ -4595,7 +4595,7 @@ function _kr_beside(step, asked, said, made, env, caller)
     is_late(a) = a.held in (:late,:moved)
     call = Meta.isexpr(step,:kr_call) ? last(step.args) : step
     apart = any(is_late,asked) ? :($called = $(_kr_call(:_no_writes)); $(_kr_effects(call,env,called,caller))) : nothing
-    # The layers that the call reaches, for the questions on a name that the step gives another value (`_kernel_left_out`).
+    # The layers that the call reaches, for the questions on a name that the step gives another value (`_layer_left_out`).
     is_anew(a) = a.held in (:anew,:onto_anew)
     under = gensym(:under)
     layers = any(is_anew,asked) ? :($under = $(_kr_call(:_UnderLayers)); $(_kr_effects(call,env,under,caller))) : nothing
@@ -4634,7 +4634,7 @@ function _kr_beside(step, asked, said, made, env, caller)
         push!(before,Expr(:(=),given,standing))
         part(i) = :(getfield($given,$i))
         if is_anew(a)
-            push!(questions,:(isnothing($given) || $(_kr_call(:_kernel_left_out,env,under,QuoteNode(a.name),part(1),
+            push!(questions,:(isnothing($given) || $(_kr_call(:_layer_left_out,env,under,QuoteNode(a.name),part(1),
                 QuoteNode(a.held),said))))
             continue
         end

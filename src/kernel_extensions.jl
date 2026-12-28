@@ -133,7 +133,7 @@
 # has the value from before, where Julia has `w` itself, and the two differ
 # where the layer, a later step, or the update that is given `w` writes into
 # it. The build refuses such a statement where a layer stands in the place of
-# the routine (`_kernel_left_out`). No statement of the package's methods names
+# the routine (`_layer_left_out`). No statement of the package's methods names
 # what an open routine assigns before a call that reaches it.
 #
 # What an extension reads. The text of an extension names its arguments (what a
@@ -1672,22 +1672,34 @@ _UnderLayers() = _UnderLayers(Pair{_KernelLayer,Set{Symbol}}[])
 Base.push!(under::_UnderLayers, ::Symbol) = under
 Base.@nospecializeinfer function _kernel_writes!(under::_UnderLayers, s, layer::_KernelLayer, @nospecialize(args), @nospecialize(kws))
     if layer.reader.owner isa _KernelState
-        # Under several layers this is the method's own routine: one of them can leave out `next`.
-        below, writes = layer.next, _no_writes()
-        while below isa _KernelLayer
-            below = below.next
-        end
-        _kernel_writes!(writes, s, below, args, kws)
+        writes = _no_writes()
+        _kernel_writes!(writes, _without_layers(s), _under_layers(layer), args, kws)
         push!(under.found, layer => union!(writes.slots, writes.open))
     end
     _layer_writes!(under, s, layer, args, kws)
+end
+# The method's own routine under a layer. There can be several in one place, and one of them can leave out `next`.
+Base.@nospecializeinfer function _under_layers(@nospecialize(entry))
+    while entry isa _KernelLayer
+        entry = entry.next
+    end
+    entry
+end
+# The scope `s` with the method's own routines in place of the layers. A routine that a layer replaces can call another one
+# that is replaced too, and what the method's text writes there is what the layer can leave out.
+function _without_layers(s)
+    table = s.methods
+    any(i -> getfield(table, i) isa _KernelLayer, 1:nfields(table)) || return s
+    own = NamedTuple{fieldnames(typeof(table))}(Tuple(Any[_under_layers(getfield(table, i)) for i in 1:nfields(table)]))
+    _KernelScope(s.source, s.bindings, s.constants, s.groups, own, s.arguments, s.handed, s.records, s.members, s.prologue,
+        s.active, s.reader)
 end
 # The call has the value of `name` from before the step `step`, since that step gives the name another value, and `values`
 # are what the name stands for and what holds it (`_note_beside!`). If a layer leaves the assignment out, Julia's call has
 # the array or the named tuple that the name goes on to hold, and sees what is written into it. So the statement is refused
 # where a layer stands in place of a routine that writes the name. A number is right with and without the assignment, and
 # whether the name holds one is known with the layouts.
-Base.@nospecializeinfer function _kernel_left_out(s, under::_UnderLayers, @nospecialize(name), @nospecialize(values::Tuple),
+Base.@nospecializeinfer function _layer_left_out(s, under::_UnderLayers, @nospecialize(name), @nospecialize(values::Tuple),
         held::Symbol, step::String)
     value = getfield(values, 1)
     !isempty(under.found) && value isa Union{Symbol,_Part,Tuple,NamedTuple} && value !== :self || return nothing

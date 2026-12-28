@@ -1803,14 +1803,22 @@ end
 @kernel skips_array() = begin
     renews_array.renew!() = 1.0
 end
+# One layer in place of both, so nothing that runs is the method's own `renew!`.
+@kernel skips_both() = begin
+    renews_array.renew!() = 1.0
+    renews_array.renew_by_call!() = 1.0
+end
+@kernel skips_call() = begin
+    renews_array.renew_by_call!() = 1.0
+end
 @kernel skips_number() = begin
     renews_number.renew!() = 1.0
 end
 
 @testset "an array named before a step that assigns it is refused under a layer in place of that step" begin
-    built(state, layers, entry, inputs, outputs) = begin
-        pieces = R._KernelPieces((state,); open=(:renew!,))
-        isempty(layers) || (pieces = merge(pieces, layers...; replace=(:renew!,)))
+    built(state, layers, entry, inputs, outputs; replace=(:renew!,)) = begin
+        pieces = R._KernelPieces((state,); open=replace)
+        isempty(layers) || (pieces = merge(pieces, layers...; replace))
         ctx = R.MethodSource(; inputs=deepcopy(inputs))
         s = R._sampler_transition(R.kernel_method(ctx, pieces, entry), R.method_prototypes(ctx), keys(inputs), outputs)
         out, compiled = values(R.run!(s)), values(transition!(prepare_julia(s)))
@@ -1832,6 +1840,11 @@ end
         @test built(renews_array, (), entry, inputs, outputs) == in_julia(true)
         @test_throws "and the layer `skips_array` stands in place of `renew!`, which gives `w` another value there" built(
             renews_array, (skips_array,), entry, inputs, outputs)
+    end
+    # The layer stands in place of the routine that calls `renew!`, alone and with one in place of `renew!` itself.
+    @testset "$(layer.name)" for (layer, replace) in ((skips_call, (:renew_by_call!,)), (skips_both, (:renew!, :renew_by_call!)))
+        @test_throws "and the layer `$(layer.name)` stands in place of `renew_by_call!`, which gives `w` another value there" built(
+            renews_array, (layer,), :go_by_call!, inputs, outputs; replace)
     end
     # Both ways out that the refusal names are built, and have Julia's value with the layer and without it.
     @testset "$entry" for (entry, way) in ((:go_with_copy!, (; by_copy=true)), (:go_after!, (; after=true)))

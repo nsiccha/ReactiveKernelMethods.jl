@@ -2575,7 +2575,7 @@ function _copy_beside!(s, n, v, later, x, instead::String)
     _note_beside!(s, n, found, :copy, found.given || found.what === :itself)
 end
 # A name is held as the value from before where a step gives it another one. A layer in the place of that step can leave
-# this out, so the build is asked whether one stands there (`_kernel_left_out`).
+# this out, so the build is asked whether one stands there (`_layer_left_out`).
 function _note_beside!(s, a, found, held::Symbol, assigned::Bool)
     note!(held, assigned) = push!(s.beside, (; name=a, held, assigned, result=nothing, call="", calls=Any[], within=copy(s.within)))
     (found.asks || assigned) && note!(held, assigned)
