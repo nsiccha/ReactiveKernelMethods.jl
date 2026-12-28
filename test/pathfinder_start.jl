@@ -278,6 +278,8 @@ end
     @test_throws "a given `n_paths` belongs to points that are drawn" build(; rng=random_stream(0),
         init_radius=nothing, n_paths=4)
     @test_throws "a start from Pathfinder needs a stream" build(; rng=nothing)
+    @test_throws "first_inverse_hessian is :diagonal or :scalar" build(; rng=random_stream(0),
+        first_inverse_hessian=:dense)
     for run in drawn_ways()
         @test_throws "n_paths must be at least one" run((; rng=random_stream(1), n_paths=0))
         @test_throws "max_batches must be at least one" run((; rng=random_stream(1), max_batches=0))
