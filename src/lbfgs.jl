@@ -309,6 +309,7 @@ const _LBFGS_OUTPUTS = (:position, :logdensity, :gradient, :direction, :converge
     :finite)
 
 """
+    lbfgs_method(; logdensity, ad_backend, position, ...)
     lbfgs_method(; value_and_gradient, position, control = (), history_length = 6, max_iterations = 1000,
                  first_inverse_hessian = :diagonal, first_step = 1, sufficient_increase = 1e-4, curvature = 0.9,
                  max_trials = 64, gradient_tolerance = sqrt(eps), relative_tolerance = 100eps,
@@ -328,8 +329,11 @@ what this constructor asks of it, and refuse it in the same words; they convert 
 numbers they are given.
 The number of coordinates is fixed when the method is built as well: `run!` and `transition!` refuse a `position`
 of another length with a `DimensionMismatch` that names it. `control` is not held to the build: the method only
-hands it to `value_and_gradient`, the interpreter takes one of any size, and
+hands it to the target, the interpreter takes one of any size, and
 `prepare_julia(method; data = (:control,))` lets each compiled call give a control of another length.
+
+To have the method take the gradient, give a `logdensity` kernel and `ad_backend` in place of
+`value_and_gradient`, as for [`hamiltonian_monte_carlo`](@ref). The model's data go in `control`.
 
 The results are `position`, `logdensity` and `gradient` at the end of the path, `direction`, `converged`,
 `iterations`, `evaluations`, the number of calls of `value_and_gradient`, and `finite`, which is false where the
@@ -372,11 +376,13 @@ as `position` the very array it was given, or the method's own where the call ga
 
 The element type of `position` is `Float64` or `Float32`. A start that is drawn needs `Float64`.
 """
-function lbfgs_method(; value_and_gradient, position::AbstractVector{T}, control=(), history_length::Integer=6,
+function lbfgs_method(; value_and_gradient=nothing, logdensity=nothing, ad_backend=nothing,
+        position::AbstractVector{T}, control=(), history_length::Integer=6,
         max_iterations::Integer=1000, first_inverse_hessian::Symbol=:diagonal, first_step=1,
         sufficient_increase=1e-4, curvature=0.9, max_trials::Integer=64,
         gradient_tolerance=sqrt(eps(eltype(position))), relative_tolerance=100eps(eltype(position)), rng=nothing,
         init_radius=nothing, max_tries::Integer=100) where {T<:Union{Float32,Float64}}
+    joint = _method_target("lbfgs_method", value_and_gradient, logdensity, ad_backend, T, typeof(control))
     q = Vector{T}(position)
     settings = _lbfgs_settings(T, q, history_length, max_iterations, max_trials, first_step, sufficient_increase,
         curvature, gradient_tolerance, relative_tolerance)
@@ -387,7 +393,7 @@ function lbfgs_method(; value_and_gradient, position::AbstractVector{T}, control
     start, starts, drawn = _lbfgs_start(q, rng, init_radius, max_tries)
     ascent = compile_state_transition((_lbfgs_path, starts...), :maximize!,
         (; position=q, control, settings..., start...);
-        bindings=(; target=_sampler_binding(:value_and_gradient, value_and_gradient)),
+        bindings=(; target=_sampler_binding(:value_and_gradient, joint)),
         constants=(; diagonal=first_inverse_hessian === :diagonal, scalar_path=false, chain_start=false,
             history_length=Int(history_length), drawn...),
         hints=(; target=(zero(T), q)),
@@ -401,6 +407,7 @@ function lbfgs_method(; value_and_gradient, position::AbstractVector{T}, control
 end
 
 """
+    finite_start_method(; logdensity, ad_backend, position, rng, ...)
     finite_start_method(; value_and_gradient, position, rng, control = (), init_radius = 2, max_tries = 100)
 
 A start for an optimizer or a sampler as a `SamplerTransition`: `position` drawn uniformly from
@@ -410,20 +417,26 @@ and at most `max_tries` times. These are Stan's random initial values (Stan Refe
 takes its stream as `rng = random_stream(key)` or one key from a Julia generator,
 `transition!(prepared, generator)`.
 
+To have the method take the gradient, give a `logdensity` kernel and `ad_backend` in place of
+`value_and_gradient`, as for [`hamiltonian_monte_carlo`](@ref). The model's data go in `control`.
+
 The results are `position`, `logdensity`, `gradient`, `finite`, `tries` and the stream `rng` after the draws. A
 prepared call lends its arrays, as that of [`lbfgs_method`](@ref) does.
 `finite` is false when no try gave finite values; `position` is then the last try. `init_radius` and `max_tries`
 are inputs of the transition, and `run!` and `transition!` refuse at a call the values that this constructor
 refuses, and a `position` of another length than the build's.
 """
-function finite_start_method(; value_and_gradient, position::AbstractVector{Float64}, rng, control=(),
+function finite_start_method(; value_and_gradient=nothing, logdensity=nothing, ad_backend=nothing,
+        position::AbstractVector{Float64}, rng, control=(),
         init_radius=2, max_tries::Integer=100)
+    joint = _method_target("finite_start_method", value_and_gradient, logdensity, ad_backend,
+        Float64, typeof(control))
     q = Vector{Float64}(position)
     isempty(q) && throw(ArgumentError("a position without coordinates has no start to draw"))
     isnothing(init_radius) && throw(ArgumentError("init_radius is a number, the half width of the start"))
     start, starts, _ = _lbfgs_start(q, rng, init_radius, max_tries)
     drawn = compile_state_transition(starts, :finite_start!, (; position=q, control, start...);
-        bindings=(; target=_sampler_binding(:value_and_gradient, value_and_gradient)),
+        bindings=(; target=_sampler_binding(:value_and_gradient, joint)),
         hints=(; target=(0.0, q)), outputs=(:position, :logdensity, :gradient, :finite, :tries, :rng))
     draws_from(_checks_entry(drawn, _check_settings; sized=(:position,), numbers=_settings_of(start)), :rng)
 end

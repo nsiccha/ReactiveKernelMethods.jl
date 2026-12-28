@@ -1148,9 +1148,6 @@ function _frame_target(gradient_given::Bool, density_given::Bool)
         (density_given ? "and not as both" : "and the call that was refused has neither")
     (; keyword=density_given ? "logdensity" : "value_and_gradient", density=density_given, owed)
 end
-# What a message says of the backend to name and of what it needs loaded: one text for every answer and refusal of
-# the warm-ups that asks for `ad_backend`.
-const _BACKEND_LOADED = "as in `ad_backend=AutoEnzyme()` after `using DifferentiationInterface, Enzyme`"
 # The target and the prototype in the call for a prototype that does not adapt.
 # A log density brings its backend there, and `_density_backend` is what an
 # answer says of it after `lead`.
@@ -1375,7 +1372,7 @@ prototype is built with the same rule, which carries the rule's other inputs as 
 `dual_averaging`: it gives that state the rule's own values to keep and calls its updates.
 """
 function warmuphmc_method(; value_and_gradient::Union{Nothing,BlackBoxKernel,PureKernel,ReactiveKernels.KernelSpec}=nothing,
-        logdensity::Union{Nothing,ReactiveKernels.KernelSpec,PureKernel}=nothing, prototype::NamedTuple,
+        logdensity=nothing, prototype::NamedTuple,
         to_model::Union{Nothing,PureKernel}=nothing, centering::Union{Nothing,NamedTuple}=nothing,
         ad_backend=nothing, randomness=warmuphmc_randomness(), pieces=nothing, layers=(), observers=(), inputs=(;),
         step_size_rule=dual_averaging, retired...)
@@ -1389,7 +1386,7 @@ function warmuphmc_method(; value_and_gradient::Union{Nothing,BlackBoxKernel,Pur
     online_halo = warmuphmc_halo(prototype) === :online
     mapped = !isnothing(to_model)
     mapped == !isempty(prototype.control) || throw(ArgumentError("supply to_model exactly when there are centring cells"))
-    _check_target_given("warmuphmc_method", value_and_gradient, logdensity, ad_backend)
+    _check_target_given("warmuphmc_method", value_and_gradient, logdensity, ad_backend, true)
     holds_data = haskey(prototype, :data)
     adapt_centering = warmuphmc_centering(prototype) === :adapt
     adapt_chains = !isnothing(level)

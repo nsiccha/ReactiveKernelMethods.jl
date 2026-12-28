@@ -560,6 +560,7 @@ end
 end
 
 """
+    pathfinder_method(; logdensity, ad_backend, position, rng, ...)
     pathfinder_method(; value_and_gradient, position, rng, control = (), n_draws = 100, n_draws_elbo = 5,
                       history_length = 6, max_iterations = 1000, first_inverse_hessian = :diagonal,
                       scalar_path = true, first_step = 1, sufficient_increase = 1e-4, curvature = 0.9,
@@ -571,6 +572,9 @@ that `run!` interprets, `prepare_julia` compiles, `jax_source` emits as a JAX mo
 `cpp_header` as C++. `value_and_gradient(position, control)` returns the log density and its gradient, and
 `rng = random_stream(key)` is the stream of every draw. A call takes its stream as `rng = random_stream(key)` or
 one key from a Julia generator, `transition!(prepared, generator)`.
+
+To have the method take the gradient, give a `logdensity` kernel and `ad_backend` in place of
+`value_and_gradient`, as for [`hamiltonian_monte_carlo`](@ref). The model's data go in `control`.
 
 The path is that of [`lbfgs_method`](@ref), with its settings and its start. At every iterate the stored pairs
 give a Gaussian: its covariance is the BFGS inverse Hessian approximation of the pairs on the first inverse
@@ -633,12 +637,14 @@ of two buffers in turn, so the second call after it overwrites them. Copy what y
 does: `n_draws_elbo = 0` is refused at a call as it is here, and so is a `position` of another length than the
 method was built with. `control` is not held to the build, as there.
 """
-function pathfinder_method(; value_and_gradient, position::AbstractVector{T}, rng, control=(),
+function pathfinder_method(; value_and_gradient=nothing, logdensity=nothing, ad_backend=nothing,
+        position::AbstractVector{T}, rng, control=(),
         n_draws::Integer=100, n_draws_elbo::Integer=5, history_length::Integer=6, max_iterations::Integer=1000,
         first_inverse_hessian::Symbol=:diagonal, scalar_path::Bool=true, first_step=1, sufficient_increase=1e-4,
         curvature=0.9, max_trials::Integer=64, gradient_tolerance=sqrt(eps(eltype(position))),
         relative_tolerance=100eps(eltype(position)), init_radius=nothing,
         max_tries::Integer=100) where {T<:Union{Float32,Float64}}
+    joint = _method_target("pathfinder_method", value_and_gradient, logdensity, ad_backend, T, typeof(control))
     q = Vector{T}(position)
     settings = _lbfgs_settings(T, q, history_length, max_iterations, max_trials, first_step, sufficient_increase,
         curvature, gradient_tolerance, relative_tolerance)
@@ -655,7 +661,7 @@ function pathfinder_method(; value_and_gradient, position::AbstractVector{T}, rn
     path = compile_state_transition((_lbfgs_path, _pathfinder, _pathfinder_draws, _importance_resampling, starts...),
         :approximate!,
         inputs;
-        bindings=(; target=_sampler_binding(:value_and_gradient, value_and_gradient),
+        bindings=(; target=_sampler_binding(:value_and_gradient, joint),
             importance_weights=_pathfinder_weights),
         constants=(; diagonal=first_inverse_hessian === :diagonal, scalar_path, history_length=Int(history_length),
             chain_start=false, drawn...),
@@ -666,6 +672,7 @@ function pathfinder_method(; value_and_gradient, position::AbstractVector{T}, rn
 end
 
 """
+    pathfinder_start_method(; logdensity, ad_backend, position, rng, ...)
     pathfinder_start_method(; value_and_gradient, position, rng, control = (), init_radius = 2, n_paths = 4,
                             max_batches = 10, n_draws_elbo = 1, history_length = 6, max_iterations = 100,
                             metric = :diagonal,
@@ -678,6 +685,9 @@ WarmupHMC's default start. One text is interpreted by `run!`, compiled by `prepa
 by `jax_source` and as C++ by `cpp_source`. `value_and_gradient(position, control)` returns the log density and its
 gradient, and `rng = random_stream(key)` is the stream of every draw. A call takes its stream as
 `rng = random_stream(key)` or one key from a Julia generator, `transition!(prepared, generator)`.
+
+To have the method take the gradient, give a `logdensity` kernel and `ad_backend` in place of
+`value_and_gradient`, as for [`hamiltonian_monte_carlo`](@ref). The model's data go in `control`.
 
 `n_paths` paths of [`pathfinder_method`](@ref) run one after another, each from a point drawn uniformly from
 `[-init_radius, init_radius]` in every coordinate ([`finite_start_method`](@ref), with its `max_tries`). Each path
@@ -738,14 +748,15 @@ The element type of `position` is `Float64` or `Float32`; the start draws vector
 other settings are inputs of the transition, and `run!` and `transition!` hold them to what this constructor asks,
 as [`lbfgs_method`](@ref) does. A prepared call lends its result arrays, as that one does.
 """
-function pathfinder_start_method(; value_and_gradient, position::AbstractVector{T}, rng, control=(), init_radius=2,
-        metric::Symbol=:diagonal,
+function pathfinder_start_method(; value_and_gradient=nothing, logdensity=nothing, ad_backend=nothing,
+        position::AbstractVector{T}, rng, control=(), init_radius=2, metric::Symbol=:diagonal,
         n_paths::Union{Nothing,Integer}=nothing, max_batches::Union{Nothing,Integer}=nothing,
         max_tries::Union{Nothing,Integer}=nothing, n_draws_elbo::Integer=1, history_length::Integer=6,
         max_iterations::Integer=100, first_inverse_hessian::Symbol=:diagonal, scalar_path::Bool=true, first_step=1,
         sufficient_increase=1e-4, curvature=0.9, max_trials::Integer=64,
         gradient_tolerance=sqrt(eps(eltype(position))),
         relative_tolerance=100eps(eltype(position))) where {T<:Union{Float32,Float64}}
+    joint = _method_target("pathfinder_start_method", value_and_gradient, logdensity, ad_backend, T, typeof(control))
     q = Vector{T}(position)
     settings = _lbfgs_settings(T, q, history_length, max_iterations, max_trials, first_step, sufficient_increase,
         curvature, gradient_tolerance, relative_tolerance)
@@ -771,7 +782,7 @@ function pathfinder_start_method(; value_and_gradient, position::AbstractVector{
         (_lbfgs_path, _pathfinder, _chain_start, (drawn ? (_batched_start, _finite_start) : ())...,
             (save_factor ? (_start_factor,) : ())...),
         drawn ? :start_anywhere! : :start_at_point!, (; position=q, control, numbers..., rng, columns...);
-        bindings=(; target=_sampler_binding(:value_and_gradient, value_and_gradient)),
+        bindings=(; target=_sampler_binding(:value_and_gradient, joint)),
         constants=(; diagonal=first_inverse_hessian === :diagonal, scalar_path, history_length=Int(history_length),
             span_length=Int(history_length) + 1, chain_start=true, random_start=drawn, save_factor),
         hints=(; target=(zero(T), q)),

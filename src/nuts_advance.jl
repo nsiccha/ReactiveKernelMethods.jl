@@ -130,13 +130,13 @@ const _ADVANCE_OUTPUTS = (:position, :logdensity, :gradient, :depth, :diverged, 
 # The outputs that a method with a stream has behind the fields of its tree.
 _advance_counted(stream::Bool) = stream ? (:transition,) : ()
 
-function _advance_result(call, slots, stream::Bool)
+function _advance_result(call, slots, stream::Bool, updated::Symbol=:updated)
     counted = _advance_counted(stream)
     fields = (_ADVANCE_OUTPUTS..., slots..., counted...)
-    read(n) = :(updated[$(findfirst(==(n), fields))])
+    read(n) = :($updated[$(findfirst(==(n), fields))])
     tree = Expr(:tuple, (Expr(:(=), n, read(n)) for n in slots)...)
     quote
-        updated = $call
+        $updated = $call
         (tree=$tree, position=$(read(:position)), logdensity=$(read(:logdensity)),
          gradient=$(read(:gradient)), done=!$(read(:in_transition)), n_states=$(read(:n_states)),
          depth=$(read(:depth)), diverged=$(read(:diverged)), acceptance_rate=$(read(:acceptance_rate)),
@@ -155,10 +155,16 @@ _advance_slots(method::MethodSpec) =
     _advance_slots(_advance_rule(method), haskey(method.graph.index, :pending_v_first))
 
 """
+    nuts_advance_method(; logdensity, ad_backend, ...)
     nuts_advance_method(; value_and_gradient, rule=nothing, metric=:diagonal, float_type=Float64,
                         randomness=nothing, pieces=nothing, observers=(), inputs=(;), axes=(;))
 
-The leapfrog step of [`nuts_advance_kernel`](@ref) as a method. Use it when
+The leapfrog step of [`nuts_advance_kernel`](@ref) as a method. Give
+`value_and_gradient` or a `logdensity` kernel with `ad_backend`, as for
+[`reactive_nuts_method`](@ref). Pass the model's data as `control` to
+[`nuts_advance_prototypes`](@ref).
+
+The method can also run natively when
 the target is a Julia function, a `BlackBoxKernel` with a `NativeBinding`,
 which the kernel cannot emit. Resolve it with
 `valid=nuts_advance_inputs(method)` and `outputs=nuts_advance_outputs(method)`,
@@ -178,14 +184,16 @@ and no check can see that.
 `inputs` and `axes` are those of [`reactive_nuts_method`](@ref). Leave `rule` out beside
 pieces of `:stan`: `rule=:dynamichmc` written out is refused there.
 """
-function nuts_advance_method(; value_and_gradient, rule=nothing, metric=:diagonal,
+function nuts_advance_method(; value_and_gradient=nothing, logdensity=nothing, ad_backend=nothing,
+        rule=nothing, metric=:diagonal,
         float_type::Type{T}=Float64, randomness=nothing, pieces=nothing, layers=(), observers=(), inputs=(;),
         axes=(;)) where {T<:AbstractFloat}
+    target = _method_target("nuts_advance_method", value_and_gradient, logdensity, ad_backend, T, nothing)
     driver, entry, chain = _replay_from_stream(randomness) ?
         ((_nuts_advance, _nuts_chain_advance), :chain_advance!, (; chain_key=zero(Int64))) :
         ((_nuts_advance, _tape_draws), :advance!, (;))
     # `rule` left out is DynamicHMC's (`_nuts_asked`).
-    _replay_method(T, _nuts_asked(rule, pieces), metric, value_and_gradient, driver, entry,
+    _replay_method(T, _nuts_asked(rule, pieces), metric, target, driver, entry,
         _ -> (; transition=1, in_transition=false); randomness, chain, pieces, layers, observers,
         added=_examples(T, inputs), axes,
         # What the step keeps between its calls, which the header of an extension does not name.
@@ -297,6 +305,7 @@ _advance_record_of(method::MethodSpec, stream::Val, outputs::Tuple) = _advance_r
 end
 
 """
+    nuts_advance_kernel(method; position, logdensity, gradient, step_size, inverse_mass, control, inputs=(;), ...)
     nuts_advance_kernel(; value_and_gradient, rule=:dynamichmc, metric=:diagonal,
         float_type=Float64, randomness=nothing, bindings=(;), variates, position, logdensity,
         gradient, step_size, inverse_mass, control, max_depth=10, divergence_threshold=1000,
@@ -306,10 +315,18 @@ end
 
 A portable `PureKernel` for one leapfrog step with the metric, variates and
 stopping rule of [`nuts_segment_method`](@ref). Prototypes fix types only.
+For a model kernel `lp`, first build
+`method = nuts_advance_method(; logdensity=lp, ad_backend)`. Pass the method
+to `nuts_advance_kernel(method; logdensity=value, gradient, ...)`, where
+`value` is the number at the initial position. The method gives the rule,
+metric, precision and source of random draws. Give the inputs an extension added
+as in [`nuts_advance_prototypes`](@ref), for example `inputs=(; limit=0.5)`.
+
 Pass, in order, `tree`, `variates`, `transition` (one-based column), `position`,
 `logdensity`, `gradient`, `step_size`, `inverse_mass`, then for `:lowrank` only
 `metric_directions` and `metric_variances`, then `control`, `max_depth` (positive)
-and `divergence_threshold`. The kernel is called for every
+and `divergence_threshold`, then the added inputs that the step reads, in
+the method's order. See `kernel.have` for their names. The kernel is called for every
 leaf, so it checks the shape of `metric_directions` and not that its columns are
 orthonormal: the method that binds it has to give such columns. Start with [`nuts_advance_state`](@ref) for the
 same `rule` (for a rule type of another package, with the method that
@@ -322,7 +339,9 @@ The one result has fields, in order, `tree`, `position`, `logdensity`, `gradient
 back on every call. Until `done`, these include the integrator's current point,
 and all other inputs must stay fixed. Only on `done` is the point a draw and
 the diagnostic record complete. Then update the step size if adapting, select
-the next variates and call again to begin the next tree. A new chart requires
+the next variates and call again to begin the next tree. The result has no
+fields of an observer. To carry such a field between calls, resolve the method
+with the field among its outputs as in [`nuts_advance_inputs`](@ref). A new chart requires
 the corresponding point and cache. Use a fresh tree if the layout changes.
 
 With `randomness=nuts_randomness(:stream)` the step draws its own random
@@ -336,27 +355,46 @@ The kernel emits its target, so the target must be a ReactiveKernels graph.
 For a target given as Julia functions, run [`nuts_advance_method`](@ref)
 natively instead.
 """
-function nuts_advance_kernel(; value_and_gradient, rule=:dynamichmc, metric=:diagonal,
-        float_type::Type{T}=Float64, randomness=nothing, bindings::NamedTuple=(;), variates=_NotGiven(),
+function nuts_advance_kernel(; value_and_gradient=nothing, rule=:dynamichmc, metric=:diagonal,
+        float_type::Type{T}=Float64, randomness=nothing, logdensity, ad_backend=nothing, kwargs...) where {T<:AbstractFloat}
+    _advance_cached_density(logdensity)
+    isnothing(value_and_gradient) && throw(ArgumentError(
+        "`nuts_advance_kernel` without a method needs `value_and_gradient`. " * _ADVANCE_MODEL))
+    method = nuts_advance_method(; value_and_gradient, rule, metric, float_type, randomness, ad_backend)
+    nuts_advance_kernel(method; logdensity, kwargs...)
+end
+const _ADVANCE_MODEL = "Give a model to " *
+    "`nuts_advance_kernel(nuts_advance_method(; logdensity, ad_backend); logdensity=value, ...)`"
+function _advance_cached_density(@nospecialize(logdensity))
+    logdensity isa Union{ReactiveKernels.KernelSpec,PureKernel} && throw(ArgumentError(
+        "`logdensity` of `nuts_advance_kernel` is the log density at `position`, a number. " * _ADVANCE_MODEL))
+end
+function nuts_advance_kernel(method::MethodSpec; bindings::NamedTuple=(;), variates=_NotGiven(),
         chain_key=nothing, transition=nothing, position, logdensity, gradient, step_size, inverse_mass, control,
-        max_depth::Integer=10, divergence_threshold=1000, metric_directions=nothing,
-        metric_variances=nothing) where {T<:AbstractFloat}
-    method = nuts_advance_method(; value_and_gradient, rule, metric, float_type, randomness)
+        max_depth::Integer=10, divergence_threshold=1000, metric_directions=nothing, metric_variances=nothing,
+        inputs::NamedTuple=(;))
+    _advance_cached_density(logdensity)
     prototypes = nuts_advance_prototypes(method; variates, chain_key, transition, position, logdensity, gradient,
-        step_size, inverse_mass, control, max_depth, divergence_threshold, metric_directions, metric_variances)
+        step_size, inverse_mass, control, max_depth, divergence_threshold, metric_directions, metric_variances, inputs)
     program = resolve_method(method; valid=nuts_advance_inputs(method), outputs=nuts_advance_outputs(method))
-    graph, inputs = program.graph, program.inputs
+    graph, names = program.graph, program.inputs
     tree = nuts_advance_state(method, position, max_depth)
     slots = keys(tree)
     advance = resolved_kernel(program, prototypes; bindings)
     stream = _nuts_from_stream(graph)
     entry = (:tree, stream ? :chain_key : :variates, :transition, :position, :logdensity, :gradient, :step_size,
-        _nuts_metric_entry(metric)..., :control, :max_depth, :divergence_threshold)
-    defaults = _replay_defaults(graph, T, :dimension, inputs)
+        _nuts_metric_entry(_nuts_metric_of(graph))..., :control, :max_depth, :divergence_threshold)
+    for name in keys(inputs)
+        name in entry && throw(ArgumentError("an extension added `$name`, which is already an argument of " *
+            "`nuts_advance_kernel`. Give the input of the extension another name"))
+    end
+    added = _added_inputs(graph, names, (entry..., slots..., _REPLAY_KEYS...))
+    d = _entry_own(:dimension, added)
+    defaults = _replay_defaults(graph, eltype(prototypes.position), d, names, added)
     for (i, n) in enumerate(slots)
         defaults[n] = :(tree[$i])
     end
-    checks = _replay_checks(graph, :dimension, :transition, true; directions=false)
+    checks = _replay_checks(graph, d, :transition, true, _entry_agree(graph, names, added, d); directions=false)
     checkpoint = defaults[:pending_first]
     # The program of a method with a stream checks the number itself.
     number = stream ? quote end : quote
@@ -366,10 +404,11 @@ function nuts_advance_kernel(; value_and_gradient, rule=:dynamichmc, metric=:dia
     end
     push!(checks.args, quote
         $(number.args...)
-        if size($checkpoint, 1) != max_depth || size($checkpoint, 2) != dimension
+        if size($checkpoint, 1) != max_depth || size($checkpoint, 2) != $d
             throw(DimensionMismatch("tree must match max_depth and position"))
         end
     end)
-    _portable_kernel(_portable_entry(:nuts_advance, advance, entry, (; tree, prototypes...),
-        defaults, inputs, checks; wrap=call -> _advance_result(call, slots, stream)))
+    updated = _entry_own(:updated, added)
+    _portable_kernel(_portable_entry(:nuts_advance, advance, (entry..., added...), (; tree, prototypes...),
+        defaults, names, checks; wrap=call -> _advance_result(call, slots, stream, updated)))
 end

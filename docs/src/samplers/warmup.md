@@ -217,6 +217,10 @@ prototype = fixed_dense_prototype(Float64, 3; data=(; x, y))
 method = fixed_dense_method(; logdensity=regression, ad_backend=AutoEnzyme(), prototype)
 ```
 
+With `fixed_dense_method(; value_and_gradient, prototype)`, leave out `ad_backend`. Only `warmuphmc_method` can use it beside a supplied gradient to differentiate a centring frame.
+
+The same model kernel works for [fixed-metric NUTS](nuts.md#a-model-kernel-and-its-data) and [fixed-length HMC](hmc.md#letting-the-method-take-the-gradient). Those methods take the data through `control`. A warm-up reserves `control` for centring and takes the model's data through its prototype.
+
 ## The random draws
 
 A round draws a key for each transition, the momentum, the direction of each doubling, the choices of the tree and, in `warmuphmc_method`, the leaves that the halo records. `warmuphmc_randomness` gives both warm-ups these draws.
