@@ -421,6 +421,7 @@ struct _NameWalk{U}
     links::Vector{_ValueLink}
     said::Dict{Tuple{Symbol,Union{Nothing,Symbol}},String} # a place, in an update => the text for it
     arrays::Bool                                  # whether a line of the method writes into an array
+    deepest::Int                                  # how many fields deep a place can stand (`_same_fields!`)
 end
 function _NameWalk(u::_NameUses, arrays::Bool)
     ctx = u.ctx
@@ -431,9 +432,12 @@ function _NameWalk(u::_NameUses, arrays::Bool)
     for ((x, field), slot) in ctx.projections
         get(u.whole, slot, nothing) === x && (get!(Dict{Symbol,Symbol}, fields, x)[field] = slot)
     end
+    # A value can come through names that have it deeper than any line reads it.
+    deepest = 2 * maximum(n -> _depth(u.whole, n), keys(u.whole); init=0) + 4
     _NameWalk(u, readers, copy(u.whole), fields, Dict{Symbol,Symbol}(), _ValueLink[],
-        Dict{Tuple{Symbol,Union{Nothing,Symbol}},String}(), arrays)
+        Dict{Tuple{Symbol,Union{Nothing,Symbol}},String}(), arrays, deepest)
 end
+_depth(whole, n::Symbol) = haskey(whole, n) ? 1 + _depth(whole, whole[n]) : 0
 const _NO_PLACES = Dict{Symbol,Symbol}()
 _places_in(w::_NameWalk, n::Symbol) = get(w.fields, n, _NO_PLACES)
 function _place_at!(w::_NameWalk, n::Symbol, field::Symbol)
@@ -455,9 +459,10 @@ function _name_kind(w::_NameWalk, n::Symbol)
 end
 _kind_of_either(w::_NameWalk, d::Symbol, n::Symbol) = (k = _name_kind(w, n); k === :unknown ? _name_kind(w, d) : k)
 
-# Two names of one value have the same fields. A field that one of them has a place for gets one under the other.
+# Two names of one value have the same fields. A field that one of them has a place for gets one under the other. Where
+# lines give a name what stands in a field of it, as `r = r.next`, this has no end but `deepest`.
 function _same_fields!(w::_NameWalk, d::Symbol, n::Symbol)
-    d === n && return false
+    (d === n || max(_depth(w.whole, d), _depth(w.whole, n)) >= w.deepest) && return false
     grown = false
     for field in union(keys(_places_in(w, d)), keys(_places_in(w, n)))
         grown |= !haskey(_places_in(w, d), field) || !haskey(_places_in(w, n), field)

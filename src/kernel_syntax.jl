@@ -2858,9 +2858,9 @@ function _record_literal(s, out, x)
         e, later = entries[i], Any[value(b) for b in entries[i+1:end]]
         k, v = Meta.isexpr(e, :...) ? (nothing, only(e.args)) : e isa Symbol ? (e, e) :
             Meta.isexpr(e, :., 2) ? (e.args[2].value, e) : e.args
-        value = named(v, something(k, :record), later)
+        given = named(v, something(k, :record), later)
         _unheld_at!(s, out, unheld)
-        _is_copy(s, v) ? _CopiedField(k, value) : k => value
+        _is_copy(s, v) ? _CopiedField(k, given) : k => given
     end...)
     resize!(s.beside, pending)
     _ask_unheld!(s, out, unheld)

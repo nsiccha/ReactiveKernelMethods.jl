@@ -249,6 +249,7 @@ end
     right("t = copy(z)\nt.b = 9.0\nout = z.b")
     right("t = copy(z)\nt.p[1] = 9.0\nout = sum(z.p)")
     right("s = (; in=copy(z), k=1.0)\ns.in.b = 5.0\nout = z.b")
+    right("s = (; in=copy(z), k=1.0, y, low=copy(w))\ns.low[1] = 5.0\ns.in.b = s.k\nout = z.b + sum(w) + sum(s.y)")
     # Another named tuple, with a field of its own.
     right("t = (; z..., b=8.0)\nt.b = 7.0\nout = z.b")
     right("t = z\nt = (; t..., b=8.0)\nt.b = 7.0\nout = z.b")
