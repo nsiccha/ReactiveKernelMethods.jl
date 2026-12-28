@@ -2219,13 +2219,19 @@ function _kernel_target(s, name::Symbol)
     slots
 end
 
+# What a `Symbol` or `nothing` that the build knows is refused with where it is read as a value. With `alone` it stands
+# under a name of its own, and only a dotted name, as `family.scale`, can name a field (`_is_choice_of_field`).
+Base.@nospecializeinfer _no_value_said(@nospecialize(value), alone::Bool) = isnothing(value) ?
+    "a part that is `nothing` here is read as a value; read it under `if !isnothing(...)`, which the build decides" :
+    "$(repr(value)) is fixed when the method is built and is no value of the run; it decides a branch" *
+    (alone ? "" : ", or names a field as in `values[family.scale]`")
+
 # The quantity that holds a number fixed at build where an equation reads it.
 # It is set once, before the first step.
 function _built_quantity(s, @nospecialize(value))
-    value isa Union{Bool,Integer} || throw(ArgumentError(isnothing(value) ?
-        "a part that is `nothing` here is read as a value; read it under `if !isnothing(...)`, which the build decides" :
-        "$(repr(value)) is fixed when the method is built and is no value of the run; " *
-        "it decides a branch, or names a field as in `values[family.scale]`"))
+    # Under the name of an argument it names no field, as the field of a table does.
+    value isa Union{Bool,Integer} || throw(ArgumentError(
+        _no_value_said(value, any(held -> held isa _Built && held.value === value, values(s.arguments)))))
     ctx = s.source
     get!(ctx.build.literals, (typeof(value), value)) do
         name = _free_slot(ctx, Symbol("#built_", value))
@@ -2244,8 +2250,10 @@ function _read_quantity(s, x::Symbol)
         # A number given by name in `constants` is set before the first step, once. The place that reads it can stand in
         # a branch or a loop that the run does not take, and any other place reads the same quantity.
         value = getfield(s.constants, x)
-        value isa Union{Bool,Integer} && !isnothing(ctx.layouts) && !haskey(ctx.layouts.values, x) &&
-            push!(s.prologue, _source_literal(ctx, x, value))
+        if !isnothing(ctx.layouts) && !haskey(ctx.layouts.values, x)
+            value isa Union{Bool,Integer} && push!(s.prologue, _source_literal(ctx, x, value))
+            value isa Union{Symbol,Nothing} && throw(ArgumentError(_no_value_said(value, true)))
+        end
     elseif x in ctx.build.rebound && !_declared(ctx, x)
         throw(ArgumentError("$(uppercasefirst(_said_name(ctx, x))) is read in the assignment that gives it its first " *
             "value of the run; until then it is `nothing`, which is no value of the run"))

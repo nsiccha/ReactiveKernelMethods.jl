@@ -569,7 +569,12 @@ end
     result
 end
 
+# The build sets the quantity `n` to a number, which every target can hold as one of three types.
 function _source_literal(s,n,value)
+    value isa Union{Bool,Int,Float64} || throw(ArgumentError(
+        (_plain_name(n) ? "`constants` gives `$n` as " : "a value that is fixed when the method is built is ") *
+        (value isa Union{Number,AbstractString} ? repr(value) : "a value") * " of type $(typeof(value)). A value of the run " *
+        "that the build sets is a `Bool`, an `Int` or a `Float64`. Give a number as one of these, and an array as an input"))
     isnothing(s.layouts) || _hand_example!(s,n,Returns(value))
     SetValue(_source_slot(s,n),value)
 end

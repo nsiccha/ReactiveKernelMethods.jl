@@ -51,7 +51,17 @@ this file. An entry that breaks something a dependant relies on says
   only where it was refused, and these shapes are asked only where nothing else
   gives a value one.
 
-## 0.1.97
+### An update that is given a `Symbol` or `nothing` of `constants`
+
+- **Built now, where 0.1.97 stopped:** a call that gives an update a name of
+  `constants` that holds a `Symbol` or `nothing`, as `by_rule!(__self__, family)`
+  with `constants=(; family=:normal)`. The update decides its branches by it, as in
+  `if how == :normal`, `if how === :normal` or `if isnothing(part)`. The build
+  stopped with a `MethodError` from `convert`.
+- **Refused in words now:** such a name that is read as a value, in an update and in
+  the text of the state, and a number of `constants` that the build has to set and
+  that is no `Bool`, `Int` or `Float64`, as `1.5f0` or `Int32(2)`.
+
 
 **Breaking in this version.** Each of these says Breaking where it stands
 below, with what it meets or what to change.

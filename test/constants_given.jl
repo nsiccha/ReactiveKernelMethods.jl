@@ -165,6 +165,9 @@ end
     own_text_nothing!() = begin
         x = prior
     end
+    adds_of_table!() = begin
+        x += table.rule
+    end
 end
 end
 
@@ -208,14 +211,17 @@ end
             err isa ArgumentError ? err.msg : rethrow()
         end
         # A name that stands alone names no field, so nothing advises to write one.
-        @testset "$update" for update in (:takes!, :adds!, :names_field!, :own_text!, :own_text_adds!)
+        @testset "$update" for update in (:adds!, :names_field!, :own_text!, :own_text_adds!)
             message = said(update)
             @test occursin(":normal is fixed when the method is built and is no value of the run; it decides a branch", message)
             @test !occursin("names a field", message)
         end
-        for update in (:takes_nothing!, :own_text_nothing!)
-            @test occursin("a part that is `nothing` here is read as a value; read it under `if !isnothing(...)`", said(update))
-        end
+        @test occursin("a part that is `nothing` here is read as a value; read it under `if !isnothing(...)`", said(:own_text_nothing!))
+        # A field that is given it, as it is where a table gives it.
+        @test occursin("a field cannot take :normal, fixed when the method is built, here", said(:takes!))
+        @test occursin("a field cannot take nothing, fixed when the method is built, here", said(:takes_nothing!))
+        # The field of a table names a field in turn, and the words for it say so.
+        @test occursin("it decides a branch, or names a field as in `values[family.scale]`", said(:adds_of_table!))
         @test occursin("`how` is :normal, fixed when the method is built, and takes a value of the run here", said(:assigns!))
         # A number that the build sets is one of three types. Every other value is refused with its name.
         for value in (1.5f0, Int32(2), 3//2, "normal")

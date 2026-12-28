@@ -382,7 +382,10 @@ other fields of an input `bucket` stay values of the run. A field that such a
 table fixes holds for every call of the method: where the input has a field
 of that name, the two agree when the method is built, the input's field is
 not read when the method runs, and a call that gives another value there is
-not refused. A `Symbol` names a field, as in `values[family.scale]`. A branch
+not refused. A `Symbol` of such a table names a field, as in
+`values[family.scale]`. An update can be given a name that holds a `Symbol` or
+`nothing`, as in `by_rule!(__self__, family)`, and decides its branches by it, as
+in `if how == :normal` or `if isnothing(part)`. A branch
 is decided at build, and only its chosen arm is built, where its condition is
 such a value, `isnothing(x)`, `x isa T`, a size compared with an integer
 (`size(x, 1) > 0`, `length(x) == 0`), or `!`, `&&` and `||` of these. `===`
