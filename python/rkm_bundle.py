@@ -289,6 +289,11 @@ class WarmupHMCBundle(_ExportedModel):
         self.segment_evaluations = int(self.metadata["settings"]["segment_evaluations"])
         # The inputs of each start's module, by its file, as Julia's `write_pathfinder_starts` describes them.
         self.start_specs = self.metadata.get("pathfinder", {})
+        self.factor = self.metadata["settings"].get("metric") == "pathfinder"
+        if self.factor != any(entry["name"] == "pf_active" for entry in self.spec):
+            raise ValueError("the state and settings of the exported warm-up disagree on the metric")
+        if self.factor and init == "start":
+            raise ValueError('metric="pathfinder" needs a start from Pathfinder')
         if init != "start" and not self.start_specs:
             raise ValueError("the export has no start from Pathfinder: export it again with this version, or "
                              'choose init="start"')
@@ -310,12 +315,14 @@ class WarmupHMCBundle(_ExportedModel):
             self.sources[name] = file_digest(self.directory / name)
             self.start_modules[name] = load_module(self.directory / name)
             self.checks.require(self.start_modules[name], name)
+            if self.factor != ("pf_active" in self.start_modules[name].OUTPUTS):
+                raise ValueError(f"{name} and the exported warm-up must have the same metric")
         self.executables = {}
         self._starts = self.checks.compiled(self._pathfinder_starts)
 
     def _pathfinder_starts(self, prepared, keys, points, control):
         """Each chain's position, metric and whether they are a start. Without `points` the paths draw theirs."""
-        from rkm_warmuphmc import key_stream, spec_value
+        from rkm_warmuphmc import PATHFINDER_FACTOR, key_stream, spec_value
         name = "start.py" if points is None else "start_at_point.py"
         module = self.start_modules[name]
         start = module.bind(value_and_gradient=self.value_and_gradient(prepared)).transition
@@ -327,7 +334,10 @@ class WarmupHMCBundle(_ExportedModel):
         def one(key, point):
             given = dict(inputs, position=point, control=control, rng=key_stream(key, self.dtype))
             results = dict(zip(module.OUTPUTS, start(*(given[n] for n in module.INPUTS)), strict=True))
-            return results["position"], results["inverse_mass"], results["usable"]
+            values = results["position"], results["inverse_mass"], results["usable"]
+            if self.factor:
+                return (*values, {n: results[n] for n in PATHFINDER_FACTOR})
+            return values
         # One point (d,) for all chains, or one for each (chains, d).
         return self.checks.lanes(one, in_axes=(0, 0 if points.ndim == 2 else None))(keys, points)
 
@@ -347,6 +357,9 @@ class WarmupHMCBundle(_ExportedModel):
         mode = self.settings["init"]
         position = given.get("position")
         inverse_mass = given.get("inverse_mass")
+        if self.factor and inverse_mass is not None:
+            raise ValueError('metric="pathfinder" needs a fitted factor. Leave out the initial inverse_mass')
+        factor = {}
         if inverse_mass is not None and not np.all(np.isfinite(inverse_mass) & (inverse_mass > 0)):
             raise ValueError("initial inverse masses must be finite and positive")
         if not np.all(np.isfinite(control)):
@@ -371,20 +384,26 @@ class WarmupHMCBundle(_ExportedModel):
         else:
             keys = jnp.stack([fit_key(job.seed, job.fit_id, i, "initialization") for i in range(c)])
             drawn = position is None
-            position, metric, usable = jax.device_get(self._starts(prepared, keys, position, control[0]))
+            result = jax.device_get(self._starts(prepared, keys, position, control[0]))
+            if self.factor:
+                position, metric, usable, factor = result
+            else:
+                position, metric, usable = result
             if not np.all(usable):
                 raise ValueError(("Pathfinder found no finite start" if drawn else
                                   "Pathfinder start has nonfinite position, density or gradient")
                                  + f" for chains {np.flatnonzero(~usable) + 1}")
             if inverse_mass is None:
                 inverse_mass = metric
-        return dict(position=position, inverse_mass=inverse_mass, control=control)
+        return dict(position=position, inverse_mass=inverse_mass, control=control, **factor)
 
     def template(self, prepared, segment_draws):
-        from rkm_warmuphmc import warmuphmc_state
+        from rkm_warmuphmc import PATHFINDER_FACTOR, spec_value, warmuphmc_state
         if segment_draws != self.segment_length:
             raise ValueError(f"segment_draws must equal the exported segment_length {self.segment_length}")
         d = len(self.coordinates)
-        return warmuphmc_state(self.module, self.spec, key=jax.random.key(0),
+        factor = ({e["name"]: spec_value(e, self.dtype) for e in self.spec if e["name"] in PATHFINDER_FACTOR}
+                  if self.factor else None)
+        return warmuphmc_state(self.module, self.spec, key=jax.random.key(0), factor=factor,
             position=np.zeros(d, dtype=self.dtype), inverse_mass=np.ones(d, dtype=self.dtype),
             dtype=self.dtype)

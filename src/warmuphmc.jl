@@ -201,7 +201,7 @@ end
     end
 end
 
-@kernel _whmc_chain(point, ring, left, key, chain_key, control, inverse_mass, step_size) = begin
+@kernel _whmc_chain(point, ring, left, key, chain_key, control, diagonal_mass, step_size) = begin
     stopped = left_out(verdict)
     # A chain evaluates while it warms up or samples. One that is to search
     # (`phase == 2`) does so at the start of a round, before the round's
@@ -297,8 +297,12 @@ end
         point.position = point.position
         step_number = ifelse(stepsize_adaptation_limit > 1, 0, transitions + restarts)
         key = transition_key(chain_key, step_number)
-        momentum0, tree_key = momentum_and_tree(key, point.position, inverse_mass)
-        point.momentum = momentum0
+        if factor_metric
+            refresh!()
+        else
+            momentum0, tree_key = momentum_and_tree(key, point.position, diagonal_mass)
+            point.momentum = momentum0
+        end
         search_energy = energy
         copy!!(left, point)
         search_step = initial_step_size
@@ -394,8 +398,8 @@ end
     # Refit the diagonal metric from the halo and empty it (`_select_transformation!`
     # and `reset!(recording_lpdf)`), after any centring update moved the halo.
     finish_restart!() = begin
-        inverse_mass = halo_refit(halo.size, halo.sum_q, halo.sum_qq, halo.sum_g, halo.sum_gg,
-            halo.shift_g, halo.above_g, halo.below_g, inverse_mass)
+        diagonal_mass = halo_refit(halo.size, halo.sum_q, halo.sum_qq, halo.sum_g, halo.sum_gg,
+            halo.shift_g, halo.above_g, halo.below_g, diagonal_mass)
         restart!(halo)
     end
     # WarmupHMC's centring selection at a restart (`find_reparametrization!`
@@ -647,7 +651,7 @@ end
         end
         if window_evaluations >= window_budget
             variance_cond = halo_condition(halo.size, halo.sum_q, halo.sum_qq, halo.sum_g,
-                halo.sum_gg, inverse_mass)
+                halo.sum_gg, diagonal_mass)
             restart = variance_cond >= variance_cond_target
             if score_pairs
                 # WarmupHMC's centring part of the restart test
@@ -868,6 +872,10 @@ diagonal inverse mass each need one entry per coordinate, and `control` needs
 one entry per centring cell. All three are vectors. The inverse mass must be
 positive and finite after conversion to `T`.
 
+`metric=:diagonal` keeps the diagonal alone. A prototype with `metric=:pathfinder`
+also holds the winning Gaussian's factor, with six pairs. Give [`warmuphmc_state`](@ref)
+the complete result of [`pathfinder_start_method`](@ref) built with that metric.
+
 For an adaptive level frame, `n_cells=length(k.indices)` counts all cells and
 `n_states=length(k.level.effect)` counts the trailing walk states. Pass
 `indices=k.indices, control=k.initial_control`. The prototype appends one phi
@@ -957,6 +965,7 @@ may have other lengths. Names, types and numbers of axes are those of the exampl
 no such field.
 """
 function warmuphmc_prototype(::Type{T}, dimension::Integer; n_cells::Integer=0, key=UInt64(0),
+        metric::Symbol=:diagonal,
         chain_key=key,
         position=zeros(T, dimension), inverse_mass=ones(T, dimension), control=zeros(T, n_cells),
         n_draws=WARMUPHMC_DEFAULTS.n_draws, n_evaluations=WARMUPHMC_DEFAULTS.n_evaluations,
@@ -986,6 +995,7 @@ function warmuphmc_prototype(::Type{T}, dimension::Integer; n_cells::Integer=0, 
         _held_given(_STEP_SIZE_RULE))
     d = Int(dimension)
     d > 0 || throw(ArgumentError("the warm-up needs a nonempty position"))
+    factor = _pf_enabled(metric) ? (; _pf_initial(T, d, 6)..., pf_variance=ones(T, d)) : (;)
     0 <= n_states <= n_cells || throw(ArgumentError("invalid number of chain states"))
     n_states == 0 || centering === :adapt || throw(ArgumentError("independent shares need adaptive centering"))
     if n_states > 0 && length(control) == n_cells
@@ -1040,7 +1050,7 @@ function warmuphmc_prototype(::Type{T}, dimension::Integer; n_cells::Integer=0, 
        initial_step_size=T(0.1), log_acceptance_threshold=T(log(0.8)), max_search_iterations=400, search_iterations=0,
        good_leaf_threshold=T(log(1e-2)),
        da.fields...)::NamedTuple
-    (; head...,
+    (; head..., factor...,
        epoch_transitions=0, window_evaluations=0, window_budget=Int(n_evaluations),
        thin=max(1, div(Int(n_evaluations), R)), window_index=0, transitions=0, evaluations=0,
        restart=false, restarts=0, gate_restarts=0, warmup_divergences=0, sampling_divergences=0,
@@ -1086,6 +1096,7 @@ _warmuphmc_settings(prototype::NamedTuple) = (; (n => getproperty(prototype, n) 
         :max_depth, :variance_cond_target, :max_divergent_fraction, :max_windows, :window_budget))...,
     halo=String(warmuphmc_halo(prototype)), centering=String(warmuphmc_centering(prototype)),
     max_log_density_rise=_whmc_json_float(prototype.max_log_density_rise),
+    (_pf_metric_of(prototype) === :pathfinder ? (; metric="pathfinder") : (;))...,
     (haskey(prototype, :centering_restart_gap) ?
         (; centering_restart_gap=_whmc_json_float(prototype.centering_restart_gap)) : (;))...)
 
@@ -1369,6 +1380,7 @@ function warmuphmc_method(; value_and_gradient::Union{Nothing,BlackBoxKernel,Pur
     randomness = _whmc_randomness(randomness, prototype)
     T = eltype(prototype.position)
     d = length(prototype.position)
+    factor_metric = _pf_metric_of(prototype) === :pathfinder
     record = haskey(prototype, :leaf_positions)
     online_halo = warmuphmc_halo(prototype) === :online
     mapped = !isnothing(to_model)
@@ -1465,7 +1477,8 @@ function warmuphmc_method(; value_and_gradient::Union{Nothing,BlackBoxKernel,Pur
     _add_inputs!(ctx, added)
     # The chain names the phase point `point`. Its step-size search starts every
     # trial from `left`, the trajectory's left end, which no tree uses meanwhile.
-    groups = (; point=_POINT, left=_SEARCH_START, ring=(; position=:halo_positions, gradient=:halo_gradients))
+    groups = (; point=_POINT, left=_SEARCH_START, ring=(; position=:halo_positions, gradient=:halo_gradients),
+        diagonal_mass=:inverse_mass)
     # The chain listens at the two points of NUTS (`observe_initial!`, `observe_leaf!`),
     # before any extension does, and names a third, its own start
     # (`_NUTS_CHAIN_POINTS`). Of the fields of the prototype a header names
@@ -1476,12 +1489,17 @@ function warmuphmc_method(; value_and_gradient::Union{Nothing,BlackBoxKernel,Pur
     specs = _nuts_method_pieces(:dynamichmc, :diagonal, (_whmc_chain,); pieces, layers, observers,
         offered=(_NUTS_CHAIN_OFFERED..., _STEP_SIZE_RULE.offered...), points=_NUTS_CHAIN_POINTS, added=keys(added),
         ruled=false)
+    if factor_metric
+        specs, velocity = _pf_phase!(ctx, specs, T)
+        groups = (; groups..., inverse_mass=:pf_metric)
+        bindings = (; bindings..., kinetic_velocity=velocity, drift=velocity)
+    end
     settings = _chain_settings(warmuphmc_prototype, prototype, specs, groups)
     kept = _kept_fields(prototype, settings)
     # The chain has no `rule`: it tests a turn by the rule that its pieces are of.
     constants = (; _nuts_constants(:dynamichmc, :diagonal; record, observe=true,
             zero_turns=_zero_turns(specs, :dynamichmc))...,
-        mapped, online_halo, adapt_centering, score_pairs, adapt_chains, holds_data)
+        mapped, online_halo, adapt_centering, score_pairs, adapt_chains, holds_data, factor_metric)
     phases = (; z=holds_data ? _data_phasepoint : euclidean_phasepoint)
     # The text writes a row of the ring and a draw where its rule says so, in a
     # branch. Under `vmap` a branch selects each array it writes whole, so these
@@ -1504,6 +1522,7 @@ end
 
 """
     warmuphmc_state(method, prototype; key, position, inverse_mass, control=prototype.control)
+    warmuphmc_state(method, prototype; key, start, control=prototype.control)
 
 One chain's initial state from WarmupHMC's `init = (; position, squared_scale)`,
 with `key` as the chain's root key:
@@ -1513,15 +1532,29 @@ The chain owns its copies of those inputs. The `data` of the prototype it
 holds as they are, so the chains of a fit share one dataset. Data of another
 kind than the method was built with are refused.
 The first round evaluates the target there and runs the initial step-size search.
+Alternatively pass the complete usable `start` from [`pathfinder_start_method`](@ref), built for
+the prototype's metric. A prototype with `metric=:pathfinder` needs the complete start.
 """
-function warmuphmc_state(method::QuorumMethod, prototype::NamedTuple; key, position,
-        inverse_mass, control=prototype.control)
+function warmuphmc_state(method::QuorumMethod, prototype::NamedTuple; key, position=nothing,
+        inverse_mass=nothing, start=nothing, control=prototype.control)
     T = eltype(prototype.position)
+    if isnothing(start)
+        _pf_metric_of(prototype) === :pathfinder && throw(ArgumentError(
+            "metric=:pathfinder requires a complete start from pathfinder_start_method with the same metric"))
+        isnothing(position) && throw(UndefKeywordError(:position))
+        isnothing(inverse_mass) && throw(UndefKeywordError(:inverse_mass))
+        factor = (;)
+    else
+        isnothing(position) && isnothing(inverse_mass) ||
+            throw(ArgumentError("give either start or position and inverse_mass"))
+        factor = _pf_start(prototype, start)
+        position, inverse_mass = start.position, start.inverse_mass
+    end
     inputs = _whmc_inputs(T, length(prototype.position), length(prototype.control),
         position, inverse_mass, control)
     # Local workspace starts at zero; every local is written before it is read.
     _whmc_check_inputs(method, prototype)
-    _whmc_start(method, merge(_whmc_workspace(method), _whmc_added(method, prototype), inputs,
+    _whmc_start(method, merge(_whmc_workspace(method), _whmc_added(method, prototype), inputs, factor,
         (; chain_key=_whmc_root_key(prototype.chain_key, key))))
 end
 # The state of one chain from `values`: its own copies, and the data of its fit as they are.
@@ -1544,6 +1577,8 @@ _whmc_workspace(method::QuorumMethod) = map(_whmc_zero, method.prototypes)
 # that its builder was given (`_whmc_added`).
 function _whmc_check_inputs(method::QuorumMethod, prototype::NamedTuple)
     graph = method.method.graph
+    haskey(graph.index, :pf_metric) == (_pf_metric_of(prototype) === :pathfinder) ||
+        throw(ArgumentError("the warm-up method and prototype must have the same metric"))
     isnothing(graph.layouts) && return
     lacking = Symbol[q.name for q in graph.quantities
         if q.kernel === nothing && !haskey(graph.layouts, q.name) && !haskey(prototype, q.name) &&
