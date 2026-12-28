@@ -31,6 +31,9 @@ function MethodSource(types; quantities=Quantity[], groups=(;))
         groups, Dict{Symbol,Any}(), nothing, Set{Symbol}(), Set{Symbol}(), Dict{Pair{Symbol,Symbol},Symbol}(),
         Dict{Any,Symbol}(), Dict{Any,Symbol}(), Dict{Any,Any}(), Dict{Symbol,Symbol}(), _BuildFacts())
 end
+# The same source, which keeps the quantities that it has now when a later pass of the build renames or merges them.
+_as_it_is(s::MethodSource) = MethodSource(s.types, copy(s.quantities), copy(s.index), s.groups, s.predicates, s.layouts,
+    copy(s.entries), copy(s.roots), copy(s.projections), s.packs, s.packed, s.instances, s.seconds, s.build)
 """
     MethodSource(; inputs, hints=(;), quantities=Quantity[], groups=(;))
 

@@ -351,7 +351,7 @@ mutable struct _BuildFacts
     # Each name that an equation gives to quantities, their record, and their names in the text (`_check_only_read`).
     only_read::Vector{Any}
     name_lines::Vector{Any}          # the lines that bind a name, give a value a second name or write into one (`_NameLineFacts`)
-    missed::Vector{Any}              # a write under one of two names that a read under the other misses, with its words (`_refuses!`)
+    walks::Vector{Any}               # the walks through the lines of the finished methods, which wait for the types (`_refuse_missed`)
     given_back::Union{Nothing,Vector{Symbol}} # the names that the caller selected as outputs, or `nothing` where it can read every one (`_NameUses`)
 end
 _BuildFacts() = _BuildFacts(_BuildFrame(), Dict{Any,Symbol}(), Any[], Any[], 0, Set{Symbol}(), identity, Set{Symbol}(), Symbol[],

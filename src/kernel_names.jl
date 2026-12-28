@@ -554,7 +554,6 @@ struct _NameWalk{U}
     said::Dict{Tuple{Symbol,Union{Nothing,Symbol}},String} # a place, in an update => the text for it
     arrays::Bool                                  # whether a line of the method writes into an array
     deepest::Int                                  # how many fields deep a place can stand (`_same_fields!`)
-    later::Vector{Any}                            # what the end of the build refuses (`_refuses!`)
     above::Dict{Symbol,Int}                       # how far inside the value that the line at hand gives a name or a field a place is
 end
 function _NameWalk(u::_NameUses, arrays::Bool)
@@ -569,7 +568,7 @@ function _NameWalk(u::_NameUses, arrays::Bool)
     # A value can come through names that have it deeper than any line reads it.
     deepest = 2 * maximum(n -> _depth(u.whole, n), keys(u.whole); init=0) + 4
     _NameWalk(u, readers, copy(u.whole), fields, Dict{Symbol,Symbol}(), _ValueLink[],
-        Dict{Tuple{Symbol,Union{Nothing,Symbol}},String}(), arrays, deepest, Any[], Dict{Symbol,Int}())
+        Dict{Tuple{Symbol,Union{Nothing,Symbol}},String}(), arrays, deepest, Dict{Symbol,Int}())
 end
 _depth(whole, n::Symbol) = haskey(whole, n) ? 1 + _depth(whole, whole[n]) : 0
 const _NO_PLACES = Dict{Symbol,Symbol}()
@@ -585,11 +584,21 @@ end
 # another value with fields, or `:unknown` where nothing says it.
 function _name_kind(w::_NameWalk, n::Symbol)
     get!(w.kinds, n) do
-        ctx = w.uses.ctx
-        T = _declared(ctx, n) ? _made_type(ctx, n) : Any
-        T <: NamedTuple && T !== Union{} ? :named_tuple : T === Union{} || !(isconcretetype(T) || T <: AbstractArray) ? :unknown :
+        T = _type_at_end(w, n)
+        T <: NamedTuple ? :named_tuple : !(isconcretetype(T) || T <: AbstractArray) ? :unknown :
             _holds_no_array(T) ? :number : T <: Union{AbstractArray,Tuple} ? :array : :factor
     end
+end
+# The build has a value for each name by the end. A name of a method that is refused for a missing layout can have none.
+function _type_at_end(w::_NameWalk, n::Symbol)
+    ctx = w.uses.ctx
+    haskey(ctx.layouts.values, n) && return typeof(ctx.layouts.values[n])
+    T = _declared(ctx, n) ? _made_type(ctx, n) : Any
+    T === Union{} && return Any
+    T === Any && haskey(w.whole, n) || return T
+    of = w.whole[n]
+    T, field = _type_at_end(w, of), findfirst(==(n), _places_in(w, of))
+    !isnothing(field) && isconcretetype(T) && T <: NamedTuple && hasfield(T, field) ? fieldtype(T, field) : Any
 end
 _kind_of_either(w::_NameWalk, d::Symbol, n::Symbol) = (k = _name_kind(w, n); k === :unknown ? _name_kind(w, d) : k)
 
@@ -891,7 +900,7 @@ function _arrays_shown(w::_NameWalk, line::_LayoutRule, y::Symbol)
     _name_kind(w, y) in (:array, :unknown) || return Symbol[]
     any(n -> _name_kind(w, n) in (:array, :unknown), line.inputs) || return Symbol[]
     k = length(infer.expressions) == length(line.outputs) ? findfirst(==(y), line.outputs) : 1
-    given = Dict{Symbol,Any}(port => _HeldPlace(n, _Part(n, _made_type(ctx, n))) for (port, n) in zip(infer.ports, line.inputs))
+    given = Dict{Symbol,Any}(port => _HeldPlace(n, _Part(n, _type_at_end(w, n))) for (port, n) in zip(infer.ports, line.inputs))
     places = _given_places!(Any[], ctx, _typed_text(infer.expressions[k], given, infer.author), A -> !_holds_no_array(A))
     Symbol[place.said for place in places if place.said isa Symbol]
 end
@@ -905,8 +914,18 @@ end
 function _writes_under_two_names(u::_NameUses, bodies)
     ctx = u.ctx
     arrays = any(x -> x isa _NameLineFacts && x.into, ctx.build.name_lines) || any(_writes_entries, bodies)
-    isempty(u.lines) && !arrays && return
-    w = _NameWalk(u, arrays)
+    isempty(u.lines) && !arrays || push!(ctx.build.walks, (_NameWalk(u, arrays), bodies))
+end
+# At the end of the build the types are known (`_resolve_layouts!`). An older question can say more of the same line, as of a
+# write into a value without a name, of a copy onto a named tuple that the build cannot ask, or of a value that a call reads
+# before a later step of its line. So those are answered first.
+function _refuse_missed(ctx)
+    walks = copy(ctx.build.walks)
+    empty!(ctx.build.walks)
+    foreach(x -> _walk!(x...), walks)
+end
+function _walk!(w::_NameWalk, bodies)
+    u, ctx = w.uses, w.uses.ctx
     while any(((_, pairs),) -> any(p -> _same_fields!(w, first(p), last(p)), pairs), u.lines)
     end
     for body in bodies
@@ -920,34 +939,13 @@ function _writes_under_two_names(u::_NameUses, bodies)
             _comes_back(u, _declared(ctx, n) ? n : w.whole[n]) && _refuses!(w, at.missed[n], n, true)
         end
     end
-    append!(ctx.build.missed, ((w, x, said) for (x, said) in w.later))
 end
-# At the end of the build the types are known (`_resolve_layouts!`). An older question can say more of the same line, as of a
-# write into a value without a name, of a copy onto a named tuple that the build cannot ask, or of a value that a call reads
-# before a later step of its line. So those are answered first.
-function _refuse_missed(ctx)
-    missed = copy(ctx.build.missed)
-    empty!(ctx.build.missed)
-    for (w, x, said) in missed
-        types = (_type_at_end(w, x.written), _type_at_end(w, x.name))
-        # A number has no entries that a line could write.
-        x.into && all(T -> T !== Any && _holds_no_array(T), types) && continue
-        throw(ArgumentError(said[any(T -> T <: NamedTuple, types) ? 2 : any(T -> T <: AbstractArray, types) ? 1 : 3]))
-    end
-end
-# A read of `read` has missed the write `x`. The method is refused at the end of the build, where the types are known, and is
-# built if a value of which nothing said what it is turns out to be a number.
+# A read of `read` has missed the write `x`. A number has no entries that a line could write.
 function _refuses!(w::_NameWalk, x::_Missed, read::Symbol, back::Bool)
-    any(l -> l[1].written === x.written && l[1].name === x.name, w.later) ||
-        push!(w.later, (x, map(what -> _missed_said(w, x, read, back, what), ("array", "named tuple", "value"))))
-    nothing
-end
-function _type_at_end(w::_NameWalk, n::Symbol)
-    values = w.uses.ctx.layouts.values
-    haskey(values, n) && return typeof(values[n])
-    haskey(w.whole, n) || return Any
-    T, field = _type_at_end(w, w.whole[n]), findfirst(==(n), _places_in(w, w.whole[n]))
-    !isnothing(field) && isconcretetype(T) && T <: NamedTuple && hasfield(T, field) ? fieldtype(T, field) : Any
+    types = (_type_at_end(w, x.written), _type_at_end(w, x.name))
+    x.into && all(T -> T !== Any && _holds_no_array(T), types) && return
+    throw(ArgumentError(_missed_said(w, x, read, back, any(T -> T <: NamedTuple, types) ? "named tuple" :
+        any(T -> T <: AbstractArray, types) ? "array" : "value")))
 end
 _writes_entries(x::Transition) = x.kernel isa _ReplaceSlice
 _writes_entries(x::Sequence) = any(_writes_entries, x.instructions)
@@ -1028,7 +1026,7 @@ const _NAMES = (;
         function_name=:built,
         # Nothing says what the value is. It is asked like an array: a line that writes into it, or into a field of it, says
         # that it can be written, and a number that gets another value gives no refusal. The answer waits for the end of the
-        # build, where the types are known (`_refuses!`).
+        # build, where the types are known (`_refuse_missed`).
         unknown=_writes_under_two_names,
     ),
 )
@@ -1036,7 +1034,7 @@ const _NAMES = (;
 # Asks the finished method, `bodies`, what the table says of its names, and returns the bodies without the marks.
 function _ask_names!(ctx, bodies, outputs)
     (isnothing(ctx.layouts) || isempty(ctx.build.name_lines) && !any(_writes_entries, bodies)) && return bodies
-    uses = _NameUses(ctx, bodies, outputs)
+    uses = _NameUses(_as_it_is(ctx), bodies, outputs)
     for column in _NAMES, rule in unique(column)
         rule isa Symbol || rule(uses, bodies)
     end
