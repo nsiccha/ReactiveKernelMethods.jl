@@ -9,6 +9,7 @@ from collections import namedtuple
 
 import jax
 import numpy as np
+from same_shape import equal
 
 sys.path.insert(0, sys.argv[1])
 jax.config.update("jax_enable_x64", True)
@@ -71,17 +72,17 @@ for module in (mixed, mixed_loop, mixed_branch):
                 for value in (A, B, C):
                     np.testing.assert_array_equal(value, np.full(n, scale + 1))
                 np.testing.assert_array_equal(D, np.full(n, scale + 13))
-                assert control == scale + 13
+                equal(control, scale + 13)
             elif module is mixed_loop:
                 total, control = result
                 np.testing.assert_array_equal(total, np.full(n, 3 * scale + 3))
-                assert control == scale + 3
+                equal(control, scale + 3)
             else:
                 A, B, control = result
                 offset = 1 if scale > 0 else -1
                 np.testing.assert_array_equal(A, np.full(n, scale + offset))
                 np.testing.assert_array_equal(B, np.full(n, scale + offset))
-                assert control == scale + 101 * offset
+                equal(control, scale + 101 * offset)
         batch = jax.jit(jax.vmap(lambda scale: module.transition(*arguments(scale), **prepared)))
         result = batch(np.array([1.5, 4.0, -2.0]))
         expected = np.array([1.5, 4.0, -2.0])
@@ -155,7 +156,7 @@ right = {"shift": 1, "step": 2, "moves": {"by": 3}}
 for same in (right, {"shift": 1.0, "step": np.float64(2.0), "moves": {"by": 3.0}}):
     values = {"X0": np.zeros((3, 4)), "scale": np.float64(1.5)}
     results = jax.jit(shifted.transition)(*(values[name] for name in shifted.INPUTS), **shifted.prepare_data(**same))
-    assert tuple(map(float, results)) == (2.5, 6.0, 4.5), (same, results)
+    equal(results, (2.5, 6.0, 4.5), err_msg=str(same))
 instead = " holds 1.5, which int64 does not hold. Give integers there, or declare the entry with floating-point numbers"
 for name, entry, value in (("shift", "`shift`", 1.5), ("step", "`step`", 1.5), ("moves", "`moves.by`", {"by": 1.5})):
     refused(entry + instead, lambda other: shifted.prepare_data(**{**right, **other}), {name: value})

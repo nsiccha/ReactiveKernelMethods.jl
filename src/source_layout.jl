@@ -166,6 +166,17 @@ end
     rules, slot, result = s.layouts.rules, name, 1
     at = findfirst(rule -> rule.infer === _layout_tuple && rule.outputs == (name,), rules)
     parts = isnothing(at) ? () : rules[at].inputs
+    # In a state's equation `a, b = f(x)`, the build gives the results together a temporary name.
+    # A Julia function can give that name a named tuple while the two projections give it a plain tuple.
+    if !isempty(parts) && ((held isa NamedTuple && value isa Tuple) || (value isa NamedTuple && held isa Tuple))
+        called = findfirst(rule -> rule.outputs == (name,) && rule.infer isa _MathLayout, rules)
+        if !isnothing(called)
+            rule = rules[called]
+            text = _equation_text(rule.infer, rule.inputs, map(n -> _text_name(s, n), parts))
+            names = fieldnames(typeof(held isa NamedTuple ? held : value))
+            isnothing(text) || return _by_place_said(text, names)
+        end
+    end
     if held isa Tuple && value isa Tuple && length(parts) == nfields(held) == nfields(value)
         i = findfirst(i -> !_same_layout(getfield(held,i), getfield(value,i)), 1:length(parts))
         isnothing(i) || ((held, value, slot, result) = (getfield(held,i), getfield(value,i), parts[i], i))
@@ -626,6 +637,17 @@ function _more_layouts!(s, waiting, missing, ready)
     end
 end
 
+# In a state's equations and in an update the same two forms read a function's result without changing the function.
+function _by_place_said(text, names; take_fields=true, writes_state=false)
+    isempty(names) && return "the right side of `$text` gives an empty named tuple with no values to take"
+    listed = join(names, ", ")
+    more = take_fields ? ". `(; $listed) = f(x)` takes them by name too" : ""
+    writes_state && (more *= ", and where the state has a field of one of these names, it writes that field")
+    "the right side of `$text` has its values under the names $listed, and names on the left with a comma between them " *
+        "take values by their place. Keep the values under one name and read each by its name, as in `r = f(x)` and " *
+        "`r.$(first(names))`$more"
+end
+
 # `lacking` are the names on the left that have no shape, shown as the text has them (`_text_name`): a name of an
 # update has a name of the build's, with a `!` in the update's name and without one, and a `_` on the left has the
 # name `dropped` from the lowering, with a number where the update has several (`_lower_assignment!`). A name
@@ -642,15 +664,9 @@ end
 #   (`_states_have`).
 function _refuse_by_place(s, rule::_LayoutRule, names, lacking::Vector{Symbol})
     text = something(_equation_text(rule.infer, rule.inputs, map(n -> _text_name(s, n), rule.outputs)), "a, b = ...")
-    listed = join(names, ", ")
-    by_name = ". `(; $listed) = f(x)` takes them by name too"
-    more = any(n -> isnothing(_said_update(s, n)), rule.outputs) ?
-        by_name * ", and where the state has a field of one of these names, it writes that field" :
-        _states_have(s, names) ? "" : by_name
-    throw(ArgumentError("cannot infer sampler layout for $(join(map(n -> _said_bare(s, n), lacking), ", ")): the right side of " *
-        "`$text` has its values under the names $listed, and names on the left with a comma between them take values " *
-        "by their place. Keep the values under one name and read each by its name, as in `r = f(x)` and " *
-        "`r.$(first(names))`$more"))
+    writes_state = any(n -> isnothing(_said_update(s, n)), rule.outputs)
+    said = _by_place_said(text, names; take_fields=writes_state || !_states_have(s, names), writes_state)
+    throw(ArgumentError("cannot infer sampler layout for $(join(map(n -> _said_bare(s, n), lacking), ", ")): $said"))
 end
 # Whether a state of the build has one of `names`, as an input or as a name that its texts assign: a state that
 # the method is built from, or one that such a state holds, whose methods are built with it. That is every name
@@ -1379,15 +1395,16 @@ end
 # A vector times a matrix of one row, as `x * transpose(y)`. A name that is given
 # `transpose(y)` has a plain matrix for its example. Julia multiplies the two
 # entry by entry for the transpose and by its matrix product for the matrix, and
-# the element types differ for two arrays of flags, which therefore have no
-# layout here beside such a name.
+# the element types differ for two arrays of flags. Beside such a name these have
+# no layout here. Beside the transpose itself they have that of `x .* transpose(y)`,
+# which is Julia's `BitMatrix` too.
 function _outer_example(@nospecialize(a), @nospecialize(b))
     a isa Vector && b isa Union{Matrix,_Row} || return _unknown_layout
     size(b, 1) == 1 || throw(DimensionMismatch(
         "a vector of $(length(a)) entries times a matrix of $(size(b, 1)) rows; the matrix needs one row, as `transpose(y)` has"))
     T = _layout_pure_scalar(*, Any[eltype(typeof(a)), eltype(typeof(b))])
     product = Base.promote_op(*, typeof(a), typeof(b))
-    !isnothing(T) && product === Matrix{T} || return _unknown_layout
+    !isnothing(T) && (product === Matrix{T} || T === Bool && product === BitMatrix) || return _unknown_layout
     _array_example(T, (axes(a, 1), axes(b, 2)), ())
 end
 

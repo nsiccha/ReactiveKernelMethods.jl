@@ -39,6 +39,7 @@ def compare(directory):
         for name, reference in run["outputs"].items():
             got = np.asarray(result[name])
             message = f"{case['name']} {run['rule']} depth={depth} {name}"
+            assert got.shape == np.shape(reference), (message, got.shape, np.shape(reference))
             if got.dtype.kind in "biu":
                 np.testing.assert_array_equal(got, reference, err_msg=message)
             else:

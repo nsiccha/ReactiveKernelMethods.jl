@@ -6,6 +6,7 @@ sys.dont_write_bytecode = True
 import jax
 import jax.numpy as jnp
 import numpy as np
+from same_shape import close
 
 sys.path.insert(0, sys.argv[1])
 import authored
@@ -46,7 +47,7 @@ def check(module, step, values, names):
         np.testing.assert_array_equal(result["position"], expected)
         for n in (1, 3):
             output = dict(zip(module.OUTPUTS, run(control=jnp.ones(n)), strict=True))
-            np.testing.assert_allclose(output["logdensity"], n - expected @ expected / 2)
+            close(output["logdensity"], n - expected @ expected / 2)
     else:
         np.testing.assert_array_equal(result["position"], q)
         np.testing.assert_array_equal(result["gradient"], -q)
