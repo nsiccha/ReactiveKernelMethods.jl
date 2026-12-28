@@ -1298,9 +1298,15 @@ spectral log scale once more; that benchmark has no such frame.
 
 ## BRM integration
 
-Load BayesianRegressionModels (BRM) and call `brm_centering_kernels(rk)` on an
-RKBRMI model. The extension reads `adaptive_centering_frame(rk; block_means=true)`.
-`centering_kernels(rows)` prepares the same kernels directly from those rows.
+Load BayesianRegressionModels (BRM) and call `brm_centering_kernels(rk; block_means=true)`
+on an RKBRMI model to match BRM's default `adaptive_centering_problem`.
+If you followed the 0.1.97 advice to set `block_means=false` on the wrapper,
+set it on the kernels too. Omitting the keyword raises an `ArgumentError`
+when a grouping's mean can be separated. Otherwise the keyword is optional.
+
+The extension reads BRM's public `adaptive_centering_frame`. When reading it
+directly, specify the same `block_means` setting. BRM 0.3.173's frame defaults
+to `false`. `centering_kernels(rows)` follows the supplied rows.
 Both return `indices`, `map`, `to_model`, `log_jacobian`, `from_model`,
 `geometry` and `score`. `invoke_kernel(kernels.map, position, control)` returns
 the model-frame point and the log absolute Jacobian. `score` is the leaf score
@@ -1315,8 +1321,7 @@ they also include every other cell family an RKBRMI's rows describe:
 
 - HSGP (Hilbert-space Gaussian process) basis weights, each centred on zero at
   its spectral scale, with sampled, known or bounded hyperparameters. BRM
-  adapts these by default, so `brm_centering_kernels(rk)` covers them without
-  a switch.
+  adapts these by default, so the kernels cover them without an HSGP switch.
 - Grouped HSGP level cells (`hsgp_levels = true`): one correlated block per
   basis function across the levels, each level centred on its conditional mean
   given the earlier levels, with bounded or predicted hyperparameters.
@@ -1357,7 +1362,7 @@ BRM reads model code outside formulas as plain Julia. Write one observation
 per row as `y .~ Normal.(mu, sigma)`.
 
 `brm_centering_kernels(rk; block_means=true, hsgp=true, hsgp_levels=false, fields=false)`
-uses the defaults of `adaptive_centering_problem`. An eligible grouping has a
+matches the defaults of `adaptive_centering_problem`. An eligible grouping has a
 mean and contrasts. The population coefficient absorbs the weighted mean effect
 of each matching grouping. Even at control zero, convert a model point with
 `invoke_kernel(k.from_model, start, control)` before using it in the sampler.
@@ -1371,7 +1376,7 @@ For `kind=:fixed_dense` only the checkpoint uses the centring map.
 ### Stationary walks in level coordinates
 
 ```julia
-k = brm_centering_kernels(rk; fields=true)
+k = brm_centering_kernels(rk; fields=true, block_means=false)
 point = invoke_kernel(k.from_model, start, k.initial_control)
 model_point, logjac = invoke_kernel(k.map, point, k.initial_control)
 export_brm_method(dir, rk; kind=:warmuphmc, fields=true,

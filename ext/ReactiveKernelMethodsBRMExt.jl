@@ -17,18 +17,31 @@ ReactiveKernelMethods._centering_hsgp_scales(scales, ::Type{T}) where {T<:Abstra
     (; table=adaptive_centering_scale_table(scales; float_type=T), add=_centering_add_hsgp)
 
 """
-    brm_centering_kernels(model; float_type=Float64, block_means=true, kwargs...)
+    brm_centering_kernels(model; float_type=Float64, block_means=nothing, kwargs...)
 
-Build RK kernels from BRM's public `adaptive_centering_frame`, using the same
-grouping means as `adaptive_centering_problem` by default. Even at control zero
-a split grouping changes coordinates. Convert a model point with `from_model`.
-Pass `block_means=false` to both functions for per-level effects. See [`centering_kernels`](@ref)
-for the map, inverse, log-Jacobian, geometry and control order.
+Build RK kernels from BRM's public `adaptive_centering_frame`. When a grouping's
+mean can be separated, specify `block_means=true` to match the default
+`adaptive_centering_problem` or `block_means=false` to match a wrapper built
+with `block_means=false`. Otherwise the keyword is optional. Even at control
+zero a split grouping changes coordinates. Convert a model point with
+`from_model`. See [`centering_kernels`](@ref) for the map, inverse,
+log-Jacobian, geometry and control order.
 
 With `fields=true` an active `cdar` walk uses BRM's level map by default. Use the returned `initial_control` for BRM's declared
 starts. Pass `cdar_coordinates=:innovations` for per-innovation cells.
 """
-ReactiveKernelMethods.brm_centering_kernels(model; float_type=Float64, block_means=true, kwargs...) =
-    centering_kernels(adaptive_centering_frame(model; block_means, kwargs...); float_type)
+function ReactiveKernelMethods.brm_centering_kernels(model; float_type=Float64,
+        block_means=nothing, kwargs...)
+    # An RKBRMI alone cannot tell us how a separate wrapper was built.
+    # Ask BRM whether this model has a choice, using the same family options.
+    rows = adaptive_centering_frame(model; block_means=something(block_means, true), kwargs...)
+    if isnothing(block_means) && !isnothing(rows.fixed) &&
+            get(rows.fixed, :kind, nothing) === :block_means
+        throw(ArgumentError("this model can separate grouping means. Pass block_means=true " *
+            "to match the default adaptive_centering_problem, or block_means=false " *
+            "to match adaptive_centering_problem built with block_means=false."))
+    end
+    centering_kernels(rows; float_type)
+end
 
 end

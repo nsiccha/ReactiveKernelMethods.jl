@@ -33,7 +33,7 @@ function check_float32(case; kwargs...)
     d = length(coordinate_names(case.rk.model.layout))
     x = 0.2 .* randn(Xoshiro(5), d)
     control = rand(Xoshiro(6), length(case.kernels.indices))
-    k32 = brm_centering_kernels(case.rk; float_type=Float32, kwargs...)
+    k32 = brm_centering_kernels(case.rk; float_type=Float32, block_means=true, kwargs...)
     y32, j32 = invoke_kernel(k32.map, Float32.(x), Float32.(control))
     y64, j64 = invoke_kernel(case.kernels.map, x, control)
     @test eltype(y32) === Float32 && j32 isa Float32
@@ -367,12 +367,15 @@ function check_hsgp_and_field_cells()
     @test any(c -> c.family === :car && c.scale.log_scale_shift != 0, scaled.rows.cells)
 end
 
-function check_brm_centering(name, brmi; gradient=false, check_defaults=false,
+function check_brm_centering(name, brmi; gradient=false, check_wrapper_default=false,
                              emit=get(ENV, "RKM_BRM_EMIT", "1") == "1", kwargs...)
     println("BRM centering: ", name); flush(stdout)
     rk = RKBRMI(brmi)
     rows = adaptive_centering_frame(rk; block_means=true, kwargs...)
-    kernels = brm_centering_kernels(rk; kwargs...)
+    split = !isnothing(rows.fixed) && get(rows.fixed, :kind, nothing) === :block_means
+    # Leave the keyword out whenever the two frames agree.
+    kernels = split ? brm_centering_kernels(rk; block_means=true, kwargs...) :
+                      brm_centering_kernels(rk; kwargs...)
     d = length(coordinate_names(rk.model.layout))
     problem = rk_logdensity_problem(rk; ad_backend=BRM_AD)
     rng = Xoshiro(41)
@@ -380,11 +383,18 @@ function check_brm_centering(name, brmi; gradient=false, check_defaults=false,
     @test_throws DimensionMismatch invoke_kernel(kernels.map, zeros(d), zeros(n - 1))
     dir = joinpath(BRM_OUTPUT, name)
     mkpath(dir)
-    split = !isnothing(rows.fixed) && get(rows.fixed, :kind, nothing) === :block_means
-    if check_defaults
-        # With the defaults the controls equal the compiled targets, yet
-        # the fixed map still moves the point. Exercise both APIs as called.
+    if check_wrapper_default
+        # With the wrapper's defaults the controls equal the compiled targets,
+        # yet the fixed map still moves the point.
         @test split
+        err = try
+            brm_centering_kernels(rk)
+        catch e
+            e
+        end
+        @test err isa ArgumentError
+        @test occursin(r"block_means=true.*default adaptive_centering_problem.*block_means=false",
+            sprint(showerror, err))
         default = adaptive_centering_problem(rk, problem, BRM_AD)
         control = [c.c for c in rows.cells]
         for _ in 1:2
@@ -452,7 +462,7 @@ function check_brm_centering(name, brmi; gradient=false, check_defaults=false,
         if gradient
             value, grad = LogDensityProblems.logdensity_and_gradient(adaptive, x)
             @test value ≈ LogDensityProblems.logdensity(problem, y) + jac rtol=1e-10
-            if check_defaults
+            if check_wrapper_default
                 density(v) = begin
                     u, lj = invoke_kernel(kernels.map, v, control)
                     LogDensityProblems.logdensity(problem, u) + lj
@@ -504,7 +514,7 @@ end
     @test signbit(only(offset))
 end
 
-@testset "Grouping means in the default BRM frame" begin
+@testset "Choose grouping means to match the BRM wrapper" begin
     data = (; g=["a","b","a","b","c","a","b","c","b"],
         h=["r","r","s","s","s","r","r","r","s"],
         unit=["a1","b1","a2","b2","c1","a1","b1","c2","b2"],
@@ -513,18 +523,25 @@ end
         mu ~ 1 + (1 | g)
         y .~ Normal.(mu, 1.0)
     end
-    one_group = check_brm_centering("means", single; check_defaults=true, gradient=true)
+    one_group = check_brm_centering("means", single; check_wrapper_default=true, gradient=true)
     check_float32(one_group)
-    check_brm_centering("per_level", single; block_means=false)
+    per_level = check_brm_centering("per_level", single; block_means=false)
+    @test isnothing(per_level.rows.fixed)
+    # No population intercept can absorb the group's mean.
+    unpaired = check_brm_centering("no_mean", @brm(data, begin
+        mu ~ 0 + (1 | g)
+        y .~ Normal.(mu, 1.0)
+    end))
+    @test isnothing(unpaired.rows.fixed)
     crossed = check_brm_centering("means_crossed", @brm(data, begin
         mu ~ 1 + (1 | g) + (1 | h)
         y .~ Normal.(mu, 1.0)
-    end); check_defaults=true, gradient=true)
+    end); check_wrapper_default=true, gradient=true)
     @test length(crossed.rows.fixed.means) == 2
     nested = check_brm_centering("means_nested", @brm(data, begin
         mu ~ 1 + (1 | g) + (1 | unit)
         y .~ Normal.(mu, 1.0)
-    end); check_defaults=true, gradient=true)
+    end); check_wrapper_default=true, gradient=true)
     @test any(c -> c.family === :ranef && !isempty(c.location.sums), nested.rows.cells)
 end
 
