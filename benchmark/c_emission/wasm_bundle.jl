@@ -32,14 +32,15 @@
 #                      include/eigen3), and the Boost headers that `loggamma`'s
 #                      digamma and the ODE solves include (for example, a
 #                      boost_jll artifact's include/)
+#   RKM_RK_CHECKOUT    see `export_tool.jl`
 using Test, ReactiveKernels
+include("export_tool.jl")
 
 function wasm_toolchain()
     pkgversion(ReactiveKernels) >= v"0.2.92" || error("wasm_bundle.jl needs ReactiveKernels 0.2.92 or later, whose ",
         "export.py makes a module that calls Eigen import nothing; this environment loads ",
         "$(pkgversion(ReactiveKernels)) from $(pkgdir(ReactiveKernels))")
-    export_py = joinpath(pkgdir(ReactiveKernels), "benchmark", "cpp_export", "export.py")
-    isfile(export_py) || error("ReactiveKernels checkout has no $export_py")
+    export_py = rk_export_py()
     sdk = get(ENV, "RKM_WASI_SDK", joinpath(homedir(), ".local", "opt", "wasi-sdk-34.0"))
     sysroot = joinpath(sdk, "wasi-sysroot")
     builtins = joinpath(sdk, "libclang_rt", "wasm32-unknown-wasip1", "libclang_rt.builtins.a")

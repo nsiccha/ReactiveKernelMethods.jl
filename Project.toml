@@ -24,9 +24,9 @@ Treebars = "e1e568c4-3a56-40a4-95fa-9b9c6c16fccb"
 LogExpFunctions = {url = "https://github.com/nsiccha/LogExpFunctions.jl.git", rev = "e6105c2f6238776e6e78883deea2820479eb267b"}
 MutatingFunctions = {url = "https://github.com/nsiccha/MutatingFunctions.jl.git", rev = "9a8d312faaf6a66f5e3ecb5d1e2d47b053aa12e8"}
 # Both printers use the same revision as the core.
-ReactiveKernels = {url = "https://github.com/nsiccha/ReactiveKernels.jl.git", rev = "a30eee290aa5f66510ad0aeccd76e9ae49a3c5b8"}
-ReactiveKernelsCpp = {url = "https://github.com/nsiccha/ReactiveKernels.jl.git", rev = "a30eee290aa5f66510ad0aeccd76e9ae49a3c5b8", subdir = "packages/ReactiveKernelsCpp"}
-ReactiveKernelsJAX = {url = "https://github.com/nsiccha/ReactiveKernels.jl.git", rev = "a30eee290aa5f66510ad0aeccd76e9ae49a3c5b8", subdir = "packages/ReactiveKernelsJAX"}
+ReactiveKernels = {url = "https://github.com/nsiccha/ReactiveKernels.jl.git", rev = "1e8fddda95a21e40c655ac456099fcd2b5198c3a", subdir = "packages/ReactiveKernels"}
+ReactiveKernelsCpp = {url = "https://github.com/nsiccha/ReactiveKernels.jl.git", rev = "1e8fddda95a21e40c655ac456099fcd2b5198c3a", subdir = "packages/ReactiveKernelsCpp"}
+ReactiveKernelsJAX = {url = "https://github.com/nsiccha/ReactiveKernels.jl.git", rev = "1e8fddda95a21e40c655ac456099fcd2b5198c3a", subdir = "packages/ReactiveKernelsJAX"}
 # BayesianRegressionModels and its pinned Distributions fork declare this as
 # `rev = "dogfood"`. A consumer's resolver reads every table, so this one must
 # name the same url and rev, or it stops with `[sources] conflict`.
@@ -59,20 +59,15 @@ Preferences = "1"
 # The extension's conversions are run at this version alone. The floor moves
 # down when a round has run an older one.
 PythonCall = "0.9.37"
-# From 0.2.395 on the code that writes JAX is in ReactiveKernelsJAX, whose public
-# names this package uses. 0.2.396 protects the caller's arrays in non-allocating
-# kernels and checks the writes in default arguments.
-# From 0.2.281 to 0.2.404 a model's log density and gradient come out wrong,
+# The version of the commit pinned above, the oldest that the tests run with.
+# Before 0.2.405 a model's log density and gradient could come out wrong,
 # without an error, where a loop's step reads the array of the pass before in
-# another order than it fills the new one (test/loop_gradients.jl). The commit pinned above
-# (0.2.399) and every version from 0.2.405 on have the repair; 0.2.400 to 0.2.404
-# do not, so this bound leaves them out. ReactiveKernels' `main` had another
-# 0.2.399 without the repair, which no bound can tell from the pinned one.
-ReactiveKernels = "=0.2.399, 0.2.405"
+# another order than it fills the new one (test/loop_gradients.jl).
+ReactiveKernels = "0.2.417"
 # Keep the fixes for shared arrays in C++ and for whole rows and Float32
 # constants in JAX.
-ReactiveKernelsCpp = "0.1.12"
-ReactiveKernelsJAX = "0.1.5"
+ReactiveKernelsCpp = "0.1.17"
+ReactiveKernelsJAX = "0.1.11"
 # The emission of a model takes `runtime_checks` in every 0.2 (first in
 # 0.1.410), and `coordinate_names` is exported. 0.2.150 is the first that
 # loads beside ReactiveKernels 0.2.346 or later, whose C++ back end is a

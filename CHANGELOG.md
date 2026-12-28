@@ -252,6 +252,21 @@ In the environment:
   ReactiveKernelsJAX.** An environment that names the sources by hand adds
   both, if the Pkg of Julia 1.12 or older resolves it.
 
+Slower than 0.1.96, measured with one CPU and Julia 1.10.12:
+
+- **A kernel of several linked dotted lines that share a vector takes 31 to
+  47 % longer per call in prepared Julia,** as `z = y .* w` and then
+  `g = z .+ y`: 2.76 µs in place of 2.03 µs with 10,000 entries.
+  `total .+ zero(total)` takes 52 to 54 % longer, 2.47 µs in place of
+  1.61 µs. The result is right, and a warm call allocates nothing. The cost
+  is one more copy of the vector. No sampler of this package is known to
+  have the form.
+- **The first build in a checkout takes longer,** where no package image
+  holds the Julia sampler. NUTS took 21.6 s from the builder to the first
+  transition, in place of 16.1 s, and the builder of the warm-up 27.6 s in
+  place of 19.7 s. An installed copy precompiles Julia sampling; it was not
+  measured.
+
 What each of the first five meets is counted on the tree of this version, by
 Julia's parser over the texts under `@kernel` of this package, outside its
 tests where an item does not say otherwise, and for a refusal where the
@@ -264,9 +279,11 @@ section.
 
 **Breaking:** Generating JAX code can take minutes on first use in each
 process. In a trial with 100 coordinates, loading the package and generating
-the warm-up code took about four minutes altogether. To include JAX
-generation and Julia sampling in the package image in any copy, add these
-lines to the active project that names ReactiveKernelMethods.
+the warm-up code took about four minutes altogether. Writing the text of a
+warm-up also takes longer than in 0.1.96: 191 s in place of 149 s, in one
+run of each. To include JAX generation and Julia sampling in the package
+image in any copy, add these lines to the active project that names
+ReactiveKernelMethods.
 
 ```toml
 [preferences.ReactiveKernelMethods]
@@ -5073,10 +5090,13 @@ tests, its examples and its pages had before it.
   ReactiveKernels 0.2.396, compiled NUTS and a compiled warm-up gave such a
   model wrong numbers from the second pass of the loop on, with `logdensity` and
   `ad_backend` and with a gradient of `ad_value_and_gradient_kernel`. 0.1.96
-  with the ReactiveKernels that it pins, 0.2.267, gave the right ones. By
-  reading, not by a run, 0.1.96 has the fault with ReactiveKernels 0.2.281 to
-  0.2.394, which it admits: if your environment has one of these and your model
-  has such a loop, sample it again.
+  with the ReactiveKernels that it pins, 0.2.267, gave the right ones.
+  - **0.1.96 has the fault with later ReactiveKernels, which it admits.** With
+    0.2.394 and 0.2.403, compiled NUTS and a compiled warm-up gave wrong numbers
+    from the second pass on; by reading, every version from 0.2.281 to 0.2.404
+    has it. If your environment has one of these and your model has such a loop,
+    move to 0.1.97, or keep 0.1.96 with ReactiveKernels 0.2.267, and sample the
+    model again.
   - The repair is in the pinned commit and in ReactiveKernels 0.2.405 and later.
   - Another commit of ReactiveKernels is numbered 0.2.399 too and lacks the
     repair. The bound cannot tell the two apart, so name the source by the
@@ -6480,8 +6500,6 @@ build in plain Julia; no method was run with the package for them.
   makes itself, as in `made = stream_at(n)` and `other = made`, 0.1.96 stops.
   **What to write:** draw from `rng` itself throughout, and give an update the
   stream itself, `draw!(rng)`: the caller's stream then moves on with each draw.
-  Where a second name is needed, write `rng = other` after its draws and before
-  the next one from `rng`.
   No text of this package outside its tests has the form, none of the manual, and
   none of the four packages above, by Julia's parser.
 - **A name for an array, or for a view of it, does not see a later write.** After
