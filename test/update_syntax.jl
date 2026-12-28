@@ -22081,9 +22081,25 @@ end
         state = Core.eval(UpdateSyntax, :(@kernel one_row_choice(x, u, w, A) = begin
             go!() = (r = $choice; $line)
         end))
-        @test_throws "cannot infer sampler layout for r" Base.invokelatest(compile_state_transition, state, :go!,
-            (; x=0.0, u=1.0, w=[1.0, 2.0], A=[1.0 2.0]); outputs=(:x,))
+        said = try
+            Base.invokelatest(compile_state_transition, state, :go!, (; x=0.0, u=1.0, w=[1.0, 2.0], A=[1.0 2.0]); outputs=(:x,))
+            "built"
+        catch e
+            sprint(showerror, e)
+        end
+        @test occursin("cannot infer sampler layout for r", said)
+        # The reason is given where the choice is the whole right side.
+        @test occursin("An arm of this choice is or holds a matrix of one row or a transposed vector. ", said) ==
+            Meta.isexpr(choice, :if)
     end
+end
+# The same for a matrix of one row inside a tuple and a named tuple, by the function that the build asks. The last two hold none.
+@testset "a choice of tuples: $choice" for (choice, shaped) in (
+        (:(u > 0 ? (u, A) : (u, transpose(w))), false), (:(u > 0 ? (; k=u, r=transpose(w)) : (; k=u, r=A)), false),
+        (:(u > 0 ? (u, w) : (u, 2 .* w)), true), (:(u > 0 ? (; k=u, r=w) : (; k=u, r=2 .* w)), true))
+    names = Dict{Symbol,Any}(:u => 1.0, :w => [1.0, 2.0], :A => [1.0 2.0], ReactiveKernelMethods._SECOND_PASS => true)
+    found = ReactiveKernelMethods._layout_expr(choice, names, UpdateSyntax)
+    @test ReactiveKernelMethods._layout_known(found) == shaped
 end
 # A `let` that gives a transposed vector to a name that an earlier line gave a matrix of one row.
 @testset "a `let` that gives a transposed vector" begin
