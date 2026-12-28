@@ -333,7 +333,7 @@ mutable struct _BuildFacts
     kept::Dict{Symbol,Any}           # a name that a copy made for a field which the build knew => what the build knew (`_known_origin`)
     returned::Vector{Any}            # each copy that gives a field which the build knows its own value again (`_KnownAgain`)
     left_out::Vector{Pair{Symbol,Symbol}} # each field that a copy left out => the name that its source has for it (`_LeftOut`)
-    given::Dict{Symbol,Int}          # a quantity to which a line of the method being built gave a value => the `depth` of that line, or -1 where the method had read it before (`_note_first_given!`)
+    given::Dict{Symbol,Int}          # a quantity to which a line of the method being built gave a value => the `depth` of that line, `_READ` where the method had read it before, or `_LEFT` (`_note_first_given!`)
     holders::Vector{Any}             # the record of a copy of a holder => the scope that stands for the copy (`_copied_holders`)
     states::Tuple                    # the states that the method is built from, for the words of a refusal (`_kernel_owner`)
     default::Any                     # the update whose argument's default is being built, with the updates open then (`_kernel_update`)
@@ -407,7 +407,9 @@ _record_get(@nospecialize(x::NamedTuple), n::Symbol, @nospecialize(default)) =
 _kernel_subscope(s, args::Dict{Symbol,Any}, handed::Union{Nothing,Dict{Symbol,Any}}) =
     _KernelScope(s.source, s.bindings, s.constants, s.groups, s.methods, args, handed, s.records, s.members, s.prologue,
         s.active, s.reader)
-function _kernel_ref(s, n::Symbol)
+_kernel_ref(s, n::Symbol) = _note_read!(s.source.build.given, _kernel_refers(s, n))
+# The same for the target of an assignment, which reads nothing.
+function _kernel_refers(s, n::Symbol)
     if haskey(s.arguments, n)
         # An argument that is a held state is read as that state is by its name (`_member_record`): the state that the
         # call handed it (`_handed_state`), or else a state held here whose record it is.
@@ -765,19 +767,25 @@ Base.@nospecializeinfer function _kernel_copied!(writes, s, @nospecialize(x))
     x isa _Part && _way!(writes, x, :)
     x isa _Part && x.type === _Asked && return push!(writes, _COPIED_ONTO)
     x isa _Part && x.type === _Unheld && _ask_fields!(s.source, x.of) && return push!(writes, x.of)
-    _kernel_write!(writes, x)
+    x isa Symbol ? _kernel_fill!(writes, x) : _kernel_write!(writes, x)
 end
 const _COPIED_ONTO = Symbol("#copied")
 # What an update can write, collected before a call of it is built (`_kernel_expand`). `open` are the values that it may
 # write besides: the default of an argument names one, a line writes the whole of the argument, and the build knows
 # nothing of the value yet. As long as it does not, the line writes a copy. Where a line of the update before that call
 # finds that the value is a named tuple, it writes the value. So whoever was told one of these holds it in a copy.
+# `anew` are those of `slots` that a line can give another value, and the lines only write into the arrays of the others.
 struct _Writes
     slots::Set{Symbol}
     open::Set{Symbol}
+    anew::Set{Symbol}
 end
-_Writes() = _Writes(Set{Symbol}(), Set{Symbol}())
-Base.push!(writes::_Writes, slot::Symbol) = (push!(writes.slots, slot); writes)
+_Writes() = _Writes(Set{Symbol}(), Set{Symbol}(), Set{Symbol}())
+Base.push!(writes::_Writes, slot::Symbol) = (push!(writes.slots, slot); push!(writes.anew, slot); writes)
+# `x .= ...`, `x[i] = ...` and `copy!(x, ...)`: `x` keeps the array that it has.
+Base.@nospecializeinfer _kernel_fill!(writes, @nospecialize(x)) = _kernel_write!(writes, x)
+Base.@nospecializeinfer _kernel_fill!(writes::_Writes, @nospecialize(x)) =
+    (_kernel_write!(_Writes(writes.slots, writes.open, Set{Symbol}()), x); writes)
 _may_write!(writes, ::Symbol) = writes
 _may_write!(writes::_Writes, slot::Symbol) = (push!(writes.open, slot); writes)
 # The same for a draw from `slot`, of which the build does not know that it is a stream. It moves the stream on if it is
@@ -787,19 +795,19 @@ _may_draw!(writes, slot::Symbol) = slot === _TOLD ? push!(writes, _DRAWN_FROM) :
 _may_draw!(writes, x::_Part) = _may_draw!(_way!(writes, x, :), x.of)
 const _DRAWN_FROM = Symbol("#drawn")
 # Builds a text by `build()`, and asks `check` about the quantities that the text writes, which `collect!` puts into the set
-# that it is handed. They are asked before the text is built. Whether the text writes one of `open` is known only once it is
+# that it is handed (`_Writes`). They are asked before the text is built. Whether the text writes one of `open` is known only once it is
 # built: a line of it can have found that the value is a named tuple, and the text writes the value then, as it does with
 # `hints`. So where there is one, what the text writes is collected and asked once more, as for a method without `!`
 # (`_kernel_expand`).
 Base.@nospecializeinfer function _asked_twice(@nospecialize(check), @nospecialize(build), @nospecialize(collect!))
     writes = _no_writes()
     collect!(writes)
-    check(writes.slots)
+    check(writes)
     isempty(writes.open) && return build()
     built = build()
     writes = _no_writes()
     collect!(writes)
-    check(writes.slots)
+    check(writes)
     built
 end
 # What a routine can write besides the streams that it draws from, which `_kernel_writes!` leaves out of it.
@@ -1149,7 +1157,7 @@ Base.@nospecializeinfer function _kernel_expand(s, @nospecialize(f::_MemberMetho
     build() = _kernel_expand(f.scope, f.routine, given, named)
     # A state whose text is read as an extension's writes its own in an update (kernel_extensions.jl).
     isnothing(f.scope.reader) ? build() :
-        _asked_twice(writes -> _check_update(s, f, writes), build,
+        _asked_twice(writes -> _check_update(s, f, writes.slots), build,
             writes -> _kernel_writes!(writes, f.scope, f.routine, given, named))
 end
 Base.@nospecializeinfer _kernel_writes!(writes, s, @nospecialize(f::_MemberMethod), @nospecialize(args), @nospecialize(kws)) =
@@ -2755,7 +2763,7 @@ end
 Base.@nospecializeinfer function _kernel_result_slots(s, home, @nospecialize(dest), @nospecialize(target), name, fields)
     ctx = s.source
     described = "(; $(join(fields, ", ")))"
-    held = target isa _Name ? _kernel_ref(s,target.name) : target
+    held = target isa _Name ? _kernel_refers(s,target.name) : target
     if held isa NamedTuple
         issetequal(_julia_names(fieldnames(typeof(held))),fields) && all(n -> getfield(held,n) isa Symbol,fields) ||
             throw(ArgumentError("$name returns the record $described, which a record with the fields $(keys(held)) cannot take"))
@@ -4136,7 +4144,7 @@ Base.@nospecializeinfer function _kernel_holds(s, @nospecialize(values::Tuple), 
         # `r = p`, where `r` is a record and the quantity `p` holds a named tuple as one value.
         value isa Symbol && value !== :self || continue
         target = getfield(targets, i)
-        (target isa _Name ? _kernel_ref(s, target.name) : target) isa NamedTuple && !isnothing(_whole_type(s.source, value)) &&
+        (target isa _Name ? _kernel_refers(s, target.name) : target) isa NamedTuple && !isnothing(_whole_type(s.source, value)) &&
             return true
     end
     false
@@ -4640,7 +4648,7 @@ function _kr_beside(step, asked, said, made, env, caller)
         given = gensym(:given)
         push!(before,Expr(:(=),given,standing))
         part(i) = :(getfield($given,$i))
-        changed = is_late(a) ? :(getfield($called,:slots)) : writes
+        changed = is_late(a) ? called : writes
         push!(questions,:(isnothing($given) || $(_kr_call(:_kernel_beside,env,changed,QuoteNode(a.name),part(1),QuoteNode(a.held),
             a.unread,a.as_own,a.through,a.assigned,part(2),said,part(3),a.call))))
     end
@@ -4705,8 +4713,9 @@ function _kr_effects(x, env, writes, caller)
         calls = map(filter(name -> name !== :_,names)) do field
             field = _kr_bank(field)
             root = Meta.isexpr(field,:ref) ? first(field.args) : field
+            into = Meta.isexpr(field,:ref) || startswith(String(x.head),".")
             anew = x.head === :(=) && field isa Symbol
-            _kr_call(anew ? :_kernel_assign! : :_kernel_write!,writes,_kr_member(root,env; field=:_kernel_aim))
+            _kr_call(into ? :_kernel_fill! : anew ? :_kernel_assign! : :_kernel_write!,writes,_kr_member(root,env; field=:_kernel_aim))
         end
         return Expr(:block,calls...)
     elseif x.head in (:if,:elseif)
@@ -5812,7 +5821,7 @@ function _kr_kernel(given, def, __source__, __module__)
         arguments, options, _ = _kr_signature(first(d.args).args[2:end],"kernel argument")
         union!(state_names,setdiff!(_assigned_outside!(Set{Symbol}(),last(d.args)),arguments,options))
     end
-    state = _state_texts(__module__,defs,layered,equations.args,defaults,state_names)
+    state = _state_texts(__module__,defs,layered,equations.args,defaults,state_names,known)
     # In the routine that a layer puts in place of another, `next` is the routine it replaces, also where the
     # state has a method of that name. In every other method `next` is a name as any other.
     named(x) = first(first(x.args).args) in first.(replaces) ?

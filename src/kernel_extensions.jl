@@ -1569,7 +1569,7 @@ Base.@nospecializeinfer function _kernel_invoke(s, p::_KernelPoint, @nospecializ
         actuals = _listener_arguments(p, listener, args, kws)
         scope = _kernel_reading(s, listener.reader)
         build() = _kernel_invoke(scope, listener.routine, actuals...)
-        push!(parts, isnothing(listener.reader) ? build() : _asked_twice(writes -> _check_listener(scope, p, listener, writes),
+        push!(parts, isnothing(listener.reader) ? build() : _asked_twice(writes -> _check_listener(scope, p, listener, writes.slots),
             build, writes -> _kernel_writes!(writes, scope, listener.routine, actuals...)))
     end
     length(parts) == 1 ? only(parts) : Sequence(parts...)
@@ -1596,7 +1596,7 @@ Base.@nospecializeinfer function _layer_active(@nospecialize(body), s, layer::_K
     end
 end
 Base.@nospecializeinfer _kernel_expand(s, layer::_KernelLayer, @nospecialize(args), @nospecialize(kws)) =
-    _asked_twice(writes -> _check_layer(s, layer, writes, args, kws),
+    _asked_twice(writes -> _check_layer(s, layer, writes.slots, args, kws),
         () -> _layer_active(() -> _kernel_expand(_kernel_reading(s, layer.reader), layer.routine, args, kws), s, layer),
         writes -> _kernel_writes!(writes, s, layer, args, kws))
 # What a routine writes that replaces another: its own fields, and of the

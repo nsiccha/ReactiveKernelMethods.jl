@@ -1425,12 +1425,13 @@ struct _StateTexts
     on_held::Set{Symbol}   # the methods with a call that can run a method of such a state (`_can_run_held`)
     names::Set{Symbol}     # the names of the state
     computed::Dict{Symbol,Any}   # a name that an equation gives a value => the right side of that equation
+    around::Set{Symbol}    # the inputs and the names that an equation gives a value, which Julia's methods have in common
 end
-_StateTexts(names=()) =
-    _StateTexts(Dict{Symbol,_MethodText}(), Dict{Symbol,Any}(), Set{Symbol}(), Set{Symbol}(), Set{Symbol}(names), Dict{Symbol,Any}())
-function _state_texts(caller, defs, layered=(), equations=(), defaults=(), fields=())
+_StateTexts(names=(), around=()) = _StateTexts(Dict{Symbol,_MethodText}(), Dict{Symbol,Any}(), Set{Symbol}(), Set{Symbol}(),
+    Set{Symbol}(names), Dict{Symbol,Any}(), Set{Symbol}(around))
+function _state_texts(caller, defs, layered=(), equations=(), defaults=(), fields=(), around=())
     # A field with the name of a function of the module is a quantity.
-    texts, s = _StateTexts(fields), _SyntaxScope(caller, Symbol[]; given=Set{Symbol}(fields))
+    texts, s = _StateTexts(fields, around), _SyntaxScope(caller, Symbol[]; given=Set{Symbol}(fields))
     for d in defs
         sig = first(d.args)
         positional, keywords, defaults_of = Symbol[], Symbol[], Dict{Symbol,Any}()
@@ -2429,6 +2430,8 @@ _say_which(a) = "say which of the two the call takes: give the value a name in a
 # The same for the target `a` of a copy. A name for its value holds a copy of an array, and that one would take the write.
 _say_copy_after(a) = "give the step's result a name in a statement before the copy, which then writes into what `$a` " *
     "holds after the step"
+_say_fill_after(a) = "give the step's result a name in a statement before the line, which then writes into what `$a` " *
+    "holds after the step"
 # What the pass makes of the name `a`, which Julia reads before the arguments `later` of `x`:
 #   :itself   they write into its value and do not assign it anew: no hold
 #   :before   every path through them assigns it anew, and none writes into the old value: the value from before
@@ -2485,7 +2488,8 @@ end
 # the name stands as it is: a held copy would take the write, and the name would keep what it had. Where every path
 # through the steps gives the name another value, the copy goes into the old one, which no name has any longer, and so it
 # goes into a held one here. Where only some paths do, no one statement is right.
-function _copied_onto!(s, out, a, later, x, instead=_say_copy_after(a))
+function _copied_onto!(s, out, a, later, x)
+    instead = _say_copy_after(a)
     found = _beside(s, a, later, x, instead)
     found.plain === :maybe && _refuse("`$a` before a later step of `$(_text_said(x))` that gives it another value on some " *
         "of its paths", instead)
@@ -2493,6 +2497,18 @@ function _copied_onto!(s, out, a, later, x, instead=_say_copy_after(a))
     held = anew ? _hold!(s, out, a, later) : a
     # A held copy is right for a number and for an array alone, and the build is asked which the name is.
     _note_beside!(s, a, found, anew ? :onto_copy : :onto, anew)
+    held
+end
+# The same for the name `a` whose array the line `x` writes entry by entry, as `w` in `w .= v .* step!()`: Julia finds the
+# array before the step. Where only some paths of the step give the name another one, the build is asked whether the step
+# that it has built can (`_kernel_beside`).
+function _filled_beside!(s, out, a, later, x)
+    (a in s.fresh || !_reads_quantity(s, a)) && return a
+    found = _beside(s, a, later, x, _say_fill_after(a))
+    anew = found.plain === :before
+    held = anew ? _hold!(s, out, a, later) : a
+    maybe = found.plain === :maybe
+    _note_beside!(s, a, found, anew ? :fill_copy : maybe ? :fill_maybe : :fill, anew || maybe)
     held
 end
 # A name that this pass added holds a value of its own, which no step reaches. Julia hands on `w` itself where the name
@@ -2682,7 +2698,7 @@ end
 #   `call` makes of it (`_hold_lent!`). `:late` and `:moved` are asked at a call that can run the method of a held state
 #   and is taken for one that changes nothing (`_note_late!`, `_note_moved!`);
 # - `unread`: the pass cannot say what the step does to the name's value;
-# - `as_own`: it can, if the name is no state that this one holds;
+# - `as_own`: it can, if the name is no state that this one holds with an update of the same name;
 # - `through`: an equation of the state can give the name the value of another one, and which one is not known here;
 # - `assigned`: the step gives the name another value on some path, which is wrong for a record;
 # - `others`: the other names that the step writes or hands on. Where one of them stands for the same value, the pass
@@ -2752,13 +2768,12 @@ _step_statement(s, targets, call, x) = _ask_beside(s, isnothing(targets) ? call 
 # - with each of them and with `=` every index of an entry whose field is written, as in `table[k].b = step!()`. Else `=` finds
 #   the place after the step.
 # With `.=` and `.+=` Julia writes into the array that the name had before the step, also where the step gives the name
-# another one, as `w .= v .* step!()` can (`_copied_onto!`).
+# another one, as `w .= v .* step!()` can (`_filled_beside!`).
 function _place_before!(s, out, x)
     lhs, rhs = x.args
     _holds_step(s, rhs) || return lhs
     all = startswith(String(x.head), ".")
-    onto(p) = !all || !_is_dotted_name(p) || p in s.fresh || !_reads_quantity(s, p) ? p : _copied_onto!(s, out, p, Any[rhs], x,
-        "give the step's result a name in a statement before the line, which then writes into what `$p` holds after the step")
+    onto(p) = all && _is_dotted_name(p) ? _filled_beside!(s, out, p, Any[rhs], x) : p
     Meta.isexpr(lhs, (:ref, :.)) || return onto(lhs)
     # The build refuses one entry of a matrix, in the words of the text (`_kr_entry_write`).
     Meta.isexpr(lhs, :ref) && count(!=(:(:)), lhs.args[2:end]) != 1 && return lhs
@@ -2781,9 +2796,10 @@ end
 # The assignment `x`, with what the build is asked there. It stands in an arm of an expression, if names stand before it.
 # Of `a = b = value`, where `chained` says that `x` is `b = value`, Julia finds each place after the value.
 function _lower_asked!(s, out, x, chained::Bool=false)
-    from = length(out)
+    from, pending = length(out), length(s.beside)
     chained |= x.head === :(=) && Meta.isexpr(last(x.args), :(=))
-    _lower_assignment!(s, out, Expr(:(=), chained ? first(x.args) : _place_before!(s, out, x), last(x.args)))
+    _lower_assignment!(s, out, Expr(:(=), chained ? first(x.args) : _place_before!(s, out, x), last(x.args)), chained)
+    resize!(s.beside, pending)
     _ask_assignment!(s, out, from, x)
 end
 # The same for the statements that `x` added to `out` after the first `from`.
@@ -3483,10 +3499,11 @@ function _lower_authored!(s, out, x, loop)
         return _FALLS
     elseif haskey(_kr_updates, x.head)
         lhs, rhs = x.args
-        from = length(out)
+        from, pending = length(out), length(s.beside)
         if _holds_step(s, rhs) || _is_entry_field(lhs)
             lhs = _place_before!(s, out, x)
             _lower_assignment!(s, out, Expr(:(=), lhs, Expr(:call, _kr_updates[x.head], lhs, rhs)))
+            resize!(s.beside, pending)
         else
             push!(out, x)
         end
@@ -3648,26 +3665,27 @@ function _take_at_once!(s, out, lhs, rhs)
 end
 # Whether the part `i` of `lhs = rhs` is given its value at once, where a later part has a step. Julia does so for a name, if
 # - its value is a name or a literal, but not `true` or `false`;
-# - no later part has the name in its text, also not as that of a field or a keyword;
+# - no later part has the name in its text, also not as that of a field, a keyword or a form of its syntax, as `call`;
 # - no part of the left side has the value in its text.
-# What an equation gives is an expression here, on either side: it is computed where the line reads it. Where the later parts
+# That is seen where a method that the step calls has the name too, which is then an input or one that an equation gives. What
+# an equation gives is an expression here, on either side: it is computed where the line reads it. Where the later parts
 # leave the name alone, both orders give the same, and the line stays as it is. So it does where a step can write into the
 # array `y` and does not have the name in its text: both names stand for one array, which is read after the step.
 function _takes_at_once(s, lhs, rhs, i)
     n, v, later = lhs.args[i], rhs.args[i], rhs.args[i+1:end]
     n isa Symbol && !(v isa Union{Expr,Bool}) && any(a -> _holds_step(s, a), later) || return false
+    n in s.state.around && n ∉ s.formals || return false
     (any(a -> _says(a, n), later) || any(a -> _says(a, v), lhs.args)) && return false
     (_is_computed(s, v) || _reads_name(s, n, later, false)) && return false
     _reads_name(s, n, later, true) || _reaches(s, n, later) && !(v isa Symbol && _reaches(s, v, later))
 end
-# Whether the text `x` has `n` in it, also as the name of a field.
-_says(x, n) = x === n || x isa QuoteNode && x.value === n || x isa Expr && any(a -> _says(a, n), x.args)
+# Whether Julia finds `n` in the text `x`, also as the name of a field or of a form of the syntax.
+_says(x, n) = x === n || x isa QuoteNode && x.value === n || x isa Expr && (x.head === n || any(a -> _says(a, n), x.args))
 # Whether an equation of the state gives the name `x` of the method its value. An argument of that name is the argument.
 _is_computed(s, x) = haskey(s.state.computed, x) && x ∉ s.formals
 # Whether one of `parts` has the name `n` of the method in its text, or in that of an equation whose name it has. With `calls`
-# the texts of the methods that it calls count too. These have the names of the state, and not an argument `n`.
+# the texts of the methods that it calls count too.
 function _reads_name(s, n, parts, calls::Bool)
-    calls &= n ∉ s.formals
     asked = Set{Symbol}()
     function reads(x, own)
         x === n && return n ∉ own
@@ -3684,7 +3702,7 @@ function _reads_name(s, n, parts, calls::Bool)
     end
     any(x -> reads(x, setdiff(s.formals, (n,))), parts)
 end
-function _lower_assignment!(s, out, x)
+function _lower_assignment!(s, out, x, chained::Bool=false)
     lhs, rhs = x.args[1], _expand_maps(x.args[2])
     if Meta.isexpr(rhs, :(=))       # a = b = value
         _lower_asked!(s, out, rhs, true)
@@ -3702,7 +3720,8 @@ function _lower_assignment!(s, out, x)
         lhs = _name_dropped!(s, lhs)
     end
     _takes_first_entry(lhs, rhs) && _refuse_first_entry(lhs)
-    lhs, rhs = _take_at_once!(s, out, lhs, rhs)
+    # In a chain Julia makes the tuple first.
+    chained || ((lhs, rhs) = _take_at_once!(s, out, lhs, rhs))
     if Meta.isexpr(lhs, :tuple) && length(lhs.args) == 1 && Meta.isexpr(only(lhs.args), :parameters)
         # (; a, b) = record
         names = only(lhs.args).args

@@ -1604,14 +1604,15 @@ end
 
 """
 Ask whether what the call gets for `name`, which stands before the later step `step` in one expression, is what Julia
-hands on. `values` are the value that the name stands for and those of what holds it, and `writes` are the quantities
+hands on. `values` are the value that the name stands for and those of what holds it, and `collected` has the quantities
 that the step can write. The rest is what the syntax pass found (`_asked_beside`).
 
 - **`assigned`:** the step gives the name another value on some path, and writes into the old one at most where that is
   a record. A number or an array that is held is the value from before, which is Julia's. The hold of a record is a
   copy, and what the step or the call writes into the record would be lost or would come too late. It is refused.
 - **`unread`:** the pass cannot say what the step does to the value, so whatever the step can write counts. So it is with
-  `as_own` where the name stands for a state that this one holds.
+  `as_own` where the name stands for a state that this one holds and that has an update of its own by a name of this one's
+  (`_runs_theirs`).
 - **Otherwise** the pass has read what the step does under this name, and what counts is what the step writes under one of
   `others` that stands for the same value: a record under a second name, an input of a held state.
 
@@ -1627,15 +1628,21 @@ named tuple that by its fields can be neither the value nor a part of it. Anythi
 With `held === :late` or `:moved` the pass took the step for a call that changes nothing (`_late_beside`).
 
 With `held === :onto` the name is the target of a copy (`_copied_onto!`) and stands as itself, as with `:name`, and with
-`:onto_copy` it is held as with `:copy`. The refusal then names another way out.
+`:onto_copy` it is held as with `:copy`. The refusal then names another way out. The same with `:fill` and `:fill_copy`,
+where the line writes the entries of the name's array (`_filled_beside!`). What the step writes into that array is no matter
+there, since the line writes after it, and only another array counts (`_Writes`). With `:fill_maybe` some paths of the step
+give the name another array and the others leave it alone. What the step writes says whether the build has one of the first.
 """
-Base.@nospecializeinfer function _kernel_beside(s, writes::Set{Symbol}, @nospecialize(name), @nospecialize(values::Tuple),
+Base.@nospecializeinfer function _kernel_beside(s, collected::_Writes, @nospecialize(name), @nospecialize(values::Tuple),
         held::Symbol, unread::Bool, as_own::Bool, through::Bool, assigned::Bool, @nospecialize(others::Tuple), step::String,
         @nospecialize(result=nothing), call::String="")
     value = getfield(values, 1)
-    held in (:late, :moved) && return _late_beside(s, writes, name, value, held, step)
-    instead = held in (:onto, :onto_copy) ? _say_copy_after(name) : _say_which(name)
-    held = held === :onto ? :name : held === :onto_copy ? :copy : held
+    held in (:late, :moved) && return _late_beside(s, collected.slots, name, value, held, step)
+    filled = held in (:fill, :fill_copy, :fill_maybe)
+    writes = filled && !through ? collected.anew : collected.slots
+    instead = held in (:onto, :onto_copy) ? _say_copy_after(name) : filled ? _say_fill_after(name) : _say_which(name)
+    maybe = held === :fill_maybe
+    held = held in (:onto, :fill, :fill_maybe) ? :name : held in (:onto_copy, :fill_copy) ? :copy : held
     # An update or a function that is handed on is no quantity, and no step changes what the build fixed. One that
     # assigns a name of `constants` is refused by itself (`_kernel_unfixed`).
     value isa Union{Symbol,_Part,Tuple,NamedTuple,_KernelWhole} || return nothing
@@ -1643,16 +1650,17 @@ Base.@nospecializeinfer function _kernel_beside(s, writes::Set{Symbol}, @nospeci
     # A number or an array of the run, which a hold copies. That can ask an equation for its shape again, so it is asked
     # only where it matters.
     is_of_run() = value isa Symbol && !_kernel_keeps(s, value)
-    words = "`$name` is read before the later step `$step` of the same statement, which "
-    assigned && (held === :no || !is_of_run()) && throw(ArgumentError(words * "gives the name another value, and `$name` " *
-        "holds a named tuple, a stream or a state here; " * instead))
+    words = filled ? "a line writes into the array that `$name` has before the later step `$step` of the line, which " :
+        "`$name` is read before the later step `$step` of the same statement, which "
+    assigned && !maybe && (held === :no || !is_of_run()) && throw(ArgumentError(words * "gives the name another value, and " *
+        "`$name` holds a named tuple, a stream or a state here; " * instead))
     # A state, this one or one that it holds, is given no other value: what a step writes, the call sees through it.
     held in (:no, :name) && (value === :self || value isa _KernelWhole || _on_held_state(s, (value,))) && return nothing
     # What the build fixed is no value of the name.
     held === :result && result isa _Built && return nothing
     of_call = held === :result
     slots, whole = _slots_of(s, value), _wholes(s.source)
-    counts = unread || as_own && _on_held_state(s, values) ? writes : _written_as(writes, others, slots, whole)
+    counts = unread || maybe || as_own && _runs_theirs(s, values) ? writes : _written_as(writes, others, slots, whole)
     isempty(counts) && return nothing
     of_run = !of_call && is_of_run()
     # A place that keeps a name has the record, the stream or the state itself (`_kernel_keeps`).
@@ -1679,7 +1687,7 @@ Base.@nospecializeinfer function _kernel_beside(s, writes::Set{Symbol}, @nospeci
             "statement before this one"
         asked, or_copied = (result, value), ", or `copy($call)` for the value from before the step"
     else
-        words *= "can write into it or give the name another value; " * instead
+        words *= (filled ? "can give the name another array; " : "can write into it or give the name another value; ") * instead
         asked, or_copied = copied && of_run ? (value,) : (), ""
     end
     asked = filter(x -> x isa Symbol && x !== :self, asked)
@@ -1783,6 +1791,16 @@ Base.@nospecializeinfer function _on_held_state(s, @nospecialize(values::Tuple))
     for i in 1:nfields(values)
         value = getfield(values, i)
         value isa NamedTuple && !isnothing(_kernel_held(s, value)) && return true
+    end
+    false
+end
+# Whether one of `values` is a state that this one holds with an update that has the name of one of this state's: a call by that
+# name on the held state runs the held state's own (`_kernel_callee`).
+Base.@nospecializeinfer function _runs_theirs(s, @nospecialize(values::Tuple))
+    for i in 1:nfields(values)
+        value = getfield(values, i)
+        held = value isa NamedTuple ? _kernel_held(s, value) : nothing
+        isnothing(held) || isdisjoint(keys(getfield(last(held).state, :methods)), keys(s.methods)) || return true
     end
     false
 end
@@ -1944,7 +1962,7 @@ Base.@nospecializeinfer function _kernel_unheld(@nospecialize(build), @nospecial
         "quantity of this method, and the module of the text defines the name too. The text does not say which of the two it "
     _asked_twice(build, collect!) do writes
         whole = _wholes(s.source)
-        changes(slots) = any(slot -> _kernel_affected(s.source, slot, writes, whole), slots)
+        changes(slots) = any(slot -> _kernel_affected(s.source, slot, writes.slots, whole), slots)
         for (name, slots) in read
             changes(slots) && throw(ArgumentError(said(name) * "reads, so the build would compute with the value after the " *
                 "step. Give the value a name in a statement before it, as in `before = $name`"))
@@ -2198,7 +2216,7 @@ end
 # The quantity that an assignment to `name` writes. A name that held `nothing`
 # stands for a quantity again from here on.
 function _kernel_target(s, name::Symbol)
-    held = _kernel_ref(s, name)
+    held = _kernel_refers(s, name)
     _check_only_read(s, held)
     facts = s.source.build
     frame = facts.frame
@@ -2222,7 +2240,7 @@ function _kernel_target(s, name::Symbol)
     else
         s.arguments[name] = _said_anew!(s, _free_slot(s.source, _anew_name(s, name)), name)
     end
-    slots = _kernel_slots(_kernel_ref(s, name))
+    slots = _kernel_slots(_kernel_refers(s, name))
     slots isa Symbol && push!(facts.rebound, slots)
     slots
 end

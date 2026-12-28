@@ -670,17 +670,28 @@ function _note_shared!(s)
 end
 # And for the lines of one method, which runs again: where it reads a value of the state before a line of it gives one, as
 # in `out = kept.mu` and then `kept = (; mu=0.0, n=x)`, the first call reads the caller's value and the next one the
-# line's. Called where a line gives the quantity `dest` a value.
-Base.@nospecializeinfer _note_first_given!(s, @nospecialize(dest)) = dest isa Symbol && dest !== :self &&
-    get!(() -> _declared(s.source, dest) ? -1 : s.source.build.depth, s.source.build.given, dest)
+# line's. Called where a line gives the quantity `dest` a value. `_LEFT`: only an arm or the body of a loop that has ended
+# gave it one, and no line has read it since.
+const _READ, _LEFT = -1, -2
+Base.@nospecializeinfer function _note_first_given!(s, @nospecialize(dest))
+    dest isa Symbol && dest !== :self || return nothing
+    given, depth = s.source.build.given, s.source.build.depth
+    now = get(() -> _declared(s.source, dest) ? _READ : depth, given, dest)
+    given[dest] = now == _LEFT ? depth : now
+    nothing
+end
 _read_before_given(ctx, dest::Symbol) = dest ∉ ctx.entries &&
-    (get(() -> _declared(ctx, dest) ? -1 : 0, ctx.build.given, dest) < 0 || _given_from_itself(ctx, dest))
+    (get(() -> _declared(ctx, dest) ? _READ : 0, ctx.build.given, dest) == _READ || _given_from_itself(ctx, dest))
 # Where an arm or the body of a loop ends: the quantities that it was the first to give a value. The run can leave it out, so
-# a line after it can read what they held before.
+# a line after it can read what they held before (`_note_read!`).
 function _first_given_left!(facts)
     left = Symbol[name for (name, depth) in facts.given if depth == facts.depth]
-    foreach(name -> delete!(facts.given, name), left)
+    foreach(name -> facts.given[name] = _LEFT, left)
     left
+end
+Base.@nospecializeinfer function _note_read!(given::Dict{Symbol,Int}, @nospecialize(x))
+    x isa Symbol && get(given, x, 0) == _LEFT && (given[x] = _READ)
+    x
 end
 # Whether the first value that a line gives `dest` is computed from `dest` or a field of it, as in `kept = shifted(kept)`.
 # There the build asks for the target before it reads the right side.
@@ -1156,7 +1167,7 @@ Base.@nospecializeinfer function _kernel_apart(s, places::_Places, @nospecialize
     _beside!(targets, values, places, value, nothing)
     records = any(_holds_record, values)
     for t in targets
-        records |= _holds_record(t isa _Name ? _kernel_ref(s, t.name) : t)
+        records |= _holds_record(t isa _Name ? _kernel_refers(s, t.name) : t)
     end
     records || return nothing
     empty!(targets)
@@ -1241,7 +1252,7 @@ end
 Base.@nospecializeinfer function _check_one_value(s, @nospecialize(targets::Tuple), @nospecialize(line::Tuple))
     for i in 1:nfields(targets)
         target = getfield(targets, i)
-        held = target isa _Name ? _kernel_ref(s, target.name) : target
+        held = target isa _Name ? _kernel_refers(s, target.name) : target
         held isa NamedTuple || continue
         _check_only_read(s, held)
         throw(ArgumentError(_one_value_said(s, held, line[1], line[2], line[3][i])))
@@ -1301,7 +1312,7 @@ Base.@nospecializeinfer function _kernel_store!(s, @nospecialize(targets::Tuple)
             records = true
             continue
         end
-        dest = target isa _Name ? _kernel_ref(s, target.name) : target
+        dest = target isa _Name ? _kernel_refers(s, target.name) : target
         _check_only_read(s, dest)
         # A name of `constants` takes no value of the run, here as in a plain assignment.
         dest isa Symbol && _kernel_unfixed(s, target isa _Name ? target.name : dest, dest)
