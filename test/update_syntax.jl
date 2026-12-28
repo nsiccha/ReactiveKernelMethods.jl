@@ -4184,6 +4184,20 @@ end
     out = double_up!(v)
     return out
 end
+@kernel lent_local_field(w, v, m, r, part, x, order) = begin
+    pick(p) = begin
+        local a
+        (; a) = p
+        return a
+    end
+    poke!() = begin
+        w[1] = 5.0
+        return 1.0
+    end
+    go!() = begin
+        x = total_with(pick((; a=w)), poke!())
+    end
+end
 const LENT_METHODS = quote
     poke!() = begin
         w[1] = 5.0
@@ -17223,6 +17237,12 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
     can_be(call, name, step) = can_be_it(call, name, step) * ", or `copy($call)` for the value from before the step"
     can_be_without_copy(call, name, step) = can_be_it(call, name, step) * ", and the call then reads what the step wrote"
     message(kernel; more...) = try lends(kernel; more...); "a method was built" catch err; err isa ArgumentError ? err.msg : rethrow() end
+    @testset "a local destination keeps the field that leads to the returned array" begin
+        @test only(S.lent_local_field.methods.pick.values.returns) == :(p.a)
+        words = message(:lent_local_field)
+        @test occursin("`poke!(...)`", words)
+        @test occursin("which can write into `w`", words)
+    end
     @testset "lent_$name" for (name, (_, x)) in pairs(S.LENT_BUILT)
         @test lent_julia(name) == x
         both_give((x,), lends(Symbol(:lent_, name)))
