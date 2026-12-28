@@ -13,6 +13,8 @@ running arviz-stats with a stable `argsort`, and by sorting each tie group's wei
 """
 import sys
 
+sys.dont_write_bytecode = True
+
 import numpy as np
 from arviz_stats.base import array_stats
 from scipy.special import logsumexp

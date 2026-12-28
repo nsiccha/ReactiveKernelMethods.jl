@@ -2,6 +2,7 @@
 import sys
 sys.dont_write_bytecode = True
 
+import ast
 import os
 from pathlib import Path
 import shutil
@@ -22,6 +23,20 @@ def environment(path):
     for key in ("PYTHONDONTWRITEBYTECODE", "PYTHONPYCACHEPREFIX"):
         env.pop(key, None)
     return env
+
+
+def outside_imports(script):
+    """The modules outside the standard library that a script imports as it starts."""
+    names, waiting = set(), list(ast.parse(script.read_text()).body)
+    while waiting:
+        node = waiting.pop()
+        if isinstance(node, ast.Import):
+            names.update(alias.name.split(".")[0] for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            names.add(node.module.split(".")[0])
+        elif not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+            waiting.extend(ast.iter_child_nodes(node))
+    return names - sys.stdlib_module_names
 
 
 class SourceImports(unittest.TestCase):
@@ -49,20 +64,28 @@ class SourceImports(unittest.TestCase):
                     self.assertEqual(snapshot(root), before)
 
     def test_standalone_drivers(self):
-        # Stop at the first numerical import using real source modules that
-        # raise a sentinel. This checks import-time writes without running fits.
+        # Stop at the first import from outside the standard library, using real
+        # source modules that raise a sentinel. This checks import-time writes
+        # without running fits. A script that imports nothing from outside
+        # writes no bytecode, so it is not started. The helpers are modules
+        # that a script imports, and no scripts.
         helpers = {"python_imports.py", "rkm_blackjax.py", "reactive_nuts_candidate.py",
                    "blackjax_gradient_work.py", "emitted.py", "summary.py", "inference_summary.py",
                    "changed_runner.py"}
         drivers = [p for area in ("test", "examples", "benchmark")
                    for p in (ROOT / area).rglob("*.py")
                    if "generated" not in p.parts and p.name not in helpers]
+        started = 0
         for driver in drivers:
+            outside = outside_imports(driver)
+            if not outside:
+                continue
+            started += 1
             with self.subTest(driver=str(driver.relative_to(ROOT))), TemporaryDirectory() as tmp:
                 root = Path(tmp)
                 source = root / driver.name
                 shutil.copy2(driver, source)
-                for name in ("jax", "numpy", "blackjax", "treebars", "emitted"):
+                for name in outside | {"jax", "numpy", "blackjax", "treebars", "emitted"}:
                     (root / f"{name}.py").write_text("raise RuntimeError('RKM_IMPORT_SENTINEL')\n")
                 before = snapshot(root)
                 result = subprocess.run([sys.executable, str(source)], env=environment(root),
@@ -70,6 +93,8 @@ class SourceImports(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("RKM_IMPORT_SENTINEL", result.stderr)
                 self.assertEqual(snapshot(root), before)
+        self.assertGreater(started, 0)
+        print(f"{started} of {len(drivers)} scripts import from outside the standard library")
 
 
 if __name__ == "__main__":
