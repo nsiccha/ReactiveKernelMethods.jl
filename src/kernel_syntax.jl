@@ -106,6 +106,21 @@ const _COPIES = (:copy!, :copy!!, :copyto!)
 # A function or a type of the module. A name that the text or its state gives a value is a quantity, whatever the
 # module has under that name: Base alone has a function `position`, `count`, `first`, `last` and `step`.
 _is_function_name(s, x) = x isa Symbol && x ∉ s.given && isdefined(s.caller, x) && getglobal(s.caller, x) isa Union{Function,Type}
+# Julia's reductions that can take a function first, as `sum(abs2, v)` does.
+const _REDUCTIONS = (:sum, :prod, :maximum, :minimum, :all, :any)
+# Where in `args`, the arguments of a call of `f`, the name stands that a reduction can take as its function, or `nothing`.
+# The function is the first argument by position, and another follows it. Julia's parser puts what stands after a `;` before
+# all of them: `sum(abs2, v; init=0.0)` has its keywords first, `sum(abs2, v, init=0.0)` last.
+function _reduced_by(f, args)
+    f in _REDUCTIONS || return nothing
+    placed = findall(a -> !Meta.isexpr(a,(:parameters,:kw)),args)
+    length(placed) >= 2 && args[first(placed)] isa Symbol ? first(placed) : nothing
+end
+# The same where the name is a function of the module `caller` too, so that the text means that function by it.
+function _reduced_function(f, args, caller::Module)
+    at = _reduced_by(f, args)
+    isnothing(at) || !(isdefined(caller, args[at]) && getglobal(caller, args[at]) isa Function) ? nothing : at
+end
 
 # The names to which the text `x` gives a value: `a`, `a, b`, `(; a, b)`, the `a` of `a[i]` and of `a.b`, and the
 # variables of its loops.
@@ -1329,8 +1344,8 @@ function _reads_inside(s, x, passed, own=Set{Symbol}(), head=false)
     if x.head === :call || (x.head === :. && Meta.isexpr(last(x.args), :tuple))
         f, parts = first(x.args), x.args[2:end]
         _is_dotted_name(f) || _reads_inside(s, f, passed, own, true) && return true
-        f in (:sum, :prod, :maximum, :minimum, :all, :any) && length(parts) >= 2 && _is_function_name(s, first(parts)) &&
-            popfirst!(parts)
+        at = _reduced_by(f, parts)
+        isnothing(at) || _is_function_name(s, parts[at]) && deleteat!(parts, at)
     end
     any(a -> _reads_inside(s, a, passed, own, head), parts)
 end

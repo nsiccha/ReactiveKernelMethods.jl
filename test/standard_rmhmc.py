@@ -10,6 +10,7 @@ from pathlib import Path
 import jax
 import jax.numpy as jnp
 import numpy as np
+from same_shape import close, equal
 from scipy.optimize import root
 
 sys.path.insert(0, str(Path(sys.argv[1])))
@@ -78,18 +79,20 @@ for dtype in (np.float32, np.float64):
     q1,p1 = reference(q.astype(float),startp,.11,3)
     result = run(values)
     atol = 1e-4 if dtype is np.float32 else 1e-11
-    assert result["accepted"] and result["reversible"]
+    equal(result["accepted"], True)
+    equal(result["reversible"], True)
     assert len(target_calls) == 7
     np.testing.assert_allclose(result["position"],q1,atol=atol,rtol=0)
     np.testing.assert_allclose(result["momentum"],p1,atol=atol,rtol=0)
     expected = min(hamiltonian(q,startp)-hamiltonian(q1,p1),0.)
-    np.testing.assert_allclose(result["log_acceptance"],expected,atol=atol,rtol=0)
+    close(result["log_acceptance"],expected,atol=atol,rtol=0)
     failed = run(dict(values,max_iterations=1,tolerance=dtype(np.finfo(dtype).eps),step_size=dtype(.5)))
-    assert not failed["accepted"] and not failed["forward_converged"]
+    equal(failed["accepted"], False)
+    equal(failed["forward_converged"], False)
     assert len(target_calls) == 1
     np.testing.assert_array_equal(failed["position"],q)
     zero = run(dict(values,n_steps=0))
-    assert zero["accepted"]
+    equal(zero["accepted"], True)
     assert len(target_calls) == 1
     np.testing.assert_array_equal(zero["position"],q)
 
@@ -98,14 +101,14 @@ for dtype in (np.float32, np.float64):
             x, p = np.split(point, 2)
             normal = np.linalg.solve(np.linalg.cholesky(np.eye(2) + np.outer(x, x)), p)
             moved = run(dict(values, position=x, noise=normal))
-            assert moved["accepted"]
+            equal(moved["accepted"], True)
             return np.concatenate((moved["position"], moved["momentum"]))
 
         point = np.concatenate((q, startp))
         delta = 2e-5
         jac = np.column_stack([(evolve(point + delta*e) - evolve(point - delta*e)) / (2*delta)
                                for e in np.eye(point.size)])
-        np.testing.assert_allclose(np.linalg.det(jac), 1., atol=3e-8, rtol=0)
+        close(np.linalg.det(jac), 1., atol=3e-8, rtol=0)
         reverse = evolve(np.concatenate((q1, -p1)))
         np.testing.assert_allclose(reverse, np.concatenate((q, -startp)), atol=1e-11, rtol=0)
         split = importlib.import_module("rmhmc_metric_only")

@@ -7,6 +7,7 @@ import sys, importlib
 sys.dont_write_bytecode = True
 import jax
 import numpy as np
+from same_shape import equal
 jax.config.update('jax_enable_x64', True)
 sys.path.insert(0, sys.argv[1])
 cases = 0
@@ -38,13 +39,13 @@ for name in ('direct', 'branched', 'counted', 'joined'):
                         gx, gc = jax.jit(jax.jacfwd(value, argnums=(0,1)))(values['x'], control)
                     else:
                         result, (gx, gc) = jax.jit(jax.value_and_grad(value, argnums=(0,1)))(values['x'], control)
-                    np.testing.assert_array_equal(result, 5 + sum(weights) + coefficient*control)
+                    equal(result, 5 + sum(weights) + coefficient*control)
                     # The documented call, with the prepared data as jax.jit
                     # arguments rather than closed over.
                     current = {**values, 'control':control}
                     direct = jax.jit(m.transition)(*(current[k] for k in m.INPUTS), **prepared)[0]
-                    np.testing.assert_array_equal(direct, 5 + sum(weights) + coefficient*control)
+                    equal(direct, 5 + sum(weights) + coefficient*control)
                     np.testing.assert_array_equal(gx, [2.,4.])
-                    np.testing.assert_array_equal(gc, coefficient)
+                    equal(gc, coefficient)
                     cases += 1
 print(f'Unused string metadata: {cases} JIT value/gradient cases passed')

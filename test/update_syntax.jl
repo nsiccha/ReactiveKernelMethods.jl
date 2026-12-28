@@ -955,6 +955,47 @@ nearest_whole(x) = round(Int, x)
         total = sum(curve(v[k]) for k in eachindex(v); init=0.0)
     end
 end
+# A reduction by a function with a start. Julia's parser puts a keyword after a `;` before the function, and one after a
+# comma behind the array.
+@kernel reduced(total, v, start) = begin
+    squares = sum(abs2, v; init=start)
+    after_semicolon!() = begin
+        total = sum(abs2, v; init=0.5)
+    end
+    after_comma!() = begin
+        total = sum(abs2, v, init=0.5)
+    end
+    largest!() = begin
+        total = maximum(abs, v; init=start)
+    end
+    inside!() = begin
+        total = 1 + sum(abs2, v; init=0.5) / 2
+    end
+    of_equation!() = begin
+        total = squares
+    end
+    # Beside the call of an update, and as the default of an argument.
+    bump!() = begin
+        start = start + 1
+        return 1.0
+    end
+    beside_update!() = begin
+        total = sum(abs2, v; init=0.5) + bump!()
+    end
+    add!(x=sum(abs2, v; init=0.5)) = begin
+        total = total + x
+    end
+    by_default!() = begin
+        add!()
+    end
+    # No function stands here: the only argument by position is the array.
+    values_after_semicolon!() = begin
+        total = sum(v; init=0.5)
+    end
+    values_after_comma!() = begin
+        total = sum(v, init=0.5)
+    end
+end
 # A comprehension over the values of an array is no kernel at every slice of
 # an axis. It is one equation, which Julia owns as it owns a generator under
 # `sum`, and its variable is its own.
@@ -1955,6 +1996,38 @@ end
     literal!() = begin
         if picked
             weights[slot] = 1
+        end
+    end
+end
+
+# The names of a free update are local to each call. The literals have no names in the text.
+@kernel write_local_weight!(s) = begin
+    amount = s.μ
+    at = s._w
+    s.weights[at] = amount
+end
+@kernel write_literal_weight!(s) = begin
+    s.weights[2] = 1
+end
+@kernel weight_names(weights, μ, _w, picked) = begin
+    by_name!() = begin
+        if picked
+            weights[_w] = μ
+        end
+    end
+    reversed!() = begin
+        if picked
+            weights[μ] = _w
+        end
+    end
+    by_local!() = begin
+        if picked
+            write_local_weight!(__self__)
+        end
+    end
+    by_literal!() = begin
+        if picked
+            write_literal_weight!(__self__)
         end
     end
 end
@@ -5813,6 +5886,15 @@ end
     lose!(x) = begin
         x = x + 1
     end
+    # Neither second assignment makes use of the first outside the lost result.
+    negate!(flag) = begin
+        flag = false
+        flag = !flag
+    end
+    increment!(flag) = begin
+        flag = false
+        flag = flag + 1
+    end
     # The next round reads `total` for its own next value alone, and the sum is lost.
     total!(total, terms) = begin
         for i in eachindex(terms)
@@ -5857,6 +5939,12 @@ end
     end
     loses!() = begin
         lose!(a)
+    end
+    negates!() = begin
+        negate!(a > 0)
+    end
+    increments!() = begin
+        increment!(a > 0)
     end
     totals!() = begin
         total!(a, xs)
@@ -5910,6 +5998,11 @@ end
     onto!(to, from) = begin
         copy!(to, from)
     end
+    # A negation nested in the source of a copy cannot keep the first write either.
+    overwrite!(v) = begin
+        v[1] = a
+        copy!(v, ifelse(!iszero(a), v, ys))
+    end
     # What the first statement gives the name is lost with the entry.
     start_anew!(v) = begin
         v = zero(v)
@@ -5935,6 +6028,9 @@ end
     end
     copies!() = begin
         onto!(xs, ys)
+    end
+    overwrites!() = begin
+        overwrite!(xs)
     end
     starts_anew!() = begin
         start_anew!(xs)
@@ -9413,6 +9509,24 @@ end
     end
 end
 @traceable low_high_of(x) = (; low=x, high=2 * x)
+@kernel named_equation_by_place(x, out) = begin
+    left, right = low_high_of(x)
+    take!() = begin
+        out = right - left
+    end
+end
+@kernel named_equation_whole(x, out) = begin
+    r = low_high_of(x)
+    take!() = begin
+        out = r.high - r.low
+    end
+end
+@kernel named_equation_by_field(x, out) = begin
+    (; low, high) = low_high_of(x)
+    take!() = begin
+        out = high - low
+    end
+end
 @kernel holds_seeds(sum_a, sum_b, x, n, out) = begin
     a = seeds(sum_a)
     b = seeds(sum_b)
@@ -16561,6 +16675,11 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         "sum_makes_value" => (owned(S.summed, :halved!, (; total=0.0, A=X, v=[1.0, 2.0]), (:total,)), (2.5,), 0),
         # the mean is 1.5, and both entries are 0.5 away from it
         "sum_from_zero_of_terms" => (owned(S.summed, :centred!, (; total=0.0, A=X, v=[1.0, 2.0]), (:total,)), (1.0,), 0),
+        # A start of 0.5 and the squares 1 and 4; the larger of 1 and 2; 1 + 5.5 / 2; 5.5 + 1; 1 + 5.5; 0.5 + 1 - 2
+        ("reduced_$name" => (owned(S.reduced, Symbol(name, "!"), (; total=1.0, v=[1.0, -2.0], start=0.5), (:total,)), (want,), 0)
+            for (name, want) in (("after_semicolon", 5.5), ("after_comma", 5.5), ("largest", 2.0), ("inside", 3.75),
+                ("of_equation", 5.5), ("beside_update", 6.5), ("by_default", 6.5), ("values_after_semicolon", -0.5),
+                ("values_after_comma", -0.5)))...,
         # One equation that Julia owns, with a variable of its own.
         "comprehension_over_values" => (owned(S.squared, :square!, (; v=[1.0, 2.0], w=zeros(2)), (:w,)), ([1.0, 4.0],), 0),
         "same_value_twice" => (owned(S.swapped, :ends!, (; a=[1.0, 2.0], b=[3.0, 4.0]), (:total,)), ([4.0, 6.0],), 0),
@@ -20053,6 +20172,28 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
     @test_throws "the state was given no update `measure!` here, so the call returns no value; give it one where the " *
         "state is held" owned(S.gives_no_update, :run!, measured, (:y,))
     expanded(text) = macroexpand(S, Meta.parse(text))
+    # In a state's equations a call under one name makes a phase point or a held state.
+    # A name may stand for the input by position or after a keyword.
+    @testset "an input to a phase point or a held state needs a name" begin
+        equation(line) = expanded("@kernel unnamed(x) = begin\n $line\n run!() = begin\n x += 1\n end\nend")
+        @test_throws "`point = measured_point(; measure = cos, q = 0.25)` makes a phase point. Give `0.25` a name " *
+            "first and pass that name as the input" equation("point = measured_point(; measure=cos, q=0.25)")
+        @test_throws "`point = measured_point(cos, x + 1)` makes a phase point. Give `x + 1` a name first and pass " *
+            "that name as the input" equation("point = measured_point(cos, x + 1)")
+        @test_throws "`path = walk(x, 2; step = x)` makes a held state. Give `2` a name first and pass that name as " *
+            "the input" equation("path = walk(x, 2; step=x)")
+        @test equation("point = measured_point(; measure=cos, q=x)") isa Expr
+    end
+    @testset "an indexed assignment that cannot be made together" begin
+        indexed_targets(line) = macroexpand(S.BoundPlaces, Meta.parse(
+            "@kernel targets(x, i, a, b) = begin\n run!() = begin\n $line\n end\nend"))
+        @test_throws "`(x[pick(2) + 1], x[1]) = (1.0, 2.0)`. Write each entry on its own line" indexed_targets(
+            "x[pick(2) + 1], x[1] = 1.0, 2.0")
+        @test_throws "Write each entry on its own line" indexed_targets("x[i], x[1] = a, b")
+        @test indexed_targets("x[pick(2) + 1] = 1.0\n x[1] = 2.0") isa Expr
+        # A swap between fixed entries already works (case `swap_entries`).
+        @test indexed_targets("x[1], x[2] = x[2], x[1]") isa Expr
+    end
     @test_throws "the input `observe!` is an update, which can only default to `nothing`" expanded(
         "@kernel defaulted(x; observe! = see!) = begin\n go!() = begin\n observe!(x)\n end\nend")
     @test_throws "`observe!` is an input of `named_twice` and one of its updates" expanded(
@@ -21343,6 +21484,44 @@ end
     end
 end
 
+# The six calls below take one or two vectors and give one vector or one number. With one such result the C++
+# entry takes pointers and lengths. Its header checks the call, and the host prints the length it got.
+module ArgumentCpp
+using ReactiveKernelMethods: cpp_source, cpp_header
+include("portable_c_host.jl")
+function check(s, name, expected)
+    decl, args = String[], String[]
+    for n in s.program.inputs
+        v = s.inputs[n]
+        push!(decl, "static double $n[] = {$(join(cvalue.(v), ", "))};")
+        push!(args, "$n, $(length(v))")
+    end
+    if expected isa AbstractVector
+        out = "double result[$(length(expected))] = {0}; int64_t length = -1;"
+        push!(args, "result, $(length(expected)), &length")
+        print_result = """
+            printf(" %lld", (long long)length);
+            if (length == $(length(expected))) for (int64_t i = 0; i < length; ++i) print_double(result[i]);
+        """
+    else
+        out = "double result = 0;"
+        push!(args, "&result")
+        print_result = "print_double(result);"
+    end
+    body = """
+        static void check(void) {
+            $out
+            int status = $name($(join(args, ", ")));
+            printf("case 1 status %d\\n1 total", status);
+            $print_result
+            printf("\\n");
+        }
+    """
+    lines = output_lines(compile_and_run(cpp_source(s; name), cpp_header(s; name), host_program(decl, body, ["check"])))
+    lines[("case", "1")] == "status 0" && parity(lines, 1, "total", expected; exact=true)
+end
+end
+
 @testset "an argument of a kernel's call that is no name is computed once, in the equation of the call" begin
     K = KernelArguments
     # What `f` gives, and what it throws in words. One of the two is empty.
@@ -21350,12 +21529,6 @@ end
         (f(), "")
     catch err
         (nothing, sprint(showerror, err))
-    end
-    # For a probe: what `f` gives, or the first words of what it throws.
-    probed(f) = try
-        string(f())
-    catch err
-        first(sprint(showerror, err), 300)
     end
     @testset "the text `$name` is defined" for texts in (ARGUMENT_KERNELS, ARGUMENT_TEXTS, TAKEN_TEXTS), name in keys(texts)
         @test texts[name] == "defined"
@@ -21443,20 +21616,16 @@ end
         ("named_inside", (; x, y), y .+ scaled ./ 2), ("nested", (; x), [512.0, 1024.0, 2560.0]),
         ("turned", (; x, y), 6.5)]
     transitions = Tuple{String,Any,Any}[]
-    @testset "`$name` on the interpreter and as compiled Julia" for (name, inputs, expected) in cases
+    @testset "`$name` on the interpreter, as compiled Julia, as one kernel and in C++" for (name, inputs, expected) in cases
         s, why = built(Symbol(name), inputs)
         @test why == ""
         isnothing(s) && continue
         push!(transitions, (name, s, expected))
         @test only(values(run!(s))) ≈ expected
         @test only(values(transition!(prepare_julia(s)))) ≈ expected
-        # A probe, nothing asserted: the one kernel of ReactiveKernels that C++ is written from, and the text of the
-        # C++. This file runs neither for a text in which an update assigns a name of its own.
-        one_kernel() = ReactiveKernels.prepare(resolved_kernel(s); want=:result)(
-            (s.inputs[n] for n in s.program.inputs)...)
-        as_one_kernel = probed(() -> (r = one_kernel(); only(r isa NamedTuple ? values(r) : (r,)) ≈ expected))
-        as_cpp = probed(() -> cpp_source(s; name=Symbol(:argument_, name)) isa String)
-        @info "probe: an update whose kernel takes an expression" name as_one_kernel as_cpp
+        kernel = ReactiveKernels.prepare(resolved_kernel(s); want=:result)
+        @test kernel((s.inputs[n] for n in s.program.inputs)...) == expected
+        @test ArgumentCpp.check(s, Symbol(:argument_, name), expected)
     end
 
     # The argument is computed once where the kernel reads it twice: `tallied` counts its calls. Three times 2 is
@@ -21580,9 +21749,7 @@ end
                     println(io, "    (\"$name\", ", _python(s.inputs), ", (", _python_output(expected), ", ), (",
                         map(t -> "\"$t\", ", takes)..., ")),")
                 end
-                # The driver compares the shape of each result too: an array of one entry in the place of the
-                # number of `turned` would pass its comparison of the values.
-                println(io, ")\nSHAPES = True")
+                println(io, ")")
             end
             @test success(pipeline(`$python $(joinpath(@__DIR__, "update_syntax.py")) $dir`; stdout, stderr))
         end
@@ -21662,6 +21829,16 @@ end
         @test weighted(update) isa SamplerTransition
         @test_throws said("$write to `weights` at index `slot`", "gives a value of type `$Int`, and what it replaces " *
             "in `weights` is a value of type `Float64`") weighted(update; stored_outside=(:weights,))
+    end
+    @testset "the names in the write: $update" for (update, write) in (
+            (:by_name!, "`μ` to `weights` at index `_w`"),
+            (:reversed!, "`_w` to `weights` at index `μ`"),
+            (:by_local!, "`amount` to `weights` at index `at`"),
+            (:by_literal!, "a computed value to `weights` at a computed index"))
+        with_names(; kw...) = compile_state_transition(S.weight_names, update,
+            (; weights=[0.5, 0.25, 0.25], μ=1, _w=2, picked=true); outputs=(:weights,), kw...)
+        @test with_names() isa SamplerTransition
+        @test_throws said(write, "gives a value of type `$Int`") with_names(; stored_outside=(:weights,))
     end
     # A name that no branch writes by index is taken without a word: there is nothing to move.
     @test only(values(run!(build(:keep!, :rows; stored_outside=(:x,))))) == only(values(run!(build(:keep!, :rows))))
@@ -23027,6 +23204,8 @@ end
     # The names of a called update are its own, and `(; low, high) = f(x)` writes no field of the state there. Where
     # a name on the left is the state's, the words say that it does, as before.
     @test endswith(by_place, "as in `r = f(x)` and `r.low`. `(; low, high) = f(x)` takes them by name too")
+    @test endswith(words(() -> R._refuse_by_place(ctx, rule(slot(:kept), slot(:dropped)), (), [slot(:kept)])),
+        "gives an empty named tuple with no values to take")
     # Where a state of the build has one of these names, a method without `!` that assigns it is refused where the
     # state is defined. The words then name the one form that is built there.
     carries(inputs, fields) = R._KernelState(inputs, nothing, (;), (;), (), fields, :carries, (), ())
@@ -23223,6 +23402,16 @@ end
 end
 
 @testset "a named tuple written in the argument of a call" begin
+    equation(state) = compile_state_transition(state, :take!, (; x=2.0, out=0.0); outputs=(:out,))
+    @test_throws "the right side of `left, right = low_high_of(x)` has its values under the names low, high, and " *
+        "names on the left with a comma between them take values by their place. Keep the values under one name and " *
+        "read each by its name, as in `r = f(x)` and `r.low`. `(; low, high) = f(x)` takes them by name too" equation(
+            UpdateSyntax.named_equation_by_place)
+    for state in (UpdateSyntax.named_equation_whole, UpdateSyntax.named_equation_by_field)
+        s = equation(state)
+        @test values(run!(s)) == (2.0,)
+        @test values(transition!(prepare_julia(s))) == (2.0,)
+    end
     build(name, outputs; kw...) = compile_state_transition(UpdateSyntax.record_calls, name, (; low=1.0, high=3.5, scale=2.0); outputs, kw...)
     bindings = (; given=UpdateSyntax.gap_of)
     asked_again = Dict{Symbol,Int}()
@@ -23587,6 +23776,7 @@ end
     # An assignment to the name of an argument changes the update's copy of what it was told. The first line
     # says the update, the name and the statement, and the place stands below it.
     @testset "$name" for (name, update, argument, statement) in ((:loses!, "lose!", "x", "x = x + 1"),
+            (:negates!, "negate!", "flag", "flag = false"), (:increments!, "increment!", "flag", "flag = false"),
             (:totals!, "total!", "total", "total += terms[i]"), (:in_other_arm!, "other_arm!", "x", "x = 2x"),
             (:in_nested!, "nested!", "x", "(one, (x, two)) = (a, (xs, a))"),
             (:frees!, "lose_free!", "x", "x = x + state.a"))
@@ -24307,6 +24497,7 @@ end
             (:marks!, "mark!", "v", "v[1] = 10a", "s.v[...] = ..."),
             (:sums_up!, "sum_up!", "v", "v[i] += v[i - 1]", "s.v[...] = ..."),
             (:copies!, "onto!", "to", "copy!(to, from)", "copy!(s.to, ...)"),
+            (:overwrites!, "overwrite!", "v", "v[1] = a", "s.v[...] = ..."),
             (:marks_free!, "mark_free!", "v", "v[1] = 10by", "s.v[...] = ..."),
             (:marks_either!, "mark!", "v", "v[1] = 10a", "s.v[...] = ..."))
         text = words(name)

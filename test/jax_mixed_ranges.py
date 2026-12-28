@@ -7,6 +7,7 @@ import importlib
 
 import jax
 import numpy as np
+from same_shape import equal
 
 jax.config.update("jax_enable_x64", True)
 sys.path.insert(0, sys.argv[1])
@@ -41,7 +42,7 @@ for name in ("mixed", "nested", "unpacked", "repeated"):
                 expected_gradient = np.zeros_like(x)
                 expected_gradient[:count] = 2 * x[:count]
                 np.testing.assert_array_equal(gx, expected_gradient)
-                np.testing.assert_array_equal(gc, 1.0)
+                equal(gc, 1.0)
             cases += 1
         np.testing.assert_array_equal(raw["modes"], saved)
     np.testing.assert_array_equal(x, np.arange(1.0, 9.0))

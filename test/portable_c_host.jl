@@ -6,7 +6,7 @@
 # `benchmark/c_emission` reuse it through them. The host includes the emitted
 # header as "kernel.h", the name RK's `export.py` gives it.
 using Printf
-import Eigen_jll
+import Eigen_jll, ReactiveKernels
 
 ctype(::Type{Float64}) = "double"
 ctype(::Type{Int64}) = "int64_t"
@@ -129,28 +129,25 @@ required(variable) = (p = get(ENV, variable, ""); isfile(p) ? p :
 
 # A source that calls static Enzyme, such as a target whose gradient comes from
 # ReactiveKernels' `ad_value_and_gradient_kernel` (`ad_target.jl`), compiles only
-# through the Enzyme pass:
+# through the Enzyme pass. Its tools have the names that ReactiveKernels reads
+# (`cpp_library_tools`), or those that the scripts of `benchmark/c_emission` name.
+# Where both are set, the second holds:
 #
-#   RKM_ENZYME_PLUGIN  LLVMEnzyme-<llvm>.so for the clang/opt below, libEnzyme
-#                      cb5597b1 or later (required for such a source)
-#   RKM_CLANG          clang++ (default: clang++-21 on PATH)
-#   RKM_OPT            opt (default: opt-21, else /usr/lib/llvm-21/bin/opt)
+#   RK_CPP_ENZYME_PLUGIN, RKM_ENZYME_PLUGIN  LLVMEnzyme-<llvm>.so for the clang/opt
+#                                            below, libEnzyme cb5597b1 or later
+#                                            (required for such a source)
+#   RK_CPP_ENZYME_CLANG, RKM_CLANG           clang++ (default: clang++-21 on PATH)
+#   RK_CPP_ENZYME_OPT, RKM_OPT               opt (default: opt-21, else
+#                                            /usr/lib/llvm-21/bin/opt)
 #
-# Tests of such a source skip their compiled checks while the plugin is unset.
+# Tests of such a source skip their compiled checks while neither name of the
+# plugin is set. A name that is set and names no file is an error.
 calls_enzyme(source) = occursin("__enzyme_autodiff", source)
-enzyme_available() = isfile(get(ENV, "RKM_ENZYME_PLUGIN", ""))
-llvm_clang() = tool("RKM_CLANG", "clang++-21", "/usr/lib/llvm-21/bin/clang++")
-llvm_opt() = tool("RKM_OPT", "opt-21", "/usr/lib/llvm-21/bin/opt")
-
-# C++ to an object through static Enzyme: clang++ -O2 to LLVM IR, the Enzyme
-# pass (`preserve-nvvm` keeps RK's derivative registrations), then opt -O2.
-function enzyme_object(cpp, object)
-    clang, opt, plugin, dir = llvm_clang(), llvm_opt(), required("RKM_ENZYME_PLUGIN"), dirname(object)
-    run(`$clang -std=c++17 -O2 -fno-exceptions -ffp-contract=off -DRK_CPP_MATVEC_LOOP -S -emit-llvm $cpp -o $dir/primal.ll`)
-    run(`$opt -load-pass-plugin=$plugin -passes=preserve-nvvm,enzyme $dir/primal.ll -o $dir/enzyme.bc`)
-    run(`$opt "-passes=default<O2>" $dir/enzyme.bc -o $dir/optimized.bc`)
-    run(`$clang -ffp-contract=off -c $dir/optimized.bc -o $object`)
-end
+either(theirs, ours) = isempty(get(ENV, ours, "")) ? theirs : ours
+enzyme_available() = !isempty(get(ENV, either("RK_CPP_ENZYME_PLUGIN", "RKM_ENZYME_PLUGIN"), "")) && isfile(enzyme_plugin())
+enzyme_plugin() = required(either("RK_CPP_ENZYME_PLUGIN", "RKM_ENZYME_PLUGIN"))
+llvm_clang() = tool(either("RK_CPP_ENZYME_CLANG", "RKM_CLANG"), "clang++-21", "/usr/lib/llvm-21/bin/clang++")
+llvm_opt() = tool(either("RK_CPP_ENZYME_OPT", "RKM_OPT"), "opt-21", "/usr/lib/llvm-21/bin/opt")
 
 # ReactiveKernels writes a Cholesky factor and a solve with it as calls of Eigen, a library of C++ headers. Only
 # a source with one of these is compiled with the headers, those of Eigen_jll. Every other is compiled without
@@ -163,18 +160,22 @@ function compile_and_run(source, header, host)
     cxx = calls_enzyme(source) ? llvm_clang() : something(Sys.which("clang++-21"), Sys.which("c++"))
     cc = something(Sys.which("clang-21"), Sys.which("cc"))
     mktempdir() do dir
-        write(joinpath(dir, "kernel.cpp"), source)
         write(joinpath(dir, "kernel.h"), header)
         write(joinpath(dir, "host.c"), host)
         # Match the plain C exporter's matrix-vector loops, without Eigen's products.
         # Julia evaluates the same expressions without floating-point contraction.
+        flags = ["-ffp-contract=off", "-DRK_CPP_MATVEC_LOOP", eigen_flags(source)...]
         run(`$cc -std=c11 -Wall -Werror -ffp-contract=off -I$dir -c $dir/host.c -o $dir/host.o`)
-        if calls_enzyme(source)
-            enzyme_object("$dir/kernel.cpp", "$dir/kernel.o")
+        kernel = if calls_enzyme(source)
+            # ReactiveKernels has the recipe: clang++ to LLVM IR, the Enzyme pass, the optimizer, a shared library.
+            tools = (; clang=llvm_clang(), opt=llvm_opt(), plugin=enzyme_plugin())
+            ReactiveKernels.cpp_library(source; dir, flags, tools)
         else
-            run(`$cxx -std=c++17 -O1 -fno-exceptions -ffp-contract=off -DRK_CPP_MATVEC_LOOP $(eigen_flags(source)) -c $dir/kernel.cpp -o $dir/kernel.o`)
+            write(joinpath(dir, "kernel.cpp"), source)
+            run(`$cxx -std=c++17 -O1 -fno-exceptions $flags -c $dir/kernel.cpp -o $dir/kernel.o`)
+            joinpath(dir, "kernel.o")
         end
-        run(`$cxx $dir/host.o $dir/kernel.o -o $dir/check`)
+        run(`$cxx $dir/host.o $kernel -o $dir/check`)
         read(`$dir/check`, String)
     end
 end

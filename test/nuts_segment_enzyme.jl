@@ -4,7 +4,7 @@
 # the compiled entry agrees with native. `nuts_segment.jl` checks the same
 # segments natively.
 #
-# The build needs RKM_ENZYME_PLUGIN (`portable_c_host.jl`). Without it each rule
+# The build needs RK_CPP_ENZYME_PLUGIN (`portable_c_host.jl`). Without it each rule
 # is skipped with a message, so this file is under [local] in test/groups.toml.
 module PortableNUTSSegmentEnzyme
 include("nuts_segment_fixtures.jl")
@@ -20,7 +20,7 @@ include("nuts_segment_fixtures.jl")
         lines = output_lines(compile_and_run(source, header, host_source(:nuts_segment, all_cases, expected)))
         segment_parity(lines, all_cases, expected)
     else
-        @test_skip "the AD target's compiled segment needs RKM_ENZYME_PLUGIN"
+        @test_skip "the AD target's compiled segment needs RK_CPP_ENZYME_PLUGIN"
     end
 end
 end

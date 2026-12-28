@@ -2358,22 +2358,31 @@ function _spliced_place(x)
         "update: a name there is looked up, and a spliced one is not. Write the name itself" *
         (isnothing(name) ? "" : ", `$name`")
 end
-function _kr_member(x, env; peek=false, field=peek ? :_kernel_peek : :_kernel_field)
+function _kr_member(x, env; peek=false, field=peek ? :_kernel_peek : :_kernel_field, instance=nothing)
     x isa Symbol && return _kr_call(:_kernel_ref, env, QuoteNode(x))
     Meta.isexpr(x, :$, 1) && throw(ArgumentError(_spliced_place(x)))
     if Meta.isexpr(x, :., 2) && x.args[2] isa QuoteNode
-        return _kr_call(field, env, _kr_member(x.args[1],env; field), x.args[2])
+        return _kr_call(field, env, _kr_member(x.args[1],env; field, instance), x.args[2])
     end
     if Meta.isexpr(x, :ref, 2) && x.args[2] isa Int
-        return _kr_call(:_kernel_item, env, _kr_member(x.args[1],env; field), x.args[2])
+        return _kr_call(:_kernel_item, env, _kr_member(x.args[1],env; field, instance), x.args[2])
     end
     if Meta.isexpr(x, :kr_at, 2)
         # `values[family.scale]`, where the build knows the name `family.scale` (`_kr_chosen`).
-        return _kr_call(field, env, _kr_member(x.args[1],env; field),
+        return _kr_call(field, env, _kr_member(x.args[1],env; field, instance),
             _kr_call(:_kernel_symbol, env, _kr_known(x.args[2],env)))
     end
     if Meta.isexpr(x, :tuple)
-        return Expr(:tuple, (_kr_member(a,env; field) for a in x.args)...)
+        return Expr(:tuple, (_kr_member(a,env; field, instance) for a in x.args)...)
+    end
+    if !isnothing(instance)
+        lhs, rhs, caller = instance
+        f = first(rhs.args)
+        maker = isdefined(caller,f) ? getglobal(caller,f) : nothing
+        kind = maker isa _KernelState ? "a held state" : maker isa ReactiveKernels.KernelSpec ? "a phase point" :
+            "a held state or a phase point"
+        line = _said_where(_kr_written(Expr(:(=),lhs,rhs)))
+        throw(ArgumentError("$line makes $kind. Give `$(_statement_said(x))` a name first and pass that name as the input"))
     end
     throw(ArgumentError("expected a reactive field or method argument, got $x"))
 end
@@ -2573,10 +2582,8 @@ function _kr_expr(x, env, caller, own=(); target=false, whole=true)
     if x.head === :call || (x.head === :. && Meta.isexpr(last(x.args), :tuple))
         f, args... = x.args
         ys = Any[operand(a) for a in args]
-        if f in (:sum,:prod,:maximum,:minimum,:all,:any) && length(args) >= 2 &&
-                first(args) isa Symbol && isdefined(caller,first(args)) && getglobal(caller,first(args)) isa Function
-            ys[1] = first(args)
-        end
+        at = _reduced_function(f,args,caller)
+        isnothing(at) || (ys[at] = args[at])
         return Expr(x.head,f,ys...)
     end
     # So does a part of any larger value, as `p` in `x > 0 ? p : q` and in `f((p, q))`. A tuple that is the whole right side
@@ -3024,9 +3031,8 @@ function _kr_unsupported_bindings!(names,x,lazy=false,own=())
     if x.head === :call
         f = first(x.args)
         (lazy || _reads_any(x,own)) && f isa Symbol && push!(names,f)
-        if f in (:sum,:prod,:maximum,:minimum,:all,:any) && length(x.args) >= 3 && x.args[2] isa Symbol
-            push!(names,x.args[2])
-        end
+        at = _reduced_by(f,@view x.args[2:end])
+        isnothing(at) || push!(names,x.args[at+1])
     elseif x.head === :do && first(first(x.args).args) isa Symbol
         push!(names,first(first(x.args).args))
     elseif x.head === :. && first(x.args) isa Symbol && Meta.isexpr(last(x.args),:tuple)
@@ -3814,6 +3820,12 @@ function _kr_leaf(lhs,rhs,env,line,caller,derived,said,joint::Int)
     l = _kr_expr(lhs,env,caller; target=true)
     r = _kr_expr(rhs,env,caller)
     said = _without_own_values(said)
+    # A swap of fixed entries between names is handled by `_kr_names_assignment`. An indexed target still
+    # here would reach `_src_name` as a reference to a slot of the build, with the author's names lost.
+    if !derived && Meta.isexpr(l,:tuple) && !_src_isname(l) && any(t -> Meta.isexpr(t,:ref), _left_places(l))
+        throw(ArgumentError("The method cannot assign the entries together in $(_said_where(_kr_written(said))). " *
+            "Write each entry on its own line. If a later value needs an earlier entry, save the values first"))
+    end
     asked = _kr_asked(rhs,said,line,caller)
     equation = joint > 0 ? _kr_results_call(lhs,rhs,env,line,caller,joint) : _src_assignment(ctx,l,r,derived,line,caller)
     # The value of the line is one, however many fields a target has. A call by a name can give several: that of a
@@ -4187,7 +4199,7 @@ function _kr_make_instance(lhs, rhs, env, caller, maker)
     # `observe! = see!` gives the state an update, and `point(oracle!, q)` gives a phase point a function:
     # the inputs are known where the method is built.
     value(v) = v isa Symbol && _names_update(v) ? _kr_call(:_GivenName,QuoteNode(v),_kr_outer(v,caller)) :
-        _kr_member(v,env)
+        _kr_member(v,env; instance=(lhs,rhs,caller))
     args, kws = Any[], Any[]
     for a in rhs.args[2:end]
         for kw in (Meta.isexpr(a,:parameters) ? a.args : (a,))
@@ -4950,7 +4962,7 @@ end
 # Whether `x` calls an update or draws. In a routine that stands in place of another (`layered`) a call of `next` is one
 # of an update, since the routine it replaces may be. In every other text `next` is a name as any other.
 _kr_calls_update(x, layered::Bool) = x isa Expr && ((x.head === :call && first(x.args) isa Symbol &&
-    (endswith(String(first(x.args)),'!') || first(x.args) in _DRAW_FUNCTIONS || layered && first(x.args) === :next)) ||
+    (_names_update(first(x.args)) || first(x.args) in _DRAW_FUNCTIONS || layered && first(x.args) === :next)) ||
     any(a -> _kr_calls_update(a,layered),x.args))
 # The names that are read from `x` on, where `live` are those read after it.
 # Each assignment to a name that is not among those goes to `found`, as `:name`
@@ -5097,7 +5109,11 @@ function _replacing_ways(s, name::Symbol, @nospecialize(statement))
     copied, from = Meta.isexpr(statement,:call), last(statement.args)
     what = copied ? "the copy" : "the assignment"
     called = Meta.isexpr(from,:call) && first(from.args) isa Symbol && (first(from.args) === :next || _names_update(first(from.args)))
+    # The method acts on the result of the routine replaced, as on the flag of a step that did not converge. So the call
+    # of `next` alone would lose it.
+    returned = called && first(from.args) === :next && !isempty(_kernel_routine(_kernel_next(s)).returns)
     out = !copied && Meta.isexpr(first(statement.args),:tuple) ? "" :
+        returned ? ", or leave $what out and return what the call gives, as in `return $(_statement_said(from))`" :
         called ? ", or leave $what out and keep the call `$(_statement_said(from))`" :
         _kr_calls_update(from,true) ? "" : ", or leave $what out"
     "The method takes the result of a routine that stands in place of another, and no argument back. Read `$name` after " *
@@ -5151,10 +5167,9 @@ function _kr_default_reads!(names::Set{Symbol}, called::Set{Symbol}, x, caller::
     elseif x.head === :call || (x.head === :. && length(x.args) == 2 && Meta.isexpr(x.args[2], :tuple))
         f, args... = x.args
         f isa Symbol ? push!(called, f) : _kr_default_reads!(names, called, f, caller)
-        handed = f in (:sum, :prod, :maximum, :minimum, :all, :any) && length(args) >= 2 && first(args) isa Symbol &&
-            isdefined(caller, first(args)) && getglobal(caller, first(args)) isa Function
-        handed && push!(called, first(args))
-        foreach(a -> _kr_default_reads!(names, called, a, caller), handed ? args[2:end] : args)
+        at = _reduced_function(f, args, caller)
+        isnothing(at) || push!(called, args[at])
+        foreach(((i,a),) -> i === at || _kr_default_reads!(names, called, a, caller), enumerate(args))
     elseif x.head ∉ (:quote, :inert)
         foreach(a -> _kr_default_reads!(names, called, a, caller), x.args)
     end

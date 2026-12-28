@@ -37,9 +37,6 @@ def bound(module, takes):
 
 failures = []
 CASES = importlib.import_module("cases").CASES
-# `assert_allclose` broadcasts, so an array of one entry passes for a number. A set of cases that says
-# `SHAPES = True` has the shape of each result compared as well.
-SHAPES = getattr(importlib.import_module("cases"), "SHAPES", False)
 TAKES = {name: takes for name, _, _, takes in CASES}
 for name, inputs, expected, takes in CASES:
     try:
@@ -49,7 +46,8 @@ for name, inputs, expected, takes in CASES:
         expected, wanted = jax.tree_util.tree_flatten(expected)
         assert returned == wanted, f"returned {returned}, expected {wanted}"
         for a, e in zip(actual, expected, strict=True):
-            assert not SHAPES or np.shape(a) == np.shape(e), f"shape {np.shape(a)}, expected {np.shape(e)}"
+            # `assert_allclose` broadcasts a scalar over an array, even one with a single entry.
+            assert np.shape(a) == np.shape(e), f"shape {np.shape(a)}, expected {np.shape(e)}"
             np.testing.assert_allclose(a, e, rtol=1e-13, atol=1e-13)
     except Exception as error:
         failures.append(f"{name}: {type(error).__name__}: {error}")
