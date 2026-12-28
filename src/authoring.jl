@@ -173,15 +173,16 @@ struct _MathLayout <: _EquationLayout
 end
 _MathLayout(ports, expressions, place, later=()) = _MathLayout(ports, expressions, place.author, place.held, Any[later...])
 _MathLayout(ports, expressions, author::Module) = _MathLayout(ports, expressions, _TextPlace(author))
-function _math_values(m::_MathLayout, args, again::Bool)
+function _math_values(m::_MathLayout, args, again::Bool, arms=nothing)
     env = _kernel_arguments(m.ports,args)
     isempty(m.held) || (env[_OF_THE_BLOCK] = m.held)
     again && (env[_SECOND_PASS] = true)
+    isnothing(arms) || (env[_ARMS_APART] = arms)
     isempty(m.later) || (env[_CALLED_LATER] = m.later)
     env
 end
-function (m::_MathLayout)(args; again::Bool=false)
-    env = _math_values(m,args,again)
+function (m::_MathLayout)(args; again::Bool=false, arms=nothing)
+    env = _math_values(m,args,again,arms)
     results = Any[_layout_expr(x,env,m.author) for x in m.expressions]
     length(results) == 1 ? only(results) : Tuple(results)
 end
@@ -207,8 +208,8 @@ _with_names(@nospecialize(x), names) = x isa Symbol ? get(names, x, x) :
 struct _ResultsLayout <: _EquationLayout
     call::_MathLayout
 end
-function (r::_ResultsLayout)(args; again::Bool=false)
-    results = r.call(args; again)
+function (r::_ResultsLayout)(args; again::Bool=false, arms=nothing)
+    results = r.call(args; again, arms)
     results isa NamedTuple ? Tuple(results) : results
 end
 _equation_text(r::_ResultsLayout, inputs, outputs) = _equation_text(r.call, inputs, outputs)

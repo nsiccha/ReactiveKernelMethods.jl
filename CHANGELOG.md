@@ -49,6 +49,19 @@ this file. An entry that breaks something a dependant relies on says
     Julia gives a vector with `A` and a number with `transpose(w)`. Such a text
     is refused where nothing else, as an earlier line or `hints`, gives `r` a
     shape.
+  - **Breaking:** a choice between a matrix and a transposed vector is refused,
+    written as `c ? a : b` or with `ifelse`, whatever reads it, and also where an
+    earlier line or `hints` gives its result a shape. The build took the first arm
+    of `ifelse(u > 0, A, transpose(w))` for both. With the other arm the run
+    stopped, or compiled Julia calculated with a matrix where Julia has the
+    transposed vector, and `r * w == 5.0` was false where Julia says true. Texts
+    that were right are refused with them, as `sum(ifelse(u > 0, A, transpose(w)))`.
+    Put what reads the choice into its arms: `u > 0 ? sum(A) : sum(w)`, and
+    `u > 0 ? sum(A * w) : dot(w, w)` for the one number of a product. Two
+    matrices of one shape are built as before.
+  - **Breaking:** a name that has a matrix of one row from an earlier line or from
+    `hints`, and that each arm of a choice gives a transposed vector, counts as
+    one that holds a transposed vector, as after `r = transpose(w)`.
   - So the build can tell the right side of `w .= let; local e = v; e .+ 1 end`
     from one number and builds it. With a number for `v` the refusal says that
     the right side is one number, in place of "the build cannot tell".
