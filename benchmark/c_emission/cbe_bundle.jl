@@ -12,11 +12,12 @@
 #   RKM_OPT            opt (default: opt-21, else /usr/lib/llvm-21/bin/opt)
 #   RKM_CC             the C compiler for kernel.c (default: cc)
 #   RKM_CBE_OUT        directory for the bundles (default: a temporary one)
+#   RKM_RK_CHECKOUT    see `export_tool.jl`
 using Test, ReactiveKernels
+include("export_tool.jl")
 
 function toolchain()
-    export_py = joinpath(pkgdir(ReactiveKernels), "benchmark", "cpp_export", "export.py")
-    isfile(export_py) || error("ReactiveKernels checkout has no $export_py")
+    export_py = rk_export_py()
     (; export_py, clang=llvm_clang(), opt=llvm_opt(),
        enzyme=required("RKM_ENZYME_PLUGIN"), cbe=required("RKM_LLVM_CBE"), cc=tool("RKM_CC", "cc"))
 end
