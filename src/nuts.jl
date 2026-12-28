@@ -442,6 +442,7 @@ end
         key = transition_key(chain_key, transition)
         step!()
         transition += 1
+        transition = counted_from_one(transition)
     end
 end
 
