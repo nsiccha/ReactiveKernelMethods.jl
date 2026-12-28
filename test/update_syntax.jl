@@ -3562,6 +3562,71 @@ end
         literal_anew!, returned_in_place!, returned_anew!)[update]()
     (x, w)
 end
+# Julia computes a dotted expression inside a larger one last, together with it. So an array in it is read after the steps
+# beside it, and what is no dotted call in it, as `sum(w)`, is computed where it stands. `poke!` writes into `w`, `renew!`
+# gives it another value, and both return 2.
+const BESIDE_DOTTED = quote
+    poke!() = begin
+        w[1] = 5.0
+        return 2.0
+    end
+    renew!() = begin
+        w = 0 .* w
+        return 2.0
+    end
+    count!() = begin
+        n += 1
+        return n
+    end
+    times!() = begin
+        v = (w .+ 1) .* poke!()
+    end
+    into!() = begin
+        v .= 2 .* w .* poke!()
+    end
+    onto_itself!() = begin
+        w .= 2 .* w .* poke!()
+    end
+    adds!() = begin
+        v .+= 2 .* w .* poke!()
+    end
+    function_of!() = begin
+        v = abs.(w .- 3) .* poke!()
+    end
+    in_a_function!() = begin
+        v = max.(w .+ 1, poke!())
+    end
+    choice!() = begin
+        v = ifelse.(w .> 3, w, 0.0) .* poke!()
+    end
+    summed!() = begin
+        x = sum(2 .* w .* poke!())
+    end
+    anew!() = begin
+        v = (w .+ 1) .* renew!()
+    end
+    number!() = begin
+        v = (w .+ n) .* count!()
+    end
+    sum_inside!() = begin
+        v = (sum(w) .+ w) .* poke!()
+    end
+    entry_inside!() = begin
+        v = (w[1] .+ w) .* poke!()
+    end
+    two_steps!() = begin
+        v = (w .+ poke!()) .* renew!()
+    end
+end
+@eval @kernel beside_dotted(w, v, n, x) = begin
+    $(BESIDE_DOTTED.args...)
+end
+@eval function julia_beside_dotted(update, w, v, n, x)
+    $(BESIDE_DOTTED.args...)
+    (; times!, into!, onto_itself!, adds!, function_of!, in_a_function!, choice!, summed!, anew!, number!, sum_inside!,
+        entry_inside!, two_steps!)[update]()
+    (x, w, v, n)
+end
 # A tuple of names holds what each of its names held. A state of its own, so that a refusal costs these two alone.
 @traceable total_first(t, c) = sum(t[1]) + t[2] + c
 const BESIDE_GROUP = quote
@@ -16967,6 +17032,17 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         expected = (x, something(w, flag ? zeroed : old))
         @test S.julia_beside_array(update, copy(old), 0.0, flag) == expected
         both_give(expected, owned(S.beside_array, update, (; w=old, x=0.0, flag), (:x, :w)))
+    end
+    ones_, two = [1.0, 1.0], 2.0
+    @testset "beside_dotted_$(chop(string(update)))" for (update, expected) in ((:times!, (0.0, poked, [12.0, 6.0], two)),
+            (:into!, (0.0, poked, [20.0, 8.0], two)), (:onto_itself!, (0.0, [20.0, 8.0], ones_, two)),
+            (:adds!, (0.0, poked, [21.0, 9.0], two)), (:function_of!, (0.0, poked, [4.0, 2.0], two)),
+            (:in_a_function!, (0.0, poked, [6.0, 3.0], two)), (:choice!, (0.0, poked, [10.0, 0.0], two)),
+            (:summed!, (28.0, poked, ones_, two)), (:anew!, (0.0, zeroed, [4.0, 6.0], two)),
+            (:number!, (0.0, old, [9.0, 12.0], 3.0)), (:sum_inside!, (0.0, poked, [16.0, 10.0], two)),
+            (:entry_inside!, (0.0, poked, [12.0, 6.0], two)), (:two_steps!, (0.0, zeroed, [14.0, 8.0], two)))
+        @test S.julia_beside_dotted(update, copy(old), copy(ones_), two, 0.0) == expected
+        both_give(expected, owned(S.beside_dotted, update, (; w=old, v=ones_, n=two, x=0.0), (:x, :w, :v, :n)))
     end
     @testset "beside_group_$(chop(string(update)))" for (update, expected) in ((:in_place!, (11.0, poked)), (:anew!, (7.0, zeroed)))
         @test S.julia_beside_group(update, copy(old), 3.0, 0.0) == expected
