@@ -159,11 +159,10 @@ next section says how.
 - **Where it was seen:** 0.1.97 on Julia 1.12.7, with the registered Enzyme
   0.13.234 and 0.13.238. 0.1.98 has not been run there, and nothing in it
   repairs this.
-- **What to do:** run such a model on Julia 1.10, which gives the right values.
-  On Julia 1.12.7, Enzyme's `dogfood` line with its repair
-  `noinline_replaced_calls` gave them too.
-
-The changelog of 0.1.97 does not name this limit.
+- **What to do:** run such a model on Julia 1.10. ReactiveKernels' changelog
+  says that a registered Enzyme gives the right values there; the tests of this
+  package run on Julia 1.10 with Enzyme's `dogfood` line. On Julia 1.12.7 that
+  line, with its repair `noinline_replaced_calls`, gave the right values too.
 
 ### Known: three more limits, as in 0.1.97
 
