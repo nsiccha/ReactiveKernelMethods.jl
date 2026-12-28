@@ -1,7 +1,7 @@
 # Metropolis–Hastings
 
 ```@setup kernels
-using Main.KernelPages: comparison, excerpt, files, results
+using Main.KernelPages: code, comparison, excerpt, files, results
 ```
 
 A symmetric random walk proposes ``q'=q+s\xi``. The change in log density gives ``\log\alpha=\min(0,\ell(q')-\ell(q))``.
