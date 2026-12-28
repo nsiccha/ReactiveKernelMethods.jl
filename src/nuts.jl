@@ -687,11 +687,13 @@ With `randomness=nuts_randomness(:stream)` the method draws its own random numbe
 key, one integer, and the number of the transition, `chain_key` and `transition`, in place of `key`, and
 returns `transition` one higher. See [`nuts_randomness`](@ref).
 """
-function reactive_nuts_method(; value_and_gradient, rule=nothing, metric=:diagonal,
+function reactive_nuts_method(; value_and_gradient=nothing, logdensity=nothing, ad_backend=nothing,
+        rule=nothing, metric=:diagonal,
         float_type::Type{T}=Float64, randomness=nuts_randomness(), record_leaves=false,
         pieces=nothing, layers=(), observers=(), inputs=(;), axes=(;)) where {T<:AbstractFloat}
+    target = _method_target("reactive_nuts_method", value_and_gradient, logdensity, ad_backend, T, nothing)
     # `rule` left out is DynamicHMC's (`_nuts_asked`).
-    _nuts_method(T, value_and_gradient, _nuts_asked(rule, pieces), metric, randomness, record_leaves, pieces,
+    _nuts_method(T, target, _nuts_asked(rule, pieces), metric, randomness, record_leaves, pieces,
         layers, observers, inputs, axes)
 end
 # `value_and_gradient` holds the type of the user's function, and so do the

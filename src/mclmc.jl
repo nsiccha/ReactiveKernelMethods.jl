@@ -683,8 +683,10 @@ as lanes of one batched call with a stream each. The step's C++ source is
 emitted there and not compiled by itself; the tuning's, which holds the step,
 is compiled and run.
 """
-function mclmc_method(; value_and_gradient, position, direction, rng, step_size, decoherence_length,
+function mclmc_method(; value_and_gradient=nothing, logdensity=nothing, ad_backend=nothing,
+        position, direction, rng, step_size, decoherence_length,
         scale=ones(length(position)), splitting=:minimal_norm, control=(), cached=nothing)
+    joint = _method_target("mclmc_method", value_and_gradient, logdensity, ad_backend, Float64, typeof(control))
     _mclmc_entry((; position, rng, scale, step_size, decoherence_length, direction))
     chain = _mclmc_chain(position, scale, rng, step_size, decoherence_length)
     q = chain.position
@@ -695,7 +697,7 @@ function mclmc_method(; value_and_gradient, position, direction, rng, step_size,
         chain.step_size, chain.decoherence_length, row.kicks, row.drifts, start...)
     outputs = (:position, :direction, :logdensity, :gradient, :energy_error, :rng)
     step = compile_state_transition(microcanonical_phasepoint, mclmc_step!, entry; outputs,
-        bindings=(; target=_sampler_binding(:value_and_gradient, value_and_gradient)),
+        bindings=(; target=_sampler_binding(:value_and_gradient, joint)),
         hints=(; logdensity=0.0, gradient=q))
     # A call is held to what this constructor asks, its numbers are converted as they are here, and it takes its
     # stream's key from a Julia generator.
@@ -911,9 +913,12 @@ the same in each form. Every other output agrees to nine digits between the
 interpreter, compiled Julia and JAX, and within 1e-9 between compiled Julia
 and the compiled C++.
 """
-function mclmc_tuning_method(; value_and_gradient, position, rng, n_step_size, n_scale, n_length, step_size,
+function mclmc_tuning_method(; value_and_gradient=nothing, logdensity=nothing, ad_backend=nothing,
+        position, rng, n_step_size, n_scale, n_length, step_size,
         energy_error_target=5e-4, decoherence_length=sqrt(length(position)), scale=ones(length(position)),
         splitting=:minimal_norm, control=(), n_averaged=50, trust=1.5, capacity=nothing)
+    joint = _method_target("mclmc_tuning_method", value_and_gradient, logdensity, ad_backend,
+        Float64, typeof(control))
     _mclmc_entry((; position, rng, scale, step_size, decoherence_length, n_step_size, n_scale, n_length,
         energy_error_target, n_averaged, trust))
     chain = _mclmc_chain(position, scale, rng, step_size, decoherence_length)
@@ -930,7 +935,7 @@ function mclmc_tuning_method(; value_and_gradient, position, rng, n_step_size, n
     outputs = (:step_size, :decoherence_length, :scale, :position, :direction, :logdensity, :gradient, :rng,
         :n_step_size_failed, :n_scale_failed, :n_length_failed)
     tuning = compile_state_transition(microcanonical_phasepoint, mclmc_tune!, entry; outputs,
-        bindings=(; target=_sampler_binding(:value_and_gradient, value_and_gradient)),
+        bindings=(; target=_sampler_binding(:value_and_gradient, joint)),
         hints=(; logdensity=0.0, gradient=q, inverse_ess=0.0))
     # A call is held to what this constructor asks, its numbers are converted as they are here, and it takes its
     # stream's key from a Julia generator.

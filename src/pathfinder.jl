@@ -593,12 +593,14 @@ of two buffers in turn, so the second call after it overwrites them. Copy what y
 does: `n_draws_elbo = 0` is refused at a call as it is here, and so is a `position` of another length than the
 method was built with. `control` is not held to the build, as there.
 """
-function pathfinder_method(; value_and_gradient, position::AbstractVector{T}, rng, control=(),
+function pathfinder_method(; value_and_gradient=nothing, logdensity=nothing, ad_backend=nothing,
+        position::AbstractVector{T}, rng, control=(),
         n_draws::Integer=100, n_draws_elbo::Integer=5, history_length::Integer=6, max_iterations::Integer=1000,
         first_inverse_hessian::Symbol=:diagonal, scalar_path::Bool=true, first_step=1, sufficient_increase=1e-4,
         curvature=0.9, max_trials::Integer=64, gradient_tolerance=sqrt(eps(eltype(position))),
         relative_tolerance=100eps(eltype(position)), init_radius=nothing,
         max_tries::Integer=100) where {T<:Union{Float32,Float64}}
+    joint = _method_target("pathfinder_method", value_and_gradient, logdensity, ad_backend, T, typeof(control))
     q = Vector{T}(position)
     settings = _lbfgs_settings(T, q, history_length, max_iterations, max_trials, first_step, sufficient_increase,
         curvature, gradient_tolerance, relative_tolerance)
@@ -615,7 +617,7 @@ function pathfinder_method(; value_and_gradient, position::AbstractVector{T}, rn
     path = compile_state_transition((_lbfgs_path, _pathfinder, _pathfinder_draws, _importance_resampling, starts...),
         :approximate!,
         inputs;
-        bindings=(; target=_sampler_binding(:value_and_gradient, value_and_gradient),
+        bindings=(; target=_sampler_binding(:value_and_gradient, joint),
             importance_weights=_pathfinder_weights),
         constants=(; diagonal=first_inverse_hessian === :diagonal, scalar_path, history_length=Int(history_length),
             chain_start=false, drawn...),
@@ -688,13 +690,15 @@ The element type of `position` is `Float64` or `Float32`; the start draws vector
 other settings are inputs of the transition, and `run!` and `transition!` hold them to what this constructor asks,
 as [`lbfgs_method`](@ref) does. A prepared call lends its result arrays, as that one does.
 """
-function pathfinder_start_method(; value_and_gradient, position::AbstractVector{T}, rng, control=(), init_radius=2,
+function pathfinder_start_method(; value_and_gradient=nothing, logdensity=nothing, ad_backend=nothing,
+        position::AbstractVector{T}, rng, control=(), init_radius=2,
         n_paths::Union{Nothing,Integer}=nothing, max_batches::Union{Nothing,Integer}=nothing,
         max_tries::Union{Nothing,Integer}=nothing, n_draws_elbo::Integer=1, history_length::Integer=6,
         max_iterations::Integer=100, first_inverse_hessian::Symbol=:diagonal, scalar_path::Bool=true, first_step=1,
         sufficient_increase=1e-4, curvature=0.9, max_trials::Integer=64,
         gradient_tolerance=sqrt(eps(eltype(position))),
         relative_tolerance=100eps(eltype(position))) where {T<:Union{Float32,Float64}}
+    joint = _method_target("pathfinder_start_method", value_and_gradient, logdensity, ad_backend, T, typeof(control))
     q = Vector{T}(position)
     settings = _lbfgs_settings(T, q, history_length, max_iterations, max_trials, first_step, sufficient_increase,
         curvature, gradient_tolerance, relative_tolerance)
@@ -716,7 +720,7 @@ function pathfinder_start_method(; value_and_gradient, position::AbstractVector{
     chain = compile_state_transition(
         (_lbfgs_path, _pathfinder, _chain_start, (drawn ? (_batched_start, _finite_start) : ())...),
         drawn ? :start_anywhere! : :start_at_point!, (; position=q, control, numbers..., rng);
-        bindings=(; target=_sampler_binding(:value_and_gradient, value_and_gradient)),
+        bindings=(; target=_sampler_binding(:value_and_gradient, joint)),
         constants=(; diagonal=first_inverse_hessian === :diagonal, scalar_path, history_length=Int(history_length),
             span_length=Int(history_length) + 1, chain_start=true, random_start=drawn),
         hints=(; target=(zero(T), q)),

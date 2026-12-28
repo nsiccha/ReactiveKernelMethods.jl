@@ -318,10 +318,12 @@ which a segment refuses.
 Leave `rule` out beside pieces of `:stan`: `rule=:dynamichmc` written out is
 refused there.
 """
-function nuts_segment_method(; value_and_gradient, rule=nothing, metric=:diagonal, float_type::Type{T}=Float64,
+function nuts_segment_method(; value_and_gradient=nothing, logdensity=nothing, ad_backend=nothing,
+        rule=nothing, metric=:diagonal, float_type::Type{T}=Float64,
         randomness=nothing, step_size_rule=dual_averaging_rule(float_type),
         keep_velocities::Bool=false, pieces=nothing, layers=(), observers=(), inputs=(;),
         axes=(;)) where {T<:AbstractFloat}
+    target = _method_target("nuts_segment_method", value_and_gradient, logdensity, ad_backend, T, nothing)
     # The rule of a segment is a pure kernel. The warm-up's keyword of this name takes a state, so a state
     # is what a caller may bring here: it is refused in words, and not by the type on the keyword, which
     # would print the type of the state.
@@ -342,7 +344,7 @@ function nuts_segment_method(; value_and_gradient, rule=nothing, metric=:diagona
     stream = _replay_from_stream(randomness)
     driver, entry, chain = stream ? ((_nuts_segment, _nuts_chain_segment), :chain_segment!,
         (; chain_key=zero(Int64), first_transition=1)) : ((_nuts_segment, _tape_draws), :segment!, (;))
-    _replay_method(T, rule, metric, value_and_gradient, driver, entry,
+    _replay_method(T, rule, metric, target, driver, entry,
         entries, (; adaptation=step_size_rule.types.adaptation);
         randomness, chain,
         # An example for an input of an extension takes `float_type` (`_examples`).
@@ -879,9 +881,11 @@ as the emitted entry cannot:
 target can also be emitted: [`nuts_step_size_search_kernel`](@ref),
 [`nuts_step_size_search_cpp_source`](@ref).
 """
-function nuts_step_size_search_method(; value_and_gradient, rule=:dynamichmc, metric=:diagonal,
+function nuts_step_size_search_method(; value_and_gradient=nothing, logdensity=nothing, ad_backend=nothing,
+        rule=:dynamichmc, metric=:diagonal,
         float_type::Type{T}=Float64, randomness=nothing,
         step_size_start::PureKernel=dual_averaging_start(float_type)) where {T<:AbstractFloat}
+    target = _method_target("nuts_step_size_search_method", value_and_gradient, logdensity, ad_backend, T, nothing)
     rule in keys(_SEARCH_KERNELS) || throw(ArgumentError("unknown step-size search rule $rule"))
     metric in (:diagonal, :lowrank) || throw(ArgumentError("unknown search metric $metric"))
     k = _nuts_kernels(T, metric, :dynamichmc)
@@ -894,7 +898,7 @@ function nuts_step_size_search_method(; value_and_gradient, rule=:dynamichmc, me
     else
         piece, from, drawn, made = _tape_momentum, (; normals=q), (; metric_momentum=k.momentum), (;)
     end
-    bindings = (; target=value_and_gradient, kinetic_velocity=k.velocity,
+    bindings = (; target, kinetic_velocity=k.velocity,
         hamiltonian_difference=k.energy_error, start_step_size=step_size_start, drawn...)
     settings = NamedTuple{_SEARCH_SETTINGS[rule]}(map(n -> n === :max_iterations ? 0 : one(T), _SEARCH_SETTINGS[rule]))
     # The point that every trial starts from.

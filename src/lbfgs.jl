@@ -372,11 +372,13 @@ as `position` the very array it was given, or the method's own where the call ga
 
 The element type of `position` is `Float64` or `Float32`. A start that is drawn needs `Float64`.
 """
-function lbfgs_method(; value_and_gradient, position::AbstractVector{T}, control=(), history_length::Integer=6,
+function lbfgs_method(; value_and_gradient=nothing, logdensity=nothing, ad_backend=nothing,
+        position::AbstractVector{T}, control=(), history_length::Integer=6,
         max_iterations::Integer=1000, first_inverse_hessian::Symbol=:diagonal, first_step=1,
         sufficient_increase=1e-4, curvature=0.9, max_trials::Integer=64,
         gradient_tolerance=sqrt(eps(eltype(position))), relative_tolerance=100eps(eltype(position)), rng=nothing,
         init_radius=nothing, max_tries::Integer=100) where {T<:Union{Float32,Float64}}
+    joint = _method_target("lbfgs_method", value_and_gradient, logdensity, ad_backend, T, typeof(control))
     q = Vector{T}(position)
     settings = _lbfgs_settings(T, q, history_length, max_iterations, max_trials, first_step, sufficient_increase,
         curvature, gradient_tolerance, relative_tolerance)
@@ -387,7 +389,7 @@ function lbfgs_method(; value_and_gradient, position::AbstractVector{T}, control
     start, starts, drawn = _lbfgs_start(q, rng, init_radius, max_tries)
     ascent = compile_state_transition((_lbfgs_path, starts...), :maximize!,
         (; position=q, control, settings..., start...);
-        bindings=(; target=_sampler_binding(:value_and_gradient, value_and_gradient)),
+        bindings=(; target=_sampler_binding(:value_and_gradient, joint)),
         constants=(; diagonal=first_inverse_hessian === :diagonal, scalar_path=false, chain_start=false,
             history_length=Int(history_length), drawn...),
         hints=(; target=(zero(T), q)),
@@ -416,14 +418,17 @@ prepared call lends its arrays, as that of [`lbfgs_method`](@ref) does.
 are inputs of the transition, and `run!` and `transition!` refuse at a call the values that this constructor
 refuses, and a `position` of another length than the build's.
 """
-function finite_start_method(; value_and_gradient, position::AbstractVector{Float64}, rng, control=(),
+function finite_start_method(; value_and_gradient=nothing, logdensity=nothing, ad_backend=nothing,
+        position::AbstractVector{Float64}, rng, control=(),
         init_radius=2, max_tries::Integer=100)
+    joint = _method_target("finite_start_method", value_and_gradient, logdensity, ad_backend,
+        Float64, typeof(control))
     q = Vector{Float64}(position)
     isempty(q) && throw(ArgumentError("a position without coordinates has no start to draw"))
     isnothing(init_radius) && throw(ArgumentError("init_radius is a number, the half width of the start"))
     start, starts, _ = _lbfgs_start(q, rng, init_radius, max_tries)
     drawn = compile_state_transition(starts, :finite_start!, (; position=q, control, start...);
-        bindings=(; target=_sampler_binding(:value_and_gradient, value_and_gradient)),
+        bindings=(; target=_sampler_binding(:value_and_gradient, joint)),
         hints=(; target=(0.0, q)), outputs=(:position, :logdensity, :gradient, :finite, :tries, :rng))
     draws_from(_checks_entry(drawn, _check_settings; sized=(:position,), numbers=_settings_of(start)), :rng)
 end

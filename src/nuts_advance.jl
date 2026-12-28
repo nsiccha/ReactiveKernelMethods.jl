@@ -178,14 +178,16 @@ and no check can see that.
 `inputs` and `axes` are those of [`reactive_nuts_method`](@ref). Leave `rule` out beside
 pieces of `:stan`: `rule=:dynamichmc` written out is refused there.
 """
-function nuts_advance_method(; value_and_gradient, rule=nothing, metric=:diagonal,
+function nuts_advance_method(; value_and_gradient=nothing, logdensity=nothing, ad_backend=nothing,
+        rule=nothing, metric=:diagonal,
         float_type::Type{T}=Float64, randomness=nothing, pieces=nothing, layers=(), observers=(), inputs=(;),
         axes=(;)) where {T<:AbstractFloat}
+    target = _method_target("nuts_advance_method", value_and_gradient, logdensity, ad_backend, T, nothing)
     driver, entry, chain = _replay_from_stream(randomness) ?
         ((_nuts_advance, _nuts_chain_advance), :chain_advance!, (; chain_key=zero(Int64))) :
         ((_nuts_advance, _tape_draws), :advance!, (;))
     # `rule` left out is DynamicHMC's (`_nuts_asked`).
-    _replay_method(T, _nuts_asked(rule, pieces), metric, value_and_gradient, driver, entry,
+    _replay_method(T, _nuts_asked(rule, pieces), metric, target, driver, entry,
         _ -> (; transition=1, in_transition=false); randomness, chain, pieces, layers, observers,
         added=_examples(T, inputs), axes,
         # What the step keeps between its calls, which the header of an extension does not name.
@@ -336,12 +338,21 @@ The kernel emits its target, so the target must be a ReactiveKernels graph.
 For a target given as Julia functions, run [`nuts_advance_method`](@ref)
 natively instead.
 """
-function nuts_advance_kernel(; value_and_gradient, rule=:dynamichmc, metric=:diagonal,
-        float_type::Type{T}=Float64, randomness=nothing, bindings::NamedTuple=(;), variates=_NotGiven(),
+function nuts_advance_kernel(; value_and_gradient=nothing, rule=:dynamichmc, metric=:diagonal,
+        float_type::Type{T}=Float64, randomness=nothing, logdensity, ad_backend=nothing, kwargs...) where {T<:AbstractFloat}
+    _advance_cached_density(logdensity)
+    method = nuts_advance_method(; value_and_gradient, rule, metric, float_type, randomness, ad_backend)
+    nuts_advance_kernel(method; logdensity, kwargs...)
+end
+function _advance_cached_density(@nospecialize(logdensity))
+    logdensity isa Union{ReactiveKernels.KernelSpec,PureKernel} && throw(ArgumentError(
+        "`logdensity` of `nuts_advance_kernel` is the log density at `position`, a number. Give a model to " *
+        "`nuts_advance_kernel(nuts_advance_method(; logdensity, ad_backend); logdensity=value, ...)`"))
+end
+function nuts_advance_kernel(method::MethodSpec; bindings::NamedTuple=(;), variates=_NotGiven(),
         chain_key=nothing, transition=nothing, position, logdensity, gradient, step_size, inverse_mass, control,
-        max_depth::Integer=10, divergence_threshold=1000, metric_directions=nothing,
-        metric_variances=nothing) where {T<:AbstractFloat}
-    method = nuts_advance_method(; value_and_gradient, rule, metric, float_type, randomness)
+        max_depth::Integer=10, divergence_threshold=1000, metric_directions=nothing, metric_variances=nothing)
+    _advance_cached_density(logdensity)
     prototypes = nuts_advance_prototypes(method; variates, chain_key, transition, position, logdensity, gradient,
         step_size, inverse_mass, control, max_depth, divergence_threshold, metric_directions, metric_variances)
     program = resolve_method(method; valid=nuts_advance_inputs(method), outputs=nuts_advance_outputs(method))
@@ -351,8 +362,8 @@ function nuts_advance_kernel(; value_and_gradient, rule=:dynamichmc, metric=:dia
     advance = resolved_kernel(program, prototypes; bindings)
     stream = _nuts_from_stream(graph)
     entry = (:tree, stream ? :chain_key : :variates, :transition, :position, :logdensity, :gradient, :step_size,
-        _nuts_metric_entry(metric)..., :control, :max_depth, :divergence_threshold)
-    defaults = _replay_defaults(graph, T, :dimension, inputs)
+        _nuts_metric_entry(_nuts_metric_of(graph))..., :control, :max_depth, :divergence_threshold)
+    defaults = _replay_defaults(graph, eltype(prototypes.position), :dimension, inputs)
     for (i, n) in enumerate(slots)
         defaults[n] = :(tree[$i])
     end
