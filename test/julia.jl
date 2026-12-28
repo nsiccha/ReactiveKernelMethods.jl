@@ -4,7 +4,7 @@ using Test, Random
 using LinearAlgebra: Diagonal, dot
 using OffsetArrays: OffsetArray
 using ReactiveKernelMethods
-using ReactiveKernels: @kernel, @traceable
+using ReactiveKernels: @kernel, @traceable, writes_directly
 import ReactiveKernelMethods as R
 
 box(name, f; kwargs...) = BlackBoxKernel(name; native=NativeBinding(f; kwargs...),
@@ -822,6 +822,24 @@ end
     both = a .+ b
 end
 
+# Whether the one kernel that the driver passes on fills the result's slot itself: ReactiveKernels
+# answers for its writer, the text hands it the slot, and the store is given that slot and no copy.
+function fills_slot(ws)
+    kernel = only(ws.kernels)
+    applicable(writes_directly, kernel) && writes_directly(kernel) || return false
+    stores = Expr[]
+    walk(x) = if x isa Expr
+        Meta.isexpr(x, :call, 3) && first(x.args) === :_julia_store! && push!(stores, x)
+        foreach(walk, x.args)
+    end
+    walk(julia_expr(ws))
+    any(stores) do store
+        slot, value = store.args[2:3]
+        Meta.isexpr(value, :block, 2) && last(value.args) === slot &&
+            Meta.isexpr(first(value.args), :call) && first(value.args).args[2] === slot
+    end
+end
+
 # `zero(total)` is the author's text for an emptied array. The driver writes it
 # as a fill of the result's bank, which the store of a passed-on result wrote
 # at the same instruction. No other name's value lies in that bank.
@@ -860,16 +878,15 @@ end
     @test transition!(ws, (similar(matrix),), nothing, matrix) == (zeros(3, 2),)
 
     # The old values are still read, by the instruction that writes the same name.
-    # The driver should write this loop and passes the kernel on instead.
     # ReactiveKernels gives the zeros a step of their own (since 0.2.289) and joins
-    # neighbouring steps over the same vectors into one call of its own,
-    # `_joined_run!` (since 0.2.343), which `_julia_math` does not read. The values
-    # are right and a warm call allocates nothing.
+    # neighbouring steps over the same vectors into one call of its own (since
+    # 0.2.343), which `_julia_math` does not read. So the kernel is passed on, and its
+    # writer fills the slot in one pass.
     total = [3.0, -1.0, 2.0]
     dest = similar(total)
     keep = PureKernel(inline_zero_kept; have=(:total,), want=:same)
     ws = prepare_julia(single_method(keep, (:total,), (:total,)), (total=total,))
-    @test_broken isempty(ws.kernels)
+    @test fills_slot(ws)
     @test transition!(ws, (dest,), nothing, total) == (total,)
     @test warmbytes(ws, (dest,), nothing, (total,)) == 0
 
@@ -914,18 +931,21 @@ end
 
     # The zeros among a broadcast's operands: the kernel is passed on for the same
     # reason. With the dot, `zero.(shift)` is a part of the broadcast and no step.
+    # ReactiveKernels' writer has no direct way for `ifelse.` (its snag
+    # `prepare-into-cop-002d8bc6`), so the result is copied into the slot.
     x, shift, adds = [1.0, 2.0, 3.0], [0.5, 0.5, 0.5], [true, false, true]
     operand = PureKernel(inline_zero_operand; have=(:x, :shift, :adds), want=:added)
     ws = prepare_julia(single_method(operand, (:x, :shift, :adds), (:added,)), (x=x, shift=shift, adds=adds, added=x))
-    @test_broken isempty(ws.kernels)
+    @test_broken fills_slot(ws)
     @test transition!(ws, (dest,), nothing, x, shift, adds) == ([0.5, 0.0, 2.5],)
     @test warmbytes(ws, (dest,), nothing, (x, shift, adds)) == 0
 
     # Zeros under an undotted minus and in a product with a scalar: passed on too,
-    # because the zeros and the product come as one such call.
+    # because the zeros and the product come as one such call. The writer has no
+    # direct way for an undotted sum of arrays either (the same snag).
     undotted = PureKernel(inline_zero_undotted; have=(:total, :scale), want=:same)
     ws = prepare_julia(single_method(undotted, (:total, :scale), (:same,)), (total=total, scale=2.0, same=total))
-    @test_broken isempty(ws.kernels)
+    @test_broken fills_slot(ws)
     @test transition!(ws, (dest,), nothing, total, 2.0) == (total,)
     @test warmbytes(ws, (dest,), nothing, (total, 2.0)) == 0
 
@@ -936,6 +956,115 @@ end
     ws = prepare_julia(single_method(product, (:M, :p), (:v,)), (M=M, p=total, v=total))
     @test length(ws.kernels) == 1
     @test transition!(ws, (dest,), nothing, M, total) == (zeros(3),)
+end
+
+@kernel linked_two(y, w) = begin
+    z = y .* w
+    g = z .+ y
+end
+@kernel linked_three(y, w) = begin
+    z = y .* w
+    u = z .+ y
+    g = u .* z
+end
+@kernel linked_share(y, w) = begin
+    z = y ./ sum(y)
+    g = z .+ w
+end
+
+# Several elementwise lines come from ReactiveKernels as one loop that the driver does not read.
+# The driver passes the kernel on, and where ReactiveKernels answers that its writer fills an array
+# of the caller in one pass, the writer is given the result's slot. Any other kernel fills an array
+# of its own, which is copied into the slot as before.
+@testset "linked elementwise lines fill the result's slot in one pass" begin
+    single_method(k, ins, outs) = R.ResolvedMethod(
+        sources(unique((ins..., outs...))...), ins, outs,
+        sequence(R.ResolvedCall(outs, k, ins)))
+    two, three = (PureKernel(k; have=(:y, :w), want=:g) for k in (linked_two, linked_three))
+    plain_two(y, w) = y .* w .+ y
+    plain_three(y, w) = (y .* w .+ y) .* (y .* w)
+    for T in (Float64, Float32), (kernel, plain) in ((two, plain_two), (three, plain_three))
+        y, w = T[1, -0.0, -3.5, NaN], T[0.5, 2, -1, 3]
+        saved = copy(y), copy(w)
+        dest = similar(y)
+        ws = prepare_julia(single_method(kernel, (:y, :w), (:g,)), (; y, w, g=y))
+        @test fills_slot(ws)
+        @test isequal(transition!(ws, (dest,), nothing, y, w), (plain(y, w),))
+        # The next call reads its own inputs.
+        @test isequal(transition!(ws, (dest,), nothing, w, y), (plain(w, y),))
+        @test warmbytes(ws, (dest,), nothing, (y, w)) == 0
+        # A view is read through the bank of its input.
+        @test isequal(transition!(ws, (dest,), nothing, view(y, 4:-1:1), w), (plain(y[4:-1:1], w),))
+        @test isequal((y, w), saved)
+        # The driver's type names no array's length, so another length compiles nothing again.
+        long = prepare_julia(single_method(kernel, (:y, :w), (:g,)), (y=zeros(T, 9), w=zeros(T, 9), g=zeros(T, 9)))
+        @test typeof(long) === typeof(ws)
+        # Computed in the destination itself, as a prepared sampler asks.
+        into_dest = prepare_julia(single_method(kernel, (:y, :w), (:g,)), (; y, w, g=y); _destinations=(dest,))
+        @test fills_slot(into_dest) && isempty(into_dest.banks)
+        @test isequal(transition!(into_dest, (dest,), nothing, y, w), (plain(y, w),))
+    end
+
+    # The name's own next value. From the second pass on the call reads the array it filled last,
+    # so it fills the spare.
+    y, w = [1.0, -2.0, 0.5], [0.25, 0.5, -1.0]
+    dest = similar(y)
+    steps = R.ResolvedMethod(sources(:y, :w, :n), (:y, :w, :n), (:y,),
+        sequence(R.ResolvedRepeat(:n, nothing, sequence(R.ResolvedCall((:y,), two, (:y, :w))), (:y,))))
+    ws = prepare_julia(steps, (; y, w, n=3))
+    @test fills_slot(ws)
+    for n in 0:4
+        expected = foldl((v, _) -> plain_two(v, w), 1:n; init=y)
+        @test transition!(ws, (dest,), nothing, y, w, n) == (expected,)
+    end
+    @test y == [1.0, -2.0, 0.5] && w == [0.25, 0.5, -1.0]
+    @test warmbytes(ws, (dest,), nothing, (y, w, 3)) == 0
+
+    # A quantity that holds the caller's own array is read where it is: the pass writes no argument.
+    held = R.ResolvedMethod(sources(:y, :w, :held, :g), (:y, :w), (:held, :g),
+        sequence(R.ResolvedPublish((:held,), (:y,)), R.ResolvedCall((:g,), two, (:held, :w))))
+    ws = prepare_julia(held, (; y, w, held=y, g=y))
+    @test fills_slot(ws)
+    @test !occursin("_julia_own!", string(julia_expr(ws)))
+    out = (similar(y), similar(y))
+    @test transition!(ws, out, nothing, y, w) == (y, plain_two(y, w))
+    @test y == [1.0, -2.0, 0.5] && out[1] !== y
+    @test warmbytes(ws, out, nothing, (y, w)) == 0
+
+    # Declared data are read as the caller's array. An array type of their own takes the kernel's
+    # own array and the copy, since the kernel is then prepared for more than one type.
+    ws = prepare_julia(single_method(two, (:y, :w), (:g,)), (; y, w, g=y); data=(:w,))
+    @test fills_slot(ws)
+    @test transition!(ws, (dest,), nothing, y, w) == (plain_two(y, w),)
+    @test_throws DimensionMismatch transition!(ws, (dest,), nothing, y, [1.0, 2.0])
+    ws = prepare_julia(single_method(two, (:y, :w), (:g,)), (; y, w=view(w, 3:-1:1), g=y); data=(:w,))
+    @test !fills_slot(ws)
+    @test transition!(ws, (dest,), nothing, y, view(w, 3:-1:1)) == (plain_two(y, w[3:-1:1]),)
+
+    # A result of other axes is refused before the destination is written, and one of another
+    # element type is not converted.
+    ws = prepare_julia(single_method(two, (:y, :w), (:g,)), (; y, w, g=zeros(2)); _destinations=(zeros(2),))
+    short = [7.0, 7.0]
+    @test_throws DimensionMismatch transition!(ws, (short,), nothing, y, w)
+    @test short == [7.0, 7.0]
+    ws = prepare_julia(single_method(two, (:y, :w), (:g,)), (; y, w, g=Float32.(y)))
+    @test !fills_slot(ws)
+    @test_throws MethodError transition!(ws, (similar(y, Float32),), nothing, y, w)
+
+    # The writer of a kernel that calls a reduction makes arrays of its own, so it is not taken.
+    share = PureKernel(linked_share; have=(:y, :w), want=:g)
+    ws = prepare_julia(single_method(share, (:y, :w), (:g,)), (; y=abs.(y), w, g=y))
+    @test !fills_slot(ws)
+    @test transition!(ws, (dest,), nothing, abs.(y), w) == (abs.(y) ./ sum(abs.(y)) .+ w,)
+    @test warmbytes(ws, (dest,), nothing, (abs.(y), w)) == 0
+
+    # Lines over matrices of one size are one loop too, but the writer has no direct way for them
+    # (ReactiveKernels' snag `prepare-into-cop-002d8bc6`): the result is copied.
+    A, B = [1.0 2.0; 3.0 4.0; 5.0 6.0], [0.5 1.0; -2.0 0.25; 0.0 1.0]
+    ws = prepare_julia(single_method(two, (:y, :w), (:g,)), (y=A, w=B, g=A))
+    @test_broken fills_slot(ws)
+    @test transition!(ws, (similar(A),), nothing, A, B) == (plain_two(A, B),)
+    @test warmbytes(ws, (similar(A),), nothing, (A, B)) == 0
 end
 
 @kernel inline_length_rise(first_mean, second_mean, position) = begin
