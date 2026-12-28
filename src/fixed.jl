@@ -239,7 +239,7 @@ first transition, with the `position` that it starts from. In its header an obse
 and `max_depth` of the transition under way, and a setting of the prototype.
 """
 function fixed_dense_method(; value_and_gradient=nothing, prototype,
-        logdensity::Union{Nothing,ReactiveKernels.KernelSpec,PureKernel}=nothing, ad_backend=nothing,
+        logdensity=nothing, ad_backend=nothing,
         randomness=warmuphmc_randomness(), pieces=nothing, layers=(), observers=(), inputs=(;))
     _check_target_given("fixed_dense_method", value_and_gradient, logdensity, ad_backend)
     T, d = eltype(prototype.position), length(prototype.position)

@@ -111,152 +111,15 @@ function _chain_order_moved(names, chain)
     length(known) > 1 && any(i -> names[i] !== chain[i], known)
 end
 
-# What a kernel declares for its inputs holds what a chain gives it, `types` by the kernel's names.
-Base.@nospecializeinfer function _check_chain_types(keyword, @nospecialize(spec), @nospecialize(declared),
-        @nospecialize(types::NamedTuple))
-    for name in keys(types)
-        P = declared isa NamedTuple && haskey(declared, name) ? declared[name] :
-            spec isa ReactiveKernels.KernelSpec && haskey(getfield(spec, :ports), name) ?
-            _port_type(getfield(spec, :ports)[name]) : Any
-        types[name] <: P || throw(ArgumentError("a kernel given as `$keyword` declares its input `$name` as $P, " *
-            "and a chain of this prototype gives it a $(types[name])"))
-    end
+@kernel _density_framed(density, log_jacobian, position) = begin
+    logdensity = oftype(position[1], density + log_jacobian)
 end
 
-# A caller of the warm-up `builder` gives its target by one of two keywords, and with a log density the backend that
-# differentiates it. `_BACKEND_LOADED` is the text of `src/warmuphmc.jl` that every such message of the warm-ups has.
-Base.@nospecializeinfer function _check_target_given(builder, @nospecialize(value_and_gradient),
-        @nospecialize(logdensity), @nospecialize(ad_backend))
-    isnothing(value_and_gradient) == isnothing(logdensity) && throw(ArgumentError(
-        "give `$builder` its target as `value_and_gradient` or as `logdensity`, " *
-        (isnothing(logdensity) ? "and this call has neither" : "and not as both")))
-    isnothing(logdensity) || !isnothing(ad_backend) || throw(ArgumentError(
-        "name the backend that differentiates `logdensity`, $_BACKEND_LOADED (a DifferentiationInterface backend)"))
-    # ReactiveKernels takes the backend where it builds a derivative, and its method takes no other value. Asked
-    # here, a name or a module is refused by what it is, whichever target reads the backend.
-    isnothing(ad_backend) || ad_backend isa DifferentiationInterface.AbstractADType || throw(ArgumentError(
-        "`ad_backend` is a DifferentiationInterface backend, $_BACKEND_LOADED; this call gives " *
-        "`$(repr(ad_backend))`, a `$(typeof(ad_backend))`"))
-end
 # The target as a chain of `prototype` calls it, from either keyword. `to_model` is the map of a centring frame.
 Base.@nospecializeinfer function _chain_target(@nospecialize(value_and_gradient), @nospecialize(logdensity),
         @nospecialize(to_model), @nospecialize(ad_backend), @nospecialize(prototype::NamedTuple))
     data = haskey(prototype, :data)
     target = isnothing(logdensity) ? value_and_gradient : _density_target(logdensity, to_model, ad_backend,
-        eltype(prototype.position), data ? typeof(prototype.data) : nothing)
+        eltype(prototype.position), (; data=data ? typeof(prototype.data) : nothing))
     _warmup_target(target, prototype; data)
-end
-
-# ---- A model's log density as the target --------------------------------------
-#
-# The model has its log density in its own coordinates. A chain moves in the
-# sampler's: with a centring frame the chain's density is the model's at the
-# mapped position, plus the log Jacobian of the map. `_chain_density` composes
-# the two into one kernel of the position, the controls and the data, with one
-# result, and ReactiveKernels differentiates that kernel in the position:
-# `backend` natively, `jax.value_and_grad` in emitted JAX. No derivative is
-# written here.
-#
-# It is one graph and not a kernel that calls two others, because an emitted
-# module computes once what the data alone determine (`prepare_data`), and
-# ReactiveKernels finds that part in the equations of the kernel it
-# differentiates, not behind a call in it.
-
-# The chain's density in the chain's precision. Data in double precision give a
-# chain in single precision a double.
-@kernel _density_plain(density, position, control) = begin
-    logdensity = oftype(position[1], density)
-end
-@kernel _density_framed(density, log_jacobian, position) = begin
-    logdensity = oftype(position[1], density + log_jacobian)
-end
-
-function _density_target(@nospecialize(model), to_model, backend, ::Type{T}, @nospecialize(D)) where {T}
-    density = _chain_density(model, to_model, T, D)
-    differentiated = ReactiveKernels.ad_value_and_gradient_kernel(density, backend; active=:position, want=:logdensity)
-    results, V = (:logdensity, :gradient), Vector{T}
-    if isnothing(D)
-        plain = @kernel density_target(position, control) = begin
-            joint = differentiated(position, control)
-            logdensity = joint[1]
-            gradient = joint[2]
-        end
-        return _typed_kernel(plain, results; position=V, control=V)
-    end
-    reading = @kernel density_target(position, control, data) = begin
-        joint = differentiated(position, control, data)
-        logdensity = joint[1]
-        gradient = joint[2]
-    end
-    _typed_kernel(reading, results; position=V, control=V, data=D)
-end
-
-function _chain_density(@nospecialize(model), to_model, ::Type{T}, @nospecialize(D)) where {T}
-    spec, have, want = _model_boundary(model, T, D)
-    parts, types = ReactiveKernels.KernelSpec[], Dict{Symbol,Any}()
-    given = isnothing(D) ? () : (:data,)
-    place = :position
-    if !isnothing(to_model)
-        frame = _names_results(to_model) ? _by_position(to_model) : to_model
-        place = :_joined_model_position
-        _join_part!(parts, types, frame.spec, frame.have => (:position, :control),
-            frame.want => (place, :_joined_log_jacobian))
-    end
-    _join_part!(parts, types, spec, have => (place, given...), (want,) => (:_joined_density,))
-    if isnothing(to_model)
-        _join_part!(parts, types, _density_plain, (:density, :position, :control) =>
-            (:_joined_density, :position, :control), (:logdensity,) => (:logdensity,))
-    else
-        _join_part!(parts, types, _density_framed, (:density, :log_jacobian, :position) =>
-            (:_joined_density, :_joined_log_jacobian, :position), (:logdensity,) => (:logdensity,))
-    end
-    ReactiveKernels.extract(ReactiveKernels.compose(parts...); have=(:position, :control, given...), want=:logdensity)
-end
-
-# A model's kernel, its inputs and its one result, checked against what the
-# chain has for it. Its names are its own, so only their number and their types
-# can be wrong.
-function _model_boundary(@nospecialize(model), ::Type{T}, @nospecialize(D)) where {T}
-    pure = model isa PureKernel
-    spec = pure ? getfield(model, :spec) : model
-    have = pure ? getfield(model, :have) : Tuple(getfield(spec, :have_names))
-    given = pure ? getfield(model, :want) : Tuple(getfield(spec, :want_names))
-    names, results = _symbol_names(have), _symbol_names(_name_tuple(given))
-    chain = isnothing(D) ? (Vector{T},) : (Vector{T}, D)
-    spec isa ReactiveKernels.KernelSpec && !isnothing(names) && !isnothing(results) &&
-        length(names) == length(chain) && length(results) == 1 || throw(ArgumentError(
-        "a kernel given as `logdensity` takes " * (isnothing(D) ?
-            "the position alone, because the prototype has no `data`" :
-            "the position and the prototype's `data`, in this order") *
-        ", and returns the log density alone; this one takes $have and returns $given"))
-    _check_chain_types("logdensity", spec, pure ? _port_types(getfield(model, :types)) : nothing,
-        NamedTuple{(names...,)}(chain))
-    spec, names, only(results)
-end
-
-# Adds a kernel to `parts`, which `compose` joins by name. Its inputs and its
-# results are pairs of its own names and those that they have in the whole, and
-# every other value gets a name that no other part has. `compose` joins ports of
-# one type, and `types` has the type of each name of the whole: an input of
-# another type reads the value through a kernel that passes it on.
-function _join_part!(parts, types, @nospecialize(spec), inputs::Pair, results::Pair)
-    rename, k = ReactiveKernels.rename, length(parts) + 1
-    ports = getfield(spec, :ports)
-    names = Dict{Symbol,Symbol}(port => Symbol(:_joined, k, :_, port) for port in getfield(spec, :port_order))
-    joined = (first(inputs)..., first(results)...)
-    allunique(joined) || throw(ArgumentError(
-        "a kernel of the chain's density has one value as two of its inputs and results, which are $joined"))
-    for (port, name) in zip(inputs...)
-        S = _port_type(ports[port])
-        if get!(types, name, S) == S
-            names[port] = name
-        else
-            push!(parts, rename(_jax_port_bridge(types[name], S), :raw => name, :value => names[port]))
-        end
-    end
-    for (port, name) in zip(results...)
-        types[name] = _port_type(ports[port])
-        names[port] = name
-    end
-    push!(parts, rename(spec, names...))
 end
