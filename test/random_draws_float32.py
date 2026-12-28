@@ -32,7 +32,7 @@ sys.dont_write_bytecode = True
 import jax
 import jax.numpy as jnp
 import numpy as np
-from same_shape import close
+from same_shape import close, equal
 
 from module_frames import refusal
 from random_draws_vectors import check_vectors
@@ -83,11 +83,11 @@ def main():
         batch = dict(zip(module.OUTPUTS, batch, strict=True))
         for i, (key, accepted, log_acceptance, position) in enumerate(rows):
             out = dict(zip(module.OUTPUTS, call(key), strict=True))
-            assert bool(out["accepted"]) == accepted, (name, key)
+            equal(out["accepted"], accepted, err_msg=f"{name} {key}")
             np.testing.assert_allclose(out["position"], position, rtol=TOLERANCE, atol=TOLERANCE, err_msg=f"{name} {key}")
             close(out["log_acceptance"], log_acceptance, rtol=TOLERANCE, atol=TOLERANCE)
             # In a batch the key has its own draws: the same decision, the same numbers to rounding.
-            assert bool(batch["accepted"][i]) == accepted
+            equal(batch["accepted"][i], accepted)
             np.testing.assert_allclose(batch["position"][i], out["position"], rtol=TOLERANCE, atol=TOLERANCE,
                                        err_msg=f"{name} {key} in a batch")
     print(f"Float32 draws inside the method: {sum(map(len, cases.values()))} HMC and Metropolis steps match "
@@ -111,7 +111,7 @@ def same_stream(returned, given, counter):
     if not (hasattr(key, "dtype") and jnp.issubdtype(key.dtype, jax.dtypes.prng_key)):
         return False
     words, wanted = np.asarray(jax.random.key_data(key)), np.asarray(jax.random.key_data(given))
-    return np.array_equal(words, wanted) and int(moved) == counter
+    return np.array_equal(words, wanted) and np.array_equal(moved, counter)
 
 
 def typed_keys(path):
@@ -128,7 +128,9 @@ def typed_keys(path):
         except Exception as error:  # the module's step alone runs here
             return "refused. " + refusal(error, module.__file__)
         out = dict(zip(module.OUTPUTS, out, strict=True))
-        same = (bool(out["accepted"]) == (accepted == "true")
+        same = (np.shape(out["accepted"]) == np.shape(out["log_acceptance"]) == ()
+                and np.shape(out["position"]) == (len(position),)
+                and bool(out["accepted"]) == (accepted == "true")
                 and np.allclose(out["position"], np.array(position, np.float32), rtol=TOLERANCE, atol=TOLERANCE)
                 and np.allclose(out["log_acceptance"], float(log_acceptance), rtol=TOLERANCE, atol=TOLERANCE))
         if not same:

@@ -60,7 +60,7 @@ for file in cases:
         jac = jax.jit(jax.jacfwd(lambda v: module.map(v, control)[0]))(x)
         sign, logdet = jnp.linalg.slogdet(jac)
         # Common/contrast reflections can reverse orientation.
-        np.testing.assert_allclose(abs(sign) if level_frame else sign, 1)
+        close(abs(sign) if level_frame else sign, 1)
         close(logdet, lj, rtol=1e-11, atol=1e-11)
     print(file.parent.name, "map/inverse/geometry/Jacobian/gradient passed", flush=True)
 print("BRM public-row parity passed on", jax.default_backend(), jax.devices())

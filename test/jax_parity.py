@@ -10,7 +10,7 @@ from pathlib import Path
 import jax
 import jax.numpy as jnp
 import numpy as np
-from same_shape import close
+from same_shape import close, equal
 
 
 def load(name, path):
@@ -24,9 +24,9 @@ root = Path(__file__).resolve().parents[1]
 m = load("method_fixture", root / "test/generated/method_fixture.py")
 initial = m.initialize(x=1.0, increment=2.0, count=4, keep=np.array([10.0]), next=0.0)
 final = jax.jit(m.run)(initial)
-assert float(final[0][0]) == 9.0
+equal(final[0][0], 9.0)
 np.testing.assert_array_equal(final[0][3], [10.0])
-assert not bool(final[1][4])
+equal(final[1][4], False)
 
 s = load("synchronized", root / "test/generated/synchronized.py")
 states = jax.vmap(lambda x: s.initialize(x=x, y=x*2, ready=True,

@@ -52,7 +52,7 @@ def check_mh(dtype, module):
         keep = (-np.inf if u == 0 else np.log(u)) < loga
         np.testing.assert_array_equal(result["position"], [y if keep else 1])
         close(result["log_acceptance"], loga)
-        assert bool(result["accepted"]) == keep
+        equal(result["accepted"], keep)
         assert len(calls) == int(y >= 0)
     calls.clear()
     def one(z):
@@ -92,7 +92,8 @@ def check_hmc(dtype, module):
         np.testing.assert_allclose(out["position"],q if accept else q0,rtol=tol,atol=tol)
         np.testing.assert_allclose(out["gradient"],-out["position"],rtol=tol,atol=tol)
         close(out["energy_error"],error,rtol=tol,atol=tol)
-        assert bool(out["accepted"]) == accept and len(calls) == n
+        equal(out["accepted"], accept)
+        assert len(calls) == n
 
 
 def check_ends(folder):
@@ -128,7 +129,7 @@ def check_ends(folder):
                 out = dict(zip(module.OUTPUTS, result, strict=True))
                 accept = float(expected) > (-np.inf if uniform == 0 else np.log(uniform))
                 equal(out["log_acceptance"], float(expected))
-                assert bool(out["accepted"]) == accept
+                equal(out["accepted"], accept)
                 np.testing.assert_array_equal(out["position"], [float(b if accept else a)])
     # A start with a finite log density and a gradient that is not finite.
     for bad in (np.nan, np.inf, -np.inf):
