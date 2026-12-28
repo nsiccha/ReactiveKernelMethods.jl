@@ -10,11 +10,13 @@ For mass ``M`` and log density ``\ell(q)``, the Hamiltonian is ``H(q,p)=-\ell(q)
 
 Use the gradient at the starting position for a half momentum kick. The updated momentum sets the velocity for the position drift. Evaluating the target at that new position provides the gradient for the final half kick.
 
+The loop below defines two routines when the package loads. Euclidean HMC uses the first, `leapfrog!`, which reads `gradient` and `velocity`. The second uses the same three updates for a sampler that holds momentum in a factor's coordinates.
+
 ```@eval kernels
 comparison("A complete Euclidean leapfrog step";
     source = [
         excerpt("src/hamiltonian.jl"; from=r"^@kernel euclidean_phasepoint", to=r"^end$"),
-        excerpt("src/leapfrog.jl"; from=r"^@kernel leapfrog!", to=r"^end$"),
+        excerpt("src/leapfrog.jl"; from=r"^for \(step, force, drift\) in", to=r"^end$"),
     ],
     julia = [
         excerpt("generated/samplers/julia/hmc.jl";
