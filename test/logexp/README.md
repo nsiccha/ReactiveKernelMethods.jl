@@ -32,7 +32,7 @@ This is bounded numerical acceptance, not sampling or throughput evidence.
 At the ReactiveKernels source `02510074` (0.2.267), which this environment
 declared up to RKM 0.1.96, with Julia 1.10.12 and JAX 0.12.2 on CPU, the
 native suite passed in both precisions: 2015 of 2015 tests in Float32 and
-2015 of 2015 in Float64. The environment declares `6614dcee` (0.2.396) since
+2015 of 2015 in Float64. The environment declares `a30eee29` (0.2.399) since
 RKM 0.1.97; neither the suite nor `jax_check.py` has run at that source.
 Inverse round-trip checks use a per-coordinate bound for the cancellation
 introduced by subtracting a location after a small forward scale.

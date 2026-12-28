@@ -244,10 +244,10 @@ In the environment:
 - **Precompilation now leaves JAX generation to first use.** A copy
   installed by `Pkg.add` still precompiles Julia sampling. An unpacked
   source tree now builds only the small driver, like a git checkout.
-- **The package needs ReactiveKernels 0.2.396 or later in the 0.2 series,**
-  where it took every 0.2 from 0.2.267 on. A kernel of your own meets what
-  ReactiveKernels changed between 0.2.267 and 0.2.396; seven of its changes
-  can reach a text written for this package.
+- **The package needs ReactiveKernels 0.2.399 at the pinned commit, or 0.2.405
+  or later in the 0.2 series,** where it took every 0.2 from 0.2.267 on. A
+  kernel of your own meets what ReactiveKernels changed between 0.2.267 and
+  0.2.399; seven of its changes can reach a text written for this package.
 - **The environment has two more packages, ReactiveKernelsCpp and
   ReactiveKernelsJAX.** An environment that names the sources by hand adds
   both, if the Pkg of Julia 1.12 or older resolves it.
@@ -4505,7 +4505,7 @@ a = x + (let n = 2x; n + 1 end)
   lines. Some got Julia's value, as this one, and some another without a word:
   `x = let v = copy(v); v[1] = 0.0; sum(v) end` gave the sum of the `v` outside.
   - ReactiveKernels refuses a write into what a kernel is given (see
-    "ReactiveKernels 0.2.396"), and the build gives it the value of `copy(v)`.
+    "ReactiveKernels 0.2.399"), and the build gives it the value of `copy(v)`.
     The message names that value `input_1`.
   - What to write: the lines as statements of the update, as `made = copy(v)`,
     `made .= 2 .* v` and `w = made`.
@@ -5004,11 +5004,12 @@ tests, its examples and its pages had before it.
   `admitted_draws` still read it. A replica batch holds
   `python/rkm_replica.py` as well, and it changes too.
 
-### ReactiveKernels 0.2.396
+### ReactiveKernels 0.2.399
 
-- **Breaking: the package needs ReactiveKernels 0.2.396 or later in the 0.2
-  series.** It took every 0.2 from 0.2.267 on. The pin is 0.2.396, commit
-  `6614dcee`, and the recipe in the README names it. At 0.2.371
+- **Breaking: the package needs ReactiveKernels 0.2.399 at the pinned commit,
+  or 0.2.405 or later in the 0.2 series.** It took every 0.2 from 0.2.267 on.
+  The pin is commit `a30eee29`, and the recipe in the README names it. 0.2.400
+  to 0.2.404 are left out for a wrong gradient (next item). At 0.2.371
   `jax_source` ended in a `StackOverflowError` on the metric of a warm-up
   window, and so did the package's own installation; the lines that 0.2.373
   repairs are the same from 0.2.316 to 0.2.372. The versions up to 0.2.376
@@ -5018,7 +5019,7 @@ tests, its examples and its pages had before it.
   depends on this one and has a `[compat]` bound of its own for
   ReactiveKernels changes that bound if it takes none of these versions. A
   kernel of your own meets what ReactiveKernels changed from 0.2.267 to
-  0.2.396; its changelog marks each such change **Breaking** and says what to
+  0.2.399; its changelog marks each such change **Breaking** and says what to
   write. Seven of them can reach a text written for this package:
   - **A call of a function whose name ends in `!` counts as a write into its
     first argument** (ReactiveKernels 0.2.305), and a write into an input, or
@@ -5065,6 +5066,21 @@ tests, its examples and its pages had before it.
     where up to then it could give wrong values: among them a vector that
     grows after it was put into a list or a record, and a function that writes
     into an array of a record that it is given.
+- **The pinned commit repairs a wrong log density and gradient, which came
+  without an error.** It met a model whose loop reads the array of the pass
+  before in another order than it fills the new one, as
+  `v = view(v, length(v):-1:1) .+ 1` or `m = transpose(m) .+ 1`. With
+  ReactiveKernels 0.2.396, compiled NUTS and a compiled warm-up gave such a
+  model wrong numbers from the second pass of the loop on, with `logdensity` and
+  `ad_backend` and with a gradient of `ad_value_and_gradient_kernel`. 0.1.96
+  with the ReactiveKernels that it pins, 0.2.267, gave the right ones. By
+  reading, not by a run, 0.1.96 has the fault with ReactiveKernels 0.2.281 to
+  0.2.394, which it admits: if your environment has one of these and your model
+  has such a loop, sample it again.
+  - The repair is in the pinned commit and in ReactiveKernels 0.2.405 and later.
+  - Another commit of ReactiveKernels is numbered 0.2.399 too and lacks the
+    repair. The bound cannot tell the two apart, so name the source by the
+    commit that the README gives.
 - **Breaking: the environment has two more packages, ReactiveKernelsCpp and
   ReactiveKernelsJAX.** ReactiveKernels moved its C++ back end into the first
   (0.2.346) and its JAX back end into the second (0.2.395); both live in its
