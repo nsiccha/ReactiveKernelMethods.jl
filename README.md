@@ -564,18 +564,27 @@ Pkg.add([
 ])
 ```
 
-Run `julia --project=.local-env docs/make.jl` from the repository root.
+Then, from the repository root, install the site's npm packages as
+`docs/package-lock.json` names them, and build the site:
+
+```sh
+julia --project=.local-env -e 'using DocumenterVitepress; cd("docs") do; run(`$(DocumenterVitepress.npm_cmd()) ci --engine-strict --strict-peer-deps`); end'
+julia --project=.local-env docs/make.jl
+```
+
 The build writes `docs/build/1/`; preview it with
-`python3 -m http.server --directory docs/build/1 8000`.
+`python3 -m http.server --directory docs/build/1 8000`. After a change of
+`docs/package.json`, run the first command once with `install` in the place of
+`ci`, and commit the new lock file with it.
 
 The site is built at every push to `master` (`.github/workflows/Docs.yml`), in
 an environment of its own that names no address a second time:
 `julia --startup-file=no docs/environment.jl <directory>` reads the `[sources]`
 tables of `docs/Project.toml`, of `Project.toml` and of the pinned packages and
-builds the environment in `<directory>`, and
-`julia --project=<directory> docs/make.jl` builds the manual in it. With
-`--pins` in the place of the directory, the script prints each pin and the
-table it comes from and builds nothing.
+builds the environment in `<directory>`. The two commands above, with
+`--project=<directory>`, then build the manual in it. With `--pins` in the
+place of the directory, the script prints each pin and the table it comes from
+and builds nothing.
 
 ## Reactive state
 
