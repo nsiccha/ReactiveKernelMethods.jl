@@ -1,0 +1,1 @@
+import{at as e,it as t,n,yt as r}from"./chunks/framework.Dv6LW42v.js";var i=JSON.parse(`{"title":"Random draws","description":"","frontmatter":{},"headers":[],"relativePath":"draws.md","filePath":"draws.md","lastUpdated":0}`),a=n({name:`draws.md`},[[`render`,function(n,i,a,o,s,c){return r(),t(`div`,null,[...i[0]||=[e("",49)]])}]]);export{i as __pageData,a as default};
