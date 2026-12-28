@@ -18,9 +18,9 @@ Pkg.activate("rkm-env")
 Pkg.add([
     PackageSpec(url="https://github.com/nsiccha/LogExpFunctions.jl.git", rev="e6105c2f6238776e6e78883deea2820479eb267b"),
     PackageSpec(url="https://github.com/nsiccha/MutatingFunctions.jl.git", rev="9a8d312faaf6a66f5e3ecb5d1e2d47b053aa12e8"),
-    PackageSpec(url="https://github.com/nsiccha/ReactiveKernels.jl.git", rev="a30eee290aa5f66510ad0aeccd76e9ae49a3c5b8"),
-    PackageSpec(url="https://github.com/nsiccha/ReactiveKernels.jl.git", rev="a30eee290aa5f66510ad0aeccd76e9ae49a3c5b8", subdir="packages/ReactiveKernelsCpp"),
-    PackageSpec(url="https://github.com/nsiccha/ReactiveKernels.jl.git", rev="a30eee290aa5f66510ad0aeccd76e9ae49a3c5b8", subdir="packages/ReactiveKernelsJAX"),
+    PackageSpec(url="https://github.com/nsiccha/ReactiveKernels.jl.git", rev="1e8fddda95a21e40c655ac456099fcd2b5198c3a", subdir="packages/ReactiveKernels"),
+    PackageSpec(url="https://github.com/nsiccha/ReactiveKernels.jl.git", rev="1e8fddda95a21e40c655ac456099fcd2b5198c3a", subdir="packages/ReactiveKernelsCpp"),
+    PackageSpec(url="https://github.com/nsiccha/ReactiveKernels.jl.git", rev="1e8fddda95a21e40c655ac456099fcd2b5198c3a", subdir="packages/ReactiveKernelsJAX"),
     PackageSpec(url="https://github.com/nsiccha/SpecialFunctions.jl.git", rev="dogfood"),
     PackageSpec(url="https://github.com/nsiccha/Treebars.jl.git", rev="d0d1b3925d5e7a02f37a364b83ba9ec5a33087e4"),
     PackageSpec(url="https://github.com/nsiccha/OutputSignatures.jl.git", rev="3c8788e3aaed0a7b2ad2c73181e5af6bbb4e0b3b"),
@@ -84,9 +84,8 @@ package paths and keeps it active for later imports in that interpreter.
 
 ## Author a sampler
 
-RKM needs ReactiveKernels at the commit that the recipe above names (0.2.399),
-or 0.2.405 or later in the 0.2 series. The versions between give some models a
-wrong gradient.
+RKM needs ReactiveKernels 0.2.417 or later in the 0.2 series. The recipe above
+names its commit.
 In a pure `@kernel`, define names before use and give each new value its
 own name. When `energy = potential(q)` already defines `energy`, write
 `@recipe (energy, force) = joint(q)` to offer a second way to compute it.
