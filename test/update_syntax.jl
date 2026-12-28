@@ -3627,6 +3627,97 @@ end
         entry_inside!, two_steps!)[update]()
     (x, w, v, n)
 end
+# The place on the left and a step on the right that changes its index. Julia finds the place of `w[3 - k] += next!()` before
+# the step and reads a plain `k` of `w[k] += next!()` again after it. It finds the whole place of a `.=` before the step, and
+# that of `w[3 - k] = next!()` after it. `next!` gives `k` the other one of 1 and 2 and returns it.
+const PLACE_BEFORE_STEP = quote
+    next!() = begin
+        k = 3 - k
+        return k
+    end
+    computed!() = begin
+        w[3 - k] += next!()
+    end
+    times!() = begin
+        w[3 - k] *= next!()
+    end
+    plain!() = begin
+        w[k] += next!()
+    end
+    set!() = begin
+        w[3 - k] = next!()
+    end
+    column!() = begin
+        m[:, k] .= w .* next!()
+    end
+    adds_column!() = begin
+        m[:, k] .+= w .* next!()
+    end
+    adds_row!() = begin
+        m[k, :] .+= w .* next!()
+    end
+    computed_column!() = begin
+        m[:, 3 - k] .= w .* next!()
+    end
+    set_column!() = begin
+        m[:, k] = w .* next!()
+    end
+    entry!() = begin
+        m[k, 3 - k] -= next!()
+    end
+    in_loop!() = begin
+        for i in 1:2
+            m[:, i] .+= w .* next!()
+        end
+    end
+end
+@eval @kernel place_before_step(w, m, k) = begin
+    $(PLACE_BEFORE_STEP.args...)
+end
+@eval function julia_place_before_step(update, w, m, k)
+    $(PLACE_BEFORE_STEP.args...)
+    (; computed!, times!, plain!, set!, column!, adds_column!, adds_row!, computed_column!, set_column!, entry!,
+        in_loop!)[update]()
+    (w, m, k)
+end
+# A name on the left of two takes a name or a number on the right at once, before a later part of the line runs. Every other
+# value is assigned after them, and so is one whose name a later part reads. `more!` adds to `n` and returns it.
+const TAKEN_AT_ONCE = quote
+    more!() = begin
+        n += 1
+        return n
+    end
+    more_than!(a) = begin
+        n += a
+        return n
+    end
+    name!() = begin
+        n, x = y, more!()
+    end
+    number!() = begin
+        n, x = 1.0, more!()
+    end
+    computed!() = begin
+        n, x = 2 * y, more!()
+    end
+    step_first!() = begin
+        x, n = more!(), y
+    end
+    read_later!() = begin
+        n, x = y, more_than!(n)
+    end
+    swapped!() = begin
+        n, y, x = y, n, more!()
+    end
+end
+@eval @kernel taken_at_once(n, x, y) = begin
+    $(TAKEN_AT_ONCE.args...)
+end
+@eval function julia_taken_at_once(update, n, x, y)
+    $(TAKEN_AT_ONCE.args...)
+    (; name!, number!, computed!, step_first!, read_later!, swapped!)[update]()
+    (n, x, y)
+end
 # A tuple of names holds what each of its names held. A state of its own, so that a refusal costs these two alone.
 @traceable total_first(t, c) = sum(t[1]) + t[2] + c
 const BESIDE_GROUP = quote
@@ -17043,6 +17134,22 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
             (:entry_inside!, (0.0, poked, [12.0, 6.0], two)), (:two_steps!, (0.0, zeroed, [14.0, 8.0], two)))
         @test S.julia_beside_dotted(update, copy(old), copy(ones_), two, 0.0) == expected
         both_give(expected, owned(S.beside_dotted, update, (; w=old, v=ones_, n=two, x=0.0), (:x, :w, :v, :n)))
+    end
+    sides, table_ = [3.0, 5.0], [1.0 2.0; 3.0 4.0]
+    @testset "place_before_step_$(chop(string(update)))" for (update, w, m, k) in ((:computed!, [3.0, 7.0], table_, 2),
+            (:times!, [3.0, 10.0], table_, 2), (:plain!, [3.0, 5.0], table_, 2), (:set!, [2.0, 5.0], table_, 2),
+            (:column!, sides, [6.0 2.0; 10.0 4.0], 2), (:adds_column!, sides, [7.0 2.0; 13.0 4.0], 2),
+            (:adds_row!, sides, [7.0 12.0; 3.0 4.0], 2), (:computed_column!, sides, [1.0 6.0; 3.0 10.0], 2),
+            (:set_column!, sides, [1.0 6.0; 3.0 10.0], 2), (:entry!, sides, [1.0 2.0; 3.0 0.0], 2),
+            (:in_loop!, sides, [7.0 5.0; 13.0 9.0], 1))
+        @test S.julia_place_before_step(update, copy(sides), copy(table_), 1) == (w, m, k)
+        both_give((w, m, k), owned(S.place_before_step, update, (; w=sides, m=table_, k=1), (:w, :m, :k)))
+    end
+    @testset "taken_at_once_$(chop(string(update)))" for (update, expected) in ((:name!, (8.0, 8.0, 7.0)),
+            (:number!, (2.0, 2.0, 7.0)), (:computed!, (14.0, 4.0, 7.0)), (:step_first!, (7.0, 4.0, 7.0)),
+            (:read_later!, (7.0, 6.0, 7.0)), (:swapped!, (7.0, 4.0, 3.0)))
+        @test S.julia_taken_at_once(update, 3.0, 0.0, 7.0) == expected
+        both_give(expected, owned(S.taken_at_once, update, (; n=3.0, x=0.0, y=7.0), (:n, :x, :y)))
     end
     @testset "beside_group_$(chop(string(update)))" for (update, expected) in ((:in_place!, (11.0, poked)), (:anew!, (7.0, zeroed)))
         @test S.julia_beside_group(update, copy(old), 3.0, 0.0) == expected
