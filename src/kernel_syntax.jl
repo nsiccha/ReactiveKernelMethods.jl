@@ -2833,7 +2833,7 @@ function _record_literal(s, out, x)
         steps = any(b -> _writes_state(s, b), later)
         # `copy(w)` is `w` here, since the fields of a named tuple are copied. Before a step it is copied at once. The build
         # is told that the author wrote it (`_CopiedField`).
-        _is_copy(s, v) && return steps ? _hold!(s, out, last(v.args)) : last(v.args)
+        _is_copy(s, v) && return steps ? _hold!(s, out, last(v.args); text=v) : last(v.args)
         _is_record(v) || (v = _hold_lent!(s, out, _lift!(s, out, v), later, x))
         _is_dotted_name(v) && return _name_beside!(s, out, v, later, x, steps, true)
         apart = _value_beside!(s, out, v, later, x, steps, true)

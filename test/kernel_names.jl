@@ -313,6 +313,27 @@ end
     refused("s; r=z", "z.b = 9.0", "act!(1.0)")
 end
 
+# `f(copy(y), poke!())` computes its first argument before the step. The build holds that value, and no line of the text has a
+# name for it.
+@testset "a value that a call reads before a later step of its line" begin
+    steps = "keep(p, c) = p\nsame(p) = p\ntotal(p, c) = sum(p) + c\nfield(p, c) = p.b + c\n" *
+        "poke!() = begin\nw[1] = 7.0\nreturn 1.0\nend\nnudge!(q) = begin\nq.b = 9.0\nreturn 1.0\nend"
+    right(body) = @test gives_julias_values(body, (:out,); updates=steps)
+    right("out = field(copy(same(z)), nudge!(z))")
+    right("out = field(copy(z), nudge!(z))")
+    right("out = total(copy(w), poke!())")
+    right("out = total(copy(same(w)), poke!())")
+    right("t = copy(same(z))\nz.b = 5.0\nout = t.b")
+    @test gives_julias_values("t = (; r=copy(rng), d=randn(rng))\nx = randn(t.r)\nout = randn(rng)", (:x, :out))
+    # The step did not write into `y`, so `t` is `y` in Julia, as without the step.
+    refused(body) = @test_throws "a second name, `t`, writes into `y` and reads `t` after that" build(steps, body, (:out,))
+    refused("t = keep(y, poke!())\ny[1] = 9.0\nout = sum(t)")
+    refused("t = keep(same(y), poke!())\ny[1] = 9.0\nout = sum(t)")
+    # What `first` gives can be `w` itself. An older question asks that, in words that name the step.
+    @test_throws "`first((w, y))` is computed before the later step `poke!(...)` of the same statement, which can write into " *
+        "`w`" build(steps, "out = total(first((w, y)), poke!())", (:out,))
+end
+
 # What a function of `bindings` returns, the build knows at its end alone.
 @testset "a second name for a value whose type the build learns at its end" begin
     bindings = (; list_of=u -> [u, 2 * u], pair_of=u -> (; mu=2 * u, n=u), number_of=u -> 3 * u)

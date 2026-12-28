@@ -94,6 +94,7 @@ end
 Base.@nospecializeinfer function _kernel_second!(s, @nospecialize(targets::Tuple), values::Vector{Any}, left::Vector{String},
         right::Vector{String}, line::MethodInstruction, place::String=""; fields::Vector{Symbol}=Symbol[])
     isnothing(s.source.layouts) && return line
+    isempty(fields) && (values = Any[_made_copy(s, t) ? _CopyOf(x) : x for (t, x) in zip(targets, values)])
     hands(x) = x isa Union{Symbol,NamedTuple} && x !== :self && !_holds_state(s, x)
     kept = [i for i in eachindex(values) if hands(values[i]) && !_told_too(s, values[i], right[i]) || values[i] isa _CopyOf && hands(values[i].value)]
     all(i -> values[i] isa _CopyOf, kept) && empty!(kept)
@@ -150,16 +151,21 @@ end
 _name_field(s, x::NamedTuple, field::Symbol) = isdefined(x, field) ? getfield(x, field) : nothing
 _name_field(s, x::Symbol, field::Symbol) = get(s.source.projections, x => field, nothing)
 _name_field(s, x, field::Symbol) = nothing
-# The same between names. A name of the syntax pass on the left holds what the text names before a later step (`_hold!`),
-# and the pass has asked what the step writes. What an update returns has such a name too, and is the value that the text
-# names.
-Base.@nospecializeinfer function _kernel_second!(s, @nospecialize(targets::Tuple), @nospecialize(values::Tuple), left::Tuple,
-        right::Tuple, line::MethodInstruction, place::String="")
-    returned = something(_kernel_update(s), (; returns=())).returns
-    held(i) = _is_made_name(s, Symbol(left[i])) && Symbol(left[i]) ∉ returned
-    _kernel_second!(s, targets, Any[held(i) ? nothing : getfield(values, i) for i in 1:nfields(values)], collect(String, left),
-        collect(String, right), line, place)
+# Whether the target `t` is a name that the syntax pass gave the value of `copy(x)`. The line of such a name copies `x`.
+Base.@nospecializeinfer function _made_copy(s, @nospecialize(t))
+    t isa _Name && _is_made_name(s, t.name) || return false
+    made = _kernel_update(s).made
+    _says_copy(last(made[findfirst(m -> first(m) === t.name, made)]))
 end
+function _says_copy(text)
+    x = text isa AbstractString ? Meta.parse(text; raise=false) : nothing
+    Meta.isexpr(x, :call, 2) && string(first(x.args)) in ("copy", "deepcopy", "Base.copy", "Base.deepcopy")
+end
+# The same between names. The text has no name for a value whose name on the left is one of the syntax pass.
+Base.@nospecializeinfer _kernel_second!(s, @nospecialize(targets::Tuple), @nospecialize(values::Tuple), left::Tuple,
+        right::Tuple, line::MethodInstruction, place::String="") =
+    _kernel_second!(s, targets, Any[getfield(values, i) for i in 1:nfields(values)],
+        String[_is_made_name(s, Symbol(l)) ? "" : l for l in left], collect(String, right), line, place)
 # A line that writes into what its name stands for: into `onto` where the line is a `copy!`.
 Base.@nospecializeinfer _kernel_into!(s, line::MethodInstruction, place::String="", @nospecialize(onto=nothing)) =
     isnothing(s.source.layouts) ? line : _name_line!(s, line, Any[], String[], String[], Vector{Symbol}[], Symbol[], place;
@@ -837,6 +843,9 @@ function _names_after!(w::_NameWalk, at::_Known, x::Transition)
     shown = Pair{Symbol,Int}[]
     w.arrays && for d in x.outputs, line in w.uses.ctx.layouts.rules
         line.outputs == x.outputs && line.inputs == x.inputs && line.infer isa _MathLayout && d ∉ x.inputs || continue
+        # `copy(first((w, v)))` before a later step of its line: the syntax pass leaves the copy to its own name (`_said_local`).
+        said = match(r"^the value of `(.*)` in `", string(get(w.uses.ctx.build.said, d, "")))
+        isnothing(said) || !_says_copy(only(said)) || continue
         for n in _arrays_shown(w, line, d)
             push!(shown, n => _link!(w, _ValueLink(d, n, _said_bare(w.uses.ctx, d), _shown_text(w, line, d), "", true, false,
                 _said_update(w.uses.ctx, d), "")))
@@ -911,15 +920,19 @@ function _writes_under_two_names(u::_NameUses, bodies)
             _comes_back(u, _declared(ctx, n) ? n : w.whole[n]) && _refuses!(w, at.missed[n], n, true)
         end
     end
-    # An older question can say more of the same line, as of a write into a value without a name, or of a copy onto a named
-    # tuple that the build cannot ask. It was asked before this one and is answered first.
-    isempty(w.later) || _ask!(ctx) do
-        for (x, said) in w.later
-            types = (_type_at_end(w, x.written), _type_at_end(w, x.name))
-            # A number has no entries that a line could write.
-            x.into && all(T -> T !== Any && _holds_no_array(T), types) && continue
-            throw(ArgumentError(said[any(T -> T <: NamedTuple, types) ? 2 : any(T -> T <: AbstractArray, types) ? 1 : 3]))
-        end
+    append!(ctx.build.missed, ((w, x, said) for (x, said) in w.later))
+end
+# At the end of the build the types are known (`_resolve_layouts!`). An older question can say more of the same line, as of a
+# write into a value without a name, of a copy onto a named tuple that the build cannot ask, or of a value that a call reads
+# before a later step of its line. So those are answered first.
+function _refuse_missed(ctx)
+    missed = copy(ctx.build.missed)
+    empty!(ctx.build.missed)
+    for (w, x, said) in missed
+        types = (_type_at_end(w, x.written), _type_at_end(w, x.name))
+        # A number has no entries that a line could write.
+        x.into && all(T -> T !== Any && _holds_no_array(T), types) && continue
+        throw(ArgumentError(said[any(T -> T <: NamedTuple, types) ? 2 : any(T -> T <: AbstractArray, types) ? 1 : 3]))
     end
 end
 # A read of `read` has missed the write `x`. The method is refused at the end of the build, where the types are known, and is
