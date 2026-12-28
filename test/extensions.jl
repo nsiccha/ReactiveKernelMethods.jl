@@ -1323,6 +1323,22 @@ end
         wide = x * A
     end
 end
+# Two vectors of flags: the product with the transposed one, the same entry by entry, and by a name that keeps the row.
+@kernel flags_outer(a, b) = begin
+    product!() = begin
+        both = a * transpose(b)
+        chosen = ifelse.(both, 2.0, 0.5)
+    end
+    by_entries!() = begin
+        both = a .* transpose(b)
+        chosen = ifelse.(both, 2.0, 0.5)
+    end
+    of_named_row!() = begin
+        row = transpose(b)
+        both = a * row
+        chosen = ifelse.(both, 2.0, 0.5)
+    end
+end
 # A second name for a record that a header names. `pair` is a group of the method that stands for its
 # inputs `u` and `v`, and after `mine = pair` the field `mine` holds that same record: no copy of it, and
 # no record of the observer's own. The observer reads through `mine` and writes nothing through it.
@@ -1789,15 +1805,26 @@ function asked_again(f)
 end
 
 @testset "a vector times a matrix of one row has a shape, which only a build that needs it asks for" begin
-    # The shape and the element type are those of Julia's product. Two arrays of flags have none: Julia's
-    # `a * transpose(b)` has flags and `a * permutedims(b)` integers, and the build does not tell the two apart.
+    # The shape and the element type are those of Julia's product. For two arrays of flags Julia's `a * transpose(b)` has
+    # flags and `a * permutedims(b)` integers. Beside a plain matrix of one row the build cannot tell which of the two the
+    # text means, since that is its example of a name that is given `transpose(b)`.
     for (a, b) in (([1.0, 2.0], [1.0, 2.0, 3.0]), (Float32[1, 2], [1.0]), ([1, 2], [3, 4]), ([true, false], [1.0]))
         made, product = R._outer_example(a, permutedims(b)), a * transpose(b)
         @test typeof(made) === typeof(product) && size(made) == size(product)
     end
     @test R._outer_example([true], permutedims([true])) === R._unknown_layout
-    # Julia's product with the transposed vector is a BitMatrix, which this rule does not take.
-    @test R._outer_example([true], transpose([true])) === R._unknown_layout
+    # Beside the transposed vector itself it is the shape of `a .* transpose(b)`, and both forms give Julia's flags.
+    a, b = [true, false], [true, true, false]
+    for row in (transpose(b), b')
+        made = R._outer_example(a, row)
+        @test made isa Matrix{Bool} && size(made) == size(a * row)
+    end
+    @testset "two vectors of flags: $update" for update in (:product!, :by_entries!)
+        out = run!(compile_state_transition(flags_outer, update, (; a, b); outputs=(:both, :chosen)))
+        @test out.both == a * transpose(b)
+        @test out.chosen == ifelse.(a * transpose(b), 2.0, 0.5)
+    end
+    @test_throws ArgumentError compile_state_transition(flags_outer, :of_named_row!, (; a, b); outputs=(:chosen,))
     @test R._outer_example(ones(2, 2), ones(2, 2)) === R._unknown_layout
 
     # As the start of a field, without an example of it. The numbers are 2 x x'.

@@ -1356,15 +1356,16 @@ end
 # A vector times a matrix of one row, as `x * transpose(y)`. A name that is given
 # `transpose(y)` has a plain matrix for its example. Julia multiplies the two
 # entry by entry for the transpose and by its matrix product for the matrix, and
-# the element types differ for two arrays of flags, which therefore have no
-# layout here beside such a name.
+# the element types differ for two arrays of flags. Beside such a name these have
+# no layout here. Beside the transpose itself they have that of `x .* transpose(y)`,
+# which is Julia's `BitMatrix` too.
 function _outer_example(@nospecialize(a), @nospecialize(b))
     a isa Vector && b isa Union{Matrix,_Row} || return _unknown_layout
     size(b, 1) == 1 || throw(DimensionMismatch(
         "a vector of $(length(a)) entries times a matrix of $(size(b, 1)) rows; the matrix needs one row, as `transpose(y)` has"))
     T = _layout_pure_scalar(*, Any[eltype(typeof(a)), eltype(typeof(b))])
     product = Base.promote_op(*, typeof(a), typeof(b))
-    !isnothing(T) && product === Matrix{T} || return _unknown_layout
+    !isnothing(T) && (product === Matrix{T} || T === Bool && product === BitMatrix) || return _unknown_layout
     _array_example(T, (axes(a, 1), axes(b, 2)), ())
 end
 
