@@ -301,8 +301,7 @@ end
         @test calls[] == 1
         calls[] = 0
     end
-    # Refusals implement the explicit named-return contract chosen in design
-    # 1xp66a3: a local is an output only if the update returns it by name, and
+    # Refusals implement the explicit named-return contract: a local is an output only if the update returns it by name, and
     # fields must be declared.
     @test_throws r"private.*terminal `return tries`" compile_state_transition(A.point,A.private_keyword!,
         (;step=1.0,tries=0);bindings,outputs=(:step,:tries))

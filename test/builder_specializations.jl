@@ -2,8 +2,8 @@ module TestBuilderSpecializations
 
 # `compile_state_transition` and `prepare_julia` build a driver from as many
 # kernel types as its method has kernels. Julia compiled their code once per
-# type, which took a fresh process a hundred times as long as the build itself
-# (snag prepare-julia-re-708d9545). One compiled copy now serves every kernel,
+# type, which took a fresh process a hundred times as long as the build itself.
+# One compiled copy now serves every kernel,
 # so the package image holds it.
 using Test, ReactiveKernelMethods, LinearAlgebra
 using ReactiveKernelMethods: @kernel
