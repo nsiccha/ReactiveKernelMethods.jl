@@ -333,6 +333,7 @@ mutable struct _BuildFacts
     kept::Dict{Symbol,Any}           # a name that a copy made for a field which the build knew => what the build knew (`_known_origin`)
     returned::Vector{Any}            # each copy that gives a field which the build knows its own value again (`_KnownAgain`)
     left_out::Vector{Pair{Symbol,Symbol}} # each field that a copy left out => the name that its source has for it (`_LeftOut`)
+    given::Dict{Symbol,Bool}         # a quantity to which a line of the method being built gave a value => whether the method had read it before (`_note_given!`)
     holders::Vector{Any}             # the record of a copy of a holder => the scope that stands for the copy (`_copied_holders`)
     states::Tuple                    # the states that the method is built from, for the words of a refusal (`_kernel_owner`)
     default::Any                     # the update whose argument's default is being built, with the updates open then (`_kernel_update`)
@@ -343,7 +344,6 @@ mutable struct _BuildFacts
     said::Dict{Symbol,Union{Symbol,String}} # a quantity that the build named => the name that the text has for it, or the words for a value without one (`_said_name`)
     placed::Set{Symbol}              # the quantities that an equation of the states makes or reads, or a held state was given (`_note_places!`)
     shared::Set{Symbol}              # the quantities that the methods built so far have, for those that the same build adds (`_note_shared!`)
-    given::Dict{Symbol,Bool}         # a quantity to which a line of the method being built gave a value => whether the method had read it before (`_note_given!`)
     second::Vector{Any}              # a second name that an equation gives a record: the table of records it is in => the name (`_member_own`)
     results::Dict{Symbol,Pair{Symbol,Symbol}} # a quantity that an update made for one result of `r = f(x)` => what the build calls `r`, and the result's name (`_listed`)
     own_banks::Vector{Any}           # the banks under names of a call's own, of each call (`_kernel_storage`)
@@ -354,10 +354,9 @@ mutable struct _BuildFacts
 end
 _BuildFacts() = _BuildFacts(_BuildFrame(), Dict{Any,Symbol}(), Any[], Any[], 0, Set{Symbol}(), identity, Set{Symbol}(), Symbol[],
     Dict{Symbol,Vector{Symbol}}(), _BankLength[], Any[], IdDict{Any,Any}(), Dict{Symbol,Any}(), Dict{Symbol,Any}(), Dict{Symbol,Any}(), Any[],
-    Pair{Symbol,Symbol}[],
+    Pair{Symbol,Symbol}[], Dict{Symbol,Bool}(),
     Any[], (), nothing, Dict{Symbol,Any}(), Set{Any}(), Dict{Any,Any}(), Dict{Symbol,String}(), Dict{Symbol,Union{Symbol,String}}(),
-    Set{Symbol}(), Set{Symbol}(), Dict{Symbol,Bool}(), Any[], Dict{Symbol,Pair{Symbol,Symbol}}(), Any[], Pair{String,Symbol}[],
-    Any[], Any[])
+    Set{Symbol}(), Set{Symbol}(), Any[], Dict{Symbol,Pair{Symbol,Symbol}}(), Any[], Pair{String,Symbol}[], Any[], Any[])
 
 # The arguments are a dictionary, since each call and each lifted operand adds
 # names: a `NamedTuple` of them would be a new type, and new code, every time.
