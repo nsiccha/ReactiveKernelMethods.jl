@@ -206,6 +206,9 @@ const BUILDERS = (
     (; name="pathfinder_method", box=() -> posterior, in_call=true,
         build=(control; T=Float64, target...) -> pathfinder_method(; position=T.(POSITION), control,
             rng=random_stream(0), n_draws=16, n_draws_elbo=3, max_iterations=2, target...), run=drawn),
+    (; name="pathfinder_start_method", box=() -> posterior, in_call=true,
+        build=(control; T=Float64, target...) -> pathfinder_start_method(; position=T.(POSITION), control,
+            rng=random_stream(0), init_radius=nothing, max_iterations=2, target...), run=drawn),
     (; name="mclmc_method", box=() -> posterior, in_call=true,
         build=(control; T=Float64, target...) -> mclmc_method(; position=T.(POSITION), direction=copy(DIRECTION),
             control, rng=random_stream(0), step_size=0.4, decoherence_length=sqrt(3), target...), run=drawn),
@@ -255,23 +258,25 @@ end
     called = reactive_nuts_method(; value_and_gradient=black_box())
     names, inputs = nuts_outputs(method), nuts_inputs(method)
     # The interpreter: a chain of the one method is that of the model with the dataset that it is started with.
-    ends = map(datasets) do control
+    references = map(datasets) do control
         own = transitions(method, control)
-        @test same_transitions(names, own, transitions(called, control))
-        last(own)
+        reference = transitions(called, control)
+        @test same_transitions(names, own, reference)
+        first(reference)
     end
-    @test !same(names, ends...)
+    @test !same(names, references...)
     # Compiled Julia. `control` is named as data, so the one preparation takes a dataset of another length.
     program = entry(method)
     start(control) = ((logdensity, gradient) = posterior(POSITION, control); (; logdensity, gradient))
     prototypes = reactive_nuts_prototypes(method; key=UInt64(11), position=copy(POSITION), control=first(datasets),
         step_size=0.25, inverse_mass=copy(INVERSE_MASS), max_depth=3, start(first(datasets))...)
     prepared = prepare_julia(program, prototypes; data=(:control,))
-    compiled = map(datasets) do control
+    compiled = map(datasets, references) do control, reference
         given = Tuple(NamedTuple{inputs}(merge(prototypes, (; control), start(control))))
         destinations = map(name -> prototypes[name] isa AbstractArray ? similar(prototypes[name]) : nothing, names)
         got = map(deepcopy, Tuple(transition!(prepared, destinations, nothing; inputs=given)))
         @test same(names, got, run_resolved(program, given...))
+        @test same(names, got, reference)
         got
     end
     @test !same(names, compiled...)
@@ -331,6 +336,9 @@ end
         @test occursin("`logdensity` of `nuts_advance_kernel` is the log density at `position`, a number", text)
         @test occursin("`nuts_advance_kernel(nuts_advance_method(; logdensity, ad_backend); ", text)
     end
+    method = nuts_advance_method(; value_and_gradient=TARGET)
+    @test occursin("the log density at `position`, a number",
+        refusal(() -> nuts_advance_kernel(method; example..., logdensity=gaussian_density)))
 end
 
 # Kernels that are no log density of a method, and one that declares the type of its position.
