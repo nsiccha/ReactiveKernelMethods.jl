@@ -833,9 +833,13 @@ _julia_binding(@nospecialize(k::BlackBoxKernel)) = getfield(k, :native)
 _julia_binding(k::_ReadSlice) = NativeBinding(k)
 _julia_binding(k::_ReplaceSlice) = NativeBinding(k; into! = (dst, a, i, rhs) -> _replace_slice!(k, dst, a, i, rhs, _julia_copy_row!), reuse_first=true)
 
+# The type of the dense array that takes the entries of `x`, read by the signature.
+# A call of `eltype` at an unknown type would cost the caller its compiled code
+# as soon as a package adds a method to `eltype` (test/image_invalidation.jl).
+_julia_dense_type(::AbstractArray{T,N}) where {T,N} = Array{T,N}
 function _julia_data_types!(types, @nospecialize(x))
     if x isa AbstractArray && !(x isa Array)
-        push!(types, typeof(x), Array{eltype(x),ndims(x)})
+        push!(types, typeof(x), _julia_dense_type(x)::DataType)
     elseif x isa _JuliaProduct
         for i in 1:nfields(x)
             _julia_data_types!(types, getfield(x, i))
