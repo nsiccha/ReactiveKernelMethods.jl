@@ -31,34 +31,37 @@ end
     dH_dq = position_derivative(gradient, precision, velocity, metric_jacobian)
 end
 
-# Girolami & Calderhead (2011), equations (16)-(18). Each implicit equation is
-# solved by fixed-point iteration on z. Returns whether both solves converged.
+# Girolami & Calderhead (2011), equations (16)-(18). Only the position
+# equation takes the velocity at the start. The build sees a record there
+# and `nothing` in the momentum solve, so it chooses the equation once.
+@kernel _implicit_solve!(z, initial, start=nothing; half_step, max_iterations, tolerance) = begin
+    converged = false
+    for _ in 0:max_iterations
+        if isnothing(start)
+            trial = initial .- half_step .* z.dH_dq
+        else
+            trial = initial .+ half_step .* (start.velocity .+ z.velocity)
+        end
+        residual = maximum(abs.(trial .- (isnothing(start) ? z.momentum : z.position)))
+        # Keep the current iterate on convergence or failure. A NaN never
+        # satisfies the tolerance, so that exit returns false.
+        converged = residual <= tolerance
+        (converged | isnan(residual)) && break
+        if isnothing(start)
+            z.momentum = trial
+        else
+            z.position = trial
+        end
+    end
+    return converged
+end
+
 @kernel generalized_leapfrog!(z; step_size, max_iterations, tolerance) = begin
     half_step = step_size / 2
     q0, p0 = z.position, z.momentum
-    # p = p0 - ε/2 ∂H/∂q(q0, p)
-    converged = false
-    for _ in 0:max_iterations
-        p = p0 .- half_step .* z.dH_dq
-        residual = maximum(abs.(p .- z.momentum))
-        isnan(residual) && return false
-        converged = residual <= tolerance
-        converged && break
-        z.momentum = p
-    end
-    converged || return false
-    # q = q0 + ε/2 (∂H/∂p(q0, p) + ∂H/∂p(q, p))
-    v0 = z.velocity
-    converged = false
-    for _ in 0:max_iterations
-        q = q0 .+ half_step .* (v0 .+ z.velocity)
-        residual = maximum(abs.(q .- z.position))
-        isnan(residual) && return false
-        converged = residual <= tolerance
-        converged && break
-        z.position = q
-    end
-    converged || return false
+    _implicit_solve!(z, p0; half_step, max_iterations, tolerance) || return false
+    start = (; velocity=z.velocity)
+    _implicit_solve!(z, q0, start; half_step, max_iterations, tolerance) || return false
     z.momentum = z.momentum .- half_step .* z.dH_dq
     return isfinite(z.logdensity) & all(isfinite.(z.momentum))
 end
