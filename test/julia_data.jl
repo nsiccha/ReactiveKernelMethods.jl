@@ -197,6 +197,57 @@ end
     @test result[1] ≈ -sum(abs2, b.z) / 2 - 0.5 * sum(b.y)
 end
 
+# A kernel can call functions that write into their argument. ReactiveKernels
+# copies the argument first, so the caller's arrays stay as they were, also
+# where a declared array reaches the kernel as the caller's own.
+@traceable raised(x) = (x[1] += 1.0; x)
+@traceable raised_field(data) = (data.y[1] += 1.0; sum(data.y))
+@kernel write_view(data) = begin
+    first_total = sum(raised(data.y))
+    second_total = raised_field(data)
+    total = first_total + second_total + sum(data.y)
+end
+@kernel write_array(data) = begin
+    first_total = sum(raised(data))
+    total = first_total + sum(data)
+end
+const closed_write = resolved_kernel(sum_method(write_view), view_examples)
+@kernel nested_write(data) = begin
+    total = closed_write(data)
+end
+
+@testset "a kernel that writes into declared data leaves the caller's arrays" begin
+    own = [1.0, 9.0, 3.0]
+    @test raised(view(own, [1, 3])) == [2.0, 3.0] && own == [2.0, 9.0, 3.0]
+    # `make` gives the data on a fresh parent, which is compared as well: a view shows only its own
+    # entries. `path` is the part of the prepared kernel that takes data of this type.
+    function leaves(k, make, total, examples, path)
+        ws = prepare_julia(sum_method(k), examples; data=:data)
+        parent = [2.0, 7.0, 4.0]
+        data = make(parent)
+        @test R.run_resolved(sum_method(k), data) == (total,)
+        @test path(ws.kernels.compute_total, Tuple{typeof(data)})
+        for _ in 1:2
+            @test transition!(ws, (nothing,), nothing, data) == (total,)
+            @test parent == [2.0, 7.0, 4.0]
+        end
+    end
+    of_types(::R._JuliaDataKernel{A}) where A = A
+    exact(k, T) = k isa R._JuliaDataKernel && T <: of_types(k)
+    bank(k, T) = !exact(k, T) && exact(k.other, T)
+    ordinary(k, T) = !exact(k, T) && !bank(k, T)
+    lent(parent) = view(parent, [3, 1])
+    both, bare = (; data=(; y=view_data.y, z=view_data.y), total=0.0), (; data=view_data.y, total=0.0)
+    leaves(write_view, x -> (; y=lent(x)), 20.0, view_examples, exact)
+    leaves(write_view, x -> (; y=x), 41.0, view_examples, bank)
+    leaves(write_view, x -> (; y=lent(x), z=lent(x)), 20.0, both, exact)
+    leaves(write_view, x -> (; y=lent(x), z=x), 20.0, both, ordinary)
+    leaves(write_view, x -> (; y=x, z=lent(x)), 41.0, both, ordinary)
+    leaves(write_array, lent, 13.0, bare, exact)
+    leaves(write_array, identity, 27.0, bare, bank)
+    leaves(nested_write, x -> (; y=lent(x)), 20.0, view_examples, exact)
+end
+
 # Declared data stays the same for every call of a run, so no instruction of a
 # method writes an input that is declared data. The Julia driver and a JAX
 # module refuse such a method, and they ask one check for it: the same methods
