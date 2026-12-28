@@ -1,8 +1,8 @@
 module DensityTargets
 
-# A model's log density as the target of every builder that has no centring frame: the NUTS methods, the step of fixed
-# length, the optimizer and the start that is drawn for it, Pathfinder, and MCLMC with its tuning. Nobody writes a
-# gradient: each method is that of a black box whose gradient is written here. The model's data are the method's
+# A model's log density for the NUTS methods, the step of fixed length, the optimizer and the start that is drawn
+# for it, Pathfinder, and MCLMC with its tuning. Riemannian HMC also needs a derivative of its metric and has its
+# own interface. Each method here is compared with a black box whose gradient is written out. The model's data are its
 # `control`, which a method without a frame has no other use for, so one method and one preparation serve every dataset
 # of the model.
 using Test, Random, LinearAlgebra, ReactiveKernelMethods
@@ -297,6 +297,7 @@ in_rows(data) = (; x=[collect(row) for row in eachrow(data.x)], data.y)
 host_calls(text) = count(r"pure_callback|io_callback|host_callback|debug\.callback|debug\.print", text)
 @testset "a module in JAX with the model inside steps as the black box's, for datasets of two lengths" begin
     density = jax_nuts_source(reactive_nuts_method(; logdensity=declared, ad_backend=AD))
+    unit = jax_nuts_source(reactive_nuts_method(; logdensity=unit_density, ad_backend=AD))
     called = jax_nuts_source(reactive_nuts_method(; value_and_gradient=black_box()))
     @test occursin("TARGET_BINDING = None", density) && occursin("TARGET_BINDING = \"value_and_gradient\"", called)
     # JAX differentiates the model, and the module asks the host for nothing.
@@ -304,8 +305,15 @@ host_calls(text) = count(r"pure_callback|io_callback|host_callback|debug\.callba
     if haskey(ENV, "RK_JAX_PYTHON")
         mktempdir() do directory
             write(joinpath(directory, "density.py"), density)
+            write(joinpath(directory, "unit.py"), unit)
             write(joinpath(directory, "black_box.py"), called)
             write(joinpath(directory, "data.json"), JSON.json(map(in_rows, (observations(6), observations(9)))))
+            # The optimizer has the model's data at the build. Its inputs and every output here are scalars
+            # and vectors, so their order in JSON is the order that the emitted method reads.
+            ascent = lbfgs_method(; position=copy(POSITION), control=copy(INVERSE_MASS), max_iterations=2,
+                logdensity=gaussian_density, ad_backend=AD)
+            write(joinpath(directory, "ascent.py"), jax_source(ascent))
+            write(joinpath(directory, "ascent.json"), JSON.json((; ascent.inputs, expected=run!(ascent))))
             script = joinpath(@__DIR__, "density_targets.py")
             environment = merge(ENV, Dict("JAX_PLATFORMS" => "cpu",
                 "PYTHONPATH" => joinpath(pkgdir(ReactiveKernelMethods), "python")))
@@ -313,6 +321,17 @@ host_calls(text) = count(r"pure_callback|io_callback|host_callback|debug\.callba
         end
     else
         @test_skip "set RK_JAX_PYTHON to step a JAX module that has its model inside"
+    end
+end
+
+@kernel error_count(limit) = begin
+    observe_initial!() = begin
+        exceeded = 0
+    end
+    observe_leaf!(; energy_error) = begin
+        if abs(energy_error) > limit
+            exceeded += 1
+        end
     end
 end
 
@@ -330,6 +349,26 @@ end
     @test isequal(leaf(nuts_advance_kernel(nuts_advance_method(; value_and_gradient=TARGET); example...)), by_keyword)
     @test same(leaf(nuts_advance_kernel(nuts_advance_method(; logdensity=gaussian_density, ad_backend=AD);
         example...)), by_keyword)
+    counted = nuts_advance_method(; logdensity=gaussian_density, ad_backend=AD, observers=(error_count,),
+        inputs=(; limit=0.5))
+    with_limit = nuts_advance_kernel(counted; example..., inputs=(; limit=0.25))
+    @test last(with_limit.have) === :limit
+    given = (; start..., limit=1e-3)
+    got = invoke_kernel(with_limit, map(name -> given[name], with_limit.have)...)
+    @test !haskey(got, :exceeded) && same(got, by_keyword)
+    # A stream has no variates, and the number of the transition is also an output.
+    randomness = nuts_randomness(:stream)
+    stream = (; position, logdensity, gradient, step_size=0.01, example.inverse_mass, control, max_depth=3,
+        chain_key=Int64(17))
+    streamed = nuts_advance_method(; logdensity=gaussian_density, ad_backend=AD, randomness)
+    entered = (; stream..., start.tree, transition=1, divergence_threshold=1000.0)
+    first_leaf(k) = invoke_kernel(k, map(name -> entered[name], k.have)...)
+    got = first_leaf(nuts_advance_kernel(streamed; stream...))
+    @test haskey(got, :transition) && same(got,
+        first_leaf(nuts_advance_kernel(; value_and_gradient=TARGET, randomness, stream...)))
+    text = refusal(() -> nuts_advance_kernel(; example...))
+    @test occursin("`nuts_advance_kernel` without a method needs `value_and_gradient`", text)
+    @test occursin("`nuts_advance_kernel(nuts_advance_method(; logdensity, ad_backend); ", text)
     # A model given to the keyword of the value is shown the call that takes one.
     for more in ((;), (; ad_backend=AD), (; value_and_gradient=TARGET))
         text = refusal(() -> nuts_advance_kernel(; example..., logdensity=gaussian_density, more...))

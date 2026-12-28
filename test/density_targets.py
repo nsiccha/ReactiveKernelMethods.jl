@@ -5,6 +5,7 @@ Usage: python test/density_targets.py <directory written by test/density_targets
 ``density.py`` has the model inside, so nothing is bound to it. ``black_box.py`` is its twin whose target is bound
 here, as ``logdensity=logp``. ``data.json`` holds datasets of two lengths. For each of them both modules step three
 times from one start with the same keys, and the data are the ``control`` of every step.
+``unit.py`` has a model without data. ``ascent.py`` has a model whose data are given at the build.
 
 Keys, counts and flags must be equal, and floating-point values agree to a scaled deviation of 1e-7.
 Put RKM's ``python`` directory on PYTHONPATH.
@@ -59,10 +60,10 @@ def refused(words, function, *args, **kwargs):
         raise AssertionError(f"nothing was refused: {words}")
 
 
-def steps(step, control):
+def steps(step, control, model=logp):
     """The results of one transition for each seed, each from the end of the one before it."""
     position = jnp.asarray(START)
-    value, gradient = jax.value_and_grad(logp)(position, control)
+    value, gradient = jax.value_and_grad(model)(position, control)
     inverse_mass = jnp.asarray(INVERSE_MASS)
     run = jax.jit(step)
     results = []
@@ -95,6 +96,22 @@ def main(directory):
     fixed = "the emitted target is a pure kernel with a fixed implementation"
     refused(fixed, bind_nuts, density, logdensity=logp)
     refused(fixed, bind_nuts, density, value_and_gradient=jax.value_and_grad(logp))
+    unit = load_module(directory / "unit.py")
+
+    def standard(q, control):
+        return -(q @ q) / 2
+
+    got = steps(bind_nuts(unit, max_depth=3), (), standard)
+    want = steps(bind_nuts(black_box, logdensity=standard, max_depth=3), (), standard)
+    for a, b in zip(got, want, strict=True):
+        compare(unit.OUTPUTS, a, b)
+
+    ascent = load_module(directory / "ascent.py")
+    case = json.loads((directory / "ascent.json").read_text())
+    inputs = (jnp.asarray(case["inputs"][name]) for name in ascent.INPUTS)
+    result = jax.jit(ascent.transition)(*inputs)
+    compare(ascent.OUTPUTS, dict(zip(ascent.OUTPUTS, result, strict=True)),
+            {name: np.asarray(value) for name, value in case["expected"].items()})
     print(f"{len(density.OUTPUTS)} results agree after {len(SEEDS)} transitions for {len(datasets)} datasets")
 
 
