@@ -352,6 +352,26 @@ function _julia_check(::_JuliaDataArray{T,N}, value, place) where {T,N}
         " dimensions, got a value of type ", typeof(value))
     nothing
 end
+# A data input by its name, and an example of it without the entries of its arrays: what the refusal of another kind
+# of data says (`_data_fault`).
+struct _JuliaData{L}
+    layout::L
+    name::String
+    example::Any
+end
+_julia_data(name::Symbol, @nospecialize(x)) = _JuliaData(_julia_data_layout(x), String(name), _julia_data_example(x))
+_julia_data_example(@nospecialize(x)) = x
+_julia_data_example(@nospecialize(x::_JuliaProduct)) = _julia_map_fields(_julia_data_example, x)
+_julia_data_example(::AbstractArray{T,N}) where {T,N} = Array{T,N}(undef, ntuple(_ -> 0, N))
+function _julia_check(data::_JuliaData, value, place)
+    try
+        _julia_check(data.layout, value, place)
+    catch
+        fault = _data_fault(data.name, data.example, value)
+        isnothing(fault) ? rethrow() : throw(_other_data(fault))
+    end
+    nothing
+end
 
 # The arrays of the declared data inputs, as the driver loaded them. Every
 # copy, field read or record of them holds these same arrays, which the
@@ -649,7 +669,7 @@ function _JuliaPlan(graph, prototypes, gradient)
     used = Set((:ws,:out,:oracle,:args,:results,:nothing,:missing,Symbol("true"),Symbol("false"),
                 :length,:throw,:Val,:iszero,:first,:typeof,:Base,:LinearAlgebra,:_julia_argument!,
                 :_julia_store!,:_oracle_value!,:_oracle_hold,:_repeat_count,:_julia_results!,:_julia_outputs!,
-                :_julia_data_argument!,:_julia_data_leaves,:_julia_keep!,:_julia_own!))
+                :_julia_data_argument!,:_julia_data_leaves,:_julia_keep!,:_julia_own!,:_results_by_place))
     names = Dict{Symbol,Symbol}()
     # Original Julia identifiers win over compiler-generated names.
     for q in sort(graph.quantities;by=q -> _julia_identifier(q.name) != q.name)
@@ -813,9 +833,13 @@ _julia_binding(@nospecialize(k::BlackBoxKernel)) = getfield(k, :native)
 _julia_binding(k::_ReadSlice) = NativeBinding(k)
 _julia_binding(k::_ReplaceSlice) = NativeBinding(k; into! = (dst, a, i, rhs) -> _replace_slice!(k, dst, a, i, rhs, _julia_copy_row!), reuse_first=true)
 
+# The type of the dense array that takes the entries of `x`, read by the signature.
+# A call of `eltype` at an unknown type would cost the caller its compiled code
+# as soon as a package adds a method to `eltype` (test/image_invalidation.jl).
+_julia_dense_type(::AbstractArray{T,N}) where {T,N} = Array{T,N}
 function _julia_data_types!(types, @nospecialize(x))
     if x isa AbstractArray && !(x isa Array)
-        push!(types, typeof(x), Array{eltype(x),ndims(x)})
+        push!(types, typeof(x), _julia_dense_type(x)::DataType)
     elseif x isa _JuliaProduct
         for i in 1:nfields(x)
             _julia_data_types!(types, getfield(x, i))
@@ -833,11 +857,18 @@ function _julia_prepare_example(@nospecialize(x), data_types=nothing)
     x isa _JuliaProduct ? _julia_map_fields(v -> _julia_prepare_example(v, data_types), x) : x
 end
 
-# A prepared kernel contributes its plan, which has one type for all of them. A
-# bound template's kernel goes whole: it shares its program with other bindings.
-_julia_source_plan(@nospecialize(prepared)) =
-    prepared isa ReactiveKernels.PreparedKernel && isnothing(getfield(prepared, :rebinding)) ?
-        getfield(prepared, :plan)::ReactiveKernels.Plan : prepared
+# What `prepare_nonallocating` starts from: a plan, which has one type for all
+# kernels, made from the kernel's specification. The plan inside the prepared
+# kernel does not serve. That one was prepared without types, so ReactiveKernels
+# has put a copy before each argument that a call might write into, and with
+# the types known here most of these copies are not needed. A bound template's
+# kernel goes whole: it shares its program with other bindings.
+function _julia_source_plan(@nospecialize(kernel::PureKernel))
+    prepared = getfield(kernel, :prepared)
+    prepared isa ReactiveKernels.PreparedKernel && isnothing(getfield(prepared, :rebinding)) || return prepared
+    flat = _flat_boundary(getfield(kernel, :spec), getfield(kernel, :have), getfield(kernel, :want))
+    isnothing(flat) ? getfield(prepared, :plan)::ReactiveKernels.Plan : _flat_plan(getfield(kernel, :spec), flat)
+end
 
 # RK fixes the argument types of a nonallocating call. A record can carry
 # borrowed data, dense banks, or a mixture (for example after a branch).
@@ -852,7 +883,7 @@ _JuliaDataKernel(args, f, g) = _JuliaDataKernel{typeof(Tuple(args)),typeof(f),ty
 
 function _julia_prepare_kernel(p, @nospecialize(kernel), inputs)
     ordinary = getfield(kernel, :prepared)
-    plan = _julia_source_plan(ordinary)
+    plan = _julia_source_plan(kernel)
     borrowed = Any[_julia_prepare_example(p.prototypes[n], p.data_types) for n in inputs]
     isempty(p.data_types) && return ReactiveKernels.prepare_nonallocating(plan, borrowed...)
     examples = Any[_julia_prepare_example(x) for x in borrowed]
@@ -882,6 +913,15 @@ function _julia_call!(p, @nospecialize(kernel), outputs::Vector{Symbol}, inputs:
     vouched = !gradient && _julia_vouched(kernel, binding)
     prepared = nothing
     if kernel isa PureKernel && isnothing(binding)
+        # A masked scatter can fill its first argument's bank. Match the
+        # specification here, before preparation rewrites the helper call.
+        if length(inputs) == 4 && single && _julia_scatters_last(kernel, p.prototypes[only(outputs)]) &&
+                applicable(_julia_scatter_last!, p.prototypes[only(outputs)], (p.prototypes[n] for n in inputs)...)
+            slots, rotations = _julia_writes!(p, outputs, inputs[2:end])
+            field = _julia_value(p, only(outputs))
+            call = Expr(:call, :_julia_scatter_last!, only(slots), args...)
+            return Expr(:block, :($field = $call), rotations...)
+        end
         prepared = get(p.prepared, key, nothing)
         if isnothing(prepared)
             prepared = _julia_prepare_kernel(p, kernel, inputs)
@@ -947,7 +987,7 @@ function _julia_call!(p, @nospecialize(kernel), outputs::Vector{Symbol}, inputs:
         else
             dest = length(outputs) == 1 ? only(slots) : Expr(:tuple, slots...)
             call = into ? :($f($dest, $(args...))) : :($f($(args...)))
-            result = call
+            result = length(outputs) > 1 && _takes_apart(kernel) ? :(_results_by_place($call)) : call
         end
     end
     # The oracle writes the gradient into its slot, and an `into!` call with one
@@ -1045,7 +1085,16 @@ function _julia_code!(p, x::ResolvedPeelRepeat)
     count,iteration = p.repeat_bound,p.iteration
     before = p.stored
     empty, after_empty = _julia_arm!(p, x.empty, before)
-    first_code, _ = _julia_arm!(p, x.first, before)
+    # A first round that is the code of the later ones is a round of the loop.
+    # Every local is declared ahead of the body, so what a round defines is
+    # there for `finish`.
+    opening, from = if _rounds_alike(x)
+        p.stored = copy(before)
+        nothing, 1
+    else
+        first_code, _ = _julia_arm!(p, x.first, before)
+        Expr(:block, _julia_index(p, x.index, :(first(1:$count))), first_code), 2
+    end
     union!(p.stored, p.flows[x.body].writes)
     body = _julia_code!(p, x.body)
     finish = _julia_code!(p, x.finish)
@@ -1055,9 +1104,8 @@ function _julia_code!(p, x::ResolvedPeelRepeat)
             if iszero($count)
                 $empty
             else
-                $(_julia_index(p, x.index, :(first(1:$count))))
-                $first_code
-                for $iteration in 2:$count
+                $opening
+                for $iteration in $from:$count
                     $(_julia_index(p, x.index, iteration))
                     $body
                 end
@@ -1377,7 +1425,7 @@ function _prepare_julia(program::ResolvedMethod, prototypes::Dict{Symbol,Any}, g
             # A data input's arrays become the leaves the driver borrows.
             if name in data && _julia_has_array(prototypes[name])
                 bank = _julia_bank!(p, name, false)
-                push!(input_loads, :($value = _julia_data_argument!($bank, $arg, ws.inputs[$i])))
+                push!(input_loads, :($value = _julia_data_argument!($bank, $arg, ws.inputs[$i].layout)))
             elseif name in p.kernel_inputs
                 bank = name in p.unstaged ? _julia_entry_bank!(p, name) : _julia_bank!(p, name, false; write=false)
                 push!(input_loads, :($value = _julia_argument!($bank, $arg)))
@@ -1446,7 +1494,7 @@ function _prepare_julia(program::ResolvedMethod, prototypes::Dict{Symbol,Any}, g
     check = RuntimeGeneratedFunctions.@RuntimeGeneratedFunction(validator)
     seen = length(destinations) > 1 ? sizehint!(Set{UInt}(), length(destinations)) : nothing
     validate = (ws, out, args) -> check(ws, out, args, seen)
-    inputs = Any[n in data ? _julia_data_layout(prototypes[n]) : _julia_layout(prototypes[n]) for n in program.inputs]
+    inputs = Any[n in data ? _julia_data(n, prototypes[n]) : _julia_layout(prototypes[n]) for n in program.inputs]
     outputs = Any[_julia_layout(prototypes[n]) for n in program.outputs]
     JuliaWorkspace(f,banks,NamedTuple{Tuple(p.kernel_names)}(Tuple(p.kernels)),
         Tuple(inputs),Tuple(outputs),Tuple(p.oracle_frames),validate,_BoundJuliaOracle(nothing))
@@ -1498,10 +1546,10 @@ the arrays it is called with are of the prepared types. The workspace keeps
 the function that it was last handed alive, with what that function captures,
 until it is handed another. A call with another function than the last
 allocates once where Julia holds the callable without a box: 16 bytes for a
-closure over one value, 32 for an immutable struct of two numbers, nothing for
-a top-level function or a mutable struct. A caller who alternates between
-targets keeps a handle of `bind_julia_oracle` for each. Two tasks never share
-a workspace.
+closure over one value, 32 for an immutable struct of two numbers
+(`test/julia.jl`), nothing for a top-level function or a mutable struct. A
+caller who alternates between targets keeps a handle of `bind_julia_oracle` for
+each. Two tasks never share a workspace.
 """
 @inline function transition!(ws::JuliaWorkspace, out::Tuple, oracle::Union{Nothing,_BoundJuliaOracle,_OwnJuliaOracle},
         inputs::Vararg{Any,N}) where N
@@ -1521,9 +1569,7 @@ end
 # box it and the result at every transition. For the same reason the two carry
 # no `Base.@nospecializeinfer`: it makes the function `Any` also in a caller
 # that is compiled for it, and all it saves is the inference of one line for a
-# new function. A stand-in of 24 December 2026 measured 80 to 112 bytes at
-# every call for a method that carried it and handed the function on, and 0
-# for this text. `test/julia.jl` holds the 0.
+# new function. `test/julia.jl` holds a warm call of this text to 0 bytes.
 @inline function transition!(ws::JuliaWorkspace, out::Tuple, @nospecialize(oracle), inputs::Vararg{Any,N}) where N
     transition!(ws, out, _julia_handle!(ws, oracle); inputs)
 end

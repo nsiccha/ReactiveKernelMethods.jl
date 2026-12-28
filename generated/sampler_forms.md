@@ -45,6 +45,9 @@ MCLMC and its tuning take such a kernel too. They draw inside the method from a
 stream, a record of a key and a counter, which is an input and an output of
 every form. The tuning's stages of 4, 15 and 8 steps are long enough for both
 of its estimates.
+NUTS from a stream draws its random numbers itself (`nuts_randomness(:stream)`).
+The kernels of its draws declare their input types, so every form takes the
+same method.
 Riemannian HMC and the SVI iteration call Julia functions, bound again in JAX.
 The warm-up's target is a Julia function, given as a ReactiveKernels kernel to
 C++ and to the one kernel. Its random draws are kernels of the package
@@ -60,10 +63,11 @@ carried. One round is one step.
 | Riemannian HMC | matches | generated | matches | refused [1] | refused [1] | no entry | matches | no entry |
 | replica exchange pair | matches | generated | matches | generated | built | no entry | matches | no entry |
 | NUTS | matches | generated | matches | generated | built | no entry | matches | matches |
+| NUTS from a stream | matches | generated | matches | generated | built | no entry | matches | matches |
 | MCLMC | matches | generated | matches | generated | built | no entry | matches | no entry |
 | MCLMC tuning | matches | generated | matches | generated | built | no entry | matches | no entry |
-| WarmupHMC warm-up | matches | generated | not tried [2] | refused [3] | built | matches | not tried [2] | no entry |
-| SVI iteration | matches | generated | matches | refused [4] | refused [4] | no entry | matches | no entry |
+| WarmupHMC warm-up | matches | generated | not tried [2] | generated | built | matches | not tried [2] | no entry |
+| SVI iteration | matches | generated | matches | refused [3] | refused [3] | no entry | matches | no entry |
 
 ## Notes
 
@@ -71,6 +75,4 @@ carried. One round is one step.
 
 [2] this file does not run a quorum module in JAX
 
-[3] CppEmissionError: keyword call to `minimum` with types Any[Matrix{Float64}] and keywords dims has no C++ translation or captured source yet (in _stream_block_update, called from updated, called from r…
-
-[4] ArgumentError: resolved_kernel needs an RK graph binding for global_term; native/JAX callables cannot be emitted
+[3] ArgumentError: resolved_kernel needs an RK graph binding for global_term; native/JAX callables cannot be emitted

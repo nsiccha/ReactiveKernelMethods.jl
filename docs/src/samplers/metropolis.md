@@ -1,7 +1,7 @@
 # Metropolis–Hastings
 
 ```@setup kernels
-using Main.KernelPages: comparison, excerpt, files, results
+using Main.KernelPages: code, comparison, excerpt, files, results
 ```
 
 A symmetric random walk proposes ``q'=q+s\xi``. The change in log density gives ``\log\alpha=\min(0,\ell(q')-\ell(q))``.
@@ -14,7 +14,7 @@ Add scaled noise to the current position and evaluate the log density at the pro
 comparison("Evaluate and accept a random-walk proposal";
     source = [
         excerpt("src/metropolis.jl"; from=r"^@kernel random_walk", to=r"^end$"),
-        excerpt("src/metropolis.jl"; from=r"^@kernel metropolis!", to=r"^end$", limit=12),
+        excerpt("src/metropolis.jl"; from=r"^@kernel metropolis!", to=r"^end$", limit=13),
         "Complete Metropolis–Hastings method and constructor" => "src/metropolis.jl",
     ],
     julia = [
@@ -29,6 +29,14 @@ comparison("Evaluate and accept a random-walk proposal";
         "Complete generated JAX module" => "generated/samplers/jax/metropolis.py",
     ])
 ```
+
+The rule is one function for every sampler with an acceptance test. A proposal whose log density is NaN or `Inf` is refused:
+
+```@eval kernels
+code("src/acceptance.jl"; from=r"^@traceable _proposal_log_acceptance", to=r"^\s*min\(zero")
+```
+
+A chain never leaves a start whose own log density is NaN or `Inf`, so `_from_usable_start` refuses such a start with an `ArgumentError`. A start at `-Inf` is left with the first proposal whose log density is finite.
 
 The noise and the uniform number are arguments of the method with their draw as the default. Supply both to repeat a step, or pass a stream, `rng = random_stream(key)`, and the method draws them ([Random draws](../draws.md)).
 

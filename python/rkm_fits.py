@@ -123,12 +123,21 @@ def _installed_version(package):
         return None
 
 
+def _runner_packages():
+    """The versions of the packages that every fit runs with.
+
+    One that is not installed raises ``PackageNotFoundError``. This needs no
+    bundle, so a caller can ask before it writes an export.
+    """
+    return {n: importlib.metadata.version(n) for n in ("jax", "jaxlib", "numpy", "scipy", "arviz-stats")}
+
+
 def _environment(bundle):
     files = ("rkm_fits.py", "rkm_bundle.py", "rkm_checks.py", "rkm_jax.py", "rkm_state.py", "rkm_nuts_random.py",
-             "rkm_storage.py", "rkm_trace.py", "rkm_warmuphmc.py", "rkm_lanes.py", "rkm_diagnostics.py",
-             "rkm_compaction.py")
+             "rkm_storage.py", "rkm_trace.py", "rkm_warmuphmc.py", "rkm_stream.py", "rkm_lanes.py",
+             "rkm_diagnostics.py", "rkm_compaction.py")
     environment = dict(python=platform.python_version(),
-        packages={n: importlib.metadata.version(n) for n in ("jax", "jaxlib", "numpy", "scipy", "blackjax", "arviz-stats")},
+        packages=_runner_packages(),
         accelerator_packages={d.metadata["Name"]: d.version for d in importlib.metadata.distributions()
                               if d.metadata["Name"].lower().replace("_", "-").startswith(("jax-cuda", "nvidia-"))},
         runtime={n: file_digest(Path(__file__).with_name(n)) for n in files},

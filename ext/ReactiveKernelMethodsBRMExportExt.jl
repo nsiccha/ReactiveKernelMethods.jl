@@ -35,8 +35,10 @@ function prepare_brm_method(rk; kind=nothing,
         float_type::Type{T}=Float64, hsgp=true, hsgp_levels=false, fields=false, cdar_coordinates=nothing,
         warmuphmc=(;)) where {T<:AbstractFloat}
     brm_method_kind(kind)
-    # The metadata and the native map take the same options.
-    centering_options = (; hsgp, hsgp_levels, fields,
+    # The metadata and the native map take the same options. BayesianRegressionModels
+    # has another default for `block_means` in each, and `centering_kernels` reads the
+    # frame without the separate means.
+    centering_options = (; hsgp, hsgp_levels, fields, block_means=false,
         (isnothing(cdar_coordinates) ? (;) : (; cdar_coordinates))...)
     backend = AutoEnzyme(; mode=Enzyme.Reverse)
     problem = rk_logdensity_problem(rk; ad_backend=backend)
@@ -110,7 +112,7 @@ function prepare_brm_warmuphmc(rk, problem, backend, rows, centering_options, ::
     # A prototype that adapts its centring takes the whole frame; a fixed one its map.
     method = warmuphmc_method(; value_and_gradient, prototype,
         to_model=adapt || n_cells == 0 ? nothing : kernels.map,
-        centering=adapt ? kernels : nothing)
+        centering=adapt ? kernels : nothing, ad_backend=backend)
     (; backend, problem, kernels=(; indices=n_cells == 0 ? Int[] : kernels.indices),
        map_kernels=kernels, native_kernels=native, method, prototype, rows, centering_options, target)
 end
@@ -276,7 +278,11 @@ function export_brm_method_body(dir, rk, start, emit, progress; kind=nothing,
         adaptive && !isempty(kernels.indices) && write(joinpath(dir, "centering.py"),
             jax_kernels((; prepared.map_kernels.map, inverse=prepared.map_kernels.from_model); runtime_checks))
         write(joinpath(dir, "model.py"), string(density))
-        payload = merge(payload, (; inputs=rk_bound_data(rk, density)))
+        # The starts from Pathfinder, for the runner of a warm-up. The dense runner has none.
+        starts = !adaptive ? (;) : with_progress(progress; description="Emit starts") do _
+            (; pathfinder=ReactiveKernelMethods.write_pathfinder_starts(dir, prototype; runtime_checks))
+        end
+        payload = merge(payload, starts, (; inputs=rk_bound_data(rk, density)))
         open(joinpath(dir, "export.json"), "w") do io
             JSON.print(io, json_rows(payload))
         end

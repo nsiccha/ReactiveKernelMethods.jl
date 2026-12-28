@@ -89,6 +89,8 @@ struct MethodSpec
     body::MethodInstruction
     function MethodSpec(graph, body)
         _validate(graph, body)
+        # Over the graph of a built method, `body` writes a length only as the build saw it written.
+        graph isa MethodGraph && _check_kept_lengths(graph, body, :spec)
         new(graph, body)
     end
 end
@@ -124,12 +126,20 @@ _validate(g, x::Supply) = foreach(n -> _require_quantity(g, n), (x.quantity, x.j
 _validate(g, x::SetValue) = _require_quantity(g, x.destination)
 _validate(g, x::Choose) = (_require_quantity(g, x.condition); _validate(g, x.yes); _validate(g, x.no))
 
+# Several names on the left of a call take its one result apart by place. As in Julia that holds for a named tuple too, as
+# in `left, right = f(x)` where `f` returns `(; low, high)`. The results of a kernel that has several, and those of a
+# binding, have names of their own: a named tuple of these could have another order, so it is refused.
+_takes_apart(@nospecialize(kernel)) = kernel isa PureKernel && _procedure_results(kernel) == 1
+_results_by_place(results) = results
+_results_by_place(results::NamedTuple) = Tuple(results)
+_results_by_place(@nospecialize(kernel), results) = results isa NamedTuple && _takes_apart(kernel) ? Tuple(results) : results
+
 _run!(s, x::Materialize) = (read!(s, x.quantity); s)
 _run!(s, x::Assign) = (assign!(s, x.destination, read!(s, x.source)); s)
 function _run!(s, x::Transition)
     args = map(n -> read!(s, n), x.inputs)
-    result = invoke_kernel(x.kernel, args...)
-    values = length(x.outputs) == 1 ? (result,) : result
+    result = _kept(x.kernel, invoke_kernel(x.kernel, args...), args)
+    values = length(x.outputs) == 1 ? (result,) : _results_by_place(x.kernel, result)
     assign!(s, x.outputs, values)
     s
 end
@@ -177,9 +187,17 @@ end
 _run!(s, x::SetValue) = (assign!(s, x.destination, x.value); s)
 _run!(s, x::Choose) = _run!(s, read!(s, x.condition) ? x.yes : x.no)
 
+"""
+    run!(state::MethodState, method::MethodSpec)
+
+Run the method once on the state, and return the state. A call that throws, by an error of a kernel or
+by an interrupt, leaves the state as it was before the call: every value and what is current. The call can
+be made again. A Julia generator among the values has still drawn what the failed call drew from it, so
+only a method that draws from a key or a stream repeats the same step.
+"""
 function run!(state::MethodState, method::MethodSpec)
     state.graph === method.graph || throw(ArgumentError("state belongs to a different method graph"))
     conditions = method.graph.conditions
     isempty(conditions) || _check_entry(conditions, name -> state.values[state.graph.index[name]])
-    _run!(state, method.body)
+    _or_as_it_was(() -> _run!(state, method.body), state)
 end

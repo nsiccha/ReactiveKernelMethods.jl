@@ -8,9 +8,11 @@ import type MarkdownIt from 'markdown-it'
 //
 // 1. a `generated-markdown` block is replaced by the Markdown it contains;
 // 2. a link to `/files/<repository path>` must name a staged file and becomes
-//    a download below the site base;
+//    a download. VitePress puts the site base before it when it renders the
+//    link, as before every link that begins with `/`;
 // 3. such a link alone in its paragraph becomes an expandable reader of the
-//    complete file. Several links in one paragraph stay download links.
+//    complete file. VitePress does not render that link, so the base is put
+//    before it here. Several links in one paragraph stay download links.
 export function repositoryFiles(md: MarkdownIt, base: string, publicDir: string) {
   md.core.ruler.after('block', 'generated-markdown', state => {
     for (let i = 0; i < state.tokens.length; i++) {
@@ -29,7 +31,6 @@ export function repositoryFiles(md: MarkdownIt, base: string, publicDir: string)
         const url = link.attrGet('href')
         if (link.type !== 'link_open' || !url?.startsWith('/files/')) continue
         if (!statSync(path.join(publicDir, url)).isFile()) throw new Error('Missing repository file ' + url)
-        link.attrSet('href', base + url.slice(1))
         link.attrSet('download', path.basename(url))
       }
     }
@@ -42,9 +43,9 @@ export function repositoryFiles(md: MarkdownIt, base: string, publicDir: string)
       if (open.type !== 'paragraph_open' || inline.type !== 'inline' || close.type !== 'paragraph_close') continue
       const children = inline.children ?? []
       if (children.length !== 3 || children[0].type !== 'link_open' || children[1].type !== 'text' || children[2].type !== 'link_close') continue
-      const url = children[0].attrGet('href') ?? ''
-      const relative = url.slice(base.length)
-      if (!url.startsWith(base) || !/^files\/[\w./-]+\.(jl|py)$/.test(relative)) continue
+      const relative = (children[0].attrGet('href') ?? '').slice(1)
+      if (!/^files\/[\w./-]+\.(jl|py)$/.test(relative)) continue
+      const url = base + relative
       const filename = path.basename(relative)
       const source = readFileSync(path.join(publicDir, relative), 'utf8')
       const token = new state.Token('html_block', '', 0)

@@ -24,7 +24,7 @@ StatsFuns = "4c63d2b9-4356-54db-8cca-17b64c39e42c"
 CompilerCaching = "9db33cc3-5358-4881-8759-fa4194144afd"
 
 [compat]
-BayesianRegressionModels = "0.3.151"
+BayesianRegressionModels = "0.3.173"
 CategoricalArrays = "1.1.1"
 DifferentiationInterface = "0.7.22"
 Distributions = "0.25.136"
@@ -33,7 +33,7 @@ JSON = "1.13.4"
 LogDensityProblems = "2.2.1"
 Pathfinder = "0.10.9"
 PrecompileTools = "1.2"
-ReactiveKernels = "0.1.674, 0.2"
+ReactiveKernels = "=0.2.399, 0.2.405"
 ReactiveKernelsPPL = "0.2.135"
 Treebars = "0.1.14"
 WarmupHMC = "0.3.33"
@@ -44,7 +44,7 @@ EnzymeCore = "0.8.29"
 
 [sources.Pathfinder]
 url = "https://github.com/nsiccha/Pathfinder.jl"
-rev = "b084d1588ddcce03f71e8639cb7aa3480be102d1"
+rev = "4168a50a0a6ae5cb8ecd450e5255b22dcbf296b0"
 
 [sources.Enzyme]
 url = "https://github.com/nsiccha/Enzyme.jl"
@@ -58,11 +58,11 @@ subdir = "lib/EnzymeCore"
 # Keep published numerical repairs explicit in this consumer environment.
 [sources.Distributions]
 url = "https://github.com/nsiccha/Distributions.jl.git"
-rev = "42eb27aeeb9c6da302eb81a3e9bfb77bac25c419"
+rev = "7beed552589bfb593038b1055827724695c3b492"
 
 [sources.SpecialFunctions]
 url = "https://github.com/nsiccha/SpecialFunctions.jl.git"
-rev = "34ca7f6c7fd3698bd5db1642f9435124ea8996a1"
+rev = "51941d72276a8838a56c43b2cbe07df9faa1c6d4"
 
 [sources.StatsFuns]
 url = "https://github.com/nsiccha/StatsFuns.jl.git"
@@ -70,15 +70,15 @@ rev = "12e056b8a3c84f77bd773361f986d5dad3dcc1ab"
 
 [sources.ReactiveKernels]
 url = "https://github.com/nsiccha/ReactiveKernels.jl.git"
-rev = "025100747ceb1b6d9dca056c45c3b4ffb0adf3cd"
+rev = "a30eee290aa5f66510ad0aeccd76e9ae49a3c5b8"
 
 [sources.BayesianRegressionModels]
 url = "https://github.com/nsiccha/BayesianRegressionModels.jl.git"
-rev = "844a209147afd3cabc86241a95e80786c6da29df"
+rev = "44d37a0462a27d8f65a44fc94fd5ab16d27b2a88"
 
 [sources.ReactiveKernelsPPL]
 url = "https://github.com/nsiccha/ReactiveKernelsPPL.jl.git"
-rev = "0a920d07f03bff652f92db339e785ea696c7f446"
+rev = "d9d939fd5b1472c0cf6184d0b1709aba19960e8f"
 
 [extras]
 Enzyme_jll = "7cc45869-7501-5eee-bdea-0790c847d4ef"

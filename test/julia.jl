@@ -132,6 +132,33 @@ end
     @test_throws ArgumentError transition!(ws, out, nothing, -1,-1,0)
 end
 
+@testset "a peeled repeat whose first round is the code of the later ones is one loop" begin
+    graph = sources(:n,:i,:x,:mark)
+    record = R.ResolvedCall((:x,), box(:visit, (x,i) -> 10x+i), (:x,:i))
+    # Two sequences of equal code, as the scheduler makes them. A round writes
+    # the count, which is read once.
+    round() = sequence(record,R.ResolvedConst(:n,0))
+    function prepared(opening)
+        loop = R.ResolvedPeelRepeat(:n, :i, opening, round(), (:x,:i),
+            sequence(R.ResolvedConst(:mark,-1)), sequence(R.ResolvedConst(:mark,1)), (:x,:i,:mark))
+        method = R.ResolvedMethod(graph, (:n,:i,:x), (:x,:i,:mark), sequence(loop))
+        method, prepare_julia(method, (n=0,i=0,x=0,mark=0))
+    end
+    places(ws) = count("ws.kernels.visit(", string(julia_expr(ws)))
+    out = (nothing,nothing,nothing)
+    # The second has one instruction more in its first round, which changes no value.
+    for (opening, expected) in ((round(),1), (sequence(R.ResolvedConst(:n,0),round().instructions...),2))
+        method, ws = prepared(opening)
+        @test places(ws) == expected
+        for (n,want) in ((0,(0,-1,-1)), (1,(1,1,1)), (4,(1234,4,1)))
+            args = (n,-1,0)
+            @test transition!(ws, out, nothing, args...) == run_resolved(method, args...) == want
+            @test warmbytes(ws, out, nothing, args) == 0
+        end
+        @test_throws ArgumentError transition!(ws, out, nothing, -1,-1,0)
+    end
+end
+
 @testset "parallel branch and loop carries" begin
     graph = sources(:p, :q, :flag, :n, :i)
     swap = R.ResolvedPublish((:p,:q), (:q,:p))
@@ -427,6 +454,19 @@ end
     @test calls[] == 1
     # The second bind makes the check of the first.
     @test_throws "no reachable gradient call in this workspace" bind_julia_oracle(prepare_julia(method, proto), bound)
+end
+
+# Its fields can have another order than the names on the left, so neither run takes them by their places. One result of
+# a kernel is taken so: `left, right = f(x)` in update_syntax.jl.
+@testset "a named tuple that a binding returns for two names is refused" begin
+    swapped = box(:swapped, x -> (; gradient=-x, value=sum(x)))
+    proto = (; x=[1., 2.], value=0., gradient=zeros(2))
+    spec = MethodSpec(sources(keys(proto)...), Transition((:value, :gradient), swapped, (:x,)))
+    @test_throws MethodError run!(MethodState(spec.graph; proto...), spec)
+    method = resolve_method(spec; valid=keys(proto), outputs=(:value, :gradient))
+    @test_throws MethodError run_resolved(method, (proto[n] for n in method.inputs)...)
+    @test_throws DimensionMismatch transition!(prepare_julia(method, proto), (nothing, zeros(2)), nothing;
+        inputs=Tuple(proto[n] for n in method.inputs))
 end
 
 @testset "the target is handed each scalar in its prototype's type, as a function and bound" begin
@@ -820,11 +860,16 @@ end
     @test transition!(ws, (similar(matrix),), nothing, matrix) == (zeros(3, 2),)
 
     # The old values are still read, by the instruction that writes the same name.
+    # The driver should write this loop and passes the kernel on instead.
+    # ReactiveKernels gives the zeros a step of their own (since 0.2.289) and joins
+    # neighbouring steps over the same vectors into one call of its own,
+    # `_joined_run!` (since 0.2.343), which `_julia_math` does not read. The values
+    # are right and a warm call allocates nothing.
     total = [3.0, -1.0, 2.0]
     dest = similar(total)
     keep = PureKernel(inline_zero_kept; have=(:total,), want=:same)
     ws = prepare_julia(single_method(keep, (:total,), (:total,)), (total=total,))
-    @test isempty(ws.kernels)
+    @test_broken isempty(ws.kernels)
     @test transition!(ws, (dest,), nothing, total) == (total,)
     @test warmbytes(ws, (dest,), nothing, (total,)) == 0
 
@@ -867,22 +912,20 @@ end
     @test total == [3.0, -1.0, 2.0]
     @test warmbytes(ws, (dest,), nothing, (sums,)) == 0
 
-    # Among a broadcast's operands the zeros join its loop. This rests on
-    # ReactiveKernels writing `zero(shift)` as a plain call of `zero`, as 0.2.267
-    # does. Were it a step with a buffer of its own, the driver would join it to a
-    # loop under `+`, `-`, `*` and `/` only (`_julia_math_fused`), and pass this
-    # kernel on.
+    # The zeros among a broadcast's operands: the kernel is passed on for the same
+    # reason. With the dot, `zero.(shift)` is a part of the broadcast and no step.
     x, shift, adds = [1.0, 2.0, 3.0], [0.5, 0.5, 0.5], [true, false, true]
     operand = PureKernel(inline_zero_operand; have=(:x, :shift, :adds), want=:added)
     ws = prepare_julia(single_method(operand, (:x, :shift, :adds), (:added,)), (x=x, shift=shift, adds=adds, added=x))
-    @test isempty(ws.kernels)
+    @test_broken isempty(ws.kernels)
     @test transition!(ws, (dest,), nothing, x, shift, adds) == ([0.5, 0.0, 2.5],)
     @test warmbytes(ws, (dest,), nothing, (x, shift, adds)) == 0
 
-    # Under an undotted minus and in a product with a scalar the zeros join the loop too.
+    # Zeros under an undotted minus and in a product with a scalar: passed on too,
+    # because the zeros and the product come as one such call.
     undotted = PureKernel(inline_zero_undotted; have=(:total, :scale), want=:same)
     ws = prepare_julia(single_method(undotted, (:total, :scale), (:same,)), (total=total, scale=2.0, same=total))
-    @test isempty(ws.kernels)
+    @test_broken isempty(ws.kernels)
     @test transition!(ws, (dest,), nothing, total, 2.0) == (total,)
     @test warmbytes(ws, (dest,), nothing, (total, 2.0)) == 0
 

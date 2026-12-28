@@ -49,27 +49,13 @@ include("claims_fixtures.jl")
 
 const DIMENSIONS = (2, 5)
 
-# Bytes one warm call allocates today, by case. Measured on Julia 1.10.12 with
-# ReactiveKernels 0.2.267 (23 December 2026). The NUTS segment allocates
-# nothing in all eight cases and has no entry, and neither has a Metropolis or
-# HMC step whose draws are given. A step with fresh draws makes the arrays it
-# draws. The rounds that adapt the centring allocate for every evaluation, in
-# the leaf score and in the cells' own maps. A leaf score prepared alone makes
-# 336 bytes at 2 cells: the vector of unit weights and one `permutedims`. A
-# window's number is the sum over its rounds. A window
-# with a fixed centring allocates nothing and has no entry. No round of that
-# window holds a draw. The rounds that do are a case of their own, "rounds with
-# draws", whose number is the sum over those rounds alone. With a fixed
-# centring it is 592 bytes a round, all of them made in the kernel of the
-# chain's blocks (`_stream_block_update`), whatever the round holds: 12 small
-# objects, all made by the six `permutedims` of a held vector in that text (a
-# header and its shape for five of them, a bit matrix for the one of a
-# `BitVector`). ReactiveKernels is asked to keep them from one call to the
-# next, as it keeps a header for `reshape` and `vec`, so these bytes are not to
-# be removed by writing the kernel another way. The round of a restart counts
-# too. With adaptive centring the leaf score adds its bytes, and the rounds
-# are those of the chain's first epoch alone: the measurement ends where a
-# restart selects another control.
+# Bytes per warm call on Julia 1.10.12 with ReactiveKernels 0.2.396.
+# A case without an entry must allocate nothing. This includes the leaf score
+# alone at two cells and eleven candidates (336 bytes on 0.2.267 for the
+# unit weights and a permutedims), and rounds with draws at fixed centring.
+# A window counts all its rounds, none with draws. The separate measurement
+# of rounds with draws includes the restart. With adaptive centring it ends
+# where the first epoch's restart selects another control.
 const KNOWN_ALLOCATIONS = Dict{String,Int}(
     "metropolis, d=2, step with fresh draws" => 80,
     "metropolis, d=5, step with fresh draws" => 96,
@@ -83,12 +69,10 @@ const KNOWN_ALLOCATIONS = Dict{String,Int}(
     "riemannian hmc, d=5, accepting step" => 13376,
     "riemannian hmc, d=5, rejecting step" => 640,
     "riemannian hmc, d=5, step with fresh draws" => 17824,
-    "warmuphmc window, adaptive centring, d=2, 7 rounds" => 43872,
-    "warmuphmc window, adaptive centring, d=5, 7 rounds" => 50848,
-    "warmuphmc rounds with draws, d=2, 2 rounds" => 1184,
-    "warmuphmc rounds with draws, d=5, 4 rounds" => 2368,
-    "warmuphmc rounds with draws, adaptive centring, d=2, 2 rounds" => 5792,
-    "warmuphmc rounds with draws, adaptive centring, d=5, 3 rounds" => 7632,
+    "warmuphmc window, adaptive centring, d=2, 7 rounds" => 26320,
+    "warmuphmc window, adaptive centring, d=5, 7 rounds" => 31616,
+    "warmuphmc rounds with draws, adaptive centring, d=2, 2 rounds" => 3600,
+    "warmuphmc rounds with draws, adaptive centring, d=5, 3 rounds" => 4096,
 )
 
 # Cases `prepare_julia` cannot compile today, or whose prepared method throws.
@@ -97,8 +81,8 @@ const KNOWN_UNPREPARED = Set{String}()
 
 # Quantities each emitter passes on whole today, by sampler, at the first of
 # `DIMENSIONS`: `julia` while preparing, `jax` while emitting the module.
-# A name that starts with `#` is a local of an update method and carries the
-# position of its instruction, so it changes when the method's text moves it.
+# For a local keep the method and the quantity, once per call site. Moving
+# the call changes the number in its name, which `stable` drops.
 # `jax_source` refuses the segment's program: it asks for the type of the
 # input `variates`. The package's JAX form of a segment is one ReactiveKernels
 # kernel, `nuts_segment_kernel`, which this emitter does not write.
@@ -108,7 +92,7 @@ const KNOWN_UNPREPARED = Set{String}()
 # - `centering_gap`: it loops over the candidates and makes arrays of its own.
 # - `stopped` and `log_density_rise` are in the JAX lists alone. The Julia
 #   driver writes `verdict[1]` and `length(position)` as they stand. That
-#   rests on RK 0.2.267 writing each as a plain call, of `getindex` and of
+#   rests on RK writing each as a plain call, of `getindex` and of
 #   `length`.
 # - In JAX the emitter writes a kernel into the method's body when RK's source
 #   for it is one function of plain assignments. `row_returns`,
@@ -118,47 +102,49 @@ const KNOWN_UNPREPARED = Set{String}()
 #   called on a line that is no assignment.
 # - The sums a recorder empties or replaces (`halo_sum_*`, `moved_sum_*`,
 #   `halo_*_added`, `halo_*_dropped`) are in neither list. For Julia that rests
-#   on RK 0.2.267 writing `zero(x)` of an array as a plain call of `zero`. If a
-#   later RK gives that call a step with a buffer of its own, the Julia driver
-#   passes on the kernels that have the zeros among the operands of `ifelse.`
-#   (`replace!` of `shifted_sums`), and `halo_*_added` and `halo_*_dropped`
-#   come back with adaptive centring: `_julia_math_fused` joins such a buffer
-#   to a loop under `+`, `-`, `*` and `/` only.
-# Dual averaging since 0.1.96, where its arithmetic is functions over the record
-# of its state (`src/dual_averaging.jl`) and the state gives a function the
-# fields as a record written in the call: the calls in `restart!` and `fit!` are
-# passed on. The Julia driver writes no kernel that makes a record, and in JAX
-# the function called is `@traceable`. Each call is a local of its update, and so
-# is each field read from its result: their names carry the number of quantities
-# the method had when the update was written into it, one number for every place
-# that calls the update. The warm-up calls `restart!` at two places and `fit!` at
-# one. The JAX lists had `da_mu`, `da_log_step` and `da_log_step_bar` up to
-# 0.1.95, where each was a kernel of its own; each is now a field read from the
-# record.
+#   on how `shifted_sums` writes its zeros. `empty!` has `zero(total)` as the
+#   whole of a line, one broadcast in RK's text, which the driver writes.
+#   `replace!` has `zero.(shift)` with the dot, a part of the broadcast of
+#   `ifelse.`. Without the dot the zeros would be a step of their own (since RK
+#   0.2.289), RK would join the two steps into one call that the driver does not
+#   read (since RK 0.2.343), and `halo_*_added` and `halo_*_dropped` would be
+#   passed on with adaptive centring. `test/julia.jl` has such kernels, under
+#   `@test_broken`.
+# Dual averaging makes a record once in fit! and at two calls of restart!.
+# Julia passes on the record itself. JAX also passes on each field read:
+# ReactiveKernels checks the input record with _rk_fields, which takes the
+# function outside the plain assignments that _jax_inline accepts. Only
+# restart! reads the new mu. With adaptive centring the gradient at the
+# moved position also calls a function of its own (jax.value_and_grad).
+const DA_RECORDS = [Symbol("#fit!_record"), Symbol("#restart!_record"), Symbol("#restart!_record")]
+const JAX_DA = [DA_RECORDS...,
+    (Symbol(record, "_", field) for record in DA_RECORDS for field in (:m, :hbar, :log_step, :log_step_bar))...,
+    Symbol("#restart!_record_mu"), Symbol("#restart!_record_mu")]
 const EMITTER_FALLBACKS = Dict{String,Any}(
     "metropolis" => (;
         julia = Symbol[],
-        jax = [Symbol("#metropolis!_7_accepted")]),
+        jax = [Symbol("#metropolis!_accepted"), Symbol("#metropolis!_log_acceptance"),
+            Symbol("#metropolis!_start")]),
     "hmc, diagonal metric" => (;
-        julia = Symbol[],
-        jax = [Symbol("#hmc!_13_accepted"), :gradient, :logdensity]),
+        julia = [Symbol("#hmc!_finite_gradient")],
+        jax = [Symbol("#hmc!_accepted"), Symbol("#hmc!_energy0"), Symbol("#hmc!_log_acceptance"),
+            :gradient, :logdensity]),
     "hmc, dense metric" => (;
-        julia = Symbol[],
-        jax = [Symbol("#hmc!_13_accepted"), :gradient, :logdensity]),
+        julia = [Symbol("#hmc!_finite_gradient")],
+        jax = [Symbol("#hmc!_accepted"), Symbol("#hmc!_energy0"), Symbol("#hmc!_log_acceptance"),
+            :gradient, :logdensity]),
     "riemannian hmc" => (;
-        julia = [Symbol("#generalized_leapfrog!_50_residual"), Symbol("#generalized_leapfrog!_50_result"),
-            Symbol("#generalized_leapfrog!_92_residual"), Symbol("#generalized_leapfrog!_92_result"), Symbol("#joint16"),
-            Symbol("#riemannian_hmc!_24_reverse_error"), :dH_dq],
-        jax = [Symbol("#joint16"), Symbol("#riemannian_hmc!_24_accepted"), :dH_dq, :factor, :gradient, :log_volume,
+        julia = [Symbol("#generalized_leapfrog!_residual"), Symbol("#generalized_leapfrog!_result"),
+            Symbol("#generalized_leapfrog!_residual"), Symbol("#generalized_leapfrog!_result"), Symbol("#joint"),
+            Symbol("#riemannian_hmc!_finite_gradient"), Symbol("#riemannian_hmc!_reverse_error"), :dH_dq],
+        jax = [Symbol("#joint"), Symbol("#riemannian_hmc!_accepted"), Symbol("#riemannian_hmc!_holds"),
+            Symbol("#riemannian_hmc!_log_acceptance"), :dH_dq, :factor, :gradient, :log_volume,
             :logdensity, :metric, :metric_jacobian, :precision]),
     "nuts segment of 4, dynamichmc, diagonal" => (;
         julia = [:choice_key, :forward, :key, :momentum0, :step_size, :subtree_key, :take],
         jax = "refused: ArgumentError"),
     "nuts segment of 4, dynamichmc, lowrank" => (;
-        julia = [Symbol("#velocity_of_134_result"), Symbol("#velocity_of_136_result"),
-            Symbol("#velocity_of_148_result"), Symbol("#velocity_of_150_result"), Symbol("#velocity_of_179_result"),
-            Symbol("#velocity_of_181_result"), Symbol("#velocity_of_193_result"), Symbol("#velocity_of_195_result"),
-            Symbol("#velocity_of_93_result"), Symbol("#velocity_of_95_result"), :choice_key, :forward, :key,
+        julia = [fill(Symbol("#velocity_of_result"), 10)..., :choice_key, :forward, :key,
             :lowrank_metric, :momentum0, :step_size, :subtree_key, :take, :velocity],
         jax = "refused: ArgumentError"),
     # No join computes a velocity, so none of the kernel calls above is among these.
@@ -169,25 +155,23 @@ const EMITTER_FALLBACKS = Dict{String,Any}(
         julia = [:choice_key, :forward, :key, :momentum0, :step_size, :subtree_key, :take],
         jax = "refused: ArgumentError"),
     "nuts segment of 4, blackjax, lowrank" => (;
-        julia = [:choice_key, :drift_velocity, :forward, :key, :lowrank_metric, :momentum0, :step_size, :subtree_key,
-            :take, :v_a, :velocity],
+        julia = [fill(Symbol("#turns_v_a"), 3)..., :choice_key, :drift_velocity, :forward, :key,
+            :lowrank_metric, :momentum0, :step_size, :subtree_key, :take, :velocity],
         jax = "refused: ArgumentError"),
     "warmuphmc window" => (;
-        julia = [Symbol("#fit!_330_record"), Symbol("#restart!_136_record"), Symbol("#restart!_350_record"),
-            :block_means, :inverse_mass, :log_densities, :sampling_depths, :variance_cond, :warmup_depths],
-        jax = [Symbol("#condition7"), Symbol("#fit!_330_record"), Symbol("#restart!_136_record"),
-            Symbol("#restart!_350_record"), :block_means, :gradient, :half_size, :half_weight, :inverse_mass,
+        julia = [DA_RECORDS..., :block_means, :inverse_mass, :log_densities, :sampling_depths,
+            :variance_cond, :warmup_depths],
+        jax = [Symbol("#condition"), JAX_DA..., :block_means, :gradient, :half_size, :half_weight, :inverse_mass,
             :log_densities, :log_density_rise, :logdensity, :mass, :sampling_depths, :stopped, :summary, :thin,
             :variance_cond]),
     "warmuphmc window, adaptive centring" => (;
-        julia = [Symbol("#fit!_352_record"), Symbol("#restart!_147_record"), Symbol("#restart!_373_record"),
-            :block_means, :centering_acc, :centering_gap, :inverse_mass, :leaf_location, :leaf_model, :log_densities,
-            :model_position, :pending_control, :sampling_depths, :transport_pending, :variance_cond, :warmup_depths],
-        jax = [Symbol("#condition8"), Symbol("#fit!_352_record"), Symbol("#restart!_147_record"),
-            Symbol("#restart!_373_record"), :block_means, :centering_acc, :centering_gap, :gradient, :half_size,
+        julia = [DA_RECORDS..., :block_means, :centering_acc, :centering_gap, :inverse_mass, :leaf_location,
+            :leaf_model, :log_densities, :model_position, :pending_control, :sampling_depths, :transport_pending,
+            :variance_cond, :warmup_depths],
+        jax = [Symbol("#condition"), JAX_DA..., :block_means, :centering_acc, :centering_gap, :gradient, :half_size,
             :half_weight, :halo_slot, :inverse_mass, :leaf_location, :leaf_model, :log_densities, :log_density_rise,
-            :logdensity, :mass, :moved_position, :pending_control, :row_model, :row_returns, :sampling_depths,
-            :stopped, :summary, :thin, :variance_cond]),
+            :logdensity, :mass, :moved_gradient, :moved_position, :pending_control, :row_model, :row_returns,
+            :sampling_depths, :stopped, :summary, :thin, :variance_cond]),
 )
 
 # Guarded branches in each sampler's program; a sampler without an entry has none.
@@ -274,9 +258,25 @@ prepares(label) = (label in KNOWN_UNPREPARED && @test_broken true; nothing)
 
 # --- Emitter fallbacks ----------------------------------------------------------
 
-# A derived tuple's name carries a counter of the session; drop it.
-stable(name::Symbol) = Symbol(replace(String(name), r"(##[^#]+)#\d+" => s"\1"))
-passed_on(log, emitter) = sort!(unique!(Symbol[stable(output) for (e, output) in log if e === emitter]))
+# Ignore the session counter of a derived tuple and the position of a
+# generated local. Deduplicate *before* removing positions so two calls of
+# the same method still count twice, even if they pass on the same local.
+stable(name::Symbol) = Symbol(replace(String(name), r"(##[^#]+)#\d+" => s"\1",
+    r"^(#[^#]+?)_\d+_" => s"\1_", r"^(#(?:joint|condition))\d+$" => s"\1"))
+function passed_on(log, emitter)
+    outputs = unique!(Symbol[output for (e, output) in log if e === emitter])
+    sort!(stable.(outputs))
+end
+
+# The entries of `found` beyond those of `known`, each as often as it stands.
+function beyond(found, known)
+    left = copy(known)
+    filter(found) do name
+        i = findfirst(==(name), left)
+        isnothing(i) || deleteat!(left, i)
+        isnothing(i)
+    end
+end
 
 # What `prepare` returns, and the quantities the Julia driver passed on whole.
 function recorded(prepare)
@@ -293,8 +293,8 @@ function fallback_claims(name, julia, emit_jax)
         if found isa String || known[emitter] isa String
             @test (name, emitter, found) == (name, emitter, known[emitter])
         else
-            @test (name, emitter, setdiff(found, known[emitter])) == (name, emitter, Symbol[])
-            stale = setdiff(known[emitter], found)
+            @test (name, emitter, beyond(found, known[emitter])) == (name, emitter, Symbol[])
+            stale = beyond(known[emitter], found)
             isempty(stale) || println("claims_samplers: EMITTER_FALLBACKS[\"$name\"].$emitter can shrink by ", stale)
         end
     end
@@ -311,6 +311,12 @@ emitted_text(x) = sprint(show, Base.remove_linenums!(deepcopy(x)))
     @test_throws ErrorException RKM._recording_emitter_fallbacks(() -> error("stop"))
     @test isnothing(RKM._EMITTER_FALLBACKS[])
     @test stable(Symbol("##joint#225")) === Symbol("##joint") && stable(:logdensity) === :logdensity
+    @test stable(:x_12_result) === :x_12_result
+    sites = Symbol.(["#velocity_of_93_result", "#velocity_of_93_result", "#velocity_of_191_result"])
+    found = passed_on([(:julia_math, site) for site in sites], :julia_math)
+    @test beyond(found, [Symbol("#velocity_of_result")]) == [Symbol("#velocity_of_result")]
+    # The name of an equation that a method builds a second time, as that of two held states of one text.
+    @test RKM._jax_stem(Symbol("##joint#225#2")) == RKM._jax_stem(Symbol("##joint#225")) == "joint"
     case = metropolis_case(2)
     for emit in (() -> julia_expr(prepared_sampler(case)), () -> jax_source(case.sampler))
         @test emitted_text(first(RKM._recording_emitter_fallbacks(emit))) == emitted_text(emit())
@@ -446,8 +452,9 @@ end
 # placeholders. `search_stepsize!` begins with `point.position =
 # point.position`, which marks them stale, so the round evaluates the model
 # at the start before the search reads them. That is the chain's first
-# evaluation of the model, and it happens once: the search runs only while
-# `phase == 2`, which is the phase of a new chain's state alone. The
+# evaluation of the model. The search runs only while `phase == 2`: in a
+# new chain's first round, and with a `stepsize_adaptation_limit` of 0 or 1
+# in the round after each restart too, where it evaluates its point. The
 # scheduled program has no instruction for that write and takes the round's
 # inputs for current, so the check sees a current value computed again. The
 # model is called once there, and the two instructions take its two results.
@@ -470,16 +477,6 @@ const ROUND_REPEATS = Dict{String,Vector{String}}(
 function held(note)
     name = String(stable(note.quantity))
     startswith(name, "#") ? String(last(split(note.instruction, " = "; limit=2))) : name
-end
-
-# The entries of `found` beyond those of `known`, each as often as it stands.
-function beyond(found, known)
-    left = copy(known)
-    filter(found) do name
-        i = findfirst(==(name), left)
-        isnothing(i) || deleteat!(left, i)
-        isnothing(i)
-    end
 end
 
 function round_claims(name, program)
@@ -522,7 +519,7 @@ function warmup_window(workspace, first_round, case)
 end
 # The rounds of a chain that hold draws. The window above ends before the step
 # size is fitted (50 transitions by default), so none of its rounds holds a
-# draw: `record_draw!` and `store_draw!` keep nothing, and `join_blocks!` does
+# draw: `record_draw!` keeps nothing, and `join_blocks!` does
 # not call the kernel of the chain's blocks. Here the same prepared round
 # starts with a `stepsize_adaptation_limit` of 2. The third transition then
 # keeps a draw, and the chain runs until it has its draws, any restart
@@ -585,6 +582,34 @@ function warmup_claims(name, case, d)
     claim("$drawn_label, $(drawn.rounds) rounds", drawn.bytes)
 end
 
+# --- The leaf score alone ---------------------------------------------------------------
+
+# The leaf score of a warm-up that adapts its centring (`_score_leaf`), with
+# the ports the warm-up binds it by, prepared alone as the driver prepares a
+# kernel that it calls (`_julia_call!` in src/julia.jl): two cells and
+# WarmupHMC's 11 candidates. The bytes are those of the third call.
+function alone_bytes(prepared::K, arguments::Vararg{Any,N}) where {K,N}
+    prepared(arguments...)
+    prepared(arguments...)
+    @allocated prepared(arguments...)
+end
+function leaf_score_bytes()
+    kernel = RKM._leaf_score_kernel(Float64, RKM._score_leaf)
+    candidates = collect(0.0:0.1:1.0)
+    # acc, position, gradient, control, location, log_scale, indices, candidates, new_group
+    arguments = (zeros(2 * length(candidates), 8), [0.3, -0.2], [0.1, 0.4], [0.3, 0.8], [0.0, 0.1], [0.2, -0.3],
+        [1, 2], candidates, 1.0)
+    prepared = RKM.ReactiveKernels.prepare_nonallocating(
+        RKM._julia_source_plan(kernel), arguments...)
+    # In the newest world: the preparation may have defined the code that it returns.
+    Base.invokelatest(alone_bytes, prepared, arguments...)
+end
+function leaf_score_claims()
+    label = "warmuphmc leaf score alone, 2 cells, 11 candidates"
+    bytes = attempt(leaf_score_bytes)
+    bytes isa Exception ? unprepared(label, bytes) : claim(label, bytes)
+end
+
 # --- Every shipped native sampler -------------------------------------------------------
 
 function shipped()
@@ -627,6 +652,10 @@ end
     @testset "fixed dense chain" begin
         seconds = @elapsed round_claims("fixed dense chain", dense_round(first(DIMENSIONS)))
         println("claims_samplers: fixed dense chain, the round through the checker, ", round(seconds; digits=1), " s")
+    end
+    @testset "leaf score alone" begin
+        seconds = @elapsed leaf_score_claims()
+        println("claims_samplers: leaf score alone, ", round(seconds; digits=1), " s")
     end
     # Printed also when a case above failed.
     report()

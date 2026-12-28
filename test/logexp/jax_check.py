@@ -67,12 +67,14 @@ def check(directory, parts, precisions):
             recovered = np.asarray(inverse(model, control))
             assert recovered.dtype == dtype
             # Subtracting the location during inversion amplifies forward
-            # rounding by 1/scale. Bound each effect separately; a tiny HSGP
+            # rounding by 1/scale. Bound each cell's effect separately; a tiny
             # scale with zero location must not loosen the other coordinates.
+            # The cells' effects are the first coordinates.
             bounds = np.full(q.shape, 8*eps, dtype=dtype)
             affine_scale = np.exp((1-np.asarray(control)) * np.asarray(row["scales"]))
             location = np.asarray(row["locations"])
-            bounds[:3] += 32*eps*(np.abs(np.asarray(q)[:3]) +
+            cells = len(location)
+            bounds[:cells] += 32*eps*(np.abs(np.asarray(q)[:cells]) +
                 np.abs(np.asarray(control)*location) + np.abs(location)/affine_scale)
             np.testing.assert_array_less(np.abs(recovered-np.asarray(q)), bounds)
             checks += 1

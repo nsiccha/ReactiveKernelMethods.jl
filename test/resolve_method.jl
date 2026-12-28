@@ -1,7 +1,7 @@
 module ResolverTests
 
 using Test, Random, ReactiveKernelMethods
-using ReactiveKernels: @kernel
+using ReactiveKernels: @kernel, prepare
 const R = ReactiveKernelMethods
 
 binding(name, f) = BlackBoxKernel(name; native=NativeBinding(f), jax=JAXBinding("fixture", String(name)))
@@ -376,6 +376,45 @@ end
     @test isempty(log)
 end
 
+@testset "a counted loop of which the two exits alone differ holds its round at one place" begin
+    # `a` is current on the way into the loop. Every round writes what `a` is
+    # computed from and none reads it, and `a` is read after the loop: a call
+    # without a round has it there and a call with rounds lacks it. So the
+    # exits differ, and every round is the same code. The program's text, its
+    # size and its places hold the round once. The count is read once, before
+    # a round writes it, and the index is 1 in the first round.
+    log = []
+    graph = MethodGraph([Quantity(:x), Quantity(:y), Quantity(:n), Quantity(:i),
+        Quantity(:a, (:x,), traced(log, :a, x -> x + 1))])
+    round = Sequence(Transition(:x, traced(log, :step, (x, i) -> 10x + i), (:x, :i)), SetValue(:n, 0))
+    m = MethodSpec(graph, Sequence(Materialize(:a), Repeat(:n, round; index=:i),
+        Transition(:y, traced(log, :use, (y, a) -> y + a), (:y, :a))))
+    sites(program, kernel) = [s.regions for s in resolved_kernel_sites(program) if s.kernel === kernel]
+    for n in 0:3
+        program = differential(m, (x=1, y=0, n=n, i=-5), (:x, :y, :i, :n), log)
+        @test run_resolved(program, 1, 0, n, -5) == ((1, 11, 112, 1123)[n+1], (2, 12, 113, 1124)[n+1], n == 0 ? -5 : n, 0)
+        loop = only(i for i in program.body.instructions if i isa R.ResolvedPeelRepeat)
+        @test R._rounds_alike(loop)
+        @test sites(program, :step) == [(:repeat => :n,)]
+        @test sites(program, :a) == [(), (:finish => :n,)]
+        @test sites(program, :use) == [(:finish => :n,), (:empty => :n,)]
+        @test R._program_size(program).instructions == 7
+        @test !occursin("the first one apart", program_text(program))
+        @test_throws ArgumentError run_resolved(program, 1, 0, -1, -5)
+    end
+    # One instruction more in the first round, and the text has both again.
+    program = resolve_method(m; valid=(:x, :y, :n, :i), outputs=(:x, :y, :i, :n))
+    changed = R._rebuild(program.body) do i
+        i isa R.ResolvedPeelRepeat || return R.ResolvedInstruction[i]
+        first_round = R.ResolvedSequence(R.ResolvedInstruction[R.ResolvedConst(:n, 0); i.first.instructions])
+        R.ResolvedInstruction[R.ResolvedPeelRepeat(i.count, i.index, first_round, i.body, i.carried, i.empty, i.finish, i.merged)]
+    end
+    changed = R.ResolvedMethod(program.graph, program.inputs, program.outputs, changed)
+    @test occursin("the first one apart", program_text(changed))
+    @test sites(changed, :step) == [(:first => :n,), (:body => :n,)]
+    @test [run_resolved(changed, 1, 0, n, -5) for n in 0:3] == [run_resolved(program, 1, 0, n, -5) for n in 0:3]
+end
+
 @testset "a copy of fields sees which fields are current" begin
     # Every path reads `t` at the end, and computing `t` computes `a`. Ahead
     # of the copy, on the path that lacks them, `a` would be current there and
@@ -651,6 +690,37 @@ end
     whole = MethodSpec(graph, Sequence(loops, R.CopyFields((:x2, :p2), (:x, :p)), Assign(:s, :p2)))
     for n in (0, 1, 2)
         differential(whole, inputs(n), (:s,), log)
+    end
+    # The same method with a `PureKernel` for each field, both made from the
+    # one specification, is refused: two fields have one equation only where
+    # both have the same `PureKernel`. The refusal says so and advises the form
+    # above, `whole`, which differs from this one in nothing else.
+    own() = PureKernel(double_value; have=(:x,), want=:result)
+    each = MethodSpec(MethodGraph([Quantity(:x), Quantity(:x2), Quantity(:s), Quantity(:n),
+            Quantity(:p, (:x,), own()), Quantity(:p2, (:x2,), own())]),
+        Sequence(loops, R.CopyFields((:x2, :p2), (:x, :p)), Assign(:s, :p2)))
+    refusal = try
+        resolve_method(each; valid=keys(inputs(0)), outputs=(:s,))
+    catch err
+        err
+    end
+    @test refusal isa ArgumentError
+    @test sprint(showerror, refusal) == "ArgumentError: validity of p2 depends on the incoming path at " *
+        "method/1 Repeat/rest. `p2` takes the value of `p` in a copy of fields, and the two fields do not have the " *
+        "same `PureKernel`, so `p2` cannot be computed again on the paths where it is not current. Two " *
+        "`PureKernel`s made from one specification count as two equations. Give `p2` and `p` the same `PureKernel` " *
+        "if they have one equation, or pass `cache_mode=:auto`, which keeps a flag at run time for whether `p2` is " *
+        "current."
+    # The other advice: with the flag the method is built, and it gives what
+    # the method on a state gives.
+    flagged = resolve_method(each; valid=keys(inputs(0)), outputs=(:s,), cache_mode=:auto)
+    @test !isempty(flagged.cache_flags)
+    for n in (0, 1, 2)
+        state = MethodState(each.graph, Any[nothing for _ in each.graph.quantities], falses(length(each.graph.quantities)))
+        assign!(state, keys(inputs(n)), values(inputs(n)))
+        run!(state, each)
+        @test read!(state, :s) == 2
+        @test run_resolved(flagged, values(inputs(n))...) == (read!(state, :s),)
     end
 
     # `p` and `q` have one equation and read the same `x`, and the copy that
@@ -1162,6 +1232,43 @@ end
 @kernel always_true() = begin
     ok = true
 end
+@kernel flag_and_parts(k) = begin
+    flag = true
+    half = div(k, 2)
+    parts = divrem(k, 2)
+end
+
+# One result goes to several quantities, which take its parts, and several results go to one quantity as a tuple. A copy
+# of fields makes the scheduler follow the paths, where it asks of each quantity whether its value is a literal. Up to
+# 0.1.96, by reading, it asked one result for its second name there: a `BoundsError`.
+@testset "a call with another number of results than quantities, where the paths are followed" begin
+    graph = MethodGraph(Quantity.([:k, :a, :b, :kept]))
+    kernel(want) = PureKernel(flag_and_parts; have=(:k,), want)
+    function result(want, places)
+        method = MethodSpec(graph, Sequence(Transition(places, kernel(want), (:k,)), R.CopyFields((:kept,), (:a,))))
+        run_resolved(resolve_method(method; valid=(:k,), outputs=(places..., :kept)), 7)
+    end
+    @test result(:parts, (:a, :b)) == result((:parts,), (:a, :b)) == (3, 1, 3)
+    @test result((:flag, :half), (:a, :b)) == (true, 3, true)
+    @test result((:flag, :half), (:a,)) == ((true, 3), (true, 3))
+    # A quantity holds a literal only where each quantity has a result of its own.
+    literals(want, count) = Any[R._literal_bool(kernel(want), i, count) for i in 1:count]
+    @test literals((:flag, :half), 2) == Any[true, nothing]
+    @test all(isnothing, [literals((:flag, :half), 1); literals(:parts, 2); literals((:parts,), 2)])
+    # Two branches on one Boolean, as above: no path needs `v` computed again in the second. The scheduler asks the strict
+    # check, which has to answer beside such a call too. Up to 0.1.96, by reading, the check stopped at the call, `v` was
+    # computed twice and `program_notes` said nothing.
+    log, evaluated = [], []
+    step = traced(log, :step, (y, v) -> y + v)
+    double = traced_pure(evaluated, :v, PureKernel(double_value; have=(:x,), want=:result))
+    branched = MethodGraph([Quantity.([:x, :y, :c, :a, :b]); Quantity(:v, (:x,), double)])
+    twice = Sequence(Transition((:a, :b), kernel(:parts), (:x,)), Choose(:c, Materialize(:v), Sequence()),
+        Choose(:c, Transition(:y, step, (:y, :v)), Sequence()))
+    program = differential(MethodSpec(branched, twice), (x=7, y=0, c=true), (:y, :a, :b), log)
+    @test length(evaluated) == 2                            # once by the method, once by the program
+    @test check_program(program; strict=true) === program
+    @test isempty(program_notes(program))
+end
 
 @testset "constant Choose folding and cascade dead-publish elimination" begin
     log = []
@@ -1272,6 +1379,40 @@ end
     # Listed in `locals` it resolves as it did, and the run refuses it.
     listed = resolve_method(writes_first; valid=(:x,), outputs=(:out,), locals=(:scratch,))
     @test_throws "scratch is no input of this program" run_resolved(listed, [1, 2])
+end
+
+@testset "a number out of the range that its method has is refused at entry" begin
+    twice = PureKernel(double_value; have=(:x,), want=:result)
+    range = R._EntryRange(R._EntryPath(:n, (), ()), 1:3)
+    ranged = MethodGraph([Quantity(:n), Quantity(:x)]; conditions=R._EntryCondition[range])
+    method = MethodSpec(ranged, Repeat(:n, Transition(:x, twice, (:x,))))
+    program = resolve_method(method; valid=(:n, :x), outputs=(:x,))
+    @test occursin("\n  holds at entry: n in 1:3\n", program_text(program))
+    prepared = prepare_julia(program, (; n=2, x=1.0))
+    kernel = prepare(resolved_kernel(program, (; n=2, x=1.0)); want=:result)
+    function on_a_state(n, x)
+        state = MethodState(ranged; n, x)
+        run!(state, method)
+        (read!(state, :x),)
+    end
+    ways = (on_a_state, (n, x) -> run_resolved(program, n, x),
+        (n, x) -> transition!(prepared, (nothing,), nothing; inputs=(n, x)), (n, x) -> kernel(n, x))
+    for run in ways
+        @test only(run(1, 1.5)) == 3.0 && only(run(3, 1.5)) == 12.0
+        for n in (0, 4, -1)
+            @test_throws ArgumentError run(n, 1.5)
+            @test_throws "n must be in 1:3" run(n, 1.5)
+        end
+    end
+    # A value that is no integer is out of the range too.
+    @test_throws "n must be in 1:3" run_resolved(program, 2.0, 1.5)
+    # The method reads `x` alone here, and the program still takes `n`, to ask it.
+    reads_x = MethodSpec(ranged, Transition(:x, twice, (:x,)))
+    @test_throws "missing source quantity n: the method asks at entry whether n is in its range" resolve_method(reads_x;
+        valid=(:x,), outputs=(:x,))
+    asked = resolve_method(reads_x; valid=(:n, :x), outputs=(:x,))
+    @test run_resolved(asked, 3, 1.5) == (3.0,)
+    @test_throws "n must be in 1:3" run_resolved(asked, 4, 1.5)
 end
 
 @testset "a copy of fields asks for a field without an equation" begin

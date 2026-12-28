@@ -157,6 +157,34 @@ end
     @test Base.summarysize(p) < 3.5store
 end
 
+# ReactiveKernels copies an argument that the called function writes into. A
+# prepared step makes that copy where there is such a write and nowhere else:
+# `store_fill` writes into an array of its own.
+@traceable bumped(x, a) = (x[1] += a; x)
+@traceable summed(x, a) = (x .= x .+ a; sum(x))
+@kernel write_state(q, KS, kept, total) = begin
+    twice = 2 .* q
+end
+@kernel write_step!(s) = begin
+    s.kept = bumped(s.q, 1.0)
+    s.total = summed(s.twice, 0.5)
+    s.KS = store_fill(s.KS, s.q, 2)
+    s.q = s.q .+ s.twice
+end
+
+@testset "a function that writes into its argument leaves the entry arrays and the step's other values" begin
+    entry() = (; q=[1.0, 2.0], KS=zeros(2, 3), kept=[0.0, 0.0], total=0.0)
+    given = entry()
+    s = compile_state_transition(write_state, write_step!, given; outputs=(:q, :KS, :kept, :total))
+    p = prepare_julia(s)
+    @test transition!(p) == run!(s) == (; q=[3.0, 6.0], KS=[0.0 1.0 0.0; 0.0 2.0 0.0], kept=[2.0, 2.0], total=7.0)
+    again = entry()
+    @test transition!(p; again...) == run!(s)
+    @test given == again == entry()
+    copied(k) = k isa ReactiveKernels.NonAllocatingKernel && any(==(ReactiveKernels._owned_copy), k.callables)
+    @test Set(n for (n, k) in pairs(p.workspace.kernels) if copied(k)) == Set((:compute_kept, :compute_total))
+end
+
 @kernel guard_state(x, limit, check) = begin
     ok = check(x, limit)
 end

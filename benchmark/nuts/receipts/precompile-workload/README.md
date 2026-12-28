@@ -75,6 +75,10 @@ Loading is the median of five fresh processes for each image, taken in turn.
 
 ## Where the workload runs
 
+This is the rule up to 0.1.96. From 0.1.97 an installed package builds the
+Julia sampler and no JAX text, `true` builds both, and an unpacked copy without
+`.git` builds neither ("Precompilation" in the README of the package).
+
 The package's preference `nuts_workload` decides: `true` runs the NUTS block,
 `false` leaves it out. Where no environment sets it, an installed package runs
 the block and a git checkout does not, so that editing the source does not cost

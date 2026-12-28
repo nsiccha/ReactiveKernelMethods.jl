@@ -17,10 +17,12 @@ using Pkg
 Pkg.activate("rkm-env")
 Pkg.add([
     PackageSpec(url="https://github.com/nsiccha/LogExpFunctions.jl.git", rev="e6105c2f6238776e6e78883deea2820479eb267b"),
-    PackageSpec(url="https://github.com/nsiccha/MutatingFunctions.jl.git", rev="ec7c2c24103eaf4f298c5925c204c8e6a492bf6d"),
-    PackageSpec(url="https://github.com/nsiccha/ReactiveKernels.jl.git", rev="025100747ceb1b6d9dca056c45c3b4ffb0adf3cd"),
+    PackageSpec(url="https://github.com/nsiccha/MutatingFunctions.jl.git", rev="9a8d312faaf6a66f5e3ecb5d1e2d47b053aa12e8"),
+    PackageSpec(url="https://github.com/nsiccha/ReactiveKernels.jl.git", rev="a30eee290aa5f66510ad0aeccd76e9ae49a3c5b8"),
+    PackageSpec(url="https://github.com/nsiccha/ReactiveKernels.jl.git", rev="a30eee290aa5f66510ad0aeccd76e9ae49a3c5b8", subdir="packages/ReactiveKernelsCpp"),
+    PackageSpec(url="https://github.com/nsiccha/ReactiveKernels.jl.git", rev="a30eee290aa5f66510ad0aeccd76e9ae49a3c5b8", subdir="packages/ReactiveKernelsJAX"),
     PackageSpec(url="https://github.com/nsiccha/SpecialFunctions.jl.git", rev="dogfood"),
-    PackageSpec(url="https://github.com/nsiccha/Treebars.jl.git", rev="36a242687ea8c7634c3d89431e7c5b2aba017191"),
+    PackageSpec(url="https://github.com/nsiccha/Treebars.jl.git", rev="d0d1b3925d5e7a02f37a364b83ba9ec5a33087e4"),
     PackageSpec(url="https://github.com/nsiccha/OutputSignatures.jl.git", rev="3c8788e3aaed0a7b2ad2c73181e5af6bbb4e0b3b"),
 ])
 Pkg.add(url="https://github.com/nsiccha/ReactiveKernelMethods.jl.git")
@@ -28,15 +30,29 @@ using ReactiveKernelMethods
 ```
 
 This lists the unregistered transitive dependency OutputSignatures explicitly;
-`Pkg.instantiate()` alone does not discover its source from ReactiveKernels.
+with the Pkg of Julia 1.12 or older, `Pkg.instantiate()` alone does not
+discover its source from ReactiveKernels.
+ReactiveKernelsCpp and ReactiveKernelsJAX supply the C++ and JAX printers.
+Keep both at the same commit as ReactiveKernels. ReactiveKernelMethods loads
+both automatically, including when you use an existing sampler.
 The resulting Manifest records the resolved versions.
 
-That copy is installed, so the first `using` builds it with the package's
-precompile workload, once for each version: 428 CPU seconds on one core and an
-image of 209 MB (strato2, 23 December 2026). A fresh session then loads the
-package in 2.6 s, makes a first NUTS transition 3.1 s later and writes a first
-JAX text of NUTS in 1.9 s. Without the workload these take 1.7 s, 15.8 s and
-69 s.
+From 0.1.97, `Pkg.add` precompiles Julia sampling with the No-U-Turn Sampler
+(NUTS). Generating JAX code for the first time in each process can take
+minutes. In a test with 100 coordinates, loading the package, preparing the
+warm-up and generating its JAX code took about four minutes in total.
+
+To precompile **both Julia sampling and JAX generation**, add these lines to
+the active project that names ReactiveKernelMethods (`rkm-env/Project.toml`
+above) and start a fresh Julia session.
+
+```toml
+[preferences.ReactiveKernelMethods]
+nuts_workload = true
+```
+
+This trades a larger build for faster first use of JAX. See
+[Development](#development) for memory costs and the other settings.
 
 **To work on the package,** clone it and give the same commands in the clone,
 with `Pkg.activate(".local-env")` and, in place of the last `Pkg.add`,
@@ -47,19 +63,12 @@ Pkg.develop(path=".")
 
 Run the core examples with `julia --project=.local-env`. The larger `test/`
 environment additionally loads optional integrations and their fork sources
-from its Project file. `Pkg.develop` of a clone builds the package without its
-precompile workload for NUTS, because a clone is where the source is edited and
-every edit builds the image again (see [Development](#development)). To have the
-first NUTS compiled there too, add these lines to `.local-env/Project.toml`
-before the first `using`:
-
-```toml
-[preferences.ReactiveKernelMethods]
-nuts_workload = true
-```
+from its Project file. A clone or an unpacked source tree precompiles only
+the small driver by default, since every edit can rebuild the image. The
+same setting in `.local-env/Project.toml` enables both workloads there too.
 
 Python emission is optional. To execute the emitted examples, use a Python
-environment with JAX, NumPy and BlackJAX; ODE examples additionally need Diffrax,
+environment with JAX and NumPy; the tests also need BlackJAX, ODE examples Diffrax,
 and fit diagnostics need `python/requirements-fits.txt`. Select that interpreter
 with `RK_JAX_PYTHON` when a Julia test launches Python. CUDA execution needs a
 CUDA-enabled JAX installation. Core Julia compilation needs no Python or GPU.
@@ -75,7 +84,9 @@ package paths and keeps it active for later imports in that interpreter.
 
 ## Author a sampler
 
-RKM needs ReactiveKernels 0.2.267 or a later 0.2 release.
+RKM needs ReactiveKernels at the commit that the recipe above names (0.2.399),
+or 0.2.405 or later in the 0.2 series. The versions between give some models a
+wrong gradient.
 In a pure `@kernel`, define names before use and give each new value its
 own name. When `energy = potential(q)` already defines `energy`, write
 `@recipe (energy, force) = joint(q)` to offer a second way to compute it.
@@ -181,11 +192,28 @@ and a method's name says what the method does:
   changes it. A definition without methods is a kernel of ReactiveKernels,
   as `harmonic_phasepoint` above, and a definition named with a final `!` is
   a free update, as `leapfrog!`.
-- **A method named with a final `!` changes the state.** A method without
-  changes nothing and returns its value; it can hold a loop and can be the
-  entry of `compile_state_transition`. Where an argument of it holds a stream
-  or another named tuple, it does not assign that name and writes no field of
-  it: a new value takes a name of its own, as in `mine = (; r..., counter=0)`.
+- **A method named with a final `!` changes the state.** A name that it
+  assigns and that is none of its arguments is a field of the state.
+- **A method without `!` returns its value and changes nothing but a stream
+  that it draws from.** It can hold a loop. The names it assigns are its own,
+  as in a function of Julia: one set for each call, for the whole body. None
+  of them is an input of the state or a name that one of its equations gives:
+  the state's value would stay as it is, so such a definition is refused, in
+  words that name both ways out. A name that only methods with `!` give may
+  be the method's own too, and the state's value of it stays. A read of such
+  a name before its first assignment is refused. So is a method that writes a
+  field of the state, an entry of an argument (`v[1] = x`) or a field of a
+  stream (`rng.counter = 0`), also through a routine it calls, and one that
+  assigns the name of an argument that holds a stream or another named tuple:
+  a new value takes a name of its own, as in `mine = (; r..., counter=0)`. It
+  may draw, `noise(rng) = randn(rng)`: `randn(rng)` has no `!` either. A call
+  of such a method that stands alone as a statement and changes nothing, no
+  stream either, is refused: use what it returns, or give the method a name
+  with `!`. So is one that stands alone while the method assigns a name that
+  the state has.
+- A method without `!` can be the entry of `compile_state_transition`. Its
+  outputs are what it returns and the values that the state has. A name that
+  it assigns and does not return is no output.
 - A method is written `name(args) = ...` or `function name(args) ... end`. A
   return type or a `where` in its signature is refused with the reason: a
   result has the type its equations give it for the example the method is
@@ -194,6 +222,22 @@ and a method's name says what the method does:
   inner methods are its endpoints with `ReactiveKernels.@kernel`. Calling a
   state as a function, or giving it to `PureKernel`, `invoke_kernel` or
   `bindings`, is refused with this rule.
+- A `begin ... end` among the statements of a body is read as its
+  statements, as in Julia, where a block opens no scope. A method or an
+  equation in one stands in the body, and a method whose body ends in one
+  has the value of the block's last expression. A body that is filled with a
+  quoted block of methods, as in `@eval @kernel name(x) = $BLOCK`, defines a
+  state.
+- A method stands among the statements of the body. One under an `if`, in a
+  `let`, in a loop or behind a macro is not looked for, and the definition
+  is refused with the method and the place. A docstring before a method is
+  allowed, also one written with `@doc`: the method is read without it, and
+  its text is dropped. A body of one statement may define a function for
+  that statement's own use, as a helper that an arm of an `if` calls; a
+  function there that nothing in the statement reads is refused. A
+  `@node(...)` that is the last statement of a body of several statements
+  has the same rule where no method stands among those statements. In a
+  state a function behind `@node` is refused, read or not.
 - Every name that a method calls is defined by the time the method is built:
   in the module, also below the text, in `bindings`, or as a method of the
   state. A call of any other name is refused with the update, the statement
@@ -206,21 +250,64 @@ and a method's name says what the method does:
   `x` as a plain value. To change the caller's value, return the new one
   (`x = add!(x, y)`), or hand the update the state and write through a dot
   (`s.x = ...`, `s.x[i] = ...`).
+- In an update, `z = y` gives `z` an array of its own, and so does a field of a
+  new named tuple, as `a` of `(; a=y)`. A write into it, as `z .= 2 .* z` or
+  `z[1] = 0.0`, does not reach `y`, as it would in Julia. Write `z = copy(y)`
+  where `z` is to have its own array, and write into `y` itself where both are to
+  change. A `z = y` that is only read is right as it stands.
 - A named tuple or a random stream that is handed whole to an update of a
   state, with `!`, is no copy. `r = (; r..., counter=0)`, `r = q` and
   `copy!(r, q)` give the caller's the whole value, `r.counter = 0` writes its
-  field, and a random stream moves with each draw. Where the caller's value
-  is to stay, give the new one a name of its own, as in
-  `moved = (; r..., counter=0)`. A name that a free update assigns is its
-  own.
+  field, and a random stream moves with each draw. The new value has the
+  fields of the named tuple that was told: one with other fields is refused
+  when the method is built. Where the caller's value is to stay, give the
+  new one a name of its own, as in `moved = (; r..., counter=0)`. A free
+  update has every name that it assigns to itself, so there an assignment
+  to the name of an argument that holds a named tuple or a random stream is
+  refused: write `copy!(r, q)`, assign the fields, or give the new value a
+  name of its own.
+- `copy!(to, from)`, `copy!!(to, from)` and `copyto!(to, from)` between two
+  named tuples of values take the same fields: with other fields the copy is
+  refused when the method is built. Where one of the two is a state, the copy
+  takes the fields that both have: what an equation of `to` gives follows the
+  copy, the other inputs of `to` stay as they are, and a field that `to`
+  lacks is not copied. A state is here a state that the text holds, as in
+  `gate = switched(...)`, a phase point, for which the method is given a
+  kernel, a group that names results of such a kernel, and a named tuple of
+  which the equations of the state give a field. A named tuple that an
+  update makes with `(; ...)` is one of values, and so is a copy of it under
+  another name: a field of it that an equation of a state gave keeps its
+  value where another field is written. A copy of a state, as in
+  `y = copy(x)`, is a state of the update's own: a field of it that has an
+  equation follows a write to the copy's inputs, and `x` stays as it is. A
+  state that stands whole in a named tuple, as in `t = (; part=x)`, is such a
+  copy too. An assignment gives a name the whole of the other value, so
+  `to = from` between a state and a value with other fields is refused, in
+  words that name the copy. A name that a free update assigns is its own,
+  as is one that a method without `!` assigns, and takes another named tuple
+  as in Julia: from the line on it stands for the new one, and a read of a
+  field that the new one lacks is refused. Under a condition or in a loop
+  that the run decides it takes the same fields only. So does a name that a
+  method with `!` assigns, which is the state's. A name that holds one value,
+  as what a function returned, takes no named tuple under such a condition.
+  And a name that holds a named tuple takes no one value: give what the
+  function returned a name of its own, and write the fields, as in
+  `t_made = moments_of(x)` and `t = (; mu=t_made.mu, n=t_made.n)`.
+  The fields of what a function of `bindings` returned are known from `hints`
+  alone, and an input that shares the value's name does not say them.
 
 A method is built for the example it is given. Where its text asks
-`isnothing(x)`, `x isa T`, or compares `size(x, d)` or `length(x)`, the build
-decides the branch for that example and builds only the chosen arm.
+`isnothing(x)` or `x === nothing`, `x isa T`, or compares `size(x, d)` or
+`length(x)`, the build decides the branch for that example and builds only
+the chosen arm.
 `program_text` prints each such decision as `holds at entry: ...`, and every
 way of running the method refuses inputs that decide it the other way (a
 `DimensionMismatch` for a size, an `ArgumentError` for a type). Build one
-method for each case, or test a number the method is given as an input.
+method for each case, or test a number the method is given as an input. A
+method of NUTS asks the range of its depth limit in the same places
+(`holds at entry: max_depth in 1:62`). JAX asks a number only where it knows it
+while it traces: a limit among the arguments of `jax.jit(module.transition)` is
+not asked.
 
 Every other `if` is a branch on every target, and under `jax.vmap` a branch
 runs both arms for every chain. Where statements change no result when a
@@ -236,7 +323,7 @@ end
 | :-- | :-- |
 | Compiled Julia (`prepare_julia`) and the interpreters | Tests the condition and skips the statements. |
 | Emitted JAX (`jax_source`, `jax_nuts_source`) | Runs the statements always. The module has no branch for the guard. |
-| C, C++, WebAssembly and the JAX form of `resolved_kernel` and of `resolved_procedure` | Run the statements always: one method form goes to all of ReactiveKernels' printers, and it has no such mark yet. |
+| C, C++, WebAssembly and the JAX form of `resolved_kernel` and of `resolved_procedure` | Run the statements always: one method form goes to all of ReactiveKernels' printers, and this package does not hand the mark on to it yet. |
 
 Statements that call a kernel no target sees into (a `BlackBoxKernel`, as a
 rule the model), or that write what its value depends on, are the exception:
@@ -277,6 +364,7 @@ name.
 | `lbfgs_method` | Joint log density and gradient. The maximum by L-BFGS: the two-loop recursion over stored pairs, a diagonal or scalar first inverse Hessian, and a step length that meets the sufficient-increase and the curvature condition by doubling and bisection. |
 | `finite_start_method` | The same target. A start drawn uniformly around zero, again until the value and the gradient are finite there. |
 | `pathfinder_method` | The same target. One path of Pathfinder: a Gaussian at every iterate of the L-BFGS path, its ELBO from draws, and draws from the best Gaussian with their smoothed importance weights and resampled columns. |
+| `pathfinder_start_method` | The same target. A start for a chain: a point and a first diagonal metric from the best of several Pathfinder paths, with a check of the draw and of the Gaussian. A start that was not found is a result, `usable = false`, and raises nothing. |
 | `importance_resampling_method` | Log ratios of draws. Their Pareto-smoothed weights with the Pareto shape and the effective size, and systematic resampling with one uniform number. |
 | `mclmc_method` | Joint log density and gradient. One step of microcanonical Langevin Monte Carlo: a position and a unit direction, a splitting from `SYMMETRIC_SPLITTINGS`, a partial refresh of the direction, and no accept step. The chain is biased by its step size. |
 | `mclmc_tuning_method` | The same target. MCLMC's tuning as one call of three stages: the step size from the variance of the energy error per dimension, a diagonal scale, and the decoherence length from the effective sample size. |
@@ -308,8 +396,8 @@ the inputs and retry with the same RNG. A target or proposal that fails
 after the draw can still advance the RNG.
 
 Prepared ReactiveKernels calls use MutatingFunctions 0.1.10 or later for dense-array
-addition and subtraction, with ReactiveKernels 0.2.267 or later. Each workspace owns its
-kernel caches and retains borrowed results in fixed-shape state buffers.
+addition and subtraction. Each workspace owns its kernel caches and retains
+borrowed results in fixed-shape state buffers.
 Caller inputs remain unchanged, and low-level `transition!` fills the
 disjoint output destinations supplied by the caller.
 
@@ -344,36 +432,44 @@ The REPL displays a `MethodSpec` and a `ResolvedMethod` as the same text. The
 scheduled program of `step` begins
 
 ```text
-scheduled program: 25 instructions
+scheduled program: 21 instructions
   inputs: position, momentum, uniform, step_size, n_steps, inverse_mass, control, logdensity,
       gradient
   outputs: position, logdensity, gradient, accepted, log_acceptance, energy_error
-  call sites: velocity 4, energy 2, momentum 4, position 2, value_and_gradient() 2, gradient 2,
-      logdensity 1, energy_error 2, log_acceptance 1, accepted 1
+  call sites: velocity 3, energy 2, finite_gradient 1, energy0 1, momentum 2, position 1,
+      value_and_gradient() 1, gradient 1, logdensity 1, energy_error 2, log_acceptance 1, accepted 1
 ```
 
 and its leapfrog loop reads
 
 ```text
-  repeat n_steps times, the first one apart
+  repeat n_steps times
     carried: position, momentum, gradient, #joint10
     merged: position, logdensity, gradient, energy_error
-    first:  # trip 1, when n_steps > 0
+    body:
       update momentum = momentum .+ (step_size / 2) .* gradient
       compute velocity = inverse_mass .* momentum
       update position = position .+ step_size .* velocity
       compute #joint10 = value_and_gradient(position, control)
       compute gradient = #joint10[2]
       update momentum = momentum .+ (step_size / 2) .* gradient
+    finish:  # after the last trip, when n_steps > 0
+      compute velocity = inverse_mass .* momentum
+      compute logdensity = #joint10[1]
+      compute energy = dot(momentum, velocity) / 2 - logdensity
+      update energy_error = energy - energy0
+    empty:  # when n_steps == 0
+      update energy_error = energy - energy0
 ```
 
 The first line counts the instructions; a branch or a loop counts as one, and
 so does each instruction inside it. `call sites` lists every kernel with the
-number of places that call it: `value_and_gradient() 2` is the target, called
-in the first trip of the loop and in the later trips. A kernel with a name of
-its own is written `name()`, and an equation appears under the quantity it
-computes. A scheduled program that is much larger than its method shows in
-these lines.
+number of places that call it: `value_and_gradient() 1` is the target, called
+at one place, in the body of the loop, which every trip runs. Where the first
+trip runs other code than the later ones, the loop is headed `the first one
+apart` and has both. A kernel with a name of its own is written `name()`, and
+an equation appears under the quantity it computes. A scheduled program that is
+much larger than its method shows in these lines.
 
 A local of an update method is printed under its name in the source of that
 method: `accepted` of `hmc!` above, and `z0_energy` for its `z0.energy`. In
@@ -388,7 +484,7 @@ docstring of `program_text` explains every word of the text.
 
 `check_program` follows every path through the program and runs no kernel. A
 `ProgramCheckError` names the quantity, the place and the instruction of each
-fault, for example `at program[4].first[3]`. The faults are
+fault, for example `at program[6].body[3]`. The faults are
 
 - a value read where it is not current, or has no value on a path;
 - an output that is not current at the end of every path;
@@ -423,7 +519,8 @@ loop that is one evaluation more for every outer round (NUTS computes
 `velocity` so at two places). And a method with a loop that no copy sets apart
 is scheduled with copies alone, which computes a pure field at every read
 that finds it current on some paths only (the Riemannian sampler, at twelve
-places, ten of them in loops). The third is rare: where the strict check
+places, ten of them in loops). `test/sampler_programs.jl` holds both counts.
+The third is rare: where the strict check
 reports a computation that the scheduler made on purpose, the scheduler takes
 it back, and if the method cannot be scheduled without it, the program keeps
 that one evaluation in place of a refusal. The check also reports a
@@ -450,6 +547,9 @@ script that writes them checks each program first.
 
 ## Documentation
 
+The manual of the `master` branch is online at
+<https://nsiccha.github.io/ReactiveKernelMethods.jl/>.
+
 `docs/` shows each authored method beside its generated Julia and JAX programs.
 Every excerpt, complete file and result on its pages comes from this repository
 when the site is built, and the build stops on a stale program. To build it from
@@ -468,7 +568,15 @@ Pkg.add([
 Run `julia --project=.local-env docs/make.jl` from the repository root.
 The build writes `docs/build/1/`; preview it with
 `python3 -m http.server --directory docs/build/1 8000`.
-A hosted documentation site is not part of this release.
+
+The site is built at every push to `master` (`.github/workflows/Docs.yml`), in
+an environment of its own that names no address a second time:
+`julia --startup-file=no docs/environment.jl <directory>` reads the `[sources]`
+tables of `docs/Project.toml`, of `Project.toml` and of the pinned packages and
+builds the environment in `<directory>`, and
+`julia --project=<directory> docs/make.jl` builds the manual in it. With
+`--pins` in the place of the directory, the script prints each pin and the
+table it comes from and builds nothing.
 
 ## Reactive state
 
@@ -503,13 +611,22 @@ it to explicit value/validity carries and `lax.fori_loop` / `lax.cond`.
 Pure numerical code is emitted by ReactiveKernels. A black-box implementation
 is imported from its declared Python module.
 
+The graph above is made by hand. Over the graph of a method that a `@kernel`
+text built, `MethodSpec` takes an instruction that writes the name an array's
+number of entries comes from (`n` in `rows = Vector{typeof(x)}(undef, n)`) only
+where the text has the same write: the build followed the length through the
+instructions it was given. Write such a step as a method of the text and build
+it together with the method.
+
 The generated module's `initialize(**values)` needs every source value. It
 computes missing derived shape/dtype prototypes once during setup, then marks
 derived caches invalid. Supplying explicit prototypes avoids those setup calls.
 For example, pass `next=0.0` with the three sources in the method above.
 `jax.jit(module.run)` returns a new state without changing the input state.
 `module.bind(name=callable)` replaces a declared black-box implementation before
-compilation. Cache structures, shapes and dtypes must remain fixed during a run.
+compilation. It raises a `TypeError` for a name that the module does not take,
+and says which names it takes. `module.BINDINGS` holds those names, as a tuple
+of strings. Cache structures, shapes and dtypes must remain fixed during a run.
 
 ## Fixed-metric NUTS
 
@@ -568,13 +685,14 @@ by Enzyme. That was measured for 0.1.7
 A warm transition allocates nothing for arguments of the prepared array types.
 An array of another type, a view for one, is copied on each call, and the
 target is handed the copy. A call with another function than the last allocates
-once, 16 bytes for a closure over one value. The workspace keeps the function
-that it was last handed alive, and two tasks never share a workspace.
+once, 16 bytes for a closure over one value (`test/julia.jl`). The workspace
+keeps the function that it was last handed alive, and two tasks never share a
+workspace.
 
 `specialize_julia_oracle(oracle!)` in the function's place has Julia compile
 the transition for that function, as it did for every function up to 0.1.95.
 Julia can then inline the target, and each new function costs the compilation
-of the transition, 1.12 to 1.22 s for NUTS at 0.1.94.
+of the transition.
 
 [`examples/samplers/nuts.jl`](examples/samplers/nuts.jl) is this first use
 from the method to the result. From 0.1.95 the image of an installed package
@@ -629,8 +747,8 @@ From 0.1.37 (with ReactiveKernels 0.1.533 or later), the same transition is
 emitted as one portable C++17 function through ReactiveKernels' record ABI.
 The target must be a `PureKernel` (or a black box closed with
 `bindings=(; name=PureKernel(...))`) and the randomness
-`nuts_randomness(:injected_graph)`, so emission evaluates no target and draws
-nothing:
+`nuts_randomness(:injected_graph)` or `nuts_randomness(:stream)`, so emission
+evaluates no target and draws nothing:
 
 ```julia
 target = PureKernel(my_target; have=(:position, :control), want=(:logdensity, :gradient))
@@ -641,21 +759,102 @@ header = nuts_cpp_header(m; exemplar...)   # C declarations for the entry
 ```
 
 The entry is `int nuts_transition(const nuts_transition_inputs*,
-nuts_transition_outputs*)`. The caller supplies every variate in the key
-record and owns every output buffer. The call checks shapes first: status 1
-is a shape error and status 6 a short output buffer, and a failed call writes
-no output. `resolved_kernel(program, prototypes)` re-expresses any
+nuts_transition_outputs*)`. The caller supplies every variate in the key record
+and owns every output buffer. With `nuts_randomness(:stream)` the entry draws
+its random numbers itself, and the caller supplies two integers, the chain's
+key and the number of the transition. The call checks shapes first: status 1 is
+a shape error and status 6 a short output buffer, and a failed call writes no
+output.
+
+Some of these sources call [Eigen](https://eigen.tuxfamily.org), a C++ library
+that consists of headers only. Give the compiler their directory
+(`-isystem /path/to/eigen3`), or set the macro where the table names it:
+
+| Metric | What the source needs |
+|---|---|
+| `:diagonal` | nothing |
+| `:dense` with supplied variates, and `:lowrank` (segments) | Eigen's headers, or `-DRK_CPP_MATVEC_LOOP`, which runs the matrix products as plain loops |
+| `:dense` with `nuts_randomness(:stream)` | Eigen's headers, also with the macro: it factors the metric in every transition |
+
+A target with a matrix product or a factorization of its own needs them for
+the same reasons.
+
+`resolved_kernel(program, prototypes)` re-expresses any
 `resolve_method` result as one RK `KernelSpec`; `cpp_source` and `cpp_header`
 emit it the same way. `resolved_procedure(program, prototypes)` gives the same
 method as ReactiveKernels' structured method form, with every unbound black
 box left as an open call, for ReactiveKernels to cut, batch and print. RK's `benchmark/cpp_export/export.py` lowers the C++ to
 plain C11; [benchmark/c_emission](benchmark/c_emission/README.md) drives and
-checks that path. Initialization and warm-up are not emitted yet. From 0.1.38
-(ReactiveKernels 0.1.536), the portable runtime frees each loop iteration's
-dead arrays. Peak memory of one call therefore grows with the tree depth, by
-12 (DynamicHMC) or 8 (BlackJAX) position-length vectors per doubling, and no
-longer with the number of visited leaves. Each leaf still makes 34 to 40
-short-lived allocations.
+checks that path. Initialization and warm-up are not emitted yet. The portable
+runtime frees each loop iteration's dead arrays, so the peak memory of one call
+grows with the tree depth and not with the number of visited leaves. By a probe
+with ReactiveKernels 0.1.536 it grew by 12 (DynamicHMC) or 8 (BlackJAX)
+position-length vectors per doubling, and each leaf made 34 to 40 short-lived
+allocations ([its numbers](benchmark/c_emission/README.md)).
+
+## Many chains on a device
+
+`prepare_device` compiles a resolved method into one kernel of ReactiveKernels'
+device form and runs it for many chains at once, on a graphics card or on the
+CPU. It is used as `prepare_julia` is for one chain, with every value under the
+method's own name:
+
+```julia
+using ReactiveKernelMethods
+using ReactiveKernels: @kernel
+using ReactiveKernels.ProceduresDevice: keep!, kept
+using KernelAbstractions: CPU
+
+@kernel pulled(x, centre, rate) = begin
+    moved = x .+ rate .* (centre .- x)
+end
+pull = PureKernel(pulled; have=(:x, :centre, :rate), want=:moved)
+graph = MethodGraph([Quantity(:x), Quantity(:centre), Quantity(:rate), Quantity(:steps)])
+method = MethodSpec(graph, Repeat(:steps, Transition(:x, pull, (:x, :centre, :rate))))
+program = resolve_method(method; valid=(:x, :centre, :rate, :steps), outputs=(:x,))
+
+device = prepare_device(program, (; x=zeros(2), centre=ones(2), rate=0.1, steps=5);
+    chains=4, shared=:centre, keep=:x, backend=CPU())
+keep!(device, :x, [0.0 1.0 2.0 3.0; 3.0 2.0 1.0 0.0])
+failures = transition!(device, (;), (; centre=ones(2), rate=[0.1, 0.2, 0.3, 0.4], steps=[5, 3, 1, 0]))
+all(iszero, failures) || error(device_failure(device, first(filter(!iszero, failures))))
+kept(device, :x)
+```
+
+An array has the chains on its last axis. `shared` names the inputs that are the
+same for all chains, such as a model's data, and `keep` the values that stay on
+the device from one call to the next. A kept input has to be an output of the
+program too, so that a call starts where the last one ended. Every chain takes
+its own number of passes and its own branches.
+
+`transition!` returns a number for each chain, 0 where it succeeded. Look at it
+after every call: use no result of a chain that failed, and the others are not
+touched by it. `device_failure` says what a number means. An error that a target
+throws ends its chain alone on a back end, with the number -9. With ordinary
+arrays and no back end it ends the call for all chains instead, as `log(-1.0)`
+does, and no number says which chain it was; what the chains keep then has to
+be set again. Return `NaN` or `-Inf` where a target has no value: that is a
+result wherever the chain runs.
+
+A method draws random numbers inside the kernel where it takes a stream
+(`random_stream`) or makes one itself, or a NUTS method or a warm-up is built
+with one (`nuts_randomness(:stream)`, `warmuphmc_randomness(:stream)`). Give
+every chain a stream or a key of its own, never one in `shared`, and no number
+there from which alone the method makes its stream. A NUTS method with a stream
+counts a chain's transitions from 1, and a number below 1 is an error that its
+kernel throws.
+
+A target or another black box has to be answered inside the kernel:
+`gradient = :eval => kernel` inlines a `PureKernel`, and
+`bindings = (; eval = f)` calls a function that returns the value and the
+gradient. A gradient that ReactiveKernels derives, by
+`ad_value_and_gradient_kernel` with `AutoEnzyme()`, is taken inside the kernel as
+well. `prepare_device` refuses a method with a black box that nothing answers.
+One call is one launch, and the host waits for it, so resolve the method to a
+whole transition, a segment or a round and not to one leapfrog step.
+
+For a graphics card, load its package, pass `to = CuArray` or its like, and give
+arrays of that device. This package depends on no back end.
 
 ## Convergence diagnostics and PSIS
 
@@ -741,11 +940,10 @@ effective = kish_effective_size(log_weights, n)
     below the whole number at 55 of the 100 such totals up to 2001, 41 and
     61 among them, and its value is then mostly just below the draw.
     The lower tail is the same in both.
-    The tail ESS is then that of another indicator. By a calculation over
-    many series of normal draws the two lie a few percent apart in the
-    median, and further in single series. Recorded with the library under
-    Julia 1.10.12: 51 here and 27 there, and 24 and 43, for one chain of 41
-    draws; 558 and 540, and 554 and 568, for three chains of 187.
+    The tail ESS is then that of another indicator. Recorded with the
+    library under Julia 1.10.12: 51 here and 27 there, and 24 and 43, for one
+    chain of 41 draws; 558 and 540, and 554 and 568, for three chains of 187
+    (`test/diagnostics_reference_values_more.jl`).
     The difference is that of Julia 1.10. A later `quantile` (Statistics
     1.11.5) takes the position in one rounding, which gives the whole
     number, so the library marks the draw there as this package does; that
@@ -808,6 +1006,17 @@ effective = kish_effective_size(log_weights, n)
   field with the four results. A state that calls `worst_ess_rhat` in an
   equation of its own, `look = worst_ess_rhat(draws, counted, n)`, gives the
   hint under its own name, `hints = (; look = (0.0, 0.0, 0.0, true))`.
+- What the method costs in Julia, timed once with version 0.1.96 on one CPU
+  of a busy host, for 100 coordinates and 4 chains of 1,000 draws
+  (`benchmark/diagnostics/time.jl`). Building the method took 4.2 s,
+  `prepare_julia` 1.7 s and the first call 0.5 s: 6.4 s to the first result.
+  These are the first of each in a new Julia process and include what Julia
+  compiles then. The fastest of five later calls took 68.5 ms and allocated
+  89 MB. The fastest of five calls of `worst_ess_rhat` on the same draws
+  took 64.4 ms and allocated the same 89 MB. The method's kernel calls the
+  function in one equation, and a compiled method runs such a call as the
+  function is written. So in Julia the method is the function behind a
+  call, and speed is no reason to take it in place of the function.
 
 `prefix_sortperm(v, n)` is the stable order of the first `n` values:
 `sortperm` of a copy in which every later entry is NaN, which ReactiveKernels
@@ -888,19 +1097,21 @@ of `WarmupHMCBundle`):
   can.
 - Where the chains disagree, the one that is left out can be the odd one. A
   single chain in another mode whose trees are slower ends as `unfinished`. The
-  three that are kept agree, so R-hat over them can be good and the fit's
-  `diagnostics` read `ok`, although the chains found two modes. The score speaks
-  against the three only if the running chain has at least 64 draws and lies in
-  a mode with far more mass, by the limits above.
+  three that are kept agree, and R-hat over them can be good, although the
+  chains found two modes. The score speaks against the three only if the running
+  chain has at least 64 draws and lies in a mode with far more mass, by the
+  limits above. The fit's `diagnostics` compare the draws of the `unfinished`
+  chain with those of the three and then read `disagree`.
 
-`run_fits` computes R-hat and the ESS from the kept chains. Look at every chain's
-status in `admitted_draws(...)["outcomes"]`; the draws of an `unfinished` chain
-are in the trace, which `rkm_trace.posterior_blocks(store, fit_manifest,
-include_excluded=True)` reads. `min_completed=chains` waits for every chain and
-selects none by its time, as the native `run!` does by default. It also asks
-more of a fit: a single chain that is left out for its divergences, its step
-size or its score then makes the fit `quorum_failed`, and `admitted_draws`
-raises. The outcomes and the draws are then in the batch's manifest and trace.
+`run_fits` computes R-hat and the ESS from the kept chains and lists every other
+chain under `diagnostics.left_out` (see "What a fit's diagnostics say" below).
+The draws of a chain that was left out are in the trace, which
+`rkm_trace.posterior_blocks(store, fit_manifest, include_excluded=True)` reads.
+`min_completed=chains` waits for every chain and selects none by its time, as
+the native `run!` does by default. It also asks more of a fit: a single chain
+that is left out for its divergences, its step size or its score then makes the
+fit `quorum_failed`, and `admitted_draws` raises. The outcomes and the draws are
+then in the batch's manifest and trace.
 
 Three details differ from WarmupHMC:
 
@@ -959,8 +1170,20 @@ thresholds)`, one `jax.lax.while_loop` over `jax.vmap` rounds;
 round until the loop stops, so each round costs as much as the slowest lane's.
 With `runtime_checks = :checkify`, `run_quorum`, `advance_quorum` and
 `round_quorum` compile only for a round whose loops run equally long in every
-chain: JAX's `checkify` refuses a mapped loop that does not. The fit drivers
-schedule chains on their own lanes and have no such limit.
+chain: the `checkify` of JAX 0.12.2 refuses a mapped loop that does not. The
+fork of JAX that `test/requirements-jax.txt` pins runs such a loop from its
+commit `d9060efac` on, where neither the loop's condition nor its body holds a
+check of its own, as inside `rkm_checks.lanes`. The fit drivers schedule chains
+on their own lanes and have no such limit.
+
+A method can name source quantities that every chain of a batch holds with the
+same value: `QuorumMethod(...; common = (:steps,))`. `warmuphmc_method` names
+`segment_evaluations`, the number of evaluations in a round. `quorum_state`
+and the emitted `begin_quorum` refuse a batch whose chains differ in a common
+quantity. The emitted round reads it from the first chain and gives it to
+every chain as one value, so a loop that counts to it runs equally long in
+every chain. With a count per chain, `jax.vmap` selects every value such a
+loop carries, at each of its steps, by whether the chain still runs.
 
 ## WarmupHMC warm-up
 
@@ -983,12 +1206,12 @@ exports BRM models with or without centring cells, and `run_fits` runs a
 
 WarmupHMC's halo is a ring of the last `recording_target` (1000) picked
 leaves: two `recording_target × d` matrices per chain, 19 MB at d = 1,205 and
-47 MB at d = 3,075 in Float64. The method's default halo (`halo=:online`)
+49 MB at d = 3,075 in Float64. The method's default halo (`halo=:online`)
 stores no rows. It keeps running sums of the leaves picked in the current
 window, restarted at every window end, which picks the same leaves and differs
 from WarmupHMC only when a window picks more or fewer than `recording_target`
-of them. A chain's state then stays O(d): 5.1 MB at d = 3,075 with 128-draw
-trace segments, so the card's memory does not set a batch's lane count.
+of them. A chain's state then stays O(d), so the card's memory does not set a
+batch's lane count.
 `halo=:ring` keeps WarmupHMC's ring, which `centering=:adapt` needs and
 selects by default.
 
@@ -1005,14 +1228,28 @@ grouped HSGP levels) it also carries the later cells centred on the cell,
 block's factor, so no other cell's control enters a cell's score. This is
 BRM's rule for a block. A frame with such a block brings this score as
 `score`, and a warm-up that adapts its centring takes the whole frame:
-`warmuphmc_method(; value_and_gradient, prototype, centering=k)`, with `k`
-what `centering_kernels` or `brm_centering_kernels` returns. A frame written
-by hand is a named tuple with `map`, `from_model`, `geometry` and `score`;
-one without `score` is refused. A prototype with fixed centring takes the
-frame's map only, `to_model=k.map`.
+`warmuphmc_method(; value_and_gradient, prototype, centering=k, ad_backend)`,
+with `k` what `centering_kernels` or `brm_centering_kernels` returns. A frame
+written by hand is a named tuple with `map`, `from_model`, `geometry` and
+`score`; one without `score` is refused. A prototype with fixed centring takes
+the frame's map only, `to_model=k.map`.
+
+When a chain changes its controls, its retained halo rows go into the new
+frame. A row's position goes through the frame's two maps, and its gradient
+through their derivative: with `S` the map from the new frame back to the old
+one, the moved gradient is the gradient of `lj_new(x) - lj_old(S(x)) +
+dot(g_old, S(x))`. ReactiveKernels differentiates this number. `ad_backend`
+names the DifferentiationInterface backend for the native path, as in
+`ad_backend=AutoEnzyme()` after `using DifferentiationInterface, Enzyme`;
+emitted JAX uses `jax.value_and_grad`. The backend's package must be loaded
+when the method is built, also where only JAX is emitted. The target is
+evaluated once per change, for the chain's current point. Through 0.1.96 it
+was evaluated at every retained row as well, up to 1,000 times per change with
+the default `recording_target`.
 
 An HSGP cell reads its spectral log scale as it is above -110 and floored
-smoothly at -150 below. A cell on that floor (spectral log scale at or below
+smoothly at -150 below; the scale and its floor are BRM's function
+`adaptive_centering_log_scale`. A cell on that floor (spectral log scale at or below
 -110) is scored with scale 1 and location 0 for every candidate: each
 candidate sees the cell's innovation, the gradient with respect to it and no
 change in log-Jacobian. This is BRM's rule for such a cell. Near -150 the
@@ -1037,17 +1274,25 @@ coordinate and the gradient there leave the `Float32` range at the same point.
 
 On the native path a block's score copies the gradient once per scored leaf:
 80 bytes at two coordinates in Float64. A warm native round with a centring
-frame allocates under either score. The numbers of this paragraph were taken
-on 22 December 2026, before 0.1.95, and the round has not been measured
-since: 372448 to 443136 bytes a round of 64 evaluations with every cell
-scored as a block of one, most of it in the leaf score that every adaptive
-warm-up runs, and 4880 to 5120 bytes more with the block's score (one block
-of two cells, Float64, the first window's six rounds); without a frame the
-same rounds allocated nothing in four of six and 29440 bytes in two. The leaf
-score has gone from 5,248 to 336 bytes since (2 cells, 11 candidates, the
-kernel prepared alone; see the changelog of 0.1.95), so a framed round
-allocates far less today than these numbers say.
-`benchmark/centering/round_bytes.jl` measures all three.
+frame allocates under either score. Measured on 25 December 2026 with 0.1.96,
+ReactiveKernels 0.2.267 and Julia 1.10, the target handed over through
+`specialize_julia_oracle`: 49776 to 56656 bytes a round of 64
+evaluations with every cell scored as a block of one, and 4880 to 5120 bytes
+more with the block's score (one block of two cells, Float64, the first
+window's six rounds); without a frame the same rounds allocated nothing in
+four of six and 592 bytes in two. No round of this measurement had its
+target handed over as itself. The same run measured 0.1.95, which compiled
+in a target handed over as itself, at the same numbers.
+A scored leaf made 816 bytes: four of the six rounds are 816 times
+their 61 to 64 scored leaves, which the block's score counts at 80 bytes
+each, and the other two have 1552 and 4432 bytes more. Prepared alone, the
+leaf score that every adaptive warm-up runs made 336 bytes with that
+ReactiveKernels (2 cells, 11 candidates; see the changelog of 0.1.94). No
+test holds that number: `test/claims_samplers.jl` states it in the comment
+above `KNOWN_ALLOCATIONS`, and the table has no entry for it. If the leaf
+score makes the same inside a round, the frame's map and its geometry, which
+run at every scored leaf too, made the other 480.
+`benchmark/centering/round_bytes.jl` measures the three cases.
 The score of a frame with HSGP cells copies the leaf's position, gradient,
 location and log scale once more per scored leaf, and computes each cell's
 spectral log scale once more; that benchmark has no such frame.
@@ -1070,12 +1315,21 @@ the simplex transform each R2D2 row names. From 0.1.4 (BRM 0.2.332 or newer)
 they also include every other cell family an RKBRMI's rows describe:
 
 - HSGP (Hilbert-space Gaussian process) basis weights, each centred on zero at
-  its squared-exponential or periodic spectral scale, with sampled, known or
-  bounded hyperparameters. BRM adapts these by default, so
-  `brm_centering_kernels(rk)` covers them without a switch.
+  its spectral scale, with sampled, known or bounded hyperparameters. BRM
+  adapts these by default, so `brm_centering_kernels(rk)` covers them without
+  a switch.
 - Grouped HSGP level cells (`hsgp_levels = true`): one correlated block per
   basis function across the levels, each level centred on its conditional mean
   given the earlier levels, with bounded or predicted hyperparameters.
+- From 0.1.97 (BRM 0.3.166 or newer) the scale of an HSGP cell is BRM's own
+  function of the cell's scale record, `adaptive_centering_log_scale`, and
+  this package has no formulas for the spectra. A frame therefore covers every
+  spectrum and hyperparameter kind that function has. In BRM 0.3.166 these
+  are the squared-exponential, Matérn and periodic spectra and space by
+  period (`hsgp(east, north, month; periodic=:month)`), and a level's
+  predicted SD or length scale with covariates
+  (`log(sd(hsgp(x))) ~ 1 + z + (1 | g)`). BRM refuses a record it has no
+  formula for with an `ArgumentError` that names it.
 - Areal `car` fields (conditional autoregressive, `:icar` and `:bym2`) and
   `cdar` walks (per-group stationary AR(1) deviations), under `fields = true`.
   The level frame also covers population cells with a sampled prior scale.
@@ -1089,15 +1343,28 @@ random-effect cells.
 
 The kernels follow the model coverage of BRM’s native wrapper.
 
-The optional integration requires BRM 0.3.151 or later in the 0.3 series.
-BRM 0.3.151 requires ReactiveKernels 0.2.235 or later in the 0.2 series.
+The optional integration requires BRM 0.3.173 or later in the 0.3 series,
+the first version in which `adaptive_centering_problem` takes `block_means`.
+BRM 0.3.173 requires ReactiveKernels 0.2.235 or later in the 0.2 series.
+
+Rows with an HSGP cell need BRM loaded, also where `centering_kernels(rows)`
+takes rows written by hand: without it the call raises an `ArgumentError` that
+names the package. To emit such a frame, ReactiveKernels reads the source of
+BRM's function from BRM's ReactiveKernels extension, which loads once
+ReactiveKernelsPPL is loaded too. A session that built an `RKBRMI` model has
+both. BRM computes the scale with double-precision constants; a frame with
+`float_type=Float32` converts it to single precision.
 BRM reads model code outside formulas as plain Julia. Write one observation
 per row as `y .~ Normal.(mu, sigma)`.
 
 `brm_centering_kernels(rk; hsgp=true, hsgp_levels=false, fields=false)` forwards
-these switches to BRM. Use the same options for `adaptive_centering_problem`.
-`export_brm_method` applies them to the native checkpoint, kernels and
-exported inventory together.
+these switches to BRM. Use the same options for `adaptive_centering_problem`,
+and give that function `block_means=false`. By default BRM's wrapper samples the
+mean of a grouping's effects in a coordinate of its own. BRM's frame does not, so
+these kernels map to the wrapper's coordinates only with that option. A frame of a
+model with such means, `block_means=true`, is not built.
+`export_brm_method` applies the options to the native checkpoint, kernels and
+exported inventory together, with `block_means=false`.
 
 ### Stationary walks in level coordinates
 
@@ -1137,8 +1404,9 @@ before this record has no controls: its chains start at control zero, at its
 exported point of the model. Before, they started at that vector read in the
 sampler's frame.
 Whole-chain comparisons use up to 32 groups of walks and 500 rows per
-group. They evaluate the target in each trial frame, including the effects
-on parent coordinates. Dense exports still sample in model coordinates.
+group. A row's gradient in a trial frame is its stored gradient taken through
+the frame's maps, including the effects on parent coordinates; the target is
+not evaluated there. Dense exports still sample in model coordinates.
 
 To select the older per-innovation map, pass
 `cdar_coordinates=:innovations`.
@@ -1169,7 +1437,7 @@ tuple-write support. Native checks alone do not establish BRM parity on JAX.
 The shared Python runner owns fit batching, trace transfer and durable restart.
 The emitted Julia method owns all numerical transitions and admission decisions.
 Add this repository's `python/` directory and Treebars' `python/` directory to
-`PYTHONPATH`; the runtime uses JAX, BlackJAX and NumPy, with no Julia dependency.
+`PYTHONPATH`; the runtime uses JAX and NumPy, with no Julia dependency.
 
 Export a BRM model with bounded output using `export_brm_method`. It is a
 function of this package, and its methods are in an extension that Julia loads
@@ -1198,9 +1466,12 @@ export_brm_method("my-device-export", rk; kind=:fixed_dense, float_type=Float32,
 and defines nothing, for a script that still includes it.
 
 Each export contains `model.py`, `method.py`, `export.json` and, for centring,
-`centering.py`. Metadata names each unconstrained model-frame coordinate,
+`centering.py`. An export of `kind=:warmuphmc` also contains `start.py` and
+`start_at_point.py`, the chains' starts from Pathfinder
+(`pathfinder_start_method`). Metadata names each unconstrained model-frame coordinate,
 the initial point, centring indices and precision. Custom models can emit the
-same contract through RK; `test/orchestration_export.jl` is a small example.
+same contract through RK; `test/orchestration_export.jl` is a small example, and
+`write_pathfinder_starts` writes the two starts for one.
 The fit drivers map a bundle over chains, so `export_brm_method` and
 `write_replica_exchange` write their modules with `runtime_checks = :checkify`.
 `method.py` says so in `RUNTIME_CHECKS` (absent for `:raise`), the drivers map
@@ -1268,12 +1539,6 @@ R-hat threshold, and marks the batch complete in one atomic write. A retry
 skips completed batches. `run_fits` does both stages in one call and can
 compute one batch's report while it samples the next.
 
-In a replica-exchange pilot with 10,000 draws per admitted chain and 3,075
-coordinates, the original GPU jobs spent 192 seconds on diagnostics for
-three held-out fits and 42 seconds for one full-data fit. A CPU-only replay
-from those traces took 160 and 37 seconds respectively on one core and
-reproduced all four reports exactly.
-
 `inputs1` and `inputs2` are the generated `model.prepare_data` inputs, such as
 the BRM export's `export.json["inputs"]`; study preprocessing and predictive
 policy remain with the consumer. Preparation runs once per fit. Compatible
@@ -1291,14 +1556,21 @@ names them: a ragged input has several names there.
 What is compared is each array that `prepare_data` returns, after the cast to
 the export's precision, by its type, shape and bytes. There is no tolerance,
 and the arrays need not be one object. `0.0` beside `-0.0`, or a NaN with other
-bits, counts as different; the array is then stacked and only the saving is
-lost. A `model.py` that ReactiveKernels wrote, as in every export of
+bits, counts as different; the array is then stacked, with a row for each fit
+on the device. A `model.py` that ReactiveKernels wrote, as in every export of
 `export_brm_method`, keeps its prepared numbers in one array for each type.
 There all inputs of a type are shared or none is. With an outcome of reals that
 differs between the fits, the index arrays are passed once and the covariates
 are stacked; with an outcome of counts, held in the type of the indices, the
 index arrays are stacked too. A `prepare_data` that returns a dict of arrays has
 each compared by itself.
+
+Passing an array once has shown no gain in time. In the one timing so far, 8
+fits of a four-term panel ran on 4 lanes of a card and shared one array of
+8,640 bytes beside 25,952 bytes a fit: the least round took the same 0.65 s
+with the array passed once and with a row for each fit, and the medians, 0.85 s
+and 0.73 s on a host under load, show no gain. A model whose shared arrays are
+large is not measured. `benchmark/shared_inputs/receipts` has the numbers.
 
 Batches with the same prepared shapes and length use one compilation if the same
 arrays are shared in each. A study whose batches differ in whether an array
@@ -1326,7 +1598,8 @@ still cost device time. On a GPU a round has at least two rows
 beside a row that stays idle. `segment_evaluations` defaults to `segment_draws`
 and cannot exceed it, so even one-step trees fit in the output buffer.
 Julia callers can construct a `fixed_dense_prototype`, pass it with
-`value_and_gradient` to `fixed_dense_method` and start each
+`value_and_gradient`, or with a model's `logdensity` and an `ad_backend`,
+to `fixed_dense_method` and start each
 `fixed_dense_state` with separate `key` and `sampling_key`.
 
 Device buffers hold one segment plus sampler/adaptation state. Every sampling
@@ -1379,11 +1652,8 @@ the last commit, and the resume runs them again. A commit replaces the
 previous checkpoint block, and the sampling commit removes the last one. The
 run commits after a round once the time since the last commit is at least 20
 times what that commit took, so checkpoints take at most about a twentieth of
-the run. The 24-patient Float32 Friberg export (112 coordinates, ring halo)
-holds 0.95 MiB per lane. On 16 lanes, its 15 MiB checkpoint took 0.03 to
-0.04 s to write and commit on gordito's disk, so it commits after every GPU
-round of about 6 s. On a CPU, the resumed
-batch writes the same trace blocks and outcomes as an uninterrupted one. On a
+the run. On a CPU, the resumed batch writes the same trace blocks and
+outcomes as an uninterrupted one. On a
 GPU, the WarmupHMC lane round compiles without the determinism options above, so later
 rounds match an uninterrupted run only as far as two compilations of that
 round agree. A `ReplicaExchangeBundle` batch commits the same way (RKM 0.1.77),
@@ -1503,16 +1773,77 @@ admitted chains' final draws it reports `max_rhat` (rank-normalized split
 R-hat), `min_bulk_ess`, `min_tail_ess`, their locations in `worst`, and
 `divergences` and `divergent_percent`. All exported coordinates and the log
 density enter the extrema. Both bundle constructors accept `rhat_threshold`
-(default 1.02). A finite fit reports `disagree` above this threshold and
-`unavailable` for insufficient chains, short or unequal lengths, or undefined
-diagnostics that otherwise would have passed. Infinite R-hat is serialized as
-`"Infinity"`. A nonfinite trace in any recorded epoch takes precedence.
-A diagnostic exception is recorded per fit. Infrastructure failures stop
-the batch and preserve pending attempts. Predictive checks remain with the
-consumer. `rkm_trace.posterior_blocks(store, fit_manifest)` offers an unthinned
-current-epoch admitted-chain view; `include_excluded=True` includes partial
-chains. Completion-based selection can bias inference, and diagnostics of the
-selected draws cannot rule out that bias.
+(default 1.02). Infinite R-hat is serialized as `"Infinity"`.
+
+**What a fit's diagnostics say.** `diagnostics.left_out` has an entry for each
+chain that was not kept: its number (from 0, as in `admitted_chains`), its
+status, its draws since its last restart, and the `divergent_percent` of these.
+The fit's own `divergent_percent` counts the kept chains alone. A chain left out
+as `unfinished` was judged on nothing but its time, so its draws are compared
+with the kept ones in location and in spread, for each coordinate and the log
+density. Both go by the draws' ranks among the kept ones. Where these are normal,
+a shift of 1 in location is one of their standard deviations. The entry's
+`result` is
+
+- `disagrees` if a shift is above 1.5 where the draws have an ESS of at least 25,
+  and the chain has settled as a whole: 80 % of the locations have that ESS, and
+  the correlation of neighbouring draws puts none below 10;
+- `unchecked` if a shift is above 1 otherwise, or if fewer than half of the
+  locations have an ESS of 25;
+- `agrees` otherwise.
+
+`not_judged` counts the coordinates with a smaller ESS, for location and spread.
+`worst` names the largest shift. Its ESS is the smaller one of ArviZ's and of the
+one that the correlation of neighbouring draws gives, and for a spread at most
+that of the log density. A chain with another status has no `result`.
+`diagnostics.status` is then
+
+| Status | What it rests on |
+|---|---|
+| `ok` | R-hat of the kept chains is at most the threshold, and every `unfinished` chain agrees with them. |
+| `disagree` | R-hat is above the threshold, or an `unfinished` chain disagrees with the kept ones. |
+| `unchecked` | R-hat is at most the threshold, and an `unfinished` chain neither clearly agrees nor clearly disagrees, mostly for want of draws. |
+| `unavailable` | R-hat could not be computed: too few chains, short or unequal lengths, or an undefined value. |
+| `nonfinite` | Some recorded draw of any chain, in any epoch, is not finite. This takes precedence. |
+| `error` | The report itself failed. The entry has the exception. |
+
+Julia's GPU sampler (`WarmupHMCGPU`) warns if the status is not `ok`, and names
+the reason. It takes the same `rhat_threshold`; its docstring says when short
+chains need a looser one. BayesianRegressionModels' fit has the whole report as
+`fit.execution.diagnostics`, there with every chain counted from 1.
+
+What the words do not say:
+
+- **`ok` does not say that the posterior has one mode.** No chain may have found
+  the other one. A chain that was left out for its step size, its score or its
+  divergences is listed and not compared, wherever it lies. A chain that spent
+  only the first tenth of its draws in the other mode still agrees, and so does
+  one whose shift is less than 1.
+- **`disagree` can be wrong for a left-out chain.** One that has not arrived yet
+  and lies far off looks like one in another mode. A few dozen draws can also
+  hide that the chain is slow. The worst case found: 1,000 coordinates, 150 of
+  them around 50 slow means that are no coordinates themselves, and 100 draws.
+  There 5 of 100 simulated chains read `disagrees` although they sampled the kept
+  chains' distribution.
+- **`unchecked` can hide another mode.** Of simulated chains with one of 20
+  coordinates in another mode, 275 of 276 read `disagrees` with 100 draws at an
+  autocorrelation of 0.3. At 0.9 it was 33 of 78 with 600 draws and 93 of 94 with
+  900. The others read `unchecked`, and so does a chain that is five times too
+  narrow in a coordinate.
+
+How often a healthy fit reads `unchecked` depends on the left-out chain's draws,
+on their autocorrelation and on the number of coordinates. In 1,000 simulated
+fits whose chains all sampled one posterior, under the default warm-up's rules,
+it was fewer than 1 % with 10 or 20 coordinates and 5 % (3 of 60) with 100. Each
+of these left-out chains had fewer than 60 draws. No fit read `disagree` for its
+left-out chain alone. With 1,000 coordinates, 60 draws were enough at an
+autocorrelation of 0.3 and not at 0.5, where every chain read `unchecked`.
+
+Infrastructure failures stop the batch and preserve pending attempts. Predictive
+checks remain with the consumer. `rkm_trace.posterior_blocks(store,
+fit_manifest)` offers an unthinned current-epoch admitted-chain view;
+`include_excluded=True` includes partial chains. Completion-based selection can
+bias inference, and diagnostics of the selected draws cannot rule out that bias.
 
 Group manifests separate compilation, initialization, device execution, transfer,
 checkpoint and diagnostic times and record compiled allocation estimates.
@@ -1554,7 +1885,15 @@ Changing the batch width can change floating-point rounding during calibration,
 so a seeded fit can produce different trajectories and admission outcomes.
 Each replica's local HMC transitions use
 its frozen metric, step size and centring controls. Exchanges move positions in
-the model frame. The runner streams one
+the model frame. An exchange can put a chain where its gradient is not finite,
+since the prior goes there and the exchange asks the log likelihood alone. The
+chain then sits out its local steps, each counted as a divergence, until an
+exchange takes the position away. The quorum leaves out a cold chain with
+divergences at more than a tenth of its draws. A step that would take the chain
+to such a point counts too, so their share is larger than the share of the
+posterior there. If your posterior has such a region, raise the limit;
+`thresholds=dict(max_admitted_divergent_fraction=1)` switches it off.
+The runner streams one
 posterior draw per completed cold transition and applies the usual quorum to
 independent cold chains. Each started chain reports tuning work for every
 temperature. A sampled chain also reports local divergences, gradient evaluations,
@@ -1584,35 +1923,41 @@ shared inputs as `shared_prepared_bytes`.
 
 ## Development
 
-An installed ReactiveKernelMethods holds the builders of a first NUTS compiled
-in its package image: the method, its resolved program, its driver and one
-transition under both stopping rules, the JAX text of NUTS, an adapting segment
-and the warm-up method with its JAX text. A precompile workload in
-`src/precompile.jl` goes through them once when the image is built. It makes
-that build four to five times as long (428 CPU seconds on one core in place of
-97) and the image three times as large (209 MB in place of 66), so **a git checkout
-builds without it**: whoever edits the source builds the image after every
-change. `Pkg.develop` of the package counts as a checkout, because its
-directory holds `.git`. A package taken from a registry or by `url` and `rev`
-is installed and builds with the workload.
+### Precompilation
 
-Two preferences of the package decide otherwise:
+The Julia sampler workload builds the NUTS method, resolves it, prepares
+its driver, runs a transition under each stopping rule and prepares and runs
+an adapting segment. The optional JAX work generates code for diagonal and
+dense NUTS and for the warm-up. It needs no Python. All these operations
+remain available at runtime with any setting.
 
-| Preference | What it switches | Where no environment sets it |
+| Preference in `[preferences.ReactiveKernelMethods]` | Installed by `Pkg.add` | Checkout or unpacked path |
 | :-- | :-- | :-- |
-| `nuts_workload` | The precompile workload for NUTS. `true` builds it into a checkout too, `false` leaves it out of an installed package too. | An installed package builds it, a git checkout does not. |
-| `precompile_workload` | Every precompile workload of the package, this one and the small one for a first compiled driver. It is PrecompileTools' switch: `false` builds the image without any. | Each workload runs where the row above lets it. |
+| Unset | Small driver and Julia sampler | Small driver |
+| `nuts_workload = true` | Driver, Julia sampler and JAX | Driver, Julia sampler and JAX |
+| `nuts_workload = false` | Small driver | Small driver |
+| `precompile_workload = false` | No workloads | No workloads |
 
-Set one in a `[preferences.ReactiveKernelMethods]` table of a project that names
-the package, or with `Preferences.set_preferences!`. The root, test and
-documentation projects of this repository set `nuts_workload = false` and
-nothing else, so that a tree without `.git` builds like a checkout there. Julia
-keeps one image for each value, so changing it back costs no second build. A
-first use timed in a checkout is therefore not a user's: time it with
-`nuts_workload` set to `true`.
-`test/precompile_consumer/runtests.jl` is the one check that builds the image
-with the workload on, and `benchmark/nuts/receipts/precompile-workload` holds
-what each part costs and saves.
+An installed copy lives at `packages/ReactiveKernelMethods/<slug>` in any
+Julia depot and has no `.git` file or directory. To measure a user's first
+call with the default settings, use such a copy and leave both preferences
+unset. On one core, with Julia 1.10.12, ReactiveKernels 0.2.373 and the
+dependencies already built, the Julia sampler build peaked at 2.94 GiB of
+resident memory and took 254 seconds. The build with JAX was measured on an
+earlier commit of 0.1.97 alone: 6.82 GiB and 758 seconds, where the Julia
+sampler build took 2.45 GiB and 188 seconds. Expect more from this version.
+
+Set the preferences as shown under [Install](#install) or with
+`Preferences.set_preferences!`. PrecompileTools' `precompile_workload = false`
+takes precedence even over `nuts_workload = true`. On Julia 1.10.12, replacing
+`nuts_workload = false` with `precompile_workload = false` can reuse the old
+image, so run `Base.compilecache(Base.identify_package("ReactiveKernelMethods"))`
+in a fresh session of that project before importing the package to force a
+new build.
+
+`test/precompile_consumer/runtests.jl` checks the full image and the active
+project's settings. The root, test and documentation projects of this
+repository set `nuts_workload = false`.
 
 ## Verification
 
@@ -1625,6 +1970,7 @@ julia --startup-file=no --project=test test/brm_centering.jl
 python3 -B test/brm_centering.py
 julia --startup-file=no --project=test test/brm_export.jl
 julia --startup-file=no --project=test test/fit_diagnostics.jl
+python3 -B test/left_out_chain.py
 julia --startup-file=no --project=test test/panel_export.jl
 julia --startup-file=no --project=test test/orchestration_export.jl
 python3 -B test/fit_acceptance.py /new/artifacts --kind fixed_dense --dtype Float64 --extended
@@ -1645,19 +1991,21 @@ julia --startup-file=no --project=test test/warmuphmc_ode_bundle.jl /new/ode-bun
 python3 -B test/warmuphmc_ode_bundle.py /new/ode-bundles
 julia --startup-file=no --project=test test/warmuphmc_bundle.jl /new/precision-bundles precision
 python3 -B test/warmuphmc_lanes.py /new/precision-bundles
-python3 -B test/warmuphmc_pathfinder.py /new/targets.json
-julia --startup-file=no --project=test test/warmuphmc_pathfinder.jl /new/targets.json
+julia --startup-file=no --project=test test/warmuphmc_pathfinder.jl
 ```
 
-The import regression checks run on CPU with a Python environment with JAX and BlackJAX:
+The import regression checks and the check of the warning that Julia's GPU sampler
+gives run on CPU with a Python environment with JAX and the packages of
+`python/requirements-fits.txt`:
 
 ```sh
 JULIA_CONDAPKG_BACKEND=Null JULIA_PYTHONCALL_EXE="$(python3 -B -c 'import sys; print(sys.executable)')" julia --startup-file=no --project=test test/python_imports.jl
+JULIA_CONDAPKG_BACKEND=Null JULIA_PYTHONCALL_EXE="$(python3 -B -c 'import sys; print(sys.executable)')" julia --startup-file=no --project=test test/gpu_diagnostics.jl
 python3 -B test/python_imports.py "$(julia --startup-file=no --project=test -e 'using Treebars; print(joinpath(pkgdir(Treebars), "python"))')"
 ```
 
-`RKM_PYTHON_TESTS=1` includes the PythonCall check in `runtests.jl` when that
-interpreter is configured. The tests compare fresh source trees before and
+`RKM_PYTHON_TESTS=1` includes the PythonCall checks in `runtests.jl` when that
+interpreter is configured. The import tests compare fresh source trees before and
 after imports and include a control that demonstrates bytecode writes. It also
 includes the SVI row of `test/sampler_forms.jl`, which BRM builds.
 
@@ -1675,16 +2023,22 @@ window code in runs where the rule acts. The round-trip check has no such
 run: its test shows an update refused with an inverse that is made wrong for
 the test. The whole-chain check of level walks is tested with the level
 frames, not in this file. The tests need WarmupHMC 0.3.53 or later.
+`test/warmuphmc_transport.jl` checks the centring transport by itself: the
+moved gradients against WarmupHMC's `_jointly_transport_halo!` and against the
+target evaluated again in the new frame, in a frame of two coupled cells
+against central differences, and that a change of centring evaluates the
+target once. The whole warm-up with that transport is compared with
+WarmupHMC's window code in `test/warmuphmc_rules.jl`.
 `test/warmuphmc_jax.py` replays the same variates in the emitted module and
 compares every carried value of every chain with the native run; set
-`XLA_FLAGS=--xla_gpu_autotune_level=0` for CUDA. The Pathfinder pair compares
-the JAX start (BlackJAX's Pathfinder with WarmupHMC's settings) with
-WarmupHMC's own on the same Gaussians: where each starts and how far its first
-diagonal metric is from the true variances. The ODE bundle pair exports a
+`XLA_FLAGS=--xla_gpu_autotune_level=0` for CUDA. `test/warmuphmc_pathfinder.jl`
+compares the starts of `pathfinder_start_method` with WarmupHMC's own in
+distribution, 200 of each: on two Gaussians where each starts and how far its
+first diagonal metric is from the true variances, and on a target with slow
+tails how many starts are lost there and how many Gaussians are refused. The ODE bundle pair exports a
 small model with an `rk_ode_rk45_tol` solve in Float32 and Float64 and checks
 that the Float32 density and gradient evaluate in float32 with 64-bit mode on
-and agree with the Float64 ones; before ReactiveKernels 0.1.367 the Float32
-solve returned float64 there and the density failed. Put `python/` (and
+and agree with the Float64 ones. Put `python/` (and
 Treebars' `python/` for the lane test and the ODE bundle) on `PYTHONPATH`.
 
 Run the fresh-process dense acceptance in both `Float32` and `Float64`.
@@ -1707,15 +2061,15 @@ The fleet's canonical resolver supplies unregistered dependencies. Heavy runs
 use the fleet compute token; GPU runs also require its GPU slot.
 
 The `cdar` case of `test/brm_centering.jl` needs Enzyme's `dogfood` line in the
-resolved environment (an exact `Enzyme=<checkout>=<commit>` overlay). On
-registered Enzyme 0.13.220, BRM's native gradient preparation for a `cdar`
-model raises `ConcurrencyViolationError("setfield!: atomic field cannot be
-written non-atomically")` before any centring kernel runs. The same holds for
-`export_brm_method` on such a model.
+resolved environment (an exact `Enzyme=<checkout>=<commit>` overlay), as
+`test/environment.jl` takes it. On registered Enzyme 0.13.220, BRM's native
+gradient preparation for a `cdar` model raised `ConcurrencyViolationError`
+before any centring kernel ran (November 2026). `export_brm_method` on such a
+model prepares the same gradient.
 
 The tests' BlackJAX reference (`test/rkm_blackjax.py`) was checked with BlackJAX 1.7.1
-and JAX 0.12.0.1. It uses the public `window_adaptation.base` interface, which
-BlackJAX has deprecated; migrating it requires a replacement incremental API.
+and JAX 0.12.0.1. Only the extended `fixed_dense` comparison uses BlackJAX's
+deprecated `window_adaptation.base()` to generate reference draws.
 
 ## License and earlier implementation
 

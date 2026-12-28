@@ -275,6 +275,38 @@ end
     end
 end
 
+@testset "a round that every trip runs makes a value that only what follows the loop reads" begin
+    # `s` has no value before the loop. Each round makes it anew, and the code
+    # after the last round reads it. `t` is read inside its round only.
+    # `u` is first written after the round's last read of `s`, while `t` is
+    # still needed. Within a round `u` can therefore take the array of `s`, and
+    # only the read of `s` after the loop keeps the two apart. The control is
+    # the same program without that read, where the two share one array.
+    names = (:x, :n, :i, :y, :t, :s, :u, :r)
+    round() = sequence(call(:t, TWICE, :y), call(:s, SHIFT, :t), call(:y, MIX, :s, :x), call(:u, TWICE, :y),
+        call(:y, MIX, :u, :t))
+    x = [0.5, 2.0]
+    function prepared(reads_s)
+        after = reads_s ? call(:r, MIX, :y, :s) : call(:r, TWICE, :y)
+        loop = R.ResolvedPeelRepeat(:n, :i, round(), round(), reads_s ? (:y, :s) : (:y,), sequence(call(:r, TWICE, :y)),
+            sequence(after), (:r,))
+        # A name of its own: `method` would be the test set's variable below.
+        program = R.ResolvedMethod(sources(names...), (:x, :n), (:r,), sequence(call(:y, SHIFT, :x), loop))
+        program, prepare_julia(program, (; x, n=0, i=0, y=x, t=x, s=x, u=x, r=x))
+    end
+    method, ws = prepared(true)
+    # The driver assigns `t` at one place: it has the round once.
+    @test count(r"\bt = ", string(julia_expr(ws))) == 1
+    @test allunique(objectid.([bank(ws, :y), bank(ws, :s), bank(ws, :t)]))
+    @test bank(ws, :u) !== bank(ws, :s)
+    control, sharing = prepared(false)
+    @test bank(sharing, :u) === bank(sharing, :s)
+    for (program, driver) in ((method, ws), (control, sharing)), n in (0, 1, 3)
+        @test transition!(driver, (similar(x),), nothing, x, n) == run_resolved(program, x, n)
+        @test warmbytes(driver, (similar(x),), (x, n)) == 0
+    end
+end
+
 # `src/forward_copies.jl`: a value that passes through several names is copied
 # only where a later write needs it.
 published(body) = (n = Ref(0); R._each_instruction(i -> i isa R.ResolvedPublish && (n[] += length(i.destinations)), body); n[])
@@ -312,6 +344,14 @@ copy_to(d, s) = copy_to((d,), (s,))
     # A loop that hands a value to itself only looks as if it wrote it.
     same = sequence(copy_to(:b, :a), call(:y, MIX, :b, :y), copy_to(:a, :b))
     @test left(resolved((:y,), call(:y, SHIFT, :x), copy_to(:a, :x), R.ResolvedRepeat(:n, :i, same, ()))) == 0
+    # A round that every trip runs stays one round. On the first trip `a` is
+    # `x`, and reading `x` there would make the first round other code. The
+    # copy that stands inside the round goes.
+    every() = sequence(call(:y, MIX, :a, :y), copy_to(:b, :y), call(:a, TWICE, :b))
+    exits = resolved((:y,), call(:y, SHIFT, :x), copy_to(:a, :x),
+        R.ResolvedPeelRepeat(:n, :i, every(), every(), (:y, :a), sequence(), sequence(call(:y, SHIFT, :y)), (:y,)))
+    @test left(exits) == 1
+    @test R._rounds_alike(only(i for i in forwarded(exits, protos).body.instructions if i isa R.ResolvedPeelRepeat))
     # A name of another type or shape keeps its own storage, and a data input
     # is borrowed, not copied.
     plain = resolved((:y,), copy_to(:a, :x), call(:y, SHIFT, :a))
@@ -436,6 +476,34 @@ end
     end
     # The programs exercise sharing, not only the rule's refusals.
     @test shared > 100
+end
+
+@testset "random programs whose loops run one round on every trip agree with the interpreter" begin
+    # The programs above, with the later rounds in the place of the first one.
+    # A round reads only what the way into its loop has, so each stays defined.
+    alike(method) = R.ResolvedMethod(method.graph, method.inputs, method.outputs, R._rebuild(method.body) do i
+        i isa R.ResolvedPeelRepeat || return R.ResolvedInstruction[i]
+        first_round = R.ResolvedSequence(copy(i.body.instructions))
+        R.ResolvedInstruction[R.ResolvedPeelRepeat(i.count, i.index, first_round, i.body, i.carried, i.empty, i.finish, i.merged)]
+    end)
+    rng = Xoshiro(20261224)
+    tried = 0
+    while tried < 40
+        method = random_program(rng)
+        loops = Ref(0)
+        R._each_instruction(i -> loops[] += i isa R.ResolvedPeelRepeat, method.body)
+        loops[] > 0 || continue
+        tried += 1
+        method = alike(method)
+        x1, x2 = randn(rng, 4), randn(rng, 4)
+        ws = prepare_julia(method, program_protos(x1, x2))
+        for flag in (true, false), n in (0, 1, 3)
+            args = (copy(x1), copy(x2), flag, n)
+            out = map(_ -> similar(x1), method.outputs)
+            @test transition!(ws, out, nothing, args...) == run_resolved(method, args...)
+            @test args[1] == x1 && args[2] == x2
+        end
+    end
 end
 
 end

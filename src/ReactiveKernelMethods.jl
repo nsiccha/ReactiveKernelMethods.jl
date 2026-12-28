@@ -1,8 +1,13 @@
 module ReactiveKernelMethods
 
+import DifferentiationInterface
 import LinearAlgebra
 import LogExpFunctions
 import ReactiveKernels
+# Register both printers before defining translations or running the workload.
+# Callers need only load ReactiveKernelMethods.
+import ReactiveKernelsCpp
+import ReactiveKernelsJAX
 import MutatingFunctions
 import TOML
 import Treebars
@@ -11,7 +16,6 @@ RuntimeGeneratedFunctions.init(@__MODULE__)
 import Base: isvalid, read!
 import ReactiveKernels: jax_source, cpp_source, cpp_header
 using ReactiveKernels: @traceable, prepare, random_fold, random_normal, random_uniform, random_bool
-using SpecialFunctions: besselix
 
 export Quantity, MethodGraph, MethodState, read!, assign!, isvalid,
        PureKernel, BlackBoxKernel, MappedKernel, NativeBinding, JAXBinding,
@@ -30,6 +34,7 @@ export SamplerTransition, metropolis_hastings, hamiltonian_monte_carlo, riemanni
 export random_stream, draws_from
 export SYMMETRIC_SPLITTINGS, mclmc_method, mclmc_tuning_method
 export prepare_julia, transition!, julia_expr, bind_julia_oracle, specialize_julia_oracle
+export prepare_device, device_failure
 export compile_state_transition
 export replica_exchange_pair, write_replica_exchange
 export resolve_method, run_resolved, resolved_inputs, resolved_kernel_sites
@@ -57,7 +62,8 @@ export warmuphmc_method, warmuphmc_prototype, warmuphmc_state, warmuphmc_state_s
 export effective_sample_size, split_rhat, coordinate_ess_rhat, worst_ess_rhat, psis_log_weights,
        kish_effective_size
 export ess_rhat_method
-export lbfgs_method, pathfinder_method, finite_start_method, importance_resampling_method
+export lbfgs_method, pathfinder_method, pathfinder_start_method, finite_start_method, importance_resampling_method,
+       write_pathfinder_starts
 
 include("emitter_fallbacks.jl")
 include("bindings.jl")
@@ -67,6 +73,7 @@ include("kernel_syntax.jl")
 include("kernel_bank.jl")
 include("kernel_methods.jl")
 include("kernel_static.jl")
+include("kernel_given.jl")
 include("kernel_extensions.jl")
 include("diagnostics.jl")
 include("psis.jl")
@@ -80,6 +87,7 @@ include("kernel_extension_bodies.jl")
 include("source_layout.jl")
 include("authoring.jl")
 include("kernel_records.jl")
+include("stored_outside.jl")
 include("resolved_program.jl")
 # Before julia.jl, whose plans keep the value flows it computes.
 include("resolve_liveness.jl")
@@ -93,8 +101,10 @@ include("resolve_method.jl")
 include("resolved_entry.jl")
 include("resolved_procedure.jl")
 include("resolved_kernel.jl")
+include("prepare_device.jl")
 include("quorum.jl")
 include("jax.jl")
+include("jax_data.jl")
 include("resolved_jax.jl")
 include("mapped.jl")
 include("resolved_quorum.jl")
@@ -103,6 +113,7 @@ include("streaming.jl")
 include("reader.jl")
 include("adaptation.jl")
 include("window_adaptation.jl")
+include("warmup_target.jl")
 include("fixed.jl")
 include("nuts_random.jl")
 include("nuts_kernels.jl")
@@ -122,6 +133,7 @@ include("sampler_transition.jl")
 include("kernel_transition.jl")
 include("diagnostics_method.jl")
 include("random_draws.jl")
+include("acceptance.jl")
 include("metropolis.jl")
 include("hamiltonian.jl")
 include("splitting.jl")

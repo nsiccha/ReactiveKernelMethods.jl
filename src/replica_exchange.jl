@@ -12,8 +12,10 @@ end
     y = replica(right, right_control, to_model, likelihood)
 
     exchange!() = begin
-        log_ratio = (beta_right - beta_left) * (x.log_likelihood - y.log_likelihood)
-        accepted = log(uniform) < min(zero(log_ratio), log_ratio)
+        log_ratio = _from_usable_pair((beta_right - beta_left) * (x.log_likelihood - y.log_likelihood),
+            x.log_likelihood, y.log_likelihood, beta_left)
+        # Each chain is offered the position of the other, so the larger of the two log likelihoods is asked.
+        accepted = log(uniform) < _proposal_log_acceptance(log_ratio, max(x.log_likelihood, y.log_likelihood))
         if accepted
             left, right = from_model(y.model_position, left_control), from_model(x.model_position, right_control)
         end
@@ -28,6 +30,20 @@ One Metropolis exchange between neighboring inverse temperatures. `likelihood(q)
 is the model-frame log likelihood. `to_model(q, control)` returns a position and its
 log Jacobian, and `from_model(q, control)` returns the sampler-frame position.
 Only positions move. Supply a fresh uniform variate for each attempted exchange.
+
+An exchange that would give a chain a position with a log likelihood of NaN or
+`Inf` is refused. At `beta_left = 0` the left chain samples the prior and can
+stand on such a position. Any other chain never leaves it, so the call refuses
+it with an `ArgumentError`.
+
+The exchange asks the log likelihood and not its gradient. So it can give a
+chain a position with a finite log likelihood and a gradient that is not
+finite, which the chain at `beta_left = 0` reaches by itself. A local step that
+refuses such a start, as `hamiltonian_monte_carlo` does, would end the run: let
+the chain sit out its step there until an exchange takes the position away, as
+`ReplicaExchangeBundle` does. That bundle counts each such step as a divergence,
+and by default its quorum leaves out a cold chain with divergences at more than
+a tenth of its draws (`max_admitted_divergent_fraction`).
 """
 function replica_exchange_pair(likelihood, to_model, from_model; left, right,
         left_control=similar(left, 0), right_control=similar(right, 0), beta_left, beta_right, uniform)

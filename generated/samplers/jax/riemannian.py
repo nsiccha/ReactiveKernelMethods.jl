@@ -3,7 +3,17 @@ from __future__ import annotations
 from types import SimpleNamespace
 from collections import namedtuple
 
+BINDINGS = ("metric_and_jacobian", "value_and_gradient",)
+
+def _check_bindings(names):
+    unknown = sorted(set(names).difference(BINDINGS))
+    if unknown:
+        takes = ", ".join(map(repr, BINDINGS)) if BINDINGS else "nothing: what it calls is inside it"
+        raise TypeError("bind() got " + ", ".join(map(repr, unknown))
+                        + ", which this module does not take. It takes " + takes)
+
 def bind(**bindings):
+    _check_bindings(bindings)
     import jax
     import jax.numpy as jnp
     from jax.experimental import checkify
@@ -49,7 +59,9 @@ def bind(**bindings):
         reverse_converged = jnp.asarray(False, dtype=jnp.bool_)
         log_acceptance = jnp.asarray(-jnp.inf, dtype=jnp.float64)
         reverse_error = jnp.asarray(jnp.inf, dtype=jnp.float64)
-        holds = jnp.asarray(jnp.isfinite(z0_energy), dtype=jnp.bool_)
+        z0_gradient_array = jnp.asarray(z0_gradient)
+        finite_gradient = jnp.asarray(jnp.all(jnp.isfinite(z0_gradient_array)), dtype=jnp.bool_)
+        holds = _kernel_holds(z0_energy, z0_logdensity, finite_gradient)
         def when_holds():
             returned = _scalar_like(False, None)
             count = n_steps
@@ -1029,19 +1041,20 @@ def bind(**bindings):
                     def unless_reverse_converged():
                         return (reversible, reverse_error)
                     (reversible_3, reverse_error_3) = jax.lax.cond(_boolean(reverse_converged_2), when_reverse_converged, unless_reverse_converged)
-                    def when_reversible():
+                    comparable = jnp.asarray(reversible_3 | (z0_logdensity == -jnp.inf), dtype=jnp.bool_)
+                    def when_comparable():
                         proposal_log_volume = _kernel_log_volume(_record_input(proposal_joint16, ((0, None), (1, None), (2, None))))
                         proposal_precision_array = jnp.asarray(proposal_precision)
                         proposal_momentum_2_array = jnp.asarray(proposal_momentum_2)
                         proposal_velocity = proposal_precision_array @ proposal_momentum_2_array
                         proposal_energy = jnp.asarray(-proposal_logdensity_2 + proposal_log_volume + jnp.vdot(proposal_momentum_2_array, proposal_velocity) / 2, dtype=jnp.float64)
                         energy_change = jnp.asarray(z0_energy - proposal_energy, dtype=jnp.float64)
-                        log_acceptance_2 = jnp.asarray(jnp.where(jnp.isfinite(energy_change), jnp.minimum(jnp.zeros_like(energy_change), energy_change), -jnp.inf), dtype=jnp.float64)
+                        log_acceptance_2 = _kernel_log_acceptance(energy_change, proposal_logdensity_2)
                         accepted_2 = _kernel_accepted(uniform, log_acceptance_2)
                         return (accepted_2, log_acceptance_2)
-                    def unless_reversible():
+                    def unless_comparable():
                         return (accepted, log_acceptance)
-                    (accepted_3, log_acceptance_3) = jax.lax.cond(_boolean(reversible_3), when_reversible, unless_reversible)
+                    (accepted_3, log_acceptance_3) = jax.lax.cond(_boolean(comparable), when_comparable, unless_comparable)
                     return (
                         accepted_3, reversible_3, reverse_converged_2, log_acceptance_3,
                         reverse_error_3, proposal_position_2, proposal_momentum_2,
@@ -1403,14 +1416,15 @@ def bind(**bindings):
                 def unless_reverse_converged_2():
                     return (reversible, reverse_error)
                 (reversible_6, reverse_error_6) = jax.lax.cond(_boolean(reverse_converged_4), when_reverse_converged_2, unless_reverse_converged_2)
-                def when_reversible_2():
+                comparable = jnp.asarray(reversible_6 | (z0_logdensity == -jnp.inf), dtype=jnp.bool_)
+                def when_comparable_2():
                     energy_change = jnp.asarray(z0_energy - proposal_energy, dtype=jnp.float64)
-                    log_acceptance_5 = jnp.asarray(jnp.where(jnp.isfinite(energy_change), jnp.minimum(jnp.zeros_like(energy_change), energy_change), -jnp.inf), dtype=jnp.float64)
+                    log_acceptance_5 = _kernel_log_acceptance(energy_change, proposal_logdensity_4)
                     accepted_5 = _kernel_accepted(uniform, log_acceptance_5)
                     return (accepted_5, log_acceptance_5)
-                def unless_reversible_2():
+                def unless_comparable_2():
                     return (accepted, log_acceptance)
-                (accepted_6, log_acceptance_6) = jax.lax.cond(_boolean(reversible_6), when_reversible_2, unless_reversible_2)
+                (accepted_6, log_acceptance_6) = jax.lax.cond(_boolean(comparable), when_comparable_2, unless_comparable_2)
                 return (
                     accepted_6, reversible_6, reverse_converged_4, log_acceptance_6,
                     reverse_error_6, forward_converged, proposal_position_4,
@@ -1537,11 +1551,18 @@ def bind(**bindings):
 
         def _rk_check(valid: ArrayLike, message: str) -> None:
             # ReactiveKernels._runtime_check: raises when the program runs on values
-            # that fail the check.
+            # that fail the check. Tuples hold the checks of one run of code in their
+            # order, and the first that fails raises. None is a check that cannot fail.
+            several = isinstance(message, tuple)
+            if several:
+                held = [(jnp.all(v), m) for v, m in zip(valid, message) if v is not None]
+                if not held:
+                    return
+                valid, message = jnp.stack([v for v, _ in held]), tuple(m for _, m in held)
             def check(v):
                 import numpy as np
                 if not np.all(v):
-                    raise ValueError(message)
+                    raise ValueError(message[int(np.argmin(v))] if several else message)
             # A plate checks all active lanes together. Re-entering checked
             # batches outer vmap axes too; an empty axis executes no checks.
             @jax.custom_batching.custom_vmap
@@ -1552,15 +1573,13 @@ def bind(**bindings):
             @checked.def_vmap
             def checked_batch(axis_size, in_batched, v):
                 if axis_size:
-                    checked(jnp.all(v))
+                    # The lanes' flags are stored first. Without the barrier the GPU
+                    # compiler puts what computes them into the reducing kernel.
+                    checked(jnp.all(jax.lax.optimization_barrier(v), axis=0 if several else None))
                 return (), ()
             # Indexed reads may batch this call: every lane shares its failure guard.
             checked_batch._rk_checks_all_lanes = True
             checked(valid)
-
-
-        def _one(x1):
-            return jnp.ones_like(x1)
 
 
         def _oftype(x1, x2):
@@ -1575,16 +1594,17 @@ def bind(**bindings):
             factor = jnp.linalg.cholesky(jnp.asarray(metric, dtype=jnp.float64), symmetrize_input=False)
             _rk_check(jnp.all(jnp.diagonal(factor) > 0), "rk_cholesky_lower: a pivot is not positive definite")
             lower = factor
-            if not (lower.shape[0] == jnp.diag(jnp.vectorize(_one)(jnp.diag(metric))).shape[0]):
+            if not (lower.shape[0] == jnp.diag(jnp.ones_like(jnp.diag(metric))).shape[0]):
                 raise ValueError("triangular solve: incompatible dimensions")
-            _rk_check(jnp.all(jnp.diag(lower) != 0), "triangular solve: singular matrix")
-            inverse_factor = jax.scipy.linalg.solve_triangular(lower, jnp.diag(jnp.vectorize(_one)(jnp.diag(metric))), lower=True, check_finite=False)
+            holds = jnp.all(jnp.diag(lower) != 0)
+            inverse_factor = jax.scipy.linalg.solve_triangular(lower, jnp.diag(jnp.ones_like(jnp.diag(metric))), lower=True, check_finite=False)
             factor_2 = jnp.vectorize(_oftype)(metric, lower)
             precision = jnp.vectorize(_oftype)(metric, jnp.transpose(inverse_factor) @ inverse_factor)
-            if not ((1) >= 1 and (1) <= metric.shape[0]): _rk_check(((1 >= 1) & (1 <= metric.shape[0])), "BoundsError: index outside array axis 1")
-            if not ((1) >= 1 and (1) <= metric.shape[1]): _rk_check(((1 >= 1) & (1 <= metric.shape[1])), "BoundsError: index outside array axis 2")
-            _rk_check(jnp.all(jnp.logical_not(jnp.diag(lower) < 0)), "DomainError: log of a negative real value")
+            holds_2 = (((1 >= 1) & (1 <= metric.shape[0]))) if not ((1) >= 1 and (1) <= metric.shape[0]) else None
+            holds_3 = (((1 >= 1) & (1 <= metric.shape[1]))) if not ((1) >= 1 and (1) <= metric.shape[1]) else None
+            holds_4 = jnp.all(jnp.logical_not(jnp.diag(lower) < 0))
             log_volume = jnp.sum(jnp.log(jnp.diag(lower)))
+            _rk_check((holds, holds_2, holds_3, holds_4), ("triangular solve: singular matrix", "BoundsError: index outside array axis 1", "BoundsError: index outside array axis 2", "DomainError: log of a negative real value"))
             return (jnp.asarray(factor_2), jnp.asarray(precision), jnp.asarray(log_volume, dtype=jnp.float64))
 
         return kernel
@@ -1659,6 +1679,77 @@ def bind(**bindings):
         return kernel
 
     _kernel_log_volume = _build_kernel_log_volume()
+
+    def _build_kernel_holds():
+        """Generated by ReactiveKernels.jax_source; do not edit."""
+        import numpy as np
+        import scipy.special as ssp
+        from typing import Any
+
+        import jax
+        import jax.numpy as jnp
+        import jax.scipy.linalg
+        import jax.scipy.special as jsp
+        from jax.typing import ArrayLike
+
+        jax.config.update("jax_enable_x64", True)
+
+
+        def _rk_check(valid: ArrayLike, message: str) -> None:
+            # ReactiveKernels._runtime_check: raises when the program runs on values
+            # that fail the check.
+            def check(v):
+                import numpy as np
+                if not np.all(v):
+                    raise ValueError(message)
+            # A plate checks all active lanes together. Re-entering checked
+            # batches outer vmap axes too; an empty axis executes no checks.
+            @jax.custom_batching.custom_vmap
+            def checked(v):
+                # Keep a successful check on the device, including inside scans.
+                jax.lax.cond(jnp.all(v), lambda: None, lambda: jax.debug.callback(check, v))
+                return ()
+            @checked.def_vmap
+            def checked_batch(axis_size, in_batched, v):
+                if axis_size:
+                    # The lanes' flags are stored first. Without the barrier the GPU
+                    # compiler puts what computes them into the reducing kernel.
+                    checked(jnp.all(jax.lax.optimization_barrier(v)))
+                return (), ()
+            # Indexed reads may batch this call: every lane shares its failure guard.
+            checked_batch._rk_checks_all_lanes = True
+            checked(valid)
+
+
+        def _from_usable_start(value: ArrayLike, logdensity: ArrayLike) -> jax.Array:
+            """Compute `_from_usable_start` from its authored source."""
+            def else_arm():
+                _rk_check(logdensity < jnp.inf, "the log density at `position` is NaN or Inf, and a chain never leaves such a start; give another `position`")
+                return None
+            branch = jax.lax.cond(logdensity < jnp.inf, lambda: None, else_arm)
+            return value
+
+
+        def _from_usable_point(value: ArrayLike, logdensity: ArrayLike, finite_gradient: ArrayLike) -> jax.Array:
+            """Compute `_from_usable_point` from its authored source."""
+            from_usable_start = _from_usable_start(value, logdensity)
+            usable = from_usable_start
+            def else_arm():
+                _rk_check(finite_gradient, "the gradient at `position` is not finite, and a chain never leaves such a start; give another `position`")
+                return None
+            branch = jax.lax.cond(finite_gradient, lambda: None, else_arm)
+            return usable
+
+
+        def kernel(energy: ArrayLike, logdensity: ArrayLike, finite_gradient: ArrayLike) -> jax.Array:
+            """Compute `holds` from the inputs."""
+            from_usable_point = _from_usable_point(energy, logdensity, finite_gradient)
+            holds = jnp.logical_not(jnp.isnan(from_usable_point))
+            return jnp.asarray(holds, dtype=jnp.bool_)
+
+        return kernel
+
+    _kernel_holds = _build_kernel_holds()
 
     def _build_kernel_metric_jacobian():
         """Generated by ReactiveKernels.jax_source; do not edit."""
@@ -1761,6 +1852,34 @@ def bind(**bindings):
 
     _kernel_logdensity = _build_kernel_logdensity()
 
+    def _build_kernel_log_acceptance():
+        """Generated by ReactiveKernels.jax_source; do not edit."""
+        from typing import Any
+
+        import jax
+        import jax.numpy as jnp
+        import jax.scipy.linalg
+        import jax.scipy.special as jsp
+        from jax.typing import ArrayLike
+
+        jax.config.update("jax_enable_x64", True)
+
+
+        def _proposal_log_acceptance(log_ratio: ArrayLike, logdensity: ArrayLike) -> jax.Array:
+            """Compute `_proposal_log_acceptance` from its authored source."""
+            return jnp.where(jnp.isnan(log_ratio) | (logdensity == jnp.inf), -jnp.inf, jnp.minimum(jnp.zeros_like(log_ratio), log_ratio))
+
+
+        def kernel(energy_change: ArrayLike, logdensity: ArrayLike) -> jax.Array:
+            """Compute `log_acceptance` from the inputs."""
+            proposal_log_acceptance = _proposal_log_acceptance(energy_change, logdensity)
+            log_acceptance = proposal_log_acceptance
+            return jnp.asarray(log_acceptance, dtype=jnp.float64)
+
+        return kernel
+
+    _kernel_log_acceptance = _build_kernel_log_acceptance()
+
     def _build_kernel_accepted():
         """Generated by ReactiveKernels.jax_source; do not edit."""
         import numpy as np
@@ -1793,7 +1912,9 @@ def bind(**bindings):
             @checked.def_vmap
             def checked_batch(axis_size, in_batched, v):
                 if axis_size:
-                    checked(jnp.all(v))
+                    # The lanes' flags are stored first. Without the barrier the GPU
+                    # compiler puts what computes them into the reducing kernel.
+                    checked(jnp.all(jax.lax.optimization_barrier(v)))
                 return (), ()
             # Indexed reads may batch this call: every lane shares its failure guard.
             checked_batch._rk_checks_all_lanes = True

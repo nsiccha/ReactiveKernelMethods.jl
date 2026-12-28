@@ -59,7 +59,7 @@ const BRM_WARMUPHMC = Base.get_extension(BayesianRegressionModels, :BayesianRegr
 function check_brm_score(case, x, control; kwargs...)
     (; rk, kernels) = case
     problem = rk_logdensity_problem(rk; ad_backend=BRM_AD)
-    adaptive = adaptive_centering_problem(rk, problem, BRM_AD; centeredness=control, kwargs...)
+    adaptive = adaptive_centering_problem(rk, problem, BRM_AD; centeredness=control, block_means=false, kwargs...)
     # The map with the pairs, as WarmupHMC hands it to the plan.
     ir = WarmupHMC._indexed_map(WarmupHMC.reparametrizer(adaptive))
     plan = WarmupHMC.candidate_scoring_plan(adaptive)
@@ -195,7 +195,7 @@ function check_hsgp_and_field_cells()
     @test [c.family for c in value_plan.rows.cells] == fill(:hsgp, 4)
     (; x, control, tail) = hsgp_basis_points(basis)
     problem = rk_logdensity_problem(basis.rk; ad_backend=BRM_AD)
-    native = adaptive_centering_problem(basis.rk, problem, BRM_AD; centeredness=control)
+    native = adaptive_centering_problem(basis.rk, problem, BRM_AD; centeredness=control, block_means=false)
     expected_jac, expected_y = WarmupHMC.reparametrizer(native)(copy(tail))
     tail_y, tail_jac = invoke_kernel(basis.kernels.map, tail, control)
     @test tail_y ≈ expected_y rtol=1e-12
@@ -230,6 +230,27 @@ function check_hsgp_and_field_cells()
     end)
     @test all(c -> c.scale.spectrum === :periodic, periodic.rows.cells)
     check_float32(periodic)
+    # Every HSGP scale is BayesianRegressionModels' `adaptive_centering_log_scale`,
+    # so a spectrum that package adds is mapped here without a formula of this
+    # package's own: a Matérn spectrum, and space by period, which has one length
+    # scale for its two spatial axes and one for its period.
+    matern = check_brm_centering("hsgp_matern", @brm data begin
+        mu ~ 1 + hsgp(x, x2; k=(2, 2), cov=:matern32)
+        y .~ Normal.(mu, 0.2)
+    end)
+    @test all(c -> c.scale.spectrum === :matern, matern.rows.cells)
+    check_float32(matern)
+    places = merge(data, (; east=[-0.8, 0.1, 0.9], north=[0.2, -0.6, 0.7],
+        place=mod1.(eachindex(data.y), 3)))
+    space_periodic = check_brm_centering("hsgp_space_periodic", @brm places begin
+        mu ~ 1 + hsgp(east, north, t; periodic=:t, period=24.0, k=(2, 2, 2),
+                      domain=((-2.0, 2.0), (-2.0, 2.0)), at=place)
+        y .~ Normal.(mu, 0.2)
+    end)
+    @test length(space_periodic.rows.cells) == 16
+    @test all(c -> c.scale.spectrum === :space_periodic && length(c.scale.omega2) == 2 &&
+        length(c.scale.length_scales) == 2, space_periodic.rows.cells)
+    check_float32(space_periodic)
     check_brm_centering("hsgp_known_bounded", @brm data begin
         mu ~ 1 + hsgp(x; k=4)
         length_scale(mu, hsgp(x)) = 0.8
@@ -265,6 +286,21 @@ function check_hsgp_and_field_cells()
         length_scale(mu, hsgp(x)) = 0.8
         y .~ Normal.(mu, 0.3)
     end); hsgp_levels=true)
+    # A covariate of a level predictor, constant within a level: each level's
+    # log SD and log length scale have a slope at the level's own value.
+    dosed = merge(data, (; dose=[(-0.5, 0.4, 1.5)[level] for level in data.g]))
+    slopes = check_brm_centering("hsgp_levels_slope", @brm(dosed, begin
+        mu ~ 1 + hsgp(x; k=2, by=g)
+        log(sd(hsgp(x))) ~ 1 + dose + (1 | g)
+        log(length_scale(hsgp(x))) ~ 1 + dose
+        y .~ Normal.(mu, 0.3)
+    end); hsgp_levels=true)
+    sloped = [c for c in slopes.rows.cells if c.family === :hsgp]
+    @test length(sloped) == 6
+    @test all(c -> c.scale.sigma.kind === :log_linear_predictor &&
+        only(c.scale.length_scales).kind === :log_linear_predictor, sloped)
+    @test sort(unique(only(c.scale.sigma.slopes).value for c in sloped)) == [-0.5, 0.4, 1.5]
+    check_float32(slopes; hsgp_levels=true)
     # A per-innovation oracle alongside the level-frame tests.
     walk = check_brm_centering("cdar", @brm(data, begin
         mu ~ 1 + (1 | g) + cdar(step; by=g, cor=C)
@@ -343,7 +379,7 @@ function check_brm_centering(name, brmi; gradient=false,
     for trial in 1:2
         control = rand(rng, n)
         x = 0.3randn(rng, d)
-        adaptive = adaptive_centering_problem(rk, problem, BRM_AD; centeredness=control, kwargs...)
+        adaptive = adaptive_centering_problem(rk, problem, BRM_AD; centeredness=control, block_means=false, kwargs...)
         expected_jac, expected_y = WarmupHMC.reparametrizer(adaptive)(copy(x))
         y, jac = invoke_kernel(kernels.map, x, control)
         @test y ≈ expected_y rtol=1e-12 atol=1e-12

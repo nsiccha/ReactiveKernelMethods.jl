@@ -11,7 +11,7 @@ TOML = "fa267f1f-6049-4f14-aa54-33bafae1ed76"
 
 [compat]
 MutatingFunctions = "0.1.10"
-ReactiveKernels = "0.1.674, 0.2"
+ReactiveKernels = "=0.2.399, 0.2.405"
 Enzyme = "0.13.222"
 julia = "1.10"
 
@@ -19,10 +19,10 @@ julia = "1.10"
 # sampler integrations and their unrelated test dependencies.
 [sources]
 LogExpFunctions = {url = "https://github.com/nsiccha/LogExpFunctions.jl.git", rev = "e6105c2f6238776e6e78883deea2820479eb267b"}
-MutatingFunctions = {url = "https://github.com/nsiccha/MutatingFunctions.jl.git", rev = "ec7c2c24103eaf4f298c5925c204c8e6a492bf6d"}
-ReactiveKernels = {url = "https://github.com/nsiccha/ReactiveKernels.jl.git", rev = "025100747ceb1b6d9dca056c45c3b4ffb0adf3cd"}
-SpecialFunctions = {url = "https://github.com/nsiccha/SpecialFunctions.jl.git", rev = "34ca7f6c7fd3698bd5db1642f9435124ea8996a1"}
-Treebars = {url = "https://github.com/nsiccha/Treebars.jl.git", rev = "36a242687ea8c7634c3d89431e7c5b2aba017191"}
+MutatingFunctions = {url = "https://github.com/nsiccha/MutatingFunctions.jl.git", rev = "9a8d312faaf6a66f5e3ecb5d1e2d47b053aa12e8"}
+ReactiveKernels = {url = "https://github.com/nsiccha/ReactiveKernels.jl.git", rev = "a30eee290aa5f66510ad0aeccd76e9ae49a3c5b8"}
+SpecialFunctions = {url = "https://github.com/nsiccha/SpecialFunctions.jl.git", rev = "51941d72276a8838a56c43b2cbe07df9faa1c6d4"}
+Treebars = {url = "https://github.com/nsiccha/Treebars.jl.git", rev = "d0d1b3925d5e7a02f37a364b83ba9ec5a33087e4"}
 
 [sources.Enzyme]
 url = "https://github.com/nsiccha/Enzyme.jl"

@@ -6,6 +6,7 @@
 # `benchmark/c_emission` reuse it through them. The host includes the emitted
 # header as "kernel.h", the name RK's `export.py` gives it.
 using Printf
+import Eigen_jll
 
 ctype(::Type{Float64}) = "double"
 ctype(::Type{Int64}) = "int64_t"
@@ -151,6 +152,13 @@ function enzyme_object(cpp, object)
     run(`$clang -ffp-contract=off -c $dir/optimized.bc -o $object`)
 end
 
+# ReactiveKernels writes a Cholesky factor and a solve with it as calls of Eigen, a library of C++ headers. Only
+# a source with one of these is compiled with the headers, those of Eigen_jll. Every other is compiled without
+# them, which shows that a caller needs none where RK_CPP_MATVEC_LOOP is set. Without that macro a matrix product
+# includes <Eigen/Core>.
+calls_eigen(source) = occursin("#include <Eigen/Cholesky>", source)
+eigen_flags(source) = calls_eigen(source) ? ["-isystem", joinpath(Eigen_jll.artifact_dir, "include", "eigen3")] : String[]
+
 function compile_and_run(source, header, host)
     cxx = calls_enzyme(source) ? llvm_clang() : something(Sys.which("clang++-21"), Sys.which("c++"))
     cc = something(Sys.which("clang-21"), Sys.which("cc"))
@@ -158,13 +166,13 @@ function compile_and_run(source, header, host)
         write(joinpath(dir, "kernel.cpp"), source)
         write(joinpath(dir, "kernel.h"), header)
         write(joinpath(dir, "host.c"), host)
-        # Match the plain C exporter's matrix-vector loops, without Eigen.
+        # Match the plain C exporter's matrix-vector loops, without Eigen's products.
         # Julia evaluates the same expressions without floating-point contraction.
         run(`$cc -std=c11 -Wall -Werror -ffp-contract=off -I$dir -c $dir/host.c -o $dir/host.o`)
         if calls_enzyme(source)
             enzyme_object("$dir/kernel.cpp", "$dir/kernel.o")
         else
-            run(`$cxx -std=c++17 -O1 -fno-exceptions -ffp-contract=off -DRK_CPP_MATVEC_LOOP -c $dir/kernel.cpp -o $dir/kernel.o`)
+            run(`$cxx -std=c++17 -O1 -fno-exceptions -ffp-contract=off -DRK_CPP_MATVEC_LOOP $(eigen_flags(source)) -c $dir/kernel.cpp -o $dir/kernel.o`)
         end
         run(`$cxx $dir/host.o $dir/kernel.o -o $dir/check`)
         read(`$dir/check`, String)

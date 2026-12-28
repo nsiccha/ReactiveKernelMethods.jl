@@ -46,8 +46,11 @@ end
 function _bank_spans!(spans, flows, node::ResolvedPeelRepeat, point)
     _bank_touch!(spans, (node.count,), point + 1)
     point = _bank_spans!(spans, flows, node.empty, point + 1)
-    isnothing(node.index) || _bank_touch!(spans, (node.index,), point + 1)
-    point = _bank_spans!(spans, flows, node.first, point + 1)
+    # The driver has the round once where the first one is the code of the later ones.
+    if !_rounds_alike(node)
+        isnothing(node.index) || _bank_touch!(spans, (node.index,), point + 1)
+        point = _bank_spans!(spans, flows, node.first, point + 1)
+    end
     point = _bank_iterations!(spans, flows, node, point)
     _bank_spans!(spans, flows, node.finish, point)
 end

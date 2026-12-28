@@ -27,7 +27,7 @@ else
         ad_backend = AutoEnzyme(; mode=Enzyme.Reverse)
         start = brm_start(rk, (;); base=:prior_median)
         sampler = WarmupHMCGPU(; chains=4, min_completed=3, n_draws=64, segment_length=16,
-            segment_evaluations=256, max_tree_depth=6)
+            segment_evaluations=256, max_tree_depth=6, rhat_threshold=1.2)
         for fixed in (brm_hyperparameters(rk), ())
             fit = brm_fixed_hyper_fit(sampler, rk, start; ad_backend, device=:gpu, fixed, rng=Xoshiro(3))
             p = fit.problem
@@ -35,6 +35,10 @@ else
             @test !isempty(fit.execution.device_name)
             @test fit.execution.compile_seconds >= 0 && fit.execution.compute_seconds > 0
             @test length(fit.execution.chains) >= 3
+            # 64 draws a chain are few: the report need not read `ok`, and then the fit warns.
+            @test fit.execution.diagnostics["admitted_chains"] == fit.execution.chains
+            @test fit.execution.diagnostics["rhat_threshold"] == 1.2
+            @test fit.execution.diagnostics["status"] in ("ok", "disagree", "unchecked")
             @test size(fit.draws) == (length(p.point), sum(fit.execution.lengths))
             @test all(fit.draws[p.fixed, :] .== p.point[p.fixed])
             @test all(isfinite, fit.draws) && any(fit.draws[p.free, 2:end] .!= fit.draws[p.free, 1:end-1])

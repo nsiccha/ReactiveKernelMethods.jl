@@ -3,7 +3,17 @@ from __future__ import annotations
 from types import SimpleNamespace
 from collections import namedtuple
 
+BINDINGS = ()
+
+def _check_bindings(names):
+    unknown = sorted(set(names).difference(BINDINGS))
+    if unknown:
+        takes = ", ".join(map(repr, BINDINGS)) if BINDINGS else "nothing: what it calls is inside it"
+        raise TypeError("bind() got " + ", ".join(map(repr, unknown))
+                        + ", which this module does not take. It takes " + takes)
+
 def bind(**bindings):
+    _check_bindings(bindings)
     import jax
     import jax.numpy as jnp
     from jax.experimental import checkify

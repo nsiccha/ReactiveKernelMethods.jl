@@ -22,6 +22,10 @@ struct _BankPower
     base::Int
     exponent::Symbol
 end
+# The number of entries as a refusal says it.
+_capacity_said(ctx, n::Symbol) = _said_bare(ctx, n)
+_capacity_said(ctx, n::_BankPower) = "$(n.base)^$(_said_bare(ctx, n.exponent))"
+_capacity_said(ctx, n) = string(n)
 # An entry in an expression, `2 .* rows[i]`: the bank has no array of its own.
 _kernel_slots(::_KernelBank) = _kernel_nested_entry("an entry of a bank")
 
@@ -50,7 +54,9 @@ struct _LengthTrace{S}
     source::S
     entries::Set{Symbol}
     writes::Dict{Symbol,Vector{Any}}   # what `_number_writes!` notes of each quantity
+    way::Vector{Symbol}                # every quantity that a trace went through, in the order it met them
 end
+_LengthTrace(source, entries, writes) = _LengthTrace(source, entries, writes, Symbol[])
 # A declaration by a name: the bank, the quantity of its length, and the text.
 struct _BankLength
     bank::Symbol
@@ -120,6 +126,7 @@ function _length_end(t::_LengthTrace, n::Symbol, path::Tuple, open::Vector{Any}=
     n in t.entries || derived || haskey(t.writes, n) || return nothing
     push!(open, n)
     push!(open, path)
+    n in t.way || push!(t.way, n)
     found::Any = n in t.entries ? _entry_end(t.source, n, path) : missing
     if derived
         q = t.source.quantities[i]
@@ -228,12 +235,12 @@ end
 
 # The banks of a method whose instructions are `bodies`. The refusal comes when
 # they are all built, since a later line of the text may give a length another
-# value. The number has to be the one the bank was made with, too.
+# value. The number has to be the one the bank was made with, too. What the
+# check found of each length is what the graph keeps of it (`_KeptLength`).
 function _check_bank_lengths(s, bodies)
     # A source can serve another build, whose instructions say nothing of these.
     lengths = splice!(s.build.lengths, eachindex(s.build.lengths))
-    isnothing(s.layouts) || isempty(lengths) || _check_bank_lengths(s, bodies, lengths)
-    nothing
+    isnothing(s.layouts) || isempty(lengths) ? _KeptLength[] : _check_bank_lengths(s, bodies, lengths)
 end
 function _check_bank_lengths(s, bodies, lengths)
     writes = Dict{Symbol,Vector{Any}}()
@@ -242,9 +249,16 @@ function _check_bank_lengths(s, bodies, lengths)
     end
     renamed = s.build.renamed
     t = _LengthTrace(s, Set{Symbol}(renamed(n) for n in s.entries), writes)
+    kept = _KeptLength[]
     for x in lengths
-        found = _length_end(t, renamed(x.counted), ())
-        found isa Tuple && _end_number(s, found) == s.layouts.values[x.counted] && continue
+        empty!(t.way)
+        counted = renamed(x.counted)::Symbol
+        found = _length_end(t, counted, ())
+        if found isa Tuple && _end_number(s, found) == s.layouts.values[x.counted]
+            way = Pair{Symbol,Vector{Any}}[n => copy(get(Vector{Any}, writes, n)) for n in t.way]
+            push!(kept, _KeptLength(x.bank, x.written, counted, found::Tuple, way))
+            continue
+        end
         n = last(x.written.args)
         throw(ArgumentError(
             "`$(x.bank) = $(x.written)`: the build has no number of entries for this array. The text gives " *
@@ -253,6 +267,129 @@ function _check_bank_lengths(s, bodies, lengths)
             "these if the text gives it no other value, and an input is a length if the text does not assign it. An " *
             "array in the shape of another value starts from that value, as `zero(x)`"))
     end
+    kept
+end
+
+# ---- An instruction that is attached to a built method --------------------------
+
+# `MethodSpec(graph, body)` over the graph of a built method, and the `between`
+# and the `synchronize` of a `QuorumMethod`, put instructions on a graph whose
+# build has not seen them. The build followed each declared length through the
+# instructions it was given. So an instruction that comes later may write a
+# quantity on the way of a length only as those instructions write it: what
+# `_number_writes!` notes of the write is `===` to what it noted of one of
+# theirs. That holds for the build's own instructions, also inside a body that
+# the package has rewritten, and for an instruction made by hand that copies the
+# same name, sets the same integer or calls the same kernel on the same inputs.
+#
+# Every other write of such a quantity is refused, also one that would give it
+# the value it has. To take it, the build would have to follow the length again
+# through every instruction that was ever attached to the graph, and its answer
+# would depend on their order.
+#
+# A quantity may be taken from its second producer: the graph names that
+# producer itself, and it computes what the quantity's own equation gives.
+# `_choose_producers` adds such a `Supply` to a body that the build has seen.
+function _check_kept_lengths(graph::MethodGraph, @nospecialize(body), kind::Symbol)
+    isempty(graph.lengths) && return nothing
+    writes = _number_writes!(Dict{Symbol,Vector{Any}}(), body)
+    for kept in graph.lengths, (name, seen) in kept.way
+        for how in get(Vector{Any}, writes, name)
+            _seen_write(seen, how) && continue
+            how isa Symbol && get(graph.seconds, name, nothing) === how && continue
+            throw(ArgumentError(_kept_length_said(kept, name, seen, how, body, kind)))
+        end
+    end
+    nothing
+end
+function _seen_write(seen::Vector{Any}, @nospecialize(how))
+    for old in seen
+        old === how && return true
+    end
+    false
+end
+
+# The first instruction in `x` that itself gives `name` the value `how`, for the words of a refusal.
+function _length_writer(@nospecialize(x), name::Symbol, @nospecialize(how))
+    inner = x isa Sequence ? x.instructions : x isa Choose ? (x.yes, x.no) :
+        x isa While ? (isnothing(x.test) ? (x.body,) : (x.test, x.body)) : nothing
+    if isnothing(inner)
+        x isa Repeat && x.index === name && isnothing(how) && return x
+        x isa Repeat && return _length_writer(x.body, name, how)
+        noted = get(Vector{Any}, _number_writes!(Dict{Symbol,Vector{Any}}(), x), name)
+        return _seen_write(noted, how) ? x : nothing
+    end
+    for i in inner
+        found = _length_writer(i, name, how)
+        isnothing(found) || return found
+    end
+    nothing
+end
+
+# An instruction that writes a quantity, as the text of a method has it (`method_text`). A kernel is not written
+# out: the words of a refusal name what the instruction writes and what it reads.
+function _instruction_said(@nospecialize(x))
+    listed(names) = length(names) == 1 ? string(only(names)) : "(" * join(names, ", ") * ")"
+    x isa Assign && return string("copy ", x.destination, " = ", x.source)
+    x isa SetValue && return string("set ", x.destination, " = ", repr(x.value))
+    x isa Supply && return string("supply ", x.quantity, " = ", x.second)
+    x isa Publish && return string("copy ", listed(x.destinations), " = ", listed(x.sources))
+    x isa CopyFields && return string("copy fields ", listed(x.destinations), " = ", listed(x.sources))
+    x isa Transition && return string("update ", listed(x.outputs), " = kernel(", join(x.inputs, ", "), ")")
+    x isa Repeat && return string("repeat ", x.count, " times, ", x.index, " = 1, 2, ...")
+    string(nameof(typeof(x)))
+end
+
+# The end of a length in words: an integer, an input, or a field of one by its places.
+function _end_said(found::Tuple)
+    root = first(found)
+    root isa Symbol || return "the integer $root"
+    said = "the input `$root`"
+    for place in Base.tail(found)
+        said = "field $place of " * said
+    end
+    said
+end
+
+@noinline function _kept_length_said(kept::_KeptLength, name::Symbol, seen::Vector{Any}, @nospecialize(how),
+        @nospecialize(body), kind::Symbol)
+    writer = _length_writer(body, name, how)
+    instruction = isnothing(writer) ? "an instruction" : "the instruction `$(_instruction_said(writer))`"
+    who = kind === :between ? "`QuorumMethod`: the step between rounds (`between`) has $instruction, which" :
+        kind === :synchronize ? "`QuorumMethod`: the synchronization (`synchronize`) has $instruction, which" :
+        "`MethodSpec`: $instruction"
+    declared = "`$(kept.array) = $(kept.written)`"
+    counts = name === kept.counted ? "$declared takes its number of entries from `$name`" :
+        "$declared takes its number of entries from `$(kept.counted)`, whose value comes from `$name`"
+    advice = kind === :synchronize ?
+        "A synchronization writes what the chains share after a round, and no array of a chain takes its length " *
+        "from that: leave `$name` out of its outputs" :
+        "Write the step as a method of the same text and build it together with " *
+        (kind === :between ? "the round" : "the method") * ", so that the build follows the length through it as well"
+    string(who, " gives `", name, "` a value that the build of the method has not checked. ", counts,
+        ". The build followed that number through the instructions it was given, to ", _end_said(kept.found),
+        ", and the array has that many entries in every run. An instruction that is attached to the built method ",
+        "may write `", name, "` only as those instructions write it", isempty(seen) ? ", and none of them does" : "",
+        ". ", advice)
+end
+
+# A `between` that is given as a method of another graph than the round's.
+@noinline function _other_graph_said(round::MethodGraph, between::MethodGraph)
+    ours, theirs = Symbol[q.name for q in round.quantities], Symbol[q.name for q in between.quantities]
+    function listed(names)
+        shown = join(("`$n`" for n in Iterators.take(names, 4)), ", ")
+        length(names) > 4 ? "$shown and $(length(names) - 4) more" : shown
+    end
+    only_ours, only_theirs = setdiff(ours, theirs), setdiff(theirs, ours)
+    differ = isempty(only_ours) && isempty(only_theirs) ?
+        "The two graphs have the same $(length(ours)) quantities by name and are two builds: a build checks the " *
+        "methods that it is given together, and each build makes a graph of its own" :
+        "The graph of the round's method has $(length(ours)) quantities and that of the method given as `between` " *
+        "has $(length(theirs))" * (isempty(only_ours) ? "" : "; only the round's has $(listed(only_ours))") *
+        (isempty(only_theirs) ? "" : "; only that of `between` has $(listed(only_theirs))")
+    "`QuorumMethod`: `between` is a method of another graph than the round's. The step between rounds runs on the " *
+        "state of the round, so the two are methods of one graph, built together. $differ. Write the step as a " *
+        "method of the same text as the round and build the two together"
 end
 
 # ---- Declaration, reads and writes ---------------------------------------------
@@ -266,7 +403,8 @@ Base.@nospecializeinfer function _kernel_bank!(s, name::Symbol, @nospecialize(li
         # A method that is called at two places declares its bank at both.
         stem.like == like || throw(ArgumentError("the bank $name is declared twice, with different entries"))
         stem.capacity == capacity || throw(ArgumentError(
-            "the bank $name is declared twice, with $(stem.capacity) and with $capacity entries"))
+            "the bank $name is declared twice, with $(_capacity_said(ctx, stem.capacity)) and with " *
+            "$(_capacity_said(ctx, capacity)) entries"))
         return stem
     end
     stem isa Symbol && stem !== :self ||
@@ -278,10 +416,10 @@ Base.@nospecializeinfer function _kernel_bank!(s, name::Symbol, @nospecialize(li
         known = _known_origin(ctx, field)
         field = _known_quantity(s, field)
         isnothing(known) || (_declared(ctx, field) && isnothing(_known_name(ctx, field))) || throw(ArgumentError(
-            "an entry of the bank $name holds numbers and arrays; $(_local_name(field)) is $(repr(_known_value(ctx, known))), " *
+            "an entry of the bank $name holds numbers and arrays; $(_said_bare(ctx, field)) is $(repr(_known_value(ctx, known))), " *
             "fixed when the method is built, so store a named tuple of the values to keep, such as `(; z.position, z.momentum)`"))
         _declared(ctx, field) && _is_root(ctx, field) || throw(ArgumentError(
-            "an entry of the bank $name must hold values; $field is computed from other fields, " *
+            "an entry of the bank $name must hold values; $(_said_bare(ctx, field)) is computed from other fields, " *
             "so store a named tuple of the values to keep, such as `(; z.position, z.momentum)`"))
         slot = _source_slot(ctx, _free_slot(ctx, slot))
         if isnothing(ctx.layouts)
@@ -295,15 +433,18 @@ Base.@nospecializeinfer function _kernel_bank!(s, name::Symbol, @nospecialize(li
                 x, n = args[1], max(Int(n), 1)
                 x isa AbstractArray && return zeros(eltype(typeof(x)), n, size(x)...)
                 x isa Number && isbits(x) || throw(ArgumentError(
-                    "an entry of the bank $name must hold numbers and arrays; $field is a $(typeof(x))"))
+                    "an entry of the bank $name must hold numbers and arrays; $(_said_bare(ctx, field)) is a $(typeof(x))"))
                 zeros(typeof(x), n)
             end
         end
         isnothing(known) || (ctx.build.kept[slot] = known)
         slot
     end
-    function slots(@nospecialize(x), path::Symbol)
-        x isa Symbol && return declare(x, path)
+    # Each field has an array of its own, but for a quantity of a state (`state`) that has a name for reading in it: that
+    # name names the entry's own quantities, as in a copy of the state (`_clone_record!`).
+    arrays, read = Dict{Symbol,Symbol}(), _read_in_copy(ctx, like)
+    function slots(@nospecialize(x), path::Symbol, state::Bool=false)
+        x isa Symbol && return state && x in read ? get!(() -> declare(x, path), arrays, x) : declare(x, path)
         # A value fixed when the method is built is the same in every entry (`_kernel_bank_transfers!`).
         x isa _Built && return x
         for i in 1:nfields(x)
@@ -312,11 +453,15 @@ Base.@nospecializeinfer function _kernel_bank!(s, name::Symbol, @nospecialize(li
                 "and an entry of a bank holds numbers and arrays; declare it like a named tuple of the values to keep, such " *
                 "as `(; z.position, z.momentum)`"))
         end
-        values = Tuple(Any[slots(getfield(x, i), Symbol(path, :_, x isa NamedTuple ? fieldname(typeof(x), i) : i))
+        state = _names_inside(ctx, x) || state && !isnothing(_only_read(ctx, x))
+        values = Tuple(Any[slots(getfield(x, i), Symbol(path, :_, x isa NamedTuple ? fieldname(typeof(x), i) : i), state)
             for i in 1:nfields(x)])
         x isa NamedTuple ? NamedTuple{fieldnames(typeof(x))}(values) : values
     end
-    _bind_name!(s, name, _KernelBank(slots(like, stem), like, capacity))
+    bank = _KernelBank(slots(like, stem), like, capacity)
+    # A name of the call's own is gone with the call, and the bank's arrays are still to be given at entry.
+    haskey(s.arguments, name) && push!(ctx.build.own_banks, bank)
+    _bind_name!(s, name, bank)
 end
 
 # `name = Vector{typeof(like)}(undef, capacity)`.
@@ -327,17 +472,26 @@ Base.@nospecializeinfer function _kernel_bank_declare!(s, name::Symbol, @nospeci
     Sequence()
 end
 
+# Whether `value` has the fields of an entry whose arrays are `bank`, in the order of the declaration, with the same value
+# where one is fixed when the method is built.
+Base.@nospecializeinfer function _entry_fits(@nospecialize(bank), @nospecialize(value))
+    bank isa Symbol && value isa Symbol && return true
+    bank isa _Built && return bank === value
+    (bank isa Union{Symbol,_KernelWhole} || value isa Union{Symbol,_Built,_KernelWhole}) && return false
+    nfields(bank) == nfields(value) && (bank isa NamedTuple) == (value isa NamedTuple) || return false
+    bank isa NamedTuple && fieldnames(typeof(bank)) != fieldnames(typeof(value)) && return false
+    for i in 1:nfields(bank)
+        _entry_fits(getfield(bank, i), getfield(value, i)) || return false
+    end
+    true
+end
 Base.@nospecializeinfer function _kernel_bank_transfers!(@nospecialize(f), out, name, @nospecialize(bank), @nospecialize(value))
-    if bank isa Symbol && value isa Symbol
+    _entry_fits(bank, value) || throw(ArgumentError("every entry of the bank $name must have the fields it was declared with"))
+    if bank isa Symbol
         step = f(bank, value)
         isnothing(step) || push!(out, step)
-    elseif bank isa _Built && bank === value
-        # The value fixed when the method is built that every entry has.
-    elseif bank isa Union{Symbol,_Built,_KernelWhole} || value isa Union{Symbol,_Built,_KernelWhole} || nfields(bank) != nfields(value) ||
-            (bank isa NamedTuple) != (value isa NamedTuple) ||
-            (bank isa NamedTuple && fieldnames(typeof(bank)) != fieldnames(typeof(value)))
-        throw(ArgumentError("every entry of the bank $name must have the fields it was declared with"))
-    else
+    elseif !(bank isa _Built)
+        # A value fixed when the method is built is the same in every entry.
         for i in 1:nfields(bank)
             _kernel_bank_transfers!(f, out, name, getfield(bank, i), getfield(value, i))
         end
@@ -352,23 +506,50 @@ function _kernel_bank_of(s, name::Symbol)
     bank
 end
 
-# `target = name[level]`, or `name[level + 1]` with `origin = 0`.
+# `target = name[level]`, or `name[level + 1]` with `origin = 0`. The entry is read where the name keeps it: into the record
+# that the name stands for, where that has these fields, and into a new one, where the line gives the name its first value.
+# Any other name takes the entry as it takes any other named tuple (`_kernel_store!`), from a record of its own: a name that
+# holds one value, or a named tuple with other fields, and one whose value somebody else holds or reads. So does one from
+# whose fields the index is computed: the entry is read by a step for each field, and each reads the index.
 Base.@nospecializeinfer function _kernel_bank_load!(s, target::Symbol, name::Symbol, level::Symbol, origin::Int)
-    ctx = s.source
     bank = _kernel_bank_of(s, name)
     dest = _kernel_ref(s, target)
-    if dest isa Symbol && _holds_record(bank.like)
+    if _holds_record(bank.like) && (!_entry_fits(bank.slots, dest) || _moves_index(s.source, dest, level))
         dest === :self && throw(ArgumentError("cannot assign an entry of $name to the state"))
-        dest in ctx.entries && throw(ArgumentError("cannot assign an entry of $name to the input $dest"))
-        dest = _bind_name!(s, target, _clone_record!(s, dest, bank.like))
+        if !_first_value(s, target, dest)
+            entry = _clone_record!(s, _said_anew!(s, _anew_name(s, target), target), bank.like)
+            return Sequence(_kernel_bank_read(s, target, name, bank, entry, level, origin),
+                _kernel_store!(s, (_Name(target),), (entry,), "", String(target), "$name[...]"))
+        end
+        dest = _clone_record!(s, dest, bank.like)
+        _bind_name!(s, target, dest)
     end
+    dest isa Symbol && _own_assigned!(s, target, dest)
+    push!(s.source.build.frame.set, target)
+    _kernel_bank_read(s, target, name, bank, dest, level, origin)
+end
+# Whether a line gives `target`, which stands for `dest`, the first value that it has, and nobody else holds or reads one
+# there: an argument that the call gave, an input, or a value with one place (`_one_place`).
+Base.@nospecializeinfer function _first_value(s, target::Symbol, @nospecialize(dest))
+    dest isa Symbol && !_had_value(s, target, dest) || return false
+    frame = s.source.build.frame
+    !(target in frame.told || haskey(frame.ofcall, target) || dest in s.source.entries || _one_place(s, _Name(target), dest))
+end
+# Whether a line that writes the fields of the record `dest` changes the value of `level`, the index in that line.
+Base.@nospecializeinfer _moves_index(ctx, @nospecialize(dest), level::Symbol) =
+    _kernel_affected(ctx, level, Set{Symbol}(_record_slots(dest)), _wholes(ctx))
+# The steps that read the entry into `dest`, for the line that gives it to `target`.
+Base.@nospecializeinfer function _kernel_bank_read(s, target::Symbol, name::Symbol, bank::_KernelBank, @nospecialize(dest),
+        level::Symbol, origin::Int)
+    ctx = s.source
     # An entry is copied into a record as `copy!` copies one, so its fields are asked what the build knows of them.
-    asked = length(ctx.build.returned)
+    asked, given, read = length(ctx.build.returned), Dict{Symbol,Symbol}(), _read_inside(ctx, dest)
     _kernel_copy_asked(s, dest, bank.slots)
     steps = _kernel_bank_transfers!(MethodInstruction[], name, bank.slots, dest) do from, to
         isnothing(_kernel_copied(s, to, from)) && return nothing
+        _first_pair!(ctx, given, to, from, to ∉ read) || return nothing
         _declared(ctx, to) && !_is_root(ctx, to) && throw(ArgumentError(
-            "cannot assign an entry of $name to $target: its field $to is computed from other fields"))
+            "cannot assign an entry of $name to $target: its field $(_said_bare(ctx, to)) is computed from other fields"))
         _source_recipe(ctx, false, _source_slot(ctx, to), _ReadSlice{1}(origin), (from, level))
     end
     _kernel_returned(ctx, asked, Sequence(steps...))
@@ -376,10 +557,11 @@ end
 
 # `name[level] = value`.
 Base.@nospecializeinfer function _kernel_bank_store!(s, name::Symbol, level::Symbol, origin::Int, @nospecialize(value))
-    ctx = s.source
+    ctx, given = s.source, Dict{Symbol,Symbol}()
     bank = _kernel_bank_of(s, name)
     Sequence(_kernel_bank_transfers!(MethodInstruction[], name, bank.slots, value) do to, from
         from = _kernel_copied(s, to, from)::Symbol
+        _first_pair!(ctx, given, to, from) || return nothing
         _source_recipe(ctx, false, to, _ReplaceSlice{1}(origin), (to, level, from))
     end...)
 end
@@ -464,17 +646,27 @@ end
 # A write of an entry writes the bank's arrays.
 _kernel_write!(writes, bank::_KernelBank) = _kernel_write!(writes, bank.slots)
 
-# The arrays of the banks that a scope declared, by the banks' names. The
-# declaration allocates nothing: these arrays are values of the method like
-# any other, and a caller gives them at entry.
+# The arrays of the banks that a scope declared, by the banks' names, and then
+# those of the banks that a call has to itself, in a method without `!` or in
+# an update outside a state, in the order of the calls. The declaration
+# allocates nothing: these arrays are values of the method like any other, and
+# a caller gives them at entry.
 function _kernel_storage(s, rename=identity)
     slots = Symbol[]
     add!(x::Symbol) = push!(slots, rename(x))
     add!(@nospecialize(x)) = x isa _Built ? nothing : foreach(add!, x)
+    _each_bank(bank -> add!(bank.slots), s)
+    foreach(bank -> add!(bank.slots), s.source.build.own_banks)
+    unique!(slots)
+end
+# The banks of a state, then those of the states inside it, each in the order of their names.
+function _each_bank(f, s)
     for name in sort!(Symbol[n for (n, x) in s.records if x isa _KernelBank])
-        add!(s.records[name].slots)
+        f(s.records[name])
     end
-    slots
+    for name in sort!(collect(Symbol, keys(s.members)))
+        _each_bank(f, s.members[name].scope)
+    end
 end
 # The entry of a compiled transition: its inputs, then the storage it declares.
 _entry_with_storage(inputs, storage) = (inputs..., (n for n in storage if n ∉ inputs)...)

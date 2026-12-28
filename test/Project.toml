@@ -3,6 +3,7 @@ BayesianRegressionModels = "cdd3e328-398d-47a6-a87b-6047aaf4b4bc"
 CategoricalArrays = "324d7699-5711-5eae-9e2f-1d82baa6b597"
 DifferentiationInterface = "a0c0ee7d-e4b9-4e03-894e-1c5f64a51d63"
 Distributions = "31c24e10-a181-5473-b8eb-7969acd0382f"
+Eigen_jll = "bc6bbf8a-a594-5541-9c57-10b0d0312c70"
 Enzyme = "7da242da-08ed-463a-9acd-ee780be4f1d9"
 EnzymeCore = "f151be2c-9106-41f4-ab19-57ee4f262869"
 JSON = "682c06a0-de6a-54ab-a142-c8b1cf79cde6"
@@ -29,12 +30,15 @@ WarmupHMC = "60658175-6863-4866-a322-ab51a11c0cfe"
 SpecialFunctions = "276daf66-3868-5448-9aa4-cd146d93841b"
 StatsFuns = "4c63d2b9-4356-54db-8cca-17b64c39e42c"
 CompilerCaching = "9db33cc3-5358-4881-8759-fa4194144afd"
+MutatingFunctions = "8a4c2d94-4b3b-4f9e-be63-a3c0cd816e3a"
+PowerScaling = "ea5902b9-87b7-4ea4-9e46-f9c5bf9e0b31"
 
 [compat]
-BayesianRegressionModels = "0.3.151"
+BayesianRegressionModels = "0.3.173"
 CategoricalArrays = "1.1.1"
 DifferentiationInterface = "0.7.22"
 Distributions = "0.25.136"
+Eigen_jll = "5.0.1"
 Enzyme = "0.13.222"
 JSON = "1.13.4"
 LogDensityProblems = "2.2.1"
@@ -44,7 +48,7 @@ OffsetArrays = "1.18.0"
 OutputSignatures = "0.1.7, 0.2"
 Pathfinder = "0.10.9"
 PythonCall = "0.9.37"
-ReactiveKernels = "0.1.674, 0.2"
+ReactiveKernels = "=0.2.399, 0.2.405"
 ReactiveKernelsPPL = "0.2.135"
 ReactiveKernelsDistributionKernels = "0.1.30"
 ReparametrizableDistributions = "0.3.1, 0.4"
@@ -56,11 +60,13 @@ SpecialFunctions = "2.9.2"
 StatsFuns = "2.3.1"
 CompilerCaching = "0.6.1"
 EnzymeCore = "0.8.29"
+MutatingFunctions = "0.1.15"
+PowerScaling = "0.1.4"
 
 # WarmupHMC's bounded-memory initialization is not in the registered release.
 [sources.Pathfinder]
 url = "https://github.com/nsiccha/Pathfinder.jl"
-rev = "b084d1588ddcce03f71e8639cb7aa3480be102d1"
+rev = "4168a50a0a6ae5cb8ecd450e5255b22dcbf296b0"
 
 [sources.Enzyme]
 url = "https://github.com/nsiccha/Enzyme.jl"
@@ -85,11 +91,11 @@ rev = "e6105c2f6238776e6e78883deea2820479eb267b"
 # Keep published numerical repairs explicit in this consumer environment.
 [sources.Distributions]
 url = "https://github.com/nsiccha/Distributions.jl.git"
-rev = "42eb27aeeb9c6da302eb81a3e9bfb77bac25c419"
+rev = "7beed552589bfb593038b1055827724695c3b492"
 
 [sources.SpecialFunctions]
 url = "https://github.com/nsiccha/SpecialFunctions.jl.git"
-rev = "34ca7f6c7fd3698bd5db1642f9435124ea8996a1"
+rev = "51941d72276a8838a56c43b2cbe07df9faa1c6d4"
 
 [sources.StatsFuns]
 url = "https://github.com/nsiccha/StatsFuns.jl.git"
@@ -97,20 +103,45 @@ rev = "12e056b8a3c84f77bd773361f986d5dad3dcc1ab"
 
 [sources.ReactiveKernels]
 url = "https://github.com/nsiccha/ReactiveKernels.jl.git"
-rev = "025100747ceb1b6d9dca056c45c3b4ffb0adf3cd"
+rev = "a30eee290aa5f66510ad0aeccd76e9ae49a3c5b8"
 
 [sources.BayesianRegressionModels]
 url = "https://github.com/nsiccha/BayesianRegressionModels.jl.git"
-rev = "844a209147afd3cabc86241a95e80786c6da29df"
+rev = "44d37a0462a27d8f65a44fc94fd5ab16d27b2a88"
 
 [sources.ReactiveKernelsPPL]
 url = "https://github.com/nsiccha/ReactiveKernelsPPL.jl.git"
-rev = "0a920d07f03bff652f92db339e785ea696c7f446"
+rev = "d9d939fd5b1472c0cf6184d0b1709aba19960e8f"
 
 [sources.ReactiveKernelsDistributionKernels]
 url = "https://github.com/nsiccha/ReactiveKernels.jl.git"
-rev = "025100747ceb1b6d9dca056c45c3b4ffb0adf3cd"
+rev = "a30eee290aa5f66510ad0aeccd76e9ae49a3c5b8"
 subdir = "packages/ReactiveKernelsDistributionKernels"
+
+# The four packages below are at their published heads. Without a pin here, the
+# hosted jobs took older commits from BayesianRegressionModels' and this
+# package's tables, and our own hosts took the heads.
+[sources.MutatingFunctions]
+url = "https://github.com/nsiccha/MutatingFunctions.jl.git"
+rev = "9a8d312faaf6a66f5e3ecb5d1e2d47b053aa12e8"
+
+[sources.WarmupHMC]
+url = "https://github.com/nsiccha/WarmupHMC.jl.git"
+rev = "7037e752717ea09d9b535b484bbd173a8aae6fbe"
+
+[sources.PowerScaling]
+url = "https://github.com/nsiccha/PowerScaling.jl"
+rev = "a026bac6cfc2ddd56552a388b3b195309f37e199"
+
+[sources.ReparametrizableDistributions]
+url = "https://github.com/nsiccha/ReparametrizableDistributions.jl"
+rev = "d035c4fe8cc59e5f9c87bd65cde148bc71a1892e"
+
+# The package's own pin (Project.toml), named here so that every host builds the
+# tests with the commit that a user installs.
+[sources.Treebars]
+url = "https://github.com/nsiccha/Treebars.jl.git"
+rev = "d0d1b3925d5e7a02f37a364b83ba9ec5a33087e4"
 
 [extras]
 Enzyme_jll = "7cc45869-7501-5eee-bdea-0790c847d4ef"

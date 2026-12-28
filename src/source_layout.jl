@@ -20,10 +20,74 @@ _layout_tuple(args) = Tuple(args)
 # their right sides. It takes the keyword `again`, for the second pass below.
 abstract type _EquationLayout <: Function end
 
+# What the text has of `r = f(x)`, for an `f` that names its results. The words of a refusal need it, and nothing else
+# asks (`_refuse_absent`). `of` is what the build calls `r`, and `fields` are the names of the results. `key` is the name
+# of `f` in `bindings`, under which `hints` takes an example of each. An `equation` is one of a state or a kernel, and
+# any other such line stands in an update.
+struct _NamedResults
+    of::Symbol
+    fields::Vector{Symbol}
+    key::Symbol
+    equation::Bool
+end
+
+# The rule of a call of the function `name` of `bindings`. `own` is the function's
+# own rule. Where the results have their examples from elsewhere, as from `hints`,
+# it is the kernel instead, and neither pass takes a shape from it. Both are asked
+# where a transposed vector is looked for (`_called_shapes`). A second producer of
+# a field has no name. `results` is there for a function that names its results.
+struct _CallLayout <: _EquationLayout
+    name::Union{Symbol,Nothing}
+    own::Any
+    results::Union{Nothing,_NamedResults}
+end
+_CallLayout(name, own) = _CallLayout(name, own, nothing)
+(c::_CallLayout)(args; again::Bool=false) = c.own isa _EquationLayout ? c.own(args; again) :
+    c.own isa _CallableLayout ? c.own(args) : _unknown_layout
+
+# The copy that the routine `method` has of `given`, what the call gave for its argument `name`, where it assigns that name
+# as well: a method without `!`, or a free update. `how` is `:own` for the first, and for a free update `:told` where the
+# call gave the value and `:default` where the default of the argument names it. A value that the build knows to be a named
+# tuple is refused at the call. A line that gives the name another value ends that: `since` is the number of branches and
+# loops of the run around such a line (`_own_given!`), and `typemax(Int)` while there was none.
+struct _OwnedCopy
+    method::Symbol
+    name::Symbol
+    given::Symbol
+    how::Symbol
+    since::Int
+end
+_OwnedCopy(own::_OwnedCopy, since::Int) = _OwnedCopy(own.method, own.name, own.given, own.how, since)
 struct _SourceLayouts
     values::Dict{Symbol,Any}
     rules::Vector{_LayoutRule}
+    # The example of an input whose name a value of a routine has too, as `result` or `value`, which the lowering gives:
+    # the input and its example as given, under the quantity of that value (`_kernel_expanded`). The two have nothing to do with
+    # each other, so the example is asked only where no equation gives the value a layout: that of an opaque result, say.
+    spares::Dict{Symbol,Pair{Symbol,Any}}
+    # The layouts that the build was told by such an example while the bodies were built (`_layout_found`), each with
+    # the input that the example is of. At the end the quantity must have that layout.
+    told::Dict{Symbol,Pair{Symbol,Any}}
+    rows::Dict{Symbol,Any}      # the names that are given a transposed vector, with Julia's own row (`_Row`)
+    asked::Vector{_LayoutRule}  # the rules that have been asked, for other examples (`_layouts_at`)
+    handed::Vector{Any}         # the names that took an example without a rule, each `name => function` (`_hand_example!`)
+    # What an update had a copy of where it writes the whole of an argument, and the build did not know whether the value is
+    # a named tuple: the quantity, the update, the argument, and how the update writes it (`_check_copied_onto`).
+    copied::Vector{Tuple{Symbol,Symbol,Symbol,Symbol}}
+    # The other way round: an argument stood for a quantity of which the build did not know what it holds, and that is right
+    # for a named tuple alone. The quantity => the refusal, if it holds another value with fields (`_check_handed_whole`,
+    # `_check_given_beside`).
+    parted::Vector{Pair{Symbol,String}}
+    # Each such copy that an update has of a value of which the build knew nothing where the update was called => the
+    # caller's quantity. A line of the update can find the fields after that (`_check_unsure`).
+    unsure::Dict{Symbol,Symbol}
+    # The copy under a name that a method without `!` or a free update assigns, and has to itself, also of a value that the
+    # build knows. A write into the copy is refused, and so is a draw from it (`_check_owned_write`).
+    owned::Dict{Symbol,_OwnedCopy}
 end
+_SourceLayouts() = _SourceLayouts(Dict{Symbol,Any}(), _LayoutRule[], Dict{Symbol,Pair{Symbol,Any}}(),
+    Dict{Symbol,Pair{Symbol,Any}}(), Dict{Symbol,Any}(), _LayoutRule[], Any[], Tuple{Symbol,Symbol,Symbol,Symbol}[],
+    Pair{Symbol,String}[], Dict{Symbol,Symbol}(), Dict{Symbol,_OwnedCopy}())
 
 struct _SourcePorts
     types::Dict{Symbol,Any}
@@ -49,6 +113,8 @@ _port_types(p::_SlicePorts) = _slice_ports(_port_types(p.whole), p.mapped)
 
 struct _UnknownLayout end
 const _unknown_layout = _UnknownLayout()
+# The example and the type of what the build knows nothing of (`_side_known`).
+const _NOTHING_KNOWN = (_unknown_layout, Any)
 function _layout_known(@nospecialize(x))
     x isa Union{Tuple,NamedTuple} || return x !== _unknown_layout
     for i in 1:nfields(x)
@@ -76,16 +142,161 @@ function _same_layout(@nospecialize(a), @nospecialize(b))
     typeof(a) === typeof(b)
 end
 
+# A name keeps a transposed vector as a matrix of one row, whether an equation or an example in `hints` gives
+# it, and `rows` has Julia's own row. The matrix of an input has the entries too, since a run starts from them.
 function _record_layout!(s, name::Symbol, @nospecialize(value))
     layouts = s.layouts.values
+    if _has_row(value)
+        s.layouts.rows[name] = value
+        value = _kept_example(value, name in s.entries)
+    end
     if haskey(layouts, name)
-        _same_layout(layouts[name], value) || throw(ArgumentError(
-            "inconsistent sampler layout for $name: $(typeof(layouts[name])) and $(typeof(value)) must agree in type and array axes"))
+        _same_layout(layouts[name], value) || throw(ArgumentError(_layouts_apart_said(s, name, layouts[name], value)))
         return false
     end
     layouts[name] = value
     s.types[name] = typeof(value)
     true
+end
+# Two layouts of `name` that do not agree. The results of a function together have a name of the build's own and are a
+# tuple of the results that the text names (`_layout_tuple`). There the words are about the first result that differs,
+# by the name that the text has for it, and by its name in the function where the text has none (`_listed`). The one
+# result of a function that names one is no tuple, and has the same words.
+@noinline function _layouts_apart_said(s, name::Symbol, @nospecialize(held), @nospecialize(value))
+    rules, slot, result = s.layouts.rules, name, 1
+    at = findfirst(rule -> rule.infer === _layout_tuple && rule.outputs == (name,), rules)
+    parts = isnothing(at) ? () : rules[at].inputs
+    if held isa Tuple && value isa Tuple && length(parts) == nfields(held) == nfields(value)
+        i = findfirst(i -> !_same_layout(getfield(held,i), getfield(value,i)), 1:length(parts))
+        isnothing(i) || ((held, value, slot, result) = (getfield(held,i), getfield(value,i), parts[i], i))
+    end
+    said = _listed(s, slot)
+    if isnothing(said)
+        called = findfirst(rule -> rule.outputs == (name,) && !isnothing(_named_results(rule)), rules)
+        fields = isnothing(called) ? Symbol[] : _named_results(rules[called]).fields
+        said = !isempty(fields) && (slot !== name || length(fields) == 1) ?
+            "the result `$(fields[result])` of `$(rules[called].infer.name)`" : _listed_or_value(s, slot)
+    end
+    "inconsistent sampler layout for $said: $(typeof(held)) and $(typeof(value)) must agree in type and array axes"
+end
+# The example of `name` as it was given, for another name that takes it over: with Julia's own row in it.
+_given_example(layouts::_SourceLayouts, name::Symbol) = haskey(layouts.rows, name) ? layouts.rows[name] : layouts.values[name]
+# `name` takes an example that no rule gives it: a number of the text, or what a hint says of a function's
+# result. `example` makes it from the examples of the source, so it is made again at others (`_layouts_at`).
+function _hand_example!(s, name::Symbol, @nospecialize(example))
+    push!(s.layouts.handed, name => example)
+    _record_layout!(s, name, example(s.layouts))
+end
+
+# The example of the input `from`, for a value that no equation gives a layout (`_more_layouts!`). It says whose example
+# that is, so the value is found where the input gets another size (`_moved_layouts`).
+struct _InputExample
+    from::Symbol
+end
+(e::_InputExample)(layouts::_SourceLayouts) = _given_example(layouts, e.from)
+
+# The type of the quantity `x` as far as it is known while the bodies are built. For a quantity with a spare example it is
+# that of the layout which the equations written so far give, and where none gives one, that of the example. With
+# `spare=false` the example is not asked: the fields of the value are not those of an input that shares its name.
+function _type_so_far(s, x::Symbol; spare::Bool=true)
+    haskey(s.types, x) && return s.types[x]
+    isnothing(s.layouts) || !haskey(s.layouts.spares, x) && return Any
+    found = _layout_found(s, x; spare)
+    isnothing(found) ? Any : typeof(something(found))
+end
+# `to` is a copy of `from`: it has its type where that is known, and else its spare example.
+function _same_type!(s, to::Symbol, from::Symbol)
+    if haskey(s.types, from)
+        s.types[to] = s.types[from]
+    elseif !isnothing(s.layouts) && haskey(s.layouts.spares, from)
+        s.layouts.spares[to] = s.layouts.spares[from]
+    end
+    nothing
+end
+# The number of a round, `x`, takes no example of an input that shares its name. `for v in y` counts in `index`, a name
+# that the lowering gives, and an input `index` says nothing of it. Until the body is built, nothing else says what the
+# number is either (`_source_index`). If something did, the build would decide a condition on the size of what the round
+# reads, and the method would take no other size.
+_drop_spare!(s, @nospecialize(x)) = (x isa Symbol && !isnothing(s.layouts) && delete!(s.layouts.spares, x); nothing)
+# The next of the names `among` that takes its spare example, where no rule can go on. It has no layout in `found`, and
+# none of the `waiting` rules can still say what its value is (`_can_still_come`). Both the build, which decides by such
+# an example while the bodies are built (`_layout_found`), and the end (`_resolve_layouts!`) choose here.
+function _next_spare(s, among, found::Dict{Symbol,Any}, waiting)
+    spares = s.layouts.spares
+    isempty(spares) && return nothing
+    left = Symbol[n for n in keys(spares) if n in among && !haskey(found, n)]
+    isempty(left) && return nothing
+    sort!(left; by=n -> (get(s.index, n, typemax(Int)), n))
+    rules = collect(_LayoutRule, waiting)
+    for n in left
+        names = _names_of_value(s, n, found)
+        _can_still_come(names, rules, found) && continue
+        _check_one_example(s, n, (m for m in left if m in names))
+        return n
+    end
+    nothing
+end
+# Whether one of the waiting `rules` can still give the value with these `names` a layout: what it waits for comes with a
+# later equation, or from such a rule. A rule that waits for the value itself never can, as that of the second line in
+# `noise = f(x); noise = 2 .* noise`, also where other values stand between the two.
+function _can_still_come(names::Set{Symbol}, rules::Vector{_LayoutRule}, found::Dict{Symbol,Any})
+    given, reached = Set{Symbol}(n for rule in rules for n in rule.outputs), Set{Symbol}()
+    comes(n) = haskey(found, n) || (n ∉ names && (n ∉ given || n in reached))
+    while true
+        before = length(reached)
+        for rule in rules
+            all(comes, rule.inputs) || continue
+            isdisjoint(rule.outputs, names) || return true
+            union!(reached, rule.outputs)
+        end
+        length(reached) == before && return false
+    end
+end
+# Whether the spare example of `name` is one that the author gave with `hints`, for a name that a routine has to itself
+# while the state assigns it too. That one says what the routine's value is. An example of an input does not, nor does the
+# one that the state's value of the name has from a function that gave it (`_hand_example!`).
+function _spare_hinted(s, name::Symbol)
+    haskey(s.layouts.spares, name) || return false
+    from = first(s.layouts.spares[name])
+    from ∉ s.entries && all(taken -> first(taken) !== from, s.layouts.handed)
+end
+# The names that the value of `name` has by the copies of the text (`_source_copy`), as far as they have no layout yet.
+function _names_of_value(s, name::Symbol, found::Dict{Symbol,Any})
+    names, pending = Set{Symbol}((name,)), [name]
+    while !isempty(pending)
+        at = pop!(pending)
+        for rule in s.layouts.rules
+            _gives_same(rule.infer) || continue
+            ends = (only(rule.inputs), only(rule.outputs))
+            at in ends || continue
+            for n in ends
+                n in names || haskey(found, n) || (push!(names, n); push!(pending, n))
+            end
+        end
+    end
+    names
+end
+const _NAME_THE_VALUE = "Give the value a name that no input has, as in `drawn = f(x)`, also where a method returns it, " *
+    "and give its example by that name, `hints=(; drawn=...)`"
+# `others` are names of the value of `name`, each with the example of an input. Where these differ, none says what the
+# value is.
+function _check_one_example(s, name::Symbol, others)
+    input, example = s.layouts.spares[name]
+    for n in others
+        other, differs = s.layouts.spares[n]
+        _same_layout(example, differs) || throw(ArgumentError("the build finds no layout for a value of the text, as that " *
+            "of a call which it cannot look into, and the names of the value are those of the inputs `$input` and `$other`, " *
+            "whose examples differ: `$(summary(example))` and `$(summary(differs))`. $_NAME_THE_VALUE"))
+    end
+end
+# `value` is the layout that the equations give the quantity `name`. What the build was told of it before, by an example,
+# decided how a line is read, so it has to be the same.
+function _check_told(s, name::Symbol, @nospecialize(value))
+    haskey(s.layouts.told, name) || return
+    input, example = s.layouts.told[name]
+    _same_layout(example, value) || throw(ArgumentError("a line of the text was read by the example of " *
+        "$(_lender_said(s, input)), `$(summary(example))`, since a value that it reads has that name and no layout of its own " *
+        "there, and another line says that the value is `$(summary(value))`. $_NAME_THE_VALUE"))
 end
 
 Base.@nospecializeinfer function _layout_rule!(@nospecialize(infer), s, @nospecialize(outputs::Tuple), @nospecialize(inputs::Tuple))
@@ -105,10 +316,11 @@ end
 # tests hold that a method which the first pass can build asks none.
 const _LAYOUTS_ASKED_AGAIN = Threads.Atomic{Int}(0)
 
-function _ask_again(rule::_LayoutRule, values::Dict{Symbol,Any})
+function _ask_again(rule::_LayoutRule, args::Vector{Any})
     Threads.atomic_add!(_LAYOUTS_ASKED_AGAIN, 1)
-    rule.infer(Any[values[n] for n in rule.inputs]; again=true)
+    rule.infer(args; again=true)
 end
+_operands(rule::_LayoutRule, values::Dict{Symbol,Any}) = Any[values[n] for n in rule.inputs]
 
 # A composed fragment can mention a quantity before the caller supplies its
 # equation. Wake a rule once all its operand layouts are known, in either order.
@@ -126,43 +338,183 @@ function _resolve_layouts!(s)
         end
         iszero(missing[i]) && push!(ready, i)
     end
+    foreach(n -> haskey(layouts.values,n) && _check_told(s,n,layouts.values[n]), keys(layouts.told))
     _follow_layouts!(s, waiting, missing, ready)
     absent = [q.name for q in s.quantities if !haskey(layouts.values,q.name)]
     if !isempty(absent)
         _more_layouts!(s, waiting, missing, ready)
         filter!(n -> !haskey(layouts.values, n), absent)
     end
-    isempty(absent) || _refuse_absent(layouts.rules, missing, absent)
+    foreach(told -> _check_copied_onto(layouts, told...), layouts.copied)
+    for (slot, said) in layouts.parted
+        _other_fields(typeof(get(layouts.values, slot, nothing))) && throw(ArgumentError(said))
+    end
+    # A statement that is refused by the type of a value says more than that its result has no layout.
+    _answer_asked!(s)
+    if !isempty(absent)
+        _ask_before_the_stop(layouts, missing)
+        _refuse_absent(s, layouts.rules, missing, absent)
+    end
+    # A rule without a result asks something of its operands and gives no layout (`_IdentityRule`). Every quantity has a
+    # layout by now, so each such rule was asked, unless an operand of it is no quantity any more. It is asked without
+    # the layout of that one, so that none stays silent.
+    for (i, rule) in enumerate(layouts.rules)
+        isempty(rule.outputs) && !iszero(missing[i]) || continue
+        rule.infer(Any[get(layouts.values, n, _unknown_layout) for n in rule.inputs])
+    end
+    # A name that only stands for another value has no quantity by now (`_merge_copies!`), so no line reads it, and
+    # nothing asked for its shape.
+    filter!(rule -> !(rule.infer isa _BesideLayout) || haskey(layouts.values, only(rule.outputs)), layouts.rules)
+    _find_rows!(s)
+    isempty(layouts.rows) || _check_rows(s)
+    append!(layouts.asked, layouts.rules)
     empty!(layouts.rules)
+    empty!(layouts.spares)
+    empty!(layouts.told)
+    empty!(layouts.copied)
+    empty!(layouts.parted)
+    empty!(layouts.unsure)
+    empty!(layouts.owned)
     nothing
 end
 
 # An equation as its text has it, for a refusal; nothing for a rule that has no text of its own.
 # `inputs` and `outputs` are the quantities that it reads and gives.
 _equation_text(@nospecialize(infer), inputs, outputs) = nothing
-# A result with a name of the build's own is shown without it.
-_equation_text(outputs, right::String) = all(_plain_name, outputs) ? "$(join(outputs, ", ")) = $right" : right
+_equation_text(c::_CallLayout, inputs, outputs) = isnothing(c.name) ? nothing :
+    c.own isa _ResultsLayout ? _equation_text(c.own, inputs, outputs) :
+    _equation_text(outputs, "$(c.name)($(all(_plain_name, inputs) ? join(inputs, ", ") : "..."))")
+# A result with a name of the build's own is shown without it. `_` is no name of a quantity: a refusal gives it for a
+# result that the text drops (`_text_name`).
+_equation_text(outputs, right::String) = all(n -> n === :_ || _plain_name(n), outputs) ? "$(join(outputs, ", ")) = $right" : right
 
 # The one refusal of a name without a layout, for every function that builds a
 # method. It shows an equation that the build has every operand of and no answer
 # for. The first way out works in every update; `hints` is not taken by each
 # of those functions, and a builder of a sampler that takes observers has none.
-function _refuse_absent(rules, missing::Vector{Int}, absent::Vector{Symbol})
-    name, shown = first(absent), "any of these names"
-    length(absent) == 1 && (shown = "this name")
+# - The names are shown as the text has them, and a value without a name in the text by its words (`_listed`). A name of
+#   the build's own that has no words is left out, and where only such names lack a shape, the words say that the value
+#   has no name.
+# - The ways out are written for one of the names, with what the author can type (`_ways_out`). Where the equation is
+#   the call of a function that names its results, they are written for all of its results.
+# - The name of a type is no name to start from a value, and has words of its own (`_type_read`).
+function _refuse_absent(s, rules, missing::Vector{Int}, absent::Vector{Symbol})
+    typed = _type_read(s, rules, absent)
+    isnothing(typed) || throw(ArgumentError("`$(first(typed))` is the name of a type, and $(last(typed)) reads it as a value. " *
+        "An equation reads every name in it as a value of the run, beside those of the functions that it calls, and nothing " *
+        "gives a value to the name of a type. Write the number itself, as `0.0` for `zero(Float64)`, make it from a value " *
+        "that has the type, as `zero(x)` does for a number `x`, or call a function of your own that names the type, as " *
+        "`whole(x) = round(Int, x)` does"))
+    # Two calls of one update keep an argument each, and the words for both are the same: they are said once.
+    name, listed = first(absent), String[]
+    for n in absent
+        said = _listed(s, n)
+        isnothing(said) && continue
+        isempty(listed) && (name = n)
+        said in listed || push!(listed, said)
+    end
+    shown = isempty(listed) ? "it" : length(listed) == 1 ? "this name" : "any of these names"
+    results, reason, elsewhere = nothing, "", false
     for (i, rule) in enumerate(rules)
         iszero(missing[i]) || continue
         at = findfirst(in(absent), rule.outputs)
-        text = isnothing(at) ? nothing : _equation_text(rule.infer, rule.inputs, rule.outputs)
+        isnothing(at) && continue
+        results = _named_results(rule)
+        outputs = isnothing(results) ? rule.outputs : (results.of,)
+        text = _equation_text(rule.infer, rule.inputs, map(n -> _text_name(s, n), outputs))
         text isa String || continue
         name, shown = rule.outputs[at], "the result of `$text`"
+        reason, elsewhere = _kernel_call_said(s, rule)
         break
     end
-    given = _plain_name(name) ? name : :name
-    throw(ArgumentError(
-        "cannot infer sampler layout for $(join(absent, ", ")): the build knows no shape for $shown. In an " *
-        "update, an earlier line can start the name from a value whose shape is known, as `$given = zero(x)` does. Where " *
-        "the function that builds the method takes `hints`, an example of the value does it too: `hints=(; $given=value)`"))
+    what = isempty(listed) ? "a value that has no name in the text" : join(listed, ", ")
+    throw(ArgumentError("cannot infer sampler layout for $what: the build knows no shape for $shown. " * reason *
+        (elsewhere ? "" : isnothing(results) ? _ways_out(s, name) : _ways_out(s, results))))
+end
+_named_results(rule::_LayoutRule) = rule.infer isa _CallLayout ? rule.infer.results : nothing
+# The quantity `n` as that refusal lists it, or nothing for a name of the build's own that has no words, as `#joint7` for
+# the results of one call together. The text has no such name, and the number in it can be another one in the next session.
+# A field that is read of a named tuple is a quantity with a name of the build's own too, `r_low`. It is said as the text
+# reads it, `r.low`, and of a value that has words as a field of that. A result of `r = f(x)` in an update is said with
+# the dot too. Where the results together have words and no name, as in `(; low, high) = f(x)`, the words stand for all.
+function _listed(s, n::Symbol)
+    said = get(s.build.said, n, nothing)
+    said isa String && return said
+    for ((whole, field), slot) in s.projections
+        slot === n || continue
+        of = _listed(s, whole)
+        isnothing(of) && return nothing
+        return occursin(' ', of) ? "the field `$field` of $of" : "$of.$field"
+    end
+    if haskey(s.build.results, n)
+        whole, field = s.build.results[n]
+        of = _listed(s, whole)
+        return isnothing(of) || occursin(' ', of) ? of : "$of.$field"
+    end
+    name = String(_text_name(s, n))
+    occursin('#', name) ? nothing : name
+end
+_listed_or_value(s, n::Symbol) = something(_listed(s, n), "a value that has no name in the text")
+# The first of the `absent` names that is a type in the module of an equation which reads it, and that equation as its
+# text has it; or nothing. The front end makes a quantity of every name in an equation beside those of the functions that
+# it calls (`_src_operands`), so `zero(Float64)` waits for a value of `Float64`. A name that another line gives, or that
+# another text of the state assigns, is a value of the text, whatever its module has under the name.
+function _type_read(s, rules, absent::Vector{Symbol})
+    for rule in rules
+        math = rule.infer
+        math isa _MathLayout || continue
+        for n in rule.inputs
+            n in absent && !any(other -> n in other.outputs, rules) || continue
+            name = _text_name(s, n)
+            name in s.build.assigned && continue
+            isdefined(math.author, name) && getglobal(math.author, name) isa Type || continue
+            text = _equation_text(math, rule.inputs, map(out -> _text_name(s, out), rule.outputs))
+            return name, isnothing(text) ? "an equation" : "`$text`"
+        end
+    end
+    nothing
+end
+# The ways out of that refusal for the quantity `name`. Each is written with a name that the author can type at the
+# place that the words say.
+# - A quantity that no call of an update named is the state's or the built method's: an earlier line of an update
+#   starts it, and an example in `hints` under its name is its own.
+# - A name that the author wrote in an update which the method calls is a name of that update's text, so the words
+#   say in whose text the earlier line goes. An example in `hints` under the name reaches the value
+#   (`_kernel_expand`), unless an input of the build has that name: the example under it is then the input's.
+# - Any other value of a called update has no name in the text: a kept argument, a value of an expression. No key
+#   of `hints` that the author could know reaches it, so the words give the first way alone, for a name that the
+#   author gives the value.
+function _ways_out(s, name::Symbol)
+    update = _said_update(s, name)
+    hinted(given) = "Where the function that builds the method takes `hints`, an example of the value does it too: " *
+        "`hints=(; $given=value)`"
+    if isnothing(update)
+        given = _plain_name(name) ? name : :name
+        return "In an update, an earlier line can start the name from a value whose shape is known, as " *
+            "`$given = zero(x)` does. " * hinted(given)
+    end
+    said = get(s.build.said, name, nothing)
+    if said isa Symbol && said !== :_
+        earlier = "In the text of `$update`, an earlier line can start the name from a value whose shape is known, as " *
+            "`$said = zero(x)` does"
+        return said in s.entries ? earlier : earlier * ". " * hinted(said)
+    end
+    "In the text of `$update`, the value can have a name, which an earlier line starts from a value whose shape is " *
+        "known, as `name = zero(x)` does"
+end
+# The same for the results of `r = f(x)`. An example in `hints` under the name of the function gives each of them, wherever
+# the call stands. In an update an earlier line can start `r` as a named tuple with these fields. No line starts the value
+# of an equation.
+function _ways_out(s, results::_NamedResults)
+    record(value) = "(; $(join(("$n=$value" for n in results.fields), ", ")))"
+    hinted(too) = "Where the function that builds the method takes `hints`, an example of each result does it$too: " *
+        "`hints=(; $(results.key)=$(record("value")))`"
+    results.equation && return hinted("")
+    update, name = _said_update(s, results.of), _text_name(s, results.of)
+    within = isnothing(update) ? "In an update" : "In the text of `$update`"
+    start = _plain_name(name) ? "an earlier line can start the name from values whose shapes are known, as `$name" :
+        "the results can have a name, which an earlier line starts from values whose shapes are known, as `name"
+    "$within, $start = $(record("zero(x)"))` does. " * hinted(" too")
 end
 
 # Record the layouts that `rule` gives, and wake the rules that waited for them.
@@ -170,14 +522,30 @@ function _take_layouts!(s, rule::_LayoutRule, @nospecialize(result), waiting, mi
     result === _unknown_layout && return
     values = length(rule.outputs) == 1 ? (result,) : result
     values isa Tuple && length(values) == length(rule.outputs) ||
-        throw(DimensionMismatch("sampler layout result for $(rule.outputs)"))
+        throw(DimensionMismatch("sampler layout result for " * join((_listed_or_value(s, n) for n in rule.outputs), ", ")))
     for (n,value) in zip(rule.outputs,values)
         _layout_known(value) || continue
-        _record_layout!(s,n,value) || continue
-        for i in get(waiting,n,())
-            missing[i] -= 1
-            iszero(missing[i]) && push!(ready,i)
-        end
+        haskey(s.layouts.values,n) && !_same_layout(s.layouts.values[n],_kept_example(value)) && _name_row(s,n)
+        _give_layout!(s, n, value, waiting, missing, ready)
+    end
+end
+# A layout that is new wakes the rules that waited for it. Where the build was told the layout of `n` before, by an
+# example, it is that one (`_check_told`).
+function _give_layout!(s, n::Symbol, @nospecialize(value), waiting, missing, ready)
+    _check_told(s,n,value)
+    _record_layout!(s,n,value) || return
+    for i in get(waiting,n,())
+        missing[i] -= 1
+        iszero(missing[i]) && push!(ready,i)
+    end
+end
+
+# Two examples of `n` do not agree. Of `e = zero(c)` and `e = r * y` with a transposed vector `r`, the second one is
+# at fault, whichever is read first, and its refusal says what to write.
+function _name_row(s, n::Symbol)
+    layouts = s.layouts::_SourceLayouts
+    for rule in layouts.rules
+        n in rule.outputs && _reads_row(layouts, rule) && all(i -> haskey(layouts.values, i), rule.inputs) && _row_shapes(s, rule)
     end
 end
 
@@ -186,53 +554,244 @@ function _follow_layouts!(s, waiting, missing, ready)
     layouts = s.layouts
     while !isempty(ready)
         rule = layouts.rules[pop!(ready)]
-        _take_layouts!(s, rule, rule.infer(Any[layouts.values[n] for n in rule.inputs]), waiting, missing, ready)
+        _take_layouts!(s, rule, rule.infer(_operands(rule, layouts.values)), waiting, missing, ready)
     end
 end
 
 # The second pass: an equation whose operands have a layout and whose result has
 # none is asked again. What one of them gives is followed by the rules of the
-# first pass before the next one is asked.
+# first pass before the next one is asked. Where none is left to ask, a value
+# that has the name of an input takes that input's example (`_next_spare`), and
+# the rules go on from there. So an equation of the value comes before the
+# example of an input that has nothing to do with it.
 function _more_layouts!(s, waiting, missing, ready)
     rules, values = s.layouts.rules, s.layouts.values
     asked = falses(length(rules))
-    by_name = nothing
+    by_name = Tuple{_LayoutRule,Tuple{Vararg{Symbol}}}[]
     while true
         k = findfirst(eachindex(rules)) do i
             !asked[i] && iszero(missing[i]) && rules[i].infer isa _EquationLayout &&
                 any(n -> !haskey(values, n), rules[i].outputs)
         end
-        isnothing(k) && break
+        if isnothing(k)
+            n = _next_spare(s, keys(s.index), values, (rule for (i,rule) in enumerate(rules) if missing[i] > 0))
+            isnothing(n) && break
+            # Where the example is a transposed vector, so is the value, and the lines that read it are asked with Julia's row.
+            # An equation that gives the input itself one, as `result = transpose(x)`, says nothing of the value.
+            input, example = s.layouts.spares[n]
+            # No rule gives the value a layout at another example either: there it takes the input's other one, which is asked
+            # before any rule (`_layouts_at`).
+            push!(s.layouts.handed, n => _InputExample(input))
+            _give_layout!(s, n, example, waiting, missing, ready)
+            _follow_layouts!(s, waiting, missing, ready)
+            continue
+        end
         asked[k] = true
-        result = _ask_again(rules[k], values)
+        result = _ask_again(rules[k], _operands(rules[k], values))
         if result isa NamedTuple && length(rules[k].outputs) > 1
-            by_name = (rules[k], fieldnames(typeof(result)))
+            push!(by_name, (rules[k], fieldnames(typeof(result))))
             continue
         end
         _take_layouts!(s, rules[k], result, waiting, missing, ready)
         _follow_layouts!(s, waiting, missing, ready)
     end
-    isnothing(by_name) && return
-    # `a, b = f(x)` takes a plain tuple apart, and numbers under names have no shape there.
-    rule, names = by_name
-    all(n -> haskey(values, n), rule.outputs) && return
-    text = something(_equation_text(rule.infer, rule.inputs, rule.outputs), "($(join(rule.outputs, ", "))) = ...")
-    throw(ArgumentError("cannot infer sampler layout for $(join(rule.outputs, ", ")): the function in `$text` returns its " *
-        "numbers under the names $(join(names, ", ")); take them by name, as in `(; $(join(names, ", "))) = f(x)`"))
+    # `a, b = f(x)` takes a plain tuple apart, and values under names have no shape there. Where each name on the
+    # left has its shape from another line, nothing is asked of such a result, and the text is built as up to 0.1.95.
+    for (rule, names) in by_name
+        lacking = Symbol[n for n in rule.outputs if !haskey(values, n)]
+        isempty(lacking) || _refuse_by_place(s, rule, names, lacking)
+    end
 end
+
+# `lacking` are the names on the left that have no shape, shown as the text has them (`_text_name`): a name of an
+# update has a name of the build's, with a `!` in the update's name and without one, and a `_` on the left has the
+# name `dropped` from the lowering, with a number where the update has several (`_lower_assignment!`). A name
+# `dropped` that the author wrote is shown as it is. A value on the left that has no name in the text is said in
+# words, and the line is then shown without its left side.
+# The words name two forms. `r = f(x)` with `r.low` is built wherever the line stands. `(; low, high) = f(x)`
+# assigns the names `low` and `high`:
+# - where a name on the left is the state's, the line stands in a method with `!`, and the form writes the state's
+#   field of such a name, which the words say;
+# - where the names on the left are those of an update that the method calls and that owns its names, the form
+#   assigns names of that update and writes no field of the state, so the words do not say that it does. In a
+#   method without `!` it is refused where the state is defined if the state carries one of the names
+#   (`_kr_check_carried`). So the words leave the form out where a state of the build has one of them
+#   (`_states_have`).
+function _refuse_by_place(s, rule::_LayoutRule, names, lacking::Vector{Symbol})
+    text = something(_equation_text(rule.infer, rule.inputs, map(n -> _text_name(s, n), rule.outputs)), "a, b = ...")
+    listed = join(names, ", ")
+    by_name = ". `(; $listed) = f(x)` takes them by name too"
+    more = any(n -> isnothing(_said_update(s, n)), rule.outputs) ?
+        by_name * ", and where the state has a field of one of these names, it writes that field" :
+        _states_have(s, names) ? "" : by_name
+    throw(ArgumentError("cannot infer sampler layout for $(join(map(n -> _said_bare(s, n), lacking), ", ")): the right side of " *
+        "`$text` has its values under the names $listed, and names on the left with a comma between them take values " *
+        "by their place. Keep the values under one name and read each by its name, as in `r = f(x)` and " *
+        "`r.$(first(names))`$more"))
+end
+# Whether a state of the build has one of `names`, as an input or as a name that its texts assign: a state that
+# the method is built from, or one that such a state holds, whose methods are built with it. That is every name
+# which such a state carries, and with them the names that only its methods with `!` give.
+function _states_have(s, names)
+    has(state) = state isa _KernelState &&
+        any(n -> n in getfield(state, :inputs) || n in getfield(state, :fields), names)
+    states = s.build.states
+    for i in 1:nfields(states)
+        has(getfield(states, i)) && return true
+    end
+    any(held -> has(last(held).state), s.build.held_states)
+end
+
+# An equation that has a shape in the second pass alone is not asked for it where
+# its result has an example already, from an earlier line or from `hints`. If that
+# example is a matrix of one row, the equation may give the name a transposed
+# vector all the same, as `r = x'` does after `r = zero(M)`. No other
+# example goes with one: compiled Julia stops at a result of another shape.
+function _find_rows!(s)
+    layouts = s.layouts::_SourceLayouts
+    values, rows = layouts.values, layouts.rows
+    for rule in layouts.rules
+        rule.infer isa _EquationLayout && all(n -> haskey(values, n), rule.inputs) &&
+            any(n -> _has_flat(values[n]) && !haskey(rows, n), rule.outputs) || continue
+        for (n, value) in zip(rule.outputs, _shapes_asked(rule, _operands(rule, values)))
+            _has_row(value) && get!(rows, n, _row_sized(value, values[n]))
+        end
+    end
+end
+
+# A name keeps a transposed vector as a matrix of one row: that is what compiled
+# Julia stores, while the interpreter holds Julia's own row. The two agree where
+# Julia gives an equation the same shape for both. It does for `r .* c` and for
+# `r * A`. It does not for `r * y`, a number for the row and a vector of one
+# entry for the matrix, nor for `transpose(r)`. Such an equation is refused, and
+# so is one that has a shape for one of the two alone, or for neither: its result
+# has an example from elsewhere, and nothing says that the targets agree on it.
+function _check_rows(s)
+    layouts = s.layouts::_SourceLayouts
+    rules, values, rows = layouts.rules, layouts.values, layouts.rows
+    asked = falses(length(rules))
+    while true
+        k = findfirst(i -> !asked[i] && _reads_row(layouts, rules[i]) && all(n -> haskey(values, n), rules[i].inputs), eachindex(rules))
+        isnothing(k) && return
+        asked[k] = true
+        for (n, value) in zip(rules[k].outputs, _row_shapes(s, rules[k]))
+            _has_row(value) && !haskey(rows, n) || continue
+            rows[n] = _row_sized(value, values[n])
+            # What reads this name too is asked with both.
+            foreach(i -> n in rules[i].inputs && (asked[i] = false), eachindex(rules))
+        end
+    end
+end
+_reads_row(layouts::_SourceLayouts, rule::_LayoutRule) =
+    rule.infer !== _layout_back && any(n -> haskey(layouts.rows, n), rule.inputs)
+# The results of a rule that reads a transposed vector, with Julia's own row for it.
+function _row_shapes(s, rule::_LayoutRule)
+    values, rows = s.layouts.values, s.layouts.rows
+    flat = _shapes_asked(rule, Any[_kept_example(values[n]) for n in rule.inputs])
+    row = try
+        _shapes_asked(rule, Any[get(rows, n, values[n]) for n in rule.inputs])
+    catch err
+        err isa Union{ArgumentError,DimensionMismatch} || rethrow()
+        map(_ -> _unknown_layout, rule.outputs)
+    end
+    for (value, other) in zip(row::Tuple, flat::Tuple)
+        # Where one of the two has no shape, nothing says that Julia gives them another.
+        known = _layout_known(value) && _layout_known(other)
+        known && _same_layout(_kept_example(value), _kept_example(other)) || _refuse_row(s, rule, rows, known)
+    end
+    row
+end
+# The transposed vectors of `x` with the length that the example has. A part beside one, of which the type of a
+# function's result says no size, is the example's.
+function _row_sized(@nospecialize(x), @nospecialize(example))
+    x === _unknown_layout && return example
+    x isa _Row && return _row_like(x, _layout_eltype(x), example isa Matrix ? size(example, 2) : length(x))
+    x isa Union{Tuple,NamedTuple} && example isa Union{Tuple,NamedTuple} && nfields(x) == nfields(example) || return x
+    fields = Tuple(Any[_row_sized(getfield(x, i), getfield(example, i)) for i in 1:nfields(x)])
+    x isa NamedTuple ? NamedTuple{fieldnames(typeof(x))}(fields) : fields
+end
+# What a called function says of its results. A function of Julia has the type of its
+# result alone, so a transposed vector has no length here (`_row_sized`).
+function _called_shapes(c::_CallLayout, args::Vector{Any})
+    own = c.own isa _EquationLayout || c.own isa _CallableLayout ? c.own : _own_layout(c.own)
+    own isa _CallableLayout && return _typed_example(Base.promote_op(own.callable, Any[typeof(a) for a in args]...))
+    own isa _EquationLayout || return _unknown_layout
+    # The results may have their examples because this refuses them.
+    try
+        own(args; again=true)
+    catch err
+        err isa Union{ArgumentError,DimensionMismatch} || rethrow()
+        _unknown_layout
+    end
+end
+_row_of_type(::Type{<:LinearAlgebra.Transpose{T}}) where {T} = _row_example(false, T, 0)
+_row_of_type(::Type{<:LinearAlgebra.Adjoint{T}}) where {T} = _row_example(true, T, 0)
+function _typed_example(@nospecialize(T))
+    isconcretetype(T) || return _unknown_layout
+    T <: _Row && return _row_of_type(T)
+    if T <: Union{Tuple,NamedTuple}
+        parts = Tuple(Any[_typed_example(P) for P in fieldtypes(T)])
+        return T <: NamedTuple ? NamedTuple{fieldnames(T)}(parts) : parts
+    end
+    T <: Number && isbitstype(T) ? zero(T) : _unknown_layout
+end
+# One example for each result of the rule, by the rules of both passes.
+function _shapes_asked(rule::_LayoutRule, args::Vector{Any})
+    called = rule.infer isa _CallLayout
+    result = called ? _called_shapes(rule.infer, args) : rule.infer(args)
+    called || _layout_known(result) || !(rule.infer isa _EquationLayout) || (result = _ask_again(rule, args))
+    length(rule.outputs) == 1 ? (result,) : result isa Tuple ? result : map(_ -> _unknown_layout, rule.outputs)
+end
+# With `known`, Julia gives the two another shape. Without it the build does not know both shapes.
+function _refuse_row(s, rule::_LayoutRule, rows, known::Bool)
+    name = rule.inputs[findfirst(n -> haskey(rows, n), rule.inputs)]
+    text = _equation_text(rule.infer, rule.inputs, map(n -> _text_name(s, n), rule.outputs))
+    said = text isa String ? "`$text`" : "an equation that reads it"
+    why = known ? "Julia gives $said another shape for the transposed vector than for that matrix, so the targets of this " *
+        "method would disagree" : "the build knows no shape for $said, so it cannot tell whether the targets of this method agree there"
+    called = rule.infer isa _CallLayout ? rule.infer.name : nothing
+    instead = called isa Symbol ? "Give `$called` the vector itself, and transpose it in that function" :
+        "Write the product of two vectors as `dot(x, y)`, or write `transpose(x)` in the equation that uses it, as in `transpose(x) * y`"
+    # A value that the build made for itself has neither a name in the text nor words.
+    given = get(s.build.said, name, nothing) isa String || _plain_name(_text_name(s, name)) ? _said_name(s, name) :
+        "a value of this method"
+    throw(ArgumentError("$given is given a transposed vector. A name keeps " *
+        "one as a matrix of one row, and $why. $instead"))
+end
+# The rule from the result of a copy back to what is copied. What is copied is
+# no transposed vector for that.
+_layout_back(args) = _kept_example(only(args))
+# Those of `q = copy(p)` and of `q = deepcopy(p)`, lines that the build has as `q = p`. A write to a field asks for the
+# difference (`_has_itself`).
+_copied(args) = only(args)
+_copied_deep(args) = only(args)
+Base.@nospecializeinfer _gives_same(@nospecialize(infer)) = infer === only || infer === _copied || infer === _copied_deep
+
+# The rule from a plain value to the name that takes it beside a named tuple, as `lead` in `lead, r = u, s`
+# (`_kernel_store!`). It answers in the second pass alone, so it gives a shape only to a name that no other line gives
+# one. The first pass would hold the two sides against each other, as `_source_copy` does for a line without a named
+# tuple, and refuse `low, r = n, s` where `low` is a `Float64` and `n` an `Int`, which is built without this rule.
+struct _BesideLayout <: _EquationLayout end
+(::_BesideLayout)(args; again::Bool=false) = again ? only(args) : _unknown_layout
 
 # The layout of `name` as far as the equations written so far give it, or
 # `nothing`. A read `x[i]` asks, before all layouts are resolved, whether `i`
-# is one index or a vector of them (`_source_read`). Nothing is recorded. An
-# index that the first pass has no layout for is asked again, as above: read as
-# one index, a vector of them would give a number.
+# is one index or a vector of them (`_source_read`). An answer by a spare
+# example is kept in `told`; nothing else is recorded. An index that the first
+# pass has no layout for is asked again, as above: read as one index, a vector
+# of them would give a number.
 function _layout_so_far(s, name::Symbol)
     found = _layout_found(s, name; again=true)
     isnothing(found) ? nothing : something(found)
 end
 # The same in `Some`, since the example of a part that is not there is `nothing`,
-# and by the rules of the first pass alone unless `again` says otherwise.
-function _layout_found(s, name::Symbol; again::Bool=false)
+# and by the rules of the first pass alone unless `again` says otherwise. A value
+# that no rule gives a layout takes its spare example after that (`_next_spare`).
+# Before one is taken the equations are asked again, as at the end
+# (`_more_layouts!`): what a line is read by has to be true there (`_check_told`).
+# With `spare=false` the example of an input is not taken, and only what the
+# equations and `hints` say is an answer (`_spare_hinted`).
+function _layout_found(s, name::Symbol; again::Bool=false, spare::Bool=true)
     layouts = s.layouts
     isnothing(layouts) && return nothing
     haskey(layouts.values, name) && return Some(layouts.values[name])
@@ -248,28 +807,36 @@ function _layout_found(s, name::Symbol; again::Bool=false)
             append!(pending, rule.inputs)
         end
     end
-    found, unanswered = copy(layouts.values), _LayoutRule[]
+    among = Symbol[n for n in seen if haskey(layouts.spares, n) && (spare || _spare_hinted(s, n))]
+    found, unanswered, input = copy(layouts.values), _LayoutRule[], nothing
     while !haskey(found, name)
         k = findfirst(rule -> all(n -> haskey(found, n), rule.inputs), rules)
         if !isnothing(k)
             rule = popat!(rules, k)
-            result = rule.infer(Any[found[n] for n in rule.inputs])
+            result = rule.infer(_operands(rule, found))
             _layout_known(result) || !(rule.infer isa _EquationLayout) || push!(unanswered, rule)
-        elseif again && !isempty(unanswered)
+        elseif !isempty(unanswered) && (again || any(n -> !haskey(found, n), among))
             rule = popfirst!(unanswered)
             # Another equation may have given its results by now, as in `_more_layouts!`.
             all(n -> haskey(found, n), rule.outputs) && continue
-            result = _ask_again(rule, found)
+            result = _ask_again(rule, _operands(rule, found))
         else
-            return nothing
+            # No rule can go on, and no equation is left that `again` asks once more: the example of an input whose
+            # name the value has, as at the end (`_more_layouts!`).
+            n = _next_spare(s, among, found, rules)
+            isnothing(n) && return nothing
+            input, example = layouts.spares[n]
+            found[n] = _kept_example(example)
+            continue
         end
         result === _unknown_layout && continue
         values = length(rule.outputs) == 1 ? (result,) : result
         values isa Tuple && length(values) == length(rule.outputs) || continue
         for (n, value) in zip(rule.outputs, values)
-            _layout_known(value) && get!(found, n, value)
+            _layout_known(value) && get!(found, n, _kept_example(value))
         end
     end
+    isnothing(input) || get!(layouts.told, name, input => found[name])
     Some(found[name])
 end
 
@@ -292,6 +859,77 @@ function method_layouts(s)
         for q in s.quantities if q.name ∉ s.entries)
 end
 
+# The layouts of the built source `s` at other examples. `other` has the same
+# inputs and hints with other sizes, and nothing was built from it. What the
+# build of `s` handed on is handed on again, and its rules are asked again. That
+# is all there is to a second build: no rule holds a size of an example, and the
+# build writes none into the method. It compares sizes to decide a branch, and
+# the branches of `s` stand (`_BuiltSize`, kernel_static.jl).
+function _layouts_at(s, other)
+    layouts = other.layouts
+    for (name, example) in s.layouts.handed
+        _record_layout!(other, name, example(layouts))
+    end
+    foreach(q -> _source_slot(other, q.name), s.quantities)
+    copy!(layouts.rules, s.layouts.asked)
+    method_layouts(other)
+end
+
+# What changes in the built source `s` where the inputs `moved`, `name => example`, have other sizes: for each name
+# that gets another layout then, the ones of `moved` that it has it from; and the names of the equations that do not
+# fit the new sizes. Such an equation keeps the layout of its result.
+function _moved_layouts(s, moved::Dict{Symbol,Any})
+    values, there = s.layouts.values, merge(s.layouts.values, moved)
+    from = Dict{Symbol,Set{Symbol}}(n => Set((n,)) for n in keys(moved))
+    # A value that took the example of one of these inputs takes its other one, as in `_layouts_at`.
+    for (name, example) in s.layouts.handed
+        example isa _InputExample && haskey(moved, example.from) || continue
+        there[name], from[name] = _kept_example(moved[example.from]), Set((example.from,))
+    end
+    open() = [rule for rule in s.layouts.asked
+        if any(n -> haskey(from, n), rule.inputs) && !all(n -> haskey(from, n), rule.outputs)]
+    more = true
+    while more
+        more = false
+        for rule in open()
+            result = _shapes_or_nothing(rule, there)
+            isnothing(result) && continue
+            for (n, value) in zip(rule.outputs, result)
+                _layout_known(value) && !haskey(from, n) || continue
+                other = _kept_example(value)
+                _same_layout(other, values[n]) && continue
+                there[n], more = other, true
+                from[n] = reduce(union, [from[i] for i in rule.inputs if haskey(from, i)])
+            end
+        end
+    end
+    from, Set{Symbol}(n for rule in open() if isnothing(_shapes_or_nothing(rule, there)) for n in rule.outputs if !haskey(from, n))
+end
+# The shapes that a rule gives, or nothing where its operands do not fit each other.
+function _shapes_or_nothing(rule::_LayoutRule, values::Dict{Symbol,Any})
+    try
+        _shapes_asked(rule, _operands(rule, values))
+    catch err
+        err isa Union{ArgumentError,DimensionMismatch} || rethrow()
+        nothing
+    end
+end
+# The first equation of `rules` that does not fit the examples `values`, as its text has it; nothing where none shows it.
+# `ctx` is the source that the rules were made with, which knows the names of the text.
+function _unfit_equation(ctx, rules::Vector{_LayoutRule}, values::Dict{Symbol,Any})
+    for rule in rules
+        # The two sides of such a line can differ where the method is built, and it has no text of its own.
+        rule.infer isa _BesideLayout && continue
+        all(n -> haskey(values, n), rule.inputs) || continue
+        result = _shapes_or_nothing(rule, values)
+        fits = !isnothing(result) && all(zip(rule.outputs, result)) do (n, value)
+            !_layout_known(value) || !haskey(values, n) || _same_layout(_kept_example(value), values[n])
+        end
+        fits || return _equation_text(rule.infer, rule.inputs, map(n -> _text_name(ctx, n), rule.outputs))
+    end
+    nothing
+end
+
 # The type of every entry input of an input-based source at its example. The
 # source has it from the example itself (`_record_layout!`), for the inputs
 # that the builder's caller added too (`_add_inputs!`), so it is there for an
@@ -301,21 +939,102 @@ function method_entry_types(s)
     Dict{Symbol,Any}(n => s.types[n] for n in s.entries if haskey(s.types, n))
 end
 
+# The example of `transpose(x)` and of `adjoint(x)` for a vector of numbers is
+# Julia's own row, for as long as the equation that has it is read. The vector
+# can be a view or a range, as an input or a function of `bindings` can give
+# one. A row is no
+# matrix of one row to Julia: `transpose(x) * y` is a number, and
+# `A[1:1, :] * y` a vector of one entry. A name of the method keeps the example
+# of a row as the plain matrix (`_kept_example`), and `_check_rows` refuses an
+# equation for which that makes a difference.
+const _Row = Union{LinearAlgebra.Transpose{T,<:AbstractVector{T}},LinearAlgebra.Adjoint{T,<:AbstractVector{T}}} where {T}
+_row_example(flipped::Bool, T, n::Int) =
+    flipped ? LinearAlgebra.Adjoint(Vector{T}(undef, n)) : LinearAlgebra.Transpose(Vector{T}(undef, n))
+_row_like(@nospecialize(row), T, n::Int) = _row_example(row isa LinearAlgebra.Adjoint, T, n)
+
+function _has_row(@nospecialize(x))
+    x isa Union{Tuple,NamedTuple} || return x isa _Row
+    for i in 1:nfields(x)
+        _has_row(getfield(x, i)) && return true
+    end
+    false
+end
+# Whether `x` is or holds a matrix of one row, which is what a name keeps for a transposed vector.
+function _has_flat(@nospecialize(x))
+    x isa Union{Tuple,NamedTuple} || return x isa Matrix && size(x, 1) == 1
+    for i in 1:nfields(x)
+        _has_flat(getfield(x, i)) && return true
+    end
+    false
+end
+function _kept_example(@nospecialize(x), entries::Bool=false)
+    _has_row(x) || return x
+    x isa _Row && return entries ? _row_matrix(x) : _array_example(_layout_eltype(x), axes(x), ())
+    fields = Tuple(Any[_kept_example(getfield(x, i), entries) for i in 1:nfields(x)])
+    x isa NamedTuple ? NamedTuple{fieldnames(typeof(x))}(fields) : fields
+end
+
+_row_matrix(x::_Row{T}) where {T} = Matrix{T}(x)
+
+# A function of `bindings` whose result has a matrix of one row for its example in
+# `hints`. The build sees that such a function returns a transposed vector where
+# Julia knows the type of the result (`_called_shapes`). Where Julia does not, the
+# first call tells, in the interpreter and in compiled Julia. `flat` has a flag for
+# each result.
+struct _MatrixResult{F,N}
+    name::Symbol
+    callable::F
+    flat::NTuple{N,Bool}
+end
+function (m::_MatrixResult{F,N})(args...) where {F,N}
+    result = m.callable(args...)
+    any(map((flat, x) -> flat && _gives_row(x), m.flat, N == 1 ? (result,) : Tuple(result))) || return result
+    isconcretetype(Base.promote_op(m.callable, map(typeof, args)...)) && return result
+    throw(ArgumentError("`$(m.name)` returned a transposed vector, and the example of its result in `hints` is a matrix of one " *
+        "row. Julia does not know the type of this result before the call, so the build took the example, and the targets of this " *
+        "method would disagree. Return a matrix, as `reshape(x, 1, :)` is, or give a transposed vector as the example"))
+end
+_gives_row(x) = x isa _Row || x isa Union{Tuple,NamedTuple} && any(map(_gives_row, Tuple(x)))
+Base.@nospecializeinfer function _checked_result(name::Symbol, @nospecialize(kernel), @nospecialize(examples::Tuple))
+    flat = Bool[_has_flat(x) && !_has_row(x) for x in Any[examples...]]
+    kernel isa BlackBoxKernel && any(flat) || return kernel
+    native = getfield(kernel, :native)
+    # The package's own functions return matrices.
+    _reads_only(getfield(native, :callable)) && return kernel
+    checked = _MatrixResult(name, getfield(native, :callable), Tuple(flat))
+    BlackBoxKernel(getfield(kernel, :name), NativeBinding(checked, getfield(native, :into!), getfield(native, :reuse_first)),
+        getfield(kernel, :jax))
+end
+
 function _array_example(T, ax, args)
     for a in args
-        a isa AbstractArray && eltype(typeof(a)) === T && axes(a) == ax && return a
+        a isa AbstractArray && !(a isa _Row) && eltype(typeof(a)) === T && axes(a) == ax && return a
     end
     similar(Array{T}, ax)
 end
 
 _layout_eltype(@nospecialize(x)) = x isa AbstractArray ? eltype(typeof(x)) : typeof(x)
 
+# The result of `+` and `-` over arrays, and of `*` and `/` with a number. A row
+# stays one there, and so do rows of one kind.
+function _linear_example(@nospecialize(fn), T, ax, args::Vector{Any})
+    at = findfirst(a -> a isa _Row, args)
+    if !isnothing(at)
+        R = Base.promote_op(fn, Any[typeof(a) for a in args]...)
+        R !== Union{} && R <: _Row && return _row_like(args[at], T, length(ax[2]))
+    end
+    _array_example(T, ax, args)
+end
+
 function _product_example(@nospecialize(a), @nospecialize(b))
     a isa AbstractMatrix && b isa Union{AbstractMatrix,AbstractVector} || return _unknown_layout
     axes(a,2) == axes(b,1) || throw(DimensionMismatch("sampler matrix product contracted axes"))
     ax = b isa AbstractVector ? (axes(a,1),) : (axes(a,1), axes(b,2))
     T = Base.promote_op(*, typeof(a), typeof(b))
+    T === Union{} && return _unknown_layout
+    a isa _Row && b isa AbstractVector && return isconcretetype(T) && T <: Number ? zero(T) : _unknown_layout
     T <: AbstractArray && isconcretetype(eltype(T)) || return _unknown_layout
+    T <: _Row && return _row_like(a, eltype(T), length(axes(b, 2)))
     _array_example(eltype(T),ax,(a,b))
 end
 
@@ -327,10 +1046,13 @@ end
 
 # What the name `op` of a call stands for in a text of the module `author`. A
 # name that the module gives a value itself is never Base's, also where it is
-# no constant, as the name of a kernel is not. Then there is no answer here,
-# and a kernel is asked for its own layout (`_layout_call_more`).
-function _layout_callee(author, op)
-    if isdefined(author, op)
+# no constant, as the name of a kernel is not. Then there is no answer here.
+# A kernel is asked for its own layout before that (`_layout_expr`). `op` can also be the function itself, which the block
+# around the text gives the name (`_layout_of_block`).
+function _layout_callee(author, @nospecialize(op))
+    if !(op isa Symbol)
+        op
+    elseif isdefined(author, op)
         isconst(author, op) ? getglobal(author, op) : nothing
     elseif op in (:dot, :cholesky, :logdet, :Symmetric, :transpose, :adjoint, :diag, :norm) && isdefined(LinearAlgebra, op)
         getglobal(LinearAlgebra, op)
@@ -339,7 +1061,10 @@ function _layout_callee(author, op)
     end
 end
 
-function _layout_call(author, op, args::Vector{Any}, broadcasted)
+# The functions that give one number for an array.
+const _NUMBERS_OF_AN_ARRAY = (Base.sum, Base.prod, Base.maximum, Base.minimum, Base.all, Base.any, Base.length, LinearAlgebra.norm)
+
+function _layout_call(author, @nospecialize(op), args::Vector{Any}, broadcasted)
     fn = _layout_callee(author, op)
     fn isa Function || fn isa Type || return _unknown_layout
     if !broadcasted && length(args) == 2 && all(a -> a isa Integer, args)
@@ -365,7 +1090,10 @@ function _layout_call(author, op, args::Vector{Any}, broadcasted)
     elseif !broadcasted && (fn === LinearAlgebra.transpose || fn === LinearAlgebra.adjoint) &&
             length(args) == 1 && only(args) isa AbstractVecOrMat
         a = only(args)
-        ax = a isa AbstractVector ? (Base.OneTo(1), axes(a, 1)) : (axes(a, 2), axes(a, 1))
+        a isa AbstractVector && _layout_eltype(a) <: Number &&
+            return _row_example(fn === LinearAlgebra.adjoint, _layout_eltype(a), length(a))
+        # The transpose of a row is a vector again.
+        ax = a isa _Row ? (axes(a, 2),) : a isa AbstractVector ? (Base.OneTo(1), axes(a, 1)) : (axes(a, 2), axes(a, 1))
         return _array_example(eltype(a), ax, ())
     elseif !broadcasted && (fn === Base.zero || fn === Base.copy || fn === Base.similar) &&
             length(args) == 1 && only(args) isa AbstractArray
@@ -396,7 +1124,7 @@ function _layout_call(author, op, args::Vector{Any}, broadcasted)
         length(args[1]) == length(args[2]) || throw(DimensionMismatch("sampler dot product lengths"))
         T = Base.promote_op(LinearAlgebra.dot, typeof.(args)...)
         return isconcretetype(T) && T <: Number ? zero(T) : _unknown_layout
-    elseif !broadcasted && fn in (Base.sum,Base.prod,Base.maximum,Base.minimum,Base.all,Base.any,Base.length,LinearAlgebra.norm) && length(args) == 1
+    elseif !broadcasted && fn in _NUMBERS_OF_AN_ARRAY && length(args) == 1
         a = only(args)
         a isa AbstractArray || return _unknown_layout
         T = Base.promote_op(fn, typeof(a))
@@ -421,44 +1149,217 @@ function _layout_call(author, op, args::Vector{Any}, broadcasted)
     elseif fn in ((+),(-)) && length(arrays) == length(args)
         ax = axes(first(arrays))
         all(a -> axes(a) == ax, arrays) || throw(DimensionMismatch("sampler array addition or subtraction axes"))
-        return _array_example(T, ax, args)
+        return _linear_example(fn, T, ax, args)
     elseif length(args) == 2 && length(arrays) == 1 && (fn === (*) || (fn === (/) && first(args) isa AbstractArray))
-        return _array_example(T, axes(only(arrays)), args)
+        return _linear_example(fn, T, axes(only(arrays)), args)
     end
     _unknown_layout
 end
 
 # The forms that have a layout in the second pass only (`_resolve_layouts!`).
 # It is asked where `_layout_call` has no answer.
-function _layout_call_more(author, op, args::Vector{Any}, broadcasted)
+function _layout_call_more(author, @nospecialize(op), args::Vector{Any}, broadcasted)
     fn = _layout_callee(author, op)
     broadcasted && return _unknown_layout
-    # `_layout_callee` has no answer for a kernel, whose name is no constant of its module.
-    kernel = isdefined(author, op) ? getglobal(author, op) : nothing
-    kernel isa ReactiveKernels.KernelSpec && return _kernel_example(kernel, args)
     fn === (*) && length(args) == 2 && return _outer_example(args[1], args[2])
+    # Three factors and more, two at a time from the left. Julia can take another order, with the same shape.
+    fn === (*) && length(args) > 2 && return foldl(args) do product, factor
+        _layout_known(product) || return product
+        found = _layout_call(author, op, Any[product, factor], false)
+        found === _unknown_layout ? _outer_example(product, factor) : found
+    end
+    if !isempty(args) && args[1] isa Number
+        # A number is read as an array of one entry: `sum(transpose(x) * y)`.
+        fn in _NUMBERS_OF_AN_ARRAY && length(args) == 1 && return _number_or_unknown(Base.promote_op(fn, typeof(args[1])))
+        fn === Base.size && length(args) == 2 && args[2] isa Integer && return 0
+    end
     fn isa Function ? _joint_example(fn, args) : _unknown_layout
 end
+_number_or_unknown(@nospecialize(T)) = isconcretetype(T) && T <: Number ? zero(T) : _unknown_layout
 
-# A kernel of the module with one result, as `y = k(x)`. ReactiveKernels puts
-# the kernel's equations in the place of such a call, so the result has the
-# layout that these equations give it. They are asked with the rules of both
-# passes. A kernel with several results is no equation of the text that calls it
-# (`_kernel_calls_named`), and has its layouts there.
+# A kernel of the module, as in `y = k(x)`, for the examples of its inputs in their
+# order (`_kernel_inputs`). ReactiveKernels puts the kernel's equations in the
+# place of such a call, so the result has the layout that these equations give it.
+# They are asked with the rules of both passes. Several results are a named tuple,
+# in which one can lack a layout. An update gives each of them a quantity of its
+# own (`_kernel_calls_named`, `_ResultsLayout`).
 Base.@nospecializeinfer function _kernel_example(@nospecialize(spec::ReactiveKernels.KernelSpec), args::Vector{Any})
     have, want = getfield(spec, :have_names), getfield(spec, :want_names)
-    length(want) == 1 && length(have) == length(args) || return _unknown_layout
+    length(have) == length(args) && !isempty(want) && allunique(want) || return _unknown_layout
     plan = ReactiveKernels.plan(spec; have, want)
     length(plan.have) == length(args) || return _unknown_layout
-    _CutLayout(getfield(spec, :graph), getfield(spec, :ports), plan, copy(want), true)(args; again=true)
+    results = _CutLayout(getfield(spec, :graph), getfield(spec, :ports), plan, copy(want), length(want) == 1)(args; again=true)
+    length(want) == 1 ? results : NamedTuple{Tuple(want)}(results)
 end
 
-# A vector times a matrix of one row, as `x * transpose(y)`. An example of
-# `transpose(y)` is a plain matrix. Julia multiplies the two entry by entry for
-# the transpose and by its matrix product for the matrix, and the element types
-# differ for two arrays of flags, which therefore have no layout here.
+# The examples of the inputs of the kernel `spec` in the call `f(operands...)`, in
+# their order, and the first input that the call leaves out and that has no example,
+# or 0. ReactiveKernels says which argument goes to which input, as it does for the
+# equation, and refuses a call that the kernel cannot take: a splat has a length here.
+# There are no examples where it cannot say so before the run.
+Base.@nospecializeinfer function _kernel_inputs(@nospecialize(spec::ReactiveKernels.KernelSpec), @nospecialize(f),
+        operands::Vector{Any}, env, author)
+    call = Expr(:call, f, operands...)
+    bound, placed = ReactiveKernels._kernel_bind_call(call, spec, call, true)
+    placed || return nothing, 0
+    inputs, lacking = Any[], 0
+    for a in bound.args[2:end]
+        left_out = a isa ReactiveKernels._KernelOmittedArgument
+        push!(inputs, left_out ? _default_example(getfield(a, :provider), copy(inputs)) : _layout_expr(a, env, author))
+        left_out && lacking == 0 && !_layout_known(last(inputs)) && (lacking = length(inputs))
+    end
+    inputs, lacking
+end
+# The default of an argument, which ReactiveKernels keeps as a function of the
+# arguments before it. Inference reads its code, as that of any other function, and
+# nothing runs it. A number has a layout then, and so have several numbers together
+# and a value that is the only one of its type, as `nothing` and `π`. An array has
+# none, since its type does not say its size, and neither has a draw or the time,
+# which another reading would not give again.
+Base.@nospecializeinfer function _default_example(@nospecialize(provider), before::Vector{Any})
+    types = Any[_layout_known(a) ? typeof(a) : Any for a in before]
+    T = Base.promote_op(provider, types...)
+    isconcretetype(T) && isbitstype(T) &&
+        Core.Compiler.is_effect_free(Base.infer_effects(provider, Tuple{types...})) || return _unknown_layout
+    _default_of(T)
+end
+_default_of(@nospecialize(T)) = Base.issingletontype(T) ? T.instance :
+    T <: Tuple ? Tuple(Any[_default_of(P) for P in fieldtypes(T)]) :
+    T <: NamedTuple ? NamedTuple{fieldnames(T)}(Tuple(Any[_default_of(P) for P in fieldtypes(T)])) : _typed_example(T)
+
+# The arguments of a call with each splat written out, as `both[1]` and `both[2]` for
+# `both...`, or as `s = more.s` for a keyword of `more...`. `nothing` where the build
+# does not know how many values there are, as for an array, or what a keyword is
+# called, as for `name => v` behind the `;`.
+_has_splat(operands) = any(a -> Meta.isexpr(a, :..., 1) || Meta.isexpr(a, :parameters) &&
+    any(k -> !Meta.isexpr(k, :kw), a.args), operands)
+function _without_splats(operands, env, author)
+    # Julia reads a keyword among the arguments before those behind the `;`.
+    written, keywords, behind = Any[], Any[], nothing
+    for a in operands
+        if Meta.isexpr(a, :parameters)
+            behind = a.args
+        elseif Meta.isexpr(a, :kw)
+            push!(keywords, a)
+        elseif !Meta.isexpr(a, :..., 1)
+            push!(written, a)
+        elseif Meta.isexpr(only(a.args), :tuple) && !_is_record(only(a.args))
+            values = _without_splats(only(a.args).args, env, author)
+            isnothing(values) && return nothing
+            append!(written, values)
+        else
+            whole = _layout_expr(only(a.args), env, author)
+            whole isa Union{Tuple,NamedTuple} || return nothing
+            for k in keys(whole)
+                push!(written, k isa Symbol ? Expr(:., only(a.args), QuoteNode(k)) : Expr(:ref, only(a.args), k))
+            end
+        end
+    end
+    isnothing(behind) && return append!(written, keywords)
+    keywords = _keywords_written(append!(keywords, behind), env, author)
+    isnothing(keywords) ? nothing : pushfirst!(written, Expr(:parameters, keywords...))
+end
+# The keywords of a call, with those of a splat by their names (`_give_keyword!`).
+function _keywords_written(keywords::Vector{Any}, env, author)
+    given = Any[]
+    for a in keywords
+        if Meta.isexpr(a, :kw, 2)
+            _give_keyword!(given, first(a.args), a, false)
+        elseif Meta.isexpr(a, :..., 1)
+            whole = _layout_expr(only(a.args), env, author)
+            whole isa NamedTuple || return nothing
+            foreach(k -> _give_keyword!(given, k, Expr(:kw, k, Expr(:., only(a.args), QuoteNode(k))), true), keys(whole))
+        else
+            return nothing
+        end
+    end
+    Any[a for (_, a, _) in given]
+end
+
+# The first call of a kernel in `x` that leaves out an argument whose default has no
+# layout, for a refusal (`_refuse_absent`): the call, the argument, and the call that
+# hands it over.
+function _default_wanted(@nospecialize(x), env, author::Module)
+    x isa Expr && x.head ∉ (:quote, :inert, :->, :generator) || return nothing
+    for a in x.args
+        found = _default_wanted(a, env, author)
+        isnothing(found) || return found
+    end
+    f = x.head === :call ? first(x.args) : nothing
+    kernel = _kernel_there(f, env, author)
+    operands = isnothing(kernel) ? nothing : _without_splats(x.args[2:end], env, author)
+    isnothing(operands) && return nothing
+    _, at = _kernel_inputs(kernel, f, operands, env, author)
+    iszero(at) && return nothing
+    have = getfield(kernel, :have_names)
+    keywords = Any[k for a in operands for k in (Meta.isexpr(a, :parameters) ? a.args : Meta.isexpr(a, :kw) ? (a,) : ())]
+    placed = Any[a for a in operands if !Meta.isexpr(a, (:parameters, :kw))]
+    if have[at] in getfield(ReactiveKernels._kernel_call_formals(kernel), :keywords)
+        push!(keywords, Expr(:kw, have[at], :value))
+    else
+        append!(placed, have[length(placed)+1:at-1])
+        push!(placed, :value)
+    end
+    x, have[at], Expr(:call, f, (isempty(keywords) ? () : (Expr(:parameters, keywords...),))..., placed...)
+end
+# Whether the kernel that an equation calls by `name` gives several results without their names. ReactiveKernels names
+# them where it finds the kernel as it reads the text. The call of one that is defined below the text is made when the
+# method runs, and its results are a plain tuple then.
+_without_names(@nospecialize(kernel::ReactiveKernels.KernelSpec), @nospecialize(name), env) =
+    length(getfield(kernel, :want_names)) > 1 && haskey(env, _CALLED_LATER) && name in env[_CALLED_LATER]
+_calls_kernel(@nospecialize(x), env, author::Module) = x isa Expr && (any(a -> _calls_kernel(a, env, author), x.args) ||
+    x.head === :call && !isnothing(_kernel_there(first(x.args), env, author)))
+# The kernel that an equation calls by `f`: the one that the block around the text has under that name, and else the module's.
+function _kernel_there(@nospecialize(f), env, author::Module)
+    f isa Symbol && haskey(env, f) && return nothing
+    held = _layout_of_block(env, f)
+    held === _not_built ? _kr_kernel_called(f, author) : held isa ReactiveKernels.KernelSpec ? held : nothing
+end
+function _called_later(@nospecialize(x), env, author::Module)
+    x isa Expr && x.head ∉ (:quote, :inert) || return nothing
+    f = x.head === :call ? first(x.args) : nothing
+    kernel = _kernel_there(f, env, author)
+    !isnothing(kernel) && _without_names(kernel, f, env) && return f
+    for a in x.args
+        found = _called_later(a, env, author)
+        isnothing(found) || return found
+    end
+    nothing
+end
+# What the call of a kernel in the equation of `rule` lacks for a layout, as a sentence of the refusal, and whether it
+# names the only way out. Empty where the equation calls no kernel, and where no call lacks one of the two things that
+# are told apart here.
+function _kernel_call_said(s, rule::_LayoutRule)
+    own = rule.infer isa _CallLayout ? rule.infer.own : rule.infer
+    math = own isa _ResultsLayout ? own.call : own
+    math isa _MathLayout || return "", false
+    # Whether a kernel is called is a question about names alone.
+    names = _math_values(math, math.ports, true)
+    any(x -> _calls_kernel(x, names, math.author), math.expressions) || return "", false
+    env = _math_values(math, _operands(rule, s.layouts.values), true)
+    for x in math.expressions
+        later = _called_later(x, env, math.author)
+        isnothing(later) || return "The kernel `$later` has several results and " *
+            (_layout_of_block(env, later) === _not_built ? "is defined below the text, so ReactiveKernels did not find their " *
+                "names where it read this call. Define `$later` above the text" :
+                "is one of the block around the text, so ReactiveKernels did not find their names where it read this call. " *
+                "Define `$later` in the module, above the text"), true
+        found = _default_wanted(x, env, math.author)
+        isnothing(found) && continue
+        call, name, whole = found
+        return "The call `$call` leaves out `$name`. The build computes no default and knows no shape for this one. Hand " *
+            "the argument over, as in `$whole`. ", false
+    end
+    "", false
+end
+
+# A vector times a matrix of one row, as `x * transpose(y)`. A name that is given
+# `transpose(y)` has a plain matrix for its example. Julia multiplies the two
+# entry by entry for the transpose and by its matrix product for the matrix, and
+# the element types differ for two arrays of flags, which therefore have no
+# layout here beside such a name.
 function _outer_example(@nospecialize(a), @nospecialize(b))
-    a isa Vector && b isa Matrix || return _unknown_layout
+    a isa Vector && b isa Union{Matrix,_Row} || return _unknown_layout
     size(b, 1) == 1 || throw(DimensionMismatch(
         "a vector of $(length(a)) entries times a matrix of $(size(b, 1)) rows; the matrix needs one row, as `transpose(y)` has"))
     T = _layout_pure_scalar(*, Any[eltype(typeof(a)), eltype(typeof(b))])
@@ -485,9 +1386,9 @@ _is_numbers(@nospecialize(x)) = x isa Union{Tuple,NamedTuple} && nfields(x) > 0 
 
 # A call with keywords on numbers, or entry by entry over arrays when dotted.
 # As for `_layout_call`, inference reads the function's code and never runs it.
-function _layout_keyword_call(author, op, args::Vector{Any}, @nospecialize(keywords::NamedTuple), broadcasted)
-    isdefined(author, op) && isconst(author, op) || return _unknown_layout
-    fn = getglobal(author, op)
+function _layout_keyword_call(author, @nospecialize(op), args::Vector{Any}, @nospecialize(keywords::NamedTuple), broadcasted)
+    !(op isa Symbol) || isdefined(author, op) && isconst(author, op) || return _unknown_layout
+    fn = op isa Symbol ? getglobal(author, op) : op
     fn isa Function && all(v -> v isa Number, values(keywords)) || return _unknown_layout
     arrays = filter(a -> a isa AbstractArray, args)
     ts = Any[_layout_eltype(a) for a in args]
@@ -520,7 +1421,8 @@ end
 # Whether `f` is Base's function of that name in the module of the text, and no
 # value of the equation has the name.
 _layout_names_base(f::Symbol, env::Dict{Symbol,Any}, author::Module) =
-    !haskey(env, f) && isdefined(author, f) && isdefined(Base, f) && getglobal(author, f) === getglobal(Base, f)
+    !haskey(env, f) && _layout_of_block(env, f) === _not_built &&
+    isdefined(author, f) && isdefined(Base, f) && getglobal(author, f) === getglobal(Base, f)
 
 # One element of what a generator runs over: an index of `eachindex(x)` or of
 # `axes(x, d)` for an `Array`, a number of `a:b`, or an entry of an array of
@@ -531,9 +1433,9 @@ function _layout_range_entry(@nospecialize(range), env::Dict{Symbol,Any}, author
         if f isa Symbol && _layout_names_base(f, env, author)
             operands = range.args[2:end]
             values = Any[_layout_expr(a, env, author) for a in operands]
-            if f === :eachindex && length(values) == 1 && values[1] isa Array
+            if f === :eachindex && length(values) == 1 && values[1] isa Union{Array,_Row}
                 return 0
-            elseif f === :axes && length(values) == 2 && values[1] isa Array && operands[2] isa Integer
+            elseif f === :axes && length(values) == 2 && values[1] isa Union{Array,_Row} && operands[2] isa Integer
                 return 0
             elseif f === :(:) && length(values) in (2, 3) && all(v -> v isa Real, values)
                 T = promote_type(Any[typeof(v) for v in values]...)
@@ -545,6 +1447,14 @@ function _layout_range_entry(@nospecialize(range), env::Dict{Symbol,Any}, author
     over isa AbstractArray || return _unknown_layout
     T = _layout_eltype(over)
     T <: Number && isbitstype(T) ? zero(T) : _unknown_layout
+end
+
+# What `sum(y -> ..., range)` runs over. `1:n` and `eachindex(x)` have no shape: an array of one entry of their type
+# stands for them.
+function _layout_run_over(@nospecialize(range), env::Dict{Symbol,Any}, author::Module)
+    Meta.isexpr(range, :call) && first(range.args) in (:(:), :eachindex, :axes) || return _layout_expr(range, env, author)
+    entry = _layout_range_entry(range, env, author)
+    entry isa Number ? [entry] : _unknown_layout
 end
 
 # What a sum starts from. `zero(eltype(x))` and `one(eltype(x))` are numbers of
@@ -593,13 +1503,59 @@ function _layout_generator_sum(operands::Vector{Any}, env::Dict{Symbol,Any}, aut
     # Over an empty range the sum is `init` itself.
     start === nothing || typeof(from) === T || throw(ArgumentError(
         "the sum over a generator starts from an `init` of type $(typeof(from)) and has the type $T where its range is not empty; " *
-        "give `init` that type, as in `init=zero($T)`"))
+        "give `init` that type, as $(_typed_starts(T)) for a number `x` of that type"))
     zero(T)
+end
+# The forms of an `init` of the type `T` that are built, for the words above. `zero(Float64)` is none: an equation reads
+# `Float64` as a value of the run (`_type_read`).
+function _typed_starts(@nospecialize(T))
+    written = T === Float64 ? "0.0" : T === Float32 ? "0.0f0" : T === Int64 ? "0" : nothing
+    isnothing(written) ? "`init=zero(x)` does" : "`init=$written` does, and `init=zero(x)`"
 end
 
 # In the second pass the names of an equation hold this one too, which no text
 # can spell. It reaches every part of the equation with them.
 const _SECOND_PASS = Symbol("#second pass")
+# The functions of `_MathLayout`'s `later` go the same way.
+const _CALLED_LATER = Symbol("#called later")
+# So does this one, where the block around the text binds a name that the equation calls: what stands under it is a
+# dictionary of these names. Such a name goes before one of the module, as in Julia.
+const _OF_THE_BLOCK = Symbol("#of the block")
+# And so does this one, for the question of `_kernel_dotted` alone: whether a value is one number. Only there have a `let`, a
+# `do` block and a choice a layout.
+const _ASKED_FOR_A_NUMBER = Symbol("#asked for a number")
+# The layout of a value of these forms, and `nothing` for any other expression. Of two arms that are a number each, one
+# stands for both.
+function _layout_of_form(x::Expr, env::Dict{Symbol,Any}, author::Module)
+    if x.head === :do && Meta.isexpr(first(x.args), :call)
+        return _layout_expr(_do_as_call(x), env, author)
+    elseif x.head in (:if, :elseif) && length(x.args) == 3
+        arms = Any[_layout_expr(a, env, author) for a in x.args[2:3]]
+        return all(a -> a isa Number, arms) ? first(arms) : _unknown_layout
+    elseif x.head in (:let, :block)
+        # The lines one after the other, those in the head of a `let` first. The last one has the value.
+        names, value = copy(env), _unknown_layout
+        for part in x.args, line in (Meta.isexpr(part, :block) ? part.args : Any[part])
+            line isa LineNumberNode && continue
+            name, given = Meta.isexpr(line, :(=), 2) ? line.args : (nothing, line)
+            name isa Union{Nothing,Symbol} || return _unknown_layout
+            # What a part of the line gives a name is not followed, as in `flag && (e = x)` or in a loop. A block and a `let`
+            # are read in their order, and what they give a name counts after them.
+            forget() = foreach(n -> names[n] = _unknown_layout, _assigned_outside!(Symbol[], given))
+            in_order = Meta.isexpr(given, (:block, :let))
+            in_order || forget()
+            value = _layout_expr(given, names, author)
+            in_order && forget()
+            isnothing(name) || (names[name] = value)
+        end
+        return value
+    end
+    nothing
+end
+function _layout_of_block(env::Dict{Symbol,Any}, @nospecialize(f))
+    f isa Symbol && haskey(env, _OF_THE_BLOCK) || return _not_built
+    get(env[_OF_THE_BLOCK]::Dict{Symbol,Any}, _kr_undotted(f), _not_built)
+end
 
 function _layout_expr(@nospecialize(x), env::Dict{Symbol,Any}, author::Module)
     x isa Number && return x
@@ -610,6 +1566,8 @@ function _layout_expr(@nospecialize(x), env::Dict{Symbol,Any}, author::Module)
         x in (:Inf,:NaN,:π,:nothing,:missing) && return getfield(Base,x)
     end
     x isa Expr || return _unknown_layout
+    form = haskey(env, _ASKED_FOR_A_NUMBER) ? _layout_of_form(x, env, author) : nothing
+    isnothing(form) || return form
     if x.head === :ref
         a = _layout_expr(first(x.args),env,author)
         idx = x.args[2:end]
@@ -631,13 +1589,20 @@ function _layout_expr(@nospecialize(x), env::Dict{Symbol,Any}, author::Module)
                     return _unknown_layout
                 end
             end
+            # `r[:, rows]` of a row is a row.
+            a isa _Row && length(idx) == 2 && length(kept) == 2 && first(idx) === Symbol(":") &&
+                return _row_like(a, T, length(kept[2]))
             return isempty(kept) ? zero(T) : _array_example(T, Tuple(kept), ())
+        elseif a isa Number && !isempty(idx) && haskey(env, _SECOND_PASS)
+            # A number is read as an array of one entry, as in `_layout_call_more`.
+            return all(i -> _layout_expr(i, env, author) isa Integer, idx) ? zero(typeof(a)) : _unknown_layout
         end
         return _unknown_layout
     elseif x.head === :. && last(x.args) isa QuoteNode
         a = _layout_expr(first(x.args),env,author)
         key = last(x.args).value
-        return a isa NamedTuple && key in fieldnames(typeof(a)) ? getfield(a, key) : _unknown_layout
+        # A field of a factor too: a copy of the factor that an update holds has no name that `hints` could give.
+        return a isa Union{NamedTuple,_DenseCholesky} && key in fieldnames(typeof(a)) ? getfield(a, key) : _unknown_layout
     elseif x.head === :tuple && !isempty(x.args) && Meta.isexpr(first(x.args), :parameters)
         length(x.args) == 1 && all(kw -> Meta.isexpr(kw, :kw), first(x.args).args) || return _unknown_layout
         fields = first(x.args).args
@@ -648,11 +1613,18 @@ function _layout_expr(@nospecialize(x), env::Dict{Symbol,Any}, author::Module)
     elseif x.head === :block
         body = filter(y -> !(y isa LineNumberNode), x.args)
         return length(body) == 1 ? _layout_expr(only(body),env,author) : _unknown_layout
+    elseif x.head === Symbol("'") && length(x.args) == 1 && haskey(env, _SECOND_PASS)
+        # `x'` is Base's `adjoint(x)`, whatever the module calls by that name.
+        turned = _layout_expr(only(x.args),env,author)
+        return _layout_known(turned) ? _layout_call(LinearAlgebra,:adjoint,Any[turned],false) : _unknown_layout
     end
     dotted = x.head === :. && Meta.isexpr(last(x.args),:tuple)
     (x.head === :call || dotted) || return _unknown_layout
     f = first(x.args)
     f isa Symbol && haskey(env, f) && return _unknown_layout
+    # The default of an argument that a kernel's own text leaves out of a call (`_default_example`).
+    f isa QuoteNode && f.value isa Function && !dotted && haskey(env, _SECOND_PASS) &&
+        return _default_example(f.value, Any[_layout_expr(a, env, author) for a in x.args[2:end]])
     scope = author
     if f isa GlobalRef
         scope, f = f.mod, f.name
@@ -662,6 +1634,9 @@ function _layout_expr(@nospecialize(x), env::Dict{Symbol,Any}, author::Module)
             getglobal(owner.mod, owner.name)
         elseif owner isa Symbol && isdefined(author, owner)
             getglobal(author, owner)
+        elseif haskey(env, _SECOND_PASS)
+            # `Outer.Inner.f(x)`.
+            _kr_module(owner, author)
         else
             return _unknown_layout
         end
@@ -670,12 +1645,33 @@ function _layout_expr(@nospecialize(x), env::Dict{Symbol,Any}, author::Module)
     end
     f isa Symbol || return _unknown_layout
     operands = dotted ? last(x.args).args : x.args[2:end]
+    held = first(x.args) isa Symbol ? _layout_of_block(env, f) : _not_built
+    held === _unknown_layout && return _unknown_layout
+    if _has_splat(operands)
+        operands = haskey(env, _SECOND_PASS) ? _without_splats(operands, env, author) : nothing
+        isnothing(operands) && return _unknown_layout
+    end
+    if !dotted && haskey(env, _SECOND_PASS) && (held !== _not_built || isdefined(scope, f))
+        # `_layout_callee` has no answer for a kernel, whose name is no constant of its module.
+        kernel = held !== _not_built ? held : getglobal(scope, f)
+        if kernel isa ReactiveKernels.KernelSpec
+            _without_names(kernel, first(x.args), env) && return _unknown_layout
+            inputs, _ = _kernel_inputs(kernel, f, operands, env, author)
+            return isnothing(inputs) ? _unknown_layout : _kernel_example(kernel, inputs)
+        end
+    end
+    held === _not_built || return _layout_plain_call(author, held, operands, env, author, dotted || _kr_undotted(f) !== f)
     if !dotted && f in (:map,:sum,:prod,:maximum,:minimum) && length(operands) >= 2 && Meta.isexpr(first(operands),:->) &&
             isdefined(scope, f) && getglobal(scope, f) === getglobal(Base, f)
-        arrays = Any[_layout_expr(a,env,author) for a in operands[2:end]]
+        arrays = Any[f === :map ? _layout_expr(a,env,author) : _layout_run_over(a,env,author) for a in operands[2:end]]
         value = _layout_entry(first(operands), arrays, env, author)
         value isa Number || return _unknown_layout
         ax = axes(first(arrays))
+        row = first(arrays)
+        # A row stays one there, and so do several rows of one kind.
+        turned = row isa LinearAlgebra.Adjoint
+        f === :map && row isa _Row && all(a -> a isa _Row && (a isa LinearAlgebra.Adjoint) === turned && axes(a) == ax, arrays) &&
+            return _row_like(row, typeof(value), length(row))
         f === :map && return all(a -> axes(a) == ax, arrays) ? _array_example(typeof(value), ax, arrays) : _unknown_layout
         T = Base.promote_op(getglobal(Base,f), Array{typeof(value),length(ax)})
         return isconcretetype(T) && T <: Number ? zero(T) : _unknown_layout
@@ -687,9 +1683,10 @@ function _layout_expr(@nospecialize(x), env::Dict{Symbol,Any}, author::Module)
     if !dotted && f in (:sum,:prod,:maximum,:minimum,:all,:any) && length(operands) == 2
         mapper, collection = operands
         mapper_scope, mapper_name = mapper isa GlobalRef ? (mapper.mod, mapper.name) : (author, mapper)
+        held = _layout_of_block(env, mapper)
         if mapper_name isa Symbol && !haskey(env, mapper_name) && isdefined(mapper_scope, mapper_name) &&
                 isdefined(scope, f) && getglobal(scope, f) === getglobal(Base, f)
-            fn = getglobal(mapper_scope, mapper_name)
+            fn = held === _not_built ? getglobal(mapper_scope, mapper_name) : held
             array = _layout_expr(collection,env,author)
             if fn isa Function && array isa AbstractArray
                 T = Base.promote_op(getglobal(Base,f),typeof(fn),typeof(array))
@@ -705,6 +1702,14 @@ function _layout_expr(@nospecialize(x), env::Dict{Symbol,Any}, author::Module)
         like = _layout_expr(last(n.args),env,author)
         return like isa AbstractArray ? _array_example(Float64, (Base.OneTo(length(like)),), (like,)) : _unknown_layout
     end
+    if startswith(String(f),".")
+        f = Symbol(chop(String(f);head=1,tail=0))
+        dotted = true
+    end
+    _layout_plain_call(scope, f, operands, env, author, dotted)
+end
+# The call of a function by a name of the module `scope`, or of the function `f` itself, as any other than those above.
+function _layout_plain_call(scope::Module, @nospecialize(f), operands, env::Dict{Symbol,Any}, author::Module, dotted::Bool)
     named = Any[]
     for a in operands
         Meta.isexpr(a,:parameters) ? append!(named,a.args) : Meta.isexpr(a,:kw) && push!(named,a)
@@ -715,10 +1720,6 @@ function _layout_expr(@nospecialize(x), env::Dict{Symbol,Any}, author::Module)
         all(a -> Meta.isexpr(a,:kw),named) || return _unknown_layout
         given = Any[_layout_expr(last(a.args),env,author) for a in named]
         return _layout_keyword_call(scope,f,args,NamedTuple{Tuple(Symbol[first(a.args) for a in named])}(Tuple(given)),dotted)
-    end
-    if startswith(String(f),".")
-        f = Symbol(chop(String(f);head=1,tail=0))
-        dotted = true
     end
     found = _layout_call(scope,f,args,dotted)
     found === _unknown_layout && haskey(env, _SECOND_PASS) ? _layout_call_more(scope,f,args,dotted) : found

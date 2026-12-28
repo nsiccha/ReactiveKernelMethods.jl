@@ -44,9 +44,7 @@ concurrency:
   group: tests-${{ github.ref }}-${{ inputs.commit }}
   cancel-in-progress: true
 
-# Both jobs run on Ubuntu 26.04. The jaxlib wheel of test/requirements-jax.txt
-# needs glibc 2.43, which that release has and Ubuntu 24.04 does not: there pip
-# installs the wheel and `import jax` fails.
+# Both jobs run on Ubuntu 26.04.
 jobs:
   plan:
     name: plan

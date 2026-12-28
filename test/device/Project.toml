@@ -1,0 +1,71 @@
+[deps]
+DifferentiationInterface = "a0c0ee7d-e4b9-4e03-894e-1c5f64a51d63"
+Enzyme = "7da242da-08ed-463a-9acd-ee780be4f1d9"
+KernelAbstractions = "63c18a36-062a-441e-b654-da1e3ab1ce7c"
+LinearAlgebra = "37e2e46d-f89d-539d-b4ee-838fcccc9c8e"
+MutatingFunctions = "8a4c2d94-4b3b-4f9e-be63-a3c0cd816e3a"
+Random = "9a3f8284-a2c9-5f02-9a11-845980a1fd5c"
+ReactiveKernelMethods = "5337a054-8c84-4baa-b1c0-323172177eff"
+ReactiveKernels = "78e9f072-d36b-4c73-b7a3-751b0eb26cf9"
+ReactiveKernelsCpp = "7aed6336-22ab-4d7f-8166-6ae0ccaa516a"
+ReactiveKernelsJAX = "fa048812-0f9d-4efb-96ab-a06c7e29b4a8"
+Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
+Treebars = "e1e568c4-3a56-40a4-95fa-9b9c6c16fccb"
+
+# KernelAbstractions 0.10 only: there the CPU backend is PoCL, which compiles a
+# kernel as for a graphics card. With 0.9 the run would not show that.
+[compat]
+DifferentiationInterface = "0.7.22"
+Enzyme = "0.13.222"
+KernelAbstractions = "0.10"
+ReactiveKernels = "=0.2.399, 0.2.405"
+julia = "1.10"
+
+# Each of these is named at the commit of test/Project.toml, the two back ends
+# of ReactiveKernels at that of ReactiveKernels. On a host with a
+# shared checkout of one of them the resolver takes the checkout before the
+# table of the package's own Project.toml, so a package without an entry here is
+# tested at a commit that the package does not pin. MutatingFunctions, Treebars
+# and the back ends are dependencies above for their entries here. They move with
+# test/Project.toml. ReactiveKernels follows the package's floor.
+# 0.2.289 is the first whose `launch!` takes a
+# backend, and its device form takes the one-step NUTS since 0.2.281. 0.2.322
+# is the first that gives a chain the number -9 for an error that it throws on
+# a backend, and that runs a function for a `Vector` alone on ordinary arrays.
+# 0.2.354 is the first that takes the gradient of `ad_value_and_gradient_kernel`
+# inside the kernel. `prepare_device.jl` tests all three.
+[sources.Enzyme]
+url = "https://github.com/nsiccha/Enzyme.jl"
+rev = "fca125e295ceda35b2d7938128a0284fdc685a7a"
+
+[sources.MutatingFunctions]
+url = "https://github.com/nsiccha/MutatingFunctions.jl.git"
+rev = "9a8d312faaf6a66f5e3ecb5d1e2d47b053aa12e8"
+
+[sources.ReactiveKernels]
+url = "https://github.com/nsiccha/ReactiveKernels.jl.git"
+rev = "a30eee290aa5f66510ad0aeccd76e9ae49a3c5b8"
+
+[sources.ReactiveKernelsCpp]
+url = "https://github.com/nsiccha/ReactiveKernels.jl.git"
+rev = "a30eee290aa5f66510ad0aeccd76e9ae49a3c5b8"
+subdir = "packages/ReactiveKernelsCpp"
+
+[sources.ReactiveKernelsJAX]
+url = "https://github.com/nsiccha/ReactiveKernels.jl.git"
+rev = "a30eee290aa5f66510ad0aeccd76e9ae49a3c5b8"
+subdir = "packages/ReactiveKernelsJAX"
+
+[sources.Treebars]
+url = "https://github.com/nsiccha/Treebars.jl.git"
+rev = "d0d1b3925d5e7a02f37a364b83ba9ec5a33087e4"
+
+# As in test/Project.toml: the installer of that Enzyme's library writes the
+# preferences of this package.
+[extras]
+Enzyme_jll = "7cc45869-7501-5eee-bdea-0790c847d4ef"
+
+# As in test/Project.toml: the package's precompile workload for NUTS takes
+# minutes to build, and this test does not need it (see `src/precompile.jl`).
+[preferences.ReactiveKernelMethods]
+nuts_workload = false

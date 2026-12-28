@@ -23,18 +23,18 @@ end
 function _StatefulJAXEmitter(graph)
     used = Set(["state", "states", "value", "values", "valid", "iteration", "carry",
         "counted_step", "test_condition", "computed_outputs", "ready", "bindings"])
-    fields = Dict(q.name => ReactiveKernels._jax_identifier(used,q.name) for q in graph.quantities)
+    fields = Dict(q.name => ReactiveKernels.Emission.python_identifier(used, q.name) for q in graph.quantities)
     _StatefulJAXEmitter(graph, fields, Any[], String[], Set{String}(), copy(used))
 end
 
 # A name for a function of one block, unused so far in the module.
-_block_name(e,stem) = ReactiveKernels._jax_identifier(e.used_blocks,stem)
+_block_name(e,stem) = ReactiveKernels.Emission.python_identifier(e.used_blocks, stem)
 
 function _state_kernel!(e,kernel,hint)
     i = findfirst(k -> k === kernel, e.kernels)
     isnothing(i) || return e.kernel_names[i]
     name = kernel isa BlackBoxKernel ? kernel.name : hint
-    id = ReactiveKernels._jax_identifier(e.used_kernels, name)
+    id = ReactiveKernels.Emission.python_identifier(e.used_kernels, name)
     push!(e.kernels, kernel)
     push!(e.kernel_names, id)
     id
@@ -63,6 +63,9 @@ function _state_body!(e, out, indent, x::Transition)
     multiple = length(x.outputs)>1
     result = multiple ? "computed_outputs" : e.fields[only(x.outputs)]
     println(out,indent,"$result = _kernel_$name($args)")
+    # RK returns a named tuple as a dictionary, in the order of its fields.
+    multiple && x.kernel isa PureKernel && _procedure_results(x.kernel) == 1 &&
+        println(out,indent,"$result = tuple($result.values()) if isinstance($result, dict) else $result")
     for (i,n) in enumerate(x.outputs)
         _state_write(e,out,indent,n,multiple ? "$result[$(i-1)]" : result)
     end
@@ -208,9 +211,9 @@ function _emit_jax_import(out, binding::JAXBinding, name)
     end
 end
 
-# What a quorum module says about its target, for a consumer who binds a model to it. `bind` ignores a name that
-# the module does not ask for, so a model under a wrong name would be left out in silence. The module says the
-# name under which it takes its target, or `None` for a kernel, which it has inside, as a NUTS module does
+# What a quorum module says about its target, for a consumer who binds a model to it. `bind` refuses a name that
+# the module does not ask for (`_emit_jax_bindings`); a consumer reads here what to bind before it does. The module
+# says the name under which it takes its target, or `None` for a kernel, which it has inside, as a NUTS module does
 # (`jax_nuts_source`). `value_and_gradient` is the name that every consumer binds, so a module that takes its target
 # under it has the text it always had, also where the black box brings a JAX function of its own, which `bind`
 # replaces. A method without a target says nothing.
@@ -295,8 +298,17 @@ function _pure_jax_source(kernel::PureKernel; rk_options...)
     ReactiveKernels.jax_source(kernel.spec; have=kernel.have, want=kernel.want, types, rk_options...)
 end
 
+# The kernel as a method calls it. One result is handed to the method as it is, whether `want` names it alone or in a
+# tuple, as in Julia (`_procedure_results`). For a `want` that is a tuple ReactiveKernels writes a JAX function that
+# returns a tuple, also with one entry, so the function of one result is written for its name alone.
+function _method_jax_source(kernel::PureKernel; rk_options...)
+    want = getfield(kernel, :want)
+    want isa Tuple{Symbol} && (kernel = PureKernel(getfield(kernel, :spec), getfield(kernel, :prepared),
+        getfield(kernel, :have), only(want), getfield(kernel, :types)))
+    _pure_jax_source(kernel; rk_options...)
+end
 function _emit_kernel(out, kernel::PureKernel, id; rk_options...)
-    _emit_pure_jax_source(out, _pure_jax_source(kernel; rk_options...), id)
+    _emit_pure_jax_source(out, _method_jax_source(kernel; rk_options...), id)
 end
 
 function _emit_pure_jax_source(out, ::Nothing, id)
@@ -374,7 +386,8 @@ function jax_kernels(kernels::NamedTuple; float_type=_kernels_precision(values(k
         while "_kernel_$i" in names || "_build_kernel_$i" in names
             i += 1
         end
-        _emit_kernel(out, kernel, i; float_type, runtime_checks)
+        # A caller in Python takes the results as `want` has them.
+        _emit_pure_jax_source(out, _pure_jax_source(kernel; float_type, runtime_checks), i)
         println(out, "$name = ", checkify ? "rkm_checks.collected(_kernel_$i)" : "_kernel_$i", "\n")
     end
     _python_source(out)
@@ -413,6 +426,7 @@ remaining verdicts. `thresholds` is the admission kernel's threshold vector.
 `PHASES` and `STATUSES` name the phase and status codes. A module that does not
 take its target as `value_and_gradient` says so in `TARGET_BINDING`: the name
 that `bind` takes, or `None` for a kernel, which the module has inside.
+`BINDINGS` holds every name that `bind` takes, as a sorted tuple of strings.
 
 `begin_quorum(states, min_completed, thresholds)` creates an explicit carry;
 `advance_quorum(carry, max_rounds)` advances a bounded number of rounds. Its
@@ -423,10 +437,15 @@ after a round, publish any summary inputs before judging its pending result.
 Never run another round before that judgment. All operations are JIT-compatible.
 `runtime_checks` is `:raise` or `:checkify`; see
 `jax_source(::QuorumMethod, ::Tuple)` for what `:checkify` asks of the
-operations that run rounds.
+operations that run rounds. A method with `data` is refused here: the module
+of `jax_source(::QuorumMethod, ::Tuple)` takes them once.
 """
-jax_source(method::QuorumMethod; float_type=_quorum_precision(method), runtime_checks=:raise) =
+function jax_source(method::QuorumMethod; float_type=_quorum_precision(method), runtime_checks=:raise)
+    isempty(method.data) || throw(ArgumentError(
+        "this module keeps every source quantity in a chain's state, and the method has data that stay the same for a " *
+        "run ($(join(method.data, ", "))): use `jax_source(method, carried)`, whose module takes them once"))
     _jax_module(method.method, method; float_type, runtime_checks)
+end
 
 const _JAX_CHECK_COUNT = """def _check_count(count):
     if count < 0:
@@ -459,7 +478,7 @@ function _without_unread_values(method::MethodSpec)
     unread(q) = !isnothing(q.kernel) && first(String(q.name)) == '#' && q.name ∉ read
     any(unread, graph.quantities) || return graph
     MethodGraph(filter(!unread, graph.quantities); graph.implicit, graph.seconds, graph.layouts, graph.conditions,
-        graph.entry_types)
+        graph.entry_types, graph.entry_axes, graph.entry_held, graph.lengths, graph.unassigned)
 end
 
 function _jax_module(method::MethodSpec, quorum; float_type, runtime_checks=:raise)
@@ -532,7 +551,10 @@ function _jax_module(method::MethodSpec, quorum; float_type, runtime_checks=:rai
         summary = e.fields[quorum.summary]
         verdict = e.graph.index[quorum.verdict] - 1
         println(out, "PHASES = ", repr(quorum.phases), "\nSTATUSES = ", repr(quorum.statuses), "\n")
-        println(out, "def _run_batch(states):\n    states = $vmap(run)(states)")
+        common = !isempty(quorum.common)
+        _emit_quorum_common(out, quorum.common, [e.graph.index[n] - 1 for n in quorum.common])
+        println(out, "def _run_batch(states):\n",
+            _quorum_batch_map(vmap, chain -> "run($chain)", "    states = $vmap(run)(states)", common))
         if !isnothing(sync_kernel)
             sync = quorum.synchronize
             condition = e.fields[quorum.synchronize_when]
@@ -556,7 +578,7 @@ function _jax_module(method::MethodSpec, quorum; float_type, runtime_checks=:rai
     verdicts, admitted, active = _kernel_$admission(
         summaries, states[0][$verdict], jnp.asarray(settle), carry.thresholds)
     states = $vmap(_write_$(e.fields[quorum.verdict]))(states, verdicts)
-""")
+"""; common)
     end
     println(out, "READERS = tuple([", join(["_read_$(e.fields[q.name])" for q in e.graph.quantities], ", "), "])\nWRITERS = tuple([", join(["_write_$(e.fields[q.name])" for q in e.graph.quantities], ", "), "])")
     body = String(take!(out))
@@ -567,7 +589,45 @@ function _jax_module(method::MethodSpec, quorum; float_type, runtime_checks=:rai
     quorum === nothing ? source : _jax_target(source, e.graph)
 end
 
-function _emit_quorum_driver(out, judgment; accessors="")
+# The driver's text for the quantities a batch holds in common (`QuorumMethod`'s
+# `common`), at `positions` in a chain's values: the batch's value of each, a
+# chain with those values, and the refusal of a batch that differs in one. A
+# method without a common quantity gets none of it, and its text is unchanged.
+function _emit_quorum_common(out, names, positions)
+    isempty(names) && return
+    println(out, "_COMMON = (", join(positions, ", "), ",)")
+    println(out, "_COMMON_NAMES = (", join(("'$name'" for name in names), ", "), ",)")
+    println(out, """
+def _common(states):
+    return tuple(jax.tree.map(lambda x: x[0], states[0][i]) for i in _COMMON)
+
+def _with_common(state, common):
+    values = list(state[0])
+    for i, value in zip(_COMMON, common):
+        values[i] = value
+    return tuple(values), state[1]
+
+def _common_agrees(states):
+    return tuple(jnp.all(jnp.asarray([jnp.all(x == x[:1]) for x in jax.tree.leaves(states[0][i])]))
+                 for i in _COMMON)
+
+def _check_common(*agrees):
+    differing = [name for name, agree in zip(_COMMON_NAMES, agrees) if not agree]
+    if differing:
+        raise ValueError('the chains of a batch must hold the same ' + ', '.join(differing))
+""")
+end
+# How the batch's round maps one chain's `step`: with the common quantities of
+# the batch as values that are not mapped, so that a loop counting to one of
+# them has one count under `vmap`. `plain` is the text of a method without a
+# common quantity, which stays as it was.
+function _quorum_batch_map(vmap, step, plain, common::Bool)
+    common || return plain
+    "    common = _common(states)\n    states = $vmap(lambda s: $(step("_with_common(s, common)")))(states)"
+end
+
+function _emit_quorum_driver(out, judgment; accessors="", common::Bool=false)
+    refusal = common ? "    jax.debug.callback(_check_common, *_common_agrees(states))\n" : ""
     println(out, """def _check_quorum(min_completed, chains):
     if not 1 <= min_completed <= chains:
         raise ValueError(f'min_completed must lie in 1:{chains}')
@@ -584,7 +644,7 @@ def begin_quorum(states, min_completed, thresholds):
     \"\"\"Judge the initial batch once; settings remain part of the carry.\"\"\"
     chains = jax.tree.leaves(states)[0].shape[0]
     jax.debug.callback(_check_quorum, min_completed, chains)
-    carry = QuorumCarry(states, jnp.asarray(0), jnp.asarray(True), jnp.asarray(False),
+$(refusal)    carry = QuorumCarry(states, jnp.asarray(0), jnp.asarray(True), jnp.asarray(False),
                         jnp.asarray(0), jnp.asarray(min_completed), jnp.asarray(thresholds), jnp.asarray(False))
     return _settle_quorum(_judge_quorum(carry, False))
 
@@ -626,6 +686,36 @@ const _JAX_HOST_EXPORTS = ("initialize", "prepare_data", "QUANTITIES", "PHASES",
 _jax_export(name, checkify) = !checkify || name in _JAX_HOST_EXPORTS ? name :
     name in ("READERS", "WRITERS") ? "tuple(map(rkm_checks.collected, $name))" : "rkm_checks.collected($name)"
 
+# The names that `bind` of a module takes: those that the module's text asks its
+# `bindings` for. Every emitter writes such a read as `bindings.get("name", ...)`:
+# `_emit_kernel` and `_jax_callee!` for a black box, `_emit_quorum_data` for the
+# data of a method. So the body says them itself, and a read that a later emitter
+# adds in this form is among them without a list to keep. Each is the Python
+# string as it stands in the body, and they are sorted as the names
+# themselves, without the quotes around them.
+const _JAX_BINDING_READ = r"\bbindings\.get\((\"(?:[^\"\\]|\\.)*\")"
+_jax_binding_names(body) = sort!(unique!(String[m.captures[1] for m in eachmatch(_JAX_BINDING_READ, body)]);
+    by=literal -> chop(literal; head=1, tail=1))
+
+# `bind` refuses a name that the module does not take, before it builds
+# anything. A name left out in silence was a model that a fit did not sample: a
+# misspelt target left the module with its default, and a module that has its
+# target inside went on with that one. The module says the names it takes in
+# `BINDINGS`, a public name beside `TARGET_BINDING` and `DATA`, so that a caller
+# who gives one set of functions to several modules can ask each for its own.
+function _emit_jax_bindings(out, names)
+    println(out, "BINDINGS = (", join(names, ", "), isempty(names) ? ")" : ",)")
+    println(out, """
+
+def _check_bindings(names):
+    unknown = sorted(set(names).difference(BINDINGS))
+    if unknown:
+        takes = ", ".join(map(repr, BINDINGS)) if BINDINGS else "nothing: what it calls is inside it"
+        raise TypeError("bind() got " + ", ".join(map(repr, unknown))
+                        + ", which this module does not take. It takes " + takes)
+""")
+end
+
 # With `runtime_checks = :checkify` every function of a compiled program that
 # the module exports collects its checks (`rkm_checks.collected`), and the
 # module says so in `RUNTIME_CHECKS`.
@@ -635,7 +725,8 @@ function _bound_jax_module(body, names; preamble="", runtime_checks=:raise)
     println(module_out, "# Generated by ReactiveKernelMethods. Do not edit.\nfrom __future__ import annotations\nfrom types import SimpleNamespace\nfrom collections import namedtuple\n")
     checkify && println(module_out, _JAX_CHECKIFY_PREAMBLE)
     isempty(preamble) || println(module_out, preamble)
-    println(module_out, "def bind(**bindings):")
+    _emit_jax_bindings(module_out, _jax_binding_names(body))
+    println(module_out, "def bind(**bindings):\n    _check_bindings(bindings)")
     _embed_python(module_out, body)
     exports = join(["$n=" * _jax_export(n, checkify) for n in names], ", ")
     checkify && (exports *= ", RUNTIME_CHECKS=RUNTIME_CHECKS")

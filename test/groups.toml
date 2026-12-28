@@ -27,11 +27,12 @@
 
 [groups]
 
-# 562 s
+# 562 s without standin_runs.jl, which was added after the seconds were taken:
+# one Julia process of 23 s, on a busy machine (25 December, one thread).
 core = [
     "state.jl", "program.jl", "julia.jl", "julia_data.jl", "wide_records.jl",
     "builder_specializations.jl", "dense_arithmetic.jl", "resolved_program.jl",
-    "program_text.jl", "program_check.jl", "resolved_entry.jl", "resolve_method.jl",
+    "program_text.jl", "program_check.jl", "standin_runs.jl", "resolved_entry.jl", "resolve_method.jl",
     "runtime_cache.jl", "resolver_methods.jl", "centering.jl", "quorum.jl",
     "streaming.jl", "streaming_host_isolated.jl", "reader.jl", "fixed.jl",
     "fixed_dense.jl", "resolved_jax.jl", "jax_names.jl", "mapped_kernel.jl",
@@ -40,10 +41,10 @@ core = [
 
 # 475 s without warmup_draws.jl, which was added after the seconds were taken
 # (80 to 95 s alone in a warm session with its JAX part, at 0.1.91), and without
-# warmuphmc_kernel_target.jl, which has no seconds yet.
+# warmuphmc_kernel_target.jl and loop_gradients.jl, which have no seconds yet.
 warmup = [
     "warmuphmc.jl", "warmuphmc_inputs.jl", "warmuphmc_rules.jl", "warmup_draws.jl",
-    "warmuphmc_kernel_target.jl",
+    "warmuphmc_kernel_target.jl", "loop_gradients.jl",
 ]
 
 # 586 s without jax_declared_data.jl, which was added after the seconds were
@@ -60,7 +61,7 @@ samplers = [
 ]
 
 # No seconds yet: new at 0.1.95. The optimizer, the finite start, Pathfinder and importance resampling.
-optimization = ["lbfgs_method.jl", "pathfinder_method.jl"]
+optimization = ["lbfgs_method.jl", "pathfinder_method.jl", "pathfinder_start.jl"]
 
 # No seconds yet: the commit that names the two files ran neither of them.
 mclmc = ["splitting.jl", "mclmc.jl"]
@@ -77,11 +78,18 @@ programs = [
 # runner. nuts_cpp.jl took 283 s on 24 December, 24 s of them for the two
 # variants that are now in nuts_cpp_enzyme.jl. extensions.jl skips its runs of
 # emitted JAX modules without RK_JAX_PYTHON, and nothing with it.
-nuts = ["reactive_nuts.jl", "nuts_reference.jl", "nuts_cpp.jl", "nuts_advance.jl", "extensions.jl"]
+# nuts_stream.jl has no seconds yet, and skips one test without RK_JAX_PYTHON
+# and none with it. The two sets of nuts_cpp.jl that draw from a stream were
+# added after its seconds were taken.
+nuts = [
+    "reactive_nuts.jl", "nuts_reference.jl", "nuts_stream.jl", "nuts_cpp.jl", "nuts_advance.jl",
+    "extensions.jl",
+]
 
 # 983 s on 24 December, in a process with other files before it. Of these at
 # most 51 s were the build of the AD target's segments, which needs Enzyme built
-# for clang and is now in nuts_segment_enzyme.jl.
+# for clang and is now in nuts_segment_enzyme.jl. The search from a stream was
+# added after the seconds were taken.
 nuts-segment = ["nuts_segment.jl"]
 
 # 735 s with sampler_forms.jl
@@ -92,15 +100,23 @@ claims = ["wasm_sources.jl", "diagnostics.jl", "claims_guards.jl", "claims_sampl
 # in every hosted job; without it the file skips the row.
 forms = ["sampler_forms.jl"]
 
-# 978 s, in a process of its own. Outside test/runtests.jl.
-brm = ["brm_centering.jl"]
+# 978 s for brm_centering.jl, in a process of its own; that file stands
+# outside test/runtests.jl. centering_floor.jl has no seconds here yet: it
+# loads BayesianRegressionModels for the scale of its HSGP cells, so it runs in
+# the process that loads that package anyway. warmuphmc_hsgp_frame.jl loads it
+# for the same scale and has no seconds yet either.
+brm = ["centering_floor.jl", "warmuphmc_hsgp_frame.jl", "brm_centering.jl"]
 
-# python_imports.jl (17 s) is in test/runtests.jl behind RKM_PYTHON_TESTS; the
-# other two stand outside it. brm_export.jl also fits two of its exports with
+# python_imports.jl (17 s) and gpu_diagnostics.jl (no seconds yet; 8 s beside
+# PythonCall alone) are in test/runtests.jl behind RKM_PYTHON_TESTS; the other
+# two stand outside it. brm_export.jl also fits two of its exports with
 # 4 chains of 4000 draws each and holds the draws in distribution
-# (test/brm_draws.jl). No seconds of the two fits yet: the commit that added
-# them ran neither.
-brm-export = ["python_imports.jl", "brm_export.jl", "panel_export.jl"]
+# (test/brm_draws.jl). On a hosted runner (25 December 2026, 0.1.96) the
+# process of the first fit took 8 s and that of the second 36 s, of 1,131 s
+# for the file and 1,194 s for the group, then without gpu_diagnostics.jl.
+# A third fit, the second export with the bundle's defaults, was added after
+# that and has no seconds yet.
+brm-export = ["python_imports.jl", "gpu_diagnostics.jl", "brm_export.jl", "panel_export.jl"]
 
 # The SVI iteration against its JAX program, on the CPU: 1,580 s in a process
 # with other files before it (23 December, one thread). It reads no setting of
@@ -108,10 +124,13 @@ brm-export = ["python_imports.jl", "brm_export.jl", "panel_export.jl"]
 # RKM_PYTHON_TESTS.
 svi-iteration = ["brm_svi_iteration.jl"]
 
-# No file of a group may skip a test at this commit. The files whose test sets
-# stand behind RKM_ENZYME_PLUGIN (Enzyme built for clang), RKM_ISYSTEM (wasm32)
-# or RKM_GPU_TESTS are under [local] and run once, where those are.
+# The files whose test sets stand behind RKM_ENZYME_PLUGIN (Enzyme built for
+# clang), RKM_ISYSTEM (wasm32) or RKM_GPU_TESTS are under [local] and run once,
+# where those are. So no file of a group skips a test for want of a tool.
 [skipped]
+# Its set on `leaf_recorder` asks whether an observer can hold that recorder with
+# rows of its own. The build refuses it, the set prints the refusal and skips.
+"extensions.jl" = 1
 
 [local]
 # The card.
@@ -129,12 +148,14 @@ svi-iteration = ["brm_svi_iteration.jl"]
 "dhmc_replay/reference.jl" = "an environment of its own with DynamicHMC (test/dhmc_replay/Project.toml)"
 "dhmc_replay/cross_target.jl" = "writes modules and reference values for test/dhmc_replay/cross_target.py"
 "logexp/runtests.jl" = "an environment of its own (test/logexp/Project.toml)"
+"device/nuts_advance.jl" = "an environment of its own with KernelAbstractions (test/device/Project.toml)"
+"device/prepare_device.jl" = "an environment of its own with KernelAbstractions (test/device/Project.toml)"
 "fit_diagnostics.jl" = "run by hand beside the Python fit checks"
 "warmuphmc_emit.jl" = "writes the replay cases that test/warmuphmc_jax.py reads"
 "fixed_dense_emit.jl" = "writes the dense replay case that test/warmuphmc_jax.py reads"
 "warmuphmc_bundle.jl" = "writes the bundles that test/warmuphmc_lanes.py reads"
 "warmuphmc_ode_bundle.jl" = "writes the exports that test/warmuphmc_ode_bundle.py reads"
-"warmuphmc_pathfinder.jl" = "the comparison for test/warmuphmc_pathfinder.py, with its targets"
+"warmuphmc_pathfinder.jl" = "run by hand: the starts from Pathfinder beside WarmupHMC's, in distribution"
 "orchestration_export.jl" = "writes the bundles that orchestration_stored.jl compares and the Python fit checks run"
 
 # The SVI port's texts that nothing loads yet (CHANGELOG, 0.1.94). Their test

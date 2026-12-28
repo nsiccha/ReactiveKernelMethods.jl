@@ -7,13 +7,14 @@
         scale = args[4]
         control = args[5]
         logdensity = args[6]
+        start = _from_usable_start(logdensity, logdensity)
         y_position = (y_position_buffer .= position .+ scale .* noise)
         log_hastings = zero(scale)
         accepted = false
         log_acceptance = oftype(scale, -Inf)
         y_logdensity = _julia_store!(nothing, ws.kernels.logdensity(y_position, control))
-        log_ratio = (y_logdensity - logdensity) + log_hastings
-        log_acceptance = ifelse(isnan(log_ratio), oftype(log_ratio, -Inf), min(zero(log_ratio), log_ratio))
+        log_ratio = (y_logdensity - start) + log_hastings
+        log_acceptance = ifelse(isnan(log_ratio) | (y_logdensity == oftype(y_logdensity, Inf)), oftype(log_ratio, -Inf), min(zero(log_ratio), log_ratio))
         accepted = log(uniform) < log_acceptance
         if accepted
             (position, logdensity) = (_julia_store!(position_buffer, y_position), y_logdensity)

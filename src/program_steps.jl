@@ -54,12 +54,20 @@ _step_set(x::ResolvedConst) = (; destination=x.destination, value=x.value)
 # or from the example value when `like` is `nothing`. It holds no value.
 _step_reserve(x::ResolvedPlaceholder) = (; destination=x.destination, like=x.like)
 
-# The regions of a control-flow step in program order, and the quantity that
-# chooses between them or counts them: `_regions` and `_region_guard` of
-# resolved_program.jl, for the four kinds of step that have regions.
+# The regions of a control-flow step in program order as places of the text, and
+# the quantity that chooses between them or counts them: `_text_regions` and
+# `_region_guard` of resolved_program.jl, for the four kinds of step that have
+# regions.
 const _StepControl = Union{ResolvedIf,ResolvedWhile,ResolvedRepeat,ResolvedPeelRepeat}
-_step_regions(x::_StepControl) = _regions(x)
+_step_regions(x::_StepControl) = _text_regions(x)
 _step_guard(x::_StepControl) = _region_guard(x)
+# The regions as a path goes through them, for the checker. The first trip of a
+# loop of kind `:peel_repeat` is a region of its own here also where it runs the
+# code of the later trips (`_step_regions` has that code once): the facts on the
+# way into the loop hold on that trip only, and an instruction runs once there.
+_step_walk(x::_StepControl) = _regions(x)
+# Whether the first trip of a loop of kind `:peel_repeat` runs other code than the later ones.
+_step_first_apart(x::ResolvedPeelRepeat) = !_rounds_alike(x)
 # The loop index of a counted loop, or `nothing`. It is 1 in the first trip.
 _step_index(x::Union{ResolvedRepeat,ResolvedPeelRepeat}) = x.index
 # What a loop writes that its next trip or the code after it reads.

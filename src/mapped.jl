@@ -16,9 +16,16 @@ _mapped_slice(a::AbstractVector, j) = a[j]
 _mapped_slice(a::AbstractArray, j) = copy(selectdim(a, ndims(a), j))
 _mapped_args(k, args, j) = map((a, m) -> m ? _mapped_slice(a, j) : a, args, k.mapped)
 
-_mapped_own(x::AbstractArray) = copy(x)
-_mapped_own(x::Tuple) = map(_mapped_own, x)
-_mapped_own(x) = x
+# A result as the caller's own: a copy of an array, of the arrays in a tuple or a named tuple and of the
+# factors of a `Cholesky`, which are the results that the Julia driver stores (`_julia_store!`, julia.jl). An
+# array inside another struct or inside an array stays the one that was returned. `given` holds the arguments
+# of the call. An array among them is held already and nothing writes into it, so a function that hands one
+# back, as the refresh of a factor that did not change does (`_refresh_factor`, fixed.jl), costs no copy.
+_mapped_own(x::AbstractArray, given=()) = any(a -> a === x, given) ? x : copy(x)
+_mapped_own(x::Union{Tuple,NamedTuple}, given=()) = map(v -> _mapped_own(v, given), x)
+_mapped_own(x::LinearAlgebra.Cholesky, given=()) =
+    LinearAlgebra.Cholesky(_mapped_own(x.factors, given), x.uplo, x.info)
+_mapped_own(x, given=()) = x
 
 _mapped_stack(xs::AbstractVector{<:AbstractArray}) = stack(xs)
 _mapped_stack(xs::AbstractVector) = collect(typeof(first(xs)), xs)
@@ -49,7 +56,7 @@ function _mapped_into(k::MappedKernel, exemplars)
     examples = _mapped_args(k, exemplars, 1)
     flags = map(m -> Val(m), k.mapped)
     buffers = map((a, m) -> m && a isa AbstractArray ? copy(a) : nothing, examples, k.mapped)
-    _MappedInto(ReactiveKernels.prepare_nonallocating(k.kernel.prepared, examples...), flags, buffers)
+    _MappedInto(ReactiveKernels.prepare_nonallocating(_julia_source_plan(k.kernel), examples...), flags, buffers)
 end
 @inline _mapped_length(a, ::Val{true}) = size(a, ndims(a))
 @inline _mapped_length(a, ::Val{false}) = 0

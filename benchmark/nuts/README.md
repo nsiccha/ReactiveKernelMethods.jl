@@ -81,7 +81,7 @@ met this quorum with three admitted chains per seed.
 The completion sampler adapts private copies of the density. To recover the centering,
 the driver replays only the admitted chains, one at a time, outside both the warm-up
 and sampling timers. Each replay calls `adaptive_warmup_mcmc` with a fresh
-`adaptive_centering_problem(rk, base, backend)` wrapper and the same random stream
+`adaptive_centering_problem(rk, base, backend; block_means=false)` wrapper and the same random stream
 (`Xoshiro(1000seed + i)`, where `i` is the original chain index). The driver stops unless the
 replayed draws (`posterior_position`) exactly match the admitted draws. It reads the
 centering from the wrapper and the metric, step size and last position from the replay
@@ -232,14 +232,40 @@ julia -t1 --project=<env> benchmark/nuts/time_builders.jl
 
 # JAX: emit the modules (with the seconds each text took), then one transition of 512
 # chains in 100 dimensions at depth 8 against BlackJAX, a first warm-up call, and the
-# panel with a dense metric.
+# panel with a dense metric. The warm-up has two arms of its own, each in a fresh process:
+# `rkm` is `round_quorum` of the module, the round as the module's own operations run it;
+# `rkm-lanes` is the round as a fit pays for it, the chain's `run` of the module written
+# with `runtime_checks = :checkify`, mapped and compiled as `python/rkm_lanes.py` does.
 julia --project=. benchmark/nuts/emit_jax.jl "$modules"
 python3 benchmark/nuts/batched_jax.py batched.json --metric dense \
     --factory blackjax:nuts --factory reactive_nuts_candidate:nuts
-python3 benchmark/nuts/warmup_round_jax.py warmup.json --arm rkm --modules "$modules"
+python3 benchmark/nuts/warmup_round_jax.py warmup_rkm.json --arm rkm --modules "$modules"
+python3 benchmark/nuts/warmup_round_jax.py warmup_rkm_lanes.json --arm rkm-lanes --modules "$modules"
+python3 benchmark/nuts/warmup_round_jax.py warmup_blackjax.json --arm blackjax
 python3 benchmark/nuts/panel_jax.py blackjax.json --metric dense \
     --pair reactive_nuts_candidate:nuts candidate.json
 python3 benchmark/nuts/jax_summary.py <directory of receipts>
+
+# Where the trace and compile time of the emitted warm-up round is. The first reads the
+# module's text: every `jax.lax.cond` and loop with the values it carries. The second traces
+# the round and counts the equations that each function of the module made. The third times
+# the round as emitted and with rewrites of its text (a branch as one selection per result,
+# each chain running its own count of evaluations again, no runtime check), compares
+# their results, and with `--checkify <directory of the module
+# written with runtime_checks = :checkify>` maps the chain's `run` as the fit drivers do.
+# With `--alternate N` every variant's round runs N more times in turn: on a host under
+# load, read the least of those. The last two print a result's table and size the kernels
+# of an optimized program. A runtime check's rule for a batch changed in ReactiveKernels
+# 0.2.284 (the chains' flags are stored before they are reduced to one, which keeps the
+# GPU compiler from joining the check with what computes them): `checkbarrier` gives a
+# module emitted before that version the later rule, `checkfused` gives a later module
+# the earlier one, and the script refuses the one that does not apply.
+python3 benchmark/nuts/warmup_round_branches.py "$modules/warmup.py"
+python3 benchmark/nuts/warmup_round_parts.py "$modules" . parts.json
+python3 benchmark/nuts/warmup_round_variants.py "$modules" . work variants.json \
+    --variants emitted,own,nochecks --checkify "$modules" --calls --alternate 5 --blackjax --optimized hlo
+python3 benchmark/nuts/warmup_round_table.py variants.json
+python3 benchmark/nuts/hlo_kernels.py hlo/emitted.hlo.txt
 ```
 
 `profile_native.jl` writes the emitted function's text to a file and loads it from there,

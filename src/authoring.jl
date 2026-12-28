@@ -39,7 +39,7 @@ Use physical input values as shape and type exemplars. Supply an exemplar in
 """
 function MethodSource(; inputs::NamedTuple, hints::NamedTuple=(;), quantities=Quantity[], groups=(;))
     s = MethodSource((;); quantities,groups)
-    s.layouts = _SourceLayouts(Dict{Symbol,Any}(), _LayoutRule[])
+    s.layouts = _SourceLayouts()
     for (n,value) in pairs(inputs)
         push!(s.entries, _source_slot(s,n))
         _record_layout!(s,n,value)
@@ -52,12 +52,13 @@ end
 # `bodies` are the instructions of the methods built from `s`. They say which
 # sizes that decided a branch are sizes of the entries (`_entry_conditions`),
 # and whether a bank's length is a number that every run has as the example has
-# it (`_check_bank_lengths`).
+# it (`_check_bank_lengths`). The graph keeps what that check found, for an instruction that is attached to it
+# later (`_check_kept_lengths`).
 function method_graph(s::MethodSource, bodies...)
     _resolve_layouts!(s)
-    _check_bank_lengths(s, bodies)
+    lengths = _check_bank_lengths(s, bodies)
     MethodGraph(s.quantities; implicit=s.predicates, s.seconds, layouts=method_layouts(s),
-        conditions=_entry_conditions(s, bodies), entry_types=method_entry_types(s))
+        conditions=_entry_conditions(s, bodies), entry_types=method_entry_types(s), lengths, unassigned=s.build.unassigned)
 end
 
 function _source_slot(s, n::Symbol)
@@ -105,11 +106,24 @@ Base.@nospecializeinfer function _source_recipe(s, derived, @nospecialize(dest),
     if derived
         name = only(outputs)
         i = s.index[name]
-        isnothing(s.quantities[i].kernel) || throw(ArgumentError("duplicate recipe for $name"))
+        isnothing(s.quantities[i].kernel) || throw(ArgumentError("duplicate recipe for $(_said_bare(s, name))"))
         s.quantities[i] = Quantity(name,deps,kernel)
         return Sequence()
     end
     Transition(outputs,kernel,deps)
+end
+
+# `a.f(x)`, where the text did not know what `a` is (`_src_assignment`). A step's own kernel, which a value in the scope of
+# the text can hold, is the kernel of the step. A function, and a kernel of a module that is defined below the text, are
+# called in the equation that `equation` makes.
+Base.@nospecializeinfer _source_called(s, derived, @nospecialize(dest), @nospecialize(f), @nospecialize(inputs),
+        @nospecialize(equation)) =
+    f isa _MethodKernel ? _source_called(s,derived,dest,f,inputs) : equation()
+
+# The same for a kernel that the text calls by a value and not by a name.
+Base.@nospecializeinfer function _source_called(s, derived, @nospecialize(dest), @nospecialize(kernel), @nospecialize(inputs))
+    _whole_identities!(s, nothing, kernel, inputs)
+    _source_recipe(s, derived, dest, kernel, inputs)
 end
 
 # `a, b = f(x), g(y)` as one equation per value, when no equation shares work
@@ -121,11 +135,11 @@ Base.@nospecializeinfer function _separate_results(s, @nospecialize(kernel::Pure
     any(out -> any(n -> n !== out && _kernel_affected(s, n, (out,), whole), (deps..., outputs...)) || out in deps, outputs) &&
         return nothing
     spec, types = getfield(kernel, :spec), getfield(kernel, :types)
-    given = Dict(_field_id(spec, spec.ports[h]) => i for (i, h) in enumerate(have))
+    given = Dict(_field_id(spec, getfield(spec, :ports)[h]) => i for (i, h) in enumerate(have))
     parts = MethodInstruction[]
     for (out, w) in zip(outputs, want)
-        id = _field_id(spec, spec.ports[w])
-        producers = [r for r in spec.graph.recipes if any(v -> _field_id(spec, v) == id, r.outputs)]
+        id = _field_id(spec, getfield(spec, :ports)[w])
+        producers = [r for r in getfield(spec, :graph).recipes if any(v -> _field_id(spec, v) == id, r.outputs)]
         length(producers) == 1 && !haskey(given, id) || return nothing
         recipe = only(producers)
         reads = sort!(unique!([get(given, _field_id(spec, v), 0) for v in recipe.inputs]))
@@ -148,14 +162,26 @@ end
 
 # The layouts of an equation's values. Its fields have the same types for every
 # equation, where a closure would carry the types of its ports and expressions.
+# `later` are the functions that it calls and that the module of the text did
+# not have when the text was read (`_kr_below`).
 struct _MathLayout <: _EquationLayout
     ports::Vector{Symbol}
     expressions::Vector{Any}
     author::Module
+    held::Dict{Symbol,Any}    # what the block around the text binds (`_TextPlace`)
+    later::Vector{Any}
+end
+_MathLayout(ports, expressions, place, later=()) = _MathLayout(ports, expressions, place.author, place.held, Any[later...])
+_MathLayout(ports, expressions, author::Module) = _MathLayout(ports, expressions, _TextPlace(author))
+function _math_values(m::_MathLayout, args, again::Bool)
+    env = _kernel_arguments(m.ports,args)
+    isempty(m.held) || (env[_OF_THE_BLOCK] = m.held)
+    again && (env[_SECOND_PASS] = true)
+    isempty(m.later) || (env[_CALLED_LATER] = m.later)
+    env
 end
 function (m::_MathLayout)(args; again::Bool=false)
-    env = _kernel_arguments(m.ports,args)
-    again && (env[_SECOND_PASS] = true)
+    env = _math_values(m,args,again)
     results = Any[_layout_expr(x,env,m.author) for x in m.expressions]
     length(results) == 1 ? only(results) : Tuple(results)
 end
@@ -176,11 +202,34 @@ end
 _with_names(@nospecialize(x), names) = x isa Symbol ? get(names, x, x) :
     x isa Expr ? Expr(x.head, Any[_with_names(a, names) for a in x.args]...) : x
 
+# The layouts of the results of a kernel's call, one for each name that takes one. The call alone gives them under the
+# names of the results (`_kernel_example`).
+struct _ResultsLayout <: _EquationLayout
+    call::_MathLayout
+end
+function (r::_ResultsLayout)(args; again::Bool=false)
+    results = r.call(args; again)
+    results isa NamedTuple ? Tuple(results) : results
+end
+_equation_text(r::_ResultsLayout, inputs, outputs) = _equation_text(r.call, inputs, outputs)
+
+# ReactiveKernels puts the equations of a kernel in the place of its call, and finds the kernel in the module of the text
+# alone. An equation that calls one is refused where the block around the text gives the name another value.
+function _check_kernels_there(place)
+    for (f, held) in place.held
+        isdefined(place.author, f) || continue
+        of_module = getglobal(place.author, f)
+        of_module isa ReactiveKernels.KernelSpec && held !== of_module && _refuse_hidden(f)
+    end
+end
+
 Base.@nospecializeinfer function _source_math(s, derived, @nospecialize(dest), @nospecialize(spec), @nospecialize(ports::Tuple),
-        @nospecialize(names::Tuple), @nospecialize(want), @nospecialize(expressions::Tuple), author)
+        @nospecialize(names::Tuple), @nospecialize(want), @nospecialize(expressions::Tuple), place, @nospecialize(later::Tuple=()))
+    _check_kernels_there(place)
     types = _source_ports(s,ports,names)
     if !isnothing(s.layouts)
-        _layout_rule!(_MathLayout(_julia_names(ports),Any[expressions...],author),
+        _called_identities!(s,expressions,ports,names,place)
+        _layout_rule!(_MathLayout(_julia_names(ports),Any[expressions...],place,later),
             s,_source_names(s,dest),names)
     end
     _source_recipe(s,derived,dest,_pure_kernel(spec,ports,want,types),names)
@@ -197,7 +246,7 @@ Base.@nospecializeinfer function _source_copy(s,@nospecialize(dest),@nospecializ
     if !isnothing(s.layouts)
         for (out,input) in zip(_julia_names(lhs),_julia_names(rhs))
             _layout_rule!(only,s,(out,),(input,))
-            _layout_rule!(only,s,(input,),(out,))
+            _layout_rule!(_layout_back,s,(input,),(out,))
         end
     else
         # A source of types alone, as the first pass over a free update has: the copy of a named tuple has its type, so
@@ -238,12 +287,15 @@ end
 # equations. Keep the names of those functions and modules available there.
 function _src_globals!(used, x)
     x isa Expr && !_src_splice(x) || return
-    # A port must not take the name of an anonymous function's argument, nor of
-    # a generator's variable.
-    x.head === :-> && union!(used, _kr_own_names(first(x.args)))
-    x.head === :generator && union!(used, _generator_names(x))
+    # A port must not take a name that a part of `x` binds: an anonymous function
+    # or a generator, with what it declares, a `let`, a loop or a function.
+    x.head === :-> && union!(used, _arrow_names(x))
+    x.head === :generator && _walk_generator((part, names) -> (union!(used, names); part), x)
+    _binds_names(x) && foreach(part -> union!(used, last(part)), _named_parts(x))
     if x.head === :call || (x.head === :. && Meta.isexpr(last(x.args), :tuple))
         f = first(x.args)
+        # A quantity in a larger head, as the `u` of `(y -> y * u).(w)`, is left there by its name (`_src_operands`), so
+        # its port must have that name, and it is not among these.
         while Meta.isexpr(f, :.)
             f = first(f.args)
         end
@@ -255,6 +307,43 @@ function _src_globals!(used, x)
     end
     foreach(a -> _src_globals!(used, a), x.args::Vector{Any})
 end
+
+# The names in `x` that stand in the head of a call: `f`, the `M` of `M.f(a)` and the `kernels` of `kernels[1](a)`; the
+# function that `sum(f, a)` hands on; and the operators of `a < b < c`. `own` are the names that a function or a
+# generator around `x` binds. They are none of the block's, and `_` cannot be read at all. `head` says that `x` stands in
+# such a head itself.
+function _src_called!(called, x, own=(), head=false)
+    x isa Symbol && head && x ∉ own && push!(called, x)
+    x isa Expr && !_src_splice(x) && x.head !== :quote || return
+    if x.head === :->
+        return _src_called!(called, last(x.args), (own...,_kr_own_names(first(x.args))...))
+    elseif x.head === :generator
+        _walk_generator((part,bound) -> (_src_called!(called,part,(own...,bound...)); part),x)
+        return
+    end
+    call = x.head === :call || (x.head === :. && Meta.isexpr(last(x.args),:tuple))
+    called_at(i) = call && i == 1 || x.head === :comparison && iseven(i)
+    call && first(x.args) in (:sum, :prod, :maximum, :minimum, :all, :any) && length(x.args) >= 3 &&
+        x.args[2] isa Symbol && _src_called!(called, x.args[2], own, true)
+    for i in eachindex(x.args)
+        _src_called!(called, x.args[i], own, head || called_at(i))
+    end
+end
+
+# The code that tells the build where the text `x` stands (`_TextPlace`): its module `author`, and of each name that a
+# call in `x` calls what the block around the text gives it.
+function _src_place(x, author)
+    called = Set{Symbol}()
+    _src_called!(called, x)
+    _src_place_of(sort!(unique!(Symbol[_kr_undotted(f) for f in called])), author)
+end
+_src_place_of(names, author) =
+    _src_call(:_text_place, author, QuoteNode(Tuple(names)), Expr(:tuple, (_src_held(f) for f in names)...))
+# The code for what the block around the text gives the name `f`: `_not_built` where no block binds it, and
+# `_unknown_layout` where the block has given it no value yet. `Expr(:islocal, f)` is Julia's own answer whether a block
+# binds `f`, and is known where the code is lowered. The code stands in a function that the build calls, so a block can
+# give `f` its value below the text.
+_src_held(f) = Expr(:if, Expr(:islocal,f), Expr(:if, Expr(:isdefined,f), f, _src_ref(:_unknown_layout)), _src_ref(:_not_built))
 
 function _src_port!(used, expression, fallback, prefix)
     hint = _src_port_hint(expression)
@@ -297,9 +386,11 @@ function _src_operands(x, names, ports, used, caller, own=())
         return Expr(:kw, first(x.args), _src_operands(last(x.args),names,ports,used,caller,own))
     elseif x.head === :->
         header, body = x.args
-        return Expr(:->, header, _src_operands(body,names,ports,used,caller,(own...,_kr_own_names(header)...)))
+        return Expr(:->, header, _src_operands(body,names,ports,used,caller,(own...,_arrow_names(x)...)))
     elseif x.head === :generator
         return _walk_generator((part,bound) -> _src_operands(part,names,ports,used,caller,(own...,bound...)),x)
+    elseif _binds_names(x)
+        return _walk_names((part,bound) -> _src_operands(part,names,ports,used,caller,(own...,bound...)),x)
     end
     Expr(x.head,(_src_operands(y,names,ports,used,caller,own) for y in x.args)...)
 end
@@ -318,7 +409,31 @@ function _src_math(ctx,dest,rhs,derived,line,caller)
         Expr(:(=), Expr(:call,gensym(:equation),ports...),Expr(:block,line,eqs...)))
     want = length(wants)==1 ? only(wants) : Tuple(wants)
     _src_call(:_source_math,ctx,derived,dest,spec,QuoteNode(Tuple(ports)),Expr(:tuple,names...),QuoteNode(want),
-        QuoteNode(Tuple(Any[last(eq.args) for eq in eqs])), Expr(:macrocall,GlobalRef(Base,Symbol("@__MODULE__")),line))
+        QuoteNode(Tuple(Any[_without_own_values(last(eq.args)) for eq in eqs])),
+        _src_place(rhs, Expr(:macrocall,GlobalRef(Base,Symbol("@__MODULE__")),line)), _src_later(rhs,caller)...)
+end
+# The functions that `rhs` calls and that `caller` does not have now, as the last argument of the two functions that
+# write an equation. No argument where there is none.
+function _src_later(rhs, caller::Module)
+    later = Any[]
+    _kr_each_call(rhs) do call
+        f = first(call.args)
+        _kr_below(f,caller) && f ∉ later && push!(later,f)
+    end
+    isempty(later) ? () : (QuoteNode(Tuple(later)),)
+end
+
+# The call `rhs` of a kernel that gives `count` results, as one equation with a name for each. The arguments of
+# `_kernel_results_call` from it: the equation, its ports, the quantities that they stand for, the names of the results,
+# and the call with the ports in it.
+function _src_results(rhs, count::Int, line, caller)
+    names, ports, used = Any[], Symbol[], Set{Symbol}()
+    _src_globals!(used,rhs)
+    call = _src_operands(rhs,names,ports,used,caller)
+    results = Symbol[_src_port!(used,nothing,Symbol(:result_,i),"updated_") for i in 1:count]
+    equation = Expr(:macrocall,GlobalRef(ReactiveKernels,Symbol("@kernel")),line,
+        Expr(:(=),Expr(:call,gensym(:equation),ports...),Expr(:block,line,Expr(:(=),Expr(:tuple,results...),call))))
+    equation, QuoteNode(Tuple(ports)), Expr(:tuple,names...), QuoteNode(Tuple(results)), QuoteNode(_without_own_values(call))
 end
 
 # An index selecting a whole row/column has a storage lowering on both
@@ -359,11 +474,13 @@ function _src_assignment(ctx,lhs,rhs,derived,line,caller)
     end
     callee = Meta.isexpr(rhs,:call) ? first(rhs.args) : nothing
     qualified = Meta.isexpr(callee,:.,2)
-    module_call = qualified && first(callee.args) isa Symbol && isdefined(caller,first(callee.args)) &&
-        getfield(caller,first(callee.args)) isa Module
-    if (qualified && !module_call) || _src_splice(callee)
-        kernel=_src_splice(callee) ? only(callee.args) : callee
-        return _src_call(:_source_recipe,ctx,derived,dest,kernel,Expr(:tuple,_src_name.(rhs.args[2:end])...))
+    _src_splice(callee) &&
+        return _src_call(:_source_called,ctx,derived,dest,only(callee.args),Expr(:tuple,_src_name.(rhs.args[2:end])...))
+    # `a.f(x)` for an `a` that is no module where the text is read: a value in the scope of the text, or a module that is
+    # defined below it. The build has `a.f`. A step's own kernel takes names alone, so any other argument decides here.
+    if qualified && isnothing(_kr_module(first(callee.args),caller)) && all(_src_isname,rhs.args[2:end])
+        return _src_call(:_source_called,ctx,derived,dest,callee,Expr(:tuple,_src_name.(rhs.args[2:end])...),
+            Expr(:->,Expr(:tuple),_src_math(ctx,dest,rhs,derived,line,caller)))
     end
     if !derived
         if _src_isname(rhs)
@@ -414,10 +531,11 @@ Base.@nospecializeinfer function _source_write(s, @nospecialize(dest), kernel::_
         _layout_rule!(s, _source_names(s, dest), operands) do layouts
             x, i, v = layouts
             x isa AbstractArray && ndims(x) == rank || throw(ArgumentError(
-                "$array is written with $rank $(rank == 1 ? "index" : "indices"), which is not its number of axes"))
+                "$(_said_bare(s, array)) is written with $rank $(rank == 1 ? "index" : "indices"), which is not its number of axes"))
             expected = ntuple(k -> k == D ? axes(i, 1) : axes(x, k), rank)
             v isa AbstractArray && axes(v) == expected || throw(DimensionMismatch(
-                "$array at $(length(i)) indices takes an array of size $(map(length, expected)); $value has $(v isa AbstractArray ? "size $(size(v))" : "no axes")"))
+                "$(_said_bare(s, array)) at $(length(i)) indices takes an array of size $(map(length, expected)); " *
+                "$(_said_bare(s, value)) has $(v isa AbstractArray ? "size $(size(v))" : "no axes")"))
             x
         end
         ports = [:x, :i, :v]
@@ -452,7 +570,7 @@ end
 end
 
 function _source_literal(s,n,value)
-    isnothing(s.layouts) || _record_layout!(s,n,value)
+    isnothing(s.layouts) || _hand_example!(s,n,Returns(value))
     SetValue(_source_slot(s,n),value)
 end
 function _source_index(s,n,count)
@@ -472,6 +590,6 @@ function _source_predicate(s, guard=false)
     n=Symbol(guard ? "#only_saves_work" : "#condition",count(k -> _is_guard(k) == guard,keys(s.predicates))+1)
     s.predicates[n]=false
     s.types[n]=Bool
-    isnothing(s.layouts) || _record_layout!(s,n,false)
+    isnothing(s.layouts) || _hand_example!(s,n,Returns(false))
     n
 end

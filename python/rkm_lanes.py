@@ -19,7 +19,7 @@ from rkm_checks import unchecked
 from rkm_jax import compiler_options
 from rkm_storage import canonical, digest
 from rkm_state import value
-from rkm_trace import TraceIndex
+from rkm_trace import TraceIndex, restore_history
 
 # Summary row of a chain that has not started: running, keeping no draws, without
 # a score or a window end (the columns of `_chain_summary_value` in src/streaming.jl).
@@ -60,8 +60,11 @@ def shared_leaves(trees):
     to their compiled operations once, without a row for each fit
     (`stack_prepared`, `lane_inputs`). Under the lanes' map an index array
     that has a row for each fit makes every gather and scatter by it a batched
-    one; one that every lane shares indexes as in a single fit. What that
-    saves in a round of this runner is not measured yet.
+    one; one that every lane shares indexes as in a single fit. In the one
+    timing so far that gained nothing in a round's seconds: 8 fits of a
+    four-term panel on 4 lanes of a card, with one shared array of 8,640
+    bytes (benchmark/shared_inputs/receipts). A model whose shared arrays
+    are large is not measured.
     """
     structure = jax.tree.structure(trees[0])
     if any(jax.tree.structure(tree) != structure for tree in trees[1:]):
@@ -151,8 +154,7 @@ def lane_inputs(shared=None):
 
 # A round's loops (its evaluations and NUTS's subtree merges) run as CUDA graphs
 # with conditional nodes instead of host-driven loops: without them the host
-# waits on the device at every loop test, and the GPU idled about 60% of a round
-# of the pretest model (80 lanes, 1,205 coordinates).
+# waits on the device at every loop test.
 COMMAND_BUFFERS = {"xla_gpu_enable_command_buffer": "FUSION,CUBLAS,CUBLASLT,CUSTOM_CALL,CUDNN,WHILE,CONDITIONAL",
                    "xla_gpu_graph_min_graph_size": 1}
 
@@ -360,8 +362,7 @@ class LaneExecutables:
         return states
 
 
-# Lanes whose between-rounds step runs together: one compilation, and a group
-# costs about what one lane does on a GPU.
+# Lanes whose between-rounds step runs together, in one compiled call.
 BETWEEN = 8
 
 # A checkpoint copies every lane's state to the host and writes it. After a
@@ -571,13 +572,7 @@ def run_lanes(bundle, jobs, prepared, initials, keys, *, lanes, segment_draws, s
         rounds = int(host["rounds"])
         if rounds != saved["rounds"]:
             raise ValueError("lane checkpoint round differs from its record")
-        traces.update(saved["traces"])
-        reports.update(saved["reports"])
-        for f, fit_id in enumerate(ids):
-            for reference in traces[fit_id]:
-                indices[f].append(store.read_arrays(reference))
-        for name in timing:
-            timing[name] += saved["timing"][name]
+        traces, reports = restore_history(saved, store, ids, indices, timing)
         timing["initialize"] += time.perf_counter() - t0
     # The round compiles ahead of the loop, so its minutes of compilation are
     # reported as such rather than inside the first round's device time.
