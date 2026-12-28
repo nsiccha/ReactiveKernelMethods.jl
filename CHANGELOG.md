@@ -9,6 +9,48 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## After 0.1.98
+
+### A `let` whose names a method reads, and the shape of a choice
+
+- **Built now, where 0.1.97 refused it:** in an update, a method of the state or
+  the field of an entry that reads a name of a `let`, as
+  `x = let n = 2u; plus(n) end`, `x = let n = 2u, w = plus(n); n + w end`,
+  `x = let n = n; plus(n) end` and `a = x + (let k = 2; rows[k].mu end)`. The
+  build computes what the `let` binds in front of the line, in Julia's order and
+  under names of its own, so the state's `n` stays as it is. The first value of
+  the `let` can change the state or draw, as in `let n = tick!(); plus(n) end`.
+- **What stays refused beside such a method,** with what to write instead: a step
+  or a draw behind the first value of the `let`, so also a draw that reads a name
+  of it; a body of several lines, or one with a `local`; a body that is a name of
+  the state alone, as in `let m = n, k = plus(m); m end`; an assignment inside
+  the body; a function in the `let` with an argument of the same name as a
+  quantity that the `let` hands on, as in
+  `let v = n; sum(n -> n + v, w) + plus(v) end`; and a left side that takes a
+  value apart. Write what the `let` binds as lines before. A method inside a loop
+  or a function of an expression is refused as before, and so is the field of an
+  entry at a name of a `let` in an equation of a state.
+- **Built now, where it was refused for want of a shape:** a value that only a
+  `let`, a block of several lines, a choice `c ? x : y`, `a && b` or `a || b`
+  gives, as `m = u > 0 ? w : 2 .* w` with a `u` that the run decides. So a choice
+  can be the equation of a kernel that is called for each entry, as
+  `value = a === b ? 1.0 : 2.0`. No earlier line has to start the name any more.
+  For JAX, write `==`: ReactiveKernels writes no `===` of two values of the run.
+  - **The arms of a choice must agree in type and array axes.** `u > 0 ? 1.0 : 2`
+    and `u > 0 ? w : 1.0` are refused as before, and the refusal now names the
+    two types. Write `2.0` for `2`, or `fill(1.0, size(w))` for `1.0`.
+  - A choice that the build decides, as by a name in `constants`, is not one of
+    these: it has the shape of the arm that is built, and the other arm can have
+    any, as before.
+  - `a && b` and `a || b` have a shape where every part is true or false.
+  - A name to which a loop or an arm gives a value inside the `let` has no shape.
+  - So the build can tell the right side of `w .= let; local e = v; e .+ 1 end`
+    from one number and builds it. With a number for `v` the refusal says that
+    the right side is one number, in place of "the build cannot tell".
+- No text that 0.1.97 builds gets another value by this: the `let` is taken apart
+  only where it was refused, and these shapes are asked only where nothing else
+  gives a value one.
+
 ## 0.1.97
 
 **Breaking in this version.** Each of these says Breaking where it stands

@@ -425,6 +425,7 @@ function _refuse_absent(s, rules, missing::Vector{Int}, absent::Vector{Symbol})
         text isa String || continue
         name, shown = rule.outputs[at], "the result of `$text`"
         reason, elsewhere = _kernel_call_said(s, rule)
+        isempty(reason) && (reason = _choice_said(s, rule))
         break
     end
     what = isempty(listed) ? "a value that has no name in the text" : join(listed, ", ")
@@ -1353,6 +1354,18 @@ function _kernel_call_said(s, rule::_LayoutRule)
     "", false
 end
 
+# Why the choice in the equation of `rule` has no layout, as a sentence of the refusal, where each arm has one.
+function _choice_said(s, rule::_LayoutRule)
+    math = rule.infer
+    math isa _MathLayout && length(math.expressions) == 1 || return ""
+    x = _strip_block(only(math.expressions))
+    Meta.isexpr(x, (:if, :elseif), 3) || return ""
+    env = _math_values(math, _operands(rule, s.layouts.values), true)
+    a, b = _layout_expr(x.args[2], env, math.author), _layout_expr(x.args[3], env, math.author)
+    _layout_known(a) && _layout_known(b) || return ""
+    "The arms of this choice, $(typeof(a)) and $(typeof(b)), must agree in type and array axes. "
+end
+
 # A vector times a matrix of one row, as `x * transpose(y)`. A name that is given
 # `transpose(y)` has a plain matrix for its example. Julia multiplies the two
 # entry by entry for the transpose and by its matrix product for the matrix, and
@@ -1521,22 +1534,30 @@ const _CALLED_LATER = Symbol("#called later")
 # So does this one, where the block around the text binds a name that the equation calls: what stands under it is a
 # dictionary of these names. Such a name goes before one of the module, as in Julia.
 const _OF_THE_BLOCK = Symbol("#of the block")
-# And so does this one, for the question of `_kernel_dotted` alone: whether a value is one number. Only there have a `let`, a
-# `do` block and a choice a layout.
+# And so does this one, for the question of `_kernel_dotted` alone: whether a value is one number.
 const _ASKED_FOR_A_NUMBER = Symbol("#asked for a number")
-# The layout of a value of these forms, and `nothing` for any other expression. Of two arms that are a number each, one
-# stands for both.
+# The layout of a `let`, a block, a `do` block, a choice, `a && b` and `a || b`, and `nothing` for any other expression. Only
+# the second pass asks, so no name that has a shape from elsewhere is given another one by these.
+# - The arms of a choice must have one layout, which is then that of the choice, whichever arm runs or is built. For the
+#   question whether the value is one number, two numbers of any type are enough.
+# - What a `let` or a block binds has the layout of its value there. A function that it defines has none, also where the
+#   module has one of that name, and neither has a name that a loop or an arm gives a value.
 function _layout_of_form(x::Expr, env::Dict{Symbol,Any}, author::Module)
     if x.head === :do && Meta.isexpr(first(x.args), :call)
         return _layout_expr(_do_as_call(x), env, author)
     elseif x.head in (:if, :elseif) && length(x.args) == 3
-        arms = Any[_layout_expr(a, env, author) for a in x.args[2:3]]
-        return all(a -> a isa Number, arms) ? first(arms) : _unknown_layout
+        a, b = _layout_expr(x.args[2], env, author), _layout_expr(x.args[3], env, author)
+        haskey(env, _ASKED_FOR_A_NUMBER) && a isa Number && b isa Number && return a
+        return _layout_known(a) && _layout_known(b) && _same_layout(a, b) ? a : _unknown_layout
+    elseif x.head in (:&&, :||)
+        return all(a -> _layout_expr(a, env, author) isa Bool, x.args) ? false : _unknown_layout
     elseif x.head in (:let, :block)
         # The lines one after the other, those in the head of a `let` first. The last one has the value.
         names, value = copy(env), _unknown_layout
+        foreach(n -> names[n] = _unknown_layout, _declared_names!(Symbol[], Expr(:block, x.args...)))
         for part in x.args, line in (Meta.isexpr(part, :block) ? part.args : Any[part])
             line isa LineNumberNode && continue
+            Meta.isexpr(line, :local, 1) && Meta.isexpr(only(line.args), :(=), 2) && (line = only(line.args))
             name, given = Meta.isexpr(line, :(=), 2) ? line.args : (nothing, line)
             name isa Union{Nothing,Symbol} || return _unknown_layout
             # What a part of the line gives a name is not followed, as in `flag && (e = x)` or in a loop. A block and a `let`
@@ -1566,7 +1587,7 @@ function _layout_expr(@nospecialize(x), env::Dict{Symbol,Any}, author::Module)
         x in (:Inf,:NaN,:π,:nothing,:missing) && return getfield(Base,x)
     end
     x isa Expr || return _unknown_layout
-    form = haskey(env, _ASKED_FOR_A_NUMBER) ? _layout_of_form(x, env, author) : nothing
+    form = haskey(env, _SECOND_PASS) ? _layout_of_form(x, env, author) : nothing
     isnothing(form) || return form
     if x.head === :ref
         a = _layout_expr(first(x.args),env,author)
