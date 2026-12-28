@@ -474,6 +474,36 @@ function check_brm_centering(name, brmi; gradient=false, check_defaults=false,
     (; rk, rows, kernels)
 end
 
+@testset "Unsplit nested cells preserve the order of addition" begin
+    scale = (; constant=0.0, linear=[], unit=[], bounded=[], simplex=[])
+    block = (; target=0.0, log_scales=[scale], correlation=(; free=[], cpc=[]), mixing=[])
+    cells = NamedTuple[]
+    # Three nested intercepts with 2, 4 and 8 levels. Each parent has two children.
+    for b in 1:3, g in 1:2^b
+        i = length(cells) + 1
+        containers = [2^j - 2 + cld(g, 2^(b-j)) for j in 1:b-1]
+        location = (; coefficient=1, terms=[], walks=[], containers)
+        push!(cells, (; cell=i, block=b, level_index=g, term=1, family=:ranef,
+            effect=i + 1, conditioning=Int[], location))
+    end
+    k = centering_kernels((; blocks=fill(block, 3), cells))
+    x, c = zeros(15), zeros(14)
+    x[1], x[2], x[4] = 1.0, -1.0, 2.0^-55
+    c[7] = 1.0
+    # (1 - 1) + 2^-55 survives. Computing 1 + (-1 + 2^-55) loses it.
+    y = invoke_kernel(k.to_model, x, c)
+    loc, _ = invoke_kernel(k.geometry, y)
+    @test loc[7] == 2.0^-55
+    @test y[8] == -2.0^-55
+    @test invoke_kernel(k.from_model, y, c) == x
+
+    # With no containing cells, leave even the sign of a zero offset alone.
+    pop = (; family=:pop, cell=1, block=1, effect=1, scale, location=(; constant=-0.0))
+    single = centering_kernels((; blocks=[block], cells=[pop]))
+    offset, _ = invoke_kernel(single.geometry, [1.0])
+    @test signbit(only(offset))
+end
+
 @testset "Grouping means in the default BRM frame" begin
     data = (; g=["a","b","a","b","c","a","b","c","b"],
         h=["r","r","s","s","s","r","r","r","s"],

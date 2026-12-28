@@ -34,10 +34,11 @@ function _centering_arrays(plan, ::Type{T}, extra=NamedTuple[]) where T
     tc, tw, tl = zeros(Int, n, term_width), zeros(T, n, term_width), zeros(Int, n, term_width)
     walk_width = max(1, maximum(length(r.location.walks) for r in rows))
     wc, ww = zeros(Int, n, walk_width), zeros(T, n, walk_width)
-    # A nested cell can read every contrast of a containing group. Give
-    # each weighted read one step just before its cell, rather than padding
-    # every cell to the size of the largest group. The loop stays static.
-    steps, weights = Int[], T[]
+    # A positive step starts the cell's location. Each negative step adds
+    # one earlier effect, in row order. Finish the cell on its last step.
+    # This keeps static loop bounds without padding every location to the
+    # number of contrasts in the largest containing group.
+    steps, weights, finish = Int[], T[], Bool[]
     mixing = zeros(Int, n)
     stick = zeros(Int, n, width(:simplex))
     for (p, c) in enumerate(rows)
@@ -78,17 +79,21 @@ function _centering_arrays(plan, ::Type{T}, extra=NamedTuple[]) where T
             wc[p, j], ww[p, j] = a.cell, a.weight
         end
         if p <= length(cells)
+            push!(steps, p)
+            push!(weights, zero(T))
+            push!(finish, false)
             for q in c.location.containers
                 push!(steps, -q)
                 push!(weights, one(T))
+                push!(finish, false)
             end
             for a in get(c.location, :sums, ())
                 1 <= a.cell < p || throw(ArgumentError("summed cells must precede cell $p"))
                 push!(steps, -a.cell)
                 push!(weights, a.weight)
+                push!(finish, false)
             end
-            push!(steps, p)
-            push!(weights, zero(T))
+            finish[end] = true
         end
         mixing[p] = c.mixing
     end
@@ -123,7 +128,7 @@ function _centering_arrays(plan, ::Type{T}, extra=NamedTuple[]) where T
     has_conditioning && (data = merge(data, (; ci, cv, conditioning)))
     has_coefficient && (data = merge(data, (; coefficient)))
     has_terms && (data = merge(data, (has_term_logscale ? (; tc, tw, tl) : (; tc, tw))))
-    has_containers && (data = merge(data, (; steps, weights)))
+    has_containers && (data = merge(data, (; steps, weights, finish)))
     has_walks && (data = merge(data, (; wc, ww)))
     (has_field || has_phi) && (data = merge(data, fields))
     # The scale of an HSGP cell: BayesianRegressionModels' table and function.
@@ -416,9 +421,9 @@ end
 end
 
 @traceable _centering_pair_order(m) = m.effect
-@traceable _centering_pair_step(m, i) = (i, zero(eltype(m.target)))
+@traceable _centering_pair_step(m, i) = (i, zero(eltype(m.target)), true)
 @traceable _centering_nested_order(m) = m.steps
-@traceable _centering_nested_step(m, i) = (m.steps[i], m.weights[i])
+@traceable _centering_nested_step(m, i) = (m.steps[i], m.weights[i], m.finish[i])
 
 @traceable function _centering_add_walks(location, x, y, log_scale, m, p, f_eff)
     for j in axes(m.wc, 2)
@@ -445,14 +450,13 @@ end
     loc = zeros(eltype(x), length(m.effect))
     log_scale = zeros(eltype(x), length(m.effect))
     log_jacobian = zero(eltype(x))
-    containing = zero(eltype(x))
+    p = 0
+    location = zero(eltype(x))
+    ls = zero(eltype(x))
     for i in eachindex(f_order(m))
-        p, weight = f_step(m, i)
-        if p < 0
-            q = -p
-            value = f_eff(x, y, m.effect[q])
-            containing += weight * (m.target[q] == 0 ? exp(log_scale[q]) * value : value)
-        else
+        step, weight, finish = f_step(m, i)
+        if step > 0
+            p = step
             base = _centering_cell_logscale(x, m, p, f_lin, f_unit, f_bnd, f_smp, f_mix, f_spec, f_fld)
             location = f_loc(x, m, p)
             # Conditioning, containing and walk effects are read in the model frame.
@@ -461,11 +465,17 @@ end
             # Further terms are coordinates no cell rewrites, each by its weight
             # and, where it names one, the exponential of a log-scale coordinate.
             location = f_trm(location, x, m, p)
-            location += containing
-            containing = zero(eltype(x))
+            ls = base + log(rest) / 2
+        else
+            # Adding a subtotal here would change the rounding of nested
+            # per-level effects, even with block_means=false.
+            q = -step
+            value = f_eff(x, y, m.effect[q])
+            location += weight * (m.target[q] == 0 ? exp(log_scale[q]) * value : value)
+        end
+        if finish
             # A walk cell's effect is its scale times its compiled value.
             location = f_wlk(location, x, y, log_scale, m, p, f_eff)
-            ls = base + log(rest) / 2
             c, t = control[p], m.target[p]
             y[m.effect[p]] = f_frm(x[m.effect[p]], location, ls, c, t)
             log_jacobian += (t - c) * ls
