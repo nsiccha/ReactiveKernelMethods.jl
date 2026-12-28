@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import jax
 import jax.numpy as jnp
 import numpy as np
+from same_shape import equal
 
 jax.config.update("jax_enable_x64", True)
 sys.path[:0] = [sys.argv[1], str(Path(__file__).resolve().parents[1] / "python")]
@@ -60,5 +61,6 @@ for settle, native in ((False, cases.MAPPED["judged"]), (True, cases.MAPPED["set
     verdicts, admitted, active = (np.asarray(x) for x in mapped(summaries, verdicts, settle, defaults))
     for fit, (native_verdicts, native_admitted, native_active) in enumerate(native):
         np.testing.assert_allclose(verdicts[fit], np.array(native_verdicts), rtol=1e-12, err_msg=f"fit {fit}")
-        assert (int(admitted[fit]), bool(active[fit])) == (native_admitted, native_active), (fit, settle)
+        equal(admitted[fit], native_admitted, err_msg=f"fit {fit}, settle={settle}")
+        equal(active[fit], native_active, err_msg=f"fit {fit}, settle={settle}")
 print("quorum: one mapped admission of", len(summaries), "fits, judged and settled")

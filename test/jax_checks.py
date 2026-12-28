@@ -36,6 +36,7 @@ def raises(call, error, text):
 
 
 def equal(actual, expected):
+    assert np.shape(actual) == np.shape(expected), (np.shape(actual), np.shape(expected))
     np.testing.assert_array_equal(actual, expected)
 
 

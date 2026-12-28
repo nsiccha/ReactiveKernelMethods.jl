@@ -9,6 +9,7 @@ import importlib
 import jax
 import jax.numpy as jnp
 import numpy as np
+from same_shape import close, equal
 
 sys.path.insert(0, sys.argv[1])
 jax.config.update("jax_enable_x64", True)
@@ -58,7 +59,7 @@ for dtype in (np.float32, np.float64):
     for i, (x, v) in enumerate(ref):
         for a, e in zip(actual, (x, v, (x @ x + v @ v) / 2), strict=True):
             assert a.dtype == dtype
-            np.testing.assert_allclose(a[i], e, rtol=1e-6 if dtype is np.float32 else 1e-14)
+            close(a[i], e, rtol=1e-6 if dtype is np.float32 else 1e-14)
     seen = []
     def force(x):
         jax.debug.callback(lambda a: seen.append(np.asarray(a).copy()), x)
@@ -69,7 +70,7 @@ for dtype in (np.float32, np.float64):
     jax.effects_barrier()
     assert len(seen) == 2
     for a, e in zip(result, leapfrog(q[0], p[0], dt, 1), strict=True):
-        np.testing.assert_array_equal(a, e)
+        equal(a, e)
 
     joint = importlib.import_module(f"joint_{suffix}")
     seen.clear()
@@ -81,4 +82,4 @@ for dtype in (np.float32, np.float64):
     jax.effects_barrier()
     assert len(seen) == 2
     for field, expected in zip(actual, ([0.875], [0.3125], 0.875**2 / 2), strict=True):
-        np.testing.assert_array_equal(field, expected)
+        equal(field, expected)

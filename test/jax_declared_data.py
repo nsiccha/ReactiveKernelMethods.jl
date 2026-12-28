@@ -13,6 +13,7 @@ import importlib
 
 import jax
 import numpy as np
+from same_shape import equal
 
 sys.path.insert(0, sys.argv[1])
 jax.config.update("jax_enable_x64", True)
@@ -33,5 +34,5 @@ for name, inputs, data, outputs, given, fixed, expected in cases:
         result = transition(*arguments, **module.prepare_data(*(value(v) for v in fixed)))
         assert len(result) == len(expected), (name, len(result), len(expected))
         for output, got, want in zip(outputs, result, expected):
-            np.testing.assert_array_equal(got, value(want), err_msg=f"{name}: {output}")
+            equal(got, value(want), err_msg=f"{name}: {output}")
 print(f"{len(cases)} modules with declared data agree with the interpreter on {jax.devices()}")
