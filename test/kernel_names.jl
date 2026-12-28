@@ -252,16 +252,21 @@ end
         updates="act!(q; c=copy(q), r=c) = begin\nr.b = 5.0\nout = c.b\nend")
 end
 
-# `at = made.counter` takes a number, and is a use of the stream that `made` names.
+# `made.counter` is a number. Read before the first draw it is Julia's under each name of the stream, and after it the draw is
+# missing there. A round of a loop reads after the draws of the one before.
 @testset "the counter of a stream is a number" begin
     right(body) = @test gives_julias_values("made = stream_at(n)\n$body\nout = 1.0 * at", (:x, :out))
     right("at = made.counter\nx = randn(made)")
     right("x = randn(made)\nat = made.counter")
     right("t = (; inner=made, k=1.0)\nx = randn(t.inner)\nat = t.inner.counter")
+    right("t = (; inner=made, k=1.0)\nat = made.counter\nx = randn(t.inner)")
+    right("other = made\nat = made.counter\nx = randn(other)")
+    right("other = made\nat = 0\nfor i in 1:3\nat += made.counter\nend\nx = randn(other)")
     refused(body) = @test_throws "`go!` gives the stream `made` a second name, `other`, and the method draws from `other` " *
         "and uses `made` as well" build("", "made = stream_at(n)\nother = made\n$body\nout = 1.0 * at", (:x, :out))
     refused("x = randn(other)\nat = made.counter")
-    refused("at = made.counter\nx = randn(other)")
+    refused("x = randn(other)\nat = 2 * made.counter")
+    refused("at = 0\nx = 0.0\nfor i in 1:3\nat += made.counter\nx += randn(other)\nend")
 end
 
 # `r = s` in an update writes what the call gave for `r`. The two are one value until the call ends, and the caller's are two.
