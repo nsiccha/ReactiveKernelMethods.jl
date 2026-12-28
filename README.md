@@ -249,11 +249,28 @@ and a method's name says what the method does:
   `x` as a plain value. To change the caller's value, return the new one
   (`x = add!(x, y)`), or hand the update the state and write through a dot
   (`s.x = ...`, `s.x[i] = ...`).
-- In an update, `z = y` gives `z` an array of its own, and so does a field of a
-  new named tuple, as `a` of `(; a=y)`. A write into it, as `z .= 2 .* z` or
-  `z[1] = 0.0`, does not reach `y`, as it would in Julia. Write `z = copy(y)`
-  where `z` is to have its own array, and write into `y` itself where both are to
-  change. A `z = y` that is only read is right as it stands.
+- In an update, `z = y` gives `z` a copy of the array, and so does a field of a
+  new named tuple, as `a` of `(; a=y)`. In Julia both names are one array. So a
+  method is refused when it is built where a line writes into one of the two, as
+  `z .= 2 .* z` or `z[1] = 0.0`, and a later line reads the other one or the
+  caller gets it back. Write `z = copy(y)` where `z` is to have its own array, and
+  write into `y` itself where both are to change. The same holds for `y'`,
+  `transpose(y)` and `vec(y)`, for a named tuple with two names, and for an
+  argument that the call leaves out and whose default names the value. A second
+  name that is only read, or that is read before the write alone, is right as it
+  stands. `copy!(z, q)` between named tuples gives each field of `z` a new value,
+  and does not write into the array that the field had.
+- A random stream with two names, as after `other = rng`, is one stream in Julia.
+  A method that draws from one of the names and uses the other one is refused,
+  whatever the order of the lines. Draw from `rng` throughout, or write
+  `other = copy(rng)` for a second stream that gives equal numbers on purpose. The
+  counter alone, `rng.counter`, is a number: what a line reads of it before the
+  first draw stays, and a method that reads it under the other name after a draw
+  is refused.
+- The build does not see a second name in three places: where a function of Julia
+  gives back the very array that it was given, as `same(y) = y`, where a name
+  lasts from one method of a state to the next, and in an entry of a bank, as
+  `row = rows[i]`. Write `copy` there if one of the two is written.
 - A named tuple or a random stream that is handed whole to an update of a
   state, with `!`, is no copy. `r = (; r..., counter=0)`, `r = q` and
   `copy!(r, q)` give the caller's the whole value, `r.counter = 0` writes its

@@ -365,10 +365,9 @@ function _resolve_layouts!(s, needed::Union{Nothing,Set{Symbol}}=nothing)
     end
     # A statement that is refused by the type of a value says more than that its result has no layout.
     _answer_asked!(s)
-    if !isempty(absent)
-        _ask_before_the_stop(layouts, missing)
-        _refuse_absent(s, layouts.rules, missing, absent)
-    end
+    isempty(absent) || _ask_before_the_stop(layouts, missing)
+    _refuse_missed(s)
+    isempty(absent) || _refuse_absent(s, layouts.rules, missing, absent)
     # A rule without a result asks something of its operands and gives no layout (`_IdentityRule`). Every quantity has a
     # layout by now, so each such rule was asked, unless an operand of it is no quantity any more. It is asked without
     # the layout of that one, so that none stays silent.

@@ -539,6 +539,7 @@ Base.@nospecializeinfer function _update_method(state, update!, inputs, selected
     kernels = _sampler_bindings(bindings)
     requested = _requested_fields(update!, fields, inputs, group, kernels, filter(n -> n ∉ update!.returns,selected))
     ctx = MethodSource(; inputs, hints)
+    ctx.build.given_back = collect(Symbol, selected)
     _attach_kernel!(ctx, state, kernels; requested, names, absent=setdiff(absent, missed))
     fields_read = filter(n -> n ∉ update!.returns && haskey(fields, n), selected)
     method, results, storage = _kernel_entry(ctx, update!, kernels; groups=group, supplied=keys(inputs),
@@ -591,6 +592,7 @@ Base.@nospecializeinfer function _state_transition(states, update, inputs, @nosp
     selected = _name_tuple(outputs)
     _check_own_outputs(states, update, selected)
     ctx = MethodSource(; inputs, hints)
+    ctx.build.given_back = collect(Symbol, selected)
     kernels = _sampler_bindings(bindings)
     (body,), records, storage = _kernel_bodies(ctx, states, (update,), kernels, constants, (;); phases, stored_outside)
     given_back = filter!(n -> n isa Symbol, Any[get(records, n, n) for n in selected])

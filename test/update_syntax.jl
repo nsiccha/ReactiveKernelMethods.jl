@@ -6878,7 +6878,7 @@ end
         coin = rand(r)
         return coin
     end
-    # Another name for the stream is a stream of its own.
+    # Another name for the stream is the same stream in Julia.
     renamed(r) = begin
         mine = r
         coin = rand(mine)
@@ -9656,16 +9656,27 @@ end
         nudge!(m)
         out = mean_of(stats)
     end
+    from_copy!() = begin
+        stats = copy(spare)
+        nudge!(m)
+        out = mean_of(stats)
+    end
     from_function!() = begin
         nudge!(m)
         moved = moved_mean(stats)
         stats = moved
         out = mean_of(stats)
     end
-    # The copy is read whole after the write, so it is the named tuple of the fields as they are.
     kept!() = begin
         nudge!(m)
         spare = stats
+        nudge!(m)
+        out = mean_of(spare)
+    end
+    # The copy is read whole after the write, so it is the named tuple of the fields as they are.
+    kept_copy!() = begin
+        nudge!(m)
+        spare = copy(stats)
         nudge!(m)
         out = mean_of(spare)
     end
@@ -18251,6 +18262,12 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
     @testset "a factor of which the build does not know whose it is: $update" for update in (:beside_a_step!, :handed_beside_a_step!)
         @test_throws second_name unread_factor(update; hints=(; F=cholesky(Symmetric(spd))))
     end
+    # After `stats = spare` both names are one named tuple in Julia, and `nudge!` writes into it (kernel_names.jl).
+    @testset "a named tuple with two names, written by a held state: $update" for (update, words) in (
+            (:from_spare!, "gives the named tuple `spare` a second name, `stats`, writes `stats.mu`, and the caller gets `spare.mu` back"),
+            (:kept!, "gives the named tuple `stats` a second name, `spare`, writes `stats.mu` and reads `spare.mu` after that"))
+        @test_throws words means(update)
+    end
     # In Julia `out` is twice the sum of before: the held state has the factor that `r` is.
     @test_throws second_name factor(:told_beside!)
     @testset "$name" for (name, build, expected) in [
@@ -18391,10 +18408,10 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
             ("carried_whole", () -> means(:whole!), (3.0, (; mu=3.0, n=3), (; mu=9.0, n=8))),
             ("carried_handed", () -> means(:handed!), (2.0, (; mu=2.0, n=3), (; mu=9.0, n=8))),
             ("carried_then_assigned", () -> means(:then_spare!), (2.0, (; mu=9.0, n=8), (; mu=9.0, n=8))),
-            ("carried_after_assigned", () -> means(:from_spare!), (10.0, (; mu=10.0, n=8), (; mu=9.0, n=8))),
+            ("carried_after_assigned", () -> means(:from_copy!), (10.0, (; mu=10.0, n=8), (; mu=9.0, n=8))),
             ("carried_from_function", () -> means(:from_function!), (6.0, (; mu=6.0, n=3), (; mu=9.0, n=8))),
             ("carried_filled", () -> means(:filled!; state=S.fills_mean), (9.0, (; mu=9.0, n=8), (; mu=9.0, n=8))),
-            ("carried_kept", () -> means(:kept!), (2.0, (; mu=3.0, n=3), (; mu=2.0, n=3))),
+            ("carried_kept", () -> means(:kept_copy!), (2.0, (; mu=3.0, n=3), (; mu=2.0, n=3))),
             ("carried_told", () -> means(:told!), (1.0, (; mu=2.0, n=3), (; mu=9.0, n=8))),
             # Told whole as `before`, it stays the value of the call.
             ("carried_told_whole", () -> owned(S.holds_keeps_mean, :go!, (; stats=(; mu=1.0, n=3), out=0.0), (:out, :stats)),
@@ -24577,8 +24594,6 @@ end
             ("one value", :both!, one_value(:both!), 4 + (drawn(7) + 10 * drawn(2))),
             ("a record", :onward!, record(:onward!), 4 + drawn(7) + drawn(2)),
             ("a record", :ahead!, record(:ahead!), 4 + drawn(4) + drawn(2)),
-            ("one value", :rename!, one_value(:rename!), 4 + drawn(2) + drawn(2)),
-            ("a record", :rename!, record(:rename!), 4 + drawn(2) + drawn(2)),
             ("one value", :rewind!, one_value(:rewind!), 4 + drawn(0) + drawn(2)),
             ("a record", :rewind!, record(:rewind!), 4 + drawn(0) + drawn(2)),
             ("a record", :step!, record(:step!), 4 + drawn(7) + drawn(2)),
@@ -24587,16 +24602,19 @@ end
         @test first(values(run!(s))) == expected
         @test first(values(transition!(prepare_julia(s)))) == expected
     end
+    # A draw from a second name of the stream would leave the stream where it was, and both draws of the update would give
+    # one number (kernel_names.jl).
+    @testset "a second name for the stream, held as $held" for (held, build) in (("one value", one_value), ("a record", record))
+        @test_throws "`renamed` gives the stream `r` a second name, `mine`, and the method draws from `mine`" build(:rename!)
+    end
     @test last(values(run!(one_value(:double!)))) == [1.0, 2.0]
     # The caller's stream moves by the draws from it alone, and not by those from a stream that the text makes itself.
     y, v = 4.0, [1.0, 2.0]
     @testset "$name moves the caller's stream by $draws, held as $held" for (held, state, inputs, name, draws) in (
             ("one value", UpdateSyntax.given_stream, (; y, v, rng), :onward!, 0),
             ("one value", UpdateSyntax.given_stream, (; y, v, rng), :onward_twice!, 0),
-            ("one value", UpdateSyntax.given_stream, (; y, v, rng), :rename!, 0),
             ("one value", UpdateSyntax.given_stream, (; y, v, rng), :both!, 1),
             ("a record", UpdateSyntax.given_record, (; y, rng), :onward!, 1),
-            ("a record", UpdateSyntax.given_record, (; y, rng), :rename!, 1),
             ("a record", UpdateSyntax.given_record, (; y, rng), :ahead!, 1),
             ("a record", UpdateSyntax.given_record, (; y, rng), :step!, 1))
         s = compile_state_transition(state, name, inputs; outputs=(:rng,))
