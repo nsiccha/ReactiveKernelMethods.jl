@@ -94,6 +94,21 @@ end
         x = 0.0 < a < given(b) < limit() ? 1.0 : 2.0
     end
 end
+# The last operand is such a call of a method's value, and the `if` statement to write where it is one of a name alone.
+@kernel bound_last(a, b, x) = begin
+    limit() = 4.0 + sqrt(a)
+    of_a_method!() = begin
+        x = 0.0 < a < given(limit()) ? 1.0 : 2.0
+    end
+    with_an_if!() = begin
+        if 0.0 < a
+            top = given(b)
+            x = a < top ? 1.0 : 2.0
+        else
+            x = 2.0
+        end
+    end
+end
 @kernel refused_chain(a, b, x) = begin
     of_bindings!() = begin
         x = 0.0 < a < given(b) ? 1.0 : 2.0
@@ -141,6 +156,11 @@ end
     @testset "a function of `bindings` before a method, $a and $b" for (a, b, value) in
             ((1.0, 2.0, 1.0), (-1.0, 2.0, 2.0), (1.0, 3.0, 2.0))
         method = compile_state_transition(C.bound_chain, :go!, (; a, b, x=0.0); outputs=(:x,), bindings=(; given=b -> 2b))
+        @test (only(values(run!(method))), only(values(transition!(prepare_julia(method))))) == (value, value)
+    end
+    @testset "a function of `bindings` last: $update, $a" for update in (:of_a_method!, :with_an_if!), (a, value) in
+            ((1.0, 1.0), (-1.0, 2.0), (100.0, 2.0))
+        method = compile_state_transition(C.bound_last, update, (; a, b=2.0, x=0.0); outputs=(:x,), bindings=(; given=b -> 2b))
         @test (only(values(run!(method))), only(values(transition!(prepare_julia(method))))) == (value, value)
     end
     # An equation of a state gives an entry no name of its own there, since it would be read on every path.

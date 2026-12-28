@@ -67,9 +67,17 @@ this file. An entry that breaks something a dependant relies on says
   - As in Julia, `c` is computed only where `a < b` holds. In an update that also
     holds for a method of the state, the field of an entry and a choice that the
     build decides, as in `0.0 < a < limit()` and `0 < k < rows[k].mu`.
-  - In an equation of a state the field of an entry is refused there, as inside
-    every larger expression: give the entry a name first. A function of `bindings`
-    as the last operand is refused, as on the right side of `&&`.
+  - **In an equation of a state, the field of an entry is refused as such an
+    operand,** as in `ok = 0 < k < rows[k].mu`. Write the comparison in an update,
+    which reads the entry only where `0 < k` holds. The refusal says to give the
+    entry a name first. Do that only where `k` is always the number of an entry:
+    `m = rows[k].mu` is read for every `k`.
+  - **A call of a function of `bindings` as such an operand is refused,** as in
+    `x = 0.0 < a < given(b) ? 1.0 : 2.0`. Write an `if` statement on `0.0 < a`,
+    with `top = given(b)` as a line in it and then `x = a < top ? 1.0 : 2.0`, and
+    `x = 2.0` after its `else`. Where that operand or a later one calls a method
+    of the state, the build writes such an `if` itself, as for
+    `0.0 < a < given(limit())` and `0.0 < a < given(b) < limit()`.
   - A step or a draw in such a comparison is refused as before, with the advice to
     write `a < b && b < c`.
   - A chain with plain and dotted operators gives a name no shape. Where nothing
