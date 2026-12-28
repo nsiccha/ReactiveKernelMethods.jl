@@ -6386,7 +6386,7 @@ end
         coin = rand(r)
         return coin
     end
-    # Another name for the stream is a stream of its own.
+    # Another name for the stream is the same stream in Julia.
     renamed(r) = begin
         mine = r
         coin = rand(mine)
@@ -23797,8 +23797,6 @@ end
             ("one value", :both!, one_value(:both!), 4 + (drawn(7) + 10 * drawn(2))),
             ("a record", :onward!, record(:onward!), 4 + drawn(7) + drawn(2)),
             ("a record", :ahead!, record(:ahead!), 4 + drawn(4) + drawn(2)),
-            ("one value", :rename!, one_value(:rename!), 4 + drawn(2) + drawn(2)),
-            ("a record", :rename!, record(:rename!), 4 + drawn(2) + drawn(2)),
             ("one value", :rewind!, one_value(:rewind!), 4 + drawn(0) + drawn(2)),
             ("a record", :rewind!, record(:rewind!), 4 + drawn(0) + drawn(2)),
             ("a record", :step!, record(:step!), 4 + drawn(7) + drawn(2)),
@@ -23807,16 +23805,19 @@ end
         @test first(values(run!(s))) == expected
         @test first(values(transition!(prepare_julia(s)))) == expected
     end
+    # A draw from a second name of the stream would leave the stream where it was, and both draws of the update would give
+    # one number (kernel_names.jl).
+    @testset "a second name for the stream, held as $held" for (held, build) in (("one value", one_value), ("a record", record))
+        @test_throws "`renamed` gives the stream `r` a second name, `mine`, and the method draws from `mine`" build(:rename!)
+    end
     @test last(values(run!(one_value(:double!)))) == [1.0, 2.0]
     # The caller's stream moves by the draws from it alone, and not by those from a stream that the text makes itself.
     y, v = 4.0, [1.0, 2.0]
     @testset "$name moves the caller's stream by $draws, held as $held" for (held, state, inputs, name, draws) in (
             ("one value", UpdateSyntax.given_stream, (; y, v, rng), :onward!, 0),
             ("one value", UpdateSyntax.given_stream, (; y, v, rng), :onward_twice!, 0),
-            ("one value", UpdateSyntax.given_stream, (; y, v, rng), :rename!, 0),
             ("one value", UpdateSyntax.given_stream, (; y, v, rng), :both!, 1),
             ("a record", UpdateSyntax.given_record, (; y, rng), :onward!, 1),
-            ("a record", UpdateSyntax.given_record, (; y, rng), :rename!, 1),
             ("a record", UpdateSyntax.given_record, (; y, rng), :ahead!, 1),
             ("a record", UpdateSyntax.given_record, (; y, rng), :step!, 1))
         s = compile_state_transition(state, name, inputs; outputs=(:rng,))

@@ -11,7 +11,7 @@
 #                                       one expression (`_asked_beside`), and the step in
 #                                       the words of a refusal
 #   Expr(:kr_while, test, flag, body)   run `test` before each check of `flag`
-#   Expr(:kr_record, name => value...)  a named tuple; `nothing => r` splats `r`
+#   Expr(:kr_record, name => value...)  a named tuple; `nothing => r` splats `r`, and a `_CopiedField` is `name=copy(value)`
 #   Expr(:kr_map, cell, arguments, ranks, results, numbers)
 #                                       a kernel at every slice of a last axis
 #   Expr(:kr_unheld, statements, names, heads)
@@ -2831,7 +2831,8 @@ function _record_literal(s, out, x)
     pending, unheld, after = length(s.beside), length(s.unheld), Pair{Symbol,Any}[]
     function named(v, stem, later)
         steps = any(b -> _writes_state(s, b), later)
-        # `copy(w)` is `w` here, since the fields of a named tuple are copied. Before a step it is copied at once.
+        # `copy(w)` is `w` here, since the fields of a named tuple are copied. Before a step it is copied at once. The build
+        # is told that the author wrote it (`_CopiedField`).
         _is_copy(s, v) && return steps ? _hold!(s, out, last(v.args)) : last(v.args)
         _is_record(v) || (v = _hold_lent!(s, out, _lift!(s, out, v), later, x))
         _is_dotted_name(v) && return _name_beside!(s, out, v, later, x, steps, true)
@@ -2857,15 +2858,23 @@ function _record_literal(s, out, x)
         e, later = entries[i], Any[value(b) for b in entries[i+1:end]]
         k, v = Meta.isexpr(e, :...) ? (nothing, only(e.args)) : e isa Symbol ? (e, e) :
             Meta.isexpr(e, :., 2) ? (e.args[2].value, e) : e.args
-        field = k => named(v, something(k, :record), later)
+        value = named(v, something(k, :record), later)
         _unheld_at!(s, out, unheld)
-        field
+        _is_copy(s, v) ? _CopiedField(k, value) : k => value
     end...)
     resize!(s.beside, pending)
     _ask_unheld!(s, out, unheld)
     foreach(((name, v),) -> _lower_assignment!(s, out, Expr(:(=), name, v)), after)
     record
 end
+# The field `name=copy(value)` of a named tuple. It reads as the pair `name => value`.
+struct _CopiedField
+    name::Union{Nothing,Symbol}
+    value::Any
+end
+Base.first(f::_CopiedField) = f.name
+Base.last(f::_CopiedField) = f.value
+Base.iterate(f::_CopiedField, i=1) = i > 2 ? nothing : (getfield(f, i), i + 1)
 _is_copy(caller, x) = Meta.isexpr(x, :call, 2) && first(x.args) isa Symbol && _is_dotted_name(last(x.args)) &&
     _julias_name(first(x.args), caller) in (:copy, :deepcopy)
 

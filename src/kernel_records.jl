@@ -1412,21 +1412,30 @@ end
 
 # `(; a, b=x, r...)`: the fields are copied, as the values of a named tuple are. `said` is the left side of the line,
 # and `line` the words for the whole of it where the author wrote no such left side, as in `return (; a, b=x)`.
-Base.@nospecializeinfer function _kernel_literal!(s, target, @nospecialize(entries::Tuple), said::String="", line::String="")
+Base.@nospecializeinfer function _kernel_literal!(s, target, @nospecialize(entries::Tuple), said::String="", line::String="",
+        @nospecialize(given::Tuple=ntuple(Returns(nothing), nfields(entries))), place::String="")
     names, values = Symbol[], Any[]
+    texts = Dict{Symbol,Union{Nothing,String}}()
     for i in 1:nfields(entries)
-        entry = getfield(entries, i)
+        entry, text = getfield(entries, i), getfield(given, i)
         name, value = first(entry), last(entry)
         if isnothing(name)
             value = _kernel_unpack(s, value)
             for j in 1:nfields(value)
-                _set_field!(names, values, fieldname(typeof(value), j), getfield(value, j))
+                field = fieldname(typeof(value), j)
+                _set_field!(names, values, field, getfield(value, j))
+                texts[field] = isnothing(text) ? nothing : "$text.$field"
             end
         else
             _set_field!(names, values, name, value)
+            texts[name] = text
         end
     end
-    _kernel_store!(s, (target,), (NamedTuple{Tuple(names)}(Tuple(values)),), said, "", "", line)
+    stored = _kernel_store!(s, (target,), (NamedTuple{Tuple(names)}(Tuple(values)),), said, "", "", line)
+    # A field has the value itself, which has a name already, where the text does not take a copy (kernel_names.jl).
+    left = _is_made_name(s, Symbol(said)) ? "" : said
+    _kernel_second!(s, (target,), Any[isnothing(texts[n]) ? _CopyOf(x) : x for (n, x) in zip(names, values)],
+        String["$left.$n" for n in names], String[something(texts[n], "") for n in names], stored, place; fields=names)
 end
 function _set_field!(names, values, name, @nospecialize(value))
     i = findfirst(==(name), names)

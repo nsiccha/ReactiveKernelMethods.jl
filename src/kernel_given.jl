@@ -1572,7 +1572,7 @@ end
 # choice. So the equations of the line are asked once more at the end of the build, with these forms read as well, and the
 # line is refused where `y` is one number on every path. With a form at which every version before 0.1.97 stopped, it is
 # refused unless `y` is known to be none.
-function _kernel_dotted(build, s, @nospecialize(target), @nospecialize(said))
+function _kernel_dotted(build, s, @nospecialize(target), @nospecialize(said), place::String="")
     ctx = s.source
     layouts = ctx.layouts
     isnothing(layouts) && return build()
@@ -1592,7 +1592,7 @@ function _kernel_dotted(build, s, @nospecialize(target), @nospecialize(said))
                 "and `$target = y` for an array, with the expression that computes it in the place of `y`"))
         end
     end
-    built
+    _kernel_into!(s, built, place)
 end
 # What the equation `rule` gives `name`: one `:number` on every path, `:unknown` where a form that is new in 0.1.97 keeps the
 # build from telling, or something `:other`. For `w .= u` the name `u` got its layout from `w`, so the lines that give `u` a

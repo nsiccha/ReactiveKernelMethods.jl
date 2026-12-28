@@ -1,0 +1,266 @@
+# What a second name for a value does in an update (src/kernel_names.jl). Each text is run as an update and, line by line,
+# in plain Julia, where a second name is the same value. The build gives Julia's numbers or refuses the text.
+module TestKernelNames
+
+using Test, ReactiveKernelMethods
+using ReactiveKernelMethods: @kernel
+using ReactiveKernels: @traceable
+
+# The lines in plain Julia. A named tuple of a state is a value whose fields can be written, and so is a stream.
+module PlainJulia
+using LinearAlgebra
+using ReactiveKernels: random_normal
+struct Fields
+    values::Dict{Symbol,Any}
+end
+fields(x) = x
+fields(x::NamedTuple) = Fields(Dict{Symbol,Any}(k => fields(v) for (k, v) in pairs(x)))
+of(x::Fields) = getfield(x, :values)
+Base.getproperty(x::Fields, n::Symbol) = of(x)[n]
+Base.setproperty!(x::Fields, n::Symbol, v) = (of(x)[n] = v)
+Base.keys(x::Fields) = keys(of(x))
+Base.merge(a::NamedTuple, x::Fields) = merge(a, NamedTuple(of(x)))
+apart(x) = x isa Union{Fields,AbstractArray} ? copy(x) : x
+Base.copy(x::Fields) = Fields(Dict{Symbol,Any}(k => apart(v) for (k, v) in of(x)))
+Base.copy!(x::Fields, y::Fields) = (foreach(((k, v),) -> of(x)[k] = apart(v), of(y)); x)
+Base.copy!(x::Fields, y::NamedTuple) = copy!(x, fields(y))
+randn(rng::Fields) = (at = rng.counter; rng.counter = at + 1; random_normal(rng.key, at))
+stream_at(n) = fields((; key=n + 4, counter=n))
+random_stream(n) = fields((; key=n, counter=0))
+# A named tuple back, with its fields by name.
+back(x) = x
+back(x::Fields) = NamedTuple(n => back(of(x)[n]) for n in sort!(collect(keys(x))))
+end
+in_julia(x) = Meta.isexpr(x, :tuple) && Meta.isexpr(first(x.args), :parameters) ?
+    Expr(:call, :fields, Expr(:tuple, in_julia.(x.args)...)) : x isa Expr ? Expr(x.head, in_julia.(x.args)...) : x
+sorted(x) = x isa NamedTuple ? NamedTuple(n => sorted(x[n]) for n in sort!(collect(keys(x)))) : x
+alike(a, b) = a isa NamedTuple ? keys(a) == keys(b) && all(alike.(values(a), values(b))) : a ≈ b
+
+@traceable stream_at(n) = (; key=n + 4, counter=n)
+
+const INPUTS = (; rng=random_stream(7), z=(; p=[1.0, 4.0], b=2.0), y=[1.0, 2.0], w=[3.0, 5.0], c=true, n=3, out=0.0, x=0.0)
+# The state with the inputs above, the lines `updates` and `go!`, whose lines are `body`.
+function state_of(updates, body)
+    name = gensym(:names)
+    Core.eval(@__MODULE__, Meta.parse("@kernel $name($(join(keys(INPUTS), ", "))) = begin\n$updates\ngo!() = begin\n$body\nend\nend"))
+end
+build(updates, body, outputs) =
+    Base.invokelatest(compile_state_transition, Base.invokelatest(state_of, updates, body), :go!, INPUTS; outputs)
+function plain(updates, body, outputs)
+    lines = Meta.parse("begin\n$updates\ngo!() = begin\n$body\nend\nend")
+    given = (:($n = fields($(QuoteNode(deepcopy(v))))) for (n, v) in pairs(INPUTS))
+    Core.eval(PlainJulia, Expr(:let, Expr(:block, given...), Expr(:block, in_julia(lines).args..., :(go!()),
+        Expr(:tuple, (:(back($n)) for n in outputs)...))))
+end
+# Whether the update gives what the lines give in Julia.
+function gives_julias_values(body, outputs=(:x, :out, :rng); updates="")
+    s, expected = build(updates, body, outputs), plain(updates, body, outputs)
+    all((run!(s), transition!(prepare_julia(s)))) do got
+        all(alike.(map(sorted, Tuple(values(got))), expected))
+    end
+end
+
+@testset "a stream with two names from which the method draws is refused" begin
+    refused(old, new, body, outputs=(:x, :out, :rng); updates="", by="go!") =
+        @test_throws "`$by` gives the stream `$old` a second name, `$new`, and the method draws from " build(updates, body, outputs)
+    # The two draws gave one number.
+    refused("made", "other", "made = stream_at(n)\nother = made\nx = randn(other)\nout = randn(made)")
+    # The order of the lines is not asked.
+    refused("made", "other", "made = stream_at(n)\nx = randn(made)\nother = made\nout = randn(other)")
+    refused("made", "other", "made = stream_at(n)\nother = made\nx = randn(made)\nout = 1.0 * other.counter")
+    # The caller got back a stream that had not moved.
+    refused("rng", "other", "other = rng\nx = randn(other)")
+    refused("rng", "other", "other = rng\nx = randn(rng)\nout = randn(other)", (:x, :out))
+    refused("other", "third", "other = rng\nthird = other\nx = randn(third)")
+    refused("rng", "other", "other = rng\nx = randn(other)\nrng = other")
+    @testset "as a field" begin
+        refused("rng", "t.inner", "t = (; inner=rng)\nx = randn(t.inner)")
+        refused("rng", "t.inner", "t = (; inner=rng, n)\nx = randn(t.inner)\nout = randn(rng)", (:x, :out))
+        refused("rng", "t.one", "t = (; one=rng, two=rng)\nx = randn(t.one)\nout = randn(t.two)")
+        refused("t.a.b", "s.a.b", "t = (; a=(; b=rng), n)\ns = t\nx = randn(s.a.b)")
+        # Nothing but the draw says here that `made` is a stream.
+        refused("made", "t.inner", "made = stream_at(n)\nt = (; inner=made, n)\nx = randn(t.inner)\nout = 1.0 * made.counter")
+    end
+    @testset "through an update" begin
+        refused("r", "other", "draw!(rng)\nout = randn(rng)"; by="draw!",
+            updates="draw!(r) = begin\nother = r\nx = randn(other)\nend")
+        refused("rng", "t.inner", "t = (; inner=rng)\ndraw!(t.inner)"; updates="draw!(r) = begin\nx = randn(r)\nend")
+        refused("rng", "other", "other = same(rng)\nx = randn(other)"; updates="same(r) = begin\nreturn r\nend")
+        refused("rng", "t.a", "t = both(rng)\nx = randn(t.a)\nout = randn(rng)";
+            updates="both(r) = begin\nreturn (; a=r, b=1.0)\nend")
+        refused("r", "mine", "x += drawn(rng)\nx += drawn(rng)", (:x,); by="drawn",
+            updates="drawn(r) = begin\nmine = r\nreturn randn(mine)\nend")
+    end
+    # Each round of the loop drew the same number: `rng` has not moved.
+    refused("rng", "other", "for i in 1:n\nother = rng\nx += randn(other)\nend", (:x,))
+    # In one arm of a branch.
+    refused("made", "other", "made = stream_at(n)\nif c\nother = rng\nelse\nother = made\nend\nx = randn(other)\nout = randn(made)")
+end
+
+@testset "a stream with one name, or with a second one that nobody uses" begin
+    right(body, outputs=(:x, :out, :rng); updates="") = @test gives_julias_values(body, outputs; updates)
+    right("x = randn(rng)\nout = randn(rng)")
+    right("made = stream_at(n)\nother = made\nx = randn(other)\nout = randn(other)")
+    right("made = stream_at(n)\nother = made\nx = randn(other)\nout = 1.0 * made.key")
+    # The caller does not ask for the stream, and no line reads it.
+    right("other = rng\nx = randn(other)\nout = randn(other)", (:x, :out))
+    # The two ways out that the words name: the first name throughout, and a copy.
+    right("made = stream_at(n)\nx = randn(made)\nout = randn(made)")
+    right("other = copy(rng)\nx = randn(other)\nout = randn(rng)")
+    right("other = copy(rng)\nx = randn(other)")
+    # A copy as a field, also before a line that moves the stream on.
+    right("t = (; inner=copy(rng), n)\nx = randn(t.inner)\nout = randn(rng)")
+    right("t = (; inner=copy(rng), drawn=randn(rng))\nx = randn(t.inner)\nout = t.drawn")
+    right("t = (; a=(; b=copy(rng)), n)\nx = randn(t.a.b)\nout = randn(rng)")
+    # A stream of its own, made of the fields of another.
+    right("mine = (; key=rng.key, counter=rng.counter)\nx = randn(mine)\nout = randn(rng)")
+    right("mine = (; rng..., counter=0)\nx = randn(mine)\nout = randn(rng)")
+    # `copy!` writes the values and gives no name.
+    right("other = random_stream(3)\ncopy!(other, rng)\nx = randn(other)\nout = randn(rng)")
+    @testset "told to an update" begin
+        draw = "draw!(r) = begin\nx = randn(r)\nend"
+        right("draw!(rng)\nout = randn(rng)"; updates=draw)
+        right("draw!(; r=rng)\nout = randn(rng)"; updates="draw!(; r) = begin\nx = randn(r)\nend")
+        right("draw!(2.0)\nout = randn(rng)"; updates="draw!(a; r=rng) = begin\nx = a * randn(r)\nend")
+        right("twice!(rng)\nout = randn(rng)"; updates="$draw\ntwice!(r) = begin\ndraw!(r)\ndraw!(r)\nend")
+        right("for i in 1:n\ndraw!(rng)\nout += x\nend"; updates=draw)
+        right("if c\ndraw!(rng)\nend\nout = randn(rng)"; updates=draw)
+        # One stream told to two arguments is one stream there.
+        right("both!(rng, rng)"; updates="both!(r, s) = begin\nx = randn(r)\nout = randn(s)\nend")
+        right("x = drawn(rng)\nout = drawn(rng)"; updates="drawn(r) = begin\nreturn randn(r)\nend")
+        right("other = apart(rng)\nx = randn(other)\nout = randn(rng)"; updates="apart(r) = begin\nreturn copy(r)\nend")
+    end
+end
+
+# The words for `what`, "an array" or "a named tuple", that `old` and `new` are, up to the write and the read. `wrote` and
+# `read` are the names that they take.
+second(what, old, new, wrote, read; by="go!", back=false) = "`$by` gives the $what `$old` a second name, `$new`, writes " *
+    wrote * (back ? ", and the caller gets `$read` back" : " and reads `$read` after that")
+
+@testset "a write into an array under one of two names, and a read under the other, is refused" begin
+    refused(old, new, wrote, read, body, outputs=(:out,); updates="", by="go!", back=false) =
+        @test_throws second("array", old, new, "into `$wrote`", read; by, back) build(updates, body, outputs)
+    @testset "$write" for write in ("z2[1] = 9.0", "z2 .= 2 .* z2", "z2 .+= 1.0", "copy!(z2, w)", "copyto!(z2, w)")
+        refused("y", "z2", "z2", "y", "z2 = y\n$write\nout = sum(y)")
+    end
+    refused("y", "z2", "y", "z2", "z2 = y\ny[1] = 9.0\nout = sum(z2)")
+    # The caller selected `y`.
+    refused("y", "z2", "z2", "y", "z2 = y\nz2[1] = 9.0", (:y,); back=true)
+    # A line with two names, and one after the other.
+    refused("w", "y", "y", "w", "y, z2 = w, y\ny[1] = 9.0\nout = sum(w)")
+    @test_throws "gives the array `y` a second name, `b1`, writes into `a1`, which is that array too, and reads `b1`" build("",
+        "a1, b1 = y, y\na1[1] = 9.0\nout = sum(b1)", (:out,))
+    @test_throws "writes into `s` and reads `y`, which is that array too, after that" build("",
+        "z2 = y\ns = z2\ns[1] = 9.0\nout = sum(y)", (:out,))
+    @testset "in a branch and a loop" begin
+        refused("y", "z2", "y", "z2", "if c\nz2 = y\nelse\nz2 = w\nend\ny[1] = 9.0\nout = sum(z2)")
+        refused("y", "z2", "y", "z2", "z2 = y\nif c\ny[1] = 9.0\nend\nout = sum(z2)")
+        # The read of the second round.
+        refused("y", "z2", "y", "z2", "z2 = y\nfor i in 1:n\nout += sum(z2)\ny .= 2 .* y\nend")
+    end
+    @testset "as a field" begin
+        refused("y", "r.a", "r.a", "y", "r = (; a=y, b=1.0)\nr.a[1] = 9.0\nout = sum(y)")
+        refused("z.p", "keep", "z.p", "keep", "keep = z.p\nz.p[1] = 3.0\nout = sum(keep)")
+        refused("w", "z.p", "z.p", "w", "z.p = w\nz.p[1] = 3.0\nout = sum(w)")
+        refused("z.p", "t.p", "t.p", "z.p", "t = (; z..., b=8.0)\nt.p[1] = 7.0\nout = sum(z.p)")
+        # `r` is another named tuple from the second line on, with the same array.
+        refused("y", "r.a", "y", "r.a", "r = (; a=y, b=1.0)\nr = (; r..., b=2.0)\ny[1] = 9.0\nout = sum(r.a)")
+        refused("y", "r.a", "r.a", "y", "r = (; b=copy(y), a=y)\nr.a[1] = 9.0\nout = sum(y)")
+    end
+    @testset "through an update" begin
+        refused("y", "z2", "y", "z2", "z2 = same(y)\ny[1] = 5.0\nout = sum(z2)"; updates="same(r) = begin\nreturn r\nend")
+        # An argument that the call leaves out is the array that its default names.
+        refused("y", "r", "y", "r", "act!(1.0)"; by="act!", updates="act!(a; r=y) = begin\ny[1] = 7.0\nout = a * sum(r)\nend")
+        refused("y", "r", "y", "r", "act!(1.0)"; by="act!",
+            updates="act!(a; r=y) = begin\nstep!()\nout = a * sum(r)\nend\nstep!() = begin\ny .= 2 .* y\nend")
+    end
+    # What the update returns has no name in the text, and goes by the one that it had.
+    refused("y", "t.a", "y", "t.a", "t = both(y)\ny[1] = 5.0\nout = sum(t.a)";
+        updates="both(r) = begin\nreturn (; a=r, b=1.0)\nend")
+    @testset "$view shows the array" for view in ("w'", "transpose(w)", "vec(w)")
+        @test_throws "gives `t` the value `$view`, which in Julia shows an array and is no copy of it. The method writes " *
+            "into `w` and reads `t` after that" build("", "t = $view\nw[1] = 9.0\nout = sum(t)", (:out,))
+    end
+end
+
+@testset "an array with one name, or with a second one that misses no write" begin
+    right(body, outputs=(:out, :y, :w); updates="") = @test gives_julias_values(body, outputs; updates)
+    right("z2 = y\nout = sum(z2)")
+    right("z2 = y\nout = sum(z2)\ny[1] = 9.0")
+    # Both ways out that the words name.
+    right("y[1] = 9.0\nout = sum(y)")
+    right("z2 = copy(y)\nz2[1] = 9.0\nout = sum(y)")
+    right("z2 = copy(y)\ny[1] = 9.0\nout = sum(z2)")
+    right("r = (; a=copy(y), b=1.0)\nr.a[1] = 9.0\nout = sum(y)")
+    right("r = (; b=copy(y), a=y)\nr.b[1] = 9.0\nout = sum(r.a)")
+    right("a1, b1 = y, copy(y)\nb1[1] = 9.0\nout = sum(a1)")
+    right("t = copy(w')\nw[1] = 9.0\nout = sum(t)")
+    right("w[1] = 9.0\nt = w'\nout = sum(t)")
+    # What the second name holds is computed anew, or the name gets another value.
+    right("z2 = y\nz2 = 2 .* z2\nout = sum(y)")
+    right("z2 = y\nz2 = w\ny[1] = 9.0\nout = sum(z2)")
+    right("z2 = y\ny = 2 .* y\nout = sum(z2)")
+    right("y, w = w, y\ny[1] = 9.0\nout = sum(w)")
+    right("t = 2 .* w'\nw[1] = 9.0\nout = sum(t)")
+    right("for i in 1:n\nz2 = y\nout += sum(z2)\ny .= 2 .* y\nend")
+    # The caller does not ask for `y`, and no line reads it after the write.
+    right("z2 = y\nz2[1] = 9.0\nout = sum(z2)", (:out,))
+    right("z2 = apart(y)\ny[1] = 5.0\nout = sum(z2)"; updates="apart(r) = begin\nreturn copy(r)\nend")
+    right("act!(1.0)"; updates="act!(a; r=copy(y)) = begin\ny[1] = 7.0\nout = a * sum(r)\nend")
+    right("act!(1.0, y)"; updates="act!(a, r) = begin\nout = a * sum(r)\ny[1] = 7.0\nend")
+end
+
+@testset "a write to a named tuple under one of two names, and a read under the other, is refused" begin
+    refused(old, new, wrote, read, body, outputs=(:out,); updates="", by="go!", back=false) =
+        @test_throws second("named tuple", old, new, wrote, read; by, back) build(updates, body, outputs)
+    refused("z", "t", "`t.b`", "z.b", "t = z\nt.b = 9.0\nout = z.b")
+    refused("z", "t", "`z.b`", "t.b", "t = z\nz.b = 9.0\nout = t.b")
+    refused("z", "t", "`t.b`", "z.b", "t = z\nt.b = 9.0", (:z,); back=true)
+    refused("z", "t.in", "`t.in.b`", "z.b", "t = held(z)\nt.in.b = 5.0\nout = z.b";
+        updates="held(r) = begin\nreturn (; in=r, k=1.0)\nend")
+    # Another array for the field, and a write into the one that it has.
+    refused("z", "t", "`t.p`", "z.p", "t = z\nt.p = w\nout = sum(z.p)")
+    refused("z", "t", "into `t.p`", "z.p", "t = z\nt.p[1] = 7.0\nout = sum(z.p)")
+    refused("z", "s.in", "`s.in.b`", "z.b", "s = (; in=z, k=1.0)\ns.in.b = 5.0\nout = z.b")
+    refused("s", "r", "`z.b`, which stands for a part of it,", "r.in.b", "s = (; in=z, k=1.0)\nr = s\nz.b = 5.0\nout = r.in.b")
+    @test_throws "gives the named tuple `r` a second name, `s`, writes into `y`, which stands for a part of it, and reads " *
+        "`s.a` after that" build("", "r = (; a=y, b=1.0)\ns = r\ny[1] = 9.0\nout = sum(s.a)", (:out,))
+    refused("z", "t", "`z.b`", "t.b", "t = z\nwhile out < 3.0\nout += t.b\nz.b = z.b + 1.0\nend")
+    @testset "an argument whose default names the value: $act" for (act, call) in (
+            ("z.b = 7.0\nout = q.b * x", "act!(x; q=z)"), ("z.b = 7.0\nout = q.b * x", "act!(x, q=z)"),
+            ("nr!(z)\nout = q.b * x", "act!(x; q=z)"), ("nz!()\nout = q.b * x", "act!(x; q=z)"))
+        refused("z", "q", "`z.b`", "q.b", "act!(1.0)"; by="act!",
+            updates="nr!(r) = begin\nr.b = 7.0\nend\nnz!() = begin\nz.b = 7.0\nend\n$call = begin\n$act\nend")
+    end
+    # The other direction is built below.
+    refused("q", "r", "`q.b`", "r.b", "act!(z)"; by="act!", updates="act!(q; r=q) = begin\nq.b = 5.0\nout = r.b\nend")
+    refused("c", "r", "`r.b`", "c.b", "act!(z)"; by="act!",
+        updates="act!(q; c=copy(q), r=c) = begin\nr.b = 5.0\nout = c.b\nend")
+end
+
+@testset "a named tuple with one name, or with a second one that misses no write" begin
+    right(body, outputs=(:out, :z); updates="") = @test gives_julias_values(body, outputs; updates)
+    right("t = z\nout = t.b\nz.b = 9.0")
+    right("t = held(z)\nt.in.b = 5.0\nout = t.in.b", (:out,); updates="held(r) = begin\nreturn (; in=r, k=1.0)\nend")
+    # Both ways out that the words name.
+    right("z.b = 9.0\nout = z.b")
+    right("t = copy(z)\nt.b = 9.0\nout = z.b")
+    right("t = copy(z)\nt.p[1] = 9.0\nout = sum(z.p)")
+    right("s = (; in=copy(z), k=1.0)\ns.in.b = 5.0\nout = z.b")
+    # Another named tuple, with a field of its own.
+    right("t = (; z..., b=8.0)\nt.b = 7.0\nout = z.b")
+    right("t = z\nt = (; t..., b=8.0)\nt.b = 7.0\nout = z.b")
+    right("t = z\nt.p = w\nout = sum(t.p)", (:out,))
+    right("keep = z.p\nz.p = w\nout = sum(keep)")
+    # `copy!` writes the values and gives no name: what is saved comes back.
+    right("t = copy(z)\nz.b = 5.0\ncopy!(z, t)\nout = z.b")
+    @testset "told to an update" begin
+        right("act!(z)"; updates="act!(q; r=q) = begin\nr.b = 5.0\nout = q.b\nend")
+        right("act!(z)"; updates="act!(q; r=q) = begin\nr.b = 5.0\nout = q.b + r.b\nend")
+        right("act!(1.0)"; updates="act!(x; q=z) = begin\nq.b = 7.0\nout = z.b * x\nend")
+        right("act!(1.0; q=z)"; updates="act!(x; q=z) = begin\nz.b = 7.0\nout = q.b * x\nend")
+        right("act!(1.0)"; updates="act!(x; q=copy(z)) = begin\nz.b = 7.0\nout = q.b * x\nend")
+    end
+end
+
+end

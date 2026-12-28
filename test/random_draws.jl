@@ -835,7 +835,6 @@ in_julia(f) = (stream = Ref(1); x = f(draw -> (value = draw(5, stream[]); stream
         (:vector!, in_julia(next -> (next(random_normal); 2.0 + next(random_normal)))),
         (:guarded!, in_julia(next -> .5 + next(random_normal))),
         (:looped!, in_julia(next -> .5 + next(random_normal) + next(random_normal))),
-        (:second!, (first(in_julia(next -> .5 + next(random_normal))), 1)),
         (:by_equation!, in_julia(next -> .5 + next(random_normal))),
         (:by_method!, (.5 + 2 * (random_normal(5, 1) + random_normal(5, 2)), 0)),
         (:by_shared!, in_julia(next -> .5 + next(random_normal) + next(random_normal))),
@@ -846,6 +845,12 @@ in_julia(f) = (stream = Ref(1); x = f(draw -> (value = draw(5, stream[]); stream
         @test out.x ≈ first(expected)
         @test out.drawn == last(expected)
     end
+end
+# `second!` draws from `other` and reads the counter of `made`, which is the same stream in Julia (kernel_names.jl).
+@testset "a draw from a second name of a stream that the text has made, with `hints` for $(keys(hints))" for hints in
+        ((;), (; made=random_stream(0)))
+    @test_throws "`second!` gives the stream `made` a second name, `other`, and the method draws from `other` and uses " *
+        "`made` as well" drawing(:second!; hints)
 end
 @testset "a free update draws from a stream that it has made" for hints in ((;), (; made=random_stream(0)))
     step = compile_state_transition(holds_x, draws_free!, (; x=.5, n=1); outputs=(:x, :left), hints)
