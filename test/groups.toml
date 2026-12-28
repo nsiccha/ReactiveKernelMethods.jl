@@ -124,8 +124,8 @@ brm-export = ["python_imports.jl", "gpu_diagnostics.jl", "brm_export.jl", "panel
 # RKM_PYTHON_TESTS.
 svi-iteration = ["brm_svi_iteration.jl"]
 
-# The files whose test sets stand behind RKM_ENZYME_PLUGIN (Enzyme built for
-# clang), RKM_ISYSTEM (wasm32) or RKM_GPU_TESTS are under [local] and run once,
+# The files whose test sets stand behind RK_CPP_ENZYME_PLUGIN or RKM_ENZYME_PLUGIN
+# (Enzyme built for clang), RKM_ISYSTEM (wasm32) or RKM_GPU_TESTS are under [local] and run once,
 # where those are. So no file of a group skips a test for want of a tool.
 [skipped]
 # Its set on `leaf_recorder` asks whether an observer can hold that recorder with
@@ -138,8 +138,8 @@ svi-iteration = ["brm_svi_iteration.jl"]
 "brm_gpu_fixed_hyper.jl" = "the GPU process (RKM_GPU_TESTS): a CUDA build of JAX"
 
 # Enzyme built for clang, and wasm32.
-"nuts_cpp_enzyme.jl" = "the compiled checks of the AD target need RKM_ENZYME_PLUGIN"
-"nuts_segment_enzyme.jl" = "the compiled checks of the AD target need RKM_ENZYME_PLUGIN"
+"nuts_cpp_enzyme.jl" = "the compiled checks of the AD target need RK_CPP_ENZYME_PLUGIN"
+"nuts_segment_enzyme.jl" = "the compiled checks of the AD target need RK_CPP_ENZYME_PLUGIN"
 "diagnostics_wasm.jl" = "its modules need RKM_ENZYME_PLUGIN, RKM_ISYSTEM and the wasi-sdk"
 
 # Checks outside test/runtests.jl, each run by hand as its first lines say.
