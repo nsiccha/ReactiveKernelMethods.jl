@@ -12231,6 +12231,24 @@ end
         out = kept.mu
         kept = (; mu=0.0, n=x)
     end
+    # Each reads `kept` first too: in the line that gives it, for the argument of a function, and before an update that gives it.
+    turn_and_see!() = begin
+        kept = (; mu=kept.n, n=x)
+        out = kept.mu
+    end
+    make_from_itself!() = begin
+        kept = moments_of(kept.n)
+        out = kept.mu
+        kept = (; mu=0.0, n=x)
+    end
+    see_and_call!() = begin
+        out = kept.mu
+        clear!()
+    end
+    see_and_give_fewer!() = begin
+        out = kept.mu
+        kept = (; mu=0.0)
+    end
     # Other fields than those of `kept`.
     fewer!() = begin
         kept = (; mu=0.0)
@@ -19470,6 +19488,16 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         @test in_turn(built, :see_and_clear!, :see_and_clear!; given) == 0.0
         :see! in entries && @test in_turn(built, :see_and_clear!, :see!; given) == 0.0
     end
+    # `moments_of(x)` gives twice `x` as `mu`, and `x` is 1.
+    @testset "the next call of $update reads what its line gave" for (update, first_out, next_out) in
+            ((:turn_and_see!, 3.0, 1.0), (:make_from_itself!, 6.0, 2.0), (:see_and_call!, 2.0, 0.0))
+        built = keeps((update,); known_kept...)
+        given = (; kept=(; mu=2.0, n=3.0))
+        @test in_turn(built, update; given) == first_out
+        @test in_turn(built, update, update; given) == next_out
+    end
+    @test_throws "gives a named tuple with the fields (:mu,) to `kept`, which holds a named tuple with the fields (:mu, :n)" keeps(
+        (:see_and_give_fewer!,); known_kept...)
     # A name that has a named tuple from its first line on is built as before.
     @testset "a name that only takes named tuples: $entries" for entries in
             ((:clear!, :see!), (:clear_named!, :see!), (:clear!, :clear_named!, :see!))

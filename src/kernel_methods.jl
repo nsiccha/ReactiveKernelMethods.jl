@@ -343,6 +343,7 @@ mutable struct _BuildFacts
     said::Dict{Symbol,Union{Symbol,String}} # a quantity that the build named => the name that the text has for it, or the words for a value without one (`_said_name`)
     placed::Set{Symbol}              # the quantities that an equation of the states makes or reads, or a held state was given (`_note_places!`)
     shared::Set{Symbol}              # the quantities that the methods built so far have, for those that the same build adds (`_note_shared!`)
+    given::Dict{Symbol,Bool}         # a quantity to which a line of the method being built gave a value => whether the method had read it before (`_note_given!`)
     second::Vector{Any}              # a second name that an equation gives a record: the table of records it is in => the name (`_member_own`)
     results::Dict{Symbol,Pair{Symbol,Symbol}} # a quantity that an update made for one result of `r = f(x)` => what the build calls `r`, and the result's name (`_listed`)
     own_banks::Vector{Any}           # the banks under names of a call's own, of each call (`_kernel_storage`)
@@ -355,7 +356,8 @@ _BuildFacts() = _BuildFacts(_BuildFrame(), Dict{Any,Symbol}(), Any[], Any[], 0, 
     Dict{Symbol,Vector{Symbol}}(), _BankLength[], Any[], IdDict{Any,Any}(), Dict{Symbol,Any}(), Dict{Symbol,Any}(), Dict{Symbol,Any}(), Any[],
     Pair{Symbol,Symbol}[],
     Any[], (), nothing, Dict{Symbol,Any}(), Set{Any}(), Dict{Any,Any}(), Dict{Symbol,String}(), Dict{Symbol,Union{Symbol,String}}(),
-    Set{Symbol}(), Set{Symbol}(), Any[], Dict{Symbol,Pair{Symbol,Symbol}}(), Any[], Pair{String,Symbol}[], Any[], Any[])
+    Set{Symbol}(), Set{Symbol}(), Dict{Symbol,Bool}(), Any[], Dict{Symbol,Pair{Symbol,Symbol}}(), Any[], Pair{String,Symbol}[],
+    Any[], Any[])
 
 # The arguments are a dictionary, since each call and each lifted operand adds
 # names: a `NamedTuple` of them would be a new type, and new code, every time.

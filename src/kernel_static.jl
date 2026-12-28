@@ -2196,6 +2196,7 @@ function _kernel_target(s, name::Symbol)
     facts = s.source.build
     frame = facts.frame
     push!(frame.set, name)
+    _note_given!(s, held)
     held isa Symbol && _own_assigned!(s, name, held)
     held isa _Built || return _kernel_slots(_kernel_unfixed(s, name, held))
     isnothing(held.value) || throw(ArgumentError(

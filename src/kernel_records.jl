@@ -663,7 +663,26 @@ function _note_places!(s)
 end
 # The same for the methods of one build, which run in any order and go by the same quantities. Called when a method is
 # built, for those that come after it. A name that has had a named tuple from its first line on stands for that in each.
-_note_shared!(s) = (union!(s.source.build.shared, (quantity.name for quantity in s.source.quantities)); nothing)
+function _note_shared!(s)
+    union!(s.source.build.shared, (quantity.name for quantity in s.source.quantities))
+    empty!(s.source.build.given)
+    nothing
+end
+# And for the lines of one method, which runs again: where it reads a value of the state before a line of it gives one, as
+# in `out = kept.mu` and then `kept = (; mu=0.0, n=x)`, the first call reads the caller's value and the next one the
+# line's. Called where a line gives the quantity `dest` a value.
+Base.@nospecializeinfer _note_given!(s, @nospecialize(dest)) = dest isa Symbol && dest !== :self &&
+    get!(() -> _declared(s.source, dest), s.source.build.given, dest)
+_read_before_given(ctx, dest::Symbol) = dest ∉ ctx.entries &&
+    (get(() -> _declared(ctx, dest), ctx.build.given, dest) || _given_from_itself(ctx, dest))
+# Whether the first value that a line gives `dest` is computed from `dest` or a field of it, as in `kept = shifted(kept)`.
+# There the build asks for the target before it reads the right side.
+function _given_from_itself(ctx, dest::Symbol)
+    isnothing(ctx.layouts) && return false
+    i = findfirst(rule -> dest in rule.outputs, ctx.layouts.rules)
+    !isnothing(i) && any(n -> n === dest || any(p -> last(p) === n && first(first(p)) === dest, ctx.projections),
+        ctx.layouts.rules[i].inputs)
+end
 # Whether `dest`, which the target of an assignment stands for, is such a value: one that is written with a dot, one of
 # those above, or one that a held state has to itself. That one has its first value from a line as this, and then it has
 # no quantity yet. The name of an argument is none here (`_told_name`), nor is a name that the update has to itself.
@@ -671,7 +690,7 @@ Base.@nospecializeinfer function _one_place(s, @nospecialize(target), dest::Symb
     dest === :self && return false
     target isa _Name || return true
     (haskey(s.arguments, target.name) || _own_name(s, target.name)) && return false
-    dest in s.source.build.placed || dest in s.source.build.shared || _own_of_held(s, dest)
+    dest in s.source.build.placed || dest in s.source.build.shared || _own_of_held(s, dest) || _read_before_given(s.source, dest)
 end
 # Whether `dest` is a value that the held state whose text this scope builds has to itself.
 function _own_of_held(s, dest::Symbol)
@@ -1179,7 +1198,8 @@ Base.@nospecializeinfer function _check_held_value(s, target::_Name, dest::Symbo
     # Who reads the value: the state that holds this one, those of `_note_places!`, or a method that was built before.
     held = _own_of_held(s, dest)
     reader = dest in ctx.build.placed ? "An equation of the state makes or reads `$name`, or a state that it holds reads it" :
-        "Another method of this build gives or reads `$name` as one value"
+        dest in ctx.build.shared ? "Another method of this build gives or reads `$name` as one value" :
+        "The method reads `$name` as one value before that line"
     fixed = Symbol[]
     if value isa NamedTuple && !isnothing(_whole_type(ctx, dest))
         # The same words as where the build holds the value as a record.
@@ -1278,6 +1298,7 @@ Base.@nospecializeinfer function _kernel_store!(s, @nospecialize(targets::Tuple)
         _check_only_read(s, dest)
         # A name of `constants` takes no value of the run, here as in a plain assignment.
         dest isa Symbol && _kernel_unfixed(s, target isa _Name ? target.name : dest, dest)
+        target isa _Name && _note_given!(s, dest)
         dest isa Symbol && (target isa _Name ? _own_assigned!(s, target.name, dest) : _check_owned_write(s.source, dest))
         if value isa _Built
             # `b = a`, where the build fixed `a`: an update gives no name such a value (`_kernel_bind!`).
