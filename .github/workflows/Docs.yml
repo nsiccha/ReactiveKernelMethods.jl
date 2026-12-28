@@ -21,10 +21,14 @@
 #    the checksum that docs/package-lock.json names, VitePress at its commit.
 #    No package runs a script of its own at the installation.
 # 3. docs/make.jl builds the pages and stops on a stale program or a warning.
-# 4. docs/check_rendered.jl checks that the pages are the whole manual, with no
-#    link among them and no file that does not belong there.
+# 4. On `master` docs/check_rendered.jl looks at the built files: each page is
+#    there with its end, with the headings of its source and with its two
+#    scripts from the same build; every file that a page, a script or a style
+#    names is there and not empty; and there is no link and no other file. It
+#    does not find a script or a style that is cut short.
 # 5. On `master` the pages for `gh-pages` are handed over as the artifact
-#    `rendered-docs`. On another branch `publish` is skipped.
+#    `rendered-docs`. On another branch 4 and 5 do not run and `publish` is
+#    skipped, so such a run tries neither the check nor the handover.
 #
 # `publish`, for `master` alone:
 #
@@ -60,8 +64,9 @@
 # - "Build the manual": a page's program is stale, or a page gives a warning.
 #   Both are faults of the manual or of the package and show in a local build
 #   too.
-# - "Check the pages": a page or an asset is missing, empty or cut off, or
-#   something lies among them that does not belong there. The message names it.
+# - "Check the pages": a page or a file that it needs is missing or empty, a
+#   page lacks its end or a heading, its scripts are of another build, or a file
+#   lies there that nothing names. The message names the file.
 # - "Write the pages to gh-pages": the same check failed for what this job was
 #   handed, or the write was refused.
 # - A step after that: GitHub did not take the site. The pages are on

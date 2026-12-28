@@ -34,6 +34,56 @@ function manual_pages(repository)
     [chop(p; tail=3) for p in plain_files(source) if endswith(p, ".md")]
 end
 
+# The headings of a page's source, as a reader sees them, without the lines of
+# its code blocks.
+function source_headings(markdown)
+    found, fence = String[], ""
+    for line in eachline(IOBuffer(markdown))
+        mark = match(r"^\s*(`{3,}|~{3,})", line)
+        if mark !== nothing
+            fence = isempty(fence) ? mark[1] : startswith(mark[1], fence) ? "" : fence
+        elseif isempty(fence)
+            heading = match(r"^#{1,6}\s+(.+?)\s*$", line)
+            heading === nothing && continue
+            push!(found, replace(heading[1], r"\[([^\]]*)\]\([^)]*\)" => s"\1", r"[`*]" => ""))
+        end
+    end
+    found
+end
+# The headings in the main part of a built page, which leaves out the menus.
+function built_headings(html)
+    from, to = findfirst("<main", html), findlast("</main>", html)
+    (from === nothing || to === nothing) && return String[]
+    seen(text) = strip(replace(replace(text, r"<[^>]*>" => "", '\u200b' => ""), "&#39;" => "'", "&quot;" => "\"",
+        "&lt;" => "<", "&gt;" => ">", "&amp;" => "&"))
+    [seen(m[1]) for m in eachmatch(r"<h[1-6][^>]*>(.*?)</h[1-6]>"s, SubString(html, first(from), last(to)))]
+end
+
+# The assets and downloads that a page, a style or a script names, by their
+# whole paths in the site. An address begins with the site's own. A script also
+# names others from its own folder (`./x.js`) or from the site's (`assets/x.js`).
+function named_files(path, content, address)
+    found = String[m[1] for m in eachmatch(Regex("\\Q$address\\E((?:assets|files)/[^\"'`()<>#?\\\\\\s]+)"), content)]
+    endswith(path, ".js") || return found
+    for m in eachmatch(r"[\"'`]((?:\.\.?/|assets/)[\w@./-]*\.[\w-]{8}\.js)[\"'`]", content)
+        push!(found, startswith(m[1], "assets/") ? m[1] : normpath(joinpath(dirname(path), m[1])))
+    end
+    found
+end
+
+# `hashmap.json` as VitePress writes it: the hash of each page's scripts, by the
+# page's name. The site asks this map for a page's script when a reader follows
+# a link.
+function page_hashes(text)
+    entry = "\"[^\"\\\\]+\":\"[\\w-]{8}\""
+    occursin(Regex("^\\{(?:$entry(?:,$entry)*)?\\}\\s*\$"), text) || error("hashmap.json is not a map from pages to hashes")
+    Dict(m[1] => m[2] for m in eachmatch(r"\"([^\"]+)\":\"([\w-]{8})\"", text))
+end
+
+# What this finds: a page, a script of a page or a file that one of them names
+# is missing; a file is empty; a page has no end, or lacks a heading of its
+# source; a page and its scripts come from different builds; a file that nothing
+# names. It does not read a script or a style for whether it is whole.
 function check_site(site, address, version, repository)
     files = Set(plain_files(site))
     text(path) = read(joinpath(site, path), String)
@@ -42,56 +92,55 @@ function check_site(site, address, version, repository)
     end
     need(path, why) = path in files || error("$path is missing: $why")
 
-    # The pages, whole, each with its two scripts. Their names hold a hash.
-    pages = manual_pages(repository)
-    isempty(pages) && error("$repository has no page of a manual")
-    named = Set(["404.html", "siteinfo.js", "hashmap.json", "objects.inv"])
-    foreach(p -> need(p, "every manual has it"), named)
+    known = Set(["404.html", "siteinfo.js", "hashmap.json", "objects.inv"])
+    foreach(p -> need(p, "every manual has it"), known)
+    ended(path) = endswith(rstrip(text(path)), "</html>") || error("$path is cut off")
+    ended("404.html")
     chomp(text("siteinfo.js")) == "var DOCUMENTER_CURRENT_VERSION = $(repr(version));" ||
         error("the pages were built for another place than $version")
-    scripts = filter(startswith("assets/"), files)
+
+    # The pages, each with its two scripts, which have one hash.
+    pages = manual_pages(repository)
+    isempty(pages) && error("$repository has no page of a manual")
+    names = Dict(page => replace(page, '/' => '_') * ".md" for page in pages)
+    hashes = page_hashes(text("hashmap.json"))
+    Set(keys(hashes)) == Set(lowercase.(values(names))) || error("hashmap.json does not name the pages of docs/src/")
+    pending = ["404.html"]
     for page in pages
-        need(page * ".html", "docs/src/$page.md is a page")
-        push!(named, page * ".html")
-        stem = "assets/" * replace(page, '/' => '_') * ".md."
-        for (kind, form) in ("script" => r"^[\w-]{8}\.js$", "short script" => r"^[\w-]{8}\.lean\.js$")
-            own = filter(s -> startswith(s, stem) && occursin(form, chopprefix(s, stem)), scripts)
-            length(own) == 1 || error("the page $page needs one $kind under $stem")
-            union!(named, own)
+        path, hash = page * ".html", hashes[lowercase(names[page])]
+        need(path, "docs/src/$page.md is a page")
+        ended(path)
+        script = "assets/$(names[page]).$hash.js"
+        short = "assets/$(names[page]).$hash.lean.js"
+        need(script, "hashmap.json names it for the page $page")
+        need(short, "it belongs to $script")
+        content = text(path)
+        short in named_files(path, content, address) || error("$path does not name its script $short")
+        built = built_headings(content)
+        for heading in source_headings(read(joinpath(repository, "docs", "src", page * ".md"), String))
+            heading in built || error("$path lacks the heading \"$heading\" of its source")
         end
-    end
-    for path in filter(endswith(".html"), named)
-        endswith(rstrip(text(path)), "</html>") || error("$path is cut off")
+        append!(pending, (path, script, short))
     end
 
-    # Whatever a page, a style or a script names is there, and an asset that
-    # none of them names does not belong to the site.
-    texts = Dict(p => text(p) for p in files if startswith(p, "assets/") && !endswith(p, ".woff2") || p in named)
-    here = Regex("\\Q$address\\E((?:assets|files)/[^\"'`()<>#?\\s]+)")
-    for (path, content) in texts
-        for m in eachmatch(here, content)
-            need(m[1], "$path names it")
-        end
-        endswith(path, ".js") || continue
-        for m in eachmatch(r"[\"'`](?:\.\.?/|assets/)((?:chunks/)?[\w@.-]+\.[\w-]{8}\.js)[\"'`]", content)
-            any(p -> p in files, ("assets/" * m[1], "assets/chunks/" * m[1])) ||
-                error("$(m[1]) is missing: $path names it")
+    # From the pages and their scripts to all that they name, and what that
+    # names in turn. Each has to be there, and nothing else belongs to the site.
+    union!(known, pending)
+    while !isempty(pending)
+        path = pop!(pending)
+        endswith(path, r"\.(html|js|css)") && !startswith(path, "files/") || continue
+        for file in named_files(path, text(path), address)
+            need(file, "$path names it")
+            file in known || (push!(known, file); push!(pending, file))
         end
     end
-    for path in files
-        path in named && continue
-        if startswith(path, "files/")
-            # A download is a file of this commit, to the last byte.
-            origin = joinpath(repository, chopprefix(path, "files/"))
-            isfile(origin) && read(origin) == read(joinpath(site, path)) ||
-                error("$path is not the file of the repository")
-        elseif occursin(r"^assets/(chunks/)?[^/]+\.(js|css|woff2)$", path)
-            name = last(split(path, '/'))
-            any(((p, content),) -> p != path && occursin(name, content), texts) ||
-                error("$path is an asset that nothing names")
-        else
-            error("$path does not belong to the manual")
-        end
+    for path in sort!(collect(setdiff(files, known)))
+        error("$path does not belong to the manual: nothing names it")
+    end
+    # A download is a file of this commit, to the last byte.
+    for path in filter(startswith("files/"), files)
+        origin = joinpath(repository, chopprefix(path, "files/"))
+        isfile(origin) && read(origin) == read(joinpath(site, path)) || error("$path is not the file of the repository")
     end
 end
 
@@ -117,5 +166,5 @@ end
 if abspath(PROGRAM_FILE) == @__FILE__
     length(ARGS) == 2 || error("usage: julia docs/check_rendered.jl <built tree> <version>")
     check_rendered(ARGS[1], [ARGS[2]], ARGS[2]; alone=false)
-    println("The pages in $(ARGS[1]) are complete.")
+    println("The pages in $(ARGS[1]) passed the check.")
 end
