@@ -60,10 +60,10 @@ this file. An entry that breaks something a dependant relies on says
     what reads the choice into its arms: `u > 0 ? sum(A) : sum(w)`, and
     `u > 0 ? sum(A * w) : dot(w, w)` for the one number of a product. Two matrices
     of one shape are built as before.
-  - **Not refused:** such a choice where an arm has no shape for the build, as
-    `transpose(f(w))` with a function `f` that gives an array. Where `hints` gives
-    the result of such a choice a shape, compiled Julia can still give the wrong
-    number, as in 0.1.97.
+  - This check cannot distinguish the arms when one has no known shape, as
+    `transpose(f(w))` with a function `f` that gives an array. If a hint or an
+    earlier line supplies the shape of the result, compiled Julia can still give
+    the wrong number.
   - **Breaking:** a name that has a matrix of one row from an earlier line or from
     `hints`, and that each arm of a choice gives a transposed vector, counts as
     one that holds a transposed vector, as after `r = transpose(w)`.
