@@ -1,6 +1,6 @@
-"""Native BRM oracle against RK-emitted maps, on CPU or CUDA.
+"""Run by test/brm_centering.jl to compare emitted maps with native BRM on CPU or CUDA.
 
-First run test/brm_centering.jl with RKM_BRM_OUTPUT pointing to the same directory.
+For a separate run, point RKM_BRM_OUTPUT at the directory that test wrote.
 """
 import sys
 
@@ -24,6 +24,7 @@ if os.environ.get("RKM_REQUIRE_GPU") == "1":
     assert jax.default_backend() == "gpu", jax.devices()
 
 for file in cases:
+    print("BRM centering in JAX:", file.parent.name, flush=True)
     spec = importlib.util.spec_from_file_location(file.parent.name, file)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -37,6 +38,7 @@ for file in cases:
 
     gradient = jax.jit(jax.grad(quadratic))
     for trial in (1, 2):
+        print(file.parent.name, "trial", trial, flush=True)
         def fixture(name):
             return np.loadtxt(file.parent / f"{name}{trial}.csv", delimiter=",")
         x, control = jnp.asarray(fixture("x")), jnp.asarray(fixture("control"))

@@ -9,6 +9,7 @@ import SelectedInversion
 
 const BRM_AD = AutoEnzyme(; mode=Enzyme.Reverse)
 const BRM_OUTPUT = get(ENV, "RKM_BRM_OUTPUT", joinpath(@__DIR__, "generated_brm"))
+const BRM_EMIT = get(ENV, "RKM_BRM_EMIT", "1") == "1"
 
 # A numeric fixture format: one CSV per vector or matrix, plus the raw bound
 # data stored by the JSON exporter below. No model-data preparation is copied.
@@ -363,8 +364,7 @@ function check_hsgp_and_field_cells()
     @test any(c -> c.family === :car && c.scale.log_scale_shift != 0, scaled.rows.cells)
 end
 
-function check_brm_centering(name, brmi; gradient=false,
-                             emit=get(ENV, "RKM_BRM_EMIT", "1") == "1", kwargs...)
+function check_brm_centering(name, brmi; gradient=false, emit=BRM_EMIT, kwargs...)
     println("BRM centering: ", name); flush(stdout)
     rk = RKBRMI(brmi)
     rows = adaptive_centering_frame(rk; kwargs...)
@@ -522,4 +522,19 @@ end
 
 @testset "BRM HSGP and field centering cells" begin
     check_hsgp_and_field_cells()
+end
+
+@testset "BRM centering maps in JAX against the native values" begin
+    python = get(ENV, "RK_JAX_PYTHON", "")
+    if !BRM_EMIT
+        @test_skip "set RKM_BRM_EMIT=1 to write the centering maps for JAX"
+    elseif isempty(python)
+        @test_skip "set RK_JAX_PYTHON to evaluate the emitted centering maps"
+    else
+        script = joinpath(@__DIR__, "brm_centering.py")
+        command = addenv(`$python -B $script`, "RKM_BRM_OUTPUT" => BRM_OUTPUT)
+        seconds = @elapsed passed = success(pipeline(command; stdout, stderr))
+        println("test/brm_centering.py took ", round(seconds; digits=1), " s")
+        @test passed
+    end
 end
