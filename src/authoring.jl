@@ -182,7 +182,7 @@ function _math_values(m::_MathLayout, args, again::Bool)
 end
 function (m::_MathLayout)(args; again::Bool=false)
     env = _math_values(m,args,again)
-    results = Any[_layout_either_way(x,env,m.author) for x in m.expressions]
+    results = Any[_layout_expr(x,env,m.author) for x in m.expressions]
     length(results) == 1 ? only(results) : Tuple(results)
 end
 function _equation_text(m::_MathLayout, inputs, outputs)

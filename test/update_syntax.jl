@@ -22068,39 +22068,30 @@ const DECIDED = (
     end
 end
 
-# A choice between a matrix of one row and a transposed vector. The two have the same type of entries and the same axes, and
-# Julia gives `r * w` another shape for the one than for the other: `[5.0]` and `5.0`. The build must not go by one arm.
-const EITHER_ROW = (                                   # with the `u` for which it is the matrix
-    (:(u > 0 ? A : transpose(w)), 1.0), (:(u > 0 ? transpose(w) : A), -1.0), (:(ifelse(u > 0, A, transpose(w))), 1.0),
-    (:(ifelse(u > 0, transpose(w), A)), -1.0), (:(let v = w; u > 0 ? A : transpose(v) end), 1.0))
-@testset "a choice between a matrix and a transposed vector: $choice" for (choice, of_matrix) in EITHER_ROW
-    inputs(u) = (; x=0.0, u, w=[1.0, 2.0], A=[1.0 2.0])
-    in_julia(lines, u) = Base.invokelatest(Core.eval(UpdateSyntaxPlain, :((x, u, w, A) -> ($lines; x))), inputs(u)...)
-    built(lines; outputs=(:x,), more...) = u -> begin
-        state = Core.eval(UpdateSyntax, :(@kernel either_row(x, u, w, A) = begin
-            go!() = $lines
+# A matrix of one row and a transposed vector have the same type of entries and the same axes, and Julia gives `r * w` another
+# shape for the one than for the other: `[5.0]` and `5.0`. So a choice with either has no shape, whatever reads it, and
+# whichever arm stands first.
+@testset "a choice with a matrix of one row has no shape: $choice" for (choice, products) in (
+        (:(u > 0 ? A : transpose(w)), ([5.0], 5.0)), (:(u > 0 ? transpose(w) : A), (5.0, [5.0])),
+        (:(u > 0 ? A : 2 .* A), ([5.0], [10.0])), (:(u > 0 ? transpose(w) : transpose(2 .* w)), (5.0, 10.0)),
+        (:(let v = w; u > 0 ? A : transpose(v) end), ([5.0], 5.0)))
+    in_julia(u) = Base.invokelatest(Core.eval(UpdateSyntaxPlain, :((u, w, A) -> $choice * w)), u, [1.0, 2.0], [1.0 2.0])
+    @test (in_julia(1.0), in_julia(-1.0)) == products
+    for line in (:(x = sum(r * w)), :(x = sum(r)))
+        state = Core.eval(UpdateSyntax, :(@kernel one_row_choice(x, u, w, A) = begin
+            go!() = (r = $choice; $line)
         end))
-        s = Base.invokelatest(compile_state_transition, state, :go!, inputs(u); outputs, more...)
-        only(values(Base.invokelatest(run!, s))), only(values(Base.invokelatest(transition!, Base.invokelatest(prepare_julia, s))))
+        @test_throws "cannot infer sampler layout for r" Base.invokelatest(compile_state_transition, state, :go!,
+            (; x=0.0, u=1.0, w=[1.0, 2.0], A=[1.0 2.0]); outputs=(:x,))
     end
-    apart = "`r` is given a transposed vector. A name keeps one as a matrix of one row, and Julia gives `p = r * w` another shape"
-    @testset "u = $u" for u in (1.0, -1.0)
-        # The product with a vector is refused, whether `p` is read in the method or handed out, and also where `r` has a
-        # shape from an earlier line or from `hints`.
-        @test in_julia(:(r = $choice; x = r * w), u) == (u == of_matrix ? [5.0] : 5.0)
-        @test_throws apart built(:(r = $choice; p = r * w; x = sum(p)))(u)
-        @test_throws apart built(:(r = $choice; p = r * w; x = u); outputs=(:p,))(u)
-        @test_throws apart built(:(r = zero(A); r = $choice; p = r * w; x = sum(p)))(u)
-        @test_throws apart built(:(r = $choice; p = r * w; x = sum(p)); hints=(; r=[1.0 2.0]))(u)
-        # Without a name for the choice, the product has no shape.
-        @test_throws "cannot infer sampler layout for p" built(:(p = $choice * w; x = sum(p)))(u)
-        # What has one shape for both is built.
-        for (lines, expected) in ((:(r = $choice; x = sum(r)), 3.0), (:(r = $choice; s = 2 .* r; x = sum(s)), 6.0),
-                (:(s = 2 .* $choice; x = sum(s)), 6.0))
-            @test in_julia(lines, u) == expected
-            @test built(lines)(u) == (expected, expected)
-        end
-    end
+end
+# A `let` that gives a transposed vector to a name that an earlier line gave a matrix of one row.
+@testset "a `let` that gives a transposed vector" begin
+    state = Core.eval(UpdateSyntax, :(@kernel row_of_a_let(x, w, A) = begin
+        go!() = (r = zero(A); r = let v = w; transpose(v) end; p = r * w; x = sum(p))
+    end))
+    @test_throws "`r` is given a transposed vector. A name keeps one as a matrix of one row, and Julia gives `p = r * w` another" (
+        Base.invokelatest(compile_state_transition, state, :go!, (; x=0.0, w=[1.0, 2.0], A=[1.0 2.0]); outputs=(:x,)))
 end
 
 # What the build knows of the state's `w`, `part` or `family` says nothing of a name that a `let`, a loop or a function

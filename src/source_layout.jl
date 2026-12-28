@@ -968,6 +968,9 @@ function _has_flat(@nospecialize(x))
     end
     false
 end
+# Whether `x` is or holds a matrix of one row of any kind, a transposed vector among them.
+_has_one_row(@nospecialize(x)) = x isa Union{Tuple,NamedTuple} ? any(i -> _has_one_row(getfield(x, i)), 1:nfields(x)) :
+    x isa AbstractMatrix && size(x, 1) == 1
 function _kept_example(@nospecialize(x), entries::Bool=false)
     _has_row(x) || return x
     x isa _Row && return entries ? _row_matrix(x) : _array_example(_layout_eltype(x), axes(x), ())
@@ -1363,6 +1366,8 @@ function _choice_said(s, rule::_LayoutRule)
     env = _math_values(math, _operands(rule, s.layouts.values), true)
     a, b = _layout_expr(x.args[2], env, math.author), _layout_expr(x.args[3], env, math.author)
     _layout_known(a) && _layout_known(b) || return ""
+    _same_layout(a, b) && return "An arm of this choice is or holds a matrix of one row or a transposed vector. Julia can " *
+        "calculate in different ways with the two, so the build gives such a choice no shape. "
     "The arms of this choice, $(typeof(a)) and $(typeof(b)), must agree in type and array axes. "
 end
 
@@ -1540,6 +1545,9 @@ const _ASKED_FOR_A_NUMBER = Symbol("#asked for a number")
 # the second pass asks, so no name that has a shape from elsewhere is given another one by these.
 # - The arms of a choice must have one layout, which is then that of the choice, whichever arm runs or is built. For the
 #   question whether the value is one number, two numbers of any type are enough.
+#   No arm may be a matrix of one row: a transposed vector has the same layout (`_same_layout`), and Julia can give what
+#   reads the choice another shape for the two, as `A * w` and `transpose(v) * w`. `_check_rows` knows a name as the one or
+#   the other, and not as either.
 # - What a `let` or a block binds has the layout of its value there. A function that it defines has none, also where the
 #   module has one of that name, and neither has a name that a loop or an arm gives a value.
 function _layout_of_form(x::Expr, env::Dict{Symbol,Any}, author::Module)
@@ -1548,7 +1556,7 @@ function _layout_of_form(x::Expr, env::Dict{Symbol,Any}, author::Module)
     elseif x.head in (:if, :elseif) && length(x.args) == 3
         a, b = _layout_expr(x.args[2], env, author), _layout_expr(x.args[3], env, author)
         haskey(env, _ASKED_FOR_A_NUMBER) && a isa Number && b isa Number && return a
-        return _layout_known(a) && _layout_known(b) && _same_layout(a, b) ? _either_layout(a, b, env, x) : _unknown_layout
+        return _layout_known(a) && _layout_known(b) && _same_layout(a, b) && !_has_one_row(a) ? a : _unknown_layout
     elseif x.head in (:&&, :||)
         return all(a -> _layout_expr(a, env, author) isa Bool, x.args) ? false : _unknown_layout
     elseif x.head in (:let, :block)
@@ -1579,43 +1587,6 @@ function _layout_of_form(x::Expr, env::Dict{Symbol,Any}, author::Module)
         return value
     end
     nothing
-end
-# The layout of the expression `x` of a line. A choice in it can give a transposed vector in one arm and a matrix of one row
-# in the other, and Julia can give what reads the choice another shape for the two: `transpose(v) * w` is a number, and
-# `A * w` is a vector. So such an expression is asked for each of them.
-# - Where both have one layout, that is the layout of `x`, with the transposed vector if it is one still. So a name that is
-#   given it is known as one that may hold a transposed vector, and what reads the name is asked for both (`_check_rows`).
-# - Where they do not, `x` has none, and neither has one with two such choices.
-# The equations inside a kernel are asked without this, and such a choice has no layout there: nothing asks for both what
-# another equation of the kernel makes of it. `env` is the caller's own, and this writes into it.
-const _MIXED_CHOICES = Symbol("#mixed choices")
-function _layout_either_way(@nospecialize(x), env::Dict{Symbol,Any}, author::Module)
-    mixed = Any[]
-    env[_MIXED_CHOICES] = (true, mixed)
-    turned = _layout_expr(x, env, author)
-    isempty(mixed) && return turned
-    env[_MIXED_CHOICES] = (false, mixed)
-    flat = _layout_expr(x, env, author)
-    length(mixed) == 1 && _layout_known(turned) && _layout_known(flat) && _same_layout(turned, flat) ? turned : _unknown_layout
-end
-# The layout of the choice `x`, whose arms have the layouts `a` and `b`. The two are the same (`_same_layout`), which does
-# not tell a transposed vector from a matrix of one row.
-function _either_layout(@nospecialize(a), @nospecialize(b), env::Dict{Symbol,Any}, x::Expr)
-    _rows_alike(a, b) && return a
-    haskey(env, _MIXED_CHOICES) || return _unknown_layout
-    turned, mixed = env[_MIXED_CHOICES]::Tuple{Bool,Vector{Any}}
-    any(y -> y === x, mixed) || push!(mixed, x)
-    _either_example(a, b, turned)
-end
-_rows_alike(@nospecialize(a), @nospecialize(b)) = a isa Union{Tuple,NamedTuple} ?
-    all(i -> _rows_alike(getfield(a, i), getfield(b, i)), 1:nfields(a)) : (a isa _Row) == (b isa _Row)
-# `a` with the transposed vector of the two in each place where only one of them has one, or without it.
-function _either_example(@nospecialize(a), @nospecialize(b), turned::Bool)
-    if a isa Union{Tuple,NamedTuple}
-        fields = Tuple(Any[_either_example(getfield(a, i), getfield(b, i), turned) for i in 1:nfields(a)])
-        return a isa NamedTuple ? NamedTuple{fieldnames(typeof(a))}(fields) : fields
-    end
-    (a isa _Row) == (b isa _Row) || (a isa _Row) == turned ? a : b
 end
 function _layout_of_block(env::Dict{Symbol,Any}, @nospecialize(f))
     f isa Symbol && haskey(env, _OF_THE_BLOCK) || return _not_built
@@ -1770,10 +1741,6 @@ function _layout_expr(@nospecialize(x), env::Dict{Symbol,Any}, author::Module)
     if startswith(String(f),".")
         f = Symbol(chop(String(f);head=1,tail=0))
         dotted = true
-    end
-    if !dotted && f === :ifelse && length(operands) == 3 && _layout_callee(scope, f) === Base.ifelse
-        condition, a, b = Any[_layout_expr(operand, env, author) for operand in operands]
-        condition isa Bool && _layout_known(a) && _layout_known(b) && _same_layout(a, b) && return _either_layout(a, b, env, x)
     end
     _layout_plain_call(scope, f, operands, env, author, dotted)
 end
