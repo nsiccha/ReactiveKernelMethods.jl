@@ -24148,8 +24148,23 @@ end
     end
     @testset "built alone: $line" for line in (:(y = foldl((u, v) -> (u .+= v; u), (2 .* x, 2 .* y)[1:2])),
             :(y = foldl((u, v) -> (u .+= v; u), (2 .* x, 3 .* x, x)[1:2])), :(y = sort!(x[1:3])), :(y = sort!(vec([x, y][1:2][1])[1:3])),
-            :(t = sum(map(v -> maximum(sort!(v[1:2][1])), ((2 .* x, 2 .* y), (3 .* x, 4 .* x))))))
+            :(t = sum(map(v -> maximum(sort!(v[1:2][1])), ((2 .* x, 2 .* y), (3 .* x, 4 .* x))))),
+            :(t = sum(copyto!(copy(x), y))))
         @test refused_alone(line) == "a method was built"
+    end
+    # A copy inside an expression, and an entry that is written under a name of the expression's own. In Julia each line
+    # changes `x`, and what is computed from `x` would not follow a write that the build does not see.
+    @testset "a write into a quantity inside an expression is refused: $line" for (line, total, after) in (
+            (:(t = sum(copyto!(x, y))), 15.0, [4.0, 5.0, 6.0]), (:(t = sum(copy!(x, y))), 15.0, [4.0, 5.0, 6.0]),
+            (:(t = 1.0 + sum(copyto!(x, y))), 16.0, [4.0, 5.0, 6.0]),
+            (:(t = sum((v[1] = 4.0; sum(v)) for v in (x,))), 7.0, [4.0, 1.0, 2.0]),
+            (:(t = sum(map(v -> (v[1] = 4.0; sum(v)), (x,)))), 7.0, [4.0, 1.0, 2.0]),
+            (:(t = sum(let v = x; v[1] = 4.0; v end)), 7.0, [4.0, 1.0, 2.0]))
+        in_julia = Core.eval(S, :((x, y, t) -> ($line; (t, x))))
+        @test Base.invokelatest(in_julia, copy(x), [4.0, 5.0, 6.0], 0.0) == (total, after)
+        said = refused_alone(line)
+        @test startswith(said, "`go!` writes into `x` in `") ||
+            startswith(said, "@kernel: `") && occursin("` writes into `x`, an input of the kernel.", said)
     end
     # ReactiveKernels 0.2.363 sees such a write behind a name of the text's own. The refusal then has the name that is written.
     # The part to copy is the array that is written: no list that holds it, and no number in it.
