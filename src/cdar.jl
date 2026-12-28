@@ -217,17 +217,12 @@ end
     means ./ sqrt.(count)
 end
 
-# A function of its own, which no `f_` argument reaches. Written into
-# `_cdar_common`, the call of `_cdar_rotate` is refused by `jax_source`, which
-# takes its write into `z = x[r.coord]` for one into an array that an `f_`
-# argument shares (ReactiveKernels snag jax-source-refus-2bbab6b8).
-@traceable function _cdar_turned(x, r, C, forward)
+@traceable function _cdar_common(x, r, m, forward, f_lin, f_unit, f_bnd, f_smp, f_mix, f_spec, f_fld)
+    C = _cdar_factors(x, r, m, f_lin, f_unit, f_bnd, f_smp, f_mix, f_spec, f_fld)
     rotated, jac, count = _cdar_rotate(x, r, C, forward)
     means = _cdar_means(forward ? x : rotated, r, C, count)
     rotated, jac, means
 end
-@traceable _cdar_common(x, r, m, forward, f_lin, f_unit, f_bnd, f_smp, f_mix, f_spec, f_fld) =
-    _cdar_turned(x, r, _cdar_factors(x, r, m, f_lin, f_unit, f_bnd, f_smp, f_mix, f_spec, f_fld), forward)
 @traceable _cdar_no_common(x, r, m, forward, f_lin, f_unit, f_bnd, f_smp, f_mix, f_spec, f_fld) =
     (x, zero(eltype(x)), zeros(eltype(x), 1))
 
