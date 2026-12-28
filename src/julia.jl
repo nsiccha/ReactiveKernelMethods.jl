@@ -865,9 +865,11 @@ end
 # has put a copy before each argument that a call might write into, and with
 # the types known here most of these copies are not needed. A bound template's
 # kernel goes whole: it shares its program with other bindings.
+_julia_unshared(@nospecialize(prepared)) =
+    prepared isa ReactiveKernels.PreparedKernel && isnothing(getfield(prepared, :rebinding))
 function _julia_source_plan(@nospecialize(kernel::PureKernel))
     prepared = getfield(kernel, :prepared)
-    prepared isa ReactiveKernels.PreparedKernel && isnothing(getfield(prepared, :rebinding)) || return prepared
+    _julia_unshared(prepared) || return prepared
     flat = _flat_boundary(getfield(kernel, :spec), getfield(kernel, :have), getfield(kernel, :want))
     isnothing(flat) ? getfield(prepared, :plan)::ReactiveKernels.Plan : _flat_plan(getfield(kernel, :spec), flat)
 end
@@ -918,7 +920,9 @@ end
 # ordinary prepared kernel, which the method holds already, and not to its plan,
 # which `prepare_into` would prepare once more. The answer is the same: the
 # types of the examples change only how that preparation writes plates, scans
-# and branches, and a kernel with one of these has no such writer.
+# and branches, and a kernel with one of these has no such writer. A bound
+# template's kernel is not asked (`_julia_unshared`): its writer would be a
+# program for this one binding, compiled again for the next data.
 _julia_numbers(@nospecialize(x)) = x isa Number || x isa AbstractArray{<:Number}
 function _julia_writer!(p, @nospecialize(kernel), @nospecialize(prepared), output::Symbol, inputs::Vector{Symbol})
     result = p.prototypes[output]
@@ -928,7 +932,7 @@ function _julia_writer!(p, @nospecialize(kernel), @nospecialize(prepared), outpu
     key = _JuliaKey(kernel, inputs)
     if !haskey(p.writers, key)
         ordinary = getfield(kernel, :prepared)
-        write! = ordinary isa ReactiveKernels.PreparedKernel ? ReactiveKernels.prepare_into(ordinary, examples...) : nothing
+        write! = _julia_unshared(ordinary) ? ReactiveKernels.prepare_into(ordinary, examples...) : nothing
         p.writers[key] = !isnothing(write!) && ReactiveKernels.writes_directly(write!) ? write! : nothing
     end
     write! = p.writers[key]

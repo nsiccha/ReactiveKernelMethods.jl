@@ -4,7 +4,7 @@ using Test, Random
 using LinearAlgebra: Diagonal, dot
 using OffsetArrays: OffsetArray
 using ReactiveKernelMethods
-using ReactiveKernels: @kernel, @traceable, writes_directly
+using ReactiveKernels: @kernel, @traceable, prepare, prepare_into, writes_directly
 import ReactiveKernelMethods as R
 
 box(name, f; kwargs...) = BlackBoxKernel(name; native=NativeBinding(f; kwargs...),
@@ -1057,6 +1057,16 @@ end
     @test !fills_slot(ws)
     @test transition!(ws, (dest,), nothing, abs.(y), w) == (abs.(y) ./ sum(abs.(y)) .+ w,)
     @test warmbytes(ws, (dest,), nothing, (abs.(y), w)) == 0
+
+    # A kernel of a bound template shares its program with the template's other bindings. A writer
+    # would be a program for one of them, so the driver does not ask, although the answer is yes.
+    for bound in ([0.25, 0.5, -1.0], [2.0, -3.0, 4.0])
+        prepared = prepare(linked_two; have=(:y, :w), want=:g, bound=(; w=bound))
+        @test !isnothing(prepared.rebinding) && writes_directly(prepare_into(prepared, y))
+        ws = prepare_julia(single_method(PureKernel(linked_two, prepared, (:y,), :g, nothing), (:y,), (:g,)), (; y, g=y))
+        @test !fills_slot(ws)
+        @test transition!(ws, (dest,), nothing, y) == (plain_two(y, bound),)
+    end
 
     # Lines over matrices of one size are one loop too, but the writer has no direct way for them
     # (ReactiveKernels' snag `prepare-into-cop-002d8bc6`): the result is copied.
