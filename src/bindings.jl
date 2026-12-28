@@ -104,9 +104,13 @@ end
 BlackBoxKernel(name; native::NativeBinding, jax::Union{JAXBinding,Nothing}=nothing) =
     BlackBoxKernel(Symbol(name), native, jax)
 
-# That a binding writes none of its inputs is asked of its author, and nothing
-# checks it. So the Julia driver hands a kernel the caller's own array under
-# another name only where this package answers for the kernel
+# A kernel that ReactiveKernels prepares writes none of its inputs through a
+# function that ReactiveKernels has read: a `@traceable` function, or one with
+# `!` in its name, is given a copy of what it writes. That a plain function
+# writes none is asked of its author and nothing checks it, and the same goes
+# for the function of a black box. ReactiveKernels does not say whether a kernel
+# calls a plain function. So the Julia driver hands a kernel the caller's own
+# array under another name only where this package answers for the kernel
 # (`_julia_vouched`, julia.jl): where its specification, or the function of a
 # black box, is on this list. The list is filled in one place, where the last
 # of its entries is defined (nuts_segment.jl), which says what an entry
