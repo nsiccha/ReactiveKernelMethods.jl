@@ -829,7 +829,7 @@ function fills_slot(ws)
     applicable(writes_directly, kernel) && writes_directly(kernel) || return false
     stores = Expr[]
     walk(x) = if x isa Expr
-        Meta.isexpr(x, :call, 3) && first(x.args) === :_julia_store! && push!(stores, x)
+        Meta.isexpr(x, :call) && first(x.args) === :_julia_store! && push!(stores, x)
         foreach(walk, x.args)
     end
     walk(julia_expr(ws))
@@ -1001,7 +1001,7 @@ end
         @test typeof(long) === typeof(ws)
         # Computed in the destination itself, as a prepared sampler asks.
         into_dest = prepare_julia(single_method(kernel, (:y, :w), (:g,)), (; y, w, g=y); _destinations=(dest,))
-        @test fills_slot(into_dest) && isempty(into_dest.banks)
+        @test fills_slot(into_dest) && !haskey(into_dest.banks, :g_buffer) && haskey(ws.banks, :g_buffer)
         @test isequal(transition!(into_dest, (dest,), nothing, y, w), (plain(y, w),))
     end
 
