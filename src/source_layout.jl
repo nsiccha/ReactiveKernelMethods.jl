@@ -94,7 +94,7 @@ struct _SourcePorts
     ports::Tuple
     names::Tuple
 end
-_port_types(types) = types
+_port_types(@nospecialize(types)) = types
 _port_types(p::_SourcePorts) = NamedTuple{p.ports}(map(n -> p.types[n], p.names))
 
 # The ports of a kernel that runs at every slice of a last axis: a flagged port

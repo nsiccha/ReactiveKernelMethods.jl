@@ -283,8 +283,9 @@ end
     result = 2 * sum(log.(LinearAlgebra.diag(lower)))
 end
 
-function _pure_jax_source(kernel::PureKernel; rk_options...)
-    types = _port_types(kernel.types)
+# The emitter hands a kernel on as the builder does (the rule at the head of bindings.jl).
+Base.@nospecializeinfer function _pure_jax_source(@nospecialize(kernel::PureKernel); rk_options...)
+    types = _port_types(getfield(kernel, :types))
     op = _factor_operation(kernel, types)
     if op === :solve
         return nothing
@@ -295,13 +296,14 @@ function _pure_jax_source(kernel::PureKernel; rk_options...)
         return ReactiveKernels.jax_source(_jax_factor_logdet; have=(:lower,), want=:result,
             types=(lower=Matrix{eltype(only(types))},), rk_options...)
     end
-    ReactiveKernels.jax_source(kernel.spec; have=kernel.have, want=kernel.want, types, rk_options...)
+    ReactiveKernels.jax_source(getfield(kernel, :spec); have=getfield(kernel, :have), want=getfield(kernel, :want),
+        types, rk_options...)
 end
 
 # The kernel as a method calls it. One result is handed to the method as it is, whether `want` names it alone or in a
 # tuple, as in Julia (`_procedure_results`). For a `want` that is a tuple ReactiveKernels writes a JAX function that
 # returns a tuple, also with one entry, so the function of one result is written for its name alone.
-function _method_jax_source(kernel::PureKernel; rk_options...)
+Base.@nospecializeinfer function _method_jax_source(@nospecialize(kernel::PureKernel); rk_options...)
     want = getfield(kernel, :want)
     want isa Tuple{Symbol} && (kernel = PureKernel(getfield(kernel, :spec), getfield(kernel, :prepared),
         getfield(kernel, :have), only(want), getfield(kernel, :types)))
