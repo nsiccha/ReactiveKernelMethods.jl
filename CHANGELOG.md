@@ -5857,7 +5857,7 @@ tests, its examples and its pages had before it.
   taken from it after the loop. Emitted C++, C and WebAssembly have both
   copies as before: the loop that ReactiveKernels offers for two exits takes a
   first round.
-- The documented HMC sampler has 19 instructions where it had 25 and calls the
+- The documented HMC sampler has 21 instructions where it had 25 and calls the
   target at one place where it had two
   (`generated/samplers/programs/hmc.txt`, `generated/samplers/julia/hmc.jl`).
 - The checker still follows the first round by itself, since a fault can be

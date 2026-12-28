@@ -72,7 +72,7 @@ printed("harmonic_trajectory")
 ## Samplers
 
 | Method | What to look for |
-| --- | --- |
+| :-- | :-- |
 | [Metropolis–Hastings](samplers/metropolis.md) | The proposal, support test and accept/reject update. |
 | [Hamiltonian Monte Carlo](samplers/hmc.md) | Leapfrog integration and the energy test. |
 | [Riemannian HMC](samplers/rmhmc.md) | The metric, implicit solves and reversal check. |

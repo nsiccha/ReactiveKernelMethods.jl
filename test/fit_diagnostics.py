@@ -9,6 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
+from same_shape import close
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "python"))
 from rkm_diagnostics import agreement, fit_diagnostics
@@ -30,7 +31,7 @@ for index in range(4):
     # Duplicating the column into the density isolates the individual estimates.
     diag = report(draws[:, :, [index, index]])
     for metric, reference in (("max_rhat", "rhat"), ("min_bulk_ess", "bulk"), ("min_tail_ess", "tail")):
-        np.testing.assert_allclose(diag[metric], oracle[reference][index], rtol=1e-6, err_msg=metric)
+        close(diag[metric], oracle[reference][index], rtol=1e-6, err_msg=metric)
 assert report(draws)["status"] == "disagree"
 assert report(draws[:, :, :2])["status"] == "ok"
 assert report(draws, report(draws)["max_rhat"])["status"] == "ok"

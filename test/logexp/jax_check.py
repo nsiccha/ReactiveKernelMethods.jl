@@ -29,6 +29,7 @@ def check(directory, parts, precisions):
             nonlocal checks
             actual = np.asarray(value)
             assert actual.dtype == dtype, actual.dtype
+            assert actual.shape == np.shape(expected), (actual.shape, np.shape(expected))
             np.testing.assert_allclose(actual, expected, rtol=32*eps, atol=8*eps, equal_nan=True)
             checks += 1
 
@@ -99,6 +100,7 @@ def check(directory, parts, precisions):
             assert actual.keys() == row["outputs"].keys()
             for name, expected in row["outputs"].items():
                 if np.asarray(actual[name]).dtype.kind in "biu":
+                    assert np.shape(actual[name]) == np.shape(expected), name
                     np.testing.assert_array_equal(actual[name], expected)
                     checks += 1
                 else:

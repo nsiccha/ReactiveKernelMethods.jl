@@ -1669,6 +1669,11 @@ Base.@nospecializeinfer _kernel_invoke(s, below::_KernelReplaced, @nospecialize(
 Base.@nospecializeinfer _kernel_writes!(writes, s, below::_KernelReplaced, @nospecialize(args), @nospecialize(kws)) =
     _kernel_writes!(writes, _kernel_reading(s, nothing), below.routine, args, kws)
 _kernel_routine(below::_KernelReplaced) = below.routine
+# A point is asked for its routine only where a text takes a value from the call: in an assignment, in an expression, or
+# on the last line of a method without `!`, which returns the value of that line.
+_kernel_routine(p::_KernelPoint) = throw(ArgumentError("`$(p.name)` is a point, where the method's text only tells what " *
+    "listens there, and a call of it has no value. This text takes one from it. A method without `!` returns the value of " *
+    "its last line: where the call of `$(p.name)` is that line, write `return` on a line after it"))
 
 # What `next` calls where a layer is being built: the entry that the layer
 # replaces whose routine is the one being inlined. The routine that is being
