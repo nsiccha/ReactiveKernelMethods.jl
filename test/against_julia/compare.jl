@@ -93,6 +93,10 @@ function defined(whole)
 end
 built(state, whole) = compile_state_transition(state, :go!, deepcopy(whole.inputs); outputs=whole.outputs)
 
+# What a module is called with: the inputs, and after them the arrays that the text itself makes without values, as
+# `Vector{typeof(x)}(undef, n)`. The module has them from its caller, and they can hold anything.
+entry(s, whole) = Tuple(haskey(whole.inputs, n) ? whole.inputs[n] : ReactiveKernelMethods._exemplar(s.exemplars[n]) for n in s.inputs)
+
 agrees(a::Number, b::Number) = isequal(a, b) || isapprox(a, b; rtol=1e-12, atol=1e-13)
 agrees(a::AbstractArray, b::AbstractArray) = size(a) == size(b) && all(map(agrees, a, b))
 agrees(a::NamedTuple, b::NamedTuple) = keys(a) == keys(b) && all(map(agrees, values(a), values(b)))
@@ -141,7 +145,7 @@ function compare(text::Text; routes=ROUTES, dir=nothing, name="", julia=nothing)
             write(joinpath(dir, name * ".py"), Base.invokelatest(jax_source, s))
             took = cpu() - t
             try
-                write(joinpath(dir, name * ".case"), "($(python(values(whole.inputs))), $(python_output(expected)))")
+                write(joinpath(dir, name * ".case"), "($(python(entry(s, whole))), $(python_output(expected)))")
                 Outcome(:written, name, took)
             catch err
                 Outcome(:untold, said(err), took)

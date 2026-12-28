@@ -9,6 +9,7 @@
 #   fixed       the few texts of test/against_julia.jl: those of `Texts.fixed()` and of known_wrong.toml
 #   known       the texts of known_wrong.toml, and no others
 #   only=words  the texts whose place, kind and number contain the words
+#   texts=file  the texts whose titles stand in the file, one on each line
 #   first       the first text of each form alone
 #   beside=n    each text with n of the lines of [beside] in forms.toml, in turn, and not alone
 #
@@ -57,6 +58,8 @@ function main()
     texts = "fixed" in ARGS ? [alone(Texts.fixed()); Texts.known_wrong()] :
         "known" in ARGS ? Texts.known_wrong() : alone(chosen())
     filter!(t -> occursin(option("only", ""), Texts.title(t.text)), texts)
+    named = option("texts", "")
+    isempty(named) || (titles = Set(readlines(named)); filter!(t -> Texts.title(t.text) in titles, texts))
     println(length(texts), " texts")
     dir = mktempdir()
     cases = Compare.Case[]
