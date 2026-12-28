@@ -1523,6 +1523,21 @@ function _layout_generator_sum(operands::Vector{Any}, env::Dict{Symbol,Any}, aut
         "give `init` that type, as $(_typed_starts(T)) for a number `x` of that type"))
     zero(T)
 end
+# `sum(abs2, v; init=x)` and `maximum(v, init=x)`: a number of the type that the reduction has without its start, joined
+# with a start of the type of `x`. Over no values the result is `init` itself. So a start of another type has no layout.
+const _JOINS = (; sum=Base.add_sum, prod=Base.mul_prod, maximum=max, minimum=min)
+function _layout_started(scope::Module, f::Symbol, operands, env::Dict{Symbol,Any}, author::Module)
+    placed = Any[a for a in operands if !Meta.isexpr(a, (:parameters, :kw))]
+    named = Any[k for a in operands for k in (Meta.isexpr(a, :parameters) ? a.args : Meta.isexpr(a, :kw) ? (a,) : ())]
+    length(named) == 1 || return _unknown_layout
+    start = named[1]
+    start isa Expr && start.head === :kw && length(start.args) == 2 && start.args[1] === :init || return _unknown_layout
+    from = _layout_start(start.args[2], env, author)
+    value = _layout_expr(Expr(:call, GlobalRef(scope, f), placed...), env, author)
+    from isa Number && value isa Number || return _unknown_layout
+    T = Base.promote_op(getfield(_JOINS, f), typeof(from), typeof(value))
+    typeof(from) === T && isbitstype(T) ? zero(T) : _unknown_layout
+end
 # The forms of an `init` of the type `T` that are built, for the words above. `zero(Float64)` is none: an equation reads
 # `Float64` as a value of the run (`_type_read`).
 function _typed_starts(@nospecialize(T))
@@ -1678,6 +1693,10 @@ function _layout_expr(@nospecialize(x), env::Dict{Symbol,Any}, author::Module)
         end
     end
     held === _not_built || return _layout_plain_call(author, held, operands, env, author, dotted || _kr_undotted(f) !== f)
+    if !dotted && haskey(env, _SECOND_PASS) && haskey(_JOINS, f) && isdefined(scope, f) && getglobal(scope, f) === getglobal(Base, f)
+        started = _layout_started(scope, f, operands, env, author)
+        started === _unknown_layout || return started
+    end
     if !dotted && f in (:map,:sum,:prod,:maximum,:minimum) && length(operands) >= 2 && Meta.isexpr(first(operands),:->) &&
             isdefined(scope, f) && getglobal(scope, f) === getglobal(Base, f)
         arrays = Any[f === :map ? _layout_expr(a,env,author) : _layout_run_over(a,env,author) for a in operands[2:end]]

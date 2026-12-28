@@ -2091,8 +2091,9 @@ end
     end
 end
 
-# Beside a number under the name of the product. Two equations whose shape the build does not know, with a number for
-# the result: on the first the row and the matrix agree, on the second they do not. The same through a function.
+# Beside a number under the name of the product. A sum of squares from a start, which is one number for the row and the
+# matrix. Two equations whose shape the build does not know, with a number for the result: a start of another type than
+# the sum, where the two agree, and a function, where they do not. The same through a function of `bindings`.
 @kernel starts_number(x, y, c) = begin
     go!() = begin
         inner = zero(c)
@@ -2105,6 +2106,13 @@ end
         total = zero(c)
         r = transpose(x)
         total = sum(abs2, r, init=0.0)
+    end
+end
+@kernel squares_from_whole(x, c) = begin
+    go!() = begin
+        total = zero(c)
+        r = transpose(x)
+        total = sum(abs2, r, init=0)
     end
 end
 @kernel squares_in_place(x, c) = begin
@@ -2200,9 +2208,11 @@ end
         "knows no shape for `$text`, so it cannot tell whether the targets of this method agree there. $instead"
     in_place = "Write the product of two vectors as `dot(x, y)`, or write `transpose(x)` in the equation that uses it, as " *
         "in `transpose(x) * y`"
-    @test refused(squares_of_row, (:total,); inputs=(; x, c=1.5)) == unknown("total = sum(abs2, r, init = 0.0)", in_place)
+    @test refused(squares_from_whole, (:total,); inputs=(; x, c=1.5)) == unknown("total = sum(abs2, r, init = 0)", in_place)
     @test refused(asks_for_number, (:kind,)) == unknown("is_number(r * y)", in_place)
-    @test only(values(run!(compile_state_transition(squares_in_place, :go!, (; x, c=1.5); outputs=(:total,))))) == 14.0
+    for squares in (squares_of_row, squares_in_place)
+        @test only(values(run!(compile_state_transition(squares, :go!, (; x, c=1.5); outputs=(:total,))))) == 14.0
+    end
     # A function of `bindings` that is given the row, with an example of its result. The build asks the function's own
     # type or equations, and the example does not say that the two agree.
     handed(energy, example) = refused(hands_row_on, (:inner,); bindings=(; energy), hints=(; energy=example))
