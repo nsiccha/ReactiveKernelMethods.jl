@@ -4060,7 +4060,7 @@ function _kr_names_assignment(lhs, rhs, env, line, caller, derived, said=Expr(:(
         :($(_kr_call(:_kernel_is_tuple,_kr_member(first(value.args),env))) ? $(_kr_member(value,env)) : nothing)
     named_value(v,value) = _is_copy(caller,v) ? _kr_call(:_CopyOf,held(value)) : held(value)
     any(t -> Meta.isexpr(t,:ref),targets) || (built = _kr_call(:_kernel_second!,env,
-        Expr(:tuple,(t isa Symbol ? _Name(t) : nothing for t in targets)...),
+        _kr_targets(targets,env),
         Expr(:tuple,(named_value(v,value) for (v,value) in zip(given,values))...),
         Expr(:tuple,(shown(t) for t in targets)...),Expr(:tuple,(shown(v) for v in values)...),built,_kr_place(line)))
     all(v -> _is_copy(caller,v),given) || return built

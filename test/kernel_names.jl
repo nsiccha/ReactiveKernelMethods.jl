@@ -28,6 +28,10 @@ Base.copy!(x::Fields, y::NamedTuple) = copy!(x, fields(y))
 randn(rng::Fields) = (at = rng.counter; rng.counter = at + 1; random_normal(rng.key, at))
 stream_at(n) = fields((; key=n + 4, counter=n))
 random_stream(n) = fields((; key=n, counter=0))
+list_of(u) = [u, 2 * u]
+pair_of(u) = fields((; mu=2 * u, n=u))
+number_of(u) = 3 * u
+like_z(u) = fields((; p=[u, u], b=u))
 # A named tuple back, with its fields by name.
 back(x) = x
 back(x::Fields) = NamedTuple(n => back(of(x)[n]) for n in sort!(collect(keys(x))))
@@ -40,26 +44,30 @@ alike(a, b) = a isa NamedTuple ? keys(a) == keys(b) && all(alike.(values(a), val
 @traceable stream_at(n) = (; key=n + 4, counter=n)
 
 const INPUTS = (; rng=random_stream(7), z=(; p=[1.0, 4.0], b=2.0), y=[1.0, 2.0], w=[3.0, 5.0], c=true, n=3, out=0.0, x=0.0)
+const STATES = Ref(0)
 # The state with the inputs above, the lines `updates` and `go!`, whose lines are `body`.
 function state_of(updates, body)
-    name = gensym(:names)
+    name = "names_$(STATES[] += 1)"
     Core.eval(@__MODULE__, Meta.parse("@kernel $name($(join(keys(INPUTS), ", "))) = begin\n$updates\ngo!() = begin\n$body\nend\nend"))
 end
-build(updates, body, outputs) =
-    Base.invokelatest(compile_state_transition, Base.invokelatest(state_of, updates, body), :go!, INPUTS; outputs)
+build(updates, body, outputs; kw...) =
+    Base.invokelatest(compile_state_transition, Base.invokelatest(state_of, updates, body), :go!, INPUTS; outputs, kw...)
 function plain(updates, body, outputs)
     lines = Meta.parse("begin\n$updates\ngo!() = begin\n$body\nend\nend")
     given = (:($n = fields($(QuoteNode(deepcopy(v))))) for (n, v) in pairs(INPUTS))
     Core.eval(PlainJulia, Expr(:let, Expr(:block, given...), Expr(:block, in_julia(lines).args..., :(go!()),
         Expr(:tuple, (:(back($n)) for n in outputs)...))))
 end
-# Whether the update gives what the lines give in Julia.
-function gives_julias_values(body, outputs=(:x, :out, :rng); updates="")
-    s, expected = build(updates, body, outputs), plain(updates, body, outputs)
-    all((run!(s), transition!(prepare_julia(s)))) do got
-        all(alike.(map(sorted, Tuple(values(got))), expected))
-    end
+# What the update gives, by `run!` and by the prepared method.
+function results(updates, body, outputs; kw...)
+    s = build(updates, body, outputs; kw...)
+    Tuple(values(run!(s))), Tuple(values(transition!(prepare_julia(s))))
 end
+gives(expected, updates, body, outputs; kw...) =
+    all(got -> all(alike.(map(sorted, got), expected)), results(updates, body, outputs; kw...))
+# Whether that is what the lines give in Julia.
+gives_julias_values(body, outputs=(:x, :out, :rng); updates="", kw...) =
+    gives(plain(updates, body, outputs), updates, body, outputs; kw...)
 
 @testset "a stream with two names from which the method draws is refused" begin
     refused(old, new, body, outputs=(:x, :out, :rng); updates="", by="go!") =
@@ -96,6 +104,10 @@ end
     refused("rng", "other", "for i in 1:n\nother = rng\nx += randn(other)\nend", (:x,))
     # In one arm of a branch.
     refused("made", "other", "made = stream_at(n)\nif c\nother = rng\nelse\nother = made\nend\nx = randn(other)\nout = randn(made)")
+    # Each call has a name of its own for the caller's stream.
+    @test_throws "`drawn` gives the stream `r` a second name, `mine`, and the method draws from `mine` and uses another name " *
+        "of that stream as well" build("drawn(r) = begin\nmine = r\nreturn randn(mine)\nend",
+        "x += drawn(rng)\nx += drawn(rng)", (:x,))
 end
 
 @testset "a stream with one name, or with a second one that nobody uses" begin
@@ -238,6 +250,58 @@ end
     refused("q", "r", "`q.b`", "r.b", "act!(z)"; by="act!", updates="act!(q; r=q) = begin\nq.b = 5.0\nout = r.b\nend")
     refused("c", "r", "`r.b`", "c.b", "act!(z)"; by="act!",
         updates="act!(q; c=copy(q), r=c) = begin\nr.b = 5.0\nout = c.b\nend")
+end
+
+# What a function of `bindings` returns, the build knows at its end alone.
+@testset "a second name for a value whose type the build learns at its end" begin
+    bindings = (; list_of=u -> [u, 2 * u], pair_of=u -> (; mu=2 * u, n=u), number_of=u -> 3 * u)
+    refused(what, by, uses, body) = @test_throws "`go!` gives the $what `v` a second name, `other`, $uses. In Julia both " *
+        "names are one $what." build("", "v = $by(x + 2.0)\nother = v\n$body", (:out,); bindings)
+    refused("array", "list_of", "writes into `other` and reads `v` after that", "other .= w\nout = sum(v)")
+    refused("named tuple", "pair_of", "writes `other.mu` and reads `v.mu` after that", "other.mu = 5.0\nout = v.mu")
+    right(body) = @test gives_julias_values(body, (:out,); bindings)
+    right("v = list_of(x + 2.0)\nother = copy(v)\nother .= w\nout = sum(v) + 10.0 * sum(other)")
+    right("v = list_of(x + 2.0)\nother = v\nother .= w\nout = sum(other)")
+    right("v = number_of(x + 2.0)\nother = v\nother += 1.0\nout = v + 10.0 * other")
+end
+
+# `r.in = ...` puts another named tuple where `z` stood, and `z` stays as it is. A second name for `r` has the new one too.
+@testset "a field that holds a named tuple gets another one" begin
+    right(body) = @test gives_julias_values("r = (; in=z, k=1.0)\n$body", (:out,))
+    right("r.in = (; p=w, b=4.0)\nout = z.b + 10.0 * r.in.b")
+    right("r.in = (; p=2 .* w, b=4.0)\nout = sum(z.p) + 10.0 * sum(r.in.p)")
+    right("r.in = (; r.in..., b=4.0)\nout = z.b + 10.0 * r.in.b")
+    right("made = (; p=w, b=4.0)\nr.in = made\nout = z.b + 10.0 * r.in.b")
+    right("r.in = copy(z)\nr.in.b = 5.0\nout = z.b")
+    @test gives_julias_values("r = (; in=z, k=1.0)\nr.in = like_z(x + 2.0)\nr.in.b = 5.0\nout = z.b + sum(z.p)", (:out,);
+        bindings=(; like_z=u -> (; p=[u, u], b=u)))
+    @test gives_julias_values("r = (; in=z, k=1.0)\nr.in = made(x + 2.0)\nout = z.b + 10.0 * r.in.b", (:out,);
+        updates="made(u) = begin\nreturn (; p=w, b=u)\nend")
+    right("s = (; at=r.in)\nr.in = (; p=w, b=4.0)\nout = s.at.b + 10.0 * r.in.b")
+    right("s = (; at=r)\ns.at.in = (; p=w, b=4.0)\nout = z.b")
+    right("s = r\ns.in = (; s.in..., b=4.0)\nout = sum(r.in.p)")
+    refused(old, new, body) = @test_throws "`go!` gives the named tuple `$old` a second name, `$new`, " build("",
+        "r = (; in=z, k=1.0)\n$body", (:out,))
+    refused("r", "s", "s = r\ns.in = (; p=w, b=4.0)\nout = r.in.b")
+    refused("r", "s", "s = r\ns.in = (; p=2 .* w, b=4.0)\nout = sum(r.in.p)")
+    refused("r", "s.at", "s = (; at=r)\ns.at.in = (; p=w, b=4.0)\nout = r.in.b")
+    refused("made", "r.in", "made = (; p=w, b=4.0)\nr.in = made\nmade.b = 5.0\nout = r.in.b")
+    # The field `p` of the new one still holds the array of `z`.
+    refused("z", "r.in", "r.in = (; r.in..., b=4.0)\nr.in.p[1] = 9.0\nout = sum(z.p)")
+end
+
+# `ends.b` is `n` in every line, since an equation makes `ends`. A second name for it has fields of its own, and an array in
+# it is the array that the equation names.
+@testset "a second name for a named tuple that an equation makes" begin
+    ends = "ends = (; p=y, b=n)\nboth = (; b=n, in=ends)"
+    given(body, expected, outputs=(:out,)) = @test gives(expected, ends, body, outputs)
+    given("mine = ends\nmine.b = 5\nout = ends.b + 10.0 * mine.b", (53.0,))
+    given("mine = both\nmine.b = 5\nout = mine.in.b + 10.0 * mine.b", (53.0,))
+    given("mine = ends\nmine.b = 5\nout = 1.0 * n", (3.0, 3), (:out, :n))
+    given("mine = ends\nout = sum(mine.p)\ny[1] = 9.0", (3.0,))
+    given("mine = copy(ends)\nmine.p[1] = 9.0\nout = sum(ends.p)", (3.0,))
+    @test_throws "gives the named tuple `ends` a second name, `mine`, writes into `mine.p` and reads " build(ends,
+        "mine = ends\nmine.p[1] = 9.0\nout = sum(ends.p)", (:out,))
 end
 
 @testset "a named tuple with one name, or with a second one that misses no write" begin
