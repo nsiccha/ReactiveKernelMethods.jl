@@ -393,6 +393,17 @@ end
     end
 end
 
+# Both restarts ask rkm_fits for a key. It imports treebars from Treebars.jl's python directory.
+function check_brm_restart(python, file, dir)
+    script = joinpath(@__DIR__, file)
+    treebars = joinpath(pkgdir(ReactiveKernelMethods.Treebars), "python")
+    path = join(filter(!isempty, [treebars, get(ENV, "PYTHONPATH", "")]), ':')
+    command = addenv(`$python -B $script $dir`, "JAX_PLATFORMS" => "cpu", "PYTHONPATH" => path)
+    seconds = @elapsed passed = success(pipeline(command; stdout, stderr))
+    println("test/$file took ", round(seconds; digits=1), " s")
+    passed
+end
+
 @testset "BRM warmuphmc export adapts centring cells on request" begin
     data = (; y=[1.0, 1.2, 2.0, 2.2], g=categorical(["a", "a", "b", "b"]))
     rk = RKBRMI(@brm data begin
@@ -551,12 +562,7 @@ end
             if isempty(python)
                 @test_skip "set RK_JAX_PYTHON to start a bundle of the export at its control"
             else
-                script = joinpath(@__DIR__, "brm_cells.py")
-                # rkm_fits imports `treebars`, which ships in Treebars.jl's `python` directory.
-                treebars = joinpath(pkgdir(ReactiveKernelMethods.Treebars), "python")
-                path = join(filter(!isempty, [treebars, get(ENV, "PYTHONPATH", "")]), ':')
-                command = addenv(`$python -B $script $dir`, "JAX_PLATFORMS" => "cpu", "PYTHONPATH" => path)
-                @test success(pipeline(command; stdout, stderr))
+                @test check_brm_restart(python, "brm_cells.py", dir)
             end
         end
     end
@@ -667,9 +673,10 @@ end
         @test length(saved["cells"]) == length(exported.kernels.indices)
         @test length(exported.rows.chains) == 24
         @test exported.payload.check.map_max_error < 1e-10
+        python = get(ENV, "RK_JAX_PYTHON", "")
         for mode in (:fixed, :adapt)
-            emit = mode == :adapt && haskey(ENV, "RKM_BRM_OUTPUT")
-            folder = emit ? joinpath(ENV["RKM_BRM_OUTPUT"], "exports", "walk") : dir
+            emit = mode == :adapt && (!isempty(python) || haskey(ENV, "RKM_BRM_OUTPUT"))
+            folder = emit ? joinpath(get(ENV, "RKM_BRM_OUTPUT", dir), "exports", "walk") : dir
             out = export_brm_method(folder, rk; emit, kind=:warmuphmc, fields=true,
                 warmuphmc=(; centering=mode, recording_target=8))
             check = out.payload.check
@@ -688,6 +695,11 @@ end
                 result = exercise_transport(out)
                 if emit
                     write(joinpath(folder, "transport.json"), JSON.json(BRMExport.json_rows(result)))
+                end
+                if isempty(python)
+                    @test_skip "set RK_JAX_PYTHON to check the adaptive cdar walk in JAX"
+                else
+                    @test check_brm_restart(python, "brm_cdar.py", folder)
                 end
             end
         end
