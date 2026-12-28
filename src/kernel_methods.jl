@@ -2572,6 +2572,8 @@ function _kr_expr(x, env, caller, own=(); target=false, whole=true)
         end
         return Expr(x.head,f,ys...)
     end
+    # `a < b < c` has its operators at the even places. They are Julia's functions, as the head of a call is.
+    x.head === :comparison && return Expr(:comparison,(iseven(i) ? a : operand(a) for (i,a) in enumerate(x.args))...)
     # So does a part of any larger value, as `p` in `x > 0 ? p : q` and in `f((p, q))`. A tuple that is the whole right side
     # stands for the quantities of its names, which go to those of the left side one by one.
     several = whole && x.head === :tuple

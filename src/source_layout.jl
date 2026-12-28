@@ -1649,6 +1649,8 @@ function _layout_expr(@nospecialize(x), env::Dict{Symbol,Any}, author::Module)
     elseif x.head === :block
         body = filter(y -> !(y isa LineNumberNode), x.args)
         return length(body) == 1 ? _layout_expr(only(body),env,author) : _unknown_layout
+    elseif x.head === :comparison
+        return _chain_layout(x, env, author)
     elseif x.head === Symbol("'") && length(x.args) == 1 && haskey(env, _SECOND_PASS)
         # `x'` is Base's `adjoint(x)`, whatever the module calls by that name.
         turned = _layout_expr(only(x.args),env,author)
@@ -1743,6 +1745,16 @@ function _layout_expr(@nospecialize(x), env::Dict{Symbol,Any}, author::Module)
         dotted = true
     end
     _layout_plain_call(scope, f, operands, env, author, dotted)
+end
+# The layout of `a < b < c`. It is `a < b && b < c` to Julia, so each pair must be true or false. `a .< b .< c` is
+# `(a .< b) .& (b .< c)`. One with operators of both kinds has none.
+function _chain_layout(x::Expr, env::Dict{Symbol,Any}, author::Module)
+    operators = x.args[2:2:end]
+    pairs = Any[_layout_expr(Expr(:call, x.args[i], x.args[i-1], x.args[i+1]), env, author) for i in 2:2:length(x.args)-1]
+    all(_layout_known, pairs) || return _unknown_layout
+    any(_is_dotted_operator, operators) || return all(pair -> pair isa Bool, pairs) ? false : _unknown_layout
+    all(_is_dotted_operator, operators) || return _unknown_layout
+    foldl((a, b) -> _layout_known(a) ? _layout_call(Base, :&, Any[a, b], true) : a, pairs)
 end
 # The call of a function by a name of the module `scope`, or of the function `f` itself, as any other than those above.
 function _layout_plain_call(scope::Module, @nospecialize(f), operands, env::Dict{Symbol,Any}, author::Module, dotted::Bool)
