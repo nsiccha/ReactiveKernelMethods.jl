@@ -300,9 +300,9 @@ end
     mine, other = R._nuts_states(:dynamichmc), R._nuts_states(:blackjax)
     @test isnothing(R._state_of_another(mine, mine, other))
     @test R._state_of_another(other, mine, other) === first(s for s in other if !any(m -> m === s, mine))
-    @test_throws "the pieces hold the text `nuts`, which is the text of another rule than this method's, `:blackjax`" #=
-        =# reactive_nuts_method(; value_and_gradient=BlackBoxKernel(:eval; native=NativeBinding(other_nuts_joint)),
-            rule=:blackjax, pieces=R.nuts_pieces(R.DynamicHMCRule(), :diagonal))
+    @test_throws("the pieces hold the text `nuts`, which is the text of another rule than this method's, `:blackjax`",
+        reactive_nuts_method(; value_and_gradient=BlackBoxKernel(:eval; native=NativeBinding(other_nuts_joint)),
+            rule=:blackjax, pieces=R.nuts_pieces(R.DynamicHMCRule(), :diagonal)))
 end
 else
 # Julia 1.11 and later keep these records in another form, which this file does not read. The

@@ -458,7 +458,9 @@ struct _JAXWritingCall
     kernel::Any
     inputs::Vector{Symbol}
 end
-Base.isequal(a::_JAXWritingCall, b::_JAXWritingCall) = a.kernel === b.kernel && a.inputs == b.inputs
+# Whether two writes of a quantity are the same one.
+_jax_same_write(a, b) = isequal(a, b)
+_jax_same_write(a::_JAXWritingCall, b::_JAXWritingCall) = a.kernel === b.kernel && a.inputs == b.inputs
 Base.@nospecializeinfer _jax_has_spec(@nospecialize(k)) =
     k isa PureKernel && getfield(k, :spec) isa ReactiveKernels.KernelSpec
 
@@ -469,7 +471,7 @@ function _jax_one_write(hows; static=false)
     isempty(hows) && return nothing
     how = first(hows)
     isnothing(how) && return nothing
-    all(h -> isequal(how, h) || static && _jax_same_static(how, h), hows) ? how : nothing
+    all(h -> _jax_same_write(how, h) || static && _jax_same_static(how, h), hows) ? how : nothing
 end
 _jax_same_static(a, b) = false
 _jax_same_static(a::_JAXWritingCall, b::_JAXWritingCall) = a.inputs == b.inputs &&
