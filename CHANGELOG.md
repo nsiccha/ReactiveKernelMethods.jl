@@ -60,6 +60,15 @@ this file. An entry that breaks something a dependant relies on says
   only where it was refused, and apart from the case above these shapes are asked
   only where nothing else gives a value one.
 
+### A chained comparison
+
+- **Built now, where 0.1.97 refused it:** `a < b < c` in an update or in an
+  equation of a state with methods, as `x = 0.0 < a < b ? 1.0 : 2.0`, and
+  `a .< b .< c` for arrays. The refusal was "cannot infer sampler layout for <".
+  A step or a draw in such a comparison is refused as before, with the advice to
+  write `a < b && b < c`. A chain of plain and dotted operators together has no
+  shape.
+
 ## 0.1.97
 
 **Breaking in this version.** Each of these says Breaking where it stands

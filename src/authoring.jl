@@ -305,6 +305,7 @@ function _src_globals!(used, x)
             op isa Symbol && push!(used, op)
         end
     end
+    x.head === :comparison && union!(used, filter(op -> op isa Symbol, x.args[2:2:end]))
     foreach(a -> _src_globals!(used, a), x.args::Vector{Any})
 end
 
@@ -391,6 +392,9 @@ function _src_operands(x, names, ports, used, caller, own=())
         return _walk_generator((part,bound) -> _src_operands(part,names,ports,used,caller,(own...,bound...)),x)
     elseif _binds_names(x)
         return _walk_names((part,bound) -> _src_operands(part,names,ports,used,caller,(own...,bound...)),x)
+    elseif x.head === :comparison
+        # The operators of `a < b < c`, at the even places, are Julia code too.
+        return Expr(:comparison, (iseven(i) ? y : _src_operands(y,names,ports,used,caller,own) for (i,y) in enumerate(x.args))...)
     end
     Expr(x.head,(_src_operands(y,names,ports,used,caller,own) for y in x.args)...)
 end
