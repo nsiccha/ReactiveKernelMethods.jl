@@ -252,6 +252,40 @@ end
         updates="act!(q; c=copy(q), r=c) = begin\nr.b = 5.0\nout = c.b\nend")
 end
 
+# `at = made.counter` takes a number, and is a use of the stream that `made` names.
+@testset "the counter of a stream is a number" begin
+    right(body) = @test gives_julias_values("made = stream_at(n)\n$body\nout = 1.0 * at", (:x, :out))
+    right("at = made.counter\nx = randn(made)")
+    right("x = randn(made)\nat = made.counter")
+    right("t = (; inner=made, k=1.0)\nx = randn(t.inner)\nat = t.inner.counter")
+    refused(body) = @test_throws "`go!` gives the stream `made` a second name, `other`, and the method draws from `other` " *
+        "and uses `made` as well" build("", "made = stream_at(n)\nother = made\n$body\nout = 1.0 * at", (:x, :out))
+    refused("x = randn(other)\nat = made.counter")
+    refused("at = made.counter\nx = randn(other)")
+end
+
+# `r = s` in an update writes what the call gave for `r`. The two are one value until the call ends, and the caller's are two.
+@testset "an argument that the update assigns" begin
+    @test gives_julias_values("made = (; p=w, b=1.0)\nset!(z, made)\nz.b = 7.0\nout = made.b", (:out,);
+        updates="set!(r, s) = begin\nr = s\nend")
+    refused(line, said) = @test_throws "`act!` gives the $said" build("act!(r, s) = begin\nr = s\n$line\nend",
+        "made = $(occursin("randn", line) ? "stream_at(n)" : "(; p=w, b=1.0)")\n" *
+        "act!($(occursin("randn", line) ? "rng" : "z"), made)", (:x, :out))
+    refused("s.b = 5.0\nout = r.b", "named tuple `s` a second name, `r`, writes `s.b` and reads `r.b` after that")
+    refused("x = randn(s)\nout = randn(r)", "stream `s` a second name, `r`, and the method draws from ")
+end
+
+# The text of `act!(s; r=z)` does not say that the call `act!(z)` gives `s` the value that the default names. `r` has the value
+# of the call then. Where the default names the argument, or the text writes `z` itself, the text says it.
+@testset "an argument whose default names what the call gives for another one" begin
+    @test gives((2.0,), "act!(s; r=z) = begin\ns.b = 9.0\nout = r.b\nend", "act!(z)", (:out,))
+    @test gives((0.0,), "act!(s; r=rng) = begin\ns.counter = 5\nout = 1.0 * r.counter\nend", "act!(rng)", (:out,))
+    refused(head, line, call) = @test_throws "`act!` gives the named tuple " build(
+        "act!($head) = begin\n$line\nout = r.b\nend", call, (:out,))
+    refused("s; r=s", "s.b = 9.0", "act!(z)")
+    refused("s; r=z", "z.b = 9.0", "act!(1.0)")
+end
+
 # What a function of `bindings` returns, the build knows at its end alone.
 @testset "a second name for a value whose type the build learns at its end" begin
     bindings = (; list_of=u -> [u, 2 * u], pair_of=u -> (; mu=2 * u, n=u), number_of=u -> 3 * u)

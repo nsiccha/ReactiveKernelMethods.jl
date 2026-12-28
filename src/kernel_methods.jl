@@ -1737,7 +1737,7 @@ Base.@nospecializeinfer _is_state(s, @nospecialize(x)) =
 Base.@nospecializeinfer function _kernel_expanded(s, @nospecialize(f::_KernelRoutine), formals::Dict{Symbol,Any},
         told::Dict{Symbol,Any}, unknown_in::Dict{Symbol,Any}, handed::Union{Nothing,Dict{Symbol,Any}}, prefix::Symbol,
         prelude::Vector, read_first::Vector{Tuple{Symbol,Symbol,Int}}, called)
-    frame = s.source.build.frame
+    frame, marks = s.source.build.frame, length(s.source.build.name_lines)
     # Free Julia methods own their temporaries. Inlining two independent
     # invocations must never let a saved local clobber an enclosing method.
     scope = _kernel_subscope(s, copy(formals), handed)
@@ -1794,7 +1794,7 @@ Base.@nospecializeinfer function _kernel_expanded(s, @nospecialize(f::_KernelRou
     end
     drawn = length(prelude)
     facts = s.source.build
-    around, facts.default = facts.default, (f, length(s.active))
+    around, facts.default = facts.default, (f, length(s.active), called)
     # An argument that the call leaves out, not one of `called`, has its value from its place among them on. Where its
     # default names another argument, it is the value which that one has, and from there on. A field of a state is read
     # where the default runs.
@@ -1850,7 +1850,7 @@ Base.@nospecializeinfer function _kernel_expanded(s, @nospecialize(f::_KernelRou
     results = Dict{Symbol,Any}(n => _kernel_ref(scope,n) for n in _julia_names(f.returns))
     all(x -> x !== :self && !(x isa _KernelWhole), values(results)) ||
         throw(ArgumentError("$(f.name) must return named local values or value arguments, not a state receiver"))
-    (isempty(prelude) ? body : Sequence(prelude...,body)), results
+    _names_until!(s, isempty(prelude) ? body : Sequence(prelude...,body), marks), results
 end
 
 # Assign the values an update returns to the caller's names.
@@ -3477,7 +3477,7 @@ _said_holds_call(@nospecialize(x), @nospecialize(f)) = x isa Expr && (((x.head =
 # default of an argument is of its update's text, and is built before that update is on `s.active`.
 function _kernel_update(s)
     default = s.source.build.default
-    isnothing(default) || last(default) != length(s.active) || return first(default)
+    isnothing(default) || default[2] != length(s.active) || return first(default)
     at = findlast(f -> f isa _KernelRoutine,s.active)
     isnothing(at) ? nothing : s.active[at]
 end

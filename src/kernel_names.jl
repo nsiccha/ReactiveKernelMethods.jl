@@ -45,6 +45,8 @@ _each_write(f, ::_NameLine) = nothing
 # - `into` says that the line writes into the value that its name stands for, as `z .= y` and `copy!(z, y)`. For `z = y .+ 1`
 #   and `z .= y .+ 1` the build has the same instructions. `onto` is what a `copy!` writes. Where that is a named tuple, each field
 #   gets a new value, and the array that the field had stays as it was.
+# - `callers` says that the names on the left are arguments of the update, as in `set!(r, q) = (r = q)`. The line writes what the
+#   call gave for `r`, as the manual says. Until the call ends `r` and `q` are one value. The caller's two are not.
 struct _NameLineFacts
     values::Vector{Any}
     left::Vector{String}
@@ -56,15 +58,20 @@ struct _NameLineFacts
     renewed::Dict{Symbol,Int}
     into::Bool
     onto::Any
+    callers::Bool
     update::Union{Nothing,Symbol}
     place::String
+end
+# The call of an update that has such `lines`: the mark is around the whole of it.
+struct _NameCallFacts
+    lines::Vector{Int}
 end
 # `copy(x)` on the right side.
 struct _CopyOf
     value::Any
 end
 function _name_line!(s, line::MethodInstruction, values::Vector{Any}, left::Vector{String}, right::Vector{String},
-        to::Vector{Vector{Symbol}}, bound::Vector{Symbol}, place::String; renewed=Dict{Symbol,Int}(), into::Bool=false, onto=nothing)
+        to::Vector{Vector{Symbol}}, bound::Vector{Symbol}, place::String; renewed=Dict{Symbol,Int}(), into::Bool=false, onto=nothing, callers::Bool=false)
     lines, update = s.source.build.name_lines, _kernel_update(s)
     computed, states = Set{Symbol}(), Set{Symbol}()
     for x in values
@@ -72,7 +79,7 @@ function _name_line!(s, line::MethodInstruction, values::Vector{Any}, left::Vect
         _read_inside(s.source, x, computed)
         _states_inside!(states, s, x)
     end
-    push!(lines, _NameLineFacts(values, left, right, to, computed, states, bound, renewed, into, onto, isnothing(update) ? nothing : update.name, place))
+    push!(lines, _NameLineFacts(values, left, right, to, computed, states, bound, renewed, into, onto, callers, isnothing(update) ? nothing : update.name, place))
     Sequence(_NameLine(length(lines)), line)
 end
 Base.@nospecializeinfer function _states_inside!(states, s, @nospecialize(x))
@@ -88,7 +95,7 @@ Base.@nospecializeinfer function _kernel_second!(s, @nospecialize(targets::Tuple
         right::Vector{String}, line::MethodInstruction, place::String=""; fields::Vector{Symbol}=Symbol[])
     isnothing(s.source.layouts) && return line
     hands(x) = x isa Union{Symbol,NamedTuple} && x !== :self && !_holds_state(s, x)
-    kept = [i for i in eachindex(values) if hands(values[i]) || values[i] isa _CopyOf && hands(values[i].value)]
+    kept = [i for i in eachindex(values) if hands(values[i]) && !_told_too(s, values[i], right[i]) || values[i] isa _CopyOf && hands(values[i].value)]
     all(i -> values[i] isa _CopyOf, kept) && empty!(kept)
     # What the names on the left stand for once the line is built.
     named = Any[t isa _Name ? _kernel_ref(s, t.name) : nothing for t in targets]
@@ -98,7 +105,42 @@ Base.@nospecializeinfer function _kernel_second!(s, @nospecialize(targets::Tuple
     foreach(t -> t isa _Name || _inside!(renewed, t, 0), targets)
     isempty(kept) && isempty(bound) && isempty(renewed) && return line
     to(i) = isempty(fields) ? slots(named[i]) : slots(_name_field(s, only(named), fields[i]))
-    _name_line!(s, line, values[kept], left[kept], right[kept], Vector{Symbol}[to(i) for i in kept], bound, place; renewed)
+    _name_line!(s, line, values[kept], left[kept], right[kept], Vector{Symbol}[to(i) for i in kept], bound, place; renewed,
+        callers=!isempty(targets) && all(t -> t isa _Name && _names_callers(s, t.name), targets))
+end
+# Whether `name` is an argument of the update whose text is being built, and stands for what the call gave. A default gives
+# its argument a value of the call's own.
+function _names_callers(s, name::Symbol)
+    f = _kernel_update(s)
+    !isnothing(f) && !_in_default(s) && (name in f.positional || name in f.keywords) && name ∉ f.locals && haskey(s.arguments, name)
+end
+_in_default(s) = (default = s.source.build.default; !isnothing(default) && default[2] == length(s.active))
+# Whether `x`, which a default names as `text`, is also what the call gave for another argument, as in `act!(rng)` of
+# `act!(q; r=rng)`. The text of the update does not say that `q` and `r` are one value there, and `r` keeps the value of the
+# call. Where the default names an argument, as in `act!(q; r=q)`, the text says it.
+Base.@nospecializeinfer function _told_too(s, @nospecialize(x), text::String)
+    _in_default(s) || return false
+    (f, _, called) = s.source.build.default
+    root = Symbol(first(eachsplit(text, '.')))
+    (root in f.positional || root in f.keywords) && return false
+    whole = _wholes(s.source)
+    around(n) = haskey(whole, n) ? Symbol[n; around(whole[n])] : Symbol[n]
+    slots = _record_slots(x)
+    any(called) do name
+        given = get(s.arguments, name, nothing)
+        given isa Union{Symbol,NamedTuple} && given !== :self || return false
+        told = _record_slots(given)
+        any(n -> !isdisjoint(around(n), slots), told) || any(n -> !isdisjoint(around(n), told), slots)
+    end
+end
+# The finished call `body` of an update. The lines after the first `before` marks are its own and those of the calls in it.
+function _names_until!(s, body::MethodInstruction, before::Int)
+    lines = s.source.build.name_lines
+    ended = Set{Int}(i for x in @view(lines[before+1:end]) if x isa _NameCallFacts for i in x.lines)
+    own = [i for i in before+1:length(lines) if lines[i] isa _NameLineFacts && lines[i].callers && i ∉ ended]
+    isempty(own) && return body
+    push!(lines, _NameCallFacts(own))
+    Sequence(_NameLine(length(lines)), body)
 end
 function _inside!(found, @nospecialize(x), far::Int)
     x === :self || (x isa Symbol ? (found[x] = far) :
@@ -146,11 +188,15 @@ struct _NameUses{C}
     drawn::Set{Symbol}                            # the counters that a draw moves on
     read::Set{Symbol}                             # what is read by anything but such a line, by itself or through equations
     back::Vector{Symbol}                          # the outputs that the caller selected
+    counters::Set{Symbol}                         # the counters of streams
+    calls::Vector{Tuple{Vector{Int},MethodInstruction}} # each call that has lines of its own with an argument on the left
+    own::Union{Nothing,Vector{Int}}               # in the uses of one such call alone: these lines
 end
 # The caller reads the outputs that it selected, each a value of `outputs`.
-function _NameUses(ctx, bodies, outputs)
-    u = _NameUses(ctx, _wholes(ctx), Tuple{Int,Vector{Pair{Symbol,Symbol}}}[], Set{Symbol}(), Set{Symbol}(), Symbol[])
-    foreach(n -> _output_read!(u.back, get(outputs, n, n)), something(ctx.build.given_back, ()))
+function _NameUses(ctx, bodies, outputs; own=nothing)
+    u = _NameUses(ctx, _wholes(ctx), Tuple{Int,Vector{Pair{Symbol,Symbol}}}[], Set{Symbol}(), Set{Symbol}(), Symbol[],
+        _stream_counters(ctx), Tuple{Vector{Int},MethodInstruction}[], own)
+    isnothing(own) && foreach(n -> _output_read!(u.back, get(outputs, n, n)), something(ctx.build.given_back, ()))
     reads = copy(u.back)
     foreach(body -> _uses!(u, reads, body), bodies)
     while !isempty(reads)
@@ -174,23 +220,55 @@ function _uses!(u, reads, x::Transition)
 end
 function _uses!(u, reads, x::Sequence)
     line = _marked_line(x)
-    if isnothing(line) || isempty(u.ctx.build.name_lines[first(line)].values)
-        foreach(i -> _uses!(u, reads, i), x.instructions)
-    else
-        at, i = line
-        pairs = _handed(i)
-        push!(u.lines, (at, pairs))
-        # A value of `copy(x)` beside another one is read.
-        for ((_, n), side) in zip(pairs, _sides(u.ctx.build.name_lines[at], pairs))
-            isnothing(side) && push!(reads, n)
-        end
+    isnothing(line) && return foreach(i -> _uses!(u, reads, i), x.instructions)
+    at, i = line
+    facts = u.ctx.build.name_lines[at]
+    if facts isa _NameCallFacts
+        isnothing(u.own) && push!(u.calls, (facts.lines, i))
+        return _uses!(u, reads, i)
     end
+    isempty(facts.values) && return _uses!(u, reads, i)
+    pairs = _handed(i)
+    push!(u.lines, (at, pairs))
+    # The caller's two values are apart once the call has ended (`_NameLineFacts`).
+    _ended(u, at) && return append!(reads, Symbol[last(p) for p in pairs])
+    # A value of `copy(x)` beside another one is read, and so is a stream whose counter the line takes as a number.
+    for ((_, n), side) in zip(pairs, _sides(u, facts, pairs))
+        (isnothing(side) || _is_number_of(u, facts, n, side)) && push!(reads, n)
+    end
+end
+_ended(u::_NameUses, at::Int) = u.ctx.build.name_lines[at].callers && at ∉ something(u.own, ())
+# The counters of the streams that the method has: the field of a quantity, of which the build can know nothing else yet, or
+# beside the key in what a line hands on.
+function _stream_counters(ctx)
+    found = Set{Symbol}(n for ((_, field), n) in ctx.projections if field === :counter && !_is_stream_quantity(ctx, n))
+    for line in ctx.build.name_lines
+        line isa _NameLineFacts && foreach(x -> _values_in!(Dict{Symbol,String}(), found, x isa _CopyOf ? x.value : x), line.values)
+    end
+    found
+end
+# Whether a line hands on `n`, the counter of a stream, by itself, as in `at = rng.counter`: a number, and not the stream.
+function _is_number_of(u::_NameUses, line::_NameLineFacts, n::Symbol, (k, _)::Tuple{Int,String})
+    n in u.counters || return false
+    streams = Set{Symbol}()
+    haskey(_values_in!(Dict{Symbol,String}(), streams, line.values[k]), n) && n ∉ streams
 end
 _uses!(u, reads, ::_NameLine) = nothing
 # The value of the line that each of the `pairs` it copies is, or is in: its number, and the path to it. `nothing` where the
 # text copies the value.
-function _sides(line::_NameLineFacts, pairs, streams=nothing)
+function _sides(u::_NameUses, line::_NameLineFacts, pairs, streams=nothing)
     found = [_values_in!(Dict{Symbol,String}(), streams, x isa _CopyOf ? x.value : x) for x in line.values]
+    # The line can hand on a whole value and copy its fields.
+    for (_, n) in pairs, values in found
+        haskey(values, n) && continue
+        m, path = n, ""
+        while haskey(u.whole, m) && !haskey(values, m)
+            of = u.whole[m]
+            path = ".$(last(findfirst(==(m), u.ctx.projections)))$path"
+            m = of
+        end
+        haskey(values, m) && (values[n] = values[m] * path)
+    end
     map(eachindex(pairs)) do i
         (d, n) = pairs[i]
         sides = findall(values -> haskey(values, n), found)
@@ -232,7 +310,7 @@ _output_read!(reads, @nospecialize(x)) = x isa Symbol ? x !== :self && push!(rea
 # Whether a caller that selected no outputs finds the value of `n` after the method: an input, or what an equation of the
 # states makes or reads, or a field of one.
 function _comes_back(u::_NameUses, n::Symbol)
-    isnothing(u.ctx.build.given_back) || return false
+    isnothing(u.ctx.build.given_back) && isnothing(u.own) || return false
     n in u.ctx.entries || n in u.ctx.build.placed || haskey(u.whole, n) && _comes_back(u, u.whole[n])
 end
 
@@ -269,16 +347,22 @@ end
 # One value under two names: `new` has it from `old`, in a line of `update`.
 const _NameLink = @NamedTuple{new::Symbol, old::Symbol, update::Union{Nothing,Symbol}, place::String}
 function _streams_with_two_names(u::_NameUses, bodies)
+    _ask_streams(u)
+    foreach(((own, body),) -> _ask_streams(_NameUses(u.ctx, (body,), Dict{Symbol,Any}(); own)), u.calls)
+end
+function _ask_streams(u::_NameUses)
     isempty(u.lines) && return
     ctx = u.ctx
     said = Dict{Tuple{Symbol,Union{Nothing,Symbol}},String}()     # the name that an update has for a stream
     links, streams = _NameLink[], Set{Symbol}()
     for (at, pairs) in u.lines
+        _ended(u, at) && continue
         line = ctx.build.name_lines[at]
-        for ((d, n), side) in zip(pairs, _sides(line, pairs, streams))
-            isnothing(side) && continue
+        for ((d, n), side) in zip(pairs, _sides(u, line, pairs, streams))
+            (isnothing(side) || _is_number_of(u, line, n, side)) && continue
             (k, path) = side
-            stream = _is_stream_quantity(ctx, d) || _is_stream_quantity(ctx, n)
+            stream = _is_stream_quantity(ctx, d) || _is_stream_quantity(ctx, n) || n in u.counters
+            path = chopsuffix(path, ".counter")
             d, n = _place_of_stream(ctx, d), _place_of_stream(ctx, n)
             d === n && continue
             stream && push!(streams, n)
@@ -438,6 +522,7 @@ struct _ValueLink
     right::String
     path::String
     made::Bool
+    callers::Bool                    # whether the line gives an argument the value (`_NameLineFacts`)
     update::Union{Nothing,Symbol}
     place::String
 end
@@ -623,7 +708,7 @@ end
 # The link from a value to its field.
 function _link_in!(w::_NameWalk, link::Int, d::Symbol, n::Symbol, field::Symbol)
     x = w.links[link]
-    _link!(w, _ValueLink(d, n, x.left, x.right, "$(x.path).$field", false, x.update, x.place))
+    _link!(w, _ValueLink(d, n, x.left, x.right, "$(x.path).$field", false, x.callers, x.update, x.place))
 end
 function _link!(w::_NameWalk, x::_ValueLink)
     x.made || for (n, side) in ((x.new, x.left), (x.old, x.right))
@@ -637,17 +722,22 @@ end
 
 # The entries of `w.links` for what the line with the mark `at` copies.
 function _line_links!(w::_NameWalk, facts::_NameLineFacts, pairs)
-    map(pairs, _sides(facts, pairs)) do (d, n), side
+    map(pairs, _sides(w.uses, facts, pairs)) do (d, n), side
         isnothing(side) && return nothing
         (k, path) = side
         _SameValue(n in facts.computed ? 0 : count('.', path),
-            _link!(w, _ValueLink(d, n, facts.left[k], facts.right[k], path, false, facts.update, facts.place)))
+            _link!(w, _ValueLink(d, n, facts.left[k], facts.right[k], path, false, facts.callers, facts.update, facts.place)))
     end
 end
 function _names_after!(w::_NameWalk, at::_Known, x::Sequence)
     line = _marked_line(x)
     isnothing(line) && return (foreach(i -> _names_after!(w, at, i), x.instructions); at)
     facts, i = w.uses.ctx.build.name_lines[first(line)], last(line)
+    if facts isa _NameCallFacts
+        _names_after!(w, at, i)
+        foreach(k -> foreach(d -> _ends_with_call!(w, at, d), w.uses.ctx.build.name_lines[k].bound), facts.lines)
+        return at
+    end
     outer = copy(w.above)
     empty!(w.above)
     _in_line!(w, at, facts, i)
@@ -698,6 +788,10 @@ function _renews!(w::_NameWalk, at::_Known, d::Symbol, written)
     delete!(at.missed, d)
     foreach(p -> _renews!(w, at, p, written), places)
 end
+function _ends_with_call!(w::_NameWalk, at::_Known, d::Symbol)
+    foreach(((m, x),) -> w.links[x.link].callers && _part!(at, d, m), _same_as(at, d))
+    foreach(p -> _ends_with_call!(w, at, p), values(_places_in(w, d)))
+end
 _only_copies(::Union{Assign,CopyFields,Publish,SetValue,Materialize,Supply,_NameLine,_KnownAgain,_LeftOut}) = true
 _only_copies(x::Sequence) = all(_only_copies, x.instructions)
 _only_copies(::MethodInstruction) = false
@@ -710,7 +804,8 @@ function _of_its_own!(w::_NameWalk, at::_Known, d::Symbol)
 end
 function _reads_of(w::_NameWalk, x::MethodInstruction)
     reads = Symbol[]
-    _uses!(_NameUses(w.uses.ctx, w.uses.whole, empty(w.uses.lines), Set{Symbol}(), Set{Symbol}(), Symbol[]), reads, x)
+    u = w.uses
+    _uses!(_NameUses(u.ctx, u.whole, empty(u.lines), Set{Symbol}(), Set{Symbol}(), Symbol[], u.counters, empty(u.calls), Int[]), reads, x)
     reads
 end
 _names_after!(w::_NameWalk, at::_Known, x::Materialize) = at
@@ -731,7 +826,7 @@ function _names_after!(w::_NameWalk, at::_Known, x::Transition)
     w.arrays && for d in x.outputs, line in w.uses.ctx.layouts.rules
         line.outputs == x.outputs && line.inputs == x.inputs && line.infer isa _MathLayout && d ∉ x.inputs || continue
         for n in _arrays_shown(w, line, d)
-            push!(shown, n => _link!(w, _ValueLink(d, n, _said_bare(w.uses.ctx, d), _shown_text(w, line, d), "", true,
+            push!(shown, n => _link!(w, _ValueLink(d, n, _said_bare(w.uses.ctx, d), _shown_text(w, line, d), "", true, false,
                 _said_update(w.uses.ctx, d), "")))
         end
     end
@@ -788,7 +883,7 @@ end
 
 function _writes_under_two_names(u::_NameUses, bodies)
     ctx = u.ctx
-    arrays = any(x -> x.into, ctx.build.name_lines) || any(_writes_entries, bodies)
+    arrays = any(x -> x isa _NameLineFacts && x.into, ctx.build.name_lines) || any(_writes_entries, bodies)
     isempty(u.lines) && !arrays && return
     w = _NameWalk(u, arrays)
     while any(((_, pairs),) -> any(p -> _same_fields!(w, first(p), last(p)), pairs), u.lines)

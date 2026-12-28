@@ -492,7 +492,7 @@ end
 # A copy of the stream in a free update that is the transition itself is a stream of its own, and so is one that is made
 # from the copy.
 @kernel draw_from_copies!(s) = begin
-    mine = s.rng
+    mine = copy(s.rng)
     first_draw = rand(mine)
     spare = (; mine..., counter=0)
     second_draw = rand(spare)
@@ -502,7 +502,16 @@ end
     fourth_draw = rand(mine)
     return first_draw, second_draw, third_draw, fourth_draw
 end
+# Without `copy`, `mine` is the stream itself in Julia (kernel_names.jl).
+@kernel draw_from_second_name!(s) = begin
+    mine = s.rng
+    first_draw = rand(mine)
+    return first_draw
+end
 @testset "a free update draws from copies of the stream" begin
+    @test_throws "`draw_from_second_name!` gives the stream `s.rng` a second name, `mine`, and the method draws from `mine` and " *
+        "uses `s.rng` as well" compile_state_transition(point_with_stream, draw_from_second_name!,
+        (; x=.5, rng=random_stream(7, 2)); outputs=(:first_draw, :rng))
     step = compile_state_transition(point_with_stream, draw_from_copies!, (; x=.5, rng=random_stream(7, 2));
         outputs=(:first_draw, :second_draw, :third_draw, :fourth_draw, :rng))
     for out in (run!(step), transition!(prepare_julia(step)))
