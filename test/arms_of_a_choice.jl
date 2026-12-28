@@ -56,6 +56,7 @@ for (order, (a, b)) in pairs(ORDERS)
         t, z = transpose(w), sort(w)
         r = ifelse(u > 0, $(of_two...))
         value = r * w
+        return value
     end
     @eval @kernel $(Symbol(:picked_by_an_entry_, order))(u, w, A) = begin
         z = sort(w)
