@@ -148,7 +148,24 @@ next section says how.
   the start takes 3.15 ms, and 1.04 ms with one path. The one path of 0.1.96
   took 8.36 ms.
 
-### Known: three limits, as in 0.1.97
+### Known: a wrong gradient on Julia 1.12 with a registered Enzyme
+
+- **Which models:** the log density has a loop in which each pass reads the
+  array of the pass before in another order, as `v = view(v, n:-1:1) .+ 1` does,
+  and its gradient comes from Enzyme.
+- **What happens:** from the second pass on, the log density and the gradient
+  are wrong, without an error. The same loop in plain Julia is wrong too, so the
+  fault is in Enzyme.
+- **Where it was seen:** 0.1.97 on Julia 1.12.7, with the registered Enzyme
+  0.13.234 and 0.13.238. 0.1.98 has not been run there, and nothing in it
+  repairs this.
+- **What to do:** run such a model on Julia 1.10, which gives the right values.
+  On Julia 1.12.7, Enzyme's `dogfood` line with its repair
+  `noinline_replaced_calls` gave them too.
+
+The changelog of 0.1.97 does not name this limit.
+
+### Known: three more limits, as in 0.1.97
 
 - **`local a = v` in a method with `!`.** In a state with an input `a`, it sets
   the state's `a`, even inside a `for` loop, and a method without `!` refuses
