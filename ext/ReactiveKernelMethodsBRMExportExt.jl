@@ -35,8 +35,8 @@ function prepare_brm_method(rk; kind=nothing,
         float_type::Type{T}=Float64, hsgp=true, hsgp_levels=false, fields=false,
         block_means=true, cdar_coordinates=nothing, warmuphmc=(;)) where {T<:AbstractFloat}
     brm_method_kind(kind)
-    # BRM's frame and wrapper have different defaults. Record the choice
-    # and use it for the kernels and native checkpoints alike.
+    # Before BRM 0.3.194 its frame and its wrapper have different defaults.
+    # Record the choice and use it for the kernels and native checkpoints alike.
     centering_options = (; hsgp, hsgp_levels, fields, block_means,
         (isnothing(cdar_coordinates) ? (;) : (; cdar_coordinates))...)
     backend = AutoEnzyme(; mode=Enzyme.Reverse)
