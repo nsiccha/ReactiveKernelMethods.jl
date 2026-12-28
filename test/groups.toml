@@ -110,15 +110,14 @@ forms = ["sampler_forms.jl"]
 # for the same scale and has no seconds yet either.
 brm = ["centering_floor.jl", "warmuphmc_hsgp_frame.jl", "brm_centering.jl"]
 
-# python_imports.jl (17 s) and gpu_diagnostics.jl (no seconds yet; 8 s beside
-# PythonCall alone) are in test/runtests.jl behind RKM_PYTHON_TESTS; the other
-# two stand outside it. brm_export.jl also fits two of its exports with
-# 4 chains of 4000 draws each and holds the draws in distribution
-# (test/brm_draws.jl). On a hosted runner (25 December 2026, 0.1.96) the
-# process of the first fit took 8 s and that of the second 36 s, of 1,131 s
-# for the file and 1,194 s for the group, then without gpu_diagnostics.jl.
-# A third fit, the second export with the bundle's defaults, was added after
-# that and has no seconds yet.
+# python_imports.jl and gpu_diagnostics.jl are in test/runtests.jl behind
+# RKM_PYTHON_TESTS; the other two stand outside it. brm_export.jl also makes
+# three fits of 4 chains of 4000 draws each, from two of its exports, and holds
+# the draws in distribution (test/brm_draws.jl). On a hosted runner
+# (28 December 2026, the code of 0.1.97) the processes of the three fits took
+# 9 s, 39 s and 70 s, of 1,837 s for the file. The group took 1,903 s, with 6 s
+# for python_imports.jl, which did not start python_imports.py then, and 7 s
+# for gpu_diagnostics.jl.
 brm-export = ["python_imports.jl", "gpu_diagnostics.jl", "brm_export.jl", "panel_export.jl"]
 
 # The SVI iteration against its JAX program, on the CPU: 1,580 s in a process

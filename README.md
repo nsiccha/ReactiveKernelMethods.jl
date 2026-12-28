@@ -1273,24 +1273,21 @@ coordinate and the gradient there leave the `Float32` range at the same point.
 
 On the native path a block's score copies the gradient once per scored leaf:
 80 bytes at two coordinates in Float64. A warm native round with a centring
-frame allocates under either score. Measured on 25 December 2026 with 0.1.96,
-ReactiveKernels 0.2.267 and Julia 1.10, the target handed over through
-`specialize_julia_oracle`: 49776 to 56656 bytes a round of 64
+frame allocates under either score. Measured on 28 December 2026 with the code
+of 0.1.98, ReactiveKernels 0.2.417 and Julia 1.10, the target handed over
+through `specialize_julia_oracle`: 29280 to 34560 bytes a round of 64
 evaluations with every cell scored as a block of one, and 4880 to 5120 bytes
 more with the block's score (one block of two cells, Float64, the first
-window's six rounds); without a frame the same rounds allocated nothing in
-four of six and 592 bytes in two. No round of this measurement had its
-target handed over as itself. The same run measured 0.1.95, which compiled
-in a target handed over as itself, at the same numbers.
-A scored leaf made 816 bytes: four of the six rounds are 816 times
-their 61 to 64 scored leaves, which the block's score counts at 80 bytes
-each, and the other two have 1552 and 4432 bytes more. Prepared alone, the
-leaf score that every adaptive warm-up runs made 336 bytes with that
-ReactiveKernels (2 cells, 11 candidates; see the changelog of 0.1.94). No
-test holds that number: `test/claims_samplers.jl` states it in the comment
-above `KNOWN_ALLOCATIONS`, and the table has no entry for it. If the leaf
-score makes the same inside a round, the frame's map and its geometry, which
-run at every scored leaf too, made the other 480.
+window's six rounds); without a frame the same rounds allocated nothing. No
+round of this measurement had its target handed over as itself. The same
+rounds made 49776 to 56656 bytes with 0.1.96 and ReactiveKernels 0.2.267.
+The bytes are those of the frame's own maps. One call of the map makes 240,
+and one of its geometry as many, each called alone. Both run at every scored
+leaf: four of the six rounds are 480 times their 61 to 64 scored leaves,
+which the block's score counts at 80 bytes each. The other two have 960 and
+3840 bytes more, which is the map's 240 for each of 4 and 16 draws, and the
+case asks for 20. The leaf score itself makes none, which
+`test/claims_samplers.jl` holds for the score prepared alone.
 `benchmark/centering/round_bytes.jl` measures the three cases.
 The score of a frame with HSGP cells copies the leaf's position, gradient,
 location and log scale once more per scored leaf, and computes each cell's
@@ -2004,7 +2001,8 @@ python3 -B test/python_imports.py "$(julia --startup-file=no --project=test -e '
 
 `RKM_PYTHON_TESTS=1` includes the PythonCall checks in `runtests.jl` when that
 interpreter is configured. The import tests compare fresh source trees before and
-after imports and include a control that demonstrates bytecode writes. It also
+after imports and include a control that demonstrates bytecode writes;
+`test/python_imports.jl` also starts `test/python_imports.py`. The flag also
 includes the SVI row of `test/sampler_forms.jl`, which BRM builds.
 
 `test/warmuphmc_rules.jl` (in `runtests.jl`) checks the rules of WarmupHMC

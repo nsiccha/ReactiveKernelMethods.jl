@@ -321,18 +321,16 @@ end
     # the native target holds both. The predictor does not sum to zero, so the
     # posterior has a correlation of -0.78 between the two coefficients, and
     # the entries of the dense metric off its diagonal have work. The fit is
-    # 4 chains of 4000 draws from one fixed seed. Its first run (a hosted
-    # runner, 25 December 2026) had a predictor that summed to zero, and so a
-    # posterior without correlation. It printed an effective sample size of
-    # 15,000 and 15,900 for the two means, of 7,500 and 7,700 for the squares
-    # and of 8,400 for the product. At these the case catches, nine times in
-    # ten, a mean off by 0.05 posterior standard deviations, a variance 10 %
-    # too small or 10.5 % too large, and a correlation of 0.07 between the two
-    # whitened coordinates. The numbers of the correlated posterior are set
-    # from the first run that has it. There the second whitened coordinate is
-    # the slope given the intercept, so a mean off by some part of a standard
-    # deviation is counted in the slope's standard deviation given the
-    # intercept, which is 0.63 of its own.
+    # 4 chains of 4000 draws from one fixed seed. A hosted run of the code of
+    # 0.1.97 (28 December 2026) printed an effective sample size of 16,900 and
+    # 16,500 for the two means, which count as 16,000, the number of draws, of
+    # 8,000 and 7,800 for the squares and of 8,300 for the product. At these
+    # the case catches, nine times in ten, a mean off by 0.05 posterior
+    # standard deviations, a variance 10 % too small or 10.5 % too large, and
+    # a correlation of 0.07 between the two whitened coordinates. The second
+    # whitened coordinate is the slope given the intercept, so a mean off by
+    # some part of a standard deviation is counted in the slope's standard
+    # deviation given the intercept, which is 0.63 of its own.
     data = (; y=[1.0, 1.2, 2.0, 2.2], x=[0.0, 0.5, 1.5, 2.0])
     rk = RKBRMI(@brm data begin
         mu ~ 1 + x
@@ -544,9 +542,10 @@ end
                 # admitted. A chain that still runs then is left out, so three or four chains are
                 # held, 12,000 or 16,000 draws, to the same reference and the same 16 quantities.
                 # test/brm_draws.jl says what keeping the first chains to finish can do to a
-                # comparison. Three chains have three quarters of the draws of the case above,
-                # whose least effective sample size was 5,700 in its first run: about 4,300 if the
-                # kept chains mix as those four did, which no run has shown. The script prints
+                # comparison. In a hosted run of the code of 0.1.97 (28 December 2026) three chains
+                # were kept, the fourth was left out with 3,819 of its 4,000 draws, and the
+                # diagnostics read `ok`. The least effective sample size was 3,500, where the case
+                # above, with four chains, had 5,900. The script prints
                 # each chain's status and what the fit's diagnostics say of a chain that was left
                 # out, and holds that the diagnostics read `ok` or `unchecked`.
                 default_fit = exported_draws(python, dir; chains=4, draws=4000, seed=20261224, defaults=true)
