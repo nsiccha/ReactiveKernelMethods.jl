@@ -1,0 +1,562 @@
+# The texts that test/against_julia compares with plain Julia, by their form. A form is a place and the kind of what
+# stands in it: `right side of =` and `a.b`. texts.jl puts the small texts together from these tables, one or more for
+# each form, and says what else belongs to a text (the inputs that it names, the methods that it calls).
+#
+# In [kinds] and [places] a text is listed under the type of the value that it gives or takes. The hole `□` of a place
+# takes every text of a kind with the same letter.
+#   N a number          V a vector           B a truth value      R a named tuple with `low` and `high`
+#   I an integer        X a vector of them   J a vector of truth values              S a random stream
+#   F a function of a number                 T two numbers        G a range          Q a generator
+#   O any other value   Y a symbol           P a pair             M the name of a method of the state
+#   U the name of an update                  Z `__self__`         E a text with a meaning in an index only
+#   A no text at all, as `(; x)`             L several lines
+#
+# A text is what the update does, or a table: `update`, with lines of the state (`state`) and arguments of the state
+# (`head`) that it needs. A line break is written `; `.
+
+[kinds]
+'"… $x"' = {O = '"text $x"'}
+'$f(…)' = {N = '$half(x)'}
+'$x' = {N = '$(:x)'}
+'()' = {T = '()'}
+'(; a, b=…)' = {R = '(; low=x, high=y)'}
+'(a, b)' = {T = '(x, y)', G = '(1, 2)'}
+'(x -> …)(…)' = {N = ['(e -> e + x)(y)', '(e -> 2e)(y)'], V = '(e -> 2 .* e)(v)'}
+'(…)(…)' = {N = ['(b ? abs : exp)(x)', '(true ? abs : exp)(x)']}
+'(…).b' = {N = '(b ? r : o).high'}
+'(…)[i]' = {N = '(w .+ 1)[2]', V = '(w .+ 1)[1:3]'}
+':' = {E = ':'}
+':symbol' = {Y = ':up'}
+'@.' = {V = '(@. 2w + x)'}
+'@inbounds' = {N = '(@inbounds w[2])'}
+'@view' = {V = '(@view w[1:2])'}
+'M.f!(…)' = {V = 'Mod.put!(copy(w), x)'}
+'M.f(…)' = {N = 'Mod.thrice(x)', V = 'Base.copy(w)', B = 'Base.isless(x, y)'}
+'T(…)' = {N = 'Float64(n)', V = 'Vector(w)', I = 'Int(ix[1])'}
+'T[… for …]' = {V = 'Float64[e + x for e in w]'}
+'T[…]' = {V = ['Float64[x, y, z]', 'Any[w, v][1]']}
+'T{…}(…)' = {N = 'Base.RefValue{Float64}(x)', V = ['Vector{Float64}(undef, 3)', 'Vector{typeof(x)}(undef, 3)']}
+'[a b]' = {V = '[x y]'}
+'[a, b]' = {V = '[x, y, z]'}
+'[a; b]' = {V = '[w; x]'}
+'[… for …]' = {V = '[e + x for e in w]'}
+_ = {E = '_'}
+__self__ = {Z = '__self__'}
+'a && b' = {B = 'b && x > 1'}
+'a + b' = {N = 'x + y', V = 'w + v', B = '!c', I = 'n + 1'}
+'a .+ b' = {V = 'w .+ x', X = '4 .- ix'}
+'a .< b' = {J = 'w .< x'}
+'a < b' = {B = 'x < y'}
+'a < b < c' = {B = ['y < x < 5', 'x > y > -5']}
+'a === b' = {B = 'n === k'}
+'a => b' = {O = 'Dict(:a => x)', P = 'x => y'}
+'a || b' = {B = 'c || x > 1'}
+"a'" = {V = "w'"}
+'a.$x' = {N = 'r.$FIELD'}
+'a.b' = {N = 'r.low', V = 'q.a', B = 'on.b', R = 'r.part', I = 'siz.n', X = 'siz.at'}
+'a.b.c' = {N = 'r.part.mu', V = 'q.u.v', B = 'on.in.b', I = 'siz.in.n', X = 'siz.in.at'}
+'a.b[i]' = {N = 'q.a[2]', V = 'q.a[1:3]', B = 'on.bs[1]', X = 'siz.at[1:2]'}
+'a.b[i][j]' = {N = 'q.a[1:2][1]'}
+'a:b' = {I = '1:2', G = ['1:2', '1:n']}
+'a[i]' = {N = 'w[2]', V = 'M[:, 1]', B = 'bs[1]', I = 'ix[2]', X = 'ix[1:2]', F = 'turned[2]'}
+'a[i].b' = {N = ['arr[1].mu', 'bank[1].low'], V = 'arr[k - 1].at'}
+'a[i][j]' = {N = '(w .+ 1)[1:2][2]'}
+assignment = {N = '(y = x; y)'}
+'begin … end' = {N = ['begin; e = x + 1; 2e; end', 'begin; local e = x + 1; 2e; end', 'begin; for e in 1:2; sin(e); end; x; end']}
+'c ? a : b' = {N = 'b ? x : y', V = 'b ? w : v', B = 'b ? c : b', I = 'b ? 1 : 2'}
+character = {O = "'c'"}
+'computed f.(…)' = {V = '(e -> e + 1).(w)'}
+constant = {N = ['Inf', 'π']}
+end = {E = 'end'}
+'f!(…)' = {N = 'put_in!(h, x)', V = 'sort!(copy(w))'}
+'f(…)' = {N = 'half(x)', V = 'up(w)', B = 'less(x, y)', R = 'pair(x)', I = 'length(w)', X = 'sortperm(w)', F = ['adder(x)', 'adder(1)'], T = 'two(x)', G = 'eachindex(w)'}
+'f(…) do x' = {N = 'sum(w) do e; e + x; end'}
+'f(…)(…)' = {N = ['adder(x)(y)', 'adder(1)(x)'], V = 'scaler(2.0)(v)'}
+'f(…).b' = {N = 'pair(x).high'}
+'f(…)[i]' = {N = ['up(w)[2]', 'reverse((x, y))[1]'], V = 'reverse((w, v))[1]'}
+'f.(…)' = {V = 'half.(w)'}
+'fs[i](…)' = {N = '(abs, exp)[1](x)'}
+function = {F = ['function (e); e + x; end', 'function (e); 2e; end']}
+generator = {Q = ['(e + x for e in w)', '(2e for e in w)']}
+if = {N = ['b ? x : y', 'true ? x : y'], V = 'b ? w : v', B = 'b ? c : b', R = 'b ? r : o', I = 'b ? 1 : 2'}
+let = {N = 'let e = x; e + 1; end', V = 'let e = x; w .+ e; end'}
+name = {N = 'x', V = 'v', B = 'b', R = 'd', I = 'n', X = 'ix', J = 'bs', S = 'rng', F = 'abs'}
+'name alone' = {A = ''}
+'name of a method' = {M = 'twice'}
+'name of an f!' = {U = ['bump!', 'double_it!']}
+nothing = {O = 'nothing'}
+number = {N = '2.5', I = '2'}
+'own method(…)' = {N = 'twice(x)', V = 'doubled(w)', B = 'less_own(x)', R = 'ends(x)', X = 'back(ix)'}
+'own update!(…)' = {N = 'bump!(x)', V = 'vec!(x)', B = 'test!(x)'}
+'rand(rng, …)' = {N = 'randn(rng)', V = 'randn(rng, length(w))'}
+'several lines' = {L = ['e = x + 1; 2e', 'local e = x + 1; 2e']}
+string = {O = '"text"'}
+true = {B = 'true'}
+try = {N = 'try; x; catch; y; end'}
+'x -> …' = {F = ['e -> e + x', 'e -> 2e']}
+'x::T' = {N = 'x::Float64'}
+
+[places]
+'"… $x"' = {N = 't = "text $(□)"; y = 1.0'}
+'[… for …]' = {Q = 'w = [e + x for e in w]'}
+'a += b' = {N = 'y += □'}
+"a'" = {V = "w = (□)' .+ 1"}
+'argument of $f(…)' = {N = 'y = $half(□)'}
+'argument of (x -> …)(…)' = {N = ['y = (e -> e + x)(□)', 'y = (e -> 2e)(□)'], V = 'w = (e -> 2 .* e)(□)', F = ['y = (f -> f(x))(□)', 'y = (f -> f(2.0))(□)'], T = 'y = (e -> e[1])(□)', G = 'y = (e -> sum(e))(□)'}
+'argument of (…)(…)' = {N = ['y = (b ? abs : exp)(□)', 'y = (true ? abs : exp)(□)'], F = ['y = (b ? apply : at)(□, x)', 'y = (true ? apply : at)(□, x)']}
+'argument of M.f!(…)' = {N = 'Mod.put!(w, □)', V = 'Mod.put!(□, x)'}
+'argument of M.f(…)' = {N = 'y = Mod.thrice(□)', V = 'w = Mod.thrice(□)'}
+'argument of T(…)' = {N = 'y = Float64(□)', I = 'y = Float64(□)'}
+'argument of T{…}(…)' = {I = ['t = Vector{Float64}(undef, □); y = 1.0 * length(t)', 't = Vector{typeof(x)}(undef, □); t[1] = x; y = t[1]']}
+'argument of a + b' = {N = 'y = z * (□)', V = 'w = 2 * (□)', B = 'y = z * (□)', F = ['t = abs ∘ (□); y = t(x)', 'y = (abs ∘ (□))(x)'], U = ['y = apply(abs ∘ □, x)', 'y = (abs ∘ □)(x)'], E = 'y = w[□ - 1]'}
+'argument of a .+ b' = {N = 'w = w .* (□)', V = 'w = 2 .* (□)', J = 'w = 1.0 .* (□)', G = ['w[1:2] = w[1:2] .* (□)', 'w = w .* (□)']}
+'argument of a .< b' = {N = 'y = 1.0 * sum(w .< (□))', V = 'y = 1.0 * sum((□) .< x)'}
+'argument of a < b' = {N = 'c = (□) < 5', V = 'c = (□) == v', B = 'c = (□) == b', Y = 'c = (□) == :up'}
+'argument of a === b' = {N = 'c = (□) === x', I = 'c = (□) === n'}
+'argument of a => b' = {N = 'y = 1.0 * first((□) => x)', Y = 'y = last((□) => x)'}
+'argument of a:b' = {I = 'for i in 1:(□); y += i; end', E = 'y = sum(w[2:□])'}
+'argument of f!(…)' = {N = 'put_in!(h, □)', V = ['copy!(w, □)', 'w = sort!(copy(□))'], R = 'copy!(d, □)', I = 'put_in!(h, □)', M = 'outside!(__self__, □)', Z = ['put_in!(h, spread(□))', 'touch!(□)']}
+'argument of f(…)' = {N = 'y = half(□)', V = 'y = sum(□)', B = 'y = choose(□, x, z)', R = 'y = spread(□)', I = 'y = at(w, □)', J = 'y = 1.0 * sum(□)', S = 'y = 1.0 * key_of(□)', F = 'y = apply(□, x)', T = ['y = addup(□)', 'y = adder(1)(length(□))'], G = 'y = 1.0 * length(□)', Q = 'y = sum(□)', O = ['y = choose(isnothing(□), x, z)', 'y = length(□)'], Y = 'y = named(□, x)', M = 'y = apply(□, x)', U = 'y = apply(□, x)', Z = 'y = spread(□)', P = 'y = 1.0 * first(□)'}
+'argument of f(…)(…)' = {N = ['y = adder(x)(□)', 'y = adder(1)(□)'], V = 'w = scaler(2.0)(□)'}
+'argument of f.(…)' = {N = ['w = w .+ choose.(w .> 1, □, x)', 'w = half.(□) .+ w'], V = 'w = half.(□)', B = 'y = half.(1.0 .* (□))', J = 'w = choose.(□, w, v)', T = 'x, y = half.(□)'}
+'argument of fs[i](…)' = {N = 'y = (abs, exp)[1](□)', F = 'y = (apply, exp)[1](□, x)'}
+'argument of own method(…)' = {N = 'y = twice(□)', V = 'w = twice(□)', R = 'y = of_r(□)', I = 'y = twice(□)', F = 'y = used(□, x)', O = 'y = is_there(□)', M = 'y = used(□, x)', Z = 'y = of_r(□)'}
+'argument of own update!(…)' = {N = 'bump!(□)', V = 'bump_t!(□)', R = 'bump_r!(□)', I = 'bump!(□)', T = 'bump_t!(□)', U = 'runs!(□, x)'}
+'argument of rand(rng, …)' = {I = 'w = randn(rng, □)', S = 'y = randn(□)', G = 'k = rand(rng, □)'}
+'arm of a choice' = {N = 'y = b ? (□) : z', V = 'w = b ? (□) : v', B = 'c = x > 1 ? (□) : b', R = 't = b ? (□) : (; low=y, high=x); y = t.high', I = 'k = b ? (□) : 1', T = 'x, y = b ? (□) : (y, x)'}
+'condition of a choice' = {B = 'y = (□) ? x : z'}
+'condition of a generator' = {B = 'y = sum(e for e in w if (□))'}
+'condition of a while' = {B = 'while (□); y = 7.0; break; end'}
+'condition of an elseif' = {B = 'if x > 100; y = 1.0; elseif □; y = 2.0; end'}
+'condition of an if' = {N = 'if (□) > 1; y = 7.0; end', B = 'if □; y = 7.0; end'}
+'condition of c && line' = {B = '(□) && (y = 7.0)'}
+'default of a method' = {N = {state = 'dflt(p=□) = begin; return p + 1; end', update = 'y = dflt()'}, B = {state = 'dflt(p=□) = begin; return p ? 1.0 : 2.0; end', update = 'y = dflt()'}, O = {state = 'dflt(p=□) = begin; return 1.0; end', update = 'y = dflt()'}}
+'default of an update' = {N = {state = 'dfl!(; p=□) = begin; y = p + 1; end', update = 'dfl!()'}, O = {state = 'dfl!(; p=□) = begin; y = isnothing(p) ? 1.0 : 2.0; end', update = 'dfl!()'}}
+'entry of (a, b)' = {N = 'x, y = (□), x', V = 'w, y = (□), x', B = 'c, y = (□), x', R = 'd, y = (□), x', I = 'k, y = (□), x', T = 'x, y = first((□)), x', O = ['t = ((□), x); y = x', 'x, t = y, □']}
+'entry of T[…]' = {N = 'w = Float64[□, x, y]'}
+'entry of [ ]' = {N = 'w = [□, x, y]'}
+'field of (; …)' = {N = 't = (; low=□, high=y); y = spread(t)', V = 't = (; low=□, high=y); y = sum(t.low)', B = 't = (; low=□, high=y); c = t.low', R = 't = (; low=y, high=□); y = t.high.low', I = 't = (; low=□, high=y); k = t.low', F = 't = (; low=□, high=y); y = t.high', T = 't = (; low=□, high=y); y = t.high', O = 't = (; low=y, high=□); y = t.low', A = 't = (; x, y); y = t.x'}
+'field of (a=…,)' = {N = 't = (low=□, high=y); y = spread(t)'}
+'function of a call' = {F = ['y = (□)(x)', 'y = (□)(2.0)']}
+'function of a dotted call' = {F = 'w = (□).(w)'}
+index = {I = 'y = w[□]', X = 'y = w[□][1]', J = 'y = sum(w[□])', G = 'y = sum(w[□])', E = ['y = sum(w[□])', 'y = w[□]']}
+'keyword after `,` of f(…)' = {N = 'y = kw_add(x, by=□)'}
+'keyword after `,` of f.(…)' = {N = 'w = kw_add.(w, by=□)'}
+'keyword after `;` of f(…)' = {N = 'y = kw_add(x; by=□)', B = 'y = kw_add(x; by=□)', A = 'y = kw_add(x; to=x)'}
+'keyword after `;` of f.(…)' = {N = 'w = kw_add.(w; by=□)'}
+'keyword after `;` of own method(…)' = {N = 'y = keyed(x; e=□)', V = 'w = keyed(v; e=□)'}
+'keyword after `;` of own update!(…)' = {N = 'bump_kw!(; p=□)', I = 'bump_kw!(; p=□)', O = 'opt!(; p=□)'}
+'last line of a method' = {N = {state = 'lastm() = begin; □; end', update = 'y = lastm()'}, V = {state = 'lastm() = begin; □; end', update = 'w = lastm()'}, B = {state = 'lastm() = begin; □; end', update = 'c = lastm()'}, R = {state = 'lastm() = begin; □; end', update = 't = lastm(); y = t.high'}, I = {state = 'lastm() = begin; □; end', update = 'k = lastm()'}, T = {state = 'lastm() = begin; □; end', update = 'x, y = lastm()'}, O = {state = 'lastm() = begin; □; end', update = 'lastm()'}}
+'last line of an update' = {N = {state = 'lastu!() = begin; z = 2z; □; end', update = 'y = lastu!()'}, V = {state = 'lastu!() = begin; z = 2z; □; end', update = 'w = lastu!()'}, B = {state = 'lastu!() = begin; z = 2z; □; end', update = 'c = lastu!()'}, R = {state = 'lastu!() = begin; z = 2z; □; end', update = 't = lastu!(); y = t.high'}, I = {state = 'lastu!() = begin; z = 2z; □; end', update = 'k = lastu!()'}, T = {state = 'lastu!() = begin; z = 2z; □; end', update = 'x, y = lastu!()'}, O = {state = 'lastu!() = begin; z = 2z; □; end', update = 'lastu!()'}}
+'range of a generator' = {V = 'y = sum(e + x for e in □)', G = 'y = sum(e + x for e in □)'}
+'range of a loop' = {V = 'for i in □; y += i; end', T = 'for e in □; y += e; end', G = 'for i in □; y += i; end'}
+'right side of +=' = {N = 'y += □', V = 'w += □', B = 'k += □', I = 'k += □'}
+'right side of .+=' = {N = 'w .+= □', V = 'w .+= □'}
+'right side of .=' = {N = 'w .= □', V = 'w .= □'}
+'right side of =' = {N = ['y = □', 'w[2] = □'], V = ['w = □', 't = □; y = sum(t)'], B = 'c = □', R = 't = □; y = t.high', I = 'k = □', X = 'ix = □', J = 't = □; y = 1.0 * sum(t)', F = 't = □; y = t(x)', T = 'x, y = □', G = 't = □; y = 1.0 * length(t)', O = ['t = □; y = 1.0', 't = □; y = isnothing(t) ? x : z'], Y = 't = □; y = 1.0', M = 't = □; y = t(x)'}
+'side of a && b' = {B = 'c = (□) && b'}
+'side of a < b < c' = {N = 'c = 0 < (□) < 5'}
+'side of a || b' = {B = 'c = (□) || b'}
+'splat after `;` of own update!(…)' = {R = 'splat!(; □...)'}
+'splat of (; …)' = {R = 't = (; □..., low=y); y = spread(t)'}
+'splat of a + b' = {V = 'y = +((□)...)'}
+'splat of f(…)' = {V = 'y = many(□...)', T = 'y = many(□...)'}
+'term of a generator' = {N = 'y = sum((□) for e in w)', V = 'y = sum(sum(□) for e in w)', B = 'c = any((□) for e in w)'}
+'value of a let' = {N = 'y = let e = x; □; end', L = 'y = let u = x; □; end'}
+"value of a let's name" = {N = 'y = let e = □; e + 1; end', V = 'y = let e = □; sum(e); end', R = 'y = let e = □; e.low + 1; end', T = 'y = let e = □; e[1] + 1; end'}
+'value of begin … end' = {N = 'y = begin; □; end', V = 'w = begin; □; end', L = 'y = begin; □; end'}
+'value of do x' = {N = 'y = sum(w) do e; □; end', T = 'x, y = apply(x) do e; □; end', L = 'y = sum(w) do e2; □; end'}
+'value of f(x) = …' = {N = 'y = let g(e) = □; g(x); end', L = 'y = let g(f) = begin; □; end; g(x); end'}
+'value of return' = {N = {state = 'ret() = begin; return □; end', update = 'y = ret()'}, V = {state = 'ret() = begin; return □; end', update = 'w = ret()'}, B = {state = 'ret() = begin; return □; end', update = 'c = ret()'}, R = {state = 'ret() = begin; return □; end', update = 't = ret(); y = t.high'}, I = {state = 'ret() = begin; return □; end', update = 'k = ret()'}, T = {state = 'ret() = begin; return □; end', update = 'x, y = ret()'}, O = {state = 'ret() = begin; return □; end', update = 'ret()'}}
+'value of x -> …' = {N = 'y = apply(e -> (□), y)', V = 'y = sum(apply(e -> (□), y))', F = 'y = apply(e -> (□), y)(x)', L = 'y = apply(e2 -> begin; □; end, y)'}
+'whole of a field' = {R = 'y = (□).high'}
+'whole of an entry' = {V = 'y = (□)[2]', T = 'y = (□)[2]'}
+
+# The kinds of a line of an update, in the place `line`.
+[lines]
+'(; a, b) = …' = '(; low, high) = r; y = high'
+'(…)[i] = …' = '(w)[2] = x'
+'@__dot__ line' = '@. w = 2w + x'
+'@inbounds line' = '@inbounds w[1] = x'
+'@views line' = '@views w[1:2] .= x'
+'M.f!(…)' = 'Mod.put!(w, x)'
+'M.f(…)' = 'Mod.thrice(x)'
+'T[…] .= …' = ['M[1, :] .= x', 'M[1, :] .= v[1:2]']
+'T[…] = …' = ['M[1, 2] = x', 'M[:, 1] = w', 'M[1, :] = v[1:2]']
+'a + b' = 'x + y'
+'a += …' = 'y += x'
+'a .+ b' = 'w .+ x'
+'a .+= …' = 'w .+= x'
+'a .= …' = 'w .= v'
+'a < b' = 'x < y'
+'a = b = …' = 'y = z = x'
+'a = …' = 'y = x'
+'a ? b : c' = 'b ? bump!(x) : nothing'
+'a, = …' = 'x, = two(z)'
+'a, _ = …' = 'x, _ = two(z)'
+'a, b += …' = 'w[1:2] += v[1:2]'
+'a, b = f(…)' = 'x, y = two(z)'
+'a, b = …' = 'x, y = y, x'
+'a, b with (; a, b) = …' = ['x, (; low, high) = y, r', 'x, (; low, high) = y, r; y = high']
+'a, b with a, b = …' = 'x, (y, z) = y, (z, x)'
+'a, b with a, b with (; a, b) = …' = 'x, (y, (; low, high)) = y, (z, r)'
+'a, b with a, b with a, b = …' = 'x, (y, (z, n)) = y, (z, (x, k))'
+'a, b with a.b = …' = 'x, r.low = y, z'
+'a, b with a.b[i] = …' = 'x, q.a[1] = y, z'
+'a, b with a[i] = …' = 'x, w[1] = y, z'
+'a... = …' = 'x, e... = w; y = e[1]'
+'a.b += …' = 'r.low += x'
+'a.b .+= …' = 'q.a .+= x'
+'a.b .= …' = ['q.a .= x', 'q.a .= v']
+'a.b = …' = 'r.low = x'
+'a.b.c += …' = 'r.part.mu += x; y = r.part.mu'
+'a.b.c .+= …' = 'q.u.v .+= x; y = sum(q.u.v)'
+'a.b.c .= …' = ['q.u.v .= x; y = sum(q.u.v)', 'q.u.v .= v; y = sum(q.u.v)']
+'a.b.c = …' = 'r.part.mu = x; y = r.part.mu'
+'a.b[i] += …' = 'q.a[2] += x'
+'a.b[i] = …' = 'q.a[2] = x'
+'a::T = …' = 'y::Float64 = x'
+'a[i] += …' = 'w[2] += x'
+'a[i] .= …' = ['w[1:2] .= x', 'w[1:2] .= v[1:2]']
+'a[i] = …' = 'w[2] = x'
+'a[i].b += …' = ['rows[1].mu += x; y = rows[1].mu', 'arr[1].mu += x; y = arr[1].mu']
+'a[i].b .+= …' = ['rows[1].mu .+= x; y = rows[1].mu', 'bank[1].low .+= x; y = bank[1].low']
+'a[i].b = …' = ['rows[1].mu = x; y = rows[1].mu', 'arr[1].mu = x; y = arr[1].mu']
+'begin … end' = 'begin; y = x; end'
+'begin … end; value' = 'y = (z = x; z + 1)'
+break = 'for i in 1:3; i == 2 && break; y += i; end'
+'c && line' = 'b && (y = x)'
+'c || line' = 'c || (y = x)'
+const = 'const e = x'
+continue = 'for i in 1:3; i == 2 && continue; y += i; end'
+elseif = 'if c; y = x; elseif b; y = z; end'
+'f!(…)' = 'copy!(w, v)'
+'f(x) = … inside a method' = ['g(e) = e + x; y = g(y)', 'y = let g(e) = half(e); g(x); end']
+'f(…)' = 'half(x)'
+'f(…)[i] = …' = 'up(w)[1] = x'
+for = 'for i in 1:2; y += x; end'
+'for i in …, j in …' = 'for i in 1:2, j in 1:2; y += i * j; end'
+function = 'function g(e); e; end'
+global = 'global y = x'
+goto = '@goto away; @label away'
+'if … else … end' = 'if c; y = x; else; y = z; end'
+'if … end' = 'if b; y = x; end'
+let = 'let e = x; y = e; end'
+local = 'local e = x; y = e'
+'own method(…)' = ['twice(x)', {state = 'draw(p) = begin; return randn(p); end', update = 'draw(rng)'}, {state = 'tells(p) = begin; bump!(p); end', update = 'tells(x)'}]
+'own update!(…)' = 'bump!(x)'
+'rand(rng, …)' = 'randn(rng)'
+'ref += in branch' = 'b && (w[1] += x)'
+return = 'y = x; return'
+'return inside' = 'if b; y = x; return; end; y = 0.0'
+string = '"text"'
+try = 'try; y = x; catch; y = z; end'
+'value alone: $x' = '$x'
+'value alone: (; a, b=…)' = ['(; low=x)', {state = 'pairs_of(p) = begin; (; low=p, high=2p); end', update = 't = pairs_of(x); y = t.high'}]
+'value alone: a.b' = 'r.low'
+'value alone: a[i]' = ['w[1]', {state = 'last_of(p) = begin; p[2]; end', update = 'y = last_of(w)'}]
+'value alone: name' = 'x'
+'value alone: number' = '1.0'
+'value alone: true' = 'true'
+while = 'while y < 3; y += 1; end'
+
+# Forms that no hole gives: a text for this place and this kind alone. They come before those of the holes.
+[pairs.'argument of M.f(…)']
+'a < b' = 'c = Base.identity(x > 0)'
+
+[pairs.'argument of T(…)']
+'a .+ b' = 'w = Vector(w .+ x)'
+'a < b' = 'y = Float64(x > 0)'
+'a => b' = ['t = Pair(:a, x); y = last(t)', 't = Dict(:a => x); y = 1.0 * length(t)']
+
+[pairs.'argument of a .+ b']
+'held.method(…)' = 'w = w .* shelf.scale(x)'
+
+[pairs.'argument of a method']
+name = 'y = twice(x)'
+'x::T' = {state = 'typed(p::Float64) = begin; return 2p; end', update = 'y = typed(x)'}
+'x=default' = {state = 'deft(p, e=2.0) = begin; return p * e; end', update = 'y = deft(x)'}
+
+[pairs.'argument of a state']
+name = 'y = x'
+'x::T' = {head = 'g0::Float64', update = 'y = g0 + x'}
+
+[pairs.'argument of an update']
+name = 'bump!(x)'
+'x::T' = {state = 'tup!(p::Float64) = begin; y = 2p; end', update = 'tup!(x)'}
+'x=default' = {state = 'dup!(p, e=2.0) = begin; y = p * e; end', update = 'dup!(x)'}
+
+[pairs.'argument of f!(…)']
+__self__ = 'touch!(__self__)'
+'name of a method' = ['map!(twice, w, v)', 'outside!(__self__, twice)']
+
+[pairs.'argument of f(…)']
+'()' = 'y = adder(())'
+'held.method(…)' = 'y = half(shelf.scale(x))'
+
+[pairs.'argument of held.method(…)']
+name = 'y = shelf.scale(x)'
+
+[pairs.'argument of own update!(…)']
+'(a, b)' = {state = 'take!(p) = begin; pair = p; end; pair = (x, y)', update = 'take!((y, x)); z = pair[1]'}
+__self__ = {state = 'of_self!(s) = begin; y = s.x + 1; end', update = 'of_self!(__self__)'}
+if = 'bump_r!(b ? r : o)'
+
+[pairs.'argument of rand(rng, …)']
+'a.b' = 'y = random_normal(rng.key, rng.counter)'
+'a.b.c' = 'y = randn(nest.in.rng)'
+'f(…)' = 'w = randn(rng, length(w))'
+number = 'y = random_normal(rng.key, 2)'
+'rand(rng, …)' = 'y = randn(rng, Float64)'
+
+[pairs.'arguments of x -> …']
+'(x, y)' = 'w = map((e, f) -> e + f, w, v)'
+name = 'w = map(e -> e + x, w)'
+
+[pairs.'arm of a choice']
+nothing = 'y = isnothing(b ? nothing : x) ? x : z'
+'(; a, b=…)' = 't = b ? (; low=x, high=y) : d; y = t.high'
+'held.method(…)' = 'y = b ? shelf.scale(x) : z'
+'name of an f!' = [{state = 'raise!(p) = begin; y = p + 1; end; lower!(p) = begin; y = p - 1; end', update = '(true ? raise! : lower!)(x)'}, 'y = (true ? double_it! : abs)(x)']
+
+[pairs.'condition of a while']
+'a + b' = 'while !(y > 3); y += 1; end'
+
+[pairs.'condition of c && line']
+'a + b' = '!c && (y = 7.0)'
+'f!(…)' = 'test!(x) && (y = 7.0)'
+'rand(rng, …)' = 'rand(rng) < 2 && (y = 7.0)'
+
+[pairs.'default of a state']
+'(; a, b=…)' = {head = 'e0=(; low=1.0, high=2.0)', update = 'y = x + e0.high'}
+'f(…)' = {head = 'e0=half(4.0)', update = 'y = x + e0'}
+nothing = {head = 'e0=nothing', update = 'y = isnothing(e0) ? x : z'}
+number = {head = 'e0=1.0', update = 'y = x + e0'}
+
+[pairs.'entry of (a, b)']
+_ = 'x, _ = two(z)'
+
+[pairs.'entry of T[…]']
+':' = 'y = sum(M[:, 1])'
+'a .+ b' = 't = Vector{Float64}[2 .* w, v]; y = sum(t[1])'
+'a:b' = 'y = sum(M[1:2, 1])'
+end = 'y = M[end, 1]'
+
+[pairs.'function of a call']
+'$x' = 'y = ($half)(x)'
+'(x -> …)(…)' = ['y = ((e -> half)(x))(z)', 'y = ((e -> half)(1))(z)']
+'T(…)' = ['y = Returns(x)(z)', 'y = Returns(1.0)(x)']
+'T[…]' = 'y = PICKS[1](x)'
+'T{…}' = ['t = Vector{typeof(x)}(undef, 3); y = 1.0 * length(t)', 't = Vector{typeof(x)}(undef, 3); t[1] = x; y = t[1]']
+'a + b' = 'y = (abs ∘ half)(x)'
+'a.b' = 'y = Mod.thrice(x)'
+'a[i]' = ['y = picks[1](x)', 'y = turned[2](x)']
+'f(…).b' = 'y = tools(1).half(x)'
+if = [{state = 'raise!(p) = begin; y = p + 1; end; lower!(p) = begin; y = p - 1; end', update = '(true ? raise! : lower!)(x)'}, 'y = (true ? abs : exp)(x)']
+
+[pairs.'function of a dotted call']
+'a.b' = 'w = shelf.scale.(w)'
+
+[pairs.'keyword after `,` of M.f(…)']
+name = 'y = Mod.kw(x, by=z)'
+'own update!(…)' = 'y = Mod.kw(x, by=bump!(x))'
+
+[pairs.'keyword after `,` of f(…)']
+'a .+ b' = 'w = kw_vec(w, by=2 .* v)'
+
+[pairs.'keyword after `;` of M.f(…)']
+number = 'y = Mod.kw(x; by=2.0)'
+
+[pairs.'keyword after `;` of f!(…)']
+'a + b' = {state = 'kput!(q; p, e=1.0) = begin; z = q + p * e; return z; end', update = 'kput!(x; p=z / 2)'}
+'a .+ b' = {state = 'kput!(q; p, e=1.0) = begin; z = q + p * e; return z; end', update = 'kput!(x; p=sum(w .+ 1))'}
+'a.b' = {state = 'kput!(q; p, e=1.0) = begin; z = q + p * e; return z; end', update = 'kput!(x; p=r.low)'}
+'a.b[i]' = {state = 'kput!(q; p, e=1.0) = begin; z = q + p * e; return z; end', update = 'kput!(x; p=q.a[2])'}
+'f(…)' = {state = 'kput!(q; p, e=1.0) = begin; z = q + p * e; return z; end', update = 'kput!(x; p=half(z))'}
+name = {state = 'kput!(q; p, e=1.0) = begin; z = q + p * e; return z; end', update = 'kput!(x; p=z)'}
+'name alone' = {state = 'kputy!(q; y) = begin; z = q + y; end', update = 'kputy!(x; y)'}
+'name of an f!' = {state = 'raise!(p) = begin; y = p + 1; end; viaq!(q; f!) = begin; f!(q); end', update = 'viaq!(x; f! = raise!)'}
+number = {state = 'kput!(q; p, e=1.0) = begin; z = q + p * e; return z; end', update = 'kput!(x; p=0)'}
+'own method(…)' = {state = 'kput!(q; p, e=1.0) = begin; z = q + p * e; return z; end', update = 'kput!(x; p=twice(z))'}
+true = {state = 'kputb!(q; on) = begin; z = on ? q : 2q; end', update = 'kputb!(x; on=true)'}
+
+[pairs.'keyword after `;` of f(…)']
+nothing = 'y = kw_opt(x; by=nothing)'
+':symbol' = 'y = kw_way(x; way=:up)'
+'name of a method' = 'y = kw_fun(x; f=twice)'
+'name of an f!' = 'y = kw_fun(x; f=bump!)'
+
+[pairs.'keyword after `;` of held.method(…)']
+number = 'y = shelf.scale(x; by=1)'
+
+[pairs.'keyword after `;` of own method(…)']
+'name alone' = {state = 'keyed_x(p; x) = begin; return p + x; end', update = 'y = keyed_x(z; x)'}
+true = {state = 'flagged(p; on) = begin; return on ? p : 2p; end', update = 'y = flagged(x; on=true)'}
+
+[pairs.'keyword after `;` of own update!(…)']
+if = 'opt!(; p=b ? x : nothing)'
+'name alone' = {state = 'kx!(; x) = begin; y = x + 1; end', update = 'kx!(; x)'}
+'name of a method' = {state = 'raise!(p) = begin; y = p + 1; end; via!(; f!) = begin; f!(x); end', update = 'via!(; f! = raise!)'}
+
+[pairs.'keyword of a method']
+name = 'y = keyed(x; e=z)'
+'x=default' = {state = 'kdef(p; e=2.0) = begin; return p * e; end', update = 'y = kdef(x)'}
+
+[pairs.'keyword of a state']
+name = {head = '; g0', update = 'y = x + g0'}
+'x=default' = {head = '; e0=1.0', update = 'y = x + e0'}
+
+[pairs.'keyword of an update']
+name = 'bump_kw!(; p=x)'
+'x...' = [{state = 'many!(; ks...) = begin; bump_kw!(; ks...); end', update = 'many!(; p=x)'}, {state = 'fwd!(; ks...) = begin; splat!(; ks...); end', update = 'fwd!(; low=x, high=y)'}]
+'x=default' = {state = 'kup!(; p=2.0) = begin; y = 2p; end', update = 'kup!()'}
+
+[pairs.line]
+'a.b[i] .= …' = ['q.a[1:2] .= x', 'q.a[1:2] .= v[1:2]']
+'a[i, j] = …' = 'M[1, 2] = x'
+
+[pairs.'line of a state']
+'(; a, b) = …' = {state = '(; low, high) = r', update = 'y = low + high'}
+'a += …' = {state = 'e = x + 1; e += 1', update = 'y = e'}
+'a = …' = {state = 'e = z + 1', update = 'y = e'}
+'a, b = …' = {state = 'e, f = two(z)', update = 'y = e + f'}
+'a, b with (; a, b) = …' = {state = 'e, (; low, high) = z, r', update = 'y = e + low'}
+'a, b with a, b = …' = {state = 'e, (f, g) = z, two(z)', update = 'y = e + f'}
+'a.b = …' = {state = 'r.low = z', update = 'y = r.low'}
+'a::T = …' = {state = 'e::Float64 = z + 1', update = 'y = e'}
+'f!(…)' = {state = 'put_in!(h, z)', update = 'y = x'}
+'if … end' = [{state = 'if b; e = z; end', update = 'y = x'}, {state = 'if true; e = z; end', update = 'y = e'}]
+'method(…) = …' = 'y = twice(x)'
+'update!(…) = …' = 'bump!(x)'
+'value alone: $x' = {state = '$LINES', update = 'y = lined + x * z'}
+
+[pairs.'name of a let']
+'(; a, b=…)' = 'y = let (; low, high) = r; low * high; end'
+'(a, b)' = 'y = let (e, f) = (x, z); e + f; end'
+'f(…)' = 'y = let g(e) = half(e); g(x); end'
+name = 'y = let e = x; e + 1; end'
+
+[pairs.'range of a loop']
+'a[i]' = ['for e in w[1:2]; y += e; end', {state = 'single!(; rows) = begin; for k in axes(rows, 2); for e in rows[:, k]; y += e; end; end; end', update = 'single!(; rows=M)'}]
+
+[pairs.'ranges of a generator']
+'for i in …, j in …' = ['y = sum(i * j for i in 1:2, j in 1:3)', 'y = 1.0 * sum(i * j for i in 1:2, j in 1:3)', 't = [M[i, j] + x for i in 1:3, j in 1:2]; y = sum(t)']
+
+[pairs.'right side of .+=']
+'a .< b' = 'w .+= v .> 0'
+
+[pairs.'right side of =']
+'held.method(…)' = 'y = shelf.scale(x)'
+
+[pairs.'side of a && b']
+'f!(…)' = 'c = b && test!(x)'
+
+[pairs.'splat after `;` of own update!(…)']
+name = {state = 'fwd!(; ks...) = begin; splat!(; ks...); end', update = 'fwd!(; low=x, high=y)'}
+
+[pairs.'term of a generator']
+'own method(…)' = 'y = sum(twice(e) for e in w)'
+
+[pairs.'value of do x']
+'several lines' = ['w = map(w) do e2; f = e2 + x; 2f; end', 'y = foldl(w; init=0.0) do s, e2; f = s + e2; 2f; end']
+
+[pairs.'value of f(x) = …']
+'a + b' = 'g(e) = e + x; y = g(z)'
+'f(…)' = 'g(e) = half(e); y = g(z)'
+name = 'g(e) = x; y = g(z)'
+'several lines' = 'g(e) = begin; f = 2e; f + x; end; y = g(z)'
+
+[pairs.'value of return']
+assignment = {state = 'ret() = begin; return e = 2x; end', update = 'y = ret()'}
+'f!(…)' = {state = 'ret!() = begin; return put_in!(h, x); end', update = 'y = ret!()'}
+nothing = ['if b; y = x; return nothing; end; y = 0.0', {state = 'quit!() = begin; if b; return nothing; end; y = 0.0; return nothing; end', update = 'quit!()'}, {state = 'quit!() = begin; if b; return; end; y = 0.0; end', update = 'quit!()'}]
+'own update!(…)' = {state = 'ret!() = begin; return bump!(x); end', update = 'y = ret!()'}
+
+[pairs.'variable of a generator']
+'(a, b)' = 'y = sum(e * f for (e, f) in zip(w, v))'
+name = 'y = sum(e + x for e in w)'
+
+[pairs.'variable of a loop']
+'(; a, b)' = 'for (; mu, n) in rows; y += mu; end'
+a = 'for i in 1:3; y += i; end'
+'a, b' = ['for (e, f) in zip(w, v); y += e * f; end', 'for (i, e) in enumerate(w); y += i * e; end']
+'a[i]' = 'for w[1] in 1:2; y += w[1]; end'
+
+[pairs.'whole of a field']
+'M.f(…)' = 'y = Mod.pairs(x).low'
+__self__ = 'y = __self__.x'
+'a.b.c' = 'y = nest.in.rng.counter + x'
+'a[i]' = ['y = rows[1].mu', 'y = arr[2].mu', 'w = arr[n].at']
+
+[pairs.'whole of an entry']
+'a[i].b' = ['y = lists[1].at[2]', 'lb = Vector{typeof(q)}(undef, 2); lb[1] = q; y = lb[1].a[2]']
+'f!(…)' = 'y = sort!(copy(w))[2]'
+
+[pairs.'x of x::T']
+name = 'y = x::Float64'
+
+# What a text calls or names, beside the functions of functions.jl: a method goes into the state of each text with its
+# name, a held state too, and `before` goes before the lines of the update.
+[methods]
+of_r = 'of_r(p) = begin; return p.low + 10 * p.high; end'
+is_there = 'is_there(p) = begin; return isnothing(p) ? 1.0 : 2.0; end'
+twice = 'twice(p) = begin; return 2p; end'
+ends = 'ends(p) = begin; return (; low=p, high=2p); end'
+both = 'both(p, e) = begin; return p + 10e; end'
+keyed = 'keyed(p; e) = begin; return p + 10e; end'
+less_own = 'less_own(p) = begin; return p < 5; end'
+back = 'back(p) = begin; return p; end'
+doubled = 'doubled(p) = begin; return 2 .* p; end'
+used = 'used(f, p) = begin; return f(p); end'
+'bump!' = 'bump!(p) = begin; z = z + p; return z; end'
+'bump_kw!' = 'bump_kw!(; p) = begin; z = z + p; return z; end'
+'bump_r!' = 'bump_r!(p) = begin; z = z + p.low; return z; end'
+'bump_t!' = 'bump_t!(p) = begin; z = z + p[1]; return z; end'
+'runs!' = 'runs!(f!, p) = begin; f!(p); end'
+'test!' = 'test!(p) = begin; z = z + p; return z > 0; end'
+'vec!' = 'vec!(p) = begin; z = z + p; return 2 .* w; end'
+'opt!' = 'opt!(; p) = begin; y = isnothing(p) ? 1.0 : 2.0; end'
+'splat!' = 'splat!(; low, high) = begin; z = low + high; end'
+'tick!' = 'tick!(p) = begin; x = x + p; w = w .+ p; return x; end'
+
+[held]
+h = 'h = tally(z)'
+shelf = 'shelf = rack(x)'
+
+[before]
+bank = 'bank = Vector{typeof(d)}(undef, 2); bank[1] = d; bank[2] = d'
+
+# What stands for a part of a text in plain Julia, where the part itself has no meaning there: the held states of
+# functions.jl, the whole state, and an entry of a named tuple of arrays.
+[plain]
+'h = tally(z)' = 'put_in!(h, p) = begin; z = z + p; return z; end; h = 0'
+'shelf = rack(x)' = 'shelf = (; scale=(p; by=1.0) -> 2p * by)'
+'$LINES' = 'lined = z + 1'
+'$FIELD' = 'low'
+'$(:x)' = 'x'
+'touch!(__self__)' = '(y = x + 1)'
+'outside!(__self__, twice)' = '(y = twice(x))'
+'__self__.x' = 'x'
+'(__self__)' = '((; x))'
+
+[plain_before]
+arr = 'arr = [(; mu=arr.mu[1], at=arr.at[1, :]), (; mu=arr.mu[2], at=arr.at[2, :])]'
+
+# Each form is also mixed with what a line beside it can do: read, run a step, write into a value, give a name another
+# value, hand a value on under a second name, make a new one, and bind a name. `before` and `after` are the lines around
+# the text of the form. `seen` is an input that no other text names, and an output.
+[beside]
+'read before' = {before = 'seen = x + y + z + sum(w)'}
+'read after' = {after = 'seen = x + y + z + sum(w)'}
+'step before' = {before = 'tick!(2.0)'}
+'step after' = {after = 'tick!(2.0)'}
+'write before' = {before = 'w[1] = 7.0'}
+'write after' = {after = 'w[1] = 7.0'}
+'another value before' = {before = 'w = 3 .* w; x = x + 5'}
+'another value after' = {after = 'w = 3 .* w; x = x + 5'}
+'second name read after' = {before = 'same = w', after = 'seen = sum(same)'}
+'second name written after' = {after = 'same = w; same[2] = 9.0; seen = sum(same)'}
+'copy read after' = {before = 'kept = copy(w)', after = 'seen = sum(kept)'}
+'copy written after' = {after = 'kept = copy(w); kept[2] = 9.0; seen = sum(kept)'}
+'name bound before' = {before = 'seen = let e = x; e + 1; end'}
+'name bound after' = {after = 'seen = let e = x; e + 1; end'}
