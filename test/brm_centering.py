@@ -15,6 +15,7 @@ import jax
 jax.config.update("jax_enable_x64", True)
 import jax.numpy as jnp
 import numpy as np
+from same_shape import close
 
 root = Path(os.environ.get("RKM_BRM_OUTPUT", Path(__file__).parent / "generated_brm"))
 cases = sorted(root.glob("*/centering.py"))
@@ -41,7 +42,7 @@ for file in cases:
         x, control = jnp.asarray(fixture("x")), jnp.asarray(fixture("control"))
         y, lj = forward(x, control)
         np.testing.assert_allclose(y, fixture("model"), rtol=1e-12, atol=1e-12)
-        np.testing.assert_allclose(lj, fixture("jac"), rtol=1e-12, atol=1e-12)
+        close(lj, fixture("jac"), rtol=1e-12, atol=1e-12)
         np.testing.assert_allclose(inverse(y, control), x, rtol=1e-12, atol=1e-12)
         loc, ls = geometry(y)
         np.testing.assert_allclose(jnp.stack((loc, ls), axis=1), fixture("geometry"), rtol=1e-12, atol=1e-12)
@@ -50,7 +51,7 @@ for file in cases:
             expanded = jnp.asarray(fixture("expanded"))
             full, full_jac = forward(x, expanded)
             np.testing.assert_allclose(full, fixture("independent"), rtol=1e-12, atol=1e-12)
-            np.testing.assert_allclose(full_jac, lj, rtol=1e-12, atol=1e-12)
+            close(full_jac, lj, rtol=1e-12, atol=1e-12)
             np.testing.assert_allclose(inverse(full, expanded), x, rtol=1e-12, atol=1e-12)
         # The Julia reference weights each coordinate by the same fixture values.
         weight = 1/np.maximum(1, np.abs(fixture("model")))
@@ -60,6 +61,6 @@ for file in cases:
         sign, logdet = jnp.linalg.slogdet(jac)
         # Common/contrast reflections can reverse orientation.
         np.testing.assert_allclose(abs(sign) if level_frame else sign, 1)
-        np.testing.assert_allclose(logdet, lj, rtol=1e-11, atol=1e-11)
+        close(logdet, lj, rtol=1e-11, atol=1e-11)
     print(file.parent.name, "map/inverse/geometry/Jacobian/gradient passed", flush=True)
 print("BRM public-row parity passed on", jax.default_backend(), jax.devices())

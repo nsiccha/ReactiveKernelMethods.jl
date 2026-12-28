@@ -10,6 +10,7 @@ import jax
 import jax.numpy as jnp
 from jax.experimental import checkify
 import numpy as np
+from same_shape import close, equal
 
 jax.config.update("jax_enable_x64", True)
 sys.path.insert(0, sys.argv[1])
@@ -50,7 +51,7 @@ def check_mh(dtype, module):
         loga = -np.inf if y < 0 else min(0.,1-y)
         keep = (-np.inf if u == 0 else np.log(u)) < loga
         np.testing.assert_array_equal(result["position"], [y if keep else 1])
-        np.testing.assert_allclose(result["log_acceptance"], loga)
+        close(result["log_acceptance"], loga)
         assert bool(result["accepted"]) == keep
         assert len(calls) == int(y >= 0)
     calls.clear()
@@ -90,7 +91,7 @@ def check_hmc(dtype, module):
         tol = 12*np.finfo(dtype).eps
         np.testing.assert_allclose(out["position"],q if accept else q0,rtol=tol,atol=tol)
         np.testing.assert_allclose(out["gradient"],-out["position"],rtol=tol,atol=tol)
-        np.testing.assert_allclose(out["energy_error"],error,rtol=tol,atol=tol)
+        close(out["energy_error"],error,rtol=tol,atol=tol)
         assert bool(out["accepted"]) == accept and len(calls) == n
 
 
@@ -126,7 +127,7 @@ def check_ends(folder):
                 assert refusal is None, (a, b, refusal)
                 out = dict(zip(module.OUTPUTS, result, strict=True))
                 accept = float(expected) > (-np.inf if uniform == 0 else np.log(uniform))
-                np.testing.assert_array_equal(out["log_acceptance"], float(expected))
+                equal(out["log_acceptance"], float(expected))
                 assert bool(out["accepted"]) == accept
                 np.testing.assert_array_equal(out["position"], [float(b if accept else a)])
     # A start with a finite log density and a gradient that is not finite.
@@ -145,6 +146,6 @@ if __name__ == "__main__":
     q, p = np.array([.2]), np.array([.4])
     entry = dict(position=q,momentum=p,uniform=.5,step_size=.2,n_steps=2,inverse_mass=np.ones(1),control=())
     out = run(pure,jax.jit(pure.transition),entry)
-    np.testing.assert_allclose(out["logdensity"],-out["position"]@out["position"]/2)
+    close(out["logdensity"],-out["position"]@out["position"]/2)
     check_ends(sys.argv[1])
     print("Metropolis–Hastings and Euclidean HMC: JIT transitions and target work match in both precisions.")

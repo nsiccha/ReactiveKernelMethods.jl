@@ -10,6 +10,7 @@ from pathlib import Path
 import jax
 import jax.numpy as jnp
 import numpy as np
+from same_shape import close
 from scipy.optimize import root
 
 sys.path.insert(0, str(Path(sys.argv[1])))
@@ -83,7 +84,7 @@ for dtype in (np.float32, np.float64):
     np.testing.assert_allclose(result["position"],q1,atol=atol,rtol=0)
     np.testing.assert_allclose(result["momentum"],p1,atol=atol,rtol=0)
     expected = min(hamiltonian(q,startp)-hamiltonian(q1,p1),0.)
-    np.testing.assert_allclose(result["log_acceptance"],expected,atol=atol,rtol=0)
+    close(result["log_acceptance"],expected,atol=atol,rtol=0)
     failed = run(dict(values,max_iterations=1,tolerance=dtype(np.finfo(dtype).eps),step_size=dtype(.5)))
     assert not failed["accepted"] and not failed["forward_converged"]
     assert len(target_calls) == 1
