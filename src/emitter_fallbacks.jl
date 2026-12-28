@@ -1,7 +1,8 @@
 # Two emitters write a pure kernel's mathematics into the method they emit and
 # otherwise pass the kernel on whole. The Julia driver calls RK's prepared
-# kernel where `_julia_math` declines, and for a call with several results,
-# which it does not offer to `_julia_math`. The JAX module calls RK's own
+# kernel, or RK's writer into the result's slot (`_julia_writer!`), where
+# `_julia_math` declines, and for a call with several results, which it does
+# not offer to `_julia_math`. The JAX module calls RK's own
 # `jax_source` function where `_jax_inline` declines, and for a kernel with
 # prepared data. Both decline by returning `nothing`. A test records which
 # kernels took that path. Nothing is recorded, and no emitted text differs,

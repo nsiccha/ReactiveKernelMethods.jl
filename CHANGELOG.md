@@ -9,6 +9,173 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.98
+
+**Breaking in this version:** the package needs ReactiveKernels 0.2.417 or
+later, and an environment that pins it by its URL has to name its folder. The
+next section says how.
+
+### ReactiveKernels 0.2.417
+
+- **Breaking: the package needs ReactiveKernels 0.2.417 or later,** with
+  ReactiveKernelsCpp 0.1.17 and ReactiveKernelsJAX 0.1.11. An environment that
+  pins ReactiveKernels by its URL has to name the folder too, since the core
+  has moved within its repository: `subdir = "packages/ReactiveKernels"`.
+  - The versions 0.2.400 to 0.2.404, which can give a wrong gradient, stay
+    excluded, and the special case for the commit of 0.2.399 is gone.
+  - The stored sampler programs and the table of sampler forms are the same to
+    the last line.
+- **An installed 0.1.96 does not load beside ReactiveKernels 0.2.395 or later,**
+  although its bounds admit them. It stops while it precompiles, with
+  ``UndefVarError: `_jax_param_name` not defined``. Take 0.1.97 or later. The
+  error was seen with ReactiveKernels 0.2.417, where 0.1.97 loads. That it
+  begins with 0.2.395 is read from the source.
+
+### A `Float32` NUTS chain with a stream runs as a JAX module
+
+- A NUTS method built with `nuts_randomness(:stream)` can now run as a
+  `Float32` JAX module. 0.1.97 refused to emit one.
+  - With JAX's 64-bit mode off, give the step of `bind_nuts` one typed Threefry
+    key, for example `jax.random.key(17)`. With it on, keep giving one integer
+    per chain. A split or folded key starts its own chain.
+  - A step or a segment refuses a transition number that leaves no room for the
+    next one. In 32 bits the last step takes 2,147,483,646.
+  - Tested on the CPU against compiled Julia, for the rules of DynamicHMC, Stan
+    and BlackJAX with a unit, a diagonal, a dense and a low-rank metric: keys,
+    directions and uniform numbers are equal, and positions agree to 3.5e-4.
+
+### Three forms of a line are built that 0.1.97 refused
+
+- **A reduction by a function with its keyword after a semicolon.**
+  `sum(abs2, v; init=0.0)`, and the same with `prod`, `maximum`, `minimum`,
+  `all` and `any`, is built like `sum(abs2, v, init=0.0)`. Before, the build
+  took `abs2` for a quantity.
+- **A reduction with a start, as an equation.** `squares = sum(abs2, v; init=x)`
+  was refused with "the build knows no shape for the result", also with a comma
+  before `init`, where the same line in an update was built. It is built now
+  for `sum`, `prod`, `maximum` and `minimum`, by a function or not. The start
+  has to have the type of the result: write `init=0.0` for a sum of `Float64`
+  values, and not `init=0`.
+  - `total = sum(abs2, r; init=0.0)` with `r = transpose(x)` is built too, as
+    `total = sum(abs2, r)` was.
+- **The product of a vector of flags with a transposed one.**
+  `a * transpose(b)` for two `Vector{Bool}` has the shape and the flags of
+  `a .* transpose(b)`. Where `row = transpose(b)` stands in a line before,
+  `a * row` stays refused.
+
+### Several linked elementwise lines over vectors fill the result in one pass again
+
+- Since 0.1.97 the Julia driver computed such a kernel into an array of its own
+  and then copied it. It now lets ReactiveKernels write into the result where
+  ReactiveKernels says that it does so directly. At 10,000 entries, two and
+  three linked lines take about 1.7 times a plain loop, against 2.1 and 2.2
+  times in 0.1.97. No call allocates.
+- Kernels with `ifelse.`, with undotted `+` and `-` of arrays, or over matrices
+  are still copied.
+
+### The JAX form of `ess_rhat_method` is much faster
+
+- A later call takes 0.78 s in place of 28.1 s in `Float64`, and 0.73 s in
+  place of 10.6 s in `Float32`, for 100 coordinates with four chains of 1,000
+  draws, on one CPU. With 10 slowly mixing coordinates it takes 0.12 s in place
+  of 24.7 s, and 0.14 s in place of 10.4 s. No loop of its Fourier transform
+  writes an array that it also reads any more; XLA copied such an array in every
+  round.
+- The results are the same to the last bit, and compiled Julia is not slower.
+- It needs more memory, 2.87 MB in place of 1.72 MB for a slowly mixing
+  coordinate in compiled Julia, and JAX takes about 3 s longer to compile it.
+
+### Refusals that say what to write
+
+- **A text that takes a value from a point** stopped with a `MethodError`. A
+  method without `!` whose last line opens a point returns the value of that
+  line, and a point has none. The refusal names the point and says to write
+  `return` after it.
+- **A routine in place of another that loses the result of `next`,** as
+  `step_size = next(z; ...)`: the refusal says to return what the call gives,
+  where the routine that it replaces returns something. The old advice, to keep
+  the call alone, gave a text that was refused too.
+- **A state equation that takes a Julia function's named tuple by position,** as
+  `left, right = f(x)`: the error shows the line and how to read the fields,
+  first as `r = f(x)` with `r.low`, then as `(; low, high) = f(x)` for fields
+  `low` and `high`.
+- **A literal or an expression given to a phase point or to a held state:** the
+  error names the equation and the value that needs a name.
+- **An assignment to several entries that is not supported:** the error shows
+  the line and says to write the entries separately. A swap such as
+  `x[1], x[2] = x[2], x[1]` still works.
+- **An update that loses two assignments to one argument** names the first one
+  that is lost also where it is `flag = !flag`, as it did for
+  `flag = flag + 1`.
+- **The errors of `stored_outside`** name the written value and the index as
+  the author wrote them, also names such as `μ` and `_w` and the locals of a
+  free update. An expression without a name still appears as a computed value or
+  index.
+
+### The manual
+
+- Its tables are aligned to the left, and its comparison window opens in the
+  middle of the screen.
+
+### Tests and benchmarks
+
+- The emitted NUTS is checked against eight transitions that DynamicHMC made,
+  in the interpreter, as a resolved program and in compiled Julia
+  (`test/dhmc_transitions.jl`). Until now no group of the suite ran them.
+- When `RK_JAX_PYTHON` is set, the BRM tests check the emitted centring maps
+  and the adaptive `cdar` restart in JAX against the native values as the Julia
+  tests write them.
+- The tests compile and run the C++ for six calls of a kernel with an
+  expression or a name as its argument, and compare the values and the lengths
+  of vectors with those of the Julia and JAX tests. How often the argument is
+  computed is counted only in Julia.
+- The Python drivers compare the shape of every result, so an array of one
+  entry no longer passes for a number.
+- The compiled checks of a gradient in C++ run where ReactiveKernels' names of
+  the tools are set (`RK_CPP_ENZYME_PLUGIN`), and stop where the path names no
+  file.
+- **Fixed:** `benchmark/warmup_replay/gpu_time.py` timed rounds that did nothing
+  after the first. It judges each round outside the timer, checks that every
+  lane advances, and gives compilation and the first round apart. No number of
+  this repository came from it.
+- `benchmark/nuts/README.md` says how to get the environment of its published
+  comparison.
+
+### What four Pathfinder paths cost
+
+- 0.1.97 starts each chain from the best of four Pathfinder paths. For four
+  chains on an easy target of 100 coordinates, on one CPU and once compiled,
+  the start takes 3.15 ms, and 1.04 ms with one path. The one path of 0.1.96
+  took 8.36 ms.
+
+### Known: a wrong gradient on Julia 1.12 with a registered Enzyme
+
+- **Which models:** the log density has a loop in which each pass reads the
+  array of the pass before in another order, as `v = view(v, n:-1:1) .+ 1` does,
+  and its gradient comes from Enzyme.
+- **What happens:** from the second pass on, the log density and the gradient
+  are wrong, without an error. The same loop in plain Julia is wrong too, so the
+  fault is in Enzyme.
+- **Where it was seen:** 0.1.97 on Julia 1.12.7, with the registered Enzyme
+  0.13.234 and 0.13.238. 0.1.98 has not been run there, and nothing in it
+  repairs this.
+- **What to do:** run such a model on Julia 1.10. ReactiveKernels' changelog
+  says that a registered Enzyme gives the right values there; the tests of this
+  package run on Julia 1.10 with Enzyme's `dogfood` line. On Julia 1.12.7 that
+  line, with its repair `noinline_replaced_calls`, gave the right values too.
+
+### Known: three more limits, as in 0.1.97
+
+- **`local a = v` in a method with `!`.** In a state with an input `a`, it sets
+  the state's `a`, even inside a `for` loop, and a method without `!` refuses
+  the declaration. Give the temporary a distinct name.
+- **A low-rank metric in `Float32`.** A NUTS segment loses a direction whose
+  variance is below about 1e-5 of the diagonal's: it is 12 % off at 1e-6 and
+  zero at 1e-7. Take `Float64` for such a metric.
+- **Low-rank directions at a call.** A prepared NUTS transition or segment does
+  not check that the directions given to a call are orthonormal. Others bias
+  the draws without an error.
+
 ## 0.1.97
 
 **Breaking in this version.** Each of these says Breaking where it stands

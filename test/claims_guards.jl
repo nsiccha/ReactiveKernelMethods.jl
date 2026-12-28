@@ -388,8 +388,7 @@ end
 #
 # The main module still loads C++ and JAX for callers. A change to either
 # printer therefore rebuilds this package. Remove each exception when that
-# back end moves to a weak dependency. For JAX there is also a translation
-# for the NUTS stream key, using the interface documented by ReactiveKernelsJAX.
+# back end moves to a weak dependency.
 #
 # Not caught here: a back end that another package in `[deps]` loads, which
 # `Project.toml` does not show, and a package loaded by a name that is put
@@ -398,9 +397,7 @@ const RK_BACKENDS = (:ReactiveKernelsCpp, :ReactiveKernelsJAX, :ReactiveKernelsJ
 # The exception: the back ends in `[deps]`, and for a file of `src` the names
 # it spells, one for each place.
 const RK_BACKENDS_IN_DEPS = [:ReactiveKernelsCpp, :ReactiveKernelsJAX]
-const RK_JAX_TRANSLATION = [:translate_call, :Context, :Operand, :dtype_name]
-const RK_BACKENDS_IN_SRC = Dict("src/ReactiveKernelMethods.jl" => RK_BACKENDS_IN_DEPS,
-    "src/nuts_random.jl" => fill(:ReactiveKernelsJAX, length(RK_JAX_TRANSLATION)))
+const RK_BACKENDS_IN_SRC = Dict("src/ReactiveKernelMethods.jl" => RK_BACKENDS_IN_DEPS)
 
 @testset "back ends of ReactiveKernels in the main module and extensions" begin
     # The scan sees a name in code, quoted or not, and ignores strings and comments.
@@ -436,9 +433,6 @@ const RK_BACKENDS_IN_SRC = Dict("src/ReactiveKernelMethods.jl" => RK_BACKENDS_IN
     for file in sources
         tree = parse_julia(joinpath(ROOT, file))
         @test (file, spelled_symbols(tree, RK_BACKENDS)) == (file, get(RK_BACKENDS_IN_SRC, file, Symbol[]))
-        if file == "src/nuts_random.jl"
-            @test sort(module_names(tree, :ReactiveKernelsJAX)) == sort(RK_JAX_TRANSLATION)
-        end
     end
     # In `ext/` a file may name the back ends that every extension it is loaded
     # with has among its triggers. A file no extension reaches may name none.
