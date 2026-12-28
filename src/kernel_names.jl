@@ -351,9 +351,10 @@ function _values_in!(found, streams, @nospecialize(x), path::String="")
     if x isa Symbol
         x === :self || (found[x] = path)
     elseif x isa NamedTuple
-        if !isnothing(streams) && isdefined(x, :key) && isdefined(x, :counter) && getfield(x, :counter) isa Symbol
-            found[getfield(x, :counter)] = path
-            push!(streams, getfield(x, :counter))
+        counter = _name_field(nothing, x, :counter)
+        if !isnothing(streams) && isdefined(x, :key) && counter isa Symbol
+            found[counter] = path
+            push!(streams, counter)
         else
             for f in _julia_names(fieldnames(typeof(x)))
                 _values_in!(found, streams, getfield(x, f), "$path.$f")
@@ -762,7 +763,10 @@ function _names_after!(w::_NameWalk, at::_Known, x::Sequence)
     facts, i = w.uses.ctx.build.name_lines[first(line)], last(line)
     if facts isa _NameCallFacts
         _names_after!(w, at, i)
-        foreach(k -> foreach(d -> _ends_with_call!(w, at, d), w.uses.ctx.build.name_lines[k].bound), facts.lines)
+        # The type is said for the compiler: a `foreach` over a value of no known type is compiled again beside JSON.
+        for k in facts.lines
+            foreach(d -> _ends_with_call!(w, at, d), (w.uses.ctx.build.name_lines[k]::_NameLineFacts).bound)
+        end
         return at
     end
     outer = copy(w.above)
@@ -908,7 +912,7 @@ function _shown_text(w::_NameWalk, line::_LayoutRule, y::Symbol)
     infer = line.infer
     k = length(infer.expressions) == length(line.outputs) ? findfirst(==(y), line.outputs) : 1
     names = Dict{Symbol,Any}(port => Symbol(_said_bare(w.uses.ctx, n)) for (port, n) in zip(infer.ports, line.inputs))
-    _statement_said(_said_replaced(infer.expressions[k], names))
+    _statement_said(_said_replaced(infer.expressions[k], names))::String
 end
 
 function _writes_under_two_names(u::_NameUses, bodies)

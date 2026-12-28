@@ -17641,9 +17641,10 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         @test S.julia_beside_copy(copy(old), 0.0) == 8.0
         @test_throws "`v` is read before the later step `poke!(...)` of the same statement, which can write into it" owned(
             S.beside_copy, :given_array!, (; w=old, x=0.0), (:x, :w))
-        for update in (:given_array_step_first!, :given_array_named_first!)
-            both_give((4.0, poked), owned(S.beside_copy, update, (; w=old, x=0.0), (:x, :w)))
-        end
+        both_give((4.0, poked), owned(S.beside_copy, :given_array_step_first!, (; w=old, x=0.0), (:x, :w)))
+        # Julia's sum is 8.0 here too: `before` is the caller's array, which the step writes into.
+        @test_throws "`read_named_first!` gives the array `before` a second name" owned(
+            S.beside_copy, :given_array_named_first!, (; w=old, x=0.0), (:x, :w))
     end
     @testset "a held state before its own step is itself: $update" for (update, w) in ((:look_first!, [4.0, 5.0]),
             (:poke_first!, [6.0, 3.0]))
