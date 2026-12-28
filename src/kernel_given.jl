@@ -1605,7 +1605,7 @@ function _on_the_right(ctx, rule, name::Symbol, seen::Vector{Symbol})
         x = infer.expressions[findfirst(==(name), rule.outputs)]
         env = _math_values(infer, _operands(rule, layouts.values), true)
         env[_ASKED_FOR_A_NUMBER] = true
-        value = _layout_expr(x, env, infer.author)
+        value = _layout_either_way(x, env, infer.author)
         return value isa Number ? :number : value isa AbstractArray || !haskey(infer.held, _NEW_FORM) ? :other :
             any(at -> at isa Symbol && !(_declared(ctx, at) || haskey(ctx.types, at)), infer.held[_NEW_FORM]) ? :unknown : :other
     end
