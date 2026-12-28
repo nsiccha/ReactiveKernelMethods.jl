@@ -27,7 +27,15 @@ const ROUTES = (:interpreter, :julia, :jax)
 
 # Seconds of the CPU that this process has used. The hosts are shared, and the clock on the wall says little there.
 cpu() = ccall(:clock, Clong, ()) / 1_000_000
-timed(f) = (t = cpu(); value = f(); (value, cpu() - t))
+# The value of `f`, with its seconds in `seconds[part]`, also where it stops.
+function timed(f, seconds, part)
+    t = cpu()
+    try
+        f()
+    finally
+        seconds[part] = cpu() - t
+    end
+end
 
 short(x; most=300) = first(replace(x, r"\s+" => " "), most)
 function said(err)
@@ -69,6 +77,11 @@ function in_plain_julia(text::Text)
     Functions.plain(Base.invokelatest(f, values(positional)...; NamedTuple{Tuple(own)}(given)...))
 end
 
+function by_hand(text::Text, julia)
+    whole = Texts.whole(text)
+    Tuple(get(julia, string(n), whole.inputs[n]) for n in whole.outputs)
+end
+
 # ---- The text by the package ---------------------------------------------
 
 const DEFINED = Ref(0)
@@ -98,32 +111,39 @@ function outcome(f, expected)
 end
 
 # The text on every route but JAX, whose modules run together at the end (`run_jax!`): each is written to `dir`.
-function compare(text::Text; routes=ROUTES, dir=nothing, name="")
+# `julia` has the outputs that differ from the inputs, for a text that plain Julia does not have.
+function compare(text::Text; routes=ROUTES, dir=nothing, name="", julia=nothing)
     seconds, found = Dict{Symbol,Float64}(), Dict{Symbol,Outcome}()
-    expected, seconds[:plain] = timed(() -> try in_plain_julia(text) catch err; said(err) end)
+    expected = timed(seconds, :plain) do
+        try
+            isnothing(julia) ? in_plain_julia(text) : by_hand(text, julia)
+        catch err
+            said(err)
+        end
+    end
     case = Case(text, expected, found, seconds)
     expected isa String && return case
     whole = Texts.whole(text)
-    start = cpu()
     s = try
-        state, seconds[:define] = timed(() -> defined(whole))
-        transition, seconds[:build] = timed(() -> Base.invokelatest(built, state, whole))
-        transition
+        state = timed(() -> defined(whole), seconds, :define)
+        timed(() -> Base.invokelatest(built, state, whole), seconds, :build)
     catch err
         err isa InterruptException && rethrow()
-        found[:build] = Outcome(:stops, said(err), cpu() - start)
+        found[:build] = Outcome(:stops, said(err), 0.0)
         return case
     end
     :interpreter in routes && (found[:interpreter] = outcome(() -> values(run!(s)), expected))
     :julia in routes && (found[:julia] = outcome(() -> values(transition!(prepare_julia(s))), expected))
     if :jax in routes
+        t = cpu()
         found[:jax] = try
-            _, took = timed(() -> write(joinpath(dir, name * ".py"), Base.invokelatest(jax_source, s)))
-            write(joinpath(dir, name * ".case"), "($(python(values(whole.inputs)))), $(python_output(expected)))")
+            write(joinpath(dir, name * ".py"), Base.invokelatest(jax_source, s))
+            took = cpu() - t
+            write(joinpath(dir, name * ".case"), "($(python(values(whole.inputs))), $(python_output(expected)))")
             Outcome(:written, name, took)
         catch err
             err isa InterruptException && rethrow()
-            Outcome(:stops, said(err), 0.0)
+            Outcome(:stops, said(err), cpu() - t)
         end
     end
     case

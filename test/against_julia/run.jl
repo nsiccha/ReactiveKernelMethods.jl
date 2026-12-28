@@ -1,10 +1,12 @@
 # Compares many texts with plain Julia and writes what became of each to a table. By hand, on a host of ours:
 #
-#   julia --project=<environment> test/against_julia/run.jl <table.tsv> [sample=50] [part=1/4] [used] [first] [beside] [routes=interpreter,julia,jax]
+#   julia --project=<environment> test/against_julia/run.jl <table.tsv> [sample=50] [part=1/4] [known] [used] [first] [beside] [routes=interpreter,julia,jax]
 #
 #   sample=n    n texts, evenly spaced over all
 #   part=i/n    the i-th of n parts of the texts, for n processes beside each other
 #   used        the forms of used.toml alone
+#   known       the texts of known_wrong.toml, and no others
+#   only=words  the texts whose place, kind and number contain the words
 #   first       the first text of each form alone
 #   beside      each text also with each line of [beside] in forms.toml
 #
@@ -46,14 +48,15 @@ end
 const HEAD = join(["place", "kind", "number", "beside", "interpreter", "julia", "jax", "s plain", "s define", "s build",
     "s interpreter", "s julia", "s jax", "text", "plain Julia", "said"], '\t')
 function main()
-    texts = chosen()
+    texts = "known" in ARGS ? Texts.known_wrong() : [(; text, julia=nothing) for text in chosen()]
+    filter!(t -> occursin(option("only", ""), Texts.title(t.text)), texts)
     println(length(texts), " texts")
     dir = mktempdir()
     cases = Compare.Case[]
     open(TABLE, "w") do io
         println(io, HEAD)
-        for (i, text) in enumerate(texts)
-            push!(cases, Compare.compare(text; routes=CHOSEN, dir, name="text_$(lpad(i, 5, '0'))"))
+        for (i, (; text, julia)) in enumerate(texts)
+            push!(cases, Compare.compare(text; julia, routes=CHOSEN, dir, name="text_$(lpad(i, 5, '0'))"))
             println(io, row(last(cases)))
             flush(io)
         end

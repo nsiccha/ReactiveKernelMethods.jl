@@ -68,6 +68,10 @@ function forms()
     [(place, kind) for place in places for kind in kinds if !isempty(texts(place, kind))]
 end
 
+# The texts that are known to give another value than plain Julia, each with the outputs that known_wrong.toml says by hand.
+known_wrong() = [(; text=Text("known wrong", x["form"], 1, "", parts(x)...), julia=get(x, "julia", nothing))
+    for x in TOML.parsefile(joinpath(@__DIR__, "known_wrong.toml"))["text"]]
+
 # Whether the text names `name`: as a word of its own that is no field and no part of a longer name, but `2w` names `w`.
 # With `calls` the word may be a call too.
 calls(text, name) = occursin(Regex("(?<![A-Za-z_.])\\Q" * name * "\\E(?![\\w!])"), text)

@@ -40,7 +40,7 @@ module Mod
 using ReactiveKernels: @traceable
 @traceable thrice(a) = 3a
 @traceable kw(a; by=1.0) = a + by
-@traceable pairs(a) = (; low=a, high=2a)
+@traceable both(a) = (; low=a, high=2a)
 function put!(a, p)
     a[1] = p
     a
@@ -57,6 +57,18 @@ end
 @kernel rack(total) = begin
     scale(p; by=1.0) = begin
         return 2 * p * by
+    end
+end
+@kernel weighed(u, t) = begin
+    total = u + 10t
+    set_t!(p) = begin
+        t = p
+    end
+end
+@kernel holder(u, t) = begin
+    part = weighed(u, t)
+    set_u!(p) = begin
+        u = p
     end
 end
 @kernel touch!(s) = begin
