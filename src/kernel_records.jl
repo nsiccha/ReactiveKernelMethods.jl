@@ -1940,6 +1940,11 @@ _copies_records(::MethodInstruction) = false
 _kernel_own_value(x::Assign, slot) = x.destination === slot && x.source === slot ? Materialize(slot) : x
 function _kernel_own_value(x::Sequence, slot)
     isempty(x.instructions) && return x
+    line = _marked_line(x)                      # the line behind its mark (kernel_names.jl)
+    if !isnothing(line)
+        own = _kernel_own_value(last(line), slot)
+        return own === last(line) ? x : Sequence(first(x.instructions), own)
+    end
     head = _kernel_own_value(first(x.instructions), slot)
     head === first(x.instructions) ? x : Sequence(MethodInstruction[head; x.instructions[2:end]])
 end
