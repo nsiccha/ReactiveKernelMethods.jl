@@ -113,7 +113,7 @@ run!(state, method)   # transition 2: the state counts
 One integer belongs to one chain. The chain's transitions count from 1, and its step-size search has the number 0. A number below 1 is refused, by compiled code too: under 0 a transition would repeat the momentum of the search. A chain is therefore the same whether it is made transition by transition, in one segment or in several, or one leapfrog step at a time:
 
 | Method | It takes, in place of supplied numbers | It returns, to continue from |
-| --- | --- | --- |
+| :-- | :-- | :-- |
 | one transition, `reactive_nuts_method` | `chain_key`, `transition` | `transition`, one higher |
 | a segment, `nuts_segment_method` | `chain_key`, `first_transition` | `first_transition`, higher by `n_transitions` |
 | one leapfrog step, `nuts_advance_kernel` | `chain_key`, `transition` | `transition`, one higher when the tree is done |
@@ -128,7 +128,7 @@ What else draws under the same integer repeats the chain's keys, and no check ca
 A draw is named by the transition, by its purpose and by its place, so a draw that is not needed moves no other:
 
 | Purpose | Draw | Place, counted from 0 |
-| --- | --- | --- |
+| :-- | :-- | :-- |
 | 0 | the standard normal numbers of the momentum | the coordinate |
 | 1 | the direction of a doubling | the doubling |
 | 2 | whether a new state becomes the proposal of its half, a stream for each doubling | the state's number in the half |
