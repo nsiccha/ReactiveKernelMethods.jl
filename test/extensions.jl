@@ -6828,18 +6828,6 @@ end
     @test size(source.layouts.values[value]) == (1, 2)
 end
 
-# A probe asserts nothing. It is for one round: its line in the log begins "probe:", and after the round it becomes a
-# test of what was seen, or goes.
-@testset "probe, nothing asserted: what the second example adds to the build of a method" begin
-    added = (; limit=0.5)
-    build = nuts_build((error_count,), added)
-    # No array is added, so `axes` has nothing to say.
-    timed(extended) = @elapsed(R._nuts_from(build, added, extended, (;)))
-    seconds(extended) = (timed(extended); minimum(timed(extended) for _ in 1:5))
-    one_example, two_examples = seconds(false), seconds(true)
-    @info "probe: seconds for the build of a method with an observer" one_example two_examples ratio = two_examples / one_example
-end
-
 # Values as nuts_lowrank.py reads them: a matrix by its rows, a record by its names.
 json_rows(x::AbstractMatrix) = [json_rows(x[i, :]) for i in axes(x, 1)]
 json_rows(x::Union{AbstractVector,Tuple,NamedTuple}) = map(json_rows, x)
