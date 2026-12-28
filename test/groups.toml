@@ -48,9 +48,11 @@ warmup = [
 ]
 
 # 586 s without jax_declared_data.jl, which was added after the seconds were
-# taken: five small modules, and one Python process that runs them.
+# taken: five small modules, and one Python process that runs them. Without
+# heads_of_calls.jl too, which takes 44 s in a process of its own.
 authoring = [
     "sampler_authoring.jl", "update_syntax.jl", "states_together.jl", "bound_call_arguments.jl",
+    "heads_of_calls.jl",
     "jax_static_sizes.jl", "jax_mixed_ranges.jl", "jax_prepared_metadata.jl", "jax_declared_data.jl",
 ]
 
