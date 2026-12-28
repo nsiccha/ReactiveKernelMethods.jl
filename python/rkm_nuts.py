@@ -13,8 +13,13 @@ def bind_nuts(module, *, value_and_gradient=None, logdensity=None, max_depth=10,
     The key belongs to this transition. The caller supplies the known density
     and gradient at the entry position. A step returns a dictionary containing
     the retained position, density, gradient and trajectory diagnostics. A
-    recording emission also returns leaf arrays in evaluation order. Supply
-    either a joint value_and_gradient(q, control) or a scalar logdensity(q, control).
+    recording emission also returns leaf arrays in evaluation order.
+
+    For a black box, supply either a joint value_and_gradient(q, control) or
+    a scalar logdensity(q, control) here. A module built from a model kernel
+    already contains its target. Call bind_nuts(module, max_depth=...) and pass
+    the data as control to step. The logdensity argument of step is always the
+    number at the initial position.
 
     A module that draws from a stream (``nuts_randomness(:stream)``) gives
     step(chain_key, transition, position, ...) instead. ``chain_key`` is the

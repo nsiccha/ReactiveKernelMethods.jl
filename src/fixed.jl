@@ -213,7 +213,7 @@ function fixed_dense_prototype(::Type{T}, d; warmup=1000, n_draws=1000, segment_
 end
 
 """
-    fixed_dense_method(; value_and_gradient, prototype, logdensity=nothing, ad_backend=nothing,
+    fixed_dense_method(; value_and_gradient=nothing, prototype, logdensity=nothing, ad_backend=nothing,
                        randomness=warmuphmc_randomness(), observers=(), inputs=(;))
 
 Run one BlackJAX-rule NUTS leaf per evaluation. Each chain finishes the
@@ -223,7 +223,8 @@ its mean inverse mass and minimum averaged step. All chains contribute.
 In its place `logdensity` takes the model's log density, which `ad_backend`
 differentiates, and a prototype with `data` gives either of them the model's
 data. Both are as described there. There are no centring cells here, so a
-chain moves in the model's own coordinates.
+chain moves in the model's own coordinates. Give `ad_backend` only with
+`logdensity`. A target that supplies its own gradient needs no backend here.
 
 With `randomness=warmuphmc_randomness(:stream)` and a prototype built with
 `Int64` keys (`fixed_dense_prototype(T, d; key=0)`), every draw and the

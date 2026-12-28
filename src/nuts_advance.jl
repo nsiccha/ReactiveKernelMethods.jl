@@ -155,10 +155,16 @@ _advance_slots(method::MethodSpec) =
     _advance_slots(_advance_rule(method), haskey(method.graph.index, :pending_v_first))
 
 """
+    nuts_advance_method(; logdensity, ad_backend, ...)
     nuts_advance_method(; value_and_gradient, rule=nothing, metric=:diagonal, float_type=Float64,
                         randomness=nothing, pieces=nothing, observers=(), inputs=(;), axes=(;))
 
-The leapfrog step of [`nuts_advance_kernel`](@ref) as a method. Use it when
+The leapfrog step of [`nuts_advance_kernel`](@ref) as a method. Give
+`value_and_gradient` or a `logdensity` kernel with `ad_backend`, as for
+[`reactive_nuts_method`](@ref). Pass the model's data as `control` to
+[`nuts_advance_prototypes`](@ref).
+
+The method can also run natively when
 the target is a Julia function, a `BlackBoxKernel` with a `NativeBinding`,
 which the kernel cannot emit. Resolve it with
 `valid=nuts_advance_inputs(method)` and `outputs=nuts_advance_outputs(method)`,
@@ -299,6 +305,7 @@ _advance_record_of(method::MethodSpec, stream::Val, outputs::Tuple) = _advance_r
 end
 
 """
+    nuts_advance_kernel(method; position, logdensity, gradient, step_size, inverse_mass, control, ...)
     nuts_advance_kernel(; value_and_gradient, rule=:dynamichmc, metric=:diagonal,
         float_type=Float64, randomness=nothing, bindings=(;), variates, position, logdensity,
         gradient, step_size, inverse_mass, control, max_depth=10, divergence_threshold=1000,
@@ -308,6 +315,12 @@ end
 
 A portable `PureKernel` for one leapfrog step with the metric, variates and
 stopping rule of [`nuts_segment_method`](@ref). Prototypes fix types only.
+For a model kernel `lp`, first build
+`method = nuts_advance_method(; logdensity=lp, ad_backend)`. Pass the method
+to `nuts_advance_kernel(method; logdensity=value, gradient, ...)`, where
+`value` is the number at the initial position. The method gives the rule,
+metric, precision and source of random draws.
+
 Pass, in order, `tree`, `variates`, `transition` (one-based column), `position`,
 `logdensity`, `gradient`, `step_size`, `inverse_mass`, then for `:lowrank` only
 `metric_directions` and `metric_variances`, then `control`, `max_depth` (positive)

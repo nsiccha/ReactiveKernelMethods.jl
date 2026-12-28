@@ -309,6 +309,7 @@ const _LBFGS_OUTPUTS = (:position, :logdensity, :gradient, :direction, :converge
     :finite)
 
 """
+    lbfgs_method(; logdensity, ad_backend, position, ...)
     lbfgs_method(; value_and_gradient, position, control = (), history_length = 6, max_iterations = 1000,
                  first_inverse_hessian = :diagonal, first_step = 1, sufficient_increase = 1e-4, curvature = 0.9,
                  max_trials = 64, gradient_tolerance = sqrt(eps), relative_tolerance = 100eps,
@@ -328,8 +329,11 @@ what this constructor asks of it, and refuse it in the same words; they convert 
 numbers they are given.
 The number of coordinates is fixed when the method is built as well: `run!` and `transition!` refuse a `position`
 of another length with a `DimensionMismatch` that names it. `control` is not held to the build: the method only
-hands it to `value_and_gradient`, the interpreter takes one of any size, and
+hands it to the target, the interpreter takes one of any size, and
 `prepare_julia(method; data = (:control,))` lets each compiled call give a control of another length.
+
+To have the method take the gradient, give a `logdensity` kernel and `ad_backend` in place of
+`value_and_gradient`, as for [`hamiltonian_monte_carlo`](@ref). The model's data go in `control`.
 
 The results are `position`, `logdensity` and `gradient` at the end of the path, `direction`, `converged`,
 `iterations`, `evaluations`, the number of calls of `value_and_gradient`, and `finite`, which is false where the
@@ -403,6 +407,7 @@ function lbfgs_method(; value_and_gradient=nothing, logdensity=nothing, ad_backe
 end
 
 """
+    finite_start_method(; logdensity, ad_backend, position, rng, ...)
     finite_start_method(; value_and_gradient, position, rng, control = (), init_radius = 2, max_tries = 100)
 
 A start for an optimizer or a sampler as a `SamplerTransition`: `position` drawn uniformly from
@@ -411,6 +416,9 @@ and at most `max_tries` times. These are Stan's random initial values (Stan Refe
 `position` gives the number of coordinates, and `rng = random_stream(key)` is the stream of the draws. A call
 takes its stream as `rng = random_stream(key)` or one key from a Julia generator,
 `transition!(prepared, generator)`.
+
+To have the method take the gradient, give a `logdensity` kernel and `ad_backend` in place of
+`value_and_gradient`, as for [`hamiltonian_monte_carlo`](@ref). The model's data go in `control`.
 
 The results are `position`, `logdensity`, `gradient`, `finite`, `tries` and the stream `rng` after the draws. A
 prepared call lends its arrays, as that of [`lbfgs_method`](@ref) does.

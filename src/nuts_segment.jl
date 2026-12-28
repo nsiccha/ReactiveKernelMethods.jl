@@ -249,6 +249,7 @@ _segment_entry(graph::MethodGraph) = ((_nuts_from_stream(graph) ? (:chain_key, :
     :adaptation, :control, :n_transitions, :max_depth, :divergence_threshold)
 
 """
+    nuts_segment_method(; logdensity, ad_backend, ...)
     nuts_segment_method(; value_and_gradient, rule=nothing, metric=:diagonal, float_type=Float64,
                         randomness=nothing, step_size_rule=dual_averaging_rule(float_type),
                         keep_velocities=false, pieces=nothing, observers=(), inputs=(;), axes=(;))
@@ -256,8 +257,9 @@ _segment_entry(graph::MethodGraph) = ((_nuts_from_stream(graph) ? (:chain_key, :
 `n_transitions` fixed-metric NUTS transitions of one chain, as one method: the
 reactive NUTS of [`reactive_nuts_method`](@ref) (`rule` is `:dynamichmc`, which
 it is where it is left out, `:stan` or `:blackjax`) followed after each transition by `step_size_rule` (see
-[`dual_averaging_rule`](@ref)). The target binding takes `(position, control)`
-and returns `(logdensity, gradient)`.
+[`dual_averaging_rule`](@ref)). Give `value_and_gradient` or a `logdensity`
+kernel with `ad_backend`, as for [`reactive_nuts_method`](@ref).
+The model's data go in the `control` of [`nuts_segment_prototypes`](@ref).
 
 `metric` is `:diagonal`, a vector `inverse_mass`, or `:lowrank`, a diagonal
 plus a few directions: the inverse metric
@@ -833,8 +835,13 @@ _search_entry(method::MethodSpec) = (_search_start(_nuts_metric_of(method.graph)
     _SEARCH_SETTINGS[_search_rule(method)]...)
 
 """
+    nuts_step_size_search_method(; logdensity, ad_backend, ...)
     nuts_step_size_search_method(; value_and_gradient, rule=:dynamichmc, metric=:diagonal, float_type=Float64,
                                  randomness=nothing, step_size_start=dual_averaging_start(float_type))
+
+Give `value_and_gradient` or a `logdensity` kernel with `ad_backend`, as for
+[`reactive_nuts_method`](@ref). Pass the model's data as `control` to
+[`nuts_step_size_search_prototypes`](@ref).
 
 An initial step-size search as one method, for a metric of
 [`nuts_segment_method`](@ref) (`:diagonal` or `:lowrank`, which then takes

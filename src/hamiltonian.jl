@@ -53,6 +53,7 @@ _momentum_draw(::Type{T}) where T = function (rng, entry)
 end
 
 """
+    hamiltonian_monte_carlo(; logdensity, ad_backend, position, step_size, n_steps, ...)
     hamiltonian_monte_carlo(value_and_gradient; position, momentum, uniform, rng,
                             step_size, n_steps, inverse_mass=ones(...), control=(),
                             cached=nothing)
@@ -77,6 +78,12 @@ The inverse mass can be a diagonal
 vector or a symmetric positive-definite matrix. `cached=(logdensity, gradient)`
 saves the initial target evaluation. A rejected transition returns the
 original position, density and gradient together.
+
+To supply the model alone, omit the positional argument. Give `logdensity`
+a kernel with one scalar result and `ad_backend` the backend that
+differentiates it in the position, as for [`reactive_nuts_method`](@ref).
+Pass the data as `control` for a kernel of the position and the data.
+Leave `control=()` for a kernel of the position alone.
 
 The joint callable accepts `(position, control)` and returns the log density
 and its gradient. It writes neither argument. It may fill and return the same

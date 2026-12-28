@@ -520,6 +520,7 @@ end
 end
 
 """
+    pathfinder_method(; logdensity, ad_backend, position, rng, ...)
     pathfinder_method(; value_and_gradient, position, rng, control = (), n_draws = 100, n_draws_elbo = 5,
                       history_length = 6, max_iterations = 1000, first_inverse_hessian = :diagonal,
                       scalar_path = true, first_step = 1, sufficient_increase = 1e-4, curvature = 0.9,
@@ -531,6 +532,9 @@ that `run!` interprets, `prepare_julia` compiles, `jax_source` emits as a JAX mo
 `cpp_header` as C++. `value_and_gradient(position, control)` returns the log density and its gradient, and
 `rng = random_stream(key)` is the stream of every draw. A call takes its stream as `rng = random_stream(key)` or
 one key from a Julia generator, `transition!(prepared, generator)`.
+
+To have the method take the gradient, give a `logdensity` kernel and `ad_backend` in place of
+`value_and_gradient`, as for [`hamiltonian_monte_carlo`](@ref). The model's data go in `control`.
 
 The path is that of [`lbfgs_method`](@ref), with its settings and its start. At every iterate the stored pairs
 give a Gaussian: its covariance is the BFGS inverse Hessian approximation of the pairs on the first inverse
@@ -628,6 +632,7 @@ function pathfinder_method(; value_and_gradient=nothing, logdensity=nothing, ad_
 end
 
 """
+    pathfinder_start_method(; logdensity, ad_backend, position, rng, ...)
     pathfinder_start_method(; value_and_gradient, position, rng, control = (), init_radius = 2, n_paths = 4,
                             max_batches = 10, n_draws_elbo = 1, history_length = 6, max_iterations = 100,
                             first_inverse_hessian = :diagonal, scalar_path = true, first_step = 1,
@@ -639,6 +644,9 @@ WarmupHMC's default start. One text is interpreted by `run!`, compiled by `prepa
 by `jax_source` and as C++ by `cpp_source`. `value_and_gradient(position, control)` returns the log density and its
 gradient, and `rng = random_stream(key)` is the stream of every draw. A call takes its stream as
 `rng = random_stream(key)` or one key from a Julia generator, `transition!(prepared, generator)`.
+
+To have the method take the gradient, give a `logdensity` kernel and `ad_backend` in place of
+`value_and_gradient`, as for [`hamiltonian_monte_carlo`](@ref). The model's data go in `control`.
 
 `n_paths` paths of [`pathfinder_method`](@ref) run one after another, each from a point drawn uniformly from
 `[-init_radius, init_radius]` in every coordinate ([`finite_start_method`](@ref), with its `max_tries`). Each path
