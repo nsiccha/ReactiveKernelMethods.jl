@@ -1299,7 +1299,7 @@ spectral log scale once more; that benchmark has no such frame.
 ## BRM integration
 
 Load BayesianRegressionModels (BRM) and call `brm_centering_kernels(rk)` on an
-RKBRMI model. The extension consumes BRM's public `adaptive_centering_frame`.
+RKBRMI model. The extension reads `adaptive_centering_frame(rk; block_means=true)`.
 `centering_kernels(rows)` prepares the same kernels directly from those rows.
 Both return `indices`, `map`, `to_model`, `log_jacobian`, `from_model`,
 `geometry` and `score`. `invoke_kernel(kernels.map, position, control)` returns
@@ -1356,12 +1356,12 @@ both. BRM computes the scale with double-precision constants; a frame with
 BRM reads model code outside formulas as plain Julia. Write one observation
 per row as `y .~ Normal.(mu, sigma)`.
 
-`brm_centering_kernels(rk; hsgp=true, hsgp_levels=false, fields=false)` forwards
-these switches to BRM. Use the same options for `adaptive_centering_problem`,
-and give that function `block_means=false`. By default BRM's wrapper samples the
-mean of a grouping's effects in a coordinate of its own. BRM's frame does not, so
-these kernels map to the wrapper's coordinates only with that option. A frame of a
-model with such means, `block_means=true`, is not built.
+`brm_centering_kernels(rk; block_means=true, hsgp=true, hsgp_levels=false, fields=false)`
+uses the defaults of `adaptive_centering_problem`. An eligible grouping has a
+mean and contrasts. The population coefficient absorbs the weighted mean effect
+of each matching grouping. Even at control zero, convert a model point with
+`invoke_kernel(k.from_model, start, control)` before using it in the sampler.
+Pass `block_means=false` to both functions for the previous per-level coordinates.
 `export_brm_method` applies the options to the native checkpoint, kernels and
 exported inventory together, with `block_means=false`.
 

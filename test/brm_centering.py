@@ -17,8 +17,11 @@ import jax.numpy as jnp
 import numpy as np
 
 root = Path(os.environ.get("RKM_BRM_OUTPUT", Path(__file__).parent / "generated_brm"))
-cases = sorted(root.glob("*/centering.py"))
-assert len(cases) >= 5, f"missing Julia-generated BRM fixtures in {root}"
+if sys.argv[1:]:
+    cases = [root / name / "centering.py" for name in sys.argv[1:]]
+else:
+    cases = sorted(root.glob("*/centering.py"))
+    assert len(cases) >= 5, f"missing Julia-generated BRM fixtures in {root}"
 if os.environ.get("RKM_REQUIRE_GPU") == "1":
     assert jax.default_backend() == "gpu", jax.devices()
 
@@ -55,11 +58,17 @@ for file in cases:
         # The Julia reference weights each coordinate by the same fixture values.
         weight = 1/np.maximum(1, np.abs(fixture("model")))
         np.testing.assert_allclose(gradient(x, control, weight), fixture("map_gradient"), rtol=1e-5, atol=1e-5)
+        # Transport a covector to the model frame and back.
+        _, to_model = jax.vjp(lambda v: inverse(v, control), y)
+        _, to_sampler = jax.vjp(lambda v: forward(v, control)[0], x)
+        np.testing.assert_allclose(to_sampler(to_model(x)[0])[0], x, rtol=1e-9, atol=1e-9)
         # The declared Jacobian also agrees with direct differentiation.
         jac = jax.jit(jax.jacfwd(lambda v: module.map(v, control)[0]))(x)
         sign, logdet = jnp.linalg.slogdet(jac)
-        # Common/contrast reflections can reverse orientation.
-        np.testing.assert_allclose(abs(sign) if level_frame else sign, 1)
+        # Each nontrivial grouping reflection reverses orientation. Walks
+        # have their own common-effect rotations.
+        orientation = np.loadtxt(file.parent / "orientation.csv")
+        np.testing.assert_allclose(abs(sign) if level_frame else sign, 1 if level_frame else orientation)
         np.testing.assert_allclose(logdet, lj, rtol=1e-11, atol=1e-11)
     print(file.parent.name, "map/inverse/geometry/Jacobian/gradient passed", flush=True)
 print("BRM public-row parity passed on", jax.default_backend(), jax.devices())

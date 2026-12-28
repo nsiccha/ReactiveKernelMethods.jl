@@ -59,7 +59,7 @@ const BRM_WARMUPHMC = Base.get_extension(BayesianRegressionModels, :BayesianRegr
 function check_brm_score(case, x, control; kwargs...)
     (; rk, kernels) = case
     problem = rk_logdensity_problem(rk; ad_backend=BRM_AD)
-    adaptive = adaptive_centering_problem(rk, problem, BRM_AD; centeredness=control, block_means=false, kwargs...)
+    adaptive = adaptive_centering_problem(rk, problem, BRM_AD; centeredness=control, kwargs...)
     # The map with the pairs, as WarmupHMC hands it to the plan.
     ir = WarmupHMC._indexed_map(WarmupHMC.reparametrizer(adaptive))
     plan = WarmupHMC.candidate_scoring_plan(adaptive)
@@ -195,7 +195,7 @@ function check_hsgp_and_field_cells()
     @test [c.family for c in value_plan.rows.cells] == fill(:hsgp, 4)
     (; x, control, tail) = hsgp_basis_points(basis)
     problem = rk_logdensity_problem(basis.rk; ad_backend=BRM_AD)
-    native = adaptive_centering_problem(basis.rk, problem, BRM_AD; centeredness=control, block_means=false)
+    native = adaptive_centering_problem(basis.rk, problem, BRM_AD; centeredness=control)
     expected_jac, expected_y = WarmupHMC.reparametrizer(native)(copy(tail))
     tail_y, tail_jac = invoke_kernel(basis.kernels.map, tail, control)
     @test tail_y ≈ expected_y rtol=1e-12
@@ -322,7 +322,8 @@ function check_hsgp_and_field_cells()
     check_float32(level; fields=true)
     # A sampled persistence can round to one while its log complement
     # is still finite. Zero c must preserve the tiny innovations.
-    walk_path = only(level.rows.fixed.paths)
+    fixed = level.rows.fixed
+    walk_path = only(get(fixed, :inner, fixed).paths)
     high = zeros(length(coordinate_names(level.rk.model.layout)))
     high[walk_path.rho.coordinate] = 45
     high[walk_path.effects] .= 1e-20
@@ -366,11 +367,11 @@ function check_hsgp_and_field_cells()
     @test any(c -> c.family === :car && c.scale.log_scale_shift != 0, scaled.rows.cells)
 end
 
-function check_brm_centering(name, brmi; gradient=false,
+function check_brm_centering(name, brmi; gradient=false, check_defaults=false,
                              emit=get(ENV, "RKM_BRM_EMIT", "1") == "1", kwargs...)
     println("BRM centering: ", name); flush(stdout)
     rk = RKBRMI(brmi)
-    rows = adaptive_centering_frame(rk; kwargs...)
+    rows = adaptive_centering_frame(rk; block_means=true, kwargs...)
     kernels = brm_centering_kernels(rk; kwargs...)
     d = length(coordinate_names(rk.model.layout))
     problem = rk_logdensity_problem(rk; ad_backend=BRM_AD)
@@ -379,10 +380,29 @@ function check_brm_centering(name, brmi; gradient=false,
     @test_throws DimensionMismatch invoke_kernel(kernels.map, zeros(d), zeros(n - 1))
     dir = joinpath(BRM_OUTPUT, name)
     mkpath(dir)
+    split = !isnothing(rows.fixed) && get(rows.fixed, :kind, nothing) === :block_means
+    if check_defaults
+        # With the defaults the controls equal the compiled targets, yet
+        # the fixed map still moves the point. Exercise both APIs as called.
+        @test split
+        default = adaptive_centering_problem(rk, problem, BRM_AD)
+        control = [c.c for c in rows.cells]
+        for _ in 1:2
+            x = 0.3randn(rng, d)
+            lj, model = WarmupHMC.reparametrizer(default)(copy(x))
+            y, jac = invoke_kernel(kernels.map, x, control)
+            @test !isapprox(model, x)
+            @test y ≈ model
+            @test jac ≈ lj atol=1e-12
+            @test LogDensityProblems.logdensity(problem, y) + jac ≈ LogDensityProblems.logdensity(default, x)
+        end
+    end
+    reflections = split ? sum(b -> length(b.levels) > 1 ? size(b.effects, 1) : 0, rows.fixed.means) : 0
+    fixture_csv(joinpath(dir, "orientation.csv"), [(-1)^reflections])
     for trial in 1:2
         control = rand(rng, n)
         x = 0.3randn(rng, d)
-        adaptive = adaptive_centering_problem(rk, problem, BRM_AD; centeredness=control, block_means=false, kwargs...)
+        adaptive = adaptive_centering_problem(rk, problem, BRM_AD; centeredness=control, kwargs...)
         expected_jac, expected_y = WarmupHMC.reparametrizer(adaptive)(copy(x))
         y, jac = invoke_kernel(kernels.map, x, control)
         @test y ≈ expected_y rtol=1e-12 atol=1e-12
@@ -391,10 +411,11 @@ function check_brm_centering(name, brmi; gradient=false,
         @test invoke_kernel(kernels.to_model, x, control) == y
         @test invoke_kernel(kernels.log_jacobian, x, control) == jac
         loc, ls = invoke_kernel(kernels.geometry, y)
-        if isnothing(get(rows, :fixed, nothing))
+        if isempty(rows.chains)
             target = [hasproperty(c, :target) ? c.target : rows.blocks[c.block].target for c in rows.cells]
-            @test y[kernels.indices] ≈ target .* loc .+
-                (x[kernels.indices] .- control .* loc) .* exp.((target .- control) .* ls) rtol=1e-12
+            paired = split ? invoke_kernel(kernels.from_model, y, target) : y
+            @test paired[kernels.indices] ≈ target .* loc .+
+                (x[kernels.indices] .- control .* loc) .* exp.((target .- control) .* ls) rtol=1e-12 atol=1e-12
         else
             @test length(loc) == length(ls) == n
             # A change in one state share can move later states.
@@ -431,6 +452,15 @@ function check_brm_centering(name, brmi; gradient=false,
         if gradient
             value, grad = LogDensityProblems.logdensity_and_gradient(adaptive, x)
             @test value ≈ LogDensityProblems.logdensity(problem, y) + jac rtol=1e-10
+            if check_defaults
+                density(v) = begin
+                    u, lj = invoke_kernel(kernels.map, v, control)
+                    LogDensityProblems.logdensity(problem, u) + lj
+                end
+                direction = randn(rng, d)
+                slope = (density(x + h * direction) - density(x - h * direction)) / (2h)
+                @test slope ≈ sum(grad .* direction) rtol=1e-6 atol=1e-6
+            end
             fixture_csv(joinpath(dir, "value$trial.csv"), [value])
             fixture_csv(joinpath(dir, "gradient$trial.csv"), grad)
         end
@@ -442,6 +472,30 @@ function check_brm_centering(name, brmi; gradient=false,
         println("BRM centering: ", name, " JAX emission passed"); flush(stdout)
     end
     (; rk, rows, kernels)
+end
+
+@testset "Grouping means in the default BRM frame" begin
+    data = (; g=["a","b","a","b","c","a","b","c","b"],
+        h=["r","r","s","s","s","r","r","r","s"],
+        unit=["a1","b1","a2","b2","c1","a1","b1","c2","b2"],
+        y=randn(Xoshiro(14), 9))
+    single = @brm data begin
+        mu ~ 1 + (1 | g)
+        y .~ Normal.(mu, 1.0)
+    end
+    one_group = check_brm_centering("means", single; check_defaults=true, gradient=true)
+    check_float32(one_group)
+    check_brm_centering("per_level", single; block_means=false)
+    crossed = check_brm_centering("means_crossed", @brm(data, begin
+        mu ~ 1 + (1 | g) + (1 | h)
+        y .~ Normal.(mu, 1.0)
+    end); check_defaults=true, gradient=true)
+    @test length(crossed.rows.fixed.means) == 2
+    nested = check_brm_centering("means_nested", @brm(data, begin
+        mu ~ 1 + (1 | g) + (1 | unit)
+        y .~ Normal.(mu, 1.0)
+    end); check_defaults=true, gradient=true)
+    @test any(c -> c.family === :ranef && !isempty(c.location.sums), nested.rows.cells)
 end
 
 function centering_fixture_data()
@@ -484,6 +538,12 @@ end
         sd(:, g) ~ Exponential(5)
         y .~ Normal.(mu, se)
     end)
+    python = get(ENV, "RK_JAX_PYTHON", "")
+    if !isempty(python) && get(ENV, "RKM_BRM_EMIT", "1") == "1"
+        script = joinpath(@__DIR__, "brm_centering.py")
+        run(addenv(`$python -B $script means means_crossed means_nested correlated known`,
+            "RKM_BRM_OUTPUT" => BRM_OUTPUT))
+    end
 end
 
 # BRM 0.2.387's public rows: a random-effect location reads weighted terms

@@ -17,18 +17,18 @@ ReactiveKernelMethods._centering_hsgp_scales(scales, ::Type{T}) where {T<:Abstra
     (; table=adaptive_centering_scale_table(scales; float_type=T), add=_centering_add_hsgp)
 
 """
-    brm_centering_kernels(model; float_type=Float64, kwargs...)
+    brm_centering_kernels(model; float_type=Float64, block_means=true, kwargs...)
 
-Build RK kernels from BRM's public `adaptive_centering_frame(model)`. Pass the
-same options to `adaptive_centering_problem`, and `block_means=false`: by default
-that wrapper samples the mean of a grouping's effects in a coordinate of its own,
-which the frame leaves out. See [`centering_kernels`](@ref)
+Build RK kernels from BRM's public `adaptive_centering_frame`, using the same
+grouping means as `adaptive_centering_problem` by default. Even at control zero
+a split grouping changes coordinates. Convert a model point with `from_model`.
+Pass `block_means=false` to both functions for per-level effects. See [`centering_kernels`](@ref)
 for the map, inverse, log-Jacobian, geometry and control order.
 
 With `fields=true` an active `cdar` walk uses BRM's level map by default. Use the returned `initial_control` for BRM's declared
 starts. Pass `cdar_coordinates=:innovations` for per-innovation cells.
 """
-ReactiveKernelMethods.brm_centering_kernels(model; float_type=Float64, kwargs...) =
-    centering_kernels(adaptive_centering_frame(model; kwargs...); float_type)
+ReactiveKernelMethods.brm_centering_kernels(model; float_type=Float64, block_means=true, kwargs...) =
+    centering_kernels(adaptive_centering_frame(model; block_means, kwargs...); float_type)
 
 end
