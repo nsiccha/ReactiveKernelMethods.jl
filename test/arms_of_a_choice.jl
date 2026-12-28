@@ -45,6 +45,23 @@ for (order, (a, b)) in pairs(ORDERS)
         r = ifelse(u > 0, $a, $b)
         value = r * w
     end
+    # The build has no shape for `sort(w)`, which stands beside the transposed vector or in the condition.
+    of_a_pair, of_two = (map(arm -> arm === :A ? :A : row, (a, b)) for row in (:(pair[1]), :t))
+    @eval @kernel $(Symbol(:picked_of_a_pair_, order))(u, w, A) = begin
+        pair = (transpose(w), sort(w))
+        r = ifelse(u > 0, $(of_a_pair...))
+        value = r * w
+    end
+    @eval @kernel $(Symbol(:picked_of_two_, order))(u, w, A) = begin
+        t, z = transpose(w), sort(w)
+        r = ifelse(u > 0, $(of_two...))
+        value = r * w
+    end
+    @eval @kernel $(Symbol(:picked_by_an_entry_, order))(u, w, A) = begin
+        z = sort(w)
+        r = ifelse(z[1] > 0, $a, $b)
+        value = r * w
+    end
     @eval @kernel $(Symbol(:of_the_state_, order))(x, u, w, A) = begin
         r = ifelse(u > 0, $a, $b)
         go!() = (x = sum(r))
@@ -98,6 +115,12 @@ end
         @test_throws apart("u > 0 ? $a : $b") build(called(:(x = $(of(:picked_))(u, w, A))), inputs(1.0))
         @test_throws apart("ifelse(u > 0, $a, $b)") build(called(:(p = $(of(:picked_product_))(u, w, A); x = sum(p))), inputs(1.0);
             hints=(; p=[0.0]))
+        @testset "$name" for (name, condition, row) in ((:picked_of_a_pair_, "u > 0", "pair[1]"), (:picked_of_two_, "u > 0", "t"),
+                (:picked_by_an_entry_, "z[1] > 0", "transpose(w)"))
+            arms = join((arm === :A ? "A" : row for arm in (a, b)), ", ")
+            @test_throws apart("ifelse($condition, $arms)") build(called(:(p = $(of(name))(u, w, A); x = sum(p))), inputs(1.0);
+                hints=(; p=[0.0]))
+        end
         @test_throws apart("ifelse(u > 0, $a, $b)") build(getfield(C, of(:of_the_state_)), without_b(1.0))
         # The refusal shows the function, since the text has a name for it that is gone with the block.
         @test_throws "is a matrix and the other a transposed vector. " build(getfield(C, of(:of_a_block_)), without_b(1.0))

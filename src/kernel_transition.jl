@@ -55,10 +55,11 @@ function (c::_CutLayout)(args; again::Bool=false, arms=nothing)
     values = Dict{ReactiveKernels.ValueId,Any}(id(v) => a for (v,a) in zip(c.plan.have, args))
     for r in c.plan.recipes
         operands = Any[get(values, id(v), _unknown_layout) for v in r.inputs]
-        # A choice can stand beside an operand without a layout.
+        # A choice can stand beside an operand without a layout, and an arm can be the known part of a tuple. So all that is
+        # known goes on where the choices are looked for.
         all(_layout_known, operands) || !isnothing(arms) || continue
         result = _field_layout(r, operands, again, arms)
-        _layout_known(result) || continue
+        _layout_known(result) || !isnothing(arms) || continue
         fields = length(r.outputs) == 1 ? (result,) : result
         fields isa Tuple && length(fields) == length(r.outputs) || continue
         for (v, value) in zip(r.outputs, fields)
