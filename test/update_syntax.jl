@@ -3682,6 +3682,25 @@ const PLACE_BEFORE_STEP = quote
     old_column!() = begin
         m[:, k] .= w .* renew!()
     end
+    # The build knows that `w` keeps its array here, and does not know it in the update after it.
+    renew_long!() = begin
+        if length(w) > 5
+            w = 10 .* w
+        end
+        return 3.0
+    end
+    same_array!() = begin
+        w .= 5.0 .* renew_long!()
+    end
+    renew_some!() = begin
+        if k > 5
+            w = 10 .* w
+        end
+        return 3.0
+    end
+    either_array!() = begin
+        w .= 5.0 .* renew_some!()
+    end
 end
 @eval @kernel place_before_step(w, m, k) = begin
     $(PLACE_BEFORE_STEP.args...)
@@ -3689,7 +3708,7 @@ end
 @eval function julia_place_before_step(update, w, m, k)
     $(PLACE_BEFORE_STEP.args...)
     (; computed!, times!, plain!, set!, column!, adds_column!, adds_row!, computed_column!, set_column!, in_loop!,
-        old_array!, adds_to_old!, old_column!)[update]()
+        old_array!, adds_to_old!, old_column!, same_array!)[update]()
     (w, m, k)
 end
 # The same for a field of an entry: Julia takes `table[k]` before the step, but after it where the line gives the value to two
@@ -3726,6 +3745,63 @@ end
         got = table[k].a = 5.0 * next!()
         w[1] = table[1].a + 100 * got
         w[2] = table[2].a
+    end
+end
+# The same for the array of a state that this one holds. `lower!` and the held state's `raise!` write into the array, which
+# the line does after them. `renew!` and the held state's `double!` give the state another one.
+@kernel holds_level(u) = begin
+    raise!(d) = begin
+        u .= u .+ d
+        return d
+    end
+    double!(d) = begin
+        u = 2 .* u
+        return d
+    end
+end
+@kernel fills_held(w, u) = begin
+    h = holds_level(u)
+    lower!(o, d) = begin
+        if d > 0
+            o.u .= o.u .- d
+        end
+        return d
+    end
+    renew!(o, d) = begin
+        if d > 0
+            o.u = o.u .- d
+        end
+        return d
+    end
+    written_by_step!() = begin
+        h.u .= w .* lower!(h, 0.5)
+    end
+    either_array!() = begin
+        h.u .= w .* renew!(h, 0.5)
+    end
+    written_by_theirs!() = begin
+        h.u .= w .* raise!(h, 0.5)
+    end
+    anew_by_theirs!() = begin
+        h.u .= w .* double!(h, 0.5)
+    end
+    # The step is handed in.
+    fill_by!(f!) = begin
+        w .= u .* f!()
+    end
+    into_entry!() = begin
+        w[1] = 9.0
+        return 3.0
+    end
+    anew!() = begin
+        w = 2 .* w
+        return 3.0
+    end
+    written_by_given!() = begin
+        fill_by!(into_entry!)
+    end
+    anew_by_given!() = begin
+        fill_by!(anew!)
     end
 end
 # A name on the left of two takes a name or a number on the right at once, before a later part of the line runs. Every other
@@ -3774,6 +3850,20 @@ const TAKEN_AT_ONCE = quote
     computed_before!() = begin
         x, n, y = 2 * n, 5.0, half!() + more!()
     end
+    # `t` is a name of each method's own, so `scaled!` has no part in the one that takes `y` or `n`.
+    scaled!() = begin
+        t = 2.0
+        n = n * t
+        return n
+    end
+    own_name!() = begin
+        t, x = y, scaled!()
+        y = t + 1
+    end
+    own_name_before!() = begin
+        t, x = n, scaled!()
+        y = t + 1
+    end
 end
 @eval @kernel taken_at_once(n, x, y) = begin
     $(TAKEN_AT_ONCE.args...)
@@ -3781,11 +3871,11 @@ end
 @eval function julia_taken_at_once(update, n, x, y)
     $(TAKEN_AT_ONCE.args...)
     (; name!, number!, computed!, step_first!, read_later!, swapped!, read_before!, read_before_half!, step_before!,
-        computed_before!)[update]()
+        computed_before!, own_name!, own_name_before!)[update]()
     (n, x, y)
 end
-# To Julia `true` and `false` are no such literals, and a field or a keyword with the name counts as the name: there the name
-# waits for the step. `turn!` gives `on` its other value.
+# To Julia `true` and `false` are no such literals, and a field or a keyword with the name counts as the name, as does a form of
+# the syntax: a call is a `call`. There the name waits for the step. `turn!` gives `on` its other value.
 @traceable plus_twice(x; n) = x + 2 * n
 const TAKEN_LATE = quote
     more!() = begin
@@ -3802,14 +3892,25 @@ const TAKEN_LATE = quote
     keyword!() = begin
         n, x = y, plus_twice(more!(); n=10.0)
     end
+    more_calls!() = begin
+        call += 1
+        return call
+    end
+    form!() = begin
+        call, x = y, more_calls!()
+    end
+    # In a chain Julia makes the tuple before any name takes a part of it.
+    chain!() = begin
+        call, y = n, x = y, more!()
+    end
 end
-@eval @kernel taken_late(n, x, y, on) = begin
+@eval @kernel taken_late(n, x, y, on, call) = begin
     $(TAKEN_LATE.args...)
 end
-@eval function julia_taken_late(update, n, x, y, on)
+@eval function julia_taken_late(update, n, x, y, on, call)
     $(TAKEN_LATE.args...)
-    (; truth!, keyword!)[update]()
-    (n, x, y, on)
+    (; truth!, keyword!, form!, chain!)[update]()
+    (n, x, y, on, call)
 end
 # The same with a field. Julia's own named tuples take no such write, so the method stands for the state alone.
 @kernel taken_late_field(n, y, z) = begin
@@ -12565,6 +12666,25 @@ end
         out = kept.mu
         kept = (; mu=0.0, n=x)
     end
+    # No line reads what `kept` held before the call, so it takes other fields.
+    give_in_one!() = begin
+        if x < 5
+            kept = moments_of(x)
+            out = kept.mu
+        end
+        kept = (; low=0.5)
+        out += kept.low
+    end
+    give_in_each!() = begin
+        if x > 5
+            kept = moments_of(x)
+        else
+            kept = moments_of(out)
+        end
+        out = kept.mu
+        kept = (; low=0.5)
+        out += kept.low
+    end
     see_and_give_fewer!() = begin
         out = kept.mu
         kept = (; mu=0.0)
@@ -17324,9 +17444,23 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
             (:adds_row!, sides, [7.0 12.0; 3.0 4.0], 2), (:computed_column!, sides, [1.0 6.0; 3.0 10.0], 2),
             (:set_column!, sides, [1.0 6.0; 3.0 10.0], 2),
             (:in_loop!, sides, [7.0 5.0; 13.0 9.0], 1), (:old_array!, [30.0, 50.0], [2.0 4.0; 6.0 8.0], 1),
-            (:adds_to_old!, [30.0, 50.0], [2.0 4.0; 6.0 8.0], 1), (:old_column!, [30.0, 50.0], [2.0 4.0; 6.0 8.0], 1))
+            (:adds_to_old!, [30.0, 50.0], [2.0 4.0; 6.0 8.0], 1), (:old_column!, [30.0, 50.0], [2.0 4.0; 6.0 8.0], 1),
+            (:same_array!, [15.0, 15.0], table_, 1))
         @test S.julia_place_before_step(update, copy(sides), copy(table_), 1) == (w, m, k)
         both_give((w, m, k), owned(S.place_before_step, update, (; w=sides, m=table_, k=1), (:w, :m, :k)))
+    end
+    @test_throws "a line writes into the array that `w` has before the later step `renew_some!(...)` of the line, which can " *
+        "give the name another array; give the step's result a name in a statement before the line" owned(
+        S.place_before_step, :either_array!, (; w=sides, m=table_, k=1), (:w, :m, :k))
+    held_level = (; w=[3.0, 5.0], u=[1.0, 2.0])
+    @testset "fills_held_$(chop(string(update)))" for (update, w, u) in ((:written_by_step!, [3.0, 5.0], [1.5, 2.5]),
+            (:written_by_theirs!, [3.0, 5.0], [1.5, 2.5]), (:written_by_given!, [3.0, 6.0], [1.0, 2.0]))
+        both_give((w, u), owned(S.fills_held, update, held_level, (:w, :u)))
+    end
+    @testset "fills_held_$(chop(string(update)))" for (update, name, step) in ((:either_array!, "h.u", "renew!"),
+            (:anew_by_theirs!, "h.u", "double!"), (:anew_by_given!, "w", "f!"))
+        @test_throws "a line writes into the array that `$name` has before the later step `$step(...)` of the line, which can " *
+            "give the name another array" owned(S.fills_held, update, held_level, (:w, :u))
     end
     # `table[1].a` is 10.0, and `next!` has given `k` 2, so `table[1].b` is 2.0 and what `next!` gives then, 1.
     @testset "place_in_table" begin
@@ -17339,14 +17473,16 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
     @testset "taken_at_once_$(chop(string(update)))" for (update, expected) in ((:name!, (8.0, 8.0, 7.0)),
             (:number!, (2.0, 2.0, 7.0)), (:computed!, (14.0, 4.0, 7.0)), (:step_first!, (7.0, 4.0, 7.0)),
             (:read_later!, (7.0, 6.0, 7.0)), (:swapped!, (7.0, 4.0, 3.0)), (:read_before!, (2.0, 3.0, 2.0)),
-            (:read_before_half!, (1.0, 3.0, 3.5)), (:step_before!, (2.0, 4.0, 2.0)), (:computed_before!, (6.0, 6.0, 9.5)))
+            (:read_before_half!, (1.0, 3.0, 3.5)), (:step_before!, (2.0, 4.0, 2.0)), (:computed_before!, (6.0, 6.0, 9.5)),
+            (:own_name!, (6.0, 6.0, 8.0)), (:own_name_before!, (6.0, 6.0, 4.0)))
         @test S.julia_taken_at_once(update, 3.0, 0.0, 7.0) == expected
         both_give(expected, owned(S.taken_at_once, update, (; n=3.0, x=0.0, y=7.0), (:n, :x, :y)))
     end
-    @testset "taken_late_$(chop(string(update)))" for (update, expected) in ((:truth!, (3.0, 1.0, 7.0, false)),
-            (:keyword!, (7.0, 24.0, 7.0, false)))
-        @test S.julia_taken_late(update, 3.0, 0.0, 7.0, false) == expected
-        both_give(expected, owned(S.taken_late, update, (; n=3.0, x=0.0, y=7.0, on=false), (:n, :x, :y, :on)))
+    @testset "taken_late_$(chop(string(update)))" for (update, expected) in ((:truth!, (3.0, 1.0, 7.0, false, 5.0)),
+            (:keyword!, (7.0, 24.0, 7.0, false, 5.0)), (:form!, (3.0, 6.0, 7.0, false, 7.0)),
+            (:chain!, (7.0, 4.0, 4.0, false, 7.0)))
+        @test S.julia_taken_late(update, 3.0, 0.0, 7.0, false, 5.0) == expected
+        both_give(expected, owned(S.taken_late, update, (; n=3.0, x=0.0, y=7.0, on=false, call=5.0), (:n, :x, :y, :on, :call)))
     end
     @testset "taken_late_field" begin
         both_give((7.0, (; y=4.0)), owned(S.taken_late_field, :go!, (; n=3.0, y=7.0, z=(; y=0.0)), (:n, :z)))
@@ -19872,6 +20008,13 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         given = (; kept=(; mu=2.0, n=3.0))
         @test in_turn(built, update; given) == first_out
         @test in_turn(built, update, update; given) == next_out
+    end
+    # `out` is 5 before the first call.
+    @testset "$update reads `kept` after it has given it a value alone" for (update, first_out, next_out) in
+            ((:give_in_one!, 2.5, 2.5), (:give_in_each!, 10.5, 21.5))
+        built = keeps((update,); known_kept...)
+        @test in_turn(built, update) == first_out
+        @test in_turn(built, update, update) == next_out
     end
     @test_throws "gives a named tuple with the fields (:mu,) to `kept`, which holds a named tuple with the fields (:mu, :n)" keeps(
         (:see_and_give_fewer!,); known_kept...)
