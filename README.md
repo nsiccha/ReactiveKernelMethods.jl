@@ -568,7 +568,7 @@ Then, from the repository root, install the site's npm packages as
 `docs/package-lock.json` names them, and build the site:
 
 ```sh
-julia --project=.local-env -e 'using DocumenterVitepress; cd("docs") do; run(`$(DocumenterVitepress.npm_cmd()) ci --engine-strict --strict-peer-deps`); end'
+julia --project=.local-env -e 'using DocumenterVitepress; cd("docs") do; run(`$(DocumenterVitepress.npm_cmd()) ci --ignore-scripts --engine-strict --strict-peer-deps`); end'
 julia --project=.local-env docs/make.jl
 ```
 

@@ -8,8 +8,8 @@
 #
 # Two jobs, each on a machine of its own. `build` runs code of others, among
 # them the site's npm packages, and can only read the repository. `publish` has
-# the tokens that write, and runs none of that code. The built pages are all
-# that goes from one to the other.
+# the tokens that write, and runs nothing that `build` made. The built pages
+# are all that goes from one to the other.
 #
 # `build`:
 #
@@ -19,17 +19,22 @@
 #    address is written in this file.
 # 2. `npm ci` installs the site's npm packages, each at the version and with
 #    the checksum that docs/package-lock.json names, VitePress at its commit.
+#    No package runs a script of its own at the installation.
 # 3. docs/make.jl builds the pages and stops on a stale program or a warning.
-# 4. On `master` the pages for `gh-pages` are handed over as the artifact
+# 4. docs/check_rendered.jl checks that the pages are the whole manual, with no
+#    link among them and no file that does not belong there.
+# 5. On `master` the pages for `gh-pages` are handed over as the artifact
 #    `rendered-docs`. On another branch `publish` is skipped.
 #
 # `publish`, for `master` alone:
 #
 # 1. Documenter and DocumenterVitepress are installed, without the package,
 #    without the build's cache and without npm packages.
-# 2. docs/deploy.jl checks what the artifact holds and writes the pages to the
-#    branch `gh-pages`, under `dev/`, with a page at the root that leads there.
-# 3. The last three steps put `gh-pages` online.
+# 2. docs/deploy.jl makes the same check of what the artifact holds, against
+#    this job's own checkout, and writes the pages to the branch `gh-pages`,
+#    under `dev/` (docs/deploy.jl says what stays there).
+# 3. The last three steps put `gh-pages` online. If one of them fails, the
+#    branch has the new pages and the site still shows the old ones.
 #
 # The form is the one of templates/docs of the shared template for public
 # manuals. The actions are named by commit, with the release beside it.
@@ -55,8 +60,10 @@
 # - "Build the manual": a page's program is stale, or a page gives a warning.
 #   Both are faults of the manual or of the package and show in a local build
 #   too.
-# - "Write the pages to gh-pages": the check of the pages found something that
-#   does not belong there, and names it, or the write was refused.
+# - "Check the pages": a page or an asset is missing, empty or cut off, or
+#   something lies among them that does not belong there. The message names it.
+# - "Write the pages to gh-pages": the same check failed for what this job was
+#   handed, or the write was refused.
 # - A step after that: GitHub did not take the site. The pages are on
 #   `gh-pages` already; a second run puts them online.
 #
@@ -145,18 +152,26 @@ jobs:
           key: ${{ steps.cache.outputs.cache-primary-key }}
 
       # `npm ci` changes no lock file and stops where it and docs/package.json
-      # do not fit together.
+      # do not fit together. VitePress and what it needs run no script when they
+      # are installed; the one package that has one is for macOS alone.
       - name: Install the site's npm packages
         working-directory: docs
         run: |
           julia --startup-file=no --project="$HOME/.cache/rkm-docs/environment" -e '
             using DocumenterVitepress
-            run(`$(DocumenterVitepress.npm_cmd()) ci --engine-strict --strict-peer-deps`)'
+            run(`$(DocumenterVitepress.npm_cmd()) ci --ignore-scripts --engine-strict --strict-peer-deps`)'
 
       # docs/make.jl builds for the address under `dev/` where `publish` puts
       # the pages.
       - name: Build the manual
         run: julia --startup-file=no --project="$HOME/.cache/rkm-docs/environment" docs/make.jl
+
+      # Before a page is moved: the upload would follow a link and leave out a
+      # broken one. The pages of another branch are built for no address and are
+      # not handed over.
+      - name: Check the pages
+        if: github.ref == 'refs/heads/master'
+        run: julia --startup-file=no docs/check_rendered.jl docs/build dev
 
       # The built tree also holds the site's sources, under a folder whose name
       # begins with a dot. They stay here.
@@ -208,7 +223,9 @@ jobs:
           name: rendered-docs
           path: docs/build
 
-      # The one step with the token that can write the repository.
+      # The one step whose own commands get the token that can write the
+      # repository. The actions of this job can use the job's token too, which
+      # is one more reason why they are named by commit.
       - name: Write the pages to gh-pages
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
