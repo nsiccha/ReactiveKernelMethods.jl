@@ -334,6 +334,16 @@ end
         end
     end
 end
+@kernel named_updated(updated) = begin
+    observe_initial!() = begin
+        threshold = updated[1]
+    end
+end
+@kernel named_tree(tree) = begin
+    observe_initial!() = begin
+        threshold = tree
+    end
+end
 
 # The kernel of one leaf had its target by a keyword alone, and its keyword `logdensity` is the value at the first
 # position. It takes a built method before the `;`, as the kernels of the transition, the segment and the search do,
@@ -356,6 +366,14 @@ end
     given = (; start..., limit=1e-3)
     got = invoke_kernel(with_limit, map(name -> given[name], with_limit.have)...)
     @test !haskey(got, :exceeded) && same(got, by_keyword)
+    # A name local to the kernel can move aside. Its argument `tree` already has a meaning for callers.
+    added = (; updated=[0.1, 0.3])
+    watched = nuts_advance_method(; value_and_gradient=TARGET, observers=(named_updated,), inputs=added)
+    kernel = nuts_advance_kernel(watched; example..., inputs=added)
+    @test last(kernel.have) === :updated
+    @test same(invoke_kernel(kernel, map(name -> merge(start, added)[name], kernel.have)...), by_keyword)
+    clash = nuts_advance_method(; value_and_gradient=TARGET, observers=(named_tree,), inputs=(; tree=0.1))
+    @test_throws "an extension added `tree`" nuts_advance_kernel(clash; example..., inputs=(; tree=0.1))
     # A stream has no variates, and the number of the transition is also an output.
     randomness = nuts_randomness(:stream)
     stream = (; position, logdensity, gradient, step_size=0.01, example.inverse_mass, control, max_depth=3,
