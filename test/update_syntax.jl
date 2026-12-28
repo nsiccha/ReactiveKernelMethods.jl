@@ -5813,6 +5813,15 @@ end
     lose!(x) = begin
         x = x + 1
     end
+    # Neither second assignment makes use of the first outside the lost result.
+    negate!(flag) = begin
+        flag = false
+        flag = !flag
+    end
+    increment!(flag) = begin
+        flag = false
+        flag = flag + 1
+    end
     # The next round reads `total` for its own next value alone, and the sum is lost.
     total!(total, terms) = begin
         for i in eachindex(terms)
@@ -5857,6 +5866,12 @@ end
     end
     loses!() = begin
         lose!(a)
+    end
+    negates!() = begin
+        negate!(a > 0)
+    end
+    increments!() = begin
+        increment!(a > 0)
     end
     totals!() = begin
         total!(a, xs)
@@ -5910,6 +5925,11 @@ end
     onto!(to, from) = begin
         copy!(to, from)
     end
+    # A negation nested in the source of a copy cannot keep the first write either.
+    overwrite!(v) = begin
+        v[1] = a
+        copy!(v, ifelse(!iszero(a), v, ys))
+    end
     # What the first statement gives the name is lost with the entry.
     start_anew!(v) = begin
         v = zero(v)
@@ -5935,6 +5955,9 @@ end
     end
     copies!() = begin
         onto!(xs, ys)
+    end
+    overwrites!() = begin
+        overwrite!(xs)
     end
     starts_anew!() = begin
         start_anew!(xs)
@@ -23570,6 +23593,7 @@ end
     # An assignment to the name of an argument changes the update's copy of what it was told. The first line
     # says the update, the name and the statement, and the place stands below it.
     @testset "$name" for (name, update, argument, statement) in ((:loses!, "lose!", "x", "x = x + 1"),
+            (:negates!, "negate!", "flag", "flag = false"), (:increments!, "increment!", "flag", "flag = false"),
             (:totals!, "total!", "total", "total += terms[i]"), (:in_other_arm!, "other_arm!", "x", "x = 2x"),
             (:in_nested!, "nested!", "x", "(one, (x, two)) = (a, (xs, a))"),
             (:frees!, "lose_free!", "x", "x = x + state.a"))
@@ -24289,6 +24313,7 @@ end
             (:marks!, "mark!", "v", "v[1] = 10a", "s.v[...] = ..."),
             (:sums_up!, "sum_up!", "v", "v[i] += v[i - 1]", "s.v[...] = ..."),
             (:copies!, "onto!", "to", "copy!(to, from)", "copy!(s.to, ...)"),
+            (:overwrites!, "overwrite!", "v", "v[1] = a", "s.v[...] = ..."),
             (:marks_free!, "mark_free!", "v", "v[1] = 10by", "s.v[...] = ..."),
             (:marks_either!, "mark!", "v", "v[1] = 10a", "s.v[...] = ..."))
         text = words(name)
