@@ -4929,7 +4929,7 @@ end
 # Whether `x` calls an update or draws. In a routine that stands in place of another (`layered`) a call of `next` is one
 # of an update, since the routine it replaces may be. In every other text `next` is a name as any other.
 _kr_calls_update(x, layered::Bool) = x isa Expr && ((x.head === :call && first(x.args) isa Symbol &&
-    (endswith(String(first(x.args)),'!') || first(x.args) in _DRAW_FUNCTIONS || layered && first(x.args) === :next)) ||
+    (_names_update(first(x.args)) || first(x.args) in _DRAW_FUNCTIONS || layered && first(x.args) === :next)) ||
     any(a -> _kr_calls_update(a,layered),x.args))
 # The names that are read from `x` on, where `live` are those read after it.
 # Each assignment to a name that is not among those goes to `found`, as `:name`
