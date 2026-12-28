@@ -608,6 +608,27 @@ end
 # no rule leave it to the builder's.
 _zero_turns(pieces::_KernelPieces, rule) = something(pieces.rule, rule) === :stan
 
+# The first of `states` that stands in `other` and not in `mine`, or `nothing`.
+# A state is a large immutable value of a type of its own. Where Julia knows the
+# types of both sides, it compiles `===` field by field: a `filter` with a
+# closure took a sixth of a first build's code generation for that. Here the
+# types are not known, `===` is one call, and the loop is compiled once for all
+# states (`test/builder_new_target.jl`).
+Base.@nospecializeinfer function _state_of_another(@nospecialize(states::Tuple), @nospecialize(mine::Tuple),
+        @nospecialize(other::Tuple))
+    for i in 1:nfields(states)
+        state = getfield(states, i)
+        _stands_in(state, other) && !_stands_in(state, mine) && return state
+    end
+    nothing
+end
+Base.@nospecializeinfer function _stands_in(@nospecialize(state), @nospecialize(states::Tuple))
+    for i in 1:nfields(states)
+        getfield(states, i) === state && return true
+    end
+    false
+end
+
 # The texts that a builder makes its method from: those of the rule and the
 # metric, or the `pieces` it was given; the builder's own states behind them;
 # and then the extensions given by keyword. `layers` are states that replace a
@@ -623,10 +644,9 @@ function _nuts_method_pieces(rule, metric, more::Tuple=(); pieces=nothing, layer
     # keyword `rule`, which a chain has not.
     family = nuts_family(rule)
     mine, other = _nuts_states(family), _nuts_states(family === :blackjax ? :dynamichmc : :blackjax)
-    is(state) = x -> x === state
-    foreign = filter(state -> any(is(state), other) && !any(is(state), mine), pieces.states)
-    isempty(foreign) || throw(ArgumentError(
-        "the pieces hold the text `$(first(foreign).name)`, which is the text of another rule than this method's, " *
+    foreign = _state_of_another(pieces.states, mine, other)
+    isnothing(foreign) || throw(ArgumentError(
+        "the pieces hold the text `$(foreign.name)`, which is the text of another rule than this method's, " *
         "`$(repr(rule))`. A method takes its kernels from its rule and its texts from the " *
         "pieces, so the two are of one rule" * (_rule_of_another_package(rule) ?
             ". A rule type of another package takes DynamicHMC's kernels in this version: build its pieces with " *
