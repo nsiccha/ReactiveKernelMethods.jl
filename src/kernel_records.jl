@@ -2626,17 +2626,32 @@ end
 # The names that the method reads, by itself or through equations, those that it writes, and its outputs. One of the build's
 # own, as the copy that a call makes for an argument, counts only where something reads it.
 function _names_used(ctx, bodies, written, outputs)
-    seen = Set{Symbol}()
     own(n) = startswith(String(n), '#')
     pending = Symbol[n for n in values(outputs) if n isa Symbol && !own(n)]
     foreach(body -> _joining(ctx, n -> (push!(pending, n); n), body), bodies)
+    union!(_with_equations(ctx, pending), filter(!own, written))
+end
+# The names of `pending`, and all that their equations read.
+function _with_equations(ctx, pending::Vector{Symbol})
+    seen = Set{Symbol}()
     while !isempty(pending)
         n = pop!(pending)
         n in seen && continue
         push!(seen, n)
         _declared(ctx, n) && append!(pending, _quantity(ctx, n).dependencies)
     end
-    union!(seen, filter(!own, written))
+    seen
+end
+# The names that a finished method needs a shape for: each that a line of it reads or writes, its outputs, and what the
+# equations of those read.
+function _names_needed(ctx, bodies, outputs)
+    named = Symbol[outputs...]
+    for body in bodies
+        _joining(ctx, n -> (push!(named, n); n), body)
+        _each_write(n -> push!(named, n), body)
+        _each_copy((d, _) -> push!(named, d), body)
+    end
+    _with_equations(ctx, named)
 end
 # Whether `x`, a `T` that is no named tuple and of which the method writes a field, has one name in the method. `place` is the
 # name of that field and its quantity. In Julia `q = F` and the `a` of `(; a=F)` are the factor `F`, and in the build each is

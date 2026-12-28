@@ -53,9 +53,10 @@ end
 # sizes that decided a branch are sizes of the entries (`_entry_conditions`),
 # and whether a bank's length is a number that every run has as the example has
 # it (`_check_bank_lengths`). The graph keeps what that check found, for an instruction that is attached to it
-# later (`_check_kept_lengths`).
-function method_graph(s::MethodSource, bodies...)
-    _resolve_layouts!(s)
+# later (`_check_kept_lengths`). With the names that the caller gets back, `outputs`, an equation that nothing reads
+# needs no shape (`_leave_out!`). Without them the caller can still ask the graph for every name.
+function method_graph(s::MethodSource, bodies...; outputs=nothing)
+    _resolve_layouts!(s, isnothing(outputs) ? nothing : _names_needed(s, bodies, outputs))
     lengths = _check_bank_lengths(s, bodies)
     MethodGraph(s.quantities; implicit=s.predicates, s.seconds, layouts=method_layouts(s),
         conditions=_entry_conditions(s, bodies), entry_types=method_entry_types(s), lengths, unassigned=s.build.unassigned)
