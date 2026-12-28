@@ -300,10 +300,8 @@ function _src_globals!(used, x)
             f = first(f.args)
         end
         f isa Symbol && push!(used, f)
-        if f in (:sum, :prod, :maximum, :minimum, :all, :any) && length(x.args) >= 3
-            op = x.args[2]
-            op isa Symbol && push!(used, op)
-        end
+        at = _reduced_by(f, @view x.args[2:end])
+        isnothing(at) || push!(used, x.args[at+1])
     end
     foreach(a -> _src_globals!(used, a), x.args::Vector{Any})
 end
@@ -323,8 +321,8 @@ function _src_called!(called, x, own=(), head=false)
     end
     call = x.head === :call || (x.head === :. && Meta.isexpr(last(x.args),:tuple))
     called_at(i) = call && i == 1 || x.head === :comparison && iseven(i)
-    call && first(x.args) in (:sum, :prod, :maximum, :minimum, :all, :any) && length(x.args) >= 3 &&
-        x.args[2] isa Symbol && _src_called!(called, x.args[2], own, true)
+    at = call ? _reduced_by(first(x.args), @view x.args[2:end]) : nothing
+    isnothing(at) || _src_called!(called, x.args[at+1], own, true)
     for i in eachindex(x.args)
         _src_called!(called, x.args[i], own, head || called_at(i))
     end
@@ -376,12 +374,8 @@ function _src_operands(x, names, ports, used, caller, own=())
         callee = first(x.args)
         args = x.args[2:end]
         # In sum(abs2, q), abs2 is Julia code and q is a method quantity.
-        if callee in (:sum, :prod, :maximum, :minimum, :all, :any) &&
-                length(args) >= 2 && first(args) isa Symbol && isdefined(caller, first(args)) &&
-                getfield(caller, first(args)) isa Function
-            return Expr(:call, callee, first(args), (_src_operands(y,names,ports,used,caller,own) for y in args[2:end])...)
-        end
-        return Expr(x.head,callee,(_src_operands(y,names,ports,used,caller,own) for y in args)...)
+        at = _reduced_function(callee, args, caller)
+        return Expr(x.head,callee,(i === at ? y : _src_operands(y,names,ports,used,caller,own) for (i,y) in enumerate(args))...)
     elseif x.head === :kw
         return Expr(:kw, first(x.args), _src_operands(last(x.args),names,ports,used,caller,own))
     elseif x.head === :->

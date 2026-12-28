@@ -2566,10 +2566,8 @@ function _kr_expr(x, env, caller, own=(); target=false, whole=true)
     if x.head === :call || (x.head === :. && Meta.isexpr(last(x.args), :tuple))
         f, args... = x.args
         ys = Any[operand(a) for a in args]
-        if f in (:sum,:prod,:maximum,:minimum,:all,:any) && length(args) >= 2 &&
-                first(args) isa Symbol && isdefined(caller,first(args)) && getglobal(caller,first(args)) isa Function
-            ys[1] = first(args)
-        end
+        at = _reduced_function(f,args,caller)
+        isnothing(at) || (ys[at] = args[at])
         return Expr(x.head,f,ys...)
     end
     # So does a part of any larger value, as `p` in `x > 0 ? p : q` and in `f((p, q))`. A tuple that is the whole right side
@@ -3017,9 +3015,8 @@ function _kr_unsupported_bindings!(names,x,lazy=false,own=())
     if x.head === :call
         f = first(x.args)
         (lazy || _reads_any(x,own)) && f isa Symbol && push!(names,f)
-        if f in (:sum,:prod,:maximum,:minimum,:all,:any) && length(x.args) >= 3 && x.args[2] isa Symbol
-            push!(names,x.args[2])
-        end
+        at = _reduced_by(f,@view x.args[2:end])
+        isnothing(at) || push!(names,x.args[at+1])
     elseif x.head === :do && first(first(x.args).args) isa Symbol
         push!(names,first(first(x.args).args))
     elseif x.head === :. && first(x.args) isa Symbol && Meta.isexpr(last(x.args),:tuple)
@@ -5076,7 +5073,11 @@ function _replacing_ways(s, name::Symbol, @nospecialize(statement))
     copied, from = Meta.isexpr(statement,:call), last(statement.args)
     what = copied ? "the copy" : "the assignment"
     called = Meta.isexpr(from,:call) && first(from.args) isa Symbol && (first(from.args) === :next || _names_update(first(from.args)))
+    # The method acts on the result of the routine replaced, as on the flag of a step that did not converge. So the call
+    # of `next` alone would lose it.
+    returned = called && first(from.args) === :next && !isempty(_kernel_routine(_kernel_next(s)).returns)
     out = !copied && Meta.isexpr(first(statement.args),:tuple) ? "" :
+        returned ? ", or leave $what out and return what the call gives, as in `return $(_statement_said(from))`" :
         called ? ", or leave $what out and keep the call `$(_statement_said(from))`" :
         _kr_calls_update(from,true) ? "" : ", or leave $what out"
     "The method takes the result of a routine that stands in place of another, and no argument back. Read `$name` after " *
@@ -5130,10 +5131,9 @@ function _kr_default_reads!(names::Set{Symbol}, called::Set{Symbol}, x, caller::
     elseif x.head === :call || (x.head === :. && length(x.args) == 2 && Meta.isexpr(x.args[2], :tuple))
         f, args... = x.args
         f isa Symbol ? push!(called, f) : _kr_default_reads!(names, called, f, caller)
-        handed = f in (:sum, :prod, :maximum, :minimum, :all, :any) && length(args) >= 2 && first(args) isa Symbol &&
-            isdefined(caller, first(args)) && getglobal(caller, first(args)) isa Function
-        handed && push!(called, first(args))
-        foreach(a -> _kr_default_reads!(names, called, a, caller), handed ? args[2:end] : args)
+        at = _reduced_function(f, args, caller)
+        isnothing(at) || push!(called, args[at])
+        foreach(((i,a),) -> i === at || _kr_default_reads!(names, called, a, caller), enumerate(args))
     elseif x.head ∉ (:quote, :inert)
         foreach(a -> _kr_default_reads!(names, called, a, caller), x.args)
     end
