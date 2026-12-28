@@ -34,7 +34,11 @@ function _centering_arrays(plan, ::Type{T}, extra=NamedTuple[]) where T
     tc, tw, tl = zeros(Int, n, term_width), zeros(T, n, term_width), zeros(Int, n, term_width)
     walk_width = max(1, maximum(length(r.location.walks) for r in rows))
     wc, ww = zeros(Int, n, walk_width), zeros(T, n, walk_width)
-    containers = zeros(Int, n, max(1, maximum(length(r.location.containers) for r in rows)))
+    # A positive step starts the cell's location. Each negative step adds
+    # one earlier effect, in row order. Finish the cell on its last step.
+    # This keeps static loop bounds without padding every location to the
+    # number of contrasts in the largest containing group.
+    steps, weights, finish = Int[], T[], Bool[]
     mixing = zeros(Int, n)
     stick = zeros(Int, n, width(:simplex))
     for (p, c) in enumerate(rows)
@@ -74,7 +78,23 @@ function _centering_arrays(plan, ::Type{T}, extra=NamedTuple[]) where T
         for (j, a) in enumerate(c.location.walks)
             wc[p, j], ww[p, j] = a.cell, a.weight
         end
-        containers[p, 1:length(c.location.containers)] .= c.location.containers
+        if p <= length(cells)
+            push!(steps, p)
+            push!(weights, zero(T))
+            push!(finish, false)
+            for q in c.location.containers
+                push!(steps, -q)
+                push!(weights, one(T))
+                push!(finish, false)
+            end
+            for a in get(c.location, :sums, ())
+                1 <= a.cell < p || throw(ArgumentError("summed cells must precede cell $p"))
+                push!(steps, -a.cell)
+                push!(weights, a.weight)
+                push!(finish, false)
+            end
+            finish[end] = true
+        end
         mixing[p] = c.mixing
     end
     fields = _centering_field_arrays(rows, T)
@@ -94,7 +114,7 @@ function _centering_arrays(plan, ::Type{T}, extra=NamedTuple[]) where T
     has_coefficient = any(>(0), coefficient)
     has_terms = any(>(0), tc)
     has_term_logscale = any(>(0), tl)
-    has_containers = any(>(0), containers)
+    has_containers = length(steps) > length(cells)
     has_walks = any(>(0), wc)
     data = (; effect=Int[c.effect for c in cells],
               target=T[r.target for r in rows[1:length(cells)]],
@@ -108,7 +128,7 @@ function _centering_arrays(plan, ::Type{T}, extra=NamedTuple[]) where T
     has_conditioning && (data = merge(data, (; ci, cv, conditioning)))
     has_coefficient && (data = merge(data, (; coefficient)))
     has_terms && (data = merge(data, (has_term_logscale ? (; tc, tw, tl) : (; tc, tw))))
-    has_containers && (data = merge(data, (; containers)))
+    has_containers && (data = merge(data, (; steps, weights, finish)))
     has_walks && (data = merge(data, (; wc, ww)))
     (has_field || has_phi) && (data = merge(data, fields))
     # The scale of an HSGP cell: BayesianRegressionModels' table and function.
@@ -135,7 +155,8 @@ function _centering_arrays(plan, ::Type{T}, extra=NamedTuple[]) where T
        f_cond = has_conditioning ? _centering_add_conditioning : _centering_noop_cond,
        f_coef = has_coefficient ? _centering_add_coefficient : _centering_noop_loc,
        f_trm = terms_fn,
-       f_cnt = has_containers ? _centering_add_containers : _centering_noop_dep,
+       f_order = has_containers ? _centering_nested_order : _centering_pair_order,
+       f_step = has_containers ? _centering_nested_step : _centering_pair_step,
        f_wlk = has_walks ? _centering_add_walks : _centering_noop_dep)
 end
 
@@ -399,16 +420,10 @@ end
     location
 end
 
-@traceable function _centering_add_containers(location, x, y, log_scale, m, p, f_eff)
-    for j in axes(m.containers, 2)
-        q = m.containers[p, j]
-        if q > 0
-            model_effect = f_eff(x, y, m.effect[q])
-            location += m.target[q] == 0 ? exp(log_scale[q]) * model_effect : model_effect
-        end
-    end
-    location
-end
+@traceable _centering_pair_order(m) = m.effect
+@traceable _centering_pair_step(m, i) = (i, zero(eltype(m.target)), true)
+@traceable _centering_nested_order(m) = m.steps
+@traceable _centering_nested_step(m, i) = (m.steps[i], m.weights[i], m.finish[i])
 
 @traceable function _centering_add_walks(location, x, y, log_scale, m, p, f_eff)
     for j in axes(m.wc, 2)
@@ -428,30 +443,44 @@ end
 
 @traceable function _centering_cell_transform(x, control, m,
         f_lin::F1, f_unit::F2, f_bnd::F3, f_smp::F4, f_mix::F5, f_spec::F6, f_fld::F7,
-        f_loc, f_cond, f_coef, f_trm, f_cnt, f_wlk, f_eff::F8, f_frm) where {F1,F2,F3,F4,F5,F6,F7,F8}
+        f_loc, f_cond, f_coef, f_trm, f_order, f_step, f_wlk, f_eff::F8, f_frm) where {F1,F2,F3,F4,F5,F6,F7,F8}
     length(control) == length(m.effect) ||
         throw(DimensionMismatch("one control per centering cell is required"))
     y = copy(x)
     loc = zeros(eltype(x), length(m.effect))
     log_scale = zeros(eltype(x), length(m.effect))
     log_jacobian = zero(eltype(x))
-    for p in eachindex(m.effect)
-        base = _centering_cell_logscale(x, m, p, f_lin, f_unit, f_bnd, f_smp, f_mix, f_spec, f_fld)
-        location = f_loc(x, m, p)
-        # Conditioning, containing and walk effects are read in the model frame.
-        location, rest = f_cond(location, one(eltype(x)), base, x, y, loc, log_scale, m, p, f_eff)
-        location = f_coef(location, x, m, p)
-        # Further terms are coordinates no cell rewrites, each by its weight
-        # and, where it names one, the exponential of a log-scale coordinate.
-        location = f_trm(location, x, m, p)
-        location = f_cnt(location, x, y, log_scale, m, p, f_eff)
-        # A walk cell's effect is its scale times its compiled value.
-        location = f_wlk(location, x, y, log_scale, m, p, f_eff)
-        ls = base + log(rest) / 2
-        c, t = control[p], m.target[p]
-        y[m.effect[p]] = f_frm(x[m.effect[p]], location, ls, c, t)
-        log_jacobian += (t - c) * ls
-        loc[p], log_scale[p] = location, ls
+    p = 0
+    location = zero(eltype(x))
+    ls = zero(eltype(x))
+    for i in eachindex(f_order(m))
+        step, weight, finish = f_step(m, i)
+        if step > 0
+            p = step
+            base = _centering_cell_logscale(x, m, p, f_lin, f_unit, f_bnd, f_smp, f_mix, f_spec, f_fld)
+            location = f_loc(x, m, p)
+            # Conditioning, containing and walk effects are read in the model frame.
+            location, rest = f_cond(location, one(eltype(x)), base, x, y, loc, log_scale, m, p, f_eff)
+            location = f_coef(location, x, m, p)
+            # Further terms are coordinates no cell rewrites, each by its weight
+            # and, where it names one, the exponential of a log-scale coordinate.
+            location = f_trm(location, x, m, p)
+            ls = base + log(rest) / 2
+        else
+            # Adding a subtotal here would change the rounding of nested
+            # per-level effects, even with block_means=false.
+            q = -step
+            value = f_eff(x, y, m.effect[q])
+            location += weight * (m.target[q] == 0 ? exp(log_scale[q]) * value : value)
+        end
+        if finish
+            # A walk cell's effect is its scale times its compiled value.
+            location = f_wlk(location, x, y, log_scale, m, p, f_eff)
+            c, t = control[p], m.target[p]
+            y[m.effect[p]] = f_frm(x[m.effect[p]], location, ls, c, t)
+            log_jacobian += (t - c) * ls
+            loc[p], log_scale[p] = location, ls
+        end
     end
     y, log_jacobian, loc, log_scale
 end
@@ -468,7 +497,10 @@ transition mean plus baseline and the log transition scale. Metadata is captured
 Cells of family `:ranef`, `:rw` (a zero-start walk's innovations), `:hsgp`
 (basis and level blocks), `:car` and `:cdar` are built; any other family raises
 an `ArgumentError` naming it. A random-effect location reads BRM 0.2.387's
-weighted `terms` and the walk cells in `walks`.
+weighted `terms`, walk cells in `walks` and containing effects in `containers`
+and `sums`. A `fixed.kind == :block_means` frame applies BRM's reflection
+and coefficient shifts after the adaptive and walk maps. This final step
+has zero log absolute determinant, even when it changes the point at c=0.
 
 The scale of an `:hsgp` cell is BayesianRegressionModels'
 `adaptive_centering_log_scale` of the cell's `scale` record (BRM 0.3.173 or
@@ -499,16 +531,27 @@ control of 0.6 or more, or at -110 with 0.9 or more, has no finite loss and
 keeps its control.
 """
 function centering_kernels(plan; float_type::Type{T}=Float64) where {T<:AbstractFloat}
-    isnothing(get(plan, :fixed, nothing)) || return _cdar_kernels(plan, T)
+    fixed = get(plan, :fixed, nothing)
+    if !isnothing(fixed)
+        if get(fixed, :kind, nothing) === :block_means &&
+                hasproperty(fixed, :means) && hasproperty(fixed, :inner)
+            return _block_mean_kernels(plan, T)
+        end
+        hasproperty(fixed, :paths) && return _cdar_kernels(plan, T)
+        throw(ArgumentError("unsupported fixed centering map $(get(fixed, :kind, :unknown)). " *
+            "For per-level effects, pass block_means=false to both " *
+            "adaptive_centering_frame and adaptive_centering_problem."))
+    end
     p = _centering_arrays(plan, T)
     metadata = p.data
     f_lin, f_unit, f_bnd, f_smp = p.f_lin, p.f_unit, p.f_bnd, p.f_smp
     f_mix, f_spec, f_fld, f_loc = p.f_mix, p.f_spec, p.f_fld, p.f_loc
-    f_cond, f_coef, f_trm, f_cnt, f_wlk = p.f_cond, p.f_coef, p.f_trm, p.f_cnt, p.f_wlk
+    f_cond, f_coef, f_trm = p.f_cond, p.f_coef, p.f_trm
+    f_order, f_step, f_wlk = p.f_order, p.f_step, p.f_wlk
     map_spec = @kernel cell_map(position, control) = begin
         transformed = _centering_cell_transform(position, control, metadata,
             f_lin, f_unit, f_bnd, f_smp, f_mix, f_spec, f_fld,
-            f_loc, f_cond, f_coef, f_trm, f_cnt, f_wlk,
+            f_loc, f_cond, f_coef, f_trm, f_order, f_step, f_wlk,
             _centering_effect_forward, _centering_frame_forward)
         model_position = transformed[1]
         log_jacobian = transformed[2]
@@ -517,7 +560,7 @@ function centering_kernels(plan; float_type::Type{T}=Float64) where {T<:Abstract
     inverse_spec = @kernel cell_inverse(model_position, control) = begin
         transformed = _centering_cell_transform(model_position, control, metadata,
             f_lin, f_unit, f_bnd, f_smp, f_mix, f_spec, f_fld,
-            f_loc, f_cond, f_coef, f_trm, f_cnt, f_wlk,
+            f_loc, f_cond, f_coef, f_trm, f_order, f_step, f_wlk,
             _centering_effect_inverse, _centering_frame_inverse)
         position = transformed[1]
         return position
@@ -525,7 +568,7 @@ function centering_kernels(plan; float_type::Type{T}=Float64) where {T<:Abstract
     geometry_spec = @kernel cell_geometry(model_position) = begin
         transformed = _centering_cell_transform(model_position, metadata.target, metadata,
             f_lin, f_unit, f_bnd, f_smp, f_mix, f_spec, f_fld,
-            f_loc, f_cond, f_coef, f_trm, f_cnt, f_wlk,
+            f_loc, f_cond, f_coef, f_trm, f_order, f_step, f_wlk,
             _centering_effect_forward, _centering_frame_forward)
         location = transformed[3]
         log_scale = transformed[4]

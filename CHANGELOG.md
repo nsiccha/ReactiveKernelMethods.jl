@@ -63,6 +63,30 @@ next section says how.
   `a .* transpose(b)`. Where `row = transpose(b)` stands in a line before,
   `a * row` stays refused.
 
+### BRM models: the mean of a grouping's effects in a coordinate of its own
+
+- **Breaking: `brm_centering_kernels(rk)` asks for a choice** where the mean of
+  a grouping's effects can be separated from the differences between its
+  levels. Pass `block_means=true` to match the default of BRM's
+  `adaptive_centering_problem`. If you followed the advice of 0.1.97 and gave
+  that function `block_means=false`, give it to the kernels too. Where the
+  choice changes nothing, the keyword stays optional.
+  - With `block_means=true` a model point and a sampler position differ also at
+    control zero. Convert the point with the kernel `from_model`.
+  - With 0.1.97 and BRM 0.3.194 or later, give `block_means=false` to both
+    functions: from that version on, BRM's `adaptive_centering_frame` separates
+    the means by default.
+- **Breaking: a new WarmupHMC export of `export_brm_method` separates the means
+  by default.** This changes the sampler's positions, and not the model or its
+  posterior. Pass `block_means=false` for the coordinates of 0.1.97.
+  - Existing exports keep their own coordinates. Keep the original bundle to
+    resume a run exactly.
+  - Give the export's `start` in the model's coordinates, and Python's
+    `FitJob.initial["position"]` in the sampler's coordinates of that bundle.
+  - An export with `kind=:fixed_dense` still samples in the model's coordinates.
+    Its native checkpoint and its list of cells follow the new setting.
+- The tests run with BRM 0.3.173. No version from 0.3.194 on has been run.
+
 ### Several linked elementwise lines over vectors fill the result in one pass again
 
 - Since 0.1.97 the Julia driver computed such a kernel into an array of its own

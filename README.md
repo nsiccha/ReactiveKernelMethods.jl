@@ -1295,9 +1295,15 @@ spectral log scale once more; that benchmark has no such frame.
 
 ## BRM integration
 
-Load BayesianRegressionModels (BRM) and call `brm_centering_kernels(rk)` on an
-RKBRMI model. The extension consumes BRM's public `adaptive_centering_frame`.
-`centering_kernels(rows)` prepares the same kernels directly from those rows.
+Load BayesianRegressionModels (BRM) and call `brm_centering_kernels(rk; block_means=true)`
+on an RKBRMI model to match BRM's default `adaptive_centering_problem`.
+If you followed the 0.1.97 advice to set `block_means=false` on the wrapper,
+set it on the kernels too. Omitting the keyword raises an `ArgumentError`
+when a grouping's mean can be separated. Otherwise the keyword is optional.
+
+The extension reads BRM's public `adaptive_centering_frame`. When reading it
+directly, specify the same `block_means` setting. BRM 0.3.173's frame defaults
+to `false`. `centering_kernels(rows)` follows the supplied rows.
 Both return `indices`, `map`, `to_model`, `log_jacobian`, `from_model`,
 `geometry` and `score`. `invoke_kernel(kernels.map, position, control)` returns
 the model-frame point and the log absolute Jacobian. `score` is the leaf score
@@ -1312,8 +1318,7 @@ they also include every other cell family an RKBRMI's rows describe:
 
 - HSGP (Hilbert-space Gaussian process) basis weights, each centred on zero at
   its spectral scale, with sampled, known or bounded hyperparameters. BRM
-  adapts these by default, so `brm_centering_kernels(rk)` covers them without
-  a switch.
+  adapts these by default, so the kernels cover them without an HSGP switch.
 - Grouped HSGP level cells (`hsgp_levels = true`): one correlated block per
   basis function across the levels, each level centred on its conditional mean
   given the earlier levels, with bounded or predicted hyperparameters.
@@ -1353,19 +1358,27 @@ both. BRM computes the scale with double-precision constants; a frame with
 BRM reads model code outside formulas as plain Julia. Write one observation
 per row as `y .~ Normal.(mu, sigma)`.
 
-`brm_centering_kernels(rk; hsgp=true, hsgp_levels=false, fields=false)` forwards
-these switches to BRM. Use the same options for `adaptive_centering_problem`,
-and give that function `block_means=false`. By default BRM's wrapper samples the
-mean of a grouping's effects in a coordinate of its own. BRM's frame does not, so
-these kernels map to the wrapper's coordinates only with that option. A frame of a
-model with such means, `block_means=true`, is not built.
-`export_brm_method` applies the options to the native checkpoint, kernels and
-exported inventory together, with `block_means=false`.
+`brm_centering_kernels(rk; block_means=true, hsgp=true, hsgp_levels=false, fields=false)`
+matches the defaults of `adaptive_centering_problem`. An eligible grouping has a
+mean and contrasts. The population coefficient absorbs the weighted mean effect
+of each matching grouping. Even at control zero, convert a model point with
+`invoke_kernel(k.from_model, start, control)` before using it in the sampler.
+Pass `block_means=false` to both functions for the previous per-level coordinates.
+
+`export_brm_method` chooses `block_means=true` by default for new exports.
+It records the choice in `centering_options` and applies it to the native
+checkpoint, kernels and exported inventory together. Existing exports keep
+their own maps. For `kind=:fixed_dense` only the checkpoint uses the centring map.
+
+Supply `start` in model coordinates. A Python `FitJob.initial["position"]`
+is already in sampler coordinates. To reuse an old sampler position, keep
+the same controls and coordinate choice, including `block_means=false` for
+the per-level frame. Keep the original bundle for an exact resume.
 
 ### Stationary walks in level coordinates
 
 ```julia
-k = brm_centering_kernels(rk; fields=true)
+k = brm_centering_kernels(rk; fields=true, block_means=true)
 point = invoke_kernel(k.from_model, start, k.initial_control)
 model_point, logjac = invoke_kernel(k.map, point, k.initial_control)
 export_brm_method(dir, rk; kind=:warmuphmc, fields=true,
@@ -1414,7 +1427,8 @@ sum-to-zero rows (`family = :scalar`), which an RKBRMI never returns.
 and priors, asserts its fingerprints, and records both native reference
 environments. Prior parameters are runtime inputs with the benchmark's defaults.
 Panel exports use `kind=:warmuphmc` with `centering=:adapt` and
-400 draws. Load them with `WarmupHMCBundle`.
+400 draws. They specify `block_means=false` to preserve the benchmark's
+per-level coordinates. Load them with `WarmupHMCBundle`.
 
 `generated/panel/` holds this panel's emitted model and centring map with its
 native checkpoint and reference metadata. The NUTS benchmark
