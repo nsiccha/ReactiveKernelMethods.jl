@@ -62,9 +62,16 @@ function candidate_replay(backend, input, value_gradient!)
        energy_errors=result.energy_errors[retained], weights=result.leaf_weights[retained])
 end
 
-if abspath(PROGRAM_FILE) == @__FILE__
-    backends = isempty(ARGS) ? [:interpreter, :resolved, :native] : Symbol.(ARGS)
+const REPLAY_BACKENDS = (:interpreter, :resolved, :native)
+
+# Every stored transition on each backend. test/dhmc_transitions.jl calls this too.
+function check_backends(backends=REPLAY_BACKENDS)
     for backend in backends
-        DHMCReplay.check_replay((input, oracle!) -> candidate_replay(backend, input, oracle!))
+        DHMCReplay.check_replay((input, oracle!) -> candidate_replay(backend, input, oracle!);
+            name="DynamicHMC trajectory replay, $backend")
     end
+end
+
+if abspath(PROGRAM_FILE) == @__FILE__
+    isempty(ARGS) ? check_backends() : check_backends(Symbol.(ARGS))
 end
