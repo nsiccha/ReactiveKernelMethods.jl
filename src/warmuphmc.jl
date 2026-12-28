@@ -1446,6 +1446,8 @@ function warmuphmc_method(; value_and_gradient::Union{Nothing,BlackBoxKernel,Pur
     end
     z = zero(T)
     hints = (; momentum=zeros(T, d), logdensity=z, gradient=zeros(T, d), velocity=zeros(T, d),
+        # Both conditional products in _pf_products preserve the vector layout.
+        (factor_metric ? (; pulled_gradient=zeros(T, d), pushed_velocity=zeros(T, d)) : (;))...,
         momentum0=zeros(T, d), _whmc_key_hints(prototype.key)..., mass=zeros(T, 3), summary=zeros(T, 9),
         model_position=zeros(T, d), model_jacobian=z, forward=false, signed_step=z,
         halo_q_delta=zeros(T, d), halo_g_delta=zeros(T, d), halo_q_added=zeros(T, d), halo_g_added=zeros(T, d),

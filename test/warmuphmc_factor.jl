@@ -30,6 +30,7 @@ end
 @testset "omitting metric and choosing the diagonal give the same program, state, draws and export" begin
     a, b = diagonal(), diagonal(; metric=:diagonal)
     @test isequal(a.prototype, b.prototype)
+    @test !haskey(a.method.prototypes, :pulled_gradient) && !haskey(a.method.prototypes, :pushed_velocity)
     @test a.carried == b.carried
     @test (a.program == b.program) === true
     @test :draws in a.carried
@@ -143,6 +144,10 @@ function narrow(r)
     proto = warmuphmc_prototype(Float32, 5; metric=:pathfinder, max_tree_depth=1, n_draws=2n,
         n_evaluations=2n, segment_evaluations=block, segment_length=block, stepsize_adaptation_limit=0)
     method = warmuphmc_method(; prototype=proto, value_and_gradient=target)
+    for name in (:pulled_gradient, :pushed_velocity)
+        example = method.prototypes[name]
+        @test example isa Vector{Float32} && axes(example) == axes(proto.position)
+    end
     state = warmuphmc_state(method, proto; key=UInt64(79), start=merge(start, (; position=zeros(Float32, 5))))
     assign!(state, :phase, 1)
     assign!(state, :step_size, 0.9f0)
