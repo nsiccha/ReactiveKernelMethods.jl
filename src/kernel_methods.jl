@@ -2496,7 +2496,8 @@ function _kr_name_entries!(eqs, x; whole=false, own=(), each=())
         x = Expr(:., Expr(:ref, bank, i), x.args[2])
         return whole ? x : name(x, :entry)
     end
-    Expr(x.head, (_kr_name_entries!(eqs, a; own, each, whole=whole && x.head in (:tuple, :parameters, :kw, :(=))) for a in x.args)...)
+    Expr(x.head, (_can_be_skipped(x, i) ? a :
+        _kr_name_entries!(eqs, a; own, each, whole=whole && x.head in (:tuple, :parameters, :kw, :(=))) for (i, a) in enumerate(x.args))...)
 end
 
 # How the name begins that such an equation makes for the whole value; the names on the left follow (`_said_holder`).
@@ -3001,7 +3002,8 @@ function _kr_lift_calls!(eqs, callees, x; top=false, own=())
         end
         return call
     end
-    Expr(x.head,(_kr_lift_calls!(eqs,callees,a; own) for a in x.args)...)
+    # A later operand of `a < b < c` stays, as the right side of `&&` does: Julia may not compute it.
+    Expr(x.head,(_can_be_skipped(x,i) ? a : _kr_lift_calls!(eqs,callees,a; own) for (i,a) in enumerate(x.args))...)
 end
 
 # Whether `x` is an assignment inside a larger expression, as `x[1] = b`, `x .+= b` or `a, b = c`.
@@ -3028,7 +3030,8 @@ function _kr_unsupported_bindings!(names,x,lazy=false,own=())
         push!(names,first(x.args))
     end
     # A call on the left side of an assignment inside of `x` is not lifted either.
-    foreach(((i,a),) -> _kr_unsupported_bindings!(names,a,lazy || (i == 1 && _writes_left(x)),own),enumerate(x.args))
+    foreach(((i,a),) -> _kr_unsupported_bindings!(names,a,lazy || (i == 1 && _writes_left(x)) || _can_be_skipped(x,i),own),
+        enumerate(x.args))
     nothing
 end
 
