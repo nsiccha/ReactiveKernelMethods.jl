@@ -44,9 +44,19 @@ this file. An entry that breaks something a dependant relies on says
     any, as before.
   - `a && b` and `a || b` have a shape where every part is true or false.
   - A name to which a loop or an arm gives a value inside the `let` has no shape.
+  - A choice between a matrix of one row and a transposed vector, as
+    `r = u > 0 ? A : transpose(w)`, is built where everything that reads `r` has
+    one shape for both, as `2 .* r` has. `r * w` is refused: Julia gives a vector
+    for `A` and a number for `transpose(w)`. Write `reshape(w, 1, :)` for
+    `transpose(w)`, and both are matrices.
   - So the build can tell the right side of `w .= let; local e = v; e .+ 1 end`
     from one number and builds it. With a number for `v` the refusal says that
     the right side is one number, in place of "the build cannot tell".
+- **Refused now, where 0.1.97 built it:** the same with `ifelse`, as
+  `r = ifelse(u > 0, A, transpose(w)); p = r * w`. The build went by the first of
+  the two, so the shape of `p` was wrong for the other one. Inside an equation of
+  a kernel such an `ifelse` has no shape any more, whatever reads it. The way out
+  is `reshape(w, 1, :)` here too.
 - No text that 0.1.97 builds gets another value by this: the `let` is taken apart
   only where it was refused, and these shapes are asked only where nothing else
   gives a value one.
