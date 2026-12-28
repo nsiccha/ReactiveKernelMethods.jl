@@ -570,7 +570,7 @@ end
 function _source_index(s,n,count)
     if !isnothing(s.layouts)
         _layout_rule!(s,(n,),(count,)) do args
-            one(eltype(1:only(args)))
+            1   # an `Int` for every count (`_repeat_count`)
         end
     end
     _source_slot(s,n)

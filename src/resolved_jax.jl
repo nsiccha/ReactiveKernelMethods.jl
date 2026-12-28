@@ -1109,7 +1109,10 @@ function _resolved_jax!(e, out, indent, env, x::ResolvedIf)
 end
 function _jax_count!(e, out, indent, env, name)
     count = _jax_label!(e,"count_"*e.names[name])
-    println(out, indent,"$count = _repeat_count($(_jax_read(env, name)))")
+    # JAX counts in the type of the count, and the index is an `Int`: 64 bits, or
+    # 32 where JAX's 64-bit types are off. So a count of another type is made one.
+    other = haskey(e.prototypes, name) && !(e.prototypes[name] isa Int)
+    println(out, indent,"$count = _repeat_count($(_jax_read(env, name)))", other ? ".astype(int)" : "")
     count
 end
 function _jax_set_index!(e, out, indent, env, name, value)
