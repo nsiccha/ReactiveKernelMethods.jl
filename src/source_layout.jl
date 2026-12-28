@@ -335,7 +335,8 @@ _operands(rule::_LayoutRule, values::Dict{Symbol,Any}) = Any[values[n] for n in 
 
 # A composed fragment can mention a quantity before the caller supplies its
 # equation. Wake a rule once all its operand layouts are known, in either order.
-function _resolve_layouts!(s)
+# `needed` has the names that the method needs a shape for, where the build knows them (`_names_needed`).
+function _resolve_layouts!(s, needed::Union{Nothing,Set{Symbol}}=nothing)
     layouts = s.layouts
     isnothing(layouts) && return
     waiting = Dict{Symbol,Vector{Int}}()
@@ -355,6 +356,8 @@ function _resolve_layouts!(s)
     if !isempty(absent)
         _more_layouts!(s, waiting, missing, ready)
         filter!(n -> !haskey(layouts.values, n), absent)
+        unread(n) = n ∉ needed && !isnothing(_quantity(s, n).kernel)
+        isnothing(needed) || !all(unread, absent) || _leave_out!(s, missing, absent)
     end
     foreach(told -> _check_copied_onto(layouts, told...), layouts.copied)
     for (slot, said) in layouts.parted
@@ -387,6 +390,26 @@ function _resolve_layouts!(s)
     empty!(layouts.unsure)
     empty!(layouts.owned)
     nothing
+end
+
+# The method has no use for the equations that give `absent`. They go, with those that read them, and so do their rules, of
+# which `missing` counts the operands without a layout. A method that needs one name without a shape keeps all, and its
+# refusal lists them.
+function _leave_out!(s, missing::Vector{Int}, absent::Vector{Symbol})
+    gone, before = Set(absent), -1
+    while length(gone) != before
+        before = length(gone)
+        foreach(q -> any(in(gone), q.dependencies) && push!(gone, q.name), s.quantities)
+    end
+    rules = s.layouts.rules
+    stay = Bool[!any(in(gone), r.inputs) && (isempty(r.outputs) || !all(in(gone), r.outputs)) for r in rules]
+    keepat!(rules, stay)
+    keepat!(missing, stay)
+    filter!(q -> q.name ∉ gone, s.quantities)
+    empty!(s.index)
+    foreach(((i, q),) -> s.index[q.name] = i, enumerate(s.quantities))
+    filter!(p -> first(p) ∉ gone && last(p) ∉ gone, s.seconds)
+    empty!(absent)
 end
 
 # An equation as its text has it, for a refusal; nothing for a rule that has no text of its own.

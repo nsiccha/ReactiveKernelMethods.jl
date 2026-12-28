@@ -9705,6 +9705,28 @@ end
         out = mean_of(stats)
     end
 end
+# The build knows no shape for `b`, nor for `c`, which is computed from it.
+@kernel reads_beside(x, out) = begin
+    a = moments_of(x)
+    b = mean_of(a)
+    c = b + x
+    plain!() = begin
+        out = 2 * x
+    end
+    reads!() = begin
+        out = b + x
+    end
+    through!() = begin
+        out = 2 * c
+    end
+    in_branch!() = begin
+        if x > 100
+            out = 2 * b
+        else
+            out = 2 * x
+        end
+    end
+end
 # Before a step that changes `x`, Julia hands on the `stats` of before it, and `stats` is computed anew.
 @kernel hands_computed(x, out) = begin
     stats = moments_of(x)
@@ -23934,6 +23956,22 @@ end
     @test R._local_name(Symbol("#gap!_3_arg_k")) === :arg_k && R._julia_identifier(Symbol("#gap!_3_arg_k")) === :arg_k
     @test R._local_name(slot(:kept)) === slot(:kept) && R._julia_identifier(slot(:kept)) === :gap_3_kept
     @test R._local_name(slot(:value)) === slot(:value)
+end
+
+@testset "an equation of the state needs a shape where the method reads it" begin
+    build(update, outputs; kw...) = compile_state_transition(UpdateSyntax.reads_beside, update, (; x=3.0, out=0.0); outputs, kw...)
+    both_ways(s) = (values(run!(s)), values(transition!(prepare_julia(s))))
+    # Nothing in `plain!` reads `a`, `b` or `c`, and the caller asks for none of them.
+    @test both_ways(build(:plain!, (:out,))) == ((6.0,), (6.0,))
+    @test both_ways(build(:plain!, (:out, :x))) == ((6.0, 3.0), (6.0, 3.0))
+    # Read by a line, through another equation, in a branch that does not run, or by the caller.
+    @testset "$update with the outputs $outputs" for (update, outputs, expected) in ((:reads!, (:out,), (9.0,)),
+            (:through!, (:out,), (18.0,)), (:in_branch!, (:out,), (6.0,)), (:plain!, (:out, :b), (6.0, 6.0)),
+            (:plain!, (:out, :c), (6.0, 9.0)))
+        @test_throws "cannot infer sampler layout for b, c: the build knows no shape for the result of `b = mean_of(a)`" build(
+            update, outputs)
+        @test both_ways(build(update, outputs; hints=(; b=1.0))) == (expected, expected)
+    end
 end
 
 @testset "a named tuple written in the argument of a call" begin

@@ -593,7 +593,8 @@ Base.@nospecializeinfer function _state_transition(states, update, inputs, @nosp
     ctx = MethodSource(; inputs, hints)
     kernels = _sampler_bindings(bindings)
     (body,), records, storage = _kernel_bodies(ctx, states, (update,), kernels, constants, (;); phases, stored_outside)
-    method = MethodSpec(method_graph(ctx, body), body)
+    given_back = filter!(n -> n isa Symbol, Any[get(records, n, n) for n in selected])
+    method = MethodSpec(method_graph(ctx, body; outputs=given_back), body)
     slots = map(n -> _output_slot(records,n), selected)
     _sampler_transition(method, method_prototypes(ctx), _entry_with_storage(keys(inputs), storage), slots;
         names=selected, cache_mode)
