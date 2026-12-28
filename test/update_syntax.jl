@@ -6876,6 +6876,29 @@ end
     end
 end
 
+# The names on the left select fields of r even where the destination belongs to the method.
+@kernel local_fields(a, r, out, calls) = begin
+    unrelated!() = begin
+        local t = 2.0
+        (; a) = r
+        out = t + a
+    end
+    hidden!() = begin
+        local a
+        (; a) = r
+        out = a
+    end
+    next_pair!() = begin
+        calls += 1
+        return r
+    end
+    both!() = begin
+        local a
+        (; a, b) = next_pair!()
+        out = a + b
+    end
+end
+
 # ---- a method without `!` owns the names that it assigns -------------------
 # `shifted` is called with a vector and with a matrix, so its `moved` has a shape for each call. `doubled` has
 # a `moved` of its own. Its `total` is an array and is not the state's `total`, which is a number. Only a method with
@@ -21342,6 +21365,13 @@ end
     # The head sees the outer vector, the body a scalar. A shorthand keyword retains its name.
     @test Tuple(values(run!(built(:beside!, true)))) == (1.0, 0.0, 19.0)
     @test Tuple(values(run!(built(:shorthand!, true)))) == (1.0, 0.0, 11.0)
+    # Property destructuring reads the record once, including when a call supplies it.
+    fields = (; a=1.0, r=(; a=3.0, b=7.0), out=0.0, calls=0)
+    for (update, expected) in ((:unrelated!, (3.0, 5.0, 0)), (:hidden!, (1.0, 3.0, 0)), (:both!, (1.0, 10.0, 1)))
+        s = compile_state_transition(S.local_fields, update, fields; outputs=(:a, :out, :calls))
+        @test Tuple(values(run!(s))) == expected
+        @test Tuple(values(transition!(prepare_julia(s)))) == expected
+    end
     @test_throws r"the method `missing!` reads `a`.*a path to that read does not assign it" built(:missing!, true)
     for name in (:read, :read!), body in (:(out = a; local a = 2.0), :(local a = a + 1; out = a), :(local a; out = a))
         text = :(@kernel too_soon(a, out) = begin
