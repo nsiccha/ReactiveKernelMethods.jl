@@ -25,6 +25,11 @@ next section says how.
     excluded, and the special case for the commit of 0.2.399 is gone.
   - The stored sampler programs and the table of sampler forms are the same to
     the last line.
+- **An installed 0.1.96 does not load beside ReactiveKernels 0.2.395 or later,**
+  although its bounds admit them. It stops while it precompiles, with
+  ``UndefVarError: `_jax_param_name` not defined``. Take 0.1.97 or later. The
+  error was seen with ReactiveKernels 0.2.417, where 0.1.97 loads. That it
+  begins with 0.2.395 is read from the source.
 
 ### A `Float32` NUTS chain with a stream runs as a JAX module
 
