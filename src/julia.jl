@@ -914,9 +914,11 @@ end
 #   * A kernel that is handed declared data in more than one array type is
 #     prepared for each (`_JuliaDataKernel`) and has no writer.
 # Only numbers and arrays of numbers are asked about: a kernel that reads a
-# record has no such writer, and asking takes a preparation. And only a plan
-# is asked about: `prepare_into` refuses some of the prepared kernels that
-# `prepare_nonallocating` takes (`_julia_source_plan`).
+# record has no such writer, and asking takes time. The question goes to the
+# ordinary prepared kernel, which the method holds already, and not to its plan,
+# which `prepare_into` would prepare once more. The answer is the same: the
+# types of the examples change only how that preparation writes plates, scans
+# and branches, and a kernel with one of these has no such writer.
 _julia_numbers(@nospecialize(x)) = x isa Number || x isa AbstractArray{<:Number}
 function _julia_writer!(p, @nospecialize(kernel), @nospecialize(prepared), output::Symbol, inputs::Vector{Symbol})
     result = p.prototypes[output]
@@ -925,8 +927,8 @@ function _julia_writer!(p, @nospecialize(kernel), @nospecialize(prepared), outpu
     examples = Any[_julia_prepare_example(p.prototypes[n]) for n in inputs]
     key = _JuliaKey(kernel, inputs)
     if !haskey(p.writers, key)
-        plan = _julia_source_plan(kernel)
-        write! = plan isa ReactiveKernels.Plan ? ReactiveKernels.prepare_into(plan, examples...) : nothing
+        ordinary = getfield(kernel, :prepared)
+        write! = ordinary isa ReactiveKernels.PreparedKernel ? ReactiveKernels.prepare_into(ordinary, examples...) : nothing
         p.writers[key] = !isnothing(write!) && ReactiveKernels.writes_directly(write!) ? write! : nothing
     end
     write! = p.writers[key]
