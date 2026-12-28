@@ -186,12 +186,15 @@ Base.@nospecializeinfer function _is_stream(s, @nospecialize(generator))
 end
 # The same for a value of which the build knows nothing yet, as `made` of `made = stream_at(n)`. The equations are asked
 # once more what it holds (`_ask_fields!`). The first pass over a free update has none, and asks only what the update
-# reads: there the value is a stream, and the second pass decides.
+# reads: there the value is a stream, and the second pass decides. The same for a field that the value can have besides
+# these two (`_can_have_more`).
+const _ASKED_STREAM = NamedTuple{(:key, :counter),Tuple{Int64,Int64}}
+_can_have_more(ctx, @nospecialize(T)) = isnothing(ctx.layouts) && T === _ASKED_STREAM
 Base.@nospecializeinfer function _asked_stream(s, @nospecialize(generator))
     ctx = s.source
     generator isa Symbol && generator !== :self && _unknown_value(ctx, generator) || return false
     if isnothing(ctx.layouts)
-        ctx.types[generator] = NamedTuple{(:key, :counter),Tuple{Int64,Int64}}
+        ctx.types[generator] = _ASKED_STREAM
     else
         _ask_fields!(ctx, generator) || return false
     end

@@ -1446,8 +1446,8 @@ end
 function _project!(ctx, x::Symbol, field::Symbol)
     get!(ctx.projections, x => field) do
         T = _type_so_far(ctx, x; spare=false)
-        T <: NamedTuple && T !== Union{} && !Base.isabstracttype(T) && field ∉ fieldnames(T) && throw(ArgumentError(
-            "$(_said_bare(ctx, x)) has no field $field; available fields: $(fieldnames(T))"))
+        T <: NamedTuple && T !== Union{} && !Base.isabstracttype(T) && field ∉ fieldnames(T) && !_can_have_more(ctx, T) &&
+            throw(ArgumentError("$(_said_bare(ctx, x)) has no field $field; available fields: $(fieldnames(T))"))
         T === Nothing && throw(ArgumentError(
             "`.$field` is read of $(_said_name(ctx, x)), which is `nothing` here; read it under " *
             "`if !isnothing($(_plain_name(_text_name(ctx, x)) ? _text_name(ctx, x) : "..."))`, which the build decides"))

@@ -833,6 +833,13 @@ end
     left = made.counter + made.seed
     return left
 end
+# This stream has no such field.
+@kernel draws_unseeded!(s; n) = begin
+    made = stream_at(n)
+    s.x += randn(made)
+    left = made.counter + made.seed
+    return left
+end
 drawing(update; kw...) = compile_state_transition(draws_from_made, update, (; x=.5, xs=[1.0, 2.0], n=1, drawn=0);
     outputs=(:x, :drawn), bindings=(; opaque_stream=n -> (; key=n + 4, counter=n)), kw...)
 # The same texts in Julia: `stream` moves on with each draw.
@@ -870,6 +877,10 @@ end
         @test out.x ≈ .5 + random_normal(5, 1)
         @test out.left == 13
     end
+end
+@testset "a free update reads a field that the stream does not have" for hints in ((;), (; made=random_stream(0)))
+    @test_throws "has no field seed; available fields: (:key, :counter)" compile_state_transition(holds_x, draws_unseeded!,
+        (; x=.5, n=1); outputs=(:x, :left), hints)
 end
 # What is no stream is refused as before. Where nothing says what the value is, the words say which name takes `hints`, and
 # with them the text is built.
