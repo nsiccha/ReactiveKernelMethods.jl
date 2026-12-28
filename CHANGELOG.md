@@ -68,6 +68,18 @@ next section says how.
 - Kernels with `ifelse.`, with undotted `+` and `-` of arrays, or over matrices
   are still copied.
 
+### The JAX form of `ess_rhat_method` is much faster
+
+- A later call takes 0.78 s in place of 28.1 s in `Float64`, and 0.73 s in
+  place of 10.6 s in `Float32`, for 100 coordinates with four chains of 1,000
+  draws, on one CPU. With 10 slowly mixing coordinates it takes 0.12 s in place
+  of 24.7 s, and 0.14 s in place of 10.4 s. No loop of its Fourier transform
+  writes an array that it also reads any more; XLA copied such an array in every
+  round.
+- The results are the same to the last bit, and compiled Julia is not slower.
+- It needs more memory, 2.87 MB in place of 1.72 MB for a slowly mixing
+  coordinate in compiled Julia, and JAX takes about 3 s longer to compile it.
+
 ### Refusals that say what to write
 
 - **A text that takes a value from a point** stopped with a `MethodError`. A
