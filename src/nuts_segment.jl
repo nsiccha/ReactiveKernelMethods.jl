@@ -362,9 +362,10 @@ end
 # The phase point as the drivers and the searches name it.
 const _POINT = (; position=:position, momentum=:momentum, logdensity=:logdensity, gradient=:gradient,
     velocity=:velocity, energy=:energy)
-# Observers see velocity in position coordinates. Searches pass this group
-# to the integrator itself, which also needs the pulled and pushed fields.
+# The tree reads the phase record z (velocity w). Only observe_initial!
+# and observe_leaf! pass the group point as z (velocity Cw).
 _observed_point(metric) = metric === :lowrank ? merge(_POINT, (; velocity=:pushed_velocity)) : _POINT
+# A search hands its group directly to the integrator.
 _search_point(metric) = metric === :lowrank ?
     (; _POINT..., pulled_gradient=:pulled_gradient, pushed_velocity=:pushed_velocity) : _POINT
 
