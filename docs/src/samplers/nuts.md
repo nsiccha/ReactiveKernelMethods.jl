@@ -39,6 +39,8 @@ The standard normal draw is already `w`. Its kinetic energy is `dot(w,w)/2`. A k
 
 Check that each entry of the active columns' `U' * U` is within 0.01 of the identity. Apply QR to independent active columns only. Pad unused columns with zeros and variance 1. The Julia prototypes and the dedicated C++ segment and search check the columns in the chain's arithmetic. Check replacements yourself for native calls, bound kernels, JAX and generic C++. A singular factor prevents exploration even if every step is accepted. With `D = I`, one column `U = [1,1]` and `S = [1/4]`, every drift keeps `q₁ + q₂` fixed. Extreme scales can also lose a direction through rounding.
 
+The 0.01 check catches some mistakes. A basis that passes can still give a singular factor even in exact arithmetic. For example, take `D = I`, one column `u = [1, 1/16]` and `S = [1/257²]`. The squared length `257/256` passes, yet `C = I − (256/257)uuᵀ` sends u to zero. Use orthonormal columns even when the check passes.
+
 Start a low-rank tree with `nuts_advance_state(q, L; rule, metric=:lowrank)`. It carries `standard_momentum=true`. Finish a saved transition from an older version there, or start a fresh tree from the last completed draw. Keep the factor fixed during a transition. A split segment continues exactly on the same backend. With no active columns, comparison with a diagonal segment is to rounding because the scaling moved.
 
 The tests keep the doubling recursion as ordinary Julia, and the compiled loop must give its draws.

@@ -145,7 +145,7 @@ same_draws(a, b) = isequal(a, b)
 same_draws(a::Union{AbstractFloat,AbstractArray{<:AbstractFloat}}, b) = isapprox(a, b; rtol=1e-9, atol=1e-12)
 same_draws(a::NamedTuple, b::NamedTuple) = keys(a) == keys(b) && all(n -> same_draws(a[n], b[n]), keys(a))
 
-@kernel factor_readout() = begin
+ReactiveKernelMethods.@kernel factor_readout() = begin
     observe_initial!(; z) = begin
         start_w = z.momentum
         start_dq = z.velocity
