@@ -6861,12 +6861,18 @@ end
     supplied(; a) = a + 1
     beside!() = begin
         local a = v .+ 1
-        out = sum(a)
         local k = 5.0
-        out += let k = k + 1
-            k
+        out = let first_value = a
+            local a = k
+            sum(first_value) + a
         end
         out += supplied(; a=k)
+    end
+    shorthand!() = begin
+        local a = 5.0
+        local b
+        b = supplied(; a)
+        out = a + b
     end
 end
 
@@ -21333,7 +21339,9 @@ end
         @test Tuple(values(run!(s))) == ref.result()
         @test Tuple(values(transition!(prepare_julia(s)))) == ref.result()
     end
-    @test Tuple(values(run!(built(:beside!, true)))) == (1.0, 0.0, 20.0)
+    # The head sees the outer vector, the body a scalar. A shorthand keyword retains its name.
+    @test Tuple(values(run!(built(:beside!, true)))) == (1.0, 0.0, 19.0)
+    @test Tuple(values(run!(built(:shorthand!, true)))) == (1.0, 0.0, 11.0)
     @test_throws r"the method `missing!` reads `a`.*a path to that read does not assign it" built(:missing!, true)
     for name in (:read, :read!), body in (:(out = a; local a = 2.0), :(local a = a + 1; out = a), :(local a; out = a))
         text = :(@kernel too_soon(a, out) = begin
@@ -21344,6 +21352,7 @@ end
         end)
         @test_throws "the method `$name` reads `a` before it assigns it" macroexpand(S, text)
     end
+    # The builder must not silently omit Julia's conversion or lose a component of a destructuring assignment.
     @test_throws "a typed `local`" macroexpand(S, :(@kernel typed(a, x) = begin
         go!() = begin
             local a::Int = x
