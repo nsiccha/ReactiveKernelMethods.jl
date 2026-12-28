@@ -3690,7 +3690,7 @@ const PLACE_BEFORE_STEP = quote
         return 3.0
     end
     same_array!() = begin
-        w .= 5.0 .* renew_long!()
+        w .= m[:, k] .* renew_long!()
     end
     renew_some!() = begin
         if k > 5
@@ -3699,7 +3699,7 @@ const PLACE_BEFORE_STEP = quote
         return 3.0
     end
     either_array!() = begin
-        w .= 5.0 .* renew_some!()
+        w .= m[:, k] .* renew_some!()
     end
 end
 @eval @kernel place_before_step(w, m, k) = begin
@@ -8936,8 +8936,7 @@ end
         end
         out = t.mu
     end
-    # The first assignment on its way of the run, and the second in the text: each arm gives the whole value, and the second
-    # writes its fields.
+    # The first assignment on its way of the run, and the second in the text.
     in_other_arm!() = begin
         if x > 0
             t = moments_of(x)
@@ -17445,7 +17444,7 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
             (:set_column!, sides, [1.0 6.0; 3.0 10.0], 2),
             (:in_loop!, sides, [7.0 5.0; 13.0 9.0], 1), (:old_array!, [30.0, 50.0], [2.0 4.0; 6.0 8.0], 1),
             (:adds_to_old!, [30.0, 50.0], [2.0 4.0; 6.0 8.0], 1), (:old_column!, [30.0, 50.0], [2.0 4.0; 6.0 8.0], 1),
-            (:same_array!, [15.0, 15.0], table_, 1))
+            (:same_array!, [3.0, 9.0], table_, 1))
         @test S.julia_place_before_step(update, copy(sides), copy(table_), 1) == (w, m, k)
         both_give((w, m, k), owned(S.place_before_step, update, (; w=sides, m=table_, k=1), (:w, :m, :k)))
     end
@@ -18673,18 +18672,12 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
     # know at the line what comes after it, so it is refused with the others until the build can carry them all.
     renamed_under(update, x) = owned(S.renames_under, update, (; x, out=5.0), (:out,))
     @testset "a name that holds one value takes no named tuple under a condition of the run: $update" for update in
-            (:again_if!, :in_loop!, :inside_alone!)
+            (:again_if!, :in_other_arm!, :in_loop!, :inside_alone!)
         @test_throws "`t = ...` in `$update` gives `t` a named tuple under a condition or in a loop that the run " *
             "decides, where `t` holds one value. `t` would stand for the named tuple from that line on, whichever way " *
             "the run goes: which of the two a name stands for is decided when the method is built. Let `t` hold named " *
             "tuples alone: give the one value another name, as `t_made`, and write `t = (; mu=t_made.mu, n=t_made.n)`. " *
             "Or give the new value a name of its own" renamed_under(update, 1.0)
-    end
-    # `moments_of(x)` has `2x` as `mu`, and the other arm gives 0.
-    @testset "a name takes one value in one arm and a named tuple in the other" for (x, expected) in ((1.0, 2.0), (-1.0, 0.0))
-        s = renamed_under(:in_other_arm!, x)
-        @test values(run!(s)) == (expected,)
-        @test values(transition!(prepare_julia(s))) == (expected,)
     end
     # Where the build knows that the value has other fields, that line would read a field that is not there, and the
     # words do not advise it.
