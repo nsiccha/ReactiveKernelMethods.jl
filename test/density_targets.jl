@@ -82,6 +82,8 @@ end
 same_transitions(names, a, b) = all(map((x, y) -> same(names, x, y), a, b))
 # The entry of a NUTS method as a program.
 entry(method) = resolve_method(method; valid=nuts_inputs(method), outputs=nuts_outputs(method))
+# Native randomness has host calls of its own. Only the black box asks the host for the target.
+calls_target(method) = any(site -> site.kernel === :value_and_gradient, resolved_kernel_sites(entry(method)))
 # The tapes of `n` transitions of at most `depth` doublings in three coordinates.
 tapes(depth, n; rng=Xoshiro(3)) =
     (randn(rng, 3, n), rand(rng, Bool, depth, n), rand(rng, (1 << depth) - 1, n), rand(rng, depth, n))
@@ -105,9 +107,8 @@ tapes(depth, n; rng=Xoshiro(3)) =
     @test same_transitions(names, a, transitions(called, control))
     # The chain moved.
     @test first(a)[findfirst(==(:position), names)] != POSITION
-    # The host is asked for no function in a transition. A black box is one.
-    @test isempty(resolved_kernel_sites(entry(own)))
-    @test !isempty(resolved_kernel_sites(entry(called)))
+    @test !calls_target(own)
+    @test calls_target(called)
 end
 
 @testset "a log density under every rule and metric: $rule, $metric" for (rule, metric, inverse_mass) in (
@@ -133,7 +134,7 @@ end
     # Both are the closed form's chain.
     closed = BlackBoxKernel(:value_and_gradient; native=NativeBinding(student))
     @test same_transitions(names, a, transitions(reactive_nuts_method(; value_and_gradient=closed), control))
-    @test isempty(resolved_kernel_sites(entry(own)))
+    @test !calls_target(own)
 end
 
 # ---- Every builder without a frame ---------------------------------------------------------------------------------
@@ -293,27 +294,32 @@ end
 
 # A module in JAX is emitted without an example of the data, so the model declares their type. `rkm_nuts.bind_nuts`
 # binds no target to it: the model is inside.
-in_rows(data) = (; x=[collect(row) for row in eachrow(data.x)], data.y)
+# JSON.jl puts the last dimension on the outside. JAX needs the rows of both the design and the L-BFGS histories.
+in_rows(matrix::AbstractMatrix) = [collect(row) for row in eachrow(matrix)]
+in_rows(data::NamedTuple) = map(in_rows, data)
+in_rows(value) = value
 host_calls(text) = count(r"pure_callback|io_callback|host_callback|debug\.callback|debug\.print", text)
 @testset "a module in JAX with the model inside steps as the black box's, for datasets of two lengths" begin
-    density = jax_nuts_source(reactive_nuts_method(; logdensity=declared, ad_backend=AD))
+    method = reactive_nuts_method(; logdensity=declared, ad_backend=AD)
+    density = jax_nuts_source(method)
     unit = jax_nuts_source(reactive_nuts_method(; logdensity=unit_density, ad_backend=AD))
     called = jax_nuts_source(reactive_nuts_method(; value_and_gradient=black_box()))
     @test occursin("TARGET_BINDING = None", density) && occursin("TARGET_BINDING = \"value_and_gradient\"", called)
-    # JAX differentiates the model, and the module asks the host for nothing.
-    @test occursin("jax.value_and_grad", density) && host_calls(density) == 0
+    @test occursin("jax.value_and_grad", density)
+    # The default raises failed runtime checks through a host callback. With checkify even those stay in JAX.
+    @test host_calls(jax_nuts_source(method; runtime_checks=:checkify)) == 0
     if haskey(ENV, "RK_JAX_PYTHON")
         mktempdir() do directory
             write(joinpath(directory, "density.py"), density)
             write(joinpath(directory, "unit.py"), unit)
             write(joinpath(directory, "black_box.py"), called)
             write(joinpath(directory, "data.json"), JSON.json(map(in_rows, (observations(6), observations(9)))))
-            # The optimizer has the model's data at the build. Its inputs and every output here are scalars
-            # and vectors, so their order in JSON is the order that the emitted method reads.
+            # The optimizer has the model's data at the build. Its inputs include two history matrices
+            # with six rows of three coordinates each. Its outputs here are scalars and vectors.
             ascent = lbfgs_method(; position=copy(POSITION), control=copy(INVERSE_MASS), max_iterations=2,
                 logdensity=gaussian_density, ad_backend=AD)
             write(joinpath(directory, "ascent.py"), jax_source(ascent))
-            write(joinpath(directory, "ascent.json"), JSON.json((; ascent.inputs, expected=run!(ascent))))
+            write(joinpath(directory, "ascent.json"), JSON.json((; inputs=in_rows(ascent.inputs), expected=run!(ascent))))
             script = joinpath(@__DIR__, "density_targets.py")
             environment = merge(ENV, Dict("JAX_PLATFORMS" => "cpu",
                 "PYTHONPATH" => joinpath(pkgdir(ReactiveKernelMethods), "python")))
@@ -324,7 +330,7 @@ host_calls(text) = count(r"pure_callback|io_callback|host_callback|debug\.callba
     end
 end
 
-@kernel error_count(limit) = begin
+ReactiveKernelMethods.@kernel error_count(limit) = begin
     observe_initial!() = begin
         exceeded = 0
     end
@@ -334,12 +340,12 @@ end
         end
     end
 end
-@kernel named_updated(updated) = begin
+ReactiveKernelMethods.@kernel named_updated(updated) = begin
     observe_initial!() = begin
         threshold = updated[1]
     end
 end
-@kernel named_tree(tree) = begin
+ReactiveKernelMethods.@kernel named_tree(tree) = begin
     observe_initial!() = begin
         threshold = tree
     end
@@ -472,10 +478,10 @@ end
 # backend beside a black box, which nothing reads in the dense warm-up, was taken without a word.
 @testset "the warm-ups say the same of a function and of a backend that nothing reads" begin
     settings = (; n_draws=8, n_evaluations=48, recording_target=8, max_tree_depth=3, segment_evaluations=24,
-        segment_length=8, key=0)
+        segment_length=8)
     diagonal(; target...) = warmuphmc_method(; prototype=warmuphmc_prototype(Float64, 3; settings...), target...)
     dense(; target...) = fixed_dense_method(; target..., prototype=fixed_dense_prototype(Float64, 3; warmup=40,
-        n_draws=8, segment_evaluations=40, max_tree_depth=3, key=0))
+        n_draws=8, segment_evaluations=40, max_tree_depth=3))
     for build in (diagonal, dense)
         text = refusal(() -> build(; logdensity=position -> -sum(abs2, position) / 2, ad_backend=AD))
         @test occursin("a model given as `logdensity` is a kernel, as `@kernel` defines one, and this call gives a " *
