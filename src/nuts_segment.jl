@@ -14,9 +14,9 @@ end
     momentum = key[1][1][:, key[2]] ./ sqrt.(inverse_mass)
     tree_key = key
 end
-# The same for the low-rank metric `(D, U, S)` (see `_lowrank_momentum`).
+# In factor coordinates the normal is the momentum.
 @kernel _segment_lowrank_momentum(key, position, inverse_mass) = begin
-    momentum = _lowrank_momentum(inverse_mass[1], inverse_mass[2], inverse_mass[3], key[1][1][:, key[2]])
+    momentum = key[1][1][:, key[2]]
     tree_key = key
 end
 @kernel _segment_doubling(key, depth) = begin
@@ -33,8 +33,8 @@ end
 # holds a caller's variates: the randomness of a segment, and of one
 # transition that replays supplied variates (`nuts_randomness(:injected)` and
 # `(:injected_graph)`). An entry promises that no function its call runs
-# writes an argument. Each of these indexes, compares and divides, and
-# `_lowrank_momentum` is one expression. The driver hands an entry the
+# writes an argument. These kernels only read the tapes.
+# The driver hands an entry the
 # caller's own array under any name; before a call of any other kernel it
 # copies such an array into the name's storage (`_julia_own_code!`, julia.jl).
 # For a segment of 16 transitions that copy was all the variates once or more
@@ -366,6 +366,11 @@ end
 # The phase point as the drivers and the searches name it.
 const _POINT = (; position=:position, momentum=:momentum, logdensity=:logdensity, gradient=:gradient,
     velocity=:velocity, energy=:energy)
+# Observers see velocity in position coordinates. Searches pass this group
+# to the integrator itself, which also needs the pulled and pushed fields.
+_observed_point(metric) = metric === :lowrank ? merge(_POINT, (; velocity=:pushed_velocity)) : _POINT
+_search_point(metric) = metric === :lowrank ?
+    (; _POINT..., pulled_gradient=:pulled_gradient, pushed_velocity=:pushed_velocity) : _POINT
 
 # Whether a segment, a step or a search draws from a stream. `nothing` is the
 # variates that the caller supplies.
@@ -418,10 +423,10 @@ function _replay_method(::Type{T}, rule, metric, value_and_gradient, driver::Tup
     end
     extended = _nuts_extended(rule, pieces, layers, observers, added)
     pieces = _nuts_method_pieces(rule, metric, driver; pieces, layers, observers, added=keys(added))
-    _nuts_from(_NUTSBuild(source, pieces, entry, bindings,
+    _nuts_from(_NUTSBuild(metric, source, pieces, entry, bindings,
         _nuts_constants(family, metric; record=false, observe=_listens(pieces), keep_velocities,
             zero_turns=_zero_turns(pieces, family)),
-        (; point=_POINT, _metric_groups(metric)...), kept), added, extended, declared)
+        (; point=_observed_point(metric), _metric_groups(metric)...), kept), added, extended, declared)
 end
 
 """
@@ -895,7 +900,7 @@ function nuts_step_size_search_method(; value_and_gradient, rule=:dynamichmc, me
         piece, from, drawn, made = _tape_momentum, (; normals=q), (; metric_momentum=k.momentum), (;)
     end
     bindings = (; target=value_and_gradient, kinetic_velocity=k.velocity,
-        hamiltonian_difference=k.energy_error, start_step_size=step_size_start, drawn...)
+        hamiltonian_difference=k.energy_error, start_step_size=step_size_start, drawn..., _factor_bindings(T, metric)...)
     settings = NamedTuple{_SEARCH_SETTINGS[rule]}(map(n -> n === :max_iterations ? 0 : one(T), _SEARCH_SETTINGS[rule]))
     # The point that every trial starts from.
     start = (; left_position=q, left_momentum=q, left_logdensity=zero(T), left_gradient=q)
@@ -904,8 +909,8 @@ function nuts_step_size_search_method(; value_and_gradient, rule=:dynamichmc, me
         hints=(; acceptance_ratio=zero(T), adaptation=nothing, made...))
     source.types[:settings] = step_size_start.types.settings
     source.types[:adaptation] = Any
-    kernel_method(source, (_SEARCH_KERNELS[rule], piece), :search!; bindings, phases=(; z=euclidean_phasepoint),
-        groups=(; point=_POINT, left=_SEARCH_START, _metric_groups(metric)...))
+    kernel_method(source, (_SEARCH_KERNELS[rule], piece), :search!; bindings, phases=(; z=_nuts_phase(metric)),
+        groups=(; point=_search_point(metric), left=_SEARCH_START, _metric_groups(metric)...))
 end
 const _SEARCH_START = (; position=:left_position, momentum=:left_momentum, logdensity=:left_logdensity,
     gradient=:left_gradient)

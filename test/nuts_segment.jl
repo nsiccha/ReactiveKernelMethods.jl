@@ -880,8 +880,10 @@ rounding_equal(got, want) = isequal(got, want)
     workspace(x) = Tuple(q.name for q in x.graph.quantities if q.kernel === nothing)
     scratch(x) = filter(n -> n ∉ nuts_segment_inputs(x), workspace(x))
     @test nuts_segment_inputs(m) == after_inverse_mass(nuts_segment_inputs(diagonal))
-    @test named(scratch(m)) == named(scratch(diagonal))
-    @test length(scratch(m)) == length(scratch(diagonal))
+    # BlackJAX's separate drift is now a derived velocity of the factor point.
+    ordinary = filter(!=(:drift_velocity), scratch(diagonal))
+    @test named(scratch(m)) == named(ordinary)
+    @test length(scratch(m)) == length(ordinary)
     # Both maps read the same metric. The kinetic energy uses w alone.
     @test :lowrank_metric in dependencies(m.graph, :pushed_velocity)
     @test :lowrank_metric in dependencies(m.graph, :pulled_gradient)

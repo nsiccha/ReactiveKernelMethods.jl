@@ -38,8 +38,12 @@ end
 # its text gives it: under BlackJAX's rule two, else the momenta at its ends and
 # their sum, and with `keeps` (`_nuts_keeps_velocities`) the velocities at its
 # ends too.
-_advance_slots(rule, metric::Symbol) = _advance_slots(rule, rule !== :blackjax && _nuts_keeps_velocities(metric))
-function _advance_slots(rule, keeps::Bool)
+# An extra field distinguishes a saved tree in w coordinates from a tree
+# in p coordinates. It passes through the call without entering the step.
+_momentum_tag(lowrank) = lowrank ? (:standard_momentum,) : ()
+_advance_slots(rule, metric::Symbol) =
+    _advance_slots(rule, rule !== :blackjax && _nuts_keeps_velocities(metric), metric === :lowrank)
+function _advance_slots(rule, keeps::Bool, lowrank::Bool)
     point = (:position, :momentum, :logdensity, :gradient)
     kept(stem, fields) = map(n -> Symbol(stem, :_, n), fields)
     run = rule === :blackjax ? (:first, :sum) :
@@ -49,7 +53,7 @@ function _advance_slots(rule, keeps::Bool)
         kept(:left, point)..., kept(:right, point)...,
         kept(:proposal, (point..., :energy))..., kept(:candidate, (point..., :energy))...,
         (rule === :blackjax ? (:total, :half_sum) : (:num_joined, kept(:path, run)...))...,
-        kept(:pending, run)...)
+        kept(:pending, run)..., _momentum_tag(lowrank)...)
 end
 
 # The layouts of the sampler's values for a rule, a metric and a number type,
@@ -122,6 +126,7 @@ function _advance_tree(graph::MethodGraph, slots, position::AbstractVector{T}, m
     eltype(values[:momentum]) === T ||
         throw(ArgumentError("the method computes in $(eltype(values[:momentum])) and the position is $T"))
     values[:in_transition] = false
+    _nuts_metric_of(graph) === :lowrank && (values[:standard_momentum] = true)
     (; (n => values[n] for n in slots)...)
 end
 
@@ -152,7 +157,7 @@ end
 # The fields of the method's tree: by its rule, and by whether its waiting
 # runs keep their velocities.
 _advance_slots(method::MethodSpec) =
-    _advance_slots(_advance_rule(method), haskey(method.graph.index, :pending_v_first))
+    _advance_slots(_advance_rule(method), haskey(method.graph.index, :pending_v_first), _nuts_metric_of(method.graph) === :lowrank)
 
 """
     nuts_advance_method(; value_and_gradient, rule=nothing, metric=:diagonal, float_type=Float64,
@@ -185,11 +190,12 @@ function nuts_advance_method(; value_and_gradient, rule=nothing, metric=:diagona
         ((_nuts_advance, _nuts_chain_advance), :chain_advance!, (; chain_key=zero(Int64))) :
         ((_nuts_advance, _tape_draws), :advance!, (;))
     # `rule` left out is DynamicHMC's (`_nuts_asked`).
+    tag = metric === :lowrank ? (; standard_momentum=true) : (;)
     _replay_method(T, _nuts_asked(rule, pieces), metric, value_and_gradient, driver, entry,
-        _ -> (; transition=1, in_transition=false); randomness, chain, pieces, layers, observers,
+        _ -> (; transition=1, in_transition=false, tag...); randomness, chain, pieces, layers, observers,
         added=_examples(T, inputs), axes,
         # What the step keeps between its calls, which the header of an extension does not name.
-        kept=(:in_transition,))
+        kept=(:in_transition, keys(tag)...))
 end
 
 """
@@ -265,6 +271,7 @@ function nuts_advance_prototypes(method::MethodSpec; variates=_NotGiven(), chain
         n_transitions=1, max_depth, divergence_threshold, logdensity, gradient,
         metric_directions, metric_variances, inputs)
     values[:in_transition] = false
+    _nuts_metric_of(method.graph) === :lowrank && (values[:standard_momentum] = true)
     # The first column of the variates, or the number that the caller gives a chain.
     values[:transition] = get(draws, :transition, 1)
     # With an example of every input that an extension adds and the entry takes.
@@ -282,17 +289,28 @@ share the arrays `transition!` wrote.
 """
 nuts_advance_result(method::MethodSpec, outputs::Tuple) = _nuts_from_stream(method.graph) ?
     _advance_record_of(method, Val(true), outputs) : _advance_record_of(method, Val(false), outputs)
-_advance_record_of(method::MethodSpec, stream::Val, outputs::Tuple) = _advance_rule(method) === :blackjax ?
-    _advance_record(Val(:blackjax), Val(false), stream, outputs) :
-    haskey(method.graph.index, :pending_v_first) ? _advance_record(Val(:dynamichmc), Val(true), stream, outputs) :
-    _advance_record(Val(:dynamichmc), Val(false), stream, outputs)
-# The forms of a tree have different numbers of outputs, with a stream's count
-# and without it, so the tuple's type leaves one branch above, and the record's
-# field names and types are known when compiling.
-@generated function _advance_record(::Val{rule}, ::Val{keeps}, ::Val{stream}, outputs::Tuple) where {rule, keeps, stream}
-    slots = _advance_slots(rule, keeps)
+function _advance_record_of(method::MethodSpec, stream::Val, outputs::Tuple)
+    if _advance_rule(method) === :blackjax
+        return _nuts_metric_of(method.graph) === :lowrank ?
+            _advance_record(Val(:blackjax), Val(:lowrank), stream, outputs) :
+            _advance_record(Val(:blackjax), Val(:diagonal), stream, outputs)
+    end
+    haskey(method.graph.index, :pending_v_first) &&
+        return _advance_record(Val(:dynamichmc), Val(:dense), stream, outputs)
+    _nuts_metric_of(method.graph) === :lowrank ?
+        _advance_record(Val(:dynamichmc), Val(:lowrank), stream, outputs) :
+        _advance_record(Val(:dynamichmc), Val(:diagonal), stream, outputs)
+end
+# The marker and the stream counter each add one field. Distinguish equal
+# lengths by the last field's type so the tuple still determines the record.
+@generated function _advance_record(::Val{rule}, ::Val{metric}, ::Val{stream},
+        outputs::Tuple) where {rule, metric, stream}
+    slots = _advance_slots(rule, metric)
     n = length(_ADVANCE_OUTPUTS) + length(slots) + length(_advance_counted(stream))
     fieldcount(outputs) == n || return :(throw(ArgumentError($("expected the $n values of nuts_advance_outputs"))))
+    if (stream && fieldtype(outputs, n) === Bool) || (metric === :lowrank && !stream && fieldtype(outputs, n) !== Bool)
+        return :(throw(ArgumentError("the tree and stream fields do not match this method")))
+    end
     _advance_result(:outputs, slots, stream)
 end
 

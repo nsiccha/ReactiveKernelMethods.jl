@@ -145,6 +145,29 @@ same_draws(a, b) = isequal(a, b)
 same_draws(a::Union{AbstractFloat,AbstractArray{<:AbstractFloat}}, b) = isapprox(a, b; rtol=1e-9, atol=1e-12)
 same_draws(a::NamedTuple, b::NamedTuple) = keys(a) == keys(b) && all(n -> same_draws(a[n], b[n]), keys(a))
 
+@kernel factor_readout() = begin
+    observe_initial!(; z) = begin
+        start_w = z.momentum
+        start_dq = z.velocity
+        start_g = z.gradient
+    end
+end
+
+@testset "a low-rank observer sees w, the physical velocity and the original gradient" begin
+    a = example(0.125)
+    m = nuts_advance_method(; value_and_gradient=TARGET, metric=:lowrank, observers=(factor_readout,))
+    p = nuts_advance_prototypes(m; a...)
+    outputs = (nuts_advance_outputs(m)..., :start_w, :start_dq, :start_g)
+    valid = nuts_advance_inputs(m; outputs)
+    program = resolve_method(m; valid, outputs)
+    got = NamedTuple{outputs}(run_resolved(program, map(n -> p[n], valid)...))
+    U, S = a.metric_directions, a.metric_variances
+    C = Diagonal(sqrt.(a.inverse_mass)) * (I + U * Diagonal(sqrt.(S) .- 1) * U')
+    @test got.start_w == a.variates[1][:, 1]
+    @test got.start_dq ≈ C * got.start_w
+    @test got.start_g == a.gradient
+end
+
 # The first forward leaf, before the next doubling. Check the candidate
 # regardless of whether the sampler chose it as the proposal.
 function forward_leaf(rule, q::Vector{T}, w, D, U, S, control, h) where T

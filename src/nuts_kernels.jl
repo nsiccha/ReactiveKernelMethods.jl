@@ -8,19 +8,39 @@ end
     velocity = metric * p
 end
 
-# The low-rank metric `(D, U, S)`: M⁻¹ = D^½ (I + U (S - 1) Uᵀ) D^½, with `D` the
-# diagonal inverse mass, `U` (d × k) orthonormal columns and `S` the variance
-# along each column in the frame scaled by `D`. Every product is O(dk). The
-# diagonal term is computed as the diagonal metric computes it, so a metric
-# with zero columns and `S = 1` gives the diagonal's velocity and momentum bit
-# for bit: the added low-rank terms are exact zeros.
-@traceable _lowrank_velocity(D, U, S, p) =
-    D .* p .+ sqrt.(D) .* (U * ((S .- 1) .* (transpose(U) * (sqrt.(D) .* p))))
-# Momentum from standard normals `z` with covariance M: p = D^-½ (z + U (S^-½ - 1) Uᵀ z).
-@traceable _lowrank_momentum(D, U, S, z) = (z .+ U * ((inv.(sqrt.(S)) .- 1) .* (transpose(U) * z))) ./ sqrt.(D)
-@kernel _nuts_lowrank_velocity(metric, p) = begin
-    velocity = _lowrank_velocity(metric[1], metric[2], metric[3], p)
+# C = D^½ R with R = I + U (S^½ - I) Uᵀ. Store w = Cᵀp and draw it
+# directly from a standard normal. The kick takes Cᵀg and the drift Cw.
+# Even with imperfect columns these are transposes of one another. No
+# inverse or subtraction S - 1 enters the kinetic energy or the velocity.
+@traceable _lowrank_root(U, S, x) = x .+ U * ((sqrt.(S) .- 1) .* (transpose(U) * x))
+@kernel _lowrank_pull(metric, g) = begin
+    pulled = _lowrank_root(metric[2], metric[3], sqrt.(metric[1]) .* g)
 end
+@kernel _lowrank_push(metric, w) = begin
+    pushed = sqrt.(metric[1]) .* _lowrank_root(metric[2], metric[3], w)
+end
+# The derivative of the kinetic energy in w coordinates. Tests of a turn
+# pair it with the sum of momenta in those same coordinates.
+@kernel _nuts_standard_velocity(metric, p) = begin
+    velocity = copy(p)
+end
+@kernel _lowrank_phasepoint(position, momentum, inverse_mass, control, target, kinetic_velocity,
+        pull_gradient, push_velocity) = begin
+    logdensity, gradient = target(position, control)
+    velocity = kinetic_velocity(inverse_mass, momentum)
+    pulled_gradient = pull_gradient(inverse_mass, gradient)
+    pushed_velocity = push_velocity(inverse_mass, momentum)
+    energy = dot(momentum, momentum) / 2 - logdensity
+end
+_nuts_phase(metric) = metric === :lowrank ? _lowrank_phasepoint : euclidean_phasepoint
+function _factor_bindings(::Type{T}, metric) where T
+    metric === :lowrank || return (;)
+    K = _nuts_metric_type(T, metric)
+    (; leapfrog! = _factor_leapfrog!,
+       pull_gradient=_typed_kernel(_lowrank_pull, :pulled; metric=K, g=Vector{T}),
+       push_velocity=_typed_kernel(_lowrank_push, :pushed; metric=K, w=Vector{T}))
+end
+
 # The low-rank metric's three entry arguments as the one value the shared tree
 # reads where the other metrics read `inverse_mass`.
 @kernel _nuts_lowrank_metric(inverse_mass, metric_directions, metric_variances) = begin
@@ -31,7 +51,7 @@ end
     momentum = z ./ sqrt.(metric)
 end
 @kernel _nuts_lowrank_momentum(metric, z) = begin
-    momentum = _lowrank_momentum(metric[1], metric[2], metric[3], z)
+    momentum = copy(z)
 end
 # The same for a matrix M⁻¹ = L L': L'⁻¹ z has the covariance (L L')⁻¹ = M.
 # The factor is a 64-bit one, and the momentum has the type of z.
@@ -73,14 +93,9 @@ _nuts_metric_type(::Type{T}, ::Val{M}) where {T,M} = throw(ArgumentError("unknow
 # (`nuts`), on every target. One method for each metric that keeps them.
 # Under any other metric a waiting run keeps its momenta only.
 #
-# The dense metric keeps them: its velocity is a product with a full matrix.
-# The low-rank metric does not, though its velocity is a product too. Kept
-# velocities made its native transition faster, and a call for many chains on
-# a GPU slower, in the segment and in the one-step form. The tree of the
-# one-step form is a state that its callers keep and save, so its fields must
-# not depend on where it runs. The tree of a segment lives inside one call,
-# so there a caller can ask for the other form (`nuts_segment_method`,
-# `keep_velocities`).
+# The dense metric keeps them to save a matrix product. For low rank the
+# turning velocity is w itself. The optional kept form of a segment is
+# retained for callers that ask for that layout.
 _nuts_keeps_velocities(metric::Symbol) = _nuts_keeps_velocities(Val(metric))
 _nuts_keeps_velocities(::Val) = false
 _nuts_keeps_velocities(::Val{:dense}) = true
@@ -90,7 +105,7 @@ function _nuts_kernels(::Type{T}, metric, rule) where {T}
     K = _nuts_metric_type(T, metric)
     rk = _typed_kernel
     velocity = metric === :diagonal ? _nuts_diagonal_velocity :
-        metric === :lowrank ? _nuts_lowrank_velocity : _nuts_dense_velocity
+        metric === :lowrank ? _nuts_standard_velocity : _nuts_dense_velocity
     momentum = metric === :diagonal ? rk(_nuts_diagonal_momentum, :momentum; metric=K, z=V) :
         metric === :lowrank ? rk(_nuts_lowrank_momentum, :momentum; metric=K, z=V) : nothing
     (; velocity=rk(velocity, :velocity; metric=K, p=V),
