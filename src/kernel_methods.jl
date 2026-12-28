@@ -5210,16 +5210,24 @@ end
 # What a method without `!` assigns is that method's own and no field of the
 # state (`_kr_owns`); `layered` names the routines that the text puts in place
 # of another state's.
-function _state_fields(equations, defs, inputs, layered=())
-    function assigned!(names, x)
-        x isa Expr && x.head ∉ (:->,:generator) || return names
+function _state_fields(equations, defs, inputs, layered=(), private=())
+    function assigned!(names, x, bound=private)
+        x isa Expr && x.head ∉ (:->,:generator,:quote) || return names
+        # A `let` binds its names only where they are in scope. Another method can still assign a field
+        # of the same name. An index of a statement loop remains a field, as in the loop's lowering.
+        if x.head === :let
+            for (part, own) in _named_parts(x)
+                assigned!(names, part, union(bound, own))
+            end
+            return names
+        end
         if x.head in (:(=),:.=) || haskey(_kr_updates,x.head)
             for name in _left_places(first(x.args))
                 Meta.isexpr(name,:ref) && (name = first(name.args))
-                name isa Symbol && name !== :_ && push!(names,name)
+                name isa Symbol && name !== :_ && name ∉ bound && push!(names,name)
             end
         end
-        foreach(a -> assigned!(names,a),x.args)
+        foreach(a -> assigned!(names,a,bound),x.args)
         names
     end
     names = assigned!(Symbol[],equations)
@@ -5822,8 +5830,7 @@ function _kr_kernel(given, def, __source__, __module__)
             layered=first(first(x.args).args) in layered,fields=state_names,state)) for x in defs)...))
     # A method without `!` writes no input, and a name it assigns is no input, also where it has the name of one.
     unpacked = _state_records(__module__,[last(d.args) for d in defs if !_kr_owns(d,layered)],inputs)
-    fields = _state_fields(equations,defs,inputs,layered)
-    isempty(private) || (fields = filter(!in(private), fields))
+    fields = _state_fields(equations,defs,inputs,layered,private)
     esc(Expr(:(=),name,_kr_call(:_KernelState,QuoteNode(inputs),setup,table,
         _kr_defaults(asking,defaults,env,__source__,__module__,true),QuoteNode(unpacked),QuoteNode(fields),QuoteNode(name),
         QuoteNode(Tuple(replaces)),QuoteNode(nexts))))
