@@ -60,8 +60,11 @@ this file. An entry that breaks something a dependant relies on says
   stopped with a `MethodError` from `convert`.
 - **Refused in words now:** such a name that is read as a value, in an update and in
   the text of the state, and a number of `constants` that the build has to set and
-  that is no `Bool`, `Int` or `Float64`, as `1.5f0` or `Int32(2)`.
+  that is no `Bool`, `Int` or `Float64`, as `1.5f0` or `Int32(2)`. An example that
+  `hints` has under such a name gives it no value: a `Symbol` or `nothing` is
+  refused all the same, and a number is set as without the example.
 
+## 0.1.97
 
 **Breaking in this version.** Each of these says Breaking where it stands
 below, with what it meets or what to change.

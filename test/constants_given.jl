@@ -77,7 +77,7 @@ end
     p.x = how
 end
 
-@kernel given(x, y, z, w, scores, family, second, prior, table) = begin
+@kernel given(x, y, z, w, scores, family, second, prior, number, table) = begin
     raises!() = begin
         raise!(__self__, family)
     end
@@ -165,6 +165,13 @@ end
     own_text_nothing!() = begin
         x = prior
     end
+    own_text_adds_nothing!() = begin
+        x += prior
+    end
+    own_text_adds_number!() = begin
+        x += number
+        y += number
+    end
     adds_of_table!() = begin
         x += table.rule
     end
@@ -173,9 +180,9 @@ end
 
 @testset "an update is given a name of `constants` that holds a `Symbol` or `nothing`" begin
     C = ConstantsGiven
-    method_of(update; w=1.0, outputs=(:x,), given...) = compile_state_transition(C.given, update,
-        (; x=1.0, y=2.0, z=3.0, w, scores=(; normal=5.0, other=6.0)); outputs,
-        constants=(; family=:normal, second=:other, prior=nothing, table=(; rule=:normal), given...))
+    method_of(update; w=1.0, outputs=(:x,), hints=(;), given...) = compile_state_transition(C.given, update,
+        (; x=1.0, y=2.0, z=3.0, w, scores=(; normal=5.0, other=6.0)); outputs, hints,
+        constants=(; family=:normal, second=:other, prior=nothing, number=4, table=(; rule=:normal), given...))
     both_values(update; more...) = begin
         method = method_of(update; more...)
         values(run!(method)), values(transition!(prepare_julia(method)))
@@ -196,6 +203,10 @@ end
     @test both_values(:adds_part!; prior=4.0) == ((5.0,), (5.0,))
     @test both_values(:adds_part!; prior=4) == ((5.0,), (5.0,))
     @test both_values(:fills_part!) == ((5.0,), (5.0,))
+    # An example under the name of a number does not stand in for the number.
+    for hints in ((;), (; number=1))
+        @test both_values(:own_text_adds_number!; outputs=(:x, :y), hints) == ((5.0, 6.0), (5.0, 6.0))
+    end
     # `z` is the field from before the call, whichever of the two the update writes.
     all_fields = (:x, :y, :z)
     @test both_values(:writes_x!; outputs=all_fields) == ((100.0, 2.0, 1.0), (100.0, 2.0, 1.0))
@@ -217,6 +228,13 @@ end
             @test !occursin("names a field", message)
         end
         @test occursin("a part that is `nothing` here is read as a value; read it under `if !isnothing(...)`", said(:own_text_nothing!))
+        # An example of the name gives it no value.
+        for update in (:adds!, :own_text!, :own_text_adds!)
+            @test occursin(":normal is fixed when the method is built and is no value of the run", said(update; hints=(; family=1.0)))
+        end
+        for update in (:own_text_nothing!, :own_text_adds_nothing!), hints in ((;), (; prior=1.0))
+            @test occursin("a part that is `nothing` here is read as a value; read it under `if !isnothing(...)`", said(update; hints))
+        end
         # A field that is given it, as it is where a table gives it.
         @test occursin("a field cannot take :normal, fixed when the method is built, here", said(:takes!))
         @test occursin("a field cannot take nothing, fixed when the method is built, here", said(:takes_nothing!))
