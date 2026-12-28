@@ -114,7 +114,6 @@ function whole(t::Text; plain=false)
         for part in sort!(collect(keys(TABLES["plain"])); by=length, rev=true)
             text = replace(text, part => TABLES["plain"][part])
         end
-        text = replace(text, r"\$(\w+)" => s"\1")
         first = [d for (n, d) in TABLES["plain_before"] if occursin(n * "[", text)]
         text = join([first; text; "go!()"; "($(join(outputs, ", ")),)"], "\n")
     end

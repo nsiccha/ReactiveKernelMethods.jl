@@ -35,7 +35,7 @@
 'T(…)' = {N = 'Float64(n)', V = 'Vector(w)', I = 'Int(ix[1])'}
 'T[… for …]' = {V = 'Float64[e + x for e in w]'}
 'T[…]' = {V = ['Float64[x, y, z]', 'Any[w, v][1]']}
-'T{…}(…)' = {N = 'Base.RefValue{Float64}(x)', V = ['Vector{Float64}(undef, 3)', 'Vector{typeof(x)}(undef, 3)']}
+'T{…}(…)' = {N = 'Base.RefValue{Float64}(x)', V = ['Vector{Float64}(w)', 'Vector{typeof(x)}(w)']}
 '[a b]' = {V = '[x y]'}
 '[a, b]' = {V = '[x, y, z]'}
 '[a; b]' = {V = '[w; x]'}

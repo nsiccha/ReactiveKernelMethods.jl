@@ -49,9 +49,11 @@ shown(x) = short(sprint(show, x; context=:compact => true))
 
 # ---- The text in plain Julia ---------------------------------------------
 
-# A named tuple that a text writes out is a record, but not on the left side of `=`.
+# A named tuple that a text writes out is a record, but not on the left side of `=`. And `$half` is `half`: the text stands
+# in the module of the functions. In a string Julia itself reads the `$`.
 records(x) = x
 function records(x::Expr)
+    x.head === :$ && return records(only(x.args))
     Meta.isexpr(x, :tuple, 1) && Meta.isexpr(x.args[1], :parameters) &&
         return Expr(:call, Record, Expr(:tuple, Expr(:parameters, map(records, x.args[1].args)...)))
     if x.head in (:(=), :->)
@@ -101,6 +103,7 @@ agrees(a::Number, b::Number) = isequal(a, b) || isapprox(a, b; rtol=1e-12, atol=
 agrees(a::AbstractArray, b::AbstractArray) = size(a) == size(b) && all(map(agrees, a, b))
 agrees(a::NamedTuple, b::NamedTuple) = keys(a) == keys(b) && all(map(agrees, values(a), values(b)))
 agrees(a::Tuple, b::Tuple) = length(a) == length(b) && all(map(agrees, a, b))
+agrees(a::Base.RefValue, b::Base.RefValue) = agrees(a[], b[])
 agrees(a, b) = isequal(a, b)
 
 # One route of the text: `f` gives the outputs.
