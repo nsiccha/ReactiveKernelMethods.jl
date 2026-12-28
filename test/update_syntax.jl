@@ -21467,6 +21467,44 @@ end
     end
 end
 
+# The six calls below take one or two vectors and give one vector or one number. With one such result the C++
+# entry takes pointers and lengths. Its header checks the call, and the host prints the length it got.
+module ArgumentCpp
+using ReactiveKernelMethods: cpp_source, cpp_header
+include("portable_c_host.jl")
+function check(s, name, expected)
+    decl, args = String[], String[]
+    for n in s.program.inputs
+        v = s.inputs[n]
+        push!(decl, "static double $n[] = {$(join(cvalue.(v), ", "))};")
+        push!(args, "$n, $(length(v))")
+    end
+    if expected isa AbstractVector
+        out = "double result[$(length(expected))] = {0}; int64_t length = -1;"
+        push!(args, "result, $(length(expected)), &length")
+        print_result = """
+            printf(" %lld", (long long)length);
+            if (length == $(length(expected))) for (int64_t i = 0; i < length; ++i) print_double(result[i]);
+        """
+    else
+        out = "double result = 0;"
+        push!(args, "&result")
+        print_result = "print_double(result);"
+    end
+    body = """
+        static void check(void) {
+            $out
+            int status = $name($(join(args, ", ")));
+            printf("case 1 status %d\\n1 total", status);
+            $print_result
+            printf("\\n");
+        }
+    """
+    lines = output_lines(compile_and_run(cpp_source(s; name), cpp_header(s; name), host_program(decl, body, ["check"])))
+    lines[("case", "1")] == "status 0" && parity(lines, 1, "total", expected; exact=true)
+end
+end
+
 @testset "an argument of a kernel's call that is no name is computed once, in the equation of the call" begin
     K = KernelArguments
     # What `f` gives, and what it throws in words. One of the two is empty.
@@ -21474,12 +21512,6 @@ end
         (f(), "")
     catch err
         (nothing, sprint(showerror, err))
-    end
-    # For a probe: what `f` gives, or the first words of what it throws.
-    probed(f) = try
-        string(f())
-    catch err
-        first(sprint(showerror, err), 300)
     end
     @testset "the text `$name` is defined" for texts in (ARGUMENT_KERNELS, ARGUMENT_TEXTS, TAKEN_TEXTS), name in keys(texts)
         @test texts[name] == "defined"
@@ -21567,20 +21599,16 @@ end
         ("named_inside", (; x, y), y .+ scaled ./ 2), ("nested", (; x), [512.0, 1024.0, 2560.0]),
         ("turned", (; x, y), 6.5)]
     transitions = Tuple{String,Any,Any}[]
-    @testset "`$name` on the interpreter and as compiled Julia" for (name, inputs, expected) in cases
+    @testset "`$name` on the interpreter, as compiled Julia, as one kernel and in C++" for (name, inputs, expected) in cases
         s, why = built(Symbol(name), inputs)
         @test why == ""
         isnothing(s) && continue
         push!(transitions, (name, s, expected))
         @test only(values(run!(s))) ≈ expected
         @test only(values(transition!(prepare_julia(s)))) ≈ expected
-        # A probe, nothing asserted: the one kernel of ReactiveKernels that C++ is written from, and the text of the
-        # C++. This file runs neither for a text in which an update assigns a name of its own.
-        one_kernel() = ReactiveKernels.prepare(resolved_kernel(s); want=:result)(
-            (s.inputs[n] for n in s.program.inputs)...)
-        as_one_kernel = probed(() -> (r = one_kernel(); only(r isa NamedTuple ? values(r) : (r,)) ≈ expected))
-        as_cpp = probed(() -> cpp_source(s; name=Symbol(:argument_, name)) isa String)
-        @info "probe: an update whose kernel takes an expression" name as_one_kernel as_cpp
+        kernel = ReactiveKernels.prepare(resolved_kernel(s); want=:result)
+        @test kernel((s.inputs[n] for n in s.program.inputs)...) == expected
+        @test ArgumentCpp.check(s, Symbol(:argument_, name), expected)
     end
 
     # The argument is computed once where the kernel reads it twice: `tallied` counts its calls. Three times 2 is
