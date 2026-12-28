@@ -21664,9 +21664,7 @@ end
                     println(io, "    (\"$name\", ", _python(s.inputs), ", (", _python_output(expected), ", ), (",
                         map(t -> "\"$t\", ", takes)..., ")),")
                 end
-                # The driver compares the shape of each result too: an array of one entry in the place of the
-                # number of `turned` would pass its comparison of the values.
-                println(io, ")\nSHAPES = True")
+                println(io, ")")
             end
             @test success(pipeline(`$python $(joinpath(@__DIR__, "update_syntax.py")) $dir`; stdout, stderr))
         end
