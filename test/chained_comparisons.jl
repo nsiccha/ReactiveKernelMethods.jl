@@ -33,7 +33,12 @@ const LINES = (
         end
     end,
     of_an_array = :(x = sum(w .* (0.0 .< w .< b))),
-    of_an_array_with_numbers = :(x = sum(ifelse.(a .<= w .< 2.0, w, 0.0))))
+    of_an_array_with_numbers = :(x = sum(ifelse.(a .<= w .< 2.0, w, 0.0))),
+    # The name has no shape but that of the comparison.
+    of_a_mask = quote
+        mask = 0.0 .< w .< b
+        x = sum(w .* mask)
+    end)
 for (name, line) in pairs(LINES)
     @eval @kernel $name(a, b, p, w, x) = begin
         go!() = begin
@@ -43,6 +48,45 @@ for (name, line) in pairs(LINES)
     @eval $(Symbol(:julia_, name))(a, b, p, w, x) = begin
         $line
         x
+    end
+end
+# A later operand is computed only where the comparisons before it hold. `limit` has no value for a negative `a`, and
+# `rows` no entry 0 and none after its last. A method and the field of an entry stand in front of the line that reads them.
+const SKIPPED = (
+    last = :(x = 0.0 < a < limit() ? 1.0 : 2.0),
+    in_the_middle = :(x = 0.0 < a < limit() < b ? 1.0 : 2.0),
+    twice = :(x = 0.0 < a < limit() < b + limit() ? 1.0 : 2.0),
+    of_an_expression = :(x = 0.0 < 2a < 4 * limit() ? 1.0 : 2.0),
+    in_condition = :(if 0.0 < a < limit()
+        x = 1.0
+    else
+        x = 2.0
+    end),
+    of_an_entry = :(x = 0 < k < rows[k].mu ? 1.0 : 2.0),
+    of_an_entry_after = :(x = 0 < k < 3 < rows[k].mu ? 1.0 : 2.0),
+    # What the `let` binds comes to stand in front of the line too.
+    inside_a_let = :(x = let v = 2a; 0.0 < v < 4 * limit() end ? 1.0 : 2.0))
+for (name, line) in pairs(SKIPPED)
+    @eval @kernel $(Symbol(:skips_, name))(a, b, k, rows, x) = begin
+        limit() = sqrt(a)
+        go!() = begin
+            $line
+        end
+    end
+    @eval $(Symbol(:julia_skips_, name))(a, b, k, rows, x) = begin
+        limit() = sqrt(a)
+        $line
+        x
+    end
+end
+# A function of `bindings` in a later operand, and a chain with operators of both kinds.
+@kernel refused_chain(a, b, x) = begin
+    of_bindings!() = begin
+        x = 0.0 < a < given(b) ? 1.0 : 2.0
+    end
+    of_both_kinds!() = begin
+        inside = 0.0 < a .< b
+        x = inside ? 1.0 : 2.0
     end
 end
 # In the equation of a state.
@@ -67,6 +111,18 @@ end
         value = getfield(C, Symbol(:julia_, name))(values(deepcopy(inputs))...)
         @test both_values(getfield(C, name), deepcopy(inputs)) == (value, value)
     end
+    # Beside these, `k = 3` is past the last entry, and only one of the texts asks for that before it reads the entry.
+    skipped = [(name, a, k) for name in keys(C.SKIPPED) for (a, k) in ((0.25, 1), (4.0, 2), (-1.0, 0), (-1.0, -1))]
+    @testset "a later operand is skipped: $name, $a, $k" for (name, a, k) in [skipped; (:of_an_entry_after, 0.25, 3)]
+        numbers = (; a, b=0.75, k)
+        value = getfield(C, Symbol(:julia_skips_, name))(numbers..., [(; mu=5.0), (; mu=1.0)], 0.0)
+        @test both_values(getfield(C, Symbol(:skips_, name)), (; numbers..., rows=(; mu=[5.0, 1.0]), x=0.0)) == (value, value)
+    end
+    inputs = (; a=1.0, b=2.0, x=0.0)
+    @test_throws "write the bound call to given as a direct field equation or inside an if statement" compile_state_transition(
+        C.refused_chain, :of_bindings!, inputs; outputs=(:x,), bindings=(; given=b -> 2b))
+    @test_throws "cannot infer sampler layout for inside" compile_state_transition(C.refused_chain, :of_both_kinds!, inputs;
+        outputs=(:x,))
     for (a, b, value) in ((1.0, 2.0, 1.0), (-1.0, 2.0, 2.0), (1.0, 0.5, 0.5))
         @test both_values(C.in_an_equation, (; a, b, x=0.0)) == (value, value)
     end

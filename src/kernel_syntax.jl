@@ -1130,7 +1130,7 @@ end
 # or a `try` is around it, or that names are bound.
 function _bound_step(s, x, own, bound::Bool)
     x isa Expr && x.head !== :-> && _holds_call(s, x) || return nothing
-    moved = _is_method_call(s, x) || _is_entry_field(x) || x.head in (:if, :elseif, :&&, :||)
+    moved = _is_method_call(s, x) || _is_entry_field(x) || x.head in (:if, :elseif, :&&, :||) || _can_skip_step(s, x)
     (moved && _reads_any(x, own) || bound && _is_method_call(s, x) && first(x.args) ∉ s.pure) && return x
     inside = bound || _is_function(x) || x.head in (:for, :while, :try)
     _first_found(((part, names),) -> _bound_step(s, part, names, inside || !isempty(names)), _parts_with_names(x, own))
@@ -1223,7 +1223,8 @@ function _lift_bound!(s, out, x)
 end
 function _lift_unheld!(s, out, x)
     _holds_step(s, x) || return x
-    taken = _is_method_call(s, x) || _broadcasts_method(s, x) || _is_entry_field(x) || x.head in (:if, :elseif, :&&, :||, :generator)
+    taken = _is_method_call(s, x) || _broadcasts_method(s, x) || _is_entry_field(x) ||
+        x.head in (:if, :elseif, :&&, :||, :generator) || _can_skip_step(s, x)
     taken ? _lift!(s, out, x) : Expr(x.head, Any[_lift_unheld!(s, out, a) for a in x.args]...)
 end
 
@@ -2860,6 +2861,16 @@ function _lift!(s, out, x)
     x.head === :comparison && _writes_state(s, x) && _refuse(
         "a method that changes the state, an assignment, or a draw in the chained comparison `$x`",
         "write the comparisons with `&&`, as in `a < b && b < c`, where each side has its place")
+    if _can_skip_step(s, x)
+        any(_is_dotted_operator, x.args[2:2:end]) && _refuse(
+            "a method or the field of an entry in the chained comparison `$x`, which has operators with and without a dot",
+            "give the value a name in a line before this one")
+        pending = length(s.beside)
+        _holds_held_call(s, x) && _note_moved!(s)
+        name = _lift_chain!(s, out, x)
+        resize!(s.beside, pending)
+        return name
+    end
     # `f(x; scale)` says the name of the argument by the name of its value, which can change here.
     x.head === :parameters && (x = _kr_name_keywords(x))
     args = copy(x.args)
@@ -2889,6 +2900,24 @@ function _lift!(s, out, x)
     resize!(s.beside, pending)
     _ask_unheld!(s, out, unheld)
     Expr(x.head, args...)
+end
+
+# `a < b < c` is `a < b && b < c` to Julia, with `b` computed once. So a later operand is computed only where the
+# comparisons before it hold, and what is read there, as the root of a negative number, can be an error elsewhere. With
+# dotted operators alone every operand is computed.
+_can_be_skipped(x, i) = x.head === :comparison && i >= 5 && isodd(i) && !all(_is_dotted_operator, x.args[2:2:end])
+_can_skip_step(s, x) = any(i -> _can_be_skipped(x, i) && _holds_step(s, x.args[i]), eachindex(x.args))
+# Such a comparison, where a later operand has a call that comes to stand in front of the line: it stands in a branch there,
+# as the right side of `&&` does (`_lift!`).
+function _lift_chain!(s, out, x)
+    left, middle = _lift!(s, out, x.args[1]), _lift!(s, out, x.args[3])
+    middle isa Expr && !_is_dotted_name(middle) && (middle = _save!(s, out, middle, :operand; text=x.args[3]))
+    name = _save!(s, out, Expr(:call, x.args[2], left, middle), :holds; text=x)
+    later = length(x.args) == 5 ? Expr(:call, x.args[4], middle, x.args[5]) : Expr(:comparison, middle, x.args[4:end]...)
+    rest = Any[]
+    _assign!(s, rest, name, _lift!(s, rest, later))
+    push!(out, Expr(:if, name, _block(rest)))
+    name
 end
 
 # The fields of `(; a, z.b, c=x, r...)`, each with the name of its value.
