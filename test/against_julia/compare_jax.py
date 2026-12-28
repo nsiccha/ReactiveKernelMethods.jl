@@ -57,4 +57,5 @@ with table.open("w") as rows:
     for case in sorted(directory.glob("*.case")):
         start = time.process_time()
         verdict, words = outcome(case.stem)
+        jax.clear_caches()
         print(case.stem, verdict, time.process_time() - start, " ".join(words.split())[:300], sep="\t", file=rows, flush=True)

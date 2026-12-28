@@ -1,14 +1,18 @@
-# Compares many texts with plain Julia and writes what became of each to a table. By hand, on a host of ours:
+# Compares many texts with plain Julia and writes what became of each to a table. test/against_julia.jl runs a few with
+# it. All of them are a run by hand, on a host of ours:
 #
-#   julia --project=<environment> test/against_julia/run.jl <table.tsv> [sample=50] [part=1/4] [known] [used] [first] [beside] [routes=interpreter,julia,jax]
+#   julia -O0 --project=<environment> test/against_julia/run.jl <table.tsv> [sample=50] [part=1/4] [fixed] [known] [used] [first] [beside=3] [routes=interpreter,julia,jax]
 #
 #   sample=n    n texts, evenly spaced over all
-#   part=i/n    the i-th of n parts of the texts, for n processes beside each other
+#   part=i/n    the i-th of n parts of the texts. The forms in use are in the first parts
 #   used        the forms of used.toml alone
+#   fixed       the few texts of test/against_julia.jl: those of `Texts.fixed()` and of known_wrong.toml
 #   known       the texts of known_wrong.toml, and no others
 #   only=words  the texts whose place, kind and number contain the words
 #   first       the first text of each form alone
-#   beside      each text also with each line of [beside] in forms.toml
+#   beside=n    each text with n of the lines of [beside] in forms.toml, in turn, and not alone
+#
+# `-O0` halves the time and changed no verdict in a sample of 50 texts.
 #
 # Without an option it runs every text alone on every route. JAX needs RK_JAX_PYTHON. The table has a line for each
 # text, written as soon as it is known: the form, the verdicts, the seconds of the CPU, the text and what was said.
@@ -19,17 +23,18 @@ using .Texts, .Compare
 
 const TABLE = ARGS[1]
 option(name, default) = (i = findfirst(startswith(name * "="), ARGS); isnothing(i) ? default : split(ARGS[i], '='; limit=2)[2])
-const ONLY_USED, ONE_EACH, WITH_LINES = "used" in ARGS, "first" in ARGS, "beside" in ARGS
+const ONLY_USED, ONE_EACH, BESIDE = "used" in ARGS, "first" in ARGS, parse(Int, option("beside", "0"))
 const CHOSEN = Tuple(Symbol.(split(option("routes", "interpreter,julia,jax"), ',')))
 
 function chosen()
-    forms = filter(form -> !ONLY_USED || form in Texts.USED, Texts.forms())
+    forms = sort!(filter(form -> !ONLY_USED || form in Texts.USED, Texts.forms()); by=!in(Texts.USED))
     alone = [t for (place, kind) in forms for t in Iterators.take(Texts.texts(place, kind), ONE_EACH ? 1 : typemax(Int))]
-    all = WITH_LINES ? [t for a in alone for t in (a, (Texts.beside(a, n) for n in sort!(collect(keys(Texts.TABLES["beside"]))))...)] : alone
+    lines = sort!(collect(keys(Texts.TABLES["beside"])))
+    all = BESIDE == 0 ? alone : [Texts.beside(t, lines[mod1(BESIDE * (i - 1) + j, length(lines))]) for (i, t) in enumerate(alone) for j in 1:BESIDE]
     n = parse(Int, option("sample", string(length(all))))
     n < length(all) && (all = all[round.(Int, range(1, length(all), n))])
     i, parts = parse.(Int, split(option("part", "1/1"), '/'))
-    all[i:parts:end]
+    all[div((i - 1) * length(all), parts)+1:div(i * length(all), parts)]
 end
 
 verdict(case, route) = case.expected isa String ? "no Julia" : haskey(case.routes, :build) ? "stops" :
@@ -48,7 +53,9 @@ end
 const HEAD = join(["place", "kind", "number", "beside", "interpreter", "julia", "jax", "s plain", "s define", "s build",
     "s interpreter", "s julia", "s jax", "text", "plain Julia", "said"], '\t')
 function main()
-    texts = "known" in ARGS ? Texts.known_wrong() : [(; text, julia=nothing) for text in chosen()]
+    alone(texts) = [(; text, julia=nothing) for text in texts]
+    texts = "fixed" in ARGS ? [alone(Texts.fixed()); Texts.known_wrong()] :
+        "known" in ARGS ? Texts.known_wrong() : alone(chosen())
     filter!(t -> occursin(option("only", ""), Texts.title(t.text)), texts)
     println(length(texts), " texts")
     dir = mktempdir()

@@ -4,7 +4,8 @@
 # `jit`. On each it is
 #   right   every output has the value of plain Julia,
 #   wrong   an output has another value, and nothing said so,
-#   stops   an error: the text is refused where it is defined or built, or the route cannot take it.
+#   stops   an error: the text is refused where it is defined or built, or the route cannot take it,
+#   untold  no verdict, since the comparison itself cannot hand the values to the route.
 module Compare
 
 using ReactiveKernelMethods
@@ -139,8 +140,12 @@ function compare(text::Text; routes=ROUTES, dir=nothing, name="", julia=nothing)
         found[:jax] = try
             write(joinpath(dir, name * ".py"), Base.invokelatest(jax_source, s))
             took = cpu() - t
-            write(joinpath(dir, name * ".case"), "($(python(values(whole.inputs))), $(python_output(expected)))")
-            Outcome(:written, name, took)
+            try
+                write(joinpath(dir, name * ".case"), "($(python(values(whole.inputs))), $(python_output(expected)))")
+                Outcome(:written, name, took)
+            catch err
+                Outcome(:untold, said(err), took)
+            end
         catch err
             err isa InterruptException && rethrow()
             Outcome(:stops, said(err), cpu() - t)

@@ -6,7 +6,7 @@
 #
 #   R   the value of plain Julia on every route
 #   r   the same, but a route stops with an error
-#   j   the same on the interpreter and in compiled Julia, and JAX was not run
+#   j   the same on the interpreter and in compiled Julia, and nothing is known of JAX
 #   s   refused, or no route takes it
 #   w   another value than plain Julia on some route, and nothing said so
 #   -   plain Julia itself gives no value
