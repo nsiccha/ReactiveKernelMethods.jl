@@ -49,13 +49,21 @@ julia --project=test/dhmc_replay test/dhmc_replay/reference.jl
 
 On Julia 1.10, resolve the Git sources declared in the active project together.
 On a managed host, the standard repository resolver can use local checkouts
-at the revisions in `Project.toml`. With ordinary Pkg the setup command is
+at the revisions in `Project.toml`. With ordinary Pkg the setup command is the
+following. It also names the two forks that WarmupHMC needs on Julia 1.10,
+since the registered PrecompileTools and RecipesBase 1.4 require Julia 1.12.
 
 ```sh
 julia --project=test/dhmc_replay -e '
     using Pkg, TOML
     sources = TOML.parsefile(Base.active_project())["sources"]
-    Pkg.add([PackageSpec(name=name, url=s["url"], rev=s["rev"]) for (name, s) in sources])
+    specs = [PackageSpec(name=name, url=s["url"], rev=s["rev"]) for (name, s) in sources]
+    push!(specs,
+        PackageSpec(url="https://github.com/nsiccha/PrecompileTools.jl",
+            rev="e1198b45970f68eb507df5088696ce49684c7eff"),
+        PackageSpec(url="https://github.com/nsiccha/Plots.jl", subdir="RecipesBase",
+            rev="27d626b6ee13fc89bac5a318dba45071931c311f"))
+    Pkg.add(specs)
 '
 ```
 
@@ -67,9 +75,10 @@ checks the reference against the stored data without changing that provenance.
 
 ## Cross-backend replay
 
-Run `julia --project=. test/dhmc_replay/candidate.jl` from the repository root
-to check the interpreter, resolved interpreter and compiled Julia transition
-against the stored DynamicHMC trajectories and WarmupHMC probabilities.
+`test/runtests.jl` checks the interpreter, resolved interpreter and compiled
+Julia transition against the stored DynamicHMC trajectories and WarmupHMC
+probabilities (`test/dhmc_transitions.jl`). To run that check alone, call
+`julia --project=. test/dhmc_replay/candidate.jl` from the repository root.
 The oracle records calls to the actual target and checks their order.
 
 For both stopping policies, including the complete endpoint and proposal states,

@@ -82,10 +82,11 @@ programs = [
 # emitted JAX modules without RK_JAX_PYTHON, and nothing with it.
 # nuts_stream.jl has no seconds yet, and skips one test without RK_JAX_PYTHON
 # and none with it. The two sets of nuts_cpp.jl that draw from a stream were
-# added after its seconds were taken.
+# added after its seconds were taken. dhmc_transitions.jl has no seconds yet and
+# skips nothing.
 nuts = [
-    "reactive_nuts.jl", "nuts_reference.jl", "nuts_stream.jl", "nuts_cpp.jl", "nuts_advance.jl",
-    "extensions.jl",
+    "reactive_nuts.jl", "nuts_reference.jl", "nuts_stream.jl", "dhmc_transitions.jl", "nuts_cpp.jl",
+    "nuts_advance.jl", "extensions.jl",
 ]
 
 # 983 s on 24 December, in a process with other files before it. Of these at
@@ -146,7 +147,6 @@ svi-iteration = ["brm_svi_iteration.jl"]
 
 # Checks outside test/runtests.jl, each run by hand as its first lines say.
 "precompile_consumer/runtests.jl" = "a process of its own that builds the package image with the NUTS workload on"
-"dhmc_replay/candidate.jl" = "the replay of DynamicHMC's stored transitions, with test/dhmc_replay/replay.jl"
 "dhmc_replay/reference.jl" = "an environment of its own with DynamicHMC (test/dhmc_replay/Project.toml)"
 "dhmc_replay/cross_target.jl" = "writes modules and reference values for test/dhmc_replay/cross_target.py"
 "logexp/runtests.jl" = "an environment of its own (test/logexp/Project.toml)"
