@@ -15200,6 +15200,45 @@ end
         n += 1
     end
 end
+# Loops whose count can be an integer of fewer bits than an `Int`. A round squares its index, which such an integer
+# does not hold: that of 46341 is past `Int32`, and that of 16 is past `UInt8`. In `through_equation!` `half` is
+# current in the first round and stale in the others, so that round stands ahead of the loop.
+@kernel narrow_counts(n, from, by, to, total) = begin
+    half = total / 2
+    squares!() = begin
+        for i in 1:n
+            total += i * i
+        end
+    end
+    through_equation!() = begin
+        at_entry = half
+        for i in 1:n
+            total = 2 * half + i * i
+        end
+        total += at_entry
+    end
+    downwards!() = begin
+        for i in n:-1:1
+            total += i * i
+        end
+    end
+    every_second!() = begin
+        for i in 1:2:n
+            total += i * i
+        end
+    end
+    by_steps!() = begin
+        for i in from:by:to
+            total += i * i
+        end
+    end
+    until_enough!() = begin
+        for i in 1:n
+            total += i * i
+            total > 4.0e13 && break
+        end
+    end
+end
 # One call of a function of Julia gives two names their values, in a method that copies a named tuple and in one whose
 # loop can end early. The build follows the paths through both.
 @kernel splits_on_paths(k, r, seen) = begin
@@ -15347,6 +15386,8 @@ isapprox_values(actual, expected) = length(actual) == length(expected) && all(ma
 
 _python(x::Bool) = x ? "True" : "False"
 _python(x::Integer) = "np.int64($x)"
+# An integer of fewer bits goes to JAX as it is: a loop that counts to it could count in its type.
+_python(x::Union{Int32,UInt8}) = "np.$(lowercase(string(typeof(x))))($x)"
 _python(x::AbstractFloat) = "np.float64($(repr(Float64(x))))"
 _python(x::AbstractVector) = "np.array([$(join(map(_python, x), ","))])"
 _python(x::AbstractMatrix) = "np.array([$(join(map(_python, eachrow(x)), ","))])"
@@ -16453,8 +16494,30 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
     nested = (; a=0.0, go=true, n=3, v=[1.0, -1.0, 2.0])
     flagged = (; flags=[true, true, false], v=[1.0, -1.0, 2.0], n=3)
     rounds = (; count=[7, 8], index=[9, 9, 9], x=[1.0, 2.0, 3.0], X=[1.0 2.0; 3.0 4.0], a=0.0)
+    # The index of a loop is an `Int`, whatever integer its count is (0.1.98). Up to 0.1.97 the module of JAX and the
+    # method as one kernel counted in the type of the count, and the squares left it: `squares!` gave 2.594833637164e13
+    # for the 50000 of an `Int32`. The values are those of the sum of the squares, 4.1667916675e13 of all 50000 and
+    # 2686700.0 of 200.
+    short, tiny = (; n=Int32(50000), from=Int32(50000), by=Int32(-1), to=Int32(1), total=0.0),
+        (; n=UInt8(200), from=UInt8(2), by=UInt8(2), to=UInt8(200), total=0.0)
+    squares(range) = Float64(sum(i -> i^2, range))
+    @test (squares(1:50000), squares(1:200)) == (4.1667916675e13, 2686700.0)
+    narrow(update, inputs) = owned(S.narrow_counts, update, inputs, (:total,))
+    counted_narrow = [
+        "narrow_count" => (narrow(:squares!, short), (4.1667916675e13,), 0),
+        "narrow_count_uint8" => (narrow(:squares!, tiny), (2686700.0,), 0),
+        "narrow_count_first_apart" => (narrow(:through_equation!, short), (4.1667916675e13,), 0),
+        "narrow_count_first_apart_uint8" => (narrow(:through_equation!, tiny), (2686700.0,), 0),
+        "narrow_count_down" => (narrow(:downwards!, short), (4.1667916675e13,), 0),
+        "narrow_count_step" => (narrow(:every_second!, short), (squares(1:2:50000),), 0),
+        "narrow_count_given_step" => (narrow(:by_steps!, short), (4.1667916675e13,), 0),
+        "narrow_count_given_step_uint8" => (narrow(:by_steps!, tiny), (squares(2:2:200),), 0),
+        "narrow_count_break" => (narrow(:until_enough!, short), (squares(1:49324),), 0),
+        "narrow_count_none" => (narrow(:squares!, (; short..., n=Int32(0), total=1.0)), (1.0,), 0),
+    ]
     cases = [
         decided...,
+        counted_narrow...,
         left...,
         # A loop over three ranges, one whose second range counts up to the index
         # of the first, and one inside a loop that `break` leaves.
@@ -19982,7 +20045,7 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
     # so the scheduled program holds its updates as ordinary instructions and
     # one ReactiveKernels kernel runs them.
     @testset "$name as one kernel" for (name, (s, expected, _)) in cases
-        startswith(name, "member_") || continue
+        startswith(name, "member_") || startswith(name, "narrow_") || continue
         kernel = ReactiveKernels.prepare(resolved_kernel(s); want=:result)
         result = kernel((s.inputs[n] for n in s.program.inputs)...)
         # A kernel with one output returns it as it is, a named tuple too.
