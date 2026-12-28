@@ -44,7 +44,7 @@ def bind(**bindings):
             velocity_2 = inverse_mass_array * momentum_2
             position_array = jnp.asarray(position)
             position_2 = position_array + step_size * velocity_2
-            joint10 = callbacks.value_and_gradient(position_2, control)
+            joint10 = _returned(callbacks.value_and_gradient(position_2, control), "value_and_gradient", [(0, ("result[0]", jnp.float64)), (1, None)])
             gradient_2 = _kernel_gradient(_record_input(joint10, ((0, None), (1, None))))
             gradient_2_array = jnp.asarray(gradient_2)
             momentum_2 = momentum_2 + step_size / 2 * gradient_2_array
@@ -56,7 +56,7 @@ def bind(**bindings):
                 velocity_3 = inverse_mass_array * momentum
                 position_array_2 = jnp.asarray(position)
                 position = position_array_2 + step_size * velocity_3
-                joint10 = callbacks.value_and_gradient(position, control)
+                joint10 = _returned(callbacks.value_and_gradient(position, control), "value_and_gradient", [(0, ("result[0]", jnp.float64)), (1, None)])
                 gradient = _kernel_gradient(_record_input(joint10, ((0, None), (1, None))))
                 gradient_array_3 = jnp.asarray(gradient)
                 momentum = momentum + step_size / 2 * gradient_array_3
@@ -81,6 +81,24 @@ def bind(**bindings):
             return (position_3, logdensity_3, gradient_3)
         (position, logdensity, gradient) = jax.lax.cond(_boolean(accepted), when_accepted, unless_accepted)
         return (position, logdensity, gradient, accepted, log_acceptance, energy_error)
+
+    def _returned(value, function, held):
+        # A number that a function returns has the type of its prototype. A plain Python number, and a weakly typed
+        # value of the same kind, count as that type.
+        if isinstance(held, list):
+            if isinstance(value, (tuple, list, dict)) and len(value) == len(held):
+                for i, (key, child) in enumerate(held):
+                    _returned(value[key] if isinstance(value, dict) else value[i], function, child)
+        elif held is not None and value is not None:
+            place, expected = held
+            expected, found = jnp.zeros((), dtype=expected).dtype, jnp.result_type(value)
+            kinds = [{'u': 'i'}.get(getattr(d, 'kind', None), getattr(d, 'kind', None)) for d in (expected, found)]
+            weak = isinstance(value, (bool, int, float)) or getattr(value, 'weak_type', False)
+            if found != expected and not (weak and kinds[0] == kinds[1]):
+                raise TypeError(f'`{function}` returned a number of type {found} for `{place}`, and the prototype of '
+                                f'`{place}` is of type {expected}. A number that a method makes has the type of its '
+                                f'prototype. Convert the result: jnp.asarray(value, dtype=jnp.{expected})')
+        return value
 
     def _outputs(value, n):
         if not isinstance(value, tuple) or len(value) != n:

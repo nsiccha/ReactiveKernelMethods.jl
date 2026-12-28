@@ -69,9 +69,14 @@ function _result_types(prototype, outputs)
     held = Any[_number_types(prototype(name)) for name in outputs]
     all(isnothing, held) ? nothing : held
 end
+# The author's name of a value, and `result` for one that the text does not name.
+function _value_said(name)
+    said = string(_local_name(name))
+    startswith(said, '#') ? "result" : said
+end
 # The number as the author reads it: `c`, `c.slope` or `c[2]`.
 function _number_place(outputs, way)
-    place = string(_local_name(length(outputs) == 1 ? only(outputs) : outputs[first(way)]))
+    place = _value_said(length(outputs) == 1 ? only(outputs) : outputs[first(way)])
     for step in (length(outputs) == 1 ? way : Base.tail(way))
         place *= step isa Symbol ? ".$step" : "[$step]"
     end
@@ -95,7 +100,7 @@ function _maker_said(@nospecialize(kernel), outputs, place)
         recipes = getfield(getfield(kernel, :spec), :graph).recipes
         if length(recipes) == 1 && only(recipes).source isa Expr
             line = string(Base.remove_linenums!(deepcopy(only(recipes).source)))
-            names = join(map(n -> string(_local_name(n)), collect(outputs)), ", ")
+            names = join(map(_value_said, collect(outputs)), ", ")
             length(line) <= 100 && !occursin('\n', line) && return "The right side of `$names = $line`", line
         end
     end
@@ -222,7 +227,7 @@ end
 function _jax_numbers(e, @nospecialize(x), place)
     if x isa Union{Tuple,NamedTuple}
         isnothing(_number_types(x)) && return "None"
-        return _jax_fields(Any[k => _jax_numbers(e, getfield(x, k), x isa NamedTuple ? "$place.$k" : "$place[$k]")
+        return _jax_fields(Any[k => _jax_numbers(e, getfield(x, k), x isa NamedTuple ? "$place.$k" : "$place[$(k - 1)]")
             for k in (x isa NamedTuple ? keys(x) : eachindex(x))])
     end
     isnothing(_number_types(x)) ? "None" : "(" * _jax_name(place) * ", " * _jax_dtype(e, typeof(x)) * ")"
@@ -235,8 +240,8 @@ function _jax_held_result(e, x, rhs)
     outputs = _julia_names(x.outputs)
     prototype = name -> get(e.prototypes, name, nothing)
     isnothing(_result_types(prototype, outputs)) && return rhs
-    held = length(outputs) == 1 ? _jax_numbers(e, prototype(only(outputs)), string(only(outputs))) :
-        _jax_fields(Any[i => _jax_numbers(e, prototype(n), string(n)) for (i, n) in enumerate(outputs)])
+    held = length(outputs) == 1 ? _jax_numbers(e, prototype(only(outputs)), _value_said(only(outputs))) :
+        _jax_fields(Any[i => _jax_numbers(e, prototype(n), _value_said(n)) for (i, n) in enumerate(outputs)])
     "_returned($rhs, $(_jax_name(x.kernel.name)), $held)"
 end
 const _JAX_RETURNED = """
