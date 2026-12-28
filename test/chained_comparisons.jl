@@ -64,22 +64,36 @@ const SKIPPED = (
     end),
     of_an_entry = :(x = 0 < k < rows[k].mu ? 1.0 : 2.0),
     of_an_entry_after = :(x = 0 < k < 3 < rows[k].mu ? 1.0 : 2.0),
+    # The build knows the length and takes one arm.
+    of_a_choice = quote
+        inside = 0.0 < a < (length(w) > 0 ? sqrt(a) : b)
+        x = inside ? 1.0 : 2.0
+    end,
+    of_a_choice_in_a_line = :(x = 0.0 < a < (length(w) > 0 ? sqrt(a) : b) < 9.0 ? 1.0 : 2.0),
+    of_a_choice_with_a_method = :(x = 0.0 < a < (length(w) > 0 ? limit() : b) ? 1.0 : 2.0),
     # What the `let` binds comes to stand in front of the line too.
     inside_a_let = :(x = let v = 2a; 0.0 < v < 4 * limit() end ? 1.0 : 2.0))
 for (name, line) in pairs(SKIPPED)
-    @eval @kernel $(Symbol(:skips_, name))(a, b, k, rows, x) = begin
+    @eval @kernel $(Symbol(:skips_, name))(a, b, k, w, rows, x) = begin
         limit() = sqrt(a)
         go!() = begin
             $line
         end
     end
-    @eval $(Symbol(:julia_skips_, name))(a, b, k, rows, x) = begin
+    @eval $(Symbol(:julia_skips_, name))(a, b, k, w, rows, x) = begin
         limit() = sqrt(a)
         $line
         x
     end
 end
-# A function of `bindings` in a later operand, and a chain with operators of both kinds.
+# A function of `bindings` in a later operand, with a method behind it and as the last, and a chain with operators of both
+# kinds.
+@kernel bound_chain(a, b, x) = begin
+    limit() = 4.0 + sqrt(a)
+    go!() = begin
+        x = 0.0 < a < given(b) < limit() ? 1.0 : 2.0
+    end
+end
 @kernel refused_chain(a, b, x) = begin
     of_bindings!() = begin
         x = 0.0 < a < given(b) ? 1.0 : 2.0
@@ -114,7 +128,7 @@ end
     # Beside these, `k = 3` is past the last entry, and only one of the texts asks for that before it reads the entry.
     skipped = [(name, a, k) for name in keys(C.SKIPPED) for (a, k) in ((0.25, 1), (4.0, 2), (-1.0, 0), (-1.0, -1))]
     @testset "a later operand is skipped: $name, $a, $k" for (name, a, k) in [skipped; (:of_an_entry_after, 0.25, 3)]
-        numbers = (; a, b=0.75, k)
+        numbers = (; a, b=0.75, k, w=[1.0])
         value = getfield(C, Symbol(:julia_skips_, name))(numbers..., [(; mu=5.0), (; mu=1.0)], 0.0)
         @test both_values(getfield(C, Symbol(:skips_, name)), (; numbers..., rows=(; mu=[5.0, 1.0]), x=0.0)) == (value, value)
     end
@@ -123,6 +137,18 @@ end
         C.refused_chain, :of_bindings!, inputs; outputs=(:x,), bindings=(; given=b -> 2b))
     @test_throws "cannot infer sampler layout for inside" compile_state_transition(C.refused_chain, :of_both_kinds!, inputs;
         outputs=(:x,))
+    # The chain holds, its first comparison does not, and its last does not.
+    @testset "a function of `bindings` before a method, $a and $b" for (a, b, value) in
+            ((1.0, 2.0, 1.0), (-1.0, 2.0, 2.0), (1.0, 3.0, 2.0))
+        method = compile_state_transition(C.bound_chain, :go!, (; a, b, x=0.0); outputs=(:x,), bindings=(; given=b -> 2b))
+        @test (only(values(run!(method))), only(values(transition!(prepare_julia(method))))) == (value, value)
+    end
+    # An equation of a state gives an entry no name of its own there, since it would be read on every path.
+    @test_throws "`rows[k].mu` stands inside a larger expression; give the entry a name first" Core.eval(C,
+        :(@kernel entry_in_an_equation(k, rows, x) = begin
+            ok = 0 < k < rows[k].mu
+            go!() = (x = ok ? 1.0 : 2.0)
+        end))
     for (a, b, value) in ((1.0, 2.0, 1.0), (-1.0, 2.0, 2.0), (1.0, 0.5, 0.5))
         @test both_values(C.in_an_equation, (; a, b, x=0.0)) == (value, value)
     end

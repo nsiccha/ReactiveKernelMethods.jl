@@ -1039,7 +1039,8 @@ _is_build_choice(x) = Meta.isexpr(x, (:if, :elseif), 3) && _is_build_condition(x
 const _KEEPS_CHOICES = (:->, :comprehension, :typed_comprehension, :generator, :quote, :kr_map)
 # The first such choice of `x` that is evaluated whenever `x` is, or that
 # stands in the body of a loop or of a named function there: not one inside an
-# anonymous function, a comprehension, or a branch of another choice. It comes
+# anonymous function, a comprehension, a branch of another choice, or a later
+# operand of `a < b < c`, which Julia may not compute. It comes
 # with the names that are bound around it, `own`, and with the outermost part
 # that binds one, or `nothing`. A condition that reads one of these names is no
 # question for the build.
@@ -1050,7 +1051,9 @@ function _build_choice(x, own=Symbol[], outer=nothing)
     end
     _binds_within(x) && (outer = something(outer, x))
     parts = _parts_with_names(x, own)
-    _first_found(((part, names),) -> _build_choice(part, names, outer), x.head in (:&&, :||) ? parts[1:1] : parts)
+    x.head in (:&&, :||) && (parts = parts[1:1])
+    x.head === :comparison && (parts = Any[(a, own) for (i, a) in enumerate(x.args) if !_can_be_skipped(x, i)])
+    _first_found(((part, names),) -> _build_choice(part, names, outer), parts)
 end
 _replace_node(x, node, value) = x === node ? value :
     x isa Expr ? Expr(x.head, (_replace_node(a, node, value) for a in x.args)...) : x

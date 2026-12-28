@@ -64,9 +64,12 @@ this file. An entry that breaks something a dependant relies on says
 - **Built now, where 0.1.97 refused it:** `a < b < c` in an update or in an
   equation of a state with methods, as `x = 0.0 < a < b ? 1.0 : 2.0`, and
   `a .< b .< c` for arrays. The refusal was "cannot infer sampler layout for <".
-  - As in Julia, `c` is computed only where `a < b` holds, also where it is a method
-    of the state or the field of an entry, as in `0.0 < a < limit()`. A function of
-    `bindings` is refused there, as on the right side of `&&`.
+  - As in Julia, `c` is computed only where `a < b` holds. In an update that also
+    holds for a method of the state, the field of an entry and a choice that the
+    build decides, as in `0.0 < a < limit()` and `0 < k < rows[k].mu`.
+  - In an equation of a state the field of an entry is refused there, as inside
+    every larger expression: give the entry a name first. A function of `bindings`
+    as the last operand is refused, as on the right side of `&&`.
   - A step or a draw in such a comparison is refused as before, with the advice to
     write `a < b && b < c`.
   - A chain with plain and dotted operators gives a name no shape. Where nothing
