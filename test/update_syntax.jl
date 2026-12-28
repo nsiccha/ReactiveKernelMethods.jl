@@ -1959,6 +1959,38 @@ end
     end
 end
 
+# The names of a free update are local to each call. The literals have no names in the text.
+@kernel write_local_weight!(s) = begin
+    amount = s.μ
+    at = s._w
+    s.weights[at] = amount
+end
+@kernel write_literal_weight!(s) = begin
+    s.weights[2] = 1
+end
+@kernel weight_names(weights, μ, _w, picked) = begin
+    by_name!() = begin
+        if picked
+            weights[_w] = μ
+        end
+    end
+    reversed!() = begin
+        if picked
+            weights[μ] = _w
+        end
+    end
+    by_local!() = begin
+        if picked
+            write_local_weight!(__self__)
+        end
+    end
+    by_literal!() = begin
+        if picked
+            write_literal_weight!(__self__)
+        end
+    end
+end
+
 # ---- arrays stored outside their branches --------------------------------
 # A ring of rows and a matrix of columns, each written where the rule says so.
 @kernel stored(rows, draws, slot, x, picked, n, count) = begin
@@ -21668,6 +21700,16 @@ end
         @test weighted(update) isa SamplerTransition
         @test_throws said("$write to `weights` at index `slot`", "gives a value of type `$Int`, and what it replaces " *
             "in `weights` is a value of type `Float64`") weighted(update; stored_outside=(:weights,))
+    end
+    @testset "the names in the write: $update" for (update, write) in (
+            (:by_name!, "`μ` to `weights` at index `_w`"),
+            (:reversed!, "`_w` to `weights` at index `μ`"),
+            (:by_local!, "`amount` to `weights` at index `at`"),
+            (:by_literal!, "a computed value to `weights` at a computed index"))
+        with_names(; kw...) = compile_state_transition(S.weight_names, update,
+            (; weights=[0.5, 0.25, 0.25], μ=1, _w=2, picked=true); outputs=(:weights,), kw...)
+        @test with_names() isa SamplerTransition
+        @test_throws said(write, "gives a value of type `$Int`") with_names(; stored_outside=(:weights,))
     end
     # A name that no branch writes by index is taken without a word: there is nothing to move.
     @test only(values(run!(build(:keep!, :rows; stored_outside=(:x,))))) == only(values(run!(build(:keep!, :rows))))
