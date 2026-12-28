@@ -121,6 +121,11 @@ next section says how.
 
 - Its tables are aligned to the left, and its comparison window opens in the
   middle of the screen.
+- **Corrected: how often a warm-up evaluates the target when a chain changes
+  its centring.** The manual, the docstring of `warmuphmc_method` and the
+  changelog of 0.1.97 said once. A rejected change takes one evaluation. An
+  accepted one takes two in the compiled Julia step and in the emitted JAX
+  `between`, and one in the interpreter. Nothing that is computed has changed.
 
 ### Tests and benchmarks
 
@@ -1779,8 +1784,11 @@ each with what to write. No default of a keyword changes.
   `warmuphmc_method` and by `fixed_dense_method` with what was given.
 - When a chain changes its centring controls, each retained halo row's
   gradient is taken into the new frame through the derivative of the frame's
-  two maps, as WarmupHMC does, and the target is evaluated once, for the
-  chain's current point. Before, the target was evaluated at every moved row
+  two maps, as WarmupHMC does, and no longer by an evaluation of the target.
+  At the chain's current point the target is evaluated once for a rejected
+  change. For an accepted one it is evaluated twice in the compiled Julia step
+  and in the emitted JAX `between`, and once in the interpreter (corrected in
+  0.1.98). Before, the target was evaluated at every moved row
   as well: up to 1,000 times per change with the default `recording_target`,
   and up to 2,000 times per group of walks in the whole-chain comparisons of
   level walks. Those evaluations were not counted in `evaluations`. The moved
