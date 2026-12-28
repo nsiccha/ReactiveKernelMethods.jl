@@ -49,11 +49,12 @@ shown(x) = short(sprint(show, x; context=:compact => true))
 
 # ---- The text in plain Julia ---------------------------------------------
 
-# A named tuple that a text writes out is a record, but not on the left side of `=`. And `$half` is `half`: the text stands
-# in the module of the functions. In a string Julia itself reads the `$`.
+# `$half` is `half`: the text stands in the module of the functions. In a string Julia itself reads the `$`.
+given(x) = x
+given(x::Expr) = x.head === :$ ? given(only(x.args)) : Expr(x.head, map(given, x.args)...)
+# A named tuple that a text writes out is a record, but not on the left side of `=`.
 records(x) = x
 function records(x::Expr)
-    x.head === :$ && return records(only(x.args))
     Meta.isexpr(x, :tuple, 1) && Meta.isexpr(x.args[1], :parameters) &&
         return Expr(:call, Record, Expr(:tuple, Expr(:parameters, map(records, x.args[1].args)...)))
     if x.head in (:(=), :->)
@@ -74,10 +75,10 @@ function in_plain_julia(text::Text)
     whole = Texts.whole(text; plain=true)
     keyword = startswith(whole.head, ";")
     own = [n for n in keys(whole.inputs) if keyword && Texts.names(whole.head, string(n))]
-    f = Core.eval(Functions, records(Meta.parse("($(arguments(whole)),) -> $(whole.text)")))
-    given = map(x -> Functions.record(deepcopy(x)), whole.inputs)
-    positional = Base.structdiff(given, NamedTuple{Tuple(own)})
-    Functions.plain(Base.invokelatest(f, values(positional)...; NamedTuple{Tuple(own)}(given)...))
+    f = Core.eval(Functions, records(given(Meta.parse("($(arguments(whole)),) -> $(whole.text)"))))
+    inputs = map(x -> Functions.record(deepcopy(x)), whole.inputs)
+    positional = Base.structdiff(inputs, NamedTuple{Tuple(own)})
+    Functions.plain(Base.invokelatest(f, values(positional)...; NamedTuple{Tuple(own)}(inputs)...))
 end
 
 function by_hand(text::Text, julia)
