@@ -166,6 +166,7 @@ end
 
 python(x::Bool) = x ? "True" : "False"
 python(x::Integer) = "np.int64($x)"
+python(x::AbstractIrrational) = python(Float64(x))
 python(x::AbstractFloat) = "np.float64($(isfinite(x) ? repr(Float64(x)) : "'$(lowercase(string(x)))'"))"
 python(x::Union{Tuple,NamedTuple}) = "(" * join((python(v) * "," for v in values(x)), " ") * ")"
 python(x::AbstractVector) = "np.array([$(join(map(python, x), ", "))])"

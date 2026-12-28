@@ -7,7 +7,7 @@
 #   broken tests. One that becomes right or is refused fails here, and is then taken out of that list.
 #
 # All texts run by hand (against_julia/run.jl), and against_julia/outcomes.toml has what became of each.
-using Test
+using Test, TOML
 
 @testset "texts of updates beside plain Julia" begin
     routes = haskey(ENV, "RK_JAX_PYTHON") ? ("interpreter", "julia", "jax") : ("interpreter", "julia")
@@ -17,10 +17,13 @@ using Test
     names, rows... = split.(readlines(table), '\t')
     cases = [Dict(zip(names, row)) for row in rows]
     known(case) = case["place"] == "known wrong"
+    listed = TOML.parsefile(joinpath(@__DIR__, "against_julia", "known_wrong.toml"))["text"]
+    wrong_in = Dict(x["form"] => get(x, "wrong_in", "interpreter") for x in listed)
     @test any(known, cases) && !all(known, cases)
     @testset "$(case["place"]) <- $(case["kind"]): $(case["text"])" for case in cases
         if known(case)
-            @test case["interpreter"] == "wrong"
+            route = wrong_in[case["kind"]]
+            route in routes && @test case[route] == "wrong"
             @test_broken all(route -> case[route] == "right", routes)
         else
             right = all(route -> case[route] == "right", routes)
