@@ -144,6 +144,24 @@ function write_chains(directory, rule, metric)
     end
 end
 
+# Low rank reaches JAX through the portable segment entry. As in the
+# diagonal segment test, the caller keeps the final position for its next call.
+module LowRankCaller
+using ReactiveKernelMethods: @kernel
+@kernel chain(position0) = begin
+    position = position0
+end
+@kernel play!(s; chain_key, first_transition, logdensity, gradient, step_size, inverse_mass,
+        metric_directions, metric_variances, adaptation, control, n_transitions, max_depth,
+        divergence_threshold) = begin
+    result = segment(chain_key, first_transition, s.position, logdensity, gradient, step_size,
+        inverse_mass, metric_directions, metric_variances, adaptation, control, n_transitions,
+        max_depth, divergence_threshold)
+    s.position = result[8]
+    return result
+end
+end
+
 function write_lowrank(directory, rule)
     name = "single_$(rule)_lowrank"
     method = nuts_segment_method(; rule, metric=:lowrank, value_and_gradient=typed_target(Float32),
@@ -151,11 +169,19 @@ function write_lowrank(directory, rule)
     program = resolve_method(method; valid=nuts_segment_inputs(method), outputs=nuts_segment_outputs(method))
     inputs = (; start(Float32, :lowrank)..., adapting(Float32, false)..., n_transitions=STEPS32)
     prototypes = nuts_segment_prototypes(method; inputs..., chain_key=KEY)
-    write(joinpath(directory, "$name.py"), jax_source(program; prototypes, float_type=Float32))
+    kernel = nuts_segment_kernel(method; inputs..., chain_key=KEY)
+    function caller(values)
+        names = filter(!=(:position), kernel.have)
+        (; position0=values.position, NamedTuple{names}(map(field -> values[field], names))...)
+    end
+    result = invoke_kernel(kernel, map(field -> prototypes[field], kernel.have)...)
+    bound = compile_state_transition(LowRankCaller.chain, LowRankCaller.play!, caller(prototypes);
+        bindings=(; segment=kernel), hints=(; result), outputs=(:result,))
+    write(joinpath(directory, "$name.py"), jax_source(bound; data=(:n_transitions, :max_depth), float_type=Float32))
     step = compiled_step(program, prototypes)
     chains = map(CHAINS32) do (seed, dt)
         values = nuts_segment_prototypes(method; inputs..., step_size=dt, chain_key=seed)
-        initial = by_name(NamedTuple{program.inputs}(map(field -> values[field], program.inputs)))
+        initial = by_name(caller(values))
         out = step(values)
         (; start=initial, expected=by_name(out))
     end

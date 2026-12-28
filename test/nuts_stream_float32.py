@@ -80,10 +80,10 @@ def compare(case, step, keys, count):
     depths, rejected = set(), 0
     for lane, (key, chain) in enumerate(zip(keys, case["chains"], strict=True)):
         start = inputs(chain)
-        previous = reference = start["position"]
+        previous = reference = start["position0" if case["metric"] == "lowrank" else "position"]
         expected = chain["expected"]
         if case["metric"] == "lowrank":
-            result = step(**{**start, "chain_key": key})
+            result = step({**start, "chain_key": key})
             wrong = differences(result, expected, 3.5e-4)
             assert not wrong, (label, lane, wrong)
             points = np.asarray(result["positions"]).T
@@ -115,11 +115,13 @@ def compare(case, step, keys, count):
           f"depths {sorted(depths)}, {rejected} rejections, x64={jax.config.jax_enable_x64}", flush=True)
 
 
-def segment_step(module):
-    @jax.jit
-    def step(**start):
-        out = module.transition(*(start[name] for name in module.INPUTS))
-        return dict(zip(module.OUTPUTS, out, strict=True))
+def segment_step(module, data):
+    prepared = module.prepare_data(*(int(data[name]) for name in module.DATA))
+    run = jax.jit(lambda *args: module.transition(*args, **prepared))
+
+    def step(start):
+        (out,) = run(*(start[name] for name in module.INPUTS))
+        return out
     return step
 
 
@@ -147,7 +149,7 @@ def main(directory):
         name = case["name"]
         if name not in steps:
             module = load(directory, name)
-            steps[name] = (segment_step(module) if case["metric"] == "lowrank" else
+            steps[name] = (segment_step(module, inputs(case["chains"][0])) if case["metric"] == "lowrank" else
                            jax.jit(bind_nuts(module, max_depth=data["depth"])))
         compare(case, steps[name], keys, data["steps"])
 
