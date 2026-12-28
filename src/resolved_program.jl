@@ -400,7 +400,7 @@ function check_only_saves_work(program::ResolvedMethod, args...)
 end
 
 """
-    run_resolved(program, args...) -> Tuple
+    run_resolved(program, args...; prototypes=nothing) -> Tuple
 
 Execute a resolved method with the exact entry values in `program.inputs`
 order. Return the requested values in `program.outputs` order. All recipe
@@ -410,8 +410,13 @@ like it refuses entries for which a branch that the build decided would go
 the other way. Like `run!` it keeps its own copy of each array that a black
 box returns, so a bound function may fill and return the same array at
 every call.
+
+`prototypes` gives an example of each quantity by name, as for
+[`prepare_julia`](@ref). With them the run refuses a number that the method
+makes in another type than its prototype's, as every other way of running
+the method does. A quantity that they leave out is not checked.
 """
-function run_resolved(program::ResolvedMethod, args...)
+function run_resolved(program::ResolvedMethod, args...; prototypes=nothing)
     conditions = program.graph.conditions
     if !isempty(conditions)
         length(program.inputs) == length(args) || throw(DimensionMismatch("resolved value count"))
@@ -419,7 +424,14 @@ function run_resolved(program::ResolvedMethod, args...)
     end
     graph = _resolved_storage_graph(program)
     values = Vector{Any}(undef, length(graph.quantities))
-    isempty(program.cache_flags) || (values = _FlaggedValues(values))
+    numbers = nothing
+    if !isnothing(prototypes)
+        prototype = name -> get(prototypes, name, nothing)
+        _check_number_types(program, prototype)
+        foreach((n, x) -> _check_entry_number(n, prototype(n), x), program.inputs, args)
+        numbers = _graph_numbers(graph, prototype)
+    end
+    isempty(program.cache_flags) && isnothing(numbers) || (values = _RunValues(values, !isempty(program.cache_flags), numbers))
     _store_resolved!(values, graph, program.inputs, args)
     _execute_resolved!(values, graph, program.body)
     _resolved_values(values, graph, program.outputs)
@@ -446,7 +458,7 @@ function _execute_resolved!(values, graph, node::_ResolvedCalling)
     call = _resolved_call(graph, node)
     args = _resolved_values(values, graph, call.inputs)
     # The table's own copy of what a black box returns, as a state keeps it (`_kept`, state.jl).
-    result = _kept(call.kernel, invoke_kernel(call.kernel, args...), args)
+    result = _kept(call.kernel, _number_call(_run_numbers(values), graph, call.kernel, call.outputs, args), args)
     _store_resolved!(values, graph, call.outputs, length(call.outputs) == 1 ? (result,) : _results_by_place(call.kernel, result))
 end
 
@@ -461,15 +473,20 @@ end
 # accepts. A program without flags copies only what is current, and stops at a
 # copy of a quantity without a value like at any other read of one.
 struct _NeverComputed end
-struct _FlaggedValues
+# The values of a run of a program with flags, or with prototypes: `numbers` is what its results are held to.
+struct _RunValues
     values::Vector{Any}
+    flagged::Bool
+    numbers::Union{Nothing,Vector{Any}}
 end
-Base.getindex(v::_FlaggedValues, i) = v.values[i]
-Base.setindex!(v::_FlaggedValues, value, i) = (v.values[i] = value)
-function _execute_resolved!(values::_FlaggedValues, graph, node::ResolvedPublish)
+Base.getindex(v::_RunValues, i) = v.values[i]
+Base.setindex!(v::_RunValues, value, i) = (v.values[i] = value)
+_run_numbers(values) = nothing
+_run_numbers(values::_RunValues) = values.numbers
+function _execute_resolved!(values::_RunValues, graph, node::ResolvedPublish)
     snapshot = map(node.sources) do name
         i = graph.index[name]
-        isassigned(values.values, i) ? values.values[i] : _NeverComputed()
+        values.flagged && !isassigned(values.values, i) ? _NeverComputed() : values.values[i]
     end
     _store_resolved!(values, graph, node.destinations, snapshot)
 end

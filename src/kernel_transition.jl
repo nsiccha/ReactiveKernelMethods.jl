@@ -465,6 +465,12 @@ call that the method leaves open, not inside a call that is filled.
 Supply shape examples in `hints` for opaque
 results, including storage for currently unavailable cached values. Building
 the method never evaluates a target or mutates the inputs.
+A number that the method makes has the type of its prototype, which `inputs`,
+`hints` or the build gives it, in every way of running the method. Another type
+is refused, and the refusal names the function, the value and both types. The
+build refuses a function of `bindings` that Julia knows can return one, as
+`x > 0 ? x : 0` can return an `Int` for a `Float64`: write `zero(x)` there.
+What Julia cannot know before the call is refused at the call.
 For a dense real SPD matrix, a published Cholesky factor is a
 `LinearAlgebra.Cholesky` in Julia. In JAX it is the lower-triangular array
 `L` satisfying `A = L * L'`.
@@ -476,7 +482,8 @@ function compile_state_transition(state::ReactiveKernels.KernelSpec, update!::_K
     # by `pairs`, a dictionary for one, is made into one here, as it always was.
     named = bindings isa NamedTuple ? bindings : (; pairs(bindings)...)
     method, prototypes, slots, storage = _update_method(state, update!, inputs, selected, named; hints)
-    _sampler_transition(method, prototypes, _entry_with_storage(keys(inputs), storage), slots; names=selected, cache_mode)
+    _sampler_transition(method, prototypes, _entry_with_storage(keys(inputs), storage), slots; names=selected, cache_mode,
+        hinted=keys(hints))
 end
 
 # The inputs that only an alternative (`@recipe`) producer reads. Without
@@ -596,5 +603,5 @@ Base.@nospecializeinfer function _state_transition(states, update, inputs, @nosp
     method = MethodSpec(method_graph(ctx, body), body)
     slots = map(n -> _output_slot(records,n), selected)
     _sampler_transition(method, method_prototypes(ctx), _entry_with_storage(keys(inputs), storage), slots;
-        names=selected, cache_mode)
+        names=selected, cache_mode, hinted=keys(hints))
 end

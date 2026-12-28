@@ -560,13 +560,14 @@ end
     @test agrees(computed, example(counts=zeros(3), i=1, k=1, n=0), zeros(3), 2, 4)
     @test_throws "in an entry of" resolved_procedure(stored, example(counts=zeros(Int, 3), i=1, n=2.0))
     # A name that is given a literal and then a value of another type has two
-    # types, unless its example value says which one the literal has.
+    # types. With an example value the literal is held to that value's type.
     t = graph(:total, :x)
-    summed = RKM.ResolvedMethod(t, (:x,), (:total,),
-        seq(RKM.ResolvedConst(:total, 0), call((:total,), ADD, (:total, :x))))
-    @test only(run_resolved(summed, 2.5)) == 2.5
-    @test_throws "a name has one type" resolved_procedure(summed, example(x=0.0))
-    @test agrees(summed, example(x=0.0, total=0.0), 2.5)
+    summed(start) = RKM.ResolvedMethod(t, (:x,), (:total,),
+        seq(RKM.ResolvedConst(:total, start), call((:total,), ADD, (:total, :x))))
+    @test only(run_resolved(summed(0), 2.5)) == 2.5
+    @test_throws "a name has one type" resolved_procedure(summed(0), example(x=0.0))
+    @test_throws "sets `total` to the constant `0`" resolved_procedure(summed(0), example(x=0.0, total=0.0))
+    @test agrees(summed(0.0), example(x=0.0, total=0.0), 2.5)
     # A kernel's result has one concrete type for the types of its arguments.
     # An entry of a vector of `Real` has none.
     e = graph(:row, :i, :value)
