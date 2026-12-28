@@ -6,6 +6,7 @@ sys.dont_write_bytecode = True
 
 import jax
 import numpy as np
+from same_shape import close
 
 jax.config.update("jax_enable_x64", True)
 sys.path.insert(0, sys.argv[1])
@@ -31,7 +32,7 @@ for name, draws, density, limit, count, capacity, native_blocks, native_mass in 
         state = blocks(*state, buffer, densities, used, start, limit, True)
         start += used
     for got, want in zip(state, native_blocks):
-        np.testing.assert_allclose(np.asarray(got), np.array(want), rtol=1e-9, atol=1e-9, err_msg=name)
+        close(np.asarray(got), np.array(want), rtol=1e-9, atol=1e-9, err_msg=name)
     got = np.asarray(mass(*state, count, limit, cases.MIN_BLOCKS, np.float64(cases.BLOCK_RATIO),
                           np.float64(cases.GROWTH_CAP)))
     # Score, error and ceiling. A NaN must be a NaN on both sides.

@@ -29,6 +29,52 @@ records the time spent in garbage collection inside the timer.
 
 ## Reproduce the Julia comparison
 
+### The published comparison
+
+The newest published comparison is [`receipts/speed-0.1.91`](receipts/speed-0.1.91/README.md).
+It measured RKM 0.1.91 (`08256d8`) with ReactiveKernels 0.2.242 (`540f2f5`), DynamicHMC 3.6.2
+and AdvancedHMC 0.8.8 on Julia 1.10.12. Its drivers and receipts are in commit `f54c8f6a`.
+The older comparisons in [the receipts](receipts/README.md) each name their own commits.
+
+Run this from a clone of RKM with Julia 1.10. It writes the environment with those versions
+to a scratch directory. The packages under `github` are not in the registry at these
+commits, and Julia 1.10 does not read `[sources]`, so each is named here.
+
+```bash
+published=$(mktemp -d)
+git archive f54c8f6a | tar -x -C "$published"
+cat > "$published/environment.jl" <<'JULIA'
+using Pkg
+github(name, rev) = PackageSpec(url="https://github.com/nsiccha/$name.jl.git", rev=rev)
+Pkg.add([
+    github("ReactiveKernelMethods", "08256d8b8330322e6f6e5ad21ab2497fd444b37d"),
+    github("ReactiveKernels", "540f2f5480588f2c5fc93d566059f3c89d2d6291"),
+    github("OutputSignatures", "3c8788e3aaed0a7b2ad2c73181e5af6bbb4e0b3b"),
+    github("SpecialFunctions", "34ca7f6c7fd3698bd5db1642f9435124ea8996a1"),
+    github("MutatingFunctions", "31ea1909c532e862aa33282159eb37fec378ee9e"),
+    github("LogExpFunctions", "e6105c2f6238776e6e78883deea2820479eb267b"),
+    github("Treebars", "36a242687ea8c7634c3d89431e7c5b2aba017191"),
+    PackageSpec(name="DynamicHMC", version="3.6.2"),
+    PackageSpec(name="AdvancedHMC", version="0.8.8"),
+    PackageSpec(name="LogDensityProblems"), PackageSpec(name="JSON"),
+    PackageSpec(name="PrecompileTools"), PackageSpec(name="RuntimeGeneratedFunctions")])
+JULIA
+mkdir "$published/env"
+julia --startup-file=no --project="$published/env" "$published/environment.jl"
+```
+
+The native comparison then runs from that directory:
+
+```bash
+cd "$published"
+julia --startup-file=no -t1 --project=env benchmark/nuts/speed_native.jl native.json 20000
+```
+
+The receipt's arms `V0189` and `Tip` are the source trees of `90a471a` and `dca1fbd`, given
+as `Name=<tree>`. The receipt does not record the versions of the other registered packages.
+
+### The comparison on a current commit
+
 Use a scratch copy of the RKM test project with the two comparator packages added there.
 For a fleet checkout using the repository resolver, run the following from the RKM root
 under a compute token, with the shared Julia depot. Supply a fresh scratch directory.
@@ -45,6 +91,16 @@ julia --startup-file=no --compiled-modules=no -t1 --project="$bench_project" \
     benchmark/nuts/references.jl "$bench_project/native.json"
 ```
 
+On 28 December 2026 this resolved with the pins for ReactiveKernels 0.2.417, to AdvancedHMC
+0.8.8, DynamicHMC 3.6.2 and WarmupHMC 0.3.63. It is for a current commit only:
+
+- The resolver takes a package that the test project does not pin from today's checkouts, and
+  those can need newer versions than an older commit pins. At `08256d8` it is refused, because
+  today's StanBlocks needs a newer ReactiveKernels. Use the steps above for that commit.
+- At RKM 0.1.92 and 0.1.93 it was refused on 23 December 2026. WarmupHMC 0.3.54, which the test
+  project needs, required DocStringExtensions 0.10.2, and no AdvancedHMC up to 0.9.2 accepts
+  that. WarmupHMC 0.3.55 dropped the requirement.
+
 To time a Julia candidate alongside the two references, pass its adapter path as the
 second argument after the output filename. In the adapter, extend
 `initialize(::Val{:Candidate}, rng, target, q, step_size)` to return a transition function
@@ -54,8 +110,9 @@ with the same target, settings and seeds. A candidate with an in-place gradient 
 benchmark its sampler core separately. The shared out-of-place target includes the cost
 of returning a fresh gradient for each cheap-target call.
 
-To compare a change to a previous native driver, use a checkout of the
-baseline with the same dependency pins. This runs both native drivers and
+To compare a change to a previous native driver, use a checkout of a
+baseline that takes the environment's ReactiveKernels: its source is loaded
+beside the installed package. This runs both native drivers and
 both external samplers in one process on the analytic targets. The driver
 checks gradient counts, integration steps and divergences against the
 baseline seed by seed. The optional final argument sets the timed transitions
@@ -63,11 +120,15 @@ per seed for a longer run.
 
 ```bash
 baseline=$(mktemp -d)
-git archive 556f4ca8f46bad6338cdabcc92461924941178f4 src | tar -x -C "$baseline"
+git archive <baseline commit> src | tar -x -C "$baseline"
 julia --startup-file=no -t1 --project="$bench_project" benchmark/nuts/compare_native.jl \
     "$baseline" "$bench_project/analytic.json"
 python3 benchmark/nuts/summary.py "$bench_project/analytic.json"
 ```
+
+The [published run of this driver](receipts/README.md#dynamichmc-turning-checks-for-two-singleton-spans)
+had the baseline `556f4ca`. That is RKM 0.1.8, which needs ReactiveKernels 0.1.334 and does not
+go with today's pins.
 
 ## Inference with the panel's adapted tuning
 
@@ -102,25 +163,21 @@ sizes use every model coordinate and the model's log density, after mapping each
 draws back to the frame all chains share. A final profile of each arm counts the samples
 taken inside the value-and-gradient call.
 
-The warm-up visits points far from the posterior, so resolve the comparator environment
-with the ecosystem's Enzyme line. With registered Enzyme 0.13.221 a warm-up left the
+The warm-up visits points far from the posterior, so the comparator environment needs the
+ecosystem's Enzyme line. With registered Enzyme 0.13.221 a warm-up left the
 shared density returning nonfinite gradient entries for the four population coefficients
 at every later point, while a newly built density was finite at the same points. Enzyme's
 dogfood line repairs a reverse BLAS rule that keeps a NaN in an overwritten output's
-shadow (`blas_overwritten_output`). Add the exact overlay to the resolve above, with a
-clean checkout of the commit BRM's `test/setup_env.jl` pins:
+shadow (`blas_overwritten_output`). `test/Project.toml` pins a commit of that line which has
+the repair, so the environment of
+[the comparison on a current commit](#the-comparison-on-a-current-commit) needs no overlay:
 
 ```bash
-enzyme=$(mktemp -d)
-git clone --no-checkout https://github.com/nsiccha/Enzyme.jl.git "$enzyme"
-git -C "$enzyme" checkout --detach b80617bad0ceec1325b5d1bedbc9aabf74bf0093
-export RESOLVE_ACCEPTANCE=1
-resolve_script "$bench_project" ReactiveKernelMethods "$PWD" \
-    "Enzyme=$enzyme=b80617bad0ceec1325b5d1bedbc9aabf74bf0093" > "$bench_project/resolve.jl"
-julia --startup-file=no -t1 --project="$bench_project" "$bench_project/resolve.jl"
 julia --startup-file=no -t1 --project="$bench_project" benchmark/nuts/inference.jl "$bench_project/inference.json"
 (cd benchmark/nuts && python3 inference_summary.py "$bench_project/inference.json")
 ```
+
+The recorded run used RKM 0.1.10 (`0445abb`) and Enzyme's dogfood line at `b80617b`.
 
 The summary pools the chains of a seed and gives medians with 95% Bayesian bootstrap
 intervals across seeds. Ratios are paired by seed.
@@ -195,8 +252,10 @@ second to report the same paired comparison. A ratio above one favors the candid
 These drivers time the emitted kernels beside DynamicHMC, AdvancedHMC and BlackJAX and
 say where the time goes. Their receipts of 23 December 2026 (RKM 0.1.91) and the tables
 are in `receipts/speed-0.1.91`. Run each on one pinned core with one Julia thread; the
-environment needs ReactiveKernelMethods, DynamicHMC, AdvancedHMC, LogDensityProblems and
-Profile.
+environment needs ReactiveKernelMethods, DynamicHMC, AdvancedHMC, LogDensityProblems, JSON
+and Profile. An arm given as `Name=<tree>` needs PrecompileTools and
+RuntimeGeneratedFunctions as well. [The published comparison](#the-published-comparison)
+says how to get the environment of those receipts.
 
 ```bash
 # Native NUTS on the 8-dimensional Gaussian, the AR(1) target and a 50-dimensional

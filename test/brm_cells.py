@@ -27,6 +27,7 @@ import jax
 jax.config.update("jax_enable_x64", True)
 import jax.numpy as jnp
 import numpy as np
+from same_shape import close
 
 from rkm_bundle import FitJob, WarmupHMCBundle
 
@@ -44,7 +45,7 @@ assert not np.allclose(position, metadata["start"]), "the control moves the star
 # One lane: the density's runtime check is functionalized inside the map, as in a fit.
 density = bundle.checks.compiled(bundle.checks.lanes(jax.value_and_grad(bundle.logdensity(prepared))))
 value, gradient = density(position[None], control[None])
-np.testing.assert_allclose(value[0], check["value"], rtol=1e-9, atol=1e-9)
+close(value[0], check["value"], rtol=1e-9, atol=1e-9)
 np.testing.assert_allclose(gradient[0], check["gradient"], rtol=1e-8, atol=1e-8)
 print("the bundle starts at the export's control", np.asarray(control).tolist(),
       "and at the native checkpoint; the emitted density and gradient there are the checkpoint's")

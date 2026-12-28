@@ -1980,7 +1980,6 @@ After resolving the environment, run:
 julia --startup-file=no --project=test test/runtests.jl
 python3 -B test/jax_parity.py
 julia --startup-file=no --project=test test/brm_centering.jl
-python3 -B test/brm_centering.py
 julia --startup-file=no --project=test test/brm_export.jl
 julia --startup-file=no --project=test test/fit_diagnostics.jl
 python3 -B test/left_out_chain.py
@@ -2064,10 +2063,13 @@ between native Julia and JAX using the same random tapes.
 `test/brm_export.jl`; `test/brm_fits.py /new/bundles /new/results` exercises their
 public prepared-data interface through the same runner.
 
-Set `RKM_BRM_OUTPUT` to an empty directory for
-`test/brm_centering.jl`, `test/brm_export.jl` and `test/brm_centering.py`.
-Then run `python test/brm_cdar.py "$RKM_BRM_OUTPUT/exports/walk"` to check
-the JAX start, density, gradient and adaptive restart against Julia.
+Set `RK_JAX_PYTHON` to the Python executable with JAX. Then
+`test/brm_centering.jl` calls `test/brm_centering.py` to compare the emitted maps
+with the native values, and `test/brm_export.jl` calls `test/brm_cdar.py` to check
+the JAX start, density, gradient and adaptive restart against Julia. To keep the
+fixtures for another run, set `RKM_BRM_OUTPUT` to an empty directory before
+running the Julia tests. Setting `RKM_BRM_EMIT=0` skips map emission and the
+Python check in `test/brm_centering.jl`.
 
 The native tests write the method fixture used by the Python agreement test.
 The fleet's canonical resolver supplies unregistered dependencies. Heavy runs

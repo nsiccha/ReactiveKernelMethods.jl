@@ -188,6 +188,7 @@ function run_group(name)
     isempty(files) && stop("the group `$name` holds no file at this commit")
     println("=== GROUP BEGIN ", name, " files=", length(files), " julia=", VERSION, " project=", Base.active_project())
     for variable in ("RK_JAX_PYTHON", "JAX_PLATFORMS", "RKM_PYTHON_TESTS", "RKM_GPU_TESTS", "RKM_ENZYME_PLUGIN",
+                     "RK_CPP_ENZYME_PLUGIN",
                      "RKM_NODE", "JULIA_PYTHONCALL_EXE", "JULIA_CONDAPKG_BACKEND")
         println("=== ENV ", variable, "=", get(ENV, variable, "(unset)"))
     end
