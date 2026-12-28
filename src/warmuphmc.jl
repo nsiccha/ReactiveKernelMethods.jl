@@ -1278,11 +1278,18 @@ use retained halo rows for slope and scale selection and whole-chain checks.
 A prototype that adapts its centring also names `ad_backend`, the
 DifferentiationInterface backend that differentiates the frame's two maps, as
 in `ad_backend=AutoEnzyme()` after `using DifferentiationInterface, Enzyme`.
-When a chain changes its controls, each retained halo row's gradient is taken
-into the new frame through that derivative, and the target is evaluated once,
-for the chain's current point. A gradient that is moved so is the target's
-where the target is the model's log density at the first result of
-`k.map(position, control)` plus the log Jacobian that `k.map` returns second.
+When a chain changes its controls, that derivative takes each retained halo
+row's gradient into the new frame without evaluating the target at the row.
+The step between rounds checks the target at the chain's current point in
+the proposed frame. In `advance!` and `advance_streaming!` the interpreter's
+`_between!` makes this one call whether the change is accepted or rejected.
+The compiled Julia step and the emitted JAX `between` make one call on
+rejection and two on acceptance. The second supplies the log density and
+gradient that the chain carries into the next round.
+
+The moved gradient is correct when the target is the model's log density
+at the first result of `k.map(position, control)` plus the log Jacobian
+that `k.map` returns second.
 A target given as `logdensity` is built so. A `value_and_gradient` of the
 caller's own has to be that function of the position and the controls, and
 nothing checks it. Emitted JAX differentiates the maps with

@@ -143,7 +143,17 @@ When a chain of `warmuphmc_method` changes its centring controls, the halo rows 
 code("src/centering.jl"; from=r"^function _centering_transport", to=r"^end$", limit=20)
 ```
 
-ReactiveKernels differentiates that number: natively with the backend named as `ad_backend`, such as `AutoEnzyme()` after `using DifferentiationInterface, Enzyme`, and with `jax.value_and_grad` in the emitted JAX. The target is evaluated once for a change, at the chain's current point.
+ReactiveKernels differentiates that number with the backend named as `ad_backend` in Julia, such as `AutoEnzyme()` after `using DifferentiationInterface, Enzyme`, and with `jax.value_and_grad` in the emitted JAX.
+
+The step between rounds evaluates the target at the chain's current point in the proposed frame. How many times it does so depends on how you run the warm-up.
+
+| Calls at the current point per chain | Change rejected | Change accepted |
+|---|---:|---:|
+| `advance!` or `advance_streaming!` via the interpreter's `_between!` | 1 | 1 |
+| Compiled Julia step returning the carried values | 1 | 2 |
+| `between` in the JAX module emitted by `jax_source(method, warmuphmc_carried(method))` | 1 | 2 |
+
+The first call checks the proposed point. The second, where present, supplies the log density and gradient for the next round. Both the 0.1.96 and 0.1.97 JAX modules make these calls. Through 0.1.96 the warm-up also evaluated the target at every moved halo row. From 0.1.97 moving those rows costs no target calls.
 
 ## Running a round
 
