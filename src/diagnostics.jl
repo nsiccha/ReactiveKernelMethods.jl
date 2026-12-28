@@ -197,6 +197,11 @@ end
 # Long positive sequences need up to n lags. Zero padding prevents circular overlap.
 # Use real work arrays and scalar butterflies so the same calculation emits to C++ and JAX. The power
 # spectrum is real and even, so the second forward transform equals the unscaled inverse.
+#
+# No loop here updates two arrays from one another, and none swaps the entries of one array. XLA copies whole arrays
+# in every round of such a loop, 4 length(Z) entries each, where it updates in place a loop that writes one array
+# from others. So the reversed order goes from `x` to `re`, and a stage takes its products first, into `tr` and
+# `ti`, then updates `re` alone, then `im` alone. The arithmetic and its order are those of one loop.
 """
     chain_autocovariances(Z, m, n, means)
 
@@ -209,25 +214,26 @@ products of `n` lags take `O(m n^2)`.
     while width < 2 * n
         width = 2 * width
     end
+    # What a pass transforms: the padded chain, then the power spectrum.
+    x = zeros(4 * length(Z))
     re = zeros(4 * length(Z))
     im = zeros(4 * length(Z))
+    # A stage's products, at most `width / 2` of them.
+    tr = zeros(2 * length(Z))
+    ti = zeros(2 * length(Z))
     ac = zeros(length(Z))
     for k in 1:m
         for i in 1:n
-            re[i] = Z[(k - 1) * n + i] - means[k]
+            x[i] = Z[(k - 1) * n + i] - means[k]
         end
         for i in n+1:width
-            re[i] = 0.0
+            x[i] = 0.0
         end
         for pass in 1:2
             j = 0
             for i in 1:width
+                re[i] = x[j + 1]
                 im[i] = 0.0
-                if i < j + 1
-                    tmp = re[i]
-                    re[i] = re[j + 1]
-                    re[j + 1] = tmp
-                end
                 bit = div(width, 2)
                 while (bit > 0) & (j >= bit)
                     j = j - bit
@@ -242,21 +248,28 @@ products of `n` lags take `O(m n^2)`.
                     wr = cos(angle)
                     wi = sin(angle)
                     for b in 0:div(width, 2 * half)-1
+                        right = 2 * half * b + a + 1 + half
+                        tr[b + 1] = wr * re[right] - wi * im[right]
+                        ti[b + 1] = wr * im[right] + wi * re[right]
+                    end
+                    for b in 0:div(width, 2 * half)-1
                         left = 2 * half * b + a + 1
                         right = left + half
-                        tr = wr * re[right] - wi * im[right]
-                        ti = wr * im[right] + wi * re[right]
-                        re[right] = re[left] - tr
-                        im[right] = im[left] - ti
-                        re[left] = re[left] + tr
-                        im[left] = im[left] + ti
+                        re[right] = re[left] - tr[b + 1]
+                        re[left] = re[left] + tr[b + 1]
+                    end
+                    for b in 0:div(width, 2 * half)-1
+                        left = 2 * half * b + a + 1
+                        right = left + half
+                        im[right] = im[left] - ti[b + 1]
+                        im[left] = im[left] + ti[b + 1]
                     end
                 end
                 half = 2 * half
             end
             if pass == 1
                 for i in 1:width
-                    re[i] = re[i] * re[i] + im[i] * im[i]
+                    x[i] = re[i] * re[i] + im[i] * im[i]
                 end
             end
         end

@@ -53,6 +53,60 @@ end
 held(got, want) = distance(got, want) <= 1e-9
 # Two results, each a number, a tuple or an array, entry by entry within a tolerance.
 near(a, b; tolerance=1e-9) = length(a) == length(b) && all(distance(x, y) <= tolerance for (x, y) in zip(a, b))
+# `chain_autocovariances` as it was written up to 0.1.97: the reversed order by swaps in one array, and one loop that
+# updates `re` and `im` from one another. The package splits both for JAX, with the same arithmetic in the same
+# order, so in Julia the two agree to the last bit.
+function autocovariances_in_one_loop(Z, m, n, means)
+    width = 1
+    while width < 2 * n
+        width = 2 * width
+    end
+    re, im, ac = zeros(4 * length(Z)), zeros(4 * length(Z)), zeros(length(Z))
+    for k in 1:m
+        for i in 1:width
+            re[i] = i <= n ? Z[(k - 1) * n + i] - means[k] : 0.0
+        end
+        for pass in 1:2
+            j = 0
+            for i in 1:width
+                im[i] = 0.0
+                if i < j + 1
+                    re[i], re[j + 1] = re[j + 1], re[i]
+                end
+                bit = div(width, 2)
+                while bit > 0 && j >= bit
+                    j -= bit
+                    bit = div(bit, 2)
+                end
+                j += bit
+            end
+            half = 1
+            while half < width
+                for a in 0:half-1
+                    angle = -3.141592653589793 * a / half
+                    wr, wi = cos(angle), sin(angle)
+                    for left in a+1:2*half:width
+                        right = left + half
+                        tr = wr * re[right] - wi * im[right]
+                        ti = wr * im[right] + wi * re[right]
+                        re[right], re[left] = re[left] - tr, re[left] + tr
+                        im[right], im[left] = im[left] - ti, im[left] + ti
+                    end
+                end
+                half *= 2
+            end
+            if pass == 1
+                for i in 1:width
+                    re[i] = re[i] * re[i] + im[i] * im[i]
+                end
+            end
+        end
+        for i in 1:n
+            ac[i] = ac[i] + re[i] / width / n / m
+        end
+    end
+    ac
+end
 # The library's numbers for `still`, which this package does not give (`DIAGNOSTICS_ALL`).
 const STILL_IN_THE_LIBRARY =
     let c = only(only(case for case in DIAGNOSTICS_LIBRARY if case.name == "still").coordinates)
@@ -378,6 +432,16 @@ end
         together = chain_autocovariances(z, m, n, means)
         @test all(abs(together[t+1] - chain_autocovariance(z, m, n, means, t)) <= 1e-12 * max(1.0, together[1])
                   for t in 0:n-1)
+    end
+    # And against its own earlier text, to the last bit: widths from 2 to 1,024, one chain and several, entries after
+    # the chains that are not read, `Float32` values, and a NaN, which reaches every lag of the result.
+    for (m, n) in ((1, 1), (1, 2), (3, 5), (5, 9), (1, 64), (4, 129), (8, 500)), T in (Float64, Float32)
+        z = T.([reference_draws(:long_memory, m, n, 702); 1.0; 2.0])
+        means = chain_variances(z, m, n)[3]
+        @test isequal(chain_autocovariances(z, m, n, means), autocovariances_in_one_loop(z, m, n, means))
+        z[1] = NaN
+        means = chain_variances(z, m, n)[3]
+        @test isequal(chain_autocovariances(z, m, n, means), autocovariances_in_one_loop(z, m, n, means))
     end
 end
 
