@@ -271,11 +271,11 @@ function _julia_map_fields(f, @nospecialize(x::Union{Tuple,NamedTuple}))
     x isa NamedTuple ? NamedTuple{fieldnames(typeof(x))}(Tuple(fields)) : Tuple(fields)
 end
 
-function _julia_has_array(@nospecialize(x))
-    (x isa AbstractArray || x isa _DenseCholesky) && return true
+function _julia_has_array(@nospecialize(x), types=nothing)
+    (x isa AbstractArray || x isa _DenseCholesky) && return isnothing(types) || typeof(x) in types
     x isa _JuliaProduct || return false
     for i in 1:nfields(x)
-        _julia_has_array(getfield(x, i)) && return true
+        _julia_has_array(getfield(x, i), types) && return true
     end
     false
 end
@@ -340,12 +340,12 @@ _julia_check(::_JuliaProduct, v, place) = _julia_refuse(place, "the tuple or rec
 # every call of a run, but another dataset of the model gives its arrays other
 # lengths. Its layout keeps the element types, the dimensions and the record
 # structure of the prototype, not the axes.
-struct _JuliaDataArray{T,N} end
+struct _JuliaDataArray{T,N,A} end
 _julia_data_layout(x::_DenseCholesky) = _JuliaCholesky(_julia_data_layout(x.factors), x.uplo, x.info)
 _julia_data_layout(@nospecialize(x::_JuliaProduct)) = _julia_map_fields(_julia_data_layout, x)
 # The binding reads the elements as supplied. Unlike ordinary workspace
 # arrays, these can hold references, including rows of different lengths.
-_julia_data_layout(::AbstractArray{T,N}) where {T,N} = _JuliaDataArray{T,N}()
+_julia_data_layout(x::AbstractArray{T,N}) where {T,N} = _JuliaDataArray{T,N,typeof(x)}()
 _julia_data_layout(x) = _julia_layout(x)
 function _julia_check(::_JuliaDataArray{T,N}, value, place) where {T,N}
     value isa AbstractArray{T,N} || _julia_refuse(place, "expected a data array with element type ", T, " and ", N,
@@ -517,8 +517,8 @@ _julia_store!(::_JuliaProduct, v) = throw(ArgumentError("Julia transition result
 # copied into a bank of the exemplar's shape: a copy, field read or record of
 # data keeps the current dataset's arrays (`_julia_data_leaves`).
 _julia_store!(buffer, value, leaves) = _julia_store!(buffer, value)
-function _julia_store!(buffer::AbstractArray, value::AbstractArray, leaves)
-    typeof(value) === typeof(buffer) && _julia_is_leaf(value, leaves) && return value
+function _julia_store!(buffer::AbstractArray{T,N}, value::AbstractArray, leaves) where {T,N}
+    value isa AbstractArray{T,N} && _julia_is_leaf(value, leaves) && return value
     axes(buffer) == axes(value) || throw(DimensionMismatch("Julia transition result axes: with declared " *
         "data, only the data arrays themselves, and the copies, fields and records that hold them, may " *
         "have other axes than at preparation; compute an array of the data's shape inside a kernel binding"))
@@ -587,11 +587,12 @@ function _julia_argument!(bank::_LazyBank{T,N}, x::AbstractArray) where {T,N}
     _julia_store!(storage, x)
 end
 
-# A declared data input is borrowed in the same way. One of another array type
-# and of other axes than its bank is copied into a vector bank resized to it,
-# and otherwise into new storage of its axes.
-_julia_data_argument!(bank, x) = _julia_argument!(bank, x)
-function _julia_data_argument!(bank::AbstractArray, x::AbstractArray)
+# A declared data array of the prototype's type passes unchanged, even when
+# similar(prototype) is dense. A kernel inside a kernel can check that exact
+# type. Other representations still take the bank's type and their own axes.
+_julia_data_argument!(bank, x, layout) = _julia_argument!(bank, x)
+function _julia_data_argument!(bank::AbstractArray, x::AbstractArray, ::_JuliaDataArray{T,N,A}) where {T,N,A}
+    x isa A && return x
     (typeof(x) === typeof(bank) || axes(x) == axes(bank)) && return _julia_argument!(bank, x)
     if bank isa Vector && x isa AbstractVector && !Base.has_offset_axes(x)
         resize!(bank, length(x))
@@ -599,7 +600,8 @@ function _julia_data_argument!(bank::AbstractArray, x::AbstractArray)
     end
     copyto!(similar(bank, axes(x)), x)
 end
-_julia_data_argument!(bank::_JuliaProduct, x::_JuliaProduct) = _julia_map(_julia_data_argument!, bank, x)
+_julia_data_argument!(bank::_JuliaProduct, x::_JuliaProduct, layout) =
+    _julia_map(_julia_data_argument!, bank, x, layout)
 
 # Keep authored names in the executable driver. Internal fields, Julia keywords
 # and collisions with the driver's own bindings receive stable local names. A
@@ -647,6 +649,8 @@ mutable struct _JuliaPlan
     repeat_bound::Symbol
     # The local holding the declared data's leaves, or nothing without data.
     data_leaves::Union{Symbol,Nothing}
+    # Non-dense array types a declared input can lend, and their dense counterparts.
+    data_types::Set{DataType}
     # The local holding the arrays of the entry inputs that no instruction
     # writes (`_julia_keep!`), or nothing where the method has none.
     input_leaves::Union{Symbol,Nothing}
@@ -673,7 +677,8 @@ function _JuliaPlan(graph, prototypes, gradient)
     end
     _JuliaPlan(graph,prototypes,gradient,Tuple{Symbol,Bool}[],Any[],Dict(),Dict(),Set{Symbol}(),Any[],
                names,used,Dict(),Symbol[],Dict(),_julia_fresh!(used,:iteration),_julia_fresh!(used,:count),nothing,
-               nothing,Set{Symbol}(),IdDict{ResolvedInstruction,_ValueFlow}(),Set{Symbol}(),Set{Symbol}(),Set{Symbol}())
+               Set{DataType}(),nothing,Set{Symbol}(),IdDict{ResolvedInstruction,_ValueFlow}(),
+               Set{Symbol}(),Set{Symbol}(),Set{Symbol}())
 end
 
 _julia_value(p,name) = p.fields[name]
@@ -704,8 +709,8 @@ end
 
 include("julia_math.jl")
 
-# A kernel prepared for exact argument types reads an entry input in its bank's
-# representation (`_julia_argument!`); every other input is already in its bank.
+# A kernel prepared for exact argument types reads an ordinary entry input
+# in its bank's representation. Declared data can also lend their own arrays.
 function _julia_example!(p, name::Symbol)
     _julia_has_array(p.prototypes[name]) || return nothing
     push!(p.kernel_inputs, name)
@@ -828,11 +833,24 @@ _julia_binding(@nospecialize(k::BlackBoxKernel)) = getfield(k, :native)
 _julia_binding(k::_ReadSlice) = NativeBinding(k)
 _julia_binding(k::_ReplaceSlice) = NativeBinding(k; into! = (dst, a, i, rhs) -> _replace_slice!(k, dst, a, i, rhs, _julia_copy_row!), reuse_first=true)
 
+function _julia_data_types!(types, @nospecialize(x))
+    if x isa AbstractArray && !(x isa Array)
+        push!(types, typeof(x), Array{eltype(x),ndims(x)})
+    elseif x isa _JuliaProduct
+        for i in 1:nfields(x)
+            _julia_data_types!(types, getfield(x, i))
+        end
+    end
+end
+
 _julia_dense_example(x::AbstractArray{T,N}) where {T,N} = Array{T,N}(undef, size(x))
-function _julia_prepare_example(@nospecialize(x))
-    x isa Array && return x
-    x isa AbstractArray && return _julia_dense_example(x)
-    x isa _JuliaProduct ? _julia_map_fields(_julia_prepare_example, x) : x
+function _julia_prepare_example(@nospecialize(x), data_types=nothing)
+    if x isa AbstractArray
+        x isa Array && return x
+        !isnothing(data_types) && typeof(x) in data_types && return x
+        return _julia_dense_example(x)
+    end
+    x isa _JuliaProduct ? _julia_map_fields(v -> _julia_prepare_example(v, data_types), x) : x
 end
 
 # What `prepare_nonallocating` starts from: a plan, which has one type for all
@@ -846,6 +864,31 @@ function _julia_source_plan(@nospecialize(kernel::PureKernel))
     prepared isa ReactiveKernels.PreparedKernel && isnothing(getfield(prepared, :rebinding)) || return prepared
     flat = _flat_boundary(getfield(kernel, :spec), getfield(kernel, :have), getfield(kernel, :want))
     isnothing(flat) ? getfield(prepared, :plan)::ReactiveKernels.Plan : _flat_plan(getfield(kernel, :spec), flat)
+end
+
+# RK fixes the argument types of a nonallocating call. A record can carry
+# borrowed data, dense banks, or a mixture (for example after a branch).
+# Prepare the prototype and bank signatures once. For other combinations use
+# the kernel's ordinary prepared call, which specializes on its arguments.
+struct _JuliaDataKernel{A,F,G}
+    exact::F
+    other::G
+end
+_JuliaDataKernel(args, f, g) = _JuliaDataKernel{typeof(Tuple(args)),typeof(f),typeof(g)}(f, g)
+@inline (k::_JuliaDataKernel{A})(args...) where A = args isa A ? k.exact(args...) : k.other(args...)
+
+function _julia_prepare_kernel(p, @nospecialize(kernel), inputs)
+    ordinary = getfield(kernel, :prepared)
+    plan = _julia_source_plan(kernel)
+    borrowed = Any[_julia_prepare_example(p.prototypes[n], p.data_types) for n in inputs]
+    isempty(p.data_types) && return ReactiveKernels.prepare_nonallocating(plan, borrowed...)
+    examples = Any[_julia_prepare_example(x) for x in borrowed]
+    dense = ReactiveKernels.prepare_nonallocating(plan, examples...)
+    # A store can borrow a data leaf only at its element type and rank.
+    any(x -> _julia_has_array(x, p.data_types), examples) || return dense
+    bank = _JuliaDataKernel(examples, dense, ordinary)
+    typeof(Tuple(borrowed)) === typeof(Tuple(examples)) && return bank
+    _JuliaDataKernel(borrowed, ReactiveKernels.prepare_nonallocating(plan, borrowed...), bank)
 end
 
 function _julia_call!(p, @nospecialize(kernel), outputs::Vector{Symbol}, inputs::Vector{Symbol})
@@ -877,8 +920,7 @@ function _julia_call!(p, @nospecialize(kernel), outputs::Vector{Symbol}, inputs:
         end
         prepared = get(p.prepared, key, nothing)
         if isnothing(prepared)
-            examples = Any[_julia_prepare_example(p.prototypes[n]) for n in inputs]
-            prepared = ReactiveKernels.prepare_nonallocating(_julia_source_plan(kernel), examples...)
+            prepared = _julia_prepare_kernel(p, kernel, inputs)
             p.prepared[key] = prepared
         end
     end
@@ -1338,6 +1380,9 @@ function _prepare_julia(program::ResolvedMethod, prototypes::Dict{Symbol,Any}, g
     # more, because its readers read the original, is not among its writes.
     _refuse_assigned_data(program, data, flow)
     live_entry = _live_in(flow, Set{Symbol}(program.outputs))
+    for name in data
+        name in live_entry && _julia_data_types!(p.data_types, prototypes[name])
+    end
     # The entry inputs whose arrays a store keeps (`_julia_keep!`): those that
     # the method reads and that no instruction writes. An input that is
     # written could be lent as well, since its own array is never written
@@ -1373,10 +1418,10 @@ function _prepare_julia(program::ResolvedMethod, prototypes::Dict{Symbol,Any}, g
         arg = :(args[$i])
         push!(setup, :(_julia_check(ws.inputs[$i], $arg, _JuliaPlace($(QuoteNode(name)), false))))
         if name in live_entry
-            # A data input's arrays become the leaves the driver borrows, so
-            # they take their bank's concrete types also when no kernel reads them.
+            # A data input's arrays become the leaves the driver borrows.
             if name in data && _julia_has_array(prototypes[name])
-                push!(input_loads, :($value = _julia_data_argument!($(_julia_bank!(p, name, false)), $arg)))
+                bank = _julia_bank!(p, name, false)
+                push!(input_loads, :($value = _julia_data_argument!($bank, $arg, ws.inputs[$i].layout)))
             elseif name in p.kernel_inputs
                 bank = name in p.unstaged ? _julia_entry_bank!(p, name) : _julia_bank!(p, name, false; write=false)
                 push!(input_loads, :($value = _julia_argument!($bank, $arg)))

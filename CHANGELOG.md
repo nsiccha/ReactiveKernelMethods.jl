@@ -6676,6 +6676,14 @@ build in plain Julia; no method was run with the package for them.
   Exact resume still checks the runner's source hashes. Finish an existing
   run with the version that started it.
 
+### Views in declared data reach nested Julia kernels
+
+- `prepare_julia(...; data=(:data,))` now passes a view of the prototype's
+  type through records and field reads. Previously the driver copied the
+  view into a dense array, so a nested `resolved_kernel` rejected a record
+  even when the caller supplied the prototype itself. The kernel still
+  checks the types of its arguments.
+
 ### The device SVI iteration takes no coupling baseline while the coupling's rate is zero
 
 - A station's linear coupling to the global draw is updated from the gradient

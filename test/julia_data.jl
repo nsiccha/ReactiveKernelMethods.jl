@@ -135,6 +135,68 @@ end
     @test_throws r"assigned by the method" jax_source(overwrite; data=(:data,))
 end
 
+# A resolved kernel's port has the concrete type of its example, all the
+# way down to the array inside the record.
+@kernel read_y(data) = begin
+    total = sum(data.y)
+end
+function sum_method(k)
+    call = R.ResolvedCall((:total,), PureKernel(k; have=(:data,), want=:total), (:data,))
+    R.ResolvedMethod(sources(:data, :total), (:data,), (:total,), sequence(call))
+end
+const view_data = (; y=view([1.0, 9.0, 3.0], [1, 3]))
+const view_examples = (; data=view_data, total=0.0)
+const closed_sum = resolved_kernel(sum_method(read_y), view_examples)
+@kernel nested_sum(data) = begin
+    total = closed_sum(data)
+end
+const DenseData = @NamedTuple{y::Vector{Float64}}
+@kernel dense_only(data::DenseData) = begin
+    total = sum(data.y)
+end
+@kernel dense_sum(data) = begin
+    total = dense_only(data)
+end
+
+@testset "a view in declared data reaches a nested resolved kernel" begin
+    longer = (; y=view([2., 4., 8., 16.], [4, 1, 3]))
+    dense = (; y=collect(longer.y))
+    for k in (read_y, nested_sum)
+        ws = prepare_julia(sum_method(k), view_examples; data=(:data,))
+        args = (ws, (nothing,), nothing, view_data)
+        @test transition!(args...) == (4.0,)
+        @test Base.invokelatest(transition!, args...) == (4.0,)
+        @test transition!(ws, (nothing,), nothing, longer) == (26.0,)
+        @test warmbytes(ws, (nothing,), nothing, (longer,)) == 0
+        @test_throws ArgumentError transition!(ws, (nothing,), nothing, (; y=Float32[1, 3]))
+        if k === read_y
+            @test transition!(ws, (nothing,), nothing, dense) == (26.0,)
+        else
+            @test_throws MethodError transition!(ws, (nothing,), nothing, dense)
+        end
+    end
+    # An authored annotation is still checked, even when the bank would fit.
+    typed = prepare_julia(sum_method(dense_sum), view_examples; data=:data)
+    @test_throws MethodError transition!(typed, (nothing,), nothing, view_data)
+    @test transition!(typed, (nothing,), nothing, dense) == (26.0,)
+
+    # Only one of two views is replaced with a dense array on a later call.
+    both = (; y=view_data.y, z=longer.y)
+    mixed = prepare_julia(sum_method(read_y), (; data=both, total=0.0); data=:data)
+    @test transition!(mixed, (nothing,), nothing, (; y=longer.y, z=dense.y)) == (26.0,)
+    @test transition!(mixed, (nothing,), nothing, both) == (4.0,)
+
+    # A record built by the method, a copy of it and a field read all keep
+    # the borrowed array, also when the new dataset has a different length.
+    a = dataset(view_data.y, yA)
+    b = dataset(longer.y, yB)
+    m = frame_method(PureKernel(pure_frame; have=(:control, :data), want=:fc))
+    ws = prepare_julia(m, prototypes(a); data=:data)
+    result = transition!(ws, (nothing, zeros(2)), nothing, zeros(2), [0.5], b)
+    @test result[2] === b.z
+    @test result[1] ≈ -sum(abs2, b.z) / 2 - 0.5 * sum(b.y)
+end
+
 # Declared data stays the same for every call of a run, so no instruction of a
 # method writes an input that is declared data. The Julia driver and a JAX
 # module refuse such a method, and they ask one check for it: the same methods
