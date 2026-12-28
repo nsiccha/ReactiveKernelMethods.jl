@@ -211,7 +211,7 @@ end
             program = resolve_method(overriding; valid=keys(inputs), outputs=(:twice,))
             only(run_resolved(program, values(inputs)...))
         catch err
-            @test err isa ArgumentError && occursin("validity of twice", sprint(showerror, err))
+            @test err isa ArgumentError && occursin("the equation `result = x + x`", sprint(showerror, err))
             continue
         end
         @test result == 91
@@ -654,6 +654,18 @@ end
         R.ResolvedSequence(handed, compute(:a), compute(:q)))) == [:q]
 end
 
+@testset "a cache check identifies the split without interpreting a generated name" begin
+    slot = Symbol("#gap_3_kept_4_x")
+    graph = MethodGraph([Quantity(:x), Quantity(slot, (:x,), binding(:evaluate, identity))])
+    join = R._cached_join(R._ValidityJoin("method/2 While"))
+    read = R._PathDependentRead(slot, join, false, false, false)
+    message = R._path_dependent_error(graph, Sequence(), read, :auto).msg
+    @test occursin("the binding `evaluate`", message)
+    @test occursin("cache check after method/2 While", message)
+    @test endswith(message, "In the compiled method this quantity is `$slot`.")
+    @test count("#", message) == 1
+end
+
 @testset "a field copied without what its equation reads keeps the copied value" begin
     # `p2` takes the value of `p`, computed from `x`, while its own equation
     # reads `x2`. Whether `p` is current depends on a join that no copy of the
@@ -673,7 +685,8 @@ end
     end
     @test refusal isa ArgumentError
     message = sprint(showerror, refusal)
-    @test occursin("validity of p2 depends on the incoming path", message)
+    @test occursin("the equation `result = x + x` is current depends on the incoming path at method/1 Repeat", message)
+    @test occursin("In the compiled method, `p2`", message)
     @test occursin("`p2` takes the value of `p` in a copy of fields that does not copy what the equation of `p2` reads " *
         "(`x2`, where `p` reads `x`)", message)
     @test occursin("Either copy `x2` from `x` in the same instruction, or pass `cache_mode=:auto`", message)
@@ -705,8 +718,8 @@ end
         err
     end
     @test refusal isa ArgumentError
-    @test sprint(showerror, refusal) == "ArgumentError: validity of p2 depends on the incoming path at " *
-        "method/1 Repeat/rest. `p2` takes the value of `p` in a copy of fields, and the two fields do not have the " *
+    @test sprint(showerror, refusal) == "ArgumentError: Whether the result of the equation `result = x + x` is current " *
+        "depends on the incoming path at method/1 Repeat/rest. In the compiled method, `p2` takes the value of `p` in a copy of fields, and the two fields do not have the " *
         "same `PureKernel`, so `p2` cannot be computed again on the paths where it is not current. Two " *
         "`PureKernel`s made from one specification count as two equations. Give `p2` and `p` the same `PureKernel` " *
         "if they have one equation, or pass `cache_mode=:auto`, which keeps a flag at run time for whether `p2` is " *
@@ -1469,7 +1482,10 @@ end
     # A black box is not marked: the method is refused after one schedule, and
     # with flags it is scheduled once more. The same again.
     boxed = inside(:a)
-    @test occursin("validity of a depends on the incoming path", first(scheduled(boxed, R._Scheduling())))
+    message = first(scheduled(boxed, R._Scheduling()))
+    @test occursin("the binding `a` is current depends on the incoming path", message)
+    @test occursin("Choose", message)
+    @test endswith(message, "In the compiled method this quantity is `a`.")
     @test scheduled(boxed, R._Scheduling()) == scheduled(boxed, alone())
     @test scheduled(boxed, R._Scheduling(), :auto) == scheduled(boxed, alone(), :auto)
     flagged = resolve_method(boxed; valid, outputs, cache_mode=:auto)
