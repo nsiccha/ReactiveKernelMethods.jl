@@ -1,14 +1,15 @@
 # Writes the pages that docs/make.jl built to the branch `gh-pages`, under
-# `dev/`, with a page at the root that leads there.
+# `dev/`.
 #
 #   julia --project=<Documenter and DocumenterVitepress> docs/deploy.jl
 #
 # .github/workflows/Docs.yml runs this in the job that publishes, on a machine
 # of its own with a token that can write the repository. The built pages come
 # from the other job, which installs the site's npm packages and runs them. So
-# the pages are checked first (check_rendered.jl): each page of this commit with
-# its headings and its scripts, every file that they name and no other, for the
-# one place that Documenter chooses.
+# the pages are checked first, for the one place that Documenter chooses
+# (check_rendered.jl): each page of this commit with its headings and its
+# scripts, every asset and download that they name in the forms this site has,
+# and no other file.
 # After templates/docs/deploy.jl of the shared template for public manuals.
 #
 # Documenter also publishes for a release tag and for a scheduled run. The

@@ -138,6 +138,25 @@ refused(words, change; kwargs...) = @test occursin(words, said(change; kwargs...
         end)
     end
 
+    @testset "a named file of another kind" begin
+        # The start page names it, as it names the download.
+        name(s, file) = (p = joinpath(s, "index.html"); write(p, replace(read(p, String), "<h2>" => "<a href=\"$(PLACE)$file\">x</a><h2>"; count=1)))
+        for file in ("assets/notes.txt", "assets/other.html", "assets/more/x.nnnnnnnn.js")
+            refused("$file does not belong to the manual: it is no script", (r, s) -> (name(s, file); put(joinpath(s, file), "x")))
+            refused("$file does not belong to the manual: nothing names it", (r, s) -> put(joinpath(s, file), "x"))
+        end
+    end
+
+    @testset "a style names a font from its own folder" begin
+        style(s, text) = write(joinpath(s, "assets", "style.bbbbbbbb.css"), "@font-face{src:$text}")
+        for text in ("url(./font.ffffffff.woff2)", "url(\"font.ffffffff.woff2\")", "url( '../assets/font.ffffffff.woff2' )")
+            @test said((r, s) -> style(s, text)) == "complete"
+            refused("font.ffffffff.woff2 is missing", (r, s) -> (style(s, text); rm(joinpath(s, "assets", "font.ffffffff.woff2"))))
+        end
+        # What stands in the style itself is no file.
+        refused("font.ffffffff.woff2 does not belong", (r, s) -> style(s, "url(data:font/woff2;base64,aa),url(#a)"))
+    end
+
     @testset "links, also broken ones" begin
         for alone in (true, false)
             refused("neither a plain file", (r, s) -> symlink("/etc/hostname", joinpath(s, "assets", "x.js")); alone)

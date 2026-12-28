@@ -11,6 +11,8 @@
 # What is expected comes from the commit that is checked out: its pages under
 # docs/src/, and its files, which the pages offer as downloads.
 const SITE = "/ReactiveKernelMethods.jl/"
+# What every built manual has beside its pages, their assets and the downloads.
+const COMMON = ["404.html", "siteinfo.js", "hashmap.json", "objects.inv"]
 
 plain(path) = !islink(path) && (isfile(path) || isdir(path))
 # The files below `root` by their paths from there. No link is followed, and a
@@ -60,10 +62,17 @@ function built_headings(html)
 end
 
 # The assets and downloads that a page, a style or a script names, by their
-# whole paths in the site. An address begins with the site's own. A script also
-# names others from its own folder (`./x.js`) or from the site's (`assets/x.js`).
+# whole paths in the site, in the forms that this site has: an address that
+# begins with the site's own, anywhere; in a style also `url(...)` with a path
+# from the style's folder; in a script also a quoted path to a script with a
+# hash, from its own folder (`./x.js`) or from the site's (`assets/x.js`).
 function named_files(path, content, address)
     found = String[m[1] for m in eachmatch(Regex("\\Q$address\\E((?:assets|files)/[^\"'`()<>#?\\\\\\s]+)"), content)]
+    if endswith(path, ".css")
+        for m in eachmatch(r"url\(\s*[\"']?([\w@.-][\w@./-]*)[\"']?\s*\)", content)
+            push!(found, normpath(joinpath(dirname(path), m[1])))
+        end
+    end
     endswith(path, ".js") || return found
     for m in eachmatch(r"[\"'`]((?:\.\.?/|assets/)[\w@./-]*\.[\w-]{8}\.js)[\"'`]", content)
         push!(found, startswith(m[1], "assets/") ? m[1] : normpath(joinpath(dirname(path), m[1])))
@@ -82,8 +91,9 @@ end
 
 # What this finds: a page, a script of a page or a file that one of them names
 # is missing; a file is empty; a page has no end, or lacks a heading of its
-# source; a page and its scripts come from different builds; a file that nothing
-# names. It does not read a script or a style for whether it is whole.
+# source; a page's scripts do not have the hash that `hashmap.json` gives; a
+# file that nothing names, or of a kind that the site does not have. It does
+# not read a script or a style for whether it is whole.
 function check_site(site, address, version, repository)
     files = Set(plain_files(site))
     text(path) = read(joinpath(site, path), String)
@@ -92,8 +102,7 @@ function check_site(site, address, version, repository)
     end
     need(path, why) = path in files || error("$path is missing: $why")
 
-    known = Set(["404.html", "siteinfo.js", "hashmap.json", "objects.inv"])
-    foreach(p -> need(p, "every manual has it"), known)
+    foreach(p -> need(p, "every manual has it"), COMMON)
     ended(path) = endswith(rstrip(text(path)), "</html>") || error("$path is cut off")
     ended("404.html")
     chomp(text("siteinfo.js")) == "var DOCUMENTER_CURRENT_VERSION = $(repr(version));" ||
@@ -125,7 +134,7 @@ function check_site(site, address, version, repository)
 
     # From the pages and their scripts to all that they name, and what that
     # names in turn. Each has to be there, and nothing else belongs to the site.
-    union!(known, pending)
+    known = union(Set(COMMON), pending)
     while !isempty(pending)
         path = pop!(pending)
         endswith(path, r"\.(html|js|css)") && !startswith(path, "files/") || continue
@@ -134,8 +143,11 @@ function check_site(site, address, version, repository)
             file in known || (push!(known, file); push!(pending, file))
         end
     end
-    for path in sort!(collect(setdiff(files, known)))
-        error("$path does not belong to the manual: nothing names it")
+    fixed = union(COMMON, pages .* ".html")
+    for path in sort!(collect(files))
+        path in known || error("$path does not belong to the manual: nothing names it")
+        path in fixed || startswith(path, "files/") || occursin(r"^assets/(chunks/)?[^/]+\.(js|css|woff2)$", path) ||
+            error("$path does not belong to the manual: it is no script, style or font")
     end
     # A download is a file of this commit, to the last byte.
     for path in filter(startswith("files/"), files)

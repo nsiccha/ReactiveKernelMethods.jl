@@ -23,8 +23,9 @@
 # 3. docs/make.jl builds the pages and stops on a stale program or a warning.
 # 4. On `master` docs/check_rendered.jl looks at the built files: each page is
 #    there with its end, with the headings of its source and with its two
-#    scripts from the same build; every file that a page, a script or a style
-#    names is there and not empty; and there is no link and no other file. It
+#    scripts under the hash that hashmap.json gives; every script, style, font
+#    and download that one of them names is there and not empty; and there is no
+#    link and no other file. That script says which forms of a name it reads. It
 #    does not find a script or a style that is cut short.
 # 5. On `master` the pages for `gh-pages` are handed over as the artifact
 #    `rendered-docs`. On another branch 4 and 5 do not run and `publish` is
@@ -65,8 +66,9 @@
 #   Both are faults of the manual or of the package and show in a local build
 #   too.
 # - "Check the pages": a page or a file that it needs is missing or empty, a
-#   page lacks its end or a heading, its scripts are of another build, or a file
-#   lies there that nothing names. The message names the file.
+#   page lacks its end or a heading, its scripts do not have the hash that
+#   hashmap.json gives, or a file lies there that nothing names or that is of
+#   another kind. The message names the file.
 # - "Write the pages to gh-pages": the same check failed for what this job was
 #   handed, or the write was refused.
 # - A step after that: GitHub did not take the site. The pages are on
