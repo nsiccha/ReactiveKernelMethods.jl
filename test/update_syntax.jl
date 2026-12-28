@@ -3662,9 +3662,6 @@ const PLACE_BEFORE_STEP = quote
     set_column!() = begin
         m[:, k] = w .* next!()
     end
-    entry!() = begin
-        m[k, 3 - k] -= next!()
-    end
     in_loop!() = begin
         for i in 1:2
             m[:, i] .+= w .* next!()
@@ -3676,9 +3673,26 @@ end
 end
 @eval function julia_place_before_step(update, w, m, k)
     $(PLACE_BEFORE_STEP.args...)
-    (; computed!, times!, plain!, set!, column!, adds_column!, adds_row!, computed_column!, set_column!, entry!,
-        in_loop!)[update]()
+    (; computed!, times!, plain!, set!, column!, adds_column!, adds_row!, computed_column!, set_column!, in_loop!)[update]()
     (w, m, k)
+end
+# The same for a field of an entry: Julia takes `table[k]` before the step. Its own named tuples take no such write, so the
+# method stands for the state alone.
+@kernel place_in_table(w, k) = begin
+    next!() = begin
+        k = 3 - k
+        return k
+    end
+    go!() = begin
+        start = (; a=1.0, b=2.0)
+        table = Vector{typeof(start)}(undef, 2)
+        table[1] = start
+        table[2] = (; a=3.0, b=4.0)
+        table[k].a = 5.0 * next!()
+        table[3 - k].b += next!()
+        w[1] = table[1].a + 100 * table[1].b
+        w[2] = table[2].a + 100 * table[2].b
+    end
 end
 # A name on the left of two takes a name or a number on the right at once, before a later part of the line runs. Every other
 # value is assigned after them, and so is one whose name a later part reads. `more!` adds to `n` and returns it.
@@ -17140,10 +17154,14 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
             (:times!, [3.0, 10.0], table_, 2), (:plain!, [3.0, 5.0], table_, 2), (:set!, [2.0, 5.0], table_, 2),
             (:column!, sides, [6.0 2.0; 10.0 4.0], 2), (:adds_column!, sides, [7.0 2.0; 13.0 4.0], 2),
             (:adds_row!, sides, [7.0 12.0; 3.0 4.0], 2), (:computed_column!, sides, [1.0 6.0; 3.0 10.0], 2),
-            (:set_column!, sides, [1.0 6.0; 3.0 10.0], 2), (:entry!, sides, [1.0 2.0; 3.0 0.0], 2),
+            (:set_column!, sides, [1.0 6.0; 3.0 10.0], 2),
             (:in_loop!, sides, [7.0 5.0; 13.0 9.0], 1))
         @test S.julia_place_before_step(update, copy(sides), copy(table_), 1) == (w, m, k)
         both_give((w, m, k), owned(S.place_before_step, update, (; w=sides, m=table_, k=1), (:w, :m, :k)))
+    end
+    # `table[1].a` is 10.0, and `next!` has given `k` 2, so `table[1].b` is 2.0 and what `next!` gives then, 1.
+    @testset "place_in_table" begin
+        both_give(([310.0, 403.0], 1), owned(S.place_in_table, :go!, (; w=sides, k=1), (:w, :k)))
     end
     @testset "taken_at_once_$(chop(string(update)))" for (update, expected) in ((:name!, (8.0, 8.0, 7.0)),
             (:number!, (2.0, 2.0, 7.0)), (:computed!, (14.0, 4.0, 7.0)), (:step_first!, (7.0, 4.0, 7.0)),

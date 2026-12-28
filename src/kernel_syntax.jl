@@ -2737,10 +2737,39 @@ end
 # The statement that calls a method and gives `targets` its values, as written `x` and lowered `call`. This is the one
 # place that makes it. `targets` is `nothing` for a call that stands as a statement, which stays a call.
 _step_statement(s, targets, call, x) = _ask_beside(s, isnothing(targets) ? call : Expr(:kr_call, targets, call), x)
+# The left side of the assignment `x`, with what Julia (1.10 to 1.13) reads of it before a step on the right and the step can
+# change in names of their own:
+# - with `.=` and `.+=` every index, as in `m[:, k] .= step!()`;
+# - with `+=` an index that is computed, as in `w[3 - k] += step!()`. A name, or a field one dot deep, is read again when the
+#   value is written;
+# - with each of them and with `=` every index of an entry whose field is written, as in `table[k].b = step!()`. Else `=` finds
+#   the place after the step.
+function _place_before!(s, out, x)
+    lhs, rhs = x.args
+    Meta.isexpr(lhs, (:ref, :.)) && _holds_step(s, rhs) || return lhs
+    # The build refuses one entry of a matrix, in the words of the text (`_kr_entry_write`).
+    Meta.isexpr(lhs, :ref) && count(!=(:(:)), lhs.args[2:end]) != 1 && return lhs
+    all = startswith(String(x.head), ".")
+    again(i) = !(i isa Expr) || _is_dotted_name(i) && first(i.args) isa Symbol
+    changed(i) = any(_paths_read!(Any[], s, i)) do n
+        first(_name_parts(n)) in s.fresh || !_reads_quantity(s, n) && return false
+        # An equation of the state can compute the name from what the step changes.
+        found = _beside(s, n, Any[rhs], x)
+        found.what !== :tip || found.asks || first(_name_parts(n)) in s.state.names
+    end
+    # The build has no `end` on the left, and refuses it in the words of the text.
+    index(i) = i isa Union{Expr,Symbol} && i !== :(:) && !_mentions(i, :end) && changed(i) ?
+        _operand_beside!(s, out, i, Any[rhs], x) : i
+    object(p) = Meta.isexpr(p, :ref) ? Expr(:ref, object(first(p.args)), Any[index(i) for i in p.args[2:end]]...) :
+        Meta.isexpr(p, :., 2) ? Expr(:., object(first(p.args)), last(p.args)) : p
+    (all || Meta.isexpr(lhs, :.)) && return object(lhs)
+    x.head === :(=) && return lhs
+    Expr(:ref, object(first(lhs.args)), Any[again(i) ? i : index(i) for i in lhs.args[2:end]]...)
+end
 # The assignment `x`, with what the build is asked there. It stands in an arm of an expression, if names stand before it.
 function _lower_asked!(s, out, x)
     from = length(out)
-    _lower_assignment!(s, out, x)
+    _lower_assignment!(s, out, Expr(:(=), _place_before!(s, out, x), last(x.args)))
     _ask_assignment!(s, out, from, x)
 end
 # The same for the statements that `x` added to `out` after the first `from`.
@@ -3442,6 +3471,7 @@ function _lower_authored!(s, out, x, loop)
         lhs, rhs = x.args
         from = length(out)
         if _holds_step(s, rhs) || _is_entry_field(lhs)
+            lhs = _place_before!(s, out, x)
             _lower_assignment!(s, out, Expr(:(=), lhs, Expr(:call, _kr_updates[x.head], lhs, rhs)))
         else
             push!(out, x)
@@ -3578,6 +3608,24 @@ end
 _name_dropped!(s, t) = t === :_ ? _fresh!(s, :dropped) :
     Meta.isexpr(t, :tuple) ? Expr(:tuple, Any[_name_dropped!(s, a) for a in t.args]...) : t
 
+# `n, x = y, step!()`: a name on the left takes a name or a number on the right at once in Julia (1.10 to 1.13), before a
+# later part of the line runs, so `step!` reads and writes the new `n`. It does so where no later part has `n` in its text and
+# where `y` is no name of the left side. What comes back is the rest of the line.
+function _take_at_once!(s, out, lhs, rhs)
+    Meta.isexpr(lhs, :tuple) && Meta.isexpr(rhs, :tuple, length(lhs.args)) && !_is_record(rhs) || return lhs, rhs
+    any(a -> Meta.isexpr(a, (:..., :parameters)), Any[lhs.args; rhs.args]) && return lhs, rhs
+    left = eachindex(lhs.args)
+    taken = filter(left) do i
+        n, v, later = lhs.args[i], rhs.args[i], rhs.args[i+1:end]
+        n isa Symbol && !(v isa Expr) && any(a -> _holds_step(s, a), later) && !any(a -> _mentions(a, n), later) &&
+            !any(a -> _mentions(a, v), lhs.args)
+    end
+    isempty(taken) && return lhs, rhs
+    foreach(i -> _lower_assignment!(s, out, Expr(:(=), lhs.args[i], rhs.args[i])), taken)
+    left = setdiff(left, taken)
+    length(left) == 1 && return lhs.args[only(left)], rhs.args[only(left)]
+    Expr(:tuple, lhs.args[left]...), Expr(:tuple, rhs.args[left]...)
+end
 function _lower_assignment!(s, out, x)
     lhs, rhs = x.args[1], _expand_maps(x.args[2])
     if Meta.isexpr(rhs, :(=))       # a = b = value
@@ -3596,6 +3644,7 @@ function _lower_assignment!(s, out, x)
         lhs = _name_dropped!(s, lhs)
     end
     _takes_first_entry(lhs, rhs) && _refuse_first_entry(lhs)
+    lhs, rhs = _take_at_once!(s, out, lhs, rhs)
     if Meta.isexpr(lhs, :tuple) && length(lhs.args) == 1 && Meta.isexpr(only(lhs.args), :parameters)
         # (; a, b) = record
         names = only(lhs.args).args
