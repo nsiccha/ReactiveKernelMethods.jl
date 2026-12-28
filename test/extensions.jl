@@ -7074,7 +7074,7 @@ end
     # Not in the recorder's mode without rows, as the warm-up holds it. The warm-up fixes `online` when it is
     # built, by a name of its `constants`, so that only one of the recorder's two ways is built. An equation of
     # an extension gives a state that it holds names, and no literal, and no name of `constants` is open to it.
-    @test_throws "expected a reactive field or method argument, got true" macroexpand(@__MODULE__,
+    @test_throws "makes a held state. Give `true` a name first and pass that name as the input" macroexpand(@__MODULE__,
         :(@kernel holds_recorder(rows, thin, capacity, pick) = begin
             seen = two_arrays(seen_q, seen_g)
             recorder = leaf_recorder(; point=seen, rows, thin, capacity, pick, online=true)

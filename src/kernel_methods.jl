@@ -2351,22 +2351,31 @@ function _spliced_place(x)
         "update: a name there is looked up, and a spliced one is not. Write the name itself" *
         (isnothing(name) ? "" : ", `$name`")
 end
-function _kr_member(x, env; peek=false, field=peek ? :_kernel_peek : :_kernel_field)
+function _kr_member(x, env; peek=false, field=peek ? :_kernel_peek : :_kernel_field, instance=nothing)
     x isa Symbol && return _kr_call(:_kernel_ref, env, QuoteNode(x))
     Meta.isexpr(x, :$, 1) && throw(ArgumentError(_spliced_place(x)))
     if Meta.isexpr(x, :., 2) && x.args[2] isa QuoteNode
-        return _kr_call(field, env, _kr_member(x.args[1],env; field), x.args[2])
+        return _kr_call(field, env, _kr_member(x.args[1],env; field, instance), x.args[2])
     end
     if Meta.isexpr(x, :ref, 2) && x.args[2] isa Int
-        return _kr_call(:_kernel_item, env, _kr_member(x.args[1],env; field), x.args[2])
+        return _kr_call(:_kernel_item, env, _kr_member(x.args[1],env; field, instance), x.args[2])
     end
     if Meta.isexpr(x, :kr_at, 2)
         # `values[family.scale]`, where the build knows the name `family.scale` (`_kr_chosen`).
-        return _kr_call(field, env, _kr_member(x.args[1],env; field),
+        return _kr_call(field, env, _kr_member(x.args[1],env; field, instance),
             _kr_call(:_kernel_symbol, env, _kr_known(x.args[2],env)))
     end
     if Meta.isexpr(x, :tuple)
-        return Expr(:tuple, (_kr_member(a,env; field) for a in x.args)...)
+        return Expr(:tuple, (_kr_member(a,env; field, instance) for a in x.args)...)
+    end
+    if !isnothing(instance)
+        lhs, rhs, caller = instance
+        f = first(rhs.args)
+        maker = isdefined(caller,f) ? getglobal(caller,f) : nothing
+        kind = maker isa _KernelState ? "a held state" : maker isa ReactiveKernels.KernelSpec ? "a phase point" :
+            "a held state or a phase point"
+        line = _said_where(_kr_written(Expr(:(=),lhs,rhs)))
+        throw(ArgumentError("$line makes $kind. Give `$(_statement_said(x))` a name first and pass that name as the input"))
     end
     throw(ArgumentError("expected a reactive field or method argument, got $x"))
 end
@@ -3804,6 +3813,12 @@ function _kr_leaf(lhs,rhs,env,line,caller,derived,said,joint::Int)
     l = _kr_expr(lhs,env,caller; target=true)
     r = _kr_expr(rhs,env,caller)
     said = _without_own_values(said)
+    # A swap of fixed entries between names is handled by `_kr_names_assignment`. An indexed target still
+    # here would reach `_src_name` as a reference to a slot of the build, with the author's names lost.
+    if !derived && Meta.isexpr(l,:tuple) && !_src_isname(l) && any(t -> Meta.isexpr(t,:ref), _left_places(l))
+        throw(ArgumentError("The method cannot assign the entries together in $(_said_where(_kr_written(said))). " *
+            "Write each entry on its own line. If a later value needs an earlier entry, save the values first"))
+    end
     asked = _kr_asked(rhs,said,line,caller)
     equation = joint > 0 ? _kr_results_call(lhs,rhs,env,line,caller,joint) : _src_assignment(ctx,l,r,derived,line,caller)
     # The value of the line is one, however many fields a target has. A call by a name can give several: that of a
@@ -4163,7 +4178,7 @@ function _kr_make_instance(lhs, rhs, env, caller, maker)
     # `observe! = see!` gives the state an update, and `point(oracle!, q)` gives a phase point a function:
     # the inputs are known where the method is built.
     value(v) = v isa Symbol && _names_update(v) ? _kr_call(:_GivenName,QuoteNode(v),_kr_outer(v,caller)) :
-        _kr_member(v,env)
+        _kr_member(v,env; instance=(lhs,rhs,caller))
     args, kws = Any[], Any[]
     for a in rhs.args[2:end]
         for kw in (Meta.isexpr(a,:parameters) ? a.args : (a,))
