@@ -264,21 +264,27 @@ plus a few directions: the inverse metric
 
     M⁻¹ = D^½ (I + U (S - 1) Uᵀ) D^½
 
-with `D = inverse_mass` (length d), `U = metric_directions` (d × k, orthonormal
-columns) and `S = metric_variances` (length k, the variance along each column
-in the frame `D` scales). Its velocity, kinetic energy and momentum take O(dk)
-a leapfrog step. The low-rank metric takes `metric_directions` and
-`metric_variances` as inputs after `inverse_mass`, in the entry and in
-[`nuts_segment_prototypes`](@ref); `k` is fixed by their shapes. A column that
-is not used is a zero column with variance 1; with every column unused the
-segment equals the diagonal one bit for bit on the same variates.
+with positive diagonal `D = inverse_mass`, orthonormal active columns of
+`U = metric_directions` (d × k) and positive `S = metric_variances` (length k).
+The entry and [`nuts_segment_prototypes`](@ref) take U and S immediately after D.
+Pad unused directions with zero columns and variance 1. With all columns
+unused the result agrees with the diagonal segment up to rounding.
+
+The low-rank segment uses the factor `C = D^½ (I + U (√S − 1) Uᵀ)` and
+holds `w = Cᵀp`. The kinetic energy is `dot(w, w)/2`. Each kick uses
+`Cᵀgradient`, each drift uses `Cw`, and a turn pairs an endpoint w with
+the sum in the same coordinates. The products cost O(dk). Observers see w
+as `momentum`, Cw as `velocity` and the target's original `gradient`.
+Check replacement inputs yourself. JAX and generic C++ skip the check, so
+with `D = I`, a single column `U = [1,1]` and `S = [1/4]` can leave
+`q₁ + q₂` fixed forever.
 
 Variates are supplied: `variates = (normals, directions, leaf_uniforms,
 doubling_uniforms)`, matrices with one column per transition and, for a depth
 limit D, at least d, D, 2^D - 1 and D rows (layout as for
-`nuts_randomness(:injected)`). Each transition's momentum is its column `z` of
-standard normals mapped to covariance M: `z ./ sqrt.(D)` for the diagonal
-metric, `D^-½ (z + U (S^-½ - 1) Uᵀ z)` for the low-rank one. See
+`nuts_randomness(:injected)`). For the standard normal column `z`, the diagonal
+segment starts with `p = z ./ sqrt.(D)` and the low-rank segment with
+`w = z`. See
 [`nuts_segment_outputs`](@ref) for the results; the returned state continues
 the run exactly.
 
@@ -295,20 +301,10 @@ leaves a number unused for each restart, which costs nothing. Every other
 mode of [`nuts_randomness`](@ref) reads the key of one transition and is
 refused.
 
-`keep_velocities=true` is for `metric=:lowrank` under `:dynamichmc` and
-`:stan`. A run of the tree that waits to be joined then keeps the velocities
-at its two ends beside the momenta, and a join makes no product with the
-metric, where it makes up to four. Set it for a segment that runs as compiled
-Julia, one chain a call: a transition is faster with it where the target costs
-little. Leave it off for a segment that runs for many chains in one call under
-`jax.vmap`: there a call is slower with it on a GPU and no faster on a CPU.
-The entry, the outputs and the state to continue from are the same in both
-forms, and so are the results, to rounding. The tree of
-a segment lives inside one call, so the form changes nothing a caller keeps:
-only the method's workspace has eight arrays more, the velocities at the two
-ends of the runs `path`, `pending`, `half` and `waiting`, which
-[`nuts_segment_prototypes`](@ref) makes. With a diagonal metric and under
-`:blackjax` the keyword is refused.
+`keep_velocities=true` is available for `metric=:lowrank` under `:dynamichmc`
+and `:stan`. It keeps both endpoint velocities for the turn alongside the
+momenta. In standard coordinates these are the same vectors, so leaving
+the keyword off saves storage and a join still needs no metric product.
 
 `step_size_rule` is a `PureKernel`, as [`dual_averaging_rule`](@ref) describes. The keyword of this
 name on [`warmuphmc_method`](@ref) takes another thing, a state with the updates `restart!` and `fit!`,
@@ -485,11 +481,12 @@ Values for every source of a segment, constructed without evaluating the
 target. Shapes are checked as the emitted entry checks them, and `max_depth`
 is at least 1. A `:lowrank`
 segment takes `metric_directions` (d × k) and `metric_variances` (length k,
-positive); another takes neither. The columns of `metric_directions` must be
-orthonormal, or zero where a direction is not used. Columns with which the
-variance of the momentum is more than 1 % from the metric's along one of them
-are refused. A variance far from 1 makes an error of its column count for
-more. `inputs` gives a value for every input that
+positive). Both arrays must be finite. For the active columns U, each
+entry of `UᵀU` must be within 0.01 of the identity in the chain's arithmetic.
+Use zero columns with variance 1 for the rest. The prototypes and the
+dedicated C++ segment and search check this. A call of the native method,
+a bound kernel, JAX or generic C++ leaves replacements to the caller.
+`inputs` gives a value for every input that
 an extension added to the method, by name, as in `inputs=(; limit=0.5)`. A
 segment with a stream takes `chain_key`, an integer, and `first_transition`,
 an integer from 1, in place of `variates`.
@@ -689,8 +686,7 @@ with a stream `chain_key` and `first_transition`, `position`, then
 `divergence_threshold`. The result record `rk_result` carries
 `outputs` by name. Every workspace is created inside the
 call; shape errors, and a `first_transition` below 1, return status 1, and so
-do columns of `metric_directions` that [`nuts_segment_prototypes`](@ref) would
-refuse.
+do directions or variances that [`nuts_segment_prototypes`](@ref) would refuse.
 
 `outputs` names what the result carries: [`nuts_segment_outputs`](@ref), or
 those and fields of the method's observers. An input that an extension added
@@ -842,8 +838,8 @@ _search_entry(method::MethodSpec) = (_search_start(_nuts_metric_of(method.graph)
 An initial step-size search as one method, for a metric of
 [`nuts_segment_method`](@ref) (`:diagonal` or `:lowrank`, which then takes
 `metric_directions` and `metric_variances` after `inverse_mass`): from
-`position` and one momentum of standard `normals` mapped by the metric as the
-segment maps them, one leapfrog step per trial step size,
+`position` and one column of standard `normals`, one leapfrog step per trial
+step size with the same momentum coordinates as the segment,
 doubling or halving from `initial_step_size`. `rule` names the search it
 reproduces, with its own settings among the inputs
 ([`nuts_step_size_search_inputs`](@ref)):
@@ -1132,7 +1128,7 @@ negative `max_iterations`, a nonpositive or nonfinite initial step size and a
 setting outside its rule's range (`:dynamichmc`: a nonnegative
 `log_threshold`; `:prewarmuphmc`: an `acceptance_threshold` outside (0, 1),
 bounds without `0 < min_step_size < max_step_size`, a nonpositive or nonfinite
-`step_size_floor`) return status 1, and so do columns of `metric_directions`
+`step_size_floor`) return status 1, and so do directions or variances
 that [`nuts_segment_prototypes`](@ref) would refuse. `prototypes` are
 [`nuts_step_size_search_prototypes`](@ref)'s keywords; they fix types only.
 Emitted sources take the publication scope of the model and data they embed: code from a private model stays private.

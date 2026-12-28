@@ -77,13 +77,16 @@ Initial tree for [`nuts_advance_kernel`](@ref) and [`nuts_advance_method`](@ref)
 Supply this once per chain, then carry the returned tree even across
 transitions. No target or random inputs are needed.
 
-The layout of a tree depends on the rule, dimension, positive depth limit and
-floating-point type. It does not depend on the metric: a tree continues
-under either, and one that was saved can be read on any target. The second
-form reads the layout off a method from `nuts_advance_method`, so the tree
-cannot disagree with the method. A tree of another rule is not taken: the
-kernel of `nuts_advance_kernel` refuses it by the type of its argument
-`tree`, and BlackJAX's tree and DynamicHMC's each lack fields of the other.
+The layout depends on the rule, metric, dimension, positive depth limit
+and floating-point type. Use `metric=:lowrank` for a low-rank kernel, or
+give the method in the second form. Keep the metric fixed until the
+transition finishes. The kernel checks the layout by the type of `tree`.
+
+A low-rank tree has an extra field `standard_momentum=true`. Its momenta
+and sums use `w = Cᵀp` as in [`nuts_segment_method`](@ref). Finish a
+transition saved in the old coordinates with the old version, or restart
+from the last completed draw with a fresh tree. Adding the field to an
+old tree would leave its momenta in the wrong coordinates.
 
 Under every rule the tree has these fields, and they keep their names:
 `in_transition`, `n_states`, `num_doublings`, `energy0`, `weight`,
@@ -92,8 +95,7 @@ Under every rule the tree has these fields, and they keep their names:
 and the draw `proposal_position`, `proposal_momentum`, `proposal_logdensity`,
 `proposal_gradient`, `proposal_energy`. The other fields follow the sampler's
 text and can change with it. Take their names, and the order of all fields,
-from `keys` of the tree. A `:lowrank` tree has the fields of a `:diagonal`
-one.
+from `keys` of the tree.
 
 In the first form `rule` is a rule of the package, as its builders take it: a
 Symbol, or `DynamicHMCRule()`, `StanRule()` or `BlackJAXRule()`. The tree of a
@@ -328,9 +330,9 @@ Pass, in order, `tree`, `variates`, `transition` (one-based column), `position`,
 `logdensity`, `gradient`, `step_size`, `inverse_mass`, then for `:lowrank` only
 `metric_directions` and `metric_variances`, then `control`, `max_depth` (positive)
 and `divergence_threshold`. The kernel is called for every
-leaf, so it checks the shape of `metric_directions` and not that its columns are
-orthonormal: the method that binds it has to give such columns. Start with [`nuts_advance_state`](@ref) for the
-same `rule` (for a rule type of another package, with the method that
+leaf, so it checks only the shape of `metric_directions`. Check that `UᵀU`
+is the identity up to rounding for the active columns U. Start with
+[`nuts_advance_state`](@ref) for the same `metric` and `rule` (for a rule type of another package, with the method that
 `nuts_advance_method` builds for it), and a cached value and gradient. Every call evaluates
 the target once. A tree of another layout is refused before the kernel runs,
 by the type of the argument `tree`.

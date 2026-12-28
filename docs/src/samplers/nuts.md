@@ -25,7 +25,21 @@ The new half is a binary tree over its states in the order of integration. A sub
 code("src/nuts.jl"; from=r"^\s*join_pending!\(leaf\) = begin", to=r"^    end$")
 ```
 
-A run of states is a record: the momenta at its two ends and the sum of all its momenta. A join also needs the velocities at the ends, and the run that grows carries them. A run that waits has one of two forms, and the metric decides which when the method is built. With a dense metric a velocity is a product with a full matrix: the waiting run keeps its velocities, and no join computes one. With a diagonal or a low-rank metric the waiting run keeps its momenta only, and a join computes the two velocities. A low-rank metric is on that side although its velocity is a product too: with kept velocities a transition in compiled Julia is faster, and a call for many chains on a GPU slower. The tree of the one-step form is a state its callers save, so its fields are the same on every target. The tree of a segment lives inside one call, so `nuts_segment_method(; metric=:lowrank, keep_velocities=true)` builds the segment that keeps them, for a caller that runs it as compiled Julia; what goes in and comes out is the same. The text has both forms in four small functions (`span`, `kept`, `moving`, `reversed`), and a built method holds one of them. `pending` holds one record per height. The compiler stores it as one array per field with one row per height. The method can also record one row per leaf when `record_leaves=true`.
+A run records its two endpoint momenta and the sum of all its momenta. With a dense metric a run waiting for a join also keeps both endpoint velocities, saving a matrix product. A diagonal run computes them as needed. In low-rank NUTS the momentum itself gives the velocity for the turn. The optional `keep_velocities=true` on a segment under DynamicHMC or Stan keeps another copy of those vectors. A one-step tree omits them.
+
+### Low-rank momentum
+
+Give a segment, a step-size search or a single leaf a positive diagonal `D = inverse_mass`, orthonormal active columns `U = metric_directions` and positive variances `S = metric_variances`. The factor of the inverse mass and the momentum stored by the tree are
+
+```math
+C = D^{1/2} (I + U (S^{1/2} - I) U^T), \qquad M^{-1} = CC^T, \qquad w = C^T p.
+```
+
+The standard normal draw is already `w`. Its kinetic energy is `dot(w,w)/2`. A kick adds `ε/2 * C' * gradient` to `w` and a drift adds `ε * C * w` to the position. Each product costs O(dk). A turn uses the dot product of an endpoint `w` with the sum of the run's momenta in those coordinates, with the endpoint correction below for BlackJAX. At a leaf an observer reads `w` as `z.momentum`, the physical velocity `Cw` as `z.velocity` and the original gradient as `z.gradient`.
+
+Check that each entry of the active columns' `U' * U` is within 0.01 of the identity. Apply QR to independent active columns only. Pad unused columns with zeros and variance 1. The Julia prototypes and the dedicated C++ segment and search check the columns in the chain's arithmetic. Check replacements yourself for native calls, bound kernels, JAX and generic C++. A singular factor prevents exploration even if every step is accepted. With `D = I`, one column `U = [1,1]` and `S = [1/4]`, every drift keeps `q₁ + q₂` fixed. Extreme scales can also lose a direction through rounding.
+
+Start a low-rank tree with `nuts_advance_state(q, L; rule, metric=:lowrank)`. It carries `standard_momentum=true`. Finish a saved transition from an older version there, or start a fresh tree from the last completed draw. Keep the factor fixed during a transition. A split segment continues exactly on the same backend. With no active columns, comparison with a diagonal segment is to rounding because the scaling moved.
 
 The tests keep the doubling recursion as ordinary Julia, and the compiled loop must give its draws.
 

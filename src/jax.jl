@@ -405,6 +405,8 @@ and preserves lazy invalidation through explicit value/validity carries.
 `float_type` is `Float32` or `Float64`, by default the precision its kernels'
 types declare (`Float64` if none does). `runtime_checks` is `:raise` or
 `:checkify` (see `jax_source(::ResolvedMethod)`).
+JAX leaves low-rank NUTS directions unchecked, so with `D = I` a single
+column `U = [1,1]` and `S = [1/4]` can keep `q₁ + q₂` fixed forever.
 """
 jax_source(method::MethodSpec; float_type=nothing, runtime_checks=:raise) =
     _jax_module(method, nothing; float_type, runtime_checks)

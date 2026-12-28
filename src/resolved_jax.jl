@@ -1194,6 +1194,8 @@ Runtime-cache programs may carry unavailable values. Supply their shape/type
 examples in `prototypes`; export reserves zero-valued storage without calling
 any recipe or marking that cache current. Authored `SamplerTransition` export
 supplies its inferred layouts and caller hints automatically.
+JAX leaves low-rank NUTS directions unchecked, so with `D = I` a single
+column `U = [1,1]` and `S = [1/4]` can keep `q₁ + q₂` fixed forever.
 
 `data` names entry inputs that stay the same for every call of a run, such as
 sizes, settings and the model's data. The module's `prepare_data(*DATA)` takes
