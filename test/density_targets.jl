@@ -219,6 +219,24 @@ const BUILDERS = (
 builder(name) = only(b for b in BUILDERS if b.name == name)
 result(b, control; target...) = b.run(b.build(control; target...), control)
 
+@testset "both forms of the regression supply the winning Pathfinder factor" begin
+    b = builder("pathfinder_start_method")
+    control = observations(6)
+    hand = result(b, control; metric=:pathfinder, value_and_gradient=posterior)
+    model = result(b, control; metric=:pathfinder, logdensity=regression, ad_backend=AD)
+    @testset "$name" for (name, start) in (("value_and_gradient", hand), ("logdensity and data", model))
+        @test start.usable && start.pf_active
+        @test !iszero(start.pf_along)
+        C = Matrix(Diagonal(start.pf_scale))
+        for (s, v) in zip(eachcol(start.pf_along), eachcol(start.pf_across))
+            C = (I + s * v') * C
+        end
+        C = Diagonal(start.pf_unit) * C
+        @test diag(C * C') ≈ start.inverse_mass
+    end
+    @test same(hand, model)
+end
+
 @testset "the result of a log density is that of a black box of its function: $(b.name)" for b in BUILDERS
     control = observations(6)
     own = result(b, control; logdensity=regression, ad_backend=AD)
