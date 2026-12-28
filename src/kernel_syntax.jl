@@ -2633,8 +2633,10 @@ function _value_beside!(s, out, v, later, x, tip::Bool, keep::Bool=false, writes
     end
     nothing
 end
-# The operand `a` of `x`, which Julia has read before the operands `later`.
-function _operand_beside!(s, out, a, later, x)
+# The operand `a` of `x`, which Julia has read before the operands `later`. Where `x` is computed entry by entry (`joined`),
+# such an operand is computed with it, after the steps, and before them Julia reads the operands of that one.
+function _operand_beside!(s, out, a, later, x, joined::Bool=false)
+    joined && _is_joined(a) && return _joined_beside!(s, out, a, later, x)
     a = _on_value(v -> _hold_lent!(s, out, v, later, x), a)
     tip = any(b -> _overwrites(s, b, a), later)
     v = _value_of(a)
@@ -2645,6 +2647,12 @@ function _operand_beside!(s, out, a, later, x)
     (tip || any(b -> b.assigned, s.beside[noted+1:end])) && return _hold!(s, out, a, later)
     _note_late!(s, a, later)
     a
+end
+function _joined_beside!(s, out, a, later, x)
+    operand(b) = Meta.isexpr(b, :parameters) ? Expr(:parameters, Any[operand(c) for c in b.args]...) :
+        _operand_beside!(s, out, b, later, x, true)
+    a.head === :. ? Expr(:., first(a.args), Expr(:tuple, Any[operand(b) for b in a.args[2].args]...)) :
+        Expr(:call, first(a.args), Any[operand(b) for b in a.args[2:end]]...)
 end
 # Can the update that `x` calls write into the argument that it names `formal`?
 function _writes_argument(s, x, formal)
@@ -2746,9 +2754,12 @@ function _ask_assignment!(s, out, from::Int, x)
     nothing
 end
 
+# Whether `x` is computed entry by entry, as `f.(a)` and `a .+ b` are. Inside a larger one Julia computes it with that one.
+_is_joined(x) = _is_dotted_call(x) || Meta.isexpr(x, :call) && _is_dotted_operator(first(x.args))
+
 # Move the steps of `x` in front of the statement that uses it, in Julia's
-# order of evaluation.
-function _lift!(s, out, x)
+# order of evaluation. `joined` says that the operands of `x` are those of such an expression.
+function _lift!(s, out, x, joined::Bool=_is_joined(x))
     _holds_step(s, x) || return x
     if _binds_within(x) && x.head !== :generator
         _check_moved(s, x)
@@ -2817,12 +2828,12 @@ function _lift!(s, out, x)
             end
             _unheld_at!(s, out, unheld)
         end
-        args[i] = _lift!(s, out, args[i])
+        args[i] = joined && x.head === :. ? _lift!(s, out, args[i], true) : _lift!(s, out, args[i])
         # A later argument can change a quantity that Julia has already read (`_operand_beside!`).
         when = _read_when(x, args[i])
         when === :gathered && push!(gathered, i)
         when === :now || continue
-        args[i] = _operand_beside!(s, out, args[i], Any[x.args[j] for j in operands[n+1:end]], x)
+        args[i] = _operand_beside!(s, out, args[i], Any[x.args[j] for j in operands[n+1:end]], x, joined)
         _unheld_at!(s, out, unheld)
     end
     resize!(s.beside, pending)
