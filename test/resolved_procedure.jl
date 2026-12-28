@@ -7,6 +7,7 @@ module ResolvedProcedureTests
 using Test
 using Libdl
 using ReactiveKernelMethods
+using ReactiveKernelsCpp
 using ReactiveKernelMethods: @kernel, PureKernel, BlackBoxKernel, NativeBinding, MappedKernel, MethodGraph,
     Quantity, resolved_procedure, resolved_kernel, run_resolved
 import ReactiveKernels

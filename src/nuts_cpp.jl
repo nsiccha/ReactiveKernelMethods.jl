@@ -217,10 +217,12 @@ The method must be closed over RK graphs: a `PureKernel` target, or a
 `nuts_randomness(:stream)`, which draws inside the call, or
 `nuts_randomness(:injected_graph)`, whose `key` tuple carries the supplied
 momentum and uniforms. Nothing is drawn or evaluated during emission.
+Load ReactiveKernelsCpp first (`using ReactiveKernelsCpp`).
 Emitted sources take the publication scope of the model and data they embed:
 code from a private model stays private.
 """
 function nuts_cpp_source(method::MethodSpec; name=:nuts_transition, kwargs...)
+    _need_back_end(:cpp, :nuts_cpp_source)
     _portable_cpp_source(_nuts_cpp_spec(method; kwargs...), name)
 end
 
@@ -228,10 +230,12 @@ end
     nuts_cpp_header(method; cached=true, name=:nuts_transition, bindings=(;), outputs=nuts_outputs(method),
                     prototypes...)
 
-The C declarations for [`nuts_cpp_source`](@ref) with the same arguments. A
-comment at the record of inputs names the fields that an extension added.
+The C declarations for [`nuts_cpp_source`](@ref) with the same arguments, which
+needs ReactiveKernelsCpp loaded as that does. A comment at the record of
+inputs names the fields that an extension added.
 """
 function nuts_cpp_header(method::MethodSpec; name=:nuts_transition, kwargs...)
+    _need_back_end(:cpp, :nuts_cpp_header)
     spec = _nuts_cpp_spec(method; kwargs...)
     own = _cached_entry(_nuts_arguments(method.graph), get(kwargs, :cached, true))
     _added_comment(_portable_cpp_header(spec, name), name, Tuple(spec.have_names)[length(own)+1:end])

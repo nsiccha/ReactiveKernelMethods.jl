@@ -130,10 +130,11 @@ Write a browser module of ReactiveKernels `CppEntry`s `entries` to `dir` and ret
   tuples and vectors of any of these (arrays). Pass the values from the code that defines them, so the page
   imports them instead of repeating them.
 
-Emitted sources take the publication scope of the model and data they embed: code from a private model stays private.
+Load ReactiveKernelsCpp first (`using ReactiveKernelsCpp`). Emitted sources take the publication scope of the model and data they embed: code from a private model stays private.
 """
 function wasm_sources(dir::AbstractString, entries::AbstractVector; inputs::Union{Nothing,NamedTuple}=nothing,
         meta::Union{Nothing,NamedTuple}=nothing)
+    _need_back_end(:cpp, :wasm_sources)
     isempty(entries) && throw(ArgumentError("wasm_sources needs at least one entry"))
     names = [e.name for e in entries]
     allunique(names) || throw(ArgumentError("entry names must be distinct, got $(names)"))

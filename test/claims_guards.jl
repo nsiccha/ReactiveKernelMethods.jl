@@ -386,10 +386,12 @@ end
 # loads none of them: a back end stands in `[weakdeps]`, never in `[deps]`, and
 # the code that needs one is in an extension that loads with it.
 #
-# The main module still loads C++ and JAX for callers. A change to either
-# printer therefore rebuilds this package. Remove each exception when that
-# back end moves to a weak dependency. For JAX there is also a translation
-# for the NUTS stream key, using the interface documented by ReactiveKernelsJAX.
+# C++ stands in `[weakdeps]` without an extension: this package's functions ask
+# whether the printer is loaded and name it when it is not (`src/back_ends.jl`;
+# `test/back_ends.jl` holds that). The main module still loads JAX for callers,
+# so a change to that printer rebuilds this package. Remove the exception when
+# JAX moves to a weak dependency too. For JAX there is also a translation for the
+# NUTS stream key, using the interface documented by ReactiveKernelsJAX.
 #
 # Not caught here: a back end that another package in `[deps]` loads, which
 # `Project.toml` does not show, and a package loaded by a name that is put
@@ -397,7 +399,7 @@ end
 const RK_BACKENDS = (:ReactiveKernelsCpp, :ReactiveKernelsJAX, :ReactiveKernelsJS, :ReactiveKernelsFlatPPL)
 # The exception: the back ends in `[deps]`, and for a file of `src` the names
 # it spells, one for each place.
-const RK_BACKENDS_IN_DEPS = [:ReactiveKernelsCpp, :ReactiveKernelsJAX]
+const RK_BACKENDS_IN_DEPS = [:ReactiveKernelsJAX]
 const RK_JAX_TRANSLATION = [:translate_call, :Context, :Operand, :dtype_name]
 const RK_BACKENDS_IN_SRC = Dict("src/ReactiveKernelMethods.jl" => RK_BACKENDS_IN_DEPS,
     "src/nuts_random.jl" => fill(:ReactiveKernelsJAX, length(RK_JAX_TRANSLATION)))

@@ -16,6 +16,9 @@ control schedule as one structured RK recipe. Calls reuse the original
 `PureKernel` graph and its HAVE/WANT cut, so the readable sampler equations are
 not written again for the C target.
 
+- ReactiveKernels writes C++ in a package of its own. From 0.1.99 a process
+  that asks for C++ loads it first, with `using ReactiveKernelsCpp`. Without it
+  each function below stops before any work and names that package.
 - Entry ports are named after their quantities. Several selected outputs
   return as one named tuple. RK 0.1.522's record ABI therefore exposes
   `int name(const name_inputs*, name_outputs*)` with fields `rk_<input>` and

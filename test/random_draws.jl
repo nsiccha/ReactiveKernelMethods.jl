@@ -3,6 +3,7 @@
 module TestRandomDraws
 
 using Test, Random, LinearAlgebra, ReactiveKernelMethods
+using ReactiveKernelsCpp
 using ReactiveKernelMethods: @kernel
 using ReactiveKernels: @traceable, prepare, random_normals, random_uniforms, random_normal, random_uniform, random_bool, random_fold,
     random_index, rk_cholesky_lower

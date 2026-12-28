@@ -14,6 +14,7 @@ module ResolvedFrontEndTests
 # native Julia and under JAX.
 using Test
 using ReactiveKernelMethods
+using ReactiveKernelsCpp
 using ReactiveKernelMethods: @kernel, PureKernel, compile_state_transition, resolved_procedure, resolved_kernel
 using LinearAlgebra
 import ReactiveKernels
