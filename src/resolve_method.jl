@@ -12,7 +12,6 @@ mutable struct _ValidityJoin
 end
 const _NO_REPEATS = Symbol[]
 _ValidityJoin(site::String) = _ValidityJoin(site, BitSet(), _NO_REPEATS)
-_cached_join(fact::_ValidityJoin) = _ValidityJoin("the cache check after $(fact.site)")
 const _ValidityFact = Union{Bool,_ValidityJoin}
 
 struct _PathDependentRead <: Exception
@@ -230,7 +229,7 @@ function _demand!(s, name)
         _demand!(stale, name)
         push!(s.code, ResolvedIf(flag, ResolvedSequence(),
             ResolvedSequence(stale.code), ()))
-        s.valid .= _join_facts(s.valid, stale.valid, _cached_join(fact))
+        s.valid .= _join_facts(s.valid, stale.valid, _ValidityJoin(fact.site))
         s.valid[i] = true
         s.cases = _one_case(s.cases, s.valid)
         return
@@ -1126,8 +1125,23 @@ _read_producer(k) = "the computation"
 Base.@nospecializeinfer function _read_producer(@nospecialize(k::PureKernel))
     recipes = _pure_recipes(k)
     (isnothing(recipes) || isempty(recipes)) && return "the pure kernel"
-    length(recipes) == 1 && return "the equation `$(_recipe_text(only(recipes)))`"
-    "the kernel with equations " * join(("`$(_recipe_text(r))`" for r in recipes), ", ")
+    length(recipes) == 1 && only(recipes).kind === :ordinary && return "the equation `$(_recipe_text(only(recipes)))`"
+    want = getfield(k, :want)
+    results = want isa Tuple ? "(" * join(want, ", ") * ")" : string(want)
+    count = length(recipes) == 1 ? "1 equation" : "$(length(recipes)) equations"
+    "the kernel returning `$results` ($count)"
+end
+
+# A field of a joint call is a read of the call's result. The equation
+# x[i] is the compiler's way of extracting it, not the author's calculation.
+function _read_result(graph, q::Quantity)
+    part = _part_index(q.kernel)
+    if !isnothing(part) && length(q.dependencies) == 1
+        joint = graph.quantities[graph.index[only(q.dependencies)]]
+        producer = isnothing(joint.kernel) ? "the supplied tuple" : _read_producer(joint.kernel)
+        return "result $part of $producer"
+    end
+    "the result of $(_read_producer(q.kernel))"
 end
 
 # The refusal of a read that only some paths can answer. If the quantity is a
@@ -1137,13 +1151,14 @@ end
 # a copy brings with it, so for one the message is the plain one.
 function _path_dependent_error(graph, invocation, read::_PathDependentRead, cache_mode)
     name = read.quantity
-    kernel = graph.quantities[graph.index[name]].kernel
+    q = graph.quantities[graph.index[name]]
+    kernel = q.kernel
     site = read.join.site
     # A source has no equation. Keep the builder's sentence for an unassigned local.
     isnothing(kernel) && return ArgumentError(_unassigned_said(graph, name,
         "Only some paths at $site assign this value before it is read. Give it an entry value in `valid`, " *
         "or assign it on every path to the read. In the compiled method source $name has no entry value."))
-    text = "Whether the result of $(_read_producer(kernel)) is current depends on the incoming path at $site."
+    text = "Whether $(_read_result(graph, q)) is current depends on the incoming path at $site."
     plain = "$text In the compiled method this quantity is `$name`."
     kernel isa PureKernel || return ArgumentError(plain)
     cause = nothing

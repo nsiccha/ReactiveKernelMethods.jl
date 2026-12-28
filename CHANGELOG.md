@@ -9,6 +9,15 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## After 0.1.98
+
+When only some paths leave a result current, `resolve_method` now names
+where the paths split and which binding or equation computed the result.
+For a joint call it gives the result number. For a kernel with several
+equations it lists the results and counts the equations. When a call assigns
+the wrong number of results, `resolved_procedure` gives both counts and
+the binding name when known.
+
 ## 0.1.97
 
 **Breaking in this version.** Each of these says Breaking where it stands
