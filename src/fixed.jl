@@ -280,7 +280,8 @@ function fixed_dense_method(; value_and_gradient=nothing, prototype,
     groups = (; point=_POINT)
     settings = _chain_settings(fixed_dense_prototype, prototype, texts, groups)
     round = kernel_method(ctx, texts, :round!;
-        bindings, groups, constants=(; record=false, observe=_listens(texts)),
+        bindings, groups, constants=_nuts_constants(:blackjax, :dense; record=false, observe=_listens(texts),
+            zero_turns=_zero_turns(texts, :blackjax)),
         phases=(; z=holds_data ? _data_phasepoint : euclidean_phasepoint), kept=_kept_fields(prototype, settings),
         settings)
     share = rk(_freeze_dense, (:steps, :masses, :phases, :cleared, :stopped, :changed, :positions, :densities, :gradients);
