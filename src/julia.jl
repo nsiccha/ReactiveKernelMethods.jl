@@ -607,7 +607,7 @@ _julia_data_argument!(bank::_JuliaProduct, x::_JuliaProduct, layout) =
 # and collisions with the driver's own bindings receive stable local names. A
 # generated name drops its `gensym` number, which counts every `gensym` of the
 # process: a driver that spelled it had its own type at each preparation of one
-# method, and Julia compiled the whole driver again (snag rkm-julia-math-g-73652c0c).
+# method, and Julia compiled the whole driver again.
 function _julia_identifier(name::Symbol)
     name = _local_name(name)
     text = Base.isidentifier(name) ? String(name) : ReactiveKernels._stable_generated_name(name)

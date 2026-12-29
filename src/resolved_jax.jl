@@ -871,7 +871,7 @@ end
 # instead of recomputing the possibly expensive work that produced them.
 # When every layer fails too, the most expanded attempt's refusal is raised:
 # it had the most static information, so what stopped the call alone may
-# already be cured there (snag jax-mixed-record-b5235a12).
+# already be cured there.
 function _jax_mixed_call!(e, env, x, inputs, original_error)
     x.kernel isa PureKernel || throw(original_error)
     frontier = collect(inputs)
