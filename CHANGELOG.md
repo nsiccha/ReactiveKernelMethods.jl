@@ -239,8 +239,9 @@ this file. An entry that breaks something a dependant relies on says
   `hints=(; b=0.0)`. A call that still gives the example is built as before.
 - **A method marked `@traceable` can take arrays** and return a number or several
   numbers in a tuple or a named tuple, as in `near = all_near(before, after, 1e-9)`.
-  The build checks that Julia selects the recorded method, including when a call
-  omits keywords. A more specific unmarked method cannot borrow its source.
+  To infer the layout from a recorded method, the build checks that Julia
+  selects it, including when a call omits keywords. A copy or a hint can
+  supply the layout independently.
   Supply positional arguments explicitly when a default would make Julia
   select a method a second time.
   The mark records source for translation. It does not establish purity or allow

@@ -18022,6 +18022,18 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         push!(cases, name => (build(), expected, 0))
         @test first(last(cases)) == name
     end
+    # Neither a copy nor a layout hint tells the exporter which method to call.
+    # The unmarked vector methods both add 10. The recorded methods still apply to matrices.
+    for (name, state, f) in (("positional", S.probe_state, S.probe), ("default", S.probe_default_state, S.probe_default))
+        local v = [2.0]
+        local m = [2.0;;]
+        local copied = owned(state, :take!, (; v, out=0.0), (:out,))
+        local hinted = compile_state_transition(state, :use!, (; v, out=0.0); outputs=(:out,), hints=(; result=0.0))
+        local inferred = owned(state, :use!, (; v=m, out=0.0), (:out,))
+        push!(cases, "dispatch_$(name)_copy" => (copied, (f(v),), 0),
+            "dispatch_$(name)_hint" => (hinted, (f(v),), 0),
+            "dispatch_$(name)_matrix" => (inferred, (f(m),), 0))
+    end
     # JAX is handed the one result of a function as it is, as the other targets are. So its module is the same whether
     # the result has a name, stands in a tuple of one, or has neither.
     @testset "one_result_jax_$(chop(string(update)))_$(ndims(x))" for update in (:held!, :taken!, :rounds!),
