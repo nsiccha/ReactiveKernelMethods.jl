@@ -4608,7 +4608,7 @@ function _kr_block(x, env, line, caller, derived, of=nothing)
         # `w .= y` with one number on the right is taken as `w = y`, and refused where the build can tell. It knows that of a
         # number that the text has. A number into a slice, as in `A[1, :] .= 0.0`, is another write.
         if !derived && x.head === :.=
-            target, said = QuoteNode(_local_spelled(first(x.args))), QuoteNode(_kr_said(x,of))
+            target, said = QuoteNode(_local_spelled(first(x.args))), QuoteNode(_local_spelled(_kr_said(x,of)))
             last(x.args) isa Number && !Meta.isexpr(first(x.args),:ref) &&
                 return _kr_call(:_refuse_one_number,target,said,last(x.args))
             code = _kr_call(:_kernel_dotted,Expr(:->,Expr(:tuple),code),env,target,said,_kr_place(line))
