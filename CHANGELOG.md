@@ -70,6 +70,11 @@ below, with what to change.
   no longer needs. The update is now refused if the other name is used after the
   write or the draw. Write `(; p=copy(w))`, or use one name for both. An equation
   of the state that makes such a named tuple is asked the same.
+- **Breaking: `z[1]`, `z[:p]` and `getfield(z, :p)` of a named tuple `z` are the
+  array `z.p`.** After `t = z[1]`, a write into `z.p` did not reach `t`, and
+  `copy!(z[1], v)` did not reach `z.p`, and nothing was said. The update is now
+  refused if the other name is used after the write, as it is for `t = z.p`.
+  Write `z.p`, or take a copy.
 - **A layer in place of a step in a line that fills an array.** In
   `w .= v .* renew!()`, where the method's `renew!` gives `w` a new array, Julia
   writes into the array that `w` had before. A layer in place of `renew!` that

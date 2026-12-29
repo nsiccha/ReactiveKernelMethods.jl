@@ -857,6 +857,18 @@ end
     @test gives_julias_values("local w = copy(y)\nz2 = copy(w)\nz2[1] = 9.0\nout = sum(w)", (:out, :w))
 end
 
+# `z[1]` and `z[:p]` are the array `z.p`. Plain Julia's side of this file has no such reading, so nothing is compared here.
+@testset "a field by its number or in brackets, $part" for part in ("z[1]", "z[:p]", "getfield(z, :p)", "(c ? z : s)[1]")
+    # `t` has an earlier value, since the build knows no shape for `z[:p]`.
+    reads = "s = copy(z)\nt = copy(y)\nt = $part\n"
+    refused(text, body) = @test_throws text build("", body, (:out,))
+    refused("writes into `z.p` and reads `t` after that", reads * "z.p[1] = 9.0\nout = sum(t)")
+    refused("writes into `t` and reads `z.p` after that", reads * "t[1] = 9.0\nout = sum(z.p)")
+    refused("`z.p`", "s = copy(z)\ncopy!($part, y)\nout = sum(z.p)")
+    # Without a write after it, `t` has the values: z.p = [1.0, 4.0].
+    @test run!(build("", reads * "out = sum(t) + sum(z.p)", (:out,))).out == 10.0
+end
+
 # An argument of an update is a second name for what the call gave.
 act(lines, arguments="r") = "act!($arguments) = begin\n$lines\nend"
 @testset "a line gives an argument another value" begin
