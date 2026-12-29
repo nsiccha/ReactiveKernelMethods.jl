@@ -190,6 +190,11 @@ second(what, old, new, wrote, read; by="go!", back=false) = "`$by` gives the $wh
         refused("y", "r", "y", "r", "act!(1.0)"; by="act!",
             updates="act!(a; r=y) = begin\nstep!()\nout = a * sum(r)\nend\nstep!() = begin\ny .= 2 .* y\nend")
     end
+    # Reading an entry under the name that missed a write still needs its old value.
+    for write in ("y .= y .+ 1.0", "y .+= 1.0", "y .= w .+ y[1]", "y .= sum(y)", "y .= y", "y[1:1] .= 0.0", "if c\ny .= w\nend")
+        refused("y", "z2", "z2", "y", "z2 = y\nz2[1] = 9.0\n$write\nout = sum(y)")
+    end
+    refused("y", "z2", "y", "z2", "z2 = y\nz2[1] = 9.0\ny .= w\nout = sum(z2)")
     # What the update returns has no name in the text, and goes by the one that it had.
     refused("y", "t.a", "y", "t.a", "t = both(y)\ny[1] = 5.0\nout = sum(t.a)";
         updates="both(r) = begin\nreturn (; a=r, b=1.0)\nend")
@@ -215,13 +220,9 @@ end
     # A line that writes every entry needs none of the old ones, and one that reads them does.
     @testset "$write after a write that the name has missed" for write in ("y .= w", "y .= 2.0", "y .= 2 .* w", "y .= z2", "copy!(y, w)")
         right("z2 = y\nz2[1] = 9.0\n$write\nout = sum(y)")
-        right("hands_on!(a) = begin\na[1] = 9.0\nreturn a\nend", "z2 = hands_on!(y)\n$write\nout = sum(y)")
+        right("z2 = hands_on!(y)\n$write\nout = sum(y)"; updates="hands_on!(a) = begin\na[1] = 9.0\nreturn a\nend")
         right("z2 = y\nz2[1] = 9.0\n$write\ny[1] += 1.0\nout = sum(y)")
     end
-    for write in ("y .= y .+ 1.0", "y .+= 1.0", "y .= w .+ y[1]", "y .= sum(y)", "y .= y", "y[1:1] .= 0.0", "if c\ny .= w\nend")
-        refused("y", "z2", "z2", "y", "z2 = y\nz2[1] = 9.0\n$write\nout = sum(y)")
-    end
-    refused("y", "z2", "y", "z2", "z2 = y\nz2[1] = 9.0\ny .= w\nout = sum(z2)")
     # What the second name holds is computed anew, or the name gets another value.
     right("z2 = y\nz2 = 2 .* z2\nout = sum(y)")
     right("z2 = y\nz2 = w\ny[1] = 9.0\nout = sum(z2)")
@@ -400,9 +401,10 @@ end
     refused(chosen * "writes into `z.p` and reads `t.p` after that", "t = copy(z)\nt = c ? z : t\nz.p[1] = 5.0\nout = sum(t.p)")
     refused("gives `t` the value `z`, which in Julia can be the named tuple `z` itself", "t, s = z, 1.0\nt.b = 5.0\nout = z.b")
     @test gives_julias_values("t = copy(z)\nif c\nt = copy(z)\nend\nz.p[1] = 5.0\nout = sum(t.p)", (:out,))
-    # The array that the line writes into has no name of its own.
-    refused("writes into `c ? w : y`, which in Julia shows an array and is no copy of it, and reads `w` after that",
-        "copy!(c ? w : y, 2 .* w)\nout = sum(w)")
+    # Julia writes into the chosen array. Check both arrays, whichever one the condition selects.
+    for c in (true, false)
+        @test gives_julias_values("copy!(c ? w : y, 2 .* w)\nout = sum(w)", (:out, :w, :y); inputs=(; INPUTS..., c))
+    end
     @test gives_julias_values("if c\ncopy!(w, 2 .* w)\nelse\ncopy!(y, 2 .* w)\nend\nout = sum(w)", (:out,))
     # A tuple holds the array in any of its places, and a copy of the tuple would hold it too.
     @testset "$pair" for pair in ("(y, w)", "(w, 2.0)", "(2.0, w)", "(2.0, w')")
