@@ -279,6 +279,10 @@ The dense warm-up's factor costs more as an equation than as the default mode's 
 
 In compiled Julia a round of either warm-up takes about the default mode's time.
 
-With version 0.1.98 and ReactiveKernels 0.2.417 both rounds have a C++ source in this mode when the target is bound as a kernel. Each was generated for a chain of dimension 3, and clang 21 compiled it as C++17. The compiled rounds were not run, so their numbers were not compared with Julia's. The sources need the headers of Eigen: the one of `warmuphmc_method` includes `Eigen/Core`, and the one of `fixed_dense_method` also includes Eigen's factorizations. The round of `warmuphmc_method` builds as one kernel (`generated/sampler_forms.md`).
+To generate C++ for a round in `:stream` mode, bind the target as a kernel. From 0.1.99, add ReactiveKernelsCpp to your project and run `using ReactiveKernelsCpp` before calling `cpp_source`. Choose an entry name such as `name=:warmup_round` because the C math library already declares `round`.
+
+With ReactiveKernelMethods 0.1.98 and ReactiveKernels 0.2.417, we generated C++ for one round each of `warmuphmc_method` and `fixed_dense_method` for a three-dimensional chain. We renamed the entry to `warmup_round` and compiled both sources as C++17 with Clang 21 and Eigen's headers. We did not run the compiled rounds or compare their results with Julia's.
+
+The sampler table (`generated/sampler_forms.md`) covers only `warmuphmc_method` of the two warm-ups. It records C++ source generation and construction of a single kernel.
 
 The default, `:native`, draws with Julia functions of the package and their Python counterparts, and `:replay` reads supplied variates. Their numbers are unchanged, and they are not the numbers of `:stream`.
