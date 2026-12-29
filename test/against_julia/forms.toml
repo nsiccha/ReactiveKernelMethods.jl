@@ -572,11 +572,12 @@ bank = 'bank = Vector{typeof(d)}(undef, 2); bank[1] = d; bank[2] = d'
 '$FIELD' = 'low'
 '$(:x)' = 'x'
 'touch!(__self__)' = '(y = x + 1)'
-# The equations of names.toml. An equation follows what it reads, so in plain Julia its right side stands for its name.
+# The equations of names.toml. An equation follows what it reads, so in plain Julia its right side stands for its name:
+# an array of its own, which no dotted line around it computes entry by entry.
 'folN = 2x' = ''
 folN = '(2x)'
 'folV = 2 .* w' = ''
-folV = '(2 .* w)'
+folV = 'identity(2 .* w)'
 'folR = pair(x)' = ''
 folR = 'pair(x)'
 # What a function gives is a named tuple that the text may write into.
