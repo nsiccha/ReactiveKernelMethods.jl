@@ -164,7 +164,7 @@ end
         @test (only(values(run!(method))), only(values(transition!(prepare_julia(method))))) == (value, value)
     end
     # An equation of a state gives an entry no name of its own there, since it would be read on every path.
-    @test_throws "`rows[k].mu` stands inside a larger expression; give the entry a name first" Core.eval(C,
+    @test_throws "`(rows[k]).mu` stands inside a larger expression; give the entry a name first" Core.eval(C,
         :(@kernel entry_in_an_equation(k, rows, x) = begin
             ok = 0 < k < rows[k].mu
             go!() = (x = ok ? 1.0 : 2.0)
