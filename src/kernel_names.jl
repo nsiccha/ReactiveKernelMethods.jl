@@ -210,16 +210,17 @@ struct _NameUses{C}
     read::Set{Symbol}                             # what is read by anything but such a line, by itself or through equations
     back::Vector{Symbol}                          # the outputs that the caller selected
     counters::Set{Symbol}                         # the counters of streams
+    keys::Dict{Symbol,Symbol}                     # the counter of a stream that a line hands on field by field => its key
     calls::Vector{Tuple{Vector{Int},MethodInstruction}} # each call that has lines of its own with an argument on the left
     own::Union{Nothing,Vector{Int}}               # in the uses of one such call alone: these lines
     numbers::Set{Symbol}                          # the counters that are read by themselves, which are numbers
 end
 _NameUses(ctx, whole, counters, own) = _NameUses(ctx, whole, Tuple{Int,Vector{Pair{Symbol,Symbol}}}[], Set{Symbol}(), Set{Symbol}(),
-    Symbol[], counters, Tuple{Vector{Int},MethodInstruction}[], own, Set{Symbol}())
+    Symbol[], counters, Dict{Symbol,Symbol}(), Tuple{Vector{Int},MethodInstruction}[], own, Set{Symbol}())
 # The caller reads the outputs that it selected, each a value of `outputs`.
 function _NameUses(ctx, bodies, outputs; own=nothing)
     u = _NameUses(ctx, _wholes(ctx), _stream_counters(ctx), own)
-    foreach(body -> _counters_handed!(u, body), bodies)
+    foreach(body -> _streams_handed!(u, body), bodies)
     isnothing(own) && foreach(n -> _output_read!(u.back, get(outputs, n, n)), something(ctx.build.given_back, ()))
     reads = copy(u.back)
     foreach(body -> _uses!(u, reads, body), bodies)
@@ -249,8 +250,9 @@ function _uses!(u, reads, x::Transition)
     end
     foreach(n -> n in x.inputs && push!(u.drawn, n), x.outputs)
 end
-# Beside the key the counter is the stream.
-_reads_key(u, n::Symbol, inputs) = !haskey(u.whole, n) || get(u.ctx.projections, u.whole[n] => :key, nothing) in inputs
+# Beside the key the counter is the stream. Of a stream that no line hands on the build may not know the key.
+_reads_key(u, n::Symbol, inputs) = haskey(u.whole, n) ? get(u.ctx.projections, u.whole[n] => :key, nothing) in inputs :
+    !haskey(u.keys, n) || u.keys[n] in inputs
 function _uses!(u, reads, x::Sequence)
     line = _marked_line(x)
     isnothing(line) && return foreach(i -> _uses!(u, reads, i), x.instructions)
@@ -280,28 +282,38 @@ function _stream_counters(ctx)
     end
     found
 end
-# With the counter of each name that a line gives a stream, as `t` in `t = rng`: `t.counter` is a number too.
-_counters_handed!(u::_NameUses, ::MethodInstruction) = nothing
-_counters_handed!(u::_NameUses, x::Choose) = (_counters_handed!(u, x.yes); _counters_handed!(u, x.no))
-_counters_handed!(u::_NameUses, x::Repeat) = _counters_handed!(u, x.body)
-_counters_handed!(u::_NameUses, x::While) = (isnothing(x.test) || _counters_handed!(u, x.test); _counters_handed!(u, x.body))
-function _counters_handed!(u::_NameUses, x::Sequence)
+# With the counter and the key of each stream that a line hands on, and of the name that gets it, as `rng` and `t` in
+# `t = rng`: `t.counter` is a number too.
+_streams_handed!(u::_NameUses, ::MethodInstruction) = nothing
+_streams_handed!(u::_NameUses, x::Choose) = (_streams_handed!(u, x.yes); _streams_handed!(u, x.no))
+_streams_handed!(u::_NameUses, x::Repeat) = _streams_handed!(u, x.body)
+_streams_handed!(u::_NameUses, x::While) = (isnothing(x.test) || _streams_handed!(u, x.test); _streams_handed!(u, x.body))
+function _streams_handed!(u::_NameUses, x::Sequence)
     line = _marked_line(x)
-    isnothing(line) && return foreach(i -> _counters_handed!(u, i), x.instructions)
+    isnothing(line) && return foreach(i -> _streams_handed!(u, i), x.instructions)
     at, i = line
     facts = u.ctx.build.name_lines[at]
-    facts isa _NameCallFacts && return _counters_handed!(u, i)
+    facts isa _NameCallFacts && return _streams_handed!(u, i)
     isempty(facts.values) && return
     pairs = _handed(i)
-    for ((d, n), side) in zip(pairs, _sides(u, facts, pairs))
-        isnothing(side) || _hands_stream(facts, n, first(side)) && push!(u.counters, d)
+    sides = _sides(u, facts, pairs)
+    for ((d, n), side) in zip(pairs, sides)
+        isnothing(side) && continue
+        handed = _keys_in!(Dict{Symbol,Symbol}(), facts.values[first(side)])
+        merge!(u.keys, handed)
+        haskey(handed, n) || continue
+        push!(u.counters, d)
+        # The name gets the key from the same value of the line.
+        key = findfirst(k -> last(pairs[k]) === handed[n] && !isnothing(sides[k]) && first(sides[k]) == first(side), eachindex(pairs))
+        isnothing(key) || (u.keys[d] = first(pairs[key]))
     end
 end
-# Whether the value `k` of the line is or holds the stream with the counter `n`, and is not `n` alone.
-function _hands_stream(line::_NameLineFacts, n::Symbol, k::Int)
-    streams = Set{Symbol}()
-    _values_in!(Dict{Symbol,String}(), streams, line.values[k])
-    n in streams
+# The counter of each stream that `x` is or holds field by field => its key.
+Base.@nospecializeinfer function _keys_in!(found, @nospecialize(x))
+    x isa NamedTuple || return found
+    counter, key = _name_field(nothing, x, :counter), _name_field(nothing, x, :key)
+    counter isa Symbol && key isa Symbol ? (found[counter] = key) : foreach(i -> _keys_in!(found, getfield(x, i)), 1:nfields(x))
+    found
 end
 # Whether a line hands on `n`, the counter of a stream, by itself, as in `at = rng.counter`: a number, and not the stream.
 function _is_number_of(u::_NameUses, line::_NameLineFacts, n::Symbol, (k, _)::Tuple{Int,String})
@@ -1210,7 +1222,9 @@ function _missed_said(w::_NameWalk, x::_Missed, read::Symbol, back::Bool, what::
     drawn = x.written in w.uses.drawn && endswith(path, ".counter")
     if drawn
         path = String(chopsuffix(path, ".counter"))
-        old, a = isempty(a) ? _name_in_text(n -> get(() -> _said_stream(w.uses, n), w.said, (n, l.update)), w.links, old) : (old, a * path)
+        # An expression, as `c ? rng : made`, gives a second name to the stream in it.
+        old, a = isempty(a) || l.made ? _name_in_text(n -> get(() -> _said_stream(w.uses, n), w.said, (n, l.update)), w.links, old) :
+            (old, a * path)
         # The next round of a loop takes a stream from the name that has not moved.
         side(n) = n === l.new ? 2 : n === old ? 1 : 0
         return _second_stream_said(l.update, a, b * path, side(x.written), side(x.name)) * _said_at(l.place)

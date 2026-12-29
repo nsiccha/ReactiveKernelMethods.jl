@@ -324,6 +324,17 @@ end
         @test_throws "`go!` gives the stream `rng` a second name, `t`, and the method draws from `rng` and uses `t` as well" build(
             stir, "t = rng\n$line", (:x, :out, :rng))
     end
+    # The same with more than the counter in the expression, and where the build holds the stream by its fields.
+    number(body, outputs=(:x, :out, :rng)) = @test gives_julias_values(body, outputs)
+    number("t = rng\nout = 2.0 * t.counter\nx = randn(rng)")
+    number("t = rng\nout = 2.0 * t.counter + randn(rng)")
+    number("other = rng\nout = 2.0 * rng.counter\nx = randn(other)", (:x, :out))
+    number("t = (; from=rng, s=1.0)\nout = 2.0 * t.from.counter\nx = randn(rng)")
+    for line in ("x = randn(rng)\nout = 2.0 * t.counter", "out = randn(rng) + 2.0 * t.counter",
+            "for i in 1:n\nout += 2.0 * t.counter + randn(rng)\nend", "x = randn(rng)\nout = random_normal(t.key, t.counter)")
+        @test_throws "`go!` gives the stream `rng` a second name, `t`, and the method draws from `rng` and uses `t` as well" build(
+            "", "t = rng\n$line", (:x, :out, :rng))
+    end
     # A line that hands on the value of the equation is asked in its place. Any other read of it is taken for a use of the
     # stream, also before the draw, where Julia gives the same number.
     seen = "seen = 2.0 * rng.counter"
