@@ -3,19 +3,17 @@
 usage: centring_round.py OLD NEW OUT.json [--chains 256] [--distinct 64] [--repetitions 20] [--seed 1]
 
 OLD and NEW are directories that `emit_centring.jl` wrote under two versions of RKM, for one model and one setting.
-Two rounds are timed, and in both of them every chain makes its evaluations and has rows in its halo:
+Two batches are timed. Every chain starts with rows in its halo and makes at least one evaluation:
 
   quiet  no chain asks for the step between rounds
   one    the last chain asks for it, and every other one is a chain of `quiet`
 
 OLD's module runs DISTINCT chains until a round after which some of them ask and some do not. The states before that
-round are the chains of both batches, repeated up to CHAINS. So both versions start from the same values and do the
-same work, and their results are compared: the script stops if a count, a flag or a key differs, and reports the
-largest gap of the other values.
+round are the chains of both batches, repeated up to CHAINS. Compare the whole quorum carry before timing, including
+validity, flags and stream keys. Report accepted and rejected moves separately, and count the work of unfinished trees.
 
-Each `round_quorum` is compiled apart from the timing, once per version, and run once. Then the four rounds are run in
-turn REPETITIONS times, each from its own unchanged start. Read the least time and the range: another process on the
-card or the host can only add to a time. The load of the host is recorded with every repetition.
+Each `round_quorum` is compiled once per version and warmed up on each batch. Run the four cases in alternating
+order REPETITIONS times, each from its own unchanged start. Record the host load with every repetition.
 """
 import sys
 
@@ -40,6 +38,9 @@ from rkm_jax import load_module
 from rkm_state import quorum_thresholds
 from rkm_warmuphmc import warmuphmc_state
 
+# As in test/warmuphmc_log_density.py, relative to the reference magnitude or one, whichever is larger.
+TOLERANCE = 1e-7
+
 
 class Version:
     def __init__(self, directory):
@@ -51,9 +52,16 @@ class Version:
         module = load_module(self.directory / "method.py")
         self.method = module.bind(data=module.prepare_data(self.data))
         self.names = self.method.QUANTITIES[:-1]
+        if not any(field["name"] == "chain_key" and field["kind"] == "stream_key" for field in self.spec):
+            raise ValueError(f"{directory} needs stream keys")
 
     def at(self, states, name):
         return np.asarray(states[0][self.names.index(name)])
+
+    def spent(self, states):
+        # A transition charges its evaluations to the total only when it finishes.
+        return self.at(states, "evaluations") + np.where(
+            self.at(states, "in_transition"), self.at(states, "n_states"), 0)
 
 
 def starts(version, distinct, seed):
@@ -74,27 +82,74 @@ def round_with_both(version, states, limit):
     for number in range(1, limit + 1):
         after = run(states)
         asks = np.asarray(after[0][flag])
-        quiet = ~asks & (version.at(states, "halo_size") > 0) & (version.at(after, "phase") <= 3)
-        if asks.any() and quiet.any():
-            return states, number, np.flatnonzero(asks), np.flatnonzero(quiet)
+        eligible = ((version.at(states, "halo_size") > 0) & (version.at(after, "halo_size") > 0)
+                    & (version.spent(after) > version.spent(states)) & (version.at(after, "phase") <= 3))
+        asking, quiet = np.flatnonzero(eligible & asks), np.flatnonzero(eligible & ~asks)
+        if asking.size and quiet.size:
+            return states, after, number, asking, quiet
         states = step(after)
     raise RuntimeError(f"no round of the first {limit} has chains that ask for the step beside chains that do not")
 
 
-def compared(version, states, others):
-    """The largest gap of the floating-point values of two results, relative to one or to their size."""
+def compared(names, reference, candidate):
+    """Compare distinct modules' named tuples by field, including the validity mask and quorum metadata."""
+    def fields(carry):
+        values, valid = carry.states
+        return {**carry._asdict(), "states": (dict(zip(names, values, strict=True)), valid)}
+
+    left, right = fields(reference), fields(candidate)
+    if jax.tree.structure(left) != jax.tree.structure(right):
+        raise ValueError("the quorum carries have different structures")
     gap = 0.0
-    for name, a, b in zip(version.names, states[0], others[0], strict=True):
-        for x, y in zip(jax.tree.leaves(a), jax.tree.leaves(b), strict=True):
-            x, y = np.asarray(x), np.asarray(y)
-            if x.dtype.kind != "f":
-                assert np.array_equal(x, y), f"the versions differ in {name}"
-                continue
-            finite = np.isfinite(x)
-            assert np.array_equal(finite, np.isfinite(y)), f"the versions differ in {name}"
-            scale = np.maximum(np.abs(x[finite]), 1.0)
-            gap = max(gap, float(np.max(np.abs(x[finite] - y[finite]) / scale, initial=0.0)))
+    for (path, a), b in zip(jax.tree.leaves_with_path(left), jax.tree.leaves(right), strict=True):
+        x, y = np.asarray(a), np.asarray(b)
+        label = jax.tree_util.keystr(path)
+        if x.dtype != y.dtype or x.shape != y.shape:
+            raise ValueError(f"{label} differs in type or shape")
+        if x.dtype.kind != "f":
+            np.testing.assert_array_equal(x, y, err_msg=label)
+            continue
+        finite = np.isfinite(x)
+        # assert_array_equal distinguishes the signs of infinity and requires matching NaN positions.
+        np.testing.assert_array_equal(x[~finite], y[~finite], err_msg=label)
+        np.testing.assert_array_equal(finite, np.isfinite(y), err_msg=label)
+        scale = np.maximum(np.abs(x[finite]), 1.0)
+        difference = float(np.max(np.abs(x[finite] - y[finite]) / scale, initial=0.0))
+        if difference > TOLERANCE:
+            raise ValueError(f"{label} scaled difference {difference} exceeds {TOLERANCE}")
+        gap = max(gap, difference)
     return gap
+
+
+def work(version, case, start, end, before_step):
+    """Validate each lane against the same round run without the between-round step."""
+    if (bool(start.finished) or bool(start.pending) or int(start.rounds) != 0
+            or bool(end.finished) or not bool(end.pending) or int(end.rounds) != 1):
+        raise ValueError(f"{case} must advance one round and await judgment")
+    at = version.at
+    before, after = start.states, end.states
+    halo = at(before, "halo_size")
+    rows = at(before_step, "halo_size")
+    asked = np.zeros_like(halo, dtype=bool)
+    asked[-1] = case == "one"
+    np.testing.assert_array_equal(at(before, "transport_pending"), False)
+    np.testing.assert_array_equal(at(before_step, "transport_pending"), asked)
+    np.testing.assert_array_equal(at(after, "transport_pending"), False)
+    np.testing.assert_array_equal(at(after, "halo_size"), np.where(asked, 0, rows))
+    np.testing.assert_array_equal(at(after, "chain_key"), at(before, "chain_key"))
+    spent = version.spent(after) - version.spent(before)
+    np.testing.assert_array_equal(version.spent(after), version.spent(before_step))
+    if np.any((halo <= 0) | (rows <= 0) | (spent <= 0) | (spent > at(before, "segment_evaluations"))):
+        raise ValueError(f"{case} invalid work per lane: halo {halo} -> {rows}, evaluations {spent}")
+    accepted = at(after, "centering_updates") - at(before, "centering_updates")
+    rejected = at(after, "centering_rejections") - at(before, "centering_rejections")
+    changed = np.any(at(after, "control") != at(before, "control"), axis=1)
+    np.testing.assert_array_equal(accepted, changed.astype(int))
+    np.testing.assert_array_equal(rejected, (asked & ~changed).astype(int))
+    np.testing.assert_array_equal(accepted + rejected, asked.astype(int))
+    return dict(accepted=int(accepted.sum()), rejected=int(rejected.sum()), evaluations=int(spent.sum()),
+                evaluations_per_lane=spent.tolist(), halo_start=halo.tolist(), halo_before_step=rows.tolist(),
+                halo_end=at(after, "halo_size").tolist())
 
 
 def main():
@@ -107,23 +162,31 @@ def main():
     parser.add_argument("--repetitions", type=int, default=20)
     parser.add_argument("--rounds", type=int, default=200, help="how far to look for the round")
     parser.add_argument("--seed", type=int, default=1)
+    parser.add_argument("--platform", choices=("cpu", "gpu"), help="refuse a different backend")
     args = parser.parse_args()
     if min(args.chains, args.distinct) < 2 or min(args.repetitions, args.rounds) < 1:
         parser.error("give two chains or more, and one repetition and one round or more")
+    if args.platform and args.platform != jax.default_backend():
+        parser.error(f"expected {args.platform}, got {jax.default_backend()}")
     versions = {"old": Version(args.old), "new": Version(args.new)}
     old, new = versions.values()
-    assert old.emitted["module_sha256"] != new.emitted["module_sha256"], "OLD and NEW hold the same module"
-    assert old.names == new.names and old.data == new.data and old.spec == new.spec, "not one model and one setting"
+    if old.emitted["module_sha256"] == new.emitted["module_sha256"]:
+        parser.error("OLD and NEW hold the same module")
+    if old.names != new.names or old.data != new.data or old.spec != new.spec:
+        parser.error("the versions need the same model data and state description")
 
-    states, number, asking, quiet = round_with_both(old, starts(old, args.distinct, args.seed), args.rounds)
+    initial = starts(old, args.distinct, args.seed)
+    states, before_step, number, asking, quiet = round_with_both(old, initial, args.rounds)
     chosen = {"quiet": np.resize(quiet, args.chains)}
     chosen["one"] = np.append(chosen["quiet"][:-1], asking[0])
     batches = {name: jax.tree.map(lambda x, lanes=lanes: x[lanes], states) for name, lanes in chosen.items()}
 
     result = dict(device=str(jax.devices()[0]), platform=jax.default_backend(), jax=jax.__version__,
+                  device_kind=jax.devices()[0].device_kind, seed=args.seed, repetitions=args.repetitions,
                   chains=args.chains, distinct=args.distinct, round=number, asking=len(asking), quiet=len(quiet),
-                  halo_rows={name: int(old.at(batch, "halo_size").max()) for name, batch in batches.items()},
-                  versions={name: version.emitted for name, version in versions.items()}, compile_seconds={},
+                  lanes={case: lanes.tolist() for case, lanes in chosen.items()},
+                  versions={name: version.emitted for name, version in versions.items()},
+                  tolerance=TOLERANCE, largest_gap={}, work={}, lower_seconds={}, compile_seconds={},
                   first_seconds={}, round_seconds={}, load=[])
     compiled, carries, ends = {}, {}, {}
     for name, version in versions.items():
@@ -131,32 +194,40 @@ def main():
         for case, batch in batches.items():
             carries[name, case] = jax.block_until_ready(begin(batch, args.chains, quorum_thresholds()))
         start = perf_counter()
-        compiled[name] = jax.jit(version.method.round_quorum).lower(carries[name, "quiet"]).compile()
+        lowered = jax.jit(version.method.round_quorum).lower(carries[name, "quiet"])
+        result["lower_seconds"][name] = perf_counter() - start
+        start = perf_counter()
+        compiled[name] = lowered.compile()
         result["compile_seconds"][name] = perf_counter() - start
         for case in batches:
             start = perf_counter()
             ends[name, case] = jax.block_until_ready(compiled[name](carries[name, case]))
             result["first_seconds"][f"{name} {case}"] = perf_counter() - start
-    for case, batch in batches.items():
-        after = ends["new", case].states
-        assert int(ends["new", case].rounds) == 1, f"the round of `{case}` did not run"
-        changes = sum(old.at(after, n) - old.at(batch, n) for n in ("centering_updates", "centering_rejections"))
-        assert changes.sum() == (case == "one"), f"{changes.sum()} chains changed their centring in `{case}`"
-        result.setdefault("largest_gap", {})[case] = compared(old, ends["old", case].states, after)
-        result.setdefault("evaluations", {})[case] = int((old.at(after, "evaluations")
-                                                          - old.at(batch, "evaluations")).sum())
-    for _ in range(args.repetitions):
-        result["load"].append(os.getloadavg()[0])
-        for (name, case), carry in carries.items():
-            start = perf_counter()
-            jax.block_until_ready(compiled[name](carry))
-            result["round_seconds"].setdefault(f"{name} {case}", []).append(perf_counter() - start)
-    args.output.write_text(json.dumps(result, indent=1) + "\n")
+    for case, lanes in chosen.items():
+        if compared(old.names, carries["old", case], carries["new", case]) != 0:
+            raise ValueError(f"{case} starts differ")
+        expected = jax.tree.map(lambda x: x[lanes], before_step)
+        reference = work(old, case, carries["old", case], ends["old", case], expected)
+        if work(new, case, carries["new", case], ends["new", case], expected) != reference:
+            raise ValueError(f"{case} versions did different work")
+        result["work"][case] = reference
+        result["largest_gap"][case] = compared(old.names, ends["old", case], ends["new", case])
+        print(case, "evaluations", reference["evaluations"], "accepted", reference["accepted"],
+              "rejected", reference["rejected"], "largest scaled gap", result["largest_gap"][case], flush=True)
 
-    print(f"{result['device']}, {args.chains} chains, round {number}, halo rows {result['halo_rows']}, "
+    order = [(name, case) for case in batches for name in versions]
+    for repeat in range(args.repetitions):
+        result["load"].append(os.getloadavg()[0])
+        for name, case in (order if repeat % 2 == 0 else reversed(order)):
+            start = perf_counter()
+            jax.block_until_ready(compiled[name](carries[name, case]))
+            result["round_seconds"].setdefault(f"{name} {case}", []).append(perf_counter() - start)
+    args.output.write_text(json.dumps(result, indent=1, allow_nan=False) + "\n")
+
+    print(f"{result['device']}, {args.chains} chains, round {number}, "
           f"load {min(result['load']):.1f} to {max(result['load']):.1f}")
-    print("compile seconds", {name: round(s, 2) for name, s in result["compile_seconds"].items()})
-    print("evaluations", result["evaluations"], "largest gap between the versions", result["largest_gap"])
+    for field in ("lower_seconds", "compile_seconds", "first_seconds"):
+        print(field, {name: round(s, 4) for name, s in result[field].items()})
     for name, seconds in result["round_seconds"].items():
         print(f"{name:10s} least {min(seconds):.4f} s  median {np.median(seconds):.4f} s  most {max(seconds):.4f} s")
 
