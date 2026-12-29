@@ -108,7 +108,7 @@ Base.@nospecializeinfer function _kernel_second!(s, @nospecialize(targets::Tuple
     isnothing(s.source.layouts) && return line
     isempty(fields) && (values = Any[_made_copy(s, t) ? _CopyOf(x) : x for (t, x) in zip(targets, values)])
     hands(x) = x isa Union{Symbol,NamedTuple} && x !== :self && !_holds_state(s, x)
-    kept = [i for i in eachindex(values) if hands(values[i]) && !_told_too(s, values[i], right[i]) || values[i] isa _CopyOf && hands(values[i].value)]
+    kept = [i for i in eachindex(values) if hands(values[i]) || values[i] isa _CopyOf && hands(values[i].value)]
     all(i -> values[i] isa _CopyOf, kept) && empty!(kept)
     # What the names on the left stand for once the line is built.
     named = Any[t isa _Name ? _kernel_ref(s, t.name) : nothing for t in targets]
@@ -131,24 +131,6 @@ function _names_callers(s, name::Symbol)
     !isnothing(f) && !_in_default(s) && (name in f.positional || name in f.keywords) && name ∉ f.locals && haskey(s.arguments, name)
 end
 _in_default(s) = (default = s.source.build.default; !isnothing(default) && default[2] == length(s.active))
-# Whether `x`, which a default names as `text`, is also what the call gave for another argument, as in `act!(rng)` of
-# `act!(q; r=rng)`. The text of the update does not say that `q` and `r` are one value there, and `r` keeps the value of the
-# call. Where the default names an argument, as in `act!(q; r=q)`, the text says it.
-Base.@nospecializeinfer function _told_too(s, @nospecialize(x), text::String)
-    _in_default(s) || return false
-    (f, _, called) = s.source.build.default
-    root = Symbol(first(eachsplit(text, '.')))
-    (root in f.positional || root in f.keywords) && return false
-    whole = _wholes(s.source)
-    around(n) = haskey(whole, n) ? Symbol[n; around(whole[n])] : Symbol[n]
-    slots = _record_slots(x)
-    any(called) do name
-        given = get(s.arguments, name, nothing)
-        given isa Union{Symbol,NamedTuple} && given !== :self || return false
-        told = _record_slots(given)
-        any(n -> !isdisjoint(around(n), slots), told) || any(n -> !isdisjoint(around(n), told), slots)
-    end
-end
 # The finished call `body` of an update. The lines after the first `before` marks are its own and those of the calls in it.
 function _names_until!(s, body::MethodInstruction, before::Int)
     lines = s.source.build.name_lines

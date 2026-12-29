@@ -527,15 +527,32 @@ end
     end
 end
 
-# The text of `act!(s; r=z)` does not say that the call `act!(z)` gives `s` the value that the default names. `r` has the value
-# of the call then. Where the default names the argument, or the text writes `z` itself, the text says it.
+# The text of `act!(s; r=z)` does not say that the call `act!(z)` gives `s` the value that the default names. The call does.
+# Up to 0.1.98 `r` kept the value from before the write there, without an error.
 @testset "an argument whose default names what the call gives for another one" begin
-    @test gives((2.0,), "act!(s; r=z) = begin\ns.b = 9.0\nout = r.b\nend", "act!(z)", (:out,))
-    @test gives((0.0,), "act!(s; r=rng) = begin\ns.counter = 5\nout = 1.0 * r.counter\nend", "act!(rng)", (:out,))
-    refused(head, line, call) = @test_throws "`act!` gives the named tuple " build(
-        "act!($head) = begin\n$line\nout = r.b\nend", call, (:out,))
-    refused("s; r=s", "s.b = 9.0", "act!(z)")
-    refused("s; r=z", "z.b = 9.0", "act!(1.0)")
+    act(head, lines) = "act!($head) = begin\n$lines\nend"
+    refused(head, lines, call; updates="") = @test_throws "`act!` gives the named tuple " build(
+        "$updates\n" * act(head, lines), call, (:out,))
+    refused("s; r=s", "s.b = 9.0\nout = r.b", "act!(z)")
+    refused("s; r=z", "z.b = 9.0\nout = r.b", "act!(1.0)")
+    refused("s; r=z", "s.b = 9.0\nout = r.b", "act!(z)")
+    refused("s, r=z", "s.b = 9.0\nout = r.b", "act!(z)")
+    refused("s; r=z", "set!(s)\nout = r.b", "act!(z)"; updates="set!(t) = begin\nt.b = 9.0\nend")
+    refused("s; r=rng", "s.counter = 5\nout = 1.0 * r.counter", "act!(rng)")
+    @test_throws "`act!` gives the array `z.p` a second name, `r`, writes into `z.p` and reads `r` after that" build(
+        act("s; r=z.p", "s.p[1] = 9.0\nout = sum(r)"), "act!(z)", (:out,))
+    right(head, lines, call, outputs=(:out, :z)) = @test gives_julias_values(call, outputs; updates=act(head, lines))
+    # A write under the argument itself is one to the value that its default names.
+    right("s; r=z", "r.b = 9.0\nout = s.b", "act!(z)")
+    right("s; r=z", "out = r.b\ns.b = 9.0", "act!(z)")
+    right("s; r=z", "out = r.b + s.b", "act!(z)")
+    # The call gives a value of its own.
+    right("s; r=z", "s.b = 9.0\nout = r.b", "q = copy(z)\nact!(q)")
+    # A field that is a number gives no second name.
+    right("s; r=z.b", "s.b = 9.0\nout = r", "act!(z)")
+    right("s; r=rng", "x = randn(s)\nout = randn(r)", "act!(rng)", (:x, :out, :rng))
+    # An array that is told is a value, as the manual says, and no name for the caller's: Julia gives 28.0.
+    @test gives((22.0,), act("s; r=w", "s[1] = 9.0\nout = sum(r) + sum(s)"), "act!(w)", (:out,))
 end
 
 # `f(copy(y), poke!())` computes its first argument before the step. The build holds that value, and no line of the text has a
