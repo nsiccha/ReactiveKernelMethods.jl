@@ -25447,12 +25447,22 @@ end
             ("local r = v[1:2]; local (a, b) = r; sort!(a); 0.0", "r"), ("local (a, b...) = v[1:2]; sort!(a); 0.0", "v[1:2]"),
             ("for u in (length(v) > 1 ? v[1:2] : v[2:2]); sort!(u); end; 0.0", "length(v) > 1 ? v[1:2] : v[2:2]"),
             ("for r in (v[1:2], v[2:2]), u in r; sort!(u); end; 0.0", "r"), ("for (a, b) in (v[1:2],); sort!(a); end; 0.0", "(v[1:2],)"),
-            ("for u in [v[1:2]...]; sort!(u); end; 0.0", "[v[1:2]...]"), ("local r = [x, y]; for u in r; sort!(u); end; 0.0", "r"))
+            ("for u in [v[1:2]...]; sort!(u); end; 0.0", "[v[1:2]...]"), ("local r = [x, y]; for u in r; sort!(u); end; 0.0", "r"),
+            # A new list or range can still hold the arrays of the state inside pairs or fields.
+            ("local r = [(x, 1.0), (y, 2.0)]; for (a, b) in r; sort!(a); end; 0.0", "r"),
+            ("local r = [(x, 1.0), (y, 2.0)]; sum(sum(sort!(a)) for (a, b) in r)", "r"),
+            ("for (a, (b, u)) in ((copy(x), v[1:2]),); sort!(b); end; 0.0", "((copy(x), v[1:2]),)"),
+            ("local (; r) = (; r=v[1:2]); for u in r; sort!(u); end; 0.0", "r"),
+            ("local r = (copy(x), copy(y)); for i in 1:2; r = v[1:2]; end; for u in r; sort!(u); end; 0.0", "r"))
         said = refused_alone(in_each(body); names...)
         @test startswith(said, "`go!` writes into `x` or `y` in `")
         @test occursin("where `$part` can hold one of them itself. ", said)
         @test occursin("Write into a copy, `deepcopy($part)`, and assign `x`", said)
     end
+    pairs_line = :(t = sum(map(v -> (for (a, b) in v[1:2]; sort!(a); end; 0.0), (((x, 1.0), (y, 2.0)),))))
+    said = refused_alone(pairs_line; names...)
+    @test startswith(said, "`go!` writes into `x` or `y` in `")
+    @test occursin("Write into a copy, `deepcopy(v[1:2])`", said)
     @testset "refused with quantities of its names: $line" for line in (in_each("(a, b) = v[1:2]; sum(sort!(b))"),
             :(t = sum(map(v -> (r = (2 .* v, y); for u in r; sort!(u); end; 0.0), (x, x)))),
             :(t = sum(map(v -> (r = (2 .* v, y); (a, b) = r; sum(sort!(b))), (x, x)))),
@@ -25469,7 +25479,14 @@ end
             in_each("local r = deepcopy(v[1:2]); for u in r; sort!(u); end; 0.0"),
             in_each("local r = v[1:2]; for u in r; u = copy(u); sort!(u); end; 0.0"),
             in_each("local r = v[1:2]; r = (2 .* r[1], 1 .* r[2]); for u in r; sort!(u); end; 0.0"),
-            # The other name of the line is that of a new array.
+            # Only the name written matters, even when both names receive entries of a list or range.
+            in_each("local (a, (b, u)) = (x, [y[1:2], y[2:3]]); sort!(b); 0.0"),
+            in_each("local (a, b) = (x, x[1:2]); sort!(b); 0.0"),
+            in_each("local r = [(x, copy(y))]; for (a, b) in r; sort!(b); end; 0.0"),
+            in_each("local (r, a) = ([(x, copy(y))], 1.0); for (u, b) in r; sort!(b); end; 0.0"),
+            in_each("local (; r) = (; r=[(x, copy(y))]); for (u, b) in r; sort!(b); end; 0.0"),
+            in_each("local (; r) = (; r=v[1:2]); sum(sum(u) for u in r)"),
+            in_each("local r = [(copy(x), 1.0), (copy(y), 2.0)]; for (a, b) in r; sort!(a); end; 0.0"),
             in_each("local (a, b) = (copy(x), v[1:2]); sort!(a); 0.0"), in_each("for (a, b) in ((copy(x), v[1:2]),); sort!(a); end; 0.0"),
             in_each("local (a, (b, u)) = (copy(x), v[1:2]); sort!(a); 0.0"), in_each("local (a, b) = v[1:2]; sort!(copy(b)); 0.0"),
             in_each("local (a, b) = v[1:2]; a = copy(a); sort!(a); 0.0"), in_each("local (a, b) = copy.(v[1:2]); sort!(b); 0.0"),
