@@ -59,6 +59,20 @@ this file. An entry that breaks something a dependant relies on says
   not asked, as before: `t = f(z)` and `t = f(values(z))` are built, also where
   `f` gives `z.p` itself.
 
+### A write into one of two arrays
+
+- **Another value than before, now Julia's:** `copy!(c ? w : v, y)` in an update
+  writes into the array that the choice gives. It wrote into a value of its
+  own, and `w` and `v` stayed as they were, without an error. The same goes for
+  `copyto!` and `copy!!`, and for a choice among fields, as `c ? z.p : w` and
+  `(c ? z : s).p`.
+- **Built now:** `(c ? w : v) .= y`, `(c ? w : v)[1] = 9.0`,
+  `(c ? w : v)[1] += 1.0` and `(c ? z : s).q = 2.0`. They stopped with
+  "expected a reactive field or method argument".
+- **Refused:** `(c ? w : v)[1] = step!()`, where the right side calls a method.
+  Julia runs it before it takes the array, which `step!` can change. Give the
+  result a name in a line before.
+
 ### A copy of a state is a state of its own
 
 - **Another value than before, now Julia's:** after `e = copy(inner)`, or

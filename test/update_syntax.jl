@@ -5044,6 +5044,119 @@ end
         own_name_in_loop!, poked!, renewed!, then_read!)[update]()
     (x, w, n)
 end
+# A choice on the left of a write: Julia writes into the array that it gives. 0.1.96 to 0.1.98 leave `w` and `v` as they
+# are after `copy!(flag ? w : v, y)`, without an error.
+const CHOSEN_PLACE = quote
+    next!() = begin
+        n = n + 1
+        return n .* v
+    end
+    flip!() = begin
+        flag = !flag
+        return 2 .* v
+    end
+    flipped!() = begin
+        flag = !flag
+        return flag
+    end
+    plain!() = begin
+        copy!(flag ? w : v, 2 .* w)
+    end
+    by_copyto!() = begin
+        copyto!(flag ? w : v, 2 .* w)
+    end
+    three!() = begin
+        copy!(flag ? (n > 1 ? v : w) : u, 2 .* w)
+    end
+    ways!() = begin
+        copy!(if n > 5
+            w
+        elseif flag
+            v
+        else
+            u
+        end, 2 .* w)
+    end
+    dotted!() = begin
+        (flag ? w : v) .= 2 .* w
+    end
+    dotted_update!() = begin
+        (flag ? w : v) .+= 1.0
+    end
+    entry!() = begin
+        (flag ? w : v)[1] = 9.0
+    end
+    entry_update!() = begin
+        (flag ? w : v)[2] += 9.0
+    end
+    a_step!() = begin
+        copy!(flag ? w : v, next!())
+    end
+    flips!() = begin
+        copy!(flag ? w : v, flip!())
+        (flag ? w : v) .= flip!()
+    end
+    of_a_step!() = begin
+        copy!(flipped!() ? w : v, flag ? 2 .* w : 3 .* v)
+    end
+    in_a_loop!() = begin
+        for i in 1:3
+            i == 2 && continue
+            copy!(i == 1 ? w : v, i .* v)
+        end
+    end
+    short_form!() = begin
+        n > 0 && copy!(flag ? w : v, 2 .* w)
+    end
+end
+@eval @kernel chosen_place(w, v, u, n, flag) = begin
+    $(CHOSEN_PLACE.args...)
+end
+@eval function julia_chosen_place(update, w, v, u, n, flag)
+    $(CHOSEN_PLACE.args...)
+    (; plain!, by_copyto!, three!, ways!, dotted!, dotted_update!, entry!, entry_update!, a_step!, flips!, of_a_step!,
+        in_a_loop!, short_form!)[update]()
+    (w, v, u, n, flag)
+end
+@kernel chosen_place_refused(w, v, n, flag) = begin
+    second_name!() = begin
+        t = w
+        copy!(flag ? w : v, 2 .* w)
+        n = sum(t)
+    end
+    one_of!(p, q) = begin
+        copy!(flag ? p : q, 3 .* v)
+    end
+    an_argument!() = begin
+        one_of!(w, v)
+    end
+end
+# The fields of one of two named tuples.
+const CHOSEN_FIELD = quote
+    of_two!() = begin
+        copy!(flag ? a.w : b.w, 2 .* b.w)
+    end
+    of_the_choice!() = begin
+        copy!((flag ? a : b).w, 2 .* b.w)
+    end
+    dotted!() = begin
+        (flag ? a : b).w .= 2 .* b.w
+    end
+    entry!() = begin
+        (flag ? a : b).w[1] = 9.0
+    end
+    number!() = begin
+        (flag ? a : b).n += 1.0
+    end
+end
+@eval @kernel chosen_field(a, b, flag) = begin
+    $(CHOSEN_FIELD.args...)
+end
+@eval function julia_chosen_field(update, a, b, flag)
+    $(CHOSEN_FIELD.args...)
+    (; of_two!, of_the_choice!, dotted!, entry!, number!)[update]()
+    ((a.w, a.n), (b.w, b.n))
+end
 # The same with a field of a record as the target, also through the argument of an update.
 const COPIED_ONTO_FIELD = quote
     next!() = begin
@@ -18134,6 +18247,41 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         expected = flag ? (x, w, n) : (0.0, update === :of_choice! ? copied.v : old, 1.0)
         @test S.julia_copied_onto(update, copy(old), copied.v, 1.0, 0.0, flag) == expected
         both_give(expected, owned(S.copied_onto, update, (; copied..., flag), (:x, :w, :n)))
+    end
+    @testset "a choice on the left of a write: $(chop(string(update))) $flag" for update in (:plain!, :by_copyto!, :three!, :ways!,
+            :dotted!, :dotted_update!, :entry!, :entry_update!, :a_step!, :flips!, :of_a_step!, :in_a_loop!, :short_form!),
+            flag in (true, false)
+        given = (; w=old, v=[10.0, 20.0], u=[5.0, 7.0], n=1.0, flag)
+        expected = S.julia_chosen_place(update, map(copy, given[(:w, :v, :u)])..., 1.0, flag)
+        @test expected[1:3] != (given.w, given.v, given.u)
+        both_give(expected, owned(S.chosen_place, update, given, (:w, :v, :u, :n, :flag)))
+    end
+    @testset "a choice on the left of a write to a field: $(chop(string(update))) $flag" for update in (:of_two!, :of_the_choice!,
+            :dotted!, :entry!, :number!), flag in (true, false)
+        a, b = (; w=old, n=1.0), (; w=[10.0, 20.0], n=2.0)
+        expected = S.julia_chosen_field(update, (S.BesideFields(m.n, copy(m.w), old) for m in (a, b))..., flag)
+        s = owned(S.chosen_field, update, (; a, b, flag), (:a, :b))
+        for out in (run!(s), transition!(prepare_julia(s)))
+            @test ((out.a.w, out.a.n), (out.b.w, out.b.n)) == expected
+        end
+    end
+    @testset "a choice on the left that is refused" begin
+        given = (; w=old, v=[10.0, 20.0], n=1.0, flag=true)
+        # Julia takes the right side of `place[i] = y` before the place.
+        @test_throws "a kernel update cannot use `(flag ? w : v)[1] = step!()`" Core.eval(S, :(@kernel entry_of_a_step(w, v, n,
+                flag) = begin
+            step!() = begin
+                n = n + 1
+                return n
+            end
+            go!() = begin
+                (flag ? w : v)[1] = step!()
+            end
+        end))
+        @test_throws "gives the array `w` a second name, `t`, writes into `w` and reads `t`" owned(S.chosen_place_refused,
+            :second_name!, given, (:n,))
+        @test_throws "hands the array `w` to `one_of!` under the name `p`, writes into `p`" owned(S.chosen_place_refused,
+            :an_argument!, given, (:w,))
     end
     @testset "copied_onto_field_$(chop(string(update)))" for (update, n, w) in ((:plain!, 2.0, [20.0, 40.0]),
             (:reads_it!, 2.0, [21.0, 42.0]), (:poked!, 1.0, [20.0, 40.0]), (:renewed!, 1.0, zeroed), (:told!, 2.0, [20.0, 40.0]),

@@ -3678,6 +3678,23 @@ function _returned!(s)
     s.returned[]
 end
 
+# A write into one of two places, as in `copy!(c ? w : v, y)`, `(c ? w : v) .= y` and `(c ? p : q).x[1] += 2`, is that write
+# in each arm of an `if`. Julia takes the condition first and the right side after it, in both texts. Only `place[i] = y`
+# takes the right side first, so a call there that can write is refused.
+function _write_in_arms(s, x)
+    at = x.head === :call ? (length(x.args) == 3 && first(x.args) in _COPIES ? 2 : 0) : Int(_is_assigning(x))
+    choice = iszero(at) ? nothing : _chosen_place(x.args[at])
+    isnothing(choice) && return x
+    x.head === :(=) && Meta.isexpr(x.args[1], :ref) && any(a -> _holds_step(s, a), x.args) && _refuse("`$(_text_said(x))`, " *
+        "which writes into one of two arrays and calls a method or draws in the same line", "give the result of the call a " *
+        "name in a statement before the line, as in `before = step!()`, and write `before` in its place")
+    arm(place) = (y = copy(x); y.args[at] = _replace_node(x.args[at], choice, _strip_block(place)); _block((y,)))
+    Expr(:if, choice.args[1], arm(choice.args[2]), arm(choice.args[3]))
+end
+# The choice that `place` starts from: `c ? w : v` itself, and that of `(c ? p : q).x` and of `(c ? w : v)[i]`.
+_chosen_place(x) = Meta.isexpr(x, (:if, :elseif), 3) ? (any(a -> Meta.isexpr(_strip_block(a), :block), x.args[2:3]) ? nothing : x) :
+    Meta.isexpr(x, (:., :ref)) ? _chosen_place(first(x.args)) : nothing
+
 # `a && statement` and `a || statement` are the short forms of `if`.
 function _statement_form(s, x)
     x isa Expr || return x
@@ -3689,7 +3706,7 @@ function _statement_form(s, x)
     elseif x.head === :macrocall && first(x.args) === Symbol("@__dot__")
         return macroexpand(s.caller, x)
     end
-    x
+    _write_in_arms(s, x)
 end
 
 function _lower_block(s, xs, loop)
