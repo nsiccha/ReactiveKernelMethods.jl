@@ -6395,6 +6395,10 @@ end
         mark_free!(xs, a)
     end
     marks_and_sums!() = begin
+        mark_and_sum!(copy(xs))
+    end
+    # Refused: in Julia `xs` is the array that `v` names.
+    marks_the_callers!() = begin
         mark_and_sum!(xs)
     end
     takes_marked!() = begin
@@ -25514,7 +25518,10 @@ end
     # The first of the two statements that are lost is the one that is said.
     @test startswith(words(:starts_anew!), "ArgumentError: `start_anew!` assigns `v`, the name of one of its arguments, in " *
         "`v = zero(v)`, and nothing else in it reads `v` after that")
-    # Built: the update reads what it wrote, or returns it; it is handed the state whole; or the argument is a
+    # An update that reads what it wrote into the caller's array.
+    @test startswith(words(:marks_the_callers!), "ArgumentError: `marks_the_callers!` hands the array `xs` to `mark_and_sum!` " *
+        "under the name `v`, writes into `v`, and the caller gets `xs` back")
+    # Built: the update reads what it wrote into a copy, or returns it; it is handed the state whole; or the argument is a
     # record, onto which the same text copies that is refused for a value.
     @testset "$name" for (name, expected) in ((:marks_and_sums!, (12.0, [1.0, 2.0])), (:takes_marked!, (1.0, [10.0, 2.0])),
             (:takes_copied!, (1.0, [3.0, 4.0])), (:marks_handed!, (1.0, [10.0, 2.0])),
