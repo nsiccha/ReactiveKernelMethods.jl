@@ -22996,9 +22996,8 @@ end
                 (:up_with_up!, (1.0, 2.0, 8.0)), (:more_than_a_step!, (1.0, 3.0, 24.0)), (:twice_a_step!, (1.0, 2.0, 64.0)),
                 (:with_a_name!, (32.0, 2.0, 32.0)), (:inside_a_sum!, (34.0, 2.0, 32.0)), (:in_a_loop!, (1.0, 4.0, 144.0)),
                 (:in_a_branch!, (1.0, 3.0, 18.0)), (:one_after_another!, (1.0, 4.0, 1058.0)), (:three_deep!, (144.0, 3.0, 144.0)),
-                (:by_a_dot!, (1.0, 3.0, 18.0)), (:by_two_dots!, (1.0, 2.0, 32.0)),
-                (:handed_twice!, (1.0, 3.0, 18.0)),
-                (:handed_both!, (1.0, 4.0, 48.0))))...,
+                (:by_a_dot!, (1.0, 3.0, 18.0)), (:by_two_dots!, (1.0, 2.0, 32.0)), (:by_their_holder!, (1.0, 2.0, 8.0)),
+                (:handed_twice!, (1.0, 3.0, 18.0)), (:handed_both!, (1.0, 4.0, 48.0))))...,
             (UpdateSyntax.steps_alone, :with_itself!, (1.0, 2.0, 8.0)), (UpdateSyntax.steps_alone, :with_a_step!, (1.0, 3.0, 6.0)),
             (UpdateSyntax.steps_of_two, :one_with_the_other!, (6.0, 6.0, 4.0)))
         s = compile_state_transition(state, name, (; x=1.0, n=2.0, t=3.0); outputs=(:x, :n, :t))
