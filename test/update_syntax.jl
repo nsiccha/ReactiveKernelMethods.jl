@@ -23025,7 +23025,7 @@ end
     # Any other expression is no left side of a statement, and has no text to write in its place. Beside each stands what
     # gives Julia's value: the write into the name, or no write where the expression makes a new array.
     @testset "into an expression: $line" for (line, root, instead) in ((:(w'[1] = 4.0), "w'", :(w[1] = 4.0)),
-            (:([w, 2w][1][1] = 4.0), "[w, 2w]", :(w[1] = 4.0)), (:(identity.(w)[1] = 4.0), "identity.(w)", nothing))
+            (:(identity.(w)[1] = 4.0), "identity.(w)", nothing))
         @test refused_within((:(go!() = (x = ($line; sum(w)))),)) == "a kernel update cannot use the assignment " *
             "`$(line)` inside an expression; write it before the line that uses the value, into a name, as `y[1] = 0.0` " *
             "does. `$root` is an expression, and a write into one is refused as a statement too. Where it makes a new array, " *
@@ -23033,6 +23033,17 @@ end
         @test refused_within((:(go!() = ($line; x = sum(w))),)) isa String
         in_julia = julia_within((:(go!() = (x = ($line; sum(w)))),))
         @test run_within((:(go!() = ($instead; x = sum(w))),)) == (in_julia[1:2], in_julia[1:2])
+    end
+    # Where the expression can be an array of the state itself, the words name that array.
+    @testset "into an expression that can be an array of the state" begin
+        line = :([w, 2w][1][1] = 4.0)
+        said = refused_within((:(go!() = (x = ($line; sum(w)))),))
+        @test startswith(said, "`go!` writes into `w` in `x = begin (([w, 2w])[1])[1] = 4.0 sum(w) end`, where " *
+            "`([w, 2w])[1]` can be `w` itself. ")
+        @test occursin("Write into a copy, `copy(([w, 2w])[1])`, and assign `w` its new value where it has to change.", said)
+        @test refused_within((:(go!() = ($line; x = sum(w))),)) isa String
+        in_julia = julia_within((:(go!() = (x = ($line; sum(w)))),))
+        @test run_within((:(go!() = (w[1] = 4.0; x = sum(w))),)) == (in_julia[1:2], in_julia[1:2])
     end
     # An array that the expression makes itself can be written into under a name of the expression. `x` has the state's own
     # `w` as well, which keeps its numbers.
@@ -24639,19 +24650,18 @@ end
         s = compile_state_transition(U.numbers_of_arrays, update, (; v=[1.0, 2.0], w=[1.5, 2.0], x, out=0.0); outputs=(:out,))
         @test only(values(run!(s))) === only(values(transition!(prepare_julia(s)))) === in_julia(x)
     end
-    # Anything else stops the build in the words that it has for every name without a shape.
-    @testset "still without a shape: $name" for (update, name, call) in ((:array!, "pair", "pair_of_numbers(a)"),
-            (:record!, "nested", "nested_mean_of(a)"), (:two_types!, "either", "real_or_whole_of(a)"))
+    # Anything else stops the build in the words that it has for every name without a shape, which list all of the state's.
+    @testset "still without a shape: $update" for update in (:array!, :record!, :two_types!)
         said = try
             build(U.no_number_of_a_record, update)
             "a method was built"
         catch err
             err isa ArgumentError ? err.msg : rethrow()
         end
-        @test said == "cannot infer sampler layout for $name: the build knows no shape for the result of `$name = $call`. " *
-            "In an update, an earlier line can start the name from a value whose shape is known, as `$name = zero(x)` does. " *
-            "Where the function that builds the method takes `hints`, an example of the value does it too: " *
-            "`hints=(; $name=value)`"
+        @test said == "cannot infer sampler layout for pair, nested, either: the build knows no shape for the result of " *
+            "`pair = pair_of_numbers(a)`. In an update, an earlier line can start the name from a value whose shape is " *
+            "known, as `pair = zero(x)` does. Where the function that builds the method takes `hints`, an example of the " *
+            "value does it too: `hints=(; pair=value)`"
     end
 end
 
