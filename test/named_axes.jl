@@ -1,6 +1,6 @@
 module NamedAxesTests
 
-using Test, LinearAlgebra, ReactiveKernelMethods
+using Test, LinearAlgebra, Random, ReactiveKernelMethods
 using ReactiveKernelMethods: @kernel
 import ReactiveKernels
 const R = ReactiveKernelMethods
@@ -103,6 +103,28 @@ end
     end
 end
 
+@testset "replay keys and fixed groups" begin
+    groups = 2
+    for d in (2, 5)
+        tapes = warmuphmc_replay_tapes(Xoshiro(4), Float64, d, 4; max_tree_depth=2)
+        key = R._whmc_replay_key(tapes, 0)
+        prototype = (; position=zeros(d), control=zeros(6), key)
+        hints = (; R._whmc_key_hints(key)..., gradient=zeros(d), leaf_location=zeros(4),
+            chain_regression=zeros(groups,8), chain_scores=zeros(11groups,8),
+            trial_terms=zeros(d,4), trial_moments=zeros(d,5))
+        ctx = R.MethodSource(; inputs=prototype, hints)
+        R._whmc_axes!(ctx, prototype, hints, groups)
+        layout(name) = R._declaration(hints[name], ctx.layouts.named[name])
+        @test layout(:tree_key)[3] === layout(:subtree_key)[1]
+        @test R._layout_text(layout(:subtree_key)[1]) == "Vector{Float64}[size(key[3], 1)]"
+        @test layout(:chain_regression).axes == (groups,8)
+        @test layout(:chain_scores).axes == (11groups,8)
+        @test layout(:trial_terms).axes == (R._EntrySize(R._root_path(:position),1,d),4)
+        @test layout(:trial_moments).axes == (only(layout(:gradient).axes),5)
+        @test R._entry_text(only(layout(:leaf_location).axes)) == "(size(control, 1) - 2)"
+    end
+end
+
 @testset "one schedule at independent sizes" begin
     s = scored((; start=(; x=ones(2))), search)
     @test isnothing(slot(s).like) # depth also has two entries in the example
@@ -148,6 +170,17 @@ end
     @test rows.axes[2] == coordinate
     @test bank(:fixed!).axes == (4, coordinate)
     mixed = opaque((_,i,n) -> rows.axes[i], matrix)
+    @test occursin("inside the wrapper", jax_source(mixed))
+    for (field, axis, phrase) in ((:missing,1,"info.missing"), (:x,2,"size(info.x, 2)"))
+        path = R._EntryPath(:info, (field,), (2,))
+        invalid = R._AxesLayout{Float64,1}((R._EntrySize(path, axis, 2),))
+        graph = MethodGraph([Quantity(:info), Quantity(:result)];
+            declared=Dict{Symbol,Any}(:info => mixed.program.graph.declared[:info], :result => invalid))
+        m = MethodSpec(graph, Sequence())
+        program = resolve_method(m; valid=(:info,:result), outputs=(:result,))
+        @test any(p -> p.rule === :size_path, R._program_problems(program))
+        @test_throws phrase check_program(program)
+    end
     p = resolved_procedure(mixed; hints=true).procedure
     for (n,d) in ((1,3),(3,1),(3,4))
         a = (;count=n,x=Float64.(1:d))

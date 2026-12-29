@@ -3,6 +3,22 @@
 All notable changes to ReactiveKernelMethods.jl are documented here, newest
 first. Historical entries also cover the retired nested packages.
 
+## Unreleased
+
+- Sampler programs can reserve arrays using entry shapes and integer sizes.
+  The same generated JAX module can run at different dimensions. A reserve
+  that still needs an example size warns which field and axis stays fixed.
+  `STATIC_INPUTS` names integer size arguments and `STATIC_FIELDS` identifies
+  integer fields to pass separately to a JIT wrapper.
+- `method_text` and `program_text` accept `layouts=true` to show types and
+  axis origins. `check_program` checks the field paths, axes, copies, loop
+  counts, conditions and reserve layouts.
+- `resolved_procedure` passes array sizes to ReactiveKernels. In versions
+  0.2.417 and 0.2.453 a JAX loop carrying a record with arrays needs an
+  available record of the same layout. Both versions refuse Cholesky reserves.
+
+---
+
 Every landing that adds or changes public API (an export, a macro, a keyword,
 a method, or documented behaviour a dependant can rely on) bumps the patch
 digit in `Project.toml` and adds its entry under a new heading at the top of

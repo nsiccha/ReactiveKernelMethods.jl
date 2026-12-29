@@ -1482,7 +1482,11 @@ function _resolved_jax_body(program::ResolvedMethod; float_type=Float64, output_
     names = Dict(name => _jax_name(name) for name in (program.inputs..., output_names...))
     println(out, "INPUTS = ", _jax_tuple(names, positional))
     isempty(static.inputs) || println(out, "STATIC_INPUTS = ", _jax_tuple(names, static.inputs))
-    isempty(static.fields) || println(out, "STATIC_FIELDS = ", _jax_pack(_jax_name.(static.fields)))
+    if !isempty(static.fields)
+        println(out, "# Pass each listed integer as a static argument to a jax.jit wrapper.")
+        println(out, "# Rebuild the enclosing record inside the wrapper, keeping array fields dynamic.")
+        println(out, "STATIC_FIELDS = ", _jax_pack(_jax_name.(static.fields)))
+    end
     if !isempty(static.inputs) || !isempty(static.fields)
         println(out, """
 def _static_size(value, name):

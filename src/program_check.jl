@@ -351,6 +351,28 @@ Base.@nospecializeinfer function _step_writes!(writes, graph, @nospecialize(step
     writes
 end
 
+# Check both ways of projecting a record. A name and a position must
+# address the same field on targets that use different representations.
+function _check_size_path!(check, quantity, axis, at, step)
+    path = axis isa _EntrySize ? axis.array : axis
+    fault(why) = _problem!(check, :size_path, quantity, at, step,
+        "the layout of `$(_said(check, quantity))` uses $(_entry_text(axis)), $why")
+    value = get(check.graph.declared, path.name, nothing)
+    isnothing(value) && return fault("whose source has no declaration")
+    length(path.fields) == length(path.places) || return fault("whose field positions are missing")
+    for (field, i) in zip(path.fields, path.places)
+        value isa Union{NamedTuple,Tuple} && 1 <= i <= nfields(value) &&
+            fieldname(typeof(value), i) === field || return fault("but $field is not field $i")
+        value = getfield(value, i)
+    end
+    if axis isa _EntrySize
+        value isa _AxesLayout && 0 <= axis.axis <= length(value.axes) ||
+            fault("which needs an array with that axis")
+    else
+        value isa Type && value <: Integer || fault("which must be an integer")
+    end
+end
+
 # An ordinary copy can constrain two independent inputs at run time. A
 # reserve instead needs a proof of equality before the program runs.
 function _copy_fits(@nospecialize(a), @nospecialize(b))
@@ -422,6 +444,9 @@ Base.@nospecializeinfer function _check_names!(check, @nospecialize(step), at)
         foreach(n -> known(n, "takes its layout from"), _reserve_inputs(step))
         expected = layout(reserve.destination)
         given = isnothing(reserve.like) ? reserve.layout : layout(reserve.like)
+        if isnothing(expected)
+            _each_size_input(x -> _check_size_path!(check, reserve.destination, x, at, step), given)
+        end
         if !isnothing(expected) && (!isnothing(reserve.like) || !isnothing(reserve.layout)) &&
                 ((!isnothing(reserve.like) && !_proven_layout(expected)) || expected !== given)
             _problem!(check, :reserve_layout, reserve.destination, at, step,
@@ -762,6 +787,9 @@ function _program_check(program; readonly=(), limit::Integer=4096, strict::Bool=
         name in inputs || _problem!(check, :readonly_not_input, name, "program", nothing,
             "`$(_said(check, name))` is declared read-only and is not an input")
     end
+    for n in _graph_names(graph)
+        _each_size_input(x -> _check_size_path!(check, n, x, "program", nothing), get(graph.declared, n, nothing))
+    end
     _check_names!(check, body, "program")
     # A name the graph does not have has no dependents to follow, and a step of
     # the wrong shape has no reads and writes to follow.
@@ -827,6 +855,9 @@ stale, and computing a quantity from its equation makes it current. It checks th
   condition of an `if` or a `while` when it is tested, the count of a `repeat`,
   and the quantity a `reserve` takes its layout from;
 - every output is current at the end on every path;
+- declared sizes refer to existing fields and valid axes, conditions are
+  Boolean, loop counts are integers, copies have compatible layouts and a
+  reserve that names another quantity has a matching layout;
 - no instruction writes a quantity listed in `readonly`, which names inputs
   the program has to leave as they are (the program itself declares none);
 - `carried` and `merged` name only quantities their loop or branch writes;

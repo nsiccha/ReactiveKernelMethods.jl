@@ -47,28 +47,33 @@ ResolvedPlaceholder(destination) = ResolvedPlaceholder(destination, nothing)
 
 # The same walk for the scheduler, liveness, checker and emitters. A shape
 # read is a use of the entry even when no equation reads its elements.
-function _axis_inputs!(names, @nospecialize(x), integers=false)
-    if x isa _EntryPath
-        push!(names, integers ? x : x.name)
-    elseif x isa _EntrySize
-        integers || push!(names, x.array.name)
+function _each_size_input(f, @nospecialize(x))
+    if x isa Union{_EntryPath,_EntrySize}
+        f(x)
     elseif x isa _AxisCalculation
-        _axis_inputs!(names, x.left, integers)
-        _axis_inputs!(names, x.right, integers)
+        _each_size_input(f, x.left)
+        _each_size_input(f, x.right)
     elseif x isa _AxesLayout
-        _axis_inputs!(names, x.axes, integers)
+        _each_size_input(f, x.axes)
     elseif x isa _CholeskyLayout
-        _axis_inputs!(names, x.factors, integers)
+        _each_size_input(f, x.factors)
     elseif x isa Union{Tuple,NamedTuple}
-        foreach(v -> _axis_inputs!(names, v, integers), x)
+        foreach(v -> _each_size_input(f, v), x)
     end
-    names
+    nothing
 end
-_axis_inputs(x) = unique!(_axis_inputs!(Symbol[], x))
+function _axis_inputs(x)
+    names = Symbol[]
+    _each_size_input(x) do axis
+        push!(names, axis isa _EntrySize ? axis.array.name : axis.name)
+    end
+    unique!(names)
+end
 function _static_sizes(body)
     names = _EntryPath[]
     _each_instruction(body) do x
-        x isa ResolvedPlaceholder && _axis_inputs!(names, x.layout, true)
+        x isa ResolvedPlaceholder || return
+        _each_size_input(path -> path isa _EntryPath && push!(names, path), x.layout)
     end
     unique!(names)
     (; inputs=Symbol[x.name for x in names if isempty(x.fields)],

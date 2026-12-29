@@ -268,8 +268,7 @@ function fixed_dense_method(; value_and_gradient=nothing, prototype,
         noise=zeros(T,d), momentum0=zeros(T,d), _whmc_key_hints(prototype.key)..., summary=zeros(T,9),
         forward=false, signed_step=z)
     ctx = MethodSource(; inputs=prototype, hints)
-    _coordinate_axes!(ctx, (:momentum, :gradient, :velocity, :drift_velocity, :v_a, :noise, :momentum0))
-    _declare_axes!((_,i,n) -> 9, ctx, :summary)
+    _whmc_axes!(ctx, prototype, hints, 0)
     # An input that an extension adds is given by its example, as in
     # `inputs=(; limit=0.5)`, and comes behind the fields of the prototype
     # (kernel_extensions.jl). Of those fields a header names what the chain
