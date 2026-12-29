@@ -568,6 +568,9 @@ end
     refused("w", "c ? w : y", "t = w\nw = c ? w : y\nw[1] = 9.0\nout = sum(t)")
     refused("t", "vec(t)", "t = w\nt = vec(t)\nt[1] = 9.0\nout = sum(w)")
     right("t = w\nt = t .+ 1.0\nt[1] = 9.0\nout = sum(w)")
+    # `permutedims` makes a new matrix of a matrix, and shows a vector as one row.
+    right("m = y * w'\nt = m\nm = permutedims(m)\nm[:, 1] = w\nout = t[2, 1]")
+    refused("t", "permutedims(w)", "t = permutedims(w)\nw[1] = 9.0\nout = sum(t)")
     # Two results with one value, and two with values of their own.
     refused("s", "w", "t, s, x = w, w, 1.0\nt[1] = 9.0\nout = sum(s)")
     right("t, s, x = w, y, 1.0\nt[1] = 9.0\nout = sum(s)")
