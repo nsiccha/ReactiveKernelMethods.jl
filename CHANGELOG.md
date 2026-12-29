@@ -108,6 +108,14 @@ this file. An entry that breaks something a dependant relies on says
   Write `e = copy(inner)`, or take the other state under a new name, as in
   `mine = copy(other)`.
 
+### A loop over several entries that writes into them
+
+- **Breaking:** a loop or a comprehension inside of an expression that writes into
+  the arrays of `v[1:2]` is refused where these are quantities of the state, as
+  `t = sum(map(v -> (for u in v[1:2]; sort!(u); end; 0.0), ((x, w), (x, w))))`.
+  `x` and `w` kept their values, and Julia sorts both. The message names the part
+  to copy: `deepcopy(v[1:2])`. The same loop over `v` was refused already.
+
 ### `w .= y` fills the array `w`
 
 - **Another value than before, now Julia's:** `w .= y` was built as `w = y`. A

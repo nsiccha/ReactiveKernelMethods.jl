@@ -969,7 +969,9 @@ function _given_questions(updates, caller, counting, x, said, choices=_choices)
         asked_of = of_several ? !isempty(_held_names(its, caller)) :
             Meta.isexpr(its, :call) ? call.head in (:call, :do) && _is_asked(its, caller) :
             (call.head in (:call, :do) || (_is_dotted_call(call) && !_is_dotted_call(its))) && !isempty(_held_names(its, caller))
-        asked_of || _can_hold_entries(its, caller) || _can_be_bound(its) || continue
+        # A loop over such a range writes into its entries, as `for u in v[1:2]; sort!(u); end` does.
+        in_turn = Meta.isexpr(call, :ref) && _names_several(call.args[2:end]) && !isempty(_held_names(its, caller)) && _loops_over(x, call)
+        asked_of || in_turn || _can_hold_entries(its, caller) || _can_be_bound(its) || continue
         # What is written can be one entry of the value, as in `sort!(pair(x)[1])`.
         part, value = call, its
         for next in Iterators.drop(readings, k)
@@ -987,6 +989,12 @@ function _given_questions(updates, caller, counting, x, said, choices=_choices)
         ask!(part, part, value)
     end
     append!(asked, unnamed)
+end
+# Whether a loop, a comprehension or a generator in `x` runs over what `node` gives.
+function _loops_over(x, node)
+    x isa Expr && x.head ∉ (:quote, :inert) || return false
+    over = x.head === :for ? _statements(first(x.args)) : x.head in (:generator, :filter) ? x.args[2:end] : ()
+    any(a -> Meta.isexpr(a, :(=), 2) && last(a.args) === node, over) || any(a -> _loops_over(a, node), x.args)
 end
 # `x` and the texts in it that have the name `n`, the innermost first.
 function _texts_around(x, n, found=Any[])

@@ -25428,6 +25428,35 @@ end
             :(t = sum(copyto!(copy(x), y))))
         @test refused_alone(line) == "a method was built"
     end
+    # A loop over several entries writes into the arrays that they are. The state has a quantity of each name that the line
+    # gives a value itself: without one the build stops before it asks.
+    names = (; u=0.0, a=0.0, b=0.0, r=0.0, f=0.0)
+    in_each(body) = Meta.parse("t = sum(map(v -> ($body), ((x, y), (x, y))))")
+    @testset "refused in a loop over entries: $body" for (body, part) in (
+            ("for u in v[1:2]; sort!(u); end; sum(v[1])", "v[1:2]"), ("for u in v[2:2]; u[1] = 0.0; end; 0.0", "v[2:2]"),
+            ("for u in v[1:2]; u .= 0.0; end; 0.0", "v[1:2]"), ("for u in v[1:2], i in 1:2; u[i] = 0.0; end; 0.0", "v[1:2]"),
+            ("sum([sum(sort!(u)) for u in v[1:2]])", "v[1:2]"), ("sum(sum(sort!(u)) for u in v[1:2] if true)", "v[1:2]"))
+        said = refused_alone(in_each(body); names...)
+        @test startswith(said, "`go!` writes into `x` or `y` in `")
+        @test occursin("where `$part` can hold one of them itself. ", said)
+        @test occursin("Write into a copy, `deepcopy($part)`, and assign `x`", said)
+    end
+    @testset "refused with quantities of its names: $line" for line in (in_each("(a, b) = v[1:2]; sum(sort!(b))"),
+            :(t = sum(map(v -> (r = (2 .* v, y); for u in r; sort!(u); end; 0.0), (x, x)))),
+            :(t = sum(map(v -> (r = (2 .* v, y); (a, b) = r; sum(sort!(b))), (x, x)))),
+            :(t = sum(map(v -> (r = (2 .* v, v); r[2] .= 0.0; sum(r[1])), (x, x)))), :(y = let r = (2 .* y, x); r[2] .= 0.0; r[1] end),
+            :(t = sum(map(v -> (f = (y,)[1:1]; sum(sort!([f][1][1]))), (x, x)))))
+        said = refused_alone(line; names...)
+        @test startswith(said, "a kernel update cannot use the assignment `") || startswith(said, "`go!` writes into `") ||
+            startswith(said, "@kernel: `") && occursin("an input of the kernel.", said)
+    end
+    @testset "built with a loop over entries: $line" for line in (in_each("for u in v[1:2]; sort!(copy(u)); end; 0.0"),
+            in_each("for u in v[1:2]; u = copy(u); sort!(u); end; 0.0"), in_each("sum(sum(u) for u in v[1:2])"),
+            in_each("for u in deepcopy(v[1:2]); sort!(u); end; 0.0"), in_each("for u in copy.(v)[1:2]; sort!(u); end; 0.0"),
+            :(t = sum(map(v -> (for u in v[1:2]; u += 1.0; end; sum(v)), (x, y)))),
+            :(t = sum(map(v -> sum(sum(sort!([u, 1.0])) for u in v[1:2]), (x, y)))))
+        @test refused_alone(line; names...) == "a method was built"
+    end
     # A copy inside an expression, and an entry that is written under a name of the expression's own. In Julia each line
     # changes `x`, and what is computed from `x` would not follow a write that the build does not see.
     @testset "a write into a quantity inside an expression is refused: $line" for (line, total, after) in (
