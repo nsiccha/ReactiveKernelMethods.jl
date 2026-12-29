@@ -322,8 +322,8 @@ section, with two more limits.
   - Ten write one value over an array with `.=`, as `w .= Float64(n)` does. That
     fault is known since 0.1.97.
   - `w = b ? (w') : v`, with vectors `w` and `v`, gives a vector under JAX, where
-    Julia has a matrix of one row. The interpreter and compiled Julia are right.
-    This one is new.
+    Julia has a matrix of one row. The interpreter is right, and compiled Julia
+    stops with a `DimensionMismatch`. This one is new.
 - Of the rest, 1,948 texts are refused, and 114 have no value in plain Julia.
   `test/against_julia/outcomes.toml` says what became of each.
 - **The forms in use were run again with one more line beside each.** They gave
