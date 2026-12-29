@@ -1378,8 +1378,10 @@ end
 # and an array that is made in any other way has no layout.
 Base.@nospecializeinfer function _written_example(@nospecialize(provider), types::Vector{Any}, @nospecialize(T))
     T <: Number && isbitstype(T) || return _unknown_layout
-    methods = code_lowered(provider, Tuple{types...})
-    code = length(methods) == 1 ? only(methods).code : Any[]
+    # `code_lowered` collects its result without a type, and a package with a `similar` of its own would drop the compiled
+    # code of all that calls it.
+    found = methods(provider, Tuple{types...})
+    code = length(found) == 1 ? Base.uncompressed_ir(only(found)).code : Any[]
     length(code) == 2 && last(code) === Core.ReturnNode(Core.SSAValue(1)) || return _unknown_layout
     call = first(code)
     Meta.isexpr(call, :call) && first(call.args) == GlobalRef(Base, :vect) && all(a -> a isa Number, call.args[2:end]) ||
