@@ -415,6 +415,28 @@ a = transition!(p, rng)
 b = transition!(p, rng; position=a.position, logdensity=a.logdensity, gradient=a.gradient)
 ```
 
+For fixed-length HMC, the four NUTS methods, L-BFGS, a finite start,
+Pathfinder and MCLMC, a model kernel can supply the log density alone.
+Give the builder `logdensity` and `ad_backend` in place of `value_and_gradient`.
+The method differentiates in the position. A second input takes the model's
+data as `control`. For NUTS, give it to the state or prototypes.
+
+```julia
+using ReactiveKernelMethods
+using ReactiveKernels: @kernel
+using DifferentiationInterface: AutoEnzyme
+import Enzyme
+
+@kernel quadratic(q, centre) = begin
+    lp = -sum(abs2, q .- centre) / 2
+    return lp
+end
+step = hamiltonian_monte_carlo(; logdensity=quadratic, ad_backend=AutoEnzyme(),
+    position=zeros(3), control=ones(3), step_size=0.2, n_steps=5, rng=random_stream(17))
+draw = run!(step)
+draw.position, draw.gradient
+```
+
 A cached HMC step evaluates the target once per leapfrog step. Prepared Julia
 steps borrow result arrays from two alternating buffers. Copy retained draws
 when collecting a chain. To replay an HMC step on both targets, pass the same

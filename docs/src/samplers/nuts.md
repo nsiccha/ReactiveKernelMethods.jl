@@ -91,6 +91,38 @@ The generated programs are those of the example below, which uses the BlackJAX r
 
 A transition returns the mean acceptance probability of its states as `acceptance_rate`. With `rule=:dynamichmc` and `rule=:stan` it is at most 1, as in DynamicHMC. With `rule=:blackjax` it is BlackJAX's quotient, which can exceed 1 by a few units in the last place.
 
+## A model kernel and its data
+
+For a linear regression with standard normal priors and unit observation variance, the log density is minus half the sum of the squared residuals and squared coefficients, up to a constant. The kernel returns this one number. The second input holds the design matrix and observations.
+
+```julia
+using ReactiveKernelMethods
+using ReactiveKernels: @kernel
+using DifferentiationInterface: AutoEnzyme
+import Enzyme
+```
+
+```@eval kernels
+code("test/density_targets.jl"; from=r"^const Observed =", to=r"^end$", limit=8)
+```
+
+Give the kernel to the method and the observations to the state. ReactiveKernels differentiates in the first input, holding the data fixed. The same method can start a second chain with another number of observations.
+
+```julia
+method = reactive_nuts_method(; logdensity=declared, ad_backend=AutoEnzyme())
+data = (; x=[1.0 0.1; 1.0 0.3; 1.0 0.8], y=[0.1, 0.2, 0.6])
+state = reactive_nuts_state(method; key=UInt64(11), position=zeros(2), control=data,
+    step_size=0.25, inverse_mass=ones(2), max_depth=3)
+run!(state, method)
+read!(state, :position), read!(state, :gradient)
+```
+
+The method's `logdensity` is the kernel. A state's `logdensity` is the cached number at its position, supplied together with the gradient or evaluated by the method. For a kernel of the position alone, give the state `control=()`.
+
+`nuts_segment_method`, `nuts_step_size_search_method` and `nuts_advance_method` take the same two target keywords. Pass `control=data` to their prototype builders. For a portable leaf, pass the built method to `nuts_advance_kernel(method; logdensity=value, gradient, ...)`. The keyword there is the cached number.
+
+`jax_nuts_source(method)` emits the model with the transition. It reads the declared type of the data because it has no example of them. In Python call `step = bind_nuts(module, max_depth=3)` and pass the observations as `control` to `step`. The module differentiates with `jax.value_and_grad`. With a black box, supply the function to `bind_nuts` as `logdensity` or `value_and_gradient`.
+
 ## One stochastic transition
 
 Start at the origin of an eight-dimensional standard Gaussian. Use an identity diagonal inverse mass, step size `0.25`, maximum depth `10`, cached log density `0`, and cached zero gradient. Both runs use BlackJAX stopping. The native Julia draw uses `UInt64(731)` and JAX uses `jax.random.key(731)`. The backend generators produce different momenta and tree choices.

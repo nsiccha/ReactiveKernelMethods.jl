@@ -228,11 +228,11 @@ const RK_FIELD_READS = Dict(
     "src/source_layout.jl" => [:graph => 1, :have_names => 2, :ports => 1, :provider => 1, :want_names => 2],
     # `_name_returned` and `_known_result`, which ask the type of the port that
     # holds what a target returns, and the second also the layout of that
-    # result for examples of the inputs; `_check_chain_types`, which asks the
-    # type that a kernel declares for an input; `_model_boundary`, which reads
-    # the inputs and the result of a model's kernel; and `_join_part!`, which
-    # names the ports of a kernel that it joins to others.
-    "src/warmup_target.jl" => [:graph => 1, :have_names => 1, :port_order => 1, :ports => 6, :want_names => 1],
+    # result for examples of the inputs.
+    "src/warmup_target.jl" => [:graph => 1, :ports => 3],
+    # `_density_input_type` reads a port's declared type, `_model_boundary` the
+    # inputs and results, and `_join_part!` the ports to rename before composition.
+    "src/density_target.jl" => [:have_names => 1, :port_order => 1, :ports => 2, :want_names => 1],
 )
 
 # Whether `mod` documents `name`. Julia keeps the docstring of a module in the

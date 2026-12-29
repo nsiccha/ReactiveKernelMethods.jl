@@ -41,10 +41,10 @@ core = [
 
 # 475 s without warmup_draws.jl, which was added after the seconds were taken
 # (80 to 95 s alone in a warm session with its JAX part, at 0.1.91), and without
-# warmuphmc_kernel_target.jl and loop_gradients.jl, which have no seconds yet.
+# warmuphmc_kernel_target.jl, density_targets.jl and loop_gradients.jl, which have no seconds yet.
 warmup = [
     "warmuphmc.jl", "warmuphmc_inputs.jl", "warmuphmc_rules.jl", "warmup_draws.jl",
-    "warmuphmc_kernel_target.jl", "loop_gradients.jl",
+    "warmuphmc_kernel_target.jl", "density_targets.jl", "loop_gradients.jl", "warmuphmc_factor.jl",
 ]
 
 # 586 s without jax_declared_data.jl, which was added after the seconds were

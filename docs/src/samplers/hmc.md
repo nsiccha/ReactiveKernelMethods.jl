@@ -65,6 +65,32 @@ code("docs/examples/archived_nuts_kernel.jl";
 files("Archived phase point and leapfrog" => "docs/examples/archived_nuts_kernel.jl")
 ```
 
+## Letting the method take the gradient
+
+The following kernel returns the standard Gaussian log density up to a constant.
+
+```julia
+using ReactiveKernelMethods
+using ReactiveKernels: @kernel
+using DifferentiationInterface: AutoEnzyme
+import Enzyme
+```
+
+```@eval kernels
+code("test/density_targets.jl"; from=r"^@kernel unit_density", to=r"^end$", limit=5)
+```
+
+Pass it by keyword with the backend that differentiates it. The call computes the initial value and gradient and returns both at the retained position.
+
+```julia
+step = hamiltonian_monte_carlo(; logdensity=unit_density, ad_backend=AutoEnzyme(),
+    position=[0.25, -0.5], step_size=0.125, n_steps=3, momentum=[0.5, 0.375], uniform=0.2)
+draw = run!(step)
+draw.position, draw.logdensity, draw.gradient
+```
+
+For a kernel with a second input, pass the data as `control`, as in [the NUTS regression](nuts.md#a-model-kernel-and-its-data). The L-BFGS, finite start, Pathfinder and MCLMC builders take these same keywords. A joint target with its own gradient still goes before the semicolon in `hamiltonian_monte_carlo`.
+
 ## Three steps on a Gaussian
 
 Use the target ``\ell(q)=-q^\mathsf{T}q/2``, initial position `[0.25, -0.5]`, supplied momentum `[0.5, 0.375]`, identity mass and cached density and gradient. Take three steps of size `0.125` and use an acceptance uniform of `0.2`.
