@@ -1180,7 +1180,7 @@ end
 #   bare name later (`_read_when`).
 function _open_let!(s, out, x)
     x.head === :let && !isnothing(_bound_step(s, x, Symbol[], false)) || return nothing
-    lines, body = filter(a -> !(a isa LineNumberNode), _let_lines(x)), _strip_block(x.args[2])
+    lines, body = Any[a for a in _let_lines(x) if !(a isa LineNumberNode)], _strip_block(x.args[2])
     !isempty(lines) && all(a -> Meta.isexpr(a, :(=), 2) && first(a.args) isa Symbol, lines) || return nothing
     names, values = Symbol[first(a.args) for a in lines], Any[_strip_block(last(a.args)) for a in lines]
     later = Any[values[2:end]; body]
@@ -1197,9 +1197,9 @@ function _open_let!(s, out, x)
         (isnothing(at) || _is_dotted_name(values[at])) && return nothing
     end
     given = Dict{Symbol,Any}()
-    for (name, value) in zip(names, values)
-        value = _lift!(s, out, _put_names(value, given))
-        given[name] = value isa Expr && !_is_dotted_name(value) ? _save_whole!(s, out, value, :value) : value
+    for i in eachindex(names)      # a `zip` of values without a type is dropped from the image by other packages
+        value = _lift!(s, out, _put_names(values[i], given))
+        given[names[i]] = value isa Expr && !_is_dotted_name(value) ? _save_whole!(s, out, value, :value) : value
     end
     _lift!(s, out, _put_names(body, given))
 end
@@ -2964,7 +2964,7 @@ end
 # The line `x`, whose right side `rhs` holds a step, as `place = rhs`. `v .= step!()` and `v .+= step!()` write into the array
 # that `v` holds, so the statement that gives `v` its value has `.=` again. What a step returns has a name of its own first: `v`
 # is no second name of it.
-function _lower_place!(s, out, place, rhs, x, chained::Bool=false)
+function _lower_place!(s, out::Vector{Any}, place, rhs, x, chained::Bool=false)
     startswith(String(x.head), '.') && _is_dotted_name(place) ||
         return _lower_assignment!(s, out, Expr(:(=), place, rhs), chained)
     from = length(out)
@@ -2982,7 +2982,7 @@ _filling(x, place) = x
 _filling(x::Expr, place) = Meta.isexpr(x, :(=), 2) && first(x.args) == place ? Expr(:.=, x.args...) :
     x.head in (:if, :elseif, :block) ? Expr(x.head, Any[_filling(a, place) for a in x.args]...) : x
 # The same for the statements that `x` added to `out` after the first `from`.
-function _ask_assignment!(s, out, from::Int, x)
+function _ask_assignment!(s, out::Vector{Any}, from::Int, x)
     (isempty(s.beside) || length(out) == from) && return nothing
     statement = length(out) == from + 1 ? last(out) : _block(out[from+1:end])
     asked = _ask_beside(s, statement, x)
