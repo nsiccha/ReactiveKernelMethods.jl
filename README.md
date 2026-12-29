@@ -199,14 +199,21 @@ and a method's name says what the method does:
   changes it. A definition without methods is a kernel of ReactiveKernels,
   as `harmonic_phasepoint` above, and a definition named with a final `!` is
   a free update, as `leapfrog!`.
-- **A method named with a final `!` changes the state.** A name that it
-  assigns and that is none of its arguments is a field of the state.
+- **A method named with a final `!` changes the state.** A name it assigns
+  is a field of the state unless it is an argument or a declared local.
+- **In either kind of method, `local a` gives this call its own `a`.** It
+  can have a different shape from the state's `a`. The declaration covers
+  its whole scope, even the lines above it. A `begin` or an `if` shares
+  the enclosing scope. A loop body has its own scope. Assign the local on
+  every path to a read. For example, `local a = a + 1` would read the local
+  before assigning it. Other methods and an output named `a` still see the
+  state's `a`. Use a plain name after `local`, as in `local a = v`.
 - **A method without `!` returns its value and changes nothing but a stream
   that it draws from.** It can hold a loop. The names it assigns are its own,
-  as in a function of Julia: one set for each call, for the whole body. None
-  of them is an input of the state or a name that one of its equations gives:
-  the state's value would stay as it is, so such a definition is refused, in
-  words that name both ways out. A name that only methods with `!` give may
+  one set for each call. To reuse the name of a state input or equation,
+  declare it with `local`. A plain assignment to such a name is refused
+  because it would leave the state's value unchanged. A name that only
+  methods with `!` give may
   be the method's own too, and the state's value of it stays. A read of such
   a name before its first assignment is refused. So is a method that writes a
   field of the state, an entry of an argument (`v[1] = x`) or a field of a

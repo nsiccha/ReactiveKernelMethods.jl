@@ -19,7 +19,7 @@ struct _KernelRoutine{F,W}
     # them, as for a free routine, beside those that the lowering added. Its call changes nothing but
     # the streams that it draws from (`_check_changes_nothing`).
     own::Union{Nothing,Tuple}
-    # Of those names the ones with a read that an assignment may not have reached, each with the lines of these reads
+    # Names with a read that an assignment may not have reached, including explicit locals in either kind of method
     # (`_kr_check_own`). The scheduler decides, and refuses in these words (`_unassigned_own`).
     open::Vector{Pair{Symbol,String}}
     # For such a method, the names of its arguments that its text assigns, as in `x = 2x` (`_check_own_argument`).
@@ -30,7 +30,7 @@ struct _KernelRoutine{F,W}
     written::Tuple
     # The names that the lowering added to the text, each with the expression whose value it holds as the author
     # wrote it, or `nothing` where there is none to show (`_made_text`). No name of them stands in the text, so a
-    # refusal says such a value by these words (`_said_local`).
+    # refusal says such a value by these words (`_said_local`). For an explicit local the original Symbol stands here.
     made::Tuple
     # What its values are made of, by its text (`_ReturnedValues`), or `nothing` for a routine that returns none.
     values::Any
@@ -1210,6 +1210,7 @@ function _said_local(update::Symbol, @nospecialize(made::Tuple), name::Symbol)
     isnothing(at) && return name
     occursin(r"^dropped(_[0-9]+)?$", String(name)) && return :_
     text = last(made[at])
+    text isa Symbol && return text    # a name declared by `local`
     isnothing(text) ? "a value that `$update` computes" : "the value of `$text` in `$update`"
 end
 # The value of an argument that the build holds across the call, or that a default gave where the call left the
@@ -1780,17 +1781,20 @@ Base.@nospecializeinfer function _kernel_expanded(s, @nospecialize(f::_KernelRou
         # name stands for it and needs no copy.
         haskey(formals, name) && formals[name] isa NamedTuple && continue
         slot = scope.arguments[name] = Symbol(prefix, name)
-        s.source.build.said[slot] = _said_local(f.name, f.made, name)
+        said = s.source.build.said[slot] = _said_local(f.name, f.made, name)
+        # An explicit local takes a hint under its written name. A field it hides supplies no example,
+        # even as a spare. A dropped result or another temporary keeps the name the lowering gave it.
+        hint = said isa Symbol && said !== :_ ? said : name
         # An example that the caller gave under the name is the example of the routine's name too (`hints`),
         # unless the state has a value of that name. The two have nothing to do with each other then: the
         # routine's name is one that the lowering gave, as `result` or `value`, or the author's for a value of
         # the routine alone. The example is kept as a spare one, for a value that no equation gives a layout.
         # A name that a method of a state without `!` assigns does not take that of an input (`_kr_owns`).
         layouts = s.source.layouts
-        if !isnothing(layouts) && haskey(layouts.values, name)
-            if !(name in s.source.entries || name in s.source.build.assigned || _declared(s.source, name))
-                _hand_example!(s.source,slot,x -> _given_example(x,name))
-            elseif name ∉ something(f.own, ()) || name ∉ s.source.entries
+        if !isnothing(layouts) && haskey(layouts.values, hint)
+            if !(hint in s.source.entries || hint in s.source.build.assigned || _declared(s.source, hint))
+                _hand_example!(s.source,slot,x -> _given_example(x,hint))
+            elseif hint === name && (name ∉ something(f.own, ()) || name ∉ s.source.entries)
                 # As it was given, so with Julia's own row. The equations may give the input's name another one later.
                 layouts.spares[slot] = name => _given_example(layouts, name)
             end
@@ -1813,7 +1817,10 @@ Base.@nospecializeinfer function _kernel_expanded(s, @nospecialize(f::_KernelRou
         name in f.positional || name in f.keywords || (frame.own[name] = slot)
     end
     for (name, places) in f.open
-        s.source.build.unassigned[Symbol(prefix, name)] = _unassigned_own(f.name, name, places)
+        original = _said_local(f.name, f.made, name)
+        s.source.build.unassigned[Symbol(prefix, name)] = original === name ? _unassigned_own(f.name, name, places) :
+            "the method `$(f.name)` reads `$original`$places, and a path to that read does not assign it. " *
+            "`local $original` hides the outer value throughout this scope. Assign `$original` on every path before the read"
     end
     drawn = length(prelude)
     facts = s.source.build
@@ -5278,16 +5285,24 @@ end
 # What a method without `!` assigns is that method's own and no field of the
 # state (`_kr_owns`); `layered` names the routines that the text puts in place
 # of another state's.
-function _state_fields(equations, defs, inputs, layered=())
-    function assigned!(names, x)
-        x isa Expr && x.head ∉ (:->,:generator) || return names
+function _state_fields(equations, defs, inputs, layered=(), private=())
+    function assigned!(names, x, bound=private)
+        x isa Expr && x.head ∉ (:->,:generator,:quote) || return names
+        # A `let` binds its names only where they are in scope. Another method can still assign a field
+        # of the same name. An index of a statement loop remains a field, as in the loop's lowering.
+        if x.head === :let
+            for (part, own) in _named_parts(x)
+                assigned!(names, part, union(bound, own))
+            end
+            return names
+        end
         if x.head in (:(=),:.=) || haskey(_kr_updates,x.head)
             for name in _left_places(first(x.args))
                 Meta.isexpr(name,:ref) && (name = first(name.args))
-                name isa Symbol && name !== :_ && push!(names,name)
+                name isa Symbol && name !== :_ && name ∉ bound && push!(names,name)
             end
         end
-        foreach(a -> assigned!(names,a),x.args)
+        foreach(a -> assigned!(names,a,bound),x.args)
         names
     end
     names = assigned!(Symbol[],equations)
@@ -5369,32 +5384,37 @@ end
 # whatever the name of the routine it replaces.
 _kr_owns(def, layered) = (name = first(first(def.args).args); !endswith(String(name),"!") && name ∉ layered)
 
-# A method without `!` owns each name it assigns for its whole body, as a function of Julia does. So a read
+# Either kind of state method owns its explicit locals. One without `!` owns every other name it assigns too. A read
 # of such a name where no assignment of it can have run has nothing to read, also where the state has a value
 # of that name, and the definition is refused. `body` is the lowered text, whose statements stand in the
 # order in which they run. `arguments` have a value from the call. A name that the lowering added is none of
 # the author's. The answer is the names with a read that some path may come to without an assignment, each with the
 # lines of these reads: whether there is such a path the build says (`_unassigned_own`).
-function _kr_check_own(name, body, arguments, added, returns, line)
+function _kr_check_own(name, body, arguments, added, returns, line, own, declared)
     reached, found = _OwnReached(Set{Symbol}(arguments), Set{Symbol}(arguments), false), _OwnReads(Symbol[], Pair{Symbol,String}[], Ref(line))
     _kr_own_reads!(found, reached, body)
     # A method that returns one name leaves no statement for its `return`: the name is read where the text ends.
     foreach(n -> _kr_own_reads!(found, reached, n), returns)
     for n in found.early
-        n in reached.some && n ∉ added || continue
+        if haskey(declared, n)
+            text = declared[n]
+            throw(ArgumentError("the method `$name` reads `$text` before it assigns it. " *
+                "`local $text` hides the outer value throughout this scope, even above the declaration"))
+        end
+        own && n in reached.some && n ∉ added || continue
         throw(ArgumentError("the method `$name` reads `$n` before it assigns it. A method without `!` owns every name " *
             "that it assigns, for its whole body and one set for each call, also where the state has a value of that " *
             "name. Give what it assigns another name, or name the method `$(name)!` if it is to change the state's `$n`"))
     end
     open = Pair{Symbol,String}[]
     for n in unique(first.(found.open))
-        n in reached.some && n ∉ added || continue
+        (own && n in reached.some && n ∉ added) || haskey(declared, n) || continue
         places = unique!(String[last(p) for p in found.open if first(p) === n && !isempty(last(p))])
         push!(open, n => (isempty(places) ? "" : " (at $(join(places, " or ")))"))
     end
     open
 end
-# A method without `!` owns the names that it assigns. One that assigns a name which the state carries would leave the
+# Explicit locals already have separate names. An ordinary assignment to a name which the state carries would leave the
 # state's value as it is and go on with its own, which is what a forgotten `!` looks like, so the definition is
 # refused. `carried` has the inputs of the state and the names that its equations give, each with what it is. A name
 # that only methods with `!` give is not among them: two methods may use one working name, and the changelog says what
@@ -5404,40 +5424,10 @@ function _kr_check_carried(name, text, carried, owned, arguments, line)
     found = _kr_carried_assignment(Ref(line), text, n -> haskey(carried,n) && n in owned && n ∉ arguments)
     isnothing(found) && return
     n, place = first(found), _kr_place(last(found))
-    # `local best = x` asks for a `best` of the method's own, so words that say the state's would stay as it is tell the
-    # author what they wrote. The name is refused all the same: the build makes no name of a method's own that the
-    # state carries too.
-    declared = _kr_local_declaration(Ref(line), text, n)
-    if !isnothing(declared)
-        place = _kr_place(declared)
-        throw(ArgumentError("the method `$name` declares `local $n`$(isempty(place) ? "" : " (at $place)"), and the state " *
-            "has a `$n` too: it is $(carried[n]). In Julia the declaration makes a `$n` of the method's own, which hides " *
-            "the state's in this method. The build makes no name of a method's own that the state carries too. Give the " *
-            "method's own value another name"))
-    end
     throw(ArgumentError("the method `$name` assigns `$n`$(isempty(place) ? "" : " (at $place)"), which is $(carried[n]). " *
         "A method without `!` owns every name that it assigns, so the state's `$n` would stay as it is. Name the method " *
         "`$(name)!` if it is to set that one. Or give the method's own value another name"))
 end
-# The line of the first `local` in the author's text `x` that declares `n`, or `nothing`: `local n`, `local n = v`,
-# `local n::T`, and `n` as a part of a tuple on the left. What a closure, a generator or a `let` declares is its own,
-# and so is what a function declares that the text defines, as `f(u) = ...`: the walk for an assignment leaves the same
-# out (`_kr_carried_assignment`), so the two agree on whose a name is.
-function _kr_local_declaration(line::Base.RefValue{LineNumberNode}, x, n::Symbol)
-    x isa LineNumberNode && (line[] = x)
-    x isa Expr && x.head ∉ (:->,:generator,:quote,:function) || return nothing
-    _kr_method(x) && return nothing
-    if x.head === :local
-        return any(a -> _kr_declares(Meta.isexpr(a,:(=)) ? first(a.args) : a, n), x.args) ? line[] : nothing
-    end
-    for a in (x.head === :let ? Any[part for (part,own) in _named_parts(x) if n ∉ own] : x.args)
-        found = _kr_local_declaration(line,a,n)
-        isnothing(found) || return found
-    end
-    nothing
-end
-_kr_declares(t, n::Symbol) = t === n || (t isa Expr && (t.head === :(::) ? _kr_declares(first(t.args),n) :
-    t.head in (:tuple,:parameters) && any(p -> _kr_declares(p,n), t.args)))
 # The first assignment in the author's text `x` of a name that `counts` takes, as the name => its line, or `nothing`. A
 # name is assigned by `=` and by an update as `+=`, also as a part of a tuple on the left. `v .= w` and an entry or a
 # field on the left write, and assign no name. The variable of a `for` is the loop's, a name that a `let` binds is the
@@ -5610,7 +5600,7 @@ end
 
 # `state` has the methods and the equations of the state as they are written (`_StateTexts`), none for a free update.
 function _kr_routine(def, line, caller; free=false, own=false, methods=Set{Symbol}(), pure=Set{Symbol}(), single=Set{Symbol}(),
-        carried=Dict{Symbol,String}(), layered=false, fields=(), state=_StateTexts())
+        carried=Dict{Symbol,String}(), layered=false, fields=(), state=_StateTexts(), declared=(;))
     sig, body = def.args
     name = first(sig.args)
     # A text is read by name, so a routine of that name would turn the mark into its call.
@@ -5620,15 +5610,17 @@ function _kr_routine(def, line, caller; free=false, own=false, methods=Set{Symbo
     reserved = collect(_syntax_names!(Set{Symbol}(),body))
     authored = body
     body, returns, added, early, texts, made, kept, wrote, values = _lower_method(caller,name,[pos;kw],body; methods,pure,fields,
-        changes=!own && !free,state)
+        changes=!own && !free,state,declared)
+    isempty(declared) || (texts = (texts..., declared...))
     unread, lost = _kr_unread(name,[pos;kw],authored,caller,line,layered)
     read_first = _kr_read_first(body,[pos;kw],returns,defaults)
     env, writes = gensym.((:scope,:writes))
     locals = Symbol[]
     _kernel_locals!(locals, body)
-    # A method of a state with `!` assigns the state's fields; only its own temporaries are private. One
+    # A method with `!` keeps its explicit locals and the temporaries of the lowering private. A method
     # without `!` owns every name it assigns, as a free routine does (`_kr_owns`).
-    open = own ? _kr_check_own(name, body, [pos;kw], added, returns, line) : Pair{Symbol,String}[]
+    open = (own || !isempty(declared)) ? _kr_check_own(name, body, [pos;kw], added, returns, line, own, declared) :
+        Pair{Symbol,String}[]
     owned = own ? Tuple(setdiff(locals, added)) : nothing
     # A read before the assignment has its own words, so it is asked first.
     own && _kr_check_carried(name, authored, carried, owned, [pos;kw], line)
@@ -5637,8 +5629,9 @@ function _kr_routine(def, line, caller; free=false, own=false, methods=Set{Symbo
     # What a text writes through a name that it holds is a write into what the name holds.
     named_again = _named_again(body,kept)
     written = own ? Tuple(_kr_written_arguments!(Symbol[],named_again,[pos;kw])) : ()
-    gives = _returned_arguments(caller,name,pos,kw,authored,defaults; methods,pure,state,free,fields,own=something(owned,()))
-    free || own || filter!(in(added),locals)
+    gives = _returned_arguments(caller,name,pos,kw,authored,defaults; methods,pure,state,free,fields,
+        own=something(owned,keys(declared)))
+    free || own || filter!(n -> n in added || haskey(declared,n), locals)
     # A default is an assignment the update makes when its caller omits the
     # argument. It can call updates and draw, as in `uniform = rand(rng)`.
     append!(reserved,added)
@@ -5742,13 +5735,17 @@ Capture a state and its methods, a free update, or a kernel of ReactiveKernels.
   its methods changes it. `compile_state_transition(name, :method, inputs)`
   builds one of its methods. A method is written `method(args) = ...` or
   `function method(args) ... end`, without a return type and without `where`.
-  - A method named with a final `!` changes the state: a name that it assigns
-    and that is none of its arguments is a field of the state.
+  - A method named with a final `!` changes the state. A name it assigns
+    is a field of the state unless it is an argument or a declared local.
+  - In either kind of method, `local a = v` or `local a` gives each call a
+    private `a` throughout the enclosing scope, even above the declaration.
+    A loop body has its own scope. An `if` or a `begin` shares the surrounding
+    scope. Every path to a read must assign `a` first. Other methods and an
+    output named `a` still see the state's value.
   - A method without `!` returns its value and changes nothing but a stream
     that it draws from, as `rand(rng)` does. The names it assigns are its own
-    for the whole body, one set for each call. One that assigns an input of
-    the state, or a name that an equation of the state gives, is refused where
-    it is defined: the state's value would stay as it is. A name that only
+    for the whole body, one set for each call. Assigning the name of an input
+    or equation of the state requires an explicit `local` declaration. A name that only
     methods with `!` give may be the method's own too. It cannot read one of
     its names before it assigns it. One that writes a field of the state, an
     entry of an argument or a field of a stream is refused, also where a
@@ -5838,6 +5835,23 @@ function _kr_kernel(given, def, __source__, __module__)
     nexts = Tuple(first(first(x.args).args) for x in defs
         if first(first(x.args).args) in first.(replaces) && _kr_calls_next(last(x.args)))
     equations = Expr(:block,filter(x -> !_kr_method(x),parts)...)
+    # Separate explicit locals before any method contributes names to the state. Reserve every spelling in
+    # the definition, including the names used by another method and by a default.
+    private = Set{Symbol}()
+    declared = Dict{Symbol,Dict{Symbol,Symbol}}()
+    if _has_explicit_local(body)
+        used = _syntax_names!(Set{Symbol}(), def)
+        defs = map(defs) do d
+            header, text = d.args
+            _has_explicit_local(text) || return d
+            bindings = declared[first(header.args)] = Dict{Symbol,Symbol}()
+            args, kw, _ = _kr_signature(header.args[2:end], "kernel argument")
+            scoped = _local_scope(text, Dict{Symbol,Symbol}(), used, bindings, [args; kw])
+            union!(private, keys(bindings))
+            _kr_written!(task_local_storage(_AS_WRITTEN), _kr_written(text), scoped)
+            Expr(d.head, header, scoped)
+        end
+    end
     methods, pure_methods = _pure_methods(defs,first.(replaces))
     pos, keywords, defaults = _kr_signature(sig.args[2:end],"kernel input")
     texts = Expr(:block,equations,(Expr(:(=),n,x) for (n,x) in defaults)...)
@@ -5862,8 +5876,8 @@ function _kr_kernel(given, def, __source__, __module__)
     # A method without `!` owns the names it assigns and changes nothing. One that a text puts in place of another
     # state's writes what that one may (`_kr_owns`).
     layered = first.(replaces)
-    # The names of the state, which every method reads as quantities: its inputs, and what an equation or a method
-    # gives a value. An argument of a method is none, and neither is a name that a method without `!` owns or that a
+    # The state has its inputs and the names that an equation or a method gives a value. Leave out arguments,
+    # explicit locals, the names a method without `!` owns and those that a
     # `let`, a loop or a function binds for itself.
     state_names = _assigned_outside!(Set{Symbol}((pos...,keywords...)),equations)
     for d in defs
@@ -5871,6 +5885,7 @@ function _kr_kernel(given, def, __source__, __module__)
         arguments, options, _ = _kr_signature(first(d.args).args[2:end],"kernel argument")
         union!(state_names,setdiff!(_assigned_outside!(Set{Symbol}(),last(d.args)),arguments,options))
     end
+    setdiff!(state_names, private)
     state = _state_texts(__module__,defs,layered,equations.args,defaults,state_names,known)
     # In the routine that a layer puts in place of another, `next` is the routine it replaces, also where the
     # state has a method of that name. In every other method `next` is a name as any other.
@@ -5886,10 +5901,11 @@ function _kr_kernel(given, def, __source__, __module__)
     foreach(n -> carried[n] = "given by an equation of the state",_state_fields(equations,(),inputs))
     table = Expr(:tuple,Expr(:parameters,(Expr(:kw,first(first(x.args).args),
         _kr_routine(x,__source__,__module__; named(x)...,single,carried,own=_kr_owns(x,layered),
+            declared=get(declared,first(first(x.args).args),(;)),
             layered=first(first(x.args).args) in layered,fields=state_names,state)) for x in defs)...))
     # A method without `!` writes no input, and a name it assigns is no input, also where it has the name of one.
     unpacked = _state_records(__module__,[last(d.args) for d in defs if !_kr_owns(d,layered)],inputs)
-    fields = _state_fields(equations,defs,inputs,layered)
+    fields = _state_fields(equations,defs,inputs,layered,private)
     esc(Expr(:(=),name,_kr_call(:_KernelState,QuoteNode(inputs),setup,table,
         _kr_defaults(asking,defaults,env,__source__,__module__,true),QuoteNode(unpacked),QuoteNode(fields),QuoteNode(name),
         QuoteNode(Tuple(replaces)),QuoteNode(nexts))))

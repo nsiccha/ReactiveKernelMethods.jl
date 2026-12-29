@@ -449,6 +449,28 @@ end
         visited += 1
     end
 end
+# The method already has an energy. Only visited belongs to either observer.
+@kernel count_from_local() = begin
+    observe_initial!() = begin
+        local energy = 0
+        visited = energy
+    end
+    observe_leaf!() = begin
+        visited += 1
+    end
+end
+@kernel count_from_let() = begin
+    observe_initial!() = begin
+        visited = let
+            local energy = 0
+            energy
+        end
+    end
+    observe_leaf!() = begin
+        visited += 1
+    end
+end
+
 # `leaf_count` without its start: the observer updates a field that its text never starts.
 @kernel counts_unstarted() = begin
     observe_leaf!() = begin
@@ -569,6 +591,12 @@ end
     errors = read!(b, :energy_errors)
     @test read!(b, :worst) == maximum(abs, errors[2:n + 1])
     @test read!(b, :visited) == n
+    for observer in (count_from_local, count_from_let)
+        @test observer.fields == (:visited,)
+        counting = reactive_nuts_method(; value_and_gradient=target, observers=(observer,))
+        result, _ = emitted_julia(counting, (nuts_outputs(counting)..., :visited))
+        @test result.visited == result.n_states == n
+    end
     energies = read!(b, :energies)
     @test length(energies) == 1 << EXT_ARGS.max_depth
     @test energies[1] == read!(b, :energy0)

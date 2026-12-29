@@ -70,13 +70,17 @@ function _syntax_names!(names, x)
     names
 end
 
-function _fresh!(s::_SyntaxScope, stem::Symbol)
+function _fresh!(used::Set{Symbol}, stem::Symbol)
     name, i = stem, 1
-    while name in s.used
+    while name in used
         i += 1
         name = Symbol(stem, "_", i)
     end
-    push!(s.used, name)
+    push!(used, name)
+    name
+end
+function _fresh!(s::_SyntaxScope, stem::Symbol)
+    name = _fresh!(s.used, stem)
     push!(s.fresh, name)
     name
 end
@@ -1216,6 +1220,65 @@ function _put_names(x, given)
     x.head in (:kw, :(=)) && return Expr(x.head, first(x.args), _put_names(last(x.args), given))
     Expr(x.head, Any[_put_names(a, given) for a in x.args]...)
 end
+_has_explicit_local(x) = x isa Expr && (x.head === :local || any(_has_explicit_local, x.args))
+function _explicit_name(a)
+    target = Meta.isexpr(a, :(=)) ? first(a.args) : a
+    Meta.isexpr(target, :(::)) && throw(ArgumentError("a typed `local` declaration cannot be built. " *
+        "Use an untyped local if the value already has the intended type"))
+    Meta.isexpr(target, :tuple) && throw(ArgumentError("a tuple after `local` cannot be built. " *
+        "Declare each name on its own line and assign each value separately"))
+    target isa Symbol || throw(ArgumentError("expected a name after `local`, got `$target`"))
+    target
+end
+
+# In `(; a) = r` the destination can be private while the field is still `a`. Write the field reads
+# before following the returned values and the arrays they may hold, so both see the same `r.a` as the build.
+_field_assignment(targets, fields, record) =
+    Expr(:(=), Expr(:tuple, targets...), Expr(:tuple, (Expr(:., record, QuoteNode(n)) for n in fields)...))
+_local_target(x, names) = Meta.isexpr(x, (:tuple, :parameters)) ?
+    Expr(x.head, Any[_local_target(a, names) for a in x.args]...) : _put_names(x, names)
+
+# Give each declaration a private name before the state collects its fields and follows its methods' calls.
+# `declared` keeps the spelling for diagnostics. Defaults and other methods see the state's name.
+function _local_scope(body, outer, used, declared, arguments)
+    names = copy(outer)
+    for n in unique!(_declared_names!(Symbol[], body; explicit=true))
+        n in arguments && throw(ArgumentError("`local $n` conflicts with the argument `$n` of this scope"))
+        fresh = _fresh!(used, Symbol(:local_, n))
+        declared[fresh] = n
+        names[n] = fresh
+    end
+    function statement(x)
+        if Meta.isexpr(x, (:for, :while))
+            # The range sees the surrounding names. In a later range the earlier indices are already bound.
+            return _walk_names(x) do part, bound
+                outside = filter(p -> first(p) ∉ bound, names)
+                part === last(x.args) || return _put_names(part, outside)
+                indices = x.head === :for ? _bound_names!(Symbol[], first(x.args)) : Symbol[]
+                _local_scope(part, outside, used, declared, indices)
+            end
+        elseif x isa Expr && x.head in (:block, :if, :elseif, :&&, :||, :local, :macrocall)
+            return Expr(x.head, Any[statement(a) for a in x.args]...)
+        elseif Meta.isexpr(x, :(=), 2) && !_kr_method(x)
+            # Here the left side is a target. In a keyword or named tuple it is a label.
+            lhs, rhs = first(x.args), statement(last(x.args))
+            target = _local_target(lhs, names)
+            if target != lhs && Meta.isexpr(lhs, :tuple, 1) && Meta.isexpr(only(lhs.args), :parameters)
+                fields, targets = only(lhs.args).args, only(target.args).args
+                all(n -> n isa Symbol, fields) || _refuse("`$lhs` on the left of an assignment", "name each field")
+                _is_dotted_name(rhs) && return _field_assignment(targets, fields, rhs)
+                # Take a computed record once even when several fields are requested.
+                record = _fresh!(used, :local_record)
+                declared[record] = record
+                return Expr(:block, Expr(:(=), record, rhs), _field_assignment(targets, fields, record))
+            end
+            return Expr(:(=), target, rhs)
+        end
+        _put_names(x, names)
+    end
+    statement(body)
+end
+
 # Whether a part of `x` binds one of `names` for itself. `own` are the names that are bound around `x`.
 _binds_one_of(x, names, own=Symbol[]) = any(in(own), names) || x isa Expr && x.head !== :quote &&
     any(((part, bound),) -> _binds_one_of(part, names, bound), _parts_with_names(x, own))
@@ -3305,15 +3368,18 @@ function _bound_types!(names, header)
     _bound_types!(names, first(header.args))
 end
 # The names that the body `x` declares for the whole of it: by a `local`, also in a block and in an arm, which bind none
-# themselves, and by the definition of a function.
-function _declared_names!(names, x)
+# themselves, and by the definition of a function. When separating a method's explicit locals, take only `local`
+# declarations and check that each names a variable the method can assign.
+function _declared_names!(names, x; explicit=false)
     x isa Expr && x.head ∉ (:->, :generator, :quote) || return names
     if x.head === :local
-        foreach(a -> _bound_names!(names, a), x.args)
+        for a in x.args
+            explicit ? push!(names, _explicit_name(a)) : _bound_names!(names, a)
+        end
     elseif _binds_names(x)
-        _kr_method(x) && _bound_names!(names, first(x.args))
+        !explicit && _kr_method(x) && _bound_names!(names, first(x.args))
     else
-        foreach(a -> _declared_names!(names, a), x.args)
+        foreach(a -> _declared_names!(names, a; explicit), x.args)
     end
     names
 end
@@ -3871,7 +3937,7 @@ function _lower_assignment!(s, out, x, chained::Bool=false)
         all(n -> n isa Symbol, names) || _refuse("`$lhs` on the left of an assignment", "name each field")
         record = _lift!(s, out, rhs)
         _is_dotted_name(record) || (record = _save!(s, out, record, :record))
-        built = Expr(:(=), Expr(:tuple, names...), Expr(:tuple, (Expr(:., record, QuoteNode(n)) for n in names)...))
+        built = _field_assignment(names, names, record)
         # The words go by the names of the text on the left, and never by that of the value with these fields.
         _tell_written!(s, out, built; names=nothing)
         push!(out, built)
@@ -4373,7 +4439,7 @@ its texts. With `changes` a name that the body assigns can be a field of the
 state.
 """
 function _lower_method(caller, name, formals, body; methods=Set{Symbol}(), pure=Set{Symbol}(), reserved=Symbol[], fields=(),
-        changes=false, state=_StateTexts())
+        changes=false, state=_StateTexts(), declared=(;))
     used = union!(_syntax_names!(Set{Symbol}(formals), body), reserved)
     s = _SyntaxScope(caller, formals; methods, pure, given=_given_names!(union!(Set{Symbol}(formals), fields), body), used, state,
         outside=_names_outside(fields, formals, body))
@@ -4419,7 +4485,7 @@ function _lower_method(caller, name, formals, body; methods=Set{Symbol}(), pure=
         next == lowered && break
         lowered = next
     end
-    own(n) = !changes || n in s.fresh || n in s.formals
+    own(n) = !changes || n in s.fresh || n in s.formals || haskey(declared, n)
     given = _assigned_outside!(union!(Set{Symbol}(formals), fields), written)
     caught = _caught_name(written, given)
     isnothing(caught) || throw(ArgumentError("a kernel update cannot use " * _caught_said(caught, given)))

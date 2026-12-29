@@ -1428,6 +1428,19 @@ end
         part = v[drawing(v)]
         x = sum(part)
     end
+    local_drawing(u) = begin
+        local drawn = opaque(u)
+        return drawn
+    end
+    at_local!() = begin
+        part = v[local_drawing(v)]
+        x = sum(part)
+    end
+    here!() = begin
+        local drawn = opaque(v)
+        part = v[drawn]
+        x = sum(part)
+    end
 end
 # `at` is a value of this update, and the state has an input of that name. The last line says that it is an array.
 @kernel pick_late!(t, v) = begin
@@ -4564,6 +4577,20 @@ end
     out = double_up!(v)
     return out
 end
+@kernel lent_local_field(w, v, m, r, part, x, order) = begin
+    pick(p) = begin
+        local a
+        (; a) = p
+        return a
+    end
+    poke!() = begin
+        w[1] = 5.0
+        return 1.0
+    end
+    go!() = begin
+        x = total_with(pick((; a=w)), poke!())
+    end
+end
 const LENT_METHODS = quote
     poke!() = begin
         w[1] = 5.0
@@ -7159,6 +7186,150 @@ end
         else
             a += 10
         end
+    end
+end
+
+# An input, an equation and the names of two nested scopes. The Julia functions close over the same state.
+function local_reference(a, v, c)
+    twice, seen, out = 2a, 0.0, 0.0
+    function amount()
+        local a = v .+ 1
+        local twice
+        twice = sum(a)
+        return twice
+    end
+    function observe!()
+        seen = a
+    end
+    function change!()
+        a += 2
+    end
+    function step!()
+        a = 5.0
+        local a
+        out = a + amount() + twice
+        change!()
+        observe!()
+        out += a
+    end
+    function loop!()
+        for i in 1:2
+            local a = 10.0 * i
+            out += a
+        end
+        out += a
+    end
+    function branch!()
+        if c
+            local a = 3.0
+        else
+            a = 4.0
+        end
+        for i in 1:2
+            local a = 2.0 * i
+            out += a
+        end
+        out += a
+    end
+    (; step!, loop!, branch!, result=() -> (a, seen, out))
+end
+@kernel local_names(a, v, c, seen, out) = begin
+    twice = 2a
+    amount() = begin
+        local a = v .+ 1
+        local twice
+        twice = sum(a)
+        return twice
+    end
+    observe!() = begin
+        seen = a
+    end
+    change!() = begin
+        a += 2
+    end
+    step!() = begin
+        a = 5.0
+        local a
+        out = a + amount() + twice
+        change!()
+        observe!()
+        out += a
+    end
+    loop!() = begin
+        for i in 1:2
+            local a = 10.0 * i
+            out += a
+        end
+        out += a
+    end
+    branch!() = begin
+        if c
+            local a = 3.0
+        else
+            a = 4.0
+        end
+        for i in 1:2
+            local a = 2.0 * i
+            out += a
+        end
+        out += a
+    end
+    missing!() = begin
+        if c
+            local a = 3.0
+        end
+        out = a
+    end
+    supplied(; a) = a + 1
+    beside!() = begin
+        local a = v .+ 1
+        local k = 5.0
+        out = let first_value = a
+            local a = k
+            sum(first_value) + a
+        end
+        out += supplied(; a=k)
+    end
+    shorthand!() = begin
+        local a = 5.0
+        local b
+        b = supplied(; a)
+        out = a + b
+    end
+end
+
+# The names on the left select fields of r even where the destination belongs to the method.
+@kernel local_fields(a, r, out, calls) = begin
+    unrelated!() = begin
+        local t = 2.0
+        (; a) = r
+        out = t + a
+    end
+    hidden!() = begin
+        local a
+        (; a) = r
+        out = a
+    end
+    next_pair!() = begin
+        calls += 1
+        return r
+    end
+    both!() = begin
+        local a
+        (; a, b) = next_pair!()
+        out = a + b
+    end
+end
+
+@kernel owns_energy(x) = begin
+    read!() = begin
+        x = let
+            local energy = 1.0
+            energy
+        end
+    end
+    save!() = begin
+        energy = x
     end
 end
 
@@ -17777,6 +17948,12 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
     can_be(call, name, step) = can_be_it(call, name, step) * ", or `copy($call)` for the value from before the step"
     can_be_without_copy(call, name, step) = can_be_it(call, name, step) * ", and the call then reads what the step wrote"
     message(kernel; more...) = try lends(kernel; more...); "a method was built" catch err; err isa ArgumentError ? err.msg : rethrow() end
+    @testset "a local destination keeps the field that leads to the returned array" begin
+        @test only(S.lent_local_field.methods.pick.values.returns) == :(p.a)
+        words = message(:lent_local_field)
+        @test occursin("`poke!(...)`", words)
+        @test occursin("which can write into `w`", words)
+    end
     @testset "lent_$name" for (name, (_, x)) in pairs(S.LENT_BUILT)
         @test lent_julia(name) == x
         both_give((x,), lends(Symbol(:lent_, name)))
@@ -21290,34 +21467,6 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
                     x = ends() + high
                 end
             end)),
-        # `local best = x` asks for a `best` of the method's own. It is refused too, in words of its own: that the
-        # state's `best` would stay is what the author wrote. Up to 0.1.96 the line set the state's `best`.
-        "an input declared `local` with a value" => (r"the method `reset` declares `local best` \(at [^)]*update_syntax\.jl:[0-9]+\), " *
-            r"and the state has a `best` too: it is an input of the state\. In Julia the declaration makes a `best` of the " *
-            r"method's own, which hides the state's in this method\. The build makes no name of a method's own " *
-            r"that the state carries too\. Give the method's own value another name",
-            :(@kernel hides_best(x, best) = begin
-                reset() = begin
-                    local best = x
-                    return 2 * best
-                end
-                step!() = begin
-                    x = reset() + best
-                end
-            end)),
-        "a name of an equation declared `local`, and assigned in a later line" => (r"the method `again` declares `local twice` " *
-            r"\(at [^)]*update_syntax\.jl:[0-9]+\), and the state has a `twice` too: it is given by an equation of the state\. ",
-            :(@kernel hides_twice(x) = begin
-                twice = 2 * x
-                again() = begin
-                    local twice
-                    twice = 4 * x
-                    return twice
-                end
-                go!() = begin
-                    x = again() + twice
-                end
-            end)),
         # A function that the text of a method defines has names of its own, and a `local` in it declares none of the
         # method's. So the assignment below it is refused as an assignment, with its own line, and not as a
         # declaration with the line of the function. No function inside a method is built: without the assignment
@@ -21557,35 +21706,8 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
             a = c
         end))
         @test line isa LineNumberNode && occursin("update_syntax.jl", String(line.file))
-        # A `local` that declares the name, and the line of the declaration. A declaration of another name, one in a
-        # closure and a plain assignment are none.
-        declared(text) = ReactiveKernelMethods._kr_local_declaration(Ref(LineNumberNode(1, :here)), text, :a)
-        @testset "`$text` declares `a` with `local`" for text in (:(local a = 1), :(local a), :(local a::Int = 1),
-                :(local c, a = pair), :(if c; local a = 1; end))
-            @test declared(text) isa LineNumberNode
-        end
-        @testset "`$text` declares no `a` with `local`" for text in (:(a = 1), :(local c = a), :(local c),
-                :(c = map(x -> (local a = x; a), v)), :(f(u) = (local a = u; a)), :(f(u) = begin local a; a = u end),
-                :(function f(u) local a = u; a end))
-            @test isnothing(declared(text))
-        end
-        # The declaration in a function that the text defines is that function's, and the one below it is the text's.
-        inside = quote
-            f(u) = begin
-                local a = u
-                a
-            end
-            local a = f(1)
-        end
-        @test declared(inside).line == inside.args[end-1].line
-        # The two walks agree: neither takes what a function of the text assigns or declares.
         @test isnothing(ReactiveKernelMethods._kr_carried_assignment(Ref(LineNumberNode(1, :here)),
             :(f(u) = (local a = u; a)), ==(:a)))
-        declared_below = declared(quote
-            c = 1
-            local a = c
-        end)
-        @test declared_below.line > 1 && occursin("update_syntax.jl", String(declared_below.file))
     end
     # A call that stands alone and changes nothing. Up to the version before, the names that such a method assigns were the
     # state's, and the call set them.
@@ -22048,6 +22170,54 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
     end
 end
 
+@testset "A local belongs to its whole scope in a method of a state" begin
+    S = UpdateSyntax
+    inputs(c) = (; a=1.0, v=[2.0, 4.0], c, seen=0.0, out=0.0)
+    built(update, c) = compile_state_transition(S.local_names, update, inputs(c); outputs=(:a, :seen, :out))
+    for (update, c) in ((:step!, true), (:loop!, true), (:branch!, true), (:branch!, false))
+        t = inputs(c)
+        ref = S.local_reference(t.a, t.v, t.c)
+        getproperty(ref, update)()
+        s = built(update, c)
+        @test Tuple(values(run!(s))) == ref.result()
+        @test Tuple(values(transition!(prepare_julia(s)))) == ref.result()
+    end
+    # The head sees the outer vector, the body a scalar. A shorthand keyword retains its name.
+    @test Tuple(values(run!(built(:beside!, true)))) == (1.0, 0.0, 19.0)
+    @test Tuple(values(run!(built(:shorthand!, true)))) == (1.0, 0.0, 11.0)
+    # A local declaration affects no assignment of the same name in another method.
+    @test S.owns_energy.fields == (:energy,)
+    # Property destructuring reads the record once, including when a call supplies it.
+    fields = (; a=1.0, r=(; a=3.0, b=7.0), out=0.0, calls=0)
+    for (update, expected) in ((:unrelated!, (3.0, 5.0, 0)), (:hidden!, (1.0, 3.0, 0)), (:both!, (1.0, 10.0, 1)))
+        s = compile_state_transition(S.local_fields, update, fields; outputs=(:a, :out, :calls))
+        @test Tuple(values(run!(s))) == expected
+        @test Tuple(values(transition!(prepare_julia(s)))) == expected
+    end
+    @test_throws r"the method `missing!` reads `a`.*a path to that read does not assign it" built(:missing!, true)
+    for name in (:read, :read!), body in (:(out = a; local a = 2.0), :(local a = a + 1; out = a), :(local a; out = a))
+        text = :(@kernel too_soon(a, out) = begin
+            $name() = begin
+                $body
+                return out
+            end
+        end)
+        @test_throws "the method `$name` reads `a` before it assigns it" macroexpand(S, text)
+    end
+    # The builder must not silently omit Julia's conversion or lose a component of a destructuring assignment.
+    @test_throws "a typed `local`" macroexpand(S, :(@kernel typed(a, x) = begin
+        go!() = begin
+            local a::Int = x
+            x = a
+        end
+    end))
+    @test_throws "a tuple after `local`" macroexpand(S, :(@kernel unpack(a, b, pair) = begin
+        go!() = begin
+            local a, b = pair
+        end
+    end))
+end
+
 @testset "An input may have a name that the lowering gives a value of its own" begin
     inputs = (; result=[1.0 2.0; 3.0 4.0], value=[10.0, 20.0, 30.0], v=[1.0, 2.0], x=0.0)
     build(name; given=inputs, kw...) = compile_state_transition(UpdateSyntax.lowering_names, name, given; outputs=(:x,), kw...)
@@ -22086,7 +22256,10 @@ end
         @test occursin(r"those of the inputs `(result|value)` and `(result|value)`, whose examples differ: ", said)
         @test occursin("`result`", said) && occursin("`value`", said) && occursin("hints=(; drawn=...)", said)
         # What the refusal says to do.
-        @test only(values(run!(build(:at_drawn!; given=differ, bindings, hints=(; drawn=[1, 1]))))) == 4.0
+        # An explicit local in either kind of method takes the same hint under its spelling in the text.
+        for update in (:at_drawn!, :at_local!, :here!)
+            @test only(values(run!(build(update; given=differ, bindings, hints=(; drawn=[1, 1]))))) == 4.0
+        end
     end
     # An example that the build has read a line by is the layout at the end too, or the text is refused.
     late(at) = compile_state_transition(UpdateSyntax.late_rows, :go!, (; at, rows=[1, 1], v=[1.0, 2.0], x=0.0);
