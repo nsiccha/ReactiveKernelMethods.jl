@@ -9,9 +9,9 @@ module ResolvedFrontEndTests
 # alone, so a form that the converter or a printer does not take shows under
 # its name.
 #
-# The kernels are those of update_syntax.jl with fewer methods, and the inputs
-# and values are its own. That file runs them on this package's interpreter, as
-# native Julia and under JAX.
+# The kernels are those of update_syntax.jl, with its inputs and values: the
+# ones in front_end_fixtures.jl whole, the ones below with fewer methods. That
+# file runs them on this package's interpreter, as native Julia and under JAX.
 using Test
 using ReactiveKernelMethods
 using ReactiveKernelMethods: @kernel, PureKernel, compile_state_transition, resolved_procedure, resolved_kernel
@@ -21,51 +21,16 @@ using ReactiveKernels: prepare
 
 const Procedures = ReactiveKernels.Procedures
 
+# The kernels this file shares with update_syntax.jl.
+include("front_end_fixtures.jl")
+
 # ---- reads and writes at a vector of indices ------------------------------
-@kernel restricted(value, picked, tail) = begin
-    evaluate!(; x, A, rows) = begin
-        v = x[rows]
-        B = A[rows, rows]
-        value = dot(v, B * v)
-        picked = A[rows, :]
-        shifted = rows .+ 1
-        w = x[shifted]
-        tail = sum(w) + A[2, 1]
-    end
-end
-@kernel placed(point) = begin
-    place!(; entries, values, shift) = begin
-        point[entries] = values
-        point[entries] -= shift
-    end
-end
-@kernel grid(A) = begin
-    rows!(; picked, V) = begin
-        A[picked, :] = V
-    end
-    columns!(; picked, V) = begin
-        A[:, picked] = V
-    end
-end
 # Each column of a batch goes to the bin it names, and the new column is
 # computed from the one it replaces.
 @kernel binned(total, bin, value) = begin
     reflect_columns!() = begin
         for k in eachindex(bin)
             total[:, bin[k]] = 2 .* value[:, k] .- total[:, bin[k]]
-        end
-    end
-end
-# A slice as an argument of a call, and a slice inside an expression, in a round
-# that skips a slot. The column of `mean` in the second line is the one held
-# before that line replaces it, and a station that two slots name is moved twice.
-@kernel stations(mean, total, station, mask, gradient, rate) = begin
-    visit!() = begin
-        for k in eachindex(station)
-            mask[k] || continue
-            i = station[k]
-            total[k] = dot(gradient[:, k], mean[:, i])
-            mean[:, i] = mean[:, i] .+ rate .* gradient[:, k]
         end
     end
 end
@@ -98,20 +63,6 @@ end
 end
 
 # ---- the named results of a function, and a kernel that is given one -------
-ReactiveKernels.@kernel exponential(x, rate) = begin
-    value = exp(rate * x)
-    slope = rate * value
-end
-# The tangent of a curve at x, read at 1. The curve is a function the kernel is given.
-ReactiveKernels.@kernel tangent(x, rate, curve) = begin
-    r = curve(x, rate)
-    line = r.value + r.slope * (1 - x)
-end
-# Twice that tangent. The kernel hands the curve it is given on to `tangent`.
-ReactiveKernels.@kernel doubled_tangent(x, rate, curve) = begin
-    line = tangent(x, rate, curve)
-    doubled = 2 * line
-end
 @kernel traced(x, rate, y) = begin
     by_field!() = begin
         r = curve(x, rate)
@@ -122,17 +73,6 @@ end
     end
     handed_on!() = begin
         y = doubled_tangent(x, rate, curve)
-    end
-end
-# The same results held by equations of the state.
-@kernel touched(x, rate, y) = begin
-    t = tangent(x, rate, curve)
-    r = curve(x, rate)
-    from_kernel!() = begin
-        y = t.line
-    end
-    from_equation!() = begin
-        y = r.value + r.slope * (1 - x)
     end
 end
 # An array that a function gives under one name, held by an equation of the state and taken in an update. A call with one
@@ -150,19 +90,6 @@ end
         x = x .+ s.doubled
     end
 end
-# Two results that an equation takes by their place.
-@kernel results_by_place(x, rate, y) = begin
-    height, incline = curve(x, rate)
-    read!() = begin
-        y = height + 2 * incline
-    end
-end
-# A kernel of the module with two results, called by name.
-ReactiveKernels.@kernel pair(x, rate) = begin
-    value = exp(rate * x)
-    slope = rate * value
-    return value, slope
-end
 @kernel recorded(x, rate, y) = begin
     by_name!() = begin
         (; value, slope) = pair(x, rate)
@@ -171,47 +98,12 @@ end
 end
 
 # ---- a kernel at every slice of an axis -----------------------------------
-@kernel projection(x, w) = begin
-    reach = dot(w, x)
-    value = reach^2 / 2
-    slope = reach .* w
-end
 @kernel descent(X, w) = begin
     step!(; rate) = begin
         terms = [projection(X[:, j], w) for j in axes(X, 2)]
         values = [t.value for t in terms]
         X = X .- rate .* stack(t.slope for t in terms)
         return values
-    end
-end
-@kernel weighed(x, w) = begin
-    value = x * sum(w)
-end
-@kernel ledger(v, w) = begin
-    total() = begin
-        terms = [weighed(v[j], w .+ 2) for j in eachindex(v)]
-        result = sum(stack(t.value for t in terms))
-        return result
-    end
-end
-
-# ---- kernels whose methods all change nothing ------------------------------
-@kernel cascade(x, L) = begin
-    settled() = begin
-        y = zero(x)
-        for j in eachindex(x)
-            row = L[j, :]
-            y[j] = x[j] + dot(row, y)
-        end
-        energy = sum(abs2, y) / 2
-        return energy
-    end
-end
-@kernel springs(stiffness) = begin
-    stretch(a, b) = sum(abs2, a .- b)
-    energy(a, b) = begin
-        value = stiffness * stretch(a, b) / 2
-        return value
     end
 end
 

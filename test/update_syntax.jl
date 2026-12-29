@@ -672,34 +672,8 @@ end
         ends_from!(a)
     end
 end
-# `x[rows]` with a vector of indices reads those entries, rows or columns.
-@kernel restricted(value, picked, tail) = begin
-    evaluate!(; x, A, rows) = begin
-        v = x[rows]
-        B = A[rows, rows]
-        value = dot(v, B * v)
-        picked = A[rows, :]
-        shifted = rows .+ 1
-        w = x[shifted]
-        tail = sum(w) + A[2, 1]
-    end
-end
-# `x[rows] = v` with a vector of indices writes those entries, rows or columns,
-# one after another: the last of two writes to one place stands.
-@kernel placed(point) = begin
-    place!(; entries, values, shift) = begin
-        point[entries] = values
-        point[entries] -= shift
-    end
-end
-@kernel grid(A) = begin
-    rows!(; picked, V) = begin
-        A[picked, :] = V
-    end
-    columns!(; picked, V) = begin
-        A[:, picked] = V
-    end
-end
+# The kernels this file shares with resolved_front_end.jl.
+include("front_end_fixtures.jl")
 # `total` follows from `a`: both values below are those held before the line.
 @kernel dependent(a, c, d) = begin
     total = sum(a)
@@ -732,36 +706,8 @@ end
         end
     end
 end
-# A slice as an argument of a call and inside an expression, in a round that
-# skips a slot. Each is read where it stands: the column of `mean` in the
-# second line is the one held before that line replaces it, and a station
-# named by two slots is moved twice.
-@kernel stations(mean, total, station, mask, gradient, rate) = begin
-    visit!() = begin
-        for k in eachindex(station)
-            mask[k] || continue
-            i = station[k]
-            total[k] = dot(gradient[:, k], mean[:, i])
-            mean[:, i] = mean[:, i] .+ rate .* gradient[:, k]
-        end
-    end
-end
-# A function given in `bindings` can name its results: here `curve`, an
+# A function given in `bindings` can name its results: here `curve`, the
 # exponential with its slope. Each named result is one number of the update.
-ReactiveKernels.@kernel exponential(x, rate) = begin
-    value = exp(rate * x)
-    slope = rate * value
-end
-# The tangent of a curve at x, read at 1. The curve is a function the kernel is given.
-ReactiveKernels.@kernel tangent(x, rate, curve) = begin
-    r = curve(x, rate)
-    line = r.value + r.slope * (1 - x)
-end
-# Twice that tangent. The kernel hands the curve it is given on to `tangent`.
-ReactiveKernels.@kernel doubled_tangent(x, rate, curve) = begin
-    line = tangent(x, rate, curve)
-    doubled = 2 * line
-end
 @kernel traced(x, rate, y) = begin
     by_field!() = begin
         r = curve(x, rate)
@@ -825,11 +771,6 @@ end
 # thing as that kernel given in `bindings`: its several results are a record,
 # read by field, by name or by position. `pair` returns the value and then the
 # slope, and `slope_first` the slope and then the value.
-ReactiveKernels.@kernel pair(x, rate) = begin
-    value = exp(rate * x)
-    slope = rate * value
-    return value, slope
-end
 ReactiveKernels.@kernel slope_first(x, rate) = begin
     value = exp(rate * x)
     slope = rate * value
@@ -1176,16 +1117,6 @@ end
         trebles_free!(__self__)
     end
 end
-@kernel touched(x, rate, y) = begin
-    t = tangent(x, rate, curve)
-    r = curve(x, rate)
-    from_kernel!() = begin
-        y = t.line
-    end
-    from_equation!() = begin
-        y = r.value + r.slope * (1 - x)
-    end
-end
 # An array that a function gives under one name, held by an equation of the state and taken in an update. A call with one
 # result gives it as it is, so nothing may read the first entry of a tuple there.
 @kernel twofold(x) = begin
@@ -1226,13 +1157,6 @@ end
                 x = x .+ s_doubled
             end
         end
-    end
-end
-# Two results that an equation takes by their place.
-@kernel results_by_place(x, rate, y) = begin
-    height, incline = curve(x, rate)
-    read!() = begin
-        y = height + 2 * incline
     end
 end
 @kernel handed_on(x, rate, y) = begin
@@ -6833,27 +6757,6 @@ end
     end
 end
 
-# ---- kernels whose methods all change nothing ----------------------------
-# A recurrence: each entry adds a share of the entries before it.
-@kernel cascade(x, L) = begin
-    settled() = begin
-        y = zero(x)
-        for j in eachindex(x)
-            row = L[j, :]
-            y[j] = x[j] + dot(row, y)
-        end
-        energy = sum(abs2, y) / 2
-        return energy
-    end
-end
-@kernel springs(stiffness) = begin
-    stretch(a, b) = sum(abs2, a .- b)
-    energy(a, b) = begin
-        value = stiffness * stretch(a, b) / 2
-        return value
-    end
-end
-
 # ---- a method without `!` owns the names that it assigns -------------------
 # `shifted` is called with a vector and with a matrix, so its `moved` has a shape for each call. `doubled` has
 # a `moved` of its own. Its `total` is an array and is not the state's `total`, which is a number. Only a method with
@@ -7542,11 +7445,6 @@ end
 end
 
 # ---- a kernel at every slice of an axis ----------------------------------
-@kernel projection(x, w) = begin
-    reach = dot(w, x)
-    value = reach^2 / 2
-    slope = reach .* w
-end
 # Every column of X moves down the slope of its own value.
 @kernel descent(X, w) = begin
     step!(; rate) = begin
@@ -7563,17 +7461,6 @@ end
     misread!() = begin
         terms = [projection(X[:, j], w) for j in axes(X, 2)]
         X = [t.slope for t in terms]
-    end
-end
-# One number a cell, from the entries of a vector and a value all cells share.
-@kernel weighed(x, w) = begin
-    value = x * sum(w)
-end
-@kernel ledger(v, w) = begin
-    total() = begin
-        terms = [weighed(v[j], w .+ 2) for j in eachindex(v)]
-        result = sum(stack(t.value for t in terms))
-        return result
     end
 end
 

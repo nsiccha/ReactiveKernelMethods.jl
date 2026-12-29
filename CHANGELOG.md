@@ -31,6 +31,14 @@ next section says how.
   error was seen with ReactiveKernels 0.2.417, where 0.1.97 loads. That it
   begins with 0.2.395 is read from the source.
 
+### Four more names belong to a NUTS method
+
+- **Breaking: an extension of a NUTS method cannot use the names
+  `seed_weights!`, `record_seed!`, `propose_first!` and `propose_next!`.** They
+  are updates of the method now, which its rules share. An observer or a layer
+  that calls a function of its own by one of these names was built before. It is
+  refused now with "is a routine of the method": give the function another name.
+
 ### A `Float32` NUTS chain with a stream runs as a JAX module
 
 - A NUTS method built with `nuts_randomness(:stream)` can now run as a
