@@ -9816,10 +9816,16 @@ end
         out = mean_of(stats)
     end
 end
-# The build knows no shape for `b`, nor for `c`, which is computed from it.
+# What these two give depends on a value that no call hands them. The build has no shape for such a result, though it is
+# one number.
+const MEAN_SHIFT = Ref(0.0)
+const ROUNDS_SET = Ref(2)
+@traceable shifted_mean_of(s) = s.mu + MEAN_SHIFT[]
+@traceable rounds_set_for(s) = ROUNDS_SET[]
+# So the build knows no shape for `b`, nor for `c`, which is computed from it.
 @kernel reads_beside(x, out) = begin
     a = moments_of(x)
-    b = mean_of(a)
+    b = shifted_mean_of(a)
     c = b + x
     plain!() = begin
         out = 2 * x
@@ -9851,7 +9857,7 @@ end
 # The number of rounds of a loop comes from such an equation.
 @kernel counts_beside(x, out) = begin
     a = moments_of(x)
-    k = rounds_of(a)
+    k = rounds_set_for(a)
     plain!() = begin
         out = 2 * x
     end
@@ -9859,6 +9865,53 @@ end
         for _ in 1:k
             out += x
         end
+    end
+end
+# One number that a function makes of a named tuple or of a tuple: a real number, an integer and a flag, in an equation of
+# the state, in a line of an update and inside a larger line.
+@traceable is_high(s, limit) = s.mu > limit
+@traceable width_between(ends) = last(ends) - first(ends)
+@kernel numbers_of_a_record(x, out) = begin
+    a = moments_of(x)
+    b = mean_of(a)
+    k = rounds_of(a)
+    high = is_high(a, 5.0)
+    in_equations!() = begin
+        for _ in 1:k
+            out += b
+        end
+        if high
+            out += 100.0
+        end
+    end
+    in_lines!() = begin
+        own = (; mu=x + 1.0, n=x)
+        m = mean_of(own)
+        up = is_high(own, x)
+        d = width_between((x, m))
+        out = up ? m + d : 0.0
+    end
+    inside_a_line!() = begin
+        out = 2 * mean_of(a) + width_between((b, x))
+    end
+end
+# Results of such a function that are no single number, or whose type Julia does not know before the call.
+@traceable pair_of_numbers(s) = [s.mu, s.n]
+@traceable nested_mean_of(s) = (; part=(; mu=s.mu), n=s.n)
+@traceable real_or_whole_of(s) = s.mu > 0 ? s.mu : 0
+@kernel no_number_of_a_record(x, out) = begin
+    a = moments_of(x)
+    pair = pair_of_numbers(a)
+    nested = nested_mean_of(a)
+    either = real_or_whole_of(a)
+    array!() = begin
+        out = sum(pair)
+    end
+    record!() = begin
+        out = nested.n
+    end
+    two_types!() = begin
+        out = 2.0 * either
     end
 end
 # Before a step that changes `x`, Julia hands on the `stats` of before it, and `stats` is computed anew.
@@ -20202,8 +20255,9 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
     following(update; state=S.follows_made, outputs=(:out,), kw...) = compile_state_transition(state, update,
         state === S.follows_made ? (; x=1.0, n=2, out=0.0) : (; x=1.0, out=0.0); outputs, kw...)
     known_pair = (; hints=(; a=(; mu=0.0, n=0.0)))
-    # The build knows no shape for one number that a function makes of a named tuple, as `b = mean_of(a)`, nor for an array
-    # or a named tuple inside another one that a function returns. `hints` give an example of each.
+    # The build knows the shape of one number that a function makes of a named tuple, as `b = mean_of(a)`, and an example of
+    # it changes nothing. It knows none for an array or a named tuple inside another one that a function returns. `hints`
+    # give an example of each.
     known_mean = (; hints=(; b=0.0))
     known_both = (; hints=(; known_pair.hints..., known_mean.hints...))
     known_nest = (; hints=(; nest=(; part=(; mu=0.0, n=0.0), n=0.0)))
@@ -20216,7 +20270,7 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
             (:moves!, 4.0), (:moves_by_field!, 4.0), (:moves_equation!, 4.0), (:moves_loop!, 3.0),
             (:moved_and_written!, 5.0), (:moved_and_given!, 3.0), (:given_between!, 1.0), (:given_first!, 2.0),
             (:swapped!, 21.0), (:under_if!, 0.0), (:not_under_if!, 2.0), (:by_entry!, 0.0), (:fewer_own!, 2.0),
-            (:number_own!, 4.5)), kw in (known_mean, known_both)
+            (:number_own!, 4.5)), kw in ((;), known_pair, known_mean, known_both)
         s = following(update; kw...)
         @test values(run!(s)) == (expected,)
         @test values(transition!(prepare_julia(s))) == (expected,)
@@ -20235,13 +20289,13 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         :integer!; state=S.follows_mean_alone)
     @test_throws "Write `0.0`." following(:integer!; state=S.follows_mean_alone)
     # The caller gets both, the name and what an equation makes of it.
-    @testset "the caller asks for `a` and `b`" for kw in (known_mean, known_both)
+    @testset "the caller asks for `a` and `b`" for kw in ((;), known_mean, known_both)
         s = following(:clear_a!; outputs=(:a, :b), kw...)
         @test values(run!(s)) == ((; mu=0.0, n=1.0), 0.0)
         @test values(transition!(prepare_julia(s))) == ((; mu=0.0, n=1.0), 0.0)
     end
     # What another method of the build reads, and the same method in its next call.
-    @testset "several methods of one build share the value" for kw in (known_mean, known_both)
+    @testset "several methods of one build share the value" for kw in ((;), known_mean, known_both)
         built = ReactiveKernelMethods.kernel_method(ReactiveKernelMethods.MethodSource(; inputs=(; x=1.0, n=2, out=0.0), kw...),
             S.follows_made, (:clear_a!, :see_b!, :see_and_clear!))
         # `out` after these methods have run, one after the other, on one state.
@@ -20358,7 +20412,7 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
             ((:number!, "tripled"), (:function_number!, "b"))
         @test_throws "`$name = ...` in `$update` gives a named tuple with the fields (:mu,) to `$name`, which holds no named " *
             "tuple. An equation of the state makes or reads `$name`, or a state that it holds reads it, so `$name` cannot " *
-            "come to stand for one. Give the named tuple a name of its own" following(update; known_mean...)
+            "come to stand for one. Give the named tuple a name of its own" following(update)
     end
     # The same inside the named tuple: the words name the field.
     decided = "Which of the two it holds is decided when the method is built. Give the new named tuple a name of its own"
@@ -20509,9 +20563,8 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         end
         @testset "$update" for (update, go) in ((:by_place!, walk), (:by_sum!, walk), (:by_whole!, walk),
                 (:by_rounds!, three_rounds))
-            # The build knows no shape for a number that a function makes of a named tuple.
-            @test two_calls(S.walks_by_place, update, (; node=(; next=1, mu=0.0), out=0.0), (:node, :out);
-                hints=(; whole=1)) == two_plain_calls(go, (; next=1, mu=0.0), 0.0)
+            @test two_calls(S.walks_by_place, update, (; node=(; next=1, mu=0.0), out=0.0), (:node, :out)) ==
+                two_plain_calls(go, (; next=1, mu=0.0), 0.0)
         end
         # Where `node` is a name for reading `next` and `mu`, Julia leaves the two as they are, and the line is refused.
         function by_names(next, mu)
@@ -24389,14 +24442,53 @@ end
             (:through!, (:out,), (18.0,)), (:in_branch!, (:out,), (6.0,)), (:in_condition!, (:out,), (6.0,)),
             (:in_while!, (:out,), (6.0,)), (:plain!, (:out, :b), (6.0, 6.0)),
             (:plain!, (:out, :c), (6.0, 9.0)))
-        @test_throws "cannot infer sampler layout for b, c: the build knows no shape for the result of `b = mean_of(a)`" build(
-            update, outputs)
+        @test_throws "cannot infer sampler layout for b, c: the build knows no shape for the result of " *
+            "`b = shifted_mean_of(a)`" build(update, outputs)
         @test both_ways(build(update, outputs; hints=(; b=1.0))) == (expected, expected)
     end
     counts(update; kw...) = compile_state_transition(UpdateSyntax.counts_beside, update, (; x=3.0, out=0.0); outputs=(:out,), kw...)
     @test both_ways(counts(:plain!)) == ((6.0,), (6.0,))
-    @test_throws "cannot infer sampler layout for k: the build knows no shape for the result of `k = rounds_of(a)`" counts(:in_count!)
+    @test_throws "cannot infer sampler layout for k: the build knows no shape for the result of `k = rounds_set_for(a)`" counts(
+        :in_count!)
     @test both_ways(counts(:in_count!; hints=(; k=1))) == ((6.0,), (6.0,))
+end
+
+@testset "one number that a function makes of a named tuple or a tuple has a shape" begin
+    build(state, update, x=3.0; kw...) = compile_state_transition(state, update, (; x, out=0.0); outputs=(:out,), kw...)
+    # The same in plain Julia. `out` is 0.0 before the call.
+    U = UpdateSyntax
+    function in_equations(x)
+        a, out = U.moments_of(x), 0.0
+        for _ in 1:U.rounds_of(a)
+            out += U.mean_of(a)
+        end
+        U.is_high(a, 5.0) ? out + 100.0 : out
+    end
+    function in_lines(x)
+        own = (; mu=x + 1.0, n=x)
+        m = U.mean_of(own)
+        U.is_high(own, x) ? m + U.width_between((x, m)) : 0.0
+    end
+    inside_a_line(x) = (a = U.moments_of(x); 2 * U.mean_of(a) + U.width_between((U.mean_of(a), x)))
+    @testset "$update, x = $x" for (update, in_julia) in ((:in_equations!, in_equations), (:in_lines!, in_lines),
+            (:inside_a_line!, inside_a_line)), x in (3.0, 1.0)
+        s = build(U.numbers_of_a_record, update, x)
+        @test only(values(run!(s))) === only(values(transition!(prepare_julia(s)))) === in_julia(x)
+    end
+    # Anything else stops the build in the words that it has for every name without a shape.
+    @testset "still without a shape: $name" for (update, name, call) in ((:array!, "pair", "pair_of_numbers(a)"),
+            (:record!, "nested", "nested_mean_of(a)"), (:two_types!, "either", "real_or_whole_of(a)"))
+        said = try
+            build(U.no_number_of_a_record, update)
+            "a method was built"
+        catch err
+            err isa ArgumentError ? err.msg : rethrow()
+        end
+        @test said == "cannot infer sampler layout for $name: the build knows no shape for the result of `$name = $call`. " *
+            "In an update, an earlier line can start the name from a value whose shape is known, as `$name = zero(x)` does. " *
+            "Where the function that builds the method takes `hints`, an example of the value does it too: " *
+            "`hints=(; $name=value)`"
+    end
 end
 
 @testset "a named tuple written in the argument of a call" begin
@@ -24483,20 +24575,17 @@ end
         @test values(out) == (4.5, 4)
         @test out.scale isa AbstractFloat && out.steps isa Integer
     end
-    # The build knows the shape of numbers that a function returns under names, and not of one number that it
-    # makes of a named tuple. The copy `scale = width` gives `width` the shape of `scale`. Elsewhere an example gives it.
+    # The build knows the shape of one number that a function makes of a named tuple, as `width`. An example of it, as
+    # versions up to 0.1.99 need for `take_more!`, changes nothing.
     equation(name, state=UpdateSyntax.record_equation; kw...) =
         compile_state_transition(state, name, (; low=1.0, high=3.5, scale=2.0); outputs=(:scale,), kw...)
-    @test_throws "the build knows no shape for the result of `width = gap_of(" equation(:take_more!)
     for (s, expected) in ((equation(:take!), 5.0), (equation(:take!, UpdateSyntax.record_equation_plain), 5.0),
-            (equation(:take_more!; hints=(; width=0.0)), 6.0))
+            (equation(:take_more!), 6.0), (equation(:take_more!; hints=(; width=0.0)), 6.0))
         @test only(values(run!(s))) == only(values(transition!(prepare_julia(s)))) == expected
     end
-    # Fields named like no quantity of the state: 2.0 * (3.5 - 1.0), in an update and in an equation. The equation
-    # of `width` is set up for `gap!` too, which has no line with `width`: there an example gives it its shape, as
-    # for `take_more!`. In `take!` the copy `s = width` does.
-    @testset "fields named like no quantity: $name" for (name, hints) in ((:gap!, (; width=0.0)), (:take!, (;)))
-        s = compile_state_transition(UpdateSyntax.record_other_names, name, (; a=1.0, b=3.5, s=2.0); outputs=(:s,), hints)
+    # Fields named like no quantity of the state: 2.0 * (3.5 - 1.0), in an update and in an equation.
+    @testset "fields named like no quantity: $name" for name in (:gap!, :take!)
+        s = compile_state_transition(UpdateSyntax.record_other_names, name, (; a=1.0, b=3.5, s=2.0); outputs=(:s,))
         @test only(values(run!(s))) == only(values(transition!(prepare_julia(s)))) == 5.0
     end
     # The forms that the refusal of `a, = ...` names (`entry_forms`): 2 * 2.0 beside a dropped result, the quotient

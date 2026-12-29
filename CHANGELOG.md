@@ -9,6 +9,18 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## After 0.1.99
+
+- **Built now, without an example in `hints`: one number that a pure function
+  makes of a named tuple or a tuple of numbers,** as `b = mean_of(a)` after
+  `a = moments_of(x)`, in an equation of a state and in an update. The build
+  stopped with "cannot infer sampler layout for b" until the call gave
+  `hints=(; b=0.0)`. A call that still gives the example is built as before.
+  - The build still asks for an example where the function returns an array or a
+    named tuple inside another one, where Julia cannot tell the type of the number
+    before the call, as for `s.mu > 0 ? s.mu : 0`, and where the function is not
+    pure, as one that reads a `Ref`.
+
 ## 0.1.99
 
 **Breaking in this version.** Each of these says Breaking where it stands

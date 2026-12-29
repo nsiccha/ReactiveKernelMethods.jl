@@ -1527,11 +1527,14 @@ end
 # or under names, as `(; mu, m) = restart(step_size)`. It may take numbers
 # together too, as `update((; mu, m), rate)`. As for one number, inference
 # reads the function's code and never runs it, and only a pure function has a
-# layout.
+# layout. One number that it makes of such numbers has a layout too, as
+# `mean_of((; mu, m))`. For numbers alone `_layout_call` has said what there is.
 function _joint_example(@nospecialize(fn), args::Vector{Any})
     all(a -> a isa Number || _is_numbers(a), args) || return _unknown_layout
     T, _ = _pure_scalar(fn, Any[typeof(a) for a in args])
-    !isnothing(T) && T <: Union{Tuple,NamedTuple} && isbitstype(T) || return _unknown_layout
+    !isnothing(T) && isbitstype(T) || return _unknown_layout
+    T <: Number && return any(_is_numbers, args) ? zero(T) : _unknown_layout
+    T <: Union{Tuple,NamedTuple} || return _unknown_layout
     parts = Any[fieldtypes(T)...]
     !isempty(parts) && all(t -> t <: Number, parts) || return _unknown_layout
     zeros = Tuple(Any[zero(t) for t in parts])
