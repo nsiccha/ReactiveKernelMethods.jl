@@ -5846,16 +5846,18 @@ function _kr_kernel(given, def, __source__, __module__)
     private = Set{Symbol}()
     declared = Dict{Symbol,Dict{Symbol,Symbol}}()
     used, outside = _syntax_names!(Set{Symbol}(),def), names_of_state(defs)
-    defs = map(defs) do d
-        header, text = d.args
-        scoped, bindings = _kr_scoped(text,arguments(d),outside,used)
+    scoped = Any[]
+    for d in defs
+        header, written = d.args
+        own_text, bindings = _kr_scoped(written,arguments(d),outside,used)
         # A method without `!` owns the names that it assigns, those of its loops among them.
         _kr_owns(d,layered) && filter!(((n,written),) -> n !== written,bindings)
-        isempty(bindings) && return d
+        push!(scoped,isempty(bindings) ? d : Expr(d.head,header,own_text))
+        isempty(bindings) && continue
         declared[first(header.args)] = bindings
         union!(private,keys(bindings))
-        Expr(d.head,header,scoped)
     end
+    defs = scoped
     methods, pure_methods = _pure_methods(defs,layered)
     texts = Expr(:block,equations,(Expr(:(=),n,x) for (n,x) in defaults)...)
     given = _assigned_outside!(Set{Symbol}((pos...,keywords...)),equations)
