@@ -34,7 +34,7 @@ MutatingFunctions = "8a4c2d94-4b3b-4f9e-be63-a3c0cd816e3a"
 PowerScaling = "ea5902b9-87b7-4ea4-9e46-f9c5bf9e0b31"
 
 [compat]
-BayesianRegressionModels = "0.3.173"
+BayesianRegressionModels = "0.3.196"
 CategoricalArrays = "1.1.1"
 DifferentiationInterface = "0.7.22"
 Distributions = "0.25.136"
@@ -108,7 +108,7 @@ subdir = "packages/ReactiveKernels"
 
 [sources.BayesianRegressionModels]
 url = "https://github.com/nsiccha/BayesianRegressionModels.jl.git"
-rev = "44d37a0462a27d8f65a44fc94fd5ab16d27b2a88"
+rev = "faf017d08e67ef7658a9086b42034de24252b3bf"
 
 [sources.ReactiveKernelsPPL]
 url = "https://github.com/nsiccha/ReactiveKernelsPPL.jl.git"

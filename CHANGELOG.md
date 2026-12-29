@@ -16,8 +16,12 @@ this file. An entry that breaks something a dependant relies on says
 - **`brm_svi_fit(...; device=:gpu)` reads BRM's state by BRM's public names.**
   The extension read private types and fields of BayesianRegressionModels, so a
   change of one there could break a fit here. It now takes the state from
-  `brm_svi_state` and gives it back to `brm_svi_set_state!`. The results are the
-  same, and BayesianRegressionModels 0.3.173 is still the lowest version.
+  `brm_svi_state` and gives it back to `brm_svi_set_state!`.
+- **Breaking.** To use the optional integration, update BayesianRegressionModels
+  to 0.3.196 or later in the 0.3 series. Earlier versions can copy every growing
+  prefix when collecting reader sites for a sparse fit. From 0.3.196, the
+  allocation grows linearly with the number of sites. The test and held-out
+  panel projects use BRM 0.3.196 and ReactiveKernelsPPL 0.2.185.
 
 ## 0.1.99
 

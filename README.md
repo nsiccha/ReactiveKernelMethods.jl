@@ -1425,9 +1425,10 @@ random-effect cells.
 
 The kernels follow the model coverage of BRM’s native wrapper.
 
-The optional integration requires BRM 0.3.173 or later in the 0.3 series,
-the first version in which `adaptive_centering_problem` takes `block_means`.
-BRM 0.3.173 requires ReactiveKernels 0.2.235 or later in the 0.2 series.
+The optional integration requires BRM 0.3.196 or later in the 0.3 series.
+This is the first release that guarantees linear allocation when collecting
+reader sites for a sparse SVI fit. BRM 0.3.196 requires ReactiveKernels
+0.2.441 or later and ReactiveKernelsPPL 0.2.170 or later in their 0.2 series.
 
 Rows with an HSGP cell need BRM loaded, also where `centering_kernels(rows)`
 takes rows written by hand: without it the call raises an `ArgumentError` that
