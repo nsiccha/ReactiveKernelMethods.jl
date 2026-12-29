@@ -366,6 +366,9 @@ function _check_size_path!(check, quantity, axis, at, step)
         value = getfield(value, i)
     end
     if axis isa _EntrySize
+        # A factor and its matrix share the entry path. JAX receives the
+        # triangular matrix itself, including inside a tuple or record.
+        value isa _CholeskyLayout && (value = value.factors)
         value isa _AxesLayout && 0 <= axis.axis <= length(value.axes) ||
             fault("which needs an array with that axis")
     else

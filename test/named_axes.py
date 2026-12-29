@@ -9,11 +9,18 @@ sys.path.insert(0, sys.argv[1])
 sys.dont_write_bytecode = True
 jax.config.update("jax_enable_x64", True)
 
-import alone, both, chol, mixed, part, record, search
+import alone, bare, both, chol, mixed, part, record, search, wrapped
 
-for module in (alone, both, chol, part, record, search):
+for module in (alone, bare, both, chol, part, record, search, wrapped):
     assert not hasattr(module, "STATIC_INPUTS")
     assert not hasattr(module, "STATIC_FIELDS")
+
+for d in (1, 3):
+    lower = jnp.eye(d)
+    raw, = jax.jit(bare.transition)(lower)
+    nested, = jax.jit(wrapped.transition)(dict(outer=dict(factor=lower)))
+    np.testing.assert_array_equal(raw, lower)
+    np.testing.assert_array_equal(nested["outer"]["factor"], lower)
 
 step = jax.jit(search.bind(score=lambda x: x @ x).transition)
 for d, depth in [(2, 2), (1, 3), (3, 1), (4, 2)]:

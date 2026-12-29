@@ -125,6 +125,24 @@ end
     end
 end
 
+function factor_entry(item, fields, places)
+    graph = R.method_graph(R.MethodSource(; inputs=(; item)), Sequence())
+    program = resolve_method(MethodSpec(graph, Sequence()); valid=(:item,), outputs=(:item,))
+    @test check_program(program) === program
+    @test isempty(program.body.instructions)
+    @test only(run_resolved(program, item)) == item
+    procedure = resolved_procedure(program, (; item)).procedure
+    @test P.interpret(procedure, item) == item
+    # A Cholesky has exactly the two axes of its matrix.
+    path = R._EntryPath(:item, fields, places)
+    invalid = R._AxesLayout{Float64,1}((R._EntrySize(path, 3, 2),))
+    bad = MethodGraph([Quantity(:item), Quantity(:result)];
+        declared=Dict{Symbol,Any}(:item => graph.declared[:item], :result => invalid))
+    malformed = resolve_method(MethodSpec(bad, Sequence()); valid=(:item,:result), outputs=(:result,))
+    @test_throws "size($(R._entry_text(path)), 3)" check_program(malformed)
+    jax_source(program; prototypes=(; item))
+end
+
 @testset "one schedule at independent sizes" begin
     s = scored((; start=(; x=ones(2))), search)
     @test isnothing(slot(s).like) # depth also has two entries in the example
@@ -206,6 +224,9 @@ end
     @test_throws "has no sizes" R.jax_source(proc.procedure)
     chol = opaque((_,i,n) -> coordinate, factor)
     @test_throws "cannot reserve a value of type" resolved_procedure(chol)
+    f = factor(info, 1.)
+    bare = factor_entry(f, (), ())
+    wrapped = factor_entry((; outer=(; factor=f)), (:outer,:factor), (1,1))
     part = opaque((path,i,n) -> path.fields == (:v,) ? coordinate : nothing, partial)
     @test occursin("unresolved", program_text(part; layouts=true))
     @test_logs (:warn,r"record trial without sizes") resolved_procedure(part; hints=true)
@@ -221,6 +242,8 @@ end
                 write(joinpath(dir, "$file.py"), jax_source(t))
             end
             write(joinpath(dir, "part.py"), text)
+            write(joinpath(dir, "bare.py"), bare)
+            write(joinpath(dir, "wrapped.py"), wrapped)
             write(joinpath(dir, "alone.py"), jax_source(alone; prototypes=both.prototypes))
             script = joinpath(@__DIR__, "named_axes.py")
             @test success(pipeline(`$python $script $dir`; stdout, stderr))

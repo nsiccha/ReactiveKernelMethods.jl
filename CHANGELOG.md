@@ -14,7 +14,7 @@ first. Historical entries also cover the retired nested packages.
   axis origins. `check_program` checks the field paths, axes, copies, loop
   counts, conditions and reserve layouts.
 - `resolved_procedure` passes array sizes to ReactiveKernels. In versions
-  0.2.417 and 0.2.453 a JAX loop carrying a record with arrays needs an
+  0.2.417 and 0.2.454 a JAX loop carrying a record with arrays needs an
   available record of the same layout. Both versions refuse Cholesky reserves.
 
 ---

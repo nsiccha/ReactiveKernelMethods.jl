@@ -96,9 +96,9 @@ The count is static. The array can change length independently.
 
 The direct JAX printer uses the declared axes for nested records and
 Cholesky factors. With `resolved_procedure`, ReactiveKernels 0.2.417 and
-0.2.453 interpret a record without sizes, but JAX loop storage for a record
-with arrays needs a matching record already available. Both versions reject
-reserving a Cholesky factor.
+0.2.454 interpret a record without sizes, but JAX loop storage for a record
+with arrays needs a matching record already available. Both versions accept
+a Cholesky input and reject a Cholesky reserve.
 
 ## Samplers
 
