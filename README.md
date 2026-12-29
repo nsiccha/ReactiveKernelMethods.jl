@@ -325,7 +325,19 @@ and a method's name says what the method does:
   `y = copy(x)`, is a state of the update's own: a field of it that has an
   equation follows a write to the copy's inputs, and `x` stays as it is. A
   state that stands whole in a named tuple, as in `t = (; part=x)`, is such a
-  copy too. An assignment gives a name the whole of the other value, so
+  copy too, and `y = c ? x : w` between two states of one kind gives a state
+  as well. Each input of the copy is a value of its own, also one that `x` was
+  given from an equation. Where `x` was given one quantity for two inputs, as
+  in `x = state(a, a)`, a read of what its equations make of them is refused
+  after a line has given one of the two another value: the equations do not
+  know which is which. In two places a name gets the values of a state and
+  not its equations: what a function makes of a state is one value, also where
+  it gives the state back, and `y = x` keeps the equations of `y` where `y`
+  held a named tuple or a state of another kind. A read of a field that the
+  equations of `x` compute is refused there after a write to an input, unless
+  a line gives the field its value too. Between states of two kinds
+  `copy!(to, from)` leaves out what an equation of `to` gives.
+  An assignment gives a name the whole of the other value, so
   `to = from` between a state and a value with other fields is refused, in
   words that name the copy. A name that a free update assigns is its own,
   as is one that a method without `!` assigns, and takes another named tuple

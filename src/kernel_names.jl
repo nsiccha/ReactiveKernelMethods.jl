@@ -1193,6 +1193,279 @@ function _said_place(w::_NameWalk, n::Symbol)::String
     string(_said_place(w, of), chopprefix(String(n), String(of)))
 end
 
+# ---- A copy of a state that was given one quantity for two inputs --------
+
+# After `inner = weighed(x, x)` the equations of `inner` read `x`, and nothing in them says for which of the two inputs. A
+# copy of it, as `e = copy(inner)`, has a value for each input, and its equations read the first. While the two are the same
+# that is Julia's value. Once a line has given one of them another, whoever reads what an equation makes of them would get
+# a wrong one, so that read is refused. A write alone is not: the inputs themselves, and the state that was copied, are right.
+struct _GivenTwice
+    record::NamedTuple                    # the copy
+    name::String                          # its name in the text
+    inputs::Vector{Pair{Symbol,Symbol}}   # the inputs that were given one quantity => the copy's quantity for each
+    first::Symbol                         # the one that the copy's equations read
+    follows::Vector{Symbol}               # what the copy keeps of it for a state inside, as `e.part.u`
+end
+# What each of these inputs was given last: a quantity that has not been written since, or a mark that is no name of one.
+const _GivenLast = Dict{Symbol,Symbol}
+_mark(n::Symbol) = Symbol("#given ", n)
+_agree(at::_GivenLast) = allequal(values(at))
+function _copies_given_twice(u::_NameUses, bodies)
+    for x in u.ctx.build.given_twice
+        behind = _behind(u.ctx, x)
+        for body in bodies
+            at = _given_after(u, x, behind, _GivenLast(slot => :same for (_, slot) in x.inputs), body)
+            _agree(at) && continue
+            for n in sort!(collect(behind))
+                (n in u.back || _comes_back(u, n)) && _refuse_given_twice(u, x, n)
+            end
+        end
+    end
+end
+# The quantities whose value follows the inputs of the copy: by an equation, or in a state inside it.
+function _behind(ctx, x::_GivenTwice)
+    known = Dict{Symbol,Bool}(slot => false for (_, slot) in x.inputs)
+    known[x.first] = true
+    follows(n) = get!(() -> n in x.follows || any(follows, _dependencies(ctx, n)), known, n)
+    Set{Symbol}(q.name for q in ctx.quantities if follows(q.name) && q.name !== x.first)
+end
+_given_after(u, x, behind, at, i::Sequence) = foldl((at, j) -> _given_after(u, x, behind, at, j), i.instructions; init=at)
+function _given_after(u, x, behind, at, i::Choose)
+    _read_of_given(u, x, behind, at, (i.condition,))
+    _either_given(_given_after(u, x, behind, at, i.yes), _given_after(u, x, behind, at, i.no))
+end
+function _given_after(u, x, behind, at, i::Repeat)
+    _read_of_given(u, x, behind, at, (i.count,))
+    # The second round begins as the first one ended.
+    once = _either_given(at, _given_after(u, x, behind, at, i.body))
+    _either_given(once, _given_after(u, x, behind, once, i.body))
+end
+function _given_after(u, x, behind, at, i::While)
+    for _ in 1:2
+        isnothing(i.test) || (at = _given_after(u, x, behind, at, i.test))
+        _read_of_given(u, x, behind, at, (i.condition,))
+        at = _either_given(at, _given_after(u, x, behind, at, i.body))
+    end
+    at
+end
+_given_after(u, x, behind, at, ::Union{Materialize,_NameLine}) = at
+_given_after(u, x, behind, at, i::MethodInstruction) = _given_by_line(u, x, behind, at, i)
+function _given_by_line(u, x, behind, at::_GivenLast, i)
+    reads = Symbol[]
+    _joining(u.ctx, n -> (push!(reads, n); n), i)
+    _read_of_given(u, x, behind, at, reads)
+    written = Set{Symbol}()
+    _each_write(n -> push!(written, n), i)
+    _each_copy((n, _) -> push!(written, n), i)
+    isdisjoint(written, keys(at)) && isdisjoint(written, values(at)) && return at
+    copies = Dict{Symbol,Symbol}(_handed(i))
+    # What a copy takes is what it was before the line. A quantity that the line writes stands for another value after it.
+    after = _GivenLast()
+    for slot in keys(at)
+        # `e.t = 5.0` and `e.u = 5.0` give both the same number.
+        n = slot ∉ written ? at[slot] : haskey(copies, slot) ? get(at, copies[slot], copies[slot]) :
+            _mark(i isa SetValue ? Symbol(repr(i.value)) : slot)
+        after[slot] = n in written ? _mark(n) : n
+    end
+    after
+end
+_either_given(a::_GivenLast, b::_GivenLast) =
+    a == b ? a : _agree(a) && _agree(b) ? _GivenLast(slot => :same for slot in keys(a)) : _GivenLast(slot => _mark(slot) for slot in keys(a))
+function _read_of_given(u, x, behind, at::_GivenLast, reads)
+    _agree(at) && return
+    for n in reads
+        n in behind && _refuse_given_twice(u, x, n)
+    end
+end
+function _refuse_given_twice(u, x::_GivenTwice, read::Symbol)
+    fields = join(("`$f`" for (f, _) in x.inputs), ", ", " and ")
+    path = _path_of(x.record, read, x.name)
+    throw(ArgumentError("`$(x.name)` is a copy of a state that was given one quantity for its inputs $fields. A line gives " *
+        "one of them another value in the copy, and `$(isempty(path) ? _said_bare(u.ctx, read) : path)` is read after that, whose equation does not " *
+        "know which input is which. Give the state a quantity of its own for each, as in `again = copy(x)` and " *
+        "`inner = state(x, again)`"))
+end
+
+# The field of the record `x` that holds the quantity `n`, as the text reads it from `name`, or "" where none does.
+Base.@nospecializeinfer function _path_of(@nospecialize(x), n::Symbol, name::String)::String
+    x === n && return name
+    x isa NamedTuple || return ""
+    for i in 1:nfields(x)
+        path = _path_of(getfield(x, i), n, string(name, '.', fieldname(typeof(x), i)))
+        isempty(path) || return path
+    end
+    ""
+end
+
+# ---- A state in a name without its equations ------------------------------
+
+# In two places a name gets the values of a state here, and not its equations.
+# - `e = identity(inner)` gives `e` one value, and the build knows its fields and not whether the function gave the state back.
+# - `e = other` gives the fields of a state to a name that holds a named tuple or a state of another kind. `e` keeps the
+#   equations that it had, or none.
+# In Julia `e.total` follows `e.u` as the state's equations say. So where a line writes an input of the state under such a
+# name, a read of what the equations make of it is refused, unless a line gives that a value too.
+struct _WithoutEquations
+    name::String                             # as the text has it
+    of::String                               # the state, as the text has it
+    whole::Union{Nothing,Symbol}             # the quantity that takes what the expression makes, or `nothing` for a copy
+    given::Vector{Pair{Symbol,Symbol}}       # each field that the copy gives a value => the state's
+    fields::Dict{Symbol,Vector{Symbol}}      # the quantities of each field
+    follows::Dict{Symbol,Vector{Symbol}}     # an input => the fields that an equation makes of it
+end
+# What a line leaves behind: each field that is no longer what the state's equations make of its inputs, after the input that a
+# line has written. `_STATE_TAKEN` says that the name can have the state's values.
+const _LeftBehind = Set{Pair{Symbol,Symbol}}
+const _STATE_TAKEN = Symbol("#state") => Symbol("#state")
+
+function _states_without_equations(u::_NameUses, bodies)
+    ctx = u.ctx
+    states = Dict{Symbol,_StateRecord}()
+    for x in ctx.build.states_of
+        slot = get(ctx.packs, (x::_StateRecord).record, nothing)
+        slot isa Symbol && (states[slot] = x)
+    end
+    found = _WithoutEquations[_given_state(ctx, x...) for x in ctx.build.given_states]
+    # A line further up in a loop can read what one further down gives.
+    n = isempty(states) ? length(found) : -1
+    while n < length(found)
+        n = length(found)
+        foreach(body -> _made_of_states!(found, states, u, body), bodies)
+    end
+    for x in found
+        behind = Dict{Symbol,Set{Symbol}}(last(_STATE_TAKEN) => Set{Symbol}())
+        for fields in values(x.follows), g in fields
+            haskey(behind, g) || (behind[g] = _behind_field(ctx, x, g))
+        end
+        for body in bodies, (f, g) in sort!(collect(_given_after(u, (x, states), behind, _LeftBehind(), body))), n in behind[g]
+            (n in u.back || _comes_back(u, n)) && _refuse_without_equations(x, f, g)
+        end
+    end
+end
+# The name `name` holds the record `dest`, with the equations of the state `own` or none, and a line gives it the state `of`.
+Base.@nospecializeinfer function _given_state(ctx, name::String, @nospecialize(dest::NamedTuple), own::Union{Nothing,_StateRecord},
+        of::_StateRecord)
+    given, fields = Pair{Symbol,Symbol}[], Dict{Symbol,Vector{Symbol}}()
+    for f in _julia_names(fieldnames(typeof(dest)))
+        fields[f] = _record_slots(getfield(dest, f))
+        f in of.inputs && isdefined(of.record, f) || continue
+        d, n = getfield(dest, f), getfield(of.record, f)
+        d isa Symbol && n isa Symbol && d !== n && push!(given, d => n)
+    end
+    follows = _followed_fields(ctx, of)
+    isnothing(own) || mergewith!(union, follows, _followed_fields(ctx, own))
+    _WithoutEquations(name, of.name, nothing, given, fields, follows)
+end
+_made_of_states!(found, states, u, x::Sequence) = foreach(i -> _made_of_states!(found, states, u, i), x.instructions)
+_made_of_states!(found, states, u, x::Choose) = (_made_of_states!(found, states, u, x.yes); _made_of_states!(found, states, u, x.no))
+_made_of_states!(found, states, u, x::Repeat) = _made_of_states!(found, states, u, x.body)
+_made_of_states!(found, states, u, x::While) =
+    (isnothing(x.test) || _made_of_states!(found, states, u, x.test); _made_of_states!(found, states, u, x.body))
+_made_of_states!(found, states, u, ::Union{Materialize,_NameLine}) = nothing
+function _made_of_states!(found, states, u, i::MethodInstruction)
+    from = _states_read(u.ctx, states, i)
+    isempty(from) && return
+    _each_write(i) do e
+        haskey(states, e) && return
+        for state in from
+            _has_fields_of(u.ctx, e, state.record) || continue
+            states[e] = state
+            fields = Dict{Symbol,Vector{Symbol}}(f => [slot] for ((x, f), slot) in u.ctx.projections if x === e)
+            push!(found, _WithoutEquations(_said_bare(u.ctx, e), state.name, e, Pair{Symbol,Symbol}[], fields, _followed_fields(u.ctx, state)))
+            break
+        end
+    end
+end
+# The states that a line reads whole.
+function _states_read(ctx, states::Dict{Symbol,_StateRecord}, i)
+    from = _StateRecord[]
+    _joining(ctx, n -> (haskey(states, n) && push!(from, states[n]); n), i)
+    from
+end
+# Whether the value of `e` has the fields of the record, by the type that Julia infers for it, or can have them where it infers none.
+Base.@nospecializeinfer function _has_fields_of(ctx, e::Symbol, @nospecialize(record::NamedTuple))::Bool
+    T = _made_type(ctx, e)
+    isconcretetype(T) || return !(T <: Union{Number,AbstractArray})
+    T <: NamedTuple || return false
+    # What the state holds and no quantity has, as a function, is not in the value that the expression took (`_pack!`).
+    whole = _made_type(ctx, ctx.packs[record]::Symbol)
+    names, theirs = _julia_names(fieldnames(T)), _julia_names(fieldnames(whole <: NamedTuple && isconcretetype(whole) ? whole : typeof(record)))
+    length(names) == length(theirs) && all(in(theirs), names)
+end
+# The fields that the equations of a state make of each input.
+function _followed_fields(ctx, state::_StateRecord)
+    fields, record = Dict{Symbol,Vector{Symbol}}(), state.record
+    names = _julia_names(fieldnames(typeof(record)))
+    for f in state.inputs
+        given = f in names ? getfield(record, f) : nothing
+        given isa Symbol || continue
+        known = Dict{Symbol,Bool}(given => true)
+        follows(n) = get!(() -> any(follows, _dependencies(ctx, n)), known, n)
+        fields[f] = Symbol[g for g in names if g ∉ state.inputs && any(follows, _record_slots(getfield(record, g)))]
+    end
+    fields
+end
+# The quantities whose value holds the field `g`: the field, the whole value, and what is computed from one of them.
+function _behind_field(ctx, x::_WithoutEquations, g::Symbol)
+    known = Dict{Symbol,Bool}(slot => f === g for (f, slots) in x.fields for slot in slots)
+    isnothing(x.whole) || (known[x.whole] = true)
+    follows(n) = get!(() -> any(follows, _dependencies(ctx, n)), known, n)
+    Set{Symbol}(q.name for q in ctx.quantities if follows(q.name))
+end
+# The field of `x` that the quantity `n` is, or is a part of, or `nothing`.
+function _field_of(u, x::_WithoutEquations, n::Symbol)
+    while true
+        for (f, slots) in x.fields
+            n in slots && return f
+        end
+        n = get(u.whole, n, nothing)
+        isnothing(n) && return nothing
+    end
+end
+function _given_by_line(u, (x, states), behind, at::_LeftBehind, i)
+    reads = Symbol[]
+    _joining(u.ctx, n -> (push!(reads, n); n), i)
+    _read_of_given(u, (x, states), behind, at, reads)
+    written = Set{Symbol}()
+    _each_write(n -> push!(written, n), i)
+    _each_copy((n, _) -> push!(written, n), i)
+    if isnothing(x.whole)
+        copied = _handed(i)
+        !isempty(x.given) && all(in(copied), x.given) && return _LeftBehind((_STATE_TAKEN,))
+        # Other values for all inputs at once are another state, or a named tuple.
+        all(f -> !haskey(x.fields, f) || all(in(written), x.fields[f]), keys(x.follows)) && return _LeftBehind()
+    elseif x.whole in written
+        return isempty(_states_read(u.ctx, states, i)) ? _LeftBehind() : _LeftBehind((_STATE_TAKEN,))
+    end
+    _STATE_TAKEN in at || return at
+    after, fields = copy(at), Set{Symbol}()
+    for n in written
+        f = _field_of(u, x, n)
+        isnothing(f) || push!(fields, f)
+    end
+    for f in fields, g in get(x.follows, f, ())
+        push!(after, f => g)
+    end
+    filter!(p -> last(p) ∉ fields, after)
+end
+_either_given(a::_LeftBehind, b::_LeftBehind) = union(a, b)
+function _read_of_given(u, (x, _), behind, at::_LeftBehind, reads)
+    isempty(at) && return
+    for (f, g) in sort!(collect(at)), n in reads
+        n in behind[g] && _refuse_without_equations(x, f, g)
+    end
+end
+function _refuse_without_equations(x::_WithoutEquations, f::Symbol, g::Symbol)
+    e = x.name
+    after = "A line gives `$e.$f` another value, and `$e.$g` is read after that, which `$(x.of)` computes from it"
+    throw(ArgumentError(isnothing(x.whole) ?
+        "a line gives `$e` the state `$(x.of)`, and `$e` held a named tuple or a state of another kind before. It takes the values, " *
+        "and not the equations. $after. Give the state a name of its own, as in `mine = copy($(x.of))`" :
+        "`$e` is what an expression made of the state `$(x.of)`, and the build cannot tell whether that is the state again. $after, " *
+        "and a named tuple does not. If it is the state, let the line do no more than take it, as in `$e = copy($(x.of))` or " *
+        "`$e = c ? x : y`. If it is a named tuple, give `$e.$g` its value too"))
+end
+
 # ---- The table -----------------------------------------------------------
 
 const _NAMES = (;
@@ -1237,6 +1510,14 @@ const _NAMES = (;
         state=:built,
         function_name=:built,
         unknown=:built,
+    ),
+    # A line makes a copy, as `e = copy(inner)`, and `e = inner` for a state `inner`. A copy of a value is one value.
+    copied=(; stream=:built, array=:built, factor=:built, number=:built, function_name=:built, unknown=:built,
+        # The copy has a value for each input, and the state's equations (`_clone_record!`).
+        state=_copies_given_twice,
+        # What an expression made of a state can be the state, and is one value here. A named tuple that is given a state takes
+        # its values alone, and so does a state of another kind.
+        named_tuple=_states_without_equations,
     ),
 )
 

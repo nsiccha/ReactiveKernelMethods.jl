@@ -22,30 +22,6 @@ state = 'u!(p; a=p) = begin; a.low = 3.0; a = (; low=5.0, high=4.0); seen = p.lo
 update = 'made = (; low=x, high=y); u!(made)'
 
 [[text]]
-form = 'a copy of a state that holds another one with the same input'
-state = 'outer = holder(x, y)'
-update = 'e = outer; e.u = 50.0; seen = e.part.u'
-julia = {seen = 50.0}
-
-[[text]]
-form = 'a copy of a state whose two inputs were given one quantity'
-state = 'inner = weighed(x, x)'
-update = 'e = inner; e.t = 5.0; seen = e.total'
-julia = {seen = 51.5}
-
-[[text]]
-form = 'a copy of a state of which one input is computed from another'
-state = 'double = 2x; inner = weighed(x, double)'
-update = 'e = inner; e.u = 5.0; seen = e.t'
-julia = {seen = 3.0}
-
-[[text]]
-form = 'a state that comes out of an expression'
-state = 'inner = weighed(x, y)'
-update = 'e = identity(inner); e.u = 50.0; seen = e.total'
-julia = {seen = 55.0}
-
-[[text]]
 form = 'a transposed vector as an arm of a choice, beside a vector'
 update = "w = b ? (w') : v"
 wrong_in = 'jax'

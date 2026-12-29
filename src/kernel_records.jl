@@ -181,12 +181,15 @@ Base.@nospecializeinfer function _clone_record!(s, stem::Symbol, @nospecialize(r
     around = values ? _without_states(s, record) : record
     fields = filter(n -> _declared(ctx, n) && number(n), _record_slots(around))
     within = Set{Symbol}(fields)
+    # What the state was given for its inputs. In the copy each input is a value, also one that an equation around the state
+    # gives: after `inner = weighed(x, double)` with `double = 2x`, a write into the first input of a copy leaves the second.
+    inputs, twice = values ? (Set{Symbol}(), Set{Symbol}()) : _given_slots(s, record)
     # An equation moves to the copy if the copy holds everything it depends on, and none where the copy is of values.
     grounded = Dict{Symbol,Bool}()
     function is_grounded(n)
         values && return false
         haskey(grounded, n) && return grounded[n]
-        grounded[n] = _is_root(ctx, n) ? n in within : all(is_grounded, _quantity(ctx, n).dependencies)
+        grounded[n] = _is_root(ctx, n) || n in inputs ? n in within : all(is_grounded, _quantity(ctx, n).dependencies)
     end
     inside = Dict{Symbol,Bool}()
     function reaches(n)
@@ -210,7 +213,7 @@ Base.@nospecializeinfer function _clone_record!(s, stem::Symbol, @nospecialize(r
         _source_slot(ctx, to)
         _same_type!(ctx, to, n)
         _layout_rule!(only, ctx, (to,), (n,))
-        if !_is_root(ctx, n) && is_grounded(n)
+        if !_is_root(ctx, n) && n ∉ inputs && is_grounded(n)
             dependencies = map(d -> reaches(d) ? copy!(d) : d, q.dependencies)
             ctx.quantities[ctx.index[to]] = Quantity(to, dependencies, q.kernel)
         end
@@ -227,9 +230,11 @@ Base.@nospecializeinfer function _clone_record!(s, stem::Symbol, @nospecialize(r
     # copy, so the two cannot differ, and the copy can be taken back. A copy of such a name alone is of values.
     placed, unset = Set{Symbol}(), Dict{Symbol,Symbol}()
     read = values ? Set{Symbol}() : _read_in_copy(ctx, record)
-    function place(x, path, state=false)
+    # What a state gave to one that it holds, as `u` in `part = weighed(u, t)`, is one value in the copy too (`given`).
+    function place(x, path, state=false, given=false)
         if x isa Symbol
             state && haskey(copies, x) && x in read && return copies[x]
+            given && haskey(copies, x) && x ∉ twice && return copies[x]
             known = _known_origin(ctx, x)
             to = if haskey(copies, x) && x ∉ placed
                 push!(placed, x)
@@ -250,13 +255,20 @@ Base.@nospecializeinfer function _clone_record!(s, stem::Symbol, @nospecialize(r
         values && x !== record && _is_state_record(s, x) && return _clone_record!(s, path, x)
         named = state ? _only_read(ctx, x) : nothing
         state = !isnothing(named) || !values && _names_inside(ctx, x)
-        fields = Tuple(Any[place(getfield(x, i), Symbol(path, :_, x isa NamedTuple ? fieldname(typeof(x), i) : i), state)
-            for i in 1:nfields(x)])
+        inner = values || !(x isa NamedTuple) ? nothing : _state_behind(s, x)
+        # A phase point has a quantity of its own for each input, wherever it stands.
+        taken = isnothing(inner) || x === record || !(inner.kind isa _KernelState) ? Symbol[] : inner.inputs
+        fields = Tuple(Any[place(getfield(x, i), Symbol(path, :_, x isa NamedTuple ? fieldname(typeof(x), i) : i), state,
+                given || x isa NamedTuple && fieldname(typeof(x), i) in taken) for i in 1:nfields(x)])
         isnothing(named) || return _note_only_read!(ctx, named[1], NamedTuple{fieldnames(typeof(x))}(fields), named[3])
-        x isa NamedTuple ? NamedTuple{fieldnames(typeof(x))}(fields) : fields
+        x isa NamedTuple || return fields
+        made = NamedTuple{fieldnames(typeof(x))}(fields)
+        isnothing(inner) || _note_state!(ctx, path, made, inner.kind, inner.inputs)
+        made
     end
     copied = _copied_holders(s, record, place(record, stem), Any[])
     _say_fields!(ctx, copied, _field_words(ctx, stem))
+    values || _note_given_twice!(s, stem, record, copied, twice)
     copied
 end
 
@@ -401,9 +413,23 @@ Base.@nospecializeinfer function _kernel_copy_record(s, @nospecialize(dest), @no
     outputs, inputs, apart = Symbol[], Symbol[], Pair{Symbol,Symbol}[]
     states = _holds_state(s, dest) || _holds_state(s, src)
     _kernel_copy_fields!(s.source, outputs, inputs, to, from, states ? apart : nothing)
+    _leave_computed!(s, outputs, inputs, dest, src)
     # A field of `src` whose value the build knows gives that value (`_kernel_copy_known!`).
     _kernel_copy_known!(s, outputs, inputs, 1)
     _kernel_returned(s.source, asked, _copy_lanes(s.source, outputs, inputs, Symbol[], apart))
+end
+
+# `copy!(to, from)` between states of two kinds leaves out what an equation of `to` gives: it follows the copy, and the
+# equations of `from` make something else of the same inputs.
+Base.@nospecializeinfer function _leave_computed!(s, outputs::Vector{Symbol}, inputs::Vector{Symbol}, @nospecialize(dest), @nospecialize(src))
+    dest isa NamedTuple && src isa NamedTuple || return
+    to, from = _state_behind(s, dest), _state_behind(s, src)
+    (isnothing(to) || isnothing(from) || _is_one_kind(to.kind, from.kind)) && return
+    given = Set{Symbol}(getfield(dest, f) for f in to.inputs if isdefined(dest, f) && getfield(dest, f) isa Symbol)
+    left = Bool[d in given || _is_root(s.source, d) for d in outputs]
+    keepat!(outputs, left)
+    keepat!(inputs, left)
+    nothing
 end
 
 # `x` as it is copied from or to `other`. A named tuple that a quantity holds as one value stands for its fields where
@@ -1019,6 +1045,9 @@ Base.@nospecializeinfer function _own_anew(s, name::Symbol, @nospecialize(dest),
     _own_name(s, name) || return false
     facts = s.source.build
     facts.depth > facts.frame.floor && return false
+    # A state of another kind has other equations.
+    own, given = _state_behind(s, dest), _state_behind(s, value)
+    isnothing(own) || isnothing(given) || return !_is_one_kind(own.kind, given.kind)
     _holds_state(s, dest) && return false
     made || !_holds_state(s, value) || return false
     !isnothing(_fields_apart(s.source, dest, value))
@@ -1423,6 +1452,7 @@ Base.@nospecializeinfer function _kernel_store!(s, @nospecialize(targets::Tuple)
             # A record that was there before the line takes the same fields, and no others.
             fresh || _check_assigned_fields(s, target, dest, value, !isempty(said) ? said : one ? left : "",
                 isempty(said) && one ? right : "", line, !isempty(said))
+            fresh || _note_given_state!(s, target isa _Name ? String(target.name) : one && !isempty(left) ? left : "the field", dest, value)
             # `gate = spare`, where `gate` is a state that another state holds: asked as `copy!(gate, spare)` is.
             _kernel_copy_asked(s, dest, value)
             paired = length(inputs)
@@ -1599,7 +1629,17 @@ Base.@nospecializeinfer function _pack!(ctx, @nospecialize(record))
         name
     end
 end
-Base.@nospecializeinfer _kernel_operand(s, @nospecialize(x)) = x isa NamedTuple ? _pack!(s.source, x) : _kernel_slots(s, x)
+Base.@nospecializeinfer function _kernel_operand(s, @nospecialize(x))
+    x isa NamedTuple || return _kernel_slots(s, x)
+    # An expression that takes a state can give it back (`_states_without_equations`).
+    state = _state_behind(s, x)
+    slot = _pack!(s.source, x)
+    if !isnothing(state)
+        push!(s.source.build.states_of, state)
+        get!(s.source.build.said, slot, Symbol(state.name))
+    end
+    slot
+end
 
 # ---- Phase points inside a state -----------------------------------------
 
@@ -1668,6 +1708,7 @@ Base.@nospecializeinfer function _kernel_instance!(s, name::Symbol, @nospecializ
         _layout_rule!(only, ctx, (slot,), (value,))
     end
     s.records[name] = record
+    _note_state!(ctx, name, record, key, sources)
     Sequence()
 end
 # Whether the place of a text has a value for the name `n`, which is no quantity. A variable of the block around the text
@@ -1906,6 +1947,101 @@ Base.@nospecializeinfer function _note_only_read!(ctx, name::Symbol, @nospeciali
     fields = NamedTuple{fieldnames(typeof(fields)),NTuple{nfields(fields),Any}}(Tuple(fields))
     push!(ctx.build.only_read, (name, fields, texts))
     fields
+end
+# A record whose quantities are those of a state that another holds, of a phase point, or of a copy of one.
+struct _StateRecord
+    record::NamedTuple
+    name::String             # as the text has it
+    kind::Any                # a state's text, or what a phase point is made with: two of one kind have the same equations
+    inputs::Vector{Symbol}
+end
+# What the build knows of the state or phase point with the record `x`, or `nothing` where `x` is none.
+Base.@nospecializeinfer function _state_behind(s, @nospecialize(x::NamedTuple))::Union{Nothing,_StateRecord}
+    held = _kernel_held(s, x)
+    if !isnothing(held)
+        state = (last(held)::_KernelMember).state
+        return _StateRecord(x, String(first(held)::Symbol), state, _julia_names(state.inputs))
+    end
+    for state in s.source.build.states_of
+        (state::_StateRecord).record === x && return state
+    end
+    nothing
+end
+_note_state!(ctx, name::Symbol, @nospecialize(record), @nospecialize(kind), inputs::Vector{Symbol}) =
+    push!(ctx.build.states_of, _StateRecord(record, String(_text_name(ctx, name)), kind, inputs))
+# A line gives the record `dest` the fields of `value`, and `name` is the left side. Where `value` is a state, `dest` keeps
+# the equations that it has: those of a state of another kind, or none (`_states_without_equations`).
+Base.@nospecializeinfer function _note_given_state!(s, name::String, @nospecialize(dest), @nospecialize(value))
+    dest isa NamedTuple && value isa NamedTuple && dest !== value || return
+    given, own = _state_behind(s, value), _state_behind(s, dest)
+    if isnothing(given)
+        for f in _julia_names(fieldnames(typeof(value)))
+            isdefined(dest, f) && _note_given_state!(s, string(name, '.', f), getfield(dest, f), getfield(value, f))
+        end
+    elseif isnothing(own) || !_is_one_kind(own.kind, given.kind)
+        push!(s.source.build.given_states, (name, dest, own, given))
+    end
+    nothing
+end
+# Whether each of `names` stands for a state here, or for a copy of one, and all are of one kind. Nothing is read by it.
+function _states_of_one_kind(s, names::Vector{Symbol})::Bool
+    kind = nothing
+    for n in names
+        x = haskey(s.arguments, n) ? _kernel_refers(s, n) : _kernel_named(s, n)
+        state = x isa NamedTuple ? _state_behind(s, x) : nothing
+        isnothing(state) && return false
+        isnothing(kind) || _is_one_kind(kind, state.kind) || return false
+        kind = state.kind
+    end
+    !isnothing(kind)
+end
+# A phase point is made with its kernel and the functions that the kernel is given.
+Base.@nospecializeinfer _is_one_kind(@nospecialize(a), @nospecialize(b)) =
+    a === b || a isa Tuple && b isa Tuple && first(a) === first(b) && _same_functions(last(a), last(b))
+_same_functions(a, b) = length(a) == length(b) &&
+    all(i -> first(a[i]) === first(b[i]) && last(a[i]) === last(b[i]), eachindex(a))
+# The quantities that the state with the record `x` was given for its inputs, and those of them that it was given for two.
+Base.@nospecializeinfer function _given_slots(s, @nospecialize(x))
+    slots, twice = Set{Symbol}(), Set{Symbol}()
+    state = x isa NamedTuple ? _state_behind(s, x) : nothing
+    isnothing(state) && return slots, twice
+    for n in state.inputs
+        slot = getfield(x, n)
+        slot isa Symbol || continue
+        push!(slot in slots ? twice : slots, slot)
+    end
+    slots, twice
+end
+# `copied` is a copy of the state with the record `x`, which was given each of `twice` for two inputs, or a copy of such a
+# copy (`_copies_given_twice`).
+Base.@nospecializeinfer function _note_given_twice!(s, stem::Symbol, @nospecialize(x), @nospecialize(copied), twice::Set{Symbol})
+    x isa NamedTuple || return
+    ctx = s.source
+    name, pairs = String(_text_name(ctx, stem)), _slot_pairs!(Pair{Symbol,Symbol}[], x, copied)
+    for old in copy(ctx.build.given_twice)
+        (old::_GivenTwice).record === x && _note_given!(ctx, name, copied, pairs, first.(old.inputs), Symbol[old.first; old.follows])
+    end
+    isempty(twice) && return
+    named = (_state_behind(s, x)::_StateRecord).inputs
+    for slot in sort!(collect(twice))
+        _note_given!(ctx, name, copied, pairs, Symbol[f for f in named if getfield(x, f) === slot], Symbol[slot])
+    end
+end
+# The inputs `fields` of the copy were given one quantity, and `reads` are the ones that hold it in what was copied. The first
+# field of a quantity has the copy that the equations read (`place`).
+Base.@nospecializeinfer function _note_given!(ctx, name::String, @nospecialize(copied), pairs::Vector{Pair{Symbol,Symbol}},
+        fields::Vector{Symbol}, reads::Vector{Symbol})
+    inputs = Pair{Symbol,Symbol}[f => getfield(copied, f)::Symbol for f in fields]
+    theirs = Symbol[to for (from, to) in pairs if from in reads]
+    follows = filter(to -> all(input -> last(input) !== to, inputs), theirs)
+    push!(ctx.build.given_twice, _GivenTwice(copied, name, inputs, first(theirs), follows))
+end
+# Each quantity of `x` with the one that stands in its place in `y`.
+Base.@nospecializeinfer function _slot_pairs!(pairs::Vector{Pair{Symbol,Symbol}}, @nospecialize(x), @nospecialize(y))
+    x isa Symbol && y isa Symbol && return push!(pairs, x => y)
+    x isa Union{Tuple,NamedTuple} && y isa Union{Tuple,NamedTuple} && nfields(x) == nfields(y) || return pairs
+    foreach(i -> _slot_pairs!(pairs, getfield(x, i), getfield(y, i)), 1:nfields(x))
+    pairs
 end
 # The name, the record and the texts of its quantities, where the record `x` is one of these.
 Base.@nospecializeinfer function _only_read(ctx, @nospecialize(x))

@@ -360,13 +360,16 @@ mutable struct _BuildFacts
     given_back::Union{Nothing,Vector{Symbol}} # the names that the caller selected as outputs, or `nothing` where it can read every one (`_NameUses`)
     computed::IdDict{Any,Vector{Any}} # the kernel of a line or an equation that computes => the rules of its text, one for each time that it was built (`_shown_by`)
     rounds::Set{Symbol}              # the numbers of the rounds of the loops so far (`_enter_round!`)
+    given_twice::Vector{Any}         # the copies of a state that was given one quantity for two inputs (`_GivenTwice`)
+    states_of::Vector{Any}           # the phase points, the copies of states, and the states that an expression takes whole (`_StateRecord`)
+    given_states::Vector{Any}        # what held a named tuple or a state of another kind and is given a state (`_note_given_state!`)
 end
 _BuildFacts() = _BuildFacts(_BuildFrame(), Dict{Any,Symbol}(), Any[], Any[], 0, Set{Symbol}(), identity, Set{Symbol}(), Symbol[],
     Dict{Symbol,Vector{Symbol}}(), _BankLength[], Any[], IdDict{Any,Any}(), Dict{Symbol,Any}(), Dict{Symbol,Any}(), Dict{Symbol,Any}(), Any[],
     Pair{Symbol,Symbol}[], Dict{Symbol,Int}(),
     Any[], (), nothing, Dict{Symbol,Any}(), Set{Any}(), Dict{Any,Any}(), Dict{Symbol,String}(), Dict{Symbol,Union{Symbol,String}}(),
     Set{Symbol}(), Set{Symbol}(), Any[], Dict{Symbol,Pair{Symbol,Symbol}}(), Any[], Pair{String,Symbol}[], Any[], Any[], Any[], Any[], nothing,
-    IdDict{Any,Vector{Any}}(), Set{Symbol}())
+    IdDict{Any,Vector{Any}}(), Set{Symbol}(), Any[], Any[], Any[])
 
 # The arguments are a dictionary, since each call and each lifted operand adds
 # names: a `NamedTuple` of them would be a new type, and new code, every time.
@@ -722,6 +725,7 @@ Base.@nospecializeinfer function _kernel_copy(s, @nospecialize(dest), @nospecial
     _check_copied_fields(s, dest, src, said)
     outputs, inputs = Symbol[], Symbol[]
     _kernel_copy_fields!(s.source,outputs,inputs,to,from)
+    _leave_computed!(s,outputs,inputs,dest,src)
     _source_copy(s.source,Tuple(outputs),Tuple(inputs))
 end
 
@@ -2237,7 +2241,9 @@ Base.@nospecializeinfer function _kernel_bodies(ctx, @nospecialize(states::Tuple
     for (name, spec) in pairs(phases)
         names, requested = _renamed_ports(env, spec)
         _attach_kernel!(ctx, spec, bindings; names, requested)
-        env.records[name] = _phase_record(spec, names, _julia_names(fieldnames(typeof(bindings))))
+        bound = _julia_names(fieldnames(typeof(bindings)))
+        env.records[name] = _phase_record(spec, names, bound)
+        _note_state!(ctx, name, env.records[name], (spec, Any[]), Symbol[n for n in getfield(spec, :have_names) if n ∉ bound])
     end
     for i in 1:nfields(states)
         spec = getfield(states, i)
@@ -4395,6 +4401,28 @@ function _kr_replaced!(made::IdDict{Any,Any}, x, node, value)
     made[x] = Expr(x.head,Any[_kr_replaced!(made,a,node,value) for a in x.args]...)
 end
 
+# The names between which `lhs = rhs` chooses, as `inner` and `other` in `e = c ? inner : other`: none where an arm is
+# anything else, or where the left side is no name.
+_names_chosen(lhs, rhs) = lhs isa Symbol && _is_choice(_strip_block(rhs)) ? _names_chosen!(Symbol[],rhs) : Symbol[]
+_is_choice(x) = Meta.isexpr(x,(:if,:elseif),3)
+function _names_chosen!(names, x)
+    x = _strip_block(x)
+    x isa Symbol && x !== :nothing && return push!(names,x)
+    _is_choice(x) || return empty!(names)
+    for arm in x.args[2:3]
+        n = length(names)
+        length(_names_chosen!(names,arm)) > n || return empty!(names)
+    end
+    names
+end
+# `lhs = c ? a : b` as a branch with an assignment in each arm, which is said as an arm of the statement (`_kr_chosen`).
+function _choice_as_branch(x, of)
+    lhs, rhs = first(x.args), _strip_block(last(x.args))
+    whole, names = isnothing(of) ? (x,()) : (first((of::Expr).args),(of::Expr).args[3:end])
+    arm(value) = Expr(:block,_Authored(Expr(:kr_arm,whole,value,names...)),Expr(:(=),lhs,value))
+    Expr(:if,first(rhs.args),arm(_strip_block(rhs.args[2])),arm(_strip_block(rhs.args[3])))
+end
+
 # The first place in `x` that the build may decide, with the code of what it
 # knows there: a choice `c ? a : b`, or `values[path]` with a path for the name
 # of a field. What an anonymous function or a comprehension holds is its own.
@@ -4573,7 +4601,13 @@ function _kr_block(x, env, line, caller, derived, of=nothing)
         # `r .= other` writes into what the name holds, as `copy!` does.
         onto = !derived && x.head === :.= && first(x.args) isa Symbol
         onto && return Expr(:block,_kr_call(:_kernel_onto!,env,_kr_member(first(x.args),env)),code)
-        return derived || x.head === :.= ? code : _kr_only_read(first(x.args),env,code)
+        derived || x.head === :.= || (code = _kr_only_read(first(x.args),env,code))
+        # `e = c ? inner : other` between states of one kind gives `e` a state, as
+        # `if c; e = inner; else; e = other; end` does.
+        states = derived || x.head === :.= ? Symbol[] : _names_chosen(x.args...)
+        isempty(states) && return code
+        return Expr(:if,_kr_call(:_states_of_one_kind,env,QuoteNode(states)),
+            _kr_block(_choice_as_branch(x,of),env,line,caller,derived,isnothing(of) ? _said_alone(x) : of),code)
     elseif x.head === :kr_static
         # A literal `true` or `false` that the syntax pass named for a call (`_kr_mark_known`).
         name, assignment = x.args

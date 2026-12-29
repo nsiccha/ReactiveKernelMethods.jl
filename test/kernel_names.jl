@@ -677,4 +677,180 @@ end
     right("ez = z", "z.b = 5.0\nez = z\nout = ez.b")
 end
 
+# States with an equation of their own, and one that holds another. Plain Julia has no such text, so the values here are by
+# hand: `a` is 1.5, `b` is 0.5, and `total` is `u + 10t`. A kernel without an update makes a phase point.
+@kernel weighed(u, t) = begin
+    total = u + 10t
+    set_u!(x) = begin
+        u = x
+    end
+end
+@kernel holder(u, t) = begin
+    part = weighed(u, t)
+    set_u!(x) = begin
+        u = x
+    end
+end
+@kernel lifted(u, t) = begin
+    total = u - 10t
+    set_u!(x) = begin
+        u = x
+    end
+end
+@kernel point(u, t) = begin
+    total = u + 10t
+end
+@kernel other_point(u, t) = begin
+    total = u - 10t
+end
+const OF_STATES = (; a=1.5, b=0.5, c=true, n=3, out=0.0)
+function of_states(equations, body; outputs=(:out,))
+    s = Core.eval(@__MODULE__, Meta.parse("@kernel states_$(STATES[] += 1)(a, b, c, n, out) = begin\n$equations\n" *
+        "go!() = begin\n$body\nend\nend"))
+    Base.invokelatest(compile_state_transition, s, :go!, OF_STATES; outputs)
+end
+function gives_out(value, equations, body)
+    s = of_states(equations, body)
+    run!(s).out ≈ value && transition!(prepare_julia(s)).out ≈ value
+end
+
+@testset "a copy of a state is a state of its own" begin
+    right(value, equations, body) = @test gives_out(value, equations, body)
+    @testset "each input keeps what it is given, $kind" for kind in ("weighed", "point")
+        right(55.0, "inner = $kind(a, b)", "e = copy(inner)\ne.u = 50.0\nout = e.total")
+        right(6.5, "inner = $kind(a, b)", "e = copy(inner)\ne.u = 50.0\nout = inner.total")
+        right(6.5, "inner = $kind(a, b)", "k = (; in=copy(inner))\na = 50.0\nout = k.in.total")
+    end
+    # An input that an equation makes of another one has a value of its own in the copy.
+    @testset "an input that is computed, $kind" for kind in ("weighed", "point")
+        equations = "double = 2a\ninner = $kind(a, double)"
+        right(3.0, equations, "e = copy(inner)\ne.u = 5.0\nout = e.t")
+        right(35.0, equations, "e = copy(inner)\ne.u = 5.0\nout = e.total")
+        right(25.0, equations, "e = copy(inner)\ne.u = 5.0\ne.t = 2.0\nout = e.total")
+        right(31.5, equations, "e = copy(inner)\na = 5.0\nout = e.total")
+        right(66.5, equations, "e = copy(inner)\nf = copy(e)\nf.u = 5.0\nout = f.total + e.total")
+    end
+    # The state inside follows the inputs of the one that holds it.
+    @testset "a state that holds another one" begin
+        equations = "outer = holder(a, b)"
+        right(50.0, equations, "e = copy(outer)\ne.u = 50.0\nout = e.part.u")
+        right(55.0, equations, "e = copy(outer)\ne.u = 50.0\nout = e.part.total")
+        right(23.5, equations, "e = copy(outer)\ne.t = 2.0\nout = e.part.t + e.part.total")
+        right(6.5, equations, "e = copy(outer)\ne.u = 50.0\nout = outer.part.total")
+        right(125.0, equations, "e = copy(outer)\ne.u = 50.0\nf = copy(e)\nf.t = 2.0\nout = f.part.total + e.part.total")
+        right(50.0, equations, "k = (; in=copy(outer))\nk.in.u = 50.0\nout = k.in.part.u")
+        right(6.5, equations, "e = copy(outer)\nouter.u = 50.0\ncopy!(outer, e)\nout = outer.part.total")
+    end
+    # A choice between two states gives a state, with `?` as with `if`.
+    @testset "a choice between two, $kind" for kind in ("weighed", "point")
+        equations = "one = $kind(a, b)\nother = $kind(b, a)"
+        for chosen in ("e = c ? one : other", "e = !c ? other : one", "e = n > 5 ? other : (c ? one : other)",
+                "if c\ne = one\nelse\ne = other\nend")
+            right(6.5, equations, "$chosen\nout = e.total")
+            right(55.0, equations, "$chosen\ne.u = 50.0\nout = e.total")
+            right(61.5, equations, "$chosen\nf = copy(e)\nf.u = 50.0\nout = f.total + e.total")
+        end
+        right(175.0, equations, "for i in 1:n\ne = i > 1 ? one : other\ne.u = 50.0\nout += e.total\nend")
+        right(1.5, equations, "e = c ? a : b\nout = e")
+    end
+    @testset "another choice" begin
+        right(5.5, "p = (; q=a)\nr = (; q=b)", "e = c ? p : r\ne.q = 4.0\nout = e.q + p.q")
+    end
+end
+
+# The equations of `inner = weighed(a, a)` read `a`, and nothing says there for which of the two inputs.
+@testset "a copy of a state that was given one quantity for two inputs" begin
+    equations = "inner = weighed(a, a)"
+    right(value, body, given=equations) = @test gives_out(value, given, body)
+    refused(read, body, given=equations) = @test_throws "`$(first(split(read, '.')))` is a copy of a state that was given one " *
+        "quantity for its inputs `u` and `t`. A line gives one of them another value in the copy, and `$read` is read after that" of_states(given, body)
+    refused("e.total", "e = copy(inner)\ne.t = 5.0\nout = e.total")
+    refused("e.total", "e = copy(inner)\ne.u = 5.0\nout = e.total")
+    refused("e.total", "e = copy(inner)\nif c\ne.t = 5.0\nend\nout = e.total")
+    refused("e.total", "e = copy(inner)\nfor i in 1:n\nout += e.total\ne.t = 5.0\nend")
+    refused("f.total", "e = copy(inner)\nf = copy(e)\nf.t = 5.0\nout = f.total")
+    refused("e.part.total", "e = copy(outer)\ne.t = 5.0\nout = e.part.total", "outer = holder(a, a)")
+    # While the two are the same, or what the equations make of them is not read, it is Julia's value.
+    right(16.5, "e = copy(inner)\nout = e.total")
+    right(6.5, "e = copy(inner)\ne.t = 5.0\nout = e.t + e.u")
+    right(16.5, "e = copy(inner)\ne.t = 5.0\nout = inner.total")
+    right(21.5, "e = copy(inner)\nout = e.total\ne.t = 5.0\nout += e.t")
+    right(55.0, "e = copy(inner)\ne.t = 5.0\ne.u = 5.0\nout = e.total")
+    right(5.5, "e = copy(inner)\ne.t = b\ne.u = b\nout = e.total")
+    right(16.5, "e = copy(inner)\ne.t = 5.0\ncopy!(e, inner)\nout = e.total")
+    right(49.5, "for i in 1:n\ne = copy(inner)\nout += e.total\ne.t = 5.0\nend")
+    right(16.5, "e = copy(inner)\nf = copy(e)\nf.t = 5.0\nout = e.total")
+    # What the words propose.
+    right(51.5, "e = copy(inner)\ne.t = 5.0\nout = e.total", "again = copy(a)\ninner = weighed(a, again)")
+    # A phase point has a quantity of its own for each input.
+    right(51.5, "e = copy(inner)\ne.t = 5.0\nout = e.total", "inner = point(a, a)")
+end
+
+# `lifted` has the fields of `weighed` and another equation, `total = u - 10t`, and so has `other_point`.
+@testset "a state for a name that holds one of another kind, $one and $other" for (one, other) in
+        (("weighed", "lifted"), ("point", "other_point"))
+    equations = "one = $one(a, b)\nother = $other(b, a)"
+    right(value, body) = @test gives_out(value, equations, body)
+    refused(e, body, of="other") = @test_throws "a line gives `$e` the state `$of`, and `$e` held a named tuple or a state of " *
+        "another kind before. It takes the values, and not the equations. A line gives `$e.u` another value, and `$e.total` is " *
+        "read after that" of_states(equations, body)
+    # The values are those of the state that is taken.
+    right(-14.5, "e = one\ne = other\nout = e.total")
+    right(-14.5, "e = one\nif c\ne = other\nend\nout = e.total")
+    right(6.5, "e = c ? one : other\nout = e.total")
+    right(50.5, "e = copy(one)\nf = copy(other)\ne, f = f, e\nout = e.total + 10f.total")
+    right(52.0, "e = one\ne = other\ne.u = 50.0\nout = e.u + e.t + 0.5")
+    refused("e", "e = one\ne = other\ne.u = 50.0\nout = e.total")
+    refused("e", "e = one\nif c\ne = other\nend\ne.u = 50.0\nout = e.total")
+    refused("e", "e = one\nfor i in 1:n\nout += e.total\ne = other\ne.u = 50.0\nend")
+    refused("e", "if c\ne = one\nelse\ne = other\nend\ne.u = 50.0\nout = e.total")
+    refused("e", "e = copy(one)\nf = copy(other)\ne, f = f, e\ne.u = 50.0\nout = e.total", "f")
+    refused("one", "one = other\none.u = 50.0\nout = one.total")
+    refused("k.in", "k = (; in=copy(one))\nk.in = other\nk.in.u = 50.0\nout = k.in.total")
+    refused("k.in", "k = (; in=copy(one))\nk = (; in=other)\nk.in.u = 50.0\nout = k.in.total")
+    refused("e", "e = (; u=1.0, t=2.0, total=9.0)\ne = other\ne.u = 50.0\nout = e.total")
+    @test_throws "`e` is what an expression made of the state `one`" of_states(equations, "e = c ? one : other\ne.u = 50.0\nout = e.total")
+    # The kind that the name had, back again, and other values for all inputs.
+    right(55.0, "e = copy(one)\nf = copy(e)\ne = other\ne = f\ne.u = 50.0\nout = e.total")
+    # What the words propose.
+    right(35.0, "e = one\nmine = copy(other)\nmine.u = 50.0\nout = mine.total")
+    # `copy!` leaves the target its equations.
+    right(15.5, "e = copy(one)\ncopy!(e, other)\nout = e.total")
+    right(15.5, "copy!(one, other)\nout = one.total")
+    right(65.0, "e = copy(one)\ncopy!(e, other)\ne.u = 50.0\nout = e.total")
+end
+
+# A function can give back the state that it took, and the build sees one value with the state's fields.
+back_again(s) = s
+with_t(s, v) = merge(s, (; t=v))
+sum_of(s) = (; both=s.u + s.t, total=s.total)
+total_of(s) = s.total
+
+@testset "a state that an expression gives back, $kind" for kind in ("weighed", "point")
+    equations = "inner = $kind(a, b)"
+    right(value, body, given=equations) = @test gives_out(value, given, body)
+    refused(written, read, body, given=equations) = @test_throws "A line gives `$written` another value, and `$read` is read " *
+        "after that, which `inner` computes from it" of_states(given, body)
+    for f in ("identity(inner)", "back_again(inner)", "first((inner, 1.0))")
+        refused("e.u", "e.total", "e = $f\ne.u = 50.0\nout = e.total")
+    end
+    refused("e.t", "e.total", "e = with_t(inner, 2.0)\ne.t = 5.0\nout = e.total")
+    refused("e.u", "e.total", "e = identity(inner)\ne.u = 50.0\nout = total_of(e)")
+    refused("e.u", "e.total", "e = identity(inner)\nif c\ne.u = 50.0\nend\nout = e.total")
+    refused("e.u", "e.total", "e = identity(inner)\nfor i in 1:n\nout += e.total\ne.u = 50.0\nend")
+    refused("f.u", "f.total", "e = identity(inner)\nf = identity(e)\nf.u = 50.0\nout = f.total")
+    # Nothing of the state's equations is read after the write, or a line gives it a value too.
+    right(6.5, "e = identity(inner)\nout = e.total")
+    right(50.5, "e = identity(inner)\ne.u = 50.0\nout = e.u + e.t")
+    right(56.5, "e = identity(inner)\nout = e.total\ne.u = 50.0\nout += e.u")
+    right(7.0, "e = identity(inner)\ne.u = 50.0\ne.total = 7.0\nout = e.total")
+    right(9.0, "e = identity(inner)\ne.u = 50.0\ne = (; u=1.0, t=2.0, total=9.0)\nout = e.total")
+    right(8.5, "e = with_t(inner, 2.0)\nout = e.t + e.total")
+    # Another value than the state.
+    right(8.5, "e = sum_of(inner)\ne.both = 2.0\nout = e.both + e.total")
+    right(6.5, "e = total_of(inner)\nout = e")
+    # What the words propose.
+    right(55.0, "e = copy(inner)\ne.u = 50.0\nout = e.total")
+end
+
 end
