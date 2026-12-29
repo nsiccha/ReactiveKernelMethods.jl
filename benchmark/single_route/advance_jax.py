@@ -15,6 +15,8 @@ import sys
 import time
 from pathlib import Path
 
+sys.dont_write_bytecode = True
+
 import jax
 import jax.numpy as jnp
 import numpy as np

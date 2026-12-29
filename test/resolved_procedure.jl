@@ -262,12 +262,20 @@ end
     @test_throws "a name has one type" resolved_procedure(entered, other)
     # An example value of a source that no step assigns declares nothing.
     @test agrees(p, merge(right, (; spare=1)), [1.0, 2.0], 0.5)
-    # The index of a loop has the type of its count, whatever its example is.
+    # The index of a loop is an `Int`, whatever its example is and whatever integer its count is.
     looped = RKM.ResolvedMethod(graph(:x, :delta, :count, :i), (:x, :delta, :count), (:x,),
         seq(RKM.ResolvedRepeat(:count, :i, seq(call((:x,), SHIFT, (:x, :delta))), (:x, :i))))
     counted = example(x=zeros(2), delta=1.0, count=2, i=0x01)
     @test Procedures.type_of(resolved_procedure(looped, counted).procedure, :i) === Int
     @test agrees(looped, counted, [1.0, 2.0], 0.5, 3)
+    for T in (Int32, UInt8, Int)
+        given = merge(counted, (; count=T(2)))
+        @test Procedures.type_of(resolved_procedure(looped, given).procedure, :i) === Int
+        @test agrees(looped, given, [1.0, 2.0], 0.5, T(3))
+    end
+    # A count that is an `Int` is read as it stands: the conversion is a step of the others alone.
+    steps(T) = length(resolved_procedure(looped, merge(counted, (; count=T(2)))).procedure.body)
+    @test (steps(Int32), steps(UInt8)) == (steps(Int) + 2, steps(Int) + 2)
 end
 
 @testset "a name that is not a plain identifier is spelled, and the map is returned" begin

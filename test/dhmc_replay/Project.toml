@@ -13,27 +13,27 @@ StatsFuns = "4c63d2b9-4356-54db-8cca-17b64c39e42c"
 DynamicHMC = "3.6.2"
 LogDensityProblems = "2.2.1"
 Pathfinder = "0.10.9"
-ReparametrizableDistributions = "0.3.1"
-Treebars = "0.1.8"
-WarmupHMC = "0.3.33"
+ReparametrizableDistributions = "0.4.1"
+Treebars = "0.1.14"
+WarmupHMC = "0.3.64"
 Distributions = "0.25.136"
 SpecialFunctions = "2.9.2"
 StatsFuns = "2.3.1"
 
 [sources]
-Pathfinder = {url = "https://github.com/nsiccha/Pathfinder.jl", rev = "b084d1588ddcce03f71e8639cb7aa3480be102d1"}
-ReparametrizableDistributions = {url = "https://github.com/nsiccha/ReparametrizableDistributions.jl", rev = "4c8373c619402b01ec15d37209f06798acf68072"}
-Treebars = {url = "https://github.com/nsiccha/Treebars.jl", rev = "ca6bc934c109ce6329a39cbaff99ec6e434e92ea"}
-WarmupHMC = {url = "https://github.com/nsiccha/WarmupHMC.jl", rev = "08c661710026770379383438b4c02e4e78ca697d"}
+Pathfinder = {url = "https://github.com/nsiccha/Pathfinder.jl", rev = "4168a50a0a6ae5cb8ecd450e5255b22dcbf296b0"}
+ReparametrizableDistributions = {url = "https://github.com/nsiccha/ReparametrizableDistributions.jl", rev = "88b9a1dfabdd3835398e039ed5a7a2e3aaa159aa"}
+Treebars = {url = "https://github.com/nsiccha/Treebars.jl", rev = "d0d1b3925d5e7a02f37a364b83ba9ec5a33087e4"}
+WarmupHMC = {url = "https://github.com/nsiccha/WarmupHMC.jl", rev = "8b8452f469fabef5e3be04aac7bbfd78baee2022"}
 
 # Keep published numerical repairs explicit in this consumer environment.
 [sources.Distributions]
 url = "https://github.com/nsiccha/Distributions.jl.git"
-rev = "42eb27aeeb9c6da302eb81a3e9bfb77bac25c419"
+rev = "7beed552589bfb593038b1055827724695c3b492"
 
 [sources.SpecialFunctions]
 url = "https://github.com/nsiccha/SpecialFunctions.jl.git"
-rev = "34ca7f6c7fd3698bd5db1642f9435124ea8996a1"
+rev = "51941d72276a8838a56c43b2cbe07df9faa1c6d4"
 
 [sources.StatsFuns]
 url = "https://github.com/nsiccha/StatsFuns.jl.git"

@@ -19,6 +19,7 @@ import jax
 jax.config.update("jax_enable_x64", True)
 import jax.numpy as jnp
 import numpy as np
+from same_shape import equal
 
 from changed_runner import REPLICA_FILES, RUNNER_FILES, check_changed_files
 from rkm_bundle import FitJob
@@ -261,7 +262,8 @@ def check_unusable_points(gaussian, methods, output):
     dtype = bundle.dtype
     data = bundle.prepare({"separation": .5})
     value, gradient = jax.value_and_grad(lambda q: bundle.model.log_likelihood(q, **data))(jnp.full(2, 1.5, dtype))
-    assert value == 0 and jnp.isnan(gradient[0])
+    equal(value, 0)
+    assert jnp.isnan(gradient[0])
 
     # One step: a chain beyond the edge moves at temperature 0 alone, and one at NaN stays too.
     metric, control = jnp.ones(2, dtype), jnp.zeros(0, dtype)
@@ -270,7 +272,8 @@ def check_unusable_points(gaussian, methods, output):
     for start, beta, stays in ((1.5, 0, False), (1.5, .4, True), (1.5, 1, True), (-60., .4, True), (-1., 1, False)):
         q = jnp.array([start, .25], dtype)
         position, divergent = local(q, dtype.type(beta), jax.random.key(5))
-        assert bool(divergent) == stays and np.array_equal(position, q) == stays, (start, beta, position, divergent)
+        equal(divergent, stays, err_msg=f"start={start}, beta={beta}")
+        assert np.array_equal(position, q) == stays, (start, beta, position, divergent)
 
     # One segment, with the middle chain at NaN: an exchange takes it to temperature 0, and no chain is left there.
     width = bundle.segment_length

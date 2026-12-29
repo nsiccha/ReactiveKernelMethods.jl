@@ -7,7 +7,7 @@
 """
     export_brm_method(dir, rk; kind, start=brm_start(rk, (;); base=:prior_median), emit=true,
         progress=:state, float_type=Float64, values=(), hsgp=true, hsgp_levels=false,
-        fields=false, cdar_coordinates=nothing, warmuphmc=(;), checkpoint=(;),
+        fields=false, block_means=true, cdar_coordinates=nothing, warmuphmc=(;), checkpoint=(;),
         runtime_checks=:checkify)
 
 Write `model.py`, `method.py`, `export.json` and, for centring, `centering.py`
@@ -17,6 +17,12 @@ chains' starts from Pathfinder (`write_pathfinder_starts`). The
 function has methods once BayesianRegressionModels, ReactiveKernelsPPL,
 WarmupHMC, Enzyme and LogDensityProblems are loaded; before that, the error of
 a call names the ones that are missing.
+
+By default the native check and the exported centring map use a separate
+coordinate for the mean of each eligible grouping, as in BRM's
+`adaptive_centering_problem`. Set `block_means=false` for the per-level
+coordinates of earlier exports. The export records the choice in
+`centering_options`. In either case supply `start` in model coordinates.
 
 The caller chooses `kind`; there is no default. `kind = :warmuphmc`
 exports WarmupHMC's warm-up (`warmuphmc_method`). Active `cdar` walks

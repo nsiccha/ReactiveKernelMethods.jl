@@ -130,10 +130,10 @@ function run_chain!(driver::F, resolved::R, ws, template, banks, start, seed, n)
 end
 
 function chain_seconds(driver, c; n=20_000, rounds=5)
-    Base.invokelatest(run_chain!, driver, c.resolved, c.ws, c.template, c.banks, c.start, 1, 200)
+    run_chain!(driver, c.resolved, c.ws, c.template, c.banks, c.start, 1, 200)
     leaves = 0
     times = map(1:rounds) do round
-        @elapsed leaves = Base.invokelatest(run_chain!, driver, c.resolved, c.ws, c.template, c.banks, c.start, 730 + round, n)
+        @elapsed leaves = run_chain!(driver, c.resolved, c.ws, c.template, c.banks, c.start, 730 + round, n)
     end
     (; per_transition=minimum(times) / n, median=median(times) / n, leaves=leaves / n)
 end
@@ -198,8 +198,8 @@ function count_allocations(name, M, c; n=20_000)
         ("the harness's target through the boxing closure candidate.jl had", harness_closure_oracle()),
         ("a destination-filling target", filling_oracle!))
     for (label, oracle) in oracles
-        Base.invokelatest(counted_chain, driver, oracle, c, 200)
-        runs = [Base.invokelatest(counted_chain, driver, oracle, c, n) for _ in 1:5]
+        counted_chain(driver, oracle, c, 200)
+        runs = [counted_chain(driver, oracle, c, n) for _ in 1:5]
         count, leaves, _ = first(runs)
         seconds = minimum(last, runs)
         println("$name with $label: $(round(count / leaves; digits=3)) allocations per gradient evaluation, ",
@@ -218,8 +218,10 @@ function profile_chain(name, M, rule)
     println("$name $rule chain: emitted $(round(1e6emitted.per_transition; digits=2)) µs per transition ",
         "(median round $(round(1e6emitted.median; digits=2))), $(round(emitted.leaves; digits=2)) gradients per transition")
     file = joinpath(OUT, "$(name)_$(rule)_chain.jl")
+    # Loading the file defines the driver now, so this function calls it in the latest world. The
+    # emitted function above needs none.
     driver = load_driver(M, c.ws, file)
-    loaded = chain_seconds(driver, c)
+    loaded = Base.invokelatest(chain_seconds, driver, c)
     n = max(20_000, round(Int, 5 / loaded.per_transition))
     Profile.clear()
     Profile.init(; n=10^7, delay=1e-4)

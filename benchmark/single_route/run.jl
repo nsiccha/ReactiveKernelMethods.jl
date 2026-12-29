@@ -87,7 +87,7 @@ end
             for (label, make) in forms
                 outcome = try
                     route = make()
-                    got = Native.snapshot(Base.invokelatest(route, large.entry(1)))
+                    got = Native.snapshot(route(large.entry(1)))
                     bad = Native.differing(large.names, got, want)
                     isempty(bad) ? "accepts d=$d_large, same bits" : "accepts d=$d_large, differs in $(join(bad, ","))"
                 catch err

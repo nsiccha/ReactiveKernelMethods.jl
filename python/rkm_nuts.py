@@ -18,11 +18,12 @@ def bind_nuts(module, *, value_and_gradient=None, logdensity=None, max_depth=10,
 
     A module that draws from a stream (``nuts_randomness(:stream)``) gives
     step(chain_key, transition, position, ...) instead. ``chain_key`` is the
-    chain's key, one integer for each chain and the same in every step, and
-    ``transition`` the number of the transition, counted from 1. The dictionary
-    has ``transition`` one higher, for the next step. A number below 1 is
-    refused. Under ``jax.jit`` and ``jax.vmap`` the program checks it, and
-    fails as its other runtime checks do.
+    same in every step. Pass one integer per chain with 64-bit JAX on.
+    With it off, a Float32 step takes one typed Threefry key such as
+    ``jax.random.key(17)``. A split or folded key starts its own chain.
+    ``transition`` counts from 1 and the result gives the next number.
+    In 32 bits the last step takes 2147483646. Check the range before
+    passing a wider integer through ``jax.jit``, which can narrow it first.
     """
     max_depth = operator.index(max_depth)
     if not 1 <= max_depth <= 62:
@@ -50,13 +51,14 @@ def bind_nuts(module, *, value_and_gradient=None, logdensity=None, max_depth=10,
         kernel = module.bind(**{module.TARGET_BINDING: value_and_gradient}).transition
 
     if getattr(module, "DRAWS_FROM_STREAM", False):
+        import jax
         import numbers
         from rkm_stream import stream_key
 
         def step(chain_key, transition, position, logdensity, gradient, step_size, inverse_mass, control=(),
                  **inputs):
-            # Python's integers have no width. `pack_inputs` refuses what is not one integer.
-            if isinstance(chain_key, numbers.Integral):
+            # Only convert Python integers where a chain takes a 64-bit key.
+            if jax.config.jax_enable_x64 and isinstance(chain_key, numbers.Integral):
                 chain_key = stream_key(chain_key)
             args = module.pack_inputs(chain_key, transition, position, logdensity, gradient, step_size,
                                       inverse_mass, control, max_depth, divergence_threshold, **inputs)

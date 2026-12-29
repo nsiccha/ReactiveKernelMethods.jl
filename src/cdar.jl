@@ -217,17 +217,12 @@ end
     means ./ sqrt.(count)
 end
 
-# A function of its own, which no `f_` argument reaches. Written into
-# `_cdar_common`, the call of `_cdar_rotate` is refused by `jax_source`, which
-# takes its write into `z = x[r.coord]` for one into an array that an `f_`
-# argument shares (ReactiveKernels snag jax-source-refus-2bbab6b8).
-@traceable function _cdar_turned(x, r, C, forward)
+@traceable function _cdar_common(x, r, m, forward, f_lin, f_unit, f_bnd, f_smp, f_mix, f_spec, f_fld)
+    C = _cdar_factors(x, r, m, f_lin, f_unit, f_bnd, f_smp, f_mix, f_spec, f_fld)
     rotated, jac, count = _cdar_rotate(x, r, C, forward)
     means = _cdar_means(forward ? x : rotated, r, C, count)
     rotated, jac, means
 end
-@traceable _cdar_common(x, r, m, forward, f_lin, f_unit, f_bnd, f_smp, f_mix, f_spec, f_fld) =
-    _cdar_turned(x, r, _cdar_factors(x, r, m, f_lin, f_unit, f_bnd, f_smp, f_mix, f_spec, f_fld), forward)
 @traceable _cdar_no_common(x, r, m, forward, f_lin, f_unit, f_bnd, f_smp, f_mix, f_spec, f_fld) =
     (x, zero(eltype(x)), zeros(eltype(x), 1))
 
@@ -268,7 +263,7 @@ end
 
 @traceable function _cdar_transform(x, control, forward, l, r, m, common_fn, pair_fn,
         f_lin, f_unit, f_bnd, f_smp, f_mix, f_spec, f_fld,
-        f_loc, f_cond, f_coef, f_trm, f_cnt, f_wlk, f_eff, f_frm)
+        f_loc, f_cond, f_coef, f_trm, f_order, f_step, f_wlk, f_eff, f_frm)
     np = length(m.effect)
     n = length(l.effect)
     length(control) == np + n || length(control) == np + 2*n ||
@@ -282,7 +277,7 @@ end
     if forward
         paired, pj, pl, ps = pair_fn(decoded, pair_control, m,
             f_lin, f_unit, f_bnd, f_smp, f_mix, f_spec, f_fld,
-            f_loc, f_cond, f_coef, f_trm, f_cnt, f_wlk, f_eff, f_frm)
+            f_loc, f_cond, f_coef, f_trm, f_order, f_step, f_wlk, f_eff, f_frm)
         rotated, rj, means = common_fn(paired, r, m, forward,
             f_lin, f_unit, f_bnd, f_smp, f_mix, f_spec, f_fld)
         b = _cdar_baselines(paired, means, l)
@@ -294,7 +289,7 @@ end
         unchained, cj, cl, cs = _cdar_chain(unrotated, control, l, np, rho, h, b, forward)
         y, pj, pl, ps = pair_fn(unchained, pair_control, m,
             f_lin, f_unit, f_bnd, f_smp, f_mix, f_spec, f_fld,
-            f_loc, f_cond, f_coef, f_trm, f_cnt, f_wlk, f_eff, f_frm)
+            f_loc, f_cond, f_coef, f_trm, f_order, f_step, f_wlk, f_eff, f_frm)
         for i in eachindex(l.sigma)
             if l.sigma[i] > 0
                 y[l.sigma[i]] = shifted[l.sigma[i]]
@@ -306,7 +301,7 @@ end
 
 @traceable function _cdar_no_pairs(x, control, m,
         f_lin, f_unit, f_bnd, f_smp, f_mix, f_spec, f_fld,
-        f_loc, f_cond, f_coef, f_trm, f_cnt, f_wlk, f_eff, f_frm)
+        f_loc, f_cond, f_coef, f_trm, f_order, f_step, f_wlk, f_eff, f_frm)
     copy(x), zero(eltype(x)), zero(control), zero(control)
 end
 
@@ -317,12 +312,12 @@ function _cdar_kernels(plan, T)
     f_lin, f_unit, f_bnd, f_smp = pairs.f_lin, pairs.f_unit, pairs.f_bnd, pairs.f_smp
     f_mix, f_spec, f_fld, f_loc = pairs.f_mix, pairs.f_spec, pairs.f_fld, pairs.f_loc
     f_cond, f_coef, f_trm = pairs.f_cond, pairs.f_coef, pairs.f_trm
-    f_cnt, f_wlk = pairs.f_cnt, pairs.f_wlk
+    f_order, f_step, f_wlk = pairs.f_order, pairs.f_step, pairs.f_wlk
     common_fn = isempty(rotation.head) ? _cdar_no_common : _cdar_common
     pair_fn = isempty(plan.cells) ? _cdar_no_pairs : _centering_cell_transform
     map_spec = @kernel cdar_map(position, control) = begin
         result = _cdar_transform(position, control, true, level, rotation, metadata, common_fn, pair_fn,
-            f_lin, f_unit, f_bnd, f_smp, f_mix, f_spec, f_fld, f_loc, f_cond, f_coef, f_trm, f_cnt, f_wlk,
+            f_lin, f_unit, f_bnd, f_smp, f_mix, f_spec, f_fld, f_loc, f_cond, f_coef, f_trm, f_order, f_step, f_wlk,
             _centering_effect_forward, _centering_frame_forward)
         model_position = result[1]
         log_jacobian = result[2]
@@ -330,14 +325,14 @@ function _cdar_kernels(plan, T)
     end
     inverse_spec = @kernel cdar_inverse(model_position, control) = begin
         result = _cdar_transform(model_position, control, false, level, rotation, metadata, common_fn, pair_fn,
-            f_lin, f_unit, f_bnd, f_smp, f_mix, f_spec, f_fld, f_loc, f_cond, f_coef, f_trm, f_cnt, f_wlk,
+            f_lin, f_unit, f_bnd, f_smp, f_mix, f_spec, f_fld, f_loc, f_cond, f_coef, f_trm, f_order, f_step, f_wlk,
             _centering_effect_inverse, _centering_frame_inverse)
         position = result[1]
         return position
     end
     geometry_spec = @kernel cdar_geometry(model_position) = begin
         result = _cdar_transform(model_position, initial_control, false, level, rotation, metadata, common_fn, pair_fn,
-            f_lin, f_unit, f_bnd, f_smp, f_mix, f_spec, f_fld, f_loc, f_cond, f_coef, f_trm, f_cnt, f_wlk,
+            f_lin, f_unit, f_bnd, f_smp, f_mix, f_spec, f_fld, f_loc, f_cond, f_coef, f_trm, f_order, f_step, f_wlk,
             _centering_effect_inverse, _centering_frame_inverse)
         location = result[3]
         log_scale = result[4]

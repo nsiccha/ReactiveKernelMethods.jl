@@ -39,6 +39,7 @@ import jax
 jax.config.update("jax_enable_x64", True)
 import jax.numpy as jnp
 import numpy as np
+from same_shape import close
 
 sys.path[:0] = [str(Path(__file__).resolve().parents[1] / "python")]
 
@@ -64,7 +65,7 @@ def emitted(position):
 
 
 logp, grad = emitted(check["point"])
-np.testing.assert_allclose(logp, check["value"], rtol=1e-9, atol=1e-9)
+close(logp, check["value"], rtol=1e-9, atol=1e-9)
 np.testing.assert_allclose(grad, check["gradient"], rtol=1e-8, atol=1e-8)
 print("BRM fixed-dense export without centring cells: density and gradient at the native checkpoint passed")
 
@@ -118,7 +119,7 @@ for prefix in ("", "left_", "right_", "proposal_"):
     point = {part: read(prefix + part) for part in ("position", "logdensity", "gradient")}
     assert all(np.all(np.isfinite(v)) for v in point.values()), prefix + "position"
     logp, grad = emitted(point["position"])
-    np.testing.assert_allclose(point["logdensity"], logp, rtol=1e-9, atol=1e-9, err_msg=prefix + "logdensity")
+    close(point["logdensity"], logp, rtol=1e-9, atol=1e-9, err_msg=prefix + "logdensity")
     np.testing.assert_allclose(point["gradient"], grad, rtol=1e-8, atol=1e-8, err_msg=prefix + "gradient")
     points.append(dict(name=prefix + "position", **{part: v.tolist() for part, v in point.items()}))
 first = start["model_position"][0].tolist()

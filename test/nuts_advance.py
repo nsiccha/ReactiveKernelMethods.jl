@@ -6,6 +6,7 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 import jax
 import numpy as np
+from same_shape import close, equal
 
 jax.config.update("jax_enable_x64", True)
 directory = Path(sys.argv[1])
@@ -37,14 +38,14 @@ for _ in range(16):
         expected = lane["expected"]
         j = completed[i]
         counts[i] += 1
-        assert result["n_states"][i] == counts[i]
-        assert result["done"][i] == (counts[i] == expected["gradient_counts"][j])
+        equal(result["n_states"][i], counts[i], err_msg="n_states")
+        equal(result["done"][i], counts[i] == expected["gradient_counts"][j], err_msg="done")
         if result["done"][i]:
             for key, trace in (("position", "positions"), ("gradient", "gradients"),
                                ("logdensity", "logdensities"), ("acceptance_rate", "acceptance_rates"),
                                ("depth", "depths"), ("diverged", "divergences")):
                 want = np.asarray(expected[trace])[..., j]
-                np.testing.assert_allclose(result[key][i], want, rtol=1e-9, atol=1e-12, err_msg=key)
+                close(result[key][i], want, rtol=1e-9, atol=1e-12, err_msg=key)
             counts[i] = 0
             completed[i] += 1
 

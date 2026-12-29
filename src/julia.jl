@@ -645,6 +645,8 @@ mutable struct _JuliaPlan
     buffers::Dict{Tuple{Symbol,Bool},Symbol}
     kernel_names::Vector{Symbol}
     prepared::Dict{_JuliaKey,Any}
+    # ReactiveKernels' writer of each call that was asked for one, or nothing (`_julia_writer!`).
+    writers::Dict{_JuliaKey,Any}
     iteration::Symbol
     repeat_bound::Symbol
     # The local holding the declared data's leaves, or nothing without data.
@@ -676,7 +678,7 @@ function _JuliaPlan(graph, prototypes, gradient)
         names[q.name] = _julia_fresh!(used,_julia_identifier(q.name))
     end
     _JuliaPlan(graph,prototypes,gradient,Tuple{Symbol,Bool}[],Any[],Dict(),Dict(),Set{Symbol}(),Any[],
-               names,used,Dict(),Symbol[],Dict(),_julia_fresh!(used,:iteration),_julia_fresh!(used,:count),nothing,
+               names,used,Dict(),Symbol[],Dict(),Dict(),_julia_fresh!(used,:iteration),_julia_fresh!(used,:count),nothing,
                Set{DataType}(),nothing,Set{Symbol}(),IdDict{ResolvedInstruction,_ValueFlow}(),
                Set{Symbol}(),Set{Symbol}(),Set{Symbol}())
 end
@@ -895,6 +897,43 @@ function _julia_prepare_kernel(p, @nospecialize(kernel), inputs)
     _JuliaDataKernel(borrowed, ReactiveKernels.prepare_nonallocating(plan, borrowed...), bank)
 end
 
+# ReactiveKernels' writer for a kernel that the driver passes on, or nothing.
+# A passed-on kernel fills an array of its own, which the store copies into the
+# result's slot. A writer (`prepare_into`) fills the slot itself. It is taken
+# only where ReactiveKernels answers that it does so in one pass, without an
+# array of its own (`writes_directly`, which runs nothing): several linked
+# elementwise lines, or one. Any other writer copies too, or allocates.
+#
+# The answer holds for a destination apart from every input, of the result's
+# element type and axes, and for inputs of the prepared types:
+#   * The slot is apart from the inputs, as for a binding with `into!`: the
+#     spare bank where the call reads the name that it writes (`_julia_writes!`).
+#   * A slot of another element type would be converted, where the store refuses
+#     it, so such a call keeps its store. Other axes the writer refuses, before
+#     it writes.
+#   * A kernel that is handed declared data in more than one array type is
+#     prepared for each (`_JuliaDataKernel`) and has no writer.
+# Only numbers and arrays of numbers are asked about: a kernel that reads a
+# record has no such writer, and asking takes a preparation. And only a plan
+# is asked about: `prepare_into` refuses some of the prepared kernels that
+# `prepare_nonallocating` takes (`_julia_source_plan`).
+_julia_numbers(@nospecialize(x)) = x isa Number || x isa AbstractArray{<:Number}
+function _julia_writer!(p, @nospecialize(kernel), @nospecialize(prepared), output::Symbol, inputs::Vector{Symbol})
+    result = p.prototypes[output]
+    result isa Array && _julia_numbers(result) && !(prepared isa _JuliaDataKernel) &&
+        all(n -> _julia_numbers(p.prototypes[n]), inputs) || return nothing
+    examples = Any[_julia_prepare_example(p.prototypes[n]) for n in inputs]
+    key = _JuliaKey(kernel, inputs)
+    if !haskey(p.writers, key)
+        plan = _julia_source_plan(kernel)
+        write! = plan isa ReactiveKernels.Plan ? ReactiveKernels.prepare_into(plan, examples...) : nothing
+        p.writers[key] = !isnothing(write!) && ReactiveKernels.writes_directly(write!) ? write! : nothing
+    end
+    write! = p.writers[key]
+    isnothing(write!) && return nothing
+    Base.promote_op(prepared, Any[typeof(x) for x in examples]...) === typeof(result) ? write! : nothing
+end
+
 function _julia_call!(p, @nospecialize(kernel), outputs::Vector{Symbol}, inputs::Vector{Symbol})
     binding = _julia_binding(p, kernel, inputs)
     into! = isnothing(binding) ? nothing : getfield(binding, :into!)
@@ -932,9 +971,16 @@ function _julia_call!(p, @nospecialize(kernel), outputs::Vector{Symbol}, inputs:
         math = _julia_math(p,prepared,inputs,outputs[1],vouched)
         isnothing(math) || return math
     end
+    writer = nothing
     if !isnothing(prepared)
         _emitter_fallback!(:julia_math, isempty(outputs) ? :effect : first(outputs))
         foreach(n -> _julia_example!(p, n), inputs)
+        single && (writer = _julia_writer!(p, kernel, prepared, only(outputs), inputs))
+    end
+    if !isnothing(writer)
+        # One pass of arithmetic writes no argument, as `_julia_math` says of its own.
+        into = vouched = true
+        key = _JuliaKey(writer, inputs)
     end
     own = vouched ? nothing : _julia_own_code!(p, inputs)
     slots, rotations = _julia_writes!(p, outputs, reuse ? inputs[2:end] : inputs)
@@ -965,7 +1011,9 @@ function _julia_call!(p, @nospecialize(kernel), outputs::Vector{Symbol}, inputs:
     else
         index = get(p.preparations, key, 0)
         if iszero(index)
-            f = if !isnothing(prepared)
+            f = if !isnothing(writer)
+                writer
+            elseif !isnothing(prepared)
                 prepared
             elseif into! isa _PrepareInto
                 into!.factory((p.prototypes[n] for n in inputs)...)
@@ -990,8 +1038,9 @@ function _julia_call!(p, @nospecialize(kernel), outputs::Vector{Symbol}, inputs:
             result = length(outputs) > 1 && _takes_apart(kernel) ? :(_results_by_place($call)) : call
         end
     end
-    # The oracle writes the gradient into its slot, and an `into!` call with one
-    # array result writes that slot: the array of the result is the slot itself.
+    # The oracle writes the gradient into its slot, and an `into!` call or a
+    # writer with one array result writes that slot: the array of the result is
+    # the slot itself.
     code = _julia_publish(p, outputs, result, slots, rotations; filled=gradient || (into && single))
     isnothing(own) ? code : Expr(:block, own, code)
 end
@@ -1003,12 +1052,15 @@ end
 # on the package's list (`_reads_only`, bindings.jl). Arithmetic that the
 # driver writes out itself (`_julia_math`) needs no answer: it hands a
 # function of the kernel's text numbers alone, and of an array it reads the
-# `length` and an entry at a place written in integers. For anything else
-# the contract of a binding is asked of its author and not checked: a
-# `BlackBoxKernel` of the caller's, a `MappedKernel`, a `PureKernel` of
-# another text, which runs as ReactiveKernels' kernel or as a call of the one
-# function it names. A binding made by `prepare_into` is among them: the list
-# holds no such function.
+# `length` and an entry at a place written in integers. Nor does a kernel whose
+# result ReactiveKernels writes in one pass (`_julia_writer!`). For anything else
+# the package does not answer: a `BlackBoxKernel` of the caller's, a
+# `MappedKernel`, a `PureKernel` of another text. The last runs as
+# ReactiveKernels' kernel, or as a call of the one function it names where
+# ReactiveKernels put no copy before that call. Either way an input is safe from
+# a function that ReactiveKernels has read, and the kernel may call one that it
+# has not (`_READS_ONLY`, bindings.jl). A binding made by `prepare_into` is
+# among them: the list holds no such function.
 Base.@nospecializeinfer function _julia_vouched(@nospecialize(kernel), @nospecialize(binding))
     kernel isa _IndexedStorage && return true
     kernel isa PureKernel && return !isnothing(binding) || _reads_only(getfield(kernel, :spec))

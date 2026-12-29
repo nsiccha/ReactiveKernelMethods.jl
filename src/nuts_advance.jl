@@ -27,6 +27,7 @@ end
     chain_advance!() = begin
         advance!()
         transition = ifelse(in_transition, transition, transition + 1)
+        transition = counted_from_one(transition)
     end
 end
 
