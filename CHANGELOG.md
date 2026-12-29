@@ -48,6 +48,12 @@ below, with what to change.
   left the old value in `t`, where Julia changes both. The build now refuses the
   update if the other name is used after the write. Write `copy(z)` in the
   choice.
+- **A layer in place of a step in a line that fills an array.** In
+  `w .= v .* renew!()`, where the method's `renew!` gives `w` a new array, Julia
+  writes into the array that `w` had before. A layer in place of `renew!` that
+  leaves the new array out would have lost what the line writes. The build now
+  refuses the line under such a layer. Give the result a name in a line before,
+  `a = renew!()`, and then write `w .= v .* a`.
 
 ### Kernels in an update
 

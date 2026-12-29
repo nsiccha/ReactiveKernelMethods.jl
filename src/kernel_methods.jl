@@ -4664,7 +4664,7 @@ function _kr_beside(step, asked, said, made, env, caller)
     call = Meta.isexpr(step,:kr_call) ? last(step.args) : step
     apart = any(is_late,asked) ? :($called = $(_kr_call(:_no_writes)); $(_kr_effects(call,env,called,caller))) : nothing
     # The layers that the call reaches, for the questions on a name that the step gives another value (`_layer_left_out`).
-    is_anew(a) = a.held in (:anew,:onto_anew)
+    is_anew(a) = _is_held_anew(a.held)
     under = gensym(:under)
     layers = any(is_anew,asked) ? :($under = $(_kr_call(:_UnderLayers)); $(_kr_effects(call,env,under,caller))) : nothing
     before, questions = Any[], Any[]
