@@ -2058,8 +2058,11 @@ Base.@nospecializeinfer function _callee_by_name(s, name::Symbol, @nospecialize(
     isnothing(found) || return found
     # A text written as the routine that a layer puts in place of another, built where it replaces none.
     name === :next && !haskey(s.arguments, name) && throw(ArgumentError(_no_next(s)))
+    # The variable of a loop goes by the name that its author wrote.
+    said = _name_of_text(s, name)
+    isempty(said) && (said = String(name))
     isnothing(outer) && throw(ArgumentError(something(_called_later_said(s, name), missed,
-        "no update `$name` is defined here; define it with `@kernel $name(...) = begin ... end` before this kernel, " *
+        "no update `$said` is defined here; define it with `@kernel $said(...) = begin ... end` before this kernel, " *
         "as a method of the state, or pass it as an argument")))
     throw(ArgumentError(_ordinary_function_text(name)))
 end

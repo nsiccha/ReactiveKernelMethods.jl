@@ -211,7 +211,7 @@ end
 @testset "a function whose name a loop counts with elsewhere: $(line(body))" for (body, expected) in (
         "for scaled in w\nx += scaled\nend\ny = scaled(k=2)" => (; x=8.0, y=20.0),
         # The range of a loop is read outside of it.
-        "for scaled in 1:Int(scaled(k=0.2))\nx += scaled\nend" => (; x=4.0))
+        "for length in 1:length(w)\nx += length\nend" => (; x=7.0))
     test_values(body, expected)
 end
 
