@@ -123,6 +123,14 @@ this file. An entry that breaks something a dependant relies on says
   one, as with the other draws. The numbers are the same, and so is a single
   chain's work. An exported module has to be written again to have it.
 
+### Skipping work in a closed kernel
+
+- C, C++ and WebAssembly generated from `resolved_kernel` now test
+  `only_saves_work` conditions. For example, NUTS skips two turn tests when
+  joining two single states. Regenerate existing code to get
+  the change. The separate `resolved_procedure` path used by
+  `prepare_device` still unfolds eligible guards.
+
 ### Supplying gradients between device launches
 
 - `prepare_device(program, prototypes; chains, gradient=:eval)` cuts a

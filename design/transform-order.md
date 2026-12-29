@@ -1,8 +1,7 @@
 # The order of the transforms, from a method's text to running code
 
-State: ReactiveKernelMethods 0.1.99 with ReactiveKernels 0.2.417, written from
-the source on 29 December 2026. Change this page with the code: a step that
-moves, or a new one, belongs here with the reason for its place.
+This page describes ReactiveKernelMethods 0.1.100 with ReactiveKernels 0.2.453.
+When adding or moving a step, explain why it belongs at that point in the order.
 
 ## The whole way in one view
 
@@ -17,11 +16,12 @@ MethodSpec ───────────────► interpreter (run!), 
 ResolvedMethod ───────────► run_resolved, check_program
   ├─ 4. native Julia            prepare_julia
   ├─ 5. JAX                     jax_source
-  └─ 6. ReactiveKernels' form   resolved_procedure
-          │ cut_at, run_together, batched     (optional, the caller's)
-          │ update_in_place
-          ├─ one kernel         resolved_kernel ► C++, C header, WebAssembly, prepare
-          └─ device             prepare_device
+  └─ 6. ReactiveKernels' form   _resolved_procedure
+          ├─ resolved_kernel    update_in_place ► KernelSpec ► C++, WebAssembly, prepare
+          └─ resolved_procedure
+                │ cut_at, run_together, batched     (optional)
+                │ update_in_place
+                └─ prepare_device or another consumer
 ```
 
 Three rules decide most of the order:
@@ -210,13 +210,19 @@ WebAssembly entries print that kernel.
 1. Check the names in `shared` and `keep`.
 2. Split `bindings` into kernels that are inlined and functions that are called
    (`_device_answers`). Before the conversion, which takes the kernels.
-3. `resolved_procedure`, then (d).
-4. Measure the storage of one chain (`_device_storage`). After (d), which decides
-   how many arrays there are.
-5. ReactiveKernels' `prepare_device`, which puts the chains around the method.
+3. Lower the method with `resolved_procedure`. When the caller supplies a
+   target name alone, such as `gradient=:eval`, cut the procedure at that call.
+   Choose a phase name distinct from both inputs and assigned temporaries.
+4. Apply `update_in_place` to the resulting procedure. Cutting it first lets
+   the storage pass see which values must survive until the next launch.
+5. Prepare the device method. For an ordinary method, `_device_storage` can
+   measure one chain. For a cut, ReactiveKernels sizes it with the native
+   target on one chain. Keep each returned gradient alive even if the target
+   reuses the same array on its next call.
 
-A method that waits for the model between launches is cut between 3 and (d).
-`test/device/nuts_advance.jl` does that for a segment of NUTS.
+The cut method takes its state as separate inputs and results. The host
+supplies the waiting chains' answers between launches. See the NUTS segment
+in `test/device/nuts_advance.jl`.
 
 ## Where a new transform goes
 
