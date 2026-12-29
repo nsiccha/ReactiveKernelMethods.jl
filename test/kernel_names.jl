@@ -253,6 +253,38 @@ end
         updates="act!(q; c=copy(q), r=c) = begin\nr.b = 5.0\nout = c.b\nend")
 end
 
+# Whether two names stand for one stream is asked where the method draws. A name that has got another stream by then is no
+# second name.
+@testset "a stream that had two names, or changes its name, before the draw" begin
+    right(body, outputs=(:x, :out, :rng); updates="") = @test gives_julias_values(body, outputs; updates)
+    refused(old, new, body, outputs=(:x, :out, :rng)) =
+        @test_throws "`go!` gives the stream `$old` a second name, `$new`, and the method draws from " build("", body, outputs)
+    two = "a = stream_at(n)\nb = random_stream(n)\n"
+    # A swap: each stream has one name after it.
+    right("mate = (; key=4, counter=0)\nrng, mate = mate, rng\nx = randn(rng)\nout = randn(mate)")
+    right("mate = copy(rng)\nx = randn(rng)\nrng, mate = mate, rng\nout = randn(rng) + 10 * randn(mate)")
+    right("$(two)a, b = b, a\nx = randn(a)\nout = randn(b)")
+    right("$(two)x = randn(a)\na, b = b, a\nout = randn(b) + 10 * randn(a)")
+    right("$(two)for i in 1:n\na, b = b, a\nx += randn(a)\nend\nout = randn(b)")
+    right("$(two)if c\na, b = b, a\nend\nx = randn(a)\nout = randn(b)")
+    right("t = (; from=rng, s=1.0)\nmate = random_stream(n)\nt.from, mate = mate, t.from\nx = randn(t.from)", (:x, :out))
+    # The same in three lines. The third name has a stream that the method does not draw from under it.
+    right("$(two)t = a\na = b\nb = t\nx = randn(a)\nout = 1.0 * b.key", (:x, :out))
+    # The name gets another stream.
+    right("t = rng\nt = (; key=4, counter=0)\nx = randn(t)\nout = randn(rng)")
+    right("t = rng\nt = (; key=4, counter=0)\nx = randn(t)")
+    right("t = (; from=rng, s=1.0)\nt.from = (; key=4, counter=0)\nx = randn(t.from)")
+    right("t = (; from=rng, s=1.0)\nt = (; from=random_stream(n), s=2.0)\nx = randn(t.from)")
+    right("other = rng\nmate = random_stream(n)\nother, mate = mate, other\nx = randn(other)")
+    # One of the two streams has a second name still, or again.
+    refused("a", "b", "$(two)t = a\na, b = b, a\nx = randn(b)\nout = randn(t)")
+    refused("a", "b", "a = rng\nb = random_stream(n)\na, b = b, a\nx = randn(b)")
+    refused("b", "a", "$(two)for i in 1:n\nx += randn(a)\nout += randn(b)\na = b\nend")
+    refused("made", "other", "made = stream_at(n)\nother = random_stream(n)\nif c\nother = made\nend\nx = randn(other)\nout = randn(made)")
+    # The draw came first.
+    refused("rng", "other", "other = rng\nx = randn(other)\nother = random_stream(n)\nout = randn(other)")
+end
+
 # `made.counter` is a number. Read before the first draw it is Julia's under each name of the stream, and after it the draw is
 # missing there. A round of a loop reads after the draws of the one before.
 @testset "the counter of a stream is a number" begin
@@ -281,6 +313,17 @@ end
     @test gives_julias_values("made = stream_at(n)\nother = made\nat_of!(made)\nx = randn(other)", (:x, :out); updates=at_of)
     @test_throws "`go!` gives the stream `made` a second name, `other`, and the method draws from `other` and uses `made` as well" build(
         at_of, "made = stream_at(n)\nother = made\nx = randn(other)\nat_of!(made)", (:x, :out))
+    # A line reads the counter, and then a step in it draws.
+    stir = "stir!() = begin\nx = randn(rng)\nreturn 2.0\nend"
+    for (use, body) in (("", "t = rng\nout = t.counter + stir!()"), ("", "t = (; from=rng, s=1.0)\nout = t.from.counter + stir!()"),
+            ("use!(p) = begin\nout = p.counter + stir!()\nend\n", "use!(rng)"),
+            ("use!(; p=rng) = begin\nout = p.counter + stir!()\nend\n", "use!()"))
+        @test gives_julias_values(body, (:x, :out, :rng); updates=use * stir)
+    end
+    for line in ("out = stir!() + t.counter", "out = t.counter + stir!() + t.counter", "for i in 1:n\nout += t.counter + stir!()\nend")
+        @test_throws "`go!` gives the stream `rng` a second name, `t`, and the method draws from `rng` and uses `t` as well" build(
+            stir, "t = rng\n$line", (:x, :out, :rng))
+    end
     # A line that hands on the value of the equation is asked in its place. Any other read of it is taken for a use of the
     # stream, also before the draw, where Julia gives the same number.
     seen = "seen = 2.0 * rng.counter"
