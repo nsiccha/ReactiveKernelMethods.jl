@@ -6,6 +6,7 @@ module PortableNUTSSegment
 using Test, Random
 using LinearAlgebra: dot, norm, qr, Diagonal, I
 using ReactiveKernelMethods
+using ReactiveKernelsCpp
 using ReactiveKernels: prepare, random_fold, random_normal, random_uniform, random_bool
 import JSON
 const RKM = ReactiveKernelMethods
@@ -822,8 +823,8 @@ end
 
 # A diagonal plus a few directions, M⁻¹ = D^½ (I + U (S - 1) Uᵀ) D^½, in the
 # segment and both searches: against a dense metric with the same M⁻¹ and the
-# same momentum map, to rounding; with every column unused, equal to the
-# diagonal metric bit for bit; compiled; bound in a closed method; in JAX.
+# corresponding momentum map, and with every column unused against the
+# diagonal metric, both to rounding. Also compiled, bound and in JAX.
 lowrank_segment(rule) = nuts_segment_method(; value_and_gradient=TARGET, rule, metric=:lowrank)
 lowrank_search(rule) = nuts_step_size_search_method(; value_and_gradient=TARGET, rule, metric=:lowrank)
 const LOWRANK = (:metric_directions, :metric_variances)
@@ -869,6 +870,37 @@ rounding_equal(got::NamedTuple, want::NamedTuple) =
     keys(got) == keys(want) && all(k -> rounding_equal(got[k], want[k]), keys(want))
 rounding_equal(got, want) = isequal(got, want)
 
+@testset "turns pair both endpoints with sums in standard coordinates" begin
+    # The first kick, drift and kick take w₂ from 1 to -5/8. Reversing
+    # the second coordinate's trajectory takes it from 5/8 to -1. In one
+    # case Cw at the new end would turn immediately, in the other Cw at
+    # the initial end would. With w at both ends every pair of momenta
+    # has positive dot product through 15 leaves (w₁ > 1.97, |w₂| ≤ 1.625).
+    kept = nuts_segment_method(; value_and_gradient=TARGET, rule=:dynamichmc, metric=:lowrank, keep_velocities=true)
+    for (q₂, w₂) in ((1.5, 1.0), (1.75, 0.625))
+        position, control = [0.0, q₂], ones(2)
+        logdensity, gradient = gaussian(position, control)
+        variates = (reshape([2.0, w₂], 2, 1), fill(true, 4, 1), fill(0.5, 15, 1), fill(0.5, 4, 1))
+        a = (; position, control, logdensity, gradient, variates, step_size=0.1, inverse_mass=ones(2),
+            metric_directions=Matrix(1.0I, 2, 2), metric_variances=[1e-2, 1e2],
+            n_transitions=1, max_depth=4, divergence_threshold=1000.0,
+            adaptation=merge(dual_averaging_state(0.1), (; adapting=false)))
+        for rule in (:blackjax, :dynamichmc)
+            dense = dense_reference(rule, a)
+            got = native(lowrank_segment(rule), a)
+            @test got.gradient_counts == dense.gradient_counts == [15]
+            @test got.depths == dense.depths == [4]
+            @test rounding_equal(got, dense)
+            if rule === :dynamichmc
+                saved = native(kept, a)
+                @test saved.gradient_counts == got.gradient_counts
+                @test saved.depths == got.depths
+                @test rounding_equal(saved, got)
+            end
+        end
+    end
+end
+
 @testset "NUTS segment, low-rank metric, native: $rule" for rule in (:dynamichmc, :blackjax)
     m, diagonal = lowrank_segment(rule), segment(rule)
     # The low-rank method takes two more inputs, after the diagonal part, and
@@ -880,10 +912,14 @@ rounding_equal(got, want) = isequal(got, want)
     workspace(x) = Tuple(q.name for q in x.graph.quantities if q.kernel === nothing)
     scratch(x) = filter(n -> n ∉ nuts_segment_inputs(x), workspace(x))
     @test nuts_segment_inputs(m) == after_inverse_mass(nuts_segment_inputs(diagonal))
-    @test named(scratch(m)) == named(scratch(diagonal))
-    @test length(scratch(m)) == length(scratch(diagonal))
-    # The phase point takes its velocity from the low-rank metric.
-    @test :lowrank_metric in dependencies(m.graph, :velocity)
+    # BlackJAX's separate drift is now a derived velocity of the factor point.
+    ordinary = filter(!=(:drift_velocity), scratch(diagonal))
+    @test named(scratch(m)) == named(ordinary)
+    @test length(scratch(m)) == length(ordinary)
+    # Both maps read the same metric. The kinetic energy uses w alone.
+    @test :lowrank_metric in dependencies(m.graph, :pushed_velocity)
+    @test :lowrank_metric in dependencies(m.graph, :pulled_gradient)
+    @test :momentum in dependencies(m.graph, :energy)
     kernel = nuts_segment_kernel(m; lowrank_cases(3)[end]...)
     @test kernel.have == LOWRANK_ENTRY
     @test nuts_segment_kernel(m; cached=false, lowrank_cases(3)[end]...).have ==
@@ -905,11 +941,11 @@ rounding_equal(got, want) = isequal(got, want)
         e = entry(a)
         @test all(n -> isequal(e[n], got[n]), keys(got))
     end
-    # Every column unused, and no columns at all: the diagonal segment bit for bit.
+    # Every column unused, and no columns at all. The diagonal scaling moves.
     for k in (0, 1, 3), (a, b) in zip(cases(), lowrank_cases(k; used=0))
         want = native(diagonal, a)
         got, e = native(m, b), entry(b)
-        @test all(n -> isequal(got[n], want[n]) && isequal(e[n], want[n]), keys(want))
+        @test rounding_equal(got, want) && rounding_equal(e, want)
     end
     # `keep_velocities`: the waiting runs keep the velocities at their ends.
     # A caller sees the same segment: the same arguments of its kernel, the
@@ -955,35 +991,24 @@ rounding_equal(got, want) = isequal(got, want)
     @test_throws DimensionMismatch nuts_segment_prototypes(m; a..., metric_variances=ones(3))
     @test_throws DimensionMismatch nuts_segment_prototypes(m; a..., metric_directions=zeros(d + 1, 2))
     @test_throws ArgumentError nuts_segment_prototypes(m; a..., metric_variances=[1.0, 0.0])
-    # Directions that are not orthonormal: the momentum would not have the covariance of the metric.
-    # A column that is not used is zero, and an error of the columns that moves the momentum's variance by less than
-    # 1 % is allowed.
+    # The tolerance applies to each entry of the active Gram matrix,
+    # including a column's own squared length. It is independent of S.
     U = a.metric_directions
     u, v = U[:, 1], U[:, 2]
     given(V, S) = nuts_segment_prototypes(m; a..., metric_directions=V, metric_variances=S)
-    @testset "$words" for (V, words) in ([u (u .+ v) ./ sqrt(2)] => "its largest inner product with another column is 0.70",
-            [u 1.1 .* v] => "Along column 2 ", [0.5 .* u v] => "Along column 1 ")
-        @test_throws words given(V, [4.0, 0.25])
+    for S in ([1.0, 1.0], [1e4, 1e-4])
+        for V in ([u zeros(d)], [u (v .+ 0.005 .* u)], [sqrt(1.009) .* u v])
+            @test given(V, S).metric_directions == V
+        end
+        for V in ([u (v .+ 0.011 .* u)], [sqrt(1.011) .* u v], [0.5 .* u v])
+            @test_throws r"orthonormal.*lose a direction" given(V, S)
+        end
     end
-    @test_throws "Along column 1 the variance of the momentum is 34.0 % off" given([0.5 .* u v], [4.0, 0.25])
-    for V in ([u zeros(d)], (1 + 1e-12) .* U)
-        @test given(V, [4.0, 0.25]).metric_directions == V
-    end
-    # The same error of the columns: 0.05 % of the variance with the first two variances, and ten times it with the others.
-    slanted = [u (v .+ 3e-4 .* u)]
-    @test given(slanted, [4.0, 0.25]).metric_directions == slanted
-    @test_throws "must be orthonormal" given(slanted, [1e4, 1e-4])
-    # The error from the products of the columns is that of the draw and of the kinetic energy themselves.
-    errors_of = ReactiveKernelMethods._momentum_errors
-    rng = Xoshiro(20261224)
-    for S in ([3.0, 0.2, 10.0], [1.0, 1.0, 1.0], [2.0, 5.0, 0.7])
-        V = randn(rng, 8, 3)
-        b = (; inverse_mass=exp.(randn(rng, 8)), metric_directions=V, metric_variances=S)
-        draw = stack(lowrank_momentum(b).(eachcol(Matrix(1.0I, 8, 8))))
-        left = draw' * dense_inverse(b) * draw - I
-        @test errors_of(V, S) ≈ [norm(left * w) / norm(w) for w in eachcol(V)] rtol = 1e-8 atol = 1e-10
-    end
-    @test isempty(errors_of(zeros(5, 0), Float64[]))
+    @test_throws "positive and finite" given(zeros(d, 2), [0., 1.])
+    @test_throws "finite" given(fill(NaN, d, 2), ones(2))
+    @test_throws "finite" given(U, [Inf, 1.])
+    @test_throws "orthonormal" ReactiveKernelMethods._check_directions(ones(Float32, 2, 1), Float32[0.25])
+    @test isnothing(ReactiveKernelMethods._check_directions(zeros(Float32, 2, 0), Float32[]))
     @test_throws DimensionMismatch entry(merge(a, (; metric_variances=ones(3))))
     @test_throws DimensionMismatch entry(merge(a, (; metric_directions=zeros(d + 1, 2))))
 end
@@ -1003,6 +1028,11 @@ end
         for change in ((; metric_variances=ones(4)), (; metric_directions=zeros(length(a.position) + 1, 3)))]
     push!(broken, (; args=merge(a, (; metric_directions=2 .* a.metric_directions, metric_variances=[4.0, 0.25, 4.0])),
         outputs=expected[end], spare=Dict{Symbol,Int}(), status=1, exception=ArgumentError))
+    for change in ((; metric_directions=zeros(size(a.metric_directions)), metric_variances=[0., 1., 1.]),
+            (; metric_directions=fill(NaN, size(a.metric_directions))), (; metric_variances=[Inf, 1., 1.]),
+            (; metric_directions=2 .* a.metric_directions, metric_variances=ones(3)))
+        push!(broken, (; args=merge(a, change), outputs=expected[end], spare=Dict{Symbol,Int}(), status=1, exception=ArgumentError))
+    end
     lines = output_lines(compile_and_run(source, header,
         host_source(:nuts_segment, all_cases, expected; failures=broken, entry=LOWRANK_ENTRY)))
     segment_parity(lines, all_cases, expected)
@@ -1013,7 +1043,7 @@ end
 
 # Both searches: against their Julia references with the dense metric's action
 # and the low-rank momentum, and with every column unused, the diagonal search
-# bit for bit.
+# to rounding.
 const LOWRANK_SEARCHES = (
     (rule=:dynamichmc, diagonal=search_method, cases=search_cases, entry=after_inverse_mass(SEARCH_ENTRY),
      reference=(a; kw...) -> search_reference(a; kw...)),
@@ -1040,7 +1070,7 @@ const LOWRANK_SEARCHES = (
         z = with_directions(rng, a, k; used=0)
         want = search_native(diagonal, a)
         unused = search_native(m, z)
-        @test isequal(unused, want)
+        @test rounding_equal(unused, want)
     end
     b = with_directions(rng, all_cases[2], 2)
     @test_throws ArgumentError nuts_step_size_search_method(; value_and_gradient=TARGET, metric=:dense)
@@ -1059,13 +1089,17 @@ end
     header = nuts_step_size_search_cpp_header(m; name, all_cases[1]...)
     @test source == nuts_step_size_search_cpp_source(m; name, all_cases[end]...)
     doubled = (; metric_directions=2 .* all_cases[2].metric_directions, metric_variances=[4.0, 0.25, 4.0])
-    broken = [(; args=merge(all_cases[2], change)) for change in ((; metric_variances=ones(4)), doubled)]
+    # One entry that is not finite, in the last place that the entry reads.
+    not_finite = copy(all_cases[2].metric_directions)
+    not_finite[end] = NaN
+    broken = [(; args=merge(all_cases[2], change)) for change in ((; metric_variances=ones(4)), doubled,
+        (; metric_directions=not_finite), (; metric_variances=[1.0, Inf, 1.0]), (; metric_variances=[1.0, 1.0, 0.0]))]
     check_compiled_search(source, header, all_cases, expected, broken; name, entry=s.entry)
 end
 
 # The low-rank segment bound in a closed method, as PreWarmupHMC's entries bind
 # it: run natively, lowered, compiled, and emitted to JAX, where with every
-# column unused it equals the diagonal segment bit for bit.
+# column unused it agrees with the diagonal segment to rounding.
 module BoundLowRank
 using ReactiveKernelMethods: @kernel
 @kernel advance!(s; variates, logdensity, gradient, inverse_mass, metric_directions, metric_variances, adaptation,

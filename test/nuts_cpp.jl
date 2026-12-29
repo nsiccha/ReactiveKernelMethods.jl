@@ -5,6 +5,7 @@
 module PortableNUTS
 using Test, Random
 using ReactiveKernelMethods
+using ReactiveKernelsCpp
 using ReactiveKernels: prepare
 const RKM = ReactiveKernelMethods
 include("nuts_cpp_fixtures.jl")
@@ -82,7 +83,7 @@ end
     end
 end
 
-# Needs ReactiveKernels 0.1.533 (snag portable-c-if-ar-4082ee78): it declares
+# Needs ReactiveKernels 0.1.533: it declares
 # a local assigned in both arms of an `if` (the trajectory endpoints
 # `old_far`/`old_near`) for the read after it, and copies a supplied vector
 # into a workspace that receives it.

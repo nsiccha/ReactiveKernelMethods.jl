@@ -173,6 +173,11 @@ mktempdir() do dir
             @test success(pipeline(on(`$JULIA $(joinpath(@__DIR__, "..", "image_invalidation.jl"))`); stdout, stderr))
         end
 
+        # The default image holds the small driver alone, so the runner's own call of this file asks less.
+        @testset "loading the C++ printer drops no code of this package's making from the image with the workload" begin
+            @test success(pipeline(on(`$JULIA $(joinpath(@__DIR__, "..", "back_ends.jl"))`); stdout, stderr))
+        end
+
         @testset "a downstream image reuses the NUTS driver for an unseen model" begin
             build = """
                 push!(LOAD_PATH, ARGS[1])

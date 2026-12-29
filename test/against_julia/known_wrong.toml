@@ -8,9 +8,8 @@
 #             a state that is held, whose equations follow its inputs
 #   wrong_in  the route with the other value, "interpreter" where nothing is said
 #
-# All but the last are of the changelog of 0.1.97, "Known: sixteen forms that give another value than in Julia". 0.1.98
-# gives the other eight of them the value of plain Julia or refuses them.
-# The last one was found by the run of all texts: a transposed vector is a matrix of one row under JAX too, but not here.
+# All are of the changelog of 0.1.97, "Known: sixteen forms that give another value than in Julia". 0.1.98 and the
+# version after it give the others the value of plain Julia or refuse them.
 
 [[text]]
 form = 'a new value for a second name of an input'
@@ -18,17 +17,8 @@ state = 'twin = d'
 update = 'd.low = 0.0; twin = (; low=x, high=10x); seen = d.low'
 
 [[text]]
-form = 'a loop whose variable has the name of a value'
-update = 'for k in 1:2; x = x + k; end'
-
-[[text]]
 form = 'one value in the place of an array with .='
 update = 'w .= last(v)'
-
-[[text]]
-form = 'a default that gets a new value and a written field'
-state = 'u!(p; a=p) = begin; a.low = 3.0; a = (; low=5.0, high=4.0); seen = p.low; end'
-update = 'made = (; low=x, high=y); u!(made)'
 
 [[text]]
 form = 'a copy of a state that holds another one with the same input'
@@ -50,11 +40,11 @@ julia = {seen = 3.0}
 
 [[text]]
 form = 'a state that comes out of an expression'
-state = 'inner = weighed(x, y)'
+state = 'double = 2x; inner = weighed(double, y)'
 update = 'e = identity(inner); e.u = 50.0; seen = e.total'
 julia = {seen = 55.0}
 
 [[text]]
-form = 'a transposed vector as an arm of a choice, beside a vector'
-update = "w = b ? (w') : v"
-wrong_in = 'jax'
+form = "the caller's name gets another named tuple while an argument stands for the one from before"
+state = 'u!(p) = begin; d = (; low=5.0, high=4.0); seen = p.low; end'
+update = 'u!(d)'

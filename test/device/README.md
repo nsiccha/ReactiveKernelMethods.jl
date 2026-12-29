@@ -12,8 +12,37 @@ entry refuses, the one-step NUTS against both the route by hand of
 `nuts_advance.jl` and compiled Julia, and the one-step NUTS from a stream with a
 transition number below 1.
 
-`chains.jl` holds what the two files share: the chains, their target and the
-comparison. Neither file has been run yet.
+`card.jl` runs on an NVIDIA card what `prepare_device.jl` runs on the CPU
+backend: the small method, the derived gradient, draws from a stream, an error
+that one chain throws, and the one-step NUTS with its state kept on the card. It
+also prints what a call costs for 4,096 chains, on the card and on a plain loop.
+
+`chains.jl` holds what all three files share: the chains, their target and the
+comparison. `launches.jl` holds the tests that `prepare_device.jl` and `card.jl`
+share.
+
+## What has run
+
+All three files ran on 29 December 2026 and passed, with ReactiveKernels 0.2.417,
+KernelAbstractions 0.10.9 and Enzyme 0.13.222: `nuts_advance.jl` with 24 checks,
+`prepare_device.jl` with 143, and `card.jl` with 43 on an NVIDIA RTX 5060 Ti with
+CUDA 6.6.0.
+
+`card.jl` printed these times for the one-step NUTS by DynamicHMC's rule, on a
+Gaussian target of 3 dimensions in `Float64`. One call takes one step in every
+chain:
+
+| | 8 chains on the card | 4,096 chains on the card | 4,096 chains on a plain loop, one thread |
+| :-- | --: | --: | --: |
+| first call | 10 s | 1.1 s | 0.28 s |
+| a later call | 0.21 ms | 0.57 ms | 57 ms |
+
+A later call is the 40th for 8 chains, and the mean of calls 2 to 40 for 4,096.
+Preparing the method for the card took 48 s before the first call of the 8
+chains. The columns ran in this order in one process, so the first call of the
+4,096 chains is not that of a fresh process. This is one run, on a host that was
+busy with other work, which can slow the plain loop more than the card. It gives
+the order of the cost and is no benchmark.
 
 ## Why a project of its own
 
@@ -47,13 +76,14 @@ ReactiveKernels derives is taken inside the kernel. `prepare_device.jl` tests al
 ```sh
 julia --startup-file=no --project=test/device test/device/nuts_advance.jl
 julia --startup-file=no --project=test/device test/device/prepare_device.jl
+julia --startup-file=no --project=test/device test/device/card.jl
 ```
 
 One process on one thread is enough. Use the host's normal compute admission.
 
 ## Where it runs
 
-On our hosts, by hand: both files are under `[local]` in `test/groups.toml`. No
+On our hosts, by hand: the three files are under `[local]` in `test/groups.toml`. No
 hosted job runs them. `test/environment.jl` builds one environment, from
 `test/Project.toml`, and every job of `.github/workflows/test.yml` runs its
 group in that one. A hosted job for these files would need that script to build

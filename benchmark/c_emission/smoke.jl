@@ -4,6 +4,7 @@
 module PortableMethodSmoke
 using Test, Libdl
 using ReactiveKernelMethods
+using ReactiveKernelsCpp
 using ReactiveKernels: @kernel, prepare
 const RKM = ReactiveKernelMethods
 

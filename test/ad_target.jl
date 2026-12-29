@@ -3,7 +3,7 @@
 # gives its value and gradient inside the target's body. Each backend's own AD
 # supplies the derivative: DifferentiationInterface with Enzyme natively,
 # static Enzyme in the emitted C++. An emitted model such as EpiNow2's becomes
-# the target of the emitted transition this way (snag portable-nuts-ta-e6ba139e).
+# the target of the emitted transition this way.
 #
 # `control` is a record of the model's data, here a location vector, degrees of
 # freedom and a precision vector: a product of Student-t densities. The

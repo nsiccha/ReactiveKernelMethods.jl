@@ -58,16 +58,20 @@ end
 _data_check_line(argument, name, kind, strict) =
     "$argument = _check_data($(_jax_name(name)), $argument, $kind$(strict ? "" : ", strict=False"))"
 
-# The check of an emitted module's `prepare_data`. NumPy casts what it is given to the type that the programs read, and
-# does so without a word where that type does not hold a value: 1.5 becomes the integer 1.
+# The check of an emitted module's `prepare_data`, which runs before any kernel's own `prepare_data` is given the data.
+#
+# ReactiveKernels refuses a number that an integer or a `Bool` of a kernel does not hold, 1.5 for an `Int` for one. It
+# has the kernel's own name for it, and the caller of the module may know the entry by another: `weigh(scale, counts)`
+# for a kernel of `x` and `weights` would be refused for its `weights`. So this check asks for the same numbers and
+# names the entry that the caller gave. It alone refuses a finite number that would be infinite in single precision, a
+# complex number for a real one, an integer of more than 64 bits where a kernel takes any integer, and a record whose
+# fields stand in another order. Text for an integer is left to the cast, which reads it or raises an error of NumPy's
+# without a name.
 #
 # With `strict`, the rule of a method that was built with data of its own (`QuorumMethod`), a value has the names, the
 # kinds of numbers and the numbers of axes of these data, in the words of `_data_fault` in `src/quorum.jl`. The module
 # of a plain method knows the types that its kernels read and no more. It takes what the casts take, and refuses a value
-# that a cast would change or that is read under another name. ReactiveKernels casts every array. It casts an integer
-# scalar where that sets a size or a branch or is handed to the transition, and an entry of a row where a kernel
-# collects the rows. It reads one as it is given where `prepare_data` computes with it, and mostly in a record. Only
-# ReactiveKernels knows which of them holds, so every integer entry is asked.
+# that a cast would change or that is read under another name.
 #
 # A module in single precision holds floating-point numbers in 32 bits, and both rules ask the data for that. What it
 # rounds is taken, and so is a number that is too small for it and becomes zero, as the tail of a table does. A finite

@@ -6,6 +6,7 @@
 using Test, Random
 using LinearAlgebra: dot
 using ReactiveKernelMethods
+using ReactiveKernelsCpp
 using ReactiveKernels: @kernel
 include("portable_c_host.jl")
 include("ad_target.jl")

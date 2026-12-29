@@ -1,9 +1,9 @@
 # Deterministic public-API capability checks. No chains, fits or RNG calls.
 using ReactiveKernels: @kernel, cpp_source
 # ReactiveKernels' C++ back end is a package of its own since ReactiveKernels
-# 0.2.346, and `cpp_source` stops with an error until it is loaded. This
-# package loads it.
+# 0.2.346, and `cpp_source` stops with an error until it is loaded.
 import ReactiveKernelMethods
+using ReactiveKernelsCpp
 using Test
 
 @kernel vector_control(x::Vector{Float64}, scale::Float64) = begin
