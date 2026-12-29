@@ -31,6 +31,16 @@ this file. An entry that breaks something a dependant relies on says
   that is computed, as `fill(0.5, 3)`, one with a name or a call among its
   numbers, as `[0.5, -Inf]`, a matrix, and `Float64[0.5, 2.0]`.
 
+### Words of refusals
+
+- When only some paths leave a result current, `resolve_method` now names
+  the binding or equation that computed it alongside the place the paths split.
+  For a source it explains which paths need an assignment.
+  For a joint call it gives the result number. For a kernel with several
+  equations it lists the results and counts the equations. When a call assigns
+  the wrong number of results, `resolved_procedure` gives both counts and
+  the binding name when known.
+
 ## 0.1.98
 
 **Breaking in this version.** Each of these says Breaking where it stands

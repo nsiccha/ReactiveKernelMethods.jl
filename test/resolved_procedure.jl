@@ -465,6 +465,15 @@ end
     @test isempty(found((:low, :high), (:one, :two)))
     # Two results have no parts for three quantities.
     @test :malformed in found((:low, :high), (:one, :two, :three))
+    # The converter still knows the binding when it substitutes the graph
+    # for an open call. Neither its output ports nor our slots name that call.
+    two = pure(form_low_and_high, (:x,); want=(:low, :high))
+    box = BlackBoxKernel(:bounds; native=NativeBinding(identity))
+    places = (:one, :two, :three)
+    for (kernel, bindings, who) in ((two, (;), "the kernel"), (box, (; bounds=two), "the binding `bounds`"))
+        program = RKM.ResolvedMethod(graph(:x, places...), (:x,), places, seq(call(places, kernel, (:x,))))
+        @test_throws "the call assigns 3 values but $who returns 2 results" resolved_procedure(program, (; x=2.0); bindings)
+    end
     # Results under names are one named tuple: one quantity takes it, and two do not.
     @test isempty(found((; low=:low, high=:high), (:one,)))
     @test :malformed in found((; low=:low, high=:high), (:one, :two))

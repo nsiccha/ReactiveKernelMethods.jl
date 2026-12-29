@@ -382,7 +382,8 @@ end
 # this package builds the tuple or reads the field, unless the joint is kept as
 # its fields (`_split_joints!`).
 Base.@nospecializeinfer function _procedure_call!(out, b::_ProcedureBuilder,
-        @nospecialize(kernel::Union{PureKernel,MappedKernel}), inputs::Vector{Symbol}, outputs::Vector{Symbol})
+        @nospecialize(kernel::Union{PureKernel,MappedKernel}), inputs::Vector{Symbol}, outputs::Vector{Symbol},
+        binding::Union{Nothing,Symbol}=nothing)
     part = _part_index(kernel)
     if part !== nothing && length(inputs) == 1 && haskey(b.joints, only(inputs))
         # A field of a joint that is kept as its fields is that field.
@@ -408,8 +409,11 @@ Base.@nospecializeinfer function _procedure_call!(out, b::_ProcedureBuilder,
             push!(out, Procedures.Call(fields, callee, read))
         end
     else
-        length(assigned) == results || throw(ArgumentError(
-            "$(b.entry): a call assigns $(Tuple(outputs)) from a kernel with $results results"))
+        if length(assigned) != results
+            who = isnothing(binding) ? "the kernel" : "the binding `$binding`"
+            throw(ArgumentError("$(b.entry): the call assigns $(length(assigned)) values but $who returns $results results. " *
+                "Its destinations in the compiled method are $(Tuple(outputs))."))
+        end
         push!(out, Procedures.Call(assigned, callee, read))
     end
     out
@@ -417,11 +421,13 @@ end
 
 # A black box without a binding stays an open call: a typed signature under
 # its binding name, which whoever runs or cuts the procedure supplies. Its
-# types are those of the example values. One with a binding never gets here
-# (`_procedure_bound`).
+# types are those of the example values. Keep the binding name when handing
+# a bound call on, so a mismatch can identify the call.
 Base.@nospecializeinfer function _procedure_call!(out, b::_ProcedureBuilder, @nospecialize(k::BlackBoxKernel),
         inputs::Vector{Symbol}, outputs::Vector{Symbol})
     name = getfield(k, :name)
+    bound = _procedure_bound(b, k)
+    bound isa PureKernel && return _procedure_call!(out, b, bound, inputs, outputs, name)
     b.open || throw(ArgumentError(
         "$(b.entry) needs an RK graph binding for $name; native/JAX callables cannot be emitted"))
     why = "the open call $name"
@@ -497,7 +503,7 @@ end
 _procedure_step!(out, b::_ProcedureBuilder, node::ResolvedSequence) = append!(out, _procedure_steps(b, node))
 function _procedure_step!(out, b::_ProcedureBuilder, node::_ResolvedCalling)
     call = _resolved_call(b.graph, node)
-    _procedure_call!(out, b, _procedure_bound(b, call.kernel), _julia_names(call.inputs), _julia_names(call.outputs))
+    _procedure_call!(out, b, call.kernel, _julia_names(call.inputs), _julia_names(call.outputs))
 end
 _procedure_step!(out, b::_ProcedureBuilder, node::ResolvedPublish) = push!(out,
     Procedures.Assign(_procedure_name(b, node.destinations), _procedure_name(b, node.sources)))

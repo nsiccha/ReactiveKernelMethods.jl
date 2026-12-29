@@ -229,7 +229,7 @@ function _demand!(s, name)
         _demand!(stale, name)
         push!(s.code, ResolvedIf(flag, ResolvedSequence(),
             ResolvedSequence(stale.code), ()))
-        s.valid .= _join_facts(s.valid, stale.valid, _ValidityJoin("cached read of $name"))
+        s.valid .= _join_facts(s.valid, stale.valid, _ValidityJoin(fact.site))
         s.valid[i] = true
         s.cases = _one_case(s.cases, s.valid)
         return
@@ -1117,6 +1117,33 @@ end
 # `name` stale by writing any of them.
 _overwritten_inputs(graph, copy, name) = (inputs = _inputs(graph, name); Symbol[d for d in copy.destinations if d in inputs])
 
+# Only on refusal, use the binding or the equations in the kernel's own
+# names. Neither a result port nor a slot identifies a local in the update.
+_read_producer(k::BlackBoxKernel) = "the binding `$(getfield(k, :name))`"
+_read_producer(k::MappedKernel) = _read_producer(getfield(k, :kernel))
+_read_producer(k) = "the computation"
+Base.@nospecializeinfer function _read_producer(@nospecialize(k::PureKernel))
+    recipes = _pure_recipes(k)
+    (isnothing(recipes) || isempty(recipes)) && return "the pure kernel"
+    length(recipes) == 1 && only(recipes).kind === :ordinary && return "the equation `$(_recipe_text(only(recipes)))`"
+    want = getfield(k, :want)
+    results = want isa Tuple ? "(" * join(want, ", ") * ")" : string(want)
+    count = length(recipes) == 1 ? "1 equation" : "$(length(recipes)) equations"
+    "the kernel returning `$results` ($count)"
+end
+
+# A field of a joint call is a read of the call's result. The equation
+# x[i] is the compiler's way of extracting it, not the author's calculation.
+function _read_result(graph, q::Quantity)
+    part = _part_index(q.kernel)
+    if !isnothing(part) && length(q.dependencies) == 1
+        joint = graph.quantities[graph.index[only(q.dependencies)]]
+        producer = isnothing(joint.kernel) ? "the supplied tuple" : _read_producer(joint.kernel)
+        return "result $part of $producer"
+    end
+    "the result of $(_read_producer(q.kernel))"
+end
+
 # The refusal of a read that only some paths can answer. If the quantity is a
 # pure field that gets its value in a copy of fields that leaves its inputs
 # behind, that copy is the cause, and the message says so and what to change.
@@ -1124,14 +1151,16 @@ _overwritten_inputs(graph, copy, name) = (inputs = _inputs(graph, name); Symbol[
 # a copy brings with it, so for one the message is the plain one.
 function _path_dependent_error(graph, invocation, read::_PathDependentRead, cache_mode)
     name = read.quantity
-    text = "validity of $name depends on the incoming path at $(read.join.site)"
-    # The fact of a source is other than `true` only if it has no entry
-    # value: of the paths that meet there, some have assigned it and some have
-    # not (`_demand!`).
-    isnothing(graph.quantities[graph.index[name]].kernel) && return ArgumentError(_unassigned_said(graph, name, text *
-        ": source $name has no entry value, and only some of the paths that meet there assign it before it is read. " *
-        "Give it an entry value in `valid`, or assign it on every path to the read"))
-    graph.quantities[graph.index[name]].kernel isa PureKernel || return ArgumentError(text)
+    q = graph.quantities[graph.index[name]]
+    kernel = q.kernel
+    site = read.join.site
+    # A source has no equation. Keep the builder's sentence for an unassigned local.
+    isnothing(kernel) && return ArgumentError(_unassigned_said(graph, name,
+        "Only some paths at $site assign this value before it is read. Give it an entry value in `valid`, " *
+        "or assign it on every path to the read. In the compiled method source $name has no entry value."))
+    text = "Whether $(_read_result(graph, q)) is current depends on the incoming path at $site."
+    plain = "$text In the compiled method this quantity is `$name`."
+    kernel isa PureKernel || return ArgumentError(plain)
     cause = nothing
     _each_observer(invocation) do copy
         copy isa CopyFields && isnothing(cause) || return
@@ -1141,13 +1170,14 @@ function _path_dependent_error(graph, invocation, read::_PathDependentRead, cach
             (isnothing(left) || !isempty(left)) && (cause = (; from, left, copy))
         end
     end
-    isnothing(cause) && return ArgumentError(text)
+    isnothing(cause) && return ArgumentError(plain)
+    text *= " In the compiled method, "
     flags = cache_mode === :auto ? "" : ", or pass `cache_mode=:auto`, which keeps a flag at run time for whether `$name` is current"
     if isnothing(cause.left)
         # Two fields have one equation where both have the same `PureKernel`
         # (`_uncopied_inputs`), and each call of `PureKernel` makes another. The
         # field that is copied may also have a black box or no kernel at all.
-        return ArgumentError(text * ". `$name` takes the value of `$(cause.from)` in a copy of " *
+        return ArgumentError(text * "`$name` takes the value of `$(cause.from)` in a copy of " *
             "fields, and the two fields do not have the same `PureKernel`, so `$name` cannot be computed again on the " *
             "paths where it is not current. Two `PureKernel`s made from one specification count as two equations. " *
             "Give `$name` and `$(cause.from)` the same `PureKernel` if they have one equation" * flags * ".")
@@ -1161,7 +1191,7 @@ function _path_dependent_error(graph, invocation, read::_PathDependentRead, cach
     apart(a) = join(("write `$x` in an instruction of its own" for x in _overwritten_inputs(graph, cause.copy, a)), ", ")
     inputs = join((a === b ? shared(a) : "`$a`, where `$(cause.from)` reads `$b`" for (a, b) in cause.left), "; ")
     remedy = join(unique!([a === b ? apart(a) : "copy `$a` from `$b` in the same instruction" for (a, b) in cause.left]), ", ")
-    ArgumentError(text * ". `$name` takes the value of `$(cause.from)` in a copy of fields " *
+    ArgumentError(text * "`$name` takes the value of `$(cause.from)` in a copy of fields " *
         "that does not copy what the equation of `$name` reads ($inputs), so `$name` cannot be computed again on the " *
         "paths where it is not current. Either " * remedy * flags * ".")
 end
