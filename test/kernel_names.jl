@@ -5,7 +5,7 @@ module TestKernelNames
 
 using Test, ReactiveKernelMethods
 using ReactiveKernelMethods: @kernel
-using ReactiveKernels: @traceable
+using ReactiveKernels: @traceable, random_normal
 
 # The lines in plain Julia. A named tuple of a state is a value whose fields can be written, and so is a stream.
 module PlainJulia
