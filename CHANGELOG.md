@@ -139,8 +139,9 @@ next section says how.
   about 12 % less CPU time: 202 s in place of 229 s, for 100 coordinates, the
   mean of two sessions each. That is for everything that is new since 0.1.97,
   ReactiveKernels 0.2.417 among it. Nearly all of it is Julia compiling.
-- No emitted text changes. The first use of both still takes longer than in
-  0.1.96.
+- No emitted text changes. The first JAX text of a warm-up and the first NUTS
+  builder still take longer than in 0.1.96. The start files were not compared
+  with it.
 
 ### The JAX form of `ess_rhat_method` is much faster
 
