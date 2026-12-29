@@ -1179,7 +1179,9 @@ function _missed_said(w::_NameWalk, x::_Missed, read::Symbol, back::Bool, what::
         side(n) = n === l.new ? 2 : n === old ? 1 : 0
         return _second_stream_said(l.update, a, b * path, side(x.written), side(x.name)) * _said_at(l.place)
     elseif !isnothing(l.told)
-        a = text(old)
+        # The call hands over the value itself, and `path` leads from it to the field that is written.
+        whole = String(chopsuffix(text(old), path))
+        a = isempty(whole) ? text(old) : whole
     elseif isempty(a) || isempty(b)
         old, a = _name_in_text(text, w.links, old)
         b, path = text(l.new), ""
