@@ -2782,6 +2782,11 @@ function _kr_expr(x, env, caller, own=(); target=false, whole=true)
     _binds_names(x) && return _walk_names((part,names) -> operand(part,(own...,names...)),x)
     if x.head === :call || (x.head === :. && Meta.isexpr(last(x.args), :tuple))
         f, args... = x.args
+        # A literal conversion type is part of the call, including in the suggested copy(convert(T, x)).
+        if length(args) == 2 && Meta.isexpr(first(args), :curly) && _julias_name(f, caller) === :convert
+            T = _conversion_type(first(args), caller)
+            isnothing(T) || return Expr(:call, f, QuoteNode(T), operand(last(args)))
+        end
         ys = Any[operand(a) for a in args]
         at = _reduced_function(f,args,caller)
         isnothing(at) || (ys[at] = args[at])
@@ -4158,10 +4163,34 @@ end
 # nothing where the text calls none. `text` names it for the refusal, `parts` is what it is made of, and `own` are the names
 # of its arguments and methods.
 # `map(copy, (a, b))` calls `copy` too.
-function _kr_reads_julia(text::String, parts, own, env, caller)
+function _kr_reads_julia(text::String, parts, own, env, caller, fields=())
     called = Set{Symbol}()
     foreach(x -> (_src_called!(called,x); _src_called!(called,_expand_maps(x))),parts)
-    names = sort!(Symbol[f for f in called if f ∉ own && _is_read_by_name(caller,f)])
+    names = Symbol[f for f in called if f ∉ own && _is_read_by_name(caller,f)]
+    # A local type could turn a conversion that makes a new array into one that hands on its argument.
+    for x in parts
+        _kr_each_call(x) do call
+            length(call.args) == 3 || return
+            f, to = call.args
+            Meta.isexpr(to,:curly) || f in _HANDS_ON_LAST || return
+            name = _julias_name(f,caller)
+            name in _HANDS_ON_LAST || return
+            typed = name === :convert && !isnothing(_conversion_type(to,caller))
+            typed || _has_write(x) || return
+            bound = _names_bound_in!(Set{Symbol}(),x)
+            if f isa Symbol && (f in own || f in fields || f in bound)
+                throw(ArgumentError("$text uses `$f` for a conversion and gives it another meaning. Give that one another name"))
+            end
+            typed || return
+            for n in to.args[1:2]
+                if n in own || n in fields || n in bound
+                    throw(ArgumentError("$text uses `$n` in the type `$to` and gives it a value. Give the value another name"))
+                end
+                push!(names,n)
+            end
+        end
+    end
+    sort!(unique!(names))
     isempty(names) && return nothing
     theirs = (isdefined(caller,f) ? GlobalRef(caller,f) : isdefined(Base,f) ? GlobalRef(Base,f) : nothing for f in names)
     _kr_call(:_kernel_reads_julia,env,text,QuoteNode(Tuple(names)),Expr(:tuple,theirs...),_src_place_of(names,caller))
@@ -4575,7 +4604,7 @@ end
 
 # `x` with `value` in the place of `node`. `made` gets what each expression of `x`
 # has become, and an expression that stands in `x` twice becomes one again.
-function _kr_replaced!(made::IdDict{Any,Any}, x, node, value)
+function _kr_replaced!(made::IdDict{Any,Any}, x, node=nothing, value=nothing)
     x === node && return value
     x isa Expr || return x
     haskey(made,x) && return made[x]
@@ -5985,7 +6014,7 @@ function _kr_routine(def, line, caller; free=false, own=false, methods=Set{Symbo
     # The defaults for a text that asks what the update returns.
     followed = isempty(values) ? Pair{Symbol,Any}[] :
         Pair{Symbol,Any}[n => _as_followed(_value_in!(_TextValues(caller,_ -> true,_choices(x)),x)) for (n,x) in stated]
-    built = Expr(:block,_kr_reads_julia("`$name`",Any[authored;last.(stated)],(pos...,kw...,methods...),env,caller),built)
+    built = Expr(:block,_kr_reads_julia("`$name`",Any[authored;last.(stated)],(pos...,kw...,methods...),env,caller,fields),built)
     with_name(n,build) = haskey(named,n) ? _kr_call(:_NamedDefault,QuoteNode.(named[n])...,build) : build
     _kr_call(:_KernelRoutine,QuoteNode(name),QuoteNode(Tuple(pos)),QuoteNode(Tuple(kw)),QuoteNode(Tuple(unique(locals))),
         QuoteNode(returns),

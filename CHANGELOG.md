@@ -138,8 +138,15 @@ this file. An entry that breaks something a dependant relies on says
   `permutedims`. For an `x` that has the type already, `float(x)` is `x`
   itself, and the line is refused as before, when the method is built. So is
   one with `permutedims` of a matrix whose entries are arrays: the new matrix
-  has the same ones. For `oftype(w, x)` and `convert(T, x)` the refusal still
-  goes by the call.
+  has the same ones.
+- The same check applies to `sort!(oftype(w, k))` and
+  `sort!(convert(Vector{Float64}, k))`. With a vector of whole numbers for
+  `k` and one of double precision for `w`, Julia sorts a new vector and
+  leaves `k` alone. If `k` already has that type, write
+  `sort!(copy(convert(Vector{Float64}, k)))`. The build also refuses the
+  write when it cannot tell the types apart. For `convert`, the check
+  recognises a numeric `Vector` or `Matrix` written out with Julia's type
+  names, including `Array{Float64, 1}` and `Array{Float64, 2}`.
 
 ### `w .= y` fills the array `w`
 

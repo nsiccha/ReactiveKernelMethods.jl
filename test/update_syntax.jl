@@ -25853,10 +25853,10 @@ end
         "`$(only(places))` itself" : "one of them itself", ". A value is computed once and shared, so what reads `",
         first(places), "` could find it as it was before the write or after it. Write into a copy, `", copied, "(",
         shown(part), ")`, and assign `", first(places), "` its new value where it has to change.")
-    @testset "refused: $part" for (part, places) in (("ifelse(flag, x, w)", ["x", "w"]), ("oftype(w, x)", ["x"]),
+    @testset "refused: $part" for (part, places) in (("ifelse(flag, x, w)", ["x", "w"]),
             ("(x, w)[1]", ["x"]), ("[x, w][2]", ["w"]), ("Any[x, w][2]", ["w"]),
-            ("first(Vector{Float64}[x, w])", ["x", "w"]), ("(; a=x, b=w).b", ["w"]), ("convert(Vector{Float64}, x)", ["x"]),
-            ("Base.oftype(w, x)", ["x"]), ("values(x)", ["x"]), ("something(w, x)", ["w", "x"]),
+            ("first(Vector{Float64}[x, w])", ["x", "w"]), ("(; a=x, b=w).b", ["w"]), ("convert(T, x)", ["x"]),
+            ("values(x)", ["x"]), ("something(w, x)", ["w", "x"]),
             ("coalesce(w, x)", ["w", "x"]), ("max(x, w)", ["x", "w"]), ("first((x, w))", ["x", "w"]), ("last(w)", ["w"]),
             ("repeat(x)", ["x"]),
             # Several entries of a tuple are the same arrays.
@@ -26130,6 +26130,52 @@ end
     # `float`, `real` and `conj` hand on an array that has the type already, and `permutedims` a vector. Of another one they
     # make a new array. The build knows the type.
     kinds = (; k=[3, 1, 2], z=[3.0 + 1im, 1.0 - 2im, 2.0 + 0im], M=[3.0 1.0; 2.0 4.0], c=true)
+    # A conversion can give the same array back. Check the whole message and run the suggested copy.
+    conversion(line; more...) = first(split(refused_alone(line; w=copy(x), more...), '\n'))
+    for source in ("x", "k"), call in ("convert(Vector{Float64}, ", "oftype(w, ")
+        part = call * "Base.inferencebarrier($source))"
+        line = "y = sort!($part)"
+        @test startswith(conversion(Meta.parse(line); kinds...),
+            "`go!` writes into `$source` in `$(shown(line))`, where `$(shown(part))` has an unknown input or result type")
+    end
+    @test occursin("uses `Float64` in the type `Vector{Float64}`", conversion(:(y = sort!(convert(Vector{Float64}, k)));
+        k=kinds.k, Float64=1))
+    local_type = Core.eval(S, :(let Float64 = Int
+        @kernel local_conversion(k, y) = begin
+            go!() = begin
+                y = sort!(convert(Vector{Float64}, k))
+            end
+        end
+    end))
+    @test occursin("uses Julia's type `Float64`", Base.invokelatest(built, local_type, :go!, (; k=copy(kinds.k), y=zeros(3));
+        outputs=(:y,)))
+    @testset "conversion: $part" for part in ("oftype(w, x)", "Base.oftype(w, x)", "convert(Vector{Float64}, x)",
+            "Base.convert(Array{Float64, 1}, x)")
+        for line in ("y = sort!($part)", "y = mul!($part, A, randn(rng, length(x)))", "y .+= sort!($part)")
+            @test conversion(Meta.parse(line); A, rng=random_stream(7)) == refusal("`go!`", line, part, ["x"])
+        end
+        line = "y = sort!($part)"
+        state = Core.eval(S, :(@kernel through_conversion(x, w) = begin
+            $(Meta.parse(line))
+            go!() = begin
+                x = x .+ y
+            end
+        end))
+        @test Base.invokelatest(built, state, :go!, (; x, w=copy(x)); outputs=(:x,)) == refusal("an equation", line, part, ["x"])
+        for source in ("copy($part)", replace(part, ", x)" => ", k)"))
+            state = Core.eval(S, :(@kernel sorted_conversion(x, w, k, y) = begin
+                go!() = begin
+                    y = sort!($(Meta.parse(source)))
+                end
+            end))
+            inputs = (; x=copy(x), w=copy(x), k=copy(kinds.k), y=zeros(3))
+            s = Base.invokelatest(compile_state_transition, state, :go!, inputs; outputs=(:y, :x, :w, :k))
+            for result in (run!(s), transition!(prepare_julia(s)))
+                @test values(result) == (sort(x), x, x, kinds.k)
+                @test result.y isa Vector{Float64}
+            end
+        end
+    end
     @testset "refused by the type: $line" for (line, part, place) in (("t = sum(sort!(float(x)))", "float(x)", "x"),
             ("y .= sort!(Base.float(x))", "Base.float(x)", "x"), ("t = sum(sort!(real(x)))", "real(x)", "x"),
             ("t = sum(sort!(conj(x)))", "conj(x)", "x"), ("t = sum(sort!(float(float(x))))", "float(float(x))", "x"),
@@ -26147,6 +26193,9 @@ end
     @test startswith(refused_alone(:(if sum(sort!(float(x))) > 0; t = 1.0; end)),
         refusal("`go!`", "sum(sort!(float(x))) > 0", "float(x)", ["x"]))
     @testset "built by the type: $line" for (line, value) in (("t = sum(sort!(float(k)))", 6.0), ("t = sort!(float(k))[1]", 1.0),
+            ("t = sort!(convert(Vector{Float64}, view(x, 1:3)))[1]", 1.0),
+            ("t = sum(map(v -> sort!(convert(Vector{Float64}, v))[1], (k, k)))", 2.0),
+            ("t = sort!(c ? oftype(x, k) : copy(x))[1]", 1.0),
             ("t = sum(sort!(real(z)))", 6.0), ("t = real(sum(lmul!(2.0, conj(z))))", 12.0), ("t = sum(lmul!(2.0, permutedims(M)))", 20.0),
             ("t = sort!(float(float(k)))[1]", 1.0), ("t = sort!(c ? float(k) : copy(x))[1]", 1.0),
             ("t = sort!(float(view(k, 1:2)))[1]", 1.0), ("t = sort!(vec(float(k)))[1]", 1.0),
@@ -26238,7 +26287,7 @@ end
     @test isapprox_values(values(transition!(prepare_julia(s))), (2 .* x, x))
     @test in_update(:(y = lmul!(2.0, Bidiagonal(x, w, :U)))) ==
         refusal("`go!`", "y = lmul!(2.0, Bidiagonal(x, w, :U))", "Bidiagonal(x, w, :U)", ["x", "w"])
-    @test in_update(:(if sum(sort!(oftype(w, x))) > 0; t = 1.0; end)) ==
+    @test conversion(:(if sum(sort!(oftype(w, x))) > 0; t = 1.0; end)) ==
         refusal("`go!`", "sum(sort!(oftype(w, x))) > 0", "oftype(w, x)", ["x"])
     # A `copy` of a list of arrays has the same arrays, and it is into these that the function writes.
     @testset "copied with its arrays: $line" for line in ("y = map(sort!, [f][1])[1]", "y = map(v -> sort!(v), [f][1])[1]",
@@ -26264,19 +26313,16 @@ end
         @test occursin("Write into a copy, `copy($(shown("[$name][1]")))`, and assign `$name`", said)
     end
     # The write is made, also where the line reads the other entry.
-    @test in_update(:(t = (sum(sort!(oftype(w, x))), 1.0)[2])) ==
+    @test conversion(:(t = (sum(sort!(oftype(w, x))), 1.0)[2])) ==
         refusal("`go!`", "t = (sum(sort!(oftype(w, x))), 1.0)[2]", "oftype(w, x)", ["x"])
     # The part to copy is named, also beside another one that Julia can hand on.
-    @test in_update(:(y = lmul!(maximum(x), oftype(w, x)))) ==
+    @test conversion(:(y = lmul!(maximum(x), oftype(w, x)))) ==
         refusal("`go!`", "y = lmul!(maximum(x), oftype(w, x))", "oftype(w, x)", ["x"])
     @test in_update(:(y = sort!(ifelse(flag, sort!(ifelse(flag, x, w)), w)))) == refusal("`go!`",
         "y = sort!(ifelse(flag, sort!(ifelse(flag, x, w)), w))", "ifelse(flag, x, w)", ["x", "w"])
     # A field is one also where Base has a function of its name.
-    @test said_of(:(@kernel writes(position, y) = begin
-        go!() = begin
-            y = sort!(oftype(y, position))
-        end
-    end)) == refusal("`go!`", "y = sort!(oftype(y, position))", "oftype(y, position)", ["position"])
+    @test conversion(:(y = sort!(oftype(y, position))); position=copy(x)) ==
+        refusal("`go!`", "y = sort!(oftype(y, position))", "oftype(y, position)", ["position"])
     @test in_update(:(y = x |> sort!)) == "`go!` writes into `x` in `y = x |> sort!`. A value is computed once and shared, so " *
         "what reads `x` could find it as it was before the write or after it. Write into a copy, `copy(x)`, and assign `x` its " *
         "new value where it has to change."
