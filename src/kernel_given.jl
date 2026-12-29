@@ -164,6 +164,10 @@ function _value_in!(t::_TextValues, x)
         for a in _targets(target)
             Meta.isexpr(a, (:ref, :.)) ? foreach(right, a.args) : Meta.isexpr(a, :call) && right(a)
         end
+        # Broadcasting can put a new array in each place of a list.
+        if head === :.= && target isa Symbol && Meta.isexpr(get(t.names, target, nothing), (:vect, :kr_of))
+            _list_after_write!(t, t.names[target], Any[_entry_of(given)])
+        end
         # `a .= b` and `a .+= b` write numbers into the array that `a` is.
         (head === :.= || startswith(String(head), ".")) && return nothing
         head === :(=) || (given = Expr(:call, _kr_updates[head], target isa Symbol ? value(target) : target, given))
@@ -204,9 +208,10 @@ function _value_in!(t::_TextValues, x)
         return value(last(args))
     elseif isnothing(t.decided)
         return right(x)
-    elseif head in (:vcat, :hcat) && !any(a -> Meta.isexpr(a, :row), args)
-        # `[[x]; [y]]` has the same entries as `vcat([x], [y])`.
-        return _value_of_call!(t, x, GlobalRef(Base, head), args)
+    elseif head in (:vcat, :hcat) || (head === :ncat && first(args) == 2 && !any(a -> Meta.isexpr(a, :nrow), args))
+        # `[[x]; [y]]` has the same entries as `vcat([x], [y])`. A row in the brackets joins its entries horizontally.
+        rows = head === :ncat ? args[2:end] : Any[Meta.isexpr(a, :row) ? Expr(:hcat, a.args...) : a for a in args]
+        return _value_of_call!(t, x, GlobalRef(Base, head === :vcat ? :vcat : :hcat), rows)
     elseif head === :do
         f, given... = first(args).args
         return _value_of_call!(t, x, f, Any[last(args); given])
@@ -413,24 +418,36 @@ function _changed_list!(t::_TextValues, called, given)
     list isa Expr || return
     added = name in (:push!, :pushfirst!) ? _each_given(given[2:end]) :
         name in (:append!, :prepend!) ? map(_entry_of, given[2:end]) :
+        name in (:copy!, :copyto!) && length(given) == 2 ? Any[_entry_of(last(given))] :
+        name === :splice! && length(given) == 3 ? Any[_entry_of(last(given))] :
         name === :insert! ? given[3:end] :
         name in (:setindex!, :fill!) ? first(given[2:end], 1) : Any[]
     _list_after_write!(t, list, added)
 end
 function _list_after_write!(t::_TextValues, list, added)
     made = IdDict{Any,Any}()
-    function written(a)
+    # Follow the same objects as the names hold. A number chooses one list in `f[1]`, an unknown index any of them.
+    function written(a, at)
         a isa Expr || return
-        if Meta.isexpr(a, :ref, 2) && Meta.isexpr(first(a.args), (:vect, :tuple))
-            # `push!(f[i], x)` can change any of the lists in `f`.
-            foreach(written, first(a.args).args)
+        if Meta.isexpr(a, :ref, 2) && _names_several(a.args[2:2])
+            # A slice is a new list. A list that it holds, as in `f[1:n][i]`, can be any entry of the original.
+            isempty(at) || written(first(a.args), (_SOME_INDEX, Base.tail(at)...))
+        elseif Meta.isexpr(a, (:ref, :.), 2) && !_is_dotted_call(a)
+            written(first(a.args), (last(a.args), at...))
         elseif Meta.isexpr(a, (:if, :elseif))
-            foreach(written, a.args[2:end])
+            foreach(v -> written(v, at), a.args[2:end])
+        elseif !isempty(at) && a.head === :kr_of
+            foreach(v -> written(v, Base.tail(at)), a.args)
+        elseif !isempty(at)
+            selected = _entry_spelled_out(a, Any[first(at)], nothing, false)
+            isnothing(selected) || written(selected, Base.tail(at))
         end
-        Meta.isexpr(a, :vect) || !isempty(added) || return
-        made[a] = _shortened(Expr(:kr_of, a, added...), t.caller)
+        isempty(at) && (Meta.isexpr(a, :vect) || !isempty(added)) || return
+        # A reordered list still holds the same entries. A later `f[i]` can name any of them.
+        entries = a.head in (:vect, :kr_of) ? a.args : (a,)
+        made[a] = _shortened(Expr(:kr_of, entries..., added...), t.caller)
     end
-    written(list)
+    written(list, ())
     isempty(made) && return
     # Keep untouched lists by identity. If `f = [r, s]`, a change to `r` must leave the other entry the very same `s`.
     function after(a)
@@ -738,7 +755,12 @@ function _takes_value!(t::_TextValues, target, value)
         name = _kr_root(target)
         if name isa Symbol && get(t.names, name, name) !== name
             list = t.names[name]
-            Meta.isexpr(list, :vect) ? _list_after_write!(t, list, Any[value]) : _takes_value!(t, name, Expr(:kr_of, list, value))
+            if target.head === :ref && Meta.isexpr(list, (:vect, :kr_of, :ref, :tuple, :.))
+                # `f[1][1] = x` changes the list at `f[1]`, just as `setindex!(f[1], x, 1)` does.
+                _list_after_write!(t, _replace_node(first(target.args), name, list), Any[value])
+            else
+                _takes_value!(t, name, Expr(:kr_of, list, value))
+            end
         end
     end
     nothing
@@ -781,13 +803,17 @@ function _value_of_loop!(t::_TextValues, x)
         for i in taken+1:length(t.taken)
             n, value = t.taken[i]
             if !(n in carried)
-                # The loop can change a list without assigning its name, as in `push!(r, x)`.
-                i > inside && haskey(before, n) && before[n] isa Expr || continue
-                push!(carried, n)
-                held[n] = Expr(:kr_of)
-                _hold_parts!(held[n], before[n], t.caller)
-                functions[n] = _functions_in(before[n])
-                settled = false
+                # A call in the range or body can change a list without assigning its name. Its value still holds
+                # what it held before the call. Keep the lists themselves so that a later write finds their other names.
+                haskey(before, n) && before[n] isa Expr || continue
+                i <= inside && x.head === :for && haskey(_assignments!(Dict{Symbol,Int}(), first(x.args)), n) && continue
+                if !haskey(held, n)
+                    held[n] = Expr(:kr_of)
+                    _hold_parts!(held[n], before[n], t.caller)
+                    functions[n] = _functions_in(before[n])
+                    settled = false
+                end
+                before[n] = value
             end
             _hold_parts!(held[n], value, t.caller) && (settled = false)
             for f in _functions_in(value)

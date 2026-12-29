@@ -25499,6 +25499,25 @@ end
         fresh = replace(body, "x" => "copy(y)")
         @test refused_alone(in_each("$fresh; 0.0"); names...) == "a method was built"
     end
+    @testset "a write through a second name or a list: $write" for write in (
+            "f[1][1] = x", "setindex!(f[1], x, 1)", "local b = f[1]; b[1] = x", "local b = r; push!(b, copy(y)); b[1] = x",
+            "local b = [f]; push!(b[1][1], x)", "local b = [[r]]; push!(b[1][1], x)", "local b = (; r); push!(b.r, x)",
+            "copyto!(r, [x])", "copy!(r, [x])", "splice!(r, 1:1, [x])", "r .= [x]", "for a in (push!(r, x); 1:1); nothing; end")
+        through(s) = in_each("local r = [copy(y)]; local f = [r]; $s; for u in r; sort!(u); end; 0.0")
+        @test startswith(refused_alone(through(write); names...), "`go!` writes into `x` in `")
+        @test refused_alone(through(replace(write, r"\bx\b" => "copy(y)")); names...) == "a method was built"
+    end
+    for body in ("local r = [copy(y)]; local f = [r]; for a in 1:1; pop!(r); end; push!(r, x); for u in f[1]; sort!(u); end",
+            "local r = [[copy(y)] [x]; [copy(y)] [copy(y)]]; for u in r; sort!(u); end",
+            "local r = [[copy(y)];; [x]]; for u in r; sort!(u); end")
+        @test startswith(refused_alone(in_each("$body; 0.0"); names...), "`go!` writes into `x` in `")
+    end
+    # A known index selects only one of two lists that the text makes alike. After a change either can be there.
+    chosen_list(write) = in_each("local r = [copy(y)]; local b = [copy(y)]; local f = [r, b]; $write; for u in b; sort!(u); end; 0.0")
+    @test refused_alone(chosen_list("push!(f[1], x)"); names...) == "a method was built"
+    for write in ("push!(f[2], x)", "push!(f[length(v)], x)", "reverse!(f); push!(f[1], x)")
+        @test startswith(refused_alone(chosen_list(write); names...), "`go!` writes into `x` in `")
+    end
     pairs_line = :(t = sum(map(v -> (for (a, b) in v[1:2]; sort!(a); end; 0.0), (((x, 1.0), (y, 2.0)),))))
     said = refused_alone(pairs_line; names...)
     @test startswith(said, "`go!` writes into `x` or `y` in `")
