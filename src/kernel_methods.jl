@@ -1826,7 +1826,7 @@ Base.@nospecializeinfer function _kernel_expanded(s, @nospecialize(f::_KernelRou
     end
     drawn = length(prelude)
     facts = s.source.build
-    around, facts.default = facts.default, (f, length(s.active), called)
+    around, facts.default = facts.default, (f, length(s.active))
     # An argument that the call leaves out, not one of `called`, has its value from its place among them on. Where its
     # default names another argument, it is the value which that one has, and from there on. A field of a state is read
     # where the default runs.
@@ -3502,7 +3502,9 @@ function _said_written(@nospecialize(x), @nospecialize(said))
     end
     _said_replaced(x,made)
 end
+# The name of a field or of a keyword, as `p` in `(; p=w)`, is none of these.
 _said_replaced(@nospecialize(x), made::Dict{Symbol,Any}) = x isa Symbol ? get(made,x,x) :
+    Meta.isexpr(x,:kw,2) ? Expr(:kw,first(x.args),_said_replaced(last(x.args),made)) :
     x isa Expr ? Expr(x.head,Any[_said_replaced(a,made) for a in x.args]...) : x
 # A condition has a name of the build's making, which is none of the text.
 _said_text(@nospecialize(x)) = _statement_said(Meta.isexpr(x,:(=),2) && first(x.args) isa Symbol &&

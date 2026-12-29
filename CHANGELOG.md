@@ -24,7 +24,8 @@ below, with what to change.
   unfinished transition does not go on with this version.
 - **Some updates that gave another value than Julia are refused:** a choice between
   a named tuple and one that a function made, a `let` that gives back an array
-  under a second name, and a choice between a matrix and a transposed vector.
+  under a second name, a choice between a matrix and a transposed vector, and an
+  argument whose default names a value that the call gives for another argument.
 
 ### A model's log density as the target of every gradient method but one
 
@@ -57,12 +58,45 @@ below, with what to change.
   that gave `t` a shape, which a `let` no longer needs. The update is now refused
   if the other name is used after the write. Write
   `t = copy(let v = w; v end)`, or use one name for both.
+- **Breaking: a named tuple that a choice or a `let` makes holds the arrays and
+  the streams that its text names.** After `t = c ? (; p=w) : (; p=y)`, `t.p` is
+  `w` itself in Julia. The build gave `t.p` a copy, so that `w[1] = 9.0` did not
+  reach it, and said nothing. The same where a method draws from `t.from` and
+  from the stream `made` after `t = let r = made; (; from=r) end`: both draws gave
+  one number. In 0.1.98 this took `hints` that gave `t` a shape, which such a line
+  no longer needs. The update is now refused if the other name is used after the
+  write or the draw. Write `(; p=copy(w))`, or use one name for both. An equation
+  of the state that makes such a named tuple is asked the same.
 - **A layer in place of a step in a line that fills an array.** In
   `w .= v .* renew!()`, where the method's `renew!` gives `w` a new array, Julia
   writes into the array that `w` had before. A layer in place of `renew!` that
   leaves the new array out would have lost what the line writes. The build now
   refuses the line under such a layer. Give the result a name in a line before,
   `a = renew!()`, and then write `w .= v .* a`.
+- **Breaking: an argument whose default names a value that the call gives for
+  another argument is a second name for it.** With `act!(s; r=z)` called as
+  `act!(z)`, the lines `s.b = 9.0; out = r.b` gave the old `b`, where Julia gives
+  9.0. The same for an array of `z` and for the counter of a random stream. The
+  build now refuses the update where one name is written and the other one is used
+  after it, as it does for any other second name. Use one of the two names, or
+  give `r` a copy: `act!(s; r=copy(z))`. A write under `r` and a read under `s` had
+  Julia's value and stays.
+
+### Second names of a random stream
+
+- **Built now, where 0.1.98 refused it:** a method that gives a stream a second
+  name on some line, but not where it draws. It is refused only if a draw meets a
+  stream that has two names there and the method uses both. So a swap before the
+  draws is built, `rng, mate = mate, rng`, and so is a name that gets another
+  stream before the draw, as `t = rng; t = random_stream(n); x = randn(t)`.
+- **Built now:** a read of the counter in the line of the draw, where Julia
+  computes it before the draw: `t = rng; out = 2.0 * t.counter + randn(rng)`.
+  `randn(rng) + t.counter` stays refused.
+- **What stays refused although it is right:** a name that is given after the last
+  draw from the other one, as `x = randn(made); other = made; y = randn(other)`.
+  Draw from `made` throughout.
+- The refusal names the stream, `t`, where it used to say the value of
+  `t.counter`.
 
 ### Kernels in an update
 
