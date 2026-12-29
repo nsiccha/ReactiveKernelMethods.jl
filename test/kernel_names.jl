@@ -326,6 +326,21 @@ end
     refused("writes into `c ? w : y`, which in Julia shows an array and is no copy of it, and reads `w` after that",
         "copy!(c ? w : y, 2 .* w)\nout = sum(w)")
     @test gives_julias_values("if c\ncopy!(w, 2 .* w)\nelse\ncopy!(y, 2 .* w)\nend\nout = sum(w)", (:out,))
+    # A tuple holds the array in any of its places, and a copy of the tuple would hold it too.
+    @testset "$pair" for pair in ("(y, w)", "(w, 2.0)", "(2.0, w)", "(2.0, w')")
+        refused(shows("t", pair, "w") * "`t`", "t = $pair\nw[1] = 9.0\nout = sum(sum, t)")
+        refused("put a copy into it, `copy(w)`", "t = $pair\nw[1] = 9.0\nout = sum(sum, t)")
+    end
+    @test gives_julias_values("t = (2.0, copy(w))\nw[1] = 9.0\nout = sum(sum, t)", (:out,))
+    # The words have the author's text for the value of a field, and not the name that the build gives it.
+    @testset "a field with $value" for value in ("w'", "vec(w)", "c ? w : y")
+        refused("gives the array `$value` a second name, `r.a`, writes into `w`, which is that array too, and reads `r.a` after that",
+            "r = (; a=$value)\nw[1] = 9.0\nout = sum(r.a)")
+        refused("Take a copy where `r.a` gets its value, `copy($value)`", "r = (; a=$value)\nw[1] = 9.0\nout = sum(r.a)")
+        # The build knows no shape for a choice that starts a name, with `copy` or without.
+        occursin('?', value) || @test gives_julias_values("r = (; a=copy($value))\nw[1] = 9.0\nout = sum(r.a)", (:out,))
+    end
+    refused("Put a copy into it, `copy(w)`", "r = (; a=(2.0, w))\nw[1] = 9.0\nout = sum(sum, r.a)")
     # An equation of the state is computed again after the write. A name that took its value before is not.
     refused("gives the array `ew` a second name, `t`, writes into `w`, which is that array too, and reads `t` after that",
         "t = ew\nw[1] = 9.0\nout = sum(t)"; updates="ew = w")

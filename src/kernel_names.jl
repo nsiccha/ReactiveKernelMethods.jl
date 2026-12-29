@@ -83,9 +83,16 @@ function _name_line!(s, line::MethodInstruction, values::Vector{Any}, left::Vect
         _read_inside(s.source, x, computed)
         _states_inside!(states, s, x)
     end
+    right = String[isempty(a) ? a : something(_text_behind(s.source, x), a) for (x, a) in zip(values, right)]
     push!(lines, _NameLineFacts(values, left, right, to, computed, states, bound, renewed, into, onto, own, callers,
         isnothing(update) ? nothing : update.name, place))
     Sequence(_NameLine(length(lines)), line)
+end
+# The author's text of a value to which the syntax pass gave the name `x`, as `w'` in `(; a=w')`, and `nothing` for any other.
+Base.@nospecializeinfer function _text_behind(ctx, @nospecialize(x))
+    said = x isa Symbol ? get(ctx.build.said, x, nothing) : nothing
+    text = said isa String ? match(r"^the value of `(.*)` in `", said) : nothing
+    isnothing(text) ? nothing : String(only(text.captures)::AbstractString)
 end
 Base.@nospecializeinfer function _states_inside!(states, s, @nospecialize(x))
     x isa Union{Tuple,NamedTuple} || return
@@ -892,14 +899,14 @@ function _shown_by(w::_NameWalk, kernel, outputs, inputs, d::Symbol)
     (w.arrays || _name_kind(w, d) === :named_tuple) && kernel isa PureKernel || return shown
     ctx = w.uses.ctx
     # `copy(first((w, v)))` before a later step of its line: the syntax pass leaves the copy to its own name (`_said_local`).
-    said = match(r"^the value of `(.*)` in `", string(get(ctx.build.said, d, "")))
-    isnothing(said) || !_says_copy(only(said)) || return shown
+    said = _text_behind(ctx, d)
+    isnothing(said) || !_says_copy(said) || return shown
     # The build has one instruction for each value of `t, x = w, 1.0`, and one text for all.
     for line in get(ctx.build.computed, getfield(kernel, :spec), ())
         line = line::_LayoutRule
         d in line.outputs && issubset(outputs, line.outputs) && issubset(inputs, line.inputs) || continue
         for n in _values_shown(w, line, d)
-            n === d || push!(shown, n => _link!(w, _ValueLink(d, n, _said_bare(ctx, d), _shown_text(w, line, d), "", true, false,
+            n === d || push!(shown, n => _link!(w, _ValueLink(d, n, _said_place(w, d), _shown_text(w, line, d), "", true, false,
                 _said_update(ctx, d), "")))
         end
     end
@@ -960,17 +967,22 @@ function _values_shown(w::_NameWalk, line::_LayoutRule, y::Symbol)
     ctx, infer, kind = w.uses.ctx, line.infer, _name_kind(w, y)
     kinds = kind === :named_tuple ? (kind,) : kind in (:array, :unknown) ? (:array, :unknown) : ()
     any(n -> _name_kind(w, n) in kinds, line.inputs) || return Symbol[]
-    k = length(infer.expressions) == length(line.outputs) ? findfirst(==(y), line.outputs) : 1
     given = Dict{Symbol,Any}(port => _HeldPlace(n, _Part(n, _type_at_end(w, n))) for (port, n) in zip(infer.ports, line.inputs))
     can = kind === :named_tuple ? A -> !(typeintersect(A, NamedTuple) <: Union{}) : A -> !_holds_no_array(A)
-    places = _given_places!(Any[], ctx, _typed_text(infer.expressions[k], given, infer.author), can)
+    places = Any[]
+    foreach(x -> _given_places!(places, ctx, _typed_text(x, given, infer.author), can), _expressions_of(line, y))
     Symbol[place.said for place in places if place.said isa Symbol && _name_kind(w, place.said) in kinds]
+end
+# What `line` gives `y`: one expression, or each part of the tuple in `y = (2.0, w)`.
+function _expressions_of(line::_LayoutRule, y::Symbol)
+    xs = line.infer.expressions::Vector{Any}
+    length(xs) == length(line.outputs) ? xs[[findfirst(==(y), line.outputs)::Int]] : xs
 end
 function _shown_text(w::_NameWalk, line::_LayoutRule, y::Symbol)
     infer = line.infer
-    k = length(infer.expressions) == length(line.outputs) ? findfirst(==(y), line.outputs) : 1
     names = Dict{Symbol,Any}(port => Symbol(_said_bare(w.uses.ctx, n)) for (port, n) in zip(infer.ports, line.inputs))
-    _statement_said(_said_replaced(infer.expressions[k], names))::String
+    xs = Any[_said_replaced(x, names) for x in _expressions_of(line, y)]
+    _statement_said(length(xs) == 1 ? only(xs) : Expr(:tuple, xs...))::String
 end
 
 function _writes_under_two_names(u::_NameUses, bodies)
@@ -1064,11 +1076,20 @@ function _missed_said(w::_NameWalk, x::_Missed, read::Symbol, back::Bool, what::
         "`$b = copy($whole)`, inside an `if` where the line makes a choice" * _said_at(l.place)
     l.made && return "$by gives `$b` the value `$a`, which in Julia shows an array and is no copy of it. The method $uses. " *
         "Here `$b` has values of its own, and a write under one name does not reach the other. Make `$b` after the write, or " *
-        "take a copy, `$b = copy($a)`" * _said_at(l.place)
+        (_has_parts(a) ? "put a copy into it, `copy($(text(l.old)))`" : "take a copy, `$b = copy($a)`") * _said_at(l.place)
+    # The value of a field that the text writes as an expression, as `(; a=(2.0, w))`, has no name to go on with.
+    within = something(findfirst(y -> y.made && y.new === l.old && y.old in (x.written, x.name), w.links), 0)
+    # The syntax pass has no text for a choice, and the walk has one.
+    within > 0 && a == l.right && get(w.uses.ctx.build.said, l.old, nothing) isa String && (a = w.links[within].right)
+    way = _has_parts(a) && within > 0 ? "Put a copy into it, `copy($(text(w.links[within].old)))`" :
+        (_is_expression(a) ? "Take a copy" : "Use $(quoted(a)) under that name alone, or take a copy") *
+        " where $(quoted(b)) gets its value, `copy($a)`"
     "$by gives the $what $(quoted(a)) a second name, $(quoted(b)), $uses. In Julia both names are one $what. Here each has a " *
-        "copy, and a write under one name does not reach the other. Use $(quoted(a)) under that name alone, or take a copy " *
-        "where $(quoted(b)) gets its value, `copy($a)`" * _said_at(l.place)
+        "copy, and a write under one name does not reach the other. $way" * _said_at(l.place)
 end
+# Whether the text is a tuple or a list, `(2.0, w)` or `[w, v]`. A `copy` of it holds the same arrays.
+_has_parts(text::String) = Meta.isexpr(Meta.parse(text; raise=false), (:tuple, :vect))
+_is_expression(text::String) = (x = Meta.parse(text; raise=false); Meta.isexpr(x, (:call, Symbol("'"), :if, :tuple, :vect, :ref)))
 _is_part_of(w::_NameWalk, n::Symbol, x::Symbol) = n === x || haskey(w.whole, n) && _is_part_of(w, w.whole[n], x)
 _said_at(place::String) = isempty(place) ? "" : "\n  at $place"
 function _said_place(w::_NameWalk, n::Symbol)::String
