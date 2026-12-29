@@ -49,15 +49,15 @@ alike(a, b) = a isa NamedTuple ? keys(a) == keys(b) && all(alike.(values(a), val
 const INPUTS = (; rng=random_stream(7), z=(; p=[1.0, 4.0], b=2.0), y=[1.0, 2.0], w=[3.0, 5.0], c=true, n=3, out=0.0, x=0.0)
 const STATES = Ref(0)
 # The state with the inputs above, the lines `updates` and `go!`, whose lines are `body`.
-function state_of(updates, body)
+function state_of(updates, body, inputs)
     name = "names_$(STATES[] += 1)"
-    Core.eval(@__MODULE__, Meta.parse("@kernel $name($(join(keys(INPUTS), ", "))) = begin\n$updates\ngo!() = begin\n$body\nend\nend"))
+    Core.eval(@__MODULE__, Meta.parse("@kernel $name($(join(keys(inputs), ", "))) = begin\n$updates\ngo!() = begin\n$body\nend\nend"))
 end
-build(updates, body, outputs; kw...) =
-    Base.invokelatest(compile_state_transition, Base.invokelatest(state_of, updates, body), :go!, INPUTS; outputs, kw...)
-function plain(updates, body, outputs)
+build(updates, body, outputs; inputs=INPUTS, kw...) =
+    Base.invokelatest(compile_state_transition, Base.invokelatest(state_of, updates, body, inputs), :go!, inputs; outputs, kw...)
+function plain(updates, body, outputs; inputs=INPUTS)
     lines = Meta.parse("begin\n$updates\ngo!() = begin\n$body\nend\nend")
-    given = (:($n = fields($(QuoteNode(deepcopy(v))))) for (n, v) in pairs(INPUTS))
+    given = (:($n = fields($(QuoteNode(deepcopy(v))))) for (n, v) in pairs(inputs))
     Core.eval(PlainJulia, Expr(:let, Expr(:block, given...), Expr(:block, in_julia(lines).args..., :(go!()),
         Expr(:tuple, (:(back($n)) for n in outputs)...))))
 end
@@ -69,8 +69,8 @@ end
 gives(expected, updates, body, outputs; kw...) =
     all(got -> all(alike.(map(sorted, got), expected)), results(updates, body, outputs; kw...))
 # Whether that is what the lines give in Julia.
-gives_julias_values(body, outputs=(:x, :out, :rng); updates="", kw...) =
-    gives(plain(updates, body, outputs), updates, body, outputs; kw...)
+gives_julias_values(body, outputs=(:x, :out, :rng); updates="", inputs=INPUTS, kw...) =
+    gives(plain(updates, body, outputs; inputs), updates, body, outputs; inputs, kw...)
 
 @testset "a stream with two names from which the method draws is refused" begin
     refused(old, new, body, outputs=(:x, :out, :rng); updates="", by="go!") =
@@ -834,7 +834,7 @@ end
     anew = "z = (; p=w, b=7.0)"
     act(lines) = "act!(r) = begin\n$lines\nend"
     right(updates, body="act!(z)", outputs=(:out, :z); kw...) = @test gives_julias_values(body, outputs; updates, kw...)
-    refused(text, updates, body="act!(z)", outputs=(:out, :z)) = @test_throws text build(updates, body, outputs)
+    refused(text, updates, body="act!(z)", outputs=(:out, :z); kw...) = @test_throws text build(updates, body, outputs; kw...)
     @testset "an argument keeps what the call gave" begin
         right(act("$anew\nout = r.b + sum(r.p)"))
         right(act("z = (; z..., b=7.0)\nout = r.b"))
@@ -875,6 +875,74 @@ end
         refused("`act!` gives `rng` another value", act("rng = (; key=n + 4, counter=n)\nout = randn(r)"), "act!(rng)", (:out, :rng))
         # What the words propose.
         right(act("r.b = 5.0\nbefore = r.b\n$anew\nout = before"))
+    end
+    # A line gives a field that holds the named tuple another value. In Julia a line that writes a field of the named tuple
+    # itself changes what the argument has.
+    @testset "the caller's name has a dot" begin
+        inputs = (; k=(; a=(; p=[1.0, 4.0], b=2.0), n=3.0), w=[3.0, 5.0], out=0.0)
+        a = "k.a = (; p=w, b=7.0)"
+        held(updates, body="act!(k.a)") = right(updates, body, (:out, :k); inputs)
+        held(act("$a\nout = r.b + sum(r.p)"))
+        held(act("k = (; a=(; p=w, b=7.0), n=5.0)\nout = r.b"))
+        held(act("k.a.b = 7.0\nout = r.b"))
+        held(act("k.n = 7.0\nout = r.b"))
+        held(act("$a\nout = r.a.b"), "act!(k)")
+        held(act("renew!()\nout = r.b") * "\nrenew!() = begin\n$a\nend")
+        held(act("k.a = made()\nout = r.b") * "\nmade() = begin\nreturn (; p=w, b=7.0)\nend")
+        held("act!(r, s) = begin\ns.a = (; p=w, b=7.0)\nout = r.b\nend", "act!(k.a, k)")
+        # Nothing reads the argument after the line, so its writes are the caller's as before.
+        held(act("r.b = 5.0\nout = r.b\n$a"))
+        held(act("r.b = 5.0\nk.n = 7.0\nout = r.b"))
+        refused("`act!` gives `k.a` another value, and reads its argument `r` after that", act("$a\nr.b = 5.0\nout = r.b"),
+            "act!(k.a)", (:out, :k); inputs)
+        # A named tuple that a line made.
+        right("act!(r, s) = begin\ns.a = (; p=w, b=7.0)\nout = r.b + sum(r.p)\nend", "t = (; a=copy(z), n=x)\nact!(t.a, t)\nout += 100 * t.a.b")
+    end
+    # The update stands outside of the state and is told the state itself. In plain Julia here it has the names of the state.
+    @testset "the update is told the state, `$first_line`" for (first_line, read, given) in (
+            ("s.z = (; p=s.w, b=7.0)", "p.b + sum(p.p)", "z"), ("if s.c\ns.z = (; p=s.w, b=7.0)\nend", "p.b", "z"),
+            ("s.z.b = 7.0", "p.b", "z"), ("s.k.a = (; b=7.0, c=0.0)", "p.b", "k.a"), ("s.w = 2 .* s.w\na = p[1]", "sum(a)", "(w, y)"),
+            ("s.w[1] = 9.0", "p[1]", "(total, y)"), ("s.x += 5.0", "p[1]", "(x, y)"))
+        inputs = (; INPUTS..., k=(; a=(; b=2.0, c=1.0), n=3))
+        name, lines = "told_state_$(STATES[] += 1)!", "$first_line\ns.out = $read"
+        Core.eval(@__MODULE__, Meta.parse("@kernel $name(s, p) = begin\n$lines\nend"))
+        julia = plain("total = sum(w)\n" * "act!(p) = begin\n$(replace(lines, r"\bs\." => ""))\nend", "act!($given)", (:out,); inputs)
+        s = build("total = sum(w)", "$name(__self__, $given)", (:out,); inputs)
+        @test run!(s).out ≈ only(julia) && transition!(prepare_julia(s)).out ≈ only(julia)
+    end
+    @test gives((2.0,), act("__self__.z = (; p=w, b=7.0)\nout = r.b"), "act!(z)", (:out,))
+    # The update that gives it another value is called within a line that does something else with what it returns.
+    @testset "by a call within $kind" for (kind, line, call) in (("a `return`", "return renew!() + r.b", "out = act!(z)"),
+            ("the tuple of a `return`", "return (renew!(), r.b)", "x, out = act!(z)"),
+            ("a `return`, which reads it before", "return pass!(r.b)", "out = act!(z)"),
+            ("the head of a loop", "for i in 1:count!()\ny[i] = r.b\nend", "act!(z)\nout = y[2]"),
+            ("a copy", "copy!(y, renewed!())\ny[1] = r.b", "act!(z)\nout = y[1] + y[2]"),
+            ("a condition", "if renew!() > 0.0\ny[1] = r.b\nend", "act!(z)\nout = y[1]"))
+        right(act(line) * join("\n$name = begin\n$anew\nreturn $value\nend" for (name, value) in
+            ("renew!()" => "1.0", "count!()" => "2", "renewed!()" => "2 .* w", "pass!(e)" => "e")), call)
+    end
+    @testset "an entry of a tuple that an argument holds" begin
+        both = "a, b = r\n"
+        right(act("w = 2 .* w\n$(both)out = sum(a) + 10 * sum(b)"), "act!((w, y))\nout += 100 * sum(w)")
+        right(act("w = 2 .* w\na = r[1]\nout = sum(a)"), "act!((w, y))")
+        right(act("x = 5.0\nout = r[1]"), "act!((x, y))\nout += 100 * x")
+        right(act("x += 5.0\nout = r[1]"), "act!((x, y))\nout += 100 * x")
+        right(act("$anew\na = r[1]\nout = a.b"), "act!((z, x))\nout += 100 * z.b")
+        right(act("$anew\na = r[1]\nout = sum(a)"), "act!((z.p, w))")
+        # A write into the array reaches the entry, as in Julia.
+        right(act("w[1] = 9.0\n$(both)out = sum(a) + 10 * sum(b)"), "act!((w, y))")
+        right(act("z.b = 9.0\na = r[1]\nout = a.b"), "act!((z, x))")
+        right(act("$(both)w = 2 .* w\nout = sum(a)"), "act!((w, y))")
+        # An entry that an equation computes from what the line writes. The tuple has its value at the call.
+        for (equation, line) in ("total = sum(w)" => "w[1] = 9.0", "total = sum(w)" => "w = 2 .* w", "total = sum(w)" => "copy!(w, y)",
+                "total = 10 * z.b" => "z.b = 5.0", "total = sum(z.p)" => "z.p[1] = 5.0", "total = sum(z.p)" => "z.p .= y",
+                "total = sum(w)" => "y[1] = 9.0", "total = 2x" => "x += 5.0")
+            right("$equation\n" * act("$line\nout = r[1]"), "act!((total, y))")
+        end
+        right("twofold = 2 .* w\n" * act("w[1] = 9.0\na = r[1]\nout = sum(a)"), "act!((twofold, y))")
+        right("total = sum(w)\n" * act("out = r[1]\nw[1] = 9.0"), "act!((total, y))")
+        refused("`act!` gives `z` another value, and reads its argument `r[1]` after that",
+            act("$anew\nz.b = 5.0\na = r[1]\nout = a.b"), "act!((z, x))")
     end
     # A name that a line of an update gives, or an equation.
     right("", "t = z\n$anew\nout = t.b")
@@ -1136,11 +1204,38 @@ function moved_p(q)
     p = q.p .+ 1
     p .* q.b
 end
+raised(v) = first(v) .+ 1
+twice(v) = 2 .* v
 @testset "a new array that a call makes of the named tuple, $part" for (part, expected) in ("twice_p(z)" => 10.0,
         "scaled_p(z; by=2)" => 10.0, "moved_p(z)" => 14.0, "map(a -> 2 .* a, z).p" => 10.0, "vcat(z...)" => 7.0,
         "vcat(values(z)...)" => 7.0, "first(z) .+ last(z)" => 9.0, "merge(z, (; p=2 .* z.p)).p" => 10.0,
-        "(; z..., p=2 .* z.p).p" => 10.0, "(c ? twice_p(z) : y)" => 10.0), write in ("z.p[1] = 9.0", "z.p .+= 1")
+        "(; z..., p=2 .* z.p).p" => 10.0, "(c ? twice_p(z) : y)" => 10.0, "raised(values(z))" => 7.0, "raised(Tuple(z))" => 7.0),
+        write in ("z.p[1] = 9.0", "z.p .+= 1")
     @test run!(build("", "t = copy(y)\nt = $part\n$write\nout = sum(t)", (:out,))).out == expected
+end
+# `get` with the name of a field, and one entry of all: a line reads one array of the named tuple, or a number.
+@testset "one value of a named tuple by `get` and `values`" begin
+    q = "q = (; u=copy(y), v=copy(w), n=x)\n"
+    out(body) = run!(build("", q * body, (:out,))).out
+    missed(body) = @test_throws "and reads `t` after that" out(body)
+    @test out("t = 0.0\nt = get(z, :b, 0.0)\nz.p[1] = 5.0\nout = t") == 2.0
+    @test out("t = 0.0\nt = get(q, :n, 0.0)\nq.u[1] = 5.0\nout = t") == 0.0
+    @test out("t = copy(y)\nt = get(z, :q, w)\nz.p[1] = 9.0\nout = sum(t)") == 8.0
+    missed("t = copy(y)\nt = get(z, :q, w)\nw[1] = 9.0\nout = sum(t)")
+    missed("t = copy(y)\nt = get(z, :p, w)\nz.p[1] = 9.0\nout = sum(t)")
+    missed("t = copy(y)\nt = map(a -> a, z).p\nz.p[1] = 9.0\nout = sum(t)")
+    @test out("t = copy(y)\nt = get(z, :p, w)\nw[1] = 9.0\nout = sum(t)") == 5.0
+    for all in ("values(q)", "Tuple(q)")
+        @test out("t = copy(y)\nt = first($all)\nq.v[1] = 9.0\nout = sum(t)") == 3.0
+        missed("t = copy(y)\nt = first($all)\nq.u[1] = 9.0\nout = sum(t)")
+        @test out("t = copy(y)\nt = $all[2]\nq.u[1] = 9.0\nout = sum(t)") == 8.0
+        missed("t = copy(y)\nt = $all[2]\nq.v[1] = 9.0\nout = sum(t)")
+        @test out("t = copy(y)\nt = raised($all)\nq.u[1] = 9.0\nout = sum(t)") == 5.0
+        @test out("t = copy(y)\nt = first(twice.($all))\nq.u[1] = 9.0\nout = sum(t)") == 6.0
+        @test out("t = copy(y)\nt = first(map(a -> 2 .* a, $all))\nq.u[1] = 9.0\nout = sum(t)") == 6.0
+        missed("t = copy(y)\nt = first(map(a -> a, $all))\nq.u[1] = 9.0\nout = sum(t)")
+        missed("t = copy(y)\nt = first(map(a -> c ? a : 2 .* a, $all))\nq.u[1] = 9.0\nout = sum(t)")
+    end
 end
 
 # An argument of an update is a second name for what the call gave.
@@ -1303,6 +1398,35 @@ end
         @test run!(built(update)).out == transition!(prepare_julia(built(update))).out == value
     end
     @test_throws "`the_whole!` hands the value `F` to `replaces!` under the name `r`, writes into `r` and reads `F" built(:the_whole!)
+end
+
+# The two ways after a branch, and each round of a loop, start with what is known before it. They share the tables of that
+# until one of them writes.
+@testset "what one way through a method learns stays with it" begin
+    K = ReactiveKernelMethods
+    known(at) = Dict(n => Dict(d) for (n, d) in at.same if !isempty(d))
+    function learned()
+        at = K._Known()
+        K._same!(at, :a, :b, K._SameValue(0, 1))
+        K._same!(at, :b, :c, K._SameValue(0, 2))
+        at
+    end
+    at_first = known(learned())
+    for change! in (at -> K._part!(at, :a, :b), at -> K._same!(at, :a, :b, K._SameValue(1, 3)), at -> K._same!(at, :a, :d, K._SameValue(0, 4)))
+        # Either of the two writes after the copy. The one that was copied has written into its tables before.
+        at = learned()
+        other = copy(at)
+        change!(other)
+        @test known(at) == at_first != known(other)
+        at = learned()
+        other = copy(at)
+        change!(at)
+        @test known(other) == at_first != known(at)
+        # A copy of a copy that has written.
+        third = copy(at)
+        K._same!(at, :a, :e, K._SameValue(0, 5))
+        @test !haskey(known(third)[:c], :e) && !haskey(get(known(third), :a, Dict()), :e)
+    end
 end
 
 end

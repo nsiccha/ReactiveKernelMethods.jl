@@ -23,19 +23,41 @@ this file. An entry that breaks something a dependant relies on says
   for one of two arguments that stand for what the call made, as
   `a = (; low=5.0, high=4.0)` in `act!(p; a=p)`. It is built again, and `p`
   keeps what the call gave.
+  - The caller's name can have a dot: after `act!(k.a)` the argument keeps its
+    value when a line does `k.a = (; low=5.0, high=4.0)`. The same goes for
+    `s.d = (; low=5.0, high=4.0)` in an update outside of the state that is told
+    the state as `s`, as in `act!(__self__, d)`.
+  - The new value can come from an update that is called within a `return`, in
+    the head of a `for` or in a `copy!`, as in `return renew!() + p.low`.
+  - An argument that was told a tuple of names keeps each entry. In an update
+    that is called as `act!((w, y))` and has the tuple as `r`,
+    `w = 2 .* w; a, b = r` gave `a` the new `w`. The same goes for an entry
+    that an equation computes: with `total = sum(w)`, `act!((total, y))` and
+    `w[1] = 9.0; seen = r[1]`, `seen` is the sum at the call.
 - **Breaking:** such an update is refused where it also writes into one of the
   two, as in `p.low = 1.0; d = (; low=5.0, high=4.0); seen = p.low`. The build
   does not keep the written value under the second name, and gave the new one.
   Read what you need before the line, as in `before = p.low`, or give the new
-  value a name of its own.
+  value a name of its own. The build does not ask which field is read, so this
+  holds also where only a field is read that no line writes.
+- **Still another value than in Julia:**
+  - An argument that stands for a state. After `inner = other` in an update that
+    is called as `act!(inner)` and has `inner` as `q`, `q.u` is that of `other`.
+    Read `q.u` before the line.
+  - An argument that stands for a named tuple with a field that an equation
+    computes, as `e = (; a=total, x)` with `total = sum(w)`. After `w[1] = 9.0`
+    in an update that is called as `act!(e)` and has `e` as `r`, `r.a` is the new
+    sum. Read `r.a` before the line. For `act!((; a=total, x))` it is the sum at
+    the call, as in Julia.
 - **Breaking:** an array that a line takes out of a named tuple `z` in any way
   is the array of `z`, as in Julia: `first(z)`, `last(z)`, `values(z)[1]`,
   `get(z, :p, w)`. After `t = first(z)` with an earlier value of `t`, a write
   into `z.p` did not reach `t`, and nothing was said. Such an update is refused
   now where the other name is read after the write. Where the build cannot tell
-  which array a call gives, as for `get(z, :p, w)`, it takes any of them. Write
-  `z.p`, or `copy(first(z))`. What a function of your own gives back is not
-  asked, as before: `t = f(z)` is built, also where `f` gives `z.p` itself.
+  which array a call gives, as for `get(z, name, w)`, it takes any of them.
+  Write `z.p`, or `copy(first(z))`. What a function of your own gives back is
+  not asked, as before: `t = f(z)` and `t = f(values(z))` are built, also where
+  `f` gives `z.p` itself.
 
 ### A copy of a state is a state of its own
 
@@ -98,12 +120,15 @@ below, with what to change.
   unfinished transition does not go on with this version.
 - **Some updates that gave another value than Julia are refused:** a choice between
   a named tuple and one that a function made, a `let` that gives back an array
-  under a second name, a choice between two of a vector, a matrix and a transposed
-  vector, and an argument whose default names a value that the call gives for
-  another argument.
+  under a second name, an array read from a named tuple as `z[1]`, `z[:p]` or
+  `getfield(z, :p)` and written under one of its two names, a choice between two of
+  a vector, a matrix and a transposed vector, and an argument whose default names a
+  value that the call gives for another argument.
 - **C++ is written only where ReactiveKernelsCpp is loaded.** The eleven functions that
   write it, and ReactiveKernels' own `cpp_source`, `cpp_entry` and `cpp_library`, stop
   after `using ReactiveKernelMethods` alone.
+- **BRM models: `brm_centering_kernels(rk)` takes BRM's default,** `block_means=true`,
+  where 0.1.98 asked for a choice.
 
 ### C++ is written only where ReactiveKernelsCpp is loaded
 
@@ -510,6 +535,21 @@ with zeros and variance 1. Check later replacements yourself.
   `QuorumMethod` with `between`; a method without one keeps its text.
 
   Emit a stored module again to get both. The values are the same.
+
+### BRM models: the centring kernels take BRM's default
+
+- **Breaking: `brm_centering_kernels(rk)` has `block_means=true` by default,**
+  as BRM's `adaptive_centering_problem` has. Where the mean of a grouping's
+  effects can be separated from the differences between its levels, that mean has
+  a coordinate of its own. 0.1.98 raised an `ArgumentError` there and asked for
+  the keyword.
+  - **If you give `adaptive_centering_problem` the option `block_means=false`,
+    as 0.1.97 advised, give it to the kernels too.** Nothing reports it when you
+    come from 0.1.97 or older and leave it out: one position is then another
+    point of the model in the two.
+  - A call that names the keyword gives what it gave, and so does a call for a
+    model without such a grouping. `export_brm_method` does not change.
+  - `block_means=nothing`, the default of 0.1.98, is no longer a value of it.
 
 ## 0.1.98
 
