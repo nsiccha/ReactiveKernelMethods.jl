@@ -885,6 +885,14 @@ coordinates (w = Cᵀp). With m the diagonal in those coordinates, the energy
 uses wᵀ diag(m) w / 2. The observer's `velocity` is C (m .* w) in the position
 coordinates, and `gradient` is the gradient there.
 
+The factor is the metric until the chain's first restart, and the diagonal that the
+restart refits is the metric after it. A chain that never restarts keeps the factor
+for its draws. `pf_active` in the state says which of the two the chain uses. The test
+at a window's end compares the window with the diagonal, also while the factor is the
+metric, so a restart can replace a factor that was the better metric. Dual averaging
+goes on from the step size that it found under the factor, so the first transitions
+after that restart may be poor.
+
 For an adaptive level frame, `n_cells=length(k.indices)` counts all cells and
 `n_states=length(k.level.effect)` counts the trailing walk states. Pass
 `indices=k.indices, control=k.initial_control`. The prototype appends one phi
