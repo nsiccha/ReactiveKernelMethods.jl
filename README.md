@@ -9,6 +9,11 @@ transition and a JAX module. ReactiveKernels compiles each numerical recipe.
 The package supports Julia 1.10 and later. It is not registered, and several
 compiler dependencies use fixes on public forks, so an environment names them.
 
+On Julia 1.12 with a registered Enzyme, a model whose log density has a loop
+that reads the array of the pass before in another order, as
+`v = view(v, length(v):-1:1) .+ 1`, gets a wrong log density and gradient
+without an error. `CHANGELOG.md` names the versions, under 0.1.97.
+
 **To use the package,** add it with those dependencies to an environment of
 your own:
 
@@ -51,7 +56,10 @@ above) and start a fresh Julia session.
 nuts_workload = true
 ```
 
-This trades a larger build for faster first use of JAX. See
+This trades a larger build for faster first use of JAX. It helps most with the
+JAX code of NUTS and of the warm-up. A bundle's two Pathfinder start files are
+other code, and writing them for the first time in a session still takes about
+143 s of CPU time, in place of 202 s (100 coordinates, one CPU). See
 [Development](#development) for memory costs and the other settings.
 
 **To work on the package,** clone it and give the same commands in the clone,
@@ -249,11 +257,31 @@ and a method's name says what the method does:
   `x` as a plain value. To change the caller's value, return the new one
   (`x = add!(x, y)`), or hand the update the state and write through a dot
   (`s.x = ...`, `s.x[i] = ...`).
-- In an update, `z = y` gives `z` an array of its own, and so does a field of a
-  new named tuple, as `a` of `(; a=y)`. A write into it, as `z .= 2 .* z` or
-  `z[1] = 0.0`, does not reach `y`, as it would in Julia. Write `z = copy(y)`
-  where `z` is to have its own array, and write into `y` itself where both are to
-  change. A `z = y` that is only read is right as it stands.
+- In an update, `z = y` gives `z` a copy of the array, and so does a field of a
+  new named tuple, as `a` of `(; a=y)`. In Julia both names are one array. So a
+  method is refused when it is built where a line writes into one of the two, as
+  `z .= 2 .* z` or `z[1] = 0.0`, and a later line reads the other one or the
+  caller gets it back. Write `z = copy(y)` where `z` is to have its own array, and
+  write into `y` itself where both are to change. The same holds for `y'`,
+  `transpose(y)` and `vec(y)`, for a choice, as `c ? y : w`, for an equation of
+  the state, as `e = y`, for a named tuple with two names, and for an
+  argument that the call leaves out and whose default names the value. A second
+  name that is only read, or that is read before the write alone, is right as it
+  stands. `copy!(z, q)` between named tuples gives each field of `z` a new value,
+  and does not write into the array that the field had.
+- A random stream with two names, as after `other = rng`, is one stream in Julia.
+  A method that draws from one of the names and uses the other one is refused,
+  whatever the order of the lines. Draw from `rng` throughout, or write
+  `other = copy(rng)` for a second stream that gives equal numbers on purpose. The
+  counter alone, `rng.counter`, is a number: what a line reads of it before the
+  first draw stays, and a method that reads it under the other name after a draw
+  is refused.
+- The build does not see a second name in four places: where a function of Julia
+  gives back the very array that it was given, as `same(y) = y`, where a name
+  lasts from one method of a state to the next, in an entry of a bank or of a
+  tuple of named tuples, as `row = rows[i]`, and in the column or row of a loop,
+  as `q` in `for q in eachcol(A)`. Write `copy` there if one of the two is
+  written.
 - A named tuple or a random stream that is handed whole to an update of a
   state, with `!`, is no copy. `r = (; r..., counter=0)`, `r = q` and
   `copy!(r, q)` give the caller's the whole value, `r.counter = 0` writes its

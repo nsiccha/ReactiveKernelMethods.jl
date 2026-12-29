@@ -1428,6 +1428,8 @@ end
 Base.@nospecializeinfer function _given_places!(places::Vector{Any}, ctx, @nospecialize(x), @nospecialize(can))
     again(@nospecialize(a)) = _given_places!(places, ctx, a, can)
     Meta.isexpr(x, :kr_gives) && return again(first(x.args))
+    # `[w...]` holds the entries of `w`, and not `w`.
+    Meta.isexpr(x, :..., 1) && return again(Expr(:ref, only(x.args), _SOME_INDEX))
     x isa Union{_HeldPlace,_HeldCall,Expr} && can(_type_held(ctx, x)) || return places
     # Julia compares no array with a number.
     Meta.isexpr(x, :call) && _called_name(first(x.args)) in _HANDS_ON_LARGEST &&
@@ -1521,11 +1523,13 @@ end
 # arrays, are the same arrays. A name as an index is that of a field.
 function _takes_entries(ctx, x)
     Meta.isexpr(first(x.args), (:tuple, :vect)) && return false
-    several = any(x.args[2:end]) do i
+    of = _type_held(ctx, first(x.args))
+    _type_has_arrays(of) && return false
+    # In an array of numbers an index of no known type, as the `i` of `[w[i] for i in 1:2]`, finds a number or makes an array.
+    of <: AbstractArray || any(x.args[2:end]) do i
         T = _type_held(ctx, i)
         T !== Any && !(T <: Union{Integer,Symbol})
     end
-    several && !_type_has_arrays(_type_held(ctx, first(x.args)))
 end
 # Whether a value of the type `T` can have entries that hold an array. One of a type that is not known can.
 Base.@nospecializeinfer function _type_has_arrays(@nospecialize(T))
@@ -1572,7 +1576,7 @@ end
 # choice. So the equations of the line are asked once more at the end of the build, with these forms read as well, and the
 # line is refused where `y` is one number on every path. With a form at which every version before 0.1.97 stopped, it is
 # refused unless `y` is known to be none.
-function _kernel_dotted(build, s, @nospecialize(target), @nospecialize(said))
+function _kernel_dotted(build, s, @nospecialize(target), @nospecialize(said), place::String="")
     ctx = s.source
     layouts = ctx.layouts
     isnothing(layouts) && return build()
@@ -1592,7 +1596,7 @@ function _kernel_dotted(build, s, @nospecialize(target), @nospecialize(said))
                 "and `$target = y` for an array, with the expression that computes it in the place of `y`"))
         end
     end
-    built
+    _kernel_into!(s, built, place)
 end
 # What the equation `rule` gives `name`: one `:number` on every path, `:unknown` where a form that is new in 0.1.97 keeps the
 # build from telling, or something `:other`. For `w .= u` the name `u` got its layout from `w`, so the lines that give `u` a

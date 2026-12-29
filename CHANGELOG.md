@@ -11,9 +11,19 @@ this file. An entry that breaks something a dependant relies on says
 
 ## 0.1.98
 
-**Breaking in this version:** the package needs ReactiveKernels 0.2.417 or
-later, and an environment that pins it by its URL has to name its folder. The
-next section says how.
+**Breaking in this version.** Each of these says Breaking where it stands
+below, with what to change.
+
+- **The package needs ReactiveKernels 0.2.417 or later,** and an environment
+  that pins it by its URL has to name its folder.
+- **Some updates that gave another value than Julia are refused,** above all a
+  write or a draw under one of two names of a value.
+- **Other such updates are built and give Julia's value now,** so their results
+  change.
+- **Four more names belong to a NUTS method,** and an extension cannot use them
+  for a function of its own.
+- **BRM models:** `brm_centering_kernels(rk)` can ask for a choice, and a new
+  WarmupHMC export has other sampler positions by default.
 
 ### ReactiveKernels 0.2.417
 
@@ -31,6 +41,85 @@ next section says how.
   error was seen with ReactiveKernels 0.2.417, where 0.1.97 loads. That it
   begins with 0.2.395 is read from the source.
 
+### Updates that gave another value than Julia, without an error
+
+0.1.97 lists sixteen such forms. Eight of them now give Julia's value or are
+refused when the method is built. The other eight are listed at the end of this
+section, with two more limits.
+
+**Breaking: refused now, with what to write instead**
+
+- **A write under one of two names of a value, where the other name is used
+  after it.** `z = y; z[1] = 9.0; out = sum(y)` gave the old sum, and Julia gives
+  the new one. Write `z = copy(y)`, or write into `y` itself.
+  - The same holds for `t = y'`, for a named tuple with two names, and for an
+    argument whose default names the value.
+  - A second name that is only read stays as it is.
+  - The build does not ask which entry a line writes or whether a branch runs.
+    So `z = y; z[1] = 9.0; out = y[2]` is refused too, although its value was
+    right.
+- **A draw from a random stream that has two names, where the method uses the
+  other one too.** After `other = rng; x = randn(other)` the stream `rng` had not
+  moved, so the next step drew the same number again. Draw from `rng`, or write
+  `other = copy(rng)` for equal numbers on purpose.
+- **`w .= v .* renew!()` where the step gives `w` a new array only in some runs,**
+  or where the build cannot tell. Give the step's result a name in a line before.
+- **A dotted expression with an array of a held state, before a step of which
+  the build cannot tell whether it writes that array,** as
+  `sum((g.u .+ 1) .* set!(g, s))`. `sum(g.u .* set!(g, s))` is refused since 0.1.97.
+- **In `kernel_method`, which is not exported:** a line that gives a name a named
+  tuple with other fields, after the method has read what that name held before
+  the call. Give the named tuple a name of its own.
+
+**Breaking: another value than in 0.1.97, the one that Julia gives**
+
+- **An array inside a larger dotted expression sees the step beside it.** Julia
+  computes `v = (w .+ 1) .* nw!()` as one loop after the step. With
+  `w = [3.0, 1.0, 2.0]` and a step that sets `w[1] = 50.0` and returns 2.0, `v` is
+  `[102.0, 4.0, 6.0]` now and was `[8.0, 4.0, 6.0]`. A part that is no dotted call,
+  as `sum(w)`, is still computed before the step, as in Julia.
+- **A place on the left is found before the step on the right, where Julia does
+  so:** the computed index of `u[3 - k] += nk!()`, the column of
+  `m[:, k] .= u .* nk!()`, and the entry of `table[k].b = nk!()`. Where the step
+  changed `k`, the value went into another entry.
+- **`w .= v .* renew!()` writes into the array that `w` had before the step,** also
+  where the step gives `w` a new one.
+- **A name on the left of several takes a name or a number at once.** In
+  `x, out = y, more!()` the step reads and writes the new `x`. `x` got its value
+  after the step before.
+- **A method reads what its own line gave a name in the call before.** With
+  `out = kept.mu` and then `kept = (; mu=0.0, n=x)`, the second call read the
+  caller's value again.
+
+**Built now**
+
+- **An update whose state has an equation that the build knows no shape for, if
+  the update does not need it.** `b = mean_of(a)` stopped every update of the
+  state until the call gave `hints=(; b=value)`.
+- **Every field of a stream that a free update has made,** as `made.seed` after
+  `made = seeded_at(n)`.
+
+**Still another value than in Julia, without an error**
+
+- `w .= last(v)`, with one number on the right.
+- `for k in 1:3` where the state has a value `k`, which the loop writes.
+- A new value for an input that has a second name, and for an argument whose
+  default is a named tuple with a written field.
+- A copy of a state that holds another state with the same input, that was given
+  one quantity twice, or of which one input is computed from another; and a state
+  that comes out of an expression, as `identity(inner)`.
+- `a, x = b, f!()`, where `f!` is handed in and reads or writes `a`.
+- The build does not see a second name in four places, which the README names.
+  Write `copy` there.
+
+### Four more names belong to a NUTS method
+
+- **Breaking: an extension of a NUTS method cannot use the names
+  `seed_weights!`, `record_seed!`, `propose_first!` and `propose_next!`.** They
+  are updates of the method now, which its rules share. An observer or a layer
+  that calls a function of its own by one of these names was built before. It is
+  refused now with "is a routine of the method": give the function another name.
+
 ### A `Float32` NUTS chain with a stream runs as a JAX module
 
 - A NUTS method built with `nuts_randomness(:stream)` can now run as a
@@ -43,6 +132,24 @@ next section says how.
   - Tested on the CPU against compiled Julia, for the rules of DynamicHMC, Stan
     and BlackJAX with a unit, a diagonal, a dense and a low-rank metric: keys,
     directions and uniform numbers are equal, and positions agree to 3.5e-4.
+
+### The index of a loop is an `Int`, also in JAX
+
+- **A loop counts in `Int` in every form of a method, whatever integer its count
+  is.** Up to 0.1.97 two forms counted in the type of the count: the JAX module,
+  and the method as one kernel (`resolved_kernel` prepared in Julia). So
+  arithmetic on the index could overflow a narrow type without an error.
+  `total += i * i` in `for i in 1:n`, with `n = Int32(50000)`, gave
+  2.594833637164e13 there under `jit`, in place of 4.1667916675e13.
+- **Which results were wrong:** only those with a count of another integer type
+  than `Int`, where the arithmetic on the index leaves that type. The
+  interpreter, `prepare_julia` and C++ were right. No sampler of this package
+  has such a count, and no emitted text with an `Int` count changes.
+- Where JAX runs with its 64-bit types off, the index has 32 bits, as every
+  integer has there.
+- **Still wrong in JAX:** a range that computes with a narrow count and a
+  literal, as `n:-1:1` with `n = UInt8(200)`. ReactiveKernels computes `1 - n`
+  in the narrow type; it is reported there.
 
 ### Three forms of a line are built that 0.1.97 refused
 
@@ -58,6 +165,12 @@ next section says how.
   values, and not `init=0`.
   - `total = sum(abs2, r; init=0.0)` with `r = transpose(x)` is built too, as
     `total = sum(abs2, r)` was.
+  - Over an array, JAX takes a start for `sum` and `prod` alone, and C++ for
+    `maximum` and `minimum` alone. The others stop with ReactiveKernels' error
+    when the JAX or C++ text is written, as "keyword arguments init to `maximum`
+    have no JAX translation". The interpreter and compiled Julia take all four.
+  - For a vector that is not empty, `max(x, maximum(abs, v))` is written for
+    both, and so is `sum(abs(y) for y in v; init=x)`.
 - **The product of a vector of flags with a transposed one.**
   `a * transpose(b)` for two `Vector{Bool}` has the shape and the flags of
   `a .* transpose(b)`. Where `row = transpose(b)` stands in a line before,
@@ -111,8 +224,13 @@ next section says how.
 - **The builder of a NUTS method generates about 15 % less code.** It compared
   the states of its pieces in code that Julia compiled for the types of all
   their fields, and now compares them one by one.
-- No emitted text changes. The first use of both still takes longer than in
-  0.1.96.
+- **The first write of a bundle's two Pathfinder start files in a session** takes
+  about 12 % less CPU time: 202 s in place of 229 s, for 100 coordinates, the
+  mean of two sessions each. That is for everything that is new since 0.1.97,
+  ReactiveKernels 0.2.417 among it. Nearly all of it is Julia compiling.
+- No emitted text changes. The first JAX text of a warm-up and the first NUTS
+  builder still take longer than in 0.1.96. The start files were not compared
+  with it.
 
 ### The JAX form of `ess_rhat_method` is much faster
 
@@ -193,20 +311,23 @@ next section says how.
   one or more for each form of a line. Each runs in the interpreter, in compiled
   Julia and as a JAX module, and its results are compared with those of the same
   text as a function of plain Julia.
-- **All 5,364 texts ran once, by hand, and 3,302 of them are built.** 11 of
-  these give another value than plain Julia without an error:
+- **All 5,364 texts ran once, by hand, and 3,302 of them were built.** 11 of
+  these gave another value than plain Julia without an error. That was before the
+  repairs in "Updates that gave another value than Julia" above, and neither
+  fault here is repaired by them:
   - Ten write one value over an array with `.=`, as `w .= Float64(n)` does. That
     fault is known since 0.1.97.
   - `w = b ? (w') : v`, with vectors `w` and `v`, gives a vector under JAX, where
     Julia has a matrix of one row. The interpreter and compiled Julia are right.
-    This one is new, and 0.1.98 does not repair it.
+    This one is new.
 - Of the rest, 1,948 texts are refused, and 114 have no value in plain Julia.
   `test/against_julia/outcomes.toml` says what became of each.
 - **The forms in use were run again with one more line beside each.** They gave
   what they give alone, but for one text with a second name for an array, which
-  is a fault known since 0.1.97.
+  is refused now.
 - **The sixteen forms that 0.1.97 lists with another value than in Julia** are
-  confirmed. That list came from reading the build, and each has now been run.
+  confirmed for 0.1.97. That list came from reading the build, and each has now
+  been run. Eight of them are settled in this version.
 - 137 of the texts run in the test suite, as the group `against-julia`. The
   known wrong ones stand there as broken tests.
 
@@ -247,6 +368,13 @@ next section says how.
   the draws without an error.
 
 ## 0.1.97
+
+**Wrong on Julia 1.12 with a registered Enzyme, without an error:** the log
+density and the gradient of a model whose loop reads the array of the pass
+before in another order than it fills the new one, as
+`v = view(v, length(v):-1:1) .+ 1`. The repair that this version brings for
+such a loop does not reach that fault. "ReactiveKernels 0.2.399" below says
+where it was seen.
 
 **Breaking in this version.** Each of these says Breaking where it stands
 below, with what it meets or what to change.
@@ -5338,6 +5466,14 @@ tests, its examples and its pages had before it.
     move to 0.1.97, or keep 0.1.96 with ReactiveKernels 0.2.267, and sample the
     model again.
   - The repair is in the pinned commit and in ReactiveKernels 0.2.405 and later.
+  - **On Julia 1.12 a registered Enzyme still gets such a loop wrong,** from its
+    second pass on and without an error. The same loop in plain Julia is wrong
+    too, so this fault is Enzyme's, and the repair in ReactiveKernels does not
+    reach it. It was seen with this version on Julia 1.12.7, with Enzyme
+    0.13.234 and 0.13.238. ReactiveKernels' changelog names 0.13.233 too, and
+    says that Julia 1.10 gives the right numbers. Enzyme's `dogfood` line with
+    its repair `noinline_replaced_calls` gave them on Julia 1.12.7. The tests of
+    this version ran on Julia 1.10, with an Enzyme of that line.
   - Another commit of ReactiveKernels is numbered 0.2.399 too and lacks the
     repair. The bound cannot tell the two apart, so name the source by the
     commit that the README gives.

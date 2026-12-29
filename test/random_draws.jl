@@ -492,7 +492,7 @@ end
 # A copy of the stream in a free update that is the transition itself is a stream of its own, and so is one that is made
 # from the copy.
 @kernel draw_from_copies!(s) = begin
-    mine = s.rng
+    mine = copy(s.rng)
     first_draw = rand(mine)
     spare = (; mine..., counter=0)
     second_draw = rand(spare)
@@ -502,7 +502,16 @@ end
     fourth_draw = rand(mine)
     return first_draw, second_draw, third_draw, fourth_draw
 end
+# Without `copy`, `mine` is the stream itself in Julia (kernel_names.jl).
+@kernel draw_from_second_name!(s) = begin
+    mine = s.rng
+    first_draw = rand(mine)
+    return first_draw
+end
 @testset "a free update draws from copies of the stream" begin
+    @test_throws "`draw_from_second_name!` gives the stream `s.rng` a second name, `mine`, and the method draws from `mine` and " *
+        "uses `s.rng` as well" compile_state_transition(point_with_stream, draw_from_second_name!,
+        (; x=.5, rng=random_stream(7, 2)); outputs=(:first_draw, :rng))
     step = compile_state_transition(point_with_stream, draw_from_copies!, (; x=.5, rng=random_stream(7, 2));
         outputs=(:first_draw, :second_draw, :third_draw, :fourth_draw, :rng))
     for out in (run!(step), transition!(prepare_julia(step)))
@@ -825,6 +834,21 @@ end
     left = made.counter
     return left
 end
+# The same with a stream that has a third field, which is read after the draw.
+@traceable seeded_at(n) = (; key=n + 4, counter=n, seed=n + 10)
+@kernel draws_seeded!(s; n) = begin
+    made = seeded_at(n)
+    s.x += randn(made)
+    left = made.counter + made.seed
+    return left
+end
+# This stream has no such field.
+@kernel draws_unseeded!(s; n) = begin
+    made = stream_at(n)
+    s.x += randn(made)
+    left = made.counter + made.seed
+    return left
+end
 drawing(update; kw...) = compile_state_transition(draws_from_made, update, (; x=.5, xs=[1.0, 2.0], n=1, drawn=0);
     outputs=(:x, :drawn), bindings=(; opaque_stream=n -> (; key=n + 4, counter=n)), kw...)
 # The same texts in Julia: `stream` moves on with each draw.
@@ -835,7 +859,6 @@ in_julia(f) = (stream = Ref(1); x = f(draw -> (value = draw(5, stream[]); stream
         (:vector!, in_julia(next -> (next(random_normal); 2.0 + next(random_normal)))),
         (:guarded!, in_julia(next -> .5 + next(random_normal))),
         (:looped!, in_julia(next -> .5 + next(random_normal) + next(random_normal))),
-        (:second!, (first(in_julia(next -> .5 + next(random_normal))), 1)),
         (:by_equation!, in_julia(next -> .5 + next(random_normal))),
         (:by_method!, (.5 + 2 * (random_normal(5, 1) + random_normal(5, 2)), 0)),
         (:by_shared!, in_julia(next -> .5 + next(random_normal) + next(random_normal))),
@@ -847,12 +870,31 @@ in_julia(f) = (stream = Ref(1); x = f(draw -> (value = draw(5, stream[]); stream
         @test out.drawn == last(expected)
     end
 end
+# `second!` draws from `other` and reads the counter of `made`, which is the same stream in Julia (kernel_names.jl).
+@testset "a draw from a second name of a stream that the text has made, with `hints` for $(keys(hints))" for hints in
+        ((;), (; made=random_stream(0)))
+    @test_throws "`second!` gives the stream `made` a second name, `other`, and the method draws from `other` and uses " *
+        "`made` as well" drawing(:second!; hints)
+end
 @testset "a free update draws from a stream that it has made" for hints in ((;), (; made=random_stream(0)))
     step = compile_state_transition(holds_x, draws_free!, (; x=.5, n=1); outputs=(:x, :left), hints)
     for out in (run!(step), transition!(prepare_julia(step)))
         @test out.x ≈ .5 + random_normal(5, 1)
         @test out.left == 2
     end
+end
+# The counter is 2 after the draw, and the seed is 11.
+@testset "a free update reads a third field of a stream after it has drawn from it" for hints in ((;),
+        (; made=(; random_stream(0)..., seed=0)))
+    step = compile_state_transition(holds_x, draws_seeded!, (; x=.5, n=1); outputs=(:x, :left), hints)
+    for out in (run!(step), transition!(prepare_julia(step)))
+        @test out.x ≈ .5 + random_normal(5, 1)
+        @test out.left == 13
+    end
+end
+@testset "a free update reads a field that the stream does not have" for hints in ((;), (; made=random_stream(0)))
+    @test_throws "has no field seed; available fields: (:key, :counter)" compile_state_transition(holds_x, draws_unseeded!,
+        (; x=.5, n=1); outputs=(:x, :left), hints)
 end
 # What is no stream is refused as before. Where nothing says what the value is, the words say which name takes `hints`, and
 # with them the text is built.

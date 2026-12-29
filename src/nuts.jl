@@ -67,6 +67,37 @@
         candidate = copy(proposal)
     end
 
+    # The weight of that one state, the acceptance of no proposal yet, and a tape
+    # without the shares of the transition before: `n_states` is still that
+    # transition's count here, and the rule sets it to zero next.
+    seed_weights!() = begin
+        weight = zero(step_size)
+        sum_log_accept = oftype(step_size, -Inf)
+        # The two sums of a half. The first state of every half sets both (`propose_first!`), so nothing reads
+        # these two values. They are assigned here so that a transition does not take the two at entry:
+        # the schedule cannot show that the loop over a half's states writes them before they are read.
+        half_weight = zero(step_size)
+        half_accept = zero(step_size)
+        if record
+            zero_weight = zero(step_size)
+            for old_row in 1:n_states
+                leaf_weights[old_row + 1] = zero_weight
+            end
+        end
+    end
+
+    # That state's row of the tape, and its observation. `n_states` is zero.
+    record_seed!() = begin
+        if record
+            leaf_weights[n_states + 1] = one(step_size)
+            energy_error = weight
+            record_state!()
+        end
+        if observe
+            observe_initial!(; z=point)
+        end
+    end
+
     # The new half starts at one end of the trajectory and doubles its length.
     begin_doubling!() = begin
         half_size = 2^num_doublings
@@ -92,6 +123,28 @@
         if observe
             observe_leaf!(; z=point, energy_error, index=n_states)
         end
+    end
+
+    # The half proposes each of its states with probability proportional to
+    # exp(-energy). It holds one of them, at first its first state.
+    propose_first!() = begin
+        copy!(candidate, z)
+        half_weight = energy_error
+        half_accept = log_accept
+    end
+
+    # A later state z takes the place of the one that the half holds, with z's
+    # share of the weight so far. The choice is made at every state, not once
+    # per joined pair: that keeps the draws that earlier versions gave for a
+    # key. `leaf` counts the states of the half from zero.
+    propose_next!(leaf) = begin
+        probability = inv(one(half_weight) + exp(half_weight - energy_error))
+        take = choose_leaf(subtree_key, leaf, probability)
+        if take
+            copy!(candidate, z)
+        end
+        half_weight = logaddexp(half_weight, energy_error)
+        half_accept = logaddexp(half_accept, log_accept)
     end
 
     # The new half takes the draw with probability min(1, w_new / w_old).
@@ -197,23 +250,10 @@ end
         unusable = isnan(energy_error) | (z.logdensity == oftype(z.logdensity, Inf))
         energy_error = ifelse(unusable, oftype(energy_error, -Inf), energy_error)
         weigh_state!()
-        # The half proposes each of its states with probability proportional to
-        # exp(-energy). It holds one of them, and a new state takes its place
-        # with the new state's share of the weight so far. The choice is made at
-        # every state, not once per joined pair: that keeps the draws that
-        # earlier versions gave for a key.
         if leaf == 0
-            copy!(candidate, z)
-            half_weight = energy_error
-            half_accept = log_accept
+            propose_first!()
         else
-            probability = inv(one(half_weight) + exp(half_weight - energy_error))
-            take = choose_leaf(subtree_key, leaf, probability)
-            if take
-                copy!(candidate, z)
-            end
-            half_weight = logaddexp(half_weight, energy_error)
-            half_accept = logaddexp(half_accept, log_accept)
+            propose_next!(leaf)
         end
         if !diverged
             join_pending!(leaf)
@@ -241,32 +281,13 @@ end
         seed_ends!()
         path = span()
         pending = Vector{typeof(path)}(undef, max_depth)    # the subtree that waits at each height
-        weight = zero(step_size)
-        sum_log_accept = oftype(step_size, -Inf)
-        # The two sums of a half. The first state of every half sets both (`extend!`), so nothing reads
-        # these two values. They are assigned here so that a transition does not take the two at entry:
-        # the schedule cannot show that the loop over a half's states writes them before they are read.
-        half_weight = zero(step_size)
-        half_accept = zero(step_size)
-        if record
-            zero_weight = zero(step_size)
-            for old_row in 1:n_states
-                leaf_weights[old_row + 1] = zero_weight
-            end
-        end
+        seed_weights!()
         n_states = 0
         num_doublings = 0
         num_joined = 0
         diverged = false
         turning = false
-        if record
-            leaf_weights[n_states + 1] = one(step_size)
-            energy_error = weight
-            record_state!()
-        end
-        if observe
-            observe_initial!(; z=point)
-        end
+        record_seed!()
     end
 
     finish_doubling!() = begin
@@ -332,18 +353,10 @@ end
         energy_error = ifelse(isnan(energy_error), oftype(energy_error, -Inf), energy_error)
         weigh_state!()
         if leaf == 0
-            copy!(candidate, z)
-            half_weight = energy_error
-            half_accept = log_accept
+            propose_first!()
             half_sum = z.momentum
         else
-            probability = inv(one(half_weight) + exp(half_weight - energy_error))
-            take = choose_leaf(subtree_key, leaf, probability)
-            if take
-                copy!(candidate, z)
-            end
-            half_weight = logaddexp(half_weight, energy_error)
-            half_accept = logaddexp(half_accept, log_accept)
+            propose_next!(leaf)
             half_sum = half_sum .+ z.momentum
         end
         join_pending!(leaf)
@@ -371,31 +384,12 @@ end
         half_sum = momentum0
         tree = (; first=z.momentum, sum=half_sum)
         pending = Vector{typeof(tree)}(undef, max_depth)
-        weight = zero(step_size)
-        sum_log_accept = oftype(step_size, -Inf)
-        # The two sums of a half. The first state of every half sets both (`extend!`), so nothing reads
-        # these two values. They are assigned here so that a transition does not take the two at entry:
-        # the schedule cannot show that the loop over a half's states writes them before they are read.
-        half_weight = zero(step_size)
-        half_accept = zero(step_size)
-        if record
-            zero_weight = zero(step_size)
-            for old_row in 1:n_states
-                leaf_weights[old_row + 1] = zero_weight
-            end
-        end
+        seed_weights!()
         n_states = 0
         num_doublings = 0
         diverged = false
         turning = false
-        if record
-            leaf_weights[n_states + 1] = one(step_size)
-            energy_error = weight
-            record_state!()
-        end
-        if observe
-            observe_initial!(; z=point)
-        end
+        record_seed!()
     end
 
     finish_doubling!() = begin

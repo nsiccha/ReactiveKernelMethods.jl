@@ -8,7 +8,8 @@
 #             a state that is held, whose equations follow its inputs
 #   wrong_in  the route with the other value, "interpreter" where nothing is said
 #
-# The first sixteen are those of the changelog of 0.1.97, "Known: sixteen forms that give another value than in Julia".
+# All but the last are of the changelog of 0.1.97, "Known: sixteen forms that give another value than in Julia". 0.1.98
+# gives the other eight of them the value of plain Julia or refuses them.
 # The last one was found by the run of all texts: a transposed vector is a matrix of one row under JAX too, but not here.
 
 [[text]]
@@ -17,49 +18,12 @@ state = 'twin = d'
 update = 'd.low = 0.0; twin = (; low=x, high=10x); seen = d.low'
 
 [[text]]
-form = 'the matrix of a Cholesky factor under a name of its own'
-state = "F = cholesky(Symmetric(M' * M))"
-update = 'W = F.factors; W .= 3 .* W; seen = F.factors[1, 1]'
-
-[[text]]
 form = 'a loop whose variable has the name of a value'
 update = 'for k in 1:2; x = x + k; end'
 
 [[text]]
-form = 'a stream with two names'
-update = 'other = rng; x = randn(other); y = randn(rng)'
-
-[[text]]
-form = 'a name for a view, and a later write'
-update = 't = transpose(w); w[1] = 9.0; seen = t[1]'
-
-[[text]]
 form = 'one value in the place of an array with .='
 update = 'w .= last(v)'
-
-[[text]]
-form = '.= with a step that gives the target another value'
-state = 'renew!() = begin; w = 0 .* w; return 2 .* v; end'
-update = 'w .= renew!()'
-
-[[text]]
-form = 'an array inside a dotted expression, before a step that writes it'
-state = 'nw!() = begin; w[1] = 50.0; return 2.0; end'
-update = 'v = (w .+ 1) .* nw!()'
-
-[[text]]
-form = 'a place whose index the step on the right changes'
-state = 'nk!() = begin; k = 1; return 2.0; end'
-update = 'w[4 - k] += nk!()'
-
-[[text]]
-form = 'names on the left from a tuple with a step that writes one of them'
-state = 'add!() = begin; w[1] = 50.0; return 1.0; end'
-update = '(w, x) = (v, add!())'
-
-[[text]]
-form = 'a copy onto a choice'
-update = 'copy!(c ? w : v, 2 .* w)'
 
 [[text]]
 form = 'a default that gets a new value and a written field'
@@ -89,10 +53,6 @@ form = 'a state that comes out of an expression'
 state = 'inner = weighed(x, y)'
 update = 'e = identity(inner); e.u = 50.0; seen = e.total'
 julia = {seen = 55.0}
-
-[[text]]
-form = 'a second name for an array, and a write into it'
-update = 'same = w; same[1] = 9.0'
 
 [[text]]
 form = 'a transposed vector as an arm of a choice, beside a vector'

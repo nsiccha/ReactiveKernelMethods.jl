@@ -147,9 +147,12 @@ function _run!(s, x::Sequence)
     foreach(i -> _run!(s, i), x.instructions)
     s
 end
+# The index of a loop is an `Int`, whatever integer its count is, in every form
+# of a method: here and in compiled Julia, where `1:count` gives it, in the
+# procedure (`_procedure_count!`) and in JAX (`_jax_count!`).
 function _repeat_count(count)
     count isa Integer && count >= 0 || throw(ArgumentError("repeat count must be a nonnegative integer"))
-    count
+    Int(count)
 end
 function _run!(s, x::Repeat)
     count = _repeat_count(read!(s, x.count))
