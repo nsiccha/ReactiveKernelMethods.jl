@@ -193,7 +193,7 @@ end
 
     pair = prepare_julia(sum_method(sum_pair), view_examples; data=:data)
     @test_throws MethodError transition!(pair, (nothing,), nothing, view_data)
-    @test transition!(pair, (nothing,), nothing, dense) == (18.0,)
+    @test transition!(pair, (nothing,), nothing, dense) == (first(dense.y) + last(dense.y),)
 
     # Only one of two views is replaced with a dense array on a later call.
     both = (; y=view_data.y, z=longer.y)

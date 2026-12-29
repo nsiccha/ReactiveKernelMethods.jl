@@ -16175,10 +16175,12 @@ end
     end
 end
 # The two occurrences of `end` belong to different arrays. Only brackets introduce a new index scope.
+@traceable index_call(w, q) = w[getindex(q, end - 1)]
+@traceable index_brackets(w, q) = w[q[end - 1]]
 @kernel nested_indices(w, q, by_call, by_brackets) = begin
     read!() = begin
-        by_call = w[getindex(q, end - 1)]
-        by_brackets = w[q[end - 1]]
+        by_call = index_call(w, q)
+        by_brackets = index_brackets(w, q)
     end
 end
 

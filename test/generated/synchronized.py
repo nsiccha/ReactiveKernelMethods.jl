@@ -746,10 +746,10 @@ def bind(**bindings):
             verdicts = jnp.asarray(verdicts)
             thresholds = jnp.asarray(thresholds)
             admit = _admit(summaries, verdicts, settle, thresholds)
-            judged = admit[0]
-            next_verdicts = judged[0]
-            admitted = judged[1]
-            active = judged[2]
+            outputs = admit[0]
+            next_verdicts = outputs[0]
+            admitted = outputs[1]
+            active = outputs[2]
             return (jnp.asarray(next_verdicts), jnp.asarray(admitted, dtype=jnp.int64), jnp.asarray(active, dtype=jnp.bool_))
 
         return kernel
