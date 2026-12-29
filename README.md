@@ -9,6 +9,11 @@ transition and a JAX module. ReactiveKernels compiles each numerical recipe.
 The package supports Julia 1.10 and later. It is not registered, and several
 compiler dependencies use fixes on public forks, so an environment names them.
 
+On Julia 1.12 with a registered Enzyme, a model whose log density has a loop
+that reads the array of the pass before in another order, as
+`v = view(v, length(v):-1:1) .+ 1`, gets a wrong log density and gradient
+without an error. `CHANGELOG.md` names the versions, under 0.1.97.
+
 **To use the package,** add it with those dependencies to an environment of
 your own:
 

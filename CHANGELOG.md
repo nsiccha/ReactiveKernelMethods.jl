@@ -248,6 +248,13 @@ next section says how.
 
 ## 0.1.97
 
+**Wrong on Julia 1.12 with a registered Enzyme, without an error:** the log
+density and the gradient of a model whose loop reads the array of the pass
+before in another order than it fills the new one, as
+`v = view(v, length(v):-1:1) .+ 1`. The repair that this version brings for
+such a loop does not reach that fault. "ReactiveKernels 0.2.399" below says
+where it was seen.
+
 **Breaking in this version.** Each of these says Breaking where it stands
 below, with what it meets or what to change.
 
@@ -5338,6 +5345,14 @@ tests, its examples and its pages had before it.
     move to 0.1.97, or keep 0.1.96 with ReactiveKernels 0.2.267, and sample the
     model again.
   - The repair is in the pinned commit and in ReactiveKernels 0.2.405 and later.
+  - **On Julia 1.12 a registered Enzyme still gets such a loop wrong,** from its
+    second pass on and without an error. The same loop in plain Julia is wrong
+    too, so this fault is Enzyme's, and the repair in ReactiveKernels does not
+    reach it. It was seen with this version on Julia 1.12.7, with Enzyme
+    0.13.234 and 0.13.238. ReactiveKernels' changelog names 0.13.233 too, and
+    says that Julia 1.10 gives the right numbers. Enzyme's `dogfood` line with
+    its repair `noinline_replaced_calls` gave them on Julia 1.12.7. The tests of
+    this version ran on Julia 1.10, with an Enzyme of that line.
   - Another commit of ReactiveKernels is numbered 0.2.399 too and lacks the
     repair. The bound cannot tell the two apart, so name the source by the
     commit that the README gives.
