@@ -111,11 +111,13 @@ with zeros and variance 1. Check later replacements yourself.
   `r = (; r..., counter=0)` for `reset!(rng)`. It wrote the caller's value, and in Julia the caller's value stays as it is. An
   update outside a state has refused this before. Write `copy!(r, (; r..., counter=0))` or `r.counter = 0` where the caller's
   is to change, and give the new value a name of its own where it is not. What the call itself makes, as in
-  `act!((; low=x))` or `act!(copy(d))`, can be given another value as before.
+  `act!((; low=x))` or `act!(copy(d))`, can be given another value as before. A swap of two such arguments, `a, b = b, a`,
+  is refused too, also where nothing reads the caller's values after it: give the two other names, as in `c, d = b, a`.
 - **Breaking:** an update that writes into an array argument, as `x[1] = 5.0`, `x .= y` or `copy!(x, y)`, is refused where a
   later line reads the caller's array or the caller gets it back. The update has a copy, so the write did not reach the caller's
   array, and in Julia it does. The same the other way round: a write into the caller's array by its own name, and a read of the
   argument after it. Use the caller's name in the update, return the new array, as in `w = act!(w)`, or hand over `copy(w)`.
+  A `copy!` onto an argument that holds a factor is refused in the same way, as `copy!(r, cholesky(B))`.
 - `x = 2 .* x` and `x += y` give the argument a new array, as in Julia, and are built as before.
 
 ### The variable of a loop is the loop's own
