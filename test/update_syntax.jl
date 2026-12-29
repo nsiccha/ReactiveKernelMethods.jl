@@ -11460,6 +11460,19 @@ end
     lent.factors .= 2 .* s.A
     s.out = sum(diag(lent.factors))
 end
+# The sum includes every column when the right side fills more than one.
+@kernel fills_field!(s) = begin
+    made = opaque_factor(s.A)
+    lent = deepcopy(made)
+    lent.Vt .= s.A
+    s.out = sum(lent.Vt)
+end
+@kernel fills_field_twice!(s) = begin
+    made = opaque_factor(s.A)
+    lent = deepcopy(made)
+    lent.Vt .= 2 .* s.A
+    s.out = sum(lent.Vt)
+end
 # Julia has no `copy` for an SVD.
 @kernel copies_opaque_vt!(s) = begin
     made = opaque_factor(s.A)
@@ -11698,6 +11711,12 @@ end
     end
     copied_vt!() = begin
         copies_opaque_vt!(__self__)
+    end
+    filled!() = begin
+        fills_field!(__self__)
+    end
+    filled_twice!() = begin
+        fills_field_twice!(__self__)
     end
     copied_h!() = begin
         copies_opaque_h!(__self__)
@@ -19760,10 +19779,13 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         # A one-by-one matrix fills every entry. The example of the field gives its two rows and three columns.
         small = spd[1:1, 1:1]
         wide(A) = (; Vt=zeros(2, 3))
-        t = compile_state_transition(S.writes_view, :copied_vt!, (; A=small, out=0.0, lent=wide(small));
-            outputs=(:out,), bindings=(; opaque_factor=wide))
-        @test only(values(run!(t))) ≈ 4 * only(small)
-        @test only(values(transition!(prepare_julia(t)))) ≈ 4 * only(small)
+        for (update, scale) in ((:filled!, 1), (:filled_twice!, 2))
+            t = compile_state_transition(S.writes_view, update, (; A=small, out=0.0, lent=wide(small));
+                outputs=(:out,), bindings=(; opaque_factor=wide))
+            expected = 6 * scale * only(small)
+            @test only(values(run!(t))) ≈ expected
+            @test only(values(transition!(prepare_julia(t)))) ≈ expected
+        end
     end
     returned(f; kw...) = compile_state_transition(S.returns_a_factor, :go!, (; A=spd, out=0.0, result=pair_of(spd));
         outputs=(:out,), bindings=(; opaque_factor=f), kw...)
