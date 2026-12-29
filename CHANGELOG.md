@@ -76,9 +76,12 @@ next section says how.
   values, and not `init=0`.
   - `total = sum(abs2, r; init=0.0)` with `r = transpose(x)` is built too, as
     `total = sum(abs2, r)` was.
-  - JAX takes a start for `sum` and `prod` alone. Writing the JAX module of
-    `maximum(abs, v; init=x)` stops with ReactiveKernels' error "keyword
-    arguments init to `maximum` have no JAX translation".
+  - Over an array, JAX takes a start for `sum` and `prod` alone, and C++ for
+    `maximum` and `minimum` alone. The others stop with ReactiveKernels' error
+    when the JAX or C++ text is written, as "keyword arguments init to `maximum`
+    have no JAX translation". The interpreter and compiled Julia take all four.
+  - For a vector that is not empty, `max(x, maximum(abs, v))` is written for
+    both, and so is `sum(abs(y) for y in v; init=x)`.
 - **The product of a vector of flags with a transposed one.**
   `a * transpose(b)` for two `Vector{Bool}` has the shape and the flags of
   `a .* transpose(b)`. Where `row = transpose(b)` stands in a line before,
