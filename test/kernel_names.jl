@@ -355,7 +355,8 @@ end
     # An equation of the state is computed again after the write. A name that took its value before is not.
     refused("gives the array `ew` a second name, `t`, writes into `w`, which is that array too, and reads `t` after that",
         "t = ew\nw[1] = 9.0\nout = sum(t)"; updates="ew = w")
-    refused(shows("ew", "w", "ew") * "`w`", "ew[1] = 9.0\nout = sum(w)"; updates="ew = w")
+    refused("the equation `ew = w` gives `ew` in Julia an array that `w` holds too, and no copy of it. The method writes into " *
+        "`ew` and reads `w` after that", "ew[1] = 9.0\nout = sum(w)"; updates="ew = w")
     @test gives_julias_values("t = ew\nw[1] = 9.0\nout = sum(t)", (:out,); updates="ew = 2 .* w")
 end
 
@@ -462,6 +463,105 @@ end
     given("mine = copy(ends)\nmine.p[1] = 9.0\nout = sum(ends.p)", (3.0,))
     @test_throws "gives the named tuple `ends` a second name, `mine`, writes into `mine.p` and reads " build(ends,
         "mine = ends\nmine.p[1] = 9.0\nout = sum(ends.p)", (:out,))
+end
+
+# An equation gives its name the value that another name has, as `ew = w`, until a line gives it one.
+@testset "a name with an equation" begin
+    right(updates, body, outputs=(:out,)) = @test gives_julias_values(body, outputs; updates)
+    refused(text, updates, body, outputs=(:out,)) = @test_throws text build(updates, body, outputs)
+    shows(new, old) = "the equation `$new = $old` gives `$new` in Julia an array that `$(old[1:1])` holds too"
+    refused(shows("ew", "w"), "ew = w", "ew[1] = 9.0\nout = sum(w)")
+    refused(shows("ew", "w'"), "ew = w'", "ew[1] = 9.0\nout = sum(w)")
+    refused("take a copy in the equation, `ew = copy(w)`", "ew = w", "ew[1] = 9.0", (:w,))
+    right("ew = copy(w)", "ew[1] = 9.0\nout = sum(w)")
+    refused("writes into `w`", "ew = w", "t = w\nw[1] = 9.0\nout = sum(t) + ew[1]")
+    @testset "that a line gives $value" for value in ("2 .* w", "copy(w)", "copy(y)", "copy(ew)")
+        right("ew = w", "ew = $value\new[1] = 9.0\nout = sum(w)", (:out, :w))
+        right("ew = w", "if c\new = $value\new[1] = 9.0\nend\nout = sum(w)", (:out, :w))
+    end
+    # The other way through the text has the array of `w`.
+    refused(shows("ew", "w"), "ew = w", "if c\new = copy(y)\nend\new[1] = 9.0\nout = sum(w)")
+    @testset "that is written in a branch or a loop, and read" begin
+        right("ew = w", "if c\new[1] = 9.0\nend\nout = sum(ew)")
+        right("ew = w'", "for i in 1:n\new .= ew .+ 1.0\nend\nout = sum(ew)")
+        right("ew = w", "i = 0\nwhile i < n\ni = i + 1\new[1] += 1.0\nend\nout = sum(ew)")
+        refused(shows("ew", "w"), "ew = w", "if c\new[1] = 9.0\nend\nout = sum(w)")
+        # After a write into `w` the equation gives the value again, and `w` has not seen the other write.
+        refused(shows("ew", "w"), "ew = w", "if c\new[1] = 9.0\nend\nw[2] = 7.0\nout = sum(ew)")
+        refused(shows("ew", "w"), "ew = w", "ew[1] = 9.0\nw[2] = 7.0\nout = sum(ew)")
+        # A write under another name of `w` reaches the equation too.
+        refused(second("array", "w", "t", "into `t`", "w"), "ew = 2 .* w",
+            "if c\new[1] = 9.0\nend\nt = w\nt[1] = 7.0\nout = sum(ew)")
+    end
+    @testset "that gives a named tuple" begin
+        both = "the equation `ez = z` gives `ez` in Julia the named tuple that `z` holds too"
+        refused(both, "ez = z", "ez.b = 5.0\nout = z.b")
+        refused(both, "ez = z", "ez.p[1] = 5.0", (:z,))
+        refused(both, "ez = z", "t = z\nez.b = 5.0\nout = t.b")
+        refused("gives the named tuple `ez` a second name, `t`, ", "ez = z", "t = ez\nz.p[1] = 5.0\nout = sum(t.p)")
+        right("ez = z", "ez.b = 5.0\nout = ez.b")
+        right("ez = z", "z.b = 5.0\nout = ez.b")
+        right("ez = z", "z.p[1] = 5.0\nout = sum(ez.p)")
+    end
+    # Each name is asked once, and not once for each way to it.
+    @testset "that others lead to in many ways" begin
+        names = ["e$i" for i in 1:24]
+        equations = join(["e1 = first((w, w))"; ["$b = first(($a, $a))" for (a, b) in zip(names, names[2:end])]], "\n")
+        given = join(("$a = 2 .* w" for a in names), "\n")
+        @test (@elapsed gives(plain(equations, "$given\nt = e24\nout = sum(t)", (:out,)), equations,
+            "$given\nt = e24\nout = sum(t)", (:out,))) < 300
+    end
+end
+
+@testset "a value that stays, or is copied onto its own name" begin
+    refused(new, body; old="w") = @test_throws "`go!` gives the array `$old` a second name, `$new`, " build("", body, (:out,))
+    right(body) = @test gives_julias_values(body, (:out,))
+    # The line reads the value that has missed the write.
+    refused("t", "t = w\nt[1] = 9.0\nw = copy(w)\nout = sum(w)")
+    refused("t", "t = z.p\nt[1] = 9.0\nz.p = copy(z.p)\nout = sum(z.p)"; old="z.p")
+    refused("t", "t = z.p\nt[1] = 9.0\nz = copy(z)\nout = sum(z.p)"; old="z.p")
+    refused("t", "t = w\nw = w\nt[1] = 9.0\nout = sum(w)")
+    refused("t", "t = z.p\nz.p = z.p\nt[1] = 9.0\nout = sum(z.p)"; old="z.p")
+    @test_throws "gives the named tuple `z` a second name, `t`, " build("", "t = z\nz = z\nt.b = 9.0\nout = z.b", (:out,))
+    right("t = w\nw = copy(w)\nt[1] = 9.0\nout = sum(w)")
+    right("t = z.p\nz.p = copy(z.p)\nz.p[1] = 9.0\nout = sum(t)")
+    right("t = z\nz.b = z.b\nout = t.b")
+    right("t = z\nz = z\nout = t.b + z.b")
+    # Another named tuple, with the arrays of the old one.
+    right("t = z\nz = (; z...)\nt.b = 9.0\nout = z.b")
+    refused("t", "t = z.p\nz = (; z..., b=1.0)\nz.p[1] = 9.0\nout = sum(t)"; old="z.p")
+end
+
+@testset "a line that reads the name to which it gives a value" begin
+    refused(new, text, body) = @test_throws "a line gives `$new` the value `$text`, which in Julia " build("", body, (:out,))
+    right(body) = @test gives_julias_values(body, (:out,))
+    # `t` can still have what it had.
+    refused("t", "c ? t : y", "t = w\nt = c ? t : y\nt[1] = 9.0\nout = sum(w)")
+    refused("w", "c ? w : y", "t = w\nw = c ? w : y\nw[1] = 9.0\nout = sum(t)")
+    refused("t", "vec(t)", "t = w\nt = vec(t)\nt[1] = 9.0\nout = sum(w)")
+    right("t = w\nt = t .+ 1.0\nt[1] = 9.0\nout = sum(w)")
+    # Two results with one value, and two with values of their own.
+    refused("s", "w", "t, s, x = w, w, 1.0\nt[1] = 9.0\nout = sum(s)")
+    right("t, s, x = w, y, 1.0\nt[1] = 9.0\nout = sum(s)")
+    # A named tuple by a choice, also where no other line gives a second name or reads the field.
+    refused("t", "c ? z : t", "t = copy(z)\nt = c ? z : t\nt.b = 5.0\nout = 2 * z.b")
+    @test_throws "a line gives `t` the value `c ? z : t`" build("", "t = copy(z)\nt = c ? z : t\nt.b = 5.0", (:z,))
+    refused("t", "c ? (z, 1.0) : (t, 2.0)", "t = copy(z)\ns = 1.0\nt, s = c ? (z, 1.0) : (t, 2.0)\nt.b = 9.0\nout = z.b")
+    right("t = copy(z)\nt = c ? z : t\nout = t.b + z.b")
+    # The words have the places of the text.
+    refused("t", "c ? z.p : w", "t = c ? z.p : w\nt[1] = 9.0\nout = sum(w)")
+    @test_throws "put a copy into it, `copy(w)`" build("", "t, s = c ? (w, 1.0) : (y, 2.0)\nt[1] = 9.0\nout = sum(w)", (:out,))
+end
+
+@testset "a write into a whole array reads what it writes" begin
+    refused(old, new, body) = @test_throws "gives the array `$old` a second name, `$new`, " build("", body, (:out,))
+    right(body) = @test gives_julias_values(body, (:out,))
+    refused("w", "saved", "saved = w\nw .= w .+ 1.0\nw .= saved\nout = sum(w)")
+    refused("w", "saved", "saved = w\nw[1] = 9.0\nz.p .= saved\nout = sum(z.p)")
+    right("saved = copy(w)\nw .= w .+ 1.0\nw .= saved\nout = sum(w)")
+    right("saved = w\ny .= saved\ny[1] = 9.0\nout = sum(y) + sum(w)")
+    # An entry on the left is no read of the array.
+    right("t = y\nt[1] = 9.0\ns, y[2] = w, x\nout = sum(s)")
 end
 
 @testset "a named tuple with one name, or with a second one that misses no write" begin
