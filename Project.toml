@@ -24,9 +24,9 @@ LogExpFunctions = {url = "https://github.com/nsiccha/LogExpFunctions.jl.git", re
 MutatingFunctions = {url = "https://github.com/nsiccha/MutatingFunctions.jl.git", rev = "9a8d312faaf6a66f5e3ecb5d1e2d47b053aa12e8"}
 # Both printers use the same revision as the core. ReactiveKernelsCpp is a weak
 # dependency: this entry and its bound below say which one fits.
-ReactiveKernels = {url = "https://github.com/nsiccha/ReactiveKernels.jl.git", rev = "1e8fddda95a21e40c655ac456099fcd2b5198c3a", subdir = "packages/ReactiveKernels"}
-ReactiveKernelsCpp = {url = "https://github.com/nsiccha/ReactiveKernels.jl.git", rev = "1e8fddda95a21e40c655ac456099fcd2b5198c3a", subdir = "packages/ReactiveKernelsCpp"}
-ReactiveKernelsJAX = {url = "https://github.com/nsiccha/ReactiveKernels.jl.git", rev = "1e8fddda95a21e40c655ac456099fcd2b5198c3a", subdir = "packages/ReactiveKernelsJAX"}
+ReactiveKernels = {url = "https://github.com/nsiccha/ReactiveKernels.jl.git", rev = "c7d229835cfc2652832e05929311b8ead829283e", subdir = "packages/ReactiveKernels"}
+ReactiveKernelsCpp = {url = "https://github.com/nsiccha/ReactiveKernels.jl.git", rev = "c7d229835cfc2652832e05929311b8ead829283e", subdir = "packages/ReactiveKernelsCpp"}
+ReactiveKernelsJAX = {url = "https://github.com/nsiccha/ReactiveKernels.jl.git", rev = "c7d229835cfc2652832e05929311b8ead829283e", subdir = "packages/ReactiveKernelsJAX"}
 # BayesianRegressionModels and its pinned Distributions fork declare this as
 # `rev = "dogfood"`. A consumer's resolver reads every table, so this one must
 # name the same url and rev, or it stops with `[sources] conflict`.
@@ -63,12 +63,11 @@ PythonCall = "0.9.37"
 # Before 0.2.405 a model's log density and gradient could come out wrong,
 # without an error, where a loop's step reads the array of the pass before in
 # another order than it fills the new one (test/loop_gradients.jl).
-ReactiveKernels = "0.2.417"
-# Keep the fixes for shared arrays in C++ and for whole rows and Float32
-# constants in JAX. No extension loads ReactiveKernelsCpp: whoever asks for C++
-# text loads it (src/back_ends.jl), and this bound says which one fits.
-ReactiveKernelsCpp = "0.1.17"
-ReactiveKernelsJAX = "0.1.11"
+ReactiveKernels = "0.2.453"
+# The JAX printer must take `end` in w[getindex(q, end)] from w.
+# Callers that emit C++ load the matching printer (src/back_ends.jl).
+ReactiveKernelsCpp = "0.1.25"
+ReactiveKernelsJAX = "0.1.23"
 # The emission of a model takes `runtime_checks` in every 0.2 (first in
 # 0.1.410), and `coordinate_names` is exported. 0.2.150 is the first that
 # loads beside ReactiveKernels 0.2.346 or later, whose C++ back end is a

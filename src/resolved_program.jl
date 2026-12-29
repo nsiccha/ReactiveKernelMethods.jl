@@ -351,7 +351,8 @@ of a kernel. In a method:
   condition, so a test would save nothing there. The emitted text is the same
   for one chain and for many.
 - A closed `resolved_kernel` keeps the condition. Native execution, C,
-  C++ and WebAssembly test it. The JAX printer runs the statements always.
+  C++ and WebAssembly test it. The JAX printer takes the first arm for
+  a dynamic condition. A static condition can select its arm when tracing.
 - `resolved_procedure` keeps the statements without the test, including
   when the procedure is cut at a model call.
 - Statements that call a kernel no target sees into (a `BlackBoxKernel`, as a

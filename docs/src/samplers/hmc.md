@@ -89,7 +89,7 @@ draw = run!(step)
 draw.position, draw.logdensity, draw.gradient
 ```
 
-For a kernel with a second input, pass the data as `control`, as in [the NUTS regression](nuts.md#a-model-kernel-and-its-data). The L-BFGS, finite start, Pathfinder and MCLMC builders take these same keywords. A joint target with its own gradient still goes before the semicolon in `hamiltonian_monte_carlo`.
+For a kernel with a second input, pass the data as `control`, as in [the NUTS regression](nuts.md#A-model-kernel-and-its-data). The L-BFGS, finite start, Pathfinder and MCLMC builders take these same keywords. A joint target with its own gradient still goes before the semicolon in `hamiltonian_monte_carlo`.
 
 ## Three steps on a Gaussian
 

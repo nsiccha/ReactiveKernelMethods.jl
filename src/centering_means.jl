@@ -124,9 +124,7 @@ function _block_mean_kernels(plan, T)
     end
     geometry_spec = @kernel block_mean_geometry(model_position) = begin
         split = split_point(model_position)
-        result = geometry(split)
-        location = result[1]
-        log_scale = result[2]
+        location, log_scale = geometry(split)
         return location, log_scale
     end
     # The leaf score already reads the sampler frame. The inner map owns

@@ -168,12 +168,12 @@ def _build_kernel_4():
         fraction = jnp.where(observed, weights / weight, 0.0)
         mean_q = m[1] + fraction * dq
         mean_g = m[2] + fraction * dg
-        updated = (jnp.where(observed, weight, m[0]), jnp.where(observed, mean_q, m[1]), jnp.where(observed, mean_g, m[2]), jnp.where(observed, m[3] + weights * dq * (positions - mean_q), m[3]), jnp.where(observed, m[4] + weights * dg * (gradients - mean_g), m[4]), jnp.where(observed, m[5] + weights * dq * (gradients - mean_g), m[5]), jnp.where(observed, m[6] + fraction * (log_jacobians - m[6]), m[6]), jnp.where(observed, m[7] + new_group, m[7]))
         def _candidate_matrix() -> jax.Array:
             """Compute `_candidate_matrix` from its authored source."""
-            return jnp.concatenate([updated[0][:, None], updated[1][:, None], updated[2][:, None], updated[3][:, None], updated[4][:, None], updated[5][:, None], updated[6][:, None], updated[7][:, None]], axis=1)
+            return jnp.concatenate([weight[:, None], mean_q[:, None], mean_g[:, None], (m[3] + weights * dq * (positions - mean_q))[:, None], (m[4] + weights * dg * (gradients - mean_g))[:, None], (m[5] + weights * dq * (gradients - mean_g))[:, None], (m[6] + fraction * (log_jacobians - m[6]))[:, None], (m[7] + new_group)[:, None]], axis=1)
         candidate_matrix = _candidate_matrix()
-        return candidate_matrix
+        updated = candidate_matrix
+        return jnp.where(observed[..., None], updated, acc)
 
 
     def kernel(acc: ArrayLike, positions: ArrayLike, gradients: ArrayLike, log_jacobians: ArrayLike, weights: ArrayLike, new_group: ArrayLike) -> jax.Array:
@@ -255,11 +255,6 @@ def _build_kernel_5():
         return ((acc[:, 0], acc[:, 1], acc[:, 2], acc[:, 3], acc[:, 4], acc[:, 5], acc[:, 6], acc[:, 7]),)
 
 
-    def _merged_field(combine: ArrayLike, take_right: ArrayLike, both: ArrayLike, right: ArrayLike, left: ArrayLike) -> jax.Array:
-        """Compute `_merged_field` from its authored source."""
-        return jnp.where(combine, both, jnp.where(take_right, right, left))
-
-
     def _moment_merge(left: ArrayLike, right: ArrayLike) -> jax.Array:
         """Compute `_moment_merge` from its authored source."""
         candidate_moments = _candidate_moments(left)
@@ -273,20 +268,12 @@ def _build_kernel_5():
         dq = b[1] - a[1]
         dg = b[2] - a[2]
         correction = a[0] * fraction
-        merged_field = _merged_field(combine, take_right, weight, b[0], a[0])
-        merged_field_2 = _merged_field(combine, take_right, a[1] + fraction * dq, b[1], a[1])
-        merged_field_3 = _merged_field(combine, take_right, a[2] + fraction * dg, b[2], a[2])
-        merged_field_4 = _merged_field(combine, take_right, a[3] + b[3] + correction * dq * dq, b[3], a[3])
-        merged_field_5 = _merged_field(combine, take_right, a[4] + b[4] + correction * dg * dg, b[4], a[4])
-        merged_field_6 = _merged_field(combine, take_right, a[5] + b[5] + correction * dq * dg, b[5], a[5])
-        merged_field_7 = _merged_field(combine, take_right, a[6] + fraction * (b[6] - a[6]), b[6], a[6])
-        merged_field_8 = _merged_field(combine, take_right, a[7] + b[7], b[7], a[7])
-        merged = (merged_field, merged_field_2, merged_field_3, merged_field_4, merged_field_5, merged_field_6, merged_field_7, merged_field_8)
         def _candidate_matrix() -> jax.Array:
             """Compute `_candidate_matrix` from its authored source."""
-            return jnp.concatenate([merged[0][:, None], merged[1][:, None], merged[2][:, None], merged[3][:, None], merged[4][:, None], merged[5][:, None], merged[6][:, None], merged[7][:, None]], axis=1)
+            return jnp.concatenate([weight[:, None], (a[1] + fraction * dq)[:, None], (a[2] + fraction * dg)[:, None], (a[3] + b[3] + correction * dq * dq)[:, None], (a[4] + b[4] + correction * dg * dg)[:, None], (a[5] + b[5] + correction * dq * dg)[:, None], (a[6] + fraction * (b[6] - a[6]))[:, None], (a[7] + b[7])[:, None]], axis=1)
         candidate_matrix = _candidate_matrix()
-        return candidate_matrix
+        merged = candidate_matrix
+        return jnp.where(combine[..., None], merged, jnp.where(take_right[..., None], right, left))
 
 
     def kernel(left: ArrayLike, right: ArrayLike) -> jax.Array:

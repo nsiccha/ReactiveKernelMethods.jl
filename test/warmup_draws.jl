@@ -323,21 +323,39 @@ state_json(x::Number) = Dict("dtype" => string(typeof(x)), "value" => json_value
 json_value(x::AbstractFloat) = isfinite(x) ? x : isnan(x) ? "nan" : x > 0 ? "inf" : "-inf"
 json_value(x) = x
 
-# The emitted module of a warm-up, a chain's first state, and its state after
-# `rounds` rounds of the interpreter.
-function write_case(directory, name, case, rounds)
-    carried = warmuphmc_carried(case.method)
-    source = jax_source(case.method, carried)
-    # The module imports none of the package's Python functions for draws.
-    @test !occursin("rkm_", source)
-    write(joinpath(directory, "$name.py"), source)
-    state = case.fresh()
-    initial = Dict(String(n) => state_json(read!(state, n)) for n in carried)
+# A chain's first state, and its state after `rounds` rounds of the interpreter.
+function chain_states(case, rounds; state=case.fresh())
+    written() = Dict(String(n) => state_json(read!(state, n)) for n in warmuphmc_carried(case.method))
+    initial = written()
     for _ in 1:rounds
         run!(state, case.method.method)
     end
-    final = Dict(String(n) => state_json(read!(state, n)) for n in carried)
-    Dict{String,Any}("name" => name, "rounds" => rounds, "scales" => SCALES, "initial" => initial, "final" => final)
+    Dict{String,Any}("initial" => initial, "final" => written())
+end
+# The emitted module of a warm-up and the states of a chain.
+function write_case(directory, name, case, rounds)
+    source = jax_source(case.method, warmuphmc_carried(case.method))
+    # The module imports none of the package's Python functions for draws.
+    @test !occursin("rkm_", source)
+    write(joinpath(directory, "$name.py"), source)
+    merge(chain_states(case, rounds), Dict{String,Any}("name" => name, "rounds" => rounds, "scales" => SCALES))
+end
+# The dense warm-up for a batch, in which Python counts the factorizations: the
+# factor's kernel by itself in both modes of the runtime checks, with its result
+# for a metric that changed, and the round in the mode that a batch is exported
+# in, with the states of two chains.
+function write_batch(directory)
+    M = Matrix{Float64}
+    refresh = RKM._typed_kernel(RKM._refresh_factor_kernel, :refreshed; metric=M, factor=M, changed=Bool)
+    for mode in (:raise, :checkify)
+        write(joinpath(directory, "factor_$mode.py"), jax_kernels((; refresh); runtime_checks=mode))
+    end
+    write(joinpath(directory, "dense_batch.py"),
+        jax_source(DENSE.method, warmuphmc_carried(DENSE.method); runtime_checks=:checkify))
+    old = M(I, 3, 3)
+    Dict{String,Any}("metric" => state_json(METRIC), "old" => state_json(old),
+        "new" => state_json(invoke_kernel(refresh, METRIC, old, true)),
+        "chains" => [chain_states(DENSE, ROUNDS.dense; state=DENSE.fresh(; root)) for root in (17, 18)])
 end
 # What Python's `rkm_warmuphmc.warmuphmc_state` builds the same first state from.
 loader(case) = Dict{String,Any}("spec" => warmuphmc_state_spec(case.method, case.prototype), "key" => 17,
@@ -390,7 +408,7 @@ end
             cases = [merge(write_case(directory, "diagonal", DIAGONAL, ROUNDS.diagonal), loader(DIAGONAL),
                     Dict{String,Any}("native_spec" => native_spec(diagonal))),
                 merge(write_case(directory, "dense", DENSE, ROUNDS.dense), dense_loader(DENSE),
-                    Dict{String,Any}("native_spec" => native_spec(dense)))]
+                    Dict{String,Any}("native_spec" => native_spec(dense), "batch" => write_batch(directory)))]
             write(joinpath(directory, "cases.json"), JSON.json(cases))
             emission = try
                 write_float32_case(directory)

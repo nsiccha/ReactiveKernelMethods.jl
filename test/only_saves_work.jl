@@ -67,6 +67,23 @@ end
         end
     end
 end
+# At the first join x is current on just one path. The scheduler copies
+# the later conditional reads into both arms, then copies the last one again.
+@kernel copied(a, b, c, n, m, take) = begin
+    x = model(b)
+    y = other(c)
+    guarded!() = begin
+        if only_saves_work(n != 0)
+            a += (x + y) * n
+        end
+        if only_saves_work(m != 0)
+            a += x * m
+        end
+        if take
+            a += x
+        end
+    end
+end
 # The guarded statement calls no kernel and reads no value of the model. It
 # writes what the model's value depends on: run at every pass, it would make
 # `doubled` stale at every pass, and each next read would call the model.
@@ -95,6 +112,9 @@ module ClosedGuardModel
 using ReactiveKernels: @kernel
 @kernel twice(x) = begin
     result = 2x
+end
+@kernel triple(x) = begin
+    result = 3x
 end
 end
 
@@ -249,6 +269,29 @@ end
         @test lazy(modelled(:guarded!, 3)) == lazy(modelled(:plain!, 3))
         t = modelled(:guarded!, 3)
         @test called(() -> @test transition!(prepare_julia(t)).a == 4.0) == 1
+    end
+
+    @testset "a copied conditional read cannot hide a second model call" begin
+        P = ReactiveKernels.Procedures
+        s = compile_state_transition(S.copied, :guarded!, (; a=1, b=2, c=3, n=0, m=1, take=true);
+            outputs=(:a,), bindings=(; model=BlackBoxKernel(:model; native=NativeBinding(x -> 2x)),
+                other=BlackBoxKernel(:other; native=NativeBinding(x -> 3x))), hints=(; x=0, y=0))
+        bindings = (; model_binding..., other=PureKernel(ClosedGuardModel.triple; have=(:x,), want=:result))
+        # Raw counts are two against two. Unfolding the second guard leaves
+        # only one call of model in the false arm and makes the first test necessary.
+        outer = only(i for i in s.program.body.instructions if R._guards(i))
+        @test R._stays_tested(s.program.graph, outer)
+        closed = R._resolved_procedure(:resolved_kernel, s.program, s.prototypes;
+            bindings, outputs=s.outputs, output_names=(:a,), name=:method_kernel, hints=false, open=false)
+        branch = only(i for i in closed.procedure.body if i isa P.If && i.condition === closed.names[outer.condition])
+        @test isnothing(branch.mark)
+        # JAX must evaluate other(c) only under this particular predicate.
+        computes_y(i) = i isa P.Call && closed.names[:y] in i.outputs
+        @test any(computes_y, branch.yes)
+        @test !any(computes_y, branch.no)
+        @test !any(computes_y, closed.procedure.body)
+        result = ReactiveKernels.prepare(resolved_kernel(s; bindings); want=:result)(entry(s)...)
+        @test (result isa NamedTuple ? only(values(result)) : result) == 9
     end
 
     @testset "so does a guard whose statements make the model's value stale" begin

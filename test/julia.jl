@@ -911,21 +911,19 @@ end
 
     # The zeros among a broadcast's operands: the kernel is passed on for the same
     # reason. With the dot, `zero.(shift)` is a part of the broadcast and no step.
-    # ReactiveKernels' writer has no direct way for `ifelse.` (its snag
-    # `prepare-into-cop-002d8bc6`), so the result is copied into the slot.
+    # ReactiveKernels writes it straight into the slot.
     x, shift, adds = [1.0, 2.0, 3.0], [0.5, 0.5, 0.5], [true, false, true]
     operand = PureKernel(inline_zero_operand; have=(:x, :shift, :adds), want=:added)
     ws = prepare_julia(single_method(operand, (:x, :shift, :adds), (:added,)), (x=x, shift=shift, adds=adds, added=x))
-    @test_broken fills_slot(ws)
+    @test fills_slot(ws)
     @test transition!(ws, (dest,), nothing, x, shift, adds) == ([0.5, 0.0, 2.5],)
     @test warmbytes(ws, (dest,), nothing, (x, shift, adds)) == 0
 
     # Zeros under an undotted minus and in a product with a scalar: passed on too,
-    # because the zeros and the product come as one such call. The writer has no
-    # direct way for an undotted sum of arrays either (the same snag).
+    # because the zeros and the product come as one such call.
     undotted = PureKernel(inline_zero_undotted; have=(:total, :scale), want=:same)
     ws = prepare_julia(single_method(undotted, (:total, :scale), (:same,)), (total=total, scale=2.0, same=total))
-    @test_broken fills_slot(ws)
+    @test fills_slot(ws)
     @test transition!(ws, (dest,), nothing, total, 2.0) == (total,)
     @test warmbytes(ws, (dest,), nothing, (total, 2.0)) == 0
 
@@ -1048,11 +1046,10 @@ end
         @test transition!(ws, (dest,), nothing, y) == (plain_two(y, bound),)
     end
 
-    # Lines over matrices of one size are one loop too, but the writer of ReactiveKernels has no direct way for them: the
-    # result is copied.
+    # Lines over matrices of one size are one loop too, written straight into the slot.
     A, B = [1.0 2.0; 3.0 4.0; 5.0 6.0], [0.5 1.0; -2.0 0.25; 0.0 1.0]
     ws = prepare_julia(single_method(two, (:y, :w), (:g,)), (y=A, w=B, g=A))
-    @test_broken fills_slot(ws)
+    @test fills_slot(ws)
     @test transition!(ws, (similar(A),), nothing, A, B) == (plain_two(A, B),)
     @test warmbytes(ws, (similar(A),), nothing, (A, B)) == 0
 end

@@ -49,8 +49,8 @@ OffsetArrays = "1.18.0"
 OutputSignatures = "0.1.7, 0.2"
 Pathfinder = "0.10.9"
 PythonCall = "0.9.37"
-ReactiveKernels = "0.2.417"
-ReactiveKernelsCpp = "0.1.17"
+ReactiveKernels = "0.2.453"
+ReactiveKernelsCpp = "0.1.25"
 ReactiveKernelsPPL = "0.2.135"
 ReactiveKernelsDistributionKernels = "0.1.30"
 ReparametrizableDistributions = "0.3.1, 0.4"
@@ -105,7 +105,7 @@ rev = "12e056b8a3c84f77bd773361f986d5dad3dcc1ab"
 
 [sources.ReactiveKernels]
 url = "https://github.com/nsiccha/ReactiveKernels.jl.git"
-rev = "1e8fddda95a21e40c655ac456099fcd2b5198c3a"
+rev = "c7d229835cfc2652832e05929311b8ead829283e"
 subdir = "packages/ReactiveKernels"
 
 [sources.BayesianRegressionModels]
@@ -118,7 +118,7 @@ rev = "d9d939fd5b1472c0cf6184d0b1709aba19960e8f"
 
 [sources.ReactiveKernelsDistributionKernels]
 url = "https://github.com/nsiccha/ReactiveKernels.jl.git"
-rev = "1e8fddda95a21e40c655ac456099fcd2b5198c3a"
+rev = "c7d229835cfc2652832e05929311b8ead829283e"
 subdir = "packages/ReactiveKernelsDistributionKernels"
 
 # The four packages below are at their published heads. Without a pin here, the
