@@ -9,6 +9,23 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.100
+
+### `examples/brm_export.jl` is gone
+
+- **Breaking: the file `examples/brm_export.jl` is removed.** Since 0.1.96 it
+  defined nothing and only loaded packages, for a script that still included it.
+  Such a script now stops at the include with a `SystemError` that names the file.
+  - **What to change:** delete the include and write `using` for the packages that
+    the script calls. For `export_brm_method` alone that is
+    `using ReactiveKernelMethods, BayesianRegressionModels, ReactiveKernelsPPL` and
+    `using WarmupHMC, Enzyme`.
+  - The include also loaded LogDensityProblems, ReactiveKernels, Random and JSON,
+    `AutoEnzyme` of DifferentiationInterface, and `with_progress` and
+    `snapshot_progress` of Treebars. A script that uses a name of these needs its
+    own `using` line for it.
+  - The function itself and what it writes are the same.
+
 ## 0.1.99
 
 **Breaking in this version.** Each of these says Breaking where it stands
