@@ -289,6 +289,60 @@ this file. An entry that breaks something a dependant relies on says
   the portable entry already did. For example, an explicit `min_step_size=1e-250`
   rounds to zero in `Float32`. Omit it or give a representable positive minimum.
 
+### Exporting methods with ReactiveKernels 0.2.454
+
+- **Breaking:** use ReactiveKernels 0.2.454 or later in the 0.2 series,
+  ReactiveKernelsJAX 0.1.25 or later in the 0.1 series and, for C++,
+  ReactiveKernelsCpp 0.1.25 or later in the 0.1 series.
+- **Regenerate JAX modules** that use `end` in a `getindex` or `view` call
+  inside another array's brackets. In `w[getindex(q, end - 1)]`, `end` now
+  means the last index of `w`, as in Julia. Using the last index of `q` could
+  silently select another entry. In `w[q[end - 1]]` it still belongs to `q`.
+- Recheck model results if a function returns a logical mask to a
+  `plate_cell` that indexes an array the kernel makes. ReactiveKernels
+  could read `true` as row 1 and give a wrong value or gradient. RKM's
+  own samplers do not call `plate_cell`.
+- **Regenerate JAX modules** that mix narrow or unsigned integers with other
+  integer types. With `n = UInt8(200)`, `1 - n` gave 57 in place of `-199`.
+  The descending loop `for i in n:-1:1` from the 0.1.98 warning now runs
+  all 200 rounds. A traced function can count down from an unsigned integer
+  of up to 32 bits. The JAX printer refuses a `UInt64` endpoint there.
+- JAX now takes `maximum(abs, v; init=x)` and `minimum(abs, v; init=x)`
+  over an array, and C++ takes `sum` and `prod` with `init`. This lifts the
+  restriction in 0.1.98. An empty array gives `x`.
+- JAX and C++ now take a dotted chain such as `sum(w .* (0.0 .< w .< 2.0))`.
+  The two separate comparisons suggested in 0.1.99 are optional here.
+- JAX now takes `div(7.0, 2)` and compares known types in
+  `typeof(x) === typeof(y)`. Where the printer cannot tell whether an
+  array is a view, it refuses a comparison that needs that information.
+  Earlier modules could contain invalid Python.
+- **Regenerate affected JAX modules and rerun `prepare_data`.** Two
+  changes correct values that could be wrong without a warning.
+  - From ReactiveKernelsJAX 0.1.24, a call without explicit keywords
+    respects the more specific method Julia selects even when only a
+    broader method has `@traceable`. This includes calls that use keyword
+    defaults. The old module could also give a wrong gradient.
+  - From 0.1.25, type tests follow the branch taken and the type of the
+    loop index. For example, after `x = c > 0 ? 1 : 2.0`, `typeof(x) <: Integer`
+    follows `c > 0`. If different user methods apply depending on the
+    run-time type, export names the call and stops.
+- **Breaking:** `cpp_source(...; name=:gamma)` and `name=:round` now fail
+  at export because the C library declares those names. Choose a distinct
+  entry name such as `name=:warmup_round`.
+- **Breaking:** a kernel that reads several results of another kernel now
+  checks its declared input types. Passing a view to `y::Vector{Float64}`
+  can raise a `MethodError`. Pass `collect(y)` or declare
+  `y::AbstractVector{Float64}` if the kernel accepts views.
+- **Printer timing on the intermediate revision `c7d229835`.** Writing
+  the first JAX module for a 100-dimensional WarmupHMC warm-up took 194 s
+  with ReactiveKernels 0.2.417 and ReactiveKernelsJAX 0.1.11, and 96 s
+  with 0.2.453 and 0.1.23. Host load went from 7.1 to 8.6 and from 8.0
+  to 7.0, respectively. Both runs used fresh Julia 1.10.12 processes on
+  one CPU of the same host, the same RKM code and no optional
+  NUTS precompilation. Allocations fell from 21.75 to 11.47 GB, also when
+  run in reverse order. The generated modules were byte-identical.
+  These times exclude building the method and running the sampler.
+
 ## 0.1.100
 
 **Breaking:** `compile_state_transition` now compares two sizes at run time
