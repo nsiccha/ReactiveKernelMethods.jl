@@ -9908,7 +9908,8 @@ end
 end
 @kernel numbers_of_arrays(v, w, x, out) = begin
     parts = least_and_sum(v)
-    nested = (; part=(; mu=x, n=x), n=x)
+    part = (; mu=x, n=x)
+    nested = (; part, n=x)
     flag!() = begin
         near = true
         near = near & all_near(v, w, x)
