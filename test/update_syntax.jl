@@ -3674,7 +3674,7 @@ const PLACE_BEFORE_STEP = quote
         return 3.0
     end
     old_array!() = begin
-        w .= 5.0 .* renew!()
+        w .= 5.0 .* w .* renew!()
     end
     adds_to_old!() = begin
         w .+= w .* renew!()
