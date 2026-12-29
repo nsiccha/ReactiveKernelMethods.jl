@@ -31,47 +31,34 @@ end
     dH_dq = position_derivative(gradient, precision, velocity, metric_jacobian)
 end
 
-# Girolami & Calderhead (2011), equations (16)-(18). Each equation gives
-# the trial and the current iterate. The solver decides whether to take it.
-
-# p = p0 - ε/2 ∂H/∂q(q0, p)
-@kernel _momentum_equation!(z, p0, half_step) = begin
-    p = p0 .- half_step .* z.dH_dq
-    return p, z.momentum
-end
-@kernel _take_momentum!(z, p) = begin
-    z.momentum = p
-end
-
-# q = q0 + ε/2 (∂H/∂p(q0, p) + ∂H/∂p(q, p))
-@kernel _position_equation!(z, start, half_step) = begin
-    q = start.q0 .+ half_step .* (start.v0 .+ z.velocity)
-    return q, z.position
-end
-@kernel _take_position!(z, q) = begin
-    z.position = q
-end
-
-@kernel _implicit_solve!(z, equation!, take_trial!, start; half_step, max_iterations, tolerance) = begin
-    converged = false
-    for _ in 0:max_iterations
-        trial, current = equation!(z, start, half_step)
-        residual = maximum(abs.(trial .- current))
-        converged = residual <= tolerance
-        (converged | isnan(residual)) && break
-        take_trial!(z, trial)
-    end
-    return converged
-end
-
+# Girolami & Calderhead (2011), equations (16)-(18). Each implicit equation is
+# solved by fixed-point iteration on z. Returns whether both solves converged.
 @kernel generalized_leapfrog!(z; step_size, max_iterations, tolerance) = begin
     half_step = step_size / 2
     q0, p0 = z.position, z.momentum
-    _implicit_solve!(z, _momentum_equation!, _take_momentum!, p0;
-        half_step, max_iterations, tolerance) || return false
-    start = (; q0, v0=z.velocity)
-    _implicit_solve!(z, _position_equation!, _take_position!, start;
-        half_step, max_iterations, tolerance) || return false
+    # p = p0 - ε/2 ∂H/∂q(q0, p)
+    converged = false
+    for _ in 0:max_iterations
+        p = p0 .- half_step .* z.dH_dq
+        residual = maximum(abs.(p .- z.momentum))
+        isnan(residual) && return false
+        converged = residual <= tolerance
+        converged && break
+        z.momentum = p
+    end
+    converged || return false
+    # q = q0 + ε/2 (∂H/∂p(q0, p) + ∂H/∂p(q, p))
+    v0 = z.velocity
+    converged = false
+    for _ in 0:max_iterations
+        q = q0 .+ half_step .* (v0 .+ z.velocity)
+        residual = maximum(abs.(q .- z.position))
+        isnan(residual) && return false
+        converged = residual <= tolerance
+        converged && break
+        z.position = q
+    end
+    converged || return false
     z.momentum = z.momentum .- half_step .* z.dH_dq
     return isfinite(z.logdensity) & all(isfinite.(z.momentum))
 end

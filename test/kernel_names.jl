@@ -642,19 +642,25 @@ end
 
 @testset "a name that `local` declares is said as the text has it" begin
     # `w`, `z` and `rng` are fields of the state too. The local of that name hides them, and has a name of its own in the build.
-    said(body) = try
-        build("", body, (:out,))
+    said(updates, body) = try
+        build(updates, body, (:out, :rng))
         ""
     catch err
+        err = err isa LoadError ? err.error : err
         err isa ArgumentError ? err.msg : rethrow()
     end
-    @testset "$body" for (body, words) in (
-            "local w = copy(y)\nz2 = w\nz2[1] = 9.0\nout = sum(w)" => second("array", "w", "z2", "into `z2`", "w"),
-            "local w = copy(y)\nlocal z2\nz2 = w\nw[1] = 9.0\nout = sum(z2)" => second("array", "w", "z2", "into `w`", "z2"),
-            "local z = copy(w)\nlocal r = (; a=z)\nz[1] = 9.0\nout = sum(r.a)" => second("array", "z", "r.a", "into `z`", "r.a"),
-            "local rng = copy(stream_at(5))\nother = rng\nx = randn(other)\nout = randn(rng)" =>
-                "`go!` gives the stream `rng` a second name, `other`, and the method draws from `other` and uses `rng` as well")
-        message = said(body)
+    stream(old, new) = "`go!` gives the stream `$old` a second name, `$new`, and the method draws from `$new` and uses `$old` as well"
+    @testset "$body" for (body, words, updates) in (
+            ("local w = copy(y)\nz2 = w\nz2[1] = 9.0\nout = sum(w)", second("array", "w", "z2", "into `z2`", "w"), ""),
+            ("local w = copy(y)\nlocal z2\nz2 = w\nw[1] = 9.0\nout = sum(z2)", second("array", "w", "z2", "into `w`", "z2"), ""),
+            ("local z = copy(w)\nlocal r = (; a=z)\nz[1] = 9.0\nout = sum(r.a)", second("array", "z", "r.a", "into `z`", "r.a"), ""),
+            ("local rng = stream_at(n)\nother = rng\nx = randn(other)\nout = randn(rng)", stream("rng", "other"), ""),
+            # What an update returns takes the name of the local on the left.
+            ("local other\nother = same(rng)\nx = randn(other)\nout = randn(rng)", stream("rng", "other"),
+                "same(r) = begin\nreturn r\nend"),
+            ("local w = copy(y)\nfor (i, v) in zip(w, y)\nout += v\nend", "cannot use the loop `(i, v) in zip(w, y)`", ""),
+            ("local w = copy(y)\nout = w(2.0)", "`go!` calls `w` in `out = w(2.0)`, and `w` is a `local` of `go!`", ""))
+        message = said(updates, body)
         @test occursin(words, message)
         @test !occursin("local_", message)
     end
