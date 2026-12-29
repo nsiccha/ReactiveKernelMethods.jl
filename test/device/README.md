@@ -19,9 +19,30 @@ also prints what a call costs for 4,096 chains, on the card and on a plain loop.
 
 `chains.jl` holds what all three files share: the chains, their target and the
 comparison. `launches.jl` holds the tests that `prepare_device.jl` and `card.jl`
-share. The two files for the CPU ran on 27 December 2026 and passed, before
-their tests were divided between `prepare_device.jl` and `launches.jl`. `card.jl`
-has not been run.
+share.
+
+## What has run
+
+All three files ran on 29 December 2026 and passed, with ReactiveKernels 0.2.417,
+KernelAbstractions 0.10.9 and Enzyme 0.13.222: `nuts_advance.jl` with 24 checks,
+`prepare_device.jl` with 143, and `card.jl` with 43 on an NVIDIA RTX 5060 Ti with
+CUDA 6.6.0.
+
+`card.jl` printed these times for the one-step NUTS by DynamicHMC's rule, on a
+Gaussian target of 3 dimensions in `Float64`. One call takes one step in every
+chain:
+
+| | 8 chains on the card | 4,096 chains on the card | 4,096 chains on a plain loop, one thread |
+| :-- | --: | --: | --: |
+| first call | 10 s | 1.1 s | 0.28 s |
+| a later call | 0.21 ms | 0.57 ms | 57 ms |
+
+A later call is the 40th for 8 chains, and the mean of calls 2 to 40 for 4,096.
+Preparing the method for the card took 48 s before the first call of the 8
+chains. The columns ran in this order in one process, so the first call of the
+4,096 chains is not that of a fresh process. This is one run, on a host that was
+busy with other work, which can slow the plain loop more than the card. It gives
+the order of the cost and is no benchmark.
 
 ## Why a project of its own
 

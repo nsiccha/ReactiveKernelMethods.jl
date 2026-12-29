@@ -4,8 +4,9 @@ module NUTSAdvanceDevice
 # launched on KernelAbstractions' CPU backend, against the same chains run one by
 # one in compiled Julia (`prepare_julia`).
 #
-# It ran on 27 December 2026, on a CPU and on no card (24 checks). It stands outside `test/runtests.jl` and runs in
-# the project of this directory, as README.md here says:
+# It ran on 29 December 2026, on a CPU, and passed (24 checks). It stands
+# outside `test/runtests.jl` and runs in the project of this directory, as
+# README.md here says:
 #
 #   julia --startup-file=no --project=test/device test/device/nuts_advance.jl
 #
