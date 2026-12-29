@@ -5153,7 +5153,11 @@ function _kr_live!(found::Vector{Any}, x, live::Set{Symbol}, names, caller::Modu
     reads
 end
 # The names `live` are read after `x`, which can give a name of the caller's another value: `:late` in `found`.
-_kr_late!(found,live,x,line) = foreach(n -> push!(found,(:late,n,x,line)),live)
+function _kr_late!(found::Vector{Any},live::Set{Symbol},@nospecialize(x),@nospecialize(line))
+    for n in live
+        push!(found,(:late,n,x,line))
+    end
+end
 # What an update assigns and nothing reads: the first assignment to the name of an argument, or nothing, and for each
 # argument the first write into an entry of it or copy onto it. Each is the name, the statement and its line. The third is
 # `read_late` of the routine. `layered`

@@ -426,7 +426,8 @@ Base.@nospecializeinfer function _leave_computed!(s, outputs::Vector{Symbol}, in
     to, from = _state_behind(s, dest), _state_behind(s, src)
     (isnothing(to) || isnothing(from) || _is_one_kind(to.kind, from.kind)) && return
     given = Set{Symbol}(getfield(dest, f) for f in to.inputs if isdefined(dest, f) && getfield(dest, f) isa Symbol)
-    left = Bool[d in given || _is_root(s.source, d) for d in outputs]
+    # A name of `constants` has no quantity, and no equation gives it (`_kernel_copy_known!`).
+    left = Bool[d in given || !_declared(s.source, d) || _is_root(s.source, d) for d in outputs]
     keepat!(outputs, left)
     keepat!(inputs, left)
     nothing
