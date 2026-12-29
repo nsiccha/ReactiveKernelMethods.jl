@@ -90,6 +90,36 @@ end
         more="mark!() = begin\nseen = 9.0\nend", julia=false)
 end
 
+@testset "an update and a method that the loop calls read the state's value" begin
+    test_values("for k in 1:3\nbump!()\nend", (; k=5, x=16.0); more="bump!() = begin\nx += k\nend")
+    test_values("for k in 1:3\nx += k * tripled()\nend", (; k=5, x=91.0); more="tripled() = 3 * k")
+end
+
+# An update that belongs to no state reads a state as `s.k`. Its loop can have the name of one of its own arguments, or of a
+# name that it gave a value before.
+@kernel add_up!(s, k) = begin
+    m = 2.0
+    for k in 1:3
+        s.x += k
+    end
+    for m in 1:2
+        s.x += m
+    end
+    s.y = k + m
+end
+@kernel called_on_a_point(k, point) = begin
+    go!() = begin
+        add_up!(point, 10.0 * k)
+    end
+end
+@testset "an update that belongs to no state" begin
+    point = (; x=1.0, y=0.0)
+    s = compile_state_transition(called_on_a_point, :go!, (; k=5, point); outputs=(:k, :point))
+    for out in (run!(s), transition!(prepare_julia(s)))
+        @test (out.k, out.point.x, out.point.y) == (5, 10.0, 52.0)
+    end
+end
+
 @kernel counts(k, total) = begin
     tally!() = begin
         for k in 1:3
