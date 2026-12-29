@@ -3,9 +3,9 @@ module PrepareDeviceEntry
 # The entry for many chains on a device: `prepare_device` of a resolved method,
 # `transition!`, `keep!`, `kept` and `device_failure`.
 #
-# It ran on 27 December 2026, on a CPU (143 checks), before the tests that
-# `card.jl` shares moved to `launches.jl`. It stands outside `test/runtests.jl`
-# and runs in the project of this directory, as README.md here says:
+# It ran on 29 December 2026, on a CPU, and passed (143 checks). It stands
+# outside `test/runtests.jl` and runs in the project of this directory, as
+# README.md here says:
 #
 #   julia --startup-file=no --project=test/device test/device/prepare_device.jl
 #

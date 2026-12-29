@@ -5,8 +5,9 @@ module PrepareDeviceOnCard
 # references are the same: the interpreter for a small method, and compiled
 # Julia for the one-step NUTS, within the tolerance of `chains.jl`.
 #
-# This file has not been run. It runs in the project of this directory, on a
-# host with a card, as README.md here says:
+# It ran once, on 29 December 2026, and passed (43 checks). README.md here has
+# the times it printed. It runs in the project of this directory, on a host with
+# a card:
 #
 #   julia --startup-file=no --project=test/device test/device/card.jl
 #
