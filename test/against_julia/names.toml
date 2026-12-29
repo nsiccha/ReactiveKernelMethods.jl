@@ -72,6 +72,8 @@ S = 'z = rand(◇)'
 'a field of a new named tuple' = {name = 'm.from', of = 'rng', before = 'm = (; from=rng, s=z)'}
 
 [events.N]
+'swapped with another name' = 'o = 3.5; □, o = o, □; seen = □ + 10 * o'
+'swapped in a loop' = 'o = 3.5; for i in 1:3; □, o = o, □; end; seen = □ + 10 * o'
 'read' = 'seen = □ + 1'
 'read before a step that writes the source' = {state = 'stir!() = begin; ◆; return 2.0; end', update = 'seen = □ + stir!()'}
 'read after a step that writes the source' = {state = 'stir!() = begin; ◆; return 2.0; end', update = 'stir!(); seen = □'}
@@ -96,6 +98,11 @@ S = 'z = rand(◇)'
 'read in a let' = 'seen = let e = □; e + 1; end'
 
 [events.V]
+'swapped with another name' = 'o = 3 .* v; □, o = o, □; seen = □[1] + 10 * o[1]'
+'swapped, then an entry is written' = 'o = 3 .* v; □, o = o, □; □[1] = 9.0; seen = □[1] + 10 * o[1]'
+'swapped, then an entry of the other is written' = 'o = 3 .* v; □, o = o, □; o[1] = 9.0; seen = □[1] + 10 * o[1]'
+'swapped in a branch' = 'o = 3 .* v; if b; □, o = o, □; end; seen = □[1] + 10 * o[1]'
+'swapped in a loop' = 'o = 3 .* v; for i in 1:3; □, o = o, □; end; seen = □[1] + 10 * o[1]'
 'read' = 'seen = sum(□)'
 'an entry is read' = 'seen = □[1]'
 'read before a step that writes the source' = {state = 'stir!() = begin; ◆; return 2.0; end', update = 'seen = sum(□) + stir!()'}
@@ -133,6 +140,11 @@ S = 'z = rand(◇)'
 'a view, then an entry is written' = 'some = @view □[1:2]; □[1] = 9.0; seen = some[1]'
 
 [events.R]
+'swapped with another name' = 'o = (; low=z, high=y); □, o = o, □; seen = □.low + 10 * o.low'
+'swapped, then a field is written' = 'o = (; low=z, high=y); □, o = o, □; □.low = 9.0; seen = □.low + 10 * o.low'
+'swapped, then a field of the other is written' = 'o = (; low=z, high=y); □, o = o, □; o.low = 9.0; seen = □.low + 10 * o.low'
+'swapped in a branch' = 'o = (; low=z, high=y); if b; □, o = o, □; end; seen = □.low + 10 * o.low'
+'swapped in a loop' = 'o = (; low=z, high=y); for i in 1:3; □, o = o, □; end; seen = □.low + 10 * o.low'
 'a field is read' = 'seen = □.low'
 'read whole' = 'seen = spread(□)'
 'a field is read before a step that writes the source' = {state = 'stir!() = begin; ◆; return 2.0; end', update = 'seen = □.low + stir!()'}
@@ -169,6 +181,9 @@ S = 'z = rand(◇)'
 'its fields go into a new named tuple' = 'made = (; □..., low=z); seen = made.high'
 
 [events.S]
+'swapped with another name' = 'o = (; key=4, counter=0); □, o = o, □; y = rand(□); seen = rand(o)'
+'swapped, then two draws from one' = 'o = (; key=4, counter=0); □, o = o, □; y = rand(□); seen = rand(□)'
+'swapped in a loop' = 'o = (; key=4, counter=0); for i in 1:3; □, o = o, □; end; y = rand(□); seen = rand(o)'
 'a draw' = 'seen = rand(□)'
 'two draws in a line' = 'seen = rand(□) + 10 * rand(□)'
 'draws in two lines' = 'y = rand(□); seen = rand(□)'

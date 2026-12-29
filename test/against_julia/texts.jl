@@ -86,7 +86,8 @@ function cells()
         both = x.state * x.update
         occursin('◆', both) && isnothing(writes) && continue
         # Plain Julia has nothing for a write to the name of an equation, which the next write to its inputs undoes.
-        haskey(how, "state") && occursin(r"□(\[[^\]]*\]|\.\w+)?\s*(\.?\+?=)(?!=)|copy!\(□", both) && continue
+        haskey(how, "state") &&
+            occursin(r"□(\[[^\]]*\]|\.\w+)?\s*(\.?\+?=)(?!=)|□, \w+ =|copy!\(□", both) && continue
         occursin('◇', both) && isnothing(source) && continue
         fill(s) = replace(replace(s, "◆" => something(writes, "")), "□" => how["name"], "◇" => something(source, ""))
         state, update = fill(x.state), join(filter(!isempty, [get(how, "before", ""), fill(x.update)]), "; ")
