@@ -98,6 +98,9 @@ this file. An entry that breaks something a dependant relies on says
   that stopped with "has one number on the right", "cannot tell whether" or
   "which calls a method or draws on the right of `.=`". The way out that these
   named, `w = fill(y, size(w))`, still works and is not needed any more.
+- **Still refused:** `u = let e = x; c && (e = v); e end; w .= u` for one number
+  `x` and an array `v`. A name of its own needs a shape, and `u` can be either.
+  Write the `let` on the right of `.=`, which is built.
 - **Refused now, as in Julia:** `w .= v[1:2]` for an array `w` with three
   entries. It gave `w` two entries.
 - A second name of `w` is asked as before: after `t = w`, a line `w .= y` and
