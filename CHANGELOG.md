@@ -59,6 +59,109 @@ a basis previously accepted, even when every variance is 1. Give finite
 orthonormal columns and positive finite variances. Pad unused columns
 with zeros and variance 1. Check later replacements yourself.
 
+### A `let` whose names a method reads, and the shape of a choice
+
+- **Built now, where 0.1.97 refused it:** in an update, a method of the state or
+  the field of an entry that reads a name of a `let`, as
+  `x = let n = 2u; plus(n) end`, `x = let n = 2u, w = plus(n); n + w end`,
+  `x = let n = n; plus(n) end` and `a = x + (let k = 2; rows[k].mu end)`. The
+  build computes what the `let` binds in front of the line, in Julia's order and
+  under names of its own, so the state's `n` stays as it is. The first value of
+  the `let` can change the state or draw, as in `let n = tick!(); plus(n) end`.
+- **What stays refused beside such a method,** with what to write instead: a step
+  or a draw behind the first value of the `let`, so also a draw that reads a name
+  of it; a body of several lines, or one with a `local`; a body that is a name of
+  the state alone, as in `let m = n, k = plus(m); m end`; an assignment inside
+  the body; a function in the `let` with an argument of the same name as a
+  quantity that the `let` hands on, as in
+  `let v = n; sum(n -> n + v, w) + plus(v) end`; and a left side that takes a
+  value apart. Write what the `let` binds as lines before. A method inside a loop
+  or a function of an expression is refused as before, and so is the field of an
+  entry at a name of a `let` in an equation of a state.
+- **Built now, where it was refused for want of a shape:** a value that only a
+  `let`, a block of several lines, a choice `c ? x : y`, `a && b` or `a || b`
+  gives, as `m = u > 0 ? w : 2 .* w` with a `u` that the run decides. So a choice
+  can be the equation of a kernel that is called for each entry, as
+  `value = a === b ? 1.0 : 2.0`. No earlier line has to start the name any more.
+  For JAX, write `==`: ReactiveKernels writes no `===` of two values of the run.
+  - **The arms of a choice must agree in type and array axes.** `u > 0 ? 1.0 : 2`
+    and `u > 0 ? w : 1.0` are refused as before, and the refusal now names the
+    two types. Write `2.0` for `2`, or `fill(1.0, size(w))` for `1.0`.
+  - A choice that the build decides, as by a name in `constants`, is not one of
+    these: it has the shape of the arm that is built, and the other arm can have
+    any, as before.
+  - `a && b` and `a || b` have a shape where every part is true or false.
+  - A name to which a loop or an arm gives a value inside the `let` has no shape.
+  - A choice with a matrix of one row or a transposed vector in an arm, as
+    `r = u > 0 ? A : transpose(w)`, gets no shape from its arms. For `r * w`
+    Julia gives a vector with `A` and a number with `transpose(w)`. Such a text
+    is refused where nothing else, as an earlier line or `hints`, gives `r` a
+    shape.
+  - **Breaking:** a choice between a matrix and a transposed vector is refused
+    where the build knows the shape of each arm. It is refused as `c ? a : b` and
+    with `ifelse`, whatever reads it, and also where an earlier line or `hints`
+    gives its result a shape. The build took the first arm of
+    `ifelse(u > 0, A, transpose(w))` for both. With the other arm the run stopped,
+    or compiled Julia calculated with a matrix where Julia has the transposed
+    vector, and `r * w == 5.0` was false where Julia says true. Texts that were
+    right are refused with them, as `sum(ifelse(u > 0, A, transpose(w)))`. Put
+    what reads the choice into its arms: `u > 0 ? sum(A) : sum(w)`, and
+    `u > 0 ? sum(A * w) : dot(w, w)` for the one number of a product. Two matrices
+    of one shape are built as before.
+  - This check cannot distinguish the arms when one has no known shape, as
+    `transpose(f(w))` with a function `f` that gives an array. If a hint or an
+    earlier line supplies the shape of the result, compiled Julia can still give
+    the wrong number.
+  - **Breaking:** a name that has a matrix of one row from an earlier line or from
+    `hints`, and that each arm of a choice gives a transposed vector, counts as
+    one that holds a transposed vector, as after `r = transpose(w)`.
+  - So the build can tell the right side of `w .= let; local e = v; e .+ 1 end`
+    from one number and builds it. With a number for `v` the refusal says that
+    the right side is one number, in place of "the build cannot tell".
+- **Breaking:** a name that has a matrix of one row from an earlier line or from
+  `hints`, and that a `let` or a block then gives a transposed vector, counts as
+  one that holds a transposed vector, as it does after `r = transpose(w)`. So
+  `r = zero(A); r = let v = w; transpose(v) end; p = r * w` is refused: Julia
+  gives `p` another shape for the transposed vector than for a matrix. Write
+  `p = dot(w, w)` in place of the three lines.
+
+### A chained comparison
+
+- **Built now, where 0.1.97 refused it:** `a < b < c` in an update or in an
+  equation of a state with methods, as `x = 0.0 < a < b ? 1.0 : 2.0`, and
+  `a .< b .< c` for arrays. The refusal was "cannot infer sampler layout for <".
+  - As in Julia, `c` is computed only where `a < b` holds. In an update that also
+    holds for a method of the state, the field of an entry and a choice that the
+    build decides, as in `0.0 < a < limit()` and `0 < k < rows[k].mu`.
+  - **In an equation of a state, the field of an entry is refused as such an
+    operand,** as in `ok = 0 < k < rows[k].mu`. Write the comparison in an update,
+    which reads the entry only where `0 < k` holds. The refusal says to give the
+    entry a name first. Do that only where `k` is always the number of an entry:
+    `m = rows[k].mu` is read for every `k`.
+  - In an update with `given` from `bindings`, `x = 0.0 < a < given(b) ? 1.0 : 2.0`
+    is refused. Write an `if` statement on `0.0 < a`, with `top = given(b)` as a
+    line in it and then `x = a < top ? 1.0 : 2.0`, and `x = 2.0` after its `else`.
+    For the following two comparisons the build writes the branch itself, with
+    `limit()` a method of the state: `0.0 < a < given(limit())` and
+    `0.0 < a < given(b) < limit()`.
+  - A step or a draw in such a comparison is refused as before, with the advice to
+    write `a < b && b < c`.
+  - A chain with plain and dotted operators gives a name no shape. Where nothing
+    else gives it one, the text is refused.
+
+### An update that is given a `Symbol` or `nothing` of `constants`
+
+- **Built now, where 0.1.97 stopped:** a call that gives an update a name of
+  `constants` that holds a `Symbol` or `nothing`, as `by_rule!(__self__, family)`
+  with `constants=(; family=:normal)`. The update decides its branches by it, as in
+  `if how == :normal`, `if how === :normal` or `if isnothing(part)`. The build
+  stopped with a `MethodError` from `convert`.
+- **Refused in words now:** such a name that is read as a value, in an update and in
+  the text of the state, and a number of `constants` that the build has to set and
+  that is no `Bool`, `Int` or `Float64`, as `1.5f0` or `Int32(2)`. An example that
+  `hints` has under such a name gives it no value: a `Symbol` or `nothing` is
+  refused all the same, and a number is set as without the example.
+
 ## 0.1.98
 
 **Breaking in this version.** Each of these says Breaking where it stands

@@ -132,8 +132,9 @@
 # `w` another value. A layer may leave that assignment out. The statement then
 # has the value from before, where Julia has `w` itself, and the two differ
 # where the layer, a later step, or the update that is given `w` writes into
-# it. The build does not ask for this. No statement of the package's methods
-# names what an open routine assigns before a call that reaches it.
+# it. The build refuses such a statement where a layer stands in the place of
+# the routine (`_layer_left_out`). No statement of the package's methods names
+# what an open routine assigns before a call that reaches it.
 #
 # What an extension reads. The text of an extension names its arguments (what a
 # point passes, what the routine it replaces takes), its own fields, and what
@@ -1659,6 +1660,69 @@ Base.push!(asks::_AsksLayers, ::Symbol) = asks
 Base.@nospecializeinfer function _kernel_writes!(asks::_AsksLayers, s, layer::_KernelLayer, @nospecialize(args), @nospecialize(kws))
     _check_layer(s, layer, _layer_writes!(_no_writes(), s, layer, args, kws).slots, args, kws)
     _layer_writes!(asks, s, layer, args, kws)
+end
+
+# The layers that a call reaches, each with what the routine under it writes. A layer can leave that out. What else the call
+# writes is not collected. A routine that is bound in place of a free one is no such layer: the syntax pass reads no free
+# routine's text, so it does not hold a name for what one writes.
+struct _UnderLayers
+    found::Vector{Pair{_KernelLayer,Set{Symbol}}}
+end
+_UnderLayers() = _UnderLayers(Pair{_KernelLayer,Set{Symbol}}[])
+Base.push!(under::_UnderLayers, ::Symbol) = under
+Base.@nospecializeinfer function _kernel_writes!(under::_UnderLayers, s, layer::_KernelLayer, @nospecialize(args), @nospecialize(kws))
+    if layer.reader.owner isa _KernelState
+        writes = _no_writes()
+        _kernel_writes!(writes, _without_layers(s), _under_layers(layer), args, kws)
+        push!(under.found, layer => union!(writes.slots, writes.open))
+    end
+    _layer_writes!(under, s, layer, args, kws)
+end
+# The method's own routine under a layer. There can be several in one place, and one of them can leave out `next`.
+Base.@nospecializeinfer function _under_layers(@nospecialize(entry))
+    while entry isa _KernelLayer
+        entry = entry.next
+    end
+    entry
+end
+# The scope `s` with the method's own routines in place of the layers. A routine that a layer replaces can call another one
+# that is replaced too, and what the method's text writes there is what the layer can leave out.
+function _without_layers(s)
+    table = s.methods
+    any(i -> getfield(table, i) isa _KernelLayer, 1:nfields(table)) || return s
+    own = NamedTuple{fieldnames(typeof(table))}(Tuple(Any[_under_layers(getfield(table, i)) for i in 1:nfields(table)]))
+    _KernelScope(s.source, s.bindings, s.constants, s.groups, own, s.arguments, s.handed, s.records, s.members, s.prologue,
+        s.active, s.reader)
+end
+# The call has the value of `name` from before the step `step`, since that step gives the name another value, and `values`
+# are what the name stands for and what holds it (`_note_beside!`). If a layer leaves the assignment out, Julia's call has
+# the array or the named tuple that the name goes on to hold, and sees what is written into it. So the statement is refused
+# where a layer stands in place of a routine that writes the name. A number is right with and without the assignment, and
+# whether the name holds one is known with the layouts.
+Base.@nospecializeinfer function _layer_left_out(s, under::_UnderLayers, @nospecialize(name), @nospecialize(values::Tuple),
+        held::Symbol, step::String)
+    value = getfield(values, 1)
+    !isempty(under.found) && value isa Union{Symbol,_Part,Tuple,NamedTuple} && value !== :self || return nothing
+    value isa Symbol && _constant_value(s, value) !== _not_built && return nothing
+    slots, whole = _slots_of(s, value), _wholes(s.source)
+    writes_name(writes) = any(slot -> any(in(writes), _slot_and_holders(whole, slot)), slots)
+    # The innermost one is the likeliest to leave it out: a layer above it has called `next`.
+    at = findlast(pair -> writes_name(last(pair)), under.found)
+    isnothing(at) && return nothing
+    layer = first(under.found[at])
+    words = "`$name` is read before the later step `$step` of the same statement, and $(_reader_said(layer.reader)) stands " *
+        "in place of `$(layer.routine.name)`, which gives `$name` another value there. A layer can leave that out, and the " *
+        "call would have the value from before the step, where Julia's call has what `$name` holds after it; " *
+        (held === :onto_anew ? _say_copy_after(name) : "write `copy($name)` there for the value from before the step, or " *
+            "write the step in a statement before this one")
+    # Each value of a tuple is asked for itself.
+    parts = value isa Tuple && all(x -> x isa Symbol, value) ? value : (value,)
+    for i in 1:nfields(parts)
+        part = getfield(parts, i)
+        part isa Symbol || throw(ArgumentError(words))
+        _layout_rule!(_BesideRule(words, ""), s.source, (), (part,))
+    end
+    nothing
 end
 
 # Under the layers the text is the method's again.

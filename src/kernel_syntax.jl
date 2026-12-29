@@ -963,6 +963,14 @@ function _save!(s, out, x, stem=:value; text=x)
     _lower_choices!(s, out, name, x)
     name
 end
+# The same for a lifted value that can be a named tuple or a copy, each of which is assigned in a way of its own.
+function _save_whole!(s, out, x, stem)
+    _is_record(x) || _is_copy(s, x) || return _save!(s, out, x, stem)
+    name = _fresh!(s, stem)
+    s.texts[name] = x
+    _lower_assignment!(s, out, Expr(:(=), name, x))
+    name
+end
 # The text of the expression whose value the name `n` of `fresh` holds, as the author wrote it, or `nothing` where
 # there is none to show: a refusal says a value that has no name in the text by its expression (`_said_name`).
 # - The names that this pass put into the expression are written out again, each as its own expression.
@@ -1046,7 +1054,8 @@ _is_build_choice(x) = Meta.isexpr(x, (:if, :elseif), 3) && _is_build_condition(x
 const _KEEPS_CHOICES = (:->, :comprehension, :typed_comprehension, :generator, :quote, :kr_map)
 # The first such choice of `x` that is evaluated whenever `x` is, or that
 # stands in the body of a loop or of a named function there: not one inside an
-# anonymous function, a comprehension, or a branch of another choice. It comes
+# anonymous function, a comprehension, a branch of another choice, or a later
+# operand of `a < b < c`, which Julia may not compute. It comes
 # with the names that are bound around it, `own`, and with the outermost part
 # that binds one, or `nothing`. A condition that reads one of these names is no
 # question for the build.
@@ -1057,7 +1066,9 @@ function _build_choice(x, own=Symbol[], outer=nothing)
     end
     _binds_within(x) && (outer = something(outer, x))
     parts = _parts_with_names(x, own)
-    _first_found(((part, names),) -> _build_choice(part, names, outer), x.head in (:&&, :||) ? parts[1:1] : parts)
+    x.head in (:&&, :||) && (parts = parts[1:1])
+    x.head === :comparison && (parts = Any[(a, own) for (i, a) in enumerate(x.args) if !_can_be_skipped(x, i)])
+    _first_found(((part, names),) -> _build_choice(part, names, outer), parts)
 end
 _replace_node(x, node, value) = x === node ? value :
     x isa Expr ? Expr(x.head, (_replace_node(a, node, value) for a in x.args)...) : x
@@ -1068,8 +1079,7 @@ _replace_node(x, node, value) = x === node ? value :
 # read a part that the other does not have. Inside a larger expression the
 # choice takes a name first. One inside a `let`, a loop or a function goes
 # around the whole right side: in front of it, its arms could not read what is
-# bound there, and a name for a `let` would have no shape (`_layout_expr` reads
-# none).
+# bound there.
 function _lower_choices!(s, out, lhs, rhs)
     found = _build_choice(rhs)
     isnothing(found) && return _assign!(s, out, lhs, rhs)
@@ -1138,7 +1148,7 @@ end
 # or a `try` is around it, or that names are bound.
 function _bound_step(s, x, own, bound::Bool)
     x isa Expr && x.head !== :-> && _holds_call(s, x) || return nothing
-    moved = _is_method_call(s, x) || _is_entry_field(x) || x.head in (:if, :elseif, :&&, :||)
+    moved = _is_method_call(s, x) || _is_entry_field(x) || x.head in (:if, :elseif, :&&, :||) || _can_skip_step(s, x)
     (moved && _reads_any(x, own) || bound && _is_method_call(s, x) && first(x.args) ∉ s.pure) && return x
     inside = bound || _is_function(x) || x.head in (:for, :while, :try)
     _first_found(((part, names),) -> _bound_step(s, part, names, inside || !isempty(names)), _parts_with_names(x, own))
@@ -1159,6 +1169,59 @@ function _note_behind_names!(s, x)
     found === :repeated ? _note_moved!(s) : found === :bound && _note_late!(s, x, Any[x])
     nothing
 end
+# A `let` that `_check_moved` would refuse, as `let n = 2u; plus(n) end`, is taken apart where that has Julia's value: each
+# value of its head gets a name of this pass, in the order in which Julia computes them, and what comes back is the value of
+# the `let` with these names in it, lifted. Otherwise `nothing` comes back, and `out` is as it was.
+# - Behind the first value nothing changes the state, draws or can run the method of a held state, and nothing gives a name
+#   another value. So whatever the `let` binds has one value wherever it is read, and a name of the state can stand for itself.
+# - The head gives plain names their values, none of which is called, and the body is one expression.
+# - A body that is a name of the state alone is left: Julia reads it in the `let`, and what stands around the line can read a
+#   bare name later (`_read_when`).
+function _open_let!(s, out, x)
+    x.head === :let && !isnothing(_bound_step(s, x, Symbol[], false)) || return nothing
+    lines, body = filter(a -> !(a isa LineNumberNode), _let_lines(x)), _strip_block(x.args[2])
+    !isempty(lines) && all(a -> Meta.isexpr(a, :(=), 2) && first(a.args) isa Symbol, lines) || return nothing
+    names, values = Symbol[first(a.args) for a in lines], Any[_strip_block(last(a.args)) for a in lines]
+    later = Any[values[2:end]; body]
+    (Meta.isexpr(body, :block) || !isempty(_let_locals(x))) && return nothing
+    any(b -> _calls_writer(s, b) || _holds_held_call(s, b) || !isnothing(_assignment_in(b)) || _has_defaults(b), later) && return nothing
+    called = Set{Symbol}()
+    foreach(b -> _src_called!(called, b), later)
+    any(in(called), names) && return nothing
+    # The names of the state that stand for themselves must not come below a part that binds the same name.
+    kept = Symbol[first(_name_parts(v)) for v in values if _is_dotted_name(v)]
+    any(b -> _binds_one_of(b, kept), later) && return nothing
+    if _is_dotted_name(body)
+        at = findlast(==(first(_name_parts(body))), names)
+        (isnothing(at) || _is_dotted_name(values[at])) && return nothing
+    end
+    given = Dict{Symbol,Any}()
+    for (name, value) in zip(names, values)
+        value = _lift!(s, out, _put_names(value, given))
+        given[name] = value isa Expr && !_is_dotted_name(value) ? _save_whole!(s, out, value, :value) : value
+    end
+    _lift!(s, out, _put_names(body, given))
+end
+# `x` with what `given` has for a name in the place of the name. One that a part of `x` binds is that part's own, and the
+# name of a field or of a keyword is no name that is read: `f(x; n)` becomes `f(x; n=value)`.
+function _put_names(x, given)
+    x isa Symbol && return get(given, x, x)
+    x isa Expr && x.head ∉ (:quote, :inert, :$) && !isempty(given) || return x
+    inside(part, bound) = _put_names(part, filter(pair -> first(pair) ∉ bound, given))
+    x.head === :-> && return Expr(:->, first(x.args), inside(last(x.args), _arrow_names(x)))
+    x.head === :generator && return _walk_generator(inside, x)
+    _binds_names(x) && return _walk_names(inside, x)
+    x.head === :parameters && (x = _kr_name_keywords(x))
+    # `f(x; n=y)`, `(; n=y)` and `(n=y, m=z)`.
+    x.head in (:kw, :(=)) && return Expr(x.head, first(x.args), _put_names(last(x.args), given))
+    Expr(x.head, Any[_put_names(a, given) for a in x.args]...)
+end
+# Whether a part of `x` binds one of `names` for itself. `own` are the names that are bound around `x`.
+_binds_one_of(x, names, own=Symbol[]) = any(in(own), names) || x isa Expr && x.head !== :quote &&
+    any(((part, bound),) -> _binds_one_of(part, names, bound), _parts_with_names(x, own))
+# Whether an anonymous function in `x` has an argument with a default.
+_has_defaults(x) = x isa Expr && (x.head === :-> && !isempty(_header_defaults(first(x.args))) || any(_has_defaults, x.args))
+
 # `x` binds names, and `_check_moved` has let it pass: an update in it stands before all of them, in the first value of a
 # `let` or in a line before a function. So nothing that Julia reads after the names are bound has to be held. An assignment
 # in `x` gives one of these names another value, or is refused with the whole line (`_assignment_within`).
@@ -1178,7 +1241,8 @@ function _lift_bound!(s, out, x)
 end
 function _lift_unheld!(s, out, x)
     _holds_step(s, x) || return x
-    taken = _is_method_call(s, x) || _broadcasts_method(s, x) || _is_entry_field(x) || x.head in (:if, :elseif, :&&, :||, :generator)
+    taken = _is_method_call(s, x) || _broadcasts_method(s, x) || _is_entry_field(x) ||
+        x.head in (:if, :elseif, :&&, :||, :generator) || _can_skip_step(s, x)
     taken ? _lift!(s, out, x) : Expr(x.head, Any[_lift_unheld!(s, out, a) for a in x.args]...)
 end
 
@@ -2549,8 +2613,14 @@ function _copy_beside!(s, n, v, later, x, instead::String)
     found.plain === :itself && _refuse("`$(_text_said(_as_written(s, v)))` before a later step of `$(_text_said(x))` that writes into `$n`", instead)
     _note_beside!(s, n, found, :copy, found.given || found.what === :itself)
 end
-_note_beside!(s, a, found, held::Symbol, assigned::Bool) = (found.asks || assigned) &&
-    push!(s.beside, (; name=a, held, assigned, result=nothing, call="", calls=Any[], within=copy(s.within)))
+# A name is held as the value from before where a step gives it another one. A layer in the place of that step can leave
+# this out, so the build is asked whether one stands there (`_layer_left_out`).
+function _note_beside!(s, a, found, held::Symbol, assigned::Bool)
+    note!(held, assigned) = push!(s.beside, (; name=a, held, assigned, result=nothing, call="", calls=Any[], within=copy(s.within)))
+    (found.asks || assigned) && note!(held, assigned)
+    held in (:copy, :name, :onto_copy) && found.what in (:before, :maybe) && note!(held === :onto_copy ? :onto_anew : :anew, false)
+    nothing
+end
 # The build is asked what `result` holds, the value of `call`: a number is a value of its own, and anything else can be
 # what the name of the way stands for (`_kernel_beside`).
 _note_lent!(s, w::_Way, result::Symbol, call) = push!(s.beside, (; w.name, held=:result, assigned=false, result,
@@ -2696,7 +2766,8 @@ end
 # What the build is asked of the names that stand before the step `x` in a larger expression, for `_kernel_beside`:
 # - `held`: how the pass holds the name, `:no`, `:copy` or `:name` (`_hold_name!`), or `:result` where `result` holds what
 #   `call` makes of it (`_hold_lent!`). `:late` and `:moved` are asked at a call that can run the method of a held state
-#   and is taken for one that changes nothing (`_note_late!`, `_note_moved!`);
+#   and is taken for one that changes nothing (`_note_late!`, `_note_moved!`). `:anew`, and `:onto_anew` for the target of
+#   a copy, are asked at a step that gives the name another value, for a layer that leaves this out (`_note_beside!`);
 # - `unread`: the pass cannot say what the step does to the name's value;
 # - `as_own`: it can, if the name is no state that this one holds with an update of the same name;
 # - `through`: an equation of the state can give the name the value of another one, and which one is not known here;
@@ -2724,6 +2795,13 @@ function _asked_beside(s, x)
             _is_assigning(x) ? _assigns(s, q, x, r) : _called(s, q, x, r, true)
         end
         unread, as_own = any(d -> d.unread, done), any(d -> d.as_own, done)
+        if e.held in (:anew, :onto_anew)
+            any(d -> (d.falls | d.leaves) & (_ANEW | _WRITTEN_THEN_ANEW) != 0x00, done) || continue
+            question = (; e.name, e.held, unread=false, as_own=false, through=false, assigned=true, others=(), e.result, e.call,
+                e.within)
+            all(o -> first(o) != question, found) && push!(found, question => Any[])
+            continue
+        end
         # Whether a result is the name's value itself, the pass does not know, so what the step does goes to the build.
         e.held === :result && (unread |= any(_writes_into, done))
         assigned = e.assigned && any(d -> (d.falls | d.leaves) != _UNTOUCHED, done)
@@ -2841,6 +2919,8 @@ _is_joined(x) = _is_dotted_call(x) || Meta.isexpr(x, :call) && _is_dotted_operat
 function _lift!(s, out, x, joined::Bool=_is_joined(x))
     _holds_step(s, x) || return x
     if _binds_within(x) && x.head !== :generator
+        opened = _open_let!(s, out, x)
+        isnothing(opened) || return opened
         _check_moved(s, x)
         if any(!isempty ∘ last, _parts_with_names(x, Symbol[]))
             pending = length(s.beside)
@@ -2889,6 +2969,16 @@ function _lift!(s, out, x, joined::Bool=_is_joined(x))
     x.head === :comparison && _writes_state(s, x) && _refuse(
         "a method that changes the state, an assignment, or a draw in the chained comparison `$x`",
         "write the comparisons with `&&`, as in `a < b && b < c`, where each side has its place")
+    if _can_skip_step(s, x)
+        any(_is_dotted_operator, x.args[2:2:end]) && _refuse(
+            "a method or the field of an entry in the chained comparison `$x`, which has operators with and without a dot",
+            "give the value a name in a line before this one")
+        pending = length(s.beside)
+        _holds_held_call(s, x) && _note_moved!(s)
+        name = _lift_chain!(s, out, x)
+        resize!(s.beside, pending)
+        return name
+    end
     # `f(x; scale)` says the name of the argument by the name of its value, which can change here.
     x.head === :parameters && (x = _kr_name_keywords(x))
     args = copy(x.args)
@@ -2918,6 +3008,24 @@ function _lift!(s, out, x, joined::Bool=_is_joined(x))
     resize!(s.beside, pending)
     _ask_unheld!(s, out, unheld)
     Expr(x.head, args...)
+end
+
+# `a < b < c` is `a < b && b < c` to Julia, with `b` computed once. So a later operand is computed only where the
+# comparisons before it hold, and what is read there, as the root of a negative number, can be an error elsewhere. With
+# dotted operators alone every operand is computed.
+_can_be_skipped(x, i) = x.head === :comparison && i >= 5 && isodd(i) && !all(_is_dotted_operator, x.args[2:2:end])
+_can_skip_step(s, x) = any(i -> _can_be_skipped(x, i) && _holds_step(s, x.args[i]), eachindex(x.args))
+# Such a comparison, where a later operand has a call that comes to stand in front of the line: it stands in a branch there,
+# as the right side of `&&` does (`_lift!`).
+function _lift_chain!(s, out, x)
+    left, middle = _lift!(s, out, x.args[1]), _lift!(s, out, x.args[3])
+    middle isa Expr && !_is_dotted_name(middle) && (middle = _save!(s, out, middle, :operand; text=x.args[3]))
+    name = _save!(s, out, Expr(:call, x.args[2], left, middle), :holds; text=x)
+    later = length(x.args) == 5 ? Expr(:call, x.args[4], middle, x.args[5]) : Expr(:comparison, middle, x.args[4:end]...)
+    rest = Any[]
+    _assign!(s, rest, name, _lift!(s, rest, later))
+    push!(out, Expr(:if, name, _block(rest)))
+    name
 end
 
 # The fields of `(; a, z.b, c=x, r...)`, each with the name of its value.
@@ -3015,13 +3123,7 @@ function _method_call!(s, out, x)
             push!(late, name => apart)
             return name
         end
-        if _is_record(a) || _is_copy(s, a)
-            name = _fresh!(s, stem)
-            s.texts[name] = a
-            _lower_assignment!(s, out, Expr(:(=), name, a))
-        else
-            name = _save!(s, out, a, stem)
-        end
+        name = _save_whole!(s, out, a, stem)
         _note_saved!(s, name, a, later)
         push!(s.made, name)
         name

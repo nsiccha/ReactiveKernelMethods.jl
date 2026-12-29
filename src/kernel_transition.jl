@@ -26,16 +26,17 @@ end
 # source of its recipe still spells the called kernel's name (`value`).
 _recipe_parameters(recipe) = ReactiveKernels._recipe_source_names(recipe)
 
-function _field_layout(recipe, args, again::Bool)
+function _field_layout(recipe, args, again::Bool, arms=nothing)
     env = Dict{Symbol,Any}(n => a for (n,a) in zip(_recipe_parameters(recipe), args))
     again && (env[_SECOND_PASS] = true)
-    _layout_expr(recipe.source, env, _recipe_module(recipe))
+    isnothing(arms) || (env[_ARMS_APART] = arms)
+    _layout_of_text(recipe.source, env, _recipe_module(recipe))
 end
 # The layout of the values that one recipe of a kernel computes.
 struct _RecipeLayout <: _EquationLayout
     recipe::ReactiveKernels.Recipe
 end
-(r::_RecipeLayout)(args; again::Bool=false) = _field_layout(r.recipe, args, again)
+(r::_RecipeLayout)(args; again::Bool=false, arms=nothing) = _field_layout(r.recipe, args, again, arms)
 function _equation_text(r::_RecipeLayout, inputs, outputs)
     x = r.recipe.source
     x isa Expr ? _equation_text(Symbol[v.name for v in r.recipe.outputs], string(x)) : nothing
@@ -49,14 +50,16 @@ struct _CutLayout <: _EquationLayout
     wants::Vector{Symbol}
     single::Bool
 end
-function (c::_CutLayout)(args; again::Bool=false)
+function (c::_CutLayout)(args; again::Bool=false, arms=nothing)
     id(v) = ReactiveKernels.canon_id(c.graph, v.id)
     values = Dict{ReactiveKernels.ValueId,Any}(id(v) => a for (v,a) in zip(c.plan.have, args))
     for r in c.plan.recipes
         operands = Any[get(values, id(v), _unknown_layout) for v in r.inputs]
-        all(_layout_known, operands) || continue
-        result = _field_layout(r, operands, again)
-        _layout_known(result) || continue
+        # A choice can stand beside an operand without a layout, and an arm can be the known part of a tuple. So all that is
+        # known goes on where the choices are looked for.
+        all(_layout_known, operands) || !isnothing(arms) || continue
+        result = _field_layout(r, operands, again, arms)
+        _layout_known(result) || !isnothing(arms) || continue
         fields = length(r.outputs) == 1 ? (result,) : result
         fields isa Tuple && length(fields) == length(r.outputs) || continue
         for (v, value) in zip(r.outputs, fields)
@@ -101,7 +104,7 @@ struct _MappedLayout <: _EquationLayout
     results::Tuple
     numbers::Tuple
 end
-function (m::_MappedLayout)(args; again::Bool=false)
+function (m::_MappedLayout)(args; again::Bool=false, arms=nothing)
     slices, counts = Any[], Int[]
     for (a, rank) in zip(args, m.ranks)
         if rank > 0
@@ -117,7 +120,7 @@ function (m::_MappedLayout)(args; again::Bool=false)
     end
     allequal(counts) || throw(DimensionMismatch(
         "the slices of the comprehension over $(m.name) differ in their numbers $counts"))
-    layouts = map(m.cell(slices; again), m.results, m.numbers) do x, result, number
+    layouts = map(m.cell(slices; again, arms), m.results, m.numbers) do x, result, number
         number && x isa AbstractArray && throw(ArgumentError(
             "`[t.$result for t in ...]` collects one number from every cell, and $result of $(m.name) is an array; " *
             "write `stack(t.$result for t in ...)`"))
@@ -375,14 +378,17 @@ A call of a name that nothing defines is refused when the method is built. A
 name is defined by the module, also below the text, by `bindings`, or by the
 block around the text. A call in an arm that the build cuts is not asked.
 
-What `constants` gives is fixed when the method is built: a `Bool`, an integer
-or a `Symbol` by name, or a named tuple that fixes fields.
+What `constants` gives is fixed when the method is built: a `Bool`, an integer,
+a `Symbol` or `nothing` by name, or a named tuple that fixes fields.
 `constants=(; bucket=(; structured=true))` fixes `bucket.structured`, and the
 other fields of an input `bucket` stay values of the run. A field that such a
 table fixes holds for every call of the method: where the input has a field
 of that name, the two agree when the method is built, the input's field is
 not read when the method runs, and a call that gives another value there is
-not refused. A `Symbol` names a field, as in `values[family.scale]`. A branch
+not refused. A `Symbol` of such a table names a field, as in
+`values[family.scale]`. An update can be given a name that holds a `Symbol` or
+`nothing`, as in `by_rule!(__self__, family)`, and decides its branches by it, as
+in `if how == :normal` or `if isnothing(part)`. A branch
 is decided at build, and only its chosen arm is built, where its condition is
 such a value, `isnothing(x)`, `x isa T`, a size compared with an integer
 (`size(x, 1) > 0`, `length(x) == 0`), or `!`, `&&` and `||` of these. `===`

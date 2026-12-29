@@ -561,12 +561,16 @@ Two shapes of a round with a row of `k` branches after one another are
 therefore still scheduled far larger than they are written. A pure equation
 of what the round writes at its end, read only inside the arms of the
 branches, gives `2(k+1)^2` instructions. An equation over what each arm
-writes, read before the row and after it, gives 20, 35, 58, 97, 168 and 303
-instructions for one to six branches. Write such a quantity as a stored field
-that a statement updates, and the program is as large as the method. Outside
-a loop both shapes are that already. `program_notes(step)` says when the
-program has more than four times the instructions of its method; for a
-program of `resolve_method`, pass the method as `program_notes(program; method)`.
+writes, read before the row and after it, gives `4 * 2^k + 7k + 5`
+instructions, measured for one to six branches: 303 for six. Write such a
+quantity as a stored field that a statement updates, and the program is as
+large as the method. Outside a loop both shapes are that already. With a
+black box in place of the first equation the program is large there too,
+because a black box is never called again on purpose: `2(k+1)^2 - 1`
+instructions outside a loop and `2(k+1)^2` in one. `program_notes(step)` says
+when the program has more than four times the instructions of its method; for
+a program of `resolve_method`, pass the method as
+`program_notes(program; method)`.
 
 `generated/samplers/methods/` and `generated/samplers/programs/` hold both
 texts for every example, and the NUTS leaf step as `nuts_advance.txt`. The

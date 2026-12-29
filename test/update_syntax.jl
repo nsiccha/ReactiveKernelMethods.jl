@@ -4119,7 +4119,7 @@ beside_names(made, double, near, under) = quote
         return r.b
     end
     let_w!() = begin
-        c = zero(x)       # the build knows no shape for a `let`
+        c = zero(x)
         c = let w = 3.0
             w + 1.0
         end
@@ -4770,10 +4770,11 @@ end
 const ONE_NUMBER = (; of_let=:(let e = x; e + 1 end), of_two_names=:(let e = x, f = 2e; e + f end),
     of_do=:(sum(v) do e; e + x end), beside_let=:(2 * let e = x; e + 1 end), of_block=:((x; x + 1)),
     of_choice=:(flag ? 1.0 : x), of_let_in_arm=:(flag ? (let e = x; e end) : 2.0), of_dotted_choice=:((flag ? x : 1.0) .+ 0),
-    of_target=:(let e = w; sum(e) end), of_its_entry=:(let e = w; e[1] end))
+    of_target=:(let e = w; sum(e) end), of_its_entry=:(let e = w; e[1] end), of_local=:(let; local e = x; e + 1 end))
 # An array on the right in the same forms, which is built.
 const ONE_ARRAY = (; of_let=:(let e = x; e .+ v end), of_do=:(map(e -> 2e, v)), of_do_block=:(map(v) do e; e + x end),
-    of_block=:((x; 2 .* v)), of_choice=:(flag ? v : 2 .* v), beside_let=:(v .+ let e = x; e + 1 end))
+    of_block=:((x; 2 .* v)), of_choice=:(flag ? v : 2 .* v), beside_let=:(v .+ let e = x; e + 1 end),
+    of_local=:(let; local e = v; e .+ 1 end))
 # With names that the text has outside of the `let`, or that a function or a comprehension around it binds, 0.1.96 built the
 # update too, also where the build knows no shape for the value, as for `sort(v)`.
 const KNOWN_ARRAY = (; of_let=:(let v = v; sort(v) end), of_function=:(sort(map(t -> let t = t; t + x end, v))),
@@ -4781,7 +4782,7 @@ const KNOWN_ARRAY = (; of_let=:(let v = v; sort(v) end), of_function=:(sort(map(
 # What the build cannot tell from an array or from a number, with a form at which 0.1.96 stops.
 const UNTOLD_NUMBER = (; of_loop=:(let e = 0.0; for t in v; e += t; end; e end), of_entries=:(let e = [x, 2x]; sum(e) end),
     of_do=:(sum([x, 2x]) do e; e end), of_type=:(let e::Float64 = x; e + 1 end), of_method=:(let; g(t) = 2t; g(x) end),
-    of_local=:(let; local e = x; e + 1 end), of_tuple=:(let (e, f) = (x, 2x); e + f end),
+    of_tuple=:(let (e, f) = (x, 2x); e + f end),
     # A part of a line gives the array `e` a number.
     of_and=:(let e = v; flag && (e = x); e end), of_or=:(let e = v; !flag || (e = x); e end),
     of_block=:(let e = v; begin e = x; e + 0 end; e end), of_last_block=:(let e = v; (flag && (e = x); e) end),
@@ -5825,9 +5826,12 @@ end
 @kernel same_cell(a, b) = begin
     value = ifelse(a === b, 1.0, 2.0)
 end
-# The same question in a choice, for whose value the build has no shape (`numbers_chosen!`).
+# The same question in a choice, and a choice whose arms have two types.
 @kernel chosen_cell(a, b) = begin
     value = a === b ? 1.0 : 2.0
+end
+@kernel unlike_cell(a, b) = begin
+    value = a === b ? 1 : 2.0
 end
 # A kernel that is `===` itself. In the arm of `object_through` ReactiveKernels has that function and not its name.
 @kernel same_identity(a, b) = begin
@@ -5880,6 +5884,10 @@ const CALLED_KERNELS = quote
     end
     numbers_chosen!() = begin
         terms = [chosen_cell(w[j], u) for j in eachindex(w)]
+        x = sum(stack(r.value for r in terms))
+    end
+    numbers_unlike!() = begin
+        terms = [unlike_cell(w[j], u) for j in eachindex(w)]
         x = sum(stack(r.value for r in terms))
     end
     numbers_given!() = begin
@@ -5984,6 +5992,7 @@ end
     same_through(c, a, b) = c > 0 ? same_value(a, b) : 3.0
     same_cell(a, b) = (; value=same_value(a, b))
     chosen_cell(a, b) = (; value=same_value(a, b))
+    unlike_cell(a, b) = (; value=a === b ? 1 : 2.0)
     same_identity(a, b) = a === b
     object_through(c, a, b) = c > 0 ? (same_identity(a, b) ? 1.0 : 2.0) : 3.0
     same_reduced(a, b) = mapreduce(same_value, +, (a,), (b,))
@@ -5997,7 +6006,7 @@ end
     given = same_value
     applied(a, b, f) = f(a, b)
     $(CALLED_KERNELS.args...)
-    (; numbers!, numbers_through!, number_cells!, numbers_chosen!, numbers_given!, numbers_object!, numbers_dotted!, arrays!,
+    (; numbers!, numbers_through!, number_cells!, numbers_chosen!, numbers_unlike!, numbers_given!, numbers_object!, numbers_dotted!, arrays!,
         arrays_through!, arrays_in_arm!, arrays_in_sum!, array_cells!, arrays_given!, object_in_arm!, arrays_object!,
         arrays_in_group!, arrays_reduced!, arrays_dotted!, arrays_applied!, number_entries!, numbers_in_tuples!,
         numbers_by_object!, numbers_by_macro!, arrays_by_value!, arrays_by_macro!, arrays_by_object!, arrays_in_tuples!,
@@ -7286,6 +7295,35 @@ end
         y = both_results()
     end
 end
+# A method at a name of a `let`, whose value `m` has its shape from the method's, and choices that the run makes: of arrays,
+# of numbers, and as the equation of a kernel that is called for each entry. These are built for JAX too, which has no `===`
+# of two values of the run.
+@kernel equal_cell(a, b) = begin
+    value = a == b ? 1.0 : 2.0
+end
+@kernel lets_and_choices(w, u, n, a) = begin
+    summed(v) = begin
+        return sum(v)
+    end
+    method_in_let!() = begin
+        m = let n = 2 .* w; summed(n) + u end
+        a = m + n
+    end
+    choice_of_arrays!() = begin
+        m = u > 0 ? w : 2 .* w
+        both = let k = u > 0 && n > 0; k || n > 9 end
+        a = sum(m) + (both ? n : u)
+    end
+    choice_in_cells!() = begin
+        cells = [equal_cell(w[j], u) for j in eachindex(w)]
+        a = sum(stack(r.value for r in cells))
+    end
+end
+function julia_lets_and_choices(w, u, n)
+    m = let n = 2 .* w; sum(n) + u end
+    both = u > 0 && n > 0 || n > 9
+    m + n, sum(u > 0 ? w : 2 .* w) + (both ? n : u), sum(v == u ? 1.0 : 2.0 for v in w)
+end
 # A name that a `let` binds is the `let`'s own, as in Julia. So `n` and `pair` are neither the state's there nor names of
 # the method around it: only `later` has an `m` of its own, which it assigns below a `let` that binds an `m`.
 @kernel let_names(x, n, pair, other, a) = begin
@@ -7392,10 +7430,13 @@ end
     twice(u) = begin
         return 2u
     end
-    # A call of a method goes in front of the line, where it can read what the `let` does not bind. One that reads a name of
-    # the `let` is refused, and `made_before!` is what the message says to write.
+    # A call of a method goes in front of the line, where it can read what the `let` does not bind. For one that reads a name
+    # of the `let` the line is built as `made_before!` is written.
     beside!() = begin
         a = x + (let n = 2x; twice(x) * n end)
+    end
+    given_bound!() = begin
+        a = x + (let n = 2x; twice(n) end)
     end
     made_before!() = begin
         m = 2x
@@ -16251,8 +16292,7 @@ const TAKEN_CALLS = let x = [1.0, 2.0, 5.0], y = [0.5, 0.5, 1.0]
     keyword_as_a_pair=(:(total = stretches(x; :factor => 3.0)), (; x), [3.0, 6.0, 15.0]),
     keywords_as_pairs=(:(total = ranged(x; :high => 0, :low => 2)), (; x), [2.0, 4.0, 10.0]),
     keyword_before_a_pair=(:(total = stretches(x; factor=2.5, :factor => 3.0)), (; x), [3.0, 6.0, 15.0]),
-    # Where a call is made when the run comes to it: an arm, a loop, a function. The build has no shape for a choice, so
-    # the line before starts the name.
+    # Where a call is made when the run comes to it: an arm, a loop, a function. The line before starts the name of a choice.
     keyword_in_an_arm=(:(total = zero(x); total = sum(x) > 0 ? stretches(x; factor=3.0) : x), (; x), [3.0, 6.0, 15.0]),
     default_in_an_arm=(:(total = zero(x); total = sum(x) > 0 ? stretches(x) : x), (; x), [2.0, 4.0, 10.0]),
     splat_in_an_arm=(:(total = zero(other); total = sum(x) > 0 ? weighs((transpose(x), y)...) : other),
@@ -16858,8 +16898,8 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         bindings=endswith(String(update), "given!") ? (; given=PureKernel(S.same_value; have=(:a, :b), want=:value)) :
             update === :arrays_applied! ? (; given=PureKernel(S.same_value; have=(:a, :b), want=:value), applied=(a, b, f) -> f(a, b)) : (;))
     @testset "called_$(chop(string(update)))" for (update, value, kernel) in (
-            (:numbers!, 1.0, nothing), (:numbers_through!, 2.0, nothing), (:number_cells!, 3.0, nothing), (:numbers_given!, 2.0, nothing),
-            (:numbers_object!, 2.0, nothing), (:numbers_dotted!, 1.0, nothing), (:number_entries!, 1.0, nothing),
+            (:numbers!, 1.0, nothing), (:numbers_through!, 2.0, nothing), (:number_cells!, 3.0, nothing), (:numbers_chosen!, 3.0, nothing),
+            (:numbers_given!, 2.0, nothing), (:numbers_object!, 2.0, nothing), (:numbers_dotted!, 1.0, nothing), (:number_entries!, 1.0, nothing),
             (:numbers_in_tuples!, 2.0, nothing), (:numbers_by_object!, 2.0, nothing), (:numbers_by_macro!, 2.0, nothing),
             (:arrays_by_value!, 1.0, nothing), (:arrays_by_macro!, 1.0, "same_by_macro"),
             (:arrays!, 1.0, "same_value"), (:arrays_through!, 1.0, "same_through"), (:arrays_in_arm!, 1.0, "same_value"),
@@ -16875,12 +16915,12 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         end
     end
     # A place where nobody knows what `===` or a kernel is given, and a comparison of the entries of two values. In the
-    # cell of `numbers_chosen!` both are numbers, and the build knows no shape for the value of a choice.
+    # cell of `numbers_unlike!` both are numbers, and a choice between an `Int` and a `Float64` has no shape.
     not_told_there(text, name) = "`$text`: the build does not know what `$name` is given there"
     @testset "called_$(chop(string(update)))" for (update, value, words) in (
             (:arrays_reduced!, 1.0, "`a === b`: `===` is built between two numbers alone, and the build does not know here " *
                 "whether `a` is a number. The comparison is made by the kernel `same_reduced`, which is called here"),
-            (:numbers_chosen!, 3.0, "for the value of `stack((r.value for r = terms))` in `numbers_chosen!`: the build knows " *
+            (:numbers_unlike!, 3.0, "for the value of `stack((r.value for r = terms))` in `numbers_unlike!`: the build knows " *
                 "no shape for this name"),
             (:arrays_listed!, 2.0, not_told_there("listed_kernels[1]", "listed_kernels")),
             (:arrays_by_object!, 1.0, one_object("op(a, b)", "two arrays")),
@@ -17338,6 +17378,14 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         "mapped_given_kernel" => (compile_state_transition(S.descent, :given!, (; columns..., rate=0.5);
             bindings=(; cell=S.projection), outputs=(:X,)), (descended,), 0),
         "mapped_numbers" => (owned(S.ledger, :total, (; v=[1.0, 2.0, 3.0], w=[1.0, -1.0]), (:result,)), (24.0,), 0),
+        # A choice as the equation of a kernel that is called for each entry, a method at a name of a `let`, and a choice of
+        # arrays with either arm.
+        "choice_in_a_cell" => (owned(S.lets_and_choices, :choice_in_cells!, (; w=[4.0, 8.0], u=4.0, n=3.0, a=0.0), (:a,)),
+            (S.julia_lets_and_choices([4.0, 8.0], 4.0, 3.0)[3],), 0),
+        "method_in_a_let" => (owned(S.lets_and_choices, :method_in_let!, (; w=[1.0, 2.0], u=0.5, n=3.0, a=0.0), (:a,)),
+            (S.julia_lets_and_choices([1.0, 2.0], 0.5, 3.0)[1],), 0),
+        ("choice_of_arrays_$name" => (owned(S.lets_and_choices, :choice_of_arrays!, (; w=[1.0, 2.0], u, n=3.0, a=0.0), (:a,)),
+            (S.julia_lets_and_choices([1.0, 2.0], u, 3.0)[2],), 0) for (name, u) in (("first", 0.5), ("second", -0.5)))...,
     ]
     # Each of these is built by itself, so that one which is refused costs its own test and not the list. They stand in
     # the list for the tests below, that under JAX too.
@@ -17621,8 +17669,8 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
             (:slice, 6.0, 2.0), (:without_axis, 8.0, 4.0)), (ending, x) in ((:in_place, in_place), (:anew, anew))
         kernel, julia = Symbol(name, :_, ending), Symbol(:julia_, name, :_, ending)
         @test getfield(S, julia)(copy(old), [3.0, 4.0], 0.0, true) == x
-        # The build holds the value of before the step and knows no shape for these six expressions with an array.
-        if ending === :anew && name in (:chosen, :viewed, :itself, :first_given, :slice, :without_axis)
+        # The build holds the value of before the step and knows no shape for these five expressions with an array.
+        if ending === :anew && name in (:viewed, :itself, :first_given, :slice, :without_axis)
             @test_throws "the build knows no shape for" owned(getfield(S, kernel), :go!,
                 (; w=old, v=[3.0, 4.0], x=0.0, flag=true), (:x,))
             continue
@@ -21149,31 +21197,6 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
                 end
             end)),
         # An update takes a method, a draw and the field of an entry in front of the line, where the state's `n` would be read.
-        "a method given a `let`'s name" => ("a kernel update cannot use `twice(n)`, with a method, a draw or the field of an entry, " *
-                "inside `let n = 2x ... end`; write `n = 2x` before the line, under a name that the state does not have, and the " *
-                "line without the `let`",
-            :(@kernel let_call(x, n, a) = begin
-                twice(u) = begin return 2u end
-                step!() = begin
-                    a = x + (let n = 2x; twice(n) end)
-                end
-            end)),
-        "a method given a `let`'s name in its head" => ("inside `let n = 2x, m = twice(n) ... end`; write `n = 2x` and `m = twice(n)` " *
-                "before the line, under names that the state does not have, and the line without the `let`",
-            :(@kernel let_head(x, n, a) = begin
-                twice(u) = begin return 2u end
-                step!() = begin
-                    a = x + (let n = 2x, m = twice(n); m end)
-                end
-            end)),
-        # Its value is right without the refusal, since both names have one value. `twice(n)` is what to write.
-        "a method given a name that a `let` binds to itself" => ("inside `let n = n ... end`; write `n = n` before the line",
-            :(@kernel let_same(x, n, a) = begin
-                twice(u) = begin return 2u end
-                step!() = begin
-                    a = x + (let n = n; twice(n) end)
-                end
-            end)),
         "a method given a `local` of a `let`" => ("cannot use `twice(n)`, with a method, a draw or the field of an entry, inside `let ... end`; " *
                 "write what the `let` binds before the line, under names that the state does not have, and the line without the `let`",
             :(@kernel let_local(x, n, a) = begin
@@ -21183,13 +21206,6 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
                         local n = 2x
                         twice(n)
                     end)
-                end
-            end)),
-        "a choice at a `let`'s name with a method in an arm" => ("cannot use `n > 1 ? twice(x) : 0.0`, with a method,",
-            :(@kernel let_choice(x, n, a) = begin
-                twice(u) = begin return 2u end
-                step!() = begin
-                    a = x + (let n = 2x; n > 1 ? twice(x) : 0.0 end)
                 end
             end)),
         "a method given the variable of a loop in an expression" => ("cannot use `twice(n)`, with a method, a draw or the field of an " *
@@ -21215,12 +21231,6 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
             :(@kernel let_draw(v, rng, a) = begin
                 step!() = begin
                     a = let v = [v; v]; sum(randn(rng, length(v))) end
-                end
-            end)),
-        "an entry at a `let`'s name, in an update" => (".mu`, with a method, a draw or the field of an entry, inside `let k = 2 ... end`",
-            :(@kernel let_index(x, k, rows, a) = begin
-                step!() = begin
-                    a = x + (let k = 2; rows[k].mu end)
                 end
             end)),
         "an entry at the variable of a loop, in an equation" => (" reads the field of an entry at a name that a loop or a function " *
@@ -21688,8 +21698,8 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
     let_inputs = (; x=1.5, n=2.0, pair=(; mu=1.0, n=3.0), other=(; mu=7.0, n=11.0), a=0.0)
     @testset "a name that a `let` binds is its own: $update" for (update, expected) in ((:around!, 5.0), (:alone!, 3.0),
             (:repeated!, 8.0), (:stepped!, 2.5), (:declared!, 3.0), (:later!, 7.0), (:whole!, 8.5), (:made!, 4.5), (:told!, 7.0),
-            (:here!, 8.5), (:unknown!, 13.5), (:used!, 13.5), (:given!, 22.5), (:bound!, 9.0), (:beside!, 10.5), (:made_before!, 7.5),
-            (:counted!, 16.5), (:over!, 9.5), (:given_one!, 8.5), (:given_two!, 4.5), (:looped!, 6.0), (:defined!, 24.75), (:taken!, 78.5),
+            (:here!, 8.5), (:unknown!, 13.5), (:used!, 13.5), (:given!, 22.5), (:bound!, 9.0), (:beside!, 10.5), (:given_bound!, 7.5),
+            (:made_before!, 7.5), (:counted!, 16.5), (:over!, 9.5), (:given_one!, 8.5), (:given_two!, 4.5), (:looped!, 6.0), (:defined!, 24.75), (:taken!, 78.5),
             (:rest!, 25.5), (:armed!, 13.5), (:mapped!, 12.5), (:summed!, 12.5),
             (:named!, 21.0), (:passed!, 9.5), (:beside_field!, 32.5), (:caught!, -0.5))
         state = update === :given! ? S.let_equation : S.let_names
@@ -22745,23 +22755,28 @@ end
     end
 end
 
-# What a line holds of the methods of the state is moved in front of it. Out of a `let`, a loop or a function in the line
-# it can only be moved where it reads no name that is bound there, and an update only where Julia runs it once and before
-# everything else: as the first value of a `let`. Every text has Julia's `x` and `n`, `plus(a) = a + 1.0` and
+# What a line holds of the methods of the state is moved in front of it. Out of a loop or a function in the line it can only
+# be moved where it reads no name that is bound there, and an update only where Julia runs it once and before everything
+# else: as the first value of a `let`. A `let` whose names a method reads is taken apart: its values stand in front of the
+# line, in their order. It is refused where a step stands behind its first value, where its body is no single expression,
+# and where that body is a name of the state. Every text has Julia's `x` and `n`, `plus(a) = a + 1.0` and
 # `raised(a; n) = a + n`.
 const _MOVED_OUT = "with a method, a draw or the field of an entry, inside"
 const STEP_REFUSED = (
     # The method would read the state's `n`.
-    (:(x = let n = 2u; plus(n) end), (3.0, 3.0), "a kernel update cannot use `plus(n)`, $_MOVED_OUT `let n = 2u ... end`; " *
-        "write `n = 2u` before the line, under a name that the state does not have, and the line without the `let`"),
-    (:(x = let n = 2u, w = plus(n); n + w end), (5.0, 3.0), "a kernel update cannot use `plus(n)`, $_MOVED_OUT " *
-        "`let n = 2u, w = plus(n) ... end`; write `n = 2u` and `w = plus(n)` before the line, under names that the state " *
+    (:(x = let n = 2u; local m = plus(n); n + m end), (5.0, 3.0), "a kernel update cannot use `plus(n)`, $_MOVED_OUT " *
+        "`let n = 2u ... end`; write what the `let` binds before the line, under names that the state does not have, and " *
+        "the line without the `let`"),
+    # Julia reads the state's `n` inside the `let`, and `n` alone could be read later.
+    (:(x = let m = n, k = plus(m); m end), (3.0, 3.0), "a kernel update cannot use `plus(m)`, $_MOVED_OUT " *
+        "`let m = n, k = plus(m) ... end`; write `m = n` and `k = plus(m)` before the line, under names that the state " *
         "does not have, and the line without the `let`"),
+    # Under the function's own `n` the state's could not be read.
+    (:(x = let v = n; sum(n -> n + v, w) + plus(v) end), (13.0, 3.0), "a kernel update cannot use `plus(v)`, $_MOVED_OUT " *
+        "`let v = n ... end`; write `v = n` before the line, under a name that the state does not have, and the line " *
+        "without the `let`"),
     (:(x = begin g(n) = plus(n); g(u) end), (2.0, 3.0), "a kernel update cannot use `plus(n)`, $_MOVED_OUT a function of an " *
         "expression; make the function a method of the state"),
-    # The same name on both sides: the state's value is the right one, and the text is refused with the others.
-    (:(x = let n = n; plus(n) end), (4.0, 3.0), "a kernel update cannot use `plus(n)`, $_MOVED_OUT `let n = n ... end`; " *
-        "write `n = n` before the line, under a name that the state does not have, and the line without the `let`"),
     # The update would run before the first value of the `let`.
     (:(x = let u = n; tick!() + u end), (11.0, 4.0), "a kernel update cannot use `tick!()`, $_MOVED_OUT `let u = n ... end`; " *
         "write `u = n` before the line, under a name that the state does not have, and the line without the `let`"),
@@ -22786,6 +22801,23 @@ const STEP_BUILT = (
     ("a method with a keyword of that name, inside a `let`", (4.0, 3.0), :(x = let n = 2u; n + raised(u; n=u) end)),
     ("an update as the first value of a `let`", (9.0, 4.0), :(x = let n = tick!(); n + u end)),
     ("the same, after a value of the line", (15.0, 4.0), :(x = 2n + let n = tick!(); n + u end)),
+    # A method that reads what the `let` binds, under a name that the state has and under one that it does not have.
+    ("a method at the name of a `let`", (3.0, 3.0), :(x = let n = 2u; plus(n) end)),
+    ("a method at a name that the state does not have", (3.0, 3.0), :(x = let v = 2u; plus(v) end)),
+    ("a method in the head of a `let`", (5.0, 3.0), :(x = let n = 2u, w = plus(n); n + w end)),
+    ("a `let` that gives a name its own value", (4.0, 3.0), :(x = let n = n; plus(n) end)),
+    ("a method at a name that the head binds twice", (4.0, 3.0), :(x = let n = 2u, n = n + 1; plus(n) end)),
+    ("a method at an array of the state under the name of another", (9.0, 3.0),
+        :(x = let v = w, w = 2 .* w; summed(v) + summed(w) end)),
+    ("a method with a keyword given by its name", (3.0, 3.0), :(x = let n = 2u; raised(u; n) end)),
+    ("a method at the value of an update", (9.0, 4.0), :(x = let n = tick!(); plus(n) end)),
+    ("the same, after a name of the line", (12.0, 4.0), :(x = n + let n = tick!(); plus(n) end)),
+    ("a method in a `let`, before an update of the line", (-1.0, 4.0), :(x = less(let m = 2n; plus(m) end, tick!()))),
+    ("a choice on a name of a `let`, with a method in an arm", (2.0, 3.0), :(x = let n = 2u; n > 1 ? plus(u) : 0.0 end)),
+    ("a method in a `let` inside another", (6.0, 3.0), :(x = let n = 2u; let n = n + 1; plus(n) end + n end)),
+    # The function and the generator have a `v` and an `i` of their own.
+    ("beside a function with an argument of that name", (12.0, 3.0), :(x = let v = 2n; sum(v -> v + 1, w) + plus(v) end)),
+    ("beside a generator", (25.0, 3.0), :(x = let v = 2n; sum(v * i for i in 1:2) + plus(v) end)),
 )
 # These are lowered. An assignment to a name of the `let` is no write into the state, and the fields of a named tuple are
 # no assignments.
@@ -22793,7 +22825,8 @@ const STEP_TAKEN = (:(x = let x = 0.0; for i in 1:2 x += plus(n) end; x end), :(
     :(x = let u = tick!() + n, w = n; u + w + plus(n) end), :(x = begin tick!(); g(a) = a + n; g(u) end),
     :(x = sum((n=u, u=tick!()))), :(x = u + (a=n, b=tick!()).b), :(x = let n = 2u; n + plus(sum((n=u, m=u))) end))
 @testset "a method inside a `let`, a loop or a function of an expression" begin
-    parts(statement) = (:(plus(a) = a + 1.0), :(raised(a; n=0.0) = a + n), :(go!() = $statement))
+    parts(statement) = (:(plus(a) = a + 1.0), :(raised(a; n=0.0) = a + n), :(less(a, b) = a - b), :(summed(a) = sum(a)),
+        :(go!() = $statement))
     @testset "$statement" for (statement, expected, said) in STEP_REFUSED
         @test julia_within(parts(statement))[1:2] == expected
         @test refused_within(parts(statement)) == said
@@ -22805,6 +22838,121 @@ const STEP_TAKEN = (:(x = let x = 0.0; for i in 1:2 x += plus(n) end; x end), :(
     @testset "$statement" for statement in STEP_TAKEN
         @test refused_within(parts(statement)) isa Expr
     end
+    # The field of an entry is taken in front of the line too. The state has a `k` of its own.
+    @testset "the field of an entry at a name of a `let`" begin
+        state = Core.eval(UpdateSyntax, :(@kernel entry_in_let(x, k, rows, a) = begin
+            step!() = begin
+                a = x + (let k = 2; rows[k].mu end)
+            end
+        end))
+        s = Base.invokelatest(compile_state_transition, state, :step!, (; x=0.5, k=1, rows=(; mu=[3.0, 5.0]), a=0.0); outputs=(:a,))
+        @test only(values(Base.invokelatest(run!, s))) == 5.5
+        @test only(values(Base.invokelatest(transition!, Base.invokelatest(prepare_julia, s)))) == 5.5
+    end
+end
+
+# The value of a `let`, of a block, of a choice and of `a && b` has a shape where the text says it, so it can have a name that
+# no other line gives a value. The arms of a choice must have one shape. Each text has Julia's `x`.
+const SHAPED = (
+    ("a `let`", 4.0, :(m = let v = 2u; v + 1.0 end; x = m + u)),
+    ("a `let` of an array", 8.0, :(m = let v = 2 .* w; v .+ 1.0 end; x = sum(m))),
+    ("a `let` with a name of the state", 7.0, :(m = let n = w; 2 .* n end; x = sum(m) + u)),
+    ("a `let` with a `local`", 3.0, :(m = let; local v = 2u; v end; x = m + u)),
+    # The `v = z` of the head reads the `z` from around the `let`, and the body has one of its own.
+    ("a `let` with a `local` that has the name of what the head reads", 3.0,
+        :(m = let z = 2u; let v = z; local z = 10.0; v end end; x = m + u)),
+    ("a `let` with a `local` that has the name of the state's", 7.0,
+        :(m = let v = 2 .* w; local w = 10.0; v end; x = sum(m) + u)),
+    ("a block", 5.0, :(m = (u; 2u + 2); x = m + u)),
+    ("a choice", 4.0, :(m = u > 0 ? n : 2.0; x = m + u)),
+    ("a choice of arrays", 3.0, :(m = u > 0 ? w : 2 .* w; x = sum(m))),
+    ("a choice of arrays, the other arm", 6.0, :(m = u < 0 ? w : 2 .* w; x = sum(m))),
+    ("a choice inside a larger value", 5.0, :(m = (u > 0 ? w : 2 .* w) .+ u; x = sum(m))),
+    ("a choice after `elseif`", 4.0, :(m = if u < 0; 1.0 elseif u > 0; n else 2.0 end; x = m + u)),
+    ("`&&`", 1.0, :(m = u > 0 && n > 0; x = m ? 1.0 : 2.0)),
+    ("`||`", 2.0, :(m = u < 0 || n < 0; x = m ? 1.0 : 2.0)),
+)
+const UNSHAPED = (
+    ("two types", :(m = u > 0 ? 1.0 : 2; x = m + u),
+        "The arms of this choice, Float64 and Int64, must agree in type and array axes. "),
+    ("a number and an array", :(m = u > 0 ? w : 1.0; x = sum(m)),
+        "The arms of this choice, Vector{Float64} and Float64, must agree in type and array axes. "),
+    # The function is the `let`'s, and Base's gives one number.
+    ("a function of the `let` that has the name of another", :(m = let abs(a) = [a, a]; abs(u) end; x = sum(m)),
+        "cannot infer sampler layout for m: the build knows no shape for the result of `m = let abs(a) = "),
+)
+# Choices that the build decides by `flag`, with an arm of another shape that is not built: the text, and Julia's `x` with
+# `flag` true and false.
+const DECIDED = (
+    (:(m = flag ? w : 1.0; x = sum(m) + u), 4.0, 2.0),
+    (:(m = (flag ? w : 1.0) .+ u; x = sum(m)), 5.0, 2.0),
+    (:(m = let k = 2u; flag ? w .+ k : k end; x = sum(m)), 7.0, 2.0),
+    (:(m = let k = 2u; (flag ? w : 1.0) .+ k end; x = sum(m)), 7.0, 3.0),
+    (:(m = u > 0 ? (flag ? w : 1.0) : (flag ? 2 .* w : 2.0); x = sum(m)), 3.0, 1.0),
+)
+@testset "the shape of a `let`, a block and a choice" begin
+    go(lines) = (Expr(:(=), :(go!()), lines),)
+    @testset "decided by the build: $lines, $flag" for (lines, yes, no) in DECIDED, (flag, expected) in ((true, yes), (false, no))
+        inputs = (; x=0.0, u=1.0, w=[1.0, 2.0])
+        julia = Core.eval(UpdateSyntaxPlain, :((x, u, w, flag) -> ($lines; x)))
+        @test Base.invokelatest(julia, inputs..., flag) == expected
+        state = Core.eval(UpdateSyntax, :(@kernel decided_shape(x, u, w, flag) = begin
+            go!() = $lines
+        end))
+        s = Base.invokelatest(compile_state_transition, state, :go!, inputs; outputs=(:x,), constants=(; flag))
+        @test only(values(Base.invokelatest(run!, s))) == expected
+        @test only(values(Base.invokelatest(transition!, Base.invokelatest(prepare_julia, s)))) == expected
+    end
+    @testset "$name" for (name, expected, lines) in SHAPED
+        @test julia_within(go(lines))[1] == expected
+        @test run_within(go(lines)) == ((expected, 3.0), (expected, 3.0))
+    end
+    @testset "$name has none" for (name, lines, said) in UNSHAPED
+        @test julia_within(go(lines))[1] isa Float64
+        @test_throws said run_within(go(lines))
+    end
+end
+
+# A matrix of one row and a transposed vector have the same type of entries and the same axes, and Julia gives `r * w` another
+# shape for the one than for the other: `[5.0]` and `5.0`. So a choice with either has no shape, whatever reads it, and
+# whichever arm stands first.
+@testset "a choice with a matrix of one row has no shape: $choice" for (choice, products) in (
+        (:(u > 0 ? A : transpose(w)), ([5.0], 5.0)), (:(u > 0 ? transpose(w) : A), (5.0, [5.0])),
+        (:(u > 0 ? A : 2 .* A), ([5.0], [10.0])), (:(u > 0 ? transpose(w) : transpose(2 .* w)), (5.0, 10.0)),
+        (:(let v = w; u > 0 ? A : transpose(v) end), ([5.0], 5.0)))
+    in_julia(u) = Base.invokelatest(Core.eval(UpdateSyntaxPlain, :((u, w, A) -> $choice * w)), u, [1.0, 2.0], [1.0 2.0])
+    @test (in_julia(1.0), in_julia(-1.0)) == products
+    for line in (:(x = sum(r * w)), :(x = sum(r)))
+        state = Core.eval(UpdateSyntax, :(@kernel one_row_choice(x, u, w, A) = begin
+            go!() = (r = $choice; $line)
+        end))
+        said = try
+            Base.invokelatest(compile_state_transition, state, :go!, (; x=0.0, u=1.0, w=[1.0, 2.0], A=[1.0 2.0]); outputs=(:x,))
+            "built"
+        catch e
+            sprint(showerror, e)
+        end
+        @test occursin("cannot infer sampler layout for r", said)
+        # The reason is given where the choice is the whole right side.
+        @test occursin("An arm of this choice is or holds a matrix of one row or a transposed vector. ", said) ==
+            Meta.isexpr(choice, :if)
+    end
+end
+# The same for a matrix of one row inside a tuple and a named tuple, by the function that the build asks. The last two hold none.
+@testset "a choice of tuples: $choice" for (choice, shaped) in (
+        (:(u > 0 ? (u, A) : (u, transpose(w))), false), (:(u > 0 ? (; k=u, r=transpose(w)) : (; k=u, r=A)), false),
+        (:(u > 0 ? (u, w) : (u, 2 .* w)), true), (:(u > 0 ? (; k=u, r=w) : (; k=u, r=2 .* w)), true))
+    names = Dict{Symbol,Any}(:u => 1.0, :w => [1.0, 2.0], :A => [1.0 2.0], ReactiveKernelMethods._SECOND_PASS => true)
+    found = ReactiveKernelMethods._layout_expr(choice, names, UpdateSyntax)
+    @test ReactiveKernelMethods._layout_known(found) == shaped
+end
+# A `let` that gives a transposed vector to a name that an earlier line gave a matrix of one row.
+@testset "a `let` that gives a transposed vector" begin
+    state = Core.eval(UpdateSyntax, :(@kernel row_of_a_let(x, w, A) = begin
+        go!() = (r = zero(A); r = let v = w; transpose(v) end; p = r * w; x = sum(p))
+    end))
+    @test_throws "`r` is given a transposed vector. A name keeps one as a matrix of one row, and Julia gives `p = r * w` another" (
+        Base.invokelatest(compile_state_transition, state, :go!, (; x=0.0, w=[1.0, 2.0], A=[1.0 2.0]); outputs=(:x,)))
 end
 
 # What the build knows of the state's `w`, `part` or `family` says nothing of a name that a `let`, a loop or a function
@@ -24512,9 +24660,9 @@ end
         @test Tuple(values(run!(s))) == expected
         @test Tuple(values(transition!(prepare_julia(s)))) == expected
     end
-    # The build has no shape for a choice that the run makes, so `r` has an example.
-    @testset "$name" for (name, expected, hints) in ((:takes_a_branch!, 3.0, (;)), (:names_a_branch!, 3.0, (; r=p)),
-            (:takes_both!, 6.0, (;)))
+    # `r` is one of two named tuples of the same fields. An example of it changes nothing.
+    @testset "$name" for (name, expected, hints) in ((:takes_a_branch!, 3.0, (;)), (:names_a_branch!, 3.0, (;)),
+            (:names_a_branch!, 3.0, (; r=p)), (:takes_both!, 6.0, (;)))
         s = compile_state_transition(UpdateSyntax.holds_by_fields, name, (; p, q, x=1.0); outputs=(:p, :q, :x), hints)
         @test Tuple(values(run!(s))) == (p, q, expected)
         @test Tuple(values(transition!(prepare_julia(s)))) == (p, q, expected)
@@ -24927,8 +25075,23 @@ end
     end
     @testset "built alone: $line" for line in (:(y = foldl((u, v) -> (u .+= v; u), (2 .* x, 2 .* y)[1:2])),
             :(y = foldl((u, v) -> (u .+= v; u), (2 .* x, 3 .* x, x)[1:2])), :(y = sort!(x[1:3])), :(y = sort!(vec([x, y][1:2][1])[1:3])),
-            :(t = sum(map(v -> maximum(sort!(v[1:2][1])), ((2 .* x, 2 .* y), (3 .* x, 4 .* x))))))
+            :(t = sum(map(v -> maximum(sort!(v[1:2][1])), ((2 .* x, 2 .* y), (3 .* x, 4 .* x))))),
+            :(t = sum(copyto!(copy(x), y))))
         @test refused_alone(line) == "a method was built"
+    end
+    # A copy inside an expression, and an entry that is written under a name of the expression's own. In Julia each line
+    # changes `x`, and what is computed from `x` would not follow a write that the build does not see.
+    @testset "a write into a quantity inside an expression is refused: $line" for (line, total, after) in (
+            (:(t = sum(copyto!(x, y))), 15.0, [4.0, 5.0, 6.0]), (:(t = sum(copy!(x, y))), 15.0, [4.0, 5.0, 6.0]),
+            (:(t = 1.0 + sum(copyto!(x, y))), 16.0, [4.0, 5.0, 6.0]),
+            (:(t = sum((v[1] = 4.0; sum(v)) for v in (x,))), 7.0, [4.0, 1.0, 2.0]),
+            (:(t = sum(map(v -> (v[1] = 4.0; sum(v)), (x,)))), 7.0, [4.0, 1.0, 2.0]),
+            (:(t = sum(let v = x; v[1] = 4.0; v end)), 7.0, [4.0, 1.0, 2.0]))
+        in_julia = Core.eval(S, :((x, y, t) -> ($line; (t, x))))
+        @test Base.invokelatest(in_julia, copy(x), [4.0, 5.0, 6.0], 0.0) == (total, after)
+        said = refused_alone(line)
+        @test startswith(said, "`go!` writes into `x` in `") ||
+            startswith(said, "@kernel: `") && occursin("` writes into `x`, an input of the kernel.", said)
     end
     # ReactiveKernels 0.2.363 sees such a write behind a name of the text's own. The refusal then has the name that is written.
     # The part to copy is the array that is written: no list that holds it, and no number in it.
