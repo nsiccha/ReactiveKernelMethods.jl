@@ -301,11 +301,11 @@ and a method's name says what the method does:
   `other.counter + randn(rng)`. A method that reads it under the other name after
   the draw is refused.
 - The build does not see a second name in four places: where a function of Julia
-  gives back the very array that it was given, as `same(y) = y`, where a name
-  lasts from one method of a state to the next, in an entry of a bank or of a
-  tuple of named tuples, as `row = rows[i]`, and in the column or row of a loop,
-  as `q` in `for q in eachcol(A)`. Write `copy` there if one of the two is
-  written.
+  gives back the very array that it was given, as `same(y) = y`, or one of the
+  named tuple that it was given, as `first_field(z) = z.p`, where a name lasts
+  from one method of a state to the next, in an entry of a bank or of a tuple of
+  named tuples, as `row = rows[i]`, and in the column or row of a loop, as `q` in
+  `for q in eachcol(A)`. Write `copy` there if one of the two is written.
 - A named tuple, a random stream or a state that is handed whole to an update is
   no copy. `copy!(r, q)` gives the caller's the whole value, `r.counter = 0`
   writes its field, and a random stream moves with each draw. An assignment to
