@@ -34,7 +34,7 @@ function check_float32(case; kwargs...)
     d = length(coordinate_names(case.rk.model.layout))
     x = 0.2 .* randn(Xoshiro(5), d)
     control = rand(Xoshiro(6), length(case.kernels.indices))
-    k32 = brm_centering_kernels(case.rk; float_type=Float32, block_means=true, kwargs...)
+    k32 = brm_centering_kernels(case.rk; float_type=Float32, kwargs...)
     y32, j32 = invoke_kernel(k32.map, Float32.(x), Float32.(control))
     y64, j64 = invoke_kernel(case.kernels.map, x, control)
     @test eltype(y32) === Float32 && j32 isa Float32
@@ -374,9 +374,8 @@ function check_brm_centering(name, brmi; gradient=false, check_wrapper_default=f
     rk = RKBRMI(brmi)
     rows = adaptive_centering_frame(rk; block_means=true, kwargs...)
     split = !isnothing(rows.fixed) && get(rows.fixed, :kind, nothing) === :block_means
-    # Leave the keyword out whenever the two frames agree.
-    kernels = split ? brm_centering_kernels(rk; block_means=true, kwargs...) :
-                      brm_centering_kernels(rk; kwargs...)
+    # Without `block_means` the kernels take the wrapper's default.
+    kernels = brm_centering_kernels(rk; kwargs...)
     d = length(coordinate_names(rk.model.layout))
     problem = rk_logdensity_problem(rk; ad_backend=BRM_AD)
     rng = Xoshiro(41)
@@ -388,14 +387,6 @@ function check_brm_centering(name, brmi; gradient=false, check_wrapper_default=f
         # With the wrapper's defaults the controls equal the compiled targets,
         # yet the fixed map still moves the point.
         @test split
-        err = try
-            brm_centering_kernels(rk)
-        catch e
-            e
-        end
-        @test err isa ArgumentError
-        @test occursin(r"block_means=true.*default adaptive_centering_problem.*block_means=false",
-            sprint(showerror, err))
         default = adaptive_centering_problem(rk, problem, BRM_AD)
         control = [c.c for c in rows.cells]
         for _ in 1:2
@@ -528,6 +519,14 @@ end
     check_float32(one_group)
     per_level = check_brm_centering("per_level", single; block_means=false)
     @test isnothing(per_level.rows.fixed)
+    # Both settings have the same controls. At the model's own controls the
+    # per-level map is the identity, and the default is another map already.
+    @test per_level.kernels.indices == one_group.kernels.indices
+    let x = 0.3randn(Xoshiro(23), length(coordinate_names(per_level.rk.model.layout))),
+        control = [c.c for c in per_level.rows.cells]
+        @test invoke_kernel(per_level.kernels.to_model, x, control) ≈ x
+        @test !isapprox(invoke_kernel(one_group.kernels.to_model, x, control), x)
+    end
     # No population intercept can absorb the group's mean.
     unpaired = check_brm_centering("no_mean", @brm(data, begin
         mu ~ 0 + (1 | g)

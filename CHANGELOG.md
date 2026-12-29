@@ -92,12 +92,15 @@ below, with what to change.
   unfinished transition does not go on with this version.
 - **Some updates that gave another value than Julia are refused:** a choice between
   a named tuple and one that a function made, a `let` that gives back an array
-  under a second name, a choice between two of a vector, a matrix and a transposed
-  vector, and an argument whose default names a value that the call gives for
-  another argument.
+  under a second name, an array read from a named tuple as `z[1]`, `z[:p]` or
+  `getfield(z, :p)` and written under one of its two names, a choice between two of
+  a vector, a matrix and a transposed vector, and an argument whose default names a
+  value that the call gives for another argument.
 - **C++ is written only where ReactiveKernelsCpp is loaded.** The eleven functions that
   write it, and ReactiveKernels' own `cpp_source`, `cpp_entry` and `cpp_library`, stop
   after `using ReactiveKernelMethods` alone.
+- **BRM models: `brm_centering_kernels(rk)` takes BRM's default,** `block_means=true`,
+  where 0.1.98 asked for a choice.
 
 ### C++ is written only where ReactiveKernelsCpp is loaded
 
@@ -504,6 +507,21 @@ with zeros and variance 1. Check later replacements yourself.
   `QuorumMethod` with `between`; a method without one keeps its text.
 
   Emit a stored module again to get both. The values are the same.
+
+### BRM models: the centring kernels take BRM's default
+
+- **Breaking: `brm_centering_kernels(rk)` has `block_means=true` by default,**
+  as BRM's `adaptive_centering_problem` has. Where the mean of a grouping's
+  effects can be separated from the differences between its levels, that mean has
+  a coordinate of its own. 0.1.98 raised an `ArgumentError` there and asked for
+  the keyword.
+  - **If you give `adaptive_centering_problem` the option `block_means=false`,
+    as 0.1.97 advised, give it to the kernels too.** Nothing reports it when you
+    come from 0.1.97 or older and leave it out: one position is then another
+    point of the model in the two.
+  - A call that names the keyword gives what it gave, and so does a call for a
+    model without such a grouping. `export_brm_method` does not change.
+  - `block_means=nothing`, the default of 0.1.98, is no longer a value of it.
 
 ## 0.1.98
 
