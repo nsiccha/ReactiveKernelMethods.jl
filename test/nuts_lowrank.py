@@ -1,7 +1,7 @@
 """Run the bound low-rank NUTS segment and the step-size searches under JAX.
 
-The low-rank segment agrees with native Julia to rounding; with every column
-unused it equals the diagonal segment bit for bit.
+Compare with native Julia and, for unused columns, the diagonal segment.
+Diagonal scaling takes place at a different point in the arithmetic.
 """
 import sys
 
@@ -41,24 +41,22 @@ def call(module, inputs):
     return dict(zip(module.OUTPUTS, outputs, strict=True))
 
 
-def compare(got, want, label, exact=False):
+def compare(got, want, label):
     if isinstance(want, dict):
         if isinstance(got, tuple):
             got = dict(zip(want, got, strict=True))
         assert got.keys() == want.keys(), (label, got.keys(), want.keys())
         for field in want:
-            compare(got[field], want[field], f"{label}.{field}", exact)
+            compare(got[field], want[field], f"{label}.{field}")
         return
     if isinstance(want, tuple):
         assert isinstance(got, tuple) and len(got) == len(want), label
         for i, (x, y) in enumerate(zip(got, want, strict=True)):
-            compare(x, y, f"{label}[{i}]", exact)
+            compare(x, y, f"{label}[{i}]")
         return
     x, y = np.asarray(got), np.asarray(want)
     assert x.shape == y.shape, (label, x.shape, y.shape)
-    if exact:
-        assert x.dtype == y.dtype and x.tobytes() == y.tobytes(), (label, x, y)
-    elif y.dtype.kind == "f":
+    if y.dtype.kind == "f":
         np.testing.assert_allclose(x, y, rtol=1e-9, atol=1e-12, err_msg=label)
     else:
         np.testing.assert_array_equal(x, y, err_msg=label)
@@ -76,7 +74,7 @@ for k, case in enumerate(values["cases"]):
 
 for k, case in enumerate(values["unused"]):
     got, want = call(lowrank, case["lowrank"]), call(diagonal, case["diagonal"])
-    compare(got, want, f"unused {k}", exact=True)
+    compare(got, want, f"unused {k}")
 
 print(f"low-rank {lowrank.OUTPUTS} in JAX: {len(values['cases'])} cases to rounding, "
-      f"{len(values['unused'])} without directions bit for bit")
+      f"{len(values['unused'])} without directions to rounding")

@@ -146,18 +146,19 @@ const EMITTER_FALLBACKS = Dict{String,Any}(
         jax = "refused: ArgumentError"),
     "nuts segment of 4, dynamichmc, lowrank" => (;
         julia = [fill(Symbol("#velocity_of_result"), 10)..., :choice_key, :forward, :key,
-            :lowrank_metric, :momentum0, :step_size, :subtree_key, :take, :velocity],
+            :lowrank_metric, :momentum0, :pulled_gradient, :pushed_velocity, :step_size, :subtree_key, :take, :velocity],
         jax = "refused: ArgumentError"),
     # No join computes a velocity, so none of the kernel calls above is among these.
     "nuts segment of 4, dynamichmc, lowrank, kept velocities" => (;
-        julia = [:choice_key, :forward, :key, :lowrank_metric, :momentum0, :step_size, :subtree_key, :take, :velocity],
+        julia = [:choice_key, :forward, :key, :lowrank_metric, :momentum0, :pulled_gradient, :pushed_velocity,
+            :step_size, :subtree_key, :take, :velocity],
         jax = "refused: ArgumentError"),
     "nuts segment of 4, blackjax, diagonal" => (;
         julia = [:choice_key, :forward, :key, :momentum0, :step_size, :subtree_key, :take],
         jax = "refused: ArgumentError"),
     "nuts segment of 4, blackjax, lowrank" => (;
-        julia = [fill(Symbol("#turns_v_a"), 3)..., :choice_key, :drift_velocity, :forward, :key,
-            :lowrank_metric, :momentum0, :step_size, :subtree_key, :take, :velocity],
+        julia = [fill(Symbol("#turns_v_a"), 3)..., :choice_key, :forward, :key,
+            :lowrank_metric, :momentum0, :pulled_gradient, :pushed_velocity, :step_size, :subtree_key, :take, :velocity],
         jax = "refused: ArgumentError"),
     "warmuphmc window" => (;
         julia = [DA_RECORDS..., :block_means, :inverse_mass, :log_densities, :sampling_depths,

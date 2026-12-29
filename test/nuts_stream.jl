@@ -41,7 +41,7 @@ end
         key = random_fold(KEY, 3)
         z = T.(random_normals(random_fold(key, 0), 0, DIMENSION))
         M = metric === :lowrank ? (T.(DIAGONAL), T.(DIRECTIONS), T.(VARIANCES)) : mass(metric, T)
-        expected = metric === :lowrank ? RKM._lowrank_momentum(M..., z) : momentum(z, M)
+        expected = metric === :lowrank ? z : momentum(z, M)
         drawn, tree_key = invoke_kernel(draws.momentum_and_tree, key, zeros(T, DIMENSION), M)
         @test drawn isa Vector{T} && drawn == expected
         @test tree_key === key
@@ -477,7 +477,7 @@ searched(method, options; compiled=false) = scheduled(
     got = searched(stream, (; options..., chain_key=KEY))
     @test isequal(got, searched(tape, (; options..., normals=normals(0))))
     @test got.momentum == (metric === :lowrank ?
-        RKM._lowrank_momentum(T.(DIAGONAL), T.(DIRECTIONS), T.(VARIANCES), normals(0)) :
+        normals(0) :
         momentum(normals(0), mass(:diagonal, T)))
     # The chain's first transition has other numbers.
     @test got.momentum != searched(tape, (; options..., normals=normals(1))).momentum
@@ -553,8 +553,8 @@ end
     source.types[:settings], source.types[:adaptation] = start_step_size.types.settings, Any
     alone = RKM.kernel_method(source, (search_with_normals,), :search!;
         bindings=(; target=TARGET, kinetic_velocity=k.velocity, hamiltonian_difference=k.energy_error, start_step_size,
-            metric_momentum=k.momentum), phases=(; z=RKM.euclidean_phasepoint),
-        groups=(; point=RKM._POINT, left=RKM._SEARCH_START, RKM._metric_groups(metric)...))
+            metric_momentum=k.momentum, RKM._factor_bindings(Float64, metric)...), phases=(; z=RKM._nuts_phase(metric)),
+        groups=(; point=RKM._search_point(metric), left=RKM._SEARCH_START, RKM._metric_groups(metric)...))
     program(m) = program_text(resolve_method(m; valid=nuts_step_size_search_inputs(m),
         outputs=nuts_step_size_search_outputs(m)))
     method = search_method(nothing; metric)

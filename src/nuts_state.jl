@@ -171,6 +171,7 @@ end
 # parameters, so Julia compiles the functions that take this once and not for
 # each target (`test/builder_new_target.jl`).
 struct _NUTSBuild
+    metric::Symbol
     source::Any
     pieces::_KernelPieces
     entry::Symbol
@@ -204,7 +205,7 @@ Base.@nospecializeinfer function _first_built(b::_NUTSBuild, @nospecialize(added
     end
 end
 _nuts_built(b::_NUTSBuild, source::MethodSource) = only(_pieces_method(source, b.pieces, (b.entry,), b.bindings; b.constants,
-    b.groups, phases=(; z=euclidean_phasepoint), b.kept))::MethodSpec
+    b.groups, phases=(; z=_nuts_phase(b.metric)), b.kept))::MethodSpec
 
 # Whether a method has a text that this package did not write.
 _nuts_extended(rule, @nospecialize(pieces), @nospecialize(layers), @nospecialize(observers), @nospecialize(added)) =
@@ -388,7 +389,8 @@ function _phase_source(::Type{T}, metric; example=_NUTS_EXAMPLE, before=(;), inp
     mass = metric === :dense ? Matrix{T}(LinearAlgebra.I, d, d) : ones(T, d)
     lowrank = metric === :lowrank ? (; metric_directions=zeros(T, d, k), metric_variances=ones(T, k)) : (;)
     entry = (; position=q, inverse_mass=mass, lowrank..., control=nothing)
-    results = (; momentum=q, logdensity=zero(T), gradient=q, velocity=q)
+    maps = metric === :lowrank ? (; pulled_gradient=q, pushed_velocity=q) : (;)
+    results = (; momentum=q, logdensity=zero(T), gradient=q, velocity=q, maps...)
     source = MethodSource(; inputs=merge(before, entry, inputs), hints=merge(results, hints))
     source.types[:control] = Any
     if metric === :lowrank
@@ -407,8 +409,8 @@ _metric_groups(metric) = metric === :lowrank ? (; inverse_mass=_LOWRANK_METRIC) 
 Base.@nospecializeinfer function _nuts_bindings(::Type{T}, rule, metric, @nospecialize(value_and_gradient),
         @nospecialize(randomness)) where {T}
     k = _nuts_kernels(T, metric, rule)
-    drift = rule === :blackjax ? (; drift=k.drift_velocity) : (;)
-    rest = (; kinetic_velocity=k.velocity, k.logaddexp, drift..., randomness...)
+    drift = rule === :blackjax && metric !== :lowrank ? (; drift=k.drift_velocity) : (;)
+    rest = (; kinetic_velocity=k.velocity, k.logaddexp, drift..., _factor_bindings(T, metric)..., randomness...)
     # A `randomness` that has the name `target` gives its value, as it did.
     isdefined(rest, :target) && return (; target=value_and_gradient, rest...)
     NamedTuple{(:target, keys(rest)...)}((value_and_gradient, values(rest)...))
@@ -742,85 +744,36 @@ const _LOWRANK_METRIC = :lowrank_metric
 _nuts_metric_entry(metric) = metric === :lowrank ? (:inverse_mass, _LOWRANK_ENTRY...) : (:inverse_mass,)
 _nuts_metric_of(graph::MethodGraph) = haskey(graph.index, _LOWRANK_METRIC) ? :lowrank : :diagonal
 
-# The draw of a momentum scales it by `S^-½` along each low-rank direction
-# (`_lowrank_momentum`), and the kinetic energy by `S` (`_lowrank_velocity`).
-# The draw, the energy and the draw once more give back what they are applied to
-# only where the columns of `U` are orthonormal, or zero where they are not
-# used. With other columns a chain has another distribution than the target.
-#
-# For each column this applies the three to it and gives the relative error of
-# what comes back: how far the variance of the momentum is from the metric's
-# there. How much an error of the columns matters depends on `S`, about that
-# error times the larger of `S` and `1 / S`. So this is asked and not a
-# tolerance of the columns. `U c` stands for the vectors here, by their
-# coefficients `c`, so the products `U'U` are all it needs. They are taken in
-# double precision. It stands in the emitted entries too, so it is written on
-# single elements.
-@traceable function _momentum_errors(U, S)
-    d = size(U, 1)
-    k = size(U, 2)
-    products = zeros(k, k)
-    for j in 1:k
+# Check the active entries of UᵀU in the chain's arithmetic. The same
+# scalar loops run at construction and in the dedicated C++ entries.
+# Only an exactly zero column is padding, even if its square underflows.
+@traceable function _orthonormal_directions(U, S)
+    ok = true
+    for j in 1:size(U, 2)
         for i in 1:j
-            total = 0.0
-            for n in 1:d
-                total = total + convert(Float64, U[n, i]) * convert(Float64, U[n, j])
+            product = zero(S[j])
+            active = false
+            for n in 1:size(U, 1)
+                product = product + U[n, i] * U[n, j]
+                active = active | (U[n, j] != 0)
             end
-            products[i, j] = total
-            products[j, i] = total
+            expected = ifelse((i == j) & active, one(product), zero(product))
+            ok = ok & (abs(product - expected) <= oftype(product, 0.01))
         end
     end
-    errors = zeros(k)
-    moved = zeros(k)
-    along = zeros(k)
-    for j in 1:k
-        if products[j, j] != 0.0
-            for i in 1:k
-                moved[i] = 0.0
-            end
-            moved[j] = 1.0
-            for step in 1:4                      # the draw, the energy, the draw, and the length of what is left
-                if step == 4
-                    moved[j] = moved[j] - 1.0
-                end
-                for i in 1:k
-                    total = 0.0
-                    for n in 1:k
-                        total = total + products[i, n] * moved[n]
-                    end
-                    along[i] = total
-                end
-                if step < 4
-                    for i in 1:k
-                        variance = convert(Float64, S[i])
-                        scale = ifelse(step == 2, variance, 1.0 / sqrt(variance))
-                        moved[i] = moved[i] + (scale - 1.0) * along[i]
-                    end
-                end
-            end
-            squared = 0.0
-            for i in 1:k
-                squared = squared + moved[i] * along[i]
-            end
-            errors[j] = sqrt(abs(squared) / products[j, j])
-        end
-    end
-    errors
+    ok
 end
-# What is allowed. The `Q` of a QR in single precision with variances between
-# 1e-4 and 1e4 had 0.17 % for 3000 × 100 and 0.02 % for 1000 × 20, by a
-# calculation in plain Julia.
-const _MOMENTUM_ERROR = 0.01
+const _DIRECTION_ERROR = "The active columns of metric_directions must be orthonormal. " *
+    "Each entry of UᵀU must be within 0.01 of the identity. Otherwise the metric differs from the one " *
+    "described by D, U and S and can lose a direction altogether. Apply QR to independent active columns " *
+    "only, then pad with zero columns of variance 1."
+
 function _check_directions(U::AbstractMatrix, S::AbstractVector)
-    errors = _momentum_errors(U, S)
-    all(errors .<= _MOMENTUM_ERROR) && return
-    j = argmax(errors)
-    products = [sum(Float64.(u) .* Float64.(view(U, :, j))) for u in eachcol(U)]
-    others = maximum(abs, products[1:end .!= j]; init=0.0)
-    throw(ArgumentError("the columns of metric_directions must be orthonormal, or zero where a direction is not used. " *
-        "Along column $j the variance of the momentum is $(round(100errors[j]; sigdigits=2)) % off: its squared length is " *
-        "$(products[j]), and its largest inner product with another column is $others. " *
-        "`Matrix(qr(U).Q)[:, 1:k]` makes k independent columns orthonormal"))
+    length(S) == size(U, 2) || throw(DimensionMismatch("metric_variances needs one value per column of metric_directions"))
+    all(isfinite, U) && all(s -> isfinite(s) && s > 0, S) ||
+        throw(ArgumentError("metric_directions must be finite and metric_variances positive and finite"))
+    _orthonormal_directions(U, S) || throw(ArgumentError(_DIRECTION_ERROR))
+    nothing
 end
 
 # Checked values of the low-rank metric's entry arguments for positions of
@@ -849,8 +802,7 @@ end
 # and with `directions` what `_check_directions` asks. A C++ entry asks it once
 # for a call. A kernel that another method binds leaves it out: that method may
 # call it for every transition, or be emitted to JAX, where a check of values is
-# a callback to the host in each compiled call. `_momentum_errors` is a name of
-# the entry's module (`_portable_entry`).
+# a callback to the host in each compiled call.
 function _lowrank_checks(graph::MethodGraph, d; directions::Bool)
     _nuts_metric_of(graph) === :lowrank || return quote end
     checks = quote
@@ -859,8 +811,11 @@ function _lowrank_checks(graph::MethodGraph, d; directions::Bool)
         end
     end
     directions && push!(checks.args, quote
-        if !all(_momentum_errors(metric_directions, metric_variances) .<= $_MOMENTUM_ERROR)
-            throw(ArgumentError("the columns of metric_directions must be orthonormal, or zero where a direction is not used"))
+        if !all(isfinite.(metric_directions)) || !all(isfinite.(metric_variances)) || !all(metric_variances .> 0)
+            throw(ArgumentError("metric_directions must be finite and metric_variances positive and finite"))
+        end
+        if !_orthonormal_directions(metric_directions, metric_variances)
+            throw(ArgumentError($_DIRECTION_ERROR))
         end
     end)
     checks

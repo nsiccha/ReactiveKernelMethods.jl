@@ -344,10 +344,14 @@ end
     end
 
     extend!(leaf) = begin
-        z.momentum = z.momentum .+ (signed_step / 2) .* z.gradient
-        drift_velocity = drift(z.inverse_mass, z.momentum)
-        z.position = z.position .+ signed_step .* drift_velocity
-        z.momentum = z.momentum .+ (signed_step / 2) .* z.gradient
+        if factor_step
+            leapfrog!(z; step_size=signed_step)
+        else
+            z.momentum = z.momentum .+ (signed_step / 2) .* z.gradient
+            drift_velocity = drift(z.inverse_mass, z.momentum)
+            z.position = z.position .+ signed_step .* drift_velocity
+            z.momentum = z.momentum .+ (signed_step / 2) .* z.gradient
+        end
         n_states += 1
         energy_error = energy0 - z.energy
         energy_error = ifelse(isnan(energy_error), oftype(energy_error, -Inf), energy_error)
@@ -453,7 +457,8 @@ _nuts_states(rule) = (nuts_trajectory, rule === :blackjax ? blackjax_nuts : nuts
 # takes the test from them (`_zero_turns`).
 _nuts_constants(rule, metric; record, observe, keep_velocities=_nuts_keeps_velocities(metric),
         zero_turns=rule === :stan) =
-    (; record, observe, zero_turns, keep_velocities)
+    rule === :blackjax ? (; record, observe, zero_turns, keep_velocities, factor_step=metric === :lowrank) :
+        (; record, observe, zero_turns, keep_velocities)
 # Where added code may listen: at the first state of a transition, and at every
 # state a leapfrog step adds, after it is weighed. Both pass the phase point as
 # `z`; a leaf also its `energy_error` and its `index`, the number of the state.
@@ -736,7 +741,7 @@ Base.@nospecializeinfer function _nuts_method(::Type{T}, @nospecialize(value_and
     driver, entry, chain = stream ? ((_nuts_chain_step,), :chain_step!, _NUTS_CHAIN) : ((), :step!, (;))
     pieces = _nuts_method_pieces(rule, metric, driver; pieces, layers, observers, added=keys(added))
     source(example, added) = _nuts_source(T, metric, record_leaves; example, chain, added)
-    _nuts_from(_NUTSBuild(source, pieces, entry,
+    _nuts_from(_NUTSBuild(metric, source, pieces, entry,
             _nuts_bindings(T, family, metric, value_and_gradient, _nuts_draws(randomness, T, metric)),
         _nuts_constants(family, metric; record=record_leaves, observe=_listens(pieces),
             zero_turns=_zero_turns(pieces, family)),

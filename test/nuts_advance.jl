@@ -87,15 +87,15 @@ end
     @test all(n -> getfield(tree, n) isa Vector{Float64} && length(getfield(tree, n)) == d, vectors)
 end
 
-# A run that waits keeps its momenta only under both metrics of the one-step
-# form, so a low-rank tree has the fields of a diagonal one, under every rule.
-# Callers keep and save this tree, so its fields do not differ by target.
-@testset "the tree's form does not follow the metric" begin
+# A low-rank tree carries standard normals. Its shape must distinguish it
+# from an old low-rank tree, which had precisely the diagonal fields.
+@testset "the tree identifies the coordinates of the momentum" begin
     d, max_depth = 3, 4
     for rule in (:dynamichmc, :stan, :blackjax)
         plain = nuts_advance_state(zeros(d), max_depth; rule, metric=:diagonal)
         lowrank = nuts_advance_state(zeros(d), max_depth; rule, metric=:lowrank)
-        @test keys(lowrank) == keys(plain) && length(plain) == (rule === :blackjax ? 33 : 36)
+        @test keys(lowrank) == (keys(plain)..., :standard_momentum)
+        @test lowrank.standard_momentum === true
         @test !any(n -> occursin("_v_", String(n)), keys(lowrank))
     end
     # The call of 0.1.91, with no metric and with or without a rule, gives
@@ -103,7 +103,7 @@ end
     @test isequal(nuts_advance_state(zeros(d), max_depth),
         nuts_advance_state(zeros(d), max_depth; rule=:dynamichmc, metric=:diagonal))
     @test isequal(nuts_advance_state(zeros(d), max_depth; rule=:blackjax),
-        nuts_advance_state(zeros(d), max_depth; rule=:blackjax, metric=:lowrank))
+        nuts_advance_state(zeros(d), max_depth; rule=:blackjax, metric=:diagonal))
     @test_throws ArgumentError nuts_advance_state(zeros(d), max_depth; rule=:unknown)
     @test_throws ArgumentError nuts_advance_state(zeros(d), max_depth; metric=:dense)
     # The tree read off a method is the tree of its rule and metric, and its
@@ -141,6 +141,69 @@ end
     end
 end
 
+same_draws(a, b) = isequal(a, b)
+same_draws(a::Union{AbstractFloat,AbstractArray{<:AbstractFloat}}, b) = isapprox(a, b; rtol=1e-9, atol=1e-12)
+same_draws(a::NamedTuple, b::NamedTuple) = keys(a) == keys(b) && all(n -> same_draws(a[n], b[n]), keys(a))
+
+ReactiveKernelMethods.@kernel factor_readout() = begin
+    observe_initial!(; z) = begin
+        start_w = z.momentum
+        start_dq = z.velocity
+        start_g = z.gradient
+    end
+end
+
+@testset "a low-rank observer sees w, the physical velocity and the original gradient" begin
+    a = example(0.125)
+    m = nuts_advance_method(; value_and_gradient=TARGET, metric=:lowrank, observers=(factor_readout,))
+    p = nuts_advance_prototypes(m; a...)
+    outputs = (nuts_advance_outputs(m)..., :start_w, :start_dq, :start_g)
+    valid = nuts_advance_inputs(m; outputs)
+    program = resolve_method(m; valid, outputs)
+    got = NamedTuple{outputs}(run_resolved(program, map(n -> p[n], valid)...))
+    U, S = a.metric_directions, a.metric_variances
+    C = Diagonal(sqrt.(a.inverse_mass)) * (I + U * Diagonal(sqrt.(S) .- 1) * U')
+    @test got.start_w == a.variates[1][:, 1]
+    @test got.start_dq ≈ C * got.start_w
+    @test got.start_g == a.gradient
+end
+
+# The first forward leaf, before the next doubling. Check the candidate
+# regardless of whether the sampler chose it as the proposal.
+function forward_leaf(rule, q::Vector{T}, w, D, U, S, control, h) where T
+    logdensity, gradient = gaussian(q, control)
+    variates = (reshape(w, :, 1), fill(true, 2, 1), zeros(T, 3, 1), zeros(T, 2, 1))
+    a = (; variates, position=q, logdensity, gradient, step_size=h, inverse_mass=D, control,
+        max_depth=2, divergence_threshold=T(1000), metric_directions=U, metric_variances=S)
+    k = nuts_advance_kernel(; value_and_gradient=TARGET, rule, metric=:lowrank, float_type=T, a...)
+    leaf(k, start(a, rule)).tree
+end
+
+@testset "low-rank leapfrog in standard coordinates, $rule" for rule in (:dynamichmc, :blackjax)
+    # In Float32, S - 1 rounds to -1 here. A direct inverse-mass product
+    # would give zero velocity. The exact scaled oscillator takes q to 5e-5.
+    tiny = forward_leaf(rule, Float32[0], Float32[1], Float32[1], ones(Float32, 1, 1),
+        Float32[1e-8], Float32[1e8], 0.5f0)
+    @test tiny.energy0 == 0.5f0
+    @test only(tiny.candidate_position) ≈ 5e-5 rtol=0.001
+    @test only(tiny.candidate_momentum) ≈ 0.875 rtol=0.001
+    @test tiny.candidate_energy ≈ 0.5078125 atol=0.001
+
+    # Inner product 0.005. Construct the actual factor densely, including the
+    # order of the diagonal scaling, and compare the change in energy.
+    D, U, S = [0.8, 1.3], [1.0 0.005; 0.0 1.0], [0.25, 4.0]
+    q, w, control, h = [0.3, -0.5], [0.8, 0.2], [1.0, 1.5], 0.2
+    C = Diagonal(sqrt.(D)) * (I + U * Diagonal(sqrt.(S) .- 1) * U')
+    half = w .- (h / 2) .* (C' * (control .* q))
+    next = q .+ h .* (C * half)
+    last = half .- (h / 2) .* (C' * (control .* next))
+    energy(x, y) = (dot(x, control .* x) + dot(y, y)) / 2
+    tree = forward_leaf(rule, q, w, D, U, S, control, h)
+    @test tree.candidate_position ≈ next
+    @test tree.candidate_momentum ≈ last
+    @test tree.candidate_energy - tree.energy0 ≈ energy(next, last) - energy(q, w) atol=1e-14
+end
+
 @testset "leaf replay, $rule" for rule in (:dynamichmc, :blackjax)
     a = example(0.01)
     k = nuts_advance_kernel(; value_and_gradient=TARGET, metric=:lowrank, rule, a...)
@@ -154,8 +217,12 @@ end
     @test only(bad.divergences) && only(bad.gradient_counts) == 1
     @test only(replay(k, rule, :lowrank, example(0.2; D=1, n=1)).gradient_counts) == 1
     replay(k, rule, :lowrank, example(0.2; D=5, seed=5); adapting=true)
-    @test isequal(replay(k, rule, :lowrank, example(0.01; padded=true)),
-        replay(diag, rule, :diagonal, b))
+    padded = replay(k, rule, :lowrank, example(0.01; padded=true))
+    diagonal = replay(diag, rule, :diagonal, b)
+    @test same_draws(padded, diagonal)
+    # This was the tree of a low-rank step before the change of coordinates.
+    old = nuts_advance_state(a.position, a.max_depth; rule, metric=:diagonal)
+    @test_throws MethodError leaf(k, (; start(a, rule)..., tree=old))
     args = start(a, rule)
     @test_throws ArgumentError leaf(k, (; args..., transition=0))
     @test_throws DimensionMismatch leaf(k, (; args..., transition=17))

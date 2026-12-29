@@ -6786,7 +6786,7 @@ end
 # What `reactive_nuts_method` builds from for these observers and inputs.
 function nuts_build(observers, added)
     pieces = R._nuts_method_pieces(:dynamichmc, :diagonal; pieces=nothing, layers=(), observers, added=keys(added))
-    R._NUTSBuild((example, added) -> R._nuts_source(Float64, :diagonal, false; example, added), pieces, :step!,
+    R._NUTSBuild(:diagonal, (example, added) -> R._nuts_source(Float64, :diagonal, false; example, added), pieces, :step!,
         R._nuts_bindings(Float64, :dynamichmc, :diagonal, ext_target(), nuts_randomness()),
         R._nuts_constants(:dynamichmc, :diagonal; record=false, observe=R._listens(pieces),
             zero_turns=R._zero_turns(pieces, :dynamichmc)), (; point=R._POINT), ())
