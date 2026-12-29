@@ -201,10 +201,19 @@ end
 single_kernel(case::Case) = resolved_kernel(case.program, case.prototypes; outputs=case.slots, output_names=case.names)
 
 # The single route: one ReactiveKernels kernel, prepared by ReactiveKernels.
-# `nonallocating` asks for ReactiveKernels' reused buffers.
-function single_route(spec, exemplar::Tuple; nonallocating=false)
-    kernel = nonallocating ? call_positional((a...) -> RK.prepare_nonallocating(spec, a...; want=:result), exemplar) :
-        RK.prepare(spec; want=:result)
+function single_route(spec)
+    kernel = RK.prepare(spec; want=:result)
+    let kernel = kernel
+        args -> call_positional(kernel, args)
+    end
+end
+
+# The single route without allocation: the method's structured form in storage
+# that it keeps. It is prepared from the form and not from the kernel, because
+# `prepare_nonallocating` of a method's kernel reuses nothing.
+function storage_route(case::Case)
+    form = resolved_procedure(case.program, case.prototypes; outputs=case.slots, output_names=case.names).procedure
+    kernel = RK.prepare_nonallocating(RK.Procedures.update_in_place(form))
     let kernel = kernel
         args -> call_positional(kernel, args)
     end

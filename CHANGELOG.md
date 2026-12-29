@@ -85,6 +85,23 @@ this file. An entry that breaks something a dependant relies on says
   Write `e = copy(inner)`, or take the other state under a new name, as in
   `mine = copy(other)`.
 
+### A batch of dense chains factors a metric only where one is new
+
+- **Less work in a batch in JAX of dense chains that draw from a stream**
+  (`fixed_dense_method` with `warmuphmc_randomness(:stream)`). Under `jax.vmap`
+  the momentum's factor was computed for every chain at every evaluation of the
+  model, although a chain has a new metric a few times in its life. The
+  factorization now runs only at an evaluation where some chain of the batch has
+  one, as with the other draws. The numbers are the same, and so is a single
+  chain's work. An exported module has to be written again to have it.
+
+### The cut of a method at its target, in the README
+
+- "A target outside the kernel", under "Many chains on a device", shows how a
+  method is cut at a call that stays outside the kernel, and how many chains then
+  run with that call made for all of them at once. `design/transform-order.md` has
+  the order of the transforms, from a method's text to the code of each target.
+
 ## 0.1.100
 
 **Breaking:** `compile_state_transition` now compares two sizes at run time
