@@ -9,6 +9,28 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.99
+
+### Updates that gave another value than Julia, without an error
+
+- **Breaking: a choice between a named tuple and one that a function made is a
+  second name.** After `t = f(x)` and `t = c ? z : t`, a write to a field of `z`
+  left the old value in `t`, where Julia changes both. The build now refuses the
+  update if the other name is used after the write. Write `copy(z)` in the
+  choice.
+
+### Kernels in an update
+
+- **A call of a kernel can leave out an array default whose numbers stand in the
+  kernel's own line,** as `y = mine(x)` for
+  `@kernel mine(x; slopes=[0.5, 2.0]) = ...`. Since 0.1.97 the build refused it,
+  because it knew no size for the array. It now counts the numbers in the text
+  and still runs no default. The call gives what `mine(x; slopes=[0.5, 2.0])`
+  gives, and a length that does not fit is refused where the method is built, in
+  both. Every other array default is refused as before, with the way out: one
+  that is computed, as `fill(0.5, 3)`, one with a name or a call among its
+  numbers, as `[0.5, -Inf]`, a matrix, and `Float64[0.5, 2.0]`.
+
 ## 0.1.98
 
 **Breaking in this version.** Each of these says Breaking where it stands
