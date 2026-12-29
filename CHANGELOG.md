@@ -139,7 +139,8 @@ with zeros and variance 1. Check later replacements yourself.
 ### What an update does to its arguments
 
 - **Breaking:** an update of a state that gives an argument another named tuple, stream or state is refused, as in
-  `r = (; r..., counter=0)` for `reset!(rng)`. It wrote the caller's value, and in Julia the caller's value stays as it is. An
+  `r = (; r..., counter=0)` for `reset!(rng)` or `r = rows[1]` for a bank `rows` of named tuples. It wrote the caller's value,
+  and in Julia the caller's value stays as it is. An
   update outside a state has refused this before. Write `copy!(r, (; r..., counter=0))` or `r.counter = 0` where the caller's
   is to change, and give the new value a name of its own where it is not. What the call itself makes, as in
   `act!((; low=x))` or `act!(copy(d))`, can be given another value as before. A swap of two such arguments, `a, b = b, a`,
