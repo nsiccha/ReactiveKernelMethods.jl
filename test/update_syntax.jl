@@ -10131,10 +10131,12 @@ probe_forward(v::Vector{Float64}, i::Int) = v[i] + 10.0
 @kernel probe_state(v, out) = begin
     result = probe(v)
     take!() = (out = result)
+    use!() = (out = result + 0.0)
 end
 @kernel probe_default_state(v, out) = begin
     result = probe_default(v)
     take!() = (out = result)
+    use!() = (out = result + 0.0)
 end
 
 # What a function marked `@traceable` makes of arrays, and of a named tuple inside another one: a flag inside an
@@ -25177,11 +25179,15 @@ end
 
 @testset "only the selected method can supply recorded source for a layout" begin
     U, R = UpdateSyntax, ReactiveKernelMethods
-    build(state, v; kw...) = compile_state_transition(state, :take!, (; v, out=0.0); outputs=(:out,), kw...)
+    build(state, v; kw...) = compile_state_transition(state, :use!, (; v, out=0.0); outputs=(:out,), kw...)
     for (f, state, expected) in ((U.probe, U.probe_state, 2.0), (U.probe_default, U.probe_default_state, 3.0))
         v = [2.0]
         @test f(v) === 12.0
         @test R._traced_example(f, Any[v]) === R._unknown_layout
+        # A plain copy can learn the shape of result from the example of out.
+        # The sum in use! needs the shape of result independently.
+        copied = compile_state_transition(state, :take!, (; v, out=0.0); outputs=(:out,))
+        @test run!(copied).out === f(v)
         @test_throws "cannot infer sampler layout for result" build(state, v)
         told = build(state, v; hints=(; result=0.0))
         @test run!(told).out === transition!(prepare_julia(told)).out === f(v)
