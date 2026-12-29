@@ -1,3 +1,249 @@
+# A form pairs a position with the kind of syntax that stands there. For example, a range in a loop
+# header and a range on the right of an assignment are separate entries. The table covers the successful
+# comparisons in test/against_julia, the package and its consumers. The rules for names
+# and the checks for writes, ownership and layouts still decide whether the particular values work.
+const _KERNEL_FORMS = let
+    kinds(words, groups...) = union(Set(Symbol.(split(words))), groups...)
+    basic = kinds("call field name number operator ref")
+    values = kinds("choice computed_call let qualified_call", basic)
+    expression = kinds("block do macrocall splice step", values)
+    broadcasts = kinds("broadcast comprehension dotted_operator draw qualified_step vect")
+    operands = kinds("call choice computed_call field hcat let macrocall name operator qualified_call ref " *
+            "step vcat", broadcasts)
+    Dict(
+        :adjoint => kinds("adjoint", operands),
+        :and => kinds("and assignment block boolean break call choice comparison continue draw field fill " *
+            "name operator or qualified_call ref return step update"),
+        :annotated => kinds("call name"),
+        :assignment => kinds("adjoint and assignment block boolean comparison do if ncat number or quoted range " *
+            "record splice try tuple", operands),
+        :binding => kinds("adjoint and block boolean do number record splice try tuple", operands),
+        :bindings => kinds("assignment block definition name"),
+        :body => kinds("block"),
+        :branch => kinds("adjoint and assignment block boolean comparison do elseif lambda number or range " *
+            "record splice try tuple", operands),
+        :broadcast => kinds("adjoint block do kw number parameters splice try tuple", operands),
+        :call => kinds("adjoint and annotation block boolean colon comparison curly do first_index generator " *
+            "kw lambda last_index literal number or parameters quoted range record self splat " *
+            "splice string string_literal try tuple", operands),
+        :callee => kinds("call choice colon computed_call curly field function lambda name operator ref splice"),
+        :comparison_operator => kinds("name"),
+        :comprehension => kinds("generator"),
+        :computed_call => kinds("adjoint block do function lambda number range splice try tuple", operands),
+        :condition => kinds("and block boolean call choice comparison draw field name operator or qualified_call " *
+            "ref splice step"),
+        :curly => kinds("call field name number"),
+        :destination => kinds("annotation call choice discard field name record ref splat tuple"),
+        :do => kinds("call lambda qualified_call"),
+        :dotted_operator => kinds("adjoint and block boolean comparison do number or range splice try tuple", operands),
+        :dotted_update => kinds("try", expression, broadcasts),
+        :draw => kinds("call field name number range"),
+        :equation => kinds("assignment if splice"),
+        :equation_value => kinds("adjoint boolean broadcast do dotted_operator macrocall range record splice step " *
+            "tuple", values),
+        :field_name => kinds("quoted"),
+        :field_value => kinds("adjoint and boolean broadcast comparison comprehension dotted_operator draw lambda " *
+            "or quoted record tuple vcat vect", expression),
+        :fill => kinds("try", expression, broadcasts),
+        :function => kinds("block tuple"),
+        :hcat => kinds("name vect"),
+        :index => kinds("choice colon dotted_operator first_index last_index quoted range vect", basic),
+        :indexed_value => kinds("adjoint tuple", operands),
+        :iteration => kinds("assignment block filter"),
+        :iterator => kinds("adjoint block broadcast call choice comprehension computed_call dotted_operator " *
+            "field hcat let macrocall name operator qualified_call qualified_step range ref step " *
+            "tuple vcat vect"),
+        :keyword_name => kinds("name"),
+        :keyword_value => kinds("and boolean broadcast comparison dotted_operator draw or quoted range record try " *
+            "tuple", expression),
+        :line => kinds("adjoint and assignment block boolean break comparison continue definition do " *
+            "dotted_update fill for function if local number or range record return splice try " *
+            "tuple update while", operands),
+        :local => kinds("assignment name"),
+        :loop => kinds("block"),
+        :macrocall => kinds("assignment block for update", basic),
+        :method => kinds("definition"),
+        :ncat => kinds("number vect"),
+        :object => kinds("call choice field name qualified_call record ref self"),
+        :operand => kinds("block do macrocall splice try", values),
+        :operator => kinds("adjoint and assignment block boolean comparison do first_index function lambda last_index " *
+            "number or quoted splat splice try", operands),
+        :or => kinds("and assignment boolean break call choice comparison continue field if name operator " *
+            "or qualified_call ref return step update"),
+        :parameter => kinds("annotation kw name parameters"),
+        :parameters => kinds("field kw name operator splat"),
+        :parameters_of_function => kinds("annotation assignment discard name tuple"),
+        :qualified_call => kinds("adjoint block curly do kw number parameters splice try", operands),
+        :qualified_step => kinds("call field name"),
+        :range => kinds("choice first_index last_index step", basic),
+        :record => kinds("parameters"),
+        :record_field => kinds("field kw name splat"),
+        :return => kinds("adjoint and assignment block boolean comparison do literal number or range record " *
+            "splice try tuple", operands),
+        :row => kinds("vect"),
+        :signature => kinds("annotation call computed_call qualified_call qualified_step step where"),
+        :splat => kinds("adjoint record tuple", operands),
+        :step => kinds("adjoint annotation kw parameters range record self splat tuple vcat", expression, broadcasts),
+        :string => kinds("name string_literal"),
+        :term => kinds("and boolean comparison or try", expression),
+        :try => kinds("block boolean name"),
+        :tuple => kinds("adjoint and block boolean comparison do number or range record splice try tuple", operands),
+        :type => kinds("curly name"),
+        :update => kinds("and boolean comparison or try", expression, broadcasts),
+        :vcat => kinds("call field name ref row vect"),
+        :vect => kinds("draw splat try tuple vect", expression),
+        :where => kinds("call name"),
+    )
+end
+
+function _form_kind(@nospecialize(x))
+    x isa Symbol && return x === :begin ? :first_index : x === :end ? :last_index : x === :(:) ? :colon :
+        x === :_ ? :discard : x === :__self__ ? :self : :name
+    x isa Bool && return :boolean
+    x isa Number && return :number
+    x isa AbstractString && return :string_literal
+    x isa QuoteNode && return :quoted
+    x isa GlobalRef && return :name
+    x isa Expr || return :literal
+    h, a = x.head, x.args
+    if h === :call && !isempty(a)
+        f = first(a)
+        if Meta.isexpr(f, :., 2) && last(f.args) isa QuoteNode
+            field = last(f.args).value
+            return field isa Symbol && endswith(String(field), "!") ? :qualified_step : :qualified_call
+        end
+        f isa GlobalRef && (f = f.name)
+        f isa Symbol || return :computed_call
+        f === :(:) && return :range
+        f in (:rand, :randn, :randexp) && return :draw
+        Base.isoperator(f) && return startswith(String(f), ".") ? :dotted_operator : :operator
+        return endswith(String(f), "!") ? :step : :call
+    elseif h === :if
+        return length(a) == 3 ? :choice : :if
+    elseif h === :.
+        return _is_dotted_call(x) ? :broadcast : :field
+    elseif h === :tuple
+        return !isempty(a) && Meta.isexpr(first(a), :parameters) ? :record : :tuple
+    elseif !isempty(a) && _kr_method(x)
+        return :definition
+    elseif _is_assigning(x)
+        return h === :(=) ? :assignment : h === :.= ? :fill : startswith(String(h), ".") ? :dotted_update : :update
+    end
+    h === Symbol("'") && return :adjoint
+    h === :... && return :splat
+    h === :$ && return :splice
+    h === :&& && return :and
+    h === :|| && return :or
+    h === :-> && return :lambda
+    h === :(::) && return :annotation
+    h
+end
+
+const _FORM_CALLS = (:call, :step, :qualified_call, :qualified_step, :computed_call, :draw, :range, :operator, :dotted_operator, :broadcast)
+const _FORM_STORES = (:assignment, :fill, :dotted_update, :update)
+# The right hand side of `a = b` has a different role in a loop header, a let binding and a state equation.
+function _form_position(kind, place, i)
+    if kind === :block
+        return place in (:equation, :bindings, :iteration) ? place : :line
+    end
+    kind === :definition && return i == 1 ? :signature : :body
+    if kind in _FORM_STORES
+        i == 1 && return :destination
+        place === :iteration && return :iterator
+        place === :bindings && return :binding
+        place === :equation && return :equation_value
+        return kind
+    end
+    kind === :ref && return i == 1 ? :indexed_value : :index
+    kind === :field && return i == 1 ? :object : :field_name
+    kind in (:if, :choice, :elseif, :while) && return i == 1 ? :condition : :branch
+    kind === :for && return i == 1 ? :iteration : :loop
+    kind === :let && return i == 1 ? :bindings : :body
+    kind === :lambda && return i == 1 ? :parameters_of_function : :body
+    kind === :generator && return i == 1 ? :term : :iteration
+    kind === :filter && return i == 1 ? :condition : :iteration
+    kind === :comparison && return isodd(i) ? :operand : :comparison_operator
+    kind === :parameters && place === :record && return :record_field
+    if kind === :kw
+        i == 1 && return :keyword_name
+        return place === :record_field ? :field_value : :keyword_value
+    end
+    kind === :annotation && return i == 1 ? :annotated : :type
+    kind === :tuple && place in (:destination, :parameters_of_function) && return place
+    kind === :splat && place === :destination && return :destination
+    if kind in _FORM_CALLS
+        i == 1 && return :callee
+        return place === :signature ? :parameter : kind
+    end
+    kind
+end
+
+# The visitor also serves the inventory of texts. Do not look inside quoted code or an unexpanded splice.
+function _walk_forms(visit, place, @nospecialize(x), line=nothing)
+    x isa LineNumberNode && return
+    kind = _form_kind(x)
+    visit(place, kind, x, line)
+    x isa Expr && x.head ∉ (:quote, :inert, :$) || return
+    for (i, a) in pairs(x.args)
+        if a isa LineNumberNode
+            line = a
+        elseif kind === :broadcast && i == 2
+            # Julia wraps the arguments of `f.(x, y)` in a tuple. The author passed two arguments.
+            for y in a.args
+                _walk_forms(visit, :broadcast, y, line)
+            end
+        else
+            _walk_forms(visit, _form_position(kind, place, i), a, line)
+        end
+    end
+end
+
+# The macro hands us the author's statements, before scope renaming and macro expansion. Check them before
+# returning the definition. This lets a specific refusal (for instance about evaluation order) take precedence.
+function _check_kernel_forms(parts, at)
+    for (place, part) in parts
+        if part isa LineNumberNode
+            at = part
+        else
+            _walk_forms(place, part, at) do position, kind, text, line
+                known = get(_KERNEL_FORMS, position, nothing)
+                (isnothing(known) || kind ∉ known) && _unknown_kernel_form(position, kind, text, line)
+            end
+        end
+    end
+end
+
+function _unknown_kernel_form(place, kind, x, line)
+    where_ = get(_FORM_PLACES, place, "inside a `$(place)` expression")
+    what = x isa Expr ? _statement_said(x) : repr(x)
+    at = line isa LineNumberNode && line.line > 0 ? " on line $(line.line)" : ""
+    reason = "a kernel update cannot use `$what` $where_$at. This form is not on the list of supported forms. "
+    if kind in _KERNEL_FORMS[:assignment] && place ∉ (:destination, :equation, :signature, :parameter, :parameters, :callee)
+        throw(ArgumentError(reason * "If it is a value, give it a name at the point where Julia evaluates it. " *
+            "Keep the same conditions and the order of reads and writes."))
+    end
+    throw(ArgumentError(reason * "Write this part with simpler expressions, keeping the same conditions and order of evaluation."))
+end
+
+const _FORM_PLACES = Dict(
+    :assignment => "on the right of `=`", :update => "on the right of an updating assignment",
+    :fill => "on the right of `.=`", :dotted_update => "on the right of a dotted update",
+    :destination => "as the destination of an assignment", :equation => "as a state equation",
+    :equation_value => "on the right of a state equation", :condition => "as a condition",
+    :branch => "in an arm of a choice", :index => "as an index", :indexed_value => "as the value being indexed",
+    :operator => "as an operand", :dotted_operator => "as an operand of a dotted operator",
+    :operand => "in a comparison", :and => "beside `&&`", :or => "beside `||`",
+    :binding => "as the value of a `let` binding", :bindings => "as a `let` binding",
+    :term => "as the value of a generator", :macrocall => "in a macro call",
+    :callee => "as the function to call", :call => "as a function argument", :step => "as an argument of an update",
+    :qualified_call => "as an argument of a qualified call", :qualified_step => "as an argument of a qualified update",
+    :computed_call => "as an argument of a computed function", :broadcast => "as an argument of a dotted call",
+    :object => "before a field name", :field_name => "as a field name", :range => "in a range",
+    :signature => "as a method signature", :parameter => "as a parameter", :parameters => "after `;` in a call",
+    :line => "as a statement", :return => "after `return`", :iterator => "as a loop range",
+    :field_value => "as a named tuple field", :keyword_value => "as a keyword argument",
+)
+
 # The forms of an update's text that say something which another form says too.
 
 # `x`, a text of `caller`, with these forms written out:

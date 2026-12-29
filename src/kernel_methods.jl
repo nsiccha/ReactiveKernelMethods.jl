@@ -6067,7 +6067,10 @@ macro kernel(given)
     # While the definition is read, a refusal can ask how its author wrote a part that the rewrite changed.
     task_local_storage(_AS_WRITTEN,_kr_written!(Dict{Any,Any}(),given,def)) do
         task_local_storage(_LOCAL_SPELLING,Dict{Symbol,Any}()) do
-            _kr_kernel(given,def,__source__,__module__)
+            forms = Pair{Symbol,Any}[]
+            result = _kr_kernel(given,def,__source__,__module__,forms)
+            _check_kernel_forms(forms,__source__)
+            result
         end
     end
 end
@@ -6090,7 +6093,7 @@ function _kr_forms_out(def, caller)
     _kr_written!(task_local_storage(_AS_WRITTEN),def,out)
     out
 end
-function _kr_kernel(given, def, __source__, __module__)
+function _kr_kernel(given, def, __source__, __module__, forms)
     pure() = esc(Expr(:macrocall,GlobalRef(ReactiveKernels,Symbol("@kernel")),__source__,given))
     _kr_method(def) || return pure()
     sig,body = def.args
@@ -6100,6 +6103,7 @@ function _kr_kernel(given, def, __source__, __module__)
     name = first(sig.args)
     name isa Symbol || return pure()
     if endswith(String(name),"!")
+        push!(forms, :method => def)
         def = _kr_forms_out(def,__module__)
         sig,body = def.args
         # An update that belongs to no state owns the names it assigns, and its loops still have variables of their own.
@@ -6141,6 +6145,10 @@ function _kr_kernel(given, def, __source__, __module__)
     _kr_refuse_hidden(name,parts,!isempty(defs))
     # A kernel with methods is a state, also when none of them changes it.
     isempty(defs) && return pure()
+    push!(forms, :signature => sig)
+    for part in parts
+        push!(forms, (_kr_method(part) ? :method : :equation) => part)
+    end
     parts = Any[_kr_forms_out(x,__module__) for x in parts]
     defs = filter(_kr_method,parts)
     foreach(_kr_plain_signature,defs)

@@ -11,6 +11,14 @@ this file. An entry that breaks something a dependant relies on says
 
 ## 0.1.100
 
+### Supported expressions in states and free updates
+
+- **Breaking:** `@kernel` now refuses syntax in a position where the
+  package has no rule for it. The message identifies the expression and
+  its position. For instance, compute the value of a `let` in a separate
+  assignment before using that value as an index. Keep the same conditions
+  and evaluation order.
+
 ### `@view`, `@inbounds` and `@.` inside of an expression
 
 - `y = sum(@view w[2:end])`, `y = (@inbounds w[2]) + 1` and

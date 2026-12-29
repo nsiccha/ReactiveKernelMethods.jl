@@ -162,4 +162,60 @@ end
     @test !occursin("Base.", first(split(said, ", which in Julia")))
 end
 @test startswith(refusal("y = sum(@view x[(1,)..., end])"), "a kernel update cannot use `end` beside a splatted index; say which index each entry is")
+
+@testset "the same expression in two positions" begin
+    # Julia's let is a known value on the right, but it has not been checked inside a subscript.
+    right("y = let i = n; w[i] end")
+    said = refusal("y = w[let i = n; i end]")
+    @test occursin("as an index on line", said)
+    @test occursin("let i = n", said)
+    @test occursin("give it a name", said)
+    @test occursin("order of reads and writes", said)
+    right("j = let i = n; i end\ny = w[j]")
+    right("y = w[getindex((1, 2, 3), end)]")
+    right("y = w[getindex((1, 2, 3), begin)]")
+end
+
+@testset "states and free updates check the author's syntax" begin
+    expand(s) = macroexpand(@__MODULE__, Meta.parse("@kernel " * s); recursive=false)
+    for text in ("step!(w, n, y) = begin y = w[let i = n; i end] end",
+            "state(w, n, y) = begin t = w[let i = n; i end]; go!() = (y = t) end",
+            "state(w, n, y; j=w[let i = n; i end]) = begin go!() = (y = j) end",
+            "state(w, n, y) = begin value() = w[let i = n; i end]; go!() = (y = value()) end")
+        @test_throws "as an index on line 1" expand(text)
+    end
+    @test_throws "as a function argument" expand("step!(n, y) = begin y = sum(Float64[i for i in 1:n]) end")
+    # Keep a more specific diagnostic, even for syntax missing from the list.
+    @test_throws "cannot use `global`;" expand("step!(n, y) = begin global y = n end")
+    # A pure kernel goes directly to ReactiveKernels.
+    pure = expand("sample(w, n) = w[let i = n; i end]")
+    @test Meta.isexpr(pure, :macrocall) && first(pure.args) == GlobalRef(ReactiveKernelMethods.ReactiveKernels, Symbol("@kernel"))
+end
+
+# Safeguard the whole set of known successes without building thousands of methods. The run of
+# test/against_julia.jl separately checks values in a sample on the available execution routes.
+include(joinpath(@__DIR__, "against_julia", "texts.jl"))
+@testset "every recorded success has known syntax" begin
+    R = ReactiveKernelMethods
+    missing = String[]
+    checked = 0
+    for (place, kind) in Texts.forms()
+        letters = get(Texts.OUTCOMES, (place, kind), "")
+        for t in Texts.texts(place, kind)
+            get(letters, t.number, '.') in ('R', 'r', 'j') || continue
+            body = R._kr_semicolons(Meta.parse(Texts.whole(t).text))
+            parts = Pair{Symbol,Any}[((R._kr_method(x) ? :method : :equation) => x) for x in R._statements(body)]
+            pushfirst!(parts, :signature => R._kr_semicolons(Meta.parse("sample($(t.head))")))
+            try
+                R._check_kernel_forms(parts, nothing)
+            catch e
+                e isa ArgumentError || rethrow()
+                push!(missing, "$(Texts.title(t)) – $(e.msg)")
+            end
+            checked += 1
+        end
+    end
+    @test checked > 0
+    @test isempty(missing)
+end
 end

@@ -23370,22 +23370,30 @@ end
     @test isnothing(ReactiveKernelMethods._build_choice(x))
     @test isnothing(ReactiveKernelMethods._kr_find_choice(x, :env, ()))
 end
-# Julia that stops where the text is defined: a function in its long form as an argument, a macro inside an expression, and
-# the entries of a computed value at indices that have a name.
-@testset "not built yet: $line" for (line, instead, value) in (
-        (:(x = sum(map(function (v) 2 * v end, w))), :(x = sum(map(v -> 2 * v, w))), 12.0),
-        (:(x = sum((@. 2 * w))), :(x = sum(2 .* w)), 12.0), (:(x = sum(@view w[1:2])), :(x = sum(view(w, 1:2))), 3.0),
-        (:(x = sum((2w)[order])), :(y = 2w; x = sum(y[order])), 8.0))
+@testset "equivalent expressions in an update" begin
     defined(text) = Core.eval(UpdateSyntax, :(@kernel long_or_short(w, order, x) = begin
         go!() = begin
             $text
         end
     end))
-    @test_broken (defined(line); true)
-    s = Base.invokelatest(compile_state_transition, defined(instead), :go!, (; w=[1.0, 2.0, 3.0], order=[3, 1], x=0.0);
-        outputs=(:x,))
-    @test only(values(Base.invokelatest(run!, s))) == value
-    @test only(values(Base.invokelatest(transition!, Base.invokelatest(prepare_julia, s)))) == value
+    function check(text, value)
+        s = Base.invokelatest(compile_state_transition, defined(text), :go!, (; w=[1.0, 2.0, 3.0], order=[3, 1], x=0.0);
+            outputs=(:x,))
+        @test only(values(Base.invokelatest(run!, s))) == value
+        @test only(values(Base.invokelatest(transition!, Base.invokelatest(prepare_julia, s)))) == value
+    end
+    @testset "macro in $line" for (line, expanded, value) in (
+            (:(x = sum((@. 2 * w))), :(x = sum(2 .* w)), 12.0),
+            (:(x = sum(@view w[1:2])), :(x = sum(view(w, 1:2))), 3.0))
+        check(line, value)
+        check(expanded, value)
+    end
+    @testset "not built yet: $line" for (line, instead, value) in (
+            (:(x = sum(map(function (v) 2 * v end, w))), :(x = sum(map(v -> 2 * v, w))), 12.0),
+            (:(x = sum((2w)[order])), :(y = 2w; x = sum(y[order])), 8.0))
+        @test_broken (defined(line); true)
+        check(instead, value)
+    end
 end
 
 # In Julia `catch n` gives the exception to an `n` that has a value around the `try`. The equation gives a value to its
