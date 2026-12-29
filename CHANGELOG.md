@@ -148,6 +148,12 @@ this file. An entry that breaks something a dependant relies on says
   `r.p .= x`, which stopped with "inconsistent sampler layout", and each line
   that stopped with "has one number on the right", "cannot tell whether" or
   "which calls a method or draws on the right of `.=`".
+- `M[:, k] .= next!()` and `M[k, :] .= next!()` now fill the selected column
+  or row when the call returns a number or a vector of length one. They used
+  to stop at the slice size check. The call runs once, after the selection.
+  A plain `=` still takes a replacement of the required size.
+- The refusal of `w[:] .= 4.0` now suggests `w .= 4.0` for a vector. A single
+  colon on a matrix selects its entries in column order.
 - **Still refused:** `u = let e = x; c && (e = v); e end; w .= u` for one number
   `x` and an array `v`. A name of its own needs a shape, and `u` can be either.
   Write the `let` on the right of `.=`, which is built.
@@ -174,12 +180,11 @@ this file. An entry that breaks something a dependant relies on says
   before the call, as for `s.mu > 0 ? s.mu : 0`, where an argument is a transposed
   vector, and where a function without the mark is not pure, as one that reads a
   `Ref`.
-- **The refusal of an assignment inside an expression says what to write where the
-  left side is no name.** For `t = begin (u > 0 ? x : y)[1] = 0.0; sum(x) end` it
-  gives `if u > 0; x[1] = 0.0; else; y[1] = 0.0; end`. For
-  `(u > 0 ? x : y) .= 4.0` the suggested `if` uses `x .= 4.0` and `y .= 4.0`
-  so the write reaches the chosen array. For `a'[1] = 0.0` the message asks
-  for a write into a name.
+- **The refusal of an assignment inside an expression explains how to keep
+  the order of reads and writes.** For `(u > 0 ? x : y) .= 4.0` the example
+  uses `x .= 4.0` and `y .= 4.0` in the two arms. Save earlier reads and keep
+  the write under the same conditions. When an arm is an expression such as
+  `x'`, check which array the expression writes into.
 - **Built now: an expression that writes into an array which it makes itself, under a
   name of its own,** as `t = let a = copy(y); a[1] = 0.0; sum(a) end`, in an update
   and in an equation of a state. The name can be that of a `let`, of a loop, of a

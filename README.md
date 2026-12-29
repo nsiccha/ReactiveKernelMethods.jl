@@ -203,6 +203,20 @@ and a method's name says what the method does:
   a free update, as `leapfrog!`.
 - **A method named with a final `!` changes the state.** A name it assigns
   is a field of the state unless it is an argument or a declared local.
+- **A dotted assignment fills its destination.** In `M[:, k] .= next!()`,
+  Julia selects the column before calling `next!()`. Even if the call changes
+  `k`, its result fills the original column. A single number fills every
+  entry and each entry keeps its type. In `M[:, k] = next!()` the call runs
+  first and must supply a replacement column. For a vector, use `w .= 4.0`
+  to fill it. The build refuses `w[:] .= 4.0`. To fill a matrix `M` in
+  column order from a vector `v` with one value per entry, write
+  `M .= reshape(v, size(M))`.
+- **When an assignment inside an expression is refused**, split the expression
+  into statements in evaluation order. Keep the write inside the same branches
+  and loops. For example, in `x = w[1] + (w .= 4.0; sum(w))`, save
+  `before = w[1]`, then write `w .= 4.0` and `x = before + sum(w)`. If a
+  choice selects the destination, account for both arms. A view or an
+  adjoint can change the original array.
 - **In either kind of method, `local a` gives this call its own `a`.** It
   can have a different shape from the state's `a`. The declaration covers
   its whole scope, even the lines above it. A `begin` or an `if` shares

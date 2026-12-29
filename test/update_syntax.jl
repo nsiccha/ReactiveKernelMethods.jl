@@ -3589,6 +3589,28 @@ const PLACE_BEFORE_STEP = quote
     column!() = begin
         m[:, k] .= w .* next!()
     end
+    fill_column!() = begin
+        m[:, k] .= next!()
+    end
+    fill_fixed!() = begin
+        m[:, 1] .= next!()
+    end
+    fill_row!() = begin
+        m[k, :] .= next!()
+    end
+    next_vector!() = begin
+        k = 3 - k
+        return w
+    end
+    fill_vector!() = begin
+        m[:, k] .= next_vector!()
+    end
+    set_vector!() = begin
+        m[:, k] = next_vector!()
+    end
+    set_number!() = begin
+        m[:, k] = next!()
+    end
     adds_column!() = begin
         m[:, k] .+= w .* next!()
     end
@@ -3619,6 +3641,9 @@ const PLACE_BEFORE_STEP = quote
     end
     old_column!() = begin
         m[:, k] .= w .* renew!()
+    end
+    fill_old_column!() = begin
+        m[:, k] .= renew!()
     end
     # What the step returns is the whole right side, one number or an array.
     renew_and_give!() = begin
@@ -3659,8 +3684,9 @@ end
 end
 @eval function julia_place_before_step(update, w, m, k)
     $(PLACE_BEFORE_STEP.args...)
-    (; computed!, times!, plain!, set!, column!, adds_column!, adds_row!, computed_column!, set_column!, in_loop!,
-        old_array!, adds_to_old!, old_column!, old_with_a_number!, old_with_an_array!, old_with_both!, same_array!)[update]()
+    (; computed!, times!, plain!, set!, column!, fill_column!, fill_fixed!, fill_row!, fill_vector!, set_vector!, set_number!,
+        adds_column!, adds_row!, computed_column!, set_column!, in_loop!, old_array!, adds_to_old!, old_column!, fill_old_column!,
+        old_with_a_number!, old_with_an_array!, old_with_both!, same_array!)[update]()
     (w, m, k)
 end
 # The same for a field of an entry: Julia takes `table[k]` before the step, but after it where the line gives the value to two
@@ -17474,6 +17500,9 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         decided...,
         counted_narrow...,
         left...,
+        # Also run this through JAX. The integer the step returns fills three entries of the original row.
+        "fill_row_from_step" => (owned(S.place_before_step, :fill_row!, (; w=[3.0, 5.0], m=[1.0 2.0 5.0; 3.0 4.0 6.0], k=1),
+            (:m, :k)), ([2.0 2.0 2.0; 3.0 4.0 6.0], 2), 0),
         # A loop over three ranges, one whose second range counts up to the index
         # of the first, and one inside a loop that `break` leaves.
         "nest_three_ranges" => (owned(S.nests, :three_ranges!, nested, (:a,)), (26.0,), 0),
@@ -18010,7 +18039,10 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
             (:times!, [3.0, 10.0], table_, 2), (:plain!, [3.0, 5.0], table_, 2), (:set!, [2.0, 5.0], table_, 2),
             (:column!, sides, [6.0 2.0; 10.0 4.0], 2), (:adds_column!, sides, [7.0 2.0; 13.0 4.0], 2),
             (:adds_row!, sides, [7.0 12.0; 3.0 4.0], 2), (:computed_column!, sides, [1.0 6.0; 3.0 10.0], 2),
-            (:set_column!, sides, [1.0 6.0; 3.0 10.0], 2),
+            (:fill_column!, sides, [2.0 2.0; 2.0 4.0], 2), (:fill_fixed!, sides, [2.0 2.0; 2.0 4.0], 2),
+            (:fill_row!, sides, [2.0 2.0; 3.0 4.0], 2), (:fill_vector!, sides, [3.0 2.0; 5.0 4.0], 2),
+            (:set_vector!, sides, [1.0 3.0; 3.0 5.0], 2), (:set_column!, sides, [1.0 6.0; 3.0 10.0], 2),
+            (:fill_old_column!, [30.0, 50.0], [2.0 4.0; 6.0 8.0], 1),
             (:in_loop!, sides, [7.0 5.0; 13.0 9.0], 1), (:old_array!, [30.0, 50.0], [2.0 4.0; 6.0 8.0], 1),
             (:adds_to_old!, [30.0, 50.0], [2.0 4.0; 6.0 8.0], 1), (:old_column!, [30.0, 50.0], [2.0 4.0; 6.0 8.0], 1),
             (:old_with_a_number!, [30.0, 50.0], [2.0 4.0; 6.0 8.0], 1), (:old_with_both!, [30.0, 50.0], [2.0 4.0; 6.0 8.0], 1),
@@ -18018,6 +18050,21 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
             (:same_array!, [3.0, 9.0], table_, 1))
         @test S.julia_place_before_step(update, copy(sides), copy(table_), 1) == (w, m, k)
         both_give((w, m, k), owned(S.place_before_step, update, (; w=sides, m=table_, k=1), (:w, :m, :k)))
+    end
+    @testset "a step returning one value for a column" begin
+        s = owned(S.place_before_step, :fill_column!, (; w=sides, m=Float32.(table_), k=1), (:m, :k))
+        for out in (run!(s), transition!(prepare_julia(s)))
+            @test out.m == Float32[2 2; 2 4] && eltype(out.m) === Float32
+            @test out.k == 2
+        end
+        # A length-one vector broadcasts too. Plain assignment takes a replacement of the right size.
+        expected = S.julia_place_before_step(:fill_vector!, [7.0], copy(table_), 1)
+        @test expected == ([7.0], [7.0 2.0; 7.0 4.0], 2)
+        both_give(expected, owned(S.place_before_step, :fill_vector!, (; w=[7.0], m=table_, k=1), (:w, :m, :k)))
+        @test_throws ArgumentError S.julia_place_before_step(:set_number!, copy(sides), copy(table_), 1)
+        replace_column() = owned(S.place_before_step, :set_number!, (; w=sides, m=table_, k=1), (:w, :m, :k))
+        @test_throws DimensionMismatch run!(replace_column())
+        @test_throws DimensionMismatch transition!(prepare_julia(replace_column()))
     end
     @test_throws "a line writes into the array that `w` has before the later step `renew_some!(...)` of the line, which can " *
         "give the name another array; give the step's result a name in a statement before the line" owned(
@@ -23065,7 +23112,6 @@ const ASSIGNED_WITHIN = (
     ("into a whole array", "w .= 2.0", (4.0, 3.0, [2.0, 2.0]), (:(go!() = (x = sum(w .= 2.0))),)),
     # Nothing is lost where only the expression names `t`. The build stopped at such a text for want of a shape of `t`.
     ("of a name that only the expression has", "t = 2u", (3.0, 3.0, [1.0, 2.0]), (:(go!() = (x = (t = 2u; t + 1.0))),)),
-    ("in an equation of the state", "n = 5.0", (6.0, 5.0, [1.0, 2.0]), (:(total = (n = 5.0) + u), :(go!() = (x = total)))),
 )
 # The same places without a write that is lost: Julia runs the assignment as a statement, or the build decides the choice.
 const ASSIGNED_BESIDE = (
@@ -23193,9 +23239,16 @@ catch e
     e isa ArgumentError ? e.msg : e
 end
 @testset "an assignment inside an expression is refused where the text is defined" begin
+    order = "split the expression into statements in evaluation order. Keep the write under the same conditions and " *
+        "in the same loop. Save earlier reads before the write"
     @testset "$name" for (name, said, expected, parts) in ASSIGNED_WITHIN
         @test julia_within(parts) == expected
-        @test_throws "cannot use the assignment `$said` inside an expression; write it before the line that uses the value" macroexpand(
+        @test_throws "cannot use the assignment `$said` inside an expression; $order" macroexpand(UpdateSyntax, kernel_within(parts))
+    end
+    @testset "in an equation of the state" begin
+        parts = (:(total = (n = 5.0) + u), :(go!() = (x = total)))
+        @test julia_within(parts) == (6.0, 5.0, [1.0, 2.0])
+        @test_throws "cannot use the assignment `n = 5.0` inside an expression; write it before the line that uses the value" macroexpand(
             UpdateSyntax, kernel_within(parts))
     end
     @testset "$name" for (name, expected, parts) in ASSIGNED_BESIDE
@@ -23211,14 +23264,9 @@ end
             (:((u > 5 ? w : v) .= 4.0), "if u > 5; w .= 4.0; else; v .= 4.0; end"),
             (:((u > 0 ? w : v) .= -1), "if u > 0; w .= -1; else; v .= -1; end"),
             (:((u > 5 ? w : u > 0 ? v : w)[1] = 4.0),
-                "if u > 5; w[1] = 4.0; else; if u > 0; v[1] = 4.0; else; w[1] = 4.0; end; end"),
-            (:((u > 0 ? w : 2w)[1] = 4.0), "if u > 0; w[1] = 4.0; end"),
-            (:((u > 5 ? 2w : w)[1] = 4.0), "if !(u > 5); w[1] = 4.0; end"))
+                "if u > 5; w[1] = 4.0; else; if u > 0; v[1] = 4.0; else; w[1] = 4.0; end; end"))
         said = refused_within((:(go!() = (v = 3 .* w; x = ($line; sum(w) + 10 * sum(v)))),))
-        written = match(r"write it before the line that uses the value, as an `if` with the write in its arm: `(.*?)`", said)
-        @test !isnothing(written) && only(written.captures) == form
-        @test occursin("`2w` is no name. Where it makes a new array, no name holds what is written there", said) ==
-            occursin("2w", string(line))
+        @test endswith(said, "$order. If the condition can run before the right side, write `$form`")
         in_julia = julia_within((:(go!() = (v = 3 .* w; x = ($line; sum(w) + 10 * sum(v)))),))
         @test run_within((:(go!() = (v = 3 .* w; $(Meta.parse(form)); x = sum(w) + 10 * sum(v))),)) == (in_julia[1:2], in_julia[1:2])
         if line.head === :.=
@@ -23227,14 +23275,35 @@ end
             @test run_within(parts; outputs=(:x, :n, :w)) == (in_julia, in_julia)
         end
     end
-    # Any other expression is no left side of a statement, and has no text to write in its place. Beside each stands what
-    # gives Julia's value: the write into the name, or no write where the expression makes a new array.
+    # A missing arm can hide a write through an adjoint or a view. Even for a fresh array such as `2w`, the
+    # diagnostic cannot tell whether evaluating the arm has other effects.
+    @testset "a choice with an expression as a destination: $line" for (line, part, expected) in (
+            (:((u > 0 ? w : 2w)[1] = 4.0), "2w", [4.0, 2.0]),
+            (:((u > 5 ? 2w : w)[1] = 4.0), "2w", [4.0, 2.0]),
+            (:((u > 5 ? w : w') .= 4.0), "w'", [4.0, 4.0]),
+            (:((u > 5 ? w : view(w, 1:1)) .= 4.0), "view(w, 1:1)", [4.0, 2.0]))
+        parts = (:(go!() = (x = ($line; sum(w)))),)
+        @test julia_within(parts) == (sum(expected), 3.0, expected)
+        said = refused_within(parts)
+        @test occursin("$order. Keep both arms of the choice. Check whether `$part` shares storage", said)
+        @test !occursin("write `if", said)
+    end
+    @testset "an earlier read and a guarded write" begin
+        parts = (:(go!() = (v = 3 .* w; x = w[1] + ((u > 0 ? w : v) .= 4.0; sum(w)))),)
+        expected = julia_within(parts)
+        @test expected == (9.0, 3.0, [4.0, 4.0])
+        @test occursin(order, refused_within(parts))
+        saved = (:(go!() = (v = 3 .* w; before = w[1]; if u > 0; w .= 4.0; else; v .= 4.0; end; x = before + sum(w))),)
+        @test run_within(saved; outputs=(:x, :n, :w)) == (expected, expected)
+        guarded = (:(go!() = (v = 3 .* w; x = !flag ? ((u > 0 ? w : v) .= 4.0; sum(w)) : 5.0)),)
+        @test julia_within(guarded) == (5.0, 3.0, [1.0, 2.0])
+        @test occursin(order, refused_within(guarded))
+    end
     @testset "into an expression: $line" for (line, root, instead) in ((:(w'[1] = 4.0), "w'", :(w[1] = 4.0)),
             (:(identity.(w)[1] = 4.0), "identity.(w)", nothing))
         @test refused_within((:(go!() = (x = ($line; sum(w)))),)) == "a kernel update cannot use the assignment " *
-            "`$(line)` inside an expression; write it before the line that uses the value, into a name, as `y[1] = 0.0` " *
-            "does. `$root` is an expression, and a write into one is refused as a statement too. Where it makes a new array, " *
-            "no name holds what is written, and the write can be left out"
+            "`$(line)` inside an expression; $order. Check whether `$root` shares storage. For a view, write through " *
+            "the original array at the corresponding indices"
         @test refused_within((:(go!() = ($line; x = sum(w))),)) isa String
         in_julia = julia_within((:(go!() = (x = ($line; sum(w)))),))
         @test run_within((:(go!() = ($instead; x = sum(w))),)) == (in_julia[1:2], in_julia[1:2])
@@ -23256,8 +23325,8 @@ end
             x = ((u > 1 ? w : v)[1] = 4.0; sum(w) + 10 * sum(v))
         end)),))
         form = "if u > 1; w[1] = 4.0; else; v[1] = 4.0; end"
-        @test said == "a kernel update cannot use the assignment `(u > 1 ? w : v)[1] = 4.0` inside an expression; write it " *
-            "before the line that uses the value, as an `if` with the write in its arm: `$form`"
+        @test said == "a kernel update cannot use the assignment `(u > 1 ? w : v)[1] = 4.0` inside an expression; " *
+            "$order. If the condition can run before the right side, write `$form`"
         in_julia = julia_within((:(go!() = (v = 3 .* w; for u in 1:2
             x = ((u > 1 ? w : v)[1] = 4.0; sum(w) + 10 * sum(v))
         end)),))
@@ -23265,6 +23334,33 @@ end
             $(Meta.parse(form))
             x = sum(w) + 10 * sum(v)
         end)),)) == (in_julia[1:2], in_julia[1:2])
+    end
+    @testset "a full slice of a vector" begin
+        for rhs in (4.0, :(tick!()))
+            parts = (:(go!() = (w[:] .= $rhs; x = sum(w))),)
+            expected = julia_within(parts)
+            said = refused_within(parts)
+            @test startswith(said, "`w[:] .= $rhs` writes every entry at once. For a vector, write `w .= $rhs`.")
+            @test occursin("A single colon selects a matrix in column order", said)
+            @test run_within((:(go!() = (w .= $rhs; x = sum(w))),); outputs=(:x, :n, :w)) == (expected, expected)
+        end
+        @test refused_within((:(go!() = (w[:] = 2w; x = sum(w))),)) ==
+            "`w[:] = ...` writes every entry at once; write one entry (`v[i] = x`), or assign the whole array (`v = x`)"
+    end
+    @testset "a full slice of a matrix" begin
+        arg = (; M=[1.0 2.0; 3.0 4.0], v=[5.0, 6.0, 7.0, 8.0])
+        expected = copy(arg.M)
+        expected[:] .= arg.v
+        example = "M .= reshape(v, size(M))"
+        @test_throws "write `$example`" macroexpand(UpdateSyntax, :(@kernel linear_fill(M, v) = begin
+            go!() = (M[:] .= v)
+        end))
+        state = Core.eval(UpdateSyntax, :(@kernel matrix_fill(M, v) = begin
+            go!() = $(Meta.parse(example))
+        end))
+        s = Base.invokelatest(compile_state_transition, state, :go!, arg; outputs=(:M,))
+        @test Base.invokelatest(run!, s).M == expected
+        @test Base.invokelatest(transition!, Base.invokelatest(prepare_julia, s)).M == expected
     end
     # As a statement the fill is built. Check every entry and the conversion of the integer to the array's entry type.
     @testset "one number into a whole array: $line" for line in (

@@ -3326,10 +3326,23 @@ function _kr_assign(lhs, rhs, env, line, caller, derived, said=Expr(:(=),lhs,rhs
     asked(Expr(:block,_kr_call(:_kernel_check_calls,env,QuoteNode(Tuple(unique(unsupported)))),lowered))
 end
 
+# One colon selects a vector even for a matrix. Dropping it preserves the shape only for a vector.
+# Use the author's right side, before a step there acquired a temporary name.
+function _refuse_full_fill(lhs, said)
+    written = Meta.isexpr(said, :kr_arm) ? said.args[2] : said
+    line = Meta.isexpr(written, :.=, 2) ? written : _said_built(said)
+    whole = _statement_said(Expr(:.=, first(lhs.args), last(line.args)))
+    advice = length(lhs.args) == 2 ? "For a vector, write `$whole`. A single colon selects a matrix in column order. " *
+        "For a matrix `M` and a vector `v` of length `length(M)`, write `M .= reshape(v, size(M))`" :
+        "With one colon for each dimension, write `$whole`"
+    throw(ArgumentError("`$(_statement_said(line))` writes every entry at once. $advice"))
+end
+
 # The storage behind `v[i] = x` takes the index and the value from quantities.
 # Name those that are not one yet, as in `v[1] = x + y`.
 function _kr_entry_write(lhs,rhs,env,line,caller,said)
     axes = [k for k in 2:length(lhs.args) if lhs.args[k] !== :(:)]
+    isempty(axes) && length(lhs.args) > 1 && Meta.isexpr(_said_built(said), :.=, 2) && _refuse_full_fill(lhs, said)
     isempty(axes) && throw(ArgumentError(
         "`$lhs = ...` writes every entry at once; write one entry (`v[i] = x`), or assign the whole array (`v = x`)"))
     length(axes) == 1 || throw(ArgumentError(

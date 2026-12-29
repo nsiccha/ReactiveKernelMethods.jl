@@ -3004,12 +3004,12 @@ function _lower_asked!(s, out, x, chained::Bool=false)
     resize!(s.beside, pending)
     _ask_assignment!(s, out, from, x)
 end
-# The line `x`, whose right side `rhs` holds a step, as `place = rhs`. `v .= step!()` and `v .+= step!()` write into the array
-# that `v` holds, so the statement that gives `v` its value has `.=` again. What a step returns has a name of its own first: `v`
-# is no second name of it.
+# Lower the step on the right before the write. Keep `.=` for a slice too, so that the result fills the selected
+# shape and converts to its entry type. `place` already holds the array and indices that Julia selects before the step.
+# A dotted update of a name such as `v .+= step!()` likewise writes into the array that `v` holds.
 function _lower_place!(s, out::Vector{Any}, place, rhs, x, chained::Bool=false)
-    startswith(String(x.head), '.') && _is_dotted_name(place) ||
-        return _lower_assignment!(s, out, Expr(:(=), place, rhs), chained)
+    fills = (x.head === :.= && Meta.isexpr(place, :ref)) || (startswith(String(x.head), '.') && _is_dotted_name(place))
+    fills || return _lower_assignment!(s, out, Expr(:(=), place, rhs), chained)
     from = length(out)
     if _is_method_call(s, rhs)
         name = _fresh!(s, :value)
@@ -4406,20 +4406,22 @@ function _global_said(x)
 end
 const _ASSIGN_BEFORE = "write it before the line that uses the value"
 
-# How the assignment `x` of an update is written before its line. As a statement its left side has to be a name, or an
-# entry or a field of one. `(c ? a : b)[1] = v` is a statement for each arm, and a write into any other expression has no
-# form of its own.
+# The assignment alone does not say what Julia reads first or whether it runs at all. Describe the write at its
+# original point in the expression. A choice has an example only when we can show the write in every arm.
 function _assign_before(x)
     root = _written_root(first(x.args))
-    plain = "$_ASSIGN_BEFORE, as a statement of its own. One in an arm of `c ? a : b` goes into an arm of `if c ... else ... end`"
-    root isa Expr && root.head ∉ (:tuple, :parameters) && !startswith(String(root.head), "kr_") || return plain
+    order = "split the expression into statements in evaluation order. Keep the write under the same conditions and " *
+        "in the same loop. Save earlier reads before the write"
+    root isa Expr && root.head ∉ (:tuple, :parameters) && !startswith(String(root.head), "kr_") || return order
     unnamed = Any[]
     text = _choice_written(x, root, unnamed)
-    isnothing(text) && return "$_ASSIGN_BEFORE, into a name, as `y[1] = 0.0` does. `$(_text_said(root))` is an expression, and " *
-        "a write into one is refused as a statement too. Where it makes a new array, no name holds what is written, and the " *
-        "write can be left out"
-    "$_ASSIGN_BEFORE, as an `if` with the write in its arm: `$text`" * (isempty(unnamed) ? "" :
-        ". `$(_text_said(first(unnamed)))` is no name. Where it makes a new array, no name holds what is written there")
+    if isnothing(text)
+        part = _text_said(first(unnamed))
+        arms = Meta.isexpr(root, :if, 3) ? "Keep both arms of the choice. " : ""
+        return "$order. $(arms)Check whether `$part` shares storage. For a view, write through the original array " *
+            "at the corresponding indices"
+    end
+    "$order. If the condition can run before the right side, write `$text`"
 end
 # What the left side `target` writes into: `a` for `a[1]`, `a.b` and `a.b[1].c`.
 _written_root(target) = Meta.isexpr(target, (:ref, :(::))) || Meta.isexpr(target, :., 2) && target.args[2] isa QuoteNode ?
@@ -4436,8 +4438,8 @@ function _choice_written(x, root, unnamed, arm=root)
     Meta.isexpr(arm, :if, 3) || (push!(unnamed, arm); return nothing)
     condition = _text_said(first(arm.args))
     yes, no = (_choice_written(x, root, unnamed, a) for a in arm.args[2:3])
-    isnothing(no) && return isnothing(yes) ? nothing : "if $condition; $yes; end"
-    isnothing(yes) ? "if !($condition); $no; end" : "if $condition; $yes; else; $no; end"
+    (isnothing(yes) || isnothing(no)) && return nothing
+    "if $condition; $yes; else; $no; end"
 end
 
 # In Julia `catch r` gives the exception to an `r` that has a value around the `try`, as an assignment does. The name behind
