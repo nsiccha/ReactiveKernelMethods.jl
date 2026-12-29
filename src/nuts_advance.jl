@@ -4,7 +4,7 @@
 # of its own, as in a segment (`_tape_draws`).
 @kernel _nuts_advance(transition, in_transition) = begin
     advance!() = begin
-        name_draws!()
+        name_draws!(transition)
         if in_transition
             tree_key = key
             forward, subtree_key, choice_key = doubling(tree_key, num_doublings)
@@ -20,8 +20,8 @@ end
 # With a stream the number of the transition is part of the state to continue
 # from: it stays while the tree grows and moves on by one when it is done.
 @kernel _nuts_chain_advance(chain_key, transition, in_transition) = begin
-    name_draws!() = begin
-        transition = counted_from_one(transition)
+    name_draws!(number) = begin
+        transition = counted_from_one(number)
         key = transition_key(chain_key, transition)
     end
     chain_advance!() = begin

@@ -211,7 +211,7 @@ end
 @kernel _nuts_segment(point, step_size, adaptation, n_transitions) = begin
     segment!() = begin
         for transition in 1:n_transitions
-            name_draws!()
+            name_draws!(transition)
             step!()
             positions[:, transition] = point.position
             gradients[:, transition] = point.gradient
@@ -226,19 +226,19 @@ end
     end
 end
 
-# What names the draws of transition `transition`, for the drivers of a segment
+# What names the draws of transition `number`, for the drivers of a segment
 # and of one step: a column of the caller's variates, or with a stream a key
 # made of the chain's. A segment with a stream makes the chain's transitions
 # from number `first_transition` on, and its state to continue from has the
 # number after its last. The step-size rule counts within the call either way.
 @kernel _tape_draws(variates) = begin
-    name_draws!() = begin
-        key = segment_key(variates, transition)
+    name_draws!(number) = begin
+        key = segment_key(variates, number)
     end
 end
 @kernel _nuts_chain_segment(chain_key, first_transition, n_transitions) = begin
-    name_draws!() = begin
-        key = transition_key(chain_key, first_transition + transition - 1)
+    name_draws!(number) = begin
+        key = transition_key(chain_key, first_transition + number - 1)
     end
     # The number is checked here and not in the loop, whose body a batch in JAX
     # also runs for the chains that have finished.
