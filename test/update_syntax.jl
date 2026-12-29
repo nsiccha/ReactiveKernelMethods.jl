@@ -23083,6 +23083,16 @@ end
             @test run_within(parts; hints) == (expected[1:2], expected[1:2])
         end
     end
+    # Alone, and as an argument of a call, which the build also writes for a function of `bindings`.
+    @testset "into an array of the expression, in $place: $made" for made in (
+            :(let v = 2w; v[1] = 0.0; sum(v) end), :(let first_of(v) = sort!(v)[1]; first_of(-w) end)),
+            (place, parts, hints) in (("a line", (:(go!() = (x = $made)),), (;)),
+                ("an argument of a line", (:(go!() = (x = max(sum(w), $made, 0.5))),), (;)),
+                ("an argument of an equation", (:(total = $made + 10 * sum(w)), :(go!() = (x = total))), (; total=0.0)))
+        expected = julia_within(parts)
+        @test expected[3] == [1.0, 2.0]
+        @test run_within(parts; hints) == (expected[1:2], expected[1:2])
+    end
     # A name for an array of the state is that array, and Julia writes into it. So it stays refused, also where a call can
     # hand on what it is given.
     @testset "into an array of the state: $made" for made in (:(let v = w; v[1] = 0.0; sum(v) end),

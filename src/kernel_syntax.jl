@@ -503,8 +503,10 @@ _is_read_from_name(x, caller) = x isa Symbol || (Meta.isexpr(x, (:., :ref, :kr_a
     !_is_typed_list(x, caller) && _is_read_from_name(first(x.args), caller))
 _is_own_value(x) = Meta.isexpr(x, :call, 2) && first(x.args) in (_OWN_VALUE, _OWN_QUANTITY)
 _own_argument(a, made, caller, own) = _change_parts(x -> _kr_root(x) in made ? Expr(:call, own, x) : x, a, caller)
-# The argument as it was before, for a function of `bindings`, which is called and not written into an equation.
-_given_argument(a, caller) = _change_parts(x -> _is_own_value(x) ? last(x.args) : x, a, caller)
+# The argument as it was before, for a function of `bindings`, which is called and not written into an equation. An argument
+# that is more than a name gets an equation of its own, so one that writes keeps the values that it writes into, as `v` in
+# `f(let v = copy(w); v[1] = 0.0; sum(v) end)`.
+_given_argument(a, caller) = _has_write(a) ? a : _change_parts(x -> _is_own_value(x) ? last(x.args) : x, a, caller)
 _without_own_values(x) = !(x isa Expr) ? x : _is_own_value(x) ?
     _without_own_values(last(x.args)) : Expr(x.head, Any[_without_own_values(a) for a in x.args]...)
 
