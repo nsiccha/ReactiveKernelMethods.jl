@@ -810,8 +810,9 @@ function _lowrank_checks(graph::MethodGraph, d; directions::Bool)
             throw(DimensionMismatch("metric directions must be a d × k matrix and metric variances a vector of length k"))
         end
     end
+    # `vec`, since C++ has `all` for a vector and not for a matrix.
     directions && push!(checks.args, quote
-        if !all(isfinite.(metric_directions)) || !all(isfinite.(metric_variances)) || !all(metric_variances .> 0)
+        if !all(isfinite.(vec(metric_directions))) || !all(isfinite.(metric_variances)) || !all(metric_variances .> 0)
             throw(ArgumentError("metric_directions must be finite and metric_variances positive and finite"))
         end
         if !_orthonormal_directions(metric_directions, metric_variances)
