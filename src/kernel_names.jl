@@ -421,14 +421,18 @@ end
 # One value under two names: `new` has it from `old`, in a line of `update`.
 const _NameLink = @NamedTuple{new::Symbol, old::Symbol, update::Union{Nothing,Symbol}, place::String}
 function _streams_with_two_names(u::_NameUses, bodies)
-    _ask_streams(u, bodies)
-    foreach(((own, body),) -> _ask_streams(_NameUses(u.ctx, (body,), Dict{Symbol,Any}(); own), (body,)), u.calls)
+    known_streams = Dict{Symbol,Bool}()
+    _ask_streams(u, bodies, known_streams)
+    foreach(((own, body),) -> _ask_streams(_NameUses(u.ctx, (body,), Dict{Symbol,Any}(); own), (body,), known_streams), u.calls)
 end
-function _ask_streams(u::_NameUses, bodies)
+# `known_streams`: the names that were asked already, each with whether it is a stream.
+function _ask_streams(u::_NameUses, bodies, known_streams::Dict{Symbol,Bool})
     isempty(u.lines) && return
     ctx = u.ctx
     said = Dict{Tuple{Symbol,Union{Nothing,Symbol}},String}()     # the name that an update has for a stream
     links, streams = _NameLink[], Set{Symbol}()
+    # The lines repeat the names, and the answer can go through every rule of the build that leads to a name.
+    is_stream(n) = get!(() -> _is_stream_quantity(ctx, n), known_streams, n)
     for (at, pairs) in u.lines
         _ended(u, at) && continue
         line = ctx.build.name_lines[at]
@@ -438,7 +442,7 @@ function _ask_streams(u::_NameUses, bodies)
         for ((d, n), side) in zip(pairs, _sides(u, line, pairs, streams))
             (isnothing(side) || _is_number_of(u, line, n, side)) && continue
             (k, path) = side
-            stream = _is_stream_quantity(ctx, d) || _is_stream_quantity(ctx, n) || n in u.counters
+            stream = n in u.counters || is_stream(d) || is_stream(n)
             path = chopsuffix(path, ".counter")
             d, n = _place_of_stream(ctx, d), _place_of_stream(ctx, n)
             d === n && continue
@@ -568,9 +572,20 @@ struct _Known
     # Those that hold it on one way to come here, and have the value of their equation on another. What a read of one misses
     # on either way stands in `missed` under its own name: a write that only the first way has is none that the equation misses.
     either::Set{Symbol}
+    own::Set{Symbol}                 # the names whose table in `same` belongs to this way alone (`_own_table!`)
 end
-_Known() = _Known(Dict{Symbol,Dict{Symbol,_SameValue}}(), Dict{Symbol,_Missed}(), Set{Symbol}(), Set{Symbol}())
-Base.copy(at::_Known) = _Known(Dict(n => copy(d) for (n, d) in at.same), copy(at.missed), copy(at.held), copy(at.either))
+_Known() = _Known(Dict{Symbol,Dict{Symbol,_SameValue}}(), Dict{Symbol,_Missed}(), Set{Symbol}(), Set{Symbol}(), Set{Symbol}())
+# The two share the tables of `same`. A loop and a choice copy all that is known, and write into few of them.
+function Base.copy(at::_Known)
+    empty!(at.own)
+    _Known(copy(at.same), copy(at.missed), copy(at.held), copy(at.either), Set{Symbol}())
+end
+# The table of `n` in `at.same`, to write into. Nothing else writes into one.
+function _own_table!(at::_Known, n::Symbol)
+    n in at.own && return at.same[n]
+    push!(at.own, n)
+    at.same[n] = haskey(at.same, n) ? copy(at.same[n]) : Dict{Symbol,_SameValue}()
+end
 # Either of two ways to come here. Whether that adds to `at` what it did not have.
 function _either!(w, at::_Known, other::_Known)
     size(at) = (sum(length, values(at.same); init=0), sum(d -> sum(x -> x.levels, values(d); init=0), values(at.same); init=0),
@@ -595,13 +610,13 @@ end
 function _same!(at::_Known, n::Symbol, m::Symbol, x::_SameValue)
     n === m && return
     for (a, b) in ((n, m), (m, n))
-        d = get!(Dict{Symbol,_SameValue}, at.same, a)
-        haskey(d, b) && d[b].levels >= x.levels || (d[b] = x)
+        haskey(at.same, a) && haskey(at.same[a], b) && at.same[a][b].levels >= x.levels || (_own_table!(at, a)[b] = x)
     end
 end
 function _part!(at::_Known, n::Symbol, m::Symbol)
-    haskey(at.same, n) && delete!(at.same[n], m)
-    haskey(at.same, m) && delete!(at.same[m], n)
+    for (a, b) in ((n, m), (m, n))
+        haskey(at.same, a) && haskey(at.same[a], b) && delete!(_own_table!(at, a), b)
+    end
 end
 _same_as(at::_Known, n::Symbol) = haskey(at.same, n) ? collect(at.same[n]) : Pair{Symbol,_SameValue}[]
 

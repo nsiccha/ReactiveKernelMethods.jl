@@ -1018,4 +1018,33 @@ end
     @test_throws "`the_whole!` hands the value `F` to `replaces!` under the name `r`, writes into `r` and reads `F" built(:the_whole!)
 end
 
+# The two ways after a branch, and each round of a loop, start with what is known before it. They share the tables of that
+# until one of them writes.
+@testset "what one way through a method learns stays with it" begin
+    K = ReactiveKernelMethods
+    known(at) = Dict(n => Dict(d) for (n, d) in at.same if !isempty(d))
+    function learned()
+        at = K._Known()
+        K._same!(at, :a, :b, K._SameValue(0, 1))
+        K._same!(at, :b, :c, K._SameValue(0, 2))
+        at
+    end
+    at_first = known(learned())
+    for change! in (at -> K._part!(at, :a, :b), at -> K._same!(at, :a, :b, K._SameValue(1, 3)), at -> K._same!(at, :a, :d, K._SameValue(0, 4)))
+        # Either of the two writes after the copy. The one that was copied has written into its tables before.
+        at = learned()
+        other = copy(at)
+        change!(other)
+        @test known(at) == at_first != known(other)
+        at = learned()
+        other = copy(at)
+        change!(at)
+        @test known(other) == at_first != known(at)
+        # A copy of a copy that has written.
+        third = copy(at)
+        K._same!(at, :a, :e, K._SameValue(0, 5))
+        @test !haskey(known(third)[:c], :e) && !haskey(get(known(third), :a, Dict()), :e)
+    end
+end
+
 end
