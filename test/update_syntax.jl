@@ -25848,9 +25848,9 @@ end
         end
     end))
     shown(text) = string(Meta.parse(text))
-    refusal(who, line, part, places; is="can be", copied="copy") = string(who, " writes into ", join(("`$p`" for p in places),
+    refusal(who, line, part, places; is="can be", copied="copy", itself=true) = string(who, " writes into ", join(("`$p`" for p in places),
         " or "), " in `", shown(line), "`, where `", shown(part), "` ", is, " ", length(places) == 1 ?
-        "`$(only(places))` itself" : "one of them itself", ". A value is computed once and shared, so what reads `",
+        "`$(only(places))`" : "one of them", itself ? " itself" : "", ". A value is computed once and shared, so what reads `",
         first(places), "` could find it as it was before the write or after it. Write into a copy, `", copied, "(",
         shown(part), ")`, and assign `", first(places), "` its new value where it has to change.")
     @testset "refused: $part" for (part, places) in (("ifelse(flag, x, w)", ["x", "w"]),
@@ -26187,7 +26187,10 @@ end
         @test occursin("`, where `$part` can be `$place` itself. ", said)
         @test occursin("Write into a copy, `copy($part)`, and assign `$place` its new value", said)
     end
-    @test occursin("where `permutedims(x)` can share memory with `x`. ", refused_alone(:(t = sum(lmul!(2.0, permutedims(x))))))
+    @test conversion(:(t = sum(sort!(float(x))))) ==
+        refusal("`go!`", "t = sum(sort!(float(x)))", "float(x)", ["x"])
+    @test conversion(:(t = sum(lmul!(2.0, permutedims(x))))) ==
+        refusal("`go!`", "t = sum(lmul!(2.0, permutedims(x)))", "permutedims(x)", ["x"]; is="can share memory with", itself=false)
     # The new matrix has the same arrays for its entries.
     @test startswith(refused_alone(:(t = sum(sort!(permutedims(reshape([x, y], 1, 2))[1])))), "`go!` writes into `x` or `y` in `")
     @test startswith(refused_alone(:(if sum(sort!(float(x))) > 0; t = 1.0; end)),
