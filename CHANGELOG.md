@@ -45,7 +45,7 @@ below, with what to change.
 
 0.1.97 lists sixteen such forms. Eight of them now give Julia's value or are
 refused when the method is built. The other eight are listed at the end of this
-section, with two more limits.
+section, with three more limits.
 
 **Breaking: refused now, with what to write instead**
 
@@ -110,6 +110,12 @@ section, with two more limits.
 
 - `w .= last(v)`, with one number on the right.
 - `for k in 1:3` where the state has a value `k`, which the loop writes.
+- Two updates whose loops have one name for their variable, where one calls the
+  other inside its loop, and the inner loop runs over an array or ends with
+  `break`: the outer loop goes on with the inner one's last value. The same goes
+  for `for big in 1:3` around the call of an update that reads a constant `big`
+  of the module. Give the variables names of their own. No sampler of the
+  package has such a pair.
 - A new value for an input that has a second name, and for an argument whose
   default is a named tuple with a written field.
 - A copy of a state that holds another state with the same input, that was given
