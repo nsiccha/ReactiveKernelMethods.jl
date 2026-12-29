@@ -27,6 +27,13 @@ this file. An entry that breaks something a dependant relies on says
   does not keep the written value under the second name, and gave the new one.
   Read what you need before the line, as in `before = p.low`, or give the new
   value a name of its own.
+- **Breaking:** an array that a line takes out of a named tuple `z` in any way
+  is the array of `z`, as in Julia: `first(z)`, `last(z)`, `values(z)[1]`,
+  `get(z, :p, w)`. After `t = first(z)` with an earlier value of `t`, a write
+  into `z.p` did not reach `t`, and nothing was said. Such an update is refused
+  now where the other name is read after the write. Where the build cannot tell
+  which array a call gives, as for `get(z, :p, w)`, it takes any of them. Write
+  `z.p`, or `copy(first(z))`.
 
 ### A copy of a state is a state of its own
 
@@ -119,7 +126,10 @@ below, with what to change.
   array `z.p`.** After `t = z[1]`, a write into `z.p` did not reach `t`, and
   `copy!(z[1], v)` did not reach `z.p`, and nothing was said. The update is now
   refused if the other name is used after the write, as it is for `t = z.p`.
-  Write `z.p`, or take a copy.
+  Write `z.p`, or take a copy. Not seen by the check yet: after `t = first(z)`,
+  `t = last(z)` or `t = values(z)[1]` with an earlier value of `t`, such a write
+  still does not reach the other name, as in 0.1.98. Write `copy(first(z))`
+  there.
 - **A layer in place of a step in a line that fills an array.** In
   `w .= v .* renew!()`, where the method's `renew!` gives `w` a new array, Julia
   writes into the array that `w` had before. A layer in place of `renew!` that
