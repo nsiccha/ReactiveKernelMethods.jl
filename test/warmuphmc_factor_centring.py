@@ -4,8 +4,12 @@ DIR/pathfinder and DIR/diagonal are the one-cell funnel of test/warmuphmc_bundle
 `metric=:diagonal`. The step between rounds moves the chain into the new centring and refits the diagonal. It gives
 what the diagonal method's step gives from the same state, with the factor off, and so do the rounds after it.
 """
-from pathlib import Path
 import sys
+
+# Imports may read installed Julia package trees; never add bytecode there.
+sys.dont_write_bytecode = True
+
+from pathlib import Path
 
 import jax
 import jax.numpy as jnp
