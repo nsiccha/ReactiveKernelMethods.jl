@@ -47,6 +47,10 @@ this file. An entry that breaks something a dependant relies on says
 - An argument before a later step of the same call is kept only where it reads a
   quantity. A name that a `local`, a `let`, a loop or a function of the argument
   gives a value counted as one. No value changes.
+- **A line with several choices by one condition is built in less time.** The build
+  writes such a line once for each answer that it may know, and asked a condition
+  anew each time it stood in the line: `(; a=dense ? x : nothing, b=dense ? y : nothing)`
+  was written for nine cases, and for three now. Different conditions still multiply.
 
 ## 0.1.99
 

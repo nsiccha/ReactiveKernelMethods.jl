@@ -23111,6 +23111,31 @@ end
         "a kernel update cannot use `global u = 2.0`; a kernel gives a value to its own names, and to none of the module"
 end
 
+# The build splits a line at a choice whose condition it may know. One that stands in the line again has the same answer.
+@testset "a condition that a line asks again is decided once" begin
+    splits(x) = x isa GlobalRef ? Int(x.name === :_kernel_choice) : x isa Expr ? sum(splits, x.args; init=0) : 0
+    written(right) = splits(macroexpand(UpdateSyntax, kernel_within((:(go!() = (x = $right)),)); recursive=false))
+    again(count) = Expr(:call, :+, (:(isnothing(part) ? $k * n : u) for k in 1:count)...)
+    apart(count) = Expr(:call, :+, (:(isnothing($name) ? $name : u) for name in (:part, :flag, :n)[1:count])...)
+    @test all(count -> written(again(count)) == 1, 1:6)
+    @test [written(apart(count)) for count in 1:3] == [1, 4, 13]
+    @testset "$right" for (right, expected) in (again(4) => 30.0,
+            :((!isnothing(part) ? part : n) + (!isnothing(part) ? part : u)) => 4.0,
+            :((flag ? n : u) + (flag ? 2n : u) + (flag ? 1.0 : n) + (flag ? sum(w) : u)) => 13.0,
+            :((isnothing(part) ? n : u) + (flag ? n : u) + (isnothing(part) ? u : n) + (flag ? u : n)) => 8.0,
+            :(isnothing(part) ? (isnothing(part) ? n : u) : part) => 3.0,
+            # The name of the `let` is another one.
+            :((isnothing(part) ? n : u) + let part = 2.0; isnothing(part) ? 0.0 : part end) => 5.0)
+        parts = (:(go!() = (x = $right)),)
+        @test julia_within(parts)[1] == expected
+        @test run_within(parts) == ((expected, 3.0), (expected, 3.0))
+    end
+    # A fault is said of the arm that has it, also behind an arm of the same condition.
+    line = :(x = (isnothing(part) ? n : u) + (isnothing(part) ? nowhere(n) : u))
+    @test_throws "in the arm `nowhere(n)` of `x = (isnothing(part) ? n : u) + (isnothing(part) ? nowhere(n) : u)`" run_within(
+        (:(go!() = $line),))
+end
+
 # What a line holds of the methods of the state is moved in front of it. Out of a loop or a function in the line it can only
 # be moved where it reads no name that is bound there, and an update only where Julia runs it once and before everything
 # else: as the first value of a `let`. A `let` whose names a method reads is taken apart: its values stand in front of the
