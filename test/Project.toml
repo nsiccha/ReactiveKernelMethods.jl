@@ -112,7 +112,7 @@ rev = "44d37a0462a27d8f65a44fc94fd5ab16d27b2a88"
 
 [sources.ReactiveKernelsPPL]
 url = "https://github.com/nsiccha/ReactiveKernelsPPL.jl.git"
-rev = "d9d939fd5b1472c0cf6184d0b1709aba19960e8f"
+rev = "b54f3fa8b8a285dbbda60019a0b682349863f236"
 
 [sources.ReactiveKernelsDistributionKernels]
 url = "https://github.com/nsiccha/ReactiveKernels.jl.git"
