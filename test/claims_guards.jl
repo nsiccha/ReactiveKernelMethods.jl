@@ -226,8 +226,9 @@ const RK_FIELD_READS = Dict(
     "src/sampler_transition.jl" => [:have_names => 1, :want_names => 1],
     # `_kernel_example`, which asks a kernel for the layouts of its results; `_default_wanted`, which names an argument
     # that a call leaves out; `_without_names`, which asks whether a kernel has several results; and `_kernel_inputs`,
-    # which reads the default of an argument that a call leaves out.
-    "src/source_layout.jl" => [:graph => 1, :have_names => 2, :ports => 1, :provider => 1, :want_names => 2],
+    # which reads the default of an argument that a call leaves out. `_has_choice`, which asks whether a kernel's
+    # equations hold a choice.
+    "src/source_layout.jl" => [:graph => 2, :have_names => 2, :ports => 1, :provider => 1, :want_names => 2],
     # `_name_returned` and `_known_result`, which ask the type of the port that
     # holds what a target returns, and the second also the layout of that
     # result for examples of the inputs.
