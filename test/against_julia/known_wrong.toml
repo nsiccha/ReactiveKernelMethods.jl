@@ -8,9 +8,8 @@
 #             a state that is held, whose equations follow its inputs
 #   wrong_in  the route with the other value, "interpreter" where nothing is said
 #
-# All but the last are of the changelog of 0.1.97, "Known: sixteen forms that give another value than in Julia". 0.1.98
-# and the version after it give the others the value of plain Julia or refuse them.
-# The last one was found by the run of all texts: a transposed vector is a matrix of one row under JAX too, but not here.
+# All are of the changelog of 0.1.97, "Known: sixteen forms that give another value than in Julia". 0.1.98 and the
+# version after it give the others the value of plain Julia or refuse them.
 
 [[text]]
 form = 'a new value for a second name of an input'
