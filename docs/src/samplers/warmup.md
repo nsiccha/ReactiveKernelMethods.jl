@@ -148,7 +148,7 @@ ReactiveKernels differentiates that number with the backend named as `ad_backend
 The step between rounds evaluates the target at the chain's current point in the proposed frame. How many times it does so depends on how you run the warm-up.
 
 | Calls at the current point per chain | Change rejected | Change accepted |
-|---|---:|---:|
+| :-- | ---: | ---: |
 | `advance!` or `advance_streaming!` via the interpreter's `_between!` | 1 | 1 |
 | Compiled Julia step returning the carried values | 1 | 2 |
 | `between` in the JAX module emitted by `jax_source(method, warmuphmc_carried(method))` | 1 | 2 |
