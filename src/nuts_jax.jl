@@ -63,17 +63,33 @@ const _JAX_NUTS_CHAIN = """
     # The draws come from a stream. The method makes the key of the transition
     # from the chain's key and the transition's number, before it reads it.
     from jax.core import Tracer
-    if counter.dtype != jnp.int64:
-        raise ValueError("a method that draws from a stream needs JAX's 64-bit mode: its key is a 64-bit integer")
-    for name, value in (("chain_key", chain_key), ("transition", transition)):
-        value = jnp.asarray(value)
-        if value.ndim != 0 or not jnp.issubdtype(value.dtype, jnp.integer):
-            raise ValueError("%s must be one integer" % name)
-    # JAX does not know the number while it traces. The program then checks it when it runs.
-    if not isinstance(transition, Tracer) and transition < 1:
-        raise ValueError("transition counts a chain's transitions from 1")
-    chain_key = jnp.asarray(chain_key, dtype=jnp.int64)
-    transition = jnp.asarray(transition, dtype=jnp.int64)
+    if counter.dtype == jnp.int64:
+        chain_key = jnp.asarray(chain_key)
+        if chain_key.ndim or not jnp.issubdtype(chain_key.dtype, jnp.integer):
+            raise ValueError("chain_key must be one integer, for example chain_key=17")
+        chain_key = chain_key.astype(jnp.int64)
+    elif POSITION_DTYPE == jnp.float32:
+        from jax.random import key as make_key
+        if (getattr(chain_key, "dtype", None) != make_key(0, impl="threefry2x32").dtype
+                or chain_key.ndim != 0):
+            raise ValueError("with 64-bit mode off, chain_key must be one typed Threefry key. "
+                             "Pass jax.random.key(17, impl='threefry2x32')")
+    else:
+        raise ValueError("a Float64 chain needs JAX's 64-bit mode. Set jax_enable_x64=True")
+    # Check a host integer before JAX can discard high bits. For a traced
+    # number the program checks both the given number and its successor.
+    if not isinstance(transition, Tracer):
+        try:
+            number = _rk_index(transition)
+        except TypeError:
+            raise ValueError("transition must be one integer, for example transition=1") from None
+        if not 1 <= number < jnp.iinfo(counter.dtype).max:
+            raise ValueError("transition counts a chain's transitions from 1 to %d. "
+                             "Leave room for the next number" % (jnp.iinfo(counter.dtype).max - 1))
+    transition = jnp.asarray(transition)
+    if transition.ndim or not jnp.issubdtype(transition.dtype, jnp.integer):
+        raise ValueError("transition must be one integer, for example transition=1")
+    transition = transition.astype(counter.dtype)
     key = leaf_key = doubling_key = chain_key
 """
 
@@ -86,8 +102,9 @@ to bind a joint target and get a JIT-compatible step. The position dimension
 and static depth determine the workspace shape when JAX traces that step.
 A method with a stream (`nuts_randomness(:stream)`) gives a step that takes
 the chain's key and the number of the transition in place of a key. Its module
-draws the random numbers itself and needs JAX's 64-bit mode. A `Float32` module
-of such a method is refused so far.
+draws the random numbers itself. With JAX's 64-bit mode on, pass one integer
+per chain. With it off, a `Float32` step takes a scalar Threefry key such as
+`jax.random.key(17)` and a transition number from 1 through 2147483646.
 `runtime_checks` is `:raise` or `:checkify` (see `jax_source(::ResolvedMethod)`).
 
 `outputs` names what the step returns: the method's own outputs, or those and

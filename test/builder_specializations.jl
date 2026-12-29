@@ -103,4 +103,22 @@ end
     @test filter(s -> names_kernel(s) && typeof(state) ∉ kernel_types(s), collect(added)) == []
 end
 
+# The JAX writer hands each kernel of the method to ReactiveKernels and reads what stands around
+# its call. Up to 0.1.97 its functions, closures and pairs were compiled for each kernel's type.
+@testset "the JAX writer has one compiled copy for every kernel" begin
+    sampler = compile_state_transition(state, step!,
+        (; x=[1.0, 2.0], M=[1.0 0.5; 0.5 2.0], slot=1, n=1, size=0.1, limit=10.0); outputs=(:x, :M, :n, :c))
+    before = builder_signatures()
+    @test occursin("def transition(", jax_source(sampler))
+    written = builder_signatures()
+    # The probe reads what the writer ran: a call with keywords stands under the method that sorts them.
+    for f in (R._jax_callee!, R._factor_operation, R._jax_written)
+        @test (nameof(f), any(s -> s <: Tuple{typeof(f),Vararg{Any}}, written)) == (nameof(f), true)
+    end
+    for f in (R._method_jax_source, R._pure_jax_source)
+        @test (nameof(f), any(s -> s <: Tuple{typeof(Core.kwcall),Any,typeof(f),Vararg{Any}}, written)) == (nameof(f), true)
+    end
+    @test filter(names_kernel, collect(setdiff(written, before))) == []
+end
+
 end

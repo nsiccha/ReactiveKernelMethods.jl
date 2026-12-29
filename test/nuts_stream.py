@@ -17,9 +17,6 @@ round differently).
   own transition, and their trees end at different rounds. The time of a round
   is printed, beside that of the same chains with tapes.
 - The step-size search, whose momentum is the draw under number 0.
-- A ``Float32`` module, where Julia emitted one with the package's refusal set
-  aside. It is not among the cases that must agree: what became of it is
-  written to ``single.json`` for Julia's test to report.
 Put RKM's ``python`` directory on PYTHONPATH.
 """
 import sys
@@ -34,9 +31,9 @@ from pathlib import Path
 
 import jax
 
-jax.config.update("jax_enable_x64", True)
 import jax.numpy as jnp
 import numpy as np
+from same_shape import equal
 
 from rkm_checks import compiled, lanes
 from rkm_nuts import bind_nuts
@@ -93,7 +90,7 @@ def chain(step, case, tolerance):
     start = {name: value(entry) for name, entry in case["start"].items()}
     state, transition = {name: start[name] for name in STATE}, 1
     for number, expected in enumerate(case["expected"], start=1):
-        assert int(transition) == number, (int(transition), number)
+        equal(transition, number, err_msg="transition")
         out = step(case["chain_key"], transition, *(state[name] for name in STATE), start["step_size"],
                    start["inverse_mass"], start["control"])
         wrong = differences(out, expected, tolerance)
@@ -168,7 +165,7 @@ def check_compiled_refusals(step, checked, case):
     one, collected = numbered(step), numbered(checked)
     # The two maps are of one form for each mode of the checks (`rkm_checks`).
     for call in (jax.jit(one), compiled(collected)):
-        assert int(settled(lambda: call(jnp.asarray(1)))["transition"]) == 2
+        equal(settled(lambda: call(jnp.asarray(1)))["transition"], 2)
         for number in (0, -3):
             fails(lambda: call(jnp.asarray(number)), "counts a chain's transitions from 1")
     for batch_of in (jax.vmap(one), jax.jit(jax.vmap(one)), compiled(lanes(collected))):
@@ -204,7 +201,7 @@ def check_segment(case, directory):
         out = play(now)
         wrong = differences(out, expected, 1e-9)
         assert not wrong, f"segment {part} differs from Julia's in {wrong}"
-        assert int(out["first_transition"]) == part * count + 1, (part, int(out["first_transition"]))
+        equal(out["first_transition"], part * count + 1, err_msg=f"segment {part}")
         now = {**now, "position0": out["position"], "number": out["first_transition"],
                **{name: out[name] for name in ("logdensity", "gradient", "step_size", "adaptation")}}
     fails(lambda: play({**start, "number": np.int64(0)}), "counts a chain's transitions from 1")
@@ -252,13 +249,14 @@ def check_batch(case, directory):
         rounds += 1
         assert rounds <= count * 2 ** case["max_depth"], f"no end after {rounds} rounds: {done}"
         for i in range(chains):
+            assert np.shape(out["done"][i]) == (), np.shape(out["done"][i])
             ended = bool(out["done"][i])
             if ended and done[i] < count:
                 wrong = differences({name: out[name][i] for name in expected[i][done[i]]}, expected[i][done[i]], 1e-9)
                 assert not wrong, f"chain {i}: transition {done[i] + 1} differs from Julia's in {wrong}"
             done[i] += ended
             # The count stays while a tree grows and moves on by one with it.
-            assert int(out["transition"][i]) == case["first"][i] + done[i], (i, done[i])
+            equal(out["transition"][i], case["first"][i] + done[i], err_msg=f"chain {i}")
     print(f"batch: {chains} chains agree with Julia in {rounds} rounds, transitions done: {done}")
 
 
@@ -283,19 +281,8 @@ def report_times(case, directory, chains=1024, rounds=50, repeats=5):
           f"{tapes:.0f} us with tapes ({stream / tapes:.2f} times)")
 
 
-def report_single(case, directory):
-    """What a ``Float32`` module does in JAX's 64-bit mode."""
-    try:
-        step = jax.jit(bind_nuts(load(directory, case["name"]), max_depth=case["max_depth"]))
-        done, wrong = chain(step, case, 1e-3)
-        answer = {"outcome": "differs" if wrong else "agrees",
-                  "words": f"transition {done} differs in {wrong}" if wrong else f"{done} transitions"}
-    except Exception as error:  # any refusal is an answer here
-        answer = {"outcome": "refused", "words": f"{type(error).__name__}: {error}"[:800]}
-    (directory / "single.json").write_text(json.dumps(answer))
-
-
 def main(directory):
+    jax.config.update("jax_enable_x64", True)
     directory = Path(directory)
     cases = json.loads((directory / "cases.json").read_text())
     for case in cases["transitions"]:
@@ -304,8 +291,6 @@ def main(directory):
     check_search(cases["search"], directory)
     check_batch(cases["batch"], directory)
     report_times(cases["batch"], directory)
-    if cases["single"] is not None:
-        report_single(cases["single"], directory)
 
 
 if __name__ == "__main__":

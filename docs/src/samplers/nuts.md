@@ -134,15 +134,26 @@ A draw is named by the transition, by its purpose and by its place, so a draw th
 | 2 | whether a new state becomes the proposal of its half, a stream for each doubling | the state's number in the half |
 | 3 | whether the proposal of the half becomes that of the trajectory, a stream for each doubling | always 0 |
 
-The numbers are those of the same transition in a [warm-up](warmup.md) with `warmuphmc_randomness(:stream)`, where the kernels are printed. They are not those of the default mode. Each draw has one definition for the interpreter, compiled Julia, JAX and C++, so one key gives the same chain on each, up to the rounding of each target's arithmetic. A `Float32` module of this mode for JAX is refused where it is emitted, because no run has shown yet that it draws Julia's numbers.
+The numbers are those of the same transition in a [warm-up](warmup.md) with `warmuphmc_randomness(:stream)`, where the kernels are printed. They differ from those of the default mode. Each draw has one definition for the interpreter, compiled Julia, JAX and C++, so one key gives the same chain on each, up to the rounding of each target's arithmetic.
 
-In Python, `bind_nuts` gives a step that takes the two integers. JAX's 64-bit mode has to be on. The first number is written as an array, because JAX can compile a second time where a Python integer becomes an array:
+In Python with JAX's 64-bit mode on, `bind_nuts` gives a step that takes the two integers. Giving the first transition number as an array avoids a second compilation when a Python integer becomes an array.
 
 ```python
 step = jax.jit(bind_nuts(module, logdensity=logdensity, max_depth=10))
 draw = step(17, jnp.asarray(1, dtype=jnp.int64), position, value, gradient, step_size, inverse_mass)
 draw = step(17, draw["transition"], draw["position"], draw["logdensity"], draw["gradient"], step_size, inverse_mass)
 ```
+
+With 64-bit mode off, a `Float32` step takes one typed Threefry key. For a seed from 0 through `2**31 - 1`, `jax.random.key(seed, impl="threefry2x32")` starts the same chain as the integer in Julia. A key you have already split or folded starts its own chain.
+
+```python
+key = jax.random.key(17, impl="threefry2x32")
+draw = step(key, jnp.int32(1), position, value, gradient, step_size, inverse_mass)
+```
+
+For any 64-bit seed, keep both words with `jax.random.wrap_key_data(jnp.array([high, low], dtype=jnp.uint32), impl="threefry2x32")`, high word first. The step refuses a raw pair of words, a batch of keys, a key from another generator and, in this mode, an integer key.
+
+The last transition in 32 bits is 2,147,483,646. It returns 2,147,483,647, and another step would overflow, so the program refuses it. A segment must leave room for its next number too. Check a wider integer before giving it to `jax.jit`, which can discard high bits before the step sees it.
 
 ## The complete examples
 

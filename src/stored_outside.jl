@@ -44,12 +44,16 @@ end
 _stored_write(p::_StoredOutside, x::Transition) = x.kernel isa _ReplaceSlice && length(x.outputs) == 1 &&
     only(x.outputs) in p.arrays && first(x.inputs) === only(x.outputs)
 _stored_write(p::_StoredOutside, ::MethodInstruction) = false
-# The write as its author made it. A value or an index that the statement computes, as the `1` of
-# `weights[slot] = 1`, has a name of the build's own, which is not shown.
-function _stored_text(x::Transition)
-    index, value = x.inputs[2], x.inputs[3]
-    "the write of $(_plain_name(value) ? "`$value`" : "a computed value") to `$(only(x.outputs))` at " *
-        (_plain_name(index) ? "index `$index`" : "a computed index")
+# A local has the author's name in the build's table. A temporary has words there
+# (`_said_local`) or only a slot such as `#call_12_1` (`_kernel_temps`).
+function _stored_name(p, slot)
+    name = get(p.source.build.said, slot, slot)
+    name isa Symbol && Base.isidentifier(name) ? name : nothing
+end
+function _stored_text(p, x::Transition)
+    index, value = _stored_name(p, x.inputs[2]), _stored_name(p, x.inputs[3])
+    "the write of $(isnothing(value) ? "a computed value" : "`$value`") to `$(only(x.outputs))` at " *
+        (isnothing(index) ? "a computed index" : "index `$index`")
 end
 _stored_refusal(array, text) = ArgumentError(
     "`$array` is stored outside its branch (`stored_outside`), but $text")
@@ -83,7 +87,7 @@ _stored_writes(x::Supply) = (x.quantity,)
 function _stored_read!(p, written, names, reader)
     for n in names, (array, write) in written
         array in _stored_behind(p, n) || continue
-        throw(_stored_refusal(array, "$(_stored_text(write)) takes effect only after the branch, " *
+        throw(_stored_refusal(array, "$(_stored_text(p, write)) takes effect only after the branch, " *
             "and $reader reads `$array` before that. Read it before the write, or after the branch"))
     end
 end
@@ -128,7 +132,7 @@ function _stored_loop!(p, x, written, inside)
         write = _stored_first(p, x)
         array = isnothing(write) ? first(a for a in inside if _stored_touches(p, x, Set((a,)))) : only(write.outputs)
         text = isnothing(write) ? "a loop inside the branch assigns it" :
-            "$(_stored_text(write)) is in a loop inside the branch, which can run it several times before the store"
+            "$(_stored_text(p, write)) is in a loop inside the branch, which can run it several times before the store"
         throw(_stored_refusal(array, "$text. Move the loop out of the branch, or leave `$array` out of `stored_outside`"))
     end
 end
@@ -146,9 +150,9 @@ end
 function _stored_check!(p, x::MethodInstruction, written, inside)
     if _stored_write(p, x)
         array = only(x.outputs)
-        _stored_read!(p, written, Base.tail(x.inputs), _stored_text(x))
+        _stored_read!(p, written, Base.tail(x.inputs), _stored_text(p, x))
         haskey(written, array) && throw(_stored_refusal(array,
-            "two writes to it can run before the store: $(_stored_text(written[array])) and $(_stored_text(x)). " *
+            "two writes to it can run before the store: $(_stored_text(p, written[array])) and $(_stored_text(p, x)). " *
             "Write it once on every path through the branch"))
         written[array] = x
         return written
@@ -190,7 +194,7 @@ function _stored_note(p, x::MethodInstruction)
     _layout_rule!(p.source, (slots.index,), (index,)) do given
         at, noted = only(given), layouts[slots.index]
         typeof(at) === typeof(noted) || throw(_stored_refusal(array,
-            "$(_stored_text(x)) has an index of type `$(typeof(at))`, and the index that is stored after the " *
+            "$(_stored_text(p, x)) has an index of type `$(typeof(at))`, and the index that is stored after the " *
             "branch is an `$(typeof(noted))`. Give the index as an `$(typeof(noted))`, or leave `$array` out of " *
             "`stored_outside`"))
         at
@@ -201,7 +205,7 @@ function _stored_note(p, x::MethodInstruction)
         # A vector whose entries are no plain numbers has no example of an entry. Then another write's is asked.
         replaced === _unknown_layout && (replaced = get(layouts, slots.value, entry))
         _same_layout(replaced, entry) || throw(_stored_refusal(array,
-            "$(_stored_text(x)) gives $(_stored_kind(entry)), and what it replaces in `$array` is " *
+            "$(_stored_text(p, x)) gives $(_stored_kind(entry)), and what it replaces in `$array` is " *
             "$(_stored_kind(replaced)). Stored after the branch, the value is not converted. Give it that type" *
             (replaced isa AbstractArray ? " and size" : "") * " where it is written, or leave `$array` out of " *
             "`stored_outside`"))
@@ -226,7 +230,7 @@ function _store_outside(p, x::Choose)
         array = only(write.outputs)
         kernel = get!(kernels, array, write.kernel)
         kernel == write.kernel || throw(_stored_refusal(array,
-            "the branch writes it along two different axes or from two different first indices: $(_stored_text(write)) " *
+            "the branch writes it along two different axes or from two different first indices: $(_stored_text(p, write)) " *
             "differs from an earlier write. Write it the same way on every path"))
     end
     isempty(kernels) && return x

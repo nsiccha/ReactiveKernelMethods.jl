@@ -108,8 +108,9 @@ const KNOWN_UNPREPARED = Set{String}()
 #   `ifelse.`. Without the dot the zeros would be a step of their own (since RK
 #   0.2.289), RK would join the two steps into one call that the driver does not
 #   read (since RK 0.2.343), and `halo_*_added` and `halo_*_dropped` would be
-#   passed on with adaptive centring. `test/julia.jl` has such kernels, under
-#   `@test_broken`.
+#   passed on with adaptive centring. `test/julia.jl` has such kernels. RK's
+#   writer fills the result's slot itself for some of them, and not yet for one
+#   with `ifelse.`, whose result the driver copies (`@test_broken` there).
 # Dual averaging makes a record once in fit! and at two calls of restart!.
 # Julia passes on the record itself. JAX also passes on each field read:
 # ReactiveKernels checks the input record with _rk_fields, which takes the

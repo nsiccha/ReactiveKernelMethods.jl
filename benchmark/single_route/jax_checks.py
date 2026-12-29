@@ -22,6 +22,8 @@ import sys
 import time
 from pathlib import Path
 
+sys.dont_write_bytecode = True
+
 import jax
 from jax.experimental import checkify
 

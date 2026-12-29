@@ -223,6 +223,11 @@ end
     mktempdir() do dir
         exported = export_brm_method(dir, rk; emit=false, kind=:fixed_dense)
         saved = JSON.parsefile(joinpath(dir, "native-check.json"))
+        @test exported.rows.fixed.kind === :block_means
+        @test saved["centering_options"]["block_means"]
+        @test count(c -> c["level"] == "mean", saved["cells"]) == 1
+        @test saved["check"]["map_max_error"] < 1e-11
+        @test saved["check"]["jacobian_error"] < 1e-11
         @test saved["check"]["value"] == exported.payload.check.value
         @test Float64.(saved["check"]["gradient"]) == exported.payload.check.gradient
         @test saved["check"]["settings"] == Dict("step"=>1e-5, "atol"=>1e-4, "rtol"=>1e-4)
@@ -239,10 +244,26 @@ end
                 exported.payload.check.value)
     end
     mktempdir() do dir
-        export_brm_method(dir, rk; emit=false, kind=:fixed_dense, checkpoint=(; rtol=2e-4))
-        check = JSON.parsefile(joinpath(dir, "native-check.json"))["check"]
+        exported = export_brm_method(dir, rk; emit=false, kind=:fixed_dense,
+            block_means=false, checkpoint=(; rtol=2e-4))
+        saved = JSON.parsefile(joinpath(dir, "native-check.json"))
+        @test isnothing(exported.rows.fixed)
+        @test !saved["centering_options"]["block_means"]
+        check = saved["check"]
         @test check["settings"] == Dict("step"=>1e-5, "atol"=>1e-4, "rtol"=>2e-4)
         @test length(check["directions"]) == 4
+    end
+    mktempdir() do dir
+        # Even at zero controls the split moves a nonzero model start.
+        start = 0.1 .* collect(1:length(coordinate_names(rk.model.layout)))
+        out = export_brm_method(dir, rk; start, emit=false, kind=:warmuphmc,
+            warmuphmc=(; centering=:adapt))
+        check = out.payload.check
+        @test out.payload.centering_options.block_means
+        @test all(iszero, check.control)
+        @test !isapprox(check.point, start)
+        @test invoke_kernel(out.native_kernels.to_model, check.point, check.control) ≈ start
+        @test check.map_max_error < 1e-11
     end
     if haskey(ENV, "RKM_BRM_FIT_EXPORT")
         let kind = :fixed_dense
@@ -321,18 +342,16 @@ end
     # the native target holds both. The predictor does not sum to zero, so the
     # posterior has a correlation of -0.78 between the two coefficients, and
     # the entries of the dense metric off its diagonal have work. The fit is
-    # 4 chains of 4000 draws from one fixed seed. Its first run (a hosted
-    # runner, 25 December 2026) had a predictor that summed to zero, and so a
-    # posterior without correlation. It printed an effective sample size of
-    # 15,000 and 15,900 for the two means, of 7,500 and 7,700 for the squares
-    # and of 8,400 for the product. At these the case catches, nine times in
-    # ten, a mean off by 0.05 posterior standard deviations, a variance 10 %
-    # too small or 10.5 % too large, and a correlation of 0.07 between the two
-    # whitened coordinates. The numbers of the correlated posterior are set
-    # from the first run that has it. There the second whitened coordinate is
-    # the slope given the intercept, so a mean off by some part of a standard
-    # deviation is counted in the slope's standard deviation given the
-    # intercept, which is 0.63 of its own.
+    # 4 chains of 4000 draws from one fixed seed. A hosted run of the code of
+    # 0.1.97 (28 December 2026) printed an effective sample size of 16,900 and
+    # 16,500 for the two means, which count as 16,000, the number of draws, of
+    # 8,000 and 7,800 for the squares and of 8,300 for the product. At these
+    # the case catches, nine times in ten, a mean off by 0.05 posterior
+    # standard deviations, a variance 10 % too small or 10.5 % too large, and
+    # a correlation of 0.07 between the two whitened coordinates. The second
+    # whitened coordinate is the slope given the intercept, so a mean off by
+    # some part of a standard deviation is counted in the slope's standard
+    # deviation given the intercept, which is 0.63 of its own.
     data = (; y=[1.0, 1.2, 2.0, 2.2], x=[0.0, 0.5, 1.5, 2.0])
     rk = RKBRMI(@brm data begin
         mu ~ 1 + x
@@ -393,6 +412,17 @@ end
     end
 end
 
+# Both restarts ask rkm_fits for a key. It imports treebars from Treebars.jl's python directory.
+function check_brm_restart(python, file, dir)
+    script = joinpath(@__DIR__, file)
+    treebars = joinpath(pkgdir(ReactiveKernelMethods.Treebars), "python")
+    path = join(filter(!isempty, [treebars, get(ENV, "PYTHONPATH", "")]), ':')
+    command = addenv(`$python -B $script $dir`, "JAX_PLATFORMS" => "cpu", "PYTHONPATH" => path)
+    seconds = @elapsed passed = success(pipeline(command; stdout, stderr))
+    println("test/$file took ", round(seconds; digits=1), " s")
+    passed
+end
+
 @testset "BRM warmuphmc export adapts centring cells on request" begin
     data = (; y=[1.0, 1.2, 2.0, 2.2], g=categorical(["a", "a", "b", "b"]))
     rk = RKBRMI(@brm data begin
@@ -445,9 +475,13 @@ end
             given = centering === :fixed ? (; n_draws=100, segment_length=32, control=fill(0.5, cells)) :
                 (; n_draws=4000)
             start = centering === :fixed ? median .+ 0.1 .* eachindex(median) : median
+            # The adaptation test below counts the selection of two per-level
+            # effects centred on the intercept. The fixed case uses the default.
+            options = centering === :adapt ? (; block_means=false) : (;)
             exported = export_brm_method(dir, rk; kind=:warmuphmc, start, checkpoint=(; step=1e-3),
-                warmuphmc=(; centering, given...))
+                warmuphmc=(; centering, given...), options...)
             saved = JSON.parsefile(joinpath(dir, "export.json"))
+            @test saved["centering_options"]["block_means"] == (centering === :fixed)
             method = read(joinpath(dir, "method.py"), String)
             @test saved["settings"]["centering"] == String(centering)
             @test saved["check"]["settings"] == Dict("step"=>1e-3, "atol"=>1e-4, "rtol"=>1e-4)
@@ -533,9 +567,10 @@ end
                 # admitted. A chain that still runs then is left out, so three or four chains are
                 # held, 12,000 or 16,000 draws, to the same reference and the same 16 quantities.
                 # test/brm_draws.jl says what keeping the first chains to finish can do to a
-                # comparison. Three chains have three quarters of the draws of the case above,
-                # whose least effective sample size was 5,700 in its first run: about 4,300 if the
-                # kept chains mix as those four did, which no run has shown. The script prints
+                # comparison. In a hosted run of the code of 0.1.97 (28 December 2026) three chains
+                # were kept, the fourth was left out with 3,819 of its 4,000 draws, and the
+                # diagnostics read `ok`. The least effective sample size was 3,500, where the case
+                # above, with four chains, had 5,900. The script prints
                 # each chain's status and what the fit's diagnostics say of a chain that was left
                 # out, and holds that the diagnostics read `ok` or `unchecked`.
                 default_fit = exported_draws(python, dir; chains=4, draws=4000, seed=20261224, defaults=true)
@@ -551,12 +586,7 @@ end
             if isempty(python)
                 @test_skip "set RK_JAX_PYTHON to start a bundle of the export at its control"
             else
-                script = joinpath(@__DIR__, "brm_cells.py")
-                # rkm_fits imports `treebars`, which ships in Treebars.jl's `python` directory.
-                treebars = joinpath(pkgdir(ReactiveKernelMethods.Treebars), "python")
-                path = join(filter(!isempty, [treebars, get(ENV, "PYTHONPATH", "")]), ':')
-                command = addenv(`$python -B $script $dir`, "JAX_PLATFORMS" => "cpu", "PYTHONPATH" => path)
-                @test success(pipeline(command; stdout, stderr))
+                @test check_brm_restart(python, "brm_cells.py", dir)
             end
         end
     end
@@ -574,7 +604,7 @@ end
             exported = export_brm_method(dir, rk; emit=false, kind=:fixed_dense, hsgp)
             saved = JSON.parsefile(joinpath(dir, "native-check.json"))
             @test saved["centering_options"]["hsgp"] == hsgp
-            @test !saved["centering_options"]["block_means"]
+            @test saved["centering_options"]["block_means"]
             @test length(saved["cells"]) == length(exported.kernels.indices) == (hsgp ? 6 : 3)
             @test count(c -> c["family"] == "hsgp", saved["cells"]) == (hsgp ? 3 : 0)
         end
@@ -667,9 +697,10 @@ end
         @test length(saved["cells"]) == length(exported.kernels.indices)
         @test length(exported.rows.chains) == 24
         @test exported.payload.check.map_max_error < 1e-10
+        python = get(ENV, "RK_JAX_PYTHON", "")
         for mode in (:fixed, :adapt)
-            emit = mode == :adapt && haskey(ENV, "RKM_BRM_OUTPUT")
-            folder = emit ? joinpath(ENV["RKM_BRM_OUTPUT"], "exports", "walk") : dir
+            emit = mode == :adapt && (!isempty(python) || haskey(ENV, "RKM_BRM_OUTPUT"))
+            folder = emit ? joinpath(get(ENV, "RKM_BRM_OUTPUT", dir), "exports", "walk") : dir
             out = export_brm_method(folder, rk; emit, kind=:warmuphmc, fields=true,
                 warmuphmc=(; centering=mode, recording_target=8))
             check = out.payload.check
@@ -688,6 +719,11 @@ end
                 result = exercise_transport(out)
                 if emit
                     write(joinpath(folder, "transport.json"), JSON.json(BRMExport.json_rows(result)))
+                end
+                if isempty(python)
+                    @test_skip "set RK_JAX_PYTHON to check the adaptive cdar walk in JAX"
+                else
+                    @test check_brm_restart(python, "brm_cdar.py", folder)
                 end
             end
         end

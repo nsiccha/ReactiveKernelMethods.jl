@@ -22,6 +22,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from random_draws_vectors import check_vectors
+from same_shape import close as assert_close, equal, same_shape
 
 jax.config.update("jax_enable_x64", True)
 directory, D = sys.argv[1], int(sys.argv[2])
@@ -58,7 +59,7 @@ def run(module, fn, inputs):
 
 
 def close(a, b, what=""):
-    np.testing.assert_allclose(a, b, rtol=TOLERANCE, atol=TOLERANCE, err_msg=what)
+    assert_close(a, b, rtol=TOLERANCE, atol=TOLERANCE, err_msg=what)
 
 
 def check_hmc(cases, today="hmc_today", names=("hmc", "hmc_body"), inverse_mass=INVERSE_MASS):
@@ -76,16 +77,16 @@ def check_hmc(cases, today="hmc_today", names=("hmc", "hmc_body"), inverse_mass=
                 close(out[field], ref[field], field)
             # Compiled Julia, from the same key.
             close(out["position"], expected)
-            np.testing.assert_allclose(out["energy_error"], energy_error, rtol=1e-9, atol=1e-12)
-            assert bool(out["accepted"]) == accepted
-            assert counter_of(out["rng"]) == D + 1
+            assert_close(out["energy_error"], energy_error, rtol=1e-9, atol=1e-12, err_msg="energy_error")
+            equal(out["accepted"], accepted)
+            equal(counter_of(out["rng"]), D + 1)
         # A batch of keys gives each key its own step.
         keys = jnp.asarray([case[0] for case in cases], jnp.int64)
         batch = jax.jit(jax.vmap(lambda key: new(*((shared | dict(rng=stream(key)))[n] for n in module.INPUTS))))(keys)
         batch = dict(zip(module.OUTPUTS, batch, strict=True))
         for i, case in enumerate(cases):
             close(batch["position"][i], case[4])
-            assert bool(batch["accepted"][i]) == case[1]
+            equal(batch["accepted"][i], case[1])
 
 
 def check_metropolis(cases):
@@ -100,7 +101,7 @@ def check_metropolis(cases):
         ref = run(today, old, shared | dict(noise=noise, uniform=uniform))
         for field in today.OUTPUTS:
             close(out[field], ref[field], field)
-        assert counter_of(out["rng"]) == D + 1
+        equal(counter_of(out["rng"]), D + 1)
 
 
 def check_loops(rows):
@@ -125,11 +126,13 @@ def check_loops(rows):
     key, x, tries, counter = rows[0][:4]
     out = run(loop, draw, loop_inputs(key))
     close(out["x"], x)
-    assert int(out["tries"]) == tries and counter_of(out["rng"]) == counter
+    equal(out["tries"], tries)
+    equal(counter_of(out["rng"]), counter)
 
 
 def ulps(a, b):
     """The distance of two float64 arrays in units of the last place."""
+    same_shape(a, b)
     a, b = (np.atleast_1d(np.asarray(x, np.float64)).view(np.int64) for x in (a, b))
     return np.abs(a - b)
 
@@ -140,7 +143,7 @@ def check_addressed(rows):
     for key, doubling, leaf, forward, uniform in rows:
         # The stream's counter plays no part.
         out = run(module, step, dict(x=0., rng=stream(key, 4), doubling=doubling, leaf=leaf))
-        assert bool(out["forward"]) == forward
+        equal(out["forward"], forward)
         assert ulps(out["uniform"], uniform).max() == 0 and ulps(out["x"], uniform).max() == 0
 
 
@@ -151,10 +154,10 @@ def check_kept(rows, d):
         kept, rng = np.zeros(d), stream(key)
         for seen, slot in enumerate(slots, start=1):
             out = run(module, step, dict(kept=kept, rng=rng, item=float(seen), seen=seen))
-            assert int(out["slot"]) == slot
+            equal(out["slot"], slot)
             kept, rng = np.asarray(out["kept"]), out["rng"]
         np.testing.assert_array_equal(kept, values)
-        assert counter_of(rng) == len(slots)
+        equal(counter_of(rng), len(slots))
 
 
 def check_calls(rows):
@@ -164,7 +167,7 @@ def check_calls(rows):
         module = importlib.import_module(name)
         out = run(module, jax.jit(module.transition), dict(x=0., rng=stream(key, start)))
         close([out[n] for n in module.OUTPUTS if n != "rng"], numbers, name)
-        assert counter_of(out["rng"]) == end
+        equal(counter_of(out["rng"]), end)
 
 
 def check_draws(d, n_keys, n_items):
@@ -176,9 +179,9 @@ def check_draws(d, n_keys, n_items):
     for key in range(1, n_keys + 1):
         out = run(module, step, dict(x=np.zeros(d), rng=stream(key), n_items=n_items))
         row = julia[key - 1]
-        assert bool(out["coin"]) == bool(row[1])
-        assert int(out["index"]) == int(row[-1])
-        assert counter_of(out["rng"]) == block
+        equal(out["coin"], bool(row[1]))
+        equal(out["index"], int(row[-1]))
+        equal(counter_of(out["rng"]), block)
         for name, expected in (("uniform", row[0]), ("exponential", row[2]), ("normal", row[3]),
                                ("uniforms", row[4:4 + d]), ("normals", row[4 + d:4 + 2 * d])):
             distance[name].append(ulps(out[name], expected))

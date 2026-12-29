@@ -186,9 +186,13 @@ end
             "read before it in the same expression", words(update))
     end
     @test occursin("`rng.counter` is read before the later step `peek(...)` of the same statement", words(:by_name!))
+    @test occursin("`same(rng)` is computed before the later step `peek(...)` of the same statement",
+        words(:given_to_an_update!))
+    # Here the method uses the stream under its second name, and that is said first.
     @testset "$update is refused where the method is built" for (update, call) in (
-            (:handed_on!, "same(rng)"), (:given_by_name!, "own()"), (:given_to_an_update!, "same(rng)"))
-        @test occursin("`$call` is computed before the later step `peek(...)` of the same statement", words(update))
+            (:handed_on!, "same(rng)"), (:given_by_name!, "own()"))
+        @test occursin("`$update` gives the stream `rng` a second name, the value of `$call` in `$update`, and the method " *
+            "draws from `rng`", words(update))
     end
     @testset "$update is refused where the method is built" for update in (:in_a_function!, :in_a_chain!)
         @test occursin("`peek(...)` runs a method of a state that this one holds, which draws or writes. It stands in a loop, " *
