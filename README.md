@@ -1866,8 +1866,8 @@ the fit met its quorum or `quorum_failed` if it fell short. Both statuses
 are terminal on resume. Other fits in the batch finish independently.
 `admitted_draws` and Julia's GPU sampler report a shortfall before returning
 samples. All chain outcomes and traces remain available in the batch.
-`admitted_draws` also returns the fit's report as `diagnostics`. It warns if the
-report reads `disagree`; the draws stay the same.
+`admitted_draws` also returns the fit's report as `diagnostics`. It warns for
+every status of the report but `ok`; the draws stay the same.
 Read `rkm_fits.fit_ledger(output)` after a hard stop or for an older run.
 It reconciles pending, interrupted and sampled attempts and derives missing
 quorum counts from the original outcomes and settings.
@@ -1915,9 +1915,9 @@ that of the log density. A chain with another status has no `result`.
 | `error` | The report itself failed. The entry has the exception. |
 
 In Python, `run_fits` writes the status into its ledger and says nothing.
-`admitted_draws` gives a `UserWarning` if it is `disagree`, with the reason, the
-largest R-hat and the smallest ESS; `warn=False` turns that off. For any other
-status read `admitted_draws(...)["diagnostics"]["status"]`.
+`admitted_draws` gives a `UserWarning` for every status but `ok`, with the reason
+and, where they were computed, the largest R-hat and the smallest ESS.
+`warn=False` turns that off.
 
 Julia's GPU sampler (`WarmupHMCGPU`) warns if the status is not `ok`, and names
 the reason. It takes the same `rhat_threshold`; its docstring says when short

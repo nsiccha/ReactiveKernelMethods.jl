@@ -11,14 +11,16 @@ this file. An entry that breaks something a dependant relies on says
 
 ## 0.1.100
 
-### Python says it when a fit's chains disagree
+### Python says it when a fit's report does not read `ok`
 
-- **New warning:** `rkm_fits.admitted_draws` gives a `UserWarning` if the fit's
-  report reads `disagree`. It names the largest R-hat, the smallest bulk and tail
-  ESS, and a chain that was left out and lies elsewhere. Until now only the ledger
-  said so, and the fit's status is `complete` in either case. The draws are the
-  same as before. A program that turns warnings into errors stops there:
-  `warn=False` leaves the check to the caller.
+- **New warning:** `rkm_fits.admitted_draws` gives a `UserWarning` for every
+  status of the fit's report but `ok`, as Julia's `WarmupHMCGPU` does. It gives the
+  reason and, where they were computed, the largest R-hat and the smallest bulk
+  and tail ESS. A chain that was left out and lies elsewhere is named. Until now
+  only the ledger said so, and the fit's status is `complete` in any case. The
+  draws are the same as before. A program that turns warnings into errors stops
+  there: `warn=False` leaves the check to the caller. A short trial run, whose
+  R-hat could not be computed, warns too.
 - **New key:** the result has the fit's stored report as `diagnostics`.
 - A fit of `sample_fits` without a report is refused as before, and the message
   now names the call that makes the report, `finalize_fit_diagnostics(output)`.
