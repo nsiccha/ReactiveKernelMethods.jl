@@ -274,6 +274,21 @@ this file. An entry that breaks something a dependant relies on says
   Regenerate those modules.
   `jax_source(q, carried)` already ran the step.
 
+### Step-size searches
+
+- **A stopped chain no longer prolongs the search of a batch.** Each warm-up
+  search, including one after a restart, tries the initial step once, then
+  makes up to `max_search_iterations` further trials (400 by default).
+- **The `:prewarmuphmc` search works with the defaults in `Float32`.** Both
+  `min_step_size` and `step_size_floor` default to `floatmin(Float32)` in
+  that precision. If every trial from `0.1f0` fails, the search stops at
+  the 123rd halving and returns that positive floor. Use `Float64` to keep
+  PreWarmupHMC's bounds of `1e-250` and `1e-290`.
+- **Breaking:** `nuts_step_size_search_prototypes` now refuses settings and
+  starting steps for `:prewarmuphmc` that become invalid on conversion, as
+  the portable entry already did. For example, an explicit `min_step_size=1e-250`
+  rounds to zero in `Float32`. Omit it or give a representable positive minimum.
+
 ## 0.1.100
 
 **Breaking:** `compile_state_transition` now compares two sizes at run time
@@ -2872,8 +2887,9 @@ each with what to write. No default of a keyword changes.
 - **What a result says at these limits.** `initial_step`, the runner's
   `initial_step_size`, is the step size that the latest search gave. The
   trials of a search are no evaluations of the chain's count, after a restart
-  as for a new chain. A search that does not cross the threshold within
-  `max_search_iterations` trials ends the chain as `"exhausted"`.
+  as for a new chain. A search that does not cross the threshold after the
+  initial trial and `max_search_iterations` further trials ends the chain as
+  `"exhausted"`.
 - **The random numbers at these limits.** Each search draws one momentum under
   a number of its own, between those of the transitions: a transition or a
   search takes the number `transitions + restarts`. So a chain draws other

@@ -27,13 +27,13 @@ nuts_target() = BlackBoxKernel(:eval; native=NativeBinding(gaussian))
         visited += 1
     end
 end
-# An observer with an input of its own.
-@kernel error_count(limit) = begin
+# The warm-up's step-size search must leave this name free for an observer.
+@kernel error_count(search_limit) = begin
     observe_initial!() = begin
         exceeded = 0
     end
     observe_leaf!(; energy_error) = begin
-        if abs(energy_error) > limit
+        if abs(energy_error) > search_limit
             exceeded += 1
         end
     end
@@ -111,12 +111,13 @@ end
     prototype = warmuphmc_prototype(Float64, 2; n_draws=8, n_evaluations=48, recording_target=8, max_tree_depth=3,
         segment_evaluations=8, segment_length=8)
     method = warmuphmc_method(; value_and_gradient=warmup_target(), prototype, observers=(error_count,),
-        inputs=(; limit=0.5))
+        inputs=(; search_limit=0.5))
     @test method.common == [:segment_evaluations]
-    @test keys(method.inputs) == (:limit,)
+    @test keys(method.inputs) == (:search_limit,)
+    @test :search_limit in warmuphmc_carried(method)
     chains = [warmuphmc_state(method, prototype; key=UInt64(k), position=[0.3, -0.2], inverse_mass=ones(2))
         for k in (11, 12)]
-    @test all(chain -> read!(chain, :limit) == 0.5, chains)
+    @test all(chain -> read!(chain, :search_limit) == 0.5, chains)
     # Two chains of one prototype are a batch.
     quorum_state(chains, method)
     # A chain that was built with another count is not of that batch, whatever an extension added.
@@ -124,6 +125,8 @@ end
         segment_evaluations=4, segment_length=8)
     odd = warmuphmc_state(method, other; key=UInt64(13), position=[0.3, -0.2], inverse_mass=ones(2))
     @test_throws "segment_evaluations" quorum_state([chains[1], odd], method)
+    run!(first(chains), method.method)
+    @test read!(first(chains), :search_limit) == 0.5
 end
 
 @testset "an observer holds a state that has an update among its inputs" begin

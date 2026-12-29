@@ -49,6 +49,8 @@ import jax.numpy as jnp
 import numpy as np
 
 from module_frames import refusal
+from rkm_jax import load_module
+from rkm_state import quorum_thresholds
 from rkm_bundle import ExportBundle
 from rkm_checks import Checks
 from rkm_warmuphmc import stream_fold, stream_key, transition_key, warmuphmc_state
@@ -321,6 +323,61 @@ def check(case, directory):
         raise AssertionError(f"{name}: {len(failures)} of {checked} carried values differ: {failures[:20]}")
     print(f"{name}: {checked} carried values agree with the interpreter after {case['rounds']} rounds; "
           f"largest scaled deviation {worst:.1e}")
+    if name == "diagonal":
+        check_search(case, directory)
+
+
+def check_search(case, directory):
+    """A stopped chain can still be in phase 2. Its discarded search must not prolong the mapped loop."""
+    calls = []
+
+    def flat(q, control):
+        # The log ratio stays zero. With no mapped argument the callback counts one target
+        # evaluation across the batch, including work whose result the branch discards.
+        jax.debug.callback(lambda: calls.append(None))
+        return jnp.zeros((), dtype=q.dtype), jnp.zeros_like(q)
+
+    method = load_module(directory / f"{case['name']}.py").bind(value_and_gradient=flat)
+    index = method.QUANTITIES.index
+    begin, advance, single = map(jax.jit, (method.begin_quorum, method.round_quorum, method.run))
+
+    def chain(key, limit, phase=2, verdict=0):
+        state = warmuphmc_state(method, case["spec"], key=key, position=case["position"],
+                                inverse_mass=case["inverse_mass"], dtype=jnp.float64)
+        for name, value in (("segment_evaluations", 1), ("max_search_iterations", limit), ("phase", phase),
+                            ("verdict", state[0][index("verdict")].at[0].set(verdict))):
+            state = method.WRITERS[index(name)](state, jnp.asarray(value))
+        return state
+
+    def count(f, state):
+        calls.clear()
+        result = jax.block_until_ready(f(state))
+        jax.effects_barrier()
+        return result, len(calls)
+
+    def run(limit, second):
+        batch = jax.tree.map(lambda a, b: jnp.stack((a, b)), chain(17, limit), second)
+        carry = begin(batch, 2, quorum_thresholds())
+        after, work = count(advance, carry)
+        assert int(after.rounds) == 1
+        for i in range(2):
+            alone, own = count(single, jax.tree.map(lambda x: x[i], carry.states))
+            if i == 0:
+                # The initial point, the first trial and one trial per iteration.
+                assert own == 2 + limit, (limit, own)
+                assert int(alone[0][index("search_iterations")]) == limit
+                assert int(alone[0][index("phase")]) == 5
+            got = jax.tree.map(lambda x: x[i], after.states)
+            for x, y in zip(jax.tree.leaves(got), jax.tree.leaves(alone), strict=True):
+                np.testing.assert_array_equal(x, y)
+        return work
+
+    # Subtract work outside the loop, which includes the initial trial even at a limit of zero.
+    baseline = run(0, chain(18, 0))
+    for limit, second, expected in ((1, chain(18, 12), 12), (1, chain(18, 12, phase=5), 1),
+                                    (1, chain(18, 12, verdict=4), 1), (0, chain(18, 12, verdict=4), 0)):
+        passes = run(limit, second) - baseline
+        assert passes == expected, (limit, passes, expected)
 
 
 def typed_key(bits):
