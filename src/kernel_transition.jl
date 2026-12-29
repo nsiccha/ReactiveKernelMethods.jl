@@ -493,11 +493,14 @@ For a dense real SPD matrix, a published Cholesky factor is a
 """
 function compile_state_transition(state::ReactiveKernels.KernelSpec, update!::_KernelRoutine,
         inputs::NamedTuple; outputs=Tuple(getfield(state, :want_names)), bindings=(;), hints=(;), cache_mode=:auto)
+    _compile_state_transition(state, update!, inputs; outputs, bindings, hints, cache_mode)
+end
+function _compile_state_transition(state, update!, inputs; outputs, bindings, hints, cache_mode=:auto, coordinates=())
     selected = _name_tuple(outputs)
     # The builder takes a named tuple. Whatever else gives names and functions
     # by `pairs`, a dictionary for one, is made into one here, as it always was.
     named = bindings isa NamedTuple ? bindings : (; pairs(bindings)...)
-    method, prototypes, slots, storage = _update_method(state, update!, inputs, selected, named; hints)
+    method, prototypes, slots, storage = _update_method(state, update!, inputs, selected, named; hints, coordinates)
     _sampler_transition(method, prototypes, _entry_with_storage(keys(inputs), storage), slots; names=selected, cache_mode,
         hinted=keys(hints))
 end
