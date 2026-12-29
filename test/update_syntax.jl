@@ -7149,9 +7149,13 @@ end
     results!() = begin
         fast, a = both()
     end
+    # The variable is the loop's own: `fast` is after it what it was before.
     index!() = begin
         for fast in 1:n
             a += 1
+        end
+        if fast
+            a += 10
         end
     end
     copied!() = begin
@@ -15445,8 +15449,8 @@ end
     end
 end
 # A state whose update takes a value apart by names, held by a state that has names of its own among them. A name that a
-# text assigns is a field of its state, in each way to write it: `(; a, b) = pair`, a tuple inside a tuple, and the
-# variable of a loop. `adds_each` has a line for each field.
+# text assigns is a field of its state, in each way to write it: `(; a, b) = pair` and a tuple inside a tuple. The variable
+# of a loop is the loop's own. `adds_each` has a line for each field.
 @kernel adds_product(total) = begin
     add!(pair) = begin
         (; a, b) = pair
@@ -15536,7 +15540,7 @@ end
     s.total = s.total + a * b * c
 end
 # The variable of a loop over records. No method is built from it: the build knows no shape for an entry of a vector of
-# named tuples. The names that the loop gives its entries' fields are the state's all the same.
+# named tuples. The names that the loop gives its entries' fields are the loop's own, and no fields of the state.
 @kernel adds_all(total) = begin
     add!(given) = begin
         for (; a, b) in given
@@ -22078,15 +22082,16 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         @test_throws "a state that was handed whole to a state it holds stands where one value is read or " *
             "written" compile_state_transition(S.hands_itself, :spreads!, (; seen=5.0, inner_seen=1.0); outputs=(:inner_seen,))
         # A name of `constants` takes no value of the run, at any place where a write finds its quantity:
-        # a plain assignment, the result of a call, one of two results, the index of a loop, `copy!`, a
-        # field of the state handed whole, and a parameter of an update of the state that was handed the
-        # name. The first built before, with the arm that `constants` chooses.
+        # a plain assignment, the result of a call, one of two results, `copy!`, a field of the state handed whole, and a
+        # parameter of an update of the state that was handed the name. The first built before, with the arm that `constants`
+        # chooses.
         writes(update) = compile_state_transition(S.writers, update, (; a=1.0, x=[1.0, 2.0], n=2); outputs=(:a,), constants=(; fast=true))
         no_write(name, held) = "`$name` takes a value of the run here, and `constants` gives $held as true, fixed when the method " *
             "is built: the build decides by that value, so no update assigns the name. Give the value of the run another name"
-        for update in (:assigned!, :result!, :results!, :index!, :copied!, :whole!)
+        for update in (:assigned!, :result!, :results!, :copied!, :whole!)
             @test_throws no_write("fast", "it") writes(update)
         end
+        @test run!(writes(:index!)).a == transition!(prepare_julia(writes(:index!))).a == 13.0
         @test_throws no_write("flag", "`fast`, which it stands for here,") writes(:handed!)
         # An equation of a state for the name, with a value of the run on its right, meets the same words.
         @test_throws no_write("fast", "it") compile_state_transition(S.constant_named_by_run, :add!, (; a=1.0); outputs=(:a,),
@@ -22702,7 +22707,6 @@ end
 # give 12, with a dot and without one. 0.1.96 read the name of the dotted call before the step and gave 11.
 # ReactiveKernels takes the call without a dot since 0.2.330; before, Julia refused what it wrote for the call where
 # the text is defined. The text is defined inside the test, so that a refusal is this test's and not the file's.
-# Written and not run.
 @testset "a call with a keyword on each side of the `;` reads the one before it after a step: `$call`" for call in (
         :(shifted.(by=n, tick!(); scale=1.0)), :(shifted(by=n, tick!(); scale=1.0)))
     text = quote
@@ -23889,12 +23893,13 @@ end
 # Up to 0.1.96 a state had no field for a name that its text assigns by `(; a, b) = pair`, in a tuple inside a tuple or
 # as the variable `(; a, b)` of a loop. In the text of a state that another one holds, such a line then wrote the value
 # that the holder has under that name, without a word. A free update did not own the names of a tuple inside a tuple.
+# The names that a loop gives are its own since 0.1.99.
 @testset "a held state that takes a value apart by names writes its own fields" begin
     S = UpdateSyntax
     fields(state) = getfield(state, :fields)
     @test fields(S.adds_product) == fields(S.adds_each) == (:a, :b)
     @test fields(S.adds_nested) == (:a, :b, :c)
-    @test fields(S.adds_all) == (:a, :b)
+    @test fields(S.adds_all) == ()
     @test issubset((:a, :b, :c), getfield(S.adds_nested_free!, :locals))
     # The smallest text: one field of the record has the name of a value of the holder.
     add(total, (; a, b)) = total + a * b

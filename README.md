@@ -208,6 +208,12 @@ and a method's name says what the method does:
   every path to a read. For example, `local a = a + 1` would read the local
   before assigning it. Other methods and an output named `a` still see the
   state's `a`. Use a plain name after `local`, as in `local a = v`.
+- **The variable of a loop is the loop's own,** as in Julia. `for k in 1:3`
+  leaves the state's `k` as it is, and so does an assignment to `k` inside
+  the loop. What the loop calls reads the state's `k`, and so does an
+  equation. Hand the variable over where a call needs it, as in `add!(k)`,
+  and assign it to a name of the state, as in `last = k`, to read it after
+  the loop.
 - **A method without `!` returns its value and changes nothing but a stream
   that it draws from.** It can hold a loop. The names it assigns are its own,
   one set for each call. To reuse the name of a state input or equation,
@@ -270,19 +276,23 @@ and a method's name says what the method does:
   `z .= 2 .* z` or `z[1] = 0.0`, and a later line reads the other one or the
   caller gets it back. Write `z = copy(y)` where `z` is to have its own array, and
   write into `y` itself where both are to change. The same holds for `y'`,
-  `transpose(y)` and `vec(y)`, for a choice, as `c ? y : w`, for an equation of
-  the state, as `e = y`, for a named tuple with two names, and for an
-  argument that the call leaves out and whose default names the value. A second
-  name that is only read, or that is read before the write alone, is right as it
-  stands. `copy!(z, q)` between named tuples gives each field of `z` a new value,
-  and does not write into the array that the field had.
+  `transpose(y)` and `vec(y)`, for a choice, as `c ? y : w`, for a `let`, as
+  `let v = y; v end`, for a field of a named tuple that one of these makes, as
+  `c ? (; a=y) : (; a=w)`, for an equation of the state, as `e = y`, for a named
+  tuple with two names, and for an argument that the call leaves out and whose
+  default names the value. A second name that is only read, or that is read before
+  the write alone, is right as it stands. `copy!(z, q)` between named tuples gives
+  each field of `z` a new value, and does not write into the array that the field
+  had.
 - A random stream with two names, as after `other = rng`, is one stream in Julia.
-  A method that draws from one of the names and uses the other one is refused,
-  whatever the order of the lines. Draw from `rng` throughout, or write
-  `other = copy(rng)` for a second stream that gives equal numbers on purpose. The
-  counter alone, `rng.counter`, is a number: a line before the first draw can
-  read it under either name. A method that reads it under the other name in the
-  line of the draw or after it is refused.
+  A method that draws from one of the names while the stream has both, and uses
+  the other one, is refused, also where it uses that one only before the draw.
+  Draw from `rng` throughout, or write `other = copy(rng)` for a second stream
+  that gives equal numbers on purpose. After `rng, mate = mate, rng` each stream
+  has one name again. The counter alone, `rng.counter`, is a number: it can be read
+  under either name before the first draw, also in the line of the draw, as in
+  `other.counter + randn(rng)`. A method that reads it under the other name after
+  the draw is refused.
 - The build does not see a second name in four places: where a function of Julia
   gives back the very array that it was given, as `same(y) = y`, where a name
   lasts from one method of a state to the next, in an entry of a bank or of a

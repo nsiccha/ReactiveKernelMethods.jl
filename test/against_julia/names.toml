@@ -1,0 +1,204 @@
+# What can happen to a name, as small texts beside plain Julia: a cell is what the name holds, the role that it has in the
+# text, and what happens to it. texts.jl (`cells`) writes a text for each role and each event of the same letter, and
+# `run.jl <table> names` runs them.
+#
+#   N a number      V an array      R a named tuple with `low` and `high`      S a random stream
+#
+# A role: `name` is what stands for the hole `□`. `state` and `before` are the lines that make it, `around` a line that
+# the event stands in, `head` and `call` an update that takes it and the call of that update. `of` is the value that the
+# name was made from, the hole `◇` of an event. `writes` is the line that writes the source, the hole `◆`, where it is
+# not that of [writes]. An event whose hole the role does not have falls out, and so does one that needs the source under
+# a name of its own where the name is the source.
+
+[writes]
+N = '◇ = 50.0'
+V = '◇[1] = 50.0'
+R = '◇.low = 50.0'
+S = 'z = rand(◇)'
+
+[roles.N]
+'an input' = {name = 'x', of = 'x'}
+'an equation' = {name = 'folN', of = 'x', state = 'folN = 2x'}
+'an argument' = {name = 'p', of = 'x', head = 'use!(p)', call = 'use!(x)'}
+'an argument left to its default' = {name = 'p', of = 'x', head = 'use!(p=x)', call = 'use!()'}
+'a name of the update' = {name = 't', of = 'x', before = 't = 2x'}
+'a second name' = {name = 't', of = 'x', before = 't = x'}
+'the variable of a loop' = {name = 'el', of = 'w[3]', around = 'for el in w; □; end'}
+'a field of an input' = {name = 'r.low', of = 'r.low'}
+'a field of a field' = {name = 'r.part.mu', of = 'r.part.mu'}
+'a field of a new named tuple' = {name = 'm.low', of = 'x', before = 'm = (; low=x, high=z)'}
+'an entry' = {name = 'w[2]', of = 'w[2]'}
+'what a method gave' = {name = 't', of = 'x', before = 't = twice(x)'}
+'one of two names' = {name = 't', of = 'x', before = 't, u = two(x)'}
+
+[roles.V]
+'an input' = {name = 'w', of = 'w'}
+'an equation' = {name = 'folV', of = 'w', state = 'folV = 2 .* w'}
+'an argument' = {name = 'p', of = 'w', head = 'use!(p)', call = 'use!(w)'}
+'an argument left to its default' = {name = 'p', of = 'w', head = 'use!(p=w)', call = 'use!()'}
+'a name of the update' = {name = 't', of = 'w', before = 't = 2 .* w'}
+'a second name' = {name = 't', of = 'w', before = 't = w'}
+'the variable of a loop' = {name = 'el', of = 'M', around = 'for el in eachcol(M); □; end'}
+'a field of an input' = {name = 'q.a', of = 'q.a'}
+'a field of a new named tuple' = {name = 'm.a', of = 'w', before = 'm = (; a=w, s=x)'}
+'a column' = {name = 't', of = 'M', before = 't = M[:, 1]'}
+'what a method gave' = {name = 't', of = 'w', before = 't = doubled(w)'}
+'what a method gave back' = {name = 't', of = 'w', before = 't = back(w)'}
+'what a function gave' = {name = 't', of = 'w', before = 't = up(w)'}
+
+[roles.R]
+'an input' = {name = 'd', of = 'd'}
+'an equation' = {name = 'folR', state = 'folR = pair(x)', writes = 'x = 50.0'}
+'an argument' = {name = 'p', of = 'd', head = 'use!(p)', call = 'use!(d)'}
+'an argument left to its default' = {name = 'p', of = 'd', head = 'use!(p=d)', call = 'use!()'}
+'a name of the update' = {name = 't', before = 't = (; low=x, high=y)', writes = 'x = 50.0'}
+'a second name' = {name = 't', of = 'd', before = 't = d'}
+'a field of an input' = {name = 'r.part', of = 'r.part'}
+'a field of a new named tuple' = {name = 'm.part', of = 'd', before = 'm = (; part=d, s=z)'}
+'an entry of a bank' = {name = 'bank[1]'}
+'a name for an entry of a bank' = {name = 't', before = 't = bank[1]'}
+'what a method gave' = {name = 't', before = 't = ends(x)', writes = 'x = 50.0'}
+'what a method gave back' = {name = 't', of = 'd', before = 't = back(d)'}
+'what a function gave' = {name = 't', before = 't = pair(x)', writes = 'x = 50.0'}
+
+[roles.S]
+'an input' = {name = 'rng', of = 'rng'}
+'an argument' = {name = 'p', of = 'rng', head = 'use!(p)', call = 'use!(rng)'}
+'an argument left to its default' = {name = 'p', of = 'rng', head = 'use!(p=rng)', call = 'use!()'}
+'a name of the update' = {name = 't', before = 't = (; key=5, counter=1)'}
+'a second name' = {name = 't', of = 'rng', before = 't = rng'}
+'a copy' = {name = 't', of = 'rng', before = 't = copy(rng)'}
+'a field of an input' = {name = 'nest.in.rng', of = 'nest.in.rng'}
+'a field of a new named tuple' = {name = 'm.from', of = 'rng', before = 'm = (; from=rng, s=z)'}
+
+[events.N]
+'swapped with another name' = 'mate = 3.5; □, mate = mate, □; seen = □ + 10 * mate'
+'swapped in a loop' = 'mate = 3.5; for i in 1:3; □, mate = mate, □; end; seen = □ + 10 * mate'
+'read' = 'seen = □ + 1'
+'read before a step that writes the source' = {state = 'stir!() = begin; ◆; return 2.0; end', update = 'seen = □ + stir!()'}
+'read after a step that writes the source' = {state = 'stir!() = begin; ◆; return 2.0; end', update = 'stir!(); seen = □'}
+'the source is written' = '◆; seen = □'
+'assigned' = '□ = 7.0; seen = □'
+'assigned from itself' = '□ = 2 * □; seen = □'
+'+=' = '□ += 1; seen = □'
+'a second name, then assigned' = 'other = □; □ = 7.0; seen = other'
+'a second name, which is assigned' = 'other = □; other = 7.0; seen = □'
+'given to a function' = 'seen = half(□)'
+'given to a method' = 'seen = twice(□)'
+'given to an update that reads it' = 'bump!(□); seen = □'
+'given to an update that assigns it' = {state = 'sets!(a) = begin; a = a + 1; y = a; end', update = 'sets!(□); seen = □'}
+'given to an update that writes the source' = {state = 'moves!(a) = begin; ◆; y = a; end', update = 'moves!(□); seen = □'}
+'read by a function in the line' = 'seen = sum(map(e -> e + □, w))'
+'read by a function with a name, then assigned' = 'f = e -> e + □; □ = 7.0; seen = f(1.0)'
+'read by a generator' = 'seen = sum(e + □ for e in w)'
+'assigned in a loop' = 'for i in 1:2; □ = □ + 1; end; seen = □'
+'assigned in a branch' = 'if b; □ = 7.0; end; seen = □'
+'an arm of a choice' = 'seen = b ? □ : z'
+'a field of a new named tuple, then assigned' = 'made = (; low=□, high=z); □ = 7.0; seen = made.low'
+'read in a let' = 'seen = let e = □; e + 1; end'
+
+[events.V]
+'swapped with another name' = 'mate = 3 .* v; □, mate = mate, □; seen = □[1] + 10 * mate[1]'
+'swapped, then an entry is written' = 'mate = 3 .* v; □, mate = mate, □; □[1] = 9.0; seen = □[1] + 10 * mate[1]'
+'swapped, then an entry of the other is written' = 'mate = 3 .* v; □, mate = mate, □; mate[1] = 9.0; seen = □[1] + 10 * mate[1]'
+'swapped in a branch' = 'mate = 3 .* v; if b; □, mate = mate, □; end; seen = □[1] + 10 * mate[1]'
+'swapped in a loop' = 'mate = 3 .* v; for i in 1:3; □, mate = mate, □; end; seen = □[1] + 10 * mate[1]'
+'read' = 'seen = sum(□)'
+'an entry is read' = 'seen = □[1]'
+'read before a step that writes the source' = {state = 'stir!() = begin; ◆; return 2.0; end', update = 'seen = sum(□) + stir!()'}
+'read in a dotted line before a step that writes the source' = {state = 'stir!() = begin; ◆; return 2.0; end', update = 'v = □ .+ stir!()'}
+'read before a step that gives the source a new array' = {state = 'stir!() = begin; ◇ = 3 .* ◇; return 2.0; end', update = 'seen = sum(□) + stir!()'}
+'read after a step that writes the source' = {state = 'stir!() = begin; ◆; return 2.0; end', update = 'stir!(); seen = □[1]'}
+'the source is written' = '◆; seen = □[1]'
+'the source is given a new array' = '◇ = 3 .* ◇; seen = □[1]'
+'assigned' = '□ = 3 .* v; seen = □[1]'
+'assigned from itself' = '□ = 3 .* □; seen = □[1]'
+'an entry is written' = '□[1] = 9.0; seen = □[1]'
+'entries are written' = '□[1:2] = v[1:2]; seen = □[1]'
+'.=' = '□ .= 2 .* v; seen = □[1]'
+'.+=' = '□ .+= v; seen = □[1]'
+'copy! into it' = 'copy!(□, 2 .* v); seen = □[1]'
+'a second name, then an entry is written' = 'other = □; □[1] = 9.0; seen = other[1]'
+'a second name, then assigned' = 'other = □; □ = 3 .* v; seen = other[1]'
+'a second name, whose entry is written' = 'other = □; other[1] = 9.0; seen = □[1]'
+'a copy, then an entry is written' = 'kept = copy(□); □[1] = 9.0; seen = kept[1]'
+'a copy, whose entry is written' = 'kept = copy(□); kept[1] = 9.0; seen = □[1]'
+'given to a function' = 'seen = at(□, 2)'
+'given to a method' = 'v = doubled(□)'
+'given to an update that writes an entry' = {state = 'fills!(a) = begin; a[1] = 9.0; end', update = 'fills!(□); seen = □[1]'}
+'given to an update that assigns it' = {state = 'sets!(a) = begin; a = 3 .* a; y = a[1]; end', update = 'sets!(□); seen = □[1]'}
+'given to an update that writes the source' = {state = 'moves!(a) = begin; ◆; y = a[1]; end', update = 'moves!(□); seen = □[1]'}
+'read by a function in the line' = 'seen = sum(map(e -> e + □[1], v))'
+'read by a generator' = 'seen = sum(e + x for e in □)'
+'written in a loop' = 'for i in 1:3; □[i] = 2 * □[i]; end; seen = □[1]'
+'assigned in a loop' = 'for i in 1:2; □ = 2 .* □; end; seen = □[1]'
+'written in a branch' = 'if b; □[1] = 9.0; end; seen = □[1]'
+'assigned in a branch' = 'if b; □ = 3 .* v; end; seen = □[1]'
+'an arm of a choice, then an entry is written' = 'got = b ? □ : v; □[1] = 9.0; seen = got[1]'
+'a field of a new named tuple, then an entry is written' = 'made = (; low=□, high=z); □[1] = 9.0; seen = made.low[1]'
+'transposed, then an entry is written' = 'turn = transpose(□); □[1] = 9.0; seen = turn[1]'
+'a view, then an entry is written' = 'some = @view □[1:2]; □[1] = 9.0; seen = some[1]'
+
+[events.R]
+'swapped with another name' = 'mate = (; low=z, high=y); □, mate = mate, □; seen = □.low + 10 * mate.low'
+'swapped, then a field is written' = 'mate = (; low=z, high=y); □, mate = mate, □; □.low = 9.0; seen = □.low + 10 * mate.low'
+'swapped, then a field of the other is written' = 'mate = (; low=z, high=y); □, mate = mate, □; mate.low = 9.0; seen = □.low + 10 * mate.low'
+'swapped in a branch' = 'mate = (; low=z, high=y); if b; □, mate = mate, □; end; seen = □.low + 10 * mate.low'
+'swapped in a loop' = 'mate = (; low=z, high=y); for i in 1:3; □, mate = mate, □; end; seen = □.low + 10 * mate.low'
+'a field is read' = 'seen = □.low'
+'read whole' = 'seen = spread(□)'
+'a field is read before a step that writes the source' = {state = 'stir!() = begin; ◆; return 2.0; end', update = 'seen = □.low + stir!()'}
+'read whole before a step that writes the source' = {state = 'stir!() = begin; ◆; return 2.0; end', update = 'seen = spread(□) + stir!()'}
+'read whole before a step that gives the source a new one' = {state = 'stir!() = begin; ◇ = (; low=50.0, high=60.0); return 2.0; end', update = 'seen = spread(□) + stir!()'}
+'read after a step that writes the source' = {state = 'stir!() = begin; ◆; return 2.0; end', update = 'stir!(); seen = □.low'}
+'the source is written' = '◆; seen = □.low'
+'the source is given a new one' = '◇ = (; low=9.0, high=8.0); seen = □.low'
+'assigned' = '□ = (; low=z, high=y); seen = □.low'
+'assigned from a function' = '□ = pair(z); seen = □.low'
+'assigned with fewer fields' = '□ = (; low=z); seen = □.low'
+'assigned with other fields' = '□ = (; mu=z, n=y); seen = □.mu'
+'a field is assigned' = '□.low = 9.0; seen = spread(□)'
+'a field +=' = '□.low += 1; seen = spread(□)'
+'copy! into it' = 'copy!(□, (; low=z, high=y)); seen = □.low'
+'a second name, then a field is assigned' = 'other = □; □.low = 9.0; seen = other.low'
+'a second name, then assigned' = 'other = □; □ = (; low=z, high=y); seen = other.low'
+'a second name, whose field is assigned' = 'other = □; other.low = 9.0; seen = □.low'
+'a second name, which is assigned' = 'other = □; other = (; low=z, high=y); seen = □.low'
+'a copy, then a field is assigned' = 'kept = copy(□); □.low = 9.0; seen = kept.low'
+'a copy, whose field is assigned' = 'kept = copy(□); kept.low = 9.0; seen = □.low'
+'given to a method' = 'seen = of_r(□)'
+'given to an update that writes a field' = {state = 'lowers!(a) = begin; a.low = 9.0; end', update = 'lowers!(□); seen = □.low'}
+'given to an update that assigns it' = {state = 'sets!(a) = begin; a = (; low=z, high=y); y = a.low; end', update = 'sets!(□); seen = □.low'}
+'given to an update that writes the source' = {state = 'moves!(a) = begin; ◆; y = a.low; end', update = 'moves!(□); seen = □.low'}
+'read by a function in the line' = 'seen = sum(map(e -> e + □.low, w))'
+'read by a generator' = 'seen = sum(e + □.low for e in w)'
+'a field is assigned in a loop' = 'for i in 1:2; □.low = □.low + 1; end; seen = □.low'
+'a field is assigned in a branch' = 'if b; □.low = 9.0; end; seen = □.low'
+'assigned in a branch' = 'if b; □ = (; low=z, high=y); end; seen = □.low'
+'an arm of a choice, then a field is assigned' = 'got = b ? □ : (; low=z, high=y); □.low = 9.0; seen = got.low'
+'a field of a new named tuple, then a field is assigned' = 'made = (; part=□, s=z); □.low = 9.0; seen = made.part.low'
+'taken apart, then a field is assigned' = '(; low, high) = □; □.low = 9.0; seen = low'
+'its fields go into a new named tuple' = 'made = (; □..., low=z); seen = made.high'
+
+[events.S]
+'swapped with another name' = 'mate = (; key=4, counter=0); □, mate = mate, □; y = rand(□); seen = rand(mate)'
+'swapped, then two draws from one' = 'mate = (; key=4, counter=0); □, mate = mate, □; y = rand(□); seen = rand(□)'
+'swapped in a loop' = 'mate = (; key=4, counter=0); for i in 1:3; □, mate = mate, □; end; y = rand(□); seen = rand(mate)'
+'a draw' = 'seen = rand(□)'
+'two draws in a line' = 'seen = rand(□) + 10 * rand(□)'
+'draws in two lines' = 'y = rand(□); seen = rand(□)'
+'a vector of draws' = 'w = randn(□, 3)'
+'a draw, then its counter is read' = 'y = rand(□); seen = 1.0 * □.counter'
+'a draw before a step that draws from the source' = {state = 'stir!() = begin; ◆; return 2.0; end', update = 'seen = rand(□) + stir!()'}
+'its counter is read before a step that draws from the source' = {state = 'stir!() = begin; ◆; return 2.0; end', update = 'seen = □.counter + stir!()'}
+'a draw from the source, then a draw' = '◆; seen = rand(□)'
+'assigned' = '□ = (; key=4, counter=0); seen = rand(□)'
+'its counter is assigned' = '□.counter = 7; seen = rand(□)'
+'a second name, then draws from both' = 'other = □; y = rand(other); seen = rand(□)'
+'a copy, then draws from both' = 'kept = copy(□); y = rand(kept); seen = rand(□)'
+'given to an update that draws' = {state = 'draws!(a) = begin; y = rand(a); end', update = 'draws!(□); seen = rand(□)'}
+'given to a method that draws' = {state = 'drawn(a) = begin; return rand(a); end', update = 'y = drawn(□); seen = rand(□)'}
+'given to an update that draws from the source' = {state = 'moves!(a) = begin; ◆; y = rand(a); end', update = 'moves!(□); seen = rand(□)'}
+'a draw in a branch' = 'if b; y = rand(□); end; seen = rand(□)'
+'draws in a loop' = 'for i in 1:2; y = y + rand(□); end; seen = rand(□)'
+'a field of a new named tuple, then draws from both' = 'made = (; from=□, s=z); y = rand(made.from); seen = rand(□)'

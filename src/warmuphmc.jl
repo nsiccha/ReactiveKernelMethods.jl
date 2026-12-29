@@ -397,9 +397,14 @@ end
     end
     # Refit the diagonal metric from the halo and empty it (`_select_transformation!`
     # and `reset!(recording_lpdf)`), after any centring update moved the halo.
+    # The refitted diagonal takes the place of Pathfinder's factor, which was
+    # fitted before the window and in the centring of that time.
     finish_restart!() = begin
         diagonal_mass = halo_refit(halo.size, halo.sum_q, halo.sum_qq, halo.sum_g, halo.sum_gg,
             halo.shift_g, halo.above_g, halo.below_g, diagonal_mass)
+        if factor_metric
+            pf_active = false
+        end
         restart!(halo)
     end
     # WarmupHMC's centring selection at a restart (`find_reparametrization!`
@@ -884,6 +889,14 @@ While the factor C is active, an observer reads `momentum` in the factor's
 coordinates (w = Cᵀp). With m the diagonal in those coordinates, the energy
 uses wᵀ diag(m) w / 2. The observer's `velocity` is C (m .* w) in the position
 coordinates, and `gradient` is the gradient there.
+
+The factor is the metric until the chain's first restart, and the diagonal that the
+restart refits is the metric after it. A chain that never restarts keeps the factor
+for its draws. `pf_active` in the state says which of the two the chain uses. The test
+at a window's end compares the window with the diagonal, also while the factor is the
+metric, so a restart can replace a factor that was the better metric. Dual averaging
+goes on from the step size that it found under the factor, so the first transitions
+after that restart may be poor.
 
 For an adaptive level frame, `n_cells=length(k.indices)` counts all cells and
 `n_states=length(k.level.effect)` counts the trailing walk states. Pass

@@ -1,5 +1,5 @@
 ((ws, out, oracle, args)->begin
-        local joint8, momentum, expanding, tree_first, tree_sum, half_size, forward, subtree_key, choice_key, signed_step, leaf, count, index, more, drift_velocity, energy_error, log_accept, condition1, probability, take, height, condition2, waiting_first, waiting_sum, rho, turns_70_inner, turns_70_v_a, turns_70_result, condition3, condition4, log_switch, turns_76_inner, turns_76_v_a, turns_76_result, far_turn, turns_80_inner, turns_80_v_a, turns_80_result
+        local joint8, momentum, expanding, tree_first, tree_sum, half_size, forward, subtree_key, choice_key, signed_step, count, index, more, loop_leaf, drift_velocity, energy_error, log_accept, condition1, probability, take, height, condition2, waiting_first, waiting_sum, rho, turns_71_inner, turns_71_v_a, turns_71_result, condition3, condition4, log_switch, turns_77_inner, turns_77_v_a, turns_77_result, far_turn, turns_81_inner, turns_81_v_a, turns_81_result
         local momentum0_buffer = ws.banks.momentum0_buffer
         local velocity_buffer = ws.banks.velocity_buffer
         local left_position_buffer = ws.banks.left_position_buffer
@@ -24,14 +24,14 @@
         local waiting_first_buffer = ws.banks.waiting_first_buffer
         local waiting_sum_buffer = ws.banks.waiting_sum_buffer
         local rho_buffer = ws.banks.rho_buffer
-        local turns_70_inner_buffer = ws.banks.turns_70_inner_buffer
-        local turns_70_v_a_buffer = ws.banks.turns_70_v_a_buffer
+        local turns_71_inner_buffer = ws.banks.turns_71_inner_buffer
+        local turns_71_v_a_buffer = ws.banks.turns_71_v_a_buffer
         local pending_first_buffer = ws.banks.pending_first_buffer
         local pending_sum_buffer = ws.banks.pending_sum_buffer
-        local turns_76_inner_buffer = ws.banks.turns_76_inner_buffer
-        local turns_76_v_a_buffer = ws.banks.turns_76_v_a_buffer
-        local turns_80_inner_buffer = ws.banks.turns_80_inner_buffer
-        local turns_80_v_a_buffer = ws.banks.turns_80_v_a_buffer
+        local turns_77_inner_buffer = ws.banks.turns_77_inner_buffer
+        local turns_77_v_a_buffer = ws.banks.turns_77_v_a_buffer
+        local turns_81_inner_buffer = ws.banks.turns_81_inner_buffer
+        local turns_81_v_a_buffer = ws.banks.turns_81_v_a_buffer
         key = args[1]
         position = args[2]
         inverse_mass = args[3]
@@ -80,7 +80,7 @@
                 more || break
                 index = index + 1
                 more = index < count
-                leaf = index - 1
+                loop_leaf = index - 1
                 momentum = (momentum_buffer .= momentum .+ (signed_step / 2) .* gradient)
                 drift_velocity = (drift_velocity_buffer .= inverse_mass .* momentum)
                 position = (position_buffer .= position .+ signed_step .* drift_velocity)
@@ -95,7 +95,7 @@
                 energy_error = ifelse(isnan(energy_error), oftype(energy_error, -Inf), energy_error)
                 log_accept = min(energy_error, zero(energy_error))
                 diverged = energy_error < -divergence_threshold
-                condition1 = leaf == 0
+                condition1 = loop_leaf == 0
                 if condition1
                     (candidate_position, candidate_logdensity, candidate_gradient, candidate_energy) = (_julia_store!(candidate_position_buffer, position), logdensity, _julia_store!(candidate_gradient_buffer, gradient), energy)
                     half_weight = energy_error
@@ -103,7 +103,7 @@
                     half_sum = _julia_store!(half_sum_buffer, momentum)
                 else
                     probability = inv(one(half_weight) + exp(half_weight - energy_error))
-                    take = _julia_store!(nothing, ws.kernels.choose_leaf(subtree_key, leaf, probability))
+                    take = _julia_store!(nothing, ws.kernels.choose_leaf(subtree_key, loop_leaf, probability))
                     if take
                         (candidate_position, candidate_logdensity, candidate_gradient, candidate_energy) = (_julia_store!(candidate_position_buffer, position), logdensity, _julia_store!(candidate_gradient_buffer, gradient), energy)
                     end
@@ -114,15 +114,15 @@
                 (tree_first, tree_sum) = (_julia_store!(tree_first_buffer, momentum), _julia_store!(tree_sum_buffer, half_sum))
                 height = 0
                 while true
-                    condition2 = isodd(leaf >> height) & !turning
+                    condition2 = isodd(loop_leaf >> height) & !turning
                     condition2 || break
                     waiting_first = _julia_store!(waiting_first_buffer, ws.kernels.compute_waiting_first(pending_first, height))
                     waiting_sum = _julia_store!(waiting_sum_buffer, ws.kernels.compute_waiting_sum(pending_sum, height))
                     rho = (rho_buffer .= (half_sum .- waiting_sum) .+ waiting_first)
-                    turns_70_inner = (turns_70_inner_buffer .= rho .- (waiting_first .+ momentum) ./ 2)
-                    turns_70_v_a = (turns_70_v_a_buffer .= inverse_mass .* waiting_first)
-                    turns_70_result = (dot(turns_70_v_a, turns_70_inner) <= 0) | (dot(velocity, turns_70_inner) <= 0)
-                    turning = turns_70_result
+                    turns_71_inner = (turns_71_inner_buffer .= rho .- (waiting_first .+ momentum) ./ 2)
+                    turns_71_v_a = (turns_71_v_a_buffer .= inverse_mass .* waiting_first)
+                    turns_71_result = (dot(turns_71_v_a, turns_71_inner) <= 0) | (dot(velocity, turns_71_inner) <= 0)
+                    turning = turns_71_result
                     (tree_first, tree_sum) = (_julia_store!(tree_first_buffer, waiting_first), _julia_store!(tree_sum_buffer, waiting_sum))
                     height = height + 1
                 end
@@ -152,18 +152,18 @@
             end
             total = (total_buffer .= total .+ half_sum)
             if forward
-                turns_76_inner = (turns_76_inner_buffer .= total .- (left_momentum .+ momentum) ./ 2)
-                turns_76_v_a = (turns_76_v_a_buffer .= inverse_mass .* left_momentum)
+                turns_77_inner = (turns_77_inner_buffer .= total .- (left_momentum .+ momentum) ./ 2)
+                turns_77_v_a = (turns_77_v_a_buffer .= inverse_mass .* left_momentum)
                 velocity = (velocity_buffer .= inverse_mass .* momentum)
-                turns_76_result = (dot(turns_76_v_a, turns_76_inner) <= 0) | (dot(velocity, turns_76_inner) <= 0)
-                far_turn = turns_76_result
+                turns_77_result = (dot(turns_77_v_a, turns_77_inner) <= 0) | (dot(velocity, turns_77_inner) <= 0)
+                far_turn = turns_77_result
                 (right_position, right_momentum, right_logdensity, right_gradient) = (_julia_store!(right_position_buffer, position), _julia_keep!(right_momentum_buffer, momentum, input_leaves, ()), logdensity, _julia_store!(right_gradient_buffer, gradient))
             else
-                turns_80_inner = (turns_80_inner_buffer .= total .- (right_momentum .+ momentum) ./ 2)
-                turns_80_v_a = (turns_80_v_a_buffer .= inverse_mass .* right_momentum)
+                turns_81_inner = (turns_81_inner_buffer .= total .- (right_momentum .+ momentum) ./ 2)
+                turns_81_v_a = (turns_81_v_a_buffer .= inverse_mass .* right_momentum)
                 velocity = (velocity_buffer .= inverse_mass .* momentum)
-                turns_80_result = (dot(turns_80_v_a, turns_80_inner) <= 0) | (dot(velocity, turns_80_inner) <= 0)
-                far_turn = turns_80_result
+                turns_81_result = (dot(turns_81_v_a, turns_81_inner) <= 0) | (dot(velocity, turns_81_inner) <= 0)
+                far_turn = turns_81_result
                 (left_position, left_momentum, left_logdensity, left_gradient) = (_julia_store!(left_position_buffer, position), _julia_keep!(left_momentum_buffer, momentum, input_leaves, ()), logdensity, _julia_store!(left_gradient_buffer, gradient))
             end
             turning = turning | far_turn
