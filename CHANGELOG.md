@@ -28,6 +28,14 @@ this file. An entry that breaks something a dependant relies on says
   for `lastindex(w)` and `firstindex(w)`, which have a shape now too. Up to now
   the build asked for the shape of a name `end`.
 
+### `$half(x)` and `r.$FIELD` in an update
+
+- A spliced name is what the module has under it, as in a definition with `@eval`:
+  `$half(x)` calls the module's function `half`, also where the state has a
+  quantity of that name, and `r.$FIELD` is `r.low` for `const FIELD = :low`. Up
+  to now both stopped with an error of Julia's. `$(:x)` names a quantity, as
+  before.
+
 ### A name gets another value while a second name stands for the one before
 
 - **Another value than before, now Julia's:** an argument keeps the named tuple

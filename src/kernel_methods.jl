@@ -3607,16 +3607,16 @@ end
 # A name that the text declares `local` has another one in the build, and is said as the text has it.
 function _statement_said(@nospecialize(x))
     choices = String[]
-    text = _one_line(_said_choices!(choices,_local_spelled(_julias_names(Base.remove_linenums!(deepcopy(x)))),true))
+    text = _one_line(_said_choices!(choices,_local_spelled(_short_names(Base.remove_linenums!(deepcopy(x)))),true))
     # A choice in a part of another was noted before that one, so the last is put back first.
     for i in reverse(eachindex(choices))
         text = replace(text,_one_line(_choice_mark(i)) => choices[i])
     end
     text
 end
-# `view(w, 1:2)` where the build has put the function of Base itself (`_forms_written_out`).
-_julias_names(@nospecialize(x)) = x isa GlobalRef && x.mod === Base ? x.name : x isa Expr && x.head ∉ (:quote,:inert) ?
-    Expr(x.head,Any[_julias_names(a) for a in x.args]...) : x
+# `view(w, 1:2)` and `half(x)` where the build has put the function of the module itself (`_forms_written_out`).
+_short_names(@nospecialize(x)) = x isa GlobalRef && x.mod ∉ (@__MODULE__,ReactiveKernels) ? x.name : x isa Expr && x.head ∉ (:quote,:inert) ?
+    Expr(x.head,Any[_short_names(a) for a in x.args]...) : x
 # The text of `x` in one line that Julia reads as `x`: `let v = w; v end`.
 function _one_line(@nospecialize(x))
     text = string(x)

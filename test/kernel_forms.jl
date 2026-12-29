@@ -8,6 +8,7 @@ using ReactiveKernelMethods: @kernel
 const INPUTS = (; x=[3.0, 1.0, 2.0], w=[5.0, 4.0, 6.0], M=[3.0 1.0; 2.0 4.0], r=(; low=[1.0, 2.0], high=3.0), n=2, y=0.0, z=1.0)
 const STATES = Ref(0)
 half(v) = v ./ 2
+const FIELD = :low
 function build(body, equations="")
     s = Core.eval(@__MODULE__, Meta.parse("@kernel forms_$(STATES[] += 1)($(join(keys(INPUTS), ", "))) = begin\n$equations\n" *
         "go!() = begin\n$body\nend\nend"))
@@ -82,12 +83,25 @@ end
     right("y = last_of(w)", "last_of(v) = v[end]")
     right("y = b", "b = sum(w[2:end])")
 end
+# Julia reads a `$` in a quote alone. The text says the same as the one beside it.
+@testset "what the module has under a name: $body" for (body, same) in ("y = sum(\$half(x))" => "y = sum(half(x))", "w = \$half.(x)" => "w = half.(x)",
+        "y = sum(r.\$FIELD)" => "y = sum(r.low)", "y = \$sum(r.\$FIELD)" => "y = sum(r.low)", "y = \$Float64(n)" => "y = Float64(n)")
+    s, expected = build(body), plain(same)
+    @test run!(s) == expected && transition!(prepare_julia(s)) == expected
+end
+@testset "a splice of what the module does not have: $line" for (line, words) in ("y = \$unknown(x)" => "`\$unknown(x)`; `unknown` is no name of ",
+        "y = r.\$unknown" => "`r.\$unknown`; `unknown` is no name of ", "y = r.\$half" => "`r.\$half`; `half` has another kind of value in ",
+        "y = \$FIELD(x)" => "`\$FIELD(x)`; `FIELD` has another kind of value in ")
+    @test startswith(refusal(line), "a kernel update cannot use " * words * "the module `KernelForms`. ")
+end
 @testset "a place that no name says, with an end" begin
     @test startswith(refusal("(n > 1 ? w : x)[end] = 1.0"), "a kernel update cannot use `(n > 1 ? w : x)[end]` on the left side; say the index")
 end
 # The words show the author's text, and not what the macro became.
 @testset "a refusal says the view as an author does" begin
     @test occursin("no shape for the result of `v = view(w, 1:2)`", refusal("v = @view w[1:2]\ny = sum(v)"))
+    @test occursin("no shape for the result of `v = half(w[1:2])`", refusal("v = \$half(w[1:2])\ny = sum(v)"))
+    @test startswith(refusal("y = (n > 1 ? abs : exp)(\$sum(x))"), "the function that `(n > 1 ? abs : exp)(sum(x))` calls is computed from `n`")
     said = refusal("v = @view w[1:2]\nw[1] = 9.0\ny = sum(v)")
     @test startswith(said, "a line gives `v` the value `")
     @test !occursin("Base.", first(split(said, ", which in Julia")))

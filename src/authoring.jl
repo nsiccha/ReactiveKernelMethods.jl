@@ -202,7 +202,7 @@ function _equation_text(m::_MathLayout, inputs, outputs)
     for x in m.expressions
         x = _with_names(x, names)
         # A name or a number alone has a shape.
-        push!(written, x isa Expr ? string(_julias_names(x)) : x isa Symbol ? String(x) : "...")
+        push!(written, x isa Expr ? string(_short_names(x)) : x isa Symbol ? String(x) : "...")
     end
     _equation_text(outputs, join(written, ", "))
 end
