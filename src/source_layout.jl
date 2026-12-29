@@ -1251,15 +1251,31 @@ end
 # The default of an argument, which ReactiveKernels keeps as a function of the
 # arguments before it. Inference reads its code, as that of any other function, and
 # nothing runs it. A number has a layout then, and so have several numbers together
-# and a value that is the only one of its type, as `nothing` and `π`. An array has
-# none, since its type does not say its size, and neither has a draw or the time,
-# which another reading would not give again.
+# and a value that is the only one of its type, as `nothing` and `π`. The type of an
+# array does not say its size, so an array has a layout only where the kernel's line
+# writes its numbers out (`_written_example`). A draw or the time has none, since
+# another reading would not give it again.
 Base.@nospecializeinfer function _default_example(@nospecialize(provider), before::Vector{Any})
     types = Any[_layout_known(a) ? typeof(a) : Any for a in before]
     T = Base.promote_op(provider, types...)
-    isconcretetype(T) && isbitstype(T) &&
-        Core.Compiler.is_effect_free(Base.infer_effects(provider, Tuple{types...})) || return _unknown_layout
+    isconcretetype(T) || return _unknown_layout
+    T <: Vector && return _written_example(provider, types, eltype(T))
+    isbitstype(T) && Core.Compiler.is_effect_free(Base.infer_effects(provider, Tuple{types...})) || return _unknown_layout
     _default_of(T)
+end
+# The array of a default like `[0.5, 2.0]`. Julia keeps that text as one call of
+# `Base.vect` with the numbers and the return of its result, so the numbers can be
+# counted. A name or a call among them, as in `[0.5, rate]`, is no number of the text,
+# and an array that is made in any other way has no layout.
+Base.@nospecializeinfer function _written_example(@nospecialize(provider), types::Vector{Any}, @nospecialize(T))
+    T <: Number && isbitstype(T) || return _unknown_layout
+    methods = code_lowered(provider, Tuple{types...})
+    code = length(methods) == 1 ? only(methods).code : Any[]
+    length(code) == 2 && last(code) === Core.ReturnNode(Core.SSAValue(1)) || return _unknown_layout
+    call = first(code)
+    Meta.isexpr(call, :call) && first(call.args) == GlobalRef(Base, :vect) && all(a -> a isa Number, call.args[2:end]) ||
+        return _unknown_layout
+    _array_example(T, (Base.OneTo(length(call.args) - 1),), ())
 end
 _default_of(@nospecialize(T)) = Base.issingletontype(T) ? T.instance :
     T <: Tuple ? Tuple(Any[_default_of(P) for P in fieldtypes(T)]) :
