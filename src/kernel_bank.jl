@@ -514,6 +514,8 @@ end
 Base.@nospecializeinfer function _kernel_bank_load!(s, target::Symbol, name::Symbol, level::Symbol, origin::Int)
     bank = _kernel_bank_of(s, name)
     dest = _kernel_ref(s, target)
+    # The entry would go into the fields of what the caller holds. Any other argument is asked by `_kernel_store!`.
+    dest isa NamedTuple && _check_state_argument(s, target, dest)
     if _holds_record(bank.like) && (!_entry_fits(bank.slots, dest) || _moves_index(s.source, dest, level))
         dest === :self && throw(ArgumentError("cannot assign an entry of $name to the state"))
         if !_first_value(s, target, dest)
@@ -533,7 +535,7 @@ end
 Base.@nospecializeinfer function _first_value(s, target::Symbol, @nospecialize(dest))
     dest isa Symbol && !_had_value(s, target, dest) || return false
     frame = s.source.build.frame
-    !(target in frame.told || haskey(frame.ofcall, target) || dest in s.source.entries || _one_place(s, _Name(target), dest))
+    !(haskey(frame.told, target) || haskey(frame.ofcall, target) || dest in s.source.entries || _one_place(s, _Name(target), dest))
 end
 # Whether a line that writes the fields of the record `dest` changes the value of `level`, the index in that line.
 Base.@nospecializeinfer _moves_index(ctx, @nospecialize(dest), level::Symbol) =

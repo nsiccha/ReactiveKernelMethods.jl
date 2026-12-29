@@ -1,7 +1,7 @@
 """Warm-up modules with a log density inside, given the data of a fit with ``bind(data=module.prepare_data(data))``.
 
-Usage: python test/warmuphmc_log_density.py <directory written by test/warmuphmc_log_density.jl or
-test/warmuphmc_hsgp_frame.jl>
+Usage: python test/warmuphmc_log_density.py <directory written by test/warmuphmc_log_density.jl,
+test/warmuphmc_hsgp_frame.jl or test/warmuphmc_transport.jl>
 
 The files of the directory say what is checked:
 
@@ -12,6 +12,8 @@ The files of the directory say what is checked:
 - ``counts.py``, which refuses data of another kind than its own.
 - ``running.py``, whose ``prepare_data`` computes integers from the data.
 - ``grouped.py``, a quorum method that was built without an example of its data, which two of its programs read.
+- ``centring_raise.py`` and ``centring_checkify.py``, whose target is bound: a change of centring that is accepted and
+  one that is rejected, against the interpreter's values, with the calls of the target counted.
 
 Keys, counts and flags must be equal, and floating-point values agree to a scaled deviation of 1e-7.
 Put RKM's ``python`` directory on PYTHONPATH.
@@ -33,7 +35,9 @@ jax.config.update("jax_enable_x64", True)
 import jax.numpy as jnp
 import numpy as np
 
+import rkm_checks
 from rkm_jax import load_module
+from rkm_state import quorum_thresholds
 from rkm_warmuphmc import warmuphmc_state
 
 
@@ -116,6 +120,72 @@ def interpreted_rounds(module, case):
         state = run(state)
     compare(module.QUANTITIES[:-1], state[0], written(module, case["stop"])[0])
     print(f"{len(state[0])} carried values are the interpreter's after {case['rounds']} rounds")
+
+
+def one_cell(y, sigma):
+    """`_one_cell_sampler` of test/warmuphmc_targets.jl: the density of the one-cell funnel in the sampler's frame."""
+    def density(q, control):
+        c = control[0]
+        z = (q[0] - c * q[1]) * jnp.exp(-c * q[2])
+        residual = y - q[1] - jnp.exp(q[2]) * z
+        return -(z**2 + q[1]**2 + q[2]**2) / 2 - residual**2 / (2 * sigma**2) - c * q[2]
+    return jax.value_and_grad(density)
+
+
+def centring(directory):
+    """The step between rounds calls the target once, and a batch takes it only where one of its chains asks for it."""
+    case = json.loads((directory / "centring.json").read_text())
+    value_and_gradient = one_cell(case["y"], case["sigma"])
+    asked = []
+
+    def target(q, control):
+        jax.debug.callback(asked.append, q[0])
+        return value_and_gradient(q, control)
+
+    def calls(function, *args):
+        asked.clear()
+        result = jax.block_until_ready(function(*args))
+        jax.effects_barrier()
+        return result, len(asked)
+
+    for mode in ("raise", "checkify"):
+        module = load_module(directory / f"centring_{mode}.py")
+        checks, fit = rkm_checks.Checks.of(module), module.bind(value_and_gradient=target)
+        between = checks.compiled(fit.between)
+        for move in case["moves"]:
+            moved, n = calls(between, written(module, move["start"]))
+            assert n == 1, (mode, move["accepted"], n)
+            compare(module.QUANTITIES[:-1], moved[0], written(module, move["stop"])[0])
+
+    # `round_quorum` of a warm-up runs in the default mode alone (`jax_source`). A chain that is to move evaluates
+    # nothing in its round, so what a round calls beside its chains' own evaluations is the step's.
+    module = load_module(directory / "centring_raise.py")
+    fit, chains = module.bind(value_and_gradient=target), 4
+    accepted, rejected = (written(module, move["start"]) for move in case["moves"])
+    quiet = written(module, case["quiet"])
+    flag, evaluations = module.BETWEEN_WHEN, module.QUANTITIES.index("segment_evaluations")
+
+    def step(state):
+        return jax.lax.cond(state[0][flag], fit.between, lambda s: s, state)
+
+    def each_chain(states, between):
+        shared = states[0][evaluations][0]
+        return jax.vmap(lambda s: between(fit.run(fit.WRITERS[evaluations](s, shared))))(states)
+    alone, by_chain = (jax.jit(lambda states, f=f: each_chain(states, f)) for f in (lambda s: s, step))
+    begin, advance = jax.jit(fit.begin_quorum), jax.jit(fit.round_quorum)
+    for said, members in (("none", [quiet] * 4), ("one", [quiet, quiet, quiet, accepted]),
+                          ("some", [accepted, quiet, rejected, quiet]), ("all", [accepted, rejected] * 2)):
+        carry = begin(jax.tree.map(lambda *values: jnp.stack(values), *members), chains, quorum_thresholds())
+        asks = np.asarray(carry.states[0][flag])
+        assert np.array_equal(asks, [state is not quiet for state in members]), (said, asks)
+        after, n = calls(advance, carry)
+        _, own = calls(alone, carry.states)
+        assert n - own == (chains if asks.any() else 0), (said, n, own)
+        want = by_chain(carry.states)
+        compare(module.QUANTITIES[:-1], after.states[0], want[0])
+        np.testing.assert_array_equal(after.states[1], want[1])
+        assert not np.any(np.asarray(after.states[0][flag])), said
+    print("a change of centring calls the target once, and a round in which no chain changes it calls it no more")
 
 
 def narrow(prepare, x, counts):
@@ -386,7 +456,7 @@ def two_fits(directory):
 def main(directory):
     directory = Path(directory)
     checks = {"density.py": two_fits, "interpreted.py": interpreted, "counts.py": other_data, "running.py": computed,
-              "grouped.py": grouped, "check.py": check_alone}
+              "grouped.py": grouped, "check.py": check_alone, "centring_raise.py": centring}
     present = [check for name, check in checks.items() if (directory / name).exists()]
     assert present, f"{directory} holds no module"
     for check in present:

@@ -31,7 +31,7 @@ def bind(**bindings):
         log_hastings = jnp.asarray(jnp.zeros_like(scale), dtype=jnp.float64)
         accepted = jnp.asarray(False, dtype=jnp.bool_)
         log_acceptance = jnp.asarray(-jnp.inf, dtype=jnp.float64)
-        y_logdensity = callbacks.logdensity(y_position, control)
+        y_logdensity = _returned(callbacks.logdensity(y_position, control), "logdensity", ("y_logdensity", jnp.float64))
         log_ratio = jnp.asarray(y_logdensity - start + log_hastings, dtype=jnp.float64)
         log_acceptance = _kernel_log_acceptance(log_ratio, y_logdensity)
         accepted = _kernel_accepted(uniform, log_acceptance)
@@ -42,6 +42,26 @@ def bind(**bindings):
             return (position, logdensity)
         (position, logdensity) = jax.lax.cond(_boolean(accepted), when_accepted, unless_accepted)
         return (position, logdensity, accepted, log_acceptance)
+
+    def _returned(value, function, held):
+        # A number that a function returns has the type of its prototype. A plain Python number, and a weakly typed
+        # value of the same kind, count as that type. A random key and an array are no numbers.
+        if isinstance(held, list):
+            if isinstance(value, (tuple, list, dict)) and len(value) == len(held):
+                for i, (key, child) in enumerate(held):
+                    _returned(value[key] if isinstance(value, dict) else value[i], function, child)
+        elif held is not None and value is not None and jnp.ndim(value) == 0:
+            place, expected = held
+            expected, found = jax.dtypes.canonicalize_dtype(expected), jnp.result_type(value)
+            if jnp.issubdtype(found, jax.dtypes.prng_key):
+                return value
+            kinds = [{'u': 'i'}.get(getattr(d, 'kind', None), getattr(d, 'kind', None)) for d in (expected, found)]
+            weak = isinstance(value, (bool, int, float)) or getattr(value, 'weak_type', False)
+            if found != expected and not (weak and kinds[0] == kinds[1]):
+                raise TypeError(f'`{function}` returned a number of type {found} for `{place}`, and the prototype of '
+                                f'`{place}` is of type {expected}. A number that a method makes has the type of its '
+                                f'prototype. Convert the result: jnp.asarray(value, dtype=jnp.{expected})')
+        return value
 
     def _outputs(value, n):
         if not isinstance(value, tuple) or len(value) != n:

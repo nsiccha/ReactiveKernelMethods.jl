@@ -8,7 +8,7 @@
 # - A change of the controls takes the retained gradients into the new frame through the derivative of both maps
 #   (`_centering_transport`, `src/centering.jl`). Every warm-up that adapts its centring does this.
 # - A log density given in the model's coordinates is the chain's target under the map, so every gradient of a round
-#   goes through the scale as well (`_chain_density`, `src/warmup_target.jl`).
+#   goes through the scale as well (`_chain_density`, `src/density_target.jl`).
 #
 # The first test set emits the warm-up as an exported fit has it, with its target as a function. The second gives the
 # warm-up a log density, so that the module needs no target from Python. The module makes a chain's first move into a

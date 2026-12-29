@@ -36,6 +36,8 @@ const _STANDIN_PARTS = (
     # `_each_write` has a method for each mark that a copy leaves in a body while a method is built. The stand-in
     # builds no such method, and takes the two types so that those methods can be defined.
     "kernel_records.jl" => (:_copies_records, :_local_name, :_each_write, :_KnownAgain, :_LeftOut),
+    # The interpreter asks it at each call, and holds the numbers of a run to their prototypes where it gets some.
+    "number_types.jl" => :all,
     "resolved_program.jl" => :all,
     "resolve_liveness.jl" => :all,
     "resolve_method.jl" => :all,

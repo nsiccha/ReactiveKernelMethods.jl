@@ -8,8 +8,8 @@
 # tie up to rounding, and rounding would pick the control. A control above 0
 # picked that way is a funnel once the length scale shortens. So
 # BayesianRegressionModels scores a cell at or below -110 with scale 1 and
-# location 0 for every candidate (`_centering_frame` of its WarmupHMC extension,
-# its snag adaptive-centeri-eca5a77c), and this package follows it: every
+# location 0 for every candidate (`_centering_frame` of its WarmupHMC
+# extension), and this package follows it: every
 # candidate sees the innovation `z`, the gradient `h` with respect to it and no
 # change in log-Jacobian. (Between -110 and about -145 the floored scale still
 # follows the raw one. The rule starts at -110 all the same, in both packages.)

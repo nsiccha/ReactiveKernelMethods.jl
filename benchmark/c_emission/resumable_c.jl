@@ -1,5 +1,5 @@
 # A resumable driver in plain C for several record-ABI entries of one emitted bundle: the C counterpart of
-# `runResumable` (js/resumable_driver.mjs), for a host such as an R package's `.Call` (todo 15frl60).
+# `runResumable` (js/resumable_driver.mjs), for a host such as an R package's `.Call`.
 #
 #   resumable_c(entries; prefix = "rkr", barrier = nothing) -> (; header, source)
 #

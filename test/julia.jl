@@ -4,7 +4,7 @@ using Test, Random
 using LinearAlgebra: Diagonal, dot
 using OffsetArrays: OffsetArray
 using ReactiveKernelMethods
-using ReactiveKernels: @kernel, @traceable, writes_directly
+using ReactiveKernels: @kernel, @traceable, prepare, prepare_into, writes_directly
 import ReactiveKernelMethods as R
 
 box(name, f; kwargs...) = BlackBoxKernel(name; native=NativeBinding(f; kwargs...),
@@ -341,7 +341,9 @@ end
     @test warmbytes(w1,out,bound,(x,2.)) == 0
     @test_throws ErrorException transition!(w1,out,bind_julia_oracle(w1,bad!),x,2.)
     @test out[2] == [4.,6.]
-    @test_throws TypeError transition!(w1,out,bind_julia_oracle(w1,(args...)->1f0),x,2.)
+    for target in ((args...) -> 1f0, bind_julia_oracle(w1, (args...) -> 1f0))
+        @test_throws "returned a `Float32` for" transition!(w1,out,target,x,2.)
+    end
     @test transition!(w1,out,bound,view(x,2:-1:1),3.) == (15.,[9.,6.])
     @test w1.oracle_frames[1].args === w1.oracle_frames[1].scratch
     @test w1.oracle_frames[1] !== w2.oracle_frames[1]
@@ -469,72 +471,50 @@ end
         inputs=Tuple(proto[n] for n in method.inputs))
 end
 
-@testset "the target is handed each scalar in its prototype's type, as a function and bound" begin
+# A scalar that the method makes has the type of its prototype (number_types.jl), so the target is handed each one in
+# that type. Up to 0.1.98 the driver converted one of another type for the target alone.
+@testset "a constant of another type than its prototype's is refused before the target is called" begin
     kernel = box(:eval, identity)
-    q = [3.]
-    seen = Any[]
-    function oracle!(g, x, c)
-        push!(seen, c)
-        copyto!(g, x)
-        c isa Float64 ? 7. : 9.
-    end
-    function prepared(proto, constant)
+    function prepared(c, constant)
+        proto = (; q=[3.], c, v=0., g=zeros(1))
         method = MethodSpec(sources(keys(proto)...), Sequence(SetValue(:c, constant),
             Transition((:v, :g), kernel, (:q, :c))))
-        prepare_julia(resolve_method(method; valid=keys(proto), outputs=(:v, :g)), proto; gradient=:eval)
+        prepare_julia(resolve_method(method; valid=keys(proto), outputs=(:v, :g)), proto; gradient=:eval), values(proto)
     end
-    # The method writes the constant 2 for a quantity whose prototype is a `Float64`. The target gets 2.0
-    # in both forms. Up to 0.1.95 the function got the `Int` and the handle was refused with a `TypeError`.
-    proto = (; q, c=0., v=0., g=zeros(1))
-    ws = prepared(proto, 2)
-    dest = (nothing, [-1.])
-    @test transition!(ws, dest, oracle!, values(proto)...) == (7., q)
-    bound = bind_julia_oracle(ws, oracle!)
-    @test transition!(ws, dest, bound, values(proto)...) == (7., q)
-    @test seen == [2., 2.] && all(c -> c isa Float64, seen)
-    @test only(ws.oracle_frames).args === only(ws.oracle_frames).scratch
-    # A value that does not convert is refused before the target is called, by the quantity's name and
-    # both types, and in both forms alike.
-    proto = (; q, c=0, v=0., g=zeros(1))
-    ws = prepared(proto, .5)
-    empty!(seen)
+    @test_throws "sets `c` to the constant `2`" prepared(0., 2)
+    @test_throws "sets `c` to the constant `0.5`" prepared(0, .5)
+    seen = Any[]
+    oracle!(g, x, c) = (push!(seen, c); copyto!(g, x); 7.)
+    ws, args = prepared(0., 2.)
     for target in (oracle!, bind_julia_oracle(ws, oracle!))
-        dest[2] .= -1
-        err = try
-            transition!(ws, dest, target, values(proto)...)
-            nothing
-        catch caught
-            caught
-        end
-        @test err isa ArgumentError
-        @test err isa ArgumentError && all(part -> occursin(part, err.msg), ("`c`", "0.5", "Float64", "Int64"))
-        @test isempty(seen) && dest[2] == [-1.]
-        @test only(ws.oracle_frames).args === only(ws.oracle_frames).scratch
+        @test transition!(ws, (nothing, [-1.]), target, args...) == (7., [3.])
     end
-    # The same constant where it converts: 2.0 for an `Int` is 2.
-    ws = prepared(proto, 2.)
-    @test transition!(ws, dest, bind_julia_oracle(ws, oracle!), values(proto)...) == (9., q)
-    @test seen == Any[2] && only(seen) isa Int
+    @test seen == [2., 2.]
 end
 
-@testset "a scalar inside a tuple control is held to its prototype's type too" begin
-    # The control is a tuple that a binding makes, with an `Int` where its prototype has a `Float64`.
-    make = box(:make, q -> (2, q))
+@testset "a scalar of another type inside a tuple control is refused before the target is called" begin
+    # The control is a tuple that a binding makes, with a `Float64` in its prototype.
     target = box(:eval, identity)
-    graph = MethodGraph([Quantity(:q), Quantity(:v), Quantity(:g), Quantity(:c, (:q,), make)])
-    method = MethodSpec(graph, Sequence(Materialize(:c), Transition((:v, :g), target, (:q, :c))))
-    program = resolve_method(method; valid=(:q, :v, :g), outputs=(:v, :g))
     q = [2., 3.]
     proto = (; q, c=(0., q), v=0., g=q)
-    ws = prepare_julia(program, proto; gradient=:eval)
-    args = map(n -> proto[n], program.inputs)
-    seen = Any[]
-    oracle!(g, x, c) = (push!(seen, c[1]); g .= x .* c[1]; sum(c[2]))
+    function prepared(make)
+        graph = MethodGraph([Quantity(:q), Quantity(:v), Quantity(:g), Quantity(:c, (:q,), box(:make, make))])
+        method = MethodSpec(graph, Sequence(Materialize(:c), Transition((:v, :g), target, (:q, :c))))
+        program = resolve_method(method; valid=(:q, :v, :g), outputs=(:v, :g))
+        prepare_julia(program, proto; gradient=:eval), map(n -> proto[n], program.inputs)
+    end
+    calls = Ref(0)
+    oracle!(g, x, c) = (calls[] += 1; g .= x .* c[1]; sum(c[2]))
     dest = (nothing, similar(q))
-    @test transition!(ws, dest, oracle!, args...) == (5., [4., 6.])
-    @test transition!(ws, dest, bind_julia_oracle(ws, oracle!), args...) == (5., [4., 6.])
-    @test seen == [2., 2.] && all(c -> c isa Float64, seen)
-    # The hold allocates nothing, also where it converts at every call.
+    ws, args = prepared(q -> (2, q))
+    for form in (oracle!, bind_julia_oracle(ws, oracle!))
+        @test_throws "`make` returned an `Int64` for `c[1]`" transition!(ws, dest, form, args...)
+    end
+    @test iszero(calls[])
+    ws, args = prepared(q -> (2., q))
+    for form in (oracle!, bind_julia_oracle(ws, oracle!))
+        @test transition!(ws, dest, form, args...) == (5., [4., 6.])
+    end
     quiet!(g, x, c) = (g .= x .* c[1]; sum(c[2]))
     @test warmbytes(ws, dest, bind_julia_oracle(ws, quiet!), args) == 0
 end
@@ -1058,8 +1038,18 @@ end
     @test transition!(ws, (dest,), nothing, abs.(y), w) == (abs.(y) ./ sum(abs.(y)) .+ w,)
     @test warmbytes(ws, (dest,), nothing, (abs.(y), w)) == 0
 
-    # Lines over matrices of one size are one loop too, but the writer has no direct way for them
-    # (ReactiveKernels' snag `prepare-into-cop-002d8bc6`): the result is copied.
+    # A kernel of a bound template shares its program with the template's other bindings. A writer
+    # would be a program for one of them, so the driver does not ask, although the answer is yes.
+    for bound in ([0.25, 0.5, -1.0], [2.0, -3.0, 4.0])
+        prepared = prepare(linked_two; have=(:y, :w), want=:g, bound=(; w=bound))
+        @test !isnothing(prepared.rebinding) && writes_directly(prepare_into(prepared, y))
+        ws = prepare_julia(single_method(PureKernel(linked_two, prepared, (:y,), :g, nothing), (:y,), (:g,)), (; y, g=y))
+        @test !fills_slot(ws)
+        @test transition!(ws, (dest,), nothing, y) == (plain_two(y, bound),)
+    end
+
+    # Lines over matrices of one size are one loop too, but the writer of ReactiveKernels has no direct way for them: the
+    # result is copied.
     A, B = [1.0 2.0; 3.0 4.0; 5.0 6.0], [0.5 1.0; -2.0 0.25; 0.0 1.0]
     ws = prepare_julia(single_method(two, (:y, :w), (:g,)), (y=A, w=B, g=A))
     @test_broken fills_slot(ws)
