@@ -40,6 +40,25 @@ function shortened_quorum(; options...)
         phases=CENTERING_PHASES, statuses=CENTERING_STATUSES, options...)
 end
 
+# A method whose step between rounds has work that can be counted: where `late` holds it asks the bound function `shift`
+# once, adds what that says to `level` in each of a round's `steps`, and takes the flag back.
+@kernel counted_raise(level, by) = begin
+    raised = level + by
+end
+function moving_quorum(; options...)
+    summary = PureKernel(counted_summary; have=(:clock,), want=:summary, types=(clock=Int,))
+    tick = PureKernel(counted_tick; have=(:clock,), want=:next_clock, types=(clock=Int,))
+    shift = BlackBoxKernel(:shift; native=NativeBinding(level -> level / 4))
+    raise = PureKernel(counted_raise; have=(:level, :by), want=:raised, types=(level=Float64, by=Float64))
+    graph = MethodGraph([Quantity(:clock), Quantity(:steps), Quantity(:late), Quantity(:level), Quantity(:by),
+        Quantity(:summary, (:clock,), summary), Quantity(:verdict)])
+    between = Sequence(Transition(:by, shift, (:level,)),
+        Repeat(:steps, Transition(:level, raise, (:level, :by))), SetValue(:late, false))
+    QuorumMethod(MethodSpec(graph, Repeat(:steps, Transition(:clock, tick, (:clock,)))),
+        ReactiveKernelMethods._centering_admission(Float64); summary=:summary, verdict=:verdict,
+        phases=CENTERING_PHASES, statuses=CENTERING_STATUSES, between, between_when=:late, options...)
+end
+
 @testset "a quorum method's common quantities" begin
     counted, plain = counted_quorum(; common=(:steps,)), counted_quorum()
     @test counted.common == [:steps] && isempty(plain.common)
@@ -150,6 +169,37 @@ end
                 end
                 @test success(pipeline(`$python $(joinpath(@__DIR__, "quorum_common.py")) $dir`; stdout, stderr))
             end
+        end
+    end
+end
+
+# Under `vmap` a chain's own `cond` computes its step in every chain and selects. So the batch asks once whether any of
+# its chains is to take the step, and a round in which none is computes nothing of it.
+@testset "a batch takes the step between rounds where a chain asks for it" begin
+    carried = (:clock, :steps, :late, :level, :verdict)
+    texts = (; moving=jax_source(moving_quorum(; common=(:steps,)), carried),
+        moving_plain=jax_source(moving_quorum(), carried),
+        moving_checked=jax_source(moving_quorum(; common=(:steps,)), carried; runtime_checks=:checkify))
+    driver(text) = replace(text, r"^    "m => "")
+    batch(run, step) = "\ndef _run_batch(states):\n" * run *
+        "    states = jax.lax.cond(jnp.any(states[0][BETWEEN_WHEN]), $step, lambda s: s, states)\n"
+    # The step has the round's one count too.
+    in_common(map) = batch("    common = _common(states)\n" *
+        "    states = $map(lambda s: run(_with_common(s, common)))(states)\n",
+        "$map(lambda s: _after_round(_with_common(s, common)))")
+    @test occursin(in_common("jax.vmap"), driver(texts.moving))
+    @test occursin(in_common("rkm_checks.lanes"), driver(texts.moving_checked))
+    @test occursin(batch("    states = jax.vmap(run)(states)\n", "jax.vmap(_after_round)"), driver(texts.moving_plain))
+
+    python = get(ENV, "RK_JAX_PYTHON", "")
+    if isempty(python)
+        @test_skip "set RK_JAX_PYTHON to run the emitted modules"
+    else
+        mktempdir() do dir
+            for (name, text) in pairs(texts)
+                write(joinpath(dir, "$name.py"), text)
+            end
+            @test success(pipeline(`$python $(joinpath(@__DIR__, "quorum_between.py")) $dir`; stdout, stderr))
         end
     end
 end

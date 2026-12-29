@@ -220,6 +220,21 @@ with zeros and variance 1. Check later replacements yourself.
 - A target that returns a value of another type is refused with these words too.
   That was a `TypeError` without a name.
 
+### A change of centring in the warm-up
+
+- **An accepted change evaluates the target once.** The step between rounds
+  checks the target at the moved point. A compiled Julia step and the emitted
+  JAX `between` then evaluated it there again for the next round. They now carry
+  the log density and gradient of the check, as a rejected change keeps those it
+  had.
+- **A batch in JAX takes the step only when a chain asks for it.** Under
+  `jax.vmap` the emitted `round_quorum` and `run_quorum` computed the step for
+  every chain after every round and then selected. They now skip it after a
+  round in which no chain changes its centring. This holds for every
+  `QuorumMethod` with `between`; a method without one keeps its text.
+
+  Emit a stored module again to get both. The values are the same.
+
 ## 0.1.98
 
 **Breaking in this version.** Each of these says Breaking where it stands
