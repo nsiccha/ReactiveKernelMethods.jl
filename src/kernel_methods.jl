@@ -1853,7 +1853,7 @@ Base.@nospecializeinfer function _kernel_expanded(s, @nospecialize(f::_KernelRou
     end
     drawn = length(prelude)
     facts = s.source.build
-    around, facts.default = facts.default, (f, length(s.active), called)
+    around, facts.default = facts.default, (f, length(s.active))
     # An argument that the call leaves out, not one of `called`, has its value from its place among them on. Where its
     # default names another argument, it is the value which that one has, and from there on. A field of a state is read
     # where the default runs.
@@ -3472,7 +3472,13 @@ function _statement_said(@nospecialize(x))
     end
     text
 end
-_one_line(@nospecialize(x)) = replace(string(x),r"\s+" => " ")
+# The text of `x` in one line that Julia reads as `x`: `let v = w; v end`.
+function _one_line(@nospecialize(x))
+    text = string(x)
+    x isa Expr && '\n' in text &&
+        (text = replace(replace(text,r"\n\s*(?=(?:end|else|elseif|catch|finally)\b)" => " "),r"\n\s*" => "; "))
+    replace(text,r"\s+" => " ")
+end
 # What stands in the place of the `i`-th choice until its text is put back: a call that no text holds.
 _choice_mark(i::Int) = Expr(:call,Symbol("#choice#"),i)
 # `x` with each `c ? a : b` replaced by its mark, and the text of each in `choices`. `bare` says that a choice in this
@@ -3526,7 +3532,9 @@ function _said_written(@nospecialize(x), @nospecialize(said))
     end
     _said_replaced(x,made)
 end
+# The name of a field or of a keyword, as `p` in `(; p=w)`, is none of these.
 _said_replaced(@nospecialize(x), made::Dict{Symbol,Any}) = x isa Symbol ? get(made,x,x) :
+    Meta.isexpr(x,:kw,2) ? Expr(:kw,first(x.args),_said_replaced(last(x.args),made)) :
     x isa Expr ? Expr(x.head,Any[_said_replaced(a,made) for a in x.args]...) : x
 # A condition has a name of the build's making, which is none of the text.
 _said_text(@nospecialize(x)) = _statement_said(Meta.isexpr(x,:(=),2) && first(x.args) isa Symbol &&
@@ -4706,7 +4714,7 @@ function _kr_beside(step, asked, said, made, env, caller)
     call = Meta.isexpr(step,:kr_call) ? last(step.args) : step
     apart = any(is_late,asked) ? :($called = $(_kr_call(:_no_writes)); $(_kr_effects(call,env,called,caller))) : nothing
     # The layers that the call reaches, for the questions on a name that the step gives another value (`_layer_left_out`).
-    is_anew(a) = a.held in (:anew,:onto_anew)
+    is_anew(a) = _is_held_anew(a.held)
     under = gensym(:under)
     layers = any(is_anew,asked) ? :($under = $(_kr_call(:_UnderLayers)); $(_kr_effects(call,env,under,caller))) : nothing
     before, questions = Any[], Any[]

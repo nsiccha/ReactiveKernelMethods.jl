@@ -1698,7 +1698,8 @@ end
 # are what the name stands for and what holds it (`_note_beside!`). If a layer leaves the assignment out, Julia's call has
 # the array or the named tuple that the name goes on to hold, and sees what is written into it. So the statement is refused
 # where a layer stands in place of a routine that writes the name. A number is right with and without the assignment, and
-# whether the name holds one is known with the layouts.
+# whether the name holds one is known with the layouts. In `w .= v .* step!()` (`:fill_anew`) it is the line that would write
+# into the held copy, and `w` would keep what it had.
 Base.@nospecializeinfer function _layer_left_out(s, under::_UnderLayers, @nospecialize(name), @nospecialize(values::Tuple),
         held::Symbol, step::String)
     value = getfield(values, 1)
@@ -1710,11 +1711,15 @@ Base.@nospecializeinfer function _layer_left_out(s, under::_UnderLayers, @nospec
     at = findlast(pair -> writes_name(last(pair)), under.found)
     isnothing(at) && return nothing
     layer = first(under.found[at])
-    words = "`$name` is read before the later step `$step` of the same statement, and $(_reader_said(layer.reader)) stands " *
-        "in place of `$(layer.routine.name)`, which gives `$name` another value there. A layer can leave that out, and the " *
-        "call would have the value from before the step, where Julia's call has what `$name` holds after it; " *
-        (held === :onto_anew ? _say_copy_after(name) : "write `copy($name)` there for the value from before the step, or " *
-            "write the step in a statement before this one")
+    fills = held === :fill_anew
+    words = (fills ? "a line writes into the array that `$name` has before the later step `$step` of the line, and " :
+            "`$name` is read before the later step `$step` of the same statement, and ") *
+        "$(_reader_said(layer.reader)) stands in place of `$(layer.routine.name)`, which gives `$name` another value there. " *
+        "A layer can leave that out, and the " * (fills ?
+            "line would write into a copy, where Julia's line writes into the array that `$name` still has; " :
+            "call would have the value from before the step, where Julia's call has what `$name` holds after it; ") *
+        (fills ? _say_fill_after(name) : held === :onto_anew ? _say_copy_after(name) :
+            "write `copy($name)` there for the value from before the step, or write the step in a statement before this one")
     # Each value of a tuple is asked for itself.
     parts = value isa Tuple && all(x -> x isa Symbol, value) ? value : (value,)
     for i in 1:nfields(parts)

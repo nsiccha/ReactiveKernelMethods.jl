@@ -2727,12 +2727,16 @@ function _copy_beside!(s, n, v, later, x, instead::String)
     found.plain === :itself && _refuse("`$(_text_said(_as_written(s, v)))` before a later step of `$(_text_said(x))` that writes into `$n`", instead)
     _note_beside!(s, n, found, :copy, found.given || found.what === :itself)
 end
+# How such a name is held => the question whether a layer leaves the new value out: for the target of a copy and for the array
+# that a line fills with words of their own.
+const _HELD_ANEW = (; copy=:anew, name=:anew, onto_copy=:onto_anew, fill_copy=:fill_anew)
+_is_held_anew(held::Symbol) = held in values(_HELD_ANEW)
 # A name is held as the value from before where a step gives it another one. A layer in the place of that step can leave
 # this out, so the build is asked whether one stands there (`_layer_left_out`).
 function _note_beside!(s, a, found, held::Symbol, assigned::Bool)
     note!(held, assigned) = push!(s.beside, (; name=a, held, assigned, result=nothing, call="", calls=Any[], within=copy(s.within)))
     (found.asks || assigned) && note!(held, assigned)
-    held in (:copy, :name, :onto_copy) && found.what in (:before, :maybe) && note!(held === :onto_copy ? :onto_anew : :anew, false)
+    found.what in (:before, :maybe) && haskey(_HELD_ANEW, held) && note!(_HELD_ANEW[held], false)
     nothing
 end
 # The build is asked what `result` holds, the value of `call`: a number is a value of its own, and anything else can be
@@ -2880,8 +2884,9 @@ end
 # What the build is asked of the names that stand before the step `x` in a larger expression, for `_kernel_beside`:
 # - `held`: how the pass holds the name, `:no`, `:copy` or `:name` (`_hold_name!`), or `:result` where `result` holds what
 #   `call` makes of it (`_hold_lent!`). `:late` and `:moved` are asked at a call that can run the method of a held state
-#   and is taken for one that changes nothing (`_note_late!`, `_note_moved!`). `:anew`, and `:onto_anew` for the target of
-#   a copy, are asked at a step that gives the name another value, for a layer that leaves this out (`_note_beside!`);
+#   and is taken for one that changes nothing (`_note_late!`, `_note_moved!`). `:anew`, `:onto_anew` for the target
+#   of a copy and `:fill_anew` for the array that a line fills are asked at a step that gives the name another value, for a
+#   layer that leaves this out (`_note_beside!`);
 # - `unread`: the pass cannot say what the step does to the name's value;
 # - `as_own`: it can, if the name is no state that this one holds with an update of the same name;
 # - `through`: an equation of the state can give the name the value of another one, and which one is not known here;
@@ -2909,7 +2914,7 @@ function _asked_beside(s, x)
             _is_assigning(x) ? _assigns(s, q, x, r) : _called(s, q, x, r, true)
         end
         unread, as_own = any(d -> d.unread, done), any(d -> d.as_own, done)
-        if e.held in (:anew, :onto_anew)
+        if _is_held_anew(e.held)
             any(d -> (d.falls | d.leaves) & (_ANEW | _WRITTEN_THEN_ANEW) != 0x00, done) || continue
             question = (; e.name, e.held, unread=false, as_own=false, through=false, assigned=true, others=(), e.result, e.call,
                 e.within)
