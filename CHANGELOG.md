@@ -236,9 +236,9 @@ section, with three more limits.
   them once: 4,134 functions in place of 5,208.
 - **Building a method takes longer than in 0.1.97.** The build does more now, the
   check for two names of one value among it. In a checkout the first NUTS method
-  of a session took 17.2 s in place of 15.8 s, and each later one 0.13 s in place
-  of 0.10 s. An installed package compiles its Julia samplers ahead of time and
-  was not timed.
+  of a session took about 10 % longer, 19.9 s in place of 18.1 s, and a further
+  one 0.21 s in place of 0.15 s, on one CPU of a laptop. An installed package
+  compiles its Julia samplers ahead of time and was not timed.
 - One part of the NUTS builder generates about 15 % less code. It compared the
   states of its pieces in code that Julia compiled for the types of all their
   fields, and now compares them one by one.
