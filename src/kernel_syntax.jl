@@ -4166,6 +4166,11 @@ function _iteration!(s, out, target, range, k)
         return n, Any[Expr(:(=), target, slice)]
     elseif Meta.isexpr(range, :call, 3) && range.args[1] === :axes
         return Expr(:call, :size, named(range.args[2], :collection), range.args[3]), Any[Expr(:(=), target, k)]
+    elseif Meta.isexpr(range, :ref) && any(==(:(:)), range.args[2:end])
+        # Take the slice once, even if the body changes the array or its index.
+        # Julia visits its entries in column order, including for a plane of a tensor.
+        xs = named(range, :collection)
+        return _iteration!(s, out, target, _save!(s, out, Expr(:call, :vec, xs), :entries), k)
     elseif _is_dotted_name(range)
         return Expr(:call, :length, range), Any[Expr(:(=), target, Expr(:ref, range, k))]
     end

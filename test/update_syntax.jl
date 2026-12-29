@@ -651,6 +651,26 @@ end
         leapfrog!(bwd; stepsize=-stepsize)
     end
 end
+@kernel slice_iteration(rows, k, total) = begin
+    column!() = begin
+        # Both the index and the source change after the first entry.
+        for x in rows[:, k]
+            total = 10 * total + x
+            rows[:, k] = zero(rows[:, k])
+            k = 3 - k
+        end
+    end
+    row!() = begin
+        for (i, x) in enumerate(rows[k, :])
+            total += i * x
+        end
+    end
+    matrix!() = begin
+        for x in rows[:, :]
+            total = 10 * total + x
+        end
+    end
+end
 @kernel swapped(a, b) = begin
     swap!() = begin
         a, b = b, a
@@ -17214,6 +17234,10 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         decided...,
         counted_narrow...,
         left...,
+        "slice_column" => (owned(S.slice_iteration, :column!, (; rows=X, k=1, total=0.0), (:rows, :k, :total)),
+            (zeros(2, 2), 1, 13.0), 0),
+        "slice_row" => (owned(S.slice_iteration, :row!, (; rows=X, k=2, total=0.0), (:total,)), (11.0,), 0),
+        "slice_matrix" => (owned(S.slice_iteration, :matrix!, (; rows=X, k=1, total=0.0), (:total,)), (1324.0,), 0),
         # A loop over three ranges, one whose second range counts up to the index
         # of the first, and one inside a loop that `break` leaves.
         "nest_three_ranges" => (owned(S.nests, :three_ranges!, nested, (:a,)), (26.0,), 0),

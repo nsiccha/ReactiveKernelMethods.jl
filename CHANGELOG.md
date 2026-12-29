@@ -9,6 +9,12 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## After 0.1.99
+
+- An update can loop over a row or column directly, as in
+  `for x in rows[:, k]` or `for (i, x) in enumerate(rows[k, :])`.
+  The loop takes the slice once, before the first iteration.
+
 ## 0.1.99
 
 **Breaking in this version.** Each of these says Breaking where it stands
