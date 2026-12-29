@@ -97,10 +97,10 @@ next section says how.
 - Kernels with `ifelse.`, with undotted `+` and `-` of arrays, or over matrices
   are still copied.
 - **The first build takes longer,** because ReactiveKernels prepares such a
-  kernel a second time to give the answer. In a new session that is about 1.5 s
-  for the first kernel (0.4 to 2.6 s for the six measured), and 0.3 to 0.6 s for
-  each further one, also where the answer is no. To build the same kernel again
-  takes 1 to 2 ms longer.
+  kernel a second time to give the answer. In a new session that is about 1 s
+  for the first kernel (0.7 to 1.3 s measured), and 0.3 to 0.6 s for each
+  further one, also where the answer is no. To build the same kernel again takes
+  1 to 2 ms longer.
 
 ### The first JAX text and the first NUTS method of a session compile less
 
