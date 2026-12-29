@@ -87,8 +87,9 @@ def interpreted(directory):
         (interpreted_fit if "thresholds" in case else interpreted_rounds)(module, case)
 
 
-def written(module, chain):
-    return warmuphmc_state(module, chain["spec"], key=None, position=chain["position"],
+def written(module, chain, key=None):
+    """The state of a chain that Julia wrote, which holds no key: a chain that draws is given one."""
+    return warmuphmc_state(module, chain["spec"], key=key, position=chain["position"],
                            inverse_mass=chain["inverse_mass"], dtype=jnp.float64)
 
 
@@ -160,9 +161,10 @@ def centring(directory):
     # `round_quorum` of a warm-up runs in the default mode alone (`jax_source`). A chain that is to move evaluates
     # nothing in its round, so what a round calls beside its chains' own evaluations is the step's.
     module = load_module(directory / "centring_raise.py")
-    fit, chains = module.bind(value_and_gradient=target), 4
-    accepted, rejected = (written(module, move["start"]) for move in case["moves"])
-    quiet = written(module, case["quiet"])
+    # The chains of a round draw, so they have a key: a raw one, which `compare` reads as it reads any other value.
+    fit, chains, key = module.bind(value_and_gradient=target), 4, jax.random.PRNGKey(17)
+    accepted, rejected = (written(module, move["start"], key) for move in case["moves"])
+    quiet = written(module, case["quiet"], key)
     flag, evaluations = module.BETWEEN_WHEN, module.QUANTITIES.index("segment_evaluations")
 
     def step(state):
