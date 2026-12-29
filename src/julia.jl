@@ -1020,11 +1020,13 @@ end
 # function of the kernel's text numbers alone, and of an array it reads the
 # `length` and an entry at a place written in integers. Nor does a kernel whose
 # result ReactiveKernels writes in one pass (`_julia_writer!`). For anything else
-# the contract of a binding is asked of its author and not checked: a
-# `BlackBoxKernel` of the caller's, a `MappedKernel`, a `PureKernel` of
-# another text, which runs as ReactiveKernels' kernel or as a call of the one
-# function it names. A binding made by `prepare_into` is among them: the list
-# holds no such function.
+# the package does not answer: a `BlackBoxKernel` of the caller's, a
+# `MappedKernel`, a `PureKernel` of another text. The last runs as
+# ReactiveKernels' kernel, or as a call of the one function it names where
+# ReactiveKernels put no copy before that call. Either way an input is safe from
+# a function that ReactiveKernels has read, and the kernel may call one that it
+# has not (`_READS_ONLY`, bindings.jl). A binding made by `prepare_into` is
+# among them: the list holds no such function.
 Base.@nospecializeinfer function _julia_vouched(@nospecialize(kernel), @nospecialize(binding))
     kernel isa _IndexedStorage && return true
     kernel isa PureKernel && return !isnothing(binding) || _reads_only(getfield(kernel, :spec))

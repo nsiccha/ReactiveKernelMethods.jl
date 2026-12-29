@@ -37,6 +37,7 @@ for file in cases:
         return lj - jnp.sum((weight*y)**2)/2
 
     gradient = jax.jit(jax.grad(quadratic))
+    orientation = np.loadtxt(file.parent / "orientation.csv")
     for trial in (1, 2):
         print(file.parent.name, "trial", trial, flush=True)
         def fixture(name):
@@ -58,11 +59,17 @@ for file in cases:
         # The Julia reference weights each coordinate by the same fixture values.
         weight = 1/np.maximum(1, np.abs(fixture("model")))
         np.testing.assert_allclose(gradient(x, control, weight), fixture("map_gradient"), rtol=1e-5, atol=1e-5)
+        # Transport a covector through the grouping map and its inverse.
+        if file.parent.name in ("means", "means_crossed", "means_nested", "correlated", "known"):
+            _, to_model = jax.vjp(lambda v: inverse(v, control), y)
+            _, to_sampler = jax.vjp(lambda v: forward(v, control)[0], x)
+            close(to_sampler(to_model(x)[0])[0], x, rtol=1e-9, atol=1e-9)
         # The declared Jacobian also agrees with direct differentiation.
         jac = jax.jit(jax.jacfwd(lambda v: module.map(v, control)[0]))(x)
         sign, logdet = jnp.linalg.slogdet(jac)
-        # Common/contrast reflections can reverse orientation.
-        close(abs(sign) if level_frame else sign, 1)
+        # Each nontrivial grouping reflection reverses orientation. Walks
+        # have their own common-effect rotations.
+        close(abs(sign) if level_frame else sign, 1 if level_frame else orientation)
         close(logdet, lj, rtol=1e-11, atol=1e-11)
     print(file.parent.name, "map/inverse/geometry/Jacobian/gradient passed", flush=True)
 print("BRM public-row parity passed on", jax.default_backend(), jax.devices())

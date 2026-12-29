@@ -40,13 +40,20 @@ end
 # For a segment of 16 transitions that copy was all the variates once or more
 # a transition.
 #
+# The last three are functions of a black box, which ReactiveKernels never
+# sees, so nothing but this list answers for them. The eight kernels before
+# them call functions of Base and `_lowrank_momentum`, which is `@traceable`.
+# ReactiveKernels would copy an argument that one of these wrote, but it has no
+# way to say so of a kernel. Without their entries the driver would copy the
+# variates again.
+#
 # Put a kernel here only after reading every function it calls, and give it
 # its call in test/julia_data.jl ("a kernel that the driver answers for writes
 # no argument"): the test calls each entry on fresh arrays, as the interpreter
 # and as the driver call it, and compares every argument with its copy bit for
 # bit. It fails for an entry without a call.
 #
-# The draws of a stream are not here, and none of the eight is given a
+# The eight draws of a stream are not here, and none of them is given a
 # caller's variates: a stream's key is an `Int64`, where the key of a segment
 # or of a replayed transition holds the caller's arrays. A transition has
 # five (nuts_random.jl), a dense and a low-rank metric have a momentum of

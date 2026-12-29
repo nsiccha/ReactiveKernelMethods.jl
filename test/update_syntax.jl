@@ -672,34 +672,8 @@ end
         ends_from!(a)
     end
 end
-# `x[rows]` with a vector of indices reads those entries, rows or columns.
-@kernel restricted(value, picked, tail) = begin
-    evaluate!(; x, A, rows) = begin
-        v = x[rows]
-        B = A[rows, rows]
-        value = dot(v, B * v)
-        picked = A[rows, :]
-        shifted = rows .+ 1
-        w = x[shifted]
-        tail = sum(w) + A[2, 1]
-    end
-end
-# `x[rows] = v` with a vector of indices writes those entries, rows or columns,
-# one after another: the last of two writes to one place stands.
-@kernel placed(point) = begin
-    place!(; entries, values, shift) = begin
-        point[entries] = values
-        point[entries] -= shift
-    end
-end
-@kernel grid(A) = begin
-    rows!(; picked, V) = begin
-        A[picked, :] = V
-    end
-    columns!(; picked, V) = begin
-        A[:, picked] = V
-    end
-end
+# The kernels this file shares with resolved_front_end.jl.
+include("front_end_fixtures.jl")
 # `total` follows from `a`: both values below are those held before the line.
 @kernel dependent(a, c, d) = begin
     total = sum(a)
@@ -732,36 +706,8 @@ end
         end
     end
 end
-# A slice as an argument of a call and inside an expression, in a round that
-# skips a slot. Each is read where it stands: the column of `mean` in the
-# second line is the one held before that line replaces it, and a station
-# named by two slots is moved twice.
-@kernel stations(mean, total, station, mask, gradient, rate) = begin
-    visit!() = begin
-        for k in eachindex(station)
-            mask[k] || continue
-            i = station[k]
-            total[k] = dot(gradient[:, k], mean[:, i])
-            mean[:, i] = mean[:, i] .+ rate .* gradient[:, k]
-        end
-    end
-end
-# A function given in `bindings` can name its results: here `curve`, an
+# A function given in `bindings` can name its results: here `curve`, the
 # exponential with its slope. Each named result is one number of the update.
-ReactiveKernels.@kernel exponential(x, rate) = begin
-    value = exp(rate * x)
-    slope = rate * value
-end
-# The tangent of a curve at x, read at 1. The curve is a function the kernel is given.
-ReactiveKernels.@kernel tangent(x, rate, curve) = begin
-    r = curve(x, rate)
-    line = r.value + r.slope * (1 - x)
-end
-# Twice that tangent. The kernel hands the curve it is given on to `tangent`.
-ReactiveKernels.@kernel doubled_tangent(x, rate, curve) = begin
-    line = tangent(x, rate, curve)
-    doubled = 2 * line
-end
 @kernel traced(x, rate, y) = begin
     by_field!() = begin
         r = curve(x, rate)
@@ -825,11 +771,6 @@ end
 # thing as that kernel given in `bindings`: its several results are a record,
 # read by field, by name or by position. `pair` returns the value and then the
 # slope, and `slope_first` the slope and then the value.
-ReactiveKernels.@kernel pair(x, rate) = begin
-    value = exp(rate * x)
-    slope = rate * value
-    return value, slope
-end
 ReactiveKernels.@kernel slope_first(x, rate) = begin
     value = exp(rate * x)
     slope = rate * value
@@ -1176,16 +1117,6 @@ end
         trebles_free!(__self__)
     end
 end
-@kernel touched(x, rate, y) = begin
-    t = tangent(x, rate, curve)
-    r = curve(x, rate)
-    from_kernel!() = begin
-        y = t.line
-    end
-    from_equation!() = begin
-        y = r.value + r.slope * (1 - x)
-    end
-end
 # An array that a function gives under one name, held by an equation of the state and taken in an update. A call with one
 # result gives it as it is, so nothing may read the first entry of a tuple there.
 @kernel twofold(x) = begin
@@ -1226,13 +1157,6 @@ end
                 x = x .+ s_doubled
             end
         end
-    end
-end
-# Two results that an equation takes by their place.
-@kernel results_by_place(x, rate, y) = begin
-    height, incline = curve(x, rate)
-    read!() = begin
-        y = height + 2 * incline
     end
 end
 @kernel handed_on(x, rate, y) = begin
@@ -3561,6 +3485,402 @@ end
         entry!, dotted!, keyword_in_place!, keyword_anew!, handed_in_place!, handed_anew!, literal_in_place!,
         literal_anew!, returned_in_place!, returned_anew!)[update]()
     (x, w)
+end
+# Julia computes a dotted expression inside a larger one last, together with it. So an array in it is read after the steps
+# beside it, and what is no dotted call in it, as `sum(w)`, is computed where it stands. `poke!` writes into `w`, `renew!`
+# gives it another value, and both return 2.
+const BESIDE_DOTTED = quote
+    poke!() = begin
+        w[1] = 5.0
+        return 2.0
+    end
+    renew!() = begin
+        w = 0 .* w
+        return 2.0
+    end
+    count!() = begin
+        n += 1
+        return n
+    end
+    times!() = begin
+        v = (w .+ 1) .* poke!()
+    end
+    into!() = begin
+        v .= 2 .* w .* poke!()
+    end
+    onto_itself!() = begin
+        w .= 2 .* w .* poke!()
+    end
+    adds!() = begin
+        v .+= 2 .* w .* poke!()
+    end
+    function_of!() = begin
+        v = abs.(w .- 3) .* poke!()
+    end
+    in_a_function!() = begin
+        v = max.(w .+ 1, poke!())
+    end
+    choice!() = begin
+        v = ifelse.(w .> 3, w, 0.0) .* poke!()
+    end
+    summed!() = begin
+        x = sum(2 .* w .* poke!())
+    end
+    anew!() = begin
+        v = (w .+ 1) .* renew!()
+    end
+    number!() = begin
+        v = (w .+ n) .* count!()
+    end
+    sum_inside!() = begin
+        v = (sum(w) .+ w) .* poke!()
+    end
+    entry_inside!() = begin
+        v = (w[1] .+ w) .* poke!()
+    end
+    two_steps!() = begin
+        v = (w .+ poke!()) .* renew!()
+    end
+end
+@eval @kernel beside_dotted(w, v, n, x) = begin
+    $(BESIDE_DOTTED.args...)
+end
+@eval function julia_beside_dotted(update, w, v, n, x)
+    $(BESIDE_DOTTED.args...)
+    (; times!, into!, onto_itself!, adds!, function_of!, in_a_function!, choice!, summed!, anew!, number!, sum_inside!,
+        entry_inside!, two_steps!)[update]()
+    (x, w, v, n)
+end
+# The place on the left and a step on the right that changes its index. Julia finds the place of `w[3 - k] += next!()` before
+# the step and reads a plain `k` of `w[k] += next!()` again after it. It finds the whole place of a `.=` before the step, and
+# that of `w[3 - k] = next!()` after it. `next!` gives `k` the other one of 1 and 2 and returns it. `renew!` gives `m` and `w`
+# other arrays, and a `.=` with it writes into the old ones, which no name has any longer.
+const PLACE_BEFORE_STEP = quote
+    next!() = begin
+        k = 3 - k
+        return k
+    end
+    computed!() = begin
+        w[3 - k] += next!()
+    end
+    times!() = begin
+        w[3 - k] *= next!()
+    end
+    plain!() = begin
+        w[k] += next!()
+    end
+    set!() = begin
+        w[3 - k] = next!()
+    end
+    column!() = begin
+        m[:, k] .= w .* next!()
+    end
+    adds_column!() = begin
+        m[:, k] .+= w .* next!()
+    end
+    adds_row!() = begin
+        m[k, :] .+= w .* next!()
+    end
+    computed_column!() = begin
+        m[:, 3 - k] .= w .* next!()
+    end
+    set_column!() = begin
+        m[:, k] = w .* next!()
+    end
+    in_loop!() = begin
+        for i in 1:2
+            m[:, i] .+= w .* next!()
+        end
+    end
+    renew!() = begin
+        m = 2 .* m
+        w = 10 .* w
+        return 3.0
+    end
+    old_array!() = begin
+        w .= 5.0 .* w .* renew!()
+    end
+    adds_to_old!() = begin
+        w .+= w .* renew!()
+    end
+    old_column!() = begin
+        m[:, k] .= w .* renew!()
+    end
+    # The build knows that `w` keeps its array here, and does not know it in the update after it.
+    renew_long!() = begin
+        if length(w) > 5
+            w = 10 .* w
+        end
+        return 3.0
+    end
+    same_array!() = begin
+        w .= m[:, k] .* renew_long!()
+    end
+    renew_some!() = begin
+        if k > 5
+            w = 10 .* w
+        end
+        return 3.0
+    end
+    either_array!() = begin
+        w .= m[:, k] .* renew_some!()
+    end
+end
+@eval @kernel place_before_step(w, m, k) = begin
+    $(PLACE_BEFORE_STEP.args...)
+end
+@eval function julia_place_before_step(update, w, m, k)
+    $(PLACE_BEFORE_STEP.args...)
+    (; computed!, times!, plain!, set!, column!, adds_column!, adds_row!, computed_column!, set_column!, in_loop!,
+        old_array!, adds_to_old!, old_column!, same_array!)[update]()
+    (w, m, k)
+end
+# The same for a field of an entry: Julia takes `table[k]` before the step, but after it where the line gives the value to two
+# places. Its own named tuples take no such write, so the methods stand for the state alone.
+@kernel place_in_table(w, k) = begin
+    next!() = begin
+        k = 3 - k
+        return k
+    end
+    go!() = begin
+        start = (; a=1.0, b=2.0)
+        table = Vector{typeof(start)}(undef, 2)
+        table[1] = start
+        table[2] = (; a=3.0, b=4.0)
+        table[k].a = 5.0 * next!()
+        table[3 - k].b += next!()
+        w[1] = table[1].a + 100 * table[1].b
+        w[2] = table[2].a + 100 * table[2].b
+    end
+    place_first!() = begin
+        start = (; a=1.0, b=2.0)
+        table = Vector{typeof(start)}(undef, 2)
+        table[1] = start
+        table[2] = (; a=3.0, b=4.0)
+        table[k].a = got = 5.0 * next!()
+        w[1] = table[1].a + 100 * got
+        w[2] = table[2].a
+    end
+    name_first!() = begin
+        start = (; a=1.0, b=2.0)
+        table = Vector{typeof(start)}(undef, 2)
+        table[1] = start
+        table[2] = (; a=3.0, b=4.0)
+        got = table[k].a = 5.0 * next!()
+        w[1] = table[1].a + 100 * got
+        w[2] = table[2].a
+    end
+end
+# The same for the array of a state that this one holds. `lower!` and the held state's `raise!` write into the array, which
+# the line does after them. `renew!` and the held state's `double!` give the state another one.
+@kernel holds_level(u) = begin
+    raise!(d) = begin
+        u .= u .+ d
+        return d
+    end
+    double!(d) = begin
+        u = 2 .* u
+        return d
+    end
+end
+@kernel fills_held(w, u) = begin
+    h = holds_level(u)
+    lower!(o, d) = begin
+        if d > 0
+            o.u .= o.u .- d
+        end
+        return d
+    end
+    renew!(o, d) = begin
+        if d > 0
+            o.u = o.u .- d
+        end
+        return d
+    end
+    written_by_step!() = begin
+        h.u .= w .* lower!(h, 0.5)
+    end
+    either_array!() = begin
+        h.u .= w .* renew!(h, 0.5)
+    end
+    written_by_theirs!() = begin
+        h.u .= w .* raise!(h, 0.5)
+    end
+    anew_by_theirs!() = begin
+        h.u .= w .* double!(h, 0.5)
+    end
+    # The step is handed in.
+    fill_by!(f!) = begin
+        w .= u .* f!()
+    end
+    into_entry!() = begin
+        w[1] = 9.0
+        return 3.0
+    end
+    anew!() = begin
+        w = 2 .* w
+        return 3.0
+    end
+    written_by_given!() = begin
+        fill_by!(into_entry!)
+    end
+    anew_by_given!() = begin
+        fill_by!(anew!)
+    end
+end
+# A name on the left of two takes a name or a number on the right at once, before a later part of the line runs. Every other
+# value is assigned after them, and so is one whose name a later part reads. `more!` adds to `n` and returns it.
+const TAKEN_AT_ONCE = quote
+    more!() = begin
+        n += 1
+        return n
+    end
+    more_than!(a) = begin
+        n += a
+        return n
+    end
+    name!() = begin
+        n, x = y, more!()
+    end
+    number!() = begin
+        n, x = 1.0, more!()
+    end
+    computed!() = begin
+        n, x = 2 * y, more!()
+    end
+    step_first!() = begin
+        x, n = more!(), y
+    end
+    read_later!() = begin
+        n, x = y, more_than!(n)
+    end
+    swapped!() = begin
+        n, y, x = y, n, more!()
+    end
+    # What stands before the name is computed before the name takes its value, also where the step leaves the name alone.
+    half!() = begin
+        y = y / 2
+        return y
+    end
+    read_before!() = begin
+        x, n, y = n, 1.0, more!()
+    end
+    read_before_half!() = begin
+        x, n, y = n, 1.0, half!()
+    end
+    step_before!() = begin
+        x, n, y = more!(), 1.0, more!()
+    end
+    computed_before!() = begin
+        x, n, y = 2 * n, 5.0, half!() + more!()
+    end
+    # `t` is a name of each method's own, so `scaled!` has no part in the one that takes `y` or `n`.
+    scaled!() = begin
+        t = 2.0
+        n = n * t
+        return n
+    end
+    own_name!() = begin
+        t, x = y, scaled!()
+        y = t + 1
+    end
+    own_name_before!() = begin
+        t, x = n, scaled!()
+        y = t + 1
+    end
+end
+@eval @kernel taken_at_once(n, x, y) = begin
+    $(TAKEN_AT_ONCE.args...)
+end
+@eval function julia_taken_at_once(update, n, x, y)
+    $(TAKEN_AT_ONCE.args...)
+    (; name!, number!, computed!, step_first!, read_later!, swapped!, read_before!, read_before_half!, step_before!,
+        computed_before!, own_name!, own_name_before!)[update]()
+    (n, x, y)
+end
+# To Julia `true` and `false` are no such literals, and a field or a keyword with the name counts as the name, as does a form of
+# the syntax: a call is a `call`. There the name waits for the step. `turn!` gives `on` its other value.
+@traceable plus_twice(x; n) = x + 2 * n
+const TAKEN_LATE = quote
+    more!() = begin
+        n += 1
+        return n
+    end
+    turn!() = begin
+        on = !on
+        return 1.0
+    end
+    truth!() = begin
+        on, x = false, turn!()
+    end
+    keyword!() = begin
+        n, x = y, plus_twice(more!(); n=10.0)
+    end
+    more_calls!() = begin
+        call += 1
+        return call
+    end
+    form!() = begin
+        call, x = y, more_calls!()
+    end
+    # In a chain Julia makes the tuple before any name takes a part of it.
+    chain!() = begin
+        call, y = n, x = y, more!()
+    end
+end
+@eval @kernel taken_late(n, x, y, on, call) = begin
+    $(TAKEN_LATE.args...)
+end
+@eval function julia_taken_late(update, n, x, y, on, call)
+    $(TAKEN_LATE.args...)
+    (; truth!, keyword!, form!, chain!)[update]()
+    (n, x, y, on, call)
+end
+# The same with a field. Julia's own named tuples take no such write, so the method stands for the state alone.
+@kernel taken_late_field(n, y, z) = begin
+    more!() = begin
+        n += 1
+        return n
+    end
+    go!() = begin
+        n, z.y = y, more!()
+    end
+end
+# What an equation gives is computed where the line stands, as an expression is, so `n` waits for the later part. An array
+# that the step writes into is the same array under its second name.
+@kernel taken_after(n, x, y, w, v) = begin
+    double = 2 * n
+    more!() = begin
+        n += 1
+        return n
+    end
+    reads_double!() = begin
+        y = 0.0
+        return double
+    end
+    add!() = begin
+        v .+= 1.0
+        return v[1]
+    end
+    equation!() = begin
+        n, x = double, more!()
+    end
+    beside_equation!() = begin
+        n, x = y, double + more!()
+    end
+    read_by_step!() = begin
+        n, x = y, reads_double!()
+    end
+    array!() = begin
+        w, x = v, add!()
+    end
+    # An argument with the name of an equation is a name as any other.
+    told!(double) = begin
+        n, x = double, more!()
+    end
+    argument!() = begin
+        told!(y)
+    end
 end
 # A tuple of names holds what each of its names held. A state of its own, so that a refusal costs these two alone.
 @traceable total_first(t, c) = sum(t[1]) + t[2] + c
@@ -6482,7 +6802,7 @@ end
         coin = rand(r)
         return coin
     end
-    # Another name for the stream is a stream of its own.
+    # Another name for the stream is the same stream in Julia.
     renamed(r) = begin
         mine = r
         coin = rand(mine)
@@ -6830,27 +7150,6 @@ end
         else
             a += 10
         end
-    end
-end
-
-# ---- kernels whose methods all change nothing ----------------------------
-# A recurrence: each entry adds a share of the entries before it.
-@kernel cascade(x, L) = begin
-    settled() = begin
-        y = zero(x)
-        for j in eachindex(x)
-            row = L[j, :]
-            y[j] = x[j] + dot(row, y)
-        end
-        energy = sum(abs2, y) / 2
-        return energy
-    end
-end
-@kernel springs(stiffness) = begin
-    stretch(a, b) = sum(abs2, a .- b)
-    energy(a, b) = begin
-        value = stiffness * stretch(a, b) / 2
-        return value
     end
 end
 
@@ -7542,11 +7841,6 @@ end
 end
 
 # ---- a kernel at every slice of an axis ----------------------------------
-@kernel projection(x, w) = begin
-    reach = dot(w, x)
-    value = reach^2 / 2
-    slope = reach .* w
-end
 # Every column of X moves down the slope of its own value.
 @kernel descent(X, w) = begin
     step!(; rate) = begin
@@ -7563,17 +7857,6 @@ end
     misread!() = begin
         terms = [projection(X[:, j], w) for j in axes(X, 2)]
         X = [t.slope for t in terms]
-    end
-end
-# One number a cell, from the entries of a vector and a value all cells share.
-@kernel weighed(x, w) = begin
-    value = x * sum(w)
-end
-@kernel ledger(v, w) = begin
-    total() = begin
-        terms = [weighed(v[j], w .+ 2) for j in eachindex(v)]
-        result = sum(stack(t.value for t in terms))
-        return result
     end
 end
 
@@ -9220,6 +9503,7 @@ end
 # A named tuple that the caller carries, written by a held state that was given it: by a field, whole, or
 # through the free update that is handed it. `out` reads it whole after the write.
 @traceable mean_of(s) = s.mu
+@traceable rounds_of(s) = 2
 @traceable moved_mean(s) = (; mu=s.mu + 4.0, n=s.n)
 @kernel moves_mean(a) = begin
     nudge!() = begin
@@ -9260,16 +9544,27 @@ end
         nudge!(m)
         out = mean_of(stats)
     end
+    from_copy!() = begin
+        stats = copy(spare)
+        nudge!(m)
+        out = mean_of(stats)
+    end
     from_function!() = begin
         nudge!(m)
         moved = moved_mean(stats)
         stats = moved
         out = mean_of(stats)
     end
-    # The copy is read whole after the write, so it is the named tuple of the fields as they are.
     kept!() = begin
         nudge!(m)
         spare = stats
+        nudge!(m)
+        out = mean_of(spare)
+    end
+    # The copy is read whole after the write, so it is the named tuple of the fields as they are.
+    kept_copy!() = begin
+        nudge!(m)
+        spare = copy(stats)
         nudge!(m)
         out = mean_of(spare)
     end
@@ -9307,6 +9602,51 @@ end
     whole!() = begin
         replace!(m)
         out = mean_of(stats)
+    end
+end
+# The build knows no shape for `b`, nor for `c`, which is computed from it.
+@kernel reads_beside(x, out) = begin
+    a = moments_of(x)
+    b = mean_of(a)
+    c = b + x
+    plain!() = begin
+        out = 2 * x
+    end
+    reads!() = begin
+        out = b + x
+    end
+    through!() = begin
+        out = 2 * c
+    end
+    in_branch!() = begin
+        if x > 100
+            out = 2 * b
+        else
+            out = 2 * x
+        end
+    end
+    in_condition!() = begin
+        if b > 1
+            out = 2 * x
+        end
+    end
+    in_while!() = begin
+        while out < b
+            out += x
+        end
+    end
+end
+# The number of rounds of a loop comes from such an equation.
+@kernel counts_beside(x, out) = begin
+    a = moments_of(x)
+    k = rounds_of(a)
+    plain!() = begin
+        out = 2 * x
+    end
+    in_count!() = begin
+        for _ in 1:k
+            out += x
+        end
     end
 end
 # Before a step that changes `x`, Julia hands on the `stats` of before it, and `stats` is computed anew.
@@ -12230,6 +12570,67 @@ end
     see_and_clear!() = begin
         out = kept.mu
         kept = (; mu=0.0, n=x)
+    end
+    # Each reads `kept` first too: in the line that gives it, for the argument of a function, and before an update that gives it.
+    turn_and_see!() = begin
+        kept = (; mu=kept.n, n=x)
+        out = kept.mu
+    end
+    make_from_itself!() = begin
+        kept = moments_of(kept.n)
+        out = kept.mu
+        kept = (; mu=0.0, n=x)
+    end
+    see_and_call!() = begin
+        out = kept.mu
+        clear!()
+    end
+    # The first line that gives `kept` a value stands where the run can leave it out, as it does while `x` is 1.
+    maybe_give!() = begin
+        if x > 5
+            kept = moments_of(x)
+        end
+        out = kept.mu
+        kept = (; mu=0.0, n=x)
+    end
+    give_or_see!() = begin
+        if x > 5
+            kept = moments_of(x)
+        else
+            out = kept.mu
+        end
+        kept = (; mu=0.0, n=x)
+    end
+    give_in_loop!() = begin
+        while out > 9
+            kept = moments_of(x)
+            out = 0.0
+        end
+        out = kept.mu
+        kept = (; mu=0.0, n=x)
+    end
+    # No line reads what `kept` held before the call, so it takes other fields.
+    give_in_one!() = begin
+        if x < 5
+            kept = moments_of(x)
+            out = kept.mu
+        end
+        kept = (; low=0.5)
+        out += kept.low
+    end
+    give_in_each!() = begin
+        if x > 5
+            kept = moments_of(x)
+        else
+            kept = moments_of(out)
+        end
+        out = kept.mu
+        kept = (; low=0.5)
+        out += kept.low
+    end
+    see_and_give_fewer!() = begin
+        out = kept.mu
+        kept = (; mu=0.0)
     end
     # Other fields than those of `kept`.
     fewer!() = begin
@@ -17033,6 +17434,72 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         @test S.julia_beside_array(update, copy(old), 0.0, flag) == expected
         both_give(expected, owned(S.beside_array, update, (; w=old, x=0.0, flag), (:x, :w)))
     end
+    ones_, two = [1.0, 1.0], 2.0
+    @testset "beside_dotted_$(chop(string(update)))" for (update, expected) in ((:times!, (0.0, poked, [12.0, 6.0], two)),
+            (:into!, (0.0, poked, [20.0, 8.0], two)), (:onto_itself!, (0.0, [20.0, 8.0], ones_, two)),
+            (:adds!, (0.0, poked, [21.0, 9.0], two)), (:function_of!, (0.0, poked, [4.0, 2.0], two)),
+            (:in_a_function!, (0.0, poked, [6.0, 3.0], two)), (:choice!, (0.0, poked, [10.0, 0.0], two)),
+            (:summed!, (28.0, poked, ones_, two)), (:anew!, (0.0, zeroed, [4.0, 6.0], two)),
+            (:number!, (0.0, old, [9.0, 12.0], 3.0)), (:sum_inside!, (0.0, poked, [16.0, 10.0], two)),
+            (:entry_inside!, (0.0, poked, [12.0, 6.0], two)), (:two_steps!, (0.0, zeroed, [14.0, 8.0], two)))
+        @test S.julia_beside_dotted(update, copy(old), copy(ones_), two, 0.0) == expected
+        both_give(expected, owned(S.beside_dotted, update, (; w=old, v=ones_, n=two, x=0.0), (:x, :w, :v, :n)))
+    end
+    sides, table_ = [3.0, 5.0], [1.0 2.0; 3.0 4.0]
+    @testset "place_before_step_$(chop(string(update)))" for (update, w, m, k) in ((:computed!, [3.0, 7.0], table_, 2),
+            (:times!, [3.0, 10.0], table_, 2), (:plain!, [3.0, 5.0], table_, 2), (:set!, [2.0, 5.0], table_, 2),
+            (:column!, sides, [6.0 2.0; 10.0 4.0], 2), (:adds_column!, sides, [7.0 2.0; 13.0 4.0], 2),
+            (:adds_row!, sides, [7.0 12.0; 3.0 4.0], 2), (:computed_column!, sides, [1.0 6.0; 3.0 10.0], 2),
+            (:set_column!, sides, [1.0 6.0; 3.0 10.0], 2),
+            (:in_loop!, sides, [7.0 5.0; 13.0 9.0], 1), (:old_array!, [30.0, 50.0], [2.0 4.0; 6.0 8.0], 1),
+            (:adds_to_old!, [30.0, 50.0], [2.0 4.0; 6.0 8.0], 1), (:old_column!, [30.0, 50.0], [2.0 4.0; 6.0 8.0], 1),
+            (:same_array!, [3.0, 9.0], table_, 1))
+        @test S.julia_place_before_step(update, copy(sides), copy(table_), 1) == (w, m, k)
+        both_give((w, m, k), owned(S.place_before_step, update, (; w=sides, m=table_, k=1), (:w, :m, :k)))
+    end
+    @test_throws "a line writes into the array that `w` has before the later step `renew_some!(...)` of the line, which can " *
+        "give the name another array; give the step's result a name in a statement before the line" owned(
+        S.place_before_step, :either_array!, (; w=sides, m=table_, k=1), (:w, :m, :k))
+    held_level = (; w=[3.0, 5.0], u=[1.0, 2.0])
+    @testset "fills_held_$(chop(string(update)))" for (update, w, u) in ((:written_by_step!, [3.0, 5.0], [1.5, 2.5]),
+            (:written_by_theirs!, [3.0, 5.0], [1.5, 2.5]), (:written_by_given!, [3.0, 6.0], [1.0, 2.0]))
+        both_give((w, u), owned(S.fills_held, update, held_level, (:w, :u)))
+    end
+    @testset "fills_held_$(chop(string(update)))" for (update, name, step) in ((:either_array!, "h.u", "renew!"),
+            (:anew_by_theirs!, "h.u", "double!"), (:anew_by_given!, "w", "f!"))
+        @test_throws "a line writes into the array that `$name` has before the later step `$step(...)` of the line, which can " *
+            "give the name another array" owned(S.fills_held, update, held_level, (:w, :u))
+    end
+    # `table[1].a` is 10.0, and `next!` has given `k` 2, so `table[1].b` is 2.0 and what `next!` gives then, 1.
+    @testset "place_in_table" begin
+        both_give(([310.0, 403.0], 1), owned(S.place_in_table, :go!, (; w=sides, k=1), (:w, :k)))
+    end
+    # `next!` gives `k` 2, so the second entry takes the 10.0.
+    @testset "place_in_table_$(chop(string(update)))" for update in (:place_first!, :name_first!)
+        both_give(([1001.0, 10.0], 2), owned(S.place_in_table, update, (; w=sides, k=1), (:w, :k)))
+    end
+    @testset "taken_at_once_$(chop(string(update)))" for (update, expected) in ((:name!, (8.0, 8.0, 7.0)),
+            (:number!, (2.0, 2.0, 7.0)), (:computed!, (14.0, 4.0, 7.0)), (:step_first!, (7.0, 4.0, 7.0)),
+            (:read_later!, (7.0, 6.0, 7.0)), (:swapped!, (7.0, 4.0, 3.0)), (:read_before!, (2.0, 3.0, 2.0)),
+            (:read_before_half!, (1.0, 3.0, 3.5)), (:step_before!, (2.0, 4.0, 2.0)), (:computed_before!, (6.0, 6.0, 9.5)),
+            (:own_name!, (6.0, 6.0, 8.0)), (:own_name_before!, (6.0, 6.0, 4.0)))
+        @test S.julia_taken_at_once(update, 3.0, 0.0, 7.0) == expected
+        both_give(expected, owned(S.taken_at_once, update, (; n=3.0, x=0.0, y=7.0), (:n, :x, :y)))
+    end
+    @testset "taken_late_$(chop(string(update)))" for (update, expected) in ((:truth!, (3.0, 1.0, 7.0, false, 5.0)),
+            (:keyword!, (7.0, 24.0, 7.0, false, 5.0)), (:form!, (3.0, 6.0, 7.0, false, 7.0)),
+            (:chain!, (7.0, 4.0, 4.0, false, 7.0)))
+        @test S.julia_taken_late(update, 3.0, 0.0, 7.0, false, 5.0) == expected
+        both_give(expected, owned(S.taken_late, update, (; n=3.0, x=0.0, y=7.0, on=false, call=5.0), (:n, :x, :y, :on, :call)))
+    end
+    @testset "taken_late_field" begin
+        both_give((7.0, (; y=4.0)), owned(S.taken_late_field, :go!, (; n=3.0, y=7.0, z=(; y=0.0)), (:n, :z)))
+    end
+    @testset "taken_after_$(chop(string(update)))" for (update, expected) in ((:equation!, (6.0, 4.0, 7.0, [3.0, 5.0])),
+            (:beside_equation!, (7.0, 10.0, 7.0, [3.0, 5.0])), (:read_by_step!, (7.0, 14.0, 0.0, [3.0, 5.0])),
+            (:array!, (3.0, 2.0, 7.0, [2.0, 3.0])), (:argument!, (8.0, 8.0, 7.0, [3.0, 5.0])))
+        both_give(expected, owned(S.taken_after, update, (; n=3.0, x=0.0, y=7.0, w=[3.0, 5.0], v=[1.0, 2.0]), (:n, :x, :y, :w)))
+    end
     @testset "beside_group_$(chop(string(update)))" for (update, expected) in ((:in_place!, (11.0, poked)), (:anew!, (7.0, zeroed)))
         @test S.julia_beside_group(update, copy(old), 3.0, 0.0) == expected
         both_give(expected, owned(S.beside_group, update, (; w=old, n=3.0, x=0.0), (:x, :w)))
@@ -17150,9 +17617,10 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         @test S.julia_beside_copy(copy(old), 0.0) == 8.0
         @test_throws "`v` is read before the later step `poke!(...)` of the same statement, which can write into it" owned(
             S.beside_copy, :given_array!, (; w=old, x=0.0), (:x, :w))
-        for update in (:given_array_step_first!, :given_array_named_first!)
-            both_give((4.0, poked), owned(S.beside_copy, update, (; w=old, x=0.0), (:x, :w)))
-        end
+        both_give((4.0, poked), owned(S.beside_copy, :given_array_step_first!, (; w=old, x=0.0), (:x, :w)))
+        # Julia's sum is 8.0 here too: `before` is the caller's array, which the step writes into.
+        @test_throws "`read_named_first!` gives the array `before` a second name" owned(
+            S.beside_copy, :given_array_named_first!, (; w=old, x=0.0), (:x, :w))
     end
     @testset "a held state before its own step is itself: $update" for (update, w) in ((:look_first!, [4.0, 5.0]),
             (:poke_first!, [6.0, 3.0]))
@@ -17771,6 +18239,12 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
     @testset "a factor of which the build does not know whose it is: $update" for update in (:beside_a_step!, :handed_beside_a_step!)
         @test_throws second_name unread_factor(update; hints=(; F=cholesky(Symmetric(spd))))
     end
+    # After `stats = spare` both names are one named tuple in Julia, and `nudge!` writes into it (kernel_names.jl).
+    @testset "a named tuple with two names, written by a held state: $update" for (update, words) in (
+            (:from_spare!, "gives the named tuple `spare` a second name, `stats`, writes `stats.mu`, and the caller gets `spare.mu` back"),
+            (:kept!, "gives the named tuple `stats` a second name, `spare`, writes `stats.mu` and reads `spare.mu` after that"))
+        @test_throws words means(update)
+    end
     # In Julia `out` is twice the sum of before: the held state has the factor that `r` is.
     @test_throws second_name factor(:told_beside!)
     @testset "$name" for (name, build, expected) in [
@@ -17911,10 +18385,10 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
             ("carried_whole", () -> means(:whole!), (3.0, (; mu=3.0, n=3), (; mu=9.0, n=8))),
             ("carried_handed", () -> means(:handed!), (2.0, (; mu=2.0, n=3), (; mu=9.0, n=8))),
             ("carried_then_assigned", () -> means(:then_spare!), (2.0, (; mu=9.0, n=8), (; mu=9.0, n=8))),
-            ("carried_after_assigned", () -> means(:from_spare!), (10.0, (; mu=10.0, n=8), (; mu=9.0, n=8))),
+            ("carried_after_assigned", () -> means(:from_copy!), (10.0, (; mu=10.0, n=8), (; mu=9.0, n=8))),
             ("carried_from_function", () -> means(:from_function!), (6.0, (; mu=6.0, n=3), (; mu=9.0, n=8))),
             ("carried_filled", () -> means(:filled!; state=S.fills_mean), (9.0, (; mu=9.0, n=8), (; mu=9.0, n=8))),
-            ("carried_kept", () -> means(:kept!), (2.0, (; mu=3.0, n=3), (; mu=2.0, n=3))),
+            ("carried_kept", () -> means(:kept_copy!), (2.0, (; mu=3.0, n=3), (; mu=2.0, n=3))),
             ("carried_told", () -> means(:told!), (1.0, (; mu=2.0, n=3), (; mu=9.0, n=8))),
             # Told whole as `before`, it stays the value of the call.
             ("carried_told_whole", () -> owned(S.holds_keeps_mean, :go!, (; stats=(; mu=1.0, n=3), out=0.0), (:out, :stats)),
@@ -19503,10 +19977,11 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
     known_kept = (; hints=(; kept=(; mu=0.0, n=0.0)))
     keeps(entries; bindings=(;), kw...) = ReactiveKernelMethods.kernel_method(ReactiveKernelMethods.MethodSource(;
         inputs=(; x=1.0, out=5.0), kw...), S.keeps_moments, entries; bindings)
-    function in_turn(built, called...)
+    function in_turn(built, called...; given=(;))
         graph = first(built).graph
         kept_state = MethodState(graph, Any[nothing for _ in graph.quantities], falses(length(graph.quantities)))
         assign!(kept_state, (:x, :out), (1.0, 5.0))
+        isempty(given) || assign!(kept_state, keys(given), values(given))
         foreach(name -> run!(kept_state, built[name]), called)
         read!(kept_state, :out)
     end
@@ -19524,6 +19999,34 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         @test in_turn(built, gives, :see_and_clear!) == 2.0
         @test in_turn(built, gives, :see_and_clear!, :see_and_clear!) == 0.0
     end
+    # The caller gives `kept` its first value, and no method that is built before `see_and_clear!` has the name. That one
+    # reads the name before its line gives it a named tuple, so its next call reads what the line gave.
+    @testset "a method reads a name of the caller's before it gives it a named tuple: $entries" for entries in
+            ((:see_and_clear!,), (:see_and_clear!, :see!), (:see!, :see_and_clear!))
+        built = keeps(entries; known_kept...)
+        given = (; kept=(; mu=2.0, n=3.0))
+        @test in_turn(built, :see_and_clear!; given) == 2.0
+        @test in_turn(built, :see_and_clear!, :see_and_clear!; given) == 0.0
+        :see! in entries && @test in_turn(built, :see_and_clear!, :see!; given) == 0.0
+    end
+    # `moments_of(x)` gives twice `x` as `mu`, and `x` is 1.
+    @testset "the next call of $update reads what its line gave" for (update, first_out, next_out) in
+            ((:turn_and_see!, 3.0, 1.0), (:make_from_itself!, 6.0, 2.0), (:see_and_call!, 2.0, 0.0), (:maybe_give!, 2.0, 0.0),
+            (:give_or_see!, 2.0, 0.0), (:give_in_loop!, 2.0, 0.0))
+        built = keeps((update,); known_kept...)
+        given = (; kept=(; mu=2.0, n=3.0))
+        @test in_turn(built, update; given) == first_out
+        @test in_turn(built, update, update; given) == next_out
+    end
+    # `out` is 5 before the first call.
+    @testset "$update reads `kept` after it has given it a value alone" for (update, first_out, next_out) in
+            ((:give_in_one!, 2.5, 2.5), (:give_in_each!, 10.5, 21.5))
+        built = keeps((update,); known_kept...)
+        @test in_turn(built, update) == first_out
+        @test in_turn(built, update, update) == next_out
+    end
+    @test_throws "gives a named tuple with the fields (:mu,) to `kept`, which holds a named tuple with the fields (:mu, :n)" keeps(
+        (:see_and_give_fewer!,); known_kept...)
     # A name that has a named tuple from its first line on is built as before.
     @testset "a name that only takes named tuples: $entries" for entries in
             ((:clear!, :see!), (:clear_named!, :see!), (:clear!, :clear_named!, :see!))
@@ -23459,6 +23962,27 @@ end
     @test R._local_name(slot(:value)) === slot(:value)
 end
 
+@testset "an equation of the state needs a shape where the method reads it" begin
+    build(update, outputs; kw...) = compile_state_transition(UpdateSyntax.reads_beside, update, (; x=3.0, out=0.0); outputs, kw...)
+    both_ways(s) = (values(run!(s)), values(transition!(prepare_julia(s))))
+    # Nothing in `plain!` reads `a`, `b` or `c`, and the caller asks for none of them.
+    @test both_ways(build(:plain!, (:out,))) == ((6.0,), (6.0,))
+    @test both_ways(build(:plain!, (:out, :x))) == ((6.0, 3.0), (6.0, 3.0))
+    # Read by a line, through another equation, in a branch that does not run, or by the caller.
+    @testset "$update with the outputs $outputs" for (update, outputs, expected) in ((:reads!, (:out,), (9.0,)),
+            (:through!, (:out,), (18.0,)), (:in_branch!, (:out,), (6.0,)), (:in_condition!, (:out,), (6.0,)),
+            (:in_while!, (:out,), (6.0,)), (:plain!, (:out, :b), (6.0, 6.0)),
+            (:plain!, (:out, :c), (6.0, 9.0)))
+        @test_throws "cannot infer sampler layout for b, c: the build knows no shape for the result of `b = mean_of(a)`" build(
+            update, outputs)
+        @test both_ways(build(update, outputs; hints=(; b=1.0))) == (expected, expected)
+    end
+    counts(update; kw...) = compile_state_transition(UpdateSyntax.counts_beside, update, (; x=3.0, out=0.0); outputs=(:out,), kw...)
+    @test both_ways(counts(:plain!)) == ((6.0,), (6.0,))
+    @test_throws "cannot infer sampler layout for k: the build knows no shape for the result of `k = rounds_of(a)`" counts(:in_count!)
+    @test both_ways(counts(:in_count!; hints=(; k=1))) == ((6.0,), (6.0,))
+end
+
 @testset "a named tuple written in the argument of a call" begin
     equation(state) = compile_state_transition(state, :take!, (; x=2.0, out=0.0); outputs=(:out,))
     @test_throws "the right side of `left, right = low_high_of(x)` has its values under the names low, high, and " *
@@ -24062,8 +24586,6 @@ end
             ("one value", :both!, one_value(:both!), 4 + (drawn(7) + 10 * drawn(2))),
             ("a record", :onward!, record(:onward!), 4 + drawn(7) + drawn(2)),
             ("a record", :ahead!, record(:ahead!), 4 + drawn(4) + drawn(2)),
-            ("one value", :rename!, one_value(:rename!), 4 + drawn(2) + drawn(2)),
-            ("a record", :rename!, record(:rename!), 4 + drawn(2) + drawn(2)),
             ("one value", :rewind!, one_value(:rewind!), 4 + drawn(0) + drawn(2)),
             ("a record", :rewind!, record(:rewind!), 4 + drawn(0) + drawn(2)),
             ("a record", :step!, record(:step!), 4 + drawn(7) + drawn(2)),
@@ -24072,16 +24594,19 @@ end
         @test first(values(run!(s))) == expected
         @test first(values(transition!(prepare_julia(s)))) == expected
     end
+    # A draw from a second name of the stream would leave the stream where it was, and both draws of the update would give
+    # one number (kernel_names.jl).
+    @testset "a second name for the stream, held as $held" for (held, build) in (("one value", one_value), ("a record", record))
+        @test_throws "`renamed` gives the stream `r` a second name, `mine`, and the method draws from `mine`" build(:rename!)
+    end
     @test last(values(run!(one_value(:double!)))) == [1.0, 2.0]
     # The caller's stream moves by the draws from it alone, and not by those from a stream that the text makes itself.
     y, v = 4.0, [1.0, 2.0]
     @testset "$name moves the caller's stream by $draws, held as $held" for (held, state, inputs, name, draws) in (
             ("one value", UpdateSyntax.given_stream, (; y, v, rng), :onward!, 0),
             ("one value", UpdateSyntax.given_stream, (; y, v, rng), :onward_twice!, 0),
-            ("one value", UpdateSyntax.given_stream, (; y, v, rng), :rename!, 0),
             ("one value", UpdateSyntax.given_stream, (; y, v, rng), :both!, 1),
             ("a record", UpdateSyntax.given_record, (; y, rng), :onward!, 1),
-            ("a record", UpdateSyntax.given_record, (; y, rng), :rename!, 1),
             ("a record", UpdateSyntax.given_record, (; y, rng), :ahead!, 1),
             ("a record", UpdateSyntax.given_record, (; y, rng), :step!, 1))
         s = compile_state_transition(state, name, inputs; outputs=(:rng,))

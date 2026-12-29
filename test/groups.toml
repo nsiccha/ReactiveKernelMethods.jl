@@ -56,10 +56,14 @@ authoring = [
     "jax_static_sizes.jl", "jax_mixed_ranges.jl", "jax_prepared_metadata.jl", "jax_declared_data.jl",
 ]
 
+# 192 s alone on a busy machine (29 December, one thread, JAX on): small texts of updates beside plain Julia, on three
+# routes, in a process of their own without optimization, with one Python process for all of them.
+against-julia = ["against_julia.jl"]
+
 # 831 s
 samplers = [
     "kernel_methods.jl", "factorizations.jl", "standard_mh_hmc.jl", "builder_new_target.jl",
-    "replica_exchange.jl", "standard_rmhmc.jl", "sampler_entry.jl", "random_draws.jl",
+    "replica_exchange.jl", "standard_rmhmc.jl", "sampler_entry.jl", "random_draws.jl", "kernel_names.jl",
 ]
 
 # No seconds yet: new at 0.1.95. The optimizer, the finite start, Pathfinder and importance resampling.
@@ -151,6 +155,8 @@ svi-iteration = ["brm_svi_iteration.jl"]
 "logexp/runtests.jl" = "an environment of its own (test/logexp/Project.toml)"
 "device/nuts_advance.jl" = "an environment of its own with KernelAbstractions (test/device/Project.toml)"
 "device/prepare_device.jl" = "an environment of its own with KernelAbstractions (test/device/Project.toml)"
+"against_julia/run.jl" = "run by hand: thousands of texts of updates beside plain Julia, and hours of the CPU"
+"against_julia/outcomes.jl" = "writes test/against_julia/outcomes.toml from the tables of test/against_julia/run.jl"
 "fit_diagnostics.jl" = "run by hand beside the Python fit checks"
 "warmuphmc_emit.jl" = "writes the replay cases that test/warmuphmc_jax.py reads"
 "fixed_dense_emit.jl" = "writes the dense replay case that test/warmuphmc_jax.py reads"

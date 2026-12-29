@@ -9,6 +9,11 @@ transition and a JAX module. ReactiveKernels compiles each numerical recipe.
 The package supports Julia 1.10 and later. It is not registered, and several
 compiler dependencies use fixes on public forks, so an environment names them.
 
+On Julia 1.12 with a registered Enzyme, a model whose log density has a loop
+that reads the array of the pass before in another order, as
+`v = view(v, length(v):-1:1) .+ 1`, gets a wrong log density and gradient
+without an error. `CHANGELOG.md` names the versions, under 0.1.97.
+
 **To use the package,** add it with those dependencies to an environment of
 your own:
 
@@ -51,7 +56,10 @@ above) and start a fresh Julia session.
 nuts_workload = true
 ```
 
-This trades a larger build for faster first use of JAX. See
+This trades a larger build for faster first use of JAX. It helps most with the
+JAX code of NUTS and of the warm-up. A bundle's two Pathfinder start files are
+other code, and writing them for the first time in a session still takes about
+143 s of CPU time, in place of 202 s (100 coordinates, one CPU). See
 [Development](#development) for memory costs and the other settings.
 
 **To work on the package,** clone it and give the same commands in the clone,
@@ -249,11 +257,31 @@ and a method's name says what the method does:
   `x` as a plain value. To change the caller's value, return the new one
   (`x = add!(x, y)`), or hand the update the state and write through a dot
   (`s.x = ...`, `s.x[i] = ...`).
-- In an update, `z = y` gives `z` an array of its own, and so does a field of a
-  new named tuple, as `a` of `(; a=y)`. A write into it, as `z .= 2 .* z` or
-  `z[1] = 0.0`, does not reach `y`, as it would in Julia. Write `z = copy(y)`
-  where `z` is to have its own array, and write into `y` itself where both are to
-  change. A `z = y` that is only read is right as it stands.
+- In an update, `z = y` gives `z` a copy of the array, and so does a field of a
+  new named tuple, as `a` of `(; a=y)`. In Julia both names are one array. So a
+  method is refused when it is built where a line writes into one of the two, as
+  `z .= 2 .* z` or `z[1] = 0.0`, and a later line reads the other one or the
+  caller gets it back. Write `z = copy(y)` where `z` is to have its own array, and
+  write into `y` itself where both are to change. The same holds for `y'`,
+  `transpose(y)` and `vec(y)`, for a choice, as `c ? y : w`, for an equation of
+  the state, as `e = y`, for a named tuple with two names, and for an
+  argument that the call leaves out and whose default names the value. A second
+  name that is only read, or that is read before the write alone, is right as it
+  stands. `copy!(z, q)` between named tuples gives each field of `z` a new value,
+  and does not write into the array that the field had.
+- A random stream with two names, as after `other = rng`, is one stream in Julia.
+  A method that draws from one of the names and uses the other one is refused,
+  whatever the order of the lines. Draw from `rng` throughout, or write
+  `other = copy(rng)` for a second stream that gives equal numbers on purpose. The
+  counter alone, `rng.counter`, is a number: what a line reads of it before the
+  first draw stays, and a method that reads it under the other name after a draw
+  is refused.
+- The build does not see a second name in four places: where a function of Julia
+  gives back the very array that it was given, as `same(y) = y`, where a name
+  lasts from one method of a state to the next, in an entry of a bank or of a
+  tuple of named tuples, as `row = rows[i]`, and in the column or row of a loop,
+  as `q` in `for q in eachcol(A)`. Write `copy` there if one of the two is
+  written.
 - A named tuple or a random stream that is handed whole to an update of a
   state, with `!`, is no copy. `r = (; r..., counter=0)`, `r = q` and
   `copy!(r, q)` give the caller's the whole value, `r.counter = 0` writes its
@@ -1295,9 +1323,15 @@ spectral log scale once more; that benchmark has no such frame.
 
 ## BRM integration
 
-Load BayesianRegressionModels (BRM) and call `brm_centering_kernels(rk)` on an
-RKBRMI model. The extension consumes BRM's public `adaptive_centering_frame`.
-`centering_kernels(rows)` prepares the same kernels directly from those rows.
+Load BayesianRegressionModels (BRM) and call `brm_centering_kernels(rk; block_means=true)`
+on an RKBRMI model to match BRM's default `adaptive_centering_problem`.
+If you followed the 0.1.97 advice to set `block_means=false` on the wrapper,
+set it on the kernels too. Omitting the keyword raises an `ArgumentError`
+when a grouping's mean can be separated. Otherwise the keyword is optional.
+
+The extension reads BRM's public `adaptive_centering_frame`. When reading it
+directly, specify the same `block_means` setting. BRM 0.3.173's frame defaults
+to `false`. `centering_kernels(rows)` follows the supplied rows.
 Both return `indices`, `map`, `to_model`, `log_jacobian`, `from_model`,
 `geometry` and `score`. `invoke_kernel(kernels.map, position, control)` returns
 the model-frame point and the log absolute Jacobian. `score` is the leaf score
@@ -1312,8 +1346,7 @@ they also include every other cell family an RKBRMI's rows describe:
 
 - HSGP (Hilbert-space Gaussian process) basis weights, each centred on zero at
   its spectral scale, with sampled, known or bounded hyperparameters. BRM
-  adapts these by default, so `brm_centering_kernels(rk)` covers them without
-  a switch.
+  adapts these by default, so the kernels cover them without an HSGP switch.
 - Grouped HSGP level cells (`hsgp_levels = true`): one correlated block per
   basis function across the levels, each level centred on its conditional mean
   given the earlier levels, with bounded or predicted hyperparameters.
@@ -1353,19 +1386,27 @@ both. BRM computes the scale with double-precision constants; a frame with
 BRM reads model code outside formulas as plain Julia. Write one observation
 per row as `y .~ Normal.(mu, sigma)`.
 
-`brm_centering_kernels(rk; hsgp=true, hsgp_levels=false, fields=false)` forwards
-these switches to BRM. Use the same options for `adaptive_centering_problem`,
-and give that function `block_means=false`. By default BRM's wrapper samples the
-mean of a grouping's effects in a coordinate of its own. BRM's frame does not, so
-these kernels map to the wrapper's coordinates only with that option. A frame of a
-model with such means, `block_means=true`, is not built.
-`export_brm_method` applies the options to the native checkpoint, kernels and
-exported inventory together, with `block_means=false`.
+`brm_centering_kernels(rk; block_means=true, hsgp=true, hsgp_levels=false, fields=false)`
+matches the defaults of `adaptive_centering_problem`. An eligible grouping has a
+mean and contrasts. The population coefficient absorbs the weighted mean effect
+of each matching grouping. Even at control zero, convert a model point with
+`invoke_kernel(k.from_model, start, control)` before using it in the sampler.
+Pass `block_means=false` to both functions for the previous per-level coordinates.
+
+`export_brm_method` chooses `block_means=true` by default for new exports.
+It records the choice in `centering_options` and applies it to the native
+checkpoint, kernels and exported inventory together. Existing exports keep
+their own maps. For `kind=:fixed_dense` only the checkpoint uses the centring map.
+
+Supply `start` in model coordinates. A Python `FitJob.initial["position"]`
+is already in sampler coordinates. To reuse an old sampler position, keep
+the same controls and coordinate choice, including `block_means=false` for
+the per-level frame. Keep the original bundle for an exact resume.
 
 ### Stationary walks in level coordinates
 
 ```julia
-k = brm_centering_kernels(rk; fields=true)
+k = brm_centering_kernels(rk; fields=true, block_means=true)
 point = invoke_kernel(k.from_model, start, k.initial_control)
 model_point, logjac = invoke_kernel(k.map, point, k.initial_control)
 export_brm_method(dir, rk; kind=:warmuphmc, fields=true,
@@ -1414,7 +1455,8 @@ sum-to-zero rows (`family = :scalar`), which an RKBRMI never returns.
 and priors, asserts its fingerprints, and records both native reference
 environments. Prior parameters are runtime inputs with the benchmark's defaults.
 Panel exports use `kind=:warmuphmc` with `centering=:adapt` and
-400 draws. Load them with `WarmupHMCBundle`.
+400 draws. They specify `block_means=false` to preserve the benchmark's
+per-level coordinates. Load them with `WarmupHMCBundle`.
 
 `generated/panel/` holds this panel's emitted model and centring map with its
 native checkpoint and reference metadata. The NUTS benchmark
