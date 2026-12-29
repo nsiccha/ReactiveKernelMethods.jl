@@ -748,6 +748,35 @@ end
         totals = [weighted(x[k]) for k in 1:n]
     end
 end
+# Each call owns its intermediate array. The second call takes the first
+# one's result as its input, and both results are still read afterwards.
+@kernel cascade_rule(L) = begin
+    settled(x; scale=1.0) = begin
+        y = zero(x)
+        for j in eachindex(x)
+            row = L[j, :]
+            y[j] = scale * x[j] + dot(row, y)
+        end
+        energy = sum(abs2, y) / 2
+        return y, energy
+    end
+    measured(x) = begin
+        y, energy = settled(x)
+        return (; energy, path=(; point=y))
+    end
+end
+@kernel held_cascade(L, x) = begin
+    rule = cascade_rule(L)
+    twice!() = begin
+        a, first_energy = settled(rule, x; scale=0.5)
+        b, second_energy = settled(rule, a)
+    end
+    columns!() = begin
+        cells = [measured(rule, x[:, j]) for j in axes(x, 2)]
+        energies = [cell.energy for cell in cells]
+        paths = stack(cell.path.point for cell in cells)
+    end
+end
 @kernel price_cell(x, rate) = begin
     value = x * rate
 end
@@ -7946,6 +7975,9 @@ end
     named() = 0.0
     read!() = begin
         y = sum(named(source) + v for v in x)
+    end
+    handed!() = begin
+        y = sum(noise(source, rng) + v for v in x)
     end
 end
 # The same three where an update of the state draws from the stream by its name. The build then holds it as a record,
@@ -17749,6 +17781,10 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         # A transition that is a method without `!` gives what the method returns, under the name of its `return`.
         "pure_recurrence" => (owned(S.cascade, :settled, (; x=[1.0, 2.0], L=[0.0 0.0; 0.5 0.0]), (:energy,)), (3.625,), 0),
         "pure_with_arguments" => (owned(S.springs, :energy, (; stiffness=2.0, a=[1.0, 2.0], b=[3.0, 5.0]), (:value,)), (13.0,), 0),
+        "held_twice" => (owned(S.held_cascade, :twice!, (; L=[0.0 0.0; 0.5 0.0], x=[2.0, 4.0]),
+            (:a, :first_energy, :b, :second_energy)), ([1.0, 2.5], 3.625, [1.0, 3.0], 5.0), 0),
+        "held_columns" => (owned(S.held_cascade, :columns!, (; L=[0.0 0.0; 0.5 0.0], x=[1.0 2.0; 2.0 3.0]),
+            (:energies, :paths)), ([3.625, 10.0], [1.0 2.0; 2.5 4.0]), 0),
         "mapped_kernel" => (owned(S.descent, :step!, (; columns..., rate=0.5), (:X, :values)), (descended, [4.5, 4.5, 0.5]), 0),
         "mapped_given_kernel" => (compile_state_transition(S.descent, :given!, (; columns..., rate=0.5);
             bindings=(; cell=S.projection), outputs=(:X,)), (descended,), 0),
@@ -21189,8 +21225,10 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
     @test_throws "the state was given no update `measure!` here, so the call returns no value; give it one where the " *
         "state is held" owned(S.gives_no_update, :run!, measured, (:y,))
     expanded(text) = macroexpand(S, Meta.parse(text))
-    @test_throws "a comprehension must not change the state or draw from a stream" owned(
-        S.held_draw_cells, :read!, (; y=0.0, rng=random_stream(3, 2), x=ones(2)), (:y,))
+    for update in (:read!, :handed!)
+        @test_throws "a comprehension must not change the state or draw from a stream" owned(
+            S.held_draw_cells, update, (; y=0.0, rng=random_stream(3, 2), x=ones(2)), (:y,))
+    end
     @testset "fixed tuples in zip" begin
         together(xs, steps) = owned(S.zipped_parts, :spread!, (; xs, steps, on=(), total=1.0), (:total,))
         @test_throws "tuples of the same length" together(([1.0], [2.0]), (1.0,))

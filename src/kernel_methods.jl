@@ -2654,6 +2654,17 @@ function _kr_expr(x, env, caller, own=(); target=false, whole=true)
     if x.head === :call || (x.head === :. && Meta.isexpr(last(x.args), :tuple))
         f, args... = x.args
         ys = Any[operand(a) for a in args]
+        # A module function stays in its equation, even inside another call.
+        # When its first argument is a state, check for a method of the same name.
+        if x.head === :call && f isa Symbol && Base.isidentifier(f) && isdefined(caller, f) && f ∉ own
+            i = _first_positional(args)
+            if !isnothing(i) && _is_dotted_name(args[i]) && !_kernel_literal(args[i]) && _kr_root(args[i]) ∉ own
+                receiver = args[i]
+                root, path = _default_path(receiver)
+                ys[i] = _kr_code(_kr_call(:_kernel_operand, env, caller, QuoteNode(f), QuoteNode(root), QuoteNode(path),
+                    _kr_member(receiver, env)))
+            end
+        end
         at = _reduced_function(f,args,caller)
         isnothing(at) || (ys[at] = args[at])
         return Expr(x.head,f,ys...)
@@ -3628,9 +3639,9 @@ end
     throw(ArgumentError(string(isnothing(update) ? "an equation" : "`$(update.name)`",
         " calls `$name` in ", _said_where(said,_said_holds_call(_said_arm(said),name)), ", and nothing in its reach defines `$name`",
         _place_said(line), "\n",
-        _undefined_advice(s,caller,name,update,_call_arguments(_said_written(last(_said_built(said).args),said),name)))))
+        _undefined_advice(s,caller,name,update))))
 end
-function _undefined_advice(s, caller::Module, @nospecialize(name), @nospecialize(update), arguments::Vector{Any})
+function _undefined_advice(s, caller::Module, @nospecialize(name), @nospecialize(update))
     if !(name isa Symbol)
         within, f = _kr_module(first(name.args),caller), name.args[2].value
         return string("Define `$f` in `$within` before the method is built, or correct the name.",
@@ -3639,15 +3650,6 @@ function _undefined_advice(s, caller::Module, @nospecialize(name), @nospecialize
     passed = isnothing(update) ? Symbol[] : Symbol[update.positional...,update.keywords...]
     name in passed && return "`$name` is an argument of `$(update.name)`, and what the call gave it is no function of " *
         "`bindings`. Give the update a function that `bindings` names, or call a function by its own name."
-    receiver = isempty(arguments) ? nothing : first(arguments)
-    held = receiver isa Symbol ? _kernel_member(s,receiver) : nothing
-    if !isnothing(held) && isdefined(getfield(held.state,:methods),name)
-        fields = first(Symbol[_julia_names(held.state.inputs); _julia_names(held.state.fields)],2)
-        operands = join(Any[("$receiver.$n" for n in fields)...;arguments[2:end]],", ")
-        return "`$name` is a function of the state `$receiver`, and the call hands it that state as its first argument. " *
-            "A call of a function without `!` of a state that a method holds is not built in this version. Until it is, " *
-            "make it a function of the module that takes the values it reads, as in `$name($operands)`, and call that from both."
-    end
     owner = _kernel_owner(s,name)
     if !isnothing(owner)
         # The updates of a state call its functions, each call a statement of its own (`_lift!`).
@@ -3672,19 +3674,6 @@ end
         "The build knows the fields of the state's quantities alone, so this would be the field of a `$name` of the state. ",
         isnothing(update) ? "Write" : "Give the value a name that the state does not have, in a line of its own before, or write",
         " the work as a function of the module, and call that.")))
-end
-# The arguments by position of the first call of `f` in `x`.
-function _call_arguments(x, @nospecialize(f))
-    x isa Expr || return Any[]
-    if (x.head === :call || (x.head === :. && Meta.isexpr(last(x.args),:tuple))) && first(x.args) == f
-        given = x.head === :call ? x.args[2:end] : last(x.args).args
-        return Any[a for a in given if !Meta.isexpr(a,(:parameters,:kw))]
-    end
-    for a in x.args
-        found = _call_arguments(a,f)
-        isempty(found) || return found
-    end
-    Any[]
 end
 # The state whose text defines the function `name`: one that the method is built from, or one that such a state holds.
 function _kernel_owner(s, name::Symbol)
@@ -4082,7 +4071,26 @@ function _kr_handing(x,env,caller; peek=false)
     root, path = _default_path(x)
     _kr_call(:_kernel_handing,env,value,QuoteNode(root),QuoteNode(path))
 end
-# `line` is that of the statement, for a call that stands alone.
+# The same choice for the build and for the pass that asks what a call can write.
+# Looking up the path by name does not materialize a field of an ordinary value.
+function _kr_member_call(call, env, caller)
+    root, path = _default_path(_call_receiver(call))
+    _kr_call(:_kernel_member_call, env, caller, QuoteNode(first(call.args)), QuoteNode(root), QuoteNode(path))
+end
+Base.@nospecializeinfer function _kernel_member_call(s, caller::Module, name::Symbol, root::Symbol, @nospecialize(path::Tuple))
+    member = _kernel_state_named(s, root, path)
+    isnothing(member) && return false
+    isdefined(getfield(member.state, :methods), name) || return false
+    isdefined(caller, name) && throw(ArgumentError(
+        "`$name` is also a function of the module `$caller`. Give the method of `$(join((root, path...), "."))` " *
+        "another name to call it from outside its state"))
+    true
+end
+Base.@nospecializeinfer function _kernel_operand(s, caller::Module, name::Symbol, root::Symbol, @nospecialize(path::Tuple),
+        @nospecialize(value))
+    value isa NamedTuple && _kernel_member_call(s, caller, name, root, path)
+    _kernel_operand(s, value)
+end
 function _kernel_cell_values(s, targets, f, args, kws)
     _asked_twice(() -> _kernel_call_values(s, targets, f, args, kws),
             writes -> _kernel_writes!(writes, s, f, args, kws)) do writes
@@ -4090,6 +4098,7 @@ function _kernel_cell_values(s, targets, f, args, kws)
             "a comprehension must not change the state or draw from a stream. Call `$(_kernel_routine(f).name)` in a loop"))
     end
 end
+# `line` is that of the statement, for a call that stands alone.
 function _kr_invoke(x,env,caller; writes=nothing, targets=nothing, line=nothing, cell=false)
     name = first(x.args)
     if name in _COPIES && length(x.args) == 3
@@ -4116,8 +4125,7 @@ function _kr_invoke(x,env,caller; writes=nothing, targets=nothing, line=nothing,
             push!(args,argument(a))
         end
     end
-    receiver = findfirst(a -> !Meta.isexpr(a,:parameters),x.args[2:end])
-    receiver = isnothing(receiver) ? nothing : x.args[1+receiver]
+    receiver = _call_receiver(x)
     # The state that the call is made on: a name, or a state named through the one that holds it, as in
     # `add!(m.inner)`, which is what the first argument stands for (`_kernel_receiver`).
     on = receiver isa Symbol ? QuoteNode(receiver) :
@@ -4721,8 +4729,12 @@ function _kr_block(x, env, line, caller, derived, of=nothing)
                 Expr(:->,writes,_kr_effects(steps,outside,writes,caller)),env,QuoteNode(names),QuoteNode(heads)))
         end)
     elseif x.head === :kr_call
-        targets, call = x.args
-        return _kr_only_read(Expr(:tuple,targets...),env,_kr_invoke(call,env,caller; targets, cell=length(x.args) == 3))
+        targets, call, cell, lookup = x.args
+        invoked = _kr_only_read(Expr(:tuple,targets...),env,_kr_invoke(call,env,caller; targets, cell))
+        lookup || return invoked
+        lhs = length(targets) == 1 ? only(targets) : Expr(:tuple, targets...)
+        plain = _kr_block(Expr(:(=), lhs, call), env, line, caller, false, of)
+        return Expr(:if, _kr_member_call(call, env, caller), invoked, plain)
     elseif x.head === :kr_beside
         statement, asked, said = x.args
         return _kr_beside(statement,asked,said,_kr_block(statement,env,line,caller,derived),env,caller)
@@ -4802,12 +4814,12 @@ function _kr_beside(step, asked, said, made, env, caller)
     # What the call itself writes, without the names that take its results, for the questions on one that is taken for a
     # call that changes nothing (`_late_beside`).
     is_late(a) = a.held in (:late,:moved)
-    call = Meta.isexpr(step,:kr_call) ? step.args[2] : step
-    apart = any(is_late,asked) ? :($called = $(_kr_call(:_no_writes)); $(_kr_effects(call,env,called,caller))) : nothing
+    effects(w) = _kr_effects(step,env,w,caller; call_only=true)
+    apart = any(is_late,asked) ? :($called = $(_kr_call(:_no_writes)); $(effects(called))) : nothing
     # The layers that the call reaches, for the questions on a name that the step gives another value (`_layer_left_out`).
     is_anew(a) = _is_held_anew(a.held)
     under = gensym(:under)
-    layers = any(is_anew,asked) ? :($under = $(_kr_call(:_UnderLayers)); $(_kr_effects(call,env,under,caller))) : nothing
+    layers = any(is_anew,asked) ? :($under = $(_kr_call(:_UnderLayers)); $(effects(under))) : nothing
     before, questions = Any[], Any[]
     named(x) = _kr_call(:_kernel_other,env,QuoteNode.(_name_parts(x))...)
     for a in asked
@@ -4899,7 +4911,7 @@ end
 # Capture the fields an update may write. Looking through helper calls and
 # construction-time policy branches keeps an invariant argument a direct
 # read. A run-time branch conservatively includes both arms.
-function _kr_effects(x, env, writes, caller)
+function _kr_effects(x, env, writes, caller; call_only=false)
     x isa Expr || return nothing
     if x.head === :block
         return Expr(:block, (_kr_effects(a,env,writes,caller) for a in x.args if a isa Expr)...)
@@ -4936,8 +4948,11 @@ function _kr_effects(x, env, writes, caller)
     elseif x.head === :kr_unheld
         return _kr_effects(first(x.args),env,writes,caller)
     elseif x.head === :kr_call
-        targets, call = x.args
-        return Expr(:block,_kr_effects(call,env,writes,caller),
+        targets, call, _, lookup = x.args
+        effects = _kr_effects(call,env,writes,caller)
+        lookup && (effects = Expr(:if, _kr_member_call(call, env, caller), effects))
+        call_only && return effects
+        return Expr(:block,effects,
             (_kr_call(t isa Symbol ? :_kernel_assign! : :_kernel_write!,writes,_kr_member(t,env; field=:_kernel_aim))
                 for t in targets)...)
     elseif x.head === :kr_beside

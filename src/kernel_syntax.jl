@@ -4,7 +4,8 @@
 # body that already uses those statements comes back as it was written.
 #
 # The private forms carry what Julia's syntax has no head for:
-#   Expr(:kr_call, targets, call[, true]) assign the values a method returns, checking a cell's call for writes
+#   Expr(:kr_call, targets, call, cell, lookup)  assign the values a method returns. A cell checks for writes.
+#                                       With lookup, the first argument decides between a method and a function.
 #   Expr(:kr_cells, generator, paths, numbers)  compute the requested fields together
 #   Expr(:kr_collect, value, index, range, axis, number)  store one result of this round
 #   Expr(:kr_beside, statement, asked, said)
@@ -299,7 +300,25 @@ function _is_method(s::_SyntaxScope, name, formals=s.formals)
     isdefined(s.caller, name) && name ∉ formals && return getglobal(s.caller, name) isa _KernelRoutine
     _names_update(name)
 end
-_is_method_call(s, x) = Meta.isexpr(x, :call) && _is_method(s, first(x.args))
+# A state can hold another state without declaring any of its methods itself.
+# Its equation can also make an ordinary value. Only the build knows which.
+# A function of the module keeps its ordinary lowering. The build checks
+# for a collision there too (`_kernel_operand`).
+function _may_call_member(s, x)
+    isempty(s.state.held) && return false
+    name = first(x.args)
+    name isa Symbol && name ∉ s.formals && !isdefined(s.caller, name) && Base.isidentifier(name) || return false
+    receiver = _call_receiver(x)
+    _is_dotted_name(receiver) || return false
+    root = _kr_root(receiver)
+    root in s.state.held && root ∉ s.formals || return false
+    # A phase point has fields but no methods. In particular a binding
+    # applied to `p.position` stays in the expression that called it.
+    eq = s.state.computed[root]
+    !(Meta.isexpr(eq, :call) && first(eq.args) isa Symbol &&
+        _named_there(s.caller, first(eq.args)) isa ReactiveKernels.KernelSpec)
+end
+_is_method_call(s, x) = Meta.isexpr(x, :call) && (_is_method(s, first(x.args)) || _may_call_member(s, x))
 _broadcasts_method(s, x) = Meta.isexpr(x, :., 2) && Meta.isexpr(last(x.args), :tuple) && _is_method(s, first(x.args))
 # `rows[i].moment`: a field of one entry of a bank, or of a record of arrays.
 _is_entry_field(x) = Meta.isexpr(x, :., 2) && x.args[2] isa QuoteNode && Meta.isexpr(x.args[1], :ref, 2)
@@ -342,13 +361,17 @@ _can_run_held(s, x, formals=s.formals) = first(x.args) in s.pure &&
     (first(x.args) in s.state.on_held || _can_be_on_held(x, formals, s.state.held))
 _holds_held_call(s, x) = x isa Expr && x.head !== :-> &&
     (_is_method_call(s, x) && _can_run_held(s, x) || any(a -> _holds_held_call(s, a), x.args))
+# The first positional argument, also when the call has keywords.
+_first_positional(args, start=1) = findnext(a -> !Meta.isexpr(a, (:parameters, :kw)), args, start)
+function _call_receiver(x)
+    i = _first_positional(x.args, 2)
+    isnothing(i) ? nothing : x.args[i]
+end
 # Can the first argument of the call `x` be a state that this one holds? So it is with a name that an equation gives a
 # state (`held`), with an argument of the method, and with a field, as in `peek(m.inner)`. An input of the state is none
 # by its own name, and neither is a value that the method computes.
 function _can_be_on_held(x, formals, held)
-    at = findfirst(a -> !Meta.isexpr(a, (:parameters, :kw)), x.args[2:end])
-    isnothing(at) && return false
-    a = x.args[1 + at]
+    a = _call_receiver(x)
     a isa Symbol ? a in formals || a in held : _is_dotted_name(a)
 end
 
@@ -2960,7 +2983,10 @@ function _ask_beside(s, statement, x)
 end
 # The statement that calls a method and gives `targets` its values, as written `x` and lowered `call`. This is the one
 # place that makes it. `targets` is `nothing` for a call that stands as a statement, which stays a call.
-_step_statement(s, targets, call, x) = _ask_beside(s, isnothing(targets) ? call : Expr(:kr_call, targets, call), x)
+function _step_statement(s, targets, call, x)
+    step = isnothing(targets) ? call : Expr(:kr_call, targets, call, false, !_is_method(s, first(call.args)))
+    _ask_beside(s, step, x)
+end
 # The left side of the assignment `x`, with what Julia (1.10 to 1.13) reads of it before a step on the right and the step can
 # change in names of their own:
 # - with `.=` and `.+=` every index, as in `m[:, k] .= step!()`;
@@ -3576,7 +3602,7 @@ function _collect_cells!(s, out, generator, paths, numbers)
     function check_call!(x)
         x isa Expr || return
         if x.head === :kr_call
-            length(x.args) == 2 && push!(x.args, true)
+            x.args[3] = true
         elseif x.head !== :quote
             foreach(check_call!, x.args)
         end
