@@ -25502,11 +25502,15 @@ end
     @testset "a write through a second name or a list: $write" for write in (
             "f[1][1] = x", "setindex!(f[1], x, 1)", "local b = f[1]; b[1] = x", "local b = r; push!(b, copy(y)); b[1] = x",
             "local b = [f]; push!(b[1][1], x)", "local b = [[r]]; push!(b[1][1], x)", "local b = (; r); push!(b.r, x)",
+            "f[1] .= [x]", "local b = f[1]; b .= [x]", "r[1:1] .= [x]", "copyto!(r, 1, [x], 1, 1)",
             "copyto!(r, [x])", "copy!(r, [x])", "splice!(r, 1:1, [x])", "r .= [x]", "for a in (push!(r, x); 1:1); nothing; end")
         through(s) = in_each("local r = [copy(y)]; local f = [r]; $s; for u in r; sort!(u); end; 0.0")
         @test startswith(refused_alone(through(write); names...), "`go!` writes into `x` in `")
         @test refused_alone(through(replace(write, r"\bx\b" => "copy(y)")); names...) == "a method was built"
     end
+    # A slice taken before the assignment has its own entries.
+    @test refused_alone(in_each("local r = [copy(y)]; local b = r[1:1]; b .= [x]; for u in r; sort!(u); end; 0.0");
+        names...) == "a method was built"
     for body in ("local r = [copy(y)]; local f = [r]; for a in 1:1; pop!(r); end; push!(r, x); for u in f[1]; sort!(u); end",
             "local r = [[copy(y)] [x]; [copy(y)] [copy(y)]]; for u in r; sort!(u); end",
             "local r = [[copy(y)];; [x]]; for u in r; sort!(u); end")

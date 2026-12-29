@@ -164,12 +164,17 @@ function _value_in!(t::_TextValues, x)
         for a in _targets(target)
             Meta.isexpr(a, (:ref, :.)) ? foreach(right, a.args) : Meta.isexpr(a, :call) && right(a)
         end
-        # Broadcasting can put a new array in each place of a list.
-        if head === :.= && target isa Symbol && Meta.isexpr(get(t.names, target, nothing), (:vect, :kr_of))
-            _list_after_write!(t, t.names[target], Any[_entry_of(given)])
+        # `r[1:1] .= [x]` writes into r. In `b = r[1:1]; b .= [x]` only the copy b changes.
+        # A single index can select a list itself, as in `f[1] .= [x]` for `f = [r]`.
+        if head === :.=
+            dest = Meta.isexpr(target, :ref) && _names_several(target.args[2:end]) ? first(target.args) : target
+            name = _kr_root(dest)
+            if name isa Symbol && Meta.isexpr(get(t.names, name, nothing), (:vect, :kr_of, :ref, :tuple, :.))
+                _list_after_write!(t, _replace_node(dest, name, t.names[name]), Any[_entry_of(given)])
+            end
         end
-        # `a .= b` and `a .+= b` write numbers into the array that `a` is.
-        (head === :.= || startswith(String(head), ".")) && return nothing
+        # A dotted assignment keeps the array under the same name.
+        startswith(String(head), ".") && return nothing
         head === :(=) || (given = Expr(:call, _kr_updates[head], target isa Symbol ? value(target) : target, given))
         seen = length(t.taken)
         _takes_value!(t, target, given)
@@ -419,6 +424,7 @@ function _changed_list!(t::_TextValues, called, given)
     added = name in (:push!, :pushfirst!) ? _each_given(given[2:end]) :
         name in (:append!, :prepend!) ? map(_entry_of, given[2:end]) :
         name in (:copy!, :copyto!) && length(given) == 2 ? Any[_entry_of(last(given))] :
+        name === :copyto! && 3 <= length(given) <= 5 ? Any[_entry_of(given[3])] :
         name === :splice! && length(given) == 3 ? Any[_entry_of(last(given))] :
         name === :insert! ? given[3:end] :
         name in (:setindex!, :fill!) ? first(given[2:end], 1) : Any[]
