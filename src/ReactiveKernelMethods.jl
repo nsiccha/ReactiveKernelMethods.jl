@@ -4,9 +4,9 @@ import DifferentiationInterface
 import LinearAlgebra
 import LogExpFunctions
 import ReactiveKernels
-# Register both printers before defining translations or running the workload.
-# Callers need only load ReactiveKernelMethods.
-import ReactiveKernelsCpp
+# Register the JAX printer before defining translations or running the workload.
+# Callers of JAX text need only load ReactiveKernelMethods. Whoever asks for C++
+# loads ReactiveKernelsCpp (`back_ends.jl`).
 import ReactiveKernelsJAX
 import MutatingFunctions
 import TOML
@@ -65,6 +65,7 @@ export ess_rhat_method
 export lbfgs_method, pathfinder_method, pathfinder_start_method, finite_start_method, importance_resampling_method,
        write_pathfinder_starts
 
+include("back_ends.jl")
 include("emitter_fallbacks.jl")
 include("bindings.jl")
 include("indexed.jl")

@@ -710,9 +710,11 @@ is 0, and the call runs with 0.
 
 `prototypes` are [`nuts_segment_prototypes`](@ref)'s keywords. They fix types
 only: the emitted bytes do not depend on their values or dimensions.
+Load ReactiveKernelsCpp first (`using ReactiveKernelsCpp`).
 Emitted sources take the publication scope of the model and data they embed: code from a private model stays private.
 """
 function nuts_segment_cpp_source(method::MethodSpec; name=:nuts_segment, kwargs...)
+    _need_back_end(:cpp, :nuts_segment_cpp_source)
     _portable_cpp_source(_nuts_segment_cpp_spec(method; kwargs...), name)
 end
 
@@ -720,10 +722,12 @@ end
     nuts_segment_cpp_header(method; cached=true, name=:nuts_segment, bindings=(;),
                             outputs=nuts_segment_outputs(method), prototypes...)
 
-The C declarations for [`nuts_segment_cpp_source`](@ref) with the same arguments. A
-comment at the record of inputs names the fields that an extension added.
+The C declarations for [`nuts_segment_cpp_source`](@ref) with the same arguments, which
+needs ReactiveKernelsCpp loaded as that does. A comment at the record of
+inputs names the fields that an extension added.
 """
 function nuts_segment_cpp_header(method::MethodSpec; name=:nuts_segment, kwargs...)
+    _need_back_end(:cpp, :nuts_segment_cpp_header)
     spec = _nuts_segment_cpp_spec(method; kwargs...)
     own = _cached_entry(_segment_entry(method.graph), get(kwargs, :cached, true))
     _added_comment(_portable_cpp_header(spec, name), name, Tuple(spec.have_names)[length(own)+1:end])
@@ -1151,19 +1155,25 @@ bounds without `0 < min_step_size < max_step_size`, a nonpositive or nonfinite
 `step_size_floor`) return status 1, and so do directions or variances
 that [`nuts_segment_prototypes`](@ref) would refuse. `prototypes` are
 [`nuts_step_size_search_prototypes`](@ref)'s keywords; they fix types only.
+Load ReactiveKernelsCpp first (`using ReactiveKernelsCpp`).
 Emitted sources take the publication scope of the model and data they embed: code from a private model stays private.
 """
-nuts_step_size_search_cpp_source(method::MethodSpec; name=:nuts_step_size_search, kwargs...) =
+function nuts_step_size_search_cpp_source(method::MethodSpec; name=:nuts_step_size_search, kwargs...)
+    _need_back_end(:cpp, :nuts_step_size_search_cpp_source)
     _portable_cpp_source(_nuts_step_size_search_cpp_spec(method; kwargs...), name)
+end
 
 """
     nuts_step_size_search_cpp_header(method; cached=true, name=:nuts_step_size_search,
         bindings=(;), prototypes...)
 
-The C declarations for [`nuts_step_size_search_cpp_source`](@ref) with the same arguments.
+The C declarations for [`nuts_step_size_search_cpp_source`](@ref) with the same arguments,
+which needs ReactiveKernelsCpp loaded as that does.
 """
-nuts_step_size_search_cpp_header(method::MethodSpec; name=:nuts_step_size_search, kwargs...) =
+function nuts_step_size_search_cpp_header(method::MethodSpec; name=:nuts_step_size_search, kwargs...)
+    _need_back_end(:cpp, :nuts_step_size_search_cpp_header)
     _portable_cpp_header(_nuts_step_size_search_cpp_spec(method; kwargs...), name)
+end
 
 # ---------------------------------------------------------------- the variates from a seed
 
@@ -1284,13 +1294,20 @@ name(const name_inputs*, name_outputs*)` with inputs `rk_seed`,
 the four tapes, in the order and layout of the segment's `variates`, in the
 result record `rk_result` (column-major, caller-owned buffers). A negative count or first transition, a dimension below 1 or a depth
 limit outside 0 to 62 is status 1; a buffer too small for the tapes is
-status 6.
+status 6. Load ReactiveKernelsCpp first (`using ReactiveKernelsCpp`).
 """
-nuts_variates_cpp_source(; name=:nuts_variates) = _portable_cpp_source(_nuts_variates, name)
+function nuts_variates_cpp_source(; name=:nuts_variates)
+    _need_back_end(:cpp, :nuts_variates_cpp_source)
+    _portable_cpp_source(_nuts_variates, name)
+end
 
 """
     nuts_variates_cpp_header(; name=:nuts_variates)
 
-The C declarations for [`nuts_variates_cpp_source`](@ref).
+The C declarations for [`nuts_variates_cpp_source`](@ref), which needs
+ReactiveKernelsCpp loaded as that does.
 """
-nuts_variates_cpp_header(; name=:nuts_variates) = _portable_cpp_header(_nuts_variates, name)
+function nuts_variates_cpp_header(; name=:nuts_variates)
+    _need_back_end(:cpp, :nuts_variates_cpp_header)
+    _portable_cpp_header(_nuts_variates, name)
+end

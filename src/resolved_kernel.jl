@@ -128,19 +128,23 @@ the matching C declarations. No native callback, RNG or sampler execution is
 used during emission. Where the build of the method decided a branch by a size,
 the function tests the sizes it is given first ([`resolved_procedure`](@ref)).
 On sizes that decide the branch the other way it returns the status 1, as for
-any argument it refuses, and carries no message. Emitted sources take the publication scope of the model and data they embed: code from a private model stays private.
+any argument it refuses, and carries no message.
+Load ReactiveKernelsCpp first (`using ReactiveKernelsCpp`). Emitted sources take the publication scope of the model and data they embed: code from a private model stays private.
 """
 function cpp_source(program::ResolvedMethod, prototypes::NamedTuple;
         bindings::NamedTuple=(;), outputs=program.outputs, output_names=outputs, name=:transition)
+    _need_back_end(:cpp, :cpp_source)
     _portable_cpp_source(resolved_kernel(program, prototypes; bindings, outputs, output_names), name)
 end
 
 """
     cpp_header(program::ResolvedMethod, prototypes; bindings=(;), outputs=program.outputs, output_names=outputs, name=:transition)
 
-The C declarations for [`cpp_source`](@ref) with the same arguments.
+The C declarations for [`cpp_source`](@ref) with the same arguments, which needs
+ReactiveKernelsCpp loaded as that does.
 """
 function cpp_header(program::ResolvedMethod, prototypes::NamedTuple;
         bindings::NamedTuple=(;), outputs=program.outputs, output_names=outputs, name=:transition)
+    _need_back_end(:cpp, :cpp_header)
     _portable_cpp_header(resolved_kernel(program, prototypes; bindings, outputs, output_names), name)
 end

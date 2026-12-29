@@ -38,8 +38,10 @@ This lists the unregistered transitive dependency OutputSignatures explicitly;
 with the Pkg of Julia 1.12 or older, `Pkg.instantiate()` alone does not
 discover its source from ReactiveKernels.
 ReactiveKernelsCpp and ReactiveKernelsJAX supply the C++ and JAX printers.
-Keep both at the same commit as ReactiveKernels. ReactiveKernelMethods loads
-both automatically, including when you use an existing sampler.
+Keep both at the same commit as ReactiveKernels. ReactiveKernelMethods loads the
+JAX printer itself. The C++ printer is loaded by whoever asks for C++: write
+`using ReactiveKernelsCpp` before the first call of a function that writes C++
+([Portable C++ and C](#portable-c-and-c)).
 The resulting Manifest records the resolved versions.
 
 From 0.1.97, `Pkg.add` precompiles Julia sampling with the No-U-Turn Sampler
@@ -850,12 +852,18 @@ The target must be a `PureKernel` (or a black box closed with
 evaluates no target and draws nothing:
 
 ```julia
+using ReactiveKernelsCpp   # the C++ printer, which ReactiveKernelMethods does not load
 target = PureKernel(my_target; have=(:position, :control), want=(:logdensity, :gradient))
 m = reactive_nuts_method(; value_and_gradient=target, rule=:dynamichmc,
     metric=:diagonal, randomness=nuts_randomness(:injected_graph))
 source = nuts_cpp_source(m; exemplar...)   # exemplar: reactive_nuts_prototypes' keywords
 header = nuts_cpp_header(m; exemplar...)   # C declarations for the entry
 ```
+
+From 0.1.99 every function here that writes C++ (`cpp_source`, `cpp_header`, the
+`nuts_…_cpp_source` and `nuts_…_cpp_header` functions, and `wasm_sources`) needs
+`using ReactiveKernelsCpp` once in the session. Without it the call stops before
+any work and names the package.
 
 The entry is `int nuts_transition(const nuts_transition_inputs*,
 nuts_transition_outputs*)`. The caller supplies every variate in the key record
@@ -1094,6 +1102,7 @@ effective = kish_effective_size(log_weights, n)
   prepared = prepare_julia(look)
   transition!(prepared; draws=later, n=250).ess_bulk      # compiled Julia
   jax_source(look)                                        # as a JAX module
+  using ReactiveKernelsCpp                                # the C++ printer
   cpp_source(look; name=:ess_rhat)                        # as portable C++
   ```
 

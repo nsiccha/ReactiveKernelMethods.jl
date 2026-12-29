@@ -99,8 +99,14 @@ function _sampler_emission(s::SamplerTransition{Names}; outputs=Names, kwargs...
 end
 resolved_procedure(s::SamplerTransition; kwargs...) = resolved_procedure(s.program,s.prototypes; _sampler_emission(s; kwargs...)...)
 resolved_kernel(s::SamplerTransition; kwargs...) = resolved_kernel(s.program,s.prototypes; _sampler_emission(s; kwargs...)...)
-cpp_source(s::SamplerTransition; kwargs...) = cpp_source(s.program,s.prototypes; _sampler_emission(s; kwargs...)...)
-cpp_header(s::SamplerTransition; kwargs...) = cpp_header(s.program,s.prototypes; _sampler_emission(s; kwargs...)...)
+function cpp_source(s::SamplerTransition; kwargs...)
+    _need_back_end(:cpp, :cpp_source)
+    cpp_source(s.program, s.prototypes; _sampler_emission(s; kwargs...)...)
+end
+function cpp_header(s::SamplerTransition; kwargs...)
+    _need_back_end(:cpp, :cpp_header)
+    cpp_header(s.program, s.prototypes; _sampler_emission(s; kwargs...)...)
+end
 
 _sampler_binding(name, @nospecialize(f::Union{_MethodKernel,_KernelRoutine,_KernelLayer})) = f
 function _sampler_binding(name, spec::ReactiveKernels.KernelSpec)

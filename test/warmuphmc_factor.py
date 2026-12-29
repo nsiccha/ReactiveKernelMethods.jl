@@ -1,6 +1,10 @@
 """Pass a batch of Pathfinder starts to the first round of a checked warm-up, and take one over a restart."""
-from pathlib import Path
 import sys
+
+# Imports may read installed Julia package trees; never add bytecode there.
+sys.dont_write_bytecode = True
+
+from pathlib import Path
 
 import jax
 import jax.numpy as jnp

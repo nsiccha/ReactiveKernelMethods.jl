@@ -1,6 +1,7 @@
 module NUTSAdvance
 using Test, Random, LinearAlgebra
 using ReactiveKernelMethods
+using ReactiveKernelsCpp
 using ReactiveKernels: @kernel
 import JSON
 const RKM = ReactiveKernelMethods

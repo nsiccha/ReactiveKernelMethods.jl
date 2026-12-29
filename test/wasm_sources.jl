@@ -1,6 +1,7 @@
 module WasmSourcesMeta
 using Test
 using ReactiveKernelMethods
+using ReactiveKernelsCpp
 using ReactiveKernelMethods: @kernel
 import ReactiveKernels
 

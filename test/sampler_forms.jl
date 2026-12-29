@@ -22,6 +22,7 @@ using Test
 using LinearAlgebra: Cholesky, dot
 using Random: Xoshiro
 using ReactiveKernelMethods
+using ReactiveKernelsCpp
 using ReactiveKernels: @kernel
 import JSON
 include("claims_fixtures.jl")

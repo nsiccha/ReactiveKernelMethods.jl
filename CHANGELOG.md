@@ -82,6 +82,28 @@ below, with what to change.
   under a second name, a choice between two of a vector, a matrix and a transposed
   vector, and an argument whose default names a value that the call gives for
   another argument.
+- **C++ is written only where ReactiveKernelsCpp is loaded.** The eleven functions that
+  write it, and ReactiveKernels' own `cpp_source`, `cpp_entry` and `cpp_library`, stop
+  after `using ReactiveKernelMethods` alone.
+
+### C++ is written only where ReactiveKernelsCpp is loaded
+
+- **Breaking: `using ReactiveKernelMethods` no longer loads ReactiveKernels' C++
+  printer.** Eleven functions need it: `cpp_source`, `cpp_header`,
+  `nuts_cpp_source`, `nuts_cpp_header`, `nuts_segment_cpp_source`,
+  `nuts_segment_cpp_header`, `nuts_step_size_search_cpp_source`,
+  `nuts_step_size_search_cpp_header`, `nuts_variates_cpp_source`,
+  `nuts_variates_cpp_header` and `wasm_sources`. Without it each stops before
+  any work, with an error that names the function and the package.
+  - ReactiveKernels' own functions for C++ stop too where only this package was
+    loaded, with ReactiveKernels' error: `ReactiveKernels.cpp_source` of a kernel,
+    `cpp_entry` and `cpp_library`. `wasm_sources` takes what `cpp_entry` gives, so
+    its callers meet the error there first.
+  - **What to change:** add ReactiveKernelsCpp to your project, and write
+    `using ReactiveKernelsCpp` beside `using ReactiveKernelMethods`. The text is
+    the same as before. Whoever writes no C++ changes nothing.
+  - **Why:** a change to the C++ printer rebuilt this package's compiled code,
+    also for those who only sample in Julia or in JAX.
 
 ### A model's log density as the target of every gradient method but one
 
@@ -193,8 +215,14 @@ for the inverse mass factor `C`. This avoids losing the velocity when a
 small directional variance minus one rounds to −1. A saved low-rank leaf
 tree has a new field `standard_momentum=true`. Finish an old transition
 with the old version or start from the last completed draw with a fresh
-`nuts_advance_state(q, L; rule, metric=:lowrank)`. Rebuild bound kernels
-and emitted programs. Observers see w as momentum and Cw as velocity.
+`nuts_advance_state(q, L; rule, metric=:lowrank)`. A caller that takes the
+names or the layout of the tree from `nuts_advance_state` has to give
+`metric=:lowrank` there too. A fresh tree is no longer zero in every field,
+so take it from that function. Both also work with 0.1.98. **Without them an
+old tree can go unnoticed:** a caller that fills the inputs of
+`nuts_advance_method` by name from its prototypes gets the new field from there,
+and the old momenta are then read as the new ones, without an error. Rebuild
+bound kernels and emitted programs. Observers see w as momentum and Cw as velocity.
 An all-zero set of directions agrees with a diagonal run up to rounding.
 
 For low-rank prototypes and the dedicated C++ segment and search, the

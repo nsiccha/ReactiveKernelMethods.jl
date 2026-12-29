@@ -5,6 +5,7 @@
 module PortableNUTS
 using Test, Random
 using ReactiveKernelMethods
+using ReactiveKernelsCpp
 using ReactiveKernels: prepare
 const RKM = ReactiveKernelMethods
 include("nuts_cpp_fixtures.jl")

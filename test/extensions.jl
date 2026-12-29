@@ -16,6 +16,7 @@ import JSON
 # The backend that a warm-up which adapts its centring names (`ad_backend`).
 import DifferentiationInterface, Enzyme
 using ReactiveKernelMethods
+using ReactiveKernelsCpp
 using ReactiveKernelMethods: @kernel, only_saves_work
 using ReactiveKernels: @traceable
 # The accumulators of the package, which an extension holds as a state of the method does.

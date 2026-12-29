@@ -103,6 +103,7 @@ include("claims_samplers.jl")
 include("sampler_forms.jl")
 include("direct_jax.jl")
 include("image_invalidation.jl")
+include("back_ends.jl")
 include("rendered_manual.jl")
 # These three need PythonCall with a Python that has JAX, and no card.
 if haskey(ENV, "RKM_PYTHON_TESTS")
