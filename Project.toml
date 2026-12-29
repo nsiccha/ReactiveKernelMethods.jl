@@ -24,9 +24,9 @@ LogExpFunctions = {url = "https://github.com/nsiccha/LogExpFunctions.jl.git", re
 MutatingFunctions = {url = "https://github.com/nsiccha/MutatingFunctions.jl.git", rev = "9a8d312faaf6a66f5e3ecb5d1e2d47b053aa12e8"}
 # Both printers use the same revision as the core. ReactiveKernelsCpp is a weak
 # dependency: this entry and its bound below say which one fits.
-ReactiveKernels = {url = "https://github.com/nsiccha/ReactiveKernels.jl.git", rev = "1e8fddda95a21e40c655ac456099fcd2b5198c3a", subdir = "packages/ReactiveKernels"}
-ReactiveKernelsCpp = {url = "https://github.com/nsiccha/ReactiveKernels.jl.git", rev = "1e8fddda95a21e40c655ac456099fcd2b5198c3a", subdir = "packages/ReactiveKernelsCpp"}
-ReactiveKernelsJAX = {url = "https://github.com/nsiccha/ReactiveKernels.jl.git", rev = "1e8fddda95a21e40c655ac456099fcd2b5198c3a", subdir = "packages/ReactiveKernelsJAX"}
+ReactiveKernels = {url = "https://github.com/nsiccha/ReactiveKernels.jl.git", rev = "7409f17a98755d39ad39119260e999d758d30a9f", subdir = "packages/ReactiveKernels"}
+ReactiveKernelsCpp = {url = "https://github.com/nsiccha/ReactiveKernels.jl.git", rev = "7409f17a98755d39ad39119260e999d758d30a9f", subdir = "packages/ReactiveKernelsCpp"}
+ReactiveKernelsJAX = {url = "https://github.com/nsiccha/ReactiveKernels.jl.git", rev = "7409f17a98755d39ad39119260e999d758d30a9f", subdir = "packages/ReactiveKernelsJAX"}
 # BayesianRegressionModels and its pinned Distributions fork declare this as
 # `rev = "dogfood"`. A consumer's resolver reads every table, so this one must
 # name the same url and rev, or it stops with `[sources] conflict`.
