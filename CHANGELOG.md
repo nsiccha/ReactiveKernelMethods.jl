@@ -11,6 +11,16 @@ this file. An entry that breaks something a dependant relies on says
 
 ## 0.1.100
 
+### `@view`, `@inbounds` and `@.` inside of an expression
+
+- `y = sum(@view w[2:end])`, `y = (@inbounds w[2]) + 1` and
+  `y = sum(@. 2w + x)` are built, in an update, in an equation and in a
+  function of the state. So are `@fastmath` and `@evalpoly`. Up to now the
+  build stopped with "`input_1` not defined". `@inbounds` leaves the checks of
+  the bounds in.
+- Any other macro in an expression is refused by its name, as `@views` and
+  `raw"..."`.
+
 ### A name gets another value while a second name stands for the one before
 
 - **Another value than before, now Julia's:** an argument keeps the named tuple

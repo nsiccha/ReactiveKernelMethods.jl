@@ -1,0 +1,81 @@
+# Forms of an update's text that say something which another form says too (src/kernel_forms.jl). Each text is run as an update,
+# in the interpreter and as compiled Julia, and in plain Julia.
+module KernelForms
+using Test
+using ReactiveKernelMethods
+using ReactiveKernelMethods: @kernel
+
+const INPUTS = (; x=[3.0, 1.0, 2.0], w=[5.0, 4.0, 6.0], M=[3.0 1.0; 2.0 4.0], r=(; low=[1.0, 2.0], high=3.0), n=2, y=0.0, z=1.0)
+const STATES = Ref(0)
+half(v) = v ./ 2
+function build(body, equations="")
+    s = Core.eval(@__MODULE__, Meta.parse("@kernel forms_$(STATES[] += 1)($(join(keys(INPUTS), ", "))) = begin\n$equations\n" *
+        "go!() = begin\n$body\nend\nend"))
+    Base.invokelatest(compile_state_transition, s, :go!, INPUTS; outputs=(:x, :w, :M, :y))
+end
+function plain(body, equations="")
+    given = Expr(:block, (:($n = $(deepcopy(v))) for (n, v) in pairs(INPUTS))...)
+    Core.eval(@__MODULE__, Expr(:let, given, Meta.parse("begin\n$equations\n$body\n(; x, w, M, y)\nend")))
+end
+function right(body, equations="")
+    s, expected = build(body, equations), plain(body, equations)
+    @test run!(s) == expected
+    @test transition!(prepare_julia(s)) == expected
+end
+# The macro's own error is around that of the build.
+function refusal(body, equations="")
+    try
+        build(body, equations)
+    catch err
+        err isa LoadError && (err = err.error)
+        return err isa ArgumentError ? err.msg : rethrow()
+    end
+    "a method was built"
+end
+
+@testset "Julia's own macros in an update: $body" for body in ("y = (@inbounds w[2]) + 1", "@inbounds y = w[2]", "@inbounds w[2] = 9.0",
+        "@inbounds for i in 1:2\ny += w[i]\nend", "@inbounds begin\nw[2] = 9.0\ny = w[2]\nend", "if (@inbounds w[2]) > 1\ny = 7.0\nend",
+        "@inbounds for i in eachindex(w)\n@inbounds w[i] = x[i]\nend", "y = sum(map(e -> (@inbounds w[2]) * e, x))",
+        "y = sum(@view w[1:2])", "y = z * (@view w[1:2])[2]", "y = sum(@view w[2:end])", "y = sum(@view w[begin:end-1])",
+        "y = sum(@view M[end, :])", "y = sum(@view M[:, n])", "y = sum(@view r.low[1:1])", "y = sum(@view (w .+ x)[2:end])",
+        "y = sum(@view w[w[1] > 1 ? (1:2) : (1:3)])", "y = sum(e for e in @view w[1:2])", "y = sum(sum(@view M[:, i]) for i in 1:2)",
+        "for i in 1:2\ny += sum(@view M[i, :])\nend", "y = sum(half(@view w[1:2]))", "y = sum(Base.@view w[1:2])",
+        "y = sum(@. 2w + x)", "w .= (@. 2w + x)", "w = @. 2w + x", "@. w = 2w + x", "@. w += x", "y = (@. 2w + x)[2]",
+        "y = sum(@. ifelse(w > 4.5, w, x))", "y = sum(@. \$sum(w) + x)", "w = @.(2w + half(x))",
+        "y = @fastmath z + w[1]", "@fastmath y += z", "y = @evalpoly z 1.0 2.0")
+    right(body)
+end
+@testset "Julia's own macros in an equation: $equation" for (equation, line) in ("b = @. 2x + w" => "y = sum(b)",
+        "b = sum(@. 2x + w)" => "y = b", "b = sum(@view x[1:2])" => "y = b", "b = sum(@view x[2:end])" => "y = b",
+        "b = @inbounds x[2]" => "y = b", "b = z + @inbounds(x[2])" => "y = b", "b = @fastmath z + z" => "y = b",
+        "b = @evalpoly z 1.0 2.0" => "y = b")
+    right(line, equation)
+end
+@testset "a function of the state with a macro in it: $f" for (f, call) in ("helper(v) = v + @inbounds x[2]" => "helper(z)",
+        "helper(v) = @. 2v + 1" => "sum(helper(x))", "helper(v) = sum(@view v[2:end])" => "helper(x)")
+    right("y = $call", f)
+end
+@testset "another macro in an expression is refused by its name: $macro_name" for (macro_name, line) in ("@views" => "y = sum(@views w[1:2])",
+        "@raw_str" => "y = length(raw\"abc\") + z", "@something" => "y = @something(nothing, z)", "@assert" => "y = @assert z > 0")
+    @test startswith(refusal(line), "a kernel update cannot use `$macro_name` in an expression; write out what the macro makes of its text, or " *
+        "call a function of your own that uses it")
+end
+@testset "a macro of the module with the name of Julia's is not Julia's" begin
+    other = Module()
+    Core.eval(other, :(using ReactiveKernelMethods: @kernel))
+    Core.eval(other, :(macro inbounds(x) esc(:(2 * $x)) end))
+    said = try
+        Core.eval(other, Meta.parse("@kernel its_own(w, y) = begin\ngo!() = begin\ny = 1.0 + @inbounds(w[2])\nend\nend")); "read"
+    catch err
+        sprint(showerror, err isa LoadError ? err.error : err)
+    end
+    @test occursin("cannot use `@inbounds` in an expression", said)
+end
+# The words show the author's text, and not what the macro became.
+@testset "a refusal says the view as an author does" begin
+    said = refusal("v = @view w[1:2]\nw[1] = 9.0\ny = sum(v)")
+    @test startswith(said, "a line gives `v` the value `")
+    @test !occursin("Base.", first(split(said, ", which in Julia")))
+end
+@test startswith(refusal("y = sum(@view x[(1,)..., end])"), "a kernel update cannot use `end` beside a splatted index; say which index each entry is")
+end
