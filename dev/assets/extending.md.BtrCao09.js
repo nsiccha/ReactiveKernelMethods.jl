@@ -8,7 +8,7 @@ import{at as e,it as t,n,yt as r}from"./chunks/framework.Dv6LW42v.js";var i=JSON
 <span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">        worst </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;"> max</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(worst, </span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;">abs</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(energy_error))</span></span>
 <span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">        energies[index </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">+</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;"> 1</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">] </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;"> z</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">.</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">energy</span></span>
 <span class="line"><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">    end</span></span>
-<span class="line"><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">end</span></span></code></pre></div><p>Every builder of a NUTS method takes observers by keyword: <code>reactive_nuts_method</code>, <code>nuts_advance_method</code>, <code>nuts_segment_method</code>, <code>warmuphmc_method</code> and <code>fixed_dense_method</code>.</p><div class="language-julia" dir="ltr"><button title="Copy code" data-copied="Copied" class="copy"></button><span class="lang">julia</span><pre class="shiki shiki-themes github-light github-dark" style="--shiki-light:#24292e;--shiki-dark:#e1e4e8;--shiki-light-bg:#fff;--shiki-dark-bg:#24292e;" tabindex="0" dir="ltr"><code><span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">forward </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;"> method_text</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;">reactive_nuts_method</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(; value_and_gradient</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">target, observers</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(energy_watch, leaf_count)))</span></span></code></pre></div><p>Observers run in the order given, which the test reads off the method&#39;s text. A point without a listener leaves no instruction in the program, and the statements of a listener stand in the method&#39;s text in the place of the point.</p><h2 id="What-an-observer-reads-and-writes" tabindex="-1">What an observer reads and writes <a class="header-anchor" href="#What-an-observer-reads-and-writes" aria-label="Permalink to “What an observer reads and writes”">​</a></h2><p>An observer <strong>reads</strong> the values that a point passes, its own fields, and the names in its header. It <strong>writes</strong> its own fields, which are the names that its text assigns. It writes nothing else: no quantity of the method, no field of another observer, no name of its header, and nothing through a value that a point passes. The method therefore computes with an observer what it computes without one, and the draws are the same.</p><p>A header names what the observer depends on besides the points:</p><table tabindex="0"><thead><tr><th style="text-align:left;">A name in the header</th><th style="text-align:left;">Example</th><th style="text-align:left;">Where</th></tr></thead><tbody><tr><td style="text-align:left;">an input of the method</td><td style="text-align:left;"><code>max_depth</code></td><td style="text-align:left;">every builder</td></tr><tr><td style="text-align:left;">the number of doublings done, 0 while the first tree is built</td><td style="text-align:left;"><code>num_doublings</code></td><td style="text-align:left;">every builder</td></tr><tr><td style="text-align:left;">the step size and the depth limit of the transition under way</td><td style="text-align:left;"><code>step_size</code>, <code>max_depth</code></td><td style="text-align:left;">the two chains, which keep them in their state</td></tr><tr><td style="text-align:left;">the transitions since the last restart, and the number of restarts</td><td style="text-align:left;"><code>epoch_transitions</code>, <code>restarts</code></td><td style="text-align:left;"><code>warmuphmc_method</code></td></tr><tr><td style="text-align:left;">a setting of a chain&#39;s prototype</td><td style="text-align:left;"><code>n_draws</code></td><td style="text-align:left;">the two chains</td></tr><tr><td style="text-align:left;">an input of the observer&#39;s own</td><td style="text-align:left;"><code>limit</code></td><td style="text-align:left;">every builder, with <code>inputs</code></td></tr></tbody></table><p>A setting is a keyword of the prototype&#39;s builder, <code>warmuphmc_prototype</code> or <code>fixed_dense_prototype</code>. Any other name of the method is refused when the method is built, and the refusal says what the name is and how to take it.</p><p>An emitted entry returns a field of an observer when <code>outputs</code> names it, as in <code>jax_nuts_source(method; outputs=(nuts_outputs(method)..., :worst))</code>. A function of Julia that the observer calls is written into a JAX module where ReactiveKernels has a translation of it, or can write the function&#39;s own code, as it does for <code>divrem</code>. Where it can do neither, writing the module stops with an error that shows the call.</p><p>A caller that resolves the method itself names the field as one more output, and takes the entry for those outputs from the function that gives the method&#39;s own, with the keyword <code>outputs</code>: <code>nuts_inputs(method; outputs)</code>, <code>nuts_segment_inputs(method; outputs)</code> or <code>nuts_advance_inputs(method; outputs)</code>. The test resolves and runs a method with this helper:</p><div class="language-julia" dir="ltr"><button title="Copy code" data-copied="Copied" class="copy"></button><span class="lang">julia</span><pre class="shiki shiki-themes github-light github-dark" style="--shiki-light:#24292e;--shiki-dark:#e1e4e8;--shiki-light-bg:#fff;--shiki-dark-bg:#24292e;" tabindex="0" dir="ltr"><code><span class="line"><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0;">run_program</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(method, prototypes, valid, outputs) </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;"> begin</span></span>
+<span class="line"><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">end</span></span></code></pre></div><p>Every builder of a NUTS method takes observers by keyword: <code>reactive_nuts_method</code>, <code>nuts_advance_method</code>, <code>nuts_segment_method</code>, <code>warmuphmc_method</code> and <code>fixed_dense_method</code>.</p><div class="language-julia" dir="ltr"><button title="Copy code" data-copied="Copied" class="copy"></button><span class="lang">julia</span><pre class="shiki shiki-themes github-light github-dark" style="--shiki-light:#24292e;--shiki-dark:#e1e4e8;--shiki-light-bg:#fff;--shiki-dark-bg:#24292e;" tabindex="0" dir="ltr"><code><span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">forward </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;"> method_text</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;">reactive_nuts_method</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(; value_and_gradient</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">target, observers</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(energy_watch, leaf_count)))</span></span></code></pre></div><p>Observers run in the order given, which the test reads off the method&#39;s text. A point without a listener leaves no instruction in the program, and the statements of a listener stand in the method&#39;s text in the place of the point.</p><h2 id="What-an-observer-reads-and-writes" tabindex="-1">What an observer reads and writes <a class="header-anchor" href="#What-an-observer-reads-and-writes" aria-label="Permalink to “What an observer reads and writes”">​</a></h2><p>An observer <strong>reads</strong> the values that a point passes, its own fields, and the names in its header. It <strong>writes</strong> its own fields. An assignment to a name declared with <code>local</code> stays inside the call. For instance, <code>local count = 0</code> in one method gives it a private counter. Another method and an output named <code>count</code> still see the observer&#39;s field. It writes nothing else: no quantity of the method, no field of another observer, no name of its header, and nothing through a value that a point passes. The method therefore computes with an observer what it computes without one, and the draws are the same.</p><p>A header names what the observer depends on besides the points:</p><table tabindex="0"><thead><tr><th style="text-align:left;">A name in the header</th><th style="text-align:left;">Example</th><th style="text-align:left;">Where</th></tr></thead><tbody><tr><td style="text-align:left;">an input of the method</td><td style="text-align:left;"><code>max_depth</code></td><td style="text-align:left;">every builder</td></tr><tr><td style="text-align:left;">the number of doublings done, 0 while the first tree is built</td><td style="text-align:left;"><code>num_doublings</code></td><td style="text-align:left;">every builder</td></tr><tr><td style="text-align:left;">the step size and the depth limit of the transition under way</td><td style="text-align:left;"><code>step_size</code>, <code>max_depth</code></td><td style="text-align:left;">the two chains, which keep them in their state</td></tr><tr><td style="text-align:left;">the transitions since the last restart, and the number of restarts</td><td style="text-align:left;"><code>epoch_transitions</code>, <code>restarts</code></td><td style="text-align:left;"><code>warmuphmc_method</code></td></tr><tr><td style="text-align:left;">a setting of a chain&#39;s prototype</td><td style="text-align:left;"><code>n_draws</code></td><td style="text-align:left;">the two chains</td></tr><tr><td style="text-align:left;">an input of the observer&#39;s own</td><td style="text-align:left;"><code>limit</code></td><td style="text-align:left;">every builder, with <code>inputs</code></td></tr></tbody></table><p>A setting is a keyword of the prototype&#39;s builder, <code>warmuphmc_prototype</code> or <code>fixed_dense_prototype</code>. Any other name of the method is refused when the method is built, and the refusal says what the name is and how to take it.</p><p>An emitted entry returns a field of an observer when <code>outputs</code> names it, as in <code>jax_nuts_source(method; outputs=(nuts_outputs(method)..., :worst))</code>. A function of Julia that the observer calls is written into a JAX module where ReactiveKernels has a translation of it, or can write the function&#39;s own code, as it does for <code>divrem</code>. Where it can do neither, writing the module stops with an error that shows the call.</p><p>A caller that resolves the method itself names the field as one more output, and takes the entry for those outputs from the function that gives the method&#39;s own, with the keyword <code>outputs</code>: <code>nuts_inputs(method; outputs)</code>, <code>nuts_segment_inputs(method; outputs)</code> or <code>nuts_advance_inputs(method; outputs)</code>. The test resolves and runs a method with this helper:</p><div class="language-julia" dir="ltr"><button title="Copy code" data-copied="Copied" class="copy"></button><span class="lang">julia</span><pre class="shiki shiki-themes github-light github-dark" style="--shiki-light:#24292e;--shiki-dark:#e1e4e8;--shiki-light-bg:#fff;--shiki-dark-bg:#24292e;" tabindex="0" dir="ltr"><code><span class="line"><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0;">run_program</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(method, prototypes, valid, outputs) </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;"> begin</span></span>
 <span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">    program </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;"> resolve_method</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(method; valid, outputs)</span></span>
 <span class="line"><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;">    NamedTuple{outputs}</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;">run_resolved</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(program, </span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;">map</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(name </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">-&gt;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;"> prototypes[name], program</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">.</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">inputs)</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">...</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">))</span></span>
 <span class="line"><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">end</span></span></code></pre></div><p>On the leaf step it asks for the count of <code>leaf_count</code> beside the step&#39;s own outputs, twice:</p><div class="language-julia" dir="ltr"><button title="Copy code" data-copied="Copied" class="copy"></button><span class="lang">julia</span><pre class="shiki shiki-themes github-light github-dark" style="--shiki-light:#24292e;--shiki-dark:#e1e4e8;--shiki-light-bg:#fff;--shiki-dark-bg:#24292e;" tabindex="0" dir="ltr"><code><span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">outputs </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;"> (</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;">nuts_advance_outputs</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(leaf)</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">...</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">, </span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;">:visited</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">)</span></span>
@@ -37,7 +37,7 @@ import{at as e,it as t,n,yt as r}from"./chunks/framework.Dv6LW42v.js";var i=JSON
 <span class="line"><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;">        add!</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(sums, z</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">.</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">position)</span></span>
 <span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">        sum_count </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">+=</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;"> 1</span></span>
 <span class="line"><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">    end</span></span>
-<span class="line"><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">end</span></span></code></pre></div><ul><li><p><strong>The accumulator keeps its values in fields of the observer.</strong> The observer&#39;s own text assigns each of them, and that assignment is the field&#39;s start and its shape. An update of the accumulator writes those fields and nothing else of the method.</p></li><li><p><strong>A value that the accumulator only reads is an input in the observer&#39;s header,</strong> given where the accumulator is held, as <code>aim</code> is in <code>leaf_averaging</code> below.</p></li><li><p><strong><code>shifted_sums</code> reads how many values its sums hold, as <code>count</code>.</strong> Whoever holds the sums counts them, so the observer keeps the count in a field of its own: 0 where it starts the sums, and one more with each value it adds. Without <code>count=</code> the state is refused where it is held (&quot;has no value for its input count&quot;). With the count the sums give <code>sums.mean</code> and <code>sums.sd</code>, the mean and the corrected standard deviation of each coordinate; <code>sd</code> is NaN below two values.</p></li><li><p><strong>Each accumulator keeps its values in fields of its own.</strong> Two accumulators of one observer that are given the same field, and whose updates both write it, are refused when the method is built: the second would be the first, written once more. Two may read the same value. Nor does an accumulator write a value which another one keeps as its own, as <code>sums.delta</code> is: an update that assigns it is refused, whether the accumulator was given the value where it is held (<code>other = resets(sums.delta)</code>), or its update is told the value or handed the other accumulator at the call. It may read such a value.</p></li><li><p><strong>The arguments of an update are values.</strong> What an update is told where it is called, as <code>z.position</code> in <code>add!(sums, z.position)</code>, it reads. Where the call gives a plain value, a number or an array, an assignment to the name of the argument changes the update&#39;s copy of what it was told, and not the caller&#39;s value. So an update that assigns the name and then neither reads it for anything else nor returns it is refused when the method is built. The same holds for <code>x[i] = v</code> and <code>copy!(x, v)</code>. A named tuple or a random stream that is handed whole to an update of a state, with <code>!</code>, is no copy: <code>r = (; r..., counter=0)</code> and <code>copy!(r, q)</code> give the caller&#39;s the whole value, <code>r.counter = 0</code> writes its field, and a random stream moves with each draw. The new value has the fields of the named tuple that was told: one with other fields is refused when the method is built. A free update has every name that it assigns to itself, so there an assignment to the name of an argument that holds a named tuple or a random stream is refused: write <code>copy!(r, q)</code>, assign the fields, or give the new value a name of its own. An accumulator writes a field of the observer only where it was given that field where it is held.</p></li><li><p><strong>What is handed whole is no copy.</strong> An update that is handed the phase point <code>z</code> or another accumulator whole, and assigns a field of it, writes that field itself. The text is refused where the field is the method&#39;s, as every field of <code>z</code> is, and where the other accumulator keeps the field as its own. Where the field is one of the observer&#39;s own, the text is built and the write arrives. A second name for a record, as an equation <code>again = kept</code> gives one, is the same record and no copy, so a write through one name shows through the other.</p></li><li><p><strong><code>held = copy(z)</code> is a copy of the phase point.</strong> Its fields are fields of the observer, as <code>held_position</code> and <code>held_logdensity</code>, and <code>outputs</code> can name one. The <code>inverse_mass</code> of a low-rank metric is no such record but one value with the metric&#39;s three parts, and an observer that copies it is refused when the method is built.</p></li></ul><p>A value that an accumulator computes is read with a dot, as a method of the package reads it. It is a quantity of the method under the accumulator&#39;s name: <code>averaging.step</code> is <code>averaging_step</code>. This observer tells <code>dual_averaging</code> the acceptance probability of each state of a transition, <code>exp(min(energy_error, 0))</code>:</p><div class="language-julia" dir="ltr"><button title="Copy code" data-copied="Copied" class="copy"></button><span class="lang">julia</span><pre class="shiki shiki-themes github-light github-dark" style="--shiki-light:#24292e;--shiki-dark:#e1e4e8;--shiki-light-bg:#fff;--shiki-dark-bg:#24292e;" tabindex="0" dir="ltr"><code><span class="line"><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;">@kernel</span><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0;"> leaf_averaging</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(aim, step_size) </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;"> begin</span></span>
+<span class="line"><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">end</span></span></code></pre></div><ul><li><p><strong>The accumulator keeps its values in fields of the observer.</strong> The observer&#39;s own text assigns each of them, and that assignment is the field&#39;s start and its shape. An update of the accumulator writes those fields and nothing else of the method.</p></li><li><p><strong>A value that the accumulator only reads is an input in the observer&#39;s header,</strong> given where the accumulator is held, as <code>aim</code> is in <code>leaf_averaging</code> below.</p></li><li><p><strong><code>shifted_sums</code> reads how many values its sums hold, as <code>count</code>.</strong> Whoever holds the sums counts them, so the observer keeps the count in a field of its own: 0 where it starts the sums, and one more with each value it adds. Without <code>count=</code> the state is refused where it is held (&quot;has no value for its input count&quot;). With the count the sums give <code>sums.mean</code> and <code>sums.sd</code>, the mean and the corrected standard deviation of each coordinate; <code>sd</code> is NaN below two values.</p></li><li><p><strong>Each accumulator keeps its values in fields of its own.</strong> Two accumulators of one observer that are given the same field, and whose updates both write it, are refused when the method is built: the second would be the first, written once more. Two may read the same value. Nor does an accumulator write a value which another one keeps as its own, as <code>sums.delta</code> is: an update that assigns it is refused, whether the accumulator was given the value where it is held (<code>other = resets(sums.delta)</code>), or its update is told the value or handed the other accumulator at the call. It may read such a value.</p></li><li><p><strong>The arguments of an update are values.</strong> What an update is told where it is called, as <code>z.position</code> in <code>add!(sums, z.position)</code>, it reads. Where the call gives a plain value, a number or an array, an assignment to the name of the argument changes the update&#39;s copy of what it was told, and not the caller&#39;s value. So an update that assigns the name and then neither reads it for anything else nor returns it is refused when the method is built. The same holds for <code>x[i] = v</code> and <code>copy!(x, v)</code>. In Julia such a write into an array reaches the caller&#39;s array too. So where the update reads <code>x</code> after the write, the method is refused if a later line reads the caller&#39;s array or the caller gets it back. Return the new array, as in <code>x = add!(x, y)</code>, or hand over <code>copy(x)</code> where the caller&#39;s is to stay. A named tuple, a random stream or a state that is handed whole to an update is no copy: <code>copy!(r, q)</code> gives the caller&#39;s the whole value, <code>r.counter = 0</code> writes its field, and a random stream moves with each draw. An assignment to the name of such an argument, as <code>r = (; r..., counter=0)</code> or <code>r = q</code>, is refused when the method is built: in Julia the caller&#39;s value stays as it is there. Write <code>copy!(r, q)</code> or assign the fields where the caller&#39;s value is to change, and give the new value a name of its own where it is not. An accumulator writes a field of the observer only where it was given that field where it is held.</p></li><li><p><strong>What is handed whole is no copy.</strong> An update that is handed the phase point <code>z</code> or another accumulator whole, and assigns a field of it, writes that field itself. The text is refused where the field is the method&#39;s, as every field of <code>z</code> is, and where the other accumulator keeps the field as its own. Where the field is one of the observer&#39;s own, the text is built and the write arrives. A second name for a record, as an equation <code>again = kept</code> gives one, is the same record and no copy, so a write through one name shows through the other.</p></li><li><p><strong><code>held = copy(z)</code> is a copy of the phase point.</strong> Its fields are fields of the observer, as <code>held_position</code> and <code>held_logdensity</code>, and <code>outputs</code> can name one. The <code>inverse_mass</code> of a low-rank metric is no such record but one value with the metric&#39;s three parts, and an observer that copies it is refused when the method is built.</p></li></ul><p>A value that an accumulator computes is read with a dot, as a method of the package reads it. It is a quantity of the method under the accumulator&#39;s name: <code>averaging.step</code> is <code>averaging_step</code>. This observer tells <code>dual_averaging</code> the acceptance probability of each state of a transition, <code>exp(min(energy_error, 0))</code>:</p><div class="language-julia" dir="ltr"><button title="Copy code" data-copied="Copied" class="copy"></button><span class="lang">julia</span><pre class="shiki shiki-themes github-light github-dark" style="--shiki-light:#24292e;--shiki-dark:#e1e4e8;--shiki-light-bg:#fff;--shiki-dark-bg:#24292e;" tabindex="0" dir="ltr"><code><span class="line"><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;">@kernel</span><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0;"> leaf_averaging</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(aim, step_size) </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;"> begin</span></span>
 <span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">    averaging </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;"> dual_averaging</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(pace_mu, pace_m, pace_hbar, pace_log, pace_log_bar; target</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">aim)</span></span>
 <span class="line"><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0;">    observe_initial!</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">() </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;"> begin</span></span>
 <span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">        pace_mu </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;"> zero</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(aim)</span></span>
@@ -118,6 +118,7 @@ import JSON
 # The backend that a warm-up which adapts its centring names (\`ad_backend\`).
 import DifferentiationInterface, Enzyme
 using ReactiveKernelMethods
+using ReactiveKernelsCpp
 using ReactiveKernelMethods: @kernel, only_saves_work
 using ReactiveKernels: @traceable
 # The accumulators of the package, which an extension holds as a state of the method does.
@@ -551,6 +552,28 @@ end
         visited += 1
     end
 end
+# The method already has an energy. Only visited belongs to either observer.
+@kernel count_from_local() = begin
+    observe_initial!() = begin
+        local energy = 0
+        visited = energy
+    end
+    observe_leaf!() = begin
+        visited += 1
+    end
+end
+@kernel count_from_let() = begin
+    observe_initial!() = begin
+        visited = let
+            local energy = 0
+            energy
+        end
+    end
+    observe_leaf!() = begin
+        visited += 1
+    end
+end
+
 # \`leaf_count\` without its start: the observer updates a field that its text never starts.
 @kernel counts_unstarted() = begin
     observe_leaf!() = begin
@@ -671,6 +694,12 @@ end
     errors = read!(b, :energy_errors)
     @test read!(b, :worst) == maximum(abs, errors[2:n + 1])
     @test read!(b, :visited) == n
+    for observer in (count_from_local, count_from_let)
+        @test observer.fields == (:visited,)
+        counting = reactive_nuts_method(; value_and_gradient=target, observers=(observer,))
+        result, _ = emitted_julia(counting, (nuts_outputs(counting)..., :visited))
+        @test result.visited == result.n_states == n
+    end
     energies = read!(b, :energies)
     @test length(energies) == 1 &lt;&lt; EXT_ARGS.max_depth
     @test energies[1] == read!(b, :energy0)
@@ -1897,6 +1926,138 @@ end
     # And a state that only reads by such a name takes nothing from the one that writes: 1.0 and twice 3.0.
     out = built(merge(pieces, sums_shown_by_name), :go!, (:drawn, :seen))
     @test (out.drawn, out.seen) == (1, 7.0)
+end
+
+# ---- A layer that leaves out what the statement counts on ----
+#
+# \`x = total_three(w, renew!(), poke!())\` names \`w\` before a step that assigns it, so the call has \`w\` from before. Under a
+# layer that leaves the assignment out, \`poke!\` writes into the array that Julia&#39;s call was given.
+total_three(w, a, b) = sum(w) + a + b
+total_two(n, a) = n + a
+@kernel renews_array(w, x) = begin
+    renew!() = begin
+        w = zeros(2)
+        return 1.0
+    end
+    renew_by_call!() = begin
+        a = renew!()
+        return a
+    end
+    poke!() = begin
+        w[1] = 5.0
+        return 1.0
+    end
+    go!() = begin
+        x = total_three(w, renew!(), poke!())
+    end
+    go_by_call!() = begin
+        x = total_three(w, renew_by_call!(), poke!())
+    end
+    go_with_copy!() = begin
+        x = total_three(copy(w), renew!(), poke!())
+    end
+    go_after!() = begin
+        a = renew!()
+        x = total_three(w, a, poke!())
+    end
+end
+@kernel renews_number(n, x) = begin
+    renew!() = begin
+        n = 7.0
+        return 1.0
+    end
+    go!() = begin
+        x = total_two(n, renew!())
+    end
+end
+@kernel skips_array() = begin
+    renews_array.renew!() = 1.0
+end
+# One layer in place of both, so nothing that runs is the method&#39;s own \`renew!\`.
+@kernel skips_both() = begin
+    renews_array.renew!() = 1.0
+    renews_array.renew_by_call!() = 1.0
+end
+@kernel skips_call() = begin
+    renews_array.renew_by_call!() = 1.0
+end
+@kernel skips_number() = begin
+    renews_number.renew!() = 1.0
+end
+
+# The line writes into the array that \`w\` has before \`renew!\`.
+@kernel fills_renewed(w, v) = begin
+    renew!() = begin
+        w = zeros(2)
+        return 2.0
+    end
+    go!() = begin
+        w .= v .* renew!()
+    end
+    go_after!() = begin
+        a = renew!()
+        w .= v .* a
+    end
+end
+@kernel skips_renewed() = begin
+    fills_renewed.renew!() = 2.0
+end
+
+@testset &quot;an array named before a step that assigns it is refused under a layer in place of that step&quot; begin
+    built(state, layers, entry, inputs, outputs; replace=(:renew!,)) = begin
+        pieces = R._KernelPieces((state,); open=replace)
+        isempty(layers) || (pieces = merge(pieces, layers...; replace))
+        ctx = R.MethodSource(; inputs=deepcopy(inputs))
+        s = R._sampler_transition(R.kernel_method(ctx, pieces, entry), R.method_prototypes(ctx), keys(inputs), outputs)
+        out, compiled = values(R.run!(s)), values(transition!(prepare_julia(s)))
+        @test out == compiled
+        out
+    end
+    inputs, outputs = (; w=[4.0, 2.0], x=0.0), (:x, :w)
+    # The method in Julia. Without the assignment the call sees the 5.0 that \`poke!\` writes.
+    function in_julia(assigns; by_copy=false, after=false)
+        w = [4.0, 2.0]
+        renew!() = (assigns &amp;&amp; (w = zeros(2)); 1.0)
+        poke!() = (w[1] = 5.0; 1.0)
+        x = after ? (a = renew!(); total_three(w, a, poke!())) :
+            by_copy ? total_three(copy(w), renew!(), poke!()) : total_three(w, renew!(), poke!())
+        (x, w)
+    end
+    @test in_julia(true) == (8.0, [5.0, 0.0]) &amp;&amp; in_julia(false) == (9.0, [5.0, 2.0])
+    @testset &quot;$entry&quot; for entry in (:go!, :go_by_call!)
+        @test built(renews_array, (), entry, inputs, outputs) == in_julia(true)
+        @test_throws &quot;and the layer \`skips_array\` stands in place of \`renew!\`, which gives \`w\` another value there&quot; built(
+            renews_array, (skips_array,), entry, inputs, outputs)
+    end
+    # The layer stands in place of the routine that calls \`renew!\`, alone and with one in place of \`renew!\` itself.
+    @testset &quot;$(layer.name)&quot; for (layer, replace) in ((skips_call, (:renew_by_call!,)), (skips_both, (:renew!, :renew_by_call!)))
+        @test_throws &quot;and the layer \`$(layer.name)\` stands in place of \`renew_by_call!\`, which gives \`w\` another value there&quot; built(
+            renews_array, (layer,), :go_by_call!, inputs, outputs; replace)
+    end
+    # Both ways out that the refusal names are built, and have Julia&#39;s value with the layer and without it.
+    @testset &quot;$entry&quot; for (entry, way) in ((:go_with_copy!, (; by_copy=true)), (:go_after!, (; after=true)))
+        @test built(renews_array, (), entry, inputs, outputs) == in_julia(true; way...)
+        @test built(renews_array, (skips_array,), entry, inputs, outputs) == in_julia(false; way...)
+    end
+    # A line that fills the array. Julia writes into the old one, which \`w\` still is where the layer leaves the assignment out.
+    given = (; w=[4.0, 2.0], v=[1.0, 3.0])
+    function filled(assigns; after=false)
+        w, v = [4.0, 2.0], [1.0, 3.0]
+        renew!() = (assigns &amp;&amp; (w = zeros(2)); 2.0)
+        after ? (a = renew!(); w .= v .* a) : (w .= v .* renew!())
+        (w,)
+    end
+    @test filled(true) == ([0.0, 0.0],) &amp;&amp; filled(false) == ([2.0, 6.0],)
+    @test built(fills_renewed, (), :go!, given, (:w,)) == filled(true)
+    @test_throws &quot;and the layer \`skips_renewed\` stands in place of \`renew!\`, which gives \`w\` another value there. A layer can &quot; *
+        &quot;leave that out, and the line would write into a copy&quot; built(fills_renewed, (skips_renewed,), :go!, given, (:w,))
+    @test_throws &quot;; give the step&#39;s result a name in a statement before the line&quot; built(
+        fills_renewed, (skips_renewed,), :go!, given, (:w,))
+    @test built(fills_renewed, (), :go_after!, given, (:w,)) == filled(true; after=true)
+    @test built(fills_renewed, (skips_renewed,), :go_after!, given, (:w,)) == filled(false; after=true)
+    # A number is the same with the assignment and without it.
+    @test built(renews_number, (), :go!, (; n=3.0, x=0.0), (:x, :n)) == (4.0, 7.0)
+    @test built(renews_number, (skips_number,), :go!, (; n=3.0, x=0.0), (:x, :n)) == (4.0, 3.0)
 end
 
 # How many equations the builds in \`f\` asked a second time for the shape of their result.
@@ -4880,7 +5041,7 @@ plain_step(z; step_size, max_iterations, tolerance) = true
         @test endswith(text, &quot;Read \`$argument\` after that line, in the call of \`next\` or in what the routine returns$out&quot;)
     end
     # A failed solve can leave a new position whose gradient the step has yet to ask for.
-    @test_throws &quot;validity of gradient depends on the incoming path&quot; build(0.125, 3;
+    @test_throws r&quot;Whether result 2 of the binding \`value_and_gradient\` is current depends on the incoming path at .*In the compiled method.*\`gradient\`&quot; build(0.125, 3;
         bindings=(; generalized_leapfrog! = unheeded_step!))
     # Reassigning the argument and returning the step&#39;s result gives the same half step.
     @test run!(build(0.125, 3; bindings=(; generalized_leapfrog! = kept_step!))) == replaced
@@ -6888,7 +7049,7 @@ end
 # What \`reactive_nuts_method\` builds from for these observers and inputs.
 function nuts_build(observers, added)
     pieces = R._nuts_method_pieces(:dynamichmc, :diagonal; pieces=nothing, layers=(), observers, added=keys(added))
-    R._NUTSBuild((example, added) -&gt; R._nuts_source(Float64, :diagonal, false; example, added), pieces, :step!,
+    R._NUTSBuild(:diagonal, (example, added) -&gt; R._nuts_source(Float64, :diagonal, false; example, added), pieces, :step!,
         R._nuts_bindings(Float64, :dynamichmc, :diagonal, ext_target(), nuts_randomness()),
         R._nuts_constants(:dynamichmc, :diagonal; record=false, observe=R._listens(pieces),
             zero_turns=R._zero_turns(pieces, :dynamichmc)), (; point=R._POINT), ())
@@ -7567,7 +7728,10 @@ end
     own, listed = nuts_inputs(method), nuts_inputs(method; outputs=places)
     @test :last_position ∉ own &amp;&amp; :last_position in listed
     @test !isempty(resolve_method(method; valid=own, outputs=counts).inputs)
-    @test occursin(r&quot;(source|validity of) last_position&quot;, refused(() -&gt; resolve_method(method; valid=own, outputs=places)))
+    message = refused(() -&gt; resolve_method(method; valid=own, outputs=places))
+    @test occursin(&quot;source last_position&quot;, message)
+    @test occursin(&quot;has no entry value&quot;, message)
+    @test occursin(&quot;assign it on every path&quot;, message)
     @test :last_position in resolve_method(method; valid=listed, outputs=places).inputs
 
     # An array input takes an array of as many dimensions, by a state and by the prototypes.

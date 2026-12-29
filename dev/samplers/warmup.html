@@ -9,12 +9,12 @@
     
     <link rel="preload stylesheet" href="/ReactiveKernelMethods.jl/dev/assets/style.BGtX7Ia_.css" as="style">
     <link rel="preload stylesheet" href="/ReactiveKernelMethods.jl/dev/assets/vp-icons.139f4833.css" as="style">
-    <script type="module" src="/ReactiveKernelMethods.jl/dev/assets/chunks/metadata.bed46461.js"></script>
-    <script type="module" src="/ReactiveKernelMethods.jl/dev/assets/app.Dt6GdwZ0.js"></script>
+    <script type="module" src="/ReactiveKernelMethods.jl/dev/assets/chunks/metadata.149b2c72.js"></script>
+    <script type="module" src="/ReactiveKernelMethods.jl/dev/assets/app.pArtg3cS.js"></script>
     <link rel="preload" href="/ReactiveKernelMethods.jl/dev/assets/inter-roman-latin.BGqfVNJZ.woff2" as="font" type="font/woff2" crossorigin="">
     <link rel="modulepreload" href="/ReactiveKernelMethods.jl/dev/assets/chunks/framework.Dv6LW42v.js">
-    <link rel="modulepreload" href="/ReactiveKernelMethods.jl/dev/assets/chunks/theme.CoTUcdDe.js">
-    <link rel="modulepreload" href="/ReactiveKernelMethods.jl/dev/assets/samplers_warmup.md.qnjRjcU9.lean.js">
+    <link rel="modulepreload" href="/ReactiveKernelMethods.jl/dev/assets/chunks/theme.BFJAuqlq.js">
+    <link rel="modulepreload" href="/ReactiveKernelMethods.jl/dev/assets/samplers_warmup.md.COP3z-lD.lean.js">
     <meta name="robots" content="noindex, nofollow">
     <script src="/ReactiveKernelMethods.jl/versions.js"></script>
     <script src="/ReactiveKernelMethods.jl/dev/siteinfo.js"></script>
@@ -639,7 +639,7 @@ end
     end
 end
 
-@kernel _whmc_chain(point, ring, left, key, chain_key, control, inverse_mass, step_size) = begin
+@kernel _whmc_chain(point, ring, left, key, chain_key, control, diagonal_mass, step_size) = begin
     stopped = left_out(verdict)
     # A chain evaluates while it warms up or samples. One that is to search
     # (`phase == 2`) does so at the start of a round, before the round&#39;s
@@ -735,8 +735,12 @@ end
         point.position = point.position
         step_number = ifelse(stepsize_adaptation_limit &gt; 1, 0, transitions + restarts)
         key = transition_key(chain_key, step_number)
-        momentum0, tree_key = momentum_and_tree(key, point.position, inverse_mass)
-        point.momentum = momentum0
+        if factor_metric
+            refresh!()
+        else
+            momentum0, tree_key = momentum_and_tree(key, point.position, diagonal_mass)
+            point.momentum = momentum0
+        end
         search_energy = energy
         copy!!(left, point)
         search_step = initial_step_size
@@ -831,9 +835,14 @@ end
     end
     # Refit the diagonal metric from the halo and empty it (`_select_transformation!`
     # and `reset!(recording_lpdf)`), after any centring update moved the halo.
+    # The refitted diagonal takes the place of Pathfinder&#39;s factor, which was
+    # fitted before the window and in the centring of that time.
     finish_restart!() = begin
-        inverse_mass = halo_refit(halo.size, halo.sum_q, halo.sum_qq, halo.sum_g, halo.sum_gg,
-            halo.shift_g, halo.above_g, halo.below_g, inverse_mass)
+        diagonal_mass = halo_refit(halo.size, halo.sum_q, halo.sum_qq, halo.sum_g, halo.sum_gg,
+            halo.shift_g, halo.above_g, halo.below_g, diagonal_mass)
+        if factor_metric
+            pf_active = false
+        end
         restart!(halo)
     end
     # WarmupHMC&#39;s centring selection at a restart (`find_reparametrization!`
@@ -861,7 +870,9 @@ end
     # the model frame into the selected one. A moved row&#39;s gradient is its
     # stored gradient taken through the derivative of the two frame maps
     # (`_centering_transport`, `src/centering.jl`), as in WarmupHMC; the target
-    # is evaluated for the current point only. The moved rows only feed the
+    # is evaluated once, for the current point: an accepted update carries its
+    # log density and gradient on, and a rejected one leaves the point&#39;s own.
+    # The moved rows only feed the
     # metric refit, as WarmupHMC empties the halo after it, so their running
     # sums are formed here and nothing is overwritten until the update is
     # accepted. A nonfinite
@@ -975,6 +986,9 @@ end
         if moved_finite &amp; point_finite &amp; moved_returns &amp; point_returns
             control = pending_control
             point.position = moved_point
+            # The target was asked just now at this point and these controls,
+            # so the chain takes its answer into the next round.
+            point.logdensity, point.gradient = point_value, point_gradient
             halo.shift_q = moved_shift_q
             halo.shift_g = moved_shift_g
             halo.sum_q = moved_sum_q
@@ -1085,7 +1099,7 @@ end
         end
         if window_evaluations &gt;= window_budget
             variance_cond = halo_condition(halo.size, halo.sum_q, halo.sum_qq, halo.sum_g,
-                halo.sum_gg, inverse_mass)
+                halo.sum_gg, diagonal_mass)
             restart = variance_cond &gt;= variance_cond_target
             if score_pairs
                 # WarmupHMC&#39;s centring part of the restart test
@@ -1306,6 +1320,22 @@ diagonal inverse mass each need one entry per coordinate, and `control` needs
 one entry per centring cell. All three are vectors. The inverse mass must be
 positive and finite after conversion to `T`.
 
+`metric=:diagonal` keeps the diagonal alone. A prototype with `metric=:pathfinder`
+also holds the winning Gaussian&#39;s factor, with six pairs. Give [`warmuphmc_state`](@ref)
+the complete result of [`pathfinder_start_method`](@ref) built with that metric.
+While the factor C is active, an observer reads `momentum` in the factor&#39;s
+coordinates (w = Cᵀp). With m the diagonal in those coordinates, the energy
+uses wᵀ diag(m) w / 2. The observer&#39;s `velocity` is C (m .* w) in the position
+coordinates, and `gradient` is the gradient there.
+
+The factor is the metric until the chain&#39;s first restart, and the diagonal that the
+restart refits is the metric after it. A chain that never restarts keeps the factor
+for its draws. `pf_active` in the state says which of the two the chain uses. The test
+at a window&#39;s end compares the window with the diagonal, also while the factor is the
+metric, so a restart can replace a factor that was the better metric. Dual averaging
+goes on from the step size that it found under the factor, so the first transitions
+after that restart may be poor.
+
 For an adaptive level frame, `n_cells=length(k.indices)` counts all cells and
 `n_states=length(k.level.effect)` counts the trailing walk states. Pass
 `indices=k.indices, control=k.initial_control`. The prototype appends one phi
@@ -1395,6 +1425,7 @@ may have other lengths. Names, types and numbers of axes are those of the exampl
 no such field.
 &quot;&quot;&quot;
 function warmuphmc_prototype(::Type{T}, dimension::Integer; n_cells::Integer=0, key=UInt64(0),
+        metric::Symbol=:diagonal,
         chain_key=key,
         position=zeros(T, dimension), inverse_mass=ones(T, dimension), control=zeros(T, n_cells),
         n_draws=WARMUPHMC_DEFAULTS.n_draws, n_evaluations=WARMUPHMC_DEFAULTS.n_evaluations,
@@ -1424,6 +1455,7 @@ function warmuphmc_prototype(::Type{T}, dimension::Integer; n_cells::Integer=0, 
         _held_given(_STEP_SIZE_RULE))
     d = Int(dimension)
     d &gt; 0 || throw(ArgumentError(&quot;the warm-up needs a nonempty position&quot;))
+    factor = _pf_enabled(metric) ? (; _pf_initial(T, d, 6)..., pf_variance=ones(T, d)) : (;)
     0 &lt;= n_states &lt;= n_cells || throw(ArgumentError(&quot;invalid number of chain states&quot;))
     n_states == 0 || centering === :adapt || throw(ArgumentError(&quot;independent shares need adaptive centering&quot;))
     if n_states &gt; 0 &amp;&amp; length(control) == n_cells
@@ -1478,7 +1510,7 @@ function warmuphmc_prototype(::Type{T}, dimension::Integer; n_cells::Integer=0, 
        initial_step_size=T(0.1), log_acceptance_threshold=T(log(0.8)), max_search_iterations=400, search_iterations=0,
        good_leaf_threshold=T(log(1e-2)),
        da.fields...)::NamedTuple
-    (; head...,
+    (; head..., factor...,
        epoch_transitions=0, window_evaluations=0, window_budget=Int(n_evaluations),
        thin=max(1, div(Int(n_evaluations), R)), window_index=0, transitions=0, evaluations=0,
        restart=false, restarts=0, gate_restarts=0, warmup_divergences=0, sampling_divergences=0,
@@ -1524,6 +1556,7 @@ _warmuphmc_settings(prototype::NamedTuple) = (; (n =&gt; getproperty(prototype, 
         :max_depth, :variance_cond_target, :max_divergent_fraction, :max_windows, :window_budget))...,
     halo=String(warmuphmc_halo(prototype)), centering=String(warmuphmc_centering(prototype)),
     max_log_density_rise=_whmc_json_float(prototype.max_log_density_rise),
+    (_pf_metric_of(prototype) === :pathfinder ? (; metric=&quot;pathfinder&quot;) : (;))...,
     (haskey(prototype, :centering_restart_gap) ?
         (; centering_restart_gap=_whmc_json_float(prototype.centering_restart_gap)) : (;))...)
 
@@ -1571,9 +1604,6 @@ function _frame_target(gradient_given::Bool, density_given::Bool)
         (density_given ? &quot;and not as both&quot; : &quot;and the call that was refused has neither&quot;)
     (; keyword=density_given ? &quot;logdensity&quot; : &quot;value_and_gradient&quot;, density=density_given, owed)
 end
-# What a message says of the backend to name and of what it needs loaded: one text for every answer and refusal of
-# the warm-ups that asks for `ad_backend`.
-const _BACKEND_LOADED = &quot;as in `ad_backend=AutoEnzyme()` after `using DifferentiationInterface, Enzyme`&quot;
 # The target and the prototype in the call for a prototype that does not adapt.
 # A log density brings its backend there, and `_density_backend` is what an
 # answer says of it after `lead`.
@@ -1719,11 +1749,10 @@ in `ad_backend=AutoEnzyme()` after `using DifferentiationInterface, Enzyme`.
 When a chain changes its controls, that derivative takes each retained halo
 row&#39;s gradient into the new frame without evaluating the target at the row.
 The step between rounds checks the target at the chain&#39;s current point in
-the proposed frame. In `advance!` and `advance_streaming!` the interpreter&#39;s
-`_between!` makes this one call whether the change is accepted or rejected.
-The compiled Julia step and the emitted JAX `between` make one call on
-rejection and two on acceptance. The second supplies the log density and
-gradient that the chain carries into the next round.
+the proposed frame. This is its only call of the target, in the interpreter,
+in a compiled Julia step and in the emitted JAX `between`. If the change is
+accepted, the chain carries this log density and gradient into the next round.
+If it is rejected, the chain keeps those it had.
 
 The moved gradient is correct when the target is the model&#39;s log density
 at the first result of `k.map(position, control)` plus the log Jacobian
@@ -1805,7 +1834,7 @@ prototype is built with the same rule, which carries the rule&#39;s other inputs
 `dual_averaging`: it gives that state the rule&#39;s own values to keep and calls its updates.
 &quot;&quot;&quot;
 function warmuphmc_method(; value_and_gradient::Union{Nothing,BlackBoxKernel,PureKernel,ReactiveKernels.KernelSpec}=nothing,
-        logdensity::Union{Nothing,ReactiveKernels.KernelSpec,PureKernel}=nothing, prototype::NamedTuple,
+        logdensity=nothing, prototype::NamedTuple,
         to_model::Union{Nothing,PureKernel}=nothing, centering::Union{Nothing,NamedTuple}=nothing,
         ad_backend=nothing, randomness=warmuphmc_randomness(), pieces=nothing, layers=(), observers=(), inputs=(;),
         step_size_rule=dual_averaging, retired...)
@@ -1814,11 +1843,12 @@ function warmuphmc_method(; value_and_gradient::Union{Nothing,BlackBoxKernel,Pur
     randomness = _whmc_randomness(randomness, prototype)
     T = eltype(prototype.position)
     d = length(prototype.position)
+    factor_metric = _pf_metric_of(prototype) === :pathfinder
     record = haskey(prototype, :leaf_positions)
     online_halo = warmuphmc_halo(prototype) === :online
     mapped = !isnothing(to_model)
     mapped == !isempty(prototype.control) || throw(ArgumentError(&quot;supply to_model exactly when there are centring cells&quot;))
-    _check_target_given(&quot;warmuphmc_method&quot;, value_and_gradient, logdensity, ad_backend)
+    _check_target_given(&quot;warmuphmc_method&quot;, value_and_gradient, logdensity, ad_backend, true)
     holds_data = haskey(prototype, :data)
     adapt_centering = warmuphmc_centering(prototype) === :adapt
     adapt_chains = !isnothing(level)
@@ -1878,6 +1908,8 @@ function warmuphmc_method(; value_and_gradient::Union{Nothing,BlackBoxKernel,Pur
     end
     z = zero(T)
     hints = (; momentum=zeros(T, d), logdensity=z, gradient=zeros(T, d), velocity=zeros(T, d),
+        # Both conditional products in _pf_products preserve the vector layout.
+        (factor_metric ? (; pulled_gradient=zeros(T, d), pushed_velocity=zeros(T, d)) : (;))...,
         momentum0=zeros(T, d), _whmc_key_hints(prototype.key)..., mass=zeros(T, 3), summary=zeros(T, 9),
         model_position=zeros(T, d), model_jacobian=z, forward=false, signed_step=z,
         halo_q_delta=zeros(T, d), halo_g_delta=zeros(T, d), halo_q_added=zeros(T, d), halo_g_added=zeros(T, d),
@@ -1910,7 +1942,8 @@ function warmuphmc_method(; value_and_gradient::Union{Nothing,BlackBoxKernel,Pur
     _add_inputs!(ctx, added)
     # The chain names the phase point `point`. Its step-size search starts every
     # trial from `left`, the trajectory&#39;s left end, which no tree uses meanwhile.
-    groups = (; point=_POINT, left=_SEARCH_START, ring=(; position=:halo_positions, gradient=:halo_gradients))
+    groups = (; point=_POINT, left=_SEARCH_START, ring=(; position=:halo_positions, gradient=:halo_gradients),
+        diagonal_mass=:inverse_mass)
     # The chain listens at the two points of NUTS (`observe_initial!`, `observe_leaf!`),
     # before any extension does, and names a third, its own start
     # (`_NUTS_CHAIN_POINTS`). Of the fields of the prototype a header names
@@ -1921,13 +1954,19 @@ function warmuphmc_method(; value_and_gradient::Union{Nothing,BlackBoxKernel,Pur
     specs = _nuts_method_pieces(:dynamichmc, :diagonal, (_whmc_chain,); pieces, layers, observers,
         offered=(_NUTS_CHAIN_OFFERED..., _STEP_SIZE_RULE.offered...), points=_NUTS_CHAIN_POINTS, added=keys(added),
         ruled=false)
+    phase = holds_data ? _data_phasepoint : euclidean_phasepoint
+    phases = (; z=phase)
+    if factor_metric
+        groups = _pf_groups(groups)
+        bindings = (; bindings..., leapfrog! = _factor_leapfrog!)
+        phases = (; pf_mass=_pf_mass, pf_base=phase, pf_products=_pf_products)
+    end
     settings = _chain_settings(warmuphmc_prototype, prototype, specs, groups)
     kept = _kept_fields(prototype, settings)
     # The chain has no `rule`: it tests a turn by the rule that its pieces are of.
     constants = (; _nuts_constants(:dynamichmc, :diagonal; record, observe=true,
             zero_turns=_zero_turns(specs, :dynamichmc))...,
-        mapped, online_halo, adapt_centering, score_pairs, adapt_chains, holds_data)
-    phases = (; z=holds_data ? _data_phasepoint : euclidean_phasepoint)
+        mapped, online_halo, adapt_centering, score_pairs, adapt_chains, holds_data, factor_metric)
     # The text writes a row of the ring and a draw where its rule says so, in a
     # branch. Under `vmap` a branch selects each array it writes whole, so these
     # three are stored after their branches (`stored_outside.jl`).
@@ -1949,6 +1988,7 @@ end
 
 &quot;&quot;&quot;
     warmuphmc_state(method, prototype; key, position, inverse_mass, control=prototype.control)
+    warmuphmc_state(method, prototype; key, start, control=prototype.control)
 
 One chain&#39;s initial state from WarmupHMC&#39;s `init = (; position, squared_scale)`,
 with `key` as the chain&#39;s root key:
@@ -1958,15 +1998,29 @@ The chain owns its copies of those inputs. The `data` of the prototype it
 holds as they are, so the chains of a fit share one dataset. Data of another
 kind than the method was built with are refused.
 The first round evaluates the target there and runs the initial step-size search.
+Alternatively pass the complete usable `start` from [`pathfinder_start_method`](@ref), built for
+the prototype&#39;s metric. A prototype with `metric=:pathfinder` needs the complete start.
 &quot;&quot;&quot;
-function warmuphmc_state(method::QuorumMethod, prototype::NamedTuple; key, position,
-        inverse_mass, control=prototype.control)
+function warmuphmc_state(method::QuorumMethod, prototype::NamedTuple; key, position=nothing,
+        inverse_mass=nothing, start=nothing, control=prototype.control)
     T = eltype(prototype.position)
+    if isnothing(start)
+        _pf_metric_of(prototype) === :pathfinder &amp;&amp; throw(ArgumentError(
+            &quot;metric=:pathfinder requires a complete start from pathfinder_start_method with the same metric&quot;))
+        isnothing(position) &amp;&amp; throw(UndefKeywordError(:position))
+        isnothing(inverse_mass) &amp;&amp; throw(UndefKeywordError(:inverse_mass))
+        factor = (;)
+    else
+        isnothing(position) &amp;&amp; isnothing(inverse_mass) ||
+            throw(ArgumentError(&quot;give either start or position and inverse_mass&quot;))
+        factor = _pf_start(prototype, start)
+        position, inverse_mass = start.position, start.inverse_mass
+    end
     inputs = _whmc_inputs(T, length(prototype.position), length(prototype.control),
         position, inverse_mass, control)
     # Local workspace starts at zero; every local is written before it is read.
     _whmc_check_inputs(method, prototype)
-    _whmc_start(method, merge(_whmc_workspace(method), _whmc_added(method, prototype), inputs,
+    _whmc_start(method, merge(_whmc_workspace(method), _whmc_added(method, prototype), inputs, factor,
         (; chain_key=_whmc_root_key(prototype.chain_key, key))))
 end
 # The state of one chain from `values`: its own copies, and the data of its fit as they are.
@@ -1989,6 +2043,8 @@ _whmc_workspace(method::QuorumMethod) = map(_whmc_zero, method.prototypes)
 # that its builder was given (`_whmc_added`).
 function _whmc_check_inputs(method::QuorumMethod, prototype::NamedTuple)
     graph = method.method.graph
+    haskey(graph.index, :pf_metric) == (_pf_metric_of(prototype) === :pathfinder) ||
+        throw(ArgumentError(&quot;the warm-up method and prototype must have the same metric&quot;))
     isnothing(graph.layouts) &amp;&amp; return
     lacking = Symbol[q.name for q in graph.quantities
         if q.kernel === nothing &amp;&amp; !haskey(graph.layouts, q.name) &amp;&amp; !haskey(prototype, q.name) &amp;&amp;
@@ -2115,7 +2171,7 @@ end
 <span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">        differentiated </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;"> gradient</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(position, old_gradient, old_control, new_control)</span></span>
 <span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">        moved_gradient </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;"> differentiated[</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;">2</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">]</span></span>
 <span class="line"><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">    end</span></span>
-<span class="line"><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">end</span></span></code></pre></div><p>ReactiveKernels differentiates that number with the backend named as <code>ad_backend</code> in Julia, such as <code>AutoEnzyme()</code> after <code>using DifferentiationInterface, Enzyme</code>, and with <code>jax.value_and_grad</code> in the emitted JAX.</p><p>The step between rounds evaluates the target at the chain&#39;s current point in the proposed frame. How many times it does so depends on how you run the warm-up.</p><table tabindex="0"><thead><tr><th style="text-align:left;">Calls at the current point per chain</th><th style="text-align:right;">Change rejected</th><th style="text-align:right;">Change accepted</th></tr></thead><tbody><tr><td style="text-align:left;"><code>advance!</code> or <code>advance_streaming!</code> via the interpreter&#39;s <code>_between!</code></td><td style="text-align:right;">1</td><td style="text-align:right;">1</td></tr><tr><td style="text-align:left;">Compiled Julia step returning the carried values</td><td style="text-align:right;">1</td><td style="text-align:right;">2</td></tr><tr><td style="text-align:left;"><code>between</code> in the JAX module emitted by <code>jax_source(method, warmuphmc_carried(method))</code></td><td style="text-align:right;">1</td><td style="text-align:right;">2</td></tr></tbody></table><p>The first call checks the proposed point. The second, where present, supplies the log density and gradient for the next round. Both the 0.1.96 and 0.1.97 JAX modules make these calls. Through 0.1.96 the warm-up also evaluated the target at every moved halo row. From 0.1.97 moving those rows costs no target calls.</p><h2 id="Running-a-round" tabindex="-1">Running a round <a class="header-anchor" href="#Running-a-round" aria-label="Permalink to “Running a round”">​</a></h2><p>Julia runs a complete warm-up with <code>run!(states, method)</code>: rounds of every chain until the quorum is met. The emitted JAX modules expose <code>run</code> for a single chain&#39;s round and <code>run_quorum</code> for a batch.</p><h2 id="A-target-that-is-a-kernel" tabindex="-1">A target that is a kernel <a class="header-anchor" href="#A-target-that-is-a-kernel" aria-label="Permalink to “A target that is a kernel”">​</a></h2><p><code>value_and_gradient</code> of either warm-up is a function that each form calls from outside, as a <code>BlackBoxKernel</code>, or a kernel of the position and the centring controls, as the NUTS methods take one:</p><div class="language-julia" dir="ltr"><button title="Copy code" data-copied="Copied" class="copy"></button><span class="lang">julia</span><pre class="shiki shiki-themes github-light github-dark" style="--shiki-light:#24292e;--shiki-dark:#e1e4e8;--shiki-light-bg:#fff;--shiki-dark-bg:#24292e;" tabindex="0" dir="ltr"><code><span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">value_and_gradient </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;"> PureKernel</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(target; have</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;">:position</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">, </span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;">:control</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">), want</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;">:logdensity</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">, </span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;">:gradient</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">))</span></span>
+<span class="line"><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">end</span></span></code></pre></div><p>ReactiveKernels differentiates that number with the backend named as <code>ad_backend</code> in Julia, such as <code>AutoEnzyme()</code> after <code>using DifferentiationInterface, Enzyme</code>, and with <code>jax.value_and_grad</code> in the emitted JAX.</p><p>The step between rounds evaluates the target once, at the chain&#39;s current point in the proposed frame, to check that point. If the change is accepted, the chain carries this log density and gradient into the next round. If it is rejected, the chain keeps those it had. This holds for <code>advance!</code> and <code>advance_streaming!</code>, for a compiled Julia step and for <code>between</code> in an emitted JAX module.</p><p>A module emitted before 0.1.99 evaluates the target a second time when a change is accepted. Emit it again to save that call. Through 0.1.96 the warm-up also evaluated the target at every moved halo row.</p><p>In JAX the chains of a batch take this step together. <code>round_quorum</code> and <code>run_quorum</code> run it only after a round in which at least one chain asks for it. If one does, <code>jax.vmap</code> computes the step for every chain, and the chains that did not ask keep their values.</p><h2 id="Running-a-round" tabindex="-1">Running a round <a class="header-anchor" href="#Running-a-round" aria-label="Permalink to “Running a round”">​</a></h2><p>Julia runs a complete warm-up with <code>run!(states, method)</code>: rounds of every chain until the quorum is met. The emitted JAX modules expose <code>run</code> for a single chain&#39;s round and <code>run_quorum</code> for a batch.</p><h2 id="A-target-that-is-a-kernel" tabindex="-1">A target that is a kernel <a class="header-anchor" href="#A-target-that-is-a-kernel" aria-label="Permalink to “A target that is a kernel”">​</a></h2><p><code>value_and_gradient</code> of either warm-up is a function that each form calls from outside, as a <code>BlackBoxKernel</code>, or a kernel of the position and the centring controls, as the NUTS methods take one:</p><div class="language-julia" dir="ltr"><button title="Copy code" data-copied="Copied" class="copy"></button><span class="lang">julia</span><pre class="shiki shiki-themes github-light github-dark" style="--shiki-light:#24292e;--shiki-dark:#e1e4e8;--shiki-light-bg:#fff;--shiki-dark-bg:#24292e;" tabindex="0" dir="ltr"><code><span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">value_and_gradient </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;"> PureKernel</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(target; have</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;">:position</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">, </span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;">:control</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">), want</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;">:logdensity</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">, </span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;">:gradient</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">))</span></span>
 <span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">method </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;"> warmuphmc_method</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(; value_and_gradient, prototype)</span></span></code></pre></div><p>Every form then has the target inside: <code>prepare_julia</code> takes no <code>gradient</code>, <code>resolved_kernel</code> no <code>bindings</code>, and an emitted JAX module says <code>TARGET_BINDING = None</code>, because it has no target to bind. Its <code>bind</code> raises a <code>TypeError</code> for <code>value_and_gradient=</code>, as the <code>bind</code> of every module does for a name that the module does not take. A module says the names that its <code>bind</code> takes in <code>BINDINGS</code>, a sorted tuple of strings; here <code>&quot;value_and_gradient&quot;</code> is not among them. The kernel&#39;s inputs are vectors of the prototype&#39;s element type. The builder declares that where the kernel does not, and refuses a kernel whose declared types do not hold them. A kernel that names its results, as <code>want=(; logdensity=:lp, gradient=:slope)</code>, gives them in the order it names them. What <code>@kernel</code> defines can be given without a <code>PureKernel</code>: it has the inputs of its text, and the results of its <code>return</code> by their place: names, expressions, or one tuple of the two. A kernel that returns one number is refused where the build knows it, because its gradient is missing.</p><p>Data written into a kernel&#39;s text are compiled with it, and another dataset needs another method. The next section gives a target its data apart from the method.</p><p><code>rkm_bundle</code> refuses a method whose target is a kernel, also one that an earlier version exported: a bundle binds its own model, with the data of each fit.</p><h2 id="A-model&#39;s-log-density-and-its-data" tabindex="-1">A model&#39;s log density and its data <a class="header-anchor" href="#A-model&#39;s-log-density-and-its-data" aria-label="Permalink to “A model&#39;s log density and its data”">​</a></h2><p>Either warm-up also takes the model as it is, a log density in the model&#39;s own coordinates, and nobody writes a gradient:</p><div class="language-julia" dir="ltr"><button title="Copy code" data-copied="Copied" class="copy"></button><span class="lang">julia</span><pre class="shiki shiki-themes github-light github-dark" style="--shiki-light:#24292e;--shiki-dark:#e1e4e8;--shiki-light-bg:#fff;--shiki-dark-bg:#24292e;" tabindex="0" dir="ltr"><code><span class="line"><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">using</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;"> ReactiveKernels</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">:</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;"> @kernel</span></span>
 <span class="line"><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">using</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;"> DifferentiationInterface</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">:</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;"> AutoEnzyme</span></span>
 <span class="line"><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">import</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;"> Enzyme</span></span>
@@ -2133,7 +2189,7 @@ end
 <span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">examples </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;"> NamedTuple{carried}</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;">map</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(name </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">-&gt;</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;"> read!</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(state, name), carried))</span></span>
 <span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">workspace </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;"> prepare_julia</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(program, </span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;">merge</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(method</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">.</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">prototypes, examples); data</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">method</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">.</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">data)</span></span></code></pre></div><ul><li><p>Another dataset has the names, the types and the numbers of axes of the example. Data of another kind are refused by the name of their entry, as in &quot;<code>data.counts</code> holds Float64 values, and Int64 values in the data that the method was built with&quot;: in Julia where a chain&#39;s state is made and where a compiled round is called, in Python by <code>prepare_data</code>. Integers where the example has floating-point numbers are data of another kind, too, and the refusal says what converts them. Python takes a dictionary in any order, and numbers of another width that the module holds: 32 bits for each number unless JAX&#39;s 64-bit mode is on, and for a floating-point number in a module of <code>float_type=Float32</code>.</p></li><li><p>The module of <code>jax_source(method, carried)</code> takes them once. <code>prepare_data</code> computes on the host what depends on the data alone, such as <code>centre</code> above, and <code>bind</code> returns the module for them:</p></li></ul><div class="language-python" dir="ltr"><button title="Copy code" data-copied="Copied" class="copy"></button><span class="lang">python</span><pre class="shiki shiki-themes github-light github-dark" style="--shiki-light:#24292e;--shiki-dark:#e1e4e8;--shiki-light-bg:#fff;--shiki-dark-bg:#24292e;" tabindex="0" dir="ltr"><code><span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">fit </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;"> module.bind(</span><span style="--shiki-light:#c13617;--shiki-dark:#FFAB70;">data</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">module.prepare_data({</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF;">&quot;x&quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">: x, </span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF;">&quot;y&quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">: y}))</span></span>
 <span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">states </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;"> fit.run_quorum(states, min_completed, thresholds)</span></span></code></pre></div><p>A function of a module that was not given its data raises. To have one compiled function for many datasets of a size, bind inside of it and pass the prepared data as its argument.</p><p>Where the prototype has <code>data</code>, a <code>value_and_gradient</code> is called with them too, as <code>value_and_gradient(position, control, data)</code>, whether it is a black box or a kernel.</p><p><code>fixed_dense_method</code> takes <code>logdensity</code>, <code>ad_backend</code> and a prototype with <code>data</code> in the same way, and <code>fixed_dense_state</code> gives a chain the data of its prototype. It has no centring cells, so a chain moves in the model&#39;s own coordinates:</p><div class="language-julia" dir="ltr"><button title="Copy code" data-copied="Copied" class="copy"></button><span class="lang">julia</span><pre class="shiki shiki-themes github-light github-dark" style="--shiki-light:#24292e;--shiki-dark:#e1e4e8;--shiki-light-bg:#fff;--shiki-dark-bg:#24292e;" tabindex="0" dir="ltr"><code><span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">prototype </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;"> fixed_dense_prototype</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(Float64, </span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;">3</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">; data</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(; x, y))</span></span>
-<span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">method </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;"> fixed_dense_method</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(; logdensity</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">regression, ad_backend</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;">AutoEnzyme</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(), prototype)</span></span></code></pre></div><h2 id="The-random-draws" tabindex="-1">The random draws <a class="header-anchor" href="#The-random-draws" aria-label="Permalink to “The random draws”">​</a></h2><p>A round draws a key for each transition, the momentum, the direction of each doubling, the choices of the tree and, in <code>warmuphmc_method</code>, the leaves that the halo records. <code>warmuphmc_randomness</code> gives both warm-ups these draws.</p><p>With <code>warmuphmc_randomness(:stream)</code> each draw is an equation over ReactiveKernels&#39; counter-based draws, named by its transition, its purpose and its position under the chain&#39;s key, as in <a href="./../draws">Random draws</a>:</p><div class="language-julia" dir="ltr"><button title="Copy code" data-copied="Copied" class="copy"></button><span class="lang">julia</span><pre class="shiki shiki-themes github-light github-dark" style="--shiki-light:#24292e;--shiki-dark:#e1e4e8;--shiki-light-bg:#fff;--shiki-dark-bg:#24292e;" tabindex="0" dir="ltr"><code><span class="line"><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;">@kernel</span><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0;"> _stream_momentum</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(key, position, inverse_mass) </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;"> begin</span></span>
+<span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">method </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;"> fixed_dense_method</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(; logdensity</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">regression, ad_backend</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;">AutoEnzyme</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(), prototype)</span></span></code></pre></div><p>With <code>fixed_dense_method(; value_and_gradient, prototype)</code>, leave out <code>ad_backend</code>. Only <code>warmuphmc_method</code> can use it beside a supplied gradient to differentiate a centring frame.</p><p>The same model kernel works for <a href="/ReactiveKernelMethods.jl/dev/samplers/nuts#a-model-kernel-and-its-data">fixed-metric NUTS</a> and <a href="/ReactiveKernelMethods.jl/dev/samplers/hmc#letting-the-method-take-the-gradient">fixed-length HMC</a>. Those methods take the data through <code>control</code>. A warm-up reserves <code>control</code> for centring and takes the model&#39;s data through its prototype.</p><h2 id="The-random-draws" tabindex="-1">The random draws <a class="header-anchor" href="#The-random-draws" aria-label="Permalink to “The random draws”">​</a></h2><p>A round draws a key for each transition, the momentum, the direction of each doubling, the choices of the tree and, in <code>warmuphmc_method</code>, the leaves that the halo records. <code>warmuphmc_randomness</code> gives both warm-ups these draws.</p><p>With <code>warmuphmc_randomness(:stream)</code> each draw is an equation over ReactiveKernels&#39; counter-based draws, named by its transition, its purpose and its position under the chain&#39;s key, as in <a href="./../draws">Random draws</a>:</p><div class="language-julia" dir="ltr"><button title="Copy code" data-copied="Copied" class="copy"></button><span class="lang">julia</span><pre class="shiki shiki-themes github-light github-dark" style="--shiki-light:#24292e;--shiki-dark:#e1e4e8;--shiki-light-bg:#fff;--shiki-dark-bg:#24292e;" tabindex="0" dir="ltr"><code><span class="line"><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;">@kernel</span><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0;"> _stream_momentum</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(key, position, inverse_mass) </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;"> begin</span></span>
 <span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">    normals </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;"> random_normals</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;">random_fold</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(key, </span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;">0</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">), </span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;">0</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">, </span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;">length</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(position))</span></span>
 <span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">    momentum </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;"> oftype</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">.(inverse_mass, normals) </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">./</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;"> sqrt</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">.(inverse_mass)</span></span>
 <span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">    tree_key </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;"> key</span></span>

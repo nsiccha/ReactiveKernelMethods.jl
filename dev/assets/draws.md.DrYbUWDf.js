@@ -207,7 +207,7 @@ function hmc_in_body(value_and_gradient; position::Vector{Float64}, rng, step_si
 end
 
 end
-</code></pre></details><details class="kernel-full-source"><summary>The draws</summary><a href="/ReactiveKernelMethods.jl/dev/files/src/random_draws.jl" download="random_draws.jl">Download random_draws.jl</a><pre tabindex="0" aria-label="random_draws.jl"><code># Random draws written inside an update (decisions \`0ms3c0j\` and \`1ybe6sh\`).
+</code></pre></details><details class="kernel-full-source"><summary>The draws</summary><a href="/ReactiveKernelMethods.jl/dev/files/src/random_draws.jl" download="random_draws.jl">Download random_draws.jl</a><pre tabindex="0" aria-label="random_draws.jl"><code># Random draws written inside an update.
 #
 # An update draws with ordinary Julia calls on a stream that it receives or has
 # made itself:
