@@ -434,8 +434,26 @@ end
     end
     refused("which in Julia can be the named tuple `z` itself and is no copy of it. The method writes `t.b` and reads `z.b` " *
         "after that", "t = copy(z)\nt = let r = z; r end\nt.b = 5.0\nout = z.b")
-    @test_throws "a second name, `other`, and the method draws from " build("",
+    # `other` has the fields of a stream from its first line, and the build knows none for the value of the `let`.
+    @test_throws "gives one value to `other`, which holds a named tuple with the fields (:key, :counter)" build("",
         "other = copy(rng)\nother = let r = rng; r end\nx = randn(other)\nout = randn(rng)", (:x, :out))
+    # Without that line the build may know no fields at all, and then it refuses the text in other words.
+    julias_or_refused(body, outputs) = try
+        gives_julias_values(body, outputs)
+    catch refusal
+        refusal isa ArgumentError || rethrow()
+        true
+    end
+    @testset "Julia's value or a refusal: $body" for (body, outputs) in (
+            ("other = let r = rng; r end\nx = randn(other)\nout = randn(rng)", (:x, :out)),
+            ("other = let r = rng; r end\nx = randn(rng)\nout = randn(other)", (:x, :out)),
+            ("other = let r = rng; r end\nx = randn(other)", (:x, :rng)),
+            ("t = let r = rng; (; inner=r) end\nx = randn(t.inner)\nout = randn(rng)", (:x, :out)),
+            ("t = let r = z; r end\nt.b = 5.0\nout = z.b", (:out,)), ("t = let r = z; r end\nz.b = 5.0\nout = t.b", (:out,)),
+            ("t = let r = z; r end\nz.p[1] = 5.0\nout = sum(t.p)", (:out,)),
+            ("t = let r = z; r.p end\nz.p[1] = 5.0\nout = sum(t)", (:out,)))
+        @test julias_or_refused(body, outputs)
+    end
 end
 
 # A named tuple that a choice or a `let` makes holds the arrays and the streams that its text names.
