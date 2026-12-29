@@ -76,17 +76,13 @@ end
     fraction = ifelse.(observed, weights ./ weight, zero(T))
     mean_q = m.mean_q .+ fraction .* dq
     mean_g = m.mean_g .+ fraction .* dg
-    updated = (;
-        weight=ifelse.(observed, weight, m.weight),
-        mean_q=ifelse.(observed, mean_q, m.mean_q),
-        mean_g=ifelse.(observed, mean_g, m.mean_g),
-        ssq_q=ifelse.(observed, m.ssq_q .+ weights .* dq .* (positions .- mean_q), m.ssq_q),
-        ssq_g=ifelse.(observed, m.ssq_g .+ weights .* dg .* (gradients .- mean_g), m.ssq_g),
-        comoment=ifelse.(observed, m.comoment .+ weights .* dq .* (gradients .- mean_g), m.comoment),
-        mean_log_jacobian=ifelse.(observed,
-            m.mean_log_jacobian .+ fraction .* (log_jacobians .- m.mean_log_jacobian), m.mean_log_jacobian),
-        groups=ifelse.(observed, m.groups .+ new_group, m.groups))
-    _candidate_matrix(updated)
+    updated = _candidate_matrix((; weight, mean_q, mean_g,
+        ssq_q=m.ssq_q .+ weights .* dq .* (positions .- mean_q),
+        ssq_g=m.ssq_g .+ weights .* dg .* (gradients .- mean_g),
+        comoment=m.comoment .+ weights .* dq .* (gradients .- mean_g),
+        mean_log_jacobian=m.mean_log_jacobian .+ fraction .* (log_jacobians .- m.mean_log_jacobian),
+        groups=m.groups .+ new_group))
+    ifelse.(observed, updated, acc)
 end
 
 @kernel moment_update(acc, positions, gradients, log_jacobians, weights, new_group) = begin
@@ -96,8 +92,6 @@ end
 
 # The moments of two sets of observations together. A row only one side has
 # observed is that side's row.
-@traceable _merged_field(combine, take_right, both, right, left) =
-    ifelse.(combine, both, ifelse.(take_right, right, left))
 @traceable function _moment_merge(left, right)
     T = eltype(left)
     a = _candidate_moments(left)
@@ -109,19 +103,15 @@ end
     dq = b.mean_q .- a.mean_q
     dg = b.mean_g .- a.mean_g
     correction = a.weight .* fraction
-    merged = (;
-        weight=_merged_field(combine, take_right, weight, b.weight, a.weight),
-        mean_q=_merged_field(combine, take_right, a.mean_q .+ fraction .* dq, b.mean_q, a.mean_q),
-        mean_g=_merged_field(combine, take_right, a.mean_g .+ fraction .* dg, b.mean_g, a.mean_g),
-        ssq_q=_merged_field(combine, take_right, a.ssq_q .+ b.ssq_q .+ correction .* dq .* dq, b.ssq_q, a.ssq_q),
-        ssq_g=_merged_field(combine, take_right, a.ssq_g .+ b.ssq_g .+ correction .* dg .* dg, b.ssq_g, a.ssq_g),
-        comoment=_merged_field(combine, take_right, a.comoment .+ b.comoment .+ correction .* dq .* dg,
-            b.comoment, a.comoment),
-        mean_log_jacobian=_merged_field(combine, take_right,
-            a.mean_log_jacobian .+ fraction .* (b.mean_log_jacobian .- a.mean_log_jacobian),
-            b.mean_log_jacobian, a.mean_log_jacobian),
-        groups=_merged_field(combine, take_right, a.groups .+ b.groups, b.groups, a.groups))
-    _candidate_matrix(merged)
+    merged = _candidate_matrix((; weight,
+        mean_q=a.mean_q .+ fraction .* dq,
+        mean_g=a.mean_g .+ fraction .* dg,
+        ssq_q=a.ssq_q .+ b.ssq_q .+ correction .* dq .* dq,
+        ssq_g=a.ssq_g .+ b.ssq_g .+ correction .* dg .* dg,
+        comoment=a.comoment .+ b.comoment .+ correction .* dq .* dg,
+        mean_log_jacobian=a.mean_log_jacobian .+ fraction .* (b.mean_log_jacobian .- a.mean_log_jacobian),
+        groups=a.groups .+ b.groups))
+    ifelse.(combine, merged, ifelse.(take_right, right, left))
 end
 
 @kernel moment_merge(left, right) = begin
