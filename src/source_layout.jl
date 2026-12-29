@@ -848,7 +848,7 @@ function _check_rows(s)
     end
 end
 _reads_row(layouts::_SourceLayouts, rule::_LayoutRule) =
-    rule.infer !== _layout_back && any(n -> haskey(layouts.rows, n), rule.inputs)
+    !_goes_back(rule.infer) && any(n -> haskey(layouts.rows, n), rule.inputs)
 # The results of a rule that reads a transposed vector, with Julia's own row for it.
 function _row_shapes(s, rule::_LayoutRule)
     values, rows = s.layouts.values, s.layouts.rows
@@ -938,6 +938,26 @@ Base.@nospecializeinfer _gives_same(@nospecialize(infer)) = infer === only || in
 # tuple, and refuse `low, r = n, s` where `low` is a `Float64` and `n` an `Int`, which is built without this rule.
 struct _BesideLayout <: _EquationLayout end
 (::_BesideLayout)(args; again::Bool=false, arms=nothing) = again ? only(args) : _unknown_layout
+# The rule from the array `w` to the name `u` of `w .= u` (`_kr_filled`), in the second pass alone too. Julia fills `w` with an
+# array of its shape or with one number, and the type that it infers for `u` says which of them `u` is.
+struct _FilledLayout <: _EquationLayout
+    source::Any
+    name::Symbol
+    asking::Base.RefValue{Bool}      # `_made_type` asks the lines that give `u` a value, and this one is among them
+end
+function (r::_FilledLayout)(args; again::Bool=false, arms=nothing)
+    w = only(args)
+    again && !r.asking[] && w isa AbstractArray || return _unknown_layout
+    r.asking[] = true
+    T = try _made_type(r.source, r.name) finally r.asking[] = false end
+    T <: Number && return _typed_example(T)
+    # Where Julia infers nothing, `u` is taken for an array, as in `w = u`. One that can be a number too has no shape.
+    T === Any && return w
+    N, E = ndims(w), eltype(T)
+    T <: AbstractArray{<:Any,N} && isconcretetype(E) ? _array_example(E, axes(w), (w,)) : _unknown_layout
+end
+# Whether a rule gives a shape to what a line reads, and so is none of the lines that give that name a value.
+Base.@nospecializeinfer _goes_back(@nospecialize(infer)) = infer === _layout_back || infer isa _FilledLayout
 
 # The layout of `name` as far as the equations written so far give it, or
 # `nothing`. A read `x[i]` asks, before all layouts are resolved, whether `i`

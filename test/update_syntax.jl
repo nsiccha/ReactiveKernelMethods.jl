@@ -18070,11 +18070,23 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
     # 0.1.96 stops at each number with a `let` that binds a name or a `do` block, and gives `w` the number in the others.
     dotted = (; w=old, v=[10.0, 20.0], x=1.5, flag=true)
     dotted_in_julia(kind, name, flag=true) = getfield(S, Symbol(:julia_, kind, :_, name))(copy(old), dotted.v, dotted.x, flag)
+    # In `u = let ... end; w .= u` the name `u` needs a shape. Before the run nobody can tell a number from an array where the
+    # `let` gives one or the other.
+    no_shape = "cannot infer sampler layout for u: the build knows no shape for the result of `u = let e = "
     @testset "one number on the right of `.=` fills the array, $kind $name by_name=$by_name" for (kind, names) in
             (:number => keys(S.ONE_NUMBER), :untold => keys(S.UNTOLD_NUMBER)), name in names, by_name in (false, true)
         expected = dotted_in_julia(kind, name)
         @test allequal(expected)
-        both_give((expected,), owned(S.dotted_numbers, Symbol(kind, :_, name, by_name ? :_by_name! : :!), dotted, (:w,)))
+        update() = owned(S.dotted_numbers, Symbol(kind, :_, name, by_name ? :_by_name! : :!), dotted, (:w,))
+        if by_name && kind === :untold && name in (:of_and, :of_or, :of_last_block)
+            @test_throws no_shape update()
+        elseif by_name && name in (:of_closure, :of_closure_do)
+            # Julia infers nothing for a name that a function inside of the `let` writes.
+            @test run!(update()).w == expected
+            @test_throws "a line gave the number 1.5 to a name that the build takes for an array" transition!(prepare_julia(update()))
+        else
+            both_give((expected,), update())
+        end
     end
     @testset "one of two values on the right of `.=`" begin
         both_give((fill(dotted.x + 1, 2),), owned(S.dotted_numbers, :one_of_two!, dotted, (:w,)))
@@ -18084,7 +18096,8 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
             name in names, flag in (true, false)
         expected = dotted_in_julia(kind, name, flag)
         both_give((expected,), owned(S.dotted_numbers, Symbol(kind, :_, name, :!), (; dotted..., flag), (:w,)))
-        both_give((expected,), owned(S.dotted_numbers, Symbol(kind, :_, name, :_by_name!), (; dotted..., flag), (:w,)))
+        by_name() = owned(S.dotted_numbers, Symbol(kind, :_, name, :_by_name!), (; dotted..., flag), (:w,))
+        kind === :untold_array && name === :of_and ? (@test_throws no_shape by_name()) : both_give((expected,), by_name())
     end
     @testset "a `let` on the right of `.=` in an update that is called, $update" for (update, v) in
             (:placed! => dotted.v, :defaulted! => dotted.v, :handed_on! => 2 .* dotted.v)

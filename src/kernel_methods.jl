@@ -4229,6 +4229,8 @@ _kr_targets(targets,env) = Expr(:tuple,(t isa Symbol ? _Name(t) : _kr_written(t,
 # The new value of the array `lhs` after `lhs .= rhs`: Julia fills it with `rhs`, also where that is one number or a smaller
 # array, and converts each entry to the type of those in `lhs`.
 _kr_filled(lhs, rhs) = Expr(:.,GlobalRef(Base,:oftype),Expr(:tuple,lhs,rhs))
+# `lhs` and `rhs` of such a value.
+_filled(@nospecialize(x)) = Meta.isexpr(x,:.,2) && first(x.args) == GlobalRef(Base,:oftype) ? Tuple(last(x.args).args) : (nothing,nothing)
 # An assignment between names moves whole records where they stand for one.
 # Every value is copied, so `x0 = x` and `x0 = copy(x)` mean the same. `said` is that of `_kr_assign`. With `fills` the line is
 # `lhs .= rhs`.
@@ -4741,8 +4743,18 @@ function _kr_block(x, env, line, caller, derived, of=nothing)
                 whole = _kr_names_assignment(x.args...,env,line,caller,derived,said; fills)
                 isnothing(whole) || return whole
                 function assigned()
-                    value = fills ? _kr_filled(x.args...) : last(x.args)
-                    code = _kr_assign(first(x.args),value,env,line,caller,derived,said)
+                    lhs, value = x.args
+                    # `w .= rows[i].at`: the field of an entry is read by a line of its own.
+                    if fills && _is_entry_field(value)
+                        scope, entry = gensym(:entry), gensym(:value)
+                        steps = (_kr_assign(entry,value,scope,line,caller,false,said),
+                            _kr_assign(lhs,_kr_filled(lhs,entry),scope,line,caller,false,said))
+                        code = _kr_call(:_kernel_temps,Expr(:->,scope,_kr_call(:Sequence,steps...)),env,
+                            QuoteNode((entry,)),QuoteNode((nothing,)))
+                        return _kr_apart(code,lhs,value,env,caller,said)
+                    end
+                    fills && (value = _kr_filled(lhs,value))
+                    code = _kr_assign(lhs,value,env,line,caller,derived,said)
                     derived ? code : _kr_apart(code,first(x.args),value,env,caller,said)
                 end
                 derived ? _kr_instance(assigned,x.args...,env,line,caller) : assigned()

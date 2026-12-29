@@ -195,6 +195,8 @@ function _equation_text(m::_MathLayout, inputs, outputs)
     # stand in the place of its names, so that the text is the author's `A[rows]`.
     ours = m.author === @__MODULE__
     ours && !all(_plain_name, inputs) && return nothing
+    w, y = length(m.expressions) == 1 ? _filled(only(m.expressions)) : (nothing, nothing)
+    isnothing(w) || return all(_plain_name, outputs) ? "$(only(outputs)) .= $y" : string(y)
     names = Dict{Symbol,Symbol}(ours ? zip(m.ports, inputs) : ())
     written = String[]
     for x in m.expressions
@@ -237,6 +239,9 @@ Base.@nospecializeinfer function _source_math(s, derived, @nospecialize(dest), @
         rule = _LayoutRule(names,_source_names(s,dest),_MathLayout(_julia_names(ports),Any[expressions...],place,later))
         _layout_rule!(rule.infer,s,rule.outputs,names)
         push!(get!(Vector{Any},s.build.computed,spec),rule)
+        w, u = length(expressions) == 1 ? _filled(only(expressions)) : (nothing,nothing)
+        at = Dict{Any,Symbol}(zip(_julia_names(ports),rule.inputs))
+        haskey(at,w) && haskey(at,u) && _layout_rule!(_FilledLayout(s,at[u],Ref(false)),s,(at[u],),(at[w],))
     end
     _source_recipe(s,derived,dest,_pure_kernel(spec,ports,want,types),names)
 end
