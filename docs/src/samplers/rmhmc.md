@@ -47,11 +47,19 @@ q_1&=q_0+\tfrac\epsilon2\bigl(\partial_p H(q_0,p_{1/2})+\partial_p H(q_1,p_{1/2}
 \end{aligned}
 ```
 
+Each equation returns a trial value and the current iterate. Its companion update writes the trial to the phase point.
+
 ```@eval kernels
-code("src/riemannian.jl"; from=r"^@kernel generalized_leapfrog!", to=r"^end$", limit=34)
+code("src/riemannian.jl"; from=r"^# p = p0 - ", to=r"^end$", until=3, limit=20)
 ```
 
-Both loops update the phase point in place and stop when the largest coordinate of the residual is within the tolerance. JAX lowers the fixed-point iterations to `lax.while_loop`. A failed solve rejects the proposal. After a successful forward trajectory, the method flips momentum, integrates back, and checks the reconstruction error before allowing Metropolis acceptance.
+Both equations use the same fixed-point solver. It keeps the current iterate when the largest absolute coordinate difference is within tolerance. A NaN residual stops the solve with a failure. Otherwise the solver writes the trial to the phase point in place.
+
+```@eval kernels
+code("src/riemannian.jl"; from=r"^@kernel _implicit_solve!", to=r"^end$", until=1, limit=24)
+```
+
+JAX lowers the fixed-point iterations to `lax.while_loop`. A failed solve rejects the proposal. After a successful forward trajectory, the method flips momentum, integrates back, and checks the reconstruction error before allowing Metropolis acceptance.
 
 ## A curved metric in two dimensions
 

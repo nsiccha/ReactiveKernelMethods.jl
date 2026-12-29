@@ -55,24 +55,35 @@ def reference(q, p, h, n):
 
 
 for dtype in (np.float32, np.float64):
-    mod = importlib.import_module("rmhmc_" + ("Float32" if dtype is np.float32 else "Float64"))
+    precision = "Float32" if dtype is np.float32 else "Float64"
+    mod = importlib.import_module("rmhmc_" + precision)
+    prior = importlib.import_module("separate_" + precision)
+    assert prior.INPUTS == mod.INPUTS and prior.OUTPUTS == mod.OUTPUTS
     target_calls = []
 
     def counted_density(x, control):
         jax.debug.callback(lambda: target_calls.append(1), ordered=True)
         return density(x, control)
 
-    step = jax.jit(mod.bind(value_and_gradient=counted_density, metric_and_jacobian=metric_and_jacobian).transition)
+    kernels = dict(value_and_gradient=counted_density, metric_and_jacobian=metric_and_jacobian)
+    separate = jax.jit(prior.bind(**kernels).transition)
+    step = jax.jit(mod.bind(**kernels).transition)
     q = np.array([0.25, -0.5], dtype=dtype)
     noise = np.array([0.31,0.27],dtype=dtype)
     values = dict(position=q,noise=noise,control=(),step_size=dtype(.11),
                   uniform=dtype(0),n_steps=3,max_iterations=50,
                   tolerance=dtype(32*np.finfo(dtype).eps),reverse_tolerance=dtype(512*np.finfo(dtype).eps))
     def run(values):
+        args = tuple(values[n] for n in mod.INPUTS)
+        expected = jax.block_until_ready(separate(*args))
+        jax.effects_barrier()
         target_calls.clear()
-        out = step(*(values[n] for n in mod.INPUTS))
+        out = step(*args)
         jax.block_until_ready(out)
         jax.effects_barrier()
+        for name, old, new in zip(mod.OUTPUTS, expected, out, strict=True):
+            a, b = np.asarray(old), np.asarray(new)
+            assert a.shape == b.shape and a.dtype == b.dtype and a.tobytes() == b.tobytes(), name
         return dict(zip(mod.OUTPUTS, out))
 
     startp = np.linalg.cholesky(np.eye(2) + np.outer(q,q)) @ noise
