@@ -63,10 +63,12 @@ section, with two more limits.
   other one too.** After `other = rng; x = randn(other)` the stream `rng` had not
   moved, so the next step drew the same number again. Draw from `rng`, or write
   `other = copy(rng)` for equal numbers on purpose.
-  - Two right texts are refused with it. A line that reads `other.counter` and
-    then calls a step that draws: read the counter in a line before. And
-    `other = rng` where `other` gets another stream before any draw: leave the
-    first line out.
+  - Three kinds of right texts are refused with it. A line that reads
+    `other.counter` and then calls a step that draws: read the counter in a line
+    before. `other = rng` where `other` gets another stream before any draw: leave
+    the first line out. And a swap of two streams before a draw, as in
+    `rng, mate = mate, rng`: leave the names as they are, and draw from the other
+    one.
 - **`w .= v .* renew!()` where the step gives `w` a new array only in some runs,**
   or where the build cannot tell. Give the step's result a name in a line before.
 - **A dotted expression with an array of a held state, before a step of which
