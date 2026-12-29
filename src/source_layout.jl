@@ -939,7 +939,8 @@ Base.@nospecializeinfer _gives_same(@nospecialize(infer)) = infer === only || in
 struct _BesideLayout <: _EquationLayout end
 (::_BesideLayout)(args; again::Bool=false, arms=nothing) = again ? only(args) : _unknown_layout
 # The rule from the array `w` to the name `u` of `w .= u` (`_kr_filled`), in the second pass alone too. Julia fills `w` with an
-# array of its shape or with one number, and the type that it infers for `u` says which of them `u` is.
+# array of its shape or with one number, and the type that it infers for `u` says which of them `u` is. The same rule from an
+# array `u` gives `w` its shape, where `w` is what a function of `bindings` returned and nothing else knows its size.
 struct _FilledLayout <: _EquationLayout
     source::Any
     name::Symbol

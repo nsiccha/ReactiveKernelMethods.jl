@@ -241,7 +241,10 @@ Base.@nospecializeinfer function _source_math(s, derived, @nospecialize(dest), @
         push!(get!(Vector{Any},s.build.computed,spec),rule)
         w, u = length(expressions) == 1 ? _filled(only(expressions)) : (nothing,nothing)
         at = Dict{Any,Symbol}(zip(_julia_names(ports),rule.inputs))
-        haskey(at,w) && haskey(at,u) && _layout_rule!(_FilledLayout(s,at[u],Ref(false)),s,(at[u],),(at[w],))
+        if haskey(at,w) && haskey(at,u)
+            _layout_rule!(_FilledLayout(s,at[u],Ref(false)),s,(at[u],),(at[w],))
+            _layout_rule!(_FilledLayout(s,at[w],Ref(false)),s,(at[w],),(at[u],))
+        end
     end
     _source_recipe(s,derived,dest,_pure_kernel(spec,ports,want,types),names)
 end
