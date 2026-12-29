@@ -83,7 +83,7 @@ below, with what to change.
 
 0.1.97 lists sixteen such forms. Eight of them now give Julia's value or are
 refused when the method is built. The other eight are listed at the end of this
-section, with two more limits.
+section, with three more limits.
 
 **Breaking: refused now, with what to write instead**
 
@@ -101,10 +101,12 @@ section, with two more limits.
   other one too.** After `other = rng; x = randn(other)` the stream `rng` had not
   moved, so the next step drew the same number again. Draw from `rng`, or write
   `other = copy(rng)` for equal numbers on purpose.
-  - Two right texts are refused with it. A line that reads `other.counter` and
-    then calls a step that draws: read the counter in a line before. And
-    `other = rng` where `other` gets another stream before any draw: leave the
-    first line out.
+  - Three kinds of right texts are refused with it. A line that reads
+    `other.counter` and then calls a step that draws: read the counter in a line
+    before. `other = rng` where `other` gets another stream before any draw: leave
+    the first line out. And a swap of two streams before a draw, as in
+    `rng, mate = mate, rng`: leave the names as they are, and draw from the other
+    one.
 - **`w .= v .* renew!()` where the step gives `w` a new array only in some runs,**
   or where the build cannot tell. Give the step's result a name in a line before.
 - **A dotted expression with an array of a held state, before a step of which
@@ -146,6 +148,12 @@ section, with two more limits.
 
 - `w .= last(v)`, with one number on the right.
 - `for k in 1:3` where the state has a value `k`, which the loop writes.
+- Two updates whose loops have one name for their variable, where one calls the
+  other inside its loop, and the inner loop runs over an array or ends with
+  `break`: the outer loop goes on with the inner one's last value. The same goes
+  for `for big in 1:3` around the call of an update that reads a constant `big`
+  of the module. Give the variables names of their own. No sampler of the
+  package has such a pair.
 - A new value for an input that has a second name, and for an argument whose
   default is a named tuple with a written field.
 - A copy of a state that holds another state with the same input, that was given
@@ -258,15 +266,20 @@ section, with two more limits.
   further one, also where the answer is no. To build the same kernel again takes
   1 to 2 ms longer.
 
-### The first JAX text and the first NUTS method of a session compile less
+### The first JAX text of a session takes less time, and building a method takes more
 
 - **The JAX text of a warm-up takes about 11 % less time** to generate its code:
   151 s in place of 170 s on one CPU, where 0.1.96 took 134 s. Julia compiled
   parts of the JAX writer again for every kernel of a method, and now compiles
   them once: 4,134 functions in place of 5,208.
-- **The builder of a NUTS method generates about 15 % less code.** It compared
-  the states of its pieces in code that Julia compiled for the types of all
-  their fields, and now compares them one by one.
+- **Building a method takes longer than in 0.1.97.** The build does more now, the
+  check for two names of one value among it. In a checkout the first NUTS method
+  of a session took about 10 % longer, 19.9 s in place of 18.1 s, and a further
+  one 0.21 s in place of 0.15 s, on one CPU of a laptop. An installed package
+  compiles its Julia samplers ahead of time and was not timed.
+- One part of the NUTS builder generates about 15 % less code. It compared the
+  states of its pieces in code that Julia compiled for the types of all their
+  fields, and now compares them one by one.
 - **The first write of a bundle's two Pathfinder start files in a session** takes
   about 12 % less CPU time: 202 s in place of 229 s, for 100 coordinates, the
   mean of two sessions each. That is for everything that is new since 0.1.97,

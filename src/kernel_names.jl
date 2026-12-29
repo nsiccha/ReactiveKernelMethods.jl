@@ -937,7 +937,7 @@ function _names_after!(w::_NameWalk, at::_Known, x::Transition)
     _asks!(w, at, x.inputs)
     # `t = y'` shows what `y` holds.
     flat = Tuple{Symbol,Symbol,Union{Nothing,_SameValue}}[]
-    for d in x.outputs, (n, link) in _shown_by(w, x.kernel, x.outputs, x.inputs, d)
+    for d in x.outputs, (n, link) in _shown_by(w, x.kernel, x.outputs, x.inputs, d, false)
         # A field that no line reads by itself has a place too.
         _name_kind(w, d) === :named_tuple && _same_fields!(w, d, n)
         _flat_pairs!(flat, w, d, n, _SameValue(0, link))
@@ -963,7 +963,7 @@ function _names_after!(w::_NameWalk, at::_Known, x::Transition)
     at
 end
 # What the line or the equation with this `kernel` shows of what it reads under the name `d`, each with its link.
-function _shown_by(w::_NameWalk, kernel, outputs, inputs, d::Symbol; equation::Bool=false)
+Base.@nospecializeinfer function _shown_by(w::_NameWalk, @nospecialize(kernel), outputs, inputs, d::Symbol, equation::Bool)
     shown = Pair{Symbol,Int}[]
     (w.arrays || _name_kind(w, d) === :named_tuple) && kernel isa PureKernel || return shown
     ctx = w.uses.ctx
@@ -987,7 +987,7 @@ function _shown_by_equation(w::_NameWalk, n::Symbol)
         ctx = w.uses.ctx
         _declared(ctx, n) || return Pair{Symbol,Int}[]
         q = _quantity(ctx, n)
-        isnothing(q.kernel) ? Pair{Symbol,Int}[] : _shown_by(w, q.kernel, (n,), q.dependencies, n; equation=true)
+        isnothing(q.kernel) ? Pair{Symbol,Int}[] : _shown_by(w, q.kernel, (n,), q.dependencies, n, true)
     end
 end
 # With the fields of a named tuple that an equation gives, as `ez.b` after `ez = z`.
