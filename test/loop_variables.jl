@@ -148,7 +148,7 @@ end
         sprint(showerror, err)
     end
     @test occursin("not_defined(k)", said)
-    @test !occursin("local_k", said)
+    @test !occursin("loop_k", said)
 end
 
 end
