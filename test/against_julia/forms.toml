@@ -314,7 +314,7 @@ __self__ = {state = 'inner = peeks(__self__)', update = 'shows!(inner)'}
 name = 'y = shelf.scale(x)'
 
 [pairs.'argument of own update!(…)']
-'(a, b)' = [{state = 'take!(p) = begin; pair = p; end; pair = (x, y)', update = 'take!((y, x)); z = pair[1]'}, {state = 'pair_up!(p) = begin; y = addup(p); end', update = 'pair_up!((x, z))'}, {state = 'take_own!(p) = begin; made = p; first_made = made[1]; y = first_made + z; end', update = 'take_own!((y, x))'}]
+'(a, b)' = [{state = 'take!(p) = begin; pair = p; end; pair = (x, y)', update = 'take!((y, x)); z = pair[1]'}, {state = 'pair_up!(p) = begin; y = addup(p); end', update = 'pair_up!((x, z))'}, {state = 'take_own!(p) = begin; made = p; first_made = made[1]; y = first_made + z; end', update = 'take_own!((y, x))'}, {state = 'take_both!(p) = begin; made = p; first_made = made[1]; y = first_made.low + z; end', update = 'take_both!((d, r))'}]
 __self__ = {state = 'of_self!(s) = begin; y = s.x + 1; end', update = 'of_self!(__self__)'}
 if = 'bump_r!(b ? r : o)'
 
