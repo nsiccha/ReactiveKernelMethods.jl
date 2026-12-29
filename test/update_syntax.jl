@@ -5092,13 +5092,6 @@ end
     (w, v, u, n, flag)
 end
 @kernel chosen_place_refused(w, v, n, flag) = begin
-    step!() = begin
-        n = n + 1
-        return n
-    end
-    entry_of_a_step!() = begin
-        (flag ? w : v)[1] = step!()
-    end
     second_name!() = begin
         t = w
         copy!(flag ? w : v, 2 .* w)
@@ -18269,8 +18262,16 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
     @testset "a choice on the left that is refused" begin
         given = (; w=old, v=[10.0, 20.0], n=1.0, flag=true)
         # Julia takes the right side of `place[i] = y` before the place.
-        @test_throws "a kernel update cannot use `(flag ? w : v)[1] = step!()`" owned(S.chosen_place_refused, :entry_of_a_step!,
-            given, (:w,))
+        @test_throws "a kernel update cannot use `(flag ? w : v)[1] = step!()`" Core.eval(S, :(@kernel entry_of_a_step(w, v, n,
+                flag) = begin
+            step!() = begin
+                n = n + 1
+                return n
+            end
+            go!() = begin
+                (flag ? w : v)[1] = step!()
+            end
+        end))
         @test_throws "gives the array `w` a second name, `t`, writes into `w` and reads `t`" owned(S.chosen_place_refused,
             :second_name!, given, (:n,))
         @test_throws "hands the array `w` to `one_of!` under the name `p`, writes into `p`" owned(S.chosen_place_refused,
