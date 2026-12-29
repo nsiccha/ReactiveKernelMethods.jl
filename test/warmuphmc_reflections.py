@@ -95,7 +95,7 @@ def adaptive(directory):
 
 
 def transport(directory):
-    bundle = WarmupHMCBundle(str(directory), chains=2)
+    bundle = WarmupHMCBundle(str(directory), chains=3)
     bound = bundle.bind(bundle.prepare(dict(y=1.5, sigma=0.05)))
     assert {"moved_positions", "moved_gradients"}.isdisjoint(bundle.module.QUANTITIES)
     z = np.random.default_rng(42).standard_normal((32, 3))
@@ -103,25 +103,63 @@ def transport(directory):
     scales = np.array([0.1, 1., 0.25])
     acc = np.zeros((11, 8))
     acc[-1] = [3., 0., 0., 1., 1., -1., 0., 3.]
-    # The second point loses its first coordinate in the round trip. Only
-    # the accepted move should install the frame fitted to the coupled rows.
-    points = [[0.3, -0.4, 0.1], [1., 2.**54, 0.]]
-    states = [replace(bundle, fixture(bundle, z, scales, 1., False, seed),
-                      position=x, halo_positions=z * scales, halo_gradients=-z / scales, centering_acc=acc)
-              for seed, x in enumerate(points)]
+    # Adding 1 to 2**54 loses the first coordinate in the round trip.
+    # Fail the current point alone, then one stored row alone.
+    good, bad = [0.3, -0.4, 0.1], [1., 2.**54, 0.]
+    def density(x):
+        residual = 1.5 - x[1] - jnp.exp(x[2]) * x[0]
+        return -(x @ x + (residual / 0.05)**2) / 2
+
+    states = []
+    for seed, x in enumerate((good, bad, good)):
+        value, gradient = jax.value_and_grad(density)(jnp.array(x))
+        rows = z * scales
+        if seed == 2:
+            rows[0] = bad
+        states.append(replace(bundle, fixture(bundle, z, scales, 1., False, seed),
+                              position=x, logdensity=value, gradient=gradient, halo_positions=rows,
+                              halo_gradients=-z / scales, centering_acc=acc))
     result = bundle.checks.compiled(bundle.checks.lanes(bound.between))(stack(states))
     a = values(bundle, result)
-    np.testing.assert_array_equal(a["centering_updates"], [1, 0])
-    np.testing.assert_array_equal(a["centering_rejections"], [0, 1])
-    np.testing.assert_array_equal(a["reflection_active"], [True, False])
-    np.testing.assert_array_equal(a["control"][:, 0], [1., 0.])
+    np.testing.assert_array_equal(a["centering_updates"], [1, 0, 0])
+    np.testing.assert_array_equal(a["centering_rejections"], [0, 1, 1])
+    np.testing.assert_array_equal(a["reflection_active"][:2], [True, False])
+    np.testing.assert_array_equal(a["control"][:, 0], [1., 0., 0.])
     np.testing.assert_allclose(a["inverse_mass"][1], scales**2)
     np.testing.assert_allclose(a["position"][0], [-0.4 + 0.3 * np.exp(0.1), -0.4, 0.1])
-    np.testing.assert_array_equal(a["position"][1], points[1])
+    for i in (1, 2):
+        before = values(bundle, states[i])
+        for field in ("position", "logdensity", "gradient"):
+            np.testing.assert_array_equal(a[field][i], before[field])
 
 
 def stack(states):
     return jax.tree.map(lambda *arrays: jnp.stack(arrays), *states)
+
+
+def check_first_draw(batch, seed, x, width):
+    # The gradient has leading direction (2, 3). Reflecting that direction
+    # onto axis two puts the long direction on axis one. Construct the map
+    # directly, independently of the fitted vectors and the product kernels.
+    q = np.array([[3., -2.], [-2., -3.]]) / np.sqrt(13.)
+    mass = np.array([width**2, 1.])
+    np.testing.assert_allclose(batch["reflection_variance"][0], mass, rtol=1e-12)
+    # The restart's search takes key 1. The first draw takes key 2.
+    key = jax.random.fold_in(jax.random.key(seed), 2)
+    refresh, tree = jax.random.split(key)
+    direction, _, choice = jax.random.split(jax.random.fold_in(tree, 0), 3)
+    step = float(batch["step_size"][0]) * (1 if jax.random.bernoulli(direction) else -1)
+    w = np.asarray(jax.random.normal(refresh, (2,), dtype=jnp.float64)) / np.sqrt(mass)
+    mid = w - (step / 2) * (q.T @ x)
+    proposal = x + step * (q @ (mass * mid))
+    last = mid - (step / 2) * (q.T @ proposal)
+    log_ratio = (x @ x - proposal @ proposal + mass @ (w**2 - last**2)) / 2
+    assert jax.random.bernoulli(choice, np.exp(min(0., log_ratio)))
+    assert not np.allclose(proposal, x)
+    np.testing.assert_allclose(batch["draws"][0, :, 0], proposal, atol=1e-12, rtol=1e-12)
+    np.testing.assert_allclose(batch["gradient"][0], -proposal, atol=1e-12, rtol=1e-12)
+    np.testing.assert_allclose(batch["log_densities"][0, 0], -(proposal @ proposal) / 2,
+                               atol=1e-12, rtol=1e-12)
 
 
 def windows(directory):
@@ -138,13 +176,16 @@ def windows(directory):
     varying = np.arange(1., 4.)
     const = np.full(3, -0.1)
     offset = 2.**40 + varying / 64
+    a = 2.**40
+    u = np.spacing(a)
     states = [replace(bundle, chain(i), phase=1, window_pending=True, halo_size=3,
                       window_evaluations=8, halo_positions=rows(x, varying), halo_gradients=rows(g, -varying))
               for i, (x, g) in enumerate(((varying, const), (const, varying), (offset, -offset),
-                                          (offset, -varying), (varying, [1., np.nan, 3.])))]
+                                          (offset, -varying), (varying, [1., np.nan, 3.]),
+                                          ([a, a + u, a + u], [0., -u/3, -u/3])))]
     result = bundle.checks.compiled(bundle.checks.lanes(bound.between))(stack(states))
     a = values(bundle, result)
-    np.testing.assert_array_equal(a["restarts"], [1, 1, 0, 1, 1])
+    np.testing.assert_array_equal(a["restarts"], [1, 1, 0, 1, 1, 0])
     assert np.isfinite(a["inverse_mass"]).all() and not a["window_pending"].any()
 
     # One chain needs a fit, one can draw without it and one has finished.
@@ -156,12 +197,26 @@ def windows(directory):
         carry = begin(stack(batch), len(batch), quorum_thresholds())
         return values(bundle, advance(carry, 2).states)
 
-    lanes = [replace(bundle, states[2], phase=3, step_size=0.1),
+    # Five centered rows with sample covariance I. Stretch along (3, -2)
+    # and contract the gradients along the same axis.
+    z = np.array([[1., 1.], [1., -1.], [-1., 1.], [-1., -1.], [0., 0.]])
+    direction = np.array([3., -2.]) / np.sqrt(13.)
+    along = np.outer(z @ direction, direction)
+    seed, width = 17, 24.
+    x = np.array([0.3, -0.4])
+    pending = replace(bundle, chain(seed), phase=3, position=x, logdensity=-(x @ x) / 2, gradient=-x,
+                      window_pending=True, window_evaluations=8, variance_cond_target=1., halo_size=5,
+                      halo_positions=z + (width - 1) * along, halo_gradients=-z - (1 / width - 1) * along)
+    lanes = [pending,
              replace(bundle, chain(23), phase=3, step_size=0.1),
              replace(bundle, chain(41), phase=4, draw_index=8)]
     batch = run(lanes)
     np.testing.assert_array_equal(batch["evaluations"], [1, 2, 0])
     np.testing.assert_array_equal(batch["draw_index"], [1, 2, 8])
+    np.testing.assert_array_equal(batch["restarts"], [1, 0, 0])
+    np.testing.assert_array_equal(batch["reflection_active"], [True, False, False])
+    np.testing.assert_array_equal(batch["reflection_count"], [1, 0, 0])
+    check_first_draw(batch, seed, x, width)
     assert not batch["window_pending"].any()
     permuted = run([lanes[2], lanes[0], lanes[1]])
     perturbed = run([lanes[0], replace(bundle, chain(29), phase=3, step_size=0.2), lanes[2]])
@@ -169,7 +224,8 @@ def windows(directory):
     for i, lane in enumerate(lanes):
         single = run([lane])
         for field in ("draws", "log_densities", "position", "gradient", "phase", "draw_index",
-                      "restarts", "reflection_active", "inverse_mass", "window_index", "block_means"):
+                      "restarts", "reflection_active", "reflection_count", "reflections", "reflection_variance",
+                      "inverse_mass", "step_size", "window_index", "block_means"):
             want = batch[field][i]
             np.testing.assert_allclose(single[field][0], want, atol=1e-12, rtol=1e-12)
             np.testing.assert_array_equal(permuted[field][(i + 1) % 3], want)

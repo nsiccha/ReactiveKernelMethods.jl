@@ -31,6 +31,29 @@ end
         @test !read!(s, :window_pending)
         @test all(isfinite, read!(s, :inverse_mass))
     end
+    # One unit in the last place. Compute the sample spreads of the stored
+    # Float64s at higher precision, independent of either variance algorithm.
+    a = 2.0^40
+    u = eps(a)
+    X = hcat([a, a + u, a + u], varying)
+    G = hcat([0., -u/3, -u/3], -varying)
+    function spread(v)
+        z = BigFloat.(v)
+        Float64(sqrt(sum(abs2, z .- sum(z)/3) / 2))
+    end
+    sx, sg = spread(X[:, 1]), spread(G[:, 1])
+    @test sx ≈ u / sqrt(3) && sg ≈ u / (3sqrt(3))
+    shifted = RKM._frame_summary(permutedims(X), permutedims(G), 3, ones(2)).condition
+    @test shifted ≈ sqrt(sx / sg) ≈ sqrt(3)
+    scales = WH._halo_restart_scales!(zeros(2), stats(), stats(), zeros(2), Diagonal(ones(2)), X', G')
+    online = WH._linear_restart_condition(scales)
+    @test online ≈ sqrt(3sqrt(3))
+    for (limit, restart, reference) in ((1.5, true, true), (2., false, true), (2.5, false, false))
+        s = pending(q, p, X, G; variance_cond_target=limit)
+        RKM._between!(s, q)
+        @test read!(s, :restarts) == Int(restart)
+        @test (online >= limit) == reference
+    end
     # An unmeasurable forced refit keeps the frame kind but no old vector.
     for n in 0:1
         X = ones(n, 2)
@@ -56,21 +79,21 @@ function dense_draws(active)
     step = 0.125
     x = copy(initial.position)
     gradient(x) = -x ./ [0.75, 1.25, 2.0].^2
-    tape = warmuphmc_replay_tapes(Xoshiro(75), Float64, 3, 8; max_tree_depth=1)
+    tape = warmuphmc_replay_tapes(Xoshiro(75), Float64, 3, 32; max_tree_depth=1)
     tape[2] .= true
     tape[4] .= 0
     # First step crosses a turn. A later one does not.
     tape[1][2, :] = (-2step/3) .* (B' * gradient(x)) .* sqrt.(mass)
     p = warmuphmc_prototype(Float64, 3; key=RKM._whmc_replay_key(tape, 0), chain_key=tape,
-        max_reflections=2, n_draws=8, n_evaluations=8, recording_target=5, segment_evaluations=1,
+        max_reflections=2, n_draws=32, n_evaluations=32, recording_target=17, segment_evaluations=1,
         max_tree_depth=1, segment_length=8, stepsize_adaptation_limit=0, max_log_density_rise=Inf)
     q = warmuphmc_method(; prototype=p, value_and_gradient=target, randomness=warmuphmc_randomness(:replay))
     s = RKM._whmc_start(q, merge(RKM._whmc_workspace(q), p, (; phase=3, position=x, step_size=step,
         inverse_mass=diagonal, reflection_active=active, reflections=H, reflection_count=2,
         reflection_variance=rotated)))
-    expected = zeros(3, 8)
+    expected = zeros(3, 32)
     turns = Bool[]
-    for i in 1:8
+    for i in 1:32
         w = tape[1][i+1, :] ./ sqrt.(mass)
         mid = w .+ (step/2) .* (B' * gradient(x))
         x = x .+ step .* (B * (mass .* mid))
@@ -83,17 +106,41 @@ function dense_draws(active)
         @test read!(s, :momentum) ≈ last
         @test read!(s, :turning) == turns[end]
         @test read!(s, :trace_count) == 1 && read!(s, :draws)[:, 1] ≈ x
-        @test read!(s, :window_pending) == (i == 8)
+        @test read!(s, :window_pending) == (i == 32)
     end
     @test first(turns) && !all(turns)
-    @test read!(s, :halo_slot) == 4 && read!(s, :halo_size) == 5
-    @test read!(s, :halo_positions) ≈ expected[:, [6, 7, 8, 4, 5]]'
-    @test iszero(read!(s, :block_means)[:, end])
+    @test read!(s, :halo_slot) == 16 && read!(s, :halo_size) == 17
+    rows = expected[:, [18:32; 16:17]]
+    gradients = gradient(rows)
+    @test read!(s, :halo_positions) ≈ rows'
+    @test read!(s, :halo_gradients) ≈ gradients'
+
+    # Fork at this boundary. With more draws to go, install a refit on the
+    # wrapped ring and discard the epoch that supplied it.
+    carried = NamedTuple{warmuphmc_carried(q)}(values_of(s, q))
+    t = RKM._whmc_start(q, merge(RKM._whmc_workspace(q), p, carried, (; n_draws=64, variance_cond_target=1.0)))
+    fit = RKM._frame_proposal(permutedims(rows), permutedims(gradients), 17, diagonal, active, H, 2,
+        rotated, nothing)
+    RKM._between!(t, q)
+    @test read!(t, :restarts) == 1 && read!(t, :halo_size) == read!(t, :draw_index) == 0
+    @test read!(t, :inverse_mass) ≈ fit.diagonal.variance
+    @test read!(t, :reflection_variance) ≈ fit.adaptive.fit.variance
+    @test read!(t, :reflection_count) == fit.adaptive.count
+    @test read!(t, :reflection_active) == (fit.winner == 3)
+    @test iszero(read!(t, :block_means)) && iszero(read!(t, :block_squares))
+
+    # Draw 31 is already in the last block. Adding draw 32 twice would
+    # change both its mean and its sum of squared deviations.
+    @test expected[:, 31] != expected[:, 32]
+    @test read!(s, :block_means)[:, end] ≈ expected[:, 31]
+    @test iszero(read!(s, :block_squares)[:, end])
     RKM._between!(s, q)
     @test read!(s, :phase) == 4 && read!(s, :restarts) == 0
     @test read!(s, :reflection_active) == active && read!(s, :reflections) == H
     @test read!(s, :reflection_variance) == rotated && read!(s, :inverse_mass) == diagonal
-    @test read!(s, :block_means)[:, 2:2:end] ≈ expected
+    odd, even = expected[:, 1:2:end], expected[:, 2:2:end]
+    @test read!(s, :block_means) ≈ (odd + even) ./ 2
+    @test read!(s, :block_squares) ≈ (odd - even).^2 ./ 2
     done = values_of(s, q)
     RKM._between!(s, q)
     @test isequal(done, values_of(s, q))

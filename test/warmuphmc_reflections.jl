@@ -19,24 +19,53 @@ function chain(; options...)
     (; method, prototype, state)
 end
 
-@RKM.kernel limit_observer(reflect, transformed_metric) = begin
+@RKM.kernel limit_observer(window_pending, reflections, marginal, improvement, moved_positions,
+        moved_gradients, frame_proposal, reflect, transformed_metric) = begin
     observe_initial!() = begin
         exceeded = 0
     end
     observe_leaf!(; energy_error) = begin
-        if abs(energy_error) > reflect + transformed_metric
+        if abs(energy_error) > window_pending + reflections + marginal + improvement +
+                moved_positions + moved_gradients + frame_proposal + reflect + transformed_metric
             exceeded += 1
         end
     end
 end
 
 @testset "disabled reflections leave extension inputs available" begin
-    inputs = (; reflect=0.25, transformed_metric=0.5)
+    inputs = (; window_pending=0.5, reflections=0.25, marginal=0.125, improvement=0.125,
+        moved_positions=0.25, moved_gradients=0.5, frame_proposal=0.25, reflect=0.25, transformed_metric=0.5)
     for metric in (:diagonal, :pathfinder)
         p = warmuphmc_prototype(Float64, 3; settings..., metric)
         q = warmuphmc_method(; prototype=p, value_and_gradient=target, observers=(limit_observer,), inputs)
         @test q.inputs == inputs
-        @test all(in(warmuphmc_carried(q)), keys(inputs))
+        names = warmuphmc_carried(q)
+        @test all(in(names), keys(inputs))
+        start = (; initial.position, initial.inverse_mass, usable=true)
+        if metric === :pathfinder
+            start = (; start..., RKM._pf_initial(Float64, 3, 6)...)
+        end
+        for prototype in (p, (; p..., reflections=0.75))
+            s = warmuphmc_state(q, prototype; initial.key, start)
+            spec = Dict(Symbol(x.name) => x for x in warmuphmc_state_spec(q, prototype))
+            for name in keys(inputs)
+                @test read!(s, name) == spec[name].value == get(prototype, name, inputs[name])
+            end
+            @test !haskey(RKM._warmuphmc_settings(prototype), :max_reflections)
+        end
+        source = jax_source(q, names; runtime_checks=:checkify)
+        @test all(n -> occursin(repr(String(n)), source), keys(inputs))
+
+        enabled = warmuphmc_prototype(Float64, 3; settings..., metric, max_reflections=2)
+        for name in (:window_pending, :reflections, :marginal, :moved_gradients, :frame_proposal)
+            @test_throws "example of `$name`" warmuphmc_method(; prototype=enabled, value_and_gradient=target,
+                observers=(limit_observer,), inputs=NamedTuple{(name,)}((0.5,)))
+        end
+        r = warmuphmc_method(; prototype=enabled, value_and_gradient=target)
+        for (method, prototype) in ((q, enabled), (r, p))
+            @test_throws "same metric" warmuphmc_state(method, prototype; initial.key, start)
+            @test_throws "same metric" warmuphmc_state_spec(method, prototype)
+        end
     end
 end
 

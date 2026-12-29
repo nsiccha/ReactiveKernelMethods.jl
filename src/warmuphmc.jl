@@ -399,16 +399,7 @@ end
     # frame selection the refitted diagonal replaces Pathfinder's factor.
     finish_restart!() = begin
         if factor_metric.reflect
-            diagonal_mass = next_diagonal
-            reflections = next_reflections
-            reflection_count = next_count
-            reflection_variance = next_variance
-            reflection_active = next_frame == 3
-            if factor_metric.pathfinder
-                pf_available = pf_active | pf_available
-                pf_active = next_frame == 2
-                pf_variance = next_pf
-            end
+            install_frame!()
         else
             diagonal_mass = halo_refit(halo.size, halo.sum_q, halo.sum_qq, halo.sum_g, halo.sum_gg,
                 halo.shift_g, halo.above_g, halo.below_g, diagonal_mass)
@@ -529,10 +520,7 @@ end
         empty!(moved_g)
         empty!(moved_signs)
         if factor_metric.reflect
-            # Row writes preserve the other rows. Start with defined local
-            # buffers even for an empty or partially filled window.
-            moved_positions = zero(halo_positions)
-            moved_gradients = zero(halo_gradients)
+            begin_move!()
         end
         for row in 1:halo.size
             row_position = ring[row].position
@@ -544,8 +532,7 @@ end
             moved_returns = moved_returns & row_returns
             moved_gradient = transport_gradient(moved_position, row_gradient, control, pending_control)
             if factor_metric.reflect
-                moved_positions[row, :] = moved_position
-                moved_gradients[row, :] = moved_gradient
+                store_moved!(row)
             end
             moved_finite = moved_finite & all_finite(moved_position, moved_gradient)
             if row == 1
@@ -589,61 +576,86 @@ end
         end
     end
     finish_window!() = begin
-        finished = false
-        if draw_index >= n_draws
-            # WarmupHMC's divergence gate (`_divergence_gate!`).
-            gate = (sampling_divergences > max_divergent_fraction * draw_index) &
-                (gate_restarts < max_gate_restarts)
-            # WarmupHMC's rising log-density gate (`_rising_gate!`), read when the
-            # divergence gate does not restart: a chain whose draws still climb
-            # has not reached the bulk of the posterior, and warm-up restarts
-            # where it is, at most `max_rising_restarts` times. After that the
-            # draws are returned and `still_rising` says so.
-            log_density_rise = density_rise(rise_first, rise_second, n_draws, point.position)
-            rising = (n_draws >= 4) & (log_density_rise > max_log_density_rise)
-            rising_gate = !gate & rising & (rising_restarts < max_rising_restarts)
-            if gate
-                gate_restarts += 1
-            end
-            if rising_gate
-                rising_restarts += 1
-            end
-            if gate | rising_gate
-                restart = true
+        if window_evaluations >= window_budget
+            if factor_metric.reflect
+                variance_cond = marginal
             else
-                still_rising = rising
-                finished = true
-                phase = 4
+                variance_cond = halo_condition(halo.size, halo.sum_q, halo.sum_qq, halo.sum_g,
+                    halo.sum_gg, diagonal_mass)
+            end
+            restart = variance_cond >= variance_cond_target
+            if score_pairs
+                # WarmupHMC's centring part of the restart test
+                # (`_centering_restart`): the scales fit, but the window's
+                # evidence would move a pair's centring by more than
+                # `centering_restart_gap`. The window that returns the draws
+                # is not tested.
+                centering_gap = centering_loss_gap(centering_acc, control, centering_candidates,
+                    candidate_tolerance)
+                poor_centering = !restart & (draw_index < n_draws) & (centering_gap > centering_restart_gap)
+                if poor_centering
+                    centering_restarts += 1
+                    restart = true
+                end
             end
         end
-        if !finished
-            window_budget = 2 * window_budget
-            thin = max(1, div(window_budget, recording_target))
-            if restart
-                restart_epoch!()
+        if (draw_index >= n_draws) | (window_evaluations >= window_budget)
+            finished = false
+            if draw_index >= n_draws
+                # WarmupHMC's divergence gate (`_divergence_gate!`).
+                gate = (sampling_divergences > max_divergent_fraction * draw_index) &
+                    (gate_restarts < max_gate_restarts)
+                # WarmupHMC's rising log-density gate (`_rising_gate!`), read when the
+                # divergence gate does not restart: a chain whose draws still climb
+                # has not reached the bulk of the posterior, and warm-up restarts
+                # where it is, at most `max_rising_restarts` times. After that the
+                # draws are returned and `still_rising` says so.
+                log_density_rise = density_rise(rise_first, rise_second, n_draws, point.position)
+                rising = (n_draws >= 4) & (log_density_rise > max_log_density_rise)
+                rising_gate = !gate & rising & (rising_restarts < max_rising_restarts)
+                if gate
+                    gate_restarts += 1
+                end
+                if rising_gate
+                    rising_restarts += 1
+                end
+                if gate | rising_gate
+                    restart = true
+                else
+                    still_rising = rising
+                    finished = true
+                    phase = 4
+                end
             end
-            # Online, the halo's sums cover one window.
-            if online_halo
-                empty!(halo)
+            if !finished
+                window_budget = 2 * window_budget
+                thin = max(1, div(window_budget, recording_target))
+                if restart
+                    restart_epoch!()
+                end
+                # Online, the halo's sums cover one window.
+                if online_halo
+                    empty!(halo)
+                end
+                window_index += 1
+                window_evaluations = 0
+                if window_index >= max_windows
+                    phase = 5
+                end
             end
-            window_index += 1
-            window_evaluations = 0
-            if window_index >= max_windows
-                phase = 5
-            end
+            # The step size at the chain's last two window ends, after any restart:
+            # what WarmupHMC publishes at a window boundary (`_report_boundary!`
+            # with `window=true`), and what the quorum's early stop compares.
+            # A chain that is to search (`phase == 2`) has the step size of this
+            # end only when its search has run, at the start of its next round,
+            # and the two move up there (`search_stepsize!`). Until then they are
+            # those of the two window ends before. Moved up here, both would be
+            # the step size before the restart once the chain has restarted
+            # twice, and the judgment between the two rounds would leave the
+            # chain out on one step size.
+            previous_window_step = ifelse(phase == 2, previous_window_step, window_step)
+            window_step = ifelse(phase == 2, window_step, step_size)
         end
-        # The step size at the chain's last two window ends, after any restart:
-        # what WarmupHMC publishes at a window boundary (`_report_boundary!`
-        # with `window=true`), and what the quorum's early stop compares.
-        # A chain that is to search (`phase == 2`) has the step size of this
-        # end only when its search has run, at the start of its next round,
-        # and the two move up there (`search_stepsize!`). Until then they are
-        # those of the two window ends before. Moved up here, both would be
-        # the step size before the restart once the chain has restarted
-        # twice, and the judgment between the two rounds would leave the
-        # chain out on one step size.
-        previous_window_step = ifelse(phase == 2, previous_window_step, window_step)
-        window_step = ifelse(phase == 2, window_step, step_size)
     end
 
     # The round's draws join the chain's blocks once, here, and not where each
@@ -684,62 +696,8 @@ end
             record_draw!()
         end
         if factor_metric.reflect
-            window_pending = (draw_index >= n_draws) | (window_evaluations >= window_budget)
+            defer_window!()
         else
-            test_window!()
-        end
-    end
-
-    # Window fitting runs in the chain's own step between rounds. Under vmap
-    # a fit inside the evaluation loop would run for every leaf of the batch.
-    propose!(positions, gradients) = begin
-        if factor_metric.pathfinder
-            (next_diagonal, next_variance, next_reflections, next_count, marginal, next_frame,
-                improvement, next_pf) = frame_proposal(positions, gradients, halo.size, diagonal_mass,
-                    reflection_active, reflections, reflection_count, reflection_variance,
-                    pf_active, pf_available, pf_variance, pf_unit, pf_scale, pf_along, pf_across, pf_gain)
-        else
-            (next_diagonal, next_variance, next_reflections, next_count, marginal, next_frame,
-                improvement) = frame_proposal(positions, gradients, halo.size, diagonal_mass,
-                    reflection_active, reflections, reflection_count, reflection_variance)
-        end
-    end
-    close_window!() = begin
-        propose!(halo_positions, halo_gradients)
-        test_window!()
-        if adapt_centering
-            if transport_pending
-                transport!()
-            end
-        end
-        window_pending = false
-        join_blocks!()
-    end
-    test_window!() = begin
-        if window_evaluations >= window_budget
-            if factor_metric.reflect
-                variance_cond = marginal
-            else
-                variance_cond = halo_condition(halo.size, halo.sum_q, halo.sum_qq, halo.sum_g,
-                    halo.sum_gg, diagonal_mass)
-            end
-            restart = variance_cond >= variance_cond_target
-            if score_pairs
-                # WarmupHMC's centring part of the restart test
-                # (`_centering_restart`): the scales fit, but the window's
-                # evidence would move a pair's centring by more than
-                # `centering_restart_gap`. The window that returns the draws
-                # is not tested.
-                centering_gap = centering_loss_gap(centering_acc, control, centering_candidates,
-                    candidate_tolerance)
-                poor_centering = !restart & (draw_index < n_draws) & (centering_gap > centering_restart_gap)
-                if poor_centering
-                    centering_restarts += 1
-                    restart = true
-                end
-            end
-        end
-        if (draw_index >= n_draws) | (window_evaluations >= window_budget)
             finish_window!()
         end
     end
@@ -811,6 +769,64 @@ end
         else
             join_blocks!()
         end
+    end
+end
+
+# Only a chain that fits reflections includes this piece. The extension
+# builder reserves the fields of both branches before it specializes an
+# update, so even writes under `if factor_metric.reflect` would take names
+# away from observers of the original chain.
+@kernel _whmc_reflection_window() = begin
+    defer_window!() = begin
+        window_pending = (draw_index >= n_draws) | (window_evaluations >= window_budget)
+    end
+    begin_move!() = begin
+        # Row writes preserve the other rows. Start with defined local
+        # buffers even for an empty or partially filled window.
+        moved_positions = zero(halo_positions)
+        moved_gradients = zero(halo_gradients)
+    end
+    store_moved!(index) = begin
+        moved_positions[index, :] = moved_position
+        moved_gradients[index, :] = moved_gradient
+    end
+    install_frame!() = begin
+        diagonal_mass = next_diagonal
+        reflections = next_reflections
+        reflection_count = next_count
+        reflection_variance = next_variance
+        reflection_active = next_frame == 3
+        if factor_metric.pathfinder
+            pf_available = pf_active | pf_available
+            pf_active = next_frame == 2
+            pf_variance = next_pf
+        end
+    end
+
+    # Window fitting runs in the chain's own step between rounds. Under vmap
+    # a fit inside the evaluation loop would run for every leaf of the batch.
+    propose!(positions, gradients) = begin
+        if factor_metric.pathfinder
+            (next_diagonal, next_variance, next_reflections, next_count, marginal, next_frame,
+                improvement, next_pf) = frame_proposal(positions, gradients, halo.size, diagonal_mass,
+                    reflection_active, reflections, reflection_count, reflection_variance,
+                    pf_active, pf_available, pf_variance, pf_unit, pf_scale, pf_along, pf_across, pf_gain)
+        else
+            (next_diagonal, next_variance, next_reflections, next_count, marginal, next_frame,
+                improvement) = frame_proposal(positions, gradients, halo.size, diagonal_mass,
+                    reflection_active, reflections, reflection_count, reflection_variance)
+        end
+    end
+    close_window!() = begin
+        propose!(halo_positions, halo_gradients)
+        finish_window!()
+        if adapt_centering
+            if transport_pending
+                transport!()
+            end
+        end
+        window_pending = false
+        join_blocks!()
     end
 end
 
@@ -992,6 +1008,15 @@ smallest mean product of position and gradient standard deviations. A change
 of centring moves the observations before this refit. `reflection_active`
 says whether the chain uses the fitted frame. `reflection_count` counts the
 fitted columns even when a different frame won.
+
+With reflections, the spread is computed from differences to the first
+observation. Near the resolution of a coordinate, WarmupHMC's running mean
+can round back to the first observation and change the restart decision.
+For example, let `a = 2.0^40` and `u = eps(a)`. For positions `[a, a+u, a+u]`
+and gradients `[0, -u/3, -u/3]`, the sample spread of the stored positions is
+`u/√3`. With unit mass and a second axis of unit scale, the condition here
+is `√3`. WarmupHMC gets spread `u` and condition `√(3√3)`. At a threshold
+of 2 this chain continues and WarmupHMC restarts.
 
 For dimension d and window capacity n, the ring holds `2 × n × d` numbers per chain.
 An adaptive centring already has this ring. The reflection vectors and their
@@ -1220,6 +1245,12 @@ or adapts them from WarmupHMC's online leaf evidence (`:adapt`).
 """
 warmuphmc_centering(prototype::NamedTuple) = haskey(prototype, :centering_acc) ? :adapt : :fixed
 
+# An extension may supply an input called `reflections`, including a
+# per-chain override in the prototype. Identify the whole frame layout.
+_whmc_reflections(p) = haskey(p, :reflections) && p.reflections isa AbstractMatrix &&
+    haskey(p, :reflection_variance) && haskey(p, :reflection_count) &&
+    haskey(p, :reflection_active) && haskey(p, :window_pending)
+
 # A prototype's settings as an exported bundle records them in `export.json`,
 # where `WarmupHMCBundle` reads them (`python/rkm_bundle.py`). The two
 # thresholds of the later rules can be `Inf`, which JSON has no number for:
@@ -1231,7 +1262,7 @@ _warmuphmc_settings(prototype::NamedTuple) = (; (n => getproperty(prototype, n) 
     halo=String(warmuphmc_halo(prototype)), centering=String(warmuphmc_centering(prototype)),
     max_log_density_rise=_whmc_json_float(prototype.max_log_density_rise),
     (_pf_metric_of(prototype) === :pathfinder ? (; metric="pathfinder") : (;))...,
-    (haskey(prototype, :reflections) ? (; max_reflections=size(prototype.reflections, 2)) : (;))...,
+    (_whmc_reflections(prototype) ? (; max_reflections=size(prototype.reflections, 2)) : (;))...,
     (haskey(prototype, :centering_restart_gap) ?
         (; centering_restart_gap=_whmc_json_float(prototype.centering_restart_gap)) : (;))...)
 
@@ -1524,7 +1555,7 @@ function warmuphmc_method(; value_and_gradient::Union{Nothing,BlackBoxKernel,Pur
     T = eltype(prototype.position)
     d = length(prototype.position)
     factor_metric = _pf_metric_of(prototype) === :pathfinder
-    reflect = haskey(prototype, :reflections)
+    reflect = _whmc_reflections(prototype)
     record = haskey(prototype, :leaf_positions)
     online_halo = warmuphmc_halo(prototype) === :online
     mapped = !isnothing(to_model)
@@ -1638,7 +1669,8 @@ function warmuphmc_method(; value_and_gradient::Union{Nothing,BlackBoxKernel,Pur
     # transition under way and what the chain offers its step-size rule, and
     # the settings of the prototype (`_chain_settings`).
     # Every other field is the chain's state.
-    specs = _nuts_method_pieces(:dynamichmc, :diagonal, (_whmc_chain,); pieces, layers, observers,
+    chain = reflect ? (_whmc_chain, _whmc_reflection_window) : (_whmc_chain,)
+    specs = _nuts_method_pieces(:dynamichmc, :diagonal, chain; pieces, layers, observers,
         offered=(_NUTS_CHAIN_OFFERED..., _STEP_SIZE_RULE.offered...), points=_NUTS_CHAIN_POINTS, added=keys(added),
         ruled=false)
     phase = holds_data ? _data_phasepoint : euclidean_phasepoint
@@ -1737,7 +1769,7 @@ _whmc_workspace(method::QuorumMethod) = map(_whmc_zero, method.prototypes)
 function _whmc_check_inputs(method::QuorumMethod, prototype::NamedTuple)
     graph = method.method.graph
     (haskey(graph.index, :pf_active) == (_pf_metric_of(prototype) === :pathfinder) &&
-        haskey(graph.index, :reflections) == haskey(prototype, :reflections)) ||
+        (method.between_when === :window_pending) == _whmc_reflections(prototype)) ||
         throw(ArgumentError("the warm-up method and prototype must have the same metric"))
     isnothing(graph.layouts) && return
     lacking = Symbol[q.name for q in graph.quantities
