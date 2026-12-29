@@ -25481,6 +25481,24 @@ end
         said = refused_alone(in_each("local r = [$entries]; $body; 0.0"); names...)
         @test startswith(said, "`go!` writes into `x` in `")
     end
+    # A vector can change length, order and contents after the line that made it. Another name or list can still hold it.
+    @testset "a changed list: $body" for body in (
+            "local r = [copy(y), x, copy(y)]; pop!(r); local (a..., u) = r; sort!(u)",
+            "local r = [copy(y), x, copy(y)]; pop!(r); local f = [r]; for (a..., u) in f; sort!(u); end",
+            "local r = [copy(y), x, copy(y)]; local f = [r]; pop!(r); for (a..., u) in f; sort!(u); end",
+            "local r = [copy(y), x, copy(y)]; local f = [r]; reverse!(r, 2); for (a..., u) in f; sort!(u); end",
+            "local r = [copy(y), x]; push!(r, copy(y)); for (a, b..., u) in [r]; sort!(b[1]); end",
+            "local r = [copy(y), copy(y)]; push!(r, x); for u in r; sort!(u); end",
+            "local r = [copy(y), copy(y)]; local f = [r]; push!(f[1], x); for u in r; sort!(u); end",
+            "local r = [copy(y), copy(y)]; for i in 1:1; push!(r, x); end; for u in r; sort!(u); end",
+            "local r = [copy(y), copy(y)]; local b = r; b[2] = x; for u in r; sort!(u); end",
+            "local r = [copy(y), copy(y)]; local b = [copy(y)]; local f = [b, r]; pop!(b); push!(r, x); for u in f[2]; sort!(u); end",
+            "local r = [[copy(y)]; [x]]; for u in r; sort!(u); end", "local r = [[copy(y)] [x]]; for u in r; sort!(u); end")
+        said = refused_alone(in_each("$body; 0.0"); names...)
+        @test startswith(said, "`go!` writes into `x` in `")
+        fresh = replace(body, "x" => "copy(y)")
+        @test refused_alone(in_each("$fresh; 0.0"); names...) == "a method was built"
+    end
     pairs_line = :(t = sum(map(v -> (for (a, b) in v[1:2]; sort!(a); end; 0.0), (((x, 1.0), (y, 2.0)),))))
     said = refused_alone(pairs_line; names...)
     @test startswith(said, "`go!` writes into `x` or `y` in `")

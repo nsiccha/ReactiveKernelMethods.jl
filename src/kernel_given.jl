@@ -204,6 +204,9 @@ function _value_in!(t::_TextValues, x)
         return value(last(args))
     elseif isnothing(t.decided)
         return right(x)
+    elseif head in (:vcat, :hcat) && !any(a -> Meta.isexpr(a, :row), args)
+        # `[[x]; [y]]` has the same entries as `vcat([x], [y])`.
+        return _value_of_call!(t, x, GlobalRef(Base, head), args)
     elseif head === :do
         f, given... = first(args).args
         return _value_of_call!(t, x, f, Any[last(args); given])
@@ -396,9 +399,51 @@ function _called_with!(t::_TextValues, f, args)
 end
 # The value of `x`, the call of `f` with the arguments `args`.
 function _value_of_call!(t::_TextValues, x, f, args)
-    found = _returned_by(t, _called_with!(t, f, args)...)
+    called, given = _called_with!(t, f, args)
+    found = _returned_by(t, called, given)
+    _is_writing_name(called) && _changed_list!(t, called, filter(!_is_keyword, given))
     _note!(t, x, found)
     found
+end
+# After `pop!(r)` or `reverse!(r)`, the last entry of `r` need no longer be the last one written in the list.
+# A write can add an entry too. In `f = [r]; push!(r, x)`, both `r` and the list in `f` can now hold `x`.
+function _changed_list!(t::_TextValues, called, given)
+    isempty(given) && return
+    list, name = first(given), _julias_name(called, t.caller)
+    list isa Expr || return
+    added = name in (:push!, :pushfirst!) ? _each_given(given[2:end]) :
+        name in (:append!, :prepend!) ? map(_entry_of, given[2:end]) :
+        name === :insert! ? given[3:end] :
+        name in (:setindex!, :fill!) ? first(given[2:end], 1) : Any[]
+    _list_after_write!(t, list, added)
+end
+function _list_after_write!(t::_TextValues, list, added)
+    made = IdDict{Any,Any}()
+    function written(a)
+        a isa Expr || return
+        if Meta.isexpr(a, :ref, 2) && Meta.isexpr(first(a.args), (:vect, :tuple))
+            # `push!(f[i], x)` can change any of the lists in `f`.
+            foreach(written, first(a.args).args)
+        elseif Meta.isexpr(a, (:if, :elseif))
+            foreach(written, a.args[2:end])
+        end
+        Meta.isexpr(a, :vect) || !isempty(added) || return
+        made[a] = _shortened(Expr(:kr_of, a, added...), t.caller)
+    end
+    written(list)
+    isempty(made) && return
+    # Keep untouched lists by identity. If `f = [r, s]`, a change to `r` must leave the other entry the very same `s`.
+    function after(a)
+        a isa Expr && a.head ∉ (:quote, :inert) || return a
+        get!(made, a) do
+            parts = Any[after(p) for p in a.args]
+            all(i -> parts[i] === a.args[i], eachindex(parts)) ? a : Expr(a.head, parts...)
+        end
+    end
+    for (n, v) in t.names
+        next = after(v)
+        next === v || _takes_value!(t, n, next)
+    end
 end
 # The value of `f.(args...)`, which calls `f` on an entry of each argument.
 function _value_of_dotted!(t::_TextValues, f, args)
@@ -691,7 +736,10 @@ function _takes_value!(t::_TextValues, target, value)
     elseif Meta.isexpr(target, (:ref, :.))
         # A value inside one that has a name of the text's own. A part of an argument is the caller's, and stays what it is.
         name = _kr_root(target)
-        name isa Symbol && get(t.names, name, name) !== name && _takes_value!(t, name, Expr(:kr_of, t.names[name], value))
+        if name isa Symbol && get(t.names, name, name) !== name
+            list = t.names[name]
+            Meta.isexpr(list, :vect) ? _list_after_write!(t, list, Any[value]) : _takes_value!(t, name, Expr(:kr_of, list, value))
+        end
     end
     nothing
 end
@@ -727,10 +775,20 @@ function _value_of_loop!(t::_TextValues, x)
         else
             _value_in!(t, first(x.args))
         end
+        inside = length(t.taken)
         _value_in!(t, last(x.args))
         settled = true
-        for (n, value) in t.taken[taken+1:end]
-            n in carried || continue
+        for i in taken+1:length(t.taken)
+            n, value = t.taken[i]
+            if !(n in carried)
+                # The loop can change a list without assigning its name, as in `push!(r, x)`.
+                i > inside && haskey(before, n) && before[n] isa Expr || continue
+                push!(carried, n)
+                held[n] = Expr(:kr_of)
+                _hold_parts!(held[n], before[n], t.caller)
+                functions[n] = _functions_in(before[n])
+                settled = false
+            end
             _hold_parts!(held[n], value, t.caller) && (settled = false)
             for f in _functions_in(value)
                 k = findfirst(g -> g.text === f.text, functions[n])

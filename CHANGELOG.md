@@ -119,6 +119,11 @@ this file. An entry that breaks something a dependant relies on says
     `r = v[1:2]`, for a loop over a choice between two ranges or over a name
     for a list `[x, w]`, and for a tuple on the left, as in
     `local (a, b) = v[1:2]; sort!(b)`.
+  - In `local (a, b..., u) = r`, Julia takes `u` from the end of `r`. The
+    check follows that entry even when the tuples in a loop differ in length.
+    After a change to a list, such as `pop!(r)` or `push!(r, x)`, it allows
+    for any of the arrays the list can hold. This can also refuse a write
+    into a copy when the same list holds an array of the state.
 
 ### A write into what `float(x)` gives
 
