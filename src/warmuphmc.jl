@@ -397,9 +397,14 @@ end
     end
     # Refit the diagonal metric from the halo and empty it (`_select_transformation!`
     # and `reset!(recording_lpdf)`), after any centring update moved the halo.
+    # The refitted diagonal takes the place of Pathfinder's factor, which was
+    # fitted before the window and in the centring of that time.
     finish_restart!() = begin
         diagonal_mass = halo_refit(halo.size, halo.sum_q, halo.sum_qq, halo.sum_g, halo.sum_gg,
             halo.shift_g, halo.above_g, halo.below_g, diagonal_mass)
+        if factor_metric
+            pf_active = false
+        end
         restart!(halo)
     end
     # WarmupHMC's centring selection at a restart (`find_reparametrization!`
