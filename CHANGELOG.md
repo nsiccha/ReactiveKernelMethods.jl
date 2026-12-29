@@ -9,6 +9,25 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.100
+
+### A batch of dense chains factors a metric only where one is new
+
+- **Less work in a batch in JAX of dense chains that draw from a stream**
+  (`fixed_dense_method` with `warmuphmc_randomness(:stream)`). Under `jax.vmap`
+  the momentum's factor was computed for every chain at every evaluation of the
+  model, although a chain has a new metric a few times in its life. The
+  factorization now runs only at an evaluation where some chain of the batch has
+  one, as with the other draws. The numbers are the same, and so is a single
+  chain's work. An exported module has to be written again to have it.
+
+### The cut of a method at its target, in the README
+
+- "A target outside the kernel", under "Many chains on a device", shows how a
+  method is cut at a call that stays outside the kernel, and how many chains then
+  run with that call made for all of them at once. `design/transform-order.md` has
+  the order of the transforms, from a method's text to the code of each target.
+
 ## 0.1.99
 
 **Breaking in this version.** Each of these says Breaking where it stands

@@ -948,6 +948,48 @@ whole transition, a segment or a round and not to one leapfrog step.
 For a graphics card, load its package, pass `to = CuArray` or its like, and give
 arrays of that device. This package depends on no back end.
 
+### A target outside the kernel
+
+A target that cannot run inside the kernel, such as another package's gradient,
+can stay outside it. Cut the method at the call: the kernel then returns where
+the method would call the target, and goes on behind the call when it is entered
+again. The method is written as for one chain. With `graph` and `pull` from
+above:
+
+```julia
+using ReactiveKernels.Procedures: cut_at
+using ReactiveKernels.ProceduresDevice: launch!
+
+centre_of(x) = tanh.(x)
+outside = BlackBoxKernel(:centre_of; native=NativeBinding(centre_of))
+method = MethodSpec(graph, Repeat(:steps, Sequence(
+    Transition(:centre, outside, (:x,)), Transition(:x, pull, (:x, :centre, :rate)))))
+program = resolve_method(method; valid=(:x, :rate, :steps), outputs=(:x,))
+
+form = resolved_procedure(program, (; x=zeros(2), centre=zeros(2), rate=0.1, steps=5))
+device = prepare_device(cut_at(form.procedure, :centre_of), 4, centre_of, zeros(2), 0.1, 5)
+answer!((centres,), (xs,), waiting) = for chain in findall(waiting)
+    centres[:, chain] = centre_of(xs[:, chain])
+end
+moved = zeros(2, 4)
+failures = launch!(device, answer!, zeros(Int, 4), (moved,),
+    ([0.0 1.0 2.0 3.0; 3.0 2.0 1.0 0.0], [0.1, 0.2, 0.3, 0.4], [5, 3, 1, 0]))
+```
+
+`prepare_device` runs one chain to measure its storage, so give it arguments with
+which the method calls the target. `launch!` calls `answer!` between two kernels.
+It fills the results of the chains that `waiting` names, which wait for the call,
+and all arrays have the chains on the last axis. Every chain makes the calls that
+it makes by itself.
+
+All chains stop at every call, and nothing stays on the device from one `launch!`
+to the next, so let the target run inside the kernel where it can. If the method
+writes slices of its arrays, as NUTS does, prepare
+`Cut(cut, update_in_place(cut.procedure))`, both from `ReactiveKernels.Procedures`:
+a slice is then written into its array, and the array is not copied for it.
+`test/device/nuts_advance.jl` runs a segment of NUTS transitions this way, cut at
+its gradient. For one chain, `ReactiveKernels.Procedures.run_cut` is the same loop.
+
 ## Convergence diagnostics and PSIS
 
 Bulk and tail effective sample size (ESS), rank-normalized split R-hat and
