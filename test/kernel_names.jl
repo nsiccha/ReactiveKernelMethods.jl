@@ -903,6 +903,27 @@ act(lines, arguments="r") = "act!($arguments) = begin\n$lines\nend"
         right(act("r = (; mu=7.0)\nout = r.mu"), "act!((; p=w, b=x))")
         right(act("r = (; r..., b=7.0)\nout = r.b", "; r=copy(z)"), "act!()")
     end
+    # Two arguments can stand for it. In Julia each gets another value alone, and up to 0.1.98 the other one had it too.
+    @testset "what the call makes for two arguments: $call" for call in ("act!((; p=w, b=x))", "z.b = 2.0\nact!(copy(z))")
+        default = (; whose="whose default names a named tuple or a stream", stays="the value that the default names")
+        refused(act("r = (; p=y, b=4.0)\nout = q.b", "q; r=q"), call; default...)
+        refused(act("r.b = 3.0\nr = (; p=y, b=4.0)\nout = q.b", "q; r=q"), call; default...)
+        refused(act("r.b = 3.0\nq = (; p=y, b=4.0)\nout = r.b", "q; r=q"), call; name="q")
+        rows = "part = (; p=y, b=4.0)\nrows = Vector{typeof(part)}(undef, 1)\nrows[1] = part\n"
+        refused(act("$(rows)r = rows[1]\nout = q.b", "q; r=q"), call; default...)
+        # A write to a field reaches both, and the new value can have a name of its own.
+        right(act("r.b = 3.0\nout = q.b", "q; r=q"), call)
+        right(act("r.b = 3.0\nmine = (; p=y, b=4.0)\nout = q.b + mine.b", "q; r=q"), call)
+        right(act("r = (; r..., b=4.0)\nout = q.b + r.b", "q; r=copy(q)"), call)
+    end
+    # The build holds `z` as one value here, and `q` has a copy where a line gives `r` another value.
+    @testset "what the call makes for two arguments, as one value" begin
+        right(act("r = (; p=y, b=4.0)\nout = q.b", "q; r=q"), "act!(copy(z))")
+        refused(act("r.b = 3.0\nq = (; p=y, b=4.0)\nout = r.b", "q; r=q"), "act!(copy(z))"; name="q")
+        @test_throws "`go!` hands the named tuple `copy(z)` to `act!` under the name `q`, writes `copy(z).b` and reads `q.b` after " *
+            "that. In Julia both names are one named tuple. Here `q` is a copy, and a write under one name does not reach the " *
+            "other. Use one name for it in `act!`" build(act("r.b = 3.0\nr = (; p=y, b=4.0)\nout = q.b", "q; r=q"), "act!(copy(z))", (:out,))
+    end
     # What the words propose.
     @testset "a name of its own, and a write into the caller's" begin
         right(act("mine = (; r..., b=7.0)\nout = mine.b"))
@@ -933,8 +954,10 @@ end
         # An expression has no name to use instead.
         refused("hands the array `view(w, 1:2)` to `act!` under the name `r`, writes into `r` and reads `w`, which is that array " *
             "too, after that. In Julia both names are one array. Here `r` is a copy, and a write under one name does not reach the " *
-            "other. Hand over a copy, `copy(view(w, 1:2))`, where it is to stay as it is", act(entry),
-            "act!(view(w, 1:2))\nout += sum(w)", (:out,))
+            "other. Use `w` in `act!` by its own name", act(entry), "act!(view(w, 1:2))\nout += sum(w)", (:out,))
+        refused("Use `w` in `act!` by its own name, inside an `if` where the call makes a choice", act(entry),
+            "act!(c ? w : y)\nout += sum(w)", (:out,))
+        right(act("w[1] = 9.0\nout = sum(w)", ""), "act!()\nout += sum(w)", (:out, :w))
     end
     @testset "and an update reads it by another name" begin
         refused("$told, writes into `w` and reads `r` after that", act("w[1] = 9.0\nout = sum(r)"))

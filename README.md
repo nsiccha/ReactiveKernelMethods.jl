@@ -304,8 +304,8 @@ and a method's name says what the method does:
   tuple of named tuples, as `row = rows[i]`, and in the column or row of a loop,
   as `q` in `for q in eachcol(A)`. Write `copy` there if one of the two is
   written.
-- A named tuple, a random stream or a state that is handed whole to an update
-  is no copy. `copy!(r, q)` gives the caller's the whole value, `r.counter = 0`
+- A named tuple, a random stream or a state that is handed whole to an update is
+  no copy. `copy!(r, q)` gives the caller's the whole value, `r.counter = 0`
   writes its field, and a random stream moves with each draw. An assignment to
   the name of such an argument, as `r = (; r..., counter=0)` or `r = q`, is
   refused when the method is built: in Julia the caller's value stays as it is
@@ -313,7 +313,8 @@ and a method's name says what the method does:
   change, and give the new value a name of its own where it is not, as in
   `moved = (; r..., counter=0)`. What the call itself makes, as in
   `act!((; low=x))`, has no caller's value behind it, and there the assignment
-  is built.
+  is built, unless another argument stands for the same value, as `a` does in
+  `act!(p; a=p)`.
 - `copy!(to, from)`, `copy!!(to, from)` and `copyto!(to, from)` between two
   named tuples of values take the same fields: with other fields the copy is
   refused when the method is built. Where one of the two is a state, the copy

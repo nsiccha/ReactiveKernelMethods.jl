@@ -1309,9 +1309,25 @@ _writes_entries(::MethodInstruction) = false
 function _told_text(l::_ValueLink, said::String)
     (isnothing(l.told) || isnothing(l.update)) && return said
     for (begins, ends) in (("the argument `", "` of `$(l.update)`"), ("the value of `", "` in `$(l.update)`"))
-        startswith(said, begins) && endswith(said, ends) && return String(chopsuffix(chopprefix(said, begins), ends))
+        at = startswith(said, begins) ? findlast(ends, said) : nothing
+        # Behind it can stand a field, as in `copy(z).b`.
+        isnothing(at) && continue
+        behind = SubString(said, nextind(said, last(at)))
+        occursin(r"^(\.\w+)*$", behind) && return SubString(said, ncodeunits(begins) + 1, prevind(said, first(at))) * behind
     end
     said
+end
+# What to write instead where the update `told` has the copy `b` of the value `a`, and `other` is the name under which that value
+# is written or read as well. A value without a name, as `view(w, 1:2)`, shows what `other` holds: a copy of it would give
+# another value than Julia. `b` can be returned where it alone is written.
+function _told_way_out(told::Symbol, a::String, b::String, other::String, returns::Bool)
+    has_name(x) = Base.isidentifier(first(eachsplit(x, '.')))
+    has_name(a) && return "Use `$a` in `$told` by that name alone, or hand over a copy, `copy($a)`, where it is to stay as it is" *
+        (returns ? ". Or let `$told` return `$b`, as in `$a = $told($a)`" : "")
+    has_name(other) || return "Use one name for it in `$told`"
+    # The build has no text for a choice, as `c ? w : y`.
+    chosen = !_is_expression(a) || Meta.isexpr(Meta.parse(a; raise=false), :if)
+    "Use `$other` in `$told` by its own name" * (chosen ? ", inside an `if` where the call makes a choice" : "")
 end
 
 # The refusal of a read of `read`, which has missed the write `x`. `back`: the caller gets the value back. `what` is what the
@@ -1356,11 +1372,10 @@ function _missed_said(w::_NameWalk, x::_Missed, read::Symbol, back::Bool, what::
     # The caller can get the value itself, or another one that a line has taken from it.
     uses = "writes $into$written" * (back && _is_part_of(w, x.name, read) ?
         (endswith(written, ',') ? "" : ",") * " and the caller gets $name back" : " and reads $name after that")
-    isnothing(l.told) || return "$by hands the $what $(quoted(a)) to `$(l.told)` under the name `$b`, " *
+    isnothing(l.told) || return "$by hands $(quoted(a) == "`$a`" ? "the $what " : "")$(quoted(a)) to `$(l.told)` under the name `$b`, " *
         (drawn ? replace(uses, r"^writes (`[^`]*)\.counter`" => s"draws from \1`") : uses) * ". In Julia both names are one $what. " *
-        "Here `$b` is a copy, and a write under one name does not reach the other. " * (_is_expression(a) ? "Hand over a copy" :
-            "Use $(quoted(a)) in `$(l.told)` by that name alone, or hand over a copy") * ", `copy($a)`, where it is to stay as it is" *
-        (isempty(path) && x.written === l.new && !_is_expression(a) ? ". Or let `$(l.told)` return `$b`, as in `$a = $(l.told)($a)`" : "") * _said_at(l.place)
+        "Here `$b` is a copy, and a write under one name does not reach the other. " * _told_way_out(l.told, a, b,
+            text(x.written === l.new ? x.name : x.written), isempty(path) && x.written === l.new) * _said_at(l.place)
     # A line that writes into what an expression gives, as `copy!(c ? w : v, x)`.
     l.made && isempty(path) && !Base.isidentifier(first(eachsplit(b, '.'))) && _is_part_of(w, x.written, l.new) && return "$by writes " *
         "into `$a`, which in Julia shows an array and is no copy of it, and " * (back ? "the caller gets $name back" : "reads $name after that") *

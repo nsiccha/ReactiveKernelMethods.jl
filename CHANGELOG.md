@@ -195,10 +195,11 @@ with zeros and variance 1. Check later replacements yourself.
   state has refused this before. Write `copy!(r, (; r..., counter=0))` or
   `r.counter = 0` where the caller's is to change, and give the new value a name
   of its own where it is not. What the call itself makes, as in
-  `act!((; low=x))` or `act!(copy(d))`, can be given another value as before. A
-  swap of two such arguments, `a, b = b, a`, is refused too, also where nothing
-  reads the caller's values after it: give the two other names, as in
-  `c, d = b, a`.
+  `act!((; low=x))` or `act!(copy(d))`, can be given another value as before,
+  unless another argument stands for the same value, as `a` does in
+  `act!(p; a=p)`: there the other one took the new value too. A swap of two such
+  arguments, `a, b = b, a`, is refused too, also where nothing reads the
+  caller's values after it: give the two other names, as in `c, d = b, a`.
 - **Breaking:** an update that writes into an array argument, as `x[1] = 5.0`,
   `x .= y` or `copy!(x, y)`, is refused where a later line reads the caller's
   array or the caller gets it back. The update has a copy, so the write did not
@@ -209,6 +210,11 @@ with zeros and variance 1. Check later replacements yourself.
   factor is refused in the same way, as `copy!(r, cholesky(B))`.
 - `x = 2 .* x` and `x += y` give the argument a new array, as in Julia, and are
   built as before.
+- **Known, as in 0.1.98:** where an update gives the caller's own name another
+  named tuple, its argument can get it too. In an update that is called as
+  `act!(d)` and has `d` as `p`, `d = (; low=5.0, high=4.0); seen = p.low` gives
+  5.0, where Julia has the value of `d.low` from before. Read what you need of
+  `p` before that line.
 
 ### The variable of a loop is the loop's own
 

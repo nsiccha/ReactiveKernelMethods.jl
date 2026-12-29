@@ -19780,6 +19780,11 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         @test_throws renewed_default("r", name) copying(update; hints)
     end
     @test_throws renewed("a", "gives_anew!") copying(:opaque_kept_by_call!; known.hints)
+    @testset "the caller's value stays where the call hands over a copy" begin
+        s = copying(:opaque_kept_of_copy!; known.hints)
+        @test values(run!(s)) == (2.0,)
+        @test values(transition!(prepare_julia(s))) == (2.0,)
+    end
     # 5.0 from the copy, and the 4.0 of `stats`, which nobody wrote.
     @testset "the same for a copy that the call makes of an input" begin
         s = compile_state_transition(S.raises_copy, :raised_copy!, (; stats=(; mu=4.0, n=2.0), out=0.0); outputs=(:out,))
