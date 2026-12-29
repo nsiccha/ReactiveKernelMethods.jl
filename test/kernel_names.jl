@@ -577,8 +577,10 @@ end
     right("s; r=rng", "out = r.counter + randn(s)", "act!(rng)", (:out, :rng))
     @test_throws "`act!` gives the stream `rng` a second name, `r`, and the method draws from `rng` and uses `r` as well" build(
         act("s; r=rng", "x = randn(s)\nout = 1.0 * r.counter"), "act!(rng)", (:x, :out))
-    # An array that is told is a value, as the manual says, and no name for the caller's: Julia gives 28.0.
-    @test gives((22.0,), act("s; r=w", "s[1] = 9.0\nout = sum(r) + sum(s)"), "act!(w)", (:out,))
+    # An array that is told is a copy, and one array with the caller's in Julia.
+    @test_throws "`act!` gives the array `w` a second name, `r`, writes into the argument `s` of `act!`, which is that array too, " *
+        "and reads `r` after that" build(act("s; r=w", "s[1] = 9.0\nout = sum(r) + sum(s)"), "act!(w)", (:out,))
+    right("s; r=w", "s[1] = 9.0\nout = sum(r) + sum(s)", "act!(copy(w))", (:out, :w))
 end
 
 # `f(copy(y), poke!())` computes its first argument before the step. The build holds that value, and no line of the text has a
