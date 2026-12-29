@@ -1,9 +1,10 @@
 # Native Julia: RKM's emitter against the single route, on the same entry
 # values. For each case and dimension: equal bits of every output, the number
 # of target evaluations, warm allocations per transition, and time per
-# transition. The single route's kernel runs in ReactiveKernels' default form
-# (`prepare`) and in its optional form with reused buffers
-# (`prepare_nonallocating`).
+# transition. The single route runs as one kernel in ReactiveKernels' default
+# form (`prepare`), and as the method's structured form in storage that it keeps
+# (`prepare_nonallocating(procedure)`). What a first use costs is measured by
+# `first_use.jl`, in a process for each form.
 #
 #   julia --project=<env> benchmark/single_route/native.jl <output directory> [dimensions...]
 include(joinpath(@__DIR__, "cases.jl"))
@@ -11,7 +12,7 @@ using Statistics
 
 const SEEDS = 1:20
 const EMITTER, DEFAULT, REUSED = "RKM emitter (`prepare_julia`)", "kernel, default form (`prepare`)",
-    "kernel, reused buffers (`prepare_nonallocating`)"
+    "form in kept storage (`prepare_nonallocating`)"
 
 function attempt(f, label)
     try
@@ -75,9 +76,9 @@ function routes_of(case, label, shared)
     add!(EMITTER, attempt(() -> rkm_route(case), "$label $EMITTER"))
     spec = get!(() -> attempt(() -> single_kernel(case), "$label resolved_kernel"), shared, :spec)
     if spec !== nothing
-        add!(DEFAULT, get!(() -> attempt(() -> single_route(spec, case.entry(0)), "$label $DEFAULT"), shared, :default))
-        add!(REUSED, attempt(() -> single_route(spec, case.entry(0); nonallocating=true), "$label $REUSED"))
+        add!(DEFAULT, get!(() -> attempt(() -> single_route(spec), "$label $DEFAULT"), shared, :default))
     end
+    add!(REUSED, attempt(() -> storage_route(case), "$label $REUSED"))
     routes
 end
 
