@@ -9,6 +9,14 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.101
+
+- `prepare_device(program, prototypes; chains, gradient=:eval)` cuts a
+  method at the named target. `transition!(device, results, supply!, inputs)`
+  takes the gradient between launches for all waiting chains. This requires
+  an explicit name and cannot use `keep`. The default still runs one kernel
+  with the gradient inside, including `gradient=:eval => kernel`.
+
 ## 0.1.100
 
 **Breaking:** `compile_state_transition` now compares two sizes at run time

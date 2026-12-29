@@ -5,14 +5,13 @@ module PrepareDeviceOnCard
 # references are the same: the interpreter for a small method, and compiled
 # Julia for the one-step NUTS, within the tolerance of `chains.jl`.
 #
-# It ran once, on 29 December 2026, and passed (43 checks). README.md here has
-# the times it printed. It runs in the project of this directory, on a host with
+# README.md here has the times of an earlier run. Run in this project on a host with
 # a card:
 #
 #   julia --startup-file=no --project=test/device test/device/card.jl
 #
-# Without a card it fails and skips nothing. CUDA prints a line for the error
-# that one test has a chain throw.
+# Without a card it fails and skips nothing. CUDA can print errors from
+# individual chains in the tests of thrown errors and transition numbers.
 
 using Test, Random, LinearAlgebra
 using ReactiveKernelMethods
@@ -77,7 +76,7 @@ function attempt(f, what)
     flush(stderr)
 end
 
-for test in (test_answers, test_derived_gradient, test_streams, test_thrown_error)
+for test in (test_answers, test_derived_gradient, test_streams, test_thrown_error, test_stream_step)
     attempt(() -> test(ON_CARD), string(test))
 end
 const SETUPS = map(one_step, RULES)

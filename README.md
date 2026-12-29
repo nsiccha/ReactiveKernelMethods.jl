@@ -886,7 +886,7 @@ allocations ([its numbers](benchmark/c_emission/README.md)).
 
 ## Many chains on a device
 
-`prepare_device` compiles a resolved method into one kernel of ReactiveKernels'
+`prepare_device` compiles a resolved method into ReactiveKernels'
 device form and runs it for many chains at once, on a graphics card or on the
 CPU. It is used as `prepare_julia` is for one chain, with every value under the
 method's own name:
@@ -922,7 +922,7 @@ its own number of passes and its own branches.
 `transition!` returns a number for each chain, 0 where it succeeded. Look at it
 after every call: use no result of a chain that failed, and the others are not
 touched by it. `device_failure` says what a number means. An error that a target
-throws ends its chain alone on a back end, with the number -9. With ordinary
+throws inside a kernel ends its chain alone on a back end, with the number -9. With ordinary
 arrays and no back end it ends the call for all chains instead, as `log(-1.0)`
 does, and no number says which chain it was; what the chains keep then has to
 be set again. Return `NaN` or `-Inf` where a target has no value: that is a
@@ -936,7 +936,7 @@ there from which alone the method makes its stream. A NUTS method with a stream
 counts a chain's transitions from 1, and a number below 1 is an error that its
 kernel throws.
 
-A target or another black box has to be answered inside the kernel:
+By default the gradient is evaluated inside the kernel.
 `gradient = :eval => kernel` inlines a `PureKernel`, and
 `bindings = (; eval = f)` calls a function that returns the value and the
 gradient. A gradient that ReactiveKernels derives, by
@@ -944,6 +944,30 @@ gradient. A gradient that ReactiveKernels derives, by
 well. `prepare_device` refuses a method with a black box that nothing answers.
 One call is one launch, and the host waits for it, so resolve the method to a
 whole transition, a segment or a round and not to one leapfrog step.
+
+When a separate library evaluates the gradient, **opt in** to a host call
+between launches. Name the target alone in `gradient`. For a NUTS segment
+whose target `eval(position, control)` returns one pair, the call looks like this
+on ordinary arrays.
+
+```julia
+device = prepare_device(program, prototypes; chains=6, gradient=:eval)
+function supply!(((values, gradients),), (positions, controls), waiting)
+    for s in findall(waiting)
+        values[s], gradients[:, s] = value_and_gradient(positions[:, s], controls[:, s])
+    end
+end
+failures = transition!(device, results, supply!, inputs)
+```
+
+Preparation measures one chain with the target's native function. Choose
+prototypes that reach the target and create all arrays carried between launches.
+Pass the state as inputs and results. A cut method cannot use `keep`.
+The host waits at each batch of requests. The callback reads only the waiting
+chains and must fill all their outputs before it returns. The buffers are
+reused, so an unwritten value can be stale. Neither stale values nor `NaN`
+automatically signal failure. If the callback throws, discard the whole call.
+See [the segment test](test/device/nuts_advance.jl) for a complete example.
 
 For a graphics card, load its package, pass `to = CuArray` or its like, and give
 arrays of that device. This package depends on no back end.

@@ -3,8 +3,7 @@ module PrepareDeviceEntry
 # The entry for many chains on a device: `prepare_device` of a resolved method,
 # `transition!`, `keep!`, `kept` and `device_failure`.
 #
-# It ran on 29 December 2026, on a CPU, and passed (143 checks). It stands
-# outside `test/runtests.jl` and runs in the project of this directory, as
+# It stands outside `test/runtests.jl` and runs in the project of this directory, as
 # README.md here says:
 #
 #   julia --startup-file=no --project=test/device test/device/prepare_device.jl
@@ -59,6 +58,47 @@ const ON_CPU = Launch("the CPU backend", (; backend=CPU()), identity)
 
 for test in (test_answers, test_derived_gradient, test_streams), l in (PLAIN, ON_CPU)
     test(l)
+end
+
+@testset "only waiting chains need an answer between kernels on $(l.name)" for l in (PLAIN, ON_CPU)
+    program = climb(target())
+    # The sizing run must reach the target. Chain one has zero steps.
+    example = last(CLIMBERS)
+    device = prepare_device(program, example; chains=CHAINS, gradient=:eval, shared=:control, l.options...)
+    inputs = climbing()
+    results = arrays(example, POINT, CHAINS)
+    masks = Vector{Bool}[]
+    function supply!((values, gradients), (positions, controls), waiting)
+        push!(masks, copy(waiting))
+        # Poison inactive columns. They must never reach the results.
+        fill!(values, NaN)
+        fill!(gradients, NaN)
+        for s in findall(waiting)
+            values[s], gradients[:, s] = gaussian(positions[:, s], controls[:, s])
+        end
+    end
+    @test_throws "supply!" transition!(device, results, inputs)
+    @test_throws "supply!" transition!(device, results, nothing, inputs)
+    @test_throws "supply!" transition!(prepare_device(program, example; chains=CHAINS, gradient=:eval => TARGET),
+        results, supply!, stacked(CLIMBERS))
+    # An exception from the host callback reaches the caller. A fresh call
+    # must work even after the host left the first request unanswered.
+    @test_throws "target failed" transition!(device, results, (args...) -> error("target failed"), inputs)
+    for steps in (inputs.steps, reverse(inputs.steps))
+        empty!(masks)
+        foreach(x -> fill!(x, NaN), results)
+        @test all(iszero, transition!(device, results, supply!, merge(inputs, (; steps))))
+        @test masks == [steps .>= i for i in 1:maximum(steps)]
+        expected = [interpreted(program, merge(c, (; steps=steps[s]))) for (s, c) in enumerate(CLIMBERS)]
+        @test [(s, n) for s in 1:CHAINS for n in differing(part(results, s), expected[s])] == []
+    end
+    # A failed chain is absent from the requests. Its failure number belongs
+    # to the cut procedure, whose steps differ from the original's.
+    empty!(masks)
+    failures = transition!(device, results, supply!, merge(inputs, (; steps=[0, -1, 2, 3])))
+    @test findall(!iszero, failures) == [2]
+    @test occursin("repeat count", device_failure(device, failures[2]))
+    @test all(mask -> !mask[2], masks)
 end
 
 @testset "a kept input that the method leaves alone keeps its value" begin
@@ -150,14 +190,36 @@ vectors_only(q::Vector{Float64}, c::Vector{Float64}) = inside(q, c)
 
     # So does a chain that keeps its point: this method gives the point a new
     # array at every pass and writes into none, so the first run has changed
-    # nothing that the chain keeps. A method that updates a kept array in place,
-    # slice by slice, ends its first call with `KeptChanged` instead. No method
-    # of this file is one, and that sentence of `transition!` has no test yet.
+    # nothing that the chain keeps.
     staying = prepare(; keep=POINT)
     foreach(n -> keep!(staying, n, climbing()[n]), POINT)
     moving_only = (; control=CONTROL, step_size=climbing().step_size, steps=climbing().steps)
     @test all(iszero, transition!(staying, (;), moving_only))
     @test [(s, n) for s in 1:CHAINS for n in POINT if !same(part(kept(staying, n), s), expected[s][n])] == []
+end
+
+@testset "reset kept slices after the plain loop discovers it needs copies" begin
+    # Write a kept entry before calling the Vector-only target. Replaying a
+    # partly written chain could apply an update twice, so transition! must
+    # report KeptChanged and let the caller restore the state.
+    names = (POINT..., :control, :index, :value)
+    graph = MethodGraph(Quantity[Quantity(n) for n in names])
+    write = Transition(:position, ReactiveKernelMethods._ReplaceSlice{1}(1), (:position, :index, :value))
+    evaluate = Transition((:logdensity, :gradient), target(), (:position, :control))
+    program = resolve_method(MethodSpec(graph, Sequence(write, evaluate));
+        valid=(:position, :index, :value, :control), outputs=POINT)
+    examples = [merge(c, (; index=mod1(s, DIMENSION), value=2.0 * s)) for (s, c) in enumerate(CLIMBERS)]
+    device = prepare_device(program, first(examples); chains=CHAINS, keep=:position, bindings=(; eval=vectors_only))
+    inputs = stacked([NamedTuple{(:index, :value, :control)}(c) for c in examples])
+    results = arrays(first(examples), (:logdensity, :gradient), CHAINS)
+    keep!(device, :position, climbing().position)
+    @test_throws ReactiveKernels.ProceduresDevice.KeptChanged transition!(device, results, inputs)
+    # Change the start so the retry has to use the restored values.
+    restored = [merge(c, (; position=c.position .+ 1)) for c in examples]
+    keep!(device, :position, stacked([c.position for c in restored]))
+    @test all(iszero, transition!(device, results, inputs))
+    got = merge(results, (; position=kept(device, :position)))
+    @test [(s, n) for s in 1:CHAINS for n in differing(part(got, s), interpreted(program, restored[s]))] == []
 end
 
 @noinline entry_bytes(device, results, inputs) = @allocated transition!(device, results, inputs)
@@ -180,10 +242,14 @@ end
 @testset "what cannot run is refused by name" begin
     program, example = climb(target()), first(CLIMBERS)
     prepare(; options...) = prepare_device(program, example; chains=CHAINS, options...)
-    # Every black box needs an answer inside the kernel, and none is left between kernels unasked.
+    # Only an explicit gradient name selects a cut. The target must have one
+    # answer, and a cut cannot keep state between calls.
     @test_throws "`eval`" prepare()
     @test_throws "`other`" prepare(; bindings=(; eval=TARGET, other=TARGET))
-    @test_throws "`gradient`" prepare(; gradient=:eval)
+    @test_throws "`gradient`" prepare(; gradient=42)
+    @test_throws "`other`" prepare(; gradient=:other)
+    @test_throws "both answer" prepare(; gradient=:eval, bindings=(; eval=inside))
+    @test_throws "`keep`" prepare(; gradient=:eval, keep=:position)
     @test_throws "`bindings`" prepare(; gradient=:eval => inside)
     answered = (; gradient=:eval => TARGET)
     @test_throws "`shared`" prepare(; shared=:absent, answered...)
@@ -242,39 +308,7 @@ end
     test_one_step(ON_CPU, setup)
 end
 
-# ---- The one-step NUTS from a stream -----------------------------------------
-
-# With `nuts_randomness(:stream)` the step draws inside the kernel. A chain has
-# one integer for a key, and the caller gives the number of its transition,
-# which counts from 1. The prototypes refuse a number below 1 by name. A device
-# method that is prepared takes the numbers of a call as they are, and the
-# program itself refuses such a number, by an error that its kernel throws. On
-# the plain loop that error ends the call, as an error of the target does above.
-@testset "the one-step NUTS from a stream refuses a transition number below 1 on the plain loop" begin
-    chains = 3
-    method = nuts_advance_method(; value_and_gradient=target(), randomness=nuts_randomness(:stream))
-    outputs = nuts_advance_outputs(method)
-    program = resolve_method(method; valid=nuts_advance_inputs(method), outputs)
-    # The chains of `chains.jl` without their tapes, each with a key of its own.
-    keyed(s) = (given = chain(s, 1);
-        merge(NamedTuple{filter(!=(:variates), keys(given))}(given), (; chain_key=40 + s)))
-    prototypes = [nuts_advance_prototypes(method; keyed(s)...) for s in 1:chains]
-    example = first(prototypes)
-    device = prepare_device(program, example; chains, gradient=:eval => TARGET, shared=COMMON)
-    inputs = merge(stacked([NamedTuple{program.inputs}(p) for p in prototypes]), NamedTuple{COMMON}(example))
-    results = arrays(example, outputs, chains)
-
-    @test inputs.transition == fill(1, chains)
-    @test all(iszero, transition!(device, results, inputs))
-    # The count stays while a tree grows and moves on by one with it.
-    @test results.transition == inputs.transition .+ .!results.in_transition
-    for number in (0, -3)
-        numbered = merge(inputs, (; transition=[1, number, 1]))
-        @test_throws "counts a chain's transitions from 1" transition!(device, results, numbered)
-    end
-    # Nothing of it is left in the next call.
-    @test all(iszero, transition!(device, results, inputs))
-    @test results.transition == inputs.transition .+ .!results.in_transition
-end
+test_stream_step(PLAIN)
+test_stream_step(ON_CPU)
 
 end
