@@ -1497,6 +1497,29 @@ function warmuphmc_method(; value_and_gradient::Union{Nothing,BlackBoxKernel,Pur
             current_model=zeros(T, d), current_jacobian=z, moved_point=zeros(T, d),
             point_value=z, point_gradient=zeros(T, d), point_finite=false) : (;))...)
     ctx = MethodSource(; inputs=prototype, hints)
+    # Phase vectors, halo changes and the model frame all have one value per
+    # coordinate. The mass report and chain summary have fixed field counts.
+    other = (:mass, :summary, :chain_regression, :chain_scores, :trial_terms, :trial_moments,
+        :refit_control, :trial_control, :leaf_location, :leaf_log_scale)
+    _coordinate_axes!(ctx, filter(n -> hints[n] isa AbstractVector && n ∉ other, keys(hints)))
+    _declare_axes!((_,i,n) -> 3, ctx, :mass)
+    _declare_axes!((_,i,n) -> 9, ctx, :summary)
+    if adapt_centering
+        cells = _EntrySize(_root_path(:control), 1, length(prototype.control))
+        for field in (:leaf_location, :leaf_log_scale)
+            _declare_axes!((_,i,n) -> iszero(ns) ? cells : _axis_calculation(:-, cells, ns), ctx, field)
+        end
+    end
+    if adapt_chains
+        _coordinate_axes!(ctx, (:refit_control, :trial_control), :control)
+        # The number of groups belongs to the centring map of this method.
+        for field in (:chain_regression, :chain_scores)
+            _declare_axes!((_,i,n) -> n, ctx, field)
+        end
+        for field in (:trial_terms, :trial_moments)
+            _declare_axes!((_,i,n) -> i == 1 ? _EntrySize(_root_path(:position), 1, d) : n, ctx, field)
+        end
+    end
     # An input that an extension adds is given by its example, as in
     # `inputs=(; limit=0.5)`, and comes behind the fields of the prototype
     # (kernel_extensions.jl).

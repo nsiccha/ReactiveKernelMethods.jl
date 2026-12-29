@@ -351,8 +351,23 @@ Base.@nospecializeinfer function _step_writes!(writes, graph, @nospecialize(step
     writes
 end
 
+# An ordinary copy can constrain two independent inputs at run time. A
+# reserve instead needs a proof of equality before the program runs.
+function _copy_fits(@nospecialize(a), @nospecialize(b))
+    (isnothing(a) || isnothing(b) || a === Any || b === Any) && return true
+    if a isa _AxesLayout && b isa _AxesLayout
+        return typeof(a) === typeof(b) && all(!(x isa Int && y isa Int) || x == y for (x,y) in zip(a.axes,b.axes))
+    elseif a isa _CholeskyLayout && b isa _CholeskyLayout
+        return a.uplo == b.uplo && _copy_fits(a.factors, b.factors)
+    elseif (a isa Tuple && b isa Tuple) || (a isa NamedTuple && b isa NamedTuple && keys(a) == keys(b))
+        return nfields(a) == nfields(b) && all(_copy_fits(x,y) for (x,y) in zip(a,b))
+    end
+    a === b
+end
+
 Base.@nospecializeinfer function _check_names!(check, @nospecialize(step), at)
     graph = check.graph
+    layout(n) = get(graph.declared, n, nothing)
     kind = _step_kind(step)
     known(name, role) = _graph_has(graph, name) ||
         (_problem!(check, :unknown_quantity, name, at, step, "$role `$(_said(check, name))`, which the graph does not have"); false)
@@ -394,14 +409,36 @@ Base.@nospecializeinfer function _check_names!(check, @nospecialize(step), at)
         allunique(moved.destinations) || _problem!(check, :malformed, nothing, at, step, "a copy that names a destination twice")
         foreach(n -> known(n, "reads") && only_tested(n), moved.sources)
         foreach(n -> known(n, "writes") && written(n), moved.destinations)
+        for (d, n) in zip(moved.destinations, moved.sources)
+            _copy_fits(layout(d), layout(n)) || _problem!(check, :copy_layout, d, at, step,
+                "copies $(_layout_text(layout(n))) into $(_layout_text(layout(d)))")
+        end
     elseif kind === :set
         name = _step_set(step).destination
         known(name, "writes") && written(name)
     elseif kind === :reserve
         reserve = _step_reserve(step)
         known(reserve.destination, "reserves") && written(reserve.destination)
-        isnothing(reserve.like) || known(reserve.like, "takes its layout from")
+        foreach(n -> known(n, "takes its layout from"), _reserve_inputs(step))
+        expected = layout(reserve.destination)
+        given = isnothing(reserve.like) ? reserve.layout : layout(reserve.like)
+        if !isnothing(expected) && (!isnothing(reserve.like) || !isnothing(reserve.layout)) &&
+                ((!isnothing(reserve.like) && !_proven_layout(expected)) || expected !== given)
+            _problem!(check, :reserve_layout, reserve.destination, at, step,
+                "needs $(_layout_text(expected)) and has no proof that $(_layout_text(given)) matches it")
+        end
     elseif kind in (:if, :repeat, :peel_repeat, :while)
+        guard = _step_guard(step)
+        type = layout(guard)
+        if !isnothing(type) && type !== Any
+            if kind in (:if, :while)
+                type === Bool || _problem!(check, :condition_layout, guard, at, step,
+                    "tests $(_layout_text(type)) as a Bool")
+            else
+                type isa Type && type <: Integer || _problem!(check, :count_layout, guard, at, step,
+                    "counts with $(_layout_text(type)), which must be an integer")
+            end
+        end
         known(_step_guard(step), kind in (:if, :while) ? "tests" : "counts with") && kind !== :if &&
             only_tested(_step_guard(step))
         index = kind in (:repeat, :peel_repeat) ? _step_index(step) : nothing
@@ -516,8 +553,9 @@ Base.@nospecializeinfer function _flow!(check, cases::Vector{_CheckCase}, @nospe
         reserve = _step_reserve(step)
         replaced = _replaced(check, step)
         for c in cases
-            isnothing(reserve.like) ||
-                _read!(check, c, reserve.like, at, step, :like_unavailable, "takes its layout from")
+            for name in _reserve_inputs(step)
+                _read!(check, c, name, at, step, :like_unavailable, "takes its layout from")
+            end
             reserve.destination in c.current && _problem!(check, :reserve_overwrites, reserve.destination, at, step,
                 "reserves `$(_said(check, reserve.destination))`, which holds a current value on a path to this instruction; emitted code would replace it with an empty one")
             # Emitted code assigns an empty value here, so no value is left.
@@ -643,7 +681,7 @@ Base.@nospecializeinfer function _observed_before!(check, @nospecialize(step), a
         seen = _without(after, _replaced(check, step))
         # It is a fault to reserve a quantity that is current.
         push!(seen.current, reserve.destination)
-        isnothing(reserve.like) || push!(seen.current, reserve.like)
+        union!(seen.current, _reserve_inputs(step))
         return seen
     end
     guard, regions = _step_guard(step), _step_walk(step)

@@ -20,6 +20,9 @@ rmhmc(q; kwargs...) = riemannian_hmc(joint, metric; position=q, step_size=.125, 
     for (build, name) in ((mh, :noise), (hmc, :momentum), (rmhmc, :noise))
         pair(z) = (; name => z, uniform=0.)
         s = build(q; pair([1., -1.])...)
+        @test check_program(s.program) === s.program
+        graph = ReactiveKernelMethods._resolved_storage_graph(s.program)
+        @test all(q -> ReactiveKernelMethods._proven_layout(graph.declared[q.name]), graph.quantities)
         p = prepare_julia(s)
         for bad in ([1.], ones(3), ones(2, 1))
             @test_throws DimensionMismatch build(q; pair(bad)...)
@@ -111,6 +114,10 @@ end
 @testset "built-in vector checks leave model data and authored equations alone" begin
     position = [.25, -.5]
     user = compile_state_transition(user_state, :advance!, (; position, noise=[1.]); outputs=:position)
+    text = jax_source(user)
+    @test occursin("BINDINGS = ()", text)
+    @test !occursin("STATIC_", text)
+    @test !occursin("_static_size", text)
     @test run!(user).position == transition!(prepare_julia(user)).position == position .+ 1
     model(q, data) = density(q, data) + sum(data)
     s = metropolis_hastings(model; position, control=[1.], noise=ones(2), uniform=0., scale=0.)

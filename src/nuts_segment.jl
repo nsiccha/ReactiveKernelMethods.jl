@@ -927,6 +927,7 @@ function nuts_step_size_search_method(; value_and_gradient=nothing, logdensity=n
     source = _phase_source(T, metric;
         inputs=(; from..., settings=nothing, initial_step_size=one(T), settings..., start...),
         hints=(; acceptance_ratio=zero(T), adaptation=nothing, made...))
+    _coordinate_axes!(source, (:normals, :left_position, :left_momentum, :left_gradient, :momentum0))
     source.types[:settings] = step_size_start.types.settings
     source.types[:adaptation] = Any
     kernel_method(source, (_SEARCH_KERNELS[rule], piece), :search!; bindings, phases=(; z=_nuts_phase(metric)),

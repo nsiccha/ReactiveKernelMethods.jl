@@ -106,6 +106,7 @@ struct _MappedLayout <: _EquationLayout
 end
 function (m::_MappedLayout)(args; again::Bool=false, arms=nothing)
     slices, counts = Any[], Int[]
+    extent = nothing
     for (a, rank) in zip(args, m.ranks)
         if rank > 0
             a isa AbstractArray && ndims(a) == rank || throw(ArgumentError(
@@ -114,7 +115,12 @@ function (m::_MappedLayout)(args; again::Bool=false, arms=nothing)
                 "; a slice names every axis and counts along the last"))
             push!(counts, size(a, rank))
             last(counts) >= 1 || throw(ArgumentError("the comprehension over $(m.name) needs at least one cell"))
-            a = _mapped_slice(a, 1)
+            if a isa _ShapeArray
+                extent = axes(a, rank)
+                a = _slice_example(_ReadSlice{rank}(1), a, 1)
+            else
+                a = _mapped_slice(a, 1)
+            end
         end
         push!(slices, a)
     end
@@ -124,7 +130,11 @@ function (m::_MappedLayout)(args; again::Bool=false, arms=nothing)
         number && x isa AbstractArray && throw(ArgumentError(
             "`[t.$result for t in ...]` collects one number from every cell, and $result of $(m.name) is an array; " *
             "write `stack(t.$result for t in ...)`"))
-        x isa Number ? fill(x, first(counts)) : x isa AbstractArray ? similar(x, size(x)..., first(counts)) : _unknown_layout
+        if !isnothing(extent) && x isa Union{Number,AbstractArray}
+            _shape_array(_layout_eltype(x), (axes(x)..., extent))
+        else
+            x isa Number ? fill(x, first(counts)) : x isa AbstractArray ? similar(x, size(x)..., first(counts)) : _unknown_layout
+        end
     end
     length(layouts) == 1 ? only(layouts) : layouts
 end
@@ -525,7 +535,7 @@ end
 # asked of it is asked of its names, `bound`: a closure over `bindings` would
 # have its type in its own.
 Base.@nospecializeinfer function _update_method(state, update!, inputs, selected,
-        @nospecialize(bindings::NamedTuple); hints)
+        @nospecialize(bindings::NamedTuple); hints, coordinates=())
     isempty(update!.positional) && throw(ArgumentError("the first update argument must be the phase point"))
     bound = _julia_names(fieldnames(typeof(bindings)))
     any(n -> haskey(inputs,n), bound) && throw(ArgumentError("bind callable fields separately from numeric inputs"))
@@ -552,6 +562,7 @@ Base.@nospecializeinfer function _update_method(state, update!, inputs, selected
     kernels = _sampler_bindings(bindings)
     requested = _requested_fields(update!, fields, inputs, group, kernels, filter(n -> n ∉ update!.returns,selected))
     ctx = MethodSource(; inputs, hints)
+    _coordinate_axes!(ctx, coordinates)
     ctx.build.given_back = collect(Symbol, selected)
     _attach_kernel!(ctx, state, kernels; requested, names, absent=setdiff(absent, missed))
     fields_read = filter(n -> n ∉ update!.returns && haskey(fields, n), selected)
