@@ -5158,6 +5158,35 @@ end
         in_a_loop!, short_form!)[update]()
     (w, v, u, n, flag)
 end
+# Julia copies a row or column taken in an arm. Indexing the result of the choice writes into the selected
+# matrix. In either case the choice comes before the step, which can change the condition.
+const CHOSEN_SLICE = quote
+    next!() = begin
+        visits += 1
+        k = 3 - k
+        return k
+    end
+    column!() = begin
+        (k == 1 ? m[:, 1] : w) .= next!()
+    end
+    row!() = begin
+        (k == 1 ? w : m[1, :]) .+= next!()
+    end
+    matrix!() = begin
+        (k == 1 ? m : other)[:, 1] .= next!()
+    end
+    overlap!() = begin
+        m[:, 3-k] .= m[k, :] .+ next!()
+    end
+end
+@eval @kernel chosen_slice(w, m, k, other, visits) = begin
+    $(CHOSEN_SLICE.args...)
+end
+@eval function julia_chosen_slice(update, w, m, k, other, visits)
+    $(CHOSEN_SLICE.args...)
+    (; column!, row!, matrix!, overlap!)[update]()
+    (w, m, k, other, visits)
+end
 @kernel chosen_place_refused(w, v, n, flag) = begin
     second_name!() = begin
         t = w
@@ -17496,10 +17525,19 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         "narrow_count_break" => (narrow(:until_enough!, short), (squares(1:49324),), 0),
         "narrow_count_none" => (narrow(:squares!, (; short..., n=Int32(0), total=1.0)), (1.0,), 0),
     ]
+    # Check both choices against Julia and include the arrays, index and step count in the JAX comparisons too.
+    function slice_case(update, k)
+        m = update === :overlap! ? [1.0 2.0; 3.0 9.0] : [1.0 2.0; 3.0 4.0]
+        given = (; w=[3.0, 5.0], m, k, other=[5.0 6.0; 7.0 8.0], visits=0)
+        expected = S.julia_chosen_slice(update, values(deepcopy(given))...)
+        @test expected[3] == 3-k && expected[5] == 1
+        "chosen_slice_$(chop(string(update)))_$k" => (owned(S.chosen_slice, update, given, keys(given)), expected, 0)
+    end
     cases = [
         decided...,
         counted_narrow...,
         left...,
+        (slice_case(update, k) for update in (:column!, :row!, :matrix!, :overlap!) for k in 1:2)...,
         # Also run this through JAX. The integer the step returns fills three entries of the original row.
         "fill_row_from_step" => (owned(S.place_before_step, :fill_row!, (; w=[3.0, 5.0], m=[1.0 2.0 5.0; 3.0 4.0 6.0], k=1),
             (:m, :k)), ([2.0 2.0 2.0; 3.0 4.0 6.0], 2), 0),
@@ -18433,6 +18471,17 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         for out in (run!(s), transition!(prepare_julia(s)))
             @test ((out.a.w, out.a.n), (out.b.w, out.b.n)) == expected
         end
+    end
+    @testset "a chosen value with uncertain storage: $arm" for (arm, after_m, after_w) in (
+            (:(view(m, :, 1)), [4.0 2.0; 4.0 4.0], [3.0, 5.0]),
+            (:(w'), [1.0 2.0; 3.0 4.0], [4.0, 4.0]),
+            (:(w[1:2]), [1.0 2.0; 3.0 4.0], [3.0, 5.0]))
+        line = :((k == 1 ? $arm : w) .= 4.0)
+        f = Core.eval(S, :(function (m, w, k); $line; (m, w) end))
+        @test Base.invokelatest(f, [1.0 2.0; 3.0 4.0], [3.0, 5.0], 1) == (after_m, after_w)
+        @test_throws "cannot use `$arm` as a choice of where to write" macroexpand(S, :(@kernel uncertain_place(m, w, k) = begin
+            go!() = begin $line end
+        end))
     end
     @testset "a choice on the left that is refused" begin
         given = (; w=old, v=[10.0, 20.0], n=1.0, flag=true)
@@ -23287,6 +23336,32 @@ end
         said = refused_within(parts)
         @test occursin("$order. Keep both arms of the choice. Check whether `$part` shares storage", said)
         @test !occursin("write `if", said)
+    end
+    @testset "a slice taken as a value in a choice" begin
+        line = :((k == 1 ? m[:, 1] : w) .= 4.0)
+        f = Core.eval(UpdateSyntax, :(function (m, w, k); x = ($line; sum(m)); (m, w, x) end))
+        @test_throws "Keep both arms of the choice. Take `m[:, 1]` as a value in its arm" macroexpand(UpdateSyntax,
+            :(@kernel inside_sum(m, w, k, x) = begin go!() = (x = ($line; sum(m))) end))
+        # A direct `m[:, 1] .= 4.0` would give 14. Take the copy as the message advises.
+        state = Core.eval(UpdateSyntax, :(@kernel before_sum(m, w, k, x) = begin
+            go!() = begin
+                if k == 1
+                    local part = m[:, 1]
+                    part .= 4.0
+                else
+                    w .= 4.0
+                end
+                x = sum(m)
+            end
+        end))
+        for k in 1:2
+            arg = (; m=[1.0 2.0; 3.0 4.0], w=[3.0, 5.0], k, x=0.0)
+            expected = Base.invokelatest(f, copy(arg.m), copy(arg.w), k)
+            @test expected == (arg.m, k == 1 ? arg.w : [4.0, 4.0], 10.0)
+            s = Base.invokelatest(compile_state_transition, state, :go!, arg; outputs=(:m, :w, :x))
+            @test values(Base.invokelatest(run!, s)) == expected
+            @test values(Base.invokelatest(transition!, Base.invokelatest(prepare_julia, s))) == expected
+        end
     end
     @testset "an earlier read and a guarded write" begin
         parts = (:(go!() = (v = 3 .* w; x = w[1] + ((u > 0 ? w : v) .= 4.0; sum(w)))),)

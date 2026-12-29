@@ -69,6 +69,11 @@ this file. An entry that breaks something a dependant relies on says
 - **Built now:** `(c ? w : v) .= y`, `(c ? w : v)[1] = 9.0`,
   `(c ? w : v)[1] += 1.0` and `(c ? z : s).q = 2.0`. They stopped with
   "expected a reactive field or method argument".
+- In `(c ? M[:, 1] : w) .= next!()`, selecting the column runs `next!()`
+  once and fills a copy of the column. The same holds for
+  a row and for `.+=`. Indexing after the choice, as in
+  `(c ? M : N)[:, 1] .= next!()`, changes the selected matrix. A choice
+  with a view or adjoint as a destination is refused.
 - **Refused:** `(c ? w : v)[1] = step!()`, where the right side calls a method.
   Julia runs it before it takes the array, which `step!` can change. Give the
   result a name in a line before.
@@ -151,7 +156,9 @@ this file. An entry that breaks something a dependant relies on says
 - `M[:, k] .= next!()` and `M[k, :] .= next!()` now fill the selected column
   or row when the call returns a number or a vector of length one. They used
   to stop at the slice size check. The call runs once, after the selection.
-  A plain `=` still takes a replacement of the required size.
+  A plain `=` still takes a replacement of the required size. A step
+  returning a 2×1 matrix for a length-two column still stops at the
+  slice size check, even though Julia allows the trailing singleton axis.
 - The refusal of `w[:] .= 4.0` now suggests `w .= 4.0` for a vector. A single
   colon on a matrix selects its entries in column order.
 - **Still refused:** `u = let e = x; c && (e = v); e end; w .= u` for one number

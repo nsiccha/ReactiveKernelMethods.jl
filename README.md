@@ -211,6 +211,11 @@ and a method's name says what the method does:
   to fill it. The build refuses `w[:] .= 4.0`. To fill a matrix `M` in
   column order from a vector `v` with one value per entry, write
   `M .= reshape(v, size(M))`.
+- **Where you put the index matters.** With ordinary matrices,
+  `(c ? M[:, 1] : w) .= next!()` fills a copy of the column when `c` is
+  true. The call still runs once and the fill leaves `M` alone. When `c`
+  is false the result fills `w`. To change the first column of either `M` or
+  `N`, write `(c ? M : N)[:, 1] .= next!()`.
 - **When an assignment inside an expression is refused**, split the expression
   into statements in evaluation order. Keep the write inside the same branches
   and loops. For example, in `x = w[1] + (w .= 4.0; sum(w))`, save

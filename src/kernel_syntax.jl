@@ -3705,9 +3705,29 @@ function _write_in_arms(s, x)
     x.head === :(=) && Meta.isexpr(x.args[1], :ref) && any(a -> _holds_step(s, a), x.args) && _refuse("`$(_text_said(x))`, " *
         "which writes into one of two arrays and calls a method or draws in the same line", "give the result of the call a " *
         "name in a statement before the line, as in `before = step!()`, and write `before` in its place")
-    arm(place) = (y = copy(x); y.args[at] = _replace_node(x.args[at], choice, _strip_block(place)); _block((y,)))
+    function arm(place)
+        value = _strip_block(place)
+        y = copy(x)
+        # In `(c ? m[:, i] : w) .= step!()` Julia takes the value of the slice, a copy. Substitution would
+        # turn it into a view. Give the copy a name in its arm before running the right side, even when the
+        # result is discarded. In `(c ? m : n)[:, i] .= step!()` the indexing belongs to the write itself.
+        if x.args[at] === choice && startswith(String(x.head), '.')
+            if _chosen_slice(value)
+                name = _fresh!(s, :slice)
+                y.args[at] = name
+                return _block((Expr(:(=), name, value), y))
+            elseif Meta.isexpr(value, :ref) || !(_written_root(value) isa Symbol || Meta.isexpr(value, (:if, :elseif), 3))
+                _refuse("`$(_text_said(value))` as a choice of where to write in `$(_text_said(x))`",
+                    "the build cannot tell which array would change. Keep the choice before the right side. " *
+                    "For a view, write through the original array at the corresponding indices in that arm")
+            end
+        end
+        y.args[at] = _replace_node(x.args[at], choice, value)
+        _block((y,))
+    end
     Expr(:if, choice.args[1], arm(choice.args[2]), arm(choice.args[3]))
 end
+_chosen_slice(x) = Meta.isexpr(x, :ref) && _is_dotted_name(first(x.args)) && :(:) in x.args[2:end]
 # The choice that `place` starts from: `c ? w : v` itself, and that of `(c ? p : q).x` and of `(c ? w : v)[i]`.
 _chosen_place(x) = Meta.isexpr(x, (:if, :elseif), 3) ? (any(a -> Meta.isexpr(_strip_block(a), :block), x.args[2:3]) ? nothing : x) :
     Meta.isexpr(x, (:., :ref)) ? _chosen_place(first(x.args)) : nothing
@@ -4418,6 +4438,10 @@ function _assign_before(x)
     if isnothing(text)
         part = _text_said(first(unnamed))
         arms = Meta.isexpr(root, :if, 3) ? "Keep both arms of the choice. " : ""
+        if _chosen_slice(first(unnamed))
+            return "$order. $(arms)Take `$part` as a value in its arm. For an ordinary array this is a copy. " *
+                "Give the copy a local name for the write and run the right side even if the copy is discarded"
+        end
         return "$order. $(arms)Check whether `$part` shares storage. For a view, write through the original array " *
             "at the corresponding indices"
     end
@@ -4430,7 +4454,7 @@ _with_root(target, old, new) = target === old ? new : Expr(target.head, _with_ro
 # The assignment `x` with `arm` in the place of `root`, as an `if` for a choice. Nothing for an arm that is no name, which
 # goes to `unnamed`.
 function _choice_written(x, root, unnamed, arm=root)
-    if _written_root(arm) isa Symbol
+    if _is_dotted_name(arm)
         target, value = _with_root(first(x.args), root, arm), last(x.args)
         # Keep the operator. With `.=` the chosen array itself takes the write.
         return _text_said(Expr(x.head, target, value))
