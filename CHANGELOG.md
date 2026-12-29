@@ -135,6 +135,10 @@ next section says how.
 - **The builder of a NUTS method generates about 15 % less code.** It compared
   the states of its pieces in code that Julia compiled for the types of all
   their fields, and now compares them one by one.
+- **The first write of a bundle's two Pathfinder start files in a session** takes
+  about 12 % less CPU time: 202 s in place of 229 s, for 100 coordinates, the
+  mean of two sessions each. That is for everything that is new since 0.1.97,
+  ReactiveKernels 0.2.417 among it. Nearly all of it is Julia compiling.
 - No emitted text changes. The first use of both still takes longer than in
   0.1.96.
 
