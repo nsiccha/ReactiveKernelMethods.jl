@@ -1392,11 +1392,13 @@ Base.@nospecializeinfer function _kernel_expand(s, @nospecialize(f::_KernelRouti
     frame = _BuildFrame(facts.depth)
     # What the call itself made is no value of the caller's: the syntax pass holds it under a name of its own, which
     # the caller's frame knows (`_kernel_made!`), and nobody else has it. Its name in the routine is not told, so it
-    # takes any named tuple (`_made_anew`). An update is told which of its other arguments are a caller's quantity.
+    # takes any named tuple (`_made_anew`). An update is told which of its other arguments are a caller's quantity. Where
+    # two arguments stand for it, as `p` and `a` of `act!(p; a=p)`, each is told: a line that gives one of them another
+    # value would write what the other one reads.
     for name in keys(formals)
         # What the caller holds, where the value is held in a copy across the call.
         given = get(callers, name, formals[name])
-        if given isa Union{Symbol,NamedTuple} && _made_by_call(outer, given)
+        if given isa Union{Symbol,NamedTuple} && _made_by_call(outer, given) && !_shared_argument(s, formals, name)
             frame.ofcall[name] = nothing
         else
             frame.told[name] = haskey(called, name)
@@ -1817,6 +1819,14 @@ _free_argument_said(update::Symbol, name::Symbol, whose::String, stays::String) 
 Base.@nospecializeinfer function _free_takes_made(s, name::Symbol, @nospecialize(given))
     haskey(s.source.build.frame.ofcall, name) || return false
     given isa Symbol || (given isa NamedTuple && isnothing(_kernel_held(s, given)))
+end
+# Whether the argument `name` holds a named tuple of which another argument has a quantity too, as `a` of `act!(p; a=p)` or
+# of `act!(p; a=p.low)`. An argument that the call hands a copy has quantities of its own.
+function _shared_argument(s, formals::Dict{Symbol,Any}, name::Symbol)
+    _holds_named_tuple(s, formals[name]) || return false
+    slots = _record_slots(formals[name])
+    any(((other, given),) -> other !== name && given isa Union{Symbol,NamedTuple} && given !== :self &&
+        !isdisjoint(slots, _record_slots(given)), pairs(formals))
 end
 # Whether an argument that is `told` in a call holds a named tuple, as a record or as one value.
 Base.@nospecializeinfer function _holds_named_tuple(s, @nospecialize(told))
