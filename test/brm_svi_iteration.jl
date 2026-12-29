@@ -547,13 +547,50 @@ end
     @test callback_types(p) == callback_types(merge(p, (; kernels=nothing)))
 end
 
+# Only units 1 and 2 have sites. Check each direction against the five
+# buffers themselves, since the same swap on both sides survives a round trip.
+function check_site_checkpoint(run, buckets, ext, py)
+    s = run.sites
+    @test length.(s.entries) == [1,1,0,0,0,0,0,0,0]
+    expected = ([1.25, 2.5], [-4.5, 7.25], [i == 1 for i in 1:9],
+        [nextfloat(3.75)], [prevfloat(2.75)]) # Keep the rounding of the running totals.
+    # Omit both readers, then reverse group order so reader 2 precedes reader 1.
+    for groups in ([[last(b.ids)] for b in buckets], reverse([b.ids for b in buckets]))
+        s.precision[1][1], s.precision[2][1] = expected[1]
+        s.pull[1][1], s.pull[2][1] = expected[2]
+        s.seen .= expected[3]
+        s.precision_sum .= expected[4]
+        s.pull_sum .= expected[5]
+        state = BRM.brm_svi_state(run; groups)
+        # Clear the source before upload. The checkpoint must own its data.
+        foreach(row -> fill!(row, 0), s.precision)
+        foreach(row -> fill!(row, 0), s.pull)
+        fill!(s.seen, false)
+        fill!(s.precision_sum, 0)
+        fill!(s.pull_sum, 0)
+        raw = py.jax.device_get(ext._svi_upload_sites(py, state.sites))
+        @test Tuple(pyconvert(Array, x) for x in raw) == expected
+
+        restored = ext._svi_download_sites(py, ext._svi_put(py, expected))
+        BRM.brm_svi_set_state!(run, merge(state, (; sites=restored)); groups)
+        foreach(x -> fill!(x, 0), restored)
+        @test s.precision[1:2] == [[1.25], [2.5]]
+        @test s.pull[1:2] == [[-4.5], [7.25]]
+        @test all(isempty, s.precision[3:end]) && all(isempty, s.pull[3:end])
+        @test s.seen == expected[3]
+        @test s.precision_sum == expected[4]
+        @test s.pull_sum == expected[5]
+    end
+end
+
 # A single checkpoint advanced through all three phases against native BRM.
-function check_buckets(; expected_buckets=4, fixture...)
+function check_buckets(; expected_buckets=4, site_checkpoint=false, fixture...)
     f = station_fixture(; fixture...)
     (; N, t, c, p, ref, run) = f
     sites = !isnothing(p.sites)
     with_station_program(f) do program, ext, py
         @test (program isa NamedTuple ? length(program.buckets) : 1) == expected_buckets
+        site_checkpoint && check_site_checkpoint(deepcopy(run), program.buckets, ext, py)
         ext._svi_advance(program, py, p, run, c) do step!, sync!
             for (phase, count) in ((:exploring, 4), (:settling, 4), (:settling, 2), (:polishing, 3))
                 if phase === :polishing
@@ -579,6 +616,14 @@ function check_buckets(; expected_buckets=4, fixture...)
                     sync!(:state)
                     @test run.sites.pull_sum[1] == 123.0
                     run.sites.pull_sum[1] = saved
+                    if site_checkpoint && phase === :exploring
+                        # The next step must upload this edit, even if the device
+                        # still has the state from just before synchronization.
+                        for r in (ref, run)
+                            r.sites.pull[1][1] += 0.125
+                            r.sites.pull_sum[1] += 0.125
+                        end
+                    end
                 end
                 @test run.trace ≈ ref.trace
                 @test run.q.μ ≈ ref.q.μ
@@ -845,7 +890,7 @@ pyimport("jax").config.update("jax_enable_x64", true)
         check(BRM.MeanFieldGlobal(), :orthogonal; sites=true)
         check(BRM.LowRankGlobal(1), :orthogonal; sites=true)
         check(BRM.LowRankGlobal(2), :orthogonal; sites=true)
-        check_buckets(; sites=true, dimensions=[3,1,0,3,2,1,2,1,2])
+        check_buckets(; sites=true, dimensions=[3,1,0,3,2,1,2,1,2], site_checkpoint=true)
         check_buckets(; sites=true, dimensions=fill(1, 9), expected_buckets=1)
     end
     for family in (BRM.MeanFieldGlobal(), BRM.LowRankGlobal(1)), curvature in (:orthogonal, :pair)
