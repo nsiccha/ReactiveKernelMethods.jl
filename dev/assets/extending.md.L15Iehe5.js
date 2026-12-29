@@ -53,7 +53,7 @@ import{at as e,it as t,n,yt as r}from"./chunks/framework.Dv6LW42v.js";var i=JSON
 <span class="line"><span style="--shiki-light:#62687b;--shiki-dark:#818e99;">        # A value that the accumulator computes is read as a method of the package reads it.</span></span>
 <span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">        pace </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;"> averaging</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">.</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">step</span></span>
 <span class="line"><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">    end</span></span>
-<span class="line"><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">end</span></span></code></pre></div><p><code>observe_initial!</code> assigns the five fields, and <code>restart!</code> on the next line assigns them again. The first assignments are needed: a name given to an accumulator is a field of the observer only where the observer&#39;s own text assigns it, and that assignment is its type and its shape. A field that the text only updates, as <code>visited += 1</code> with no <code>visited = 0</code>, has neither: <code>reactive_nuts_method</code>, <code>nuts_segment_method</code> and <code>nuts_advance_method</code> refuse such an observer, with <code>cannot infer sampler layout for visited</code>.</p><p><strong>The build has to know the shape of the right side of that assignment.</strong> It knows that of dotted calls, of sums and of matrix products, also of a vector times a matrix of one row (<code>x * transpose(x)</code> or <code>x * x&#39;</code>), and <code>transpose(x) * y</code> of two vectors is a number, as in Julia; of several numbers that a pure function of Julia returns together (<code>half, rest = divrem(k, 2)</code>); and of a kernel of the module (<code>y = mine(x)</code>, with <code>mine</code> a <code>@kernel</code> of the same module; for one with several results, <code>r = mine(x)</code> and then <code>r.low</code>). An argument of such a call may be an expression, as in <code>y = mine(2 .* x)</code>, and the call may stand inside one, as in <code>y = z .+ mine(2 .* x) ./ 2</code>. On the interpreter and as compiled Julia the argument is computed once, before the kernel&#39;s equations, also where they read it twice; no test asks a written target (JAX, C++) for such a call. Such a call can give a keyword, leave out an argument that has a default, and have a splat, as a call of a Julia function can: <code>y = mine(x; rate=0.25)</code>, <code>y = mine(x)</code> and <code>y = mine(both...)</code>. Where a default is left out, the build runs nothing to find its shape: it knows that of a number, as <code>rate=0.5</code> and <code>last=length(x)</code> give one, and not that of an array, for which the refusal says to hand the argument over. A call that the kernel cannot take is refused where the text is defined, wherever it stands in the statement, in the words of ReactiveKernels and with the call as you wrote it: &quot;<code>mine(v = x)</code> gives the keyword <code>v</code>, but the kernel <code>mine</code> takes <code>v</code> by position: write <code>mine(x)</code>&quot;. A call of a kernel that is defined below the text is asked where the method is built. A function that a value of the method holds is not called: for <code>y = model.scale(x)</code> with an input <code>model</code>, give the function itself in <code>bindings=(; scale=...)</code> and write <code>y = scale(x)</code>, or call a function of the module. Among the equations of a state, <code>p = mine(x, y)</code> alone makes a phase point, which takes the name of a quantity for every input; there such a call stands inside a larger right side, or gives several results by their place, as in <code>low, high = mine(x; rate=0.25)</code>. <code>(; low, high) = mine(x, y)</code> makes a phase point there too. For its shape the kernel&#39;s equations are asked with the argument as it is written: with a transposed vector for <code>mine(transpose(x), y)</code>, as an equation that has <code>transpose(x)</code> in it is. After <code>r = transpose(x)</code>, the product <code>r * y</code> is refused, since a name keeps a transposed vector as a matrix of one row: write <code>dot(x, y)</code>, or <code>transpose(x) * y</code> in one equation. It is refused too where <code>r</code> started from a matrix of one row, and where an example in <code>hints</code> or an input is a transposed vector. So is an equation that reads <code>r</code> and has no shape that the build knows, also where its result has an example, and a function of <code>bindings</code> that is given <code>r</code>, unless the build knows one shape of its result for both. Where the build knows no shape, the method is refused with <code>cannot infer sampler layout for &lt;field&gt;</code>. The refusal shows the equation and names two ways out. In an observer the first one works: a line before that one starts the field from a value whose shape the build knows, as <code>zero(z.position)</code> does. The second one, <code>hints</code>, is for <code>compile_state_transition</code>; no builder that takes observers has that keyword.</p><p>The method is built and run as any other, here with both observers and an example of <code>aim</code>. <code>ext_target()</code> is the test&#39;s target, and <code>EXT_ARGS</code> holds its key, position, step size, inverse mass and depth limit:</p><div class="language-julia" dir="ltr"><button title="Copy code" data-copied="Copied" class="copy"></button><span class="lang">julia</span><pre class="shiki shiki-themes github-light github-dark" style="--shiki-light:#24292e;--shiki-dark:#e1e4e8;--shiki-light-bg:#fff;--shiki-dark-bg:#24292e;" tabindex="0" dir="ltr"><code><span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">aim </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;"> 0.8</span></span>
+<span class="line"><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">end</span></span></code></pre></div><p><code>observe_initial!</code> assigns the five fields, and <code>restart!</code> on the next line assigns them again. The first assignments are needed: a name given to an accumulator is a field of the observer only where the observer&#39;s own text assigns it, and that assignment is its type and its shape. A field that the text only updates, as <code>visited += 1</code> with no <code>visited = 0</code>, has neither: <code>reactive_nuts_method</code>, <code>nuts_segment_method</code> and <code>nuts_advance_method</code> refuse such an observer, with <code>cannot infer sampler layout for visited</code>.</p><p><strong>The build has to know the shape of the right side of that assignment.</strong> It knows that of dotted calls, of sums and of matrix products, also of a vector times a matrix of one row (<code>x * transpose(x)</code> or <code>x * x&#39;</code>), and <code>transpose(x) * y</code> of two vectors is a number, as in Julia; of several numbers that a pure function of Julia returns together (<code>half, rest = divrem(k, 2)</code>); and of a kernel of the module (<code>y = mine(x)</code>, with <code>mine</code> a <code>@kernel</code> of the same module; for one with several results, <code>r = mine(x)</code> and then <code>r.low</code>). An argument of such a call may be an expression, as in <code>y = mine(2 .* x)</code>, and the call may stand inside one, as in <code>y = z .+ mine(2 .* x) ./ 2</code>. On the interpreter and as compiled Julia the argument is computed once, before the kernel&#39;s equations, also where they read it twice. The tests compare the values in JAX and compiled C++ too. They count calls of the argument only in Julia. Such a call can give a keyword, leave out an argument that has a default, and have a splat, as a call of a Julia function can: <code>y = mine(x; rate=0.25)</code>, <code>y = mine(x)</code> and <code>y = mine(both...)</code>. Where a default is left out, the build runs nothing to find its shape: it knows that of a number, as <code>rate=0.5</code> and <code>last=length(x)</code> give one, and not that of an array, for which the refusal says to hand the argument over. A call that the kernel cannot take is refused where the text is defined, wherever it stands in the statement, in the words of ReactiveKernels and with the call as you wrote it: &quot;<code>mine(v = x)</code> gives the keyword <code>v</code>, but the kernel <code>mine</code> takes <code>v</code> by position: write <code>mine(x)</code>&quot;. A call of a kernel that is defined below the text is asked where the method is built. A function that a value of the method holds is not called: for <code>y = model.scale(x)</code> with an input <code>model</code>, give the function itself in <code>bindings=(; scale=...)</code> and write <code>y = scale(x)</code>, or call a function of the module. Among the equations of a state, <code>p = mine(x, y)</code> alone makes a phase point, which takes the name of a quantity for every input; there such a call stands inside a larger right side, or gives several results by their place, as in <code>low, high = mine(x; rate=0.25)</code>. <code>(; low, high) = mine(x, y)</code> makes a phase point there too. For its shape the kernel&#39;s equations are asked with the argument as it is written: with a transposed vector for <code>mine(transpose(x), y)</code>, as an equation that has <code>transpose(x)</code> in it is. After <code>r = transpose(x)</code>, the product <code>r * y</code> is refused, since a name keeps a transposed vector as a matrix of one row: write <code>dot(x, y)</code>, or <code>transpose(x) * y</code> in one equation. It is refused too where <code>r</code> started from a matrix of one row, and where an example in <code>hints</code> or an input is a transposed vector. So is an equation that reads <code>r</code> and has no shape that the build knows, also where its result has an example, and a function of <code>bindings</code> that is given <code>r</code>, unless the build knows one shape of its result for both. Where the build knows no shape, the method is refused with <code>cannot infer sampler layout for &lt;field&gt;</code>. The refusal shows the equation and names two ways out. In an observer the first one works: a line before that one starts the field from a value whose shape the build knows, as <code>zero(z.position)</code> does. The second one, <code>hints</code>, is for <code>compile_state_transition</code>; no builder that takes observers has that keyword.</p><p>The method is built and run as any other, here with both observers and an example of <code>aim</code>. <code>ext_target()</code> is the test&#39;s target, and <code>EXT_ARGS</code> holds its key, position, step size, inverse mass and depth limit:</p><div class="language-julia" dir="ltr"><button title="Copy code" data-copied="Copied" class="copy"></button><span class="lang">julia</span><pre class="shiki shiki-themes github-light github-dark" style="--shiki-light:#24292e;--shiki-dark:#e1e4e8;--shiki-light-bg:#fff;--shiki-dark-bg:#24292e;" tabindex="0" dir="ltr"><code><span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">aim </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;"> 0.8</span></span>
 <span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">method </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;"> reactive_nuts_method</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(; value_and_gradient</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;">ext_target</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(), record_leaves</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;">true</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">,</span></span>
 <span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">    observers</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(leaf_averaging, leaf_sums), inputs</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(; aim))</span></span>
 <span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">state </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;"> reactive_nuts_state</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(method; EXT_ARGS</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">...</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">, inputs</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(; aim))</span></span>
@@ -1331,6 +1331,22 @@ end
         at = k + 1
     end
 end
+# The same without that \`return\`, and a line that takes the value by name.
+@kernel tells_at_last(k) = begin
+    told(n) = begin
+        after_pace!(; at=n)
+    end
+    pace!() = begin
+        told(k)
+        at = k + 1
+    end
+end
+@kernel takes_from_point(k) = begin
+    pace!() = begin
+        at = k + 1
+        heeded = after_pace!(; at)
+    end
+end
 @kernel hears() = begin
     after_pace!(; at) = begin
         heard = at
@@ -1407,6 +1423,22 @@ end
 @kernel times_matrix(x, A) = begin
     go!() = begin
         wide = x * A
+    end
+end
+# Two vectors of flags: the product with the transposed one, the same entry by entry, and by a name that keeps the row.
+@kernel flags_outer(a, b) = begin
+    product!() = begin
+        both = a * transpose(b)
+        chosen = ifelse.(both, 2.0, 0.5)
+    end
+    by_entries!() = begin
+        both = a .* transpose(b)
+        chosen = ifelse.(both, 2.0, 0.5)
+    end
+    of_named_row!() = begin
+        row = transpose(b)
+        both = a * row
+        chosen = ifelse.(both, 2.0, 0.5)
     end
 end
 # A second name for a record that a header names. \`pair\` is a group of the method that stands for its
@@ -1530,6 +1562,13 @@ end
     out = built(merge(pieces, hears), (:at, :heard))
     @test out.at == 3
     @test out.heard == 2
+    # A point has no value. The text that takes one is refused in words, whether anything listens there or not.
+    for (text, outputs) in ((tells_at_last, (:at,)), (takes_from_point, (:at, :heeded))), listener in ((), (hears,))
+        @test_throws &quot;\`after_pace!\` is a point, where the method&#39;s text only tells what listens there, and a call of it has no &quot; *
+            &quot;value. This text takes one from it. A method without \`!\` returns the value of its last line: where the call of &quot; *
+            &quot;\`after_pace!\` is that line, write \`return\` on a line after it&quot; built(
+                foldl(merge, listener; init=R._KernelPieces((text,); points=(:after_pace!,))), outputs)
+    end
 end
 
 # ---- What an extension may write, where the build finds the fields late ----
@@ -1868,15 +1907,26 @@ function asked_again(f)
 end
 
 @testset &quot;a vector times a matrix of one row has a shape, which only a build that needs it asks for&quot; begin
-    # The shape and the element type are those of Julia&#39;s product. Two arrays of flags have none: Julia&#39;s
-    # \`a * transpose(b)\` has flags and \`a * permutedims(b)\` integers, and the build does not tell the two apart.
+    # The shape and the element type are those of Julia&#39;s product. For two arrays of flags Julia&#39;s \`a * transpose(b)\` has
+    # flags and \`a * permutedims(b)\` integers. Beside a plain matrix of one row the build cannot tell which of the two the
+    # text means, since that is its example of a name that is given \`transpose(b)\`.
     for (a, b) in (([1.0, 2.0], [1.0, 2.0, 3.0]), (Float32[1, 2], [1.0]), ([1, 2], [3, 4]), ([true, false], [1.0]))
         made, product = R._outer_example(a, permutedims(b)), a * transpose(b)
         @test typeof(made) === typeof(product) &amp;&amp; size(made) == size(product)
     end
     @test R._outer_example([true], permutedims([true])) === R._unknown_layout
-    # Julia&#39;s product with the transposed vector is a BitMatrix, which this rule does not take.
-    @test R._outer_example([true], transpose([true])) === R._unknown_layout
+    # Beside the transposed vector itself it is the shape of \`a .* transpose(b)\`, and both forms give Julia&#39;s flags.
+    a, b = [true, false], [true, true, false]
+    for row in (transpose(b), b&#39;)
+        made = R._outer_example(a, row)
+        @test made isa Matrix{Bool} &amp;&amp; size(made) == size(a * row)
+    end
+    @testset &quot;two vectors of flags: $update&quot; for update in (:product!, :by_entries!)
+        out = run!(compile_state_transition(flags_outer, update, (; a, b); outputs=(:both, :chosen)))
+        @test out.both == a * transpose(b)
+        @test out.chosen == ifelse.(a * transpose(b), 2.0, 0.5)
+    end
+    @test_throws ArgumentError compile_state_transition(flags_outer, :of_named_row!, (; a, b); outputs=(:chosen,))
     @test R._outer_example(ones(2, 2), ones(2, 2)) === R._unknown_layout
 
     # As the start of a field, without an example of it. The numbers are 2 x x&#39;.
@@ -2143,8 +2193,9 @@ end
     end
 end
 
-# Beside a number under the name of the product. Two equations whose shape the build does not know, with a number for
-# the result: on the first the row and the matrix agree, on the second they do not. The same through a function.
+# Beside a number under the name of the product. A sum of squares from a start, which is one number for the row and the
+# matrix. Two equations whose shape the build does not know, with a number for the result: a start of another type than
+# the sum, where the two agree, and a function, where they do not. The same through a function of \`bindings\`.
 @kernel starts_number(x, y, c) = begin
     go!() = begin
         inner = zero(c)
@@ -2157,6 +2208,13 @@ end
         total = zero(c)
         r = transpose(x)
         total = sum(abs2, r, init=0.0)
+    end
+end
+@kernel squares_from_whole(x, c) = begin
+    go!() = begin
+        total = zero(c)
+        r = transpose(x)
+        total = sum(abs2, r, init=0)
     end
 end
 @kernel squares_in_place(x, c) = begin
@@ -2252,9 +2310,11 @@ end
         &quot;knows no shape for \`$text\`, so it cannot tell whether the targets of this method agree there. $instead&quot;
     in_place = &quot;Write the product of two vectors as \`dot(x, y)\`, or write \`transpose(x)\` in the equation that uses it, as &quot; *
         &quot;in \`transpose(x) * y\`&quot;
-    @test refused(squares_of_row, (:total,); inputs=(; x, c=1.5)) == unknown(&quot;total = sum(abs2, r, init = 0.0)&quot;, in_place)
+    @test refused(squares_from_whole, (:total,); inputs=(; x, c=1.5)) == unknown(&quot;total = sum(abs2, r, init = 0)&quot;, in_place)
     @test refused(asks_for_number, (:kind,)) == unknown(&quot;is_number(r * y)&quot;, in_place)
-    @test only(values(run!(compile_state_transition(squares_in_place, :go!, (; x, c=1.5); outputs=(:total,))))) == 14.0
+    for squares in (squares_of_row, squares_in_place)
+        @test only(values(run!(compile_state_transition(squares, :go!, (; x, c=1.5); outputs=(:total,))))) == 14.0
+    end
     # A function of \`bindings\` that is given the row, with an example of its result. The build asks the function&#39;s own
     # type or equations, and the example does not say that the two agree.
     handed(energy, example) = refused(hands_row_on, (:inner,); bindings=(; energy), hints=(; energy=example))
@@ -4805,12 +4865,13 @@ plain_step(z; step_size, max_iterations, tolerance) = true
         &quot;which is not its own and which the routine it replaces does not write&quot;,
         refusal(bindings=(; generalized_leapfrog! = loud_step!)))
     # An argument that it assigns and loses is refused, with the line that loses it and what such a routine can do.
-    # The words say to leave the assignment out where that loses nothing else, and to keep a call of \`next\`.
+    # The words say to leave the assignment out where that loses nothing else. A call of \`next\` stays, and what it gives is
+    # returned: \`kept_step!\` is that text, and \`unheeded_step!\` is the one that keeps the call alone.
     called = &quot;next(z; step_size, max_iterations, tolerance)&quot;
     for (step, name, argument, line, out) in (
             (forgetful_step!, &quot;forgetful_step!&quot;, &quot;step_size&quot;, &quot;step_size = step_size / 2&quot;, &quot;, or leave the assignment out.&quot;),
             (mistaken_step!, &quot;mistaken_step!&quot;, &quot;step_size&quot;, &quot;step_size = $called&quot;,
-                &quot;, or leave the assignment out and keep the call \`$called\`.&quot;),
+                &quot;, or leave the assignment out and return what the call gives, as in \`return $called\`.&quot;),
             (paired_step!, &quot;paired_step!&quot;, &quot;step_size&quot;, &quot;(shorter, step_size) = (step_size / 2, 0.0)&quot;, &quot;.&quot;),
             (counted_step!, &quot;counted_step!&quot;, &quot;max_iterations&quot;, &quot;max_iterations = 2 * $called&quot;, &quot;.&quot;))
         text = refusal(bindings=(; generalized_leapfrog! = step))
@@ -6879,18 +6940,6 @@ end
     @test size(source.layouts.values[value]) == (1, 2)
 end
 
-# A probe asserts nothing. It is for one round: its line in the log begins &quot;probe:&quot;, and after the round it becomes a
-# test of what was seen, or goes.
-@testset &quot;probe, nothing asserted: what the second example adds to the build of a method&quot; begin
-    added = (; limit=0.5)
-    build = nuts_build((error_count,), added)
-    # No array is added, so \`axes\` has nothing to say.
-    timed(extended) = @elapsed(R._nuts_from(build, added, extended, (;)))
-    seconds(extended) = (timed(extended); minimum(timed(extended) for _ in 1:5))
-    one_example, two_examples = seconds(false), seconds(true)
-    @info &quot;probe: seconds for the build of a method with an observer&quot; one_example two_examples ratio = two_examples / one_example
-end
-
 # Values as nuts_lowrank.py reads them: a matrix by its rows, a record by its names.
 json_rows(x::AbstractMatrix) = [json_rows(x[i, :]) for i in axes(x, 1)]
 json_rows(x::Union{AbstractVector,Tuple,NamedTuple}) = map(json_rows, x)
@@ -7125,7 +7174,7 @@ end
     # Not in the recorder&#39;s mode without rows, as the warm-up holds it. The warm-up fixes \`online\` when it is
     # built, by a name of its \`constants\`, so that only one of the recorder&#39;s two ways is built. An equation of
     # an extension gives a state that it holds names, and no literal, and no name of \`constants\` is open to it.
-    @test_throws &quot;expected a reactive field or method argument, got true&quot; macroexpand(@__MODULE__,
+    @test_throws &quot;makes a held state. Give \`true\` a name first and pass that name as the input&quot; macroexpand(@__MODULE__,
         :(@kernel holds_recorder(rows, thin, capacity, pick) = begin
             seen = two_arrays(seen_q, seen_g)
             recorder = leaf_recorder(; point=seen, rows, thin, capacity, pick, online=true)

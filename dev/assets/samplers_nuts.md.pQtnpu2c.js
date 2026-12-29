@@ -209,6 +209,37 @@ end
         candidate = copy(proposal)
     end
 
+    # The weight of that one state, the acceptance of no proposal yet, and a tape
+    # without the shares of the transition before: \`n_states\` is still that
+    # transition&#39;s count here, and the rule sets it to zero next.
+    seed_weights!() = begin
+        weight = zero(step_size)
+        sum_log_accept = oftype(step_size, -Inf)
+        # The two sums of a half. The first state of every half sets both (\`propose_first!\`), so nothing reads
+        # these two values. They are assigned here so that a transition does not take the two at entry:
+        # the schedule cannot show that the loop over a half&#39;s states writes them before they are read.
+        half_weight = zero(step_size)
+        half_accept = zero(step_size)
+        if record
+            zero_weight = zero(step_size)
+            for old_row in 1:n_states
+                leaf_weights[old_row + 1] = zero_weight
+            end
+        end
+    end
+
+    # That state&#39;s row of the tape, and its observation. \`n_states\` is zero.
+    record_seed!() = begin
+        if record
+            leaf_weights[n_states + 1] = one(step_size)
+            energy_error = weight
+            record_state!()
+        end
+        if observe
+            observe_initial!(; z=point)
+        end
+    end
+
     # The new half starts at one end of the trajectory and doubles its length.
     begin_doubling!() = begin
         half_size = 2^num_doublings
@@ -234,6 +265,28 @@ end
         if observe
             observe_leaf!(; z=point, energy_error, index=n_states)
         end
+    end
+
+    # The half proposes each of its states with probability proportional to
+    # exp(-energy). It holds one of them, at first its first state.
+    propose_first!() = begin
+        copy!(candidate, z)
+        half_weight = energy_error
+        half_accept = log_accept
+    end
+
+    # A later state z takes the place of the one that the half holds, with z&#39;s
+    # share of the weight so far. The choice is made at every state, not once
+    # per joined pair: that keeps the draws that earlier versions gave for a
+    # key. \`leaf\` counts the states of the half from zero.
+    propose_next!(leaf) = begin
+        probability = inv(one(half_weight) + exp(half_weight - energy_error))
+        take = choose_leaf(subtree_key, leaf, probability)
+        if take
+            copy!(candidate, z)
+        end
+        half_weight = logaddexp(half_weight, energy_error)
+        half_accept = logaddexp(half_accept, log_accept)
     end
 
     # The new half takes the draw with probability min(1, w_new / w_old).
@@ -339,23 +392,10 @@ end
         unusable = isnan(energy_error) | (z.logdensity == oftype(z.logdensity, Inf))
         energy_error = ifelse(unusable, oftype(energy_error, -Inf), energy_error)
         weigh_state!()
-        # The half proposes each of its states with probability proportional to
-        # exp(-energy). It holds one of them, and a new state takes its place
-        # with the new state&#39;s share of the weight so far. The choice is made at
-        # every state, not once per joined pair: that keeps the draws that
-        # earlier versions gave for a key.
         if leaf == 0
-            copy!(candidate, z)
-            half_weight = energy_error
-            half_accept = log_accept
+            propose_first!()
         else
-            probability = inv(one(half_weight) + exp(half_weight - energy_error))
-            take = choose_leaf(subtree_key, leaf, probability)
-            if take
-                copy!(candidate, z)
-            end
-            half_weight = logaddexp(half_weight, energy_error)
-            half_accept = logaddexp(half_accept, log_accept)
+            propose_next!(leaf)
         end
         if !diverged
             join_pending!(leaf)
@@ -383,32 +423,13 @@ end
         seed_ends!()
         path = span()
         pending = Vector{typeof(path)}(undef, max_depth)    # the subtree that waits at each height
-        weight = zero(step_size)
-        sum_log_accept = oftype(step_size, -Inf)
-        # The two sums of a half. The first state of every half sets both (\`extend!\`), so nothing reads
-        # these two values. They are assigned here so that a transition does not take the two at entry:
-        # the schedule cannot show that the loop over a half&#39;s states writes them before they are read.
-        half_weight = zero(step_size)
-        half_accept = zero(step_size)
-        if record
-            zero_weight = zero(step_size)
-            for old_row in 1:n_states
-                leaf_weights[old_row + 1] = zero_weight
-            end
-        end
+        seed_weights!()
         n_states = 0
         num_doublings = 0
         num_joined = 0
         diverged = false
         turning = false
-        if record
-            leaf_weights[n_states + 1] = one(step_size)
-            energy_error = weight
-            record_state!()
-        end
-        if observe
-            observe_initial!(; z=point)
-        end
+        record_seed!()
     end
 
     finish_doubling!() = begin
@@ -474,18 +495,10 @@ end
         energy_error = ifelse(isnan(energy_error), oftype(energy_error, -Inf), energy_error)
         weigh_state!()
         if leaf == 0
-            copy!(candidate, z)
-            half_weight = energy_error
-            half_accept = log_accept
+            propose_first!()
             half_sum = z.momentum
         else
-            probability = inv(one(half_weight) + exp(half_weight - energy_error))
-            take = choose_leaf(subtree_key, leaf, probability)
-            if take
-                copy!(candidate, z)
-            end
-            half_weight = logaddexp(half_weight, energy_error)
-            half_accept = logaddexp(half_accept, log_accept)
+            propose_next!(leaf)
             half_sum = half_sum .+ z.momentum
         end
         join_pending!(leaf)
@@ -513,31 +526,12 @@ end
         half_sum = momentum0
         tree = (; first=z.momentum, sum=half_sum)
         pending = Vector{typeof(tree)}(undef, max_depth)
-        weight = zero(step_size)
-        sum_log_accept = oftype(step_size, -Inf)
-        # The two sums of a half. The first state of every half sets both (\`extend!\`), so nothing reads
-        # these two values. They are assigned here so that a transition does not take the two at entry:
-        # the schedule cannot show that the loop over a half&#39;s states writes them before they are read.
-        half_weight = zero(step_size)
-        half_accept = zero(step_size)
-        if record
-            zero_weight = zero(step_size)
-            for old_row in 1:n_states
-                leaf_weights[old_row + 1] = zero_weight
-            end
-        end
+        seed_weights!()
         n_states = 0
         num_doublings = 0
         diverged = false
         turning = false
-        if record
-            leaf_weights[n_states + 1] = one(step_size)
-            energy_error = weight
-            record_state!()
-        end
-        if observe
-            observe_initial!(; z=point)
-        end
+        record_seed!()
     end
 
     finish_doubling!() = begin
@@ -584,6 +578,7 @@ end
         key = transition_key(chain_key, transition)
         step!()
         transition += 1
+        transition = counted_from_one(transition)
     end
 end
 
@@ -750,6 +745,27 @@ end
 # no rule leave it to the builder&#39;s.
 _zero_turns(pieces::_KernelPieces, rule) = something(pieces.rule, rule) === :stan
 
+# The first of \`states\` that stands in \`other\` and not in \`mine\`, or \`nothing\`.
+# A state is a large immutable value of a type of its own. Where Julia knows the
+# types of both sides, it compiles \`===\` field by field: a \`filter\` with a
+# closure took a sixth of a first build&#39;s code generation for that. Here the
+# types are not known, \`===\` is one call, and the loop is compiled once for all
+# states (\`test/builder_new_target.jl\`).
+Base.@nospecializeinfer function _state_of_another(@nospecialize(states::Tuple), @nospecialize(mine::Tuple),
+        @nospecialize(other::Tuple))
+    for i in 1:nfields(states)
+        state = getfield(states, i)
+        _stands_in(state, other) &amp;&amp; !_stands_in(state, mine) &amp;&amp; return state
+    end
+    nothing
+end
+Base.@nospecializeinfer function _stands_in(@nospecialize(state), @nospecialize(states::Tuple))
+    for i in 1:nfields(states)
+        getfield(states, i) === state &amp;&amp; return true
+    end
+    false
+end
+
 # The texts that a builder makes its method from: those of the rule and the
 # metric, or the \`pieces\` it was given; the builder&#39;s own states behind them;
 # and then the extensions given by keyword. \`layers\` are states that replace a
@@ -765,10 +781,9 @@ function _nuts_method_pieces(rule, metric, more::Tuple=(); pieces=nothing, layer
     # keyword \`rule\`, which a chain has not.
     family = nuts_family(rule)
     mine, other = _nuts_states(family), _nuts_states(family === :blackjax ? :dynamichmc : :blackjax)
-    is(state) = x -&gt; x === state
-    foreign = filter(state -&gt; any(is(state), other) &amp;&amp; !any(is(state), mine), pieces.states)
-    isempty(foreign) || throw(ArgumentError(
-        &quot;the pieces hold the text \`$(first(foreign).name)\`, which is the text of another rule than this method&#39;s, &quot; *
+    foreign = _state_of_another(pieces.states, mine, other)
+    isnothing(foreign) || throw(ArgumentError(
+        &quot;the pieces hold the text \`$(foreign.name)\`, which is the text of another rule than this method&#39;s, &quot; *
         &quot;\`$(repr(rule))\`. A method takes its kernels from its rule and its texts from the &quot; *
         &quot;pieces, so the two are of one rule&quot; * (_rule_of_another_package(rule) ?
             &quot;. A rule type of another package takes DynamicHMC&#39;s kernels in this version: build its pieces with &quot; *
@@ -1724,9 +1739,10 @@ def pack_inputs(key, position, logdensity, gradient, step_size, inverse_mass, co
 </code></pre></details></div></div><p>The generated programs are those of the example below, which uses the BlackJAX rule and omits the leaf tape. They join the waiting subtrees in the loop of <code>join_pending!</code>. The Julia driver keeps the rows of <code>pending</code> in its prepared workspace. Both evaluate the joint target once per visited leaf when the starting density and gradient are supplied.</p><p>A transition returns the mean acceptance probability of its states as <code>acceptance_rate</code>. With <code>rule=:dynamichmc</code> and <code>rule=:stan</code> it is at most 1, as in DynamicHMC. With <code>rule=:blackjax</code> it is BlackJAX&#39;s quotient, which can exceed 1 by a few units in the last place.</p><h2 id="One-stochastic-transition" tabindex="-1">One stochastic transition <a class="header-anchor" href="#One-stochastic-transition" aria-label="Permalink to “One stochastic transition”">​</a></h2><p>Start at the origin of an eight-dimensional standard Gaussian. Use an identity diagonal inverse mass, step size <code>0.25</code>, maximum depth <code>10</code>, cached log density <code>0</code>, and cached zero gradient. Both runs use BlackJAX stopping. The native Julia draw uses <code>UInt64(731)</code> and JAX uses <code>jax.random.key(731)</code>. The backend generators produce different momenta and tree choices.</p><table tabindex="0"><thead><tr><th>Returned quantity</th><th>Julia</th><th>JAX</th></tr></thead><tbody><tr><td>Visited leaves</td><td><code>11</code></td><td><code>15</code></td></tr><tr><td>Attempted doublings</td><td><code>4</code></td><td><code>4</code></td></tr><tr><td>First two coordinates</td><td><code>[-0.9734987803, 0.3257740576]</code></td><td><code>[-0.08894943989, 0.2469893293]</code></td></tr><tr><td>Selected log density</td><td><code>-3.427039352</code></td><td><code>-0.2342080946</code></td></tr><tr><td>Mean acceptance statistic</td><td><code>0.9419440565</code></td><td><code>0.9879004573</code></td></tr><tr><td>Stop reason</td><td><code>U-turn</code></td><td><code>U-turn</code></td></tr></tbody></table><p>The Julia example counts its target calls.</p><table tabindex="0"><thead><tr><th>Returned quantity</th><th>Julia</th></tr></thead><tbody><tr><td>Visited leaves</td><td><code>11</code></td></tr><tr><td>Target calls</td><td><code>11</code></td></tr></tbody></table><p>To replay identical random choices across backends, construct the method with <code>nuts_randomness(:injected)</code> and supply the same momentum, directions and choice uniforms to each.</p><h2 id="Draws-from-a-chain&#39;s-stream" tabindex="-1">Draws from a chain&#39;s stream <a class="header-anchor" href="#Draws-from-a-chain&#39;s-stream" aria-label="Permalink to “Draws from a chain&#39;s stream”">​</a></h2><p>With <code>randomness=nuts_randomness(:stream)</code> the method draws its random numbers itself, with the draws of <a href="./../draws">Random draws</a>. Its caller gives the key of the chain, which is one integer, and the number of the transition:</p><div class="language-julia" dir="ltr"><button title="Copy code" data-copied="Copied" class="copy"></button><span class="lang">julia</span><pre class="shiki shiki-themes github-light github-dark" style="--shiki-light:#24292e;--shiki-dark:#e1e4e8;--shiki-light-bg:#fff;--shiki-dark-bg:#24292e;" tabindex="0" dir="ltr"><code><span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">method </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;"> reactive_nuts_method</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(; value_and_gradient, randomness</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;">nuts_randomness</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;">:stream</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">))</span></span>
 <span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">state </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;"> reactive_nuts_state</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(method; chain_key</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;">17</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">, position, control, step_size, inverse_mass)</span></span>
 <span class="line"><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;">run!</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(state, method)   </span><span style="--shiki-light:#62687b;--shiki-dark:#818e99;"># transition 1</span></span>
-<span class="line"><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;">run!</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(state, method)   </span><span style="--shiki-light:#62687b;--shiki-dark:#818e99;"># transition 2: the state counts</span></span></code></pre></div><p>One integer belongs to one chain. The chain&#39;s transitions count from 1, and its step-size search has the number 0. A number below 1 is refused, by compiled code too: under 0 a transition would repeat the momentum of the search. A chain is therefore the same whether it is made transition by transition, in one segment or in several, or one leapfrog step at a time:</p><table tabindex="0"><thead><tr><th style="text-align:right;">Method</th><th style="text-align:right;">It takes, in place of supplied numbers</th><th style="text-align:right;">It returns, to continue from</th></tr></thead><tbody><tr><td style="text-align:right;">one transition, <code>reactive_nuts_method</code></td><td style="text-align:right;"><code>chain_key</code>, <code>transition</code></td><td style="text-align:right;"><code>transition</code>, one higher</td></tr><tr><td style="text-align:right;">a segment, <code>nuts_segment_method</code></td><td style="text-align:right;"><code>chain_key</code>, <code>first_transition</code></td><td style="text-align:right;"><code>first_transition</code>, higher by <code>n_transitions</code></td></tr><tr><td style="text-align:right;">one leapfrog step, <code>nuts_advance_kernel</code></td><td style="text-align:right;"><code>chain_key</code>, <code>transition</code></td><td style="text-align:right;"><code>transition</code>, one higher when the tree is done</td></tr><tr><td style="text-align:right;">the step-size search, <code>nuts_step_size_search_method</code></td><td style="text-align:right;"><code>chain_key</code></td><td style="text-align:right;">the step size; it draws the same momentum for the same key</td></tr></tbody></table><p>What else draws under the same integer repeats the chain&#39;s keys, and no check can see it:</p><ul><li><p>Give every chain of a batch its own integer. Neighbours such as 17 and 18 will do.</p></li><li><p>A warm-up with <code>warmuphmc_randomness(:stream)</code> counts its transitions from 1 too. One whose step size nothing adapts, with a <code>stepsize_adaptation_limit</code> of 0 or 1, searches again after each restart, and each such search takes a number among those of the transitions. A segment that goes on from <code>warmuphmc_method</code> under the same integer starts behind them all, at <code>first_transition = read!(state, :transitions) + read!(state, :restarts) + 1</code>. At a limit of 2 or more this leaves one number unused for each restart, which costs nothing.</p></li><li><p><code>random_stream(17, t, 0)</code>, the stream of transition <code>t</code> of an HMC chain, has the key of transition <code>t</code> of the NUTS chain 17. Give the HMC chain another integer.</p></li></ul><p>A draw is named by the transition, by its purpose and by its place, so a draw that is not needed moves no other:</p><table tabindex="0"><thead><tr><th style="text-align:right;">Purpose</th><th style="text-align:right;">Draw</th><th style="text-align:right;">Place, counted from 0</th></tr></thead><tbody><tr><td style="text-align:right;">0</td><td style="text-align:right;">the standard normal numbers of the momentum</td><td style="text-align:right;">the coordinate</td></tr><tr><td style="text-align:right;">1</td><td style="text-align:right;">the direction of a doubling</td><td style="text-align:right;">the doubling</td></tr><tr><td style="text-align:right;">2</td><td style="text-align:right;">whether a new state becomes the proposal of its half, a stream for each doubling</td><td style="text-align:right;">the state&#39;s number in the half</td></tr><tr><td style="text-align:right;">3</td><td style="text-align:right;">whether the proposal of the half becomes that of the trajectory, a stream for each doubling</td><td style="text-align:right;">always 0</td></tr></tbody></table><p>The numbers are those of the same transition in a <a href="./warmup">warm-up</a> with <code>warmuphmc_randomness(:stream)</code>, where the kernels are printed. They are not those of the default mode. Each draw has one definition for the interpreter, compiled Julia, JAX and C++, so one key gives the same chain on each, up to the rounding of each target&#39;s arithmetic. A <code>Float32</code> module of this mode for JAX is refused where it is emitted, because no run has shown yet that it draws Julia&#39;s numbers.</p><p>In Python, <code>bind_nuts</code> gives a step that takes the two integers. JAX&#39;s 64-bit mode has to be on. The first number is written as an array, because JAX can compile a second time where a Python integer becomes an array:</p><div class="language-python" dir="ltr"><button title="Copy code" data-copied="Copied" class="copy"></button><span class="lang">python</span><pre class="shiki shiki-themes github-light github-dark" style="--shiki-light:#24292e;--shiki-dark:#e1e4e8;--shiki-light-bg:#fff;--shiki-dark-bg:#24292e;" tabindex="0" dir="ltr"><code><span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">step </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;"> jax.jit(bind_nuts(module, </span><span style="--shiki-light:#c13617;--shiki-dark:#FFAB70;">logdensity</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">logdensity, </span><span style="--shiki-light:#c13617;--shiki-dark:#FFAB70;">max_depth</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;">10</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">))</span></span>
+<span class="line"><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;">run!</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(state, method)   </span><span style="--shiki-light:#62687b;--shiki-dark:#818e99;"># transition 2: the state counts</span></span></code></pre></div><p>One integer belongs to one chain. The chain&#39;s transitions count from 1, and its step-size search has the number 0. A number below 1 is refused, by compiled code too: under 0 a transition would repeat the momentum of the search. A chain is therefore the same whether it is made transition by transition, in one segment or in several, or one leapfrog step at a time:</p><table tabindex="0"><thead><tr><th style="text-align:left;">Method</th><th style="text-align:left;">It takes, in place of supplied numbers</th><th style="text-align:left;">It returns, to continue from</th></tr></thead><tbody><tr><td style="text-align:left;">one transition, <code>reactive_nuts_method</code></td><td style="text-align:left;"><code>chain_key</code>, <code>transition</code></td><td style="text-align:left;"><code>transition</code>, one higher</td></tr><tr><td style="text-align:left;">a segment, <code>nuts_segment_method</code></td><td style="text-align:left;"><code>chain_key</code>, <code>first_transition</code></td><td style="text-align:left;"><code>first_transition</code>, higher by <code>n_transitions</code></td></tr><tr><td style="text-align:left;">one leapfrog step, <code>nuts_advance_kernel</code></td><td style="text-align:left;"><code>chain_key</code>, <code>transition</code></td><td style="text-align:left;"><code>transition</code>, one higher when the tree is done</td></tr><tr><td style="text-align:left;">the step-size search, <code>nuts_step_size_search_method</code></td><td style="text-align:left;"><code>chain_key</code></td><td style="text-align:left;">the step size; it draws the same momentum for the same key</td></tr></tbody></table><p>What else draws under the same integer repeats the chain&#39;s keys, and no check can see it:</p><ul><li><p>Give every chain of a batch its own integer. Neighbours such as 17 and 18 will do.</p></li><li><p>A warm-up with <code>warmuphmc_randomness(:stream)</code> counts its transitions from 1 too. One whose step size nothing adapts, with a <code>stepsize_adaptation_limit</code> of 0 or 1, searches again after each restart, and each such search takes a number among those of the transitions. A segment that goes on from <code>warmuphmc_method</code> under the same integer starts behind them all, at <code>first_transition = read!(state, :transitions) + read!(state, :restarts) + 1</code>. At a limit of 2 or more this leaves one number unused for each restart, which costs nothing.</p></li><li><p><code>random_stream(17, t, 0)</code>, the stream of transition <code>t</code> of an HMC chain, has the key of transition <code>t</code> of the NUTS chain 17. Give the HMC chain another integer.</p></li></ul><p>A draw is named by the transition, by its purpose and by its place, so a draw that is not needed moves no other:</p><table tabindex="0"><thead><tr><th style="text-align:left;">Purpose</th><th style="text-align:left;">Draw</th><th style="text-align:left;">Place, counted from 0</th></tr></thead><tbody><tr><td style="text-align:left;">0</td><td style="text-align:left;">the standard normal numbers of the momentum</td><td style="text-align:left;">the coordinate</td></tr><tr><td style="text-align:left;">1</td><td style="text-align:left;">the direction of a doubling</td><td style="text-align:left;">the doubling</td></tr><tr><td style="text-align:left;">2</td><td style="text-align:left;">whether a new state becomes the proposal of its half, a stream for each doubling</td><td style="text-align:left;">the state&#39;s number in the half</td></tr><tr><td style="text-align:left;">3</td><td style="text-align:left;">whether the proposal of the half becomes that of the trajectory, a stream for each doubling</td><td style="text-align:left;">always 0</td></tr></tbody></table><p>The numbers are those of the same transition in a <a href="./warmup">warm-up</a> with <code>warmuphmc_randomness(:stream)</code>, where the kernels are printed. They differ from those of the default mode. Each draw has one definition for the interpreter, compiled Julia, JAX and C++, so one key gives the same chain on each, up to the rounding of each target&#39;s arithmetic.</p><p>In Python with JAX&#39;s 64-bit mode on, <code>bind_nuts</code> gives a step that takes the two integers. Giving the first transition number as an array avoids a second compilation when a Python integer becomes an array.</p><div class="language-python" dir="ltr"><button title="Copy code" data-copied="Copied" class="copy"></button><span class="lang">python</span><pre class="shiki shiki-themes github-light github-dark" style="--shiki-light:#24292e;--shiki-dark:#e1e4e8;--shiki-light-bg:#fff;--shiki-dark-bg:#24292e;" tabindex="0" dir="ltr"><code><span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">step </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;"> jax.jit(bind_nuts(module, </span><span style="--shiki-light:#c13617;--shiki-dark:#FFAB70;">logdensity</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">logdensity, </span><span style="--shiki-light:#c13617;--shiki-dark:#FFAB70;">max_depth</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;">10</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">))</span></span>
 <span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">draw </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;"> step(</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;">17</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">, jnp.asarray(</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;">1</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">, </span><span style="--shiki-light:#c13617;--shiki-dark:#FFAB70;">dtype</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">jnp.int64), position, value, gradient, step_size, inverse_mass)</span></span>
-<span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">draw </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;"> step(</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;">17</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">, draw[</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF;">&quot;transition&quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">], draw[</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF;">&quot;position&quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">], draw[</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF;">&quot;logdensity&quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">], draw[</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF;">&quot;gradient&quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">], step_size, inverse_mass)</span></span></code></pre></div><h2 id="The-complete-examples" tabindex="-1">The complete examples <a class="header-anchor" href="#The-complete-examples" aria-label="Permalink to “The complete examples”">​</a></h2><p>From the package checkout, run the Julia script with <code>julia --project=. examples/samplers/nuts.jl</code>. The JAX script imports the tracked module from <code>generated/samplers/jax</code> and its support modules from <code>python</code>.</p><details class="kernel-full-source"><summary>Julia example</summary><a href="/ReactiveKernelMethods.jl/dev/files/examples/samplers/nuts.jl" download="nuts.jl">Download nuts.jl</a><pre tabindex="0" aria-label="nuts.jl"><code>using ReactiveKernelMethods, LinearAlgebra
+<span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">draw </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;"> step(</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;">17</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">, draw[</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF;">&quot;transition&quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">], draw[</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF;">&quot;position&quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">], draw[</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF;">&quot;logdensity&quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">], draw[</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF;">&quot;gradient&quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">], step_size, inverse_mass)</span></span></code></pre></div><p>With 64-bit mode off, a <code>Float32</code> step takes one typed Threefry key. For a seed from 0 through <code>2**31 - 1</code>, <code>jax.random.key(seed, impl=&quot;threefry2x32&quot;)</code> starts the same chain as the integer in Julia. A key you have already split or folded starts its own chain.</p><div class="language-python" dir="ltr"><button title="Copy code" data-copied="Copied" class="copy"></button><span class="lang">python</span><pre class="shiki shiki-themes github-light github-dark" style="--shiki-light:#24292e;--shiki-dark:#e1e4e8;--shiki-light-bg:#fff;--shiki-dark-bg:#24292e;" tabindex="0" dir="ltr"><code><span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">key </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;"> jax.random.key(</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;">17</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">, </span><span style="--shiki-light:#c13617;--shiki-dark:#FFAB70;">impl</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF;">&quot;threefry2x32&quot;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">)</span></span>
+<span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">draw </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;"> step(key, jnp.int32(</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;">1</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">), position, value, gradient, step_size, inverse_mass)</span></span></code></pre></div><p>For any 64-bit seed, keep both words with <code>jax.random.wrap_key_data(jnp.array([high, low], dtype=jnp.uint32), impl=&quot;threefry2x32&quot;)</code>, high word first. The step refuses a raw pair of words, a batch of keys, a key from another generator and, in this mode, an integer key.</p><p>The last transition in 32 bits is 2,147,483,646. It returns 2,147,483,647, and another step would overflow, so the program refuses it. A segment must leave room for its next number too. Check a wider integer before giving it to <code>jax.jit</code>, which can discard high bits before the step sees it.</p><h2 id="The-complete-examples" tabindex="-1">The complete examples <a class="header-anchor" href="#The-complete-examples" aria-label="Permalink to “The complete examples”">​</a></h2><p>From the package checkout, run the Julia script with <code>julia --project=. examples/samplers/nuts.jl</code>. The JAX script imports the tracked module from <code>generated/samplers/jax</code> and its support modules from <code>python</code>.</p><details class="kernel-full-source"><summary>Julia example</summary><a href="/ReactiveKernelMethods.jl/dev/files/examples/samplers/nuts.jl" download="nuts.jl">Download nuts.jl</a><pre tabindex="0" aria-label="nuts.jl"><code>using ReactiveKernelMethods, LinearAlgebra
 
 joint(q, _) = (-dot(q, q) / 2, -q)
 target = BlackBoxKernel(:eval; native=NativeBinding(joint),
@@ -1774,4 +1790,4 @@ args = nuts.pack_inputs(jax.random.key(731), q, 0.0, -q, 0.25, jnp.ones_like(q),
 out = dict(zip(compiled.OUTPUTS, jax.jit(compiled.transition)(*args)))
 for name in (&quot;position&quot;, &quot;logdensity&quot;, &quot;n_states&quot;, &quot;depth&quot;, &quot;turning&quot;, &quot;diverged&quot;, &quot;acceptance_rate&quot;):
     print(name, out[name].tolist())
-</code></pre></details>`,44)]])}]]);export{i as __pageData,a as default};
+</code></pre></details>`,48)]])}]]);export{i as __pageData,a as default};
