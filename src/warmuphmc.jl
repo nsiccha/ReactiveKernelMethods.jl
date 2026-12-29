@@ -958,6 +958,14 @@ const WARMUPHMC_DEFAULTS = (; n_draws=1000, n_evaluations=1000, recording_target
     variance_cond_target=2.0, max_divergent_fraction=0.5, max_log_density_rise=50.0,
     centering_restart_gap=0.1, max_windows=16, segment_evaluations=256, segment_length=128)
 
+# The declaration belongs to the prototype alone. Its name is already
+# bound to the proposal kernel on a chain that fits reflections. At cap
+# zero an observer may use that name and even supply an entire set of
+# inputs with the names, types and sizes of a reflection frame.
+struct _WhmcFrameProposal
+    cap::Int
+end
+
 """
     warmuphmc_prototype(T, dimension; n_cells=0, kwargs...)
 
@@ -1001,6 +1009,8 @@ Set `max_reflections=16` to add WarmupHMC's `:adaptive` frame at window ends.
 Any integer from 1 through 16 bounds the number of Householder reflections.
 Use `metric=:pathfinder, max_reflections=16` for all three candidates. A start
 that fell back to the diagonal has no Pathfinder factor to offer.
+The prototype records the positive cap in a `frame_proposal` declaration.
+It is a setting for building the method and takes no space in a chain's state.
 
 Each chain tests the marginal scales in its active frame. On restart it fits
 scales in each candidate's own coordinates. It takes the whole frame with the
@@ -1151,7 +1161,8 @@ function warmuphmc_prototype(::Type{T}, dimension::Integer; n_cells::Integer=0, 
     0 <= max_reflections <= 16 || throw(ArgumentError("max_reflections must lie in 0:16"))
     if max_reflections > 0
         halo === :ring || throw(ArgumentError("reflection fitting needs the window's positions and gradients, halo=:ring"))
-        factor = (; factor..., reflections=zeros(T, d, Int(max_reflections)), reflection_count=0,
+        proposal = _WhmcFrameProposal(Int(max_reflections))
+        factor = (; factor..., frame_proposal=proposal, reflections=zeros(T, d, proposal.cap), reflection_count=0,
             reflection_active=false, reflection_variance=ones(T, d), window_pending=false,
             (metric === :pathfinder ? (; pf_available=false) : (;))...)
     end
@@ -1245,11 +1256,20 @@ or adapts them from WarmupHMC's online leaf evidence (`:adapt`).
 """
 warmuphmc_centering(prototype::NamedTuple) = haskey(prototype, :centering_acc) ? :adapt : :fixed
 
-# An extension may supply an input called `reflections`, including a
-# per-chain override in the prototype. Identify the whole frame layout.
-_whmc_reflections(p) = haskey(p, :reflections) && p.reflections isa AbstractMatrix &&
-    haskey(p, :reflection_variance) && haskey(p, :reflection_count) &&
-    haskey(p, :reflection_active) && haskey(p, :window_pending)
+function _whmc_reflection_cap(p)
+    proposal = get(p, :frame_proposal, nothing)
+    proposal isa _WhmcFrameProposal || return 0
+    T, d = eltype(p.position), length(p.position)
+    cap = proposal.cap
+    1 <= cap <= 16 && warmuphmc_halo(p) === :ring &&
+        get(p, :reflections, nothing) isa AbstractMatrix{T} && size(p.reflections) == (d, cap) &&
+        get(p, :reflection_variance, nothing) isa AbstractVector{T} && length(p.reflection_variance) == d &&
+        get(p, :reflection_count, nothing) isa Int && 0 <= p.reflection_count <= cap &&
+        get(p, :reflection_active, nothing) isa Bool && get(p, :window_pending, nothing) isa Bool &&
+        (_pf_metric_of(p) === :diagonal || get(p, :pf_available, nothing) isa Bool) ||
+        throw(ArgumentError("the prototype lacks the reflection frame for $d coordinates and max_reflections=$cap"))
+    cap
+end
 
 # A prototype's settings as an exported bundle records them in `export.json`,
 # where `WarmupHMCBundle` reads them (`python/rkm_bundle.py`). The two
@@ -1262,7 +1282,7 @@ _warmuphmc_settings(prototype::NamedTuple) = (; (n => getproperty(prototype, n) 
     halo=String(warmuphmc_halo(prototype)), centering=String(warmuphmc_centering(prototype)),
     max_log_density_rise=_whmc_json_float(prototype.max_log_density_rise),
     (_pf_metric_of(prototype) === :pathfinder ? (; metric="pathfinder") : (;))...,
-    (_whmc_reflections(prototype) ? (; max_reflections=size(prototype.reflections, 2)) : (;))...,
+    (_whmc_reflection_cap(prototype) > 0 ? (; max_reflections=prototype.frame_proposal.cap) : (;))...,
     (haskey(prototype, :centering_restart_gap) ?
         (; centering_restart_gap=_whmc_json_float(prototype.centering_restart_gap)) : (;))...)
 
@@ -1555,7 +1575,9 @@ function warmuphmc_method(; value_and_gradient::Union{Nothing,BlackBoxKernel,Pur
     T = eltype(prototype.position)
     d = length(prototype.position)
     factor_metric = _pf_metric_of(prototype) === :pathfinder
-    reflect = _whmc_reflections(prototype)
+    reflect = _whmc_reflection_cap(prototype) > 0
+    # Bind the proposal below. Only the numerical frame enters the graph.
+    reflect && (prototype = Base.structdiff(prototype, (; frame_proposal=nothing)))
     record = haskey(prototype, :leaf_positions)
     online_halo = warmuphmc_halo(prototype) === :online
     mapped = !isnothing(to_model)
@@ -1768,8 +1790,16 @@ _whmc_workspace(method::QuorumMethod) = map(_whmc_zero, method.prototypes)
 # that its builder was given (`_whmc_added`).
 function _whmc_check_inputs(method::QuorumMethod, prototype::NamedTuple)
     graph = method.method.graph
-    (haskey(graph.index, :pf_active) == (_pf_metric_of(prototype) === :pathfinder) &&
-        (method.between_when === :window_pending) == _whmc_reflections(prototype)) ||
+    # A graph entry can belong to an observer. Only a source supplied by
+    # the chain's own prototype identifies a Pathfinder factor. Fixed dense
+    # chains share this check and have a matrix as their inverse mass.
+    factor = !isnothing(graph.entry_types) && haskey(graph.entry_types, :pf_active) &&
+        !haskey(method.inputs, :pf_active)
+    dense = method.prototypes.inverse_mass isa AbstractMatrix
+    cap = method.between_when === :window_pending ? size(method.prototypes.reflections, 2) : 0
+    ((!haskey(prototype, :inverse_mass) || dense == (prototype.inverse_mass isa AbstractMatrix)) &&
+        (dense || factor == (_pf_metric_of(prototype) === :pathfinder)) &&
+        cap == _whmc_reflection_cap(prototype)) ||
         throw(ArgumentError("the warm-up method and prototype must have the same metric"))
     isnothing(graph.layouts) && return
     lacking = Symbol[q.name for q in graph.quantities

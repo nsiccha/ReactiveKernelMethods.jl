@@ -69,6 +69,8 @@ end
     end
 end
 
+include("warmuphmc_metric_inputs.jl")
+
 @testset "max_reflections=0 preserves the diagonal method" begin
     a = chain()
     b = chain(; max_reflections=0)
