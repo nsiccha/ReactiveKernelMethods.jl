@@ -14911,6 +14911,17 @@ end
         x = n
     end
 end
+# The same two states, and a draw in the place of the step.
+@kernel draws_beside(x, t, rng) = begin
+    up = adds_by(t)
+    twice = doubles_by(t)
+    with_a_draw!() = begin
+        step!(twice, rand(rng))
+    end
+    with_a_step_that_draws!() = begin
+        step!(up, step!(twice, rand(rng)))
+    end
+end
 # A state with an update of the name that the state which its other update is handed has too.
 @kernel steps_its_own(t) = begin
     step!(p) = begin
@@ -23004,6 +23015,15 @@ end
         s = compile_state_transition(state, name, (; x=1.0, n=2.0, t=3.0); outputs=(:x, :n, :t))
         @test Tuple(values(run!(s))) == expected
         @test Tuple(values(transition!(prepare_julia(s)))) == expected
+    end
+    # A draw in the place of the step, which moves the stream once: `t` is 3.0, and `u` the number that the stream gives.
+    u = ReactiveKernels.random_uniform(Int64(3), Int64(2))
+    @testset "`$name` draws once and runs the update of the state that it names" for (name, expected) in (
+            (:with_a_draw!, 6u), (:with_a_step_that_draws!, 12u))
+        s = compile_state_transition(UpdateSyntax.draws_beside, name, (; x=1.0, t=3.0, rng=random_stream(3, 2)); outputs=(:x, :t, :rng))
+        for out in (run!(s), transition!(prepare_julia(s)))
+            @test out.x == 1.0 && out.t ≈ expected && out.rng == random_stream(3, 3)
+        end
     end
     # Such a name is the state for as long as it has that state's values.
     ctx = ReactiveKernelMethods.MethodSource(; inputs=(; x=1.0, n=2.0, t=3.0))
