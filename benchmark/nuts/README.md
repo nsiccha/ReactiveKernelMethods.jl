@@ -325,6 +325,14 @@ python3 benchmark/nuts/warmup_round_variants.py "$modules" . work variants.json 
     --variants emitted,own,nochecks --checkify "$modules" --calls --alternate 5 --blackjax --optimized hlo
 python3 benchmark/nuts/warmup_round_table.py variants.json
 python3 benchmark/nuts/hlo_kernels.py hlo/emitted.hlo.txt
+
+# The round of a warm-up that adapts its centring, for two versions of RKM: a round after
+# which no chain changes its centring, and one after which one chain does. Emit the module
+# in the environment of each version. The script compares the results of the two and then
+# runs the four rounds in turn.
+julia --project=<env of the old version> benchmark/nuts/emit_centring.jl "$old"
+julia --project=<env of the new version> benchmark/nuts/emit_centring.jl "$new"
+python3 benchmark/nuts/centring_round.py "$old" "$new" centring.json
 ```
 
 `profile_native.jl` writes the emitted function's text to a file and loads it from there,
