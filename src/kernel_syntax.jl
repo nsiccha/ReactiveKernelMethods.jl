@@ -3735,8 +3735,9 @@ function _flat_sides(lhs, rhs)
     plain(x) = Meta.isexpr(x, :tuple) && !any(a -> Meta.isexpr(a, (:..., :parameters, :(=), :kw)), x.args)
     plain(lhs) && plain(rhs) && length(lhs.args) == length(rhs.args) || return lhs, rhs
     left, right = Any[], Any[]
-    for (l, r) in zip(lhs.args, rhs.args)
-        l, r = _flat_sides(l, r)
+    from, to = (lhs::Expr).args, (rhs::Expr).args
+    for i in eachindex(from)
+        l, r = _flat_sides(from[i], to[i])
         both = plain(l) && plain(r) && length(l.args) == length(r.args)
         both ? (append!(left, l.args); append!(right, r.args)) : (push!(left, l); push!(right, r))
     end

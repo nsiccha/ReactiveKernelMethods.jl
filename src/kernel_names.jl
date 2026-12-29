@@ -955,7 +955,8 @@ function _names_after!(w::_NameWalk, at::_Known, x::Transition)
     # Two results with one value, as in `t, s, x = w, w, 1.0`. Where the line chooses both, they can be never the same, as in
     # `t, s = c ? (w, v) : (v, w)`, and nothing says so.
     chosen(d) = count(y -> first(y) === d, flat) > 1
-    for (i, (d, n, x)) in enumerate(flat), (other, m, y) in flat[1:i-1]
+    for (i, (d, n, x)) in enumerate(flat), j in 1:i-1
+        (other, m, y) = flat[j]
         m === n && other !== d && !(isnothing(x) || isnothing(y) || chosen(d) && chosen(other)) &&
             _same!(at, d, other, _SameValue(min(x.levels, y.levels), x.link))
     end
