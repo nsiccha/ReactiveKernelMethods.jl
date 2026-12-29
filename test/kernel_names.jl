@@ -360,6 +360,63 @@ end
     @test gives_julias_values("t = ew\nw[1] = 9.0\nout = sum(t)", (:out,); updates="ew = 2 .* w")
 end
 
+# In Julia the value of a `let` or of a block is that of its last line, and so `t = let v = w; v end` gives `w` a second name.
+@testset "a second name that a `let` or a block gives" begin
+    refused(said, body) = @test_throws said build("", body, (:out,))
+    after = "w[1] = 9.0\nout = sum(t)"
+    refused("gives `t` the value `let v = w; v end`, which in Julia shows an array and is no copy of it. The method writes into " *
+        "`w` and reads `t` after that", "t = let v = w; v end\n$after")
+    refused("take a copy, `t = copy(let v = w; v end)`", "t = let v = w; v end\n$after")
+    @testset "$value" for value in ("let; local v = w; v end", "let v = w, u = v; u end", "let v = w; vec(v) end",
+            "let v = w; let u = v; u end end", "let w = w; w end", "let g(e) = vec(e); g(w) end", "(x; w)",
+            # The inner `w` ends with its `let`.
+            "let s = (let w = 2 .* y; sum(w) end); s; w end")
+        refused("writes into `w` and reads `t` after that", "t = $value\n$after")
+    end
+    @testset "a value of its own: $value" for value in ("let v = w; 2 .* v end", "let v = copy(w); v end", "let v = w; copy(v) end",
+            "let w = 2 .* w; w end", "let v = w; sum(v) .* y end", "let s = (let w = 2 .* y; sum(w) end); s .* w end")
+        @test gives_julias_values("t = $value\n$after", (:out,))
+    end
+    refused("which in Julia can be the named tuple `z` itself and is no copy of it. The method writes `t.b` and reads `z.b` " *
+        "after that", "t = copy(z)\nt = let r = z; r end\nt.b = 5.0\nout = z.b")
+    # `other` has the fields of a stream from its first line, and the build knows none for the value of the `let`.
+    @test_throws "gives one value to `other`, which holds a named tuple with the fields (:key, :counter)" build("",
+        "other = copy(rng)\nother = let r = rng; r end\nx = randn(other)\nout = randn(rng)", (:x, :out))
+    # Without that line the build may know no fields at all, and then it refuses the text in other words.
+    julias_or_refused(body, outputs) = try
+        gives_julias_values(body, outputs)
+    catch refusal
+        refusal isa ArgumentError || rethrow()
+        true
+    end
+    @testset "Julia's value or a refusal: $body" for (body, outputs) in (
+            ("other = let r = rng; r end\nx = randn(other)\nout = randn(rng)", (:x, :out)),
+            ("other = let r = rng; r end\nx = randn(rng)\nout = randn(other)", (:x, :out)),
+            ("other = let r = rng; r end\nx = randn(other)", (:x, :rng)),
+            ("t = let r = rng; (; inner=r) end\nx = randn(t.inner)\nout = randn(rng)", (:x, :out)),
+            ("t = let r = z; r end\nt.b = 5.0\nout = z.b", (:out,)), ("t = let r = z; r end\nz.b = 5.0\nout = t.b", (:out,)),
+            ("t = let r = z; r end\nz.p[1] = 5.0\nout = sum(t.p)", (:out,)),
+            ("t = let r = z; r.p end\nz.p[1] = 5.0\nout = sum(t)", (:out,)))
+        @test julias_or_refused(body, outputs)
+    end
+end
+
+# How the text of such a line is followed, also where no build comes to it.
+@testset "the value of a `let` in the names around it" begin
+    followed(x) = ReactiveKernelMethods._with_lines_followed(x, @__MODULE__)
+    @test followed(:(let v = w; v end)) == :w
+    @test followed(:(let s = (let w = 2y; sum(w) end); s; w end)) == :w
+    @test followed(:(let v = w; let u = v, v = 2y; u end end)) == :w
+    @test followed(:(f(let v = w; v end, v))) == :(f(w, v))
+    # The inner `let` gives the outer `v` another value.
+    inner = followed(:(let v = 2y; let u = 1; v = w; end; v end))
+    @test Meta.isexpr(inner, :kr_of) && :w in inner.args
+    # Nothing else is changed.
+    @testset "$x" for x in (:(c ? v : w), :([e for e in w]), :((; a=w, b=2)), :(map(e -> 2e, w)))
+        @test followed(x) == x
+    end
+end
+
 @testset "a line that makes a value of its own from one with a name" begin
     right(body; updates="") = @test gives_julias_values(body, (:out,); updates)
     @testset "$made" for made in ("[y[i] for i in 1:2]", "[y...]", "copy([y...])")

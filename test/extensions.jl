@@ -1882,6 +1882,24 @@ end
     renews_number.renew!() = 1.0
 end
 
+# The line writes into the array that `w` has before `renew!`.
+@kernel fills_renewed(w, v) = begin
+    renew!() = begin
+        w = zeros(2)
+        return 2.0
+    end
+    go!() = begin
+        w .= v .* renew!()
+    end
+    go_after!() = begin
+        a = renew!()
+        w .= v .* a
+    end
+end
+@kernel skips_renewed() = begin
+    fills_renewed.renew!() = 2.0
+end
+
 @testset "an array named before a step that assigns it is refused under a layer in place of that step" begin
     built(state, layers, entry, inputs, outputs; replace=(:renew!,)) = begin
         pieces = R._KernelPieces((state,); open=replace)
@@ -1918,6 +1936,22 @@ end
         @test built(renews_array, (), entry, inputs, outputs) == in_julia(true; way...)
         @test built(renews_array, (skips_array,), entry, inputs, outputs) == in_julia(false; way...)
     end
+    # A line that fills the array. Julia writes into the old one, which `w` still is where the layer leaves the assignment out.
+    given = (; w=[4.0, 2.0], v=[1.0, 3.0])
+    function filled(assigns; after=false)
+        w, v = [4.0, 2.0], [1.0, 3.0]
+        renew!() = (assigns && (w = zeros(2)); 2.0)
+        after ? (a = renew!(); w .= v .* a) : (w .= v .* renew!())
+        (w,)
+    end
+    @test filled(true) == ([0.0, 0.0],) && filled(false) == ([2.0, 6.0],)
+    @test built(fills_renewed, (), :go!, given, (:w,)) == filled(true)
+    @test_throws "and the layer `skips_renewed` stands in place of `renew!`, which gives `w` another value there. A layer can " *
+        "leave that out, and the line would write into a copy" built(fills_renewed, (skips_renewed,), :go!, given, (:w,))
+    @test_throws "; give the step's result a name in a statement before the line" built(
+        fills_renewed, (skips_renewed,), :go!, given, (:w,))
+    @test built(fills_renewed, (), :go_after!, given, (:w,)) == filled(true; after=true)
+    @test built(fills_renewed, (skips_renewed,), :go_after!, given, (:w,)) == filled(false; after=true)
     # A number is the same with the assignment and without it.
     @test built(renews_number, (), :go!, (; n=3.0, x=0.0), (:x, :n)) == (4.0, 7.0)
     @test built(renews_number, (skips_number,), :go!, (; n=3.0, x=0.0), (:x, :n)) == (4.0, 3.0)

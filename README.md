@@ -276,12 +276,13 @@ and a method's name says what the method does:
   `z .= 2 .* z` or `z[1] = 0.0`, and a later line reads the other one or the
   caller gets it back. Write `z = copy(y)` where `z` is to have its own array, and
   write into `y` itself where both are to change. The same holds for `y'`,
-  `transpose(y)` and `vec(y)`, for a choice, as `c ? y : w`, for an equation of
-  the state, as `e = y`, for a named tuple with two names, and for an
-  argument that the call leaves out and whose default names the value. A second
-  name that is only read, or that is read before the write alone, is right as it
-  stands. `copy!(z, q)` between named tuples gives each field of `z` a new value,
-  and does not write into the array that the field had.
+  `transpose(y)` and `vec(y)`, for a choice, as `c ? y : w`, for a `let`, as
+  `let v = y; v end`, for an equation of the state, as `e = y`, for a named tuple
+  with two names, and for an argument that the call leaves out and whose default
+  names the value. A second name that is only read, or that is read before the
+  write alone, is right as it stands. `copy!(z, q)` between named tuples gives
+  each field of `z` a new value, and does not write into the array that the field
+  had.
 - A random stream with two names, as after `other = rng`, is one stream in Julia.
   A method that draws from one of the names and uses the other one is refused,
   whatever the order of the lines. Draw from `rng` throughout, or write
