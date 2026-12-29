@@ -301,11 +301,11 @@ and a method's name says what the method does:
   `other.counter + randn(rng)`. A method that reads it under the other name after
   the draw is refused.
 - The build does not see a second name in four places: where a function of Julia
-  gives back the very array that it was given, as `same(y) = y`, where a name
-  lasts from one method of a state to the next, in an entry of a bank or of a
-  tuple of named tuples, as `row = rows[i]`, and in the column or row of a loop,
-  as `q` in `for q in eachcol(A)`. Write `copy` there if one of the two is
-  written.
+  gives back the very array that it was given, as `same(y) = y`, or one of the
+  named tuple that it was given, as `first_field(z) = z.p`, where a name lasts
+  from one method of a state to the next, in an entry of a bank or of a tuple of
+  named tuples, as `row = rows[i]`, and in the column or row of a loop, as `q` in
+  `for q in eachcol(A)`. Write `copy` there if one of the two is written.
 - A named tuple, a random stream or a state that is handed whole to an update is
   no copy. `copy!(r, q)` gives the caller's the whole value, `r.counter = 0`
   writes its field, and a random stream moves with each draw. An assignment to
@@ -315,8 +315,11 @@ and a method's name says what the method does:
   change, and give the new value a name of its own where it is not, as in
   `moved = (; r..., counter=0)`. What the call itself makes, as in
   `act!((; low=x))`, has no caller's value behind it, and there the assignment
-  is built, unless another argument stands for the same value, as `a` does in
-  `act!(p; a=p)`.
+  is built. If the update gives the caller's own name another value, as
+  `d = (; d..., low=1.0)` in an update that is called as `act!(d)`, its argument
+  stays what the call gave, as in Julia. So does `p` in `act!(p; a=p)`, where
+  the call itself made the value and a line assigns `a`. An update that also
+  writes into one of the two is refused there.
 - `copy!(to, from)`, `copy!!(to, from)` and `copyto!(to, from)` between two
   named tuples of values take the same fields: with other fields the copy is
   refused when the method is built. Where one of the two is a state, the copy
@@ -332,7 +335,19 @@ and a method's name says what the method does:
   `y = copy(x)`, is a state of the update's own: a field of it that has an
   equation follows a write to the copy's inputs, and `x` stays as it is. A
   state that stands whole in a named tuple, as in `t = (; part=x)`, is such a
-  copy too. An assignment gives a name the whole of the other value, so
+  copy too, and `y = c ? x : w` between two states of one kind gives a state
+  as well. Each input of the copy is a value of its own, also one that `x` was
+  given from an equation. Where `x` was given one quantity for two inputs, as
+  in `x = state(a, a)`, a read of what its equations make of them is refused
+  after a line has given one of the two another value: the equations do not
+  know which is which. In two places a name gets the values of a state and
+  not its equations: what a function makes of a state is one value, also where
+  it gives the state back, and `y = x` keeps the equations of `y` where `y`
+  held a named tuple or a state of another kind. A read of a field that the
+  equations of `x` compute is refused there after a write to an input, unless
+  a line gives the field its value too. Between states of two kinds
+  `copy!(to, from)` leaves out what an equation of `to` gives.
+  An assignment gives a name the whole of the other value, so
   `to = from` between a state and a value with other fields is refused, in
   words that name the copy. A name that a free update assigns is its own,
   as is one that a method without `!` assigns, and takes another named tuple

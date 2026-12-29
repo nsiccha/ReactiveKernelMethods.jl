@@ -1424,9 +1424,17 @@ end
 
 # The places of the text (`_HeldPlace`) that the followed value `x` can be or hold, where `can(T)` says of a type whether a
 # value of it can: be or hold an array, or a certain named tuple. A function that is not Julia's own hands on all that it was
-# given and that its value can be.
-Base.@nospecializeinfer function _given_places!(places::Vector{Any}, ctx, @nospecialize(x), @nospecialize(can))
-    again(@nospecialize(a)) = _given_places!(places, ctx, a, can)
+# given and that its value can be. Without `own` its value is a new one.
+Base.@nospecializeinfer function _given_places!(places::Vector{Any}, ctx, @nospecialize(x), @nospecialize(can), own::Bool=true)
+    again(@nospecialize(a)) = _given_places!(places, ctx, a, can, own)
+    if !own
+        x isa _HeldCall && return places
+        # `map(a -> 2 .* a, z)` calls a function of the text's own on each entry (`_applied`), and its text says what it gives.
+        if Meta.isexpr(x, :kr_of) && !isempty(x.args) && Meta.isexpr(first(x.args), :->)
+            body = _text_applied(x.args...)
+            return isnothing(body) ? places : again(body)
+        end
+    end
     Meta.isexpr(x, :kr_gives) && return again(first(x.args))
     # `[w...]` holds the entries of `w`, and not `w`.
     Meta.isexpr(x, :..., 1) && return again(Expr(:ref, only(x.args), _SOME_INDEX))
@@ -1446,6 +1454,15 @@ Base.@nospecializeinfer function _given_places!(places::Vector{Any}, ctx, @nospe
         foreach(again, isempty(parts) ? _entry_parts(ctx, x, can) : parts)
     end
     places
+end
+# The text of the function `f`, as `a -> 2 .* a`, with what it is `given` in the place of its arguments, or `nothing` where these
+# are more than names.
+function _text_applied(f::Expr, given...)
+    names = Meta.isexpr(first(f.args), :tuple) ? first(f.args).args : Any[first(f.args)]
+    length(names) == length(given) && all(n -> n isa Union{Symbol,GlobalRef}, names) || return nothing
+    within(@nospecialize(x)) = x isa Expr ? Expr(x.head, Any[within(a) for a in x.args]...) :
+        (at = x isa Union{Symbol,GlobalRef} ? findfirst(==(x), names) : nothing; isnothing(at) ? x : given[at])
+    within(last(f.args))
 end
 # What the value of `x`, a call of a function of Julia's own, can hold of what it is given (`_can_hold_entries`): the
 # arguments with an entry that can be such a value, and the value of a function that is called on the entries. A sum, and a

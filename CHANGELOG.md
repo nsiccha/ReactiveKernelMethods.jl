@@ -9,6 +9,82 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.101
+
+### A name gets another value while a second name stands for the one before
+
+- **Another value than before, now Julia's:** an argument keeps the named tuple
+  that the call gave when the update gives the caller's own name another one. In
+  an update that is called as `act!(d)` and has `d` as `p`,
+  `d = (; low=5.0, high=4.0); seen = p.low` gave 5.0 and gives the value of
+  `d.low` from before. The same where the new value comes in a loop, under an
+  `if` or in another update, and where the update is called with a second name
+  that an equation gives, as `act!(t)` with `t = d`. 0.1.99 refuses a new value
+  for one of two arguments that stand for what the call made, as
+  `a = (; low=5.0, high=4.0)` in `act!(p; a=p)`. It is built again, and `p`
+  keeps what the call gave.
+  - The caller's name can have a dot: after `act!(k.a)` the argument keeps its
+    value when a line does `k.a = (; low=5.0, high=4.0)`. The same goes for
+    `s.d = (; low=5.0, high=4.0)` in an update outside of the state that is told
+    the state as `s`, as in `act!(__self__, d)`.
+  - The new value can come from an update that is called within a `return`, in
+    the head of a `for` or in a `copy!`, as in `return renew!() + p.low`.
+  - An argument that was told a tuple of names keeps each entry. In an update
+    that is called as `act!((w, y))` and has the tuple as `r`,
+    `w = 2 .* w; a, b = r` gave `a` the new `w`. The same goes for an entry
+    that an equation computes: with `total = sum(w)`, `act!((total, y))` and
+    `w[1] = 9.0; seen = r[1]`, `seen` is the sum at the call.
+- **Breaking:** such an update is refused where it also writes into one of the
+  two, as in `p.low = 1.0; d = (; low=5.0, high=4.0); seen = p.low`. The build
+  does not keep the written value under the second name, and gave the new one.
+  Read what you need before the line, as in `before = p.low`, or give the new
+  value a name of its own. The build does not ask which field is read, so this
+  holds also where only a field is read that no line writes.
+- **Still another value than in Julia:**
+  - An argument that stands for a state. After `inner = other` in an update that
+    is called as `act!(inner)` and has `inner` as `q`, `q.u` is that of `other`.
+    Read `q.u` before the line.
+  - An argument that stands for a named tuple with a field that an equation
+    computes, as `e = (; a=total, x)` with `total = sum(w)`. After `w[1] = 9.0`
+    in an update that is called as `act!(e)` and has `e` as `r`, `r.a` is the new
+    sum. Read `r.a` before the line. For `act!((; a=total, x))` it is the sum at
+    the call, as in Julia.
+- **Breaking:** an array that a line takes out of a named tuple `z` in any way
+  is the array of `z`, as in Julia: `first(z)`, `last(z)`, `values(z)[1]`,
+  `get(z, :p, w)`. After `t = first(z)` with an earlier value of `t`, a write
+  into `z.p` did not reach `t`, and nothing was said. Such an update is refused
+  now where the other name is read after the write. Where the build cannot tell
+  which array a call gives, as for `get(z, name, w)`, it takes any of them.
+  Write `z.p`, or `copy(first(z))`. What a function of your own gives back is
+  not asked, as before: `t = f(z)` and `t = f(values(z))` are built, also where
+  `f` gives `z.p` itself.
+
+### A copy of a state is a state of its own
+
+- **Another value than before, now Julia's:** after `e = copy(inner)`, or
+  `e = inner` for a new name, each input of `e` has a value of its own. For a
+  state with updates this held only for an input that is a quantity of the state
+  around it. It holds now for one that an equation computes too: with
+  `double = 2x` and `inner = state(x, double)`, `e.u = 5.0` for the first input
+  used to change `e.t`, the second one, as well. A state inside of `e` follows
+  the inputs of `e`: `e.u = 50.0` reaches `e.part.u`.
+- **Another value than before, now Julia's:** `e = c ? one : other` between two
+  states of one kind gives a state, as `if c; e = one; else; e = other; end`
+  does. It gave one value, whose computed fields did not follow a write to an
+  input.
+- **Breaking:** a copy of a state that was given one quantity for two inputs, as
+  `inner = state(x, x)`, is refused where a line gives one of the two another
+  value and what the equations make of them is read after that. The equations do
+  not know which input is which, and gave the value for the first one. Give the
+  state a quantity for each: `again = copy(x)` and `inner = state(x, again)`.
+- **Breaking:** in two places a name gets the values of a state and not its
+  equations: from a function that gives the state back, as
+  `e = identity(inner)`, and in `e = other` where `e` held a named tuple or a
+  state of another kind. There a read of a field that the equations compute is
+  refused after a write to an input. It gave the value from before the write.
+  Write `e = copy(inner)`, or take the other state under a new name, as in
+  `mine = copy(other)`.
+
 ## 0.1.100
 
 **Breaking:** `compile_state_transition` now compares two sizes at run time
