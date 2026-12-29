@@ -3997,6 +3997,23 @@ function _lower_assignment!(s, out, x, chained::Bool=false)
         # The words go by the names of the text on the left, and never by that of the value with these fields.
         _tell_written!(s, out, built; names=nothing)
         push!(out, built)
+    elseif Meta.isexpr(lhs, :tuple) && any(t -> Meta.isexpr(t, :ref), lhs.args)
+        # A step on the right can change an index. Take all its results before
+        # finding the destinations, then write them in order (also for a swap).
+        for (i, t) in enumerate(lhs.args)
+            Meta.isexpr(t, :ref) || continue
+            _holds_step(s, t) && _refuse("a step in the index of `$lhs`",
+                "take the results in names first and write each entry on its own line")
+            # A bare array on the right would still see a preceding write to
+            # that array in Julia. A temporary in an update holds a copy.
+            if Meta.isexpr(rhs, :tuple) && any(j -> rhs.args[j] == first(t.args), i+1:length(rhs.args))
+                _refuse("a later result that shares the array of `$t` in `$lhs = $rhs`",
+                    "read the array after the write on its own line, or use `copy` for its earlier value")
+            end
+        end
+        names = [_fresh!(s, :entry) for _ in lhs.args]
+        _lower_assignment!(s, out, Expr(:(=), Expr(:tuple, names...), rhs), true)
+        foreach((t, n) -> _assign!(s, out, t, n), lhs.args, names)
     elseif Meta.isexpr(rhs, :kr_map)
         # The mapped kernel takes names: evaluate every other argument first.
         arguments = Any[]

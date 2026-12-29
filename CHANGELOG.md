@@ -14,6 +14,10 @@ this file. An entry that breaks something a dependant relies on says
 - An update can loop over a row or column directly, as in
   `for x in rows[:, k]` or `for (i, x) in enumerate(rows[k, :])`.
   The loop takes the slice once, before the first iteration.
+- One assignment can write several entries, as in
+  `value[k], slope[:, k] = a, b`. The update takes the results first and
+  writes entries from left to right. When two writes select the same entry,
+  the last one stands.
 
 ## 0.1.99
 

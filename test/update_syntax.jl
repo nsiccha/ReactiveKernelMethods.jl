@@ -671,6 +671,27 @@ end
         end
     end
 end
+@kernel joint_entries(a, b, k) = begin
+    swap!() = begin
+        a[k], a[3 - k] = a[3 - k], a[k]
+    end
+    together!() = begin
+        a[k], b[:, k] = sum(b[:, k]), 2 .* a
+    end
+    turn!() = begin
+        k = 3 - k
+        return sum(a), 2 .* a
+    end
+    through!() = begin
+        a[k], b[:, k] = turn!()
+    end
+    repeated!() = begin
+        a[k], a[k] = 4.0, 9.0
+    end
+    fields!() = begin
+        b.value[k], b.slope[:, k] = sum(a), a
+    end
+end
 @kernel swapped(a, b) = begin
     swap!() = begin
         a, b = b, a
@@ -17237,6 +17258,15 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         "slice_column" => (owned(S.slice_iteration, :column!, (; rows=X, k=1, total=0.0), (:rows, :k, :total)),
             (zeros(2, 2), 1, 13.0), 0),
         "slice_row" => (owned(S.slice_iteration, :row!, (; rows=X, k=2, total=0.0), (:total,)), (11.0,), 0),
+        "joint_swap" => (owned(S.joint_entries, :swap!, (; a=[5.0, 7.0], b=X, k=2), (:a,)), ([7.0, 5.0],), 0),
+        "joint_slice" => (owned(S.joint_entries, :together!, (; a=[5.0, 7.0], b=X, k=1), (:a, :b)),
+            ([4.0, 7.0], [10.0 2.0; 14.0 4.0]), 0),
+        "joint_call" => (owned(S.joint_entries, :through!, (; a=[5.0, 7.0], b=X, k=1), (:a, :b, :k)),
+            ([5.0, 12.0], [1.0 10.0; 3.0 14.0], 2), 0),
+        "joint_repeated" => (owned(S.joint_entries, :repeated!, (; a=[5.0, 7.0], b=X, k=2), (:a,)), ([5.0, 9.0],), 0),
+        "joint_fields" => (owned(S.joint_entries, :fields!,
+            (; a=[5.0, 7.0], b=(; value=[0.0, 1.0], slope=X), k=2), (:b,)),
+            ((; value=[0.0, 12.0], slope=[1.0 5.0; 3.0 7.0]),), 0),
         "slice_matrix" => (owned(S.slice_iteration, :matrix!, (; rows=X, k=1, total=0.0), (:total,)), (1324.0,), 0),
         # A loop over three ranges, one whose second range counts up to the index
         # of the first, and one inside a loop that `break` leaves.
@@ -21043,12 +21073,12 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
             "the input" equation("path = walk(x, 2; step=x)")
         @test equation("point = measured_point(; measure=cos, q=x)") isa Expr
     end
-    @testset "an indexed assignment that cannot be made together" begin
+    @testset "entries assigned together" begin
         indexed_targets(line) = macroexpand(S.BoundPlaces, Meta.parse(
             "@kernel targets(x, i, a, b) = begin\n run!() = begin\n $line\n end\nend"))
-        @test_throws "`(x[pick(2) + 1], x[1]) = (1.0, 2.0)`. Write each entry on its own line" indexed_targets(
-            "x[pick(2) + 1], x[1] = 1.0, 2.0")
-        @test_throws "Write each entry on its own line" indexed_targets("x[i], x[1] = a, b")
+        @test indexed_targets("x[pick(2) + 1], x[1] = 1.0, 2.0") isa Expr
+        @test indexed_targets("x[i], x[1] = a, b") isa Expr
+        @test_throws "shares the array" indexed_targets("x[i], b[:, i] = a, x")
         @test indexed_targets("x[pick(2) + 1] = 1.0\n x[1] = 2.0") isa Expr
         # A swap between fixed entries already works (case `swap_entries`).
         @test indexed_targets("x[1], x[2] = x[2], x[1]") isa Expr
