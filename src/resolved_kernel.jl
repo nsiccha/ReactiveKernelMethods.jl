@@ -120,6 +120,8 @@ fields `rk_<input>` in `program.inputs` order and the state in
 An input or output name that is not a plain identifier has the field of the
 name [`resolved_procedure`](@ref) returns for it, and an input named `result`
 has the field `rk_v_result`.
+Generic C++ leaves low-rank NUTS directions unchecked, so with `D = I` a single
+column `U = [1,1]` and `S = [1/4]` can keep `q₁ + q₂` fixed forever.
 A `SamplerTransition` passes its public output names, so a free update's
 exported locals appear as `rk_<output>` as well. [`cpp_header`](@ref) gives
 the matching C declarations. No native callback, RNG or sampler execution is

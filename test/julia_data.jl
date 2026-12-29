@@ -2,7 +2,7 @@ module TestJuliaData
 
 # `prepare_julia(...; data)`: one native preparation serves every dataset of a
 # model. The declared data are the same for every call of a run, but another
-# dataset gives their arrays other lengths (snag native-prepare-j-a77784f0).
+# dataset gives their arrays other lengths.
 
 using Test
 using ReactiveKernelMethods

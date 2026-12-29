@@ -466,6 +466,15 @@ end
     @test isempty(found((:low, :high), (:one, :two)))
     # Two results have no parts for three quantities.
     @test :malformed in found((:low, :high), (:one, :two, :three))
+    # The converter still knows the binding when it substitutes the graph
+    # for an open call. Neither its output ports nor our slots name that call.
+    two = pure(form_low_and_high, (:x,); want=(:low, :high))
+    box = BlackBoxKernel(:bounds; native=NativeBinding(identity))
+    places = (:one, :two, :three)
+    for (kernel, bindings, who) in ((two, (;), "the kernel"), (box, (; bounds=two), "the binding `bounds`"))
+        program = RKM.ResolvedMethod(graph(:x, places...), (:x,), places, seq(call(places, kernel, (:x,))))
+        @test_throws "the call assigns 3 values but $who returns 2 results" resolved_procedure(program, (; x=2.0); bindings)
+    end
     # Results under names are one named tuple: one quantity takes it, and two do not.
     @test isempty(found((; low=:low, high=:high), (:one,)))
     @test :malformed in found((; low=:low, high=:high), (:one, :two))
@@ -561,13 +570,14 @@ end
     @test agrees(computed, example(counts=zeros(3), i=1, k=1, n=0), zeros(3), 2, 4)
     @test_throws "in an entry of" resolved_procedure(stored, example(counts=zeros(Int, 3), i=1, n=2.0))
     # A name that is given a literal and then a value of another type has two
-    # types, unless its example value says which one the literal has.
+    # types. With an example value the literal is held to that value's type.
     t = graph(:total, :x)
-    summed = RKM.ResolvedMethod(t, (:x,), (:total,),
-        seq(RKM.ResolvedConst(:total, 0), call((:total,), ADD, (:total, :x))))
-    @test only(run_resolved(summed, 2.5)) == 2.5
-    @test_throws "a name has one type" resolved_procedure(summed, example(x=0.0))
-    @test agrees(summed, example(x=0.0, total=0.0), 2.5)
+    summed(start) = RKM.ResolvedMethod(t, (:x,), (:total,),
+        seq(RKM.ResolvedConst(:total, start), call((:total,), ADD, (:total, :x))))
+    @test only(run_resolved(summed(0), 2.5)) == 2.5
+    @test_throws "a name has one type" resolved_procedure(summed(0), example(x=0.0))
+    @test_throws "sets `total` to the constant `0`" resolved_procedure(summed(0), example(x=0.0, total=0.0))
+    @test agrees(summed(0.0), example(x=0.0, total=0.0), 2.5)
     # A kernel's result has one concrete type for the types of its arguments.
     # An entry of a vector of `Real` has none.
     e = graph(:row, :i, :value)

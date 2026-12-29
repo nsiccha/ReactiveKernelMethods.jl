@@ -373,8 +373,8 @@ end
     by_draw!() = begin
         anew!(rng)
     end
-    # A default that names the stream is the stream where the update writes it, and has the value of the call where the
-    # update only reads it.
+    # A default that names the stream is the stream where the update writes it. Where it only reads it, and writes the
+    # stream under the name of another argument, it is refused.
     restart_default!(; r=rng) = begin
         r.counter = 0
     end
@@ -447,8 +447,7 @@ end
             (:in_an_update!, () -> random_uniform(7, 0), random_stream(7, 1)),
             (:by_default!, () -> random_normal(7, 2), random_stream(7, 3)),
             (:by_draw!, () -> random_uniform(7, 0), random_stream(7, 1)),
-            (:by_default_field!, () -> random_uniform(7, 0), random_stream(7, 1)),
-            (:by_read_default!, () -> 2.0, random_stream(7, 0)))
+            (:by_default_field!, () -> random_uniform(7, 0), random_stream(7, 1)))
     state === mixes_restarts && update ∉ (:by_copy!, :by_name!) && continue
     spare = random_stream(9, 5)
     step = compile_state_transition(state, update, (; rng=random_stream(7, 2), spare, x=0.0); outputs=(:x, :rng, :spare))
@@ -457,6 +456,12 @@ end
         @test out.rng == stream
         @test out.spare == spare
     end
+end
+# Up to 0.1.98 `r` had the counter from before the write, where Julia reads 0.
+@testset "a stream written under one argument and read under the default of another is refused, held as $held" for (held, state) in (
+        ("a record", restarts), ("one value", holds_restarts))
+    @test_throws r"^ArgumentError: `read_default!` gives the (named tuple|stream) `[^`]*` a second name, `r`" compile_state_transition(
+        state, :by_read_default!, (; rng=random_stream(7, 2), spare=random_stream(9, 5), x=0.0); outputs=(:x, :rng, :spare))
 end
 # A method without `!` changes nothing but the stream that it draws from, also not through an update that it calls.
 # Up to 0.1.96 `restarted` was built, and set the caller's counter through `restart!`. With a `!` of its own it does
@@ -471,7 +476,6 @@ end
 # default of `r` names the state's stream, also where the call gives the argument `rng` another stream: the draw comes
 # from the state's stream and moves it on, and the given one stays. Up to 0.1.96 `r` was the stream that the call gives
 # for `rng`: the draw came from `spare` and moved it on. A state of its own, so that a refusal costs this test alone.
-# Written and not run.
 @kernel later_default(rng, spare, x) = begin
     draw_before!(; r=rng, rng) = begin
         x = randn(r) + 100.0 * rng.counter

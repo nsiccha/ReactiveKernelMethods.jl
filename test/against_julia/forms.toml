@@ -261,6 +261,10 @@ try = 'try; y = x; catch; y = z; end'
 while = 'while y < 3; y += 1; end'
 
 # Forms that no hole gives: a text for this place and this kind alone. They come before those of the holes.
+[pairs.'argument of M.f!(…)']
+'f(…)' = ['w = Mod.put!(copy(w), x)', 'w = Base.sort!(copy(w))']
+name = 'w = Mod.put!(copy(w), x)'
+
 [pairs.'argument of M.f(…)']
 'a < b' = 'c = Base.identity(x > 0)'
 
@@ -269,8 +273,18 @@ while = 'while y < 3; y += 1; end'
 'a < b' = 'y = Float64(x > 0)'
 'a => b' = ['t = Pair(:a, x); y = last(t)', 't = Dict(:a => x); y = 1.0 * length(t)']
 
+[pairs.'argument of T{…}(…)']
+'a + b' = ['t = Vector{typeof(x)}(undef, 2^n); t[4] = 2x; y = t[4]', 't = Vector{typeof(x)}(undef, 2^2); t[4] = 2x; y = t[4]']
+
+[pairs.'argument of a + b']
+end = {state = 'but_last(p) = begin; return sum(p[1:end-1]); end', update = 'y = but_last(w)'}
+
 [pairs.'argument of a .+ b']
 'held.method(…)' = 'w = w .* shelf.scale(x)'
+'a:b' = ['w[1 .+ (1:2)] = [x, y]', 'w[n .+ (0:1)] = [x, y]']
+
+[pairs.'argument of a:b']
+end = {state = 'from_second(p) = begin; return sum(p[2:end]); end', update = 'y = from_second(w)'}
 
 [pairs.'argument of a method']
 name = 'y = twice(x)'
@@ -288,17 +302,19 @@ name = 'bump!(x)'
 
 [pairs.'argument of f!(…)']
 __self__ = 'touch!(__self__)'
-'name of a method' = ['map!(twice, w, v)', 'outside!(__self__, twice)']
+'name of a method' = ['map!(twice, w, v)', 'outside!(__self__, twice)', 'tells!(__self__, twice)']
 
 [pairs.'argument of f(…)']
 '()' = 'y = adder(())'
 'held.method(…)' = 'y = half(shelf.scale(x))'
+'name of an f!' = {state = 'point = measured(double_it!, x)', update = 'y = point.value'}
+__self__ = {state = 'inner = peeks(__self__)', update = 'shows!(inner)'}
 
 [pairs.'argument of held.method(…)']
 name = 'y = shelf.scale(x)'
 
 [pairs.'argument of own update!(…)']
-'(a, b)' = {state = 'take!(p) = begin; pair = p; end; pair = (x, y)', update = 'take!((y, x)); z = pair[1]'}
+'(a, b)' = [{state = 'take!(p) = begin; pair = p; end; pair = (x, y)', update = 'take!((y, x)); z = pair[1]'}, {state = 'pair_up!(p) = begin; y = addup(p); end', update = 'pair_up!((x, z))'}, {state = 'take_own!(p) = begin; made = p; first_made = made[1]; y = first_made + z; end', update = 'take_own!((y, x))'}, {state = 'take_both!(p) = begin; made = p; first_made = made[1]; y = first_made.low + z; end', update = 'take_both!((d, r))'}]
 __self__ = {state = 'of_self!(s) = begin; y = s.x + 1; end', update = 'of_self!(__self__)'}
 if = 'bump_r!(b ? r : o)'
 
@@ -315,9 +331,9 @@ name = 'w = map(e -> e + x, w)'
 
 [pairs.'arm of a choice']
 nothing = 'y = isnothing(b ? nothing : x) ? x : z'
-'(; a, b=…)' = 't = b ? (; low=x, high=y) : d; y = t.high'
+'(; a, b=…)' = ['t = b ? (; low=x, high=y) : d; y = t.high', 't = true ? (; low=x, high=y) : d; y = t.high', 'y = spread(true ? (; low=x, high=y) : d)', 'bump_r!(true ? (; low=x, high=y) : d)', 'bump_r!(b ? (; low=x, high=y) : d)']
 'held.method(…)' = 'y = b ? shelf.scale(x) : z'
-'name of an f!' = [{state = 'raise!(p) = begin; y = p + 1; end; lower!(p) = begin; y = p - 1; end', update = '(true ? raise! : lower!)(x)'}, 'y = (true ? double_it! : abs)(x)']
+'name of an f!' = [{state = 'raise!(p) = begin; y = p + 1; end; lower!(p) = begin; y = p - 1; end', update = '(true ? raise! : lower!)(x)'}, 'y = (true ? double_it! : abs)(x)', 'w = (true ? sort! : reverse!)(copy(w))']
 
 [pairs.'condition of a while']
 'a + b' = 'while !(y > 3); y += 1; end'
@@ -335,12 +351,19 @@ number = {head = 'e0=1.0', update = 'y = x + e0'}
 
 [pairs.'entry of (a, b)']
 _ = 'x, _ = two(z)'
+'(; a, b=…)' = 't, z = (; low=x, high=y), y; y = t.low + z'
+nothing = {state = 'either(p) = begin; kept, left = p, nothing; return isnothing(left) ? kept : z; end', update = 'y = either(x)'}
 
 [pairs.'entry of T[…]']
 ':' = 'y = sum(M[:, 1])'
 'a .+ b' = 't = Vector{Float64}[2 .* w, v]; y = sum(t[1])'
 'a:b' = 'y = sum(M[1:2, 1])'
 end = 'y = M[end, 1]'
+
+[pairs.'field of (; …)']
+'[a; b]' = {state = 'longer(p) = begin; return (; low=[p; 1.0], high=x); end', update = 'y = sum(longer(w).low)'}
+'[… for …]' = {state = 'raised(p) = begin; return (; low=[e + 1 for e in p], high=x); end', update = 'y = sum(raised(w).low)'}
+'x -> …' = 'y = apply_in((; f=e -> 2e), x)'
 
 [pairs.'function of a call']
 '$x' = 'y = ($half)(x)'
@@ -356,6 +379,9 @@ if = [{state = 'raise!(p) = begin; y = p + 1; end; lower!(p) = begin; y = p - 1;
 
 [pairs.'function of a dotted call']
 'a.b' = 'w = shelf.scale.(w)'
+
+[pairs.index]
+end = [{state = 'last_of(p) = begin; return p[end]; end', update = 'y = last_of(w)'}, {state = 'last_w() = w[end]', update = 'y = last_w()'}]
 
 [pairs.'keyword after `,` of M.f(…)']
 name = 'y = Mod.kw(x, by=z)'
@@ -381,10 +407,10 @@ number = {state = 'kput!(q; p, e=1.0) = begin; z = q + p * e; return z; end', up
 true = {state = 'kputb!(q; on) = begin; z = on ? q : 2q; end', update = 'kputb!(x; on=true)'}
 
 [pairs.'keyword after `;` of f(…)']
+'name of a method' = ['y = kw_fun(x; f=twice)', {state = 'path = walker(z; tell! = see!); see!(p) = begin; y = y + p; end', update = 'advance!(path)'}]
+'name of an f!' = ['y = kw_fun(x; f=bump!)', {state = 'point = measured(; q=x, measure=double_it!)', update = 'y = point.value'}]
 nothing = 'y = kw_opt(x; by=nothing)'
 ':symbol' = 'y = kw_way(x; way=:up)'
-'name of a method' = 'y = kw_fun(x; f=twice)'
-'name of an f!' = 'y = kw_fun(x; f=bump!)'
 
 [pairs.'keyword after `;` of held.method(…)']
 number = 'y = shelf.scale(x; by=1)'
@@ -414,6 +440,9 @@ name = 'bump_kw!(; p=x)'
 [pairs.line]
 'a.b[i] .= …' = ['q.a[1:2] .= x', 'q.a[1:2] .= v[1:2]']
 'a[i, j] = …' = 'M[1, 2] = x'
+'a[i].b .+= …' = 'lo = (; at=2 .* w, mu=x); hi = (; at=3 .* w, mu=y); bk = Vector{typeof(lo)}(undef, 2); bk[1] = lo; bk[2] = hi; bk[1].at .+= bk[2].at; got = bk[1].at; y = got[1]'
+'f(…)' = 'y = x + (begin; for e in 1:2; sin(e); end; z; end)'
+try = ['y = x + (try; local e = 1.0; e; catch; 2.0; end)', 'y = x + (let e = z; try; sqrt(-e); catch e; 2.0; end; end)']
 
 [pairs.'line of a state']
 '(; a, b) = …' = {state = '(; low, high) = r', update = 'y = low + high'}
@@ -437,6 +466,7 @@ name = 'bump_kw!(; p=x)'
 name = 'y = let e = x; e + 1; end'
 
 [pairs.'range of a loop']
+'(a, b)' = 'y = x + (let s = 0.0; for p in (r, o); s += p.low; end; s; end)'
 'a[i]' = ['for e in w[1:2]; y += e; end', {state = 'single!(; rows) = begin; for k in axes(rows, 2); for e in rows[:, k]; y += e; end; end; end', update = 'single!(; rows=M)'}]
 
 [pairs.'ranges of a generator']
@@ -446,6 +476,7 @@ name = 'y = let e = x; e + 1; end'
 'a .< b' = 'w .+= v .> 0'
 
 [pairs.'right side of =']
+nothing = {state = 'gone = nothing', update = 'y = isnothing(gone) ? x : z'}
 'held.method(…)' = 'y = shelf.scale(x)'
 
 [pairs.'side of a && b']
@@ -455,7 +486,10 @@ name = 'y = let e = x; e + 1; end'
 name = {state = 'fwd!(; ks...) = begin; splat!(; ks...); end', update = 'fwd!(; low=x, high=y)'}
 
 [pairs.'term of a generator']
-'own method(…)' = 'y = sum(twice(e) for e in w)'
+'own method(…)' = ['y = sum(twice(e) for e in w)', 'w = [twice(e) for e in w]']
+
+[pairs.'value of begin … end']
+'several lines' = ['y = x + (let t = 2x; if t > 1; local e = t + 1; e * t; else 0.0; end; end)', 'y = x + sum((local e = 2u; e + 1) for u in (x, z))', 'y = x + (begin; for e in 1:2; sin(e); end; z; end)']
 
 [pairs.'value of do x']
 'several lines' = ['w = map(w) do e2; f = e2 + x; 2f; end', 'y = foldl(w; init=0.0) do s, e2; f = s + e2; 2f; end']
@@ -471,6 +505,9 @@ assignment = {state = 'ret() = begin; return e = 2x; end', update = 'y = ret()'}
 'f!(…)' = {state = 'ret!() = begin; return put_in!(h, x); end', update = 'y = ret!()'}
 nothing = ['if b; y = x; return nothing; end; y = 0.0', {state = 'quit!() = begin; if b; return nothing; end; y = 0.0; return nothing; end', update = 'quit!()'}, {state = 'quit!() = begin; if b; return; end; y = 0.0; end', update = 'quit!()'}]
 'own update!(…)' = {state = 'ret!() = begin; return bump!(x); end', update = 'y = ret!()'}
+
+[pairs.'value of x -> …']
+'own method(…)' = ['w = map(e -> twice(e), w)', 'y = sum(map(e -> twice(e), (x, z)))']
 
 [pairs.'variable of a generator']
 '(a, b)' = 'y = sum(e * f for (e, f) in zip(w, v))'
@@ -535,7 +572,22 @@ bank = 'bank = Vector{typeof(d)}(undef, 2); bank[1] = d; bank[2] = d'
 '$FIELD' = 'low'
 '$(:x)' = 'x'
 'touch!(__self__)' = '(y = x + 1)'
+# The equations of names.toml. An equation follows what it reads, so in plain Julia its right side stands for its name:
+# an array of its own, which no dotted line around it computes entry by entry.
+'folN = 2x' = ''
+folN = '(2x)'
+'folV = 2 .* w' = ''
+folV = 'identity(2 .* w)'
+'folR = pair(x)' = ''
+folR = 'pair(x)'
+# What a function gives is a named tuple that the text may write into.
+'t = pair(x)' = 't = record(pair(x))'
 'outside!(__self__, twice)' = '(y = twice(x))'
+'tells!(__self__, twice)' = '(y = y + 1)'
+'inner = peeks(__self__)' = 'shows!(p) = (y = x + 1); inner = 0'
+'point = measured(double_it!, x)' = 'point = (; value=double_it!(x))'
+'point = measured(; q=x, measure=double_it!)' = 'point = (; value=double_it!(x))'
+'path = walker(z; tell! = see!)' = 'advance!(p) = (z = z + 1; see!(z)); path = 0'
 '__self__.x' = 'x'
 '(__self__)' = '((; x))'
 

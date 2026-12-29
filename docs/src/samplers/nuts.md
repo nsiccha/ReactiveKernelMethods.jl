@@ -25,7 +25,23 @@ The new half is a binary tree over its states in the order of integration. A sub
 code("src/nuts.jl"; from=r"^\s*join_pending!\(leaf\) = begin", to=r"^    end$")
 ```
 
-A run of states is a record: the momenta at its two ends and the sum of all its momenta. A join also needs the velocities at the ends, and the run that grows carries them. A run that waits has one of two forms, and the metric decides which when the method is built. With a dense metric a velocity is a product with a full matrix: the waiting run keeps its velocities, and no join computes one. With a diagonal or a low-rank metric the waiting run keeps its momenta only, and a join computes the two velocities. A low-rank metric is on that side although its velocity is a product too: with kept velocities a transition in compiled Julia is faster, and a call for many chains on a GPU slower. The tree of the one-step form is a state its callers save, so its fields are the same on every target. The tree of a segment lives inside one call, so `nuts_segment_method(; metric=:lowrank, keep_velocities=true)` builds the segment that keeps them, for a caller that runs it as compiled Julia; what goes in and comes out is the same. The text has both forms in four small functions (`span`, `kept`, `moving`, `reversed`), and a built method holds one of them. `pending` holds one record per height. The compiler stores it as one array per field with one row per height. The method can also record one row per leaf when `record_leaves=true`.
+A run records its two endpoint momenta and the sum of all its momenta. With a dense metric a run waiting for a join also keeps both endpoint velocities, saving a matrix product. A diagonal run computes them as needed. In low-rank NUTS the momentum itself gives the velocity for the turn. The optional `keep_velocities=true` on a segment under DynamicHMC or Stan keeps another copy of those vectors. A one-step tree omits them.
+
+### Low-rank momentum
+
+Give a segment, a step-size search or a single leaf a positive diagonal `D = inverse_mass`, orthonormal active columns `U = metric_directions` and positive variances `S = metric_variances`. The factor of the inverse mass and the momentum stored by the tree are
+
+```math
+C = D^{1/2} (I + U (S^{1/2} - I) U^T), \qquad M^{-1} = CC^T, \qquad w = C^T p.
+```
+
+The standard normal draw is already `w`. Its kinetic energy is `dot(w,w)/2`. A kick adds `ε/2 * C' * gradient` to `w` and a drift adds `ε * C * w` to the position. Each product costs O(dk). A turn uses the dot product of an endpoint `w` with the sum of the run's momenta in those coordinates, with the endpoint correction below for BlackJAX. At a leaf an observer reads `w` as `z.momentum`, the physical velocity `Cw` as `z.velocity` and the original gradient as `z.gradient`.
+
+Check that each entry of the active columns' `U' * U` is within 0.01 of the identity. Apply QR to independent active columns only. Pad unused columns with zeros and variance 1. The Julia prototypes and the dedicated C++ segment and search check the columns in the chain's arithmetic. Check replacements yourself for native calls, bound kernels, JAX and generic C++. A singular factor prevents exploration even if every step is accepted. With `D = I`, one column `U = [1,1]` and `S = [1/4]`, every drift keeps `q₁ + q₂` fixed. Extreme scales can also lose a direction through rounding.
+
+The 0.01 check catches some mistakes. A basis that passes can still give a singular factor even in exact arithmetic. For example, take `D = I`, one column `u = [1, 1/16]` and `S = [1/257²]`. The squared length `257/256` passes, yet `C = I − (256/257)uuᵀ` sends u to zero. Use orthonormal columns even when the check passes.
+
+Start a low-rank tree with `nuts_advance_state(q, L; rule, metric=:lowrank)`. It carries `standard_momentum=true`. Finish a saved transition from an older version there, or start a fresh tree from the last completed draw. Keep the factor fixed during a transition. A split segment continues exactly on the same backend. With no active columns, comparison with a diagonal segment is to rounding because the scaling moved.
 
 The tests keep the doubling recursion as ordinary Julia, and the compiled loop must give its draws.
 
@@ -74,6 +90,38 @@ comparison("Stop when an endpoint turns back";
 The generated programs are those of the example below, which uses the BlackJAX rule and omits the leaf tape. They join the waiting subtrees in the loop of `join_pending!`. The Julia driver keeps the rows of `pending` in its prepared workspace. Both evaluate the joint target once per visited leaf when the starting density and gradient are supplied.
 
 A transition returns the mean acceptance probability of its states as `acceptance_rate`. With `rule=:dynamichmc` and `rule=:stan` it is at most 1, as in DynamicHMC. With `rule=:blackjax` it is BlackJAX's quotient, which can exceed 1 by a few units in the last place.
+
+## A model kernel and its data
+
+For a linear regression with standard normal priors and unit observation variance, the log density is minus half the sum of the squared residuals and squared coefficients, up to a constant. The kernel returns this one number. The second input holds the design matrix and observations.
+
+```julia
+using ReactiveKernelMethods
+using ReactiveKernels: @kernel
+using DifferentiationInterface: AutoEnzyme
+import Enzyme
+```
+
+```@eval kernels
+code("test/density_targets.jl"; from=r"^const Observed =", to=r"^end$", limit=8)
+```
+
+Give the kernel to the method and the observations to the state. ReactiveKernels differentiates in the first input, holding the data fixed. The same method can start a second chain with another number of observations.
+
+```julia
+method = reactive_nuts_method(; logdensity=declared, ad_backend=AutoEnzyme())
+data = (; x=[1.0 0.1; 1.0 0.3; 1.0 0.8], y=[0.1, 0.2, 0.6])
+state = reactive_nuts_state(method; key=UInt64(11), position=zeros(2), control=data,
+    step_size=0.25, inverse_mass=ones(2), max_depth=3)
+run!(state, method)
+read!(state, :position), read!(state, :gradient)
+```
+
+The method's `logdensity` is the kernel. A state's `logdensity` is the cached number at its position, supplied together with the gradient or evaluated by the method. For a kernel of the position alone, give the state `control=()`.
+
+`nuts_segment_method`, `nuts_step_size_search_method` and `nuts_advance_method` take the same two target keywords. Pass `control=data` to their prototype builders. For a portable leaf, pass the built method to `nuts_advance_kernel(method; logdensity=value, gradient, ...)`. The keyword there is the cached number.
+
+`jax_nuts_source(method)` emits the model with the transition. It reads the declared type of the data because it has no example of them. In Python call `step = bind_nuts(module, max_depth=3)` and pass the observations as `control` to `step`. The module differentiates with `jax.value_and_grad`. With a black box, supply the function to `bind_nuts` as `logdensity` or `value_and_gradient`.
 
 ## One stochastic transition
 

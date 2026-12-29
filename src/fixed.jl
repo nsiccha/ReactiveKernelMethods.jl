@@ -213,7 +213,7 @@ function fixed_dense_prototype(::Type{T}, d; warmup=1000, n_draws=1000, segment_
 end
 
 """
-    fixed_dense_method(; value_and_gradient, prototype, logdensity=nothing, ad_backend=nothing,
+    fixed_dense_method(; value_and_gradient=nothing, prototype, logdensity=nothing, ad_backend=nothing,
                        randomness=warmuphmc_randomness(), observers=(), inputs=(;))
 
 Run one BlackJAX-rule NUTS leaf per evaluation. Each chain finishes the
@@ -223,7 +223,8 @@ its mean inverse mass and minimum averaged step. All chains contribute.
 In its place `logdensity` takes the model's log density, which `ad_backend`
 differentiates, and a prototype with `data` gives either of them the model's
 data. Both are as described there. There are no centring cells here, so a
-chain moves in the model's own coordinates.
+chain moves in the model's own coordinates. Give `ad_backend` only with
+`logdensity`. A target that supplies its own gradient needs no backend here.
 
 With `randomness=warmuphmc_randomness(:stream)` and a prototype built with
 `Int64` keys (`fixed_dense_prototype(T, d; key=0)`), every draw and the
@@ -239,7 +240,7 @@ first transition, with the `position` that it starts from. In its header an obse
 and `max_depth` of the transition under way, and a setting of the prototype.
 """
 function fixed_dense_method(; value_and_gradient=nothing, prototype,
-        logdensity::Union{Nothing,ReactiveKernels.KernelSpec,PureKernel}=nothing, ad_backend=nothing,
+        logdensity=nothing, ad_backend=nothing,
         randomness=warmuphmc_randomness(), pieces=nothing, layers=(), observers=(), inputs=(;))
     _check_target_given("fixed_dense_method", value_and_gradient, logdensity, ad_backend)
     T, d = eltype(prototype.position), length(prototype.position)
@@ -279,7 +280,8 @@ function fixed_dense_method(; value_and_gradient=nothing, prototype,
     groups = (; point=_POINT)
     settings = _chain_settings(fixed_dense_prototype, prototype, texts, groups)
     round = kernel_method(ctx, texts, :round!;
-        bindings, groups, constants=(; record=false, observe=_listens(texts)),
+        bindings, groups, constants=_nuts_constants(:blackjax, :dense; record=false, observe=_listens(texts),
+            zero_turns=_zero_turns(texts, :blackjax)),
         phases=(; z=holds_data ? _data_phasepoint : euclidean_phasepoint), kept=_kept_fields(prototype, settings),
         settings)
     share = rk(_freeze_dense, (:steps, :masses, :phases, :cleared, :stopped, :changed, :positions, :densities, :gradients);

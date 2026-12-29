@@ -393,7 +393,7 @@ defined_below(x) = 3x
 end
 # One choice that the run decides, and behind it three that the build decides, side by side and inside an arm of the
 # first. The arms that the build cuts call a function that nothing defines, so a method is built only where the build
-# has decided all three. The first line of each starts `y`, since the build has no shape for a choice of the run.
+# has decided all three. The first line of each starts `y`.
 @kernel armed_behind(x, up) = begin
     beside!() = begin
         y = zero(x)

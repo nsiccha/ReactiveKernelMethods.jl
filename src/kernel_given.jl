@@ -1574,9 +1574,9 @@ Base.@nospecializeinfer function _kernel_asks_given(s, text::_TextPlace, @nospec
     end
 end
 # `w .= y` fills the array `w` in Julia, also where `y` is one number. The build takes the line as `w = y` (`_kr_block`), which
-# would give the name the number. It compares the layouts of the two sides, but it has none for a `let`, a `do` block or a
-# choice. So the equations of the line are asked once more at the end of the build, with these forms read as well, and the
-# line is refused where `y` is one number on every path. With a form at which every version before 0.1.97 stopped, it is
+# would give the name the number. It compares the layouts of the two sides, but where `w` has one already, a `let`, a `do`
+# block or a choice is not asked for its own. So the equations of the line are asked once more at the end of the build, with
+# these forms read as well, and the line is refused where `y` is one number on every path. With a form at which every version before 0.1.97 stopped, it is
 # refused unless `y` is known to be none.
 function _kernel_dotted(build, s, @nospecialize(target), @nospecialize(said), place::String="")
     ctx = s.source

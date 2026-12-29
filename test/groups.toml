@@ -41,18 +41,19 @@ core = [
 
 # 475 s without warmup_draws.jl, which was added after the seconds were taken
 # (80 to 95 s alone in a warm session with its JAX part, at 0.1.91), and without
-# warmuphmc_kernel_target.jl and loop_gradients.jl, which have no seconds yet.
+# warmuphmc_kernel_target.jl, density_targets.jl and loop_gradients.jl, which have no seconds yet.
 warmup = [
     "warmuphmc.jl", "warmuphmc_inputs.jl", "warmuphmc_rules.jl", "warmup_draws.jl",
-    "warmuphmc_kernel_target.jl", "loop_gradients.jl",
+    "warmuphmc_kernel_target.jl", "density_targets.jl", "loop_gradients.jl", "warmuphmc_factor.jl",
+    "warmuphmc_factor_restart.jl",
 ]
 
 # 586 s without jax_declared_data.jl, which was added after the seconds were
 # taken: five small modules, and one Python process that runs them. Without
 # heads_of_calls.jl too, which takes 44 s in a process of its own.
 authoring = [
-    "sampler_authoring.jl", "update_syntax.jl", "states_together.jl", "bound_call_arguments.jl",
-    "heads_of_calls.jl",
+    "sampler_authoring.jl", "update_syntax.jl", "loop_variables.jl", "states_together.jl", "bound_call_arguments.jl",
+    "heads_of_calls.jl", "number_types.jl",
     "jax_static_sizes.jl", "jax_mixed_ranges.jl", "jax_prepared_metadata.jl", "jax_declared_data.jl",
 ]
 
@@ -155,6 +156,7 @@ svi-iteration = ["brm_svi_iteration.jl"]
 "logexp/runtests.jl" = "an environment of its own (test/logexp/Project.toml)"
 "device/nuts_advance.jl" = "an environment of its own with KernelAbstractions (test/device/Project.toml)"
 "device/prepare_device.jl" = "an environment of its own with KernelAbstractions (test/device/Project.toml)"
+"device/card.jl" = "an NVIDIA card, and an environment of its own with CUDA (test/device/Project.toml)"
 "against_julia/run.jl" = "run by hand: thousands of texts of updates beside plain Julia, and hours of the CPU"
 "against_julia/outcomes.jl" = "writes test/against_julia/outcomes.toml from the tables of test/against_julia/run.jl"
 "fit_diagnostics.jl" = "run by hand beside the Python fit checks"

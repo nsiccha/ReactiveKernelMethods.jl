@@ -211,7 +211,7 @@ end
             program = resolve_method(overriding; valid=keys(inputs), outputs=(:twice,))
             only(run_resolved(program, values(inputs)...))
         catch err
-            @test err isa ArgumentError && occursin("validity of twice", sprint(showerror, err))
+            @test err isa ArgumentError && occursin("the equation `result = x + x`", sprint(showerror, err))
             continue
         end
         @test result == 91
@@ -673,7 +673,8 @@ end
     end
     @test refusal isa ArgumentError
     message = sprint(showerror, refusal)
-    @test occursin("validity of p2 depends on the incoming path", message)
+    @test occursin("the equation `result = x + x` is current depends on the incoming path at method/1 Repeat", message)
+    @test occursin("In the compiled method, `p2`", message)
     @test occursin("`p2` takes the value of `p` in a copy of fields that does not copy what the equation of `p2` reads " *
         "(`x2`, where `p` reads `x`)", message)
     @test occursin("Either copy `x2` from `x` in the same instruction, or pass `cache_mode=:auto`", message)
@@ -705,8 +706,8 @@ end
         err
     end
     @test refusal isa ArgumentError
-    @test sprint(showerror, refusal) == "ArgumentError: validity of p2 depends on the incoming path at " *
-        "method/1 Repeat/rest. `p2` takes the value of `p` in a copy of fields, and the two fields do not have the " *
+    @test sprint(showerror, refusal) == "ArgumentError: Whether the result of the equation `result = x + x` is current " *
+        "depends on the incoming path at method/1 Repeat/rest. In the compiled method, `p2` takes the value of `p` in a copy of fields, and the two fields do not have the " *
         "same `PureKernel`, so `p2` cannot be computed again on the paths where it is not current. Two " *
         "`PureKernel`s made from one specification count as two equations. Give `p2` and `p` the same `PureKernel` " *
         "if they have one equation, or pass `cache_mode=:auto`, which keeps a flag at run time for whether `p2` is " *
@@ -1238,6 +1239,11 @@ end
     parts = divrem(k, 2)
 end
 
+@testset "a refusal names a kernel by its results when it takes several equations" begin
+    kernel = PureKernel(flag_and_parts; have=(:k,), want=(:half, :parts))
+    @test R._read_producer(kernel) == "the kernel returning `(half, parts)` (2 equations)"
+end
+
 # One result goes to several quantities, which take its parts, and several results go to one quantity as a tuple. A copy
 # of fields makes the scheduler follow the paths, where it asks of each quantity whether its value is a literal. Up to
 # 0.1.96, by reading, it asked one result for its second name there: a `BoundsError`.
@@ -1418,7 +1424,8 @@ end
 @testset "a copy of fields asks for a field without an equation" begin
     # `p` has an equation and takes the value of `scratch`, which has none.
     double = PureKernel(double_value; have=(:x,), want=:result)
-    graph = MethodGraph([Quantity(:x), Quantity(:c), Quantity(:scratch), Quantity(:out), Quantity(:p, (:x,), double)])
+    graph = MethodGraph([Quantity(:x), Quantity(:c), Quantity(:scratch), Quantity(:out), Quantity(:p, (:x,), double),
+        Quantity(:ok, (), PureKernel(always_true; have=(), want=:ok))])
     copy_and_read = (R.CopyFields((:p,), (:scratch,)), Assign(:out, :p))
     copies = MethodSpec(graph, Sequence(copy_and_read...))
     # With an entry value the program copies it, as the method does on a state.
@@ -1430,6 +1437,13 @@ end
     # Copied where only one branch has assigned it: refused as any such read.
     one_arm = MethodSpec(graph, Sequence(Choose(:c, Assign(:scratch, :x), Sequence()), copy_and_read...))
     refused(() -> resolve_method(one_arm; valid=(:x, :c, :out), outputs=(:out,)), :scratch)
+    # The outer condition is known. The block that reads scratch cannot
+    # move that read into the arms of the inner branch.
+    hidden = MethodSpec(graph, Sequence(
+        Choose(:ok, Choose(:c, Assign(:scratch, :x), Sequence()), Sequence()), Assign(:out, :scratch)))
+    message = refused(() -> resolve_method(hidden; valid=(:x, :c, :out), outputs=(:out,)), :scratch)
+    @test occursin("Only some paths at method/1 Choose/yes/1 Choose assign this value before it is read.", message)
+    @test endswith(message, "In the compiled method source scratch has no entry value.")
     # Assigned on both branches, it is copied with no entry value.
     both_arms = MethodSpec(graph, Sequence(Choose(:c, Assign(:scratch, :x), SetValue(:scratch, 3)), copy_and_read...))
     program = resolve_method(both_arms; valid=(:x, :c, :out), outputs=(:out,))
@@ -1469,7 +1483,10 @@ end
     # A black box is not marked: the method is refused after one schedule, and
     # with flags it is scheduled once more. The same again.
     boxed = inside(:a)
-    @test occursin("validity of a depends on the incoming path", first(scheduled(boxed, R._Scheduling())))
+    message = first(scheduled(boxed, R._Scheduling()))
+    @test occursin("the binding `a` is current depends on the incoming path", message)
+    @test occursin("Choose", message)
+    @test endswith(message, "In the compiled method this quantity is `a`.")
     @test scheduled(boxed, R._Scheduling()) == scheduled(boxed, alone())
     @test scheduled(boxed, R._Scheduling(), :auto) == scheduled(boxed, alone(), :auto)
     flagged = resolve_method(boxed; valid, outputs, cache_mode=:auto)

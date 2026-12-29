@@ -53,6 +53,7 @@ _momentum_draw(::Type{T}) where T = function (rng, entry)
 end
 
 """
+    hamiltonian_monte_carlo(; logdensity, ad_backend, position, step_size, n_steps, ...)
     hamiltonian_monte_carlo(value_and_gradient; position, momentum, uniform, rng,
                             step_size, n_steps, inverse_mass=ones(...), control=(),
                             cached=nothing)
@@ -78,6 +79,12 @@ vector or a symmetric positive-definite matrix. `cached=(logdensity, gradient)`
 saves the initial target evaluation. A rejected transition returns the
 original position, density and gradient together.
 
+To supply the model alone, omit the positional argument. Give `logdensity`
+a kernel with one scalar result and `ad_backend` the backend that
+differentiates it in the position, as for [`reactive_nuts_method`](@ref).
+Pass the data as `control` for a kernel of the position and the data.
+Leave `control=()` for a kernel of the position alone.
+
 The joint callable accepts `(position, control)` and returns the log density
 and its gradient. It writes neither argument. It may fill and return the same
 gradient array at every call, as a kernel made by `prepare_nonallocating` does:
@@ -93,11 +100,13 @@ for a start with a gradient that is not finite. A start at `-Inf` is left with
 the first trajectory that ends at a finite log density. Its energy error is
 `-Inf`.
 """
-Base.@nospecializeinfer function hamiltonian_monte_carlo(@nospecialize(value_and_gradient);
+Base.@nospecializeinfer function hamiltonian_monte_carlo(@nospecialize(value_and_gradient=nothing);
+        @nospecialize(logdensity=nothing), @nospecialize(ad_backend=nothing),
         position::AbstractVector{T}, momentum=nothing,
         uniform=nothing, rng=nothing, step_size, n_steps::Integer,
         inverse_mass=ones(eltype(position),length(position)), control=(),
         cached=nothing) where {T<:Union{Float32,Float64}}
+    joint = _method_target("hamiltonian_monte_carlo", value_and_gradient, logdensity, ad_backend, T, typeof(control))
     inside = !isnothing(rng)
     draws, random_inputs = inside ? _stream_variates(position, rng, :momentum, momentum, uniform) :
         _initial_variates(position, :momentum, momentum, uniform)
@@ -114,7 +123,7 @@ Base.@nospecializeinfer function hamiltonian_monte_carlo(@nospecialize(value_and
     _check_cached(cache)
     entry = (; position=q, draws..., step_size=dt, n_steps=Int(n_steps), inverse_mass=mass, control, cache...)
     hints = (; logdensity=zero(T), gradient=q, velocity=q)
-    target = _sampler_binding(:value_and_gradient, value_and_gradient)
+    target = _sampler_binding(:value_and_gradient, joint)
     kinetic_velocity = _sampler_binding(:velocity, diagonal ? _nuts_diagonal_velocity : _nuts_dense_velocity)
     outputs = (:position, :logdensity, :gradient, :accepted, :log_acceptance, :energy_error)
     if inside

@@ -9,17 +9,13 @@
 #   wrong_in  the route with the other value, "interpreter" where nothing is said
 #
 # All but the last are of the changelog of 0.1.97, "Known: sixteen forms that give another value than in Julia". 0.1.98
-# gives the other eight of them the value of plain Julia or refuses them.
+# and the version after it give the others the value of plain Julia or refuse them.
 # The last one was found by the run of all texts: a transposed vector is a matrix of one row under JAX too, but not here.
 
 [[text]]
 form = 'a new value for a second name of an input'
 state = 'twin = d'
 update = 'd.low = 0.0; twin = (; low=x, high=10x); seen = d.low'
-
-[[text]]
-form = 'a loop whose variable has the name of a value'
-update = 'for k in 1:2; x = x + k; end'
 
 [[text]]
 form = 'one value in the place of an array with .='
@@ -50,7 +46,7 @@ julia = {seen = 3.0}
 
 [[text]]
 form = 'a state that comes out of an expression'
-state = 'inner = weighed(x, y)'
+state = 'double = 2x; inner = weighed(double, y)'
 update = 'e = identity(inner); e.u = 50.0; seen = e.total'
 julia = {seen = 55.0}
 

@@ -29,6 +29,7 @@ import ReactiveKernels, Random
 @traceable kw_opt(a; by) = isnothing(by) ? a : a + by
 @traceable key_of(s) = s.key
 @traceable tools(n) = (; half=half)
+@traceable apply_in(r, a) = r.f(a)
 double_it!(q) = 2q
 const turned = (half, abs)
 const PICKS = (half, abs)
@@ -77,6 +78,26 @@ end
 @kernel outside!(s, f) = begin
     s.y = f(s.x)
 end
+@kernel tells!(s, act) = begin
+    act(s.x)
+    s.y = s.y + 1
+end
+# States that an equation of the text makes: one of a function, one that is given the whole state, and one that calls an
+# update of the state that holds it.
+@kernel measured(measure, q) = begin
+    value = measure(q)
+end
+@kernel peeks(owner) = begin
+    shows!() = begin
+        owner.y = owner.x + 1
+    end
+end
+@kernel walker(t; tell! = nothing) = begin
+    advance!() = begin
+        t += 1
+        tell!(t)
+    end
+end
 
 # In plain Julia a named tuple whose fields a text writes is a `Record`: the same names, and a field can be written. A
 # name that is given a record has the record itself, as a name that is given an array has the array.
@@ -101,6 +122,7 @@ function Base.setproperty!(r::Record, n::Symbol, v)
     n in getfield(r, :names) || error("no field $n")
     getfield(r, :values)[n] = record(v)
 end
+Base.convert(::Type{Record}, x::NamedTuple) = Record(x)
 Base.copy(r::Record) = Record(copy(getfield(r, :values)), getfield(r, :names))
 Base.copy!(a::Record, b::Record) = (merge!(getfield(a, :values), getfield(b, :values)); a)
 Base.merge(a::NamedTuple, r::Record) = merge(a, NamedTuple{propertynames(r)}(Tuple(getproperty(r, n) for n in propertynames(r))))
