@@ -23,11 +23,22 @@ this file. An entry that breaks something a dependant relies on says
   for one of two arguments that stand for what the call made, as
   `a = (; low=5.0, high=4.0)` in `act!(p; a=p)`. It is built again, and `p`
   keeps what the call gave.
+  - The caller's name can have a dot: after `act!(k.a)` the argument keeps its
+    value when a line does `k.a = (; low=5.0, high=4.0)`.
+  - The new value can come from an update that is called within a `return`, in
+    the head of a `for` or in a `copy!`, as in `return renew!() + p.low`.
+  - An argument that was told a tuple of names keeps each entry. In an update
+    that is called as `act!((w, y))` and has the tuple as `r`,
+    `w = 2 .* w; a, b = r` gave `a` the new `w`.
 - **Breaking:** such an update is refused where it also writes into one of the
   two, as in `p.low = 1.0; d = (; low=5.0, high=4.0); seen = p.low`. The build
   does not keep the written value under the second name, and gave the new one.
   Read what you need before the line, as in `before = p.low`, or give the new
-  value a name of its own.
+  value a name of its own. The build does not ask which field is read, so this
+  holds also where only a field is read that no line writes.
+- **Still another value than in Julia:** an argument that stands for a state.
+  After `inner = other` in an update that is called as `act!(inner)` and has
+  `inner` as `q`, `q.u` is that of `other`. Read `q.u` before the line.
 - **Breaking:** an array that a line takes out of a named tuple `z` in any way
   is the array of `z`, as in Julia: `first(z)`, `last(z)`, `values(z)[1]`,
   `get(z, :p, w)`. After `t = first(z)` with an earlier value of `t`, a write

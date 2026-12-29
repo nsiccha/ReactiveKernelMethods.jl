@@ -1832,6 +1832,8 @@ const _NAMES = (;
         stream=:elsewhere,
         named_tuple=:elsewhere,
         factor=:built,
+        # A second name from a line is a copy. An argument that stands for a state is not: after `inner = other` in an update
+        # that was told `inner` as `q`, a read of `q.u` gives that of `other`, where Julia has the state from before.
         state=:built,
         function_name=:built,
         unknown=:built,
