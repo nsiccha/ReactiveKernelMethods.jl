@@ -1020,14 +1020,14 @@ _writes_entries(::MethodInstruction) = false
 # value is where the line names the value itself and no part of it.
 function _missed_said(w::_NameWalk, x::_Missed, read::Symbol, back::Bool, what::String)
     l = w.links[x.link]
-    text(n) = get(() -> _said_place(w, n), w.said, (n, l.update))
+    text(n) = get(() -> _said_place(w, n), w.said, (n, l.update))::String
     quoted(a) = startswith(a, '.') ? "the field `$(a[2:end])` of a named tuple that the call makes" :
         startswith(a, "the ") || startswith(a, "a ") || startswith(a, "one ") ? a : "`$a`"
     # The names of the two sides. A side without a name in the text goes by the place alone (`_name_in_text`).
     old, a, b, path = l.old, l.right, l.left, l.path
     drawn = x.written in w.uses.drawn && endswith(path, ".counter")
     if drawn
-        path = chopsuffix(path, ".counter")
+        path = String(chopsuffix(path, ".counter"))
         old, a = isempty(a) ? _name_in_text(n -> get(() -> _said_stream(w.uses, n), w.said, (n, l.update)), w.links, old) : (old, a * path)
         # The next round of a loop takes a stream from the name that has not moved.
         side(n) = n === l.new ? 2 : n === old ? 1 : 0
@@ -1066,7 +1066,7 @@ function _missed_said(w::_NameWalk, x::_Missed, read::Symbol, back::Bool, what::
 end
 _is_part_of(w::_NameWalk, n::Symbol, x::Symbol) = n === x || haskey(w.whole, n) && _is_part_of(w, w.whole[n], x)
 _said_at(place::String) = isempty(place) ? "" : "\n  at $place"
-function _said_place(w::_NameWalk, n::Symbol)
+function _said_place(w::_NameWalk, n::Symbol)::String
     of = get(w.whole, n, nothing)
     field = isnothing(of) ? nothing : findfirst(==(n), _places_in(w, of))
     isnothing(field) || return string(_said_place(w, of), '.', field)
