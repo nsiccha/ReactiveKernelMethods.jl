@@ -193,6 +193,28 @@ end
     @test !occursin("loop_k", said)
 end
 
+# `scaled` is a function of this module, and `log` one of Julia's. In Julia the loop's value hides them, and is no function.
+@testset "a variable that its loop calls: $(line(body))" for (body, name) in (
+        "for n in w\nx += n(2.0)\nend" => "n",
+        "for q in w\nx += q(2.0)\nend" => "q",
+        "for scaled in w\nx += scaled(2.0)\nend" => "scaled",
+        "for log in w\nx += log(2.0)\nend" => "log",
+        "for scaled in w\nx += sum(scaled.(w))\nend" => "scaled",
+        "for scaled in w\nx += sum(scaled(v) for v in w)\nend" => "scaled",
+        "for (k, scaled) in enumerate(w)\nx += scaled(k)\nend" => "scaled")
+    @test_throws MethodError in_julia("", body, (:x,))
+    said = refusal("", body)
+    @test occursin("`go!` calls `$name` in `x += ", said)
+    @test occursin("and `$name` is the variable of a loop of `go!`", said)
+    @test !occursin("loop_", said)
+end
+@testset "a function whose name a loop counts with elsewhere: $(line(body))" for (body, expected) in (
+        "for scaled in w\nx += scaled\nend\ny = scaled(k=2)" => (; x=8.0, y=20.0),
+        # The range of a loop is read outside of it.
+        "for scaled in 1:Int(scaled(k=0.2))\nx += scaled\nend" => (; x=4.0))
+    test_values(body, expected)
+end
+
 # In Julia nothing outside of a loop sees its variable, and `i` has no other value here.
 @testset "a variable that is read outside of its loop: $(line(more)) $(line(body))" for (more, body) in (
         ("bump!() = begin\nx += i\nend", "for i in 1:3\nbump!()\nend"),

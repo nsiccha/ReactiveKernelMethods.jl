@@ -167,6 +167,10 @@ with zeros and variance 1. Check later replacements yourself.
   `bump!(i)` for `bump!() = begin x += w[i] end` and `bump!()`. Where an equation
   needs it, as `row = w[i]`, give it to a name of the state first: `at = i` in
   the loop and `row = w[at]`.
+- **Breaking:** a loop that calls its own variable is refused. Where a function has
+  that name, as in `for scaled in w; x += scaled(2.0); end`, the build called the
+  function, and Julia stops there, as the variable holds a number. Give the variable
+  another name.
 - **Clearer words:** the variable read after its loop, and as an output, was
   refused before. The refusal now says what to write: `last = i` in the loop,
   and then `last`.

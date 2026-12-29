@@ -3561,8 +3561,11 @@ end
     if !(shown in ("",string(name)))
         # `said` has the name as the text does.
         throw(ArgumentError(string("`$(update.name)` calls `$shown` in ",
-            _said_where(said,_said_holds_call(_said_arm(said),Symbol(shown))), ", and `$shown` is a `local` of `$(update.name)`",
-            _place_said(line), "\nA local holds a value here, and no function. Call a function by its own name, or write an index as `$shown[1]`.")))
+            _said_where(said,_said_holds_call(_said_arm(said),Symbol(shown))), ", and `$shown` is ",
+            _names_loop(name) ? "the variable of a loop" : "a `local`", " of `$(update.name)`", _place_said(line),
+            _names_loop(name) ? "\nThe build calls no value that a loop gives. Call a function by its own name and give the variable " *
+                "another one, or write an index as `$shown[1]`." :
+                "\nA local holds a value here, and no function. Call a function by its own name, or write an index as `$shown[1]`.")))
     end
     throw(ArgumentError(string(isnothing(update) ? "an equation" : "`$(update.name)`",
         " calls `$name` in ", _said_where(said,_said_holds_call(_said_arm(said),name)), ", and nothing in its reach defines `$name`",
