@@ -18,8 +18,11 @@ import WarmupHMC as WH
 import LogDensityProblems as LDP
 import DifferentiationInterface as DI
 import Enzyme
+import JSON
 
 include(joinpath(@__DIR__, "warmuphmc_targets.jl"))
+include(joinpath(@__DIR__, "warmuphmc_rounds.jl"))
+include(joinpath(@__DIR__, "warmuphmc_in_jax.jl"))
 # `two_cell_frame`, a frame of `centering_kernels`.
 module Fixtures
 include(joinpath(@__DIR__, "claims_fixtures.jl"))
@@ -165,6 +168,80 @@ end
     @test only(changes).evaluations == 1
     @test only(changes).rows > 1
     isempty(changes) || @info "the first change of centring" rows=first(changes).rows evaluations=first(changes).evaluations
+end
+
+# The step asks the target at the moved point, to check it. An accepted change carries what it was told there into
+# the next round, and a rejected one keeps the log density and the gradient that the chain had. So either makes one
+# call, whoever runs the step: the interpreter, a compiled step that returns every value a chain carries, and the
+# emitted `between`. This target fills one array at every call, and what a chain carries is no part of it.
+@testset "a change of centring calls the target once, whoever runs the step" begin
+    m = OneCellFunnel(1.5, 0.05)
+    calls, buffer = Ref(0), zeros(3)
+    target = BlackBoxKernel(:value_and_gradient; native=NativeBinding((q, control) -> begin
+        calls[] += 1
+        value, gradient = _one_cell_sampler(m, q, control[1])
+        copyto!(buffer, gradient)
+        value, buffer
+    end))
+    counted(f) = (before = calls[]; result = f(); (result, calls[] - before))
+    proto = warmuphmc_prototype(Float64, 3; n_cells=1, control=[0.0], centering=:adapt, indices=[1],
+        n_draws=300, segment_evaluations=1)
+    method = warmuphmc_method(; value_and_gradient=target, prototype=proto, centering=one_cell_kernels(),
+        ad_backend=DI.AutoEnzyme())
+    names = warmuphmc_carried(method)
+    chain() = warmuphmc_state(method, proto; key=UInt64(1), position=0.5 .* randn(Xoshiro(1), 3),
+        inverse_mass=ones(3))
+    state = chain()
+    for _ in 1:400_000
+        RKM._run!(state, method.method.body)
+        (read!(state, :transport_pending) || read!(state, :phase) > 3) && break
+    end
+    @test read!(state, :transport_pending) && read!(state, :halo_size) > 1
+    # The same chain, once with a tolerance of the round trip that no point meets.
+    at(name) = findfirst(==(name), names)
+    chosen = values_of(state, method)
+    refusing = Base.setindex(chosen, -1.0, at(:roundtrip_tolerance))
+    graph = method.method.graph
+    locals = Tuple(q.name for q in graph.quantities if q.kernel === nothing && q.name ∉ names)
+    program = resolve_method(MethodSpec(graph, method.between); valid=names, outputs=names, locals)
+    workspace = prepare_julia(program, merge(method.prototypes, NamedTuple{names}(chosen)))
+    cases = map(((; start=chosen, accepted=true), (; start=refusing, accepted=false))) do (; start, accepted)
+        moved = chain()
+        foreach((name, value) -> assign!(moved, name, deepcopy(value)), names, start)
+        before = snapshot(moved, method)
+        interpreted, by_interpreter = counted(() -> (RKM._between!(moved, method); values_of(moved, method)))
+        compiled, by_compiled = counted(() -> Tuple(transition!(workspace, map(destination, start), nothing;
+            inputs=start)))
+        @test by_interpreter == 1
+        @test by_compiled == 1
+        @test isempty(disagreeing(names, compiled, interpreted))
+        # The carried pair is the target's at the carried point, and of an array that no later call fills.
+        position, control = interpreted[at(:position)], interpreted[at(:control)]
+        value, gradient = _one_cell_sampler(m, position, control[1])
+        invoke_kernel(target, position .+ 1, control)
+        for carried in (interpreted, compiled)
+            @test carried[at(:logdensity)] ≈ value rtol=1e-12
+            @test carried[at(:gradient)] ≈ gradient rtol=1e-12
+        end
+        @test (control != start[at(:control)]) == accepted
+        @test (position != start[at(:position)]) == accepted
+        accepted || @test isequal(interpreted[at(:gradient)], start[at(:gradient)])
+        @test interpreted[at(:centering_updates)] - start[at(:centering_updates)] == accepted
+        @test interpreted[at(:centering_rejections)] - start[at(:centering_rejections)] == !accepted
+        # The values from which JAX makes the same step.
+        (; accepted, start=before, stop=snapshot(moved, method))
+    end
+    # A chain that asks for no move, with rows in its halo.
+    quiet = chain()
+    foreach((name, value) -> assign!(quiet, name, deepcopy(value)), names, chosen)
+    assign!(quiet, :transport_pending, false)
+    assign!(quiet, :pending_control, copy(read!(quiet, :control)))
+    in_jax() do directory
+        foreach(checks -> write(joinpath(directory, "centring_$checks.py"),
+            jax_source(method, names; runtime_checks=checks)), (:raise, :checkify))
+        write(joinpath(directory, "centring.json"),
+            JSON.json((; m.y, m.sigma, moves=collect(cases), quiet=snapshot(quiet, method))))
+    end
 end
 
 # The emitted warm-up holds the derivative of the maps, as plain JAX and with

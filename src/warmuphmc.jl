@@ -397,9 +397,14 @@ end
     end
     # Refit the diagonal metric from the halo and empty it (`_select_transformation!`
     # and `reset!(recording_lpdf)`), after any centring update moved the halo.
+    # The refitted diagonal takes the place of Pathfinder's factor, which was
+    # fitted before the window and in the centring of that time.
     finish_restart!() = begin
         diagonal_mass = halo_refit(halo.size, halo.sum_q, halo.sum_qq, halo.sum_g, halo.sum_gg,
             halo.shift_g, halo.above_g, halo.below_g, diagonal_mass)
+        if factor_metric
+            pf_active = false
+        end
         restart!(halo)
     end
     # WarmupHMC's centring selection at a restart (`find_reparametrization!`
@@ -427,7 +432,9 @@ end
     # the model frame into the selected one. A moved row's gradient is its
     # stored gradient taken through the derivative of the two frame maps
     # (`_centering_transport`, `src/centering.jl`), as in WarmupHMC; the target
-    # is evaluated for the current point only. The moved rows only feed the
+    # is evaluated once, for the current point: an accepted update carries its
+    # log density and gradient on, and a rejected one leaves the point's own.
+    # The moved rows only feed the
     # metric refit, as WarmupHMC empties the halo after it, so their running
     # sums are formed here and nothing is overwritten until the update is
     # accepted. A nonfinite
@@ -541,6 +548,9 @@ end
         if moved_finite & point_finite & moved_returns & point_returns
             control = pending_control
             point.position = moved_point
+            # The target was asked just now at this point and these controls,
+            # so the chain takes its answer into the next round.
+            point.logdensity, point.gradient = point_value, point_gradient
             halo.shift_q = moved_shift_q
             halo.shift_g = moved_shift_g
             halo.sum_q = moved_sum_q
@@ -879,6 +889,14 @@ While the factor C is active, an observer reads `momentum` in the factor's
 coordinates (w = Cᵀp). With m the diagonal in those coordinates, the energy
 uses wᵀ diag(m) w / 2. The observer's `velocity` is C (m .* w) in the position
 coordinates, and `gradient` is the gradient there.
+
+The factor is the metric until the chain's first restart, and the diagonal that the
+restart refits is the metric after it. A chain that never restarts keeps the factor
+for its draws. `pf_active` in the state says which of the two the chain uses. The test
+at a window's end compares the window with the diagonal, also while the factor is the
+metric, so a restart can replace a factor that was the better metric. Dual averaging
+goes on from the step size that it found under the factor, so the first transitions
+after that restart may be poor.
 
 For an adaptive level frame, `n_cells=length(k.indices)` counts all cells and
 `n_states=length(k.level.effect)` counts the trailing walk states. Pass
@@ -1293,11 +1311,10 @@ in `ad_backend=AutoEnzyme()` after `using DifferentiationInterface, Enzyme`.
 When a chain changes its controls, that derivative takes each retained halo
 row's gradient into the new frame without evaluating the target at the row.
 The step between rounds checks the target at the chain's current point in
-the proposed frame. In `advance!` and `advance_streaming!` the interpreter's
-`_between!` makes this one call whether the change is accepted or rejected.
-The compiled Julia step and the emitted JAX `between` make one call on
-rejection and two on acceptance. The second supplies the log density and
-gradient that the chain carries into the next round.
+the proposed frame. This is its only call of the target, in the interpreter,
+in a compiled Julia step and in the emitted JAX `between`. If the change is
+accepted, the chain carries this log density and gradient into the next round.
+If it is rejected, the chain keeps those it had.
 
 The moved gradient is correct when the target is the model's log density
 at the first result of `k.map(position, control)` plus the log Jacobian

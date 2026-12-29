@@ -132,6 +132,37 @@ a basis previously accepted, even when every variance is 1. Give finite
 orthonormal columns and positive finite variances. Pad unused columns
 with zeros and variance 1. Check later replacements yourself.
 
+### Pathfinder's factor as a warm-up's metric until the first restart
+
+- **New: with `metric=:pathfinder` a chain starts with the whole covariance that
+  Pathfinder fitted,** where the default starts with its diagonal. Give the
+  keyword to `warmuphmc_prototype` and to `pathfinder_start_method`, and the
+  complete result of the start as `start=` to `warmuphmc_state`. An exported
+  bundle takes the metric from its prototype and gives each chain the factor of
+  its own start. A prototype, a method and a start that disagree are refused.
+- **The factor is the metric until the chain's first restart,** and the diagonal
+  that the restart refits is the metric after it. A chain that never restarts
+  keeps the factor for its draws. `pf_active` in the chain's state says which of
+  the two it uses.
+- **A restart can replace a factor that was the better metric.** The test at a
+  window's end compares the window with the diagonal, also while the factor is
+  the metric, and a restart does not compare the two.
+- **The first transitions after that restart may be poor.** Dual averaging goes
+  on from the step size that it found under the factor.
+- **A start can come without a usable factor.** Its `pf_active` is false then,
+  and the chain starts with the diagonal: where the start fell back to one, and
+  where the updates of the factor together could lose a direction in the working
+  precision.
+- **The factor is kept as six rank-one updates,** so the work and the memory of a
+  leaf grow linearly in the number of coordinates.
+- **While the factor is the metric, an observer reads `momentum` as `w = Cᵀp`,**
+  as with the low-rank metric. `velocity` and `gradient` are in the coordinates
+  of the position.
+- The default is `metric=:diagonal`, as before.
+- For a reader of the source: `src/leapfrog.jl` writes the kick, the drift and the
+  second kick once and defines two steps from them. `leapfrog!` reads the gradient
+  and the velocity, as before. `_factor_leapfrog!` reads both through the factor.
+
 ### Explicit locals in a state method
 
 - **Breaking:** In a method with `!`, `local a = v` used to set the state's
@@ -279,6 +310,21 @@ with zeros and variance 1. Check later replacements yourself.
   Without them it has nothing to compare with, and runs as before.
 - A target that returns a value of another type is refused with these words too.
   That was a `TypeError` without a name.
+
+### A change of centring in the warm-up
+
+- **An accepted change evaluates the target once.** The step between rounds
+  checks the target at the moved point. A compiled Julia step and the emitted
+  JAX `between` then evaluated it there again for the next round. They now carry
+  the log density and gradient of the check, as a rejected change keeps those it
+  had.
+- **A batch in JAX takes the step only when a chain asks for it.** Under
+  `jax.vmap` the emitted `round_quorum` and `run_quorum` computed the step for
+  every chain after every round and then selected. They now skip it after a
+  round in which no chain changes its centring. This holds for every
+  `QuorumMethod` with `between`; a method without one keeps its text.
+
+  Emit a stored module again to get both. The values are the same.
 
 ## 0.1.98
 

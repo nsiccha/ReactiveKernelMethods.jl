@@ -85,7 +85,7 @@ function _fresh!(s::_SyntaxScope, stem::Symbol)
     name
 end
 
-_refuse(what, instead) = throw(ArgumentError("a kernel update cannot use $what; $instead"))
+_refuse(what, instead) = throw(ArgumentError(_local_words("a kernel update cannot use $what; $instead")))
 
 const _KERNEL_CONSTANTS = (:Inf, :NaN, :π, :nothing, :missing, Symbol(":"))
 _is_dotted_name(x) = (x isa Symbol && x ∉ _KERNEL_CONSTANTS) || (Meta.isexpr(x, :., 2) && x.args[2] isa QuoteNode && _is_dotted_name(x.args[1]))

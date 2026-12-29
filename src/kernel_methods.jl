@@ -1893,7 +1893,7 @@ Base.@nospecializeinfer function _kernel_call_values(s, @nospecialize(targets::T
     body, results = _kernel_expand(s, f, args, kws)
     values = Any[results[n] for n in routine.returns]
     # What the update returns can be a value that has a name already, as `r` of `return r` (kernel_names.jl).
-    names = String[t isa _Name ? _is_made_name(s, t.name) ? "" : String(t.name) : _said_target(s, t) for t in targets]
+    names = String[t isa _Name ? _name_of_text(s, t.name) : _said_target(s, t) for t in targets]
     stored = _kernel_store!(s, targets, Tuple(values))
     Sequence(body, _kernel_second!(s, targets, values, names, fill("", length(names)), stored))
 end
@@ -3528,6 +3528,13 @@ end
 # nothing that moves with the file: `test/extensions.jl` compares two of them.
 @noinline function _kernel_undefined(s, caller::Module, @nospecialize(name), @nospecialize(said), line::LineNumberNode)
     update = _kernel_update(s)
+    shown = name isa Symbol ? _name_of_text(s,name) : ""
+    if !(shown in ("",string(name)))
+        # `said` has the name as the text does.
+        throw(ArgumentError(string("`$(update.name)` calls `$shown` in ",
+            _said_where(said,_said_holds_call(_said_arm(said),Symbol(shown))), ", and `$shown` is a `local` of `$(update.name)`",
+            _place_said(line), "\nA local holds a value here, and no function. Call a function by its own name, or write an index as `$shown[1]`.")))
+    end
     throw(ArgumentError(string(isnothing(update) ? "an equation" : "`$(update.name)`",
         " calls `$name` in ", _said_where(said,_said_holds_call(_said_arm(said),name)), ", and nothing in its reach defines `$name`",
         _place_said(line), "\n",
@@ -4063,7 +4070,7 @@ function _kr_names_assignment(lhs, rhs, env, line, caller, derived, said=Expr(:(
         words = Meta.isexpr(said,:kr_arm) ? _said_where(_kr_written(said)) : ""
         # The text of each value that the field has under a second name, and `nothing` for a copy (kernel_names.jl).
         given = (e isa _CopiedField ? nothing : _statement_said(_said_written(last(e),said)) for e in rhs.args)
-        return _kr_call(:_kernel_literal!,env,first(_kr_targets((lhs,),env).args),Expr(:tuple,entries...),string(lhs),words,
+        return _kr_call(:_kernel_literal!,env,first(_kr_targets((lhs,),env).args),Expr(:tuple,entries...),string(_local_spelled(lhs)),words,
             Expr(:tuple,given...),_kr_place(line))
     end
     targets = Meta.isexpr(lhs,:tuple) ? (lhs::Expr).args : Any[lhs]
@@ -5968,6 +5975,15 @@ const _LOCAL_SPELLING = :ReactiveKernelMethods_local_spelling
 function _local_spelled(@nospecialize(x))
     names = get(task_local_storage(),_LOCAL_SPELLING,nothing)
     isnothing(names) || isempty(names) ? x : _said_replaced(x,names::Dict{Symbol,Any})
+end
+# The same for the words of a refusal, in which parts of the text stand already.
+function _local_words(words::String)
+    names = get(task_local_storage(),_LOCAL_SPELLING,nothing)
+    isnothing(names) && return words
+    for (private,name) in names::Dict{Symbol,Any}
+        words = replace(words,Regex("(?<![\\w!])\\Q$private\\E(?![\\w!])") => String(name))
+    end
+    words
 end
 
 # `state.routine(...) = body` as `routine(...) = body`, noting `routine => state`.

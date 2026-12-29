@@ -1283,8 +1283,9 @@ selects by default.
 
 With adaptive centring, ordinary pairs collect evidence from every good NUTS
 leaf. At a restart the method selects controls and moves the retained halo and
-current point to the selected frame between rounds. Each moved row costs a
-target evaluation. Level walks also run the whole-chain comparisons below.
+current point to the selected frame between rounds. The move costs one target
+evaluation, at the current point. Level walks also run the whole-chain
+comparisons below.
 
 A candidate `t` for a cell is scored with the gradient with respect to the
 cell's innovation, divided by `s^t`. For a block of one cell that gradient is
