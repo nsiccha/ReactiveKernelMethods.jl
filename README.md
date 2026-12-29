@@ -1284,13 +1284,11 @@ loop carries, at each of its steps, by whether the chain still runs.
 method with the reactive NUTS, for batched GPU fits: budgeted windows,
 DynamicHMC's step-size search and dual averaging, the halo, the restart test,
 the diagonal refit and the divergence gate, with fixed or adaptive centring
-controls. It has no reflection or low-rank metric. Of the rules that WarmupHMC
-changed or added after 0.3.14 it has five: the whole-chain check of level walks
+controls. Later rules include the whole-chain check of level walks
 (0.3.46), the one-sided limit of the diagonal scale (0.3.20), the rising
 log-density gate (0.3.31, `max_log_density_rise`), the round-trip check of a
 centring update (0.3.19) and the centring part of the restart test (0.3.44 as
-0.3.54 runs it, `centering_restart_gap`). It has no other, so its draws are not
-those of a current WarmupHMC. Each
+0.3.54 runs it, `centering_restart_gap`). Each
 chain steps one gradient evaluation at a time on its own tree, so a round is a
 number of gradient evaluations per lane. `design/warmuphmc-jax.md` maps it to
 WarmupHMC's and DynamicHMC's code. `export_brm_method(...; kind=:warmuphmc)`
@@ -1305,8 +1303,30 @@ window, restarted at every window end, which picks the same leaves and differs
 from WarmupHMC only when a window picks more or fewer than `recording_target`
 of them. A chain's state then stays O(d), so the card's memory does not set a
 batch's lane count.
-`halo=:ring` keeps WarmupHMC's ring, which `centering=:adapt` needs and
-selects by default.
+`halo=:ring` keeps WarmupHMC's ring. Adaptive centring and reflection fitting
+both select it automatically and share the same rows.
+
+To fit Householder reflections, set `max_reflections` on the prototype.
+The default of zero leaves the current metric rules in place.
+
+```julia
+p = warmuphmc_prototype(Float64, d; max_reflections=16)
+q = warmuphmc_method(; prototype=p, value_and_gradient)
+```
+
+Each chain can select either the diagonal or the refitted reflection frame
+at restart. To include Pathfinder's factor, also pass `metric=:pathfinder` to
+the prototype and to `pathfinder_start_method`. Use the complete start.
+The lowest mean product of position and gradient standard deviations wins.
+The fit uses the chain's own window between rounds. A caller that runs
+individual rounds must run the `between` step when `window_pending` is set.
+The quorum driver does this automatically.
+
+For a cap k from 1 to 16 the fitted directions take k × d numbers per
+chain, plus d variances and the ring above. Fitting also uses temporary
+copies of the window and a thin library SVD. WarmupHMC 0.3.64 uses a
+truncated SVD in parts of its search. Ties and nearly singular directions
+can therefore give different frames.
 
 With adaptive centring, ordinary pairs collect evidence from every good NUTS
 leaf. At a restart the method selects controls and moves the retained halo and

@@ -45,7 +45,7 @@ core = [
 warmup = [
     "warmuphmc.jl", "warmuphmc_inputs.jl", "warmuphmc_rules.jl", "warmup_draws.jl",
     "warmuphmc_kernel_target.jl", "density_targets.jl", "loop_gradients.jl", "warmuphmc_factor.jl",
-    "warmuphmc_factor_restart.jl",
+    "warmuphmc_factor_restart.jl", "reflection_metric.jl", "warmuphmc_reflections.jl",
 ]
 
 # 586 s without jax_declared_data.jl, which was added after the seconds were

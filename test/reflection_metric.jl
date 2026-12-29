@@ -119,4 +119,32 @@ end
     @test RKM._shape_evidence(q.improvement, (Inf, true), (1.0, true)) == 1
     @test RKM._shape_evidence(q.improvement, (1.0, true), (2.25, true)) == 1.5
 end
+
+@testset "later singular directions and a ridge spread across the frame" begin
+    # The leading gradient direction has projected loss log(9)^2. Only
+    # the second direction fits, even though both coordinates fail.
+    z = [1.0 -1.0 0 0; 0 0 1.0 -1.0] .* sqrt(1.5)
+    Q = [0.8 -0.6; 0.6 0.8]
+    P = Q * z
+    G = -Q * Diagonal([9.0, 1.0]) * z
+    for T in (Float32, Float64)
+        direction(k) = RKM._window_direction(T.(G), T.(P), T.(G), 4, trues(2), k, log(T(2)))
+        @test !direction(1).found
+        next = direction(2)
+        @test next.found
+        @test abs.(RKM._reflect(T.(Q[:, 2]), next.v)) ≈ T[0, 1] atol=10eps(T)
+    end
+
+    # Only one coordinate fails the marginal screen. Its block cannot
+    # supply a reflection. The leading centered position over all axes can.
+    u = sqrt.([0.60; fill(0.05, 8)])
+    x = randn(Xoshiro(123), 64, 9)
+    z = sqrt(63.0) .* Matrix(qr(x .- sum(x; dims=1) ./ 64).Q)'
+    P = z + 7 .* u * (u' * z)
+    G = -z + (7 / 8) .* u * (u' * z)
+    old = ones(9)
+    ordinary = RKM._fit_reflections(P, G, 64, zeros(9, 4), old, false)
+    @test ordinary.count == 0
+    @test check_frame(P, G, 4) == 1
+end
 end
