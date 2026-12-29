@@ -611,9 +611,15 @@ function _value_of_generator(t::_TextValues, x)
     x.head === :flatten && return _value_in!(t, term)
     inner = _TextValues(t.caller, n -> true, Any[], copy(t.names), t.read, t.calls)
     for range in ranges, r in (Meta.isexpr(range, (:filter, :block)) ? Iterators.reverse(range.args) : (range,))
-        Meta.isexpr(r, :(=)) && _takes_entry!(inner, r.args[1], _value_in!(inner, r.args[2]))
+        Meta.isexpr(r, :(=)) && _takes_entries!(inner, r, _value_in!(inner, r.args[2]))
     end
     Expr(:generator, _value_in!(inner, term))
+end
+# The loop over `head`, as `u = parts`, whose right side has the value `range`. A name is no call that a question can be about,
+# so the head is read in its place.
+function _takes_entries!(t::_TextValues, head, range)
+    last(head.args) isa Symbol && _note!(t, head, range)
+    _takes_entry!(t, first(head.args), range)
 end
 # `target` takes the entries of `range` in turn.
 function _takes_entry!(t::_TextValues, target, range)
@@ -681,7 +687,7 @@ function _value_of_loop!(t::_TextValues, x)
         foreach(n -> t.names[n] = holding(n), carried)
         if x.head === :for
             for r in (Meta.isexpr(first(x.args), :block) ? first(x.args).args : x.args[1:1])
-                Meta.isexpr(r, :(=)) && _takes_entry!(t, r.args[1], _value_in!(_as_value(t, r.args[2]), r.args[2]))
+                Meta.isexpr(r, :(=)) && _takes_entries!(t, r, _value_in!(_as_value(t, r.args[2]), r.args[2]))
             end
         else
             _value_in!(t, first(x.args))
@@ -971,8 +977,11 @@ function _given_questions(updates, caller, counting, x, said, choices=_choices)
             Meta.isexpr(its, :call) ? call.head in (:call, :do) && _is_asked(its, caller) :
             (call.head in (:call, :do) || (_is_dotted_call(call) && !_is_dotted_call(its))) && !isempty(_held_names(its, caller))
         # A loop over such a range writes into its entries, as `for u in v[1:2]; sort!(u); end` does.
-        in_turn = Meta.isexpr(call, :ref) && _names_several(call.args[2:end]) && !isempty(_held_names(its, caller)) && _loops_over(x, call)
-        asked_of || in_turn || _can_hold_entries(its, caller) || _can_be_bound(its) || continue
+        # So does one over a name for it, whose head is read (`_takes_entries!`).
+        named = Meta.isexpr(call, :(=))
+        in_turn = !isempty(_held_names(its, caller)) &&
+            (named ? _can_be_range(its) : Meta.isexpr(call, :ref) && _names_several(call.args[2:end]) && _loops_over(x, call))
+        (named ? in_turn : asked_of || in_turn || _can_hold_entries(its, caller) || _can_be_bound(its)) || continue
         # What is written can be one entry of the value, as in `sort!(pair(x)[1])`.
         part, value = call, its
         for next in Iterators.drop(readings, k)
@@ -982,17 +991,21 @@ function _given_questions(updates, caller, counting, x, said, choices=_choices)
         get!(written, part) do
             entry = gensym(:entry)
             # `float(mine(x))` is asked about as a whole.
-            reads = _without_updates(updates, _splats_as_arguments(_replace_node(x, part, entry)))
+            reads = _replace_node(x, part, named ? Expr(:(=), first(part.args), entry) : entry)
+            reads = _without_updates(updates, _splats_as_arguments(reads))
             reads = _spelled_out(reads, caller, false, _HANDS_ON_BY_TYPE)
             # The whole text does not show a write in a function that another one returns, as in `a -> (b -> sort!(f(b)))`,
             # and none in what is called, as in `pick(sort!(f(x)))(y)`.
             names = union(bound, (entry,))
             any(e -> entry in _written_names(e, caller, names, counting), _texts_around(reads, entry))
         end || continue
-        ask!(part, part, value)
+        ask!(part, named ? last(part.args) : part, value)
     end
     append!(asked, unnamed)
 end
+# Whether the value `x` can be several entries of another one, as `v[1:2]` and `c ? v[1:2] : w`.
+_can_be_range(x) = Meta.isexpr(x, :ref) ? _names_several(x.args[2:end]) : Meta.isexpr(x, :if) ? any(_can_be_range, x.args[2:end]) :
+    Meta.isexpr(x, :kr_of) && any(_can_be_range, x.args)
 # Whether a loop, a comprehension or a generator in `x` runs over what `node` gives.
 function _loops_over(x, node)
     x isa Expr && x.head ∉ (:quote, :inert) || return false
@@ -1476,6 +1489,8 @@ end
 Base.@nospecializeinfer function _makes_by_type(ctx, x::Expr)
     name, A = _julias_name(first(x.args), Base), _type_held(ctx, last(x.args))
     A <: Union{Array,SubArray} && A !== Union{} || return false
+    # The new array of `permutedims([x w])` with arrays for its entries has the same ones.
+    _type_has_arrays(A) && return false
     name === :permutedims && return A <: AbstractMatrix
     name === :conj && A <: AbstractArray{<:Complex} && return true
     made = _type_held(ctx, x)

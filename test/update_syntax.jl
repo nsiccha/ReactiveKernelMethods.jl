@@ -25435,7 +25435,13 @@ end
     @testset "refused in a loop over entries: $body" for (body, part) in (
             ("for u in v[1:2]; sort!(u); end; sum(v[1])", "v[1:2]"), ("for u in v[2:2]; u[1] = 0.0; end; 0.0", "v[2:2]"),
             ("for u in v[1:2]; u .= 0.0; end; 0.0", "v[1:2]"), ("for u in v[1:2], i in 1:2; u[i] = 0.0; end; 0.0", "v[1:2]"),
-            ("sum([sum(sort!(u)) for u in v[1:2]])", "v[1:2]"), ("sum(sum(sort!(u)) for u in v[1:2] if true)", "v[1:2]"))
+            ("sum([sum(sort!(u)) for u in v[1:2]])", "v[1:2]"), ("sum(sum(sort!(u)) for u in v[1:2] if true)", "v[1:2]"),
+            # The name of such a range.
+            ("local r = v[1:2]; $loop" => "r" for loop in ("for u in r; sort!(u); end; 0.0", "for u in r; u[1] = 0.0; end; 0.0",
+                "sum(sum(sort!(u)) for u in r)", "sum([sum(sort!(u)) for u in r])", "for u in r, i in 1:2; u[i] = 0.0; end; 0.0"))...,
+            ("local r = v[1:2]; local f = r; for u in f; sort!(u); end; 0.0", "f"), ("let r = v[1:2]; for u in r; sort!(u); end; 0.0 end", "r"),
+            ("local r = length(v) > 1 ? v[1:2] : v[2:2]; for u in r; sort!(u); end; 0.0", "r"),
+            ("local (r, a) = (v[1:2], 1.0); for u in r; sort!(u); end; 0.0", "r"))
         said = refused_alone(in_each(body); names...)
         @test startswith(said, "`go!` writes into `x` or `y` in `")
         @test occursin("where `$part` can hold one of them itself. ", said)
@@ -25453,6 +25459,10 @@ end
     @testset "built with a loop over entries: $line" for line in (in_each("for u in v[1:2]; sort!(copy(u)); end; 0.0"),
             in_each("for u in v[1:2]; u = copy(u); sort!(u); end; 0.0"), in_each("sum(sum(u) for u in v[1:2])"),
             in_each("for u in deepcopy(v[1:2]); sort!(u); end; 0.0"), in_each("for u in copy.(v)[1:2]; sort!(u); end; 0.0"),
+            in_each("local r = v[1:2]; for u in r; sort!(copy(u)); end; 0.0"), in_each("local r = v[1:2]; sum(sum(u) for u in r)"),
+            in_each("local r = deepcopy(v[1:2]); for u in r; sort!(u); end; 0.0"),
+            in_each("local r = v[1:2]; for u in r; u = copy(u); sort!(u); end; 0.0"),
+            in_each("local r = v[1:2]; r = (2 .* r[1], 1 .* r[2]); for u in r; sort!(u); end; 0.0"),
             :(t = sum(map(v -> (for u in v[1:2]; u += 1.0; end; sum(v)), (x, y)))),
             :(t = sum(map(v -> sum(sum(sort!([u, 1.0])) for u in v[1:2]), (x, y)))))
         @test refused_alone(line; names...) == "a method was built"
@@ -25472,6 +25482,8 @@ end
         @test occursin("Write into a copy, `copy($part)`, and assign `$place` its new value", said)
     end
     @test occursin("where `permutedims(x)` can share memory with `x`. ", refused_alone(:(t = sum(lmul!(2.0, permutedims(x))))))
+    # The new matrix has the same arrays for its entries.
+    @test startswith(refused_alone(:(t = sum(sort!(permutedims(reshape([x, y], 1, 2))[1])))), "`go!` writes into `x` or `y` in `")
     @test startswith(refused_alone(:(if sum(sort!(float(x))) > 0; t = 1.0; end)),
         refusal("`go!`", "sum(sort!(float(x))) > 0", "float(x)", ["x"]))
     @testset "built by the type: $line" for (line, value) in (("t = sum(sort!(float(k)))", 6.0), ("t = sort!(float(k))[1]", 1.0),

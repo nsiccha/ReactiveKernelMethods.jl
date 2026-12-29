@@ -114,7 +114,8 @@ this file. An entry that breaks something a dependant relies on says
   the arrays of `v[1:2]` is refused where these are quantities of the state, as
   `t = sum(map(v -> (for u in v[1:2]; sort!(u); end; 0.0), ((x, w), (x, w))))`.
   `x` and `w` kept their values, and Julia sorts both. The message names the part
-  to copy: `deepcopy(v[1:2])`. The same loop over `v` was refused already.
+  to copy: `deepcopy(v[1:2])`. The same loop over `v` was refused already. So
+  is a loop over a name for such entries, as after `r = v[1:2]`.
 
 ### A write into what `float(x)` gives
 
@@ -122,8 +123,10 @@ this file. An entry that breaks something a dependant relies on says
   array there. Up to now such a line was refused by the call, whatever `k` was.
   The build goes by the type now, for `float`, `real`, `conj` and
   `permutedims`. For an `x` that has the type already, `float(x)` is `x`
-  itself, and the line is refused as before, when the method is built. For
-  `oftype(w, x)` and `convert(T, x)` the refusal still goes by the call.
+  itself, and the line is refused as before, when the method is built. So is
+  one with `permutedims` of a matrix whose entries are arrays: the new matrix
+  has the same ones. For `oftype(w, x)` and `convert(T, x)` the refusal still
+  goes by the call.
 
 ### `w .= y` fills the array `w`
 
