@@ -648,6 +648,7 @@ struct _NameWalk{U}
     deepest::Int                                  # how many fields deep a place can stand (`_same_fields!`)
     above::Dict{Symbol,Int}                       # how far inside the value that the line at hand gives a name or a field a place is
     shown::Dict{Symbol,Vector{Pair{Symbol,Int}}}  # an equation => the values that it shows, each with its link (`_shown_by_equation`)
+    by_line::IdDict{Any,Vector{Tuple{Symbol,Symbol,Int}}} # a line => the same (`_shown_by_line`), for the next round of a loop
     # The counters of the streams from which the method draws, each with those that are one stream with it there. A walk that
     # notes them refuses nothing (`_names_at_draws`). `nothing` in any other walk.
     draws::Union{Nothing,Set{Tuple{Symbol,Symbol}}}
@@ -669,7 +670,8 @@ function _NameWalk(u::_NameUses, arrays::Bool, draws=nothing)
     # A value can come through names that have it deeper than any line reads it.
     deepest = 2 * maximum(n -> _depth(whole, n), keys(whole); init=0) + 4
     _NameWalk(u, readers, whole, fields, Dict{Symbol,Symbol}(), _ValueLink[],
-        Dict{Tuple{Symbol,Union{Nothing,Symbol}},String}(), arrays, deepest, Dict{Symbol,Int}(), Dict{Symbol,Vector{Pair{Symbol,Int}}}(), draws)
+        Dict{Tuple{Symbol,Union{Nothing,Symbol}},String}(), arrays, deepest, Dict{Symbol,Int}(), Dict{Symbol,Vector{Pair{Symbol,Int}}}(),
+        IdDict{Any,Vector{Tuple{Symbol,Symbol,Int}}}(), draws)
 end
 Base.@nospecializeinfer function _pack_fields!(fields, whole, name::Symbol, @nospecialize(record::NamedTuple))
     places = get!(Dict{Symbol,Symbol}, fields, name)
@@ -1019,7 +1021,7 @@ function _names_after!(w::_NameWalk, at::_Known, x::Transition)
     isnothing(w.draws) || foreach(d -> d in x.inputs && _notes_draw!(w, at, d), x.outputs)
     # `t = y'` shows what `y` holds.
     flat = Tuple{Symbol,Symbol,Union{Nothing,_SameValue}}[]
-    for y in x.outputs, (d, n, link) in _shown_by(w, x.kernel, x.outputs, x.inputs, y, false)
+    for (d, n, link) in _shown_by_line(w, x)
         # A field that no line reads by itself has a place too.
         _name_kind(w, d) === :named_tuple && _same_fields!(w, d, n)
         _flat_pairs!(flat, w, d, n, _SameValue(0, link))
@@ -1043,6 +1045,9 @@ function _names_after!(w::_NameWalk, at::_Known, x::Transition)
             _same!(at, d, other, _SameValue(min(x.levels, y.levels), x.link))
     end
     at
+end
+_shown_by_line(w::_NameWalk, x::Transition) = get!(w.by_line, x) do
+    Tuple{Symbol,Symbol,Int}[found for y in x.outputs for found in _shown_by(w, x.kernel, x.outputs, x.inputs, y, false)]
 end
 # What the line or the equation with this `kernel` shows of what it reads under the name `y`, and in each field of a named tuple
 # that it makes, as `w` in `p` of `y = c ? (; p=w) : (; p=v)`: the name or the field, the value and its link.

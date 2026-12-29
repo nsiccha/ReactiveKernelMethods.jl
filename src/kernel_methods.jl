@@ -1336,7 +1336,7 @@ Base.@nospecializeinfer function _kernel_expand(s, @nospecialize(f::_KernelRouti
     read_first = Tuple{Symbol,Symbol,Int}[]
     # What the caller holds under each of them, before the value is held in a copy across the call.
     callers = Dict{Symbol,Symbol}()
-    owns, again = !isnothing(f.own), nothing
+    owns, again, writes = !isnothing(f.own), nothing, nothing
     if owns || !isempty(byvalue)
         writes = _Writes()
         _formal_writes!(writes,s,f,copy(formals),handed)
@@ -1394,7 +1394,7 @@ Base.@nospecializeinfer function _kernel_expand(s, @nospecialize(f::_KernelRouti
             end
         end
     end
-    _hold_renewed!(prelude, s, f, formals, handed, prefix)
+    _hold_renewed!(prelude, s, f, formals, handed, prefix, writes)
 
     # What the build knows of an argument it knows in the update too. A
     # condition or a loop of the run around this call is not one inside it.
@@ -1439,14 +1439,22 @@ end
 # is the caller's too. In Julia a line of the update that gives the caller's name another value, as `d = (; low=1.0)` in
 # `u!(d)`, leaves the argument what it was. So the update gets a copy where it reads the argument after such a line. The copy
 # does not see what is written into the named tuple under either name. Where the update does that too, it is refused.
+# `writes` are those of the update where the call has collected them.
 Base.@nospecializeinfer function _hold_renewed!(prelude, s, @nospecialize(f), formals::Dict{Symbol,Any},
-        handed::Union{Nothing,Dict{Symbol,Any}}, prefix::Symbol)
+        handed::Union{Nothing,Dict{Symbol,Any}}, prefix::Symbol, writes::Union{Nothing,_Writes})
     isnothing(s.source.layouts) && return
+    # Whether the update changes any of `given`. How it does so is collected for the arguments that it can be (`_held_renewed!`).
+    function touches(@nospecialize(given))
+        isnothing(writes) && (writes = _Writes(); _formal_writes!(writes, s, f, copy(formals), handed))
+        all, whole = union(writes.slots, writes.open), _wholes(s.source)
+        any(n -> _kernel_affected(s.source, n, all, whole), _record_slots(given))
+    end
     for late in f.read_late
         # `r => (:s, :a)`: `r` is read after a line that gives `s.a` another value.
         name = late isa Pair ? first(late) : late::Symbol
         given = get(formals, name, nothing)
-        late isa Pair && !(given isa Union{Tuple,NamedTuple} && _renews_part(s, formals, last(late), given)) && continue
+        given isa Union{Tuple,NamedTuple} && (!(late isa Pair) || _renews_part(s, formals, last(late), given)) || continue
+        touches(given) || continue
         if given isa NamedTuple
             formals[name] = _held_renewed!(prelude, s, f, formals, handed, name, given, Symbol(prefix, :arg_, name), String(name))
         elseif given isa Tuple && !isempty(given)
