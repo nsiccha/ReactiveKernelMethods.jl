@@ -366,6 +366,10 @@ end
             open_path!()
             fit_path!()
             judge!()
+            if save_factor
+                # The fallback below can be usable even though this Gaussian failed.
+                fitted = accepted
+            end
             trying = (best_iteration > 0) & !accepted & !again
             if again & !accepted
                 candidate = refused_point
@@ -395,6 +399,9 @@ end
         batches = 0
         refused = 0
         calls = 0
+        if save_factor
+            clear_factor!()
+        end
     end
 
     # The start with the largest ELBO, and of equal ones the first.
@@ -404,6 +411,9 @@ end
             start_variance = variance
             start_elbo = score
             chosen = true
+            if save_factor
+                save_winner!()
+            end
         end
     end
 
@@ -433,6 +443,36 @@ end
             batches += 1
         end
         give_start!()
+    end
+end
+
+# A shorter winning history must also erase the previous winner's extra columns.
+# Leave an identity factor, marked inactive, when the path returned only a diagonal.
+@kernel _start_factor(pf_along, pf_across, pf_gain) = begin
+    clear_factor!() = begin
+        pf_active = false
+        pf_unit = zero.(position) .+ 1
+        pf_scale = zero.(position) .+ 1
+        pf_along = zero(pf_along)
+        pf_across = zero(pf_across)
+        pf_gain = zero.(pf_gain) .+ 1
+    end
+    save_winner!() = begin
+        clear_factor!()
+        if fitted
+            pf_unit = unit
+            pf_scale = sqrt.(spread)
+            for i in 1:rank
+                turn = factors[i]
+                pf_along[:, i] = turn.along
+                pf_across[:, i] = turn.across
+                pf_gain[i] = turn.gain
+            end
+            pf_active = _pf_resolved(pf_scale, pf_along, pf_across, pf_gain)
+            if !pf_active
+                clear_factor!()
+            end
+        end
     end
 end
 
@@ -520,6 +560,7 @@ end
 end
 
 """
+    pathfinder_method(; logdensity, ad_backend, position, rng, ...)
     pathfinder_method(; value_and_gradient, position, rng, control = (), n_draws = 100, n_draws_elbo = 5,
                       history_length = 6, max_iterations = 1000, first_inverse_hessian = :diagonal,
                       scalar_path = true, first_step = 1, sufficient_increase = 1e-4, curvature = 0.9,
@@ -531,6 +572,9 @@ that `run!` interprets, `prepare_julia` compiles, `jax_source` emits as a JAX mo
 `cpp_header` as C++. `value_and_gradient(position, control)` returns the log density and its gradient, and
 `rng = random_stream(key)` is the stream of every draw. A call takes its stream as `rng = random_stream(key)` or
 one key from a Julia generator, `transition!(prepared, generator)`.
+
+To have the method take the gradient, give a `logdensity` kernel and `ad_backend` in place of
+`value_and_gradient`, as for [`hamiltonian_monte_carlo`](@ref). The model's data go in `control`.
 
 The path is that of [`lbfgs_method`](@ref), with its settings and its start. At every iterate the stored pairs
 give a Gaussian: its covariance is the BFGS inverse Hessian approximation of the pairs on the first inverse
@@ -593,12 +637,14 @@ of two buffers in turn, so the second call after it overwrites them. Copy what y
 does: `n_draws_elbo = 0` is refused at a call as it is here, and so is a `position` of another length than the
 method was built with. `control` is not held to the build, as there.
 """
-function pathfinder_method(; value_and_gradient, position::AbstractVector{T}, rng, control=(),
+function pathfinder_method(; value_and_gradient=nothing, logdensity=nothing, ad_backend=nothing,
+        position::AbstractVector{T}, rng, control=(),
         n_draws::Integer=100, n_draws_elbo::Integer=5, history_length::Integer=6, max_iterations::Integer=1000,
         first_inverse_hessian::Symbol=:diagonal, scalar_path::Bool=true, first_step=1, sufficient_increase=1e-4,
         curvature=0.9, max_trials::Integer=64, gradient_tolerance=sqrt(eps(eltype(position))),
         relative_tolerance=100eps(eltype(position)), init_radius=nothing,
         max_tries::Integer=100) where {T<:Union{Float32,Float64}}
+    joint = _method_target("pathfinder_method", value_and_gradient, logdensity, ad_backend, T, typeof(control))
     q = Vector{T}(position)
     settings = _lbfgs_settings(T, q, history_length, max_iterations, max_trials, first_step, sufficient_increase,
         curvature, gradient_tolerance, relative_tolerance)
@@ -614,7 +660,7 @@ function pathfinder_method(; value_and_gradient, position::AbstractVector{T}, rn
     path = compile_state_transition((_lbfgs_path, _pathfinder, _pathfinder_draws, _importance_resampling, starts...),
         :approximate!,
         inputs;
-        bindings=(; target=_sampler_binding(:value_and_gradient, value_and_gradient),
+        bindings=(; target=_sampler_binding(:value_and_gradient, joint),
             importance_weights=_pathfinder_weights),
         constants=(; diagonal, scalar_path, history_length=Int(history_length),
             chain_start=false, drawn...),
@@ -625,8 +671,10 @@ function pathfinder_method(; value_and_gradient, position::AbstractVector{T}, rn
 end
 
 """
+    pathfinder_start_method(; logdensity, ad_backend, position, rng, ...)
     pathfinder_start_method(; value_and_gradient, position, rng, control = (), init_radius = 2, n_paths = 4,
                             max_batches = 10, n_draws_elbo = 1, history_length = 6, max_iterations = 100,
+                            metric = :diagonal,
                             first_inverse_hessian = :diagonal, scalar_path = true, first_step = 1,
                             sufficient_increase = 1e-4, curvature = 0.9, max_trials = 64,
                             gradient_tolerance = sqrt(eps), relative_tolerance = 100eps, max_tries = 100)
@@ -636,6 +684,9 @@ WarmupHMC's default start. One text is interpreted by `run!`, compiled by `prepa
 by `jax_source` and as C++ by `cpp_source`. `value_and_gradient(position, control)` returns the log density and its
 gradient, and `rng = random_stream(key)` is the stream of every draw. A call takes its stream as
 `rng = random_stream(key)` or one key from a Julia generator, `transition!(prepared, generator)`.
+
+To have the method take the gradient, give a `logdensity` kernel and `ad_backend` in place of
+`value_and_gradient`, as for [`hamiltonian_monte_carlo`](@ref). The model's data go in `control`.
 
 `n_paths` paths of [`pathfinder_method`](@ref) run one after another, each from a point drawn uniformly from
 `[-init_radius, init_radius]` in every coordinate ([`finite_start_method`](@ref), with its `max_tries`). Each path
@@ -678,6 +729,16 @@ The results are
 - `evaluations`, how often `value_and_gradient` was called in all;
 - `rng`, the stream after the draws.
 
+With `metric=:pathfinder` the start also returns the winning Gaussian's factor C. Its covariance is C Cᵀ.
+`pf_unit` scales the outside of the product and `pf_scale` the inside. The columns of `pf_along` and
+`pf_across` describe the successive rank-one updates, with determinants `pf_gain`.
+`pf_active` is false for a diagonal fallback or when the updates together could lose
+a direction in the working precision. In the units of the initial diagonal, the product
+of their reciprocal condition numbers must exceed three times machine epsilon.
+In either case the position and the marginal variances in `inverse_mass` are unchanged.
+A warm-up uses the factor until its first restart, and a refitted diagonal after it ([`warmuphmc_prototype`](@ref)).
+The default `metric=:diagonal` omits these additional fields.
+
 One ELBO draw for each iterate, the default, is enough to choose a path: for a draw from any Gaussian the logarithm
 of the density ratio exceeds the logarithm of the target's mass by `t` with a probability of at most `exp(-t)`, so a
 path that ended far from the mass does not win by luck.
@@ -687,13 +748,15 @@ The element type of `position` is `Float64` or `Float32`; the start draws vector
 other settings are inputs of the transition, and `run!` and `transition!` hold them to what this constructor asks,
 as [`lbfgs_method`](@ref) does. A prepared call lends its result arrays, as that one does.
 """
-function pathfinder_start_method(; value_and_gradient, position::AbstractVector{T}, rng, control=(), init_radius=2,
+function pathfinder_start_method(; value_and_gradient=nothing, logdensity=nothing, ad_backend=nothing,
+        position::AbstractVector{T}, rng, control=(), init_radius=2, metric::Symbol=:diagonal,
         n_paths::Union{Nothing,Integer}=nothing, max_batches::Union{Nothing,Integer}=nothing,
         max_tries::Union{Nothing,Integer}=nothing, n_draws_elbo::Integer=1, history_length::Integer=6,
         max_iterations::Integer=100, first_inverse_hessian::Symbol=:diagonal, scalar_path::Bool=true, first_step=1,
         sufficient_increase=1e-4, curvature=0.9, max_trials::Integer=64,
         gradient_tolerance=sqrt(eps(eltype(position))),
         relative_tolerance=100eps(eltype(position))) where {T<:Union{Float32,Float64}}
+    joint = _method_target("pathfinder_start_method", value_and_gradient, logdensity, ad_backend, T, typeof(control))
     q = Vector{T}(position)
     settings = _lbfgs_settings(T, q, history_length, max_iterations, max_trials, first_step, sufficient_increase,
         curvature, gradient_tolerance, relative_tolerance)
@@ -711,15 +774,19 @@ function pathfinder_start_method(; value_and_gradient, position::AbstractVector{
     start = drawn ? (; init_radius=T(init_radius), n_paths=Int(start.n_paths), max_batches=Int(start.max_batches),
         max_tries=Int(start.max_tries)) : (;)
     numbers = (; settings..., start..., n_draws_elbo=Int(n_draws_elbo))
+    save_factor = _pf_enabled(metric)
+    columns = save_factor ? _pf_columns(T, length(q), Int(history_length)) : (;)
+    result = save_factor ? (:pf_active, :pf_unit, :pf_scale, keys(columns)...) : ()
     chain = compile_state_transition(
-        (_lbfgs_path, _pathfinder, _chain_start, (drawn ? (_batched_start, _finite_start) : ())...),
-        drawn ? :start_anywhere! : :start_at_point!, (; position=q, control, numbers..., rng);
-        bindings=(; target=_sampler_binding(:value_and_gradient, value_and_gradient)),
+        (_lbfgs_path, _pathfinder, _chain_start, (drawn ? (_batched_start, _finite_start) : ())...,
+            (save_factor ? (_start_factor,) : ())...),
+        drawn ? :start_anywhere! : :start_at_point!, (; position=q, control, numbers..., rng, columns...);
+        bindings=(; target=_sampler_binding(:value_and_gradient, joint)),
         constants=(; diagonal, scalar_path, history_length=Int(history_length),
-            span_length=Int(history_length) + 1, chain_start=true, random_start=drawn),
+            span_length=Int(history_length) + 1, chain_start=true, random_start=drawn, save_factor),
         hints=(; target=(zero(T), q)),
-        outputs=(:position, :inverse_mass, :usable, :elbo, :batches, :refused, :evaluations, :rng))
-    draws_from(_checks_entry(chain, _check_settings; sized=(:position,), numbers=keys(numbers)), :rng)
+        outputs=(:position, :inverse_mass, :usable, :elbo, :batches, :refused, :evaluations, :rng, result...))
+    draws_from(_checks_entry(chain, _check_settings; sized=(:position, keys(columns)...), numbers=keys(numbers)), :rng)
 end
 
 """
@@ -743,7 +810,7 @@ function write_pathfinder_starts(directory, prototype::NamedTuple; runtime_check
     target = BlackBoxKernel(:value_and_gradient;
         native=NativeBinding((q, control) -> throw(ArgumentError("bind the model to value_and_gradient"))))
     start(; settings...) = pathfinder_start_method(; value_and_gradient=target, prototype.position,
-        prototype.control, rng=random_stream(0), settings...)
+        prototype.control, rng=random_stream(0), metric=_pf_metric_of(prototype), settings...)
     Dict(map(("start.py" => start(), "start_at_point.py" => start(; init_radius=nothing))) do (name, method)
         write(joinpath(directory, name), jax_source(method; runtime_checks))
         name => [merge((; name=String(n)), _whmc_spec_value(x)) for (n, x) in pairs(method.inputs)

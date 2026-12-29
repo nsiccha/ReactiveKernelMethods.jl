@@ -145,15 +145,11 @@ code("src/centering.jl"; from=r"^function _centering_transport", to=r"^end$", li
 
 ReactiveKernels differentiates that number with the backend named as `ad_backend` in Julia, such as `AutoEnzyme()` after `using DifferentiationInterface, Enzyme`, and with `jax.value_and_grad` in the emitted JAX.
 
-The step between rounds evaluates the target at the chain's current point in the proposed frame. How many times it does so depends on how you run the warm-up.
+The step between rounds evaluates the target once, at the chain's current point in the proposed frame, to check that point. If the change is accepted, the chain carries this log density and gradient into the next round. If it is rejected, the chain keeps those it had. This holds for `advance!` and `advance_streaming!`, for a compiled Julia step and for `between` in an emitted JAX module.
 
-| Calls at the current point per chain | Change rejected | Change accepted |
-| :-- | ---: | ---: |
-| `advance!` or `advance_streaming!` via the interpreter's `_between!` | 1 | 1 |
-| Compiled Julia step returning the carried values | 1 | 2 |
-| `between` in the JAX module emitted by `jax_source(method, warmuphmc_carried(method))` | 1 | 2 |
+A module emitted before 0.1.99 evaluates the target a second time when a change is accepted. Emit it again to save that call. Through 0.1.96 the warm-up also evaluated the target at every moved halo row.
 
-The first call checks the proposed point. The second, where present, supplies the log density and gradient for the next round. Both the 0.1.96 and 0.1.97 JAX modules make these calls. Through 0.1.96 the warm-up also evaluated the target at every moved halo row. From 0.1.97 moving those rows costs no target calls.
+In JAX the chains of a batch take this step together. `round_quorum` and `run_quorum` run it only after a round in which at least one chain asks for it. If one does, `jax.vmap` computes the step for every chain, and the chains that did not ask keep their values.
 
 ## Running a round
 
@@ -226,6 +222,10 @@ Where the prototype has `data`, a `value_and_gradient` is called with them too, 
 prototype = fixed_dense_prototype(Float64, 3; data=(; x, y))
 method = fixed_dense_method(; logdensity=regression, ad_backend=AutoEnzyme(), prototype)
 ```
+
+With `fixed_dense_method(; value_and_gradient, prototype)`, leave out `ad_backend`. Only `warmuphmc_method` can use it beside a supplied gradient to differentiate a centring frame.
+
+The same model kernel works for [fixed-metric NUTS](nuts.md#a-model-kernel-and-its-data) and [fixed-length HMC](hmc.md#letting-the-method-take-the-gradient). Those methods take the data through `control`. A warm-up reserves `control` for centring and takes the model's data through its prototype.
 
 ## The random draws
 

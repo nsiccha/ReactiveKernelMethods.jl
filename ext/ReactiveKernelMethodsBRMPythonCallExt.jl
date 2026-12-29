@@ -1,7 +1,7 @@
 module ReactiveKernelMethodsBRMPythonCallExt
 
 # BRM's GPU fits from the Julia process: RKM's emitted JAX programs run in the
-# Python that PythonCall hosts (decision 011cv1y). BRM owns the model, its
+# Python that PythonCall hosts. BRM owns the model, its
 # packed layout and the returned fit; this extension owns the device run.
 
 using ReactiveKernelMethods, BayesianRegressionModels, PythonCall

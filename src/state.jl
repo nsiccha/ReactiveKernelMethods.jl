@@ -292,7 +292,11 @@ mutable struct MethodState
     graph::MethodGraph
     values::Vector{Any}
     valid::BitVector
+    # For each quantity what the results that it gets are held to (`_number_types`, number_types.jl), where the method
+    # has prototypes: `run!` of a transition gives it. A state made by hand has none.
+    numbers::Union{Nothing,Vector{Any}}
 end
+MethodState(graph::MethodGraph, values::Vector{Any}, valid::BitVector) = MethodState(graph, values, valid, nothing)
 
 function MethodState(graph::MethodGraph; inputs...)
     state = MethodState(graph, Any[nothing for _ in graph.quantities], falses(length(graph.quantities)))
@@ -351,7 +355,7 @@ function read!(state::MethodState, name::Symbol)
         q = state.graph.quantities[i]
         q.kernel === nothing && throw(ArgumentError("uninitialized source $name"))
         args = map(dep -> read!(state, dep), q.dependencies)
-        value = _kept(q.kernel, invoke_kernel(q.kernel, args...), args)
+        value = _kept(q.kernel, _number_call(state.numbers, state.graph, q.kernel, (name,), args), args)
         state.values[i] = value
         state.valid[i] = true
     end

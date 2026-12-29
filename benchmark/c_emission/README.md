@@ -3,8 +3,8 @@
 The whole fixed-metric NUTS transition lowers to one ReactiveKernels (RK)
 recipe, runs natively, and emits to portable C++17 and, through RK's
 maintainer driver, to plain C11. RK 0.1.523 added the seven portable
-translations NUTS needed (snag `portable-c-scala-40b8158e`), and RK 0.1.533
-fixed the last two translator defects (snag `portable-c-if-ar-4082ee78`: a
+translations NUTS needed, and RK 0.1.533
+fixed the last two translator defects (a
 local assigned in both arms of an `if`, and an owned workspace receiving a
 borrowed vector). Evidence is compile, ABI and deterministic synthetic parity
 only: no sampler, chain or fit was run on emitted code.
@@ -16,6 +16,9 @@ control schedule as one structured RK recipe. Calls reuse the original
 `PureKernel` graph and its HAVE/WANT cut, so the readable sampler equations are
 not written again for the C target.
 
+- ReactiveKernels writes C++ in a package of its own. From 0.1.99 a process
+  that asks for C++ loads it first, with `using ReactiveKernelsCpp`. Without it
+  each function below stops before any work and names that package.
 - Entry ports are named after their quantities. Several selected outputs
   return as one named tuple. RK 0.1.522's record ABI therefore exposes
   `int name(const name_inputs*, name_outputs*)` with fields `rk_<input>` and
@@ -200,8 +203,8 @@ bundles are not distributed in this repository.
 the transition probes' C++ builds import no other allocator) measures one
 call's peak live heap. llvm-cbe's `kernel.c` also calls `calloc` (LLVM folds
 a `malloc` and `memset` into it), so the segment probe below wraps it too. Before RK 0.1.536 the portable runtime released an entry's arrays only
-at return, so a call held about 40 position-length vectors per visited leaf
-(RK snag `portable-c-loop-240ca0ed`). RK 0.1.536 frees each loop iteration's
+at return, so a call held about 40 position-length vectors per visited leaf.
+RK 0.1.536 frees each loop iteration's
 dead arrays. The probe below sets a step size of 1e-3 on a standard Gaussian,
 so the tree never turns and reaches `max_depth` with 2^`max_depth` − 1 new
 states. Peak bytes of the DynamicHMC diagonal transition:
@@ -252,16 +255,14 @@ bundle is not distributed in this repository.
 
 ## Initialization and warm-up dependency plan
 
-The 3 December user decisions `0on8v0h` and `09evgbt` distinguish two tasks.
+Two decisions of 3 December distinguish two tasks.
 Standalone CPU pre-init may advance alongside its RKM version. Nested GPU
 initialization remains experimental until its exact and approximate methods
 have adequate convergence and cost. Nothing here authorizes freezing the
 nested experiment as a production initializer.
 
-1. The initialization and warm-up are PreWarmupHMC's
-   (BatchedNUTS:initialization:package), consumed here, never ported. Its
-   first stage is L-BFGS to the MALA level, adopted for EpiNow2 on
-   BatchedNUTS:initialization's decision `17oesxb`, with the two entries
+1. The initialization and warm-up are PreWarmupHMC's, consumed here, never ported. Its
+   first stage is L-BFGS to the MALA level, adopted for EpiNow2, with the two entries
    `first_start` and `first_step`. Its warm-up entries are
    `online_*`, with the grouped `online_group` and `online_coordinate`. Since
    PreWarmupHMC 0.1.42 a group takes and returns its own chains only, and the
@@ -390,9 +391,8 @@ them, and `R CMD SHLIB` built the library.
   undefined symbols are libc's allocator and libm's functions.
 - gcc printed one note, an ABI note about 128-byte alignment in an llvm-cbe
   helper. There were no warnings.
-- Windows has not been built or run. RK snag `vendored-c-llp64-151db65a`
-  (fixed 9 December, decision `07xglgv`) made llvm-cbe select native 128-bit
-  types with `__SIZEOF_INT128__`, and this C has that header. Two checks
+- Windows has not been built or run. Since a fix of 9 December llvm-cbe selects
+  native 128-bit types with `__SIZEOF_INT128__`, and this C has that header. Two checks
   back it:
   - `clang --target=x86_64-w64-windows-gnu -fsyntax-only
     -Werror=implicit-function-declaration` (MinGW, LLP64) passes for
@@ -420,7 +420,7 @@ them, and `R CMD SHLIB` built the library.
 - The C is not in proportion. Enzyme's reverse-mode code is 82% of it
   (47,231,254 B). The model's gradient appears five times, about 9.4 MB each,
   once in every entry that evaluates the model, because entries share a
-  translation unit but no code. That is RK snag `cpp-entries-in-o-9d548cce`.
+  translation unit but no code. This is reported to RK.
 
 **Times.** These are on the Linux x86_64 build host at load about 36 on 32 CPUs, with one CPU.
 The first call of each includes compiling.
@@ -505,7 +505,7 @@ calls would need the same libm on both sides.
   (`online_group`), `W` (`first_step`) and `WX` (`online_start`).
 - Not refused: `online_group` with 7 seeds for 8 chains returns 0 and runs a
   7-chain group, where native refuses. The group kernel takes its chain count
-  from `length(seeds)` (PreWarmupHMC snag `online-group-see-9b64ca70`). Every
+  from `length(seeds)`, which is reported to PreWarmupHMC. Every
   read stays in bounds.
 
 **Drivers.** They ran in a child process, against the same entries called

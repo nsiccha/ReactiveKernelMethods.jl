@@ -4,9 +4,9 @@ import DifferentiationInterface
 import LinearAlgebra
 import LogExpFunctions
 import ReactiveKernels
-# Register both printers before defining translations or running the workload.
-# Callers need only load ReactiveKernelMethods.
-import ReactiveKernelsCpp
+# Register the JAX printer before defining translations or running the workload.
+# Callers of JAX text need only load ReactiveKernelMethods. Whoever asks for C++
+# loads ReactiveKernelsCpp (`back_ends.jl`).
 import ReactiveKernelsJAX
 import MutatingFunctions
 import TOML
@@ -65,6 +65,7 @@ export ess_rhat_method
 export lbfgs_method, pathfinder_method, pathfinder_start_method, finite_start_method, importance_resampling_method,
        write_pathfinder_starts
 
+include("back_ends.jl")
 include("emitter_fallbacks.jl")
 include("bindings.jl")
 include("indexed.jl")
@@ -91,6 +92,8 @@ include("kernel_records.jl")
 include("kernel_names.jl")
 include("stored_outside.jl")
 include("resolved_program.jl")
+# After the instructions that it walks. state.jl and program.jl call it at a run.
+include("number_types.jl")
 # Before julia.jl, whose plans keep the value flows it computes.
 include("resolve_liveness.jl")
 # The Julia planner assigns storage from each name's lifetime.
@@ -115,6 +118,7 @@ include("streaming.jl")
 include("reader.jl")
 include("adaptation.jl")
 include("window_adaptation.jl")
+include("density_target.jl")
 include("warmup_target.jl")
 include("fixed.jl")
 include("nuts_random.jl")
@@ -127,6 +131,7 @@ include("nuts_cpp.jl")
 include("nuts_segment.jl")
 include("nuts_advance.jl")
 include("wasm_sources.jl")
+include("pathfinder_metric.jl")
 include("warmuphmc.jl")
 include("warmuphmc_gpu.jl")
 include("minibatch_svi.jl")

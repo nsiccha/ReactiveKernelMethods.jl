@@ -1,6 +1,7 @@
 using Test
 using Libdl
 using ReactiveKernelMethods
+using ReactiveKernelsCpp
 using ReactiveKernels: @kernel, prepare
 
 const RKM = ReactiveKernelMethods
@@ -582,7 +583,7 @@ const FILL = (call((:tmp,), SCALED, (:col, :i)), write_column(:buf, :i, :tmp))
 const SUM = call((:total,), TOTAL, (:buf,))
 
 @testset "an array read by other calls is still written in place" begin
-    # Snag resolved-kernel-8d4361ba: a read after the loop made each write copy.
+    # A read after the loop made each write copy.
     after = program((:buf, :total), START, repeat_i(FILL...), SUM)
     @test storage(after) == decided(inplace=(:buf,))
     @test linear(check(after))

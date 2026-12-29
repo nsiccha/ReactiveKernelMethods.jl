@@ -1,5 +1,6 @@
 # Targets and helpers that test/lbfgs_method.jl, test/pathfinder_method.jl and test/pathfinder_start.jl share. Each
 # includes this file into its own module; it is no test file of its own.
+using ReactiveKernelsCpp   # `holds_forms` asks for C++ text
 
 # ℓ(θ) = -(θ - m)ᵀP(θ - m) / 2 for control = [P m].
 function gaussian(x, control)

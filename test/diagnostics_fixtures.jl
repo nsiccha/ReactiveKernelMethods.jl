@@ -4,6 +4,7 @@
 # Each of the two files includes this one in its own module. It holds no test set.
 using Test
 using ReactiveKernelMethods
+using ReactiveKernelsCpp
 using ReactiveKernelMethods: ess_rhat_point             # not exported
 import ReactiveKernels
 using ReactiveKernels: @kernel, prepare

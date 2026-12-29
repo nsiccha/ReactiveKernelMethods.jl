@@ -1,8 +1,8 @@
 module TestWideRecords
 
 # Records at and past the lengths where Base stops unrolling: a `map` over 32
-# elements, and the splat that makes a tuple of a named tuple of 33 (snag
-# native-store-map-a0252da8). A transition stores, checks and returns a record
+# elements, and the splat that makes a tuple of a named tuple of 33. A
+# transition stores, checks and returns a record
 # of any length without allocating and with a type known when compiling.
 
 using Test

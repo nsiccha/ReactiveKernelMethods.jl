@@ -214,6 +214,8 @@ const RK_FIELD_READS = Dict(
     "src/kernel_transition.jl" => [:graph => 4, :have_names => 5, :port_order => 4, :ports => 5, :want_names => 1],
     # `_is_dead_literal_compute`, which asks whether a kernel is one literal.
     "src/resolve_liveness.jl" => [:graph => 1],
+    # `_maker_said`, which reads the line of a kernel of one equation for the words of a refusal.
+    "src/number_types.jl" => [:graph => 1],
     # `_jax_same_static_kernel` and `_jax_static_kernel`, which ask for the values behind a kernel's ports.
     "src/resolved_jax.jl" => [:ports => 3],
     # `_literal_bool` and `_const_bool_recipe`: `spec.graph` would call
@@ -224,15 +226,16 @@ const RK_FIELD_READS = Dict(
     "src/sampler_transition.jl" => [:have_names => 1, :want_names => 1],
     # `_kernel_example`, which asks a kernel for the layouts of its results; `_default_wanted`, which names an argument
     # that a call leaves out; `_without_names`, which asks whether a kernel has several results; and `_kernel_inputs`,
-    # which reads the default of an argument that a call leaves out.
-    "src/source_layout.jl" => [:graph => 1, :have_names => 2, :ports => 1, :provider => 1, :want_names => 2],
+    # which reads the default of an argument that a call leaves out. `_has_choice`, which asks whether a kernel's
+    # equations hold a choice.
+    "src/source_layout.jl" => [:graph => 2, :have_names => 2, :ports => 1, :provider => 1, :want_names => 2],
     # `_name_returned` and `_known_result`, which ask the type of the port that
     # holds what a target returns, and the second also the layout of that
-    # result for examples of the inputs; `_check_chain_types`, which asks the
-    # type that a kernel declares for an input; `_model_boundary`, which reads
-    # the inputs and the result of a model's kernel; and `_join_part!`, which
-    # names the ports of a kernel that it joins to others.
-    "src/warmup_target.jl" => [:graph => 1, :have_names => 1, :port_order => 1, :ports => 6, :want_names => 1],
+    # result for examples of the inputs.
+    "src/warmup_target.jl" => [:graph => 1, :ports => 3],
+    # `_density_input_type` reads a port's declared type, `_model_boundary` the
+    # inputs and results, and `_join_part!` the ports to rename before composition.
+    "src/density_target.jl" => [:have_names => 1, :port_order => 1, :ports => 2, :want_names => 1],
 )
 
 # Whether `mod` documents `name`. Julia keeps the docstring of a module in the
@@ -388,9 +391,11 @@ end
 # loads none of them: a back end stands in `[weakdeps]`, never in `[deps]`, and
 # the code that needs one is in an extension that loads with it.
 #
-# The main module still loads C++ and JAX for callers. A change to either
-# printer therefore rebuilds this package. Remove each exception when that
-# back end moves to a weak dependency.
+# C++ stands in `[weakdeps]` without an extension: this package's functions ask
+# whether the printer is loaded and name it when it is not (`src/back_ends.jl`;
+# `test/back_ends.jl` holds that). The main module still loads JAX for callers,
+# so a change to that printer rebuilds this package. Remove the exception when
+# JAX moves to a weak dependency too.
 #
 # Not caught here: a back end that another package in `[deps]` loads, which
 # `Project.toml` does not show, and a package loaded by a name that is put
@@ -398,7 +403,7 @@ end
 const RK_BACKENDS = (:ReactiveKernelsCpp, :ReactiveKernelsJAX, :ReactiveKernelsJS, :ReactiveKernelsFlatPPL)
 # The exception: the back ends in `[deps]`, and for a file of `src` the names
 # it spells, one for each place.
-const RK_BACKENDS_IN_DEPS = [:ReactiveKernelsCpp, :ReactiveKernelsJAX]
+const RK_BACKENDS_IN_DEPS = [:ReactiveKernelsJAX]
 const RK_BACKENDS_IN_SRC = Dict("src/ReactiveKernelMethods.jl" => RK_BACKENDS_IN_DEPS)
 
 @testset "back ends of ReactiveKernels in the main module and extensions" begin
@@ -429,6 +434,10 @@ const RK_BACKENDS_IN_SRC = Dict("src/ReactiveKernelMethods.jl" => RK_BACKENDS_IN
 
     project = TOML.parsefile(joinpath(ROOT, "Project.toml"))
     @test [name for name in RK_BACKENDS if haskey(project["deps"], String(name))] == RK_BACKENDS_IN_DEPS
+    # From Julia 1.11 on, Pkg does not read a project file with a source for a
+    # package that stands in neither table, and a weak dependency alone does not
+    # count. Julia 1.10, on which these tests run, takes such a file.
+    @test setdiff(keys(project["sources"]), keys(project["deps"]), keys(project["extras"])) == Set{String}()
     sources = julia_sources(ROOT, ("src",))
     # An entry for a file that is gone would hold nothing.
     @test setdiff(collect(keys(RK_BACKENDS_IN_SRC)), sources) == String[]

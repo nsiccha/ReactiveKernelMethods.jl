@@ -7,13 +7,13 @@ scheduled program: 108 instructions
   holds at entry: max_depth in 1:62
   call sites: momentum_and_tree() 1, velocity 4, energy 2, weight 2, sum_log_accept 2,
       half_weight 2, half_accept 2, expanding 1, half_size 1, doubling() 1, signed_step 1, count 1,
-      more 2, index 1, leaf 1, momentum 2, drift_velocity 1, position 1, eval() 1, gradient 1,
+      more 2, index 1, loop_leaf 1, momentum 2, drift_velocity 1, position 1, eval() 1, gradient 1,
       n_states 1, logdensity 1, energy_error 2, log_accept 1, diverged 1, #condition1 1,
       probability 2, choose_leaf() 1, half_sum 1, #condition2 1, waiting_first 1, waiting_sum 1,
-      rho 1, #turns_70_inner 1, #turns_70_v_a 1, #turns_70_result 1, height 1, pending_first 1,
+      rho 1, #turns_71_inner 1, #turns_71_v_a 1, #turns_71_result 1, height 1, pending_first 1,
       pending_sum 1, #condition3 1, #condition4 1, log_switch 1, choose_doubling() 1, total 1,
-      #turns_76_inner 1, #turns_76_v_a 1, #turns_76_result 1, #turns_80_inner 1, #turns_80_v_a 1,
-      #turns_80_result 1, turning 1, num_doublings 1, acceptance_rate 1
+      #turns_77_inner 1, #turns_77_v_a 1, #turns_77_result 1, #turns_81_inner 1, #turns_81_v_a 1,
+      #turns_81_result 1, turning 1, num_doublings 1, acceptance_rate 1
 
 quantities
   stored: key, position, inverse_mass, control, step_size, max_depth, divergence_threshold,
@@ -24,27 +24,27 @@ quantities
       candidate_logdensity, candidate_gradient, candidate_energy, total, half_sum, tree_first,
       tree_sum, pending_first, pending_sum, weight, sum_log_accept, half_weight, half_accept,
       n_states, half_size, forward, subtree_key, choice_key, signed_step, leaf, count, index, more,
-      drift_velocity, energy_error, log_accept, probability, take, height, waiting_first,
-      waiting_sum, rho, #turns_70_inner, #turns_70_v_a, #turns_70_result, log_switch,
-      #turns_76_inner, #turns_76_v_a, #turns_76_result, far_turn, #turns_80_inner, #turns_80_v_a,
-      #turns_80_result, depth, acceptance_rate
+      loop_leaf, drift_velocity, energy_error, log_accept, probability, take, height, waiting_first,
+      waiting_sum, rho, #turns_71_inner, #turns_71_v_a, #turns_71_result, log_switch,
+      #turns_77_inner, #turns_77_v_a, #turns_77_result, far_turn, #turns_81_inner, #turns_81_v_a,
+      #turns_81_result, depth, acceptance_rate
   #joint8 = eval(position, control)
   logdensity = #joint8[1]
   gradient = #joint8[2]
   velocity = inverse_mass .* momentum
   energy = dot(momentum, velocity) / 2 - logdensity
   expanding = ((num_doublings < max_depth) & !diverged) & !turning
-  #condition1 = leaf == 0
-  #condition2 = isodd(leaf >> height) & !turning
+  #condition1 = loop_leaf == 0
+  #condition2 = isodd(loop_leaf >> height) & !turning
   #condition3 = diverged | turning
   #condition4 = !diverged & !turning
-  #record85 = (; position = left_position, momentum = left_momentum, logdensity = left_logdensity, gradient = left_gradient)
-  #record86 = (; position = right_position, momentum = right_momentum, logdensity = right_logdensity, gradient = right_gradient)
-  #record87 = (; position = proposal_position, momentum = proposal_momentum, logdensity = proposal_logdensity, gradient = proposal_gradient, energy = proposal_energy)
-  #record88 = (; first = tree_first, sum = tree_sum)
-  #record89 = (; position = candidate_position, momentum = candidate_momentum, logdensity = candidate_logdensity, gradient = candidate_gradient, energy = candidate_energy)
-  #record90 = (; position = position, momentum = momentum, inverse_mass = inverse_mass, control = control, logdensity = logdensity, gradient = gradient, velocity = velocity, energy = energy)
-  #record91 = (; first = waiting_first, sum = waiting_sum)
+  #record86 = (; position = left_position, momentum = left_momentum, logdensity = left_logdensity, gradient = left_gradient)
+  #record87 = (; position = right_position, momentum = right_momentum, logdensity = right_logdensity, gradient = right_gradient)
+  #record88 = (; position = proposal_position, momentum = proposal_momentum, logdensity = proposal_logdensity, gradient = proposal_gradient, energy = proposal_energy)
+  #record89 = (; first = tree_first, sum = tree_sum)
+  #record90 = (; position = candidate_position, momentum = candidate_momentum, logdensity = candidate_logdensity, gradient = candidate_gradient, energy = candidate_energy)
+  #record91 = (; position = position, momentum = momentum, inverse_mass = inverse_mass, control = control, logdensity = logdensity, gradient = gradient, velocity = velocity, energy = energy)
+  #record92 = (; first = waiting_first, sum = waiting_sum)
   example values the method supplies: #condition1 = false, #condition2 = false, #condition3 = false,
       #condition4 = false
 
@@ -123,7 +123,7 @@ program
         body:
           update index = index + 1
           update more = index < count
-          update leaf = index - 1
+          update loop_leaf = index - 1
           update momentum = momentum .+ (signed_step / 2) .* gradient
           update drift_velocity = inverse_mass .* momentum
           update position = position .+ signed_step .* drift_velocity
@@ -138,7 +138,7 @@ program
           update energy_error = ifelse(isnan(energy_error), oftype(energy_error, -Inf), energy_error)
           update log_accept = min(energy_error, zero(energy_error))
           update diverged = energy_error < -divergence_threshold
-          compute #condition1 = leaf == 0
+          compute #condition1 = loop_leaf == 0
           if #condition1
             merged: candidate_position, candidate_logdensity, candidate_gradient, candidate_energy,
                 half_sum, half_weight, half_accept
@@ -153,7 +153,7 @@ program
               copy half_sum = momentum
             else:
               update probability = inv(one(half_weight) + exp(half_weight - energy_error))
-              update take = choose_leaf(subtree_key, leaf, probability)
+              update take = choose_leaf(subtree_key, loop_leaf, probability)
               if take
                 merged: candidate_position, candidate_logdensity, candidate_gradient,
                     candidate_energy
@@ -172,15 +172,15 @@ program
           while #condition2
             carried: turning, tree_first, tree_sum, height, #condition2
             test:  # runs before every test of #condition2, the last one too
-              compute #condition2 = isodd(leaf >> height) & !turning
+              compute #condition2 = isodd(loop_leaf >> height) & !turning
             body:
               update waiting_first = read_slice(pending_first; dim = 1, index = height + 1)
               update waiting_sum = read_slice(pending_sum; dim = 1, index = height + 1)
               update rho = (half_sum .- waiting_sum) .+ waiting_first
-              update #turns_70_inner = rho .- (waiting_first .+ momentum) ./ 2
-              update #turns_70_v_a = inverse_mass .* waiting_first
-              update #turns_70_result = (dot(#turns_70_v_a, #turns_70_inner) <= 0) | (dot(velocity, #turns_70_inner) <= 0)
-              copy turning = #turns_70_result
+              update #turns_71_inner = rho .- (waiting_first .+ momentum) ./ 2
+              update #turns_71_v_a = inverse_mass .* waiting_first
+              update #turns_71_result = (dot(#turns_71_v_a, #turns_71_inner) <= 0) | (dot(velocity, #turns_71_inner) <= 0)
+              copy turning = #turns_71_result
               copy (tree_first, tree_sum) = (waiting_first, waiting_sum)
               update height = height + 1
           update pending_first = replace_slice(pending_first; dim = 1, index = height + 1, with = tree_first)
@@ -215,22 +215,22 @@ program
         merged: left_position, left_momentum, left_logdensity, left_gradient, right_position,
             right_momentum, right_logdensity, right_gradient, far_turn
         then:
-          update #turns_76_inner = total .- (left_momentum .+ momentum) ./ 2
-          update #turns_76_v_a = inverse_mass .* left_momentum
+          update #turns_77_inner = total .- (left_momentum .+ momentum) ./ 2
+          update #turns_77_v_a = inverse_mass .* left_momentum
           compute velocity = inverse_mass .* momentum
-          update #turns_76_result = (dot(#turns_76_v_a, #turns_76_inner) <= 0) | (dot(velocity, #turns_76_inner) <= 0)
-          copy far_turn = #turns_76_result
+          update #turns_77_result = (dot(#turns_77_v_a, #turns_77_inner) <= 0) | (dot(velocity, #turns_77_inner) <= 0)
+          copy far_turn = #turns_77_result
           copy in parallel:
               right_position = position
               right_momentum = momentum
               right_logdensity = logdensity
               right_gradient = gradient
         else:
-          update #turns_80_inner = total .- (right_momentum .+ momentum) ./ 2
-          update #turns_80_v_a = inverse_mass .* right_momentum
+          update #turns_81_inner = total .- (right_momentum .+ momentum) ./ 2
+          update #turns_81_v_a = inverse_mass .* right_momentum
           compute velocity = inverse_mass .* momentum
-          update #turns_80_result = (dot(#turns_80_v_a, #turns_80_inner) <= 0) | (dot(velocity, #turns_80_inner) <= 0)
-          copy far_turn = #turns_80_result
+          update #turns_81_result = (dot(#turns_81_v_a, #turns_81_inner) <= 0) | (dot(velocity, #turns_81_inner) <= 0)
+          copy far_turn = #turns_81_result
           copy in parallel:
               left_position = position
               left_momentum = momentum

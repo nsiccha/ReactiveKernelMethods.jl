@@ -99,8 +99,14 @@ function _sampler_emission(s::SamplerTransition{Names}; outputs=Names, kwargs...
 end
 resolved_procedure(s::SamplerTransition; kwargs...) = resolved_procedure(s.program,s.prototypes; _sampler_emission(s; kwargs...)...)
 resolved_kernel(s::SamplerTransition; kwargs...) = resolved_kernel(s.program,s.prototypes; _sampler_emission(s; kwargs...)...)
-cpp_source(s::SamplerTransition; kwargs...) = cpp_source(s.program,s.prototypes; _sampler_emission(s; kwargs...)...)
-cpp_header(s::SamplerTransition; kwargs...) = cpp_header(s.program,s.prototypes; _sampler_emission(s; kwargs...)...)
+function cpp_source(s::SamplerTransition; kwargs...)
+    _need_back_end(:cpp, :cpp_source)
+    cpp_source(s.program, s.prototypes; _sampler_emission(s; kwargs...)...)
+end
+function cpp_header(s::SamplerTransition; kwargs...)
+    _need_back_end(:cpp, :cpp_header)
+    cpp_header(s.program, s.prototypes; _sampler_emission(s; kwargs...)...)
+end
 
 _sampler_binding(name, @nospecialize(f::Union{_MethodKernel,_KernelRoutine,_KernelLayer})) = f
 function _sampler_binding(name, spec::ReactiveKernels.KernelSpec)
@@ -124,11 +130,14 @@ Base.@nospecializeinfer function _sampler_bindings(@nospecialize(bindings::Named
 end
 
 function _sampler_transition(method, prototypes::NamedTuple, inputs, outputs; gradient=nothing, draw=nothing,
-        random_inputs=nothing, names=outputs, cache_mode=:static)
+        random_inputs=nothing, names=outputs, cache_mode=:static, hinted=(), listed=nothing)
     method = _choose_producers(_before_copies(method, inputs, outputs), inputs, outputs)
     locals = Tuple(q.name for q in method.graph.quantities if isnothing(q.kernel) && q.name ∉ inputs)
     arrays = Set{Symbol}(n for (n, x) in pairs(prototypes) if x isa AbstractArray)
     program = resolve_method(method; valid=inputs, outputs, locals, cache_mode, arrays)
+    prototype = _Prototypes(prototypes)
+    _check_number_types(program, prototype, listed)
+    _check_returned_types(program, prototype, gradient, hinted)
     entry = NamedTuple{inputs}(prototypes)
     exemplars = _compact_exemplars(prototypes, entry)
     SamplerTransition{names,typeof(exemplars),typeof(entry),typeof(outputs),typeof(draw),typeof(random_inputs),
@@ -385,11 +394,13 @@ _own_given_gradient(entries, updates) =
 
 function _run_sampler(s::SamplerTransition, rng, updates)
     entries = _own_given_gradient(_sampler_entry(s, updates, rng), updates)
+    foreach(n -> _check_entry_number(n, s.inputs[n], entries[n]), keys(s.inputs))
     graph = s.method.graph
     exemplars = getfield(s, :exemplars)
     locals = (; (q.name => _exemplar(exemplars[q.name]) for q in graph.quantities
         if isnothing(q.kernel) && !haskey(entries,q.name))...)
     state = MethodState(graph; locals..., entries...)
+    state.numbers = _graph_numbers(graph, name -> get(exemplars, name, nothing))
     run!(state, s.method)
     _sampler_result(s, map(n -> read!(state,n), s.outputs))
 end

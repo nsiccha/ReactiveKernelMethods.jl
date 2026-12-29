@@ -116,8 +116,9 @@ BATCH = re.compile(r"        states = (jax\.vmap|rkm_checks\.lanes)\(lambda s: _
 SHARED = ('        _at = QUANTITIES.index("segment_evaluations")\n'
           '        _count = states[0][_at][0]\n'
           '        states = {0}(lambda s: _after_round(run(_writer(_at)(s, _count))))(states)\n')
-# The batch entry of a method that names the count as common to the batch (`QuorumMethod`'s `common`).
-COMMON = "_after_round(run(_with_common(s, common)))"
+# The batch entry of a method that names the count as common to the batch (`QuorumMethod`'s `common`) gives it to a
+# chain's round and, where the module maps the step between rounds by itself, to that step too.
+COMMON = "_with_common(s, common)"
 CHECK = "jax.lax.cond(jnp.all(v), lambda: None, lambda: jax.debug.callback(check, v))"
 # A check's rule for a batch reduces the chains' flags to one. ReactiveKernels before 0.2.284 wrote
 # the first text, which the GPU compiler joins with the kernel that computes the flags; from 0.2.284
@@ -161,8 +162,8 @@ def rewrite(text, variant, count):
         text = BATCH.sub(lambda m: SHARED.format(m.group(1)), text)
         counts["shared"] = 1
     if "own" in features:
-        assert text.count(COMMON) == 1, "the batch entry gives the chains no common count: see `shared`"
-        text = text.replace(COMMON, "_after_round(run(s))")
+        assert text.count(COMMON) in (1, 2), "the batch entry gives the chains no common count: see `shared`"
+        text = text.replace(COMMON, "s")
         counts["own"] = 1
     chosen = features.intersection(CHECK_VARIANTS)
     if chosen:

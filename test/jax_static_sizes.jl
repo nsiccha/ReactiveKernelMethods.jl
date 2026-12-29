@@ -1,6 +1,6 @@
 # An update that takes a size from an array's shape into a local, and sizes an
 # allocation with it, emits to JAX as the same size written inline does: the
-# shape is known while JAX traces (snag jax-size-local-f-7516ebaa).
+# shape is known while JAX traces.
 import ReactiveKernels
 module JAXStaticSizes
 using ReactiveKernelMethods: @kernel
@@ -53,8 +53,8 @@ end
 # (`jax_source(s; data = (:k, :cfg))`), set sizes and loop bounds that JAX knows
 # while it traces: a scalar input in integer arithmetic, a record's field, the
 # product of a record's integer array, and a field of a record that another
-# update builds from them. `k` also bounds a loop of the transition itself
-# (snag jax-source-integ-0b52f6e3). An update reads a record's fields through
+# update builds from them. `k` also bounds a loop of the transition itself.
+# An update reads a record's fields through
 # helpers: `x.name` there reads a reactive field.
 @traceable framed(control, cfg) = (; control, cfg)
 @traceable rows_of(cfg) = cfg.n
@@ -95,7 +95,7 @@ end
 # The call alone is refused for its size, which composing the record's
 # producer cures; the composed call then stops at a construct RK does not
 # translate, the keyword `init` to `maximum` of PreWarmupHMC's online refit.
-# The refusal names that construct first (snag jax-mixed-record-b5235a12).
+# The refusal names that construct first.
 @traceable function framed_peak(fc)
     v = fill(fc.control, fc.cfg.n)
     maximum(v; init = 0.0)
@@ -177,6 +177,15 @@ end
 @traceable counted_sum(table, scale) = sum(table.counts .* (scale .+ table.weights))
 @kernel counted!(s, table, scale) = begin
     total = counted_sum(table, scale)
+    return total
+end
+
+# A bound kernel that has a name of its own for the data that it is given.
+ReactiveKernels.@kernel weighted(x::Float64, weights::Vector{Int64}) = begin
+    result = x * sum(weights)
+end
+@kernel renamed!(s, counts, scale) = begin
+    total = weigh(scale, counts)
     return total
 end
 
@@ -363,6 +372,14 @@ _variates_py(M::AbstractMatrix) = "[" * join(("[" * join((_variates_py(M[i, j]) 
         "(\"weights\", (\"numbers\", \"float64\", 1)),)), strict=False)", counted_source)
     # An integer scalar becomes a static one, as `int(1.5)` is 1. A module without data has no word of them.
     @test occursin("_check_data(\"k\", k, (\"numbers\", \"int64\", 0), strict=False)", data_source)
+    # A kernel's own name for the data is not the caller's, who is told of the entry by the method's name.
+    weigh = ReactiveKernelMethods.PureKernel(S.weighted; have=(:x, :weights), want=:result,
+        types=(; x=Float64, weights=Vector{Int64}))
+    renamed = compile_state_transition(S.phase, S.renamed!, (; X0, counts=[1, 2], scale);
+        bindings=(; weigh), hints=(; total=0.0), outputs=(:total,))
+    @test run!(renamed) == (; total=4.5)
+    renamed_source = jax_source(renamed; data=(:counts,))
+    @test occursin("_check_data(\"counts\", counts, (\"numbers\", \"int64\", 1), strict=False)", renamed_source)
     rowed = compile_state_transition(S.phase, S.rowed!, (; X0, rows=[[1, 2], [3]], scale);
         hints=(; n=2, total=0.0), outputs=(:total,))
     @test run!(rowed) == (; total=3.0)
@@ -393,7 +410,7 @@ _variates_py(M::AbstractMatrix) = "[" * join(("[" * join((_variates_py(M[i, j]) 
         jax_source(repeated; data=(:scale,), float_type=Float32))
 
     # Literal locals are static as well, also for a bound kernel that declares
-    # `Int64` arguments (snag jax-nuts-variate-44b97653).
+    # `Int64` arguments.
     tiled = ReactiveKernelMethods.PureKernel(S.tiles; have=(:seed, :n, :d, :depth), want=:result,
         types=(; seed=Int64, n=Int64, d=Int64, depth=Int64))
     literal = compile_state_transition(S.phase, S.literal_sized!, (; X0, seed=7);
@@ -403,7 +420,7 @@ _variates_py(M::AbstractMatrix) = "[" * join(("[" * join((_variates_py(M[i, j]) 
     @test literal_source isa String
 
     # The segment's variates, bound in a closed method, emit inline: the same
-    # tapes as `nuts_variates` (snag jax-nuts-variate-44b97653).
+    # tapes as `nuts_variates`.
     draws = ((7, 1), (123456789, 40))
     reference = [nuts_variates(seed, t, 2, 3, 3) for (seed, t) in draws]
     draw = compile_state_transition(S.phase, S.draw!, (; X0, seed=7, t=1);
@@ -430,6 +447,7 @@ _variates_py(M::AbstractMatrix) = "[" * join(("[" * join((_variates_py(M[i, j]) 
             write(joinpath(dir, "counted_data.py"), counted_source)
             write(joinpath(dir, "counted_single.py"), counted_single)
             write(joinpath(dir, "shifted_data.py"), shifted_source)
+            write(joinpath(dir, "renamed_data.py"), renamed_source)
             write(joinpath(dir, "rowed_data.py"), rowed_source)
             write(joinpath(dir, "repeated_sizes.py"), repeated_source)
             write(joinpath(dir, "repeated_data_sizes.py"), repeated_data_source)

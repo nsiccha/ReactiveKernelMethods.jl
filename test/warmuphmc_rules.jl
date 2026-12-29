@@ -116,7 +116,7 @@ end
     @test read!(state, :restarts) == 1
 end
 
-# Snag `warmuphmc-lane-h-0f4ab27f`: the ring's two recording_target × d matrices
+# The ring's two recording_target × d matrices
 # per lane (47 MB at d = 3,075) held a 216-lane batch off an 8 GB card.
 @testset "the halo is online by default, and the ring under centring adaptation" begin
     proto = warmuphmc_prototype(Float64, 4)

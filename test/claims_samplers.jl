@@ -144,20 +144,22 @@ const EMITTER_FALLBACKS = Dict{String,Any}(
     "nuts segment of 4, dynamichmc, diagonal" => (;
         julia = [:choice_key, :forward, :key, :momentum0, :step_size, :subtree_key, :take],
         jax = "refused: ArgumentError"),
+    # A velocity that a test of a turn takes is a copy of the momentum, which the driver writes itself. So it is in none
+    # of the three lists of the low-rank metric, and the form that keeps the velocities passes on the same as the other.
     "nuts segment of 4, dynamichmc, lowrank" => (;
-        julia = [fill(Symbol("#velocity_of_result"), 10)..., :choice_key, :forward, :key,
-            :lowrank_metric, :momentum0, :step_size, :subtree_key, :take, :velocity],
+        julia = [:choice_key, :forward, :key, :lowrank_metric, :momentum0, :pulled_gradient, :pushed_velocity,
+            :step_size, :subtree_key, :take],
         jax = "refused: ArgumentError"),
-    # No join computes a velocity, so none of the kernel calls above is among these.
     "nuts segment of 4, dynamichmc, lowrank, kept velocities" => (;
-        julia = [:choice_key, :forward, :key, :lowrank_metric, :momentum0, :step_size, :subtree_key, :take, :velocity],
+        julia = [:choice_key, :forward, :key, :lowrank_metric, :momentum0, :pulled_gradient, :pushed_velocity,
+            :step_size, :subtree_key, :take],
         jax = "refused: ArgumentError"),
     "nuts segment of 4, blackjax, diagonal" => (;
         julia = [:choice_key, :forward, :key, :momentum0, :step_size, :subtree_key, :take],
         jax = "refused: ArgumentError"),
     "nuts segment of 4, blackjax, lowrank" => (;
-        julia = [fill(Symbol("#turns_v_a"), 3)..., :choice_key, :drift_velocity, :forward, :key,
-            :lowrank_metric, :momentum0, :step_size, :subtree_key, :take, :velocity],
+        julia = [:choice_key, :forward, :key, :lowrank_metric, :momentum0, :pulled_gradient, :pushed_velocity,
+            :step_size, :subtree_key, :take],
         jax = "refused: ArgumentError"),
     "warmuphmc window" => (;
         julia = [DA_RECORDS..., :block_means, :inverse_mass, :log_densities, :sampling_depths,
@@ -176,15 +178,19 @@ const EMITTER_FALLBACKS = Dict{String,Any}(
 )
 
 # Guarded branches in each sampler's program; a sampler without an entry has none.
-# All are the two further turn tests of a NUTS join, at its three calls.
+# All are the two further turn tests of a NUTS join, at its three calls. The program of a low-rank segment holds these
+# calls more than once. Its first transition stands apart from the others, since that one alone puts the metric together.
+# In both parts the first leaf of a half stands apart from the later ones, since that one alone has to compute the pulled
+# gradient where it starts. So the join of a new leaf stands four times, and each of the two joins of a finished doubling
+# twice. A leaf or a doubling runs one of them.
 const GUARDED = Dict{String,Int}(
     "nuts, dynamichmc" => 3,
     "nuts, stan" => 3,
     "nuts, dynamichmc, dense" => 3,
     "nuts advance, dynamichmc, lowrank" => 3,
     "nuts segment of 4, dynamichmc, diagonal" => 3,
-    "nuts segment of 4, dynamichmc, lowrank" => 6,
-    "nuts segment of 4, dynamichmc, lowrank, kept velocities" => 6,
+    "nuts segment of 4, dynamichmc, lowrank" => 8,
+    "nuts segment of 4, dynamichmc, lowrank, kept velocities" => 8,
     "warmuphmc window" => 3,
     "warmuphmc window, adaptive centring" => 3,
 )
@@ -200,12 +206,18 @@ const GUARDED = Dict{String,Int}(
 # they ask 0, 12, 21, 21 and 214 times. A store of a quantity that has no
 # storage does not ask and is not among them: no array is in what such a
 # quantity holds.
+# The two low-rank texts changed on 28 December 2026, when their state took the
+# momentum in factor coordinates, and had 6+1+3 and 5+2+3 places before. They
+# ask now where the diagonal metric's drivers do, at 18+1+0 places and, in each
+# of the two parts of a segment, at 11+1+0. One store more is of the metric's
+# three arrays together, and the copy before a call is of these too. How often
+# the two ask in a call was not counted again.
 const ASKING = Dict{String,@NamedTuple{keep::Int,results::Int,own::Int}}(
     "hmc step, diagonal metric, d=20" => (keep=0, results=0, own=0),
     "nuts transition, dynamichmc, diagonal metric, d=20" => (keep=9, results=1, own=0),
     "nuts advance, dynamichmc, diagonal metric, d=20" => (keep=18, results=1, own=0),
-    "nuts advance, dynamichmc, lowrank metric, d=20" => (keep=6, results=1, own=3),
-    "nuts segment of 16, dynamichmc, lowrank metric, d=20" => (keep=5, results=2, own=3),
+    "nuts advance, dynamichmc, lowrank metric, d=20" => (keep=19, results=1, own=1),
+    "nuts segment of 16, dynamichmc, lowrank metric, d=20" => (keep=23, results=2, own=2),
 )
 
 const MEASURED = Pair{String,Any}[]
