@@ -2798,10 +2798,30 @@ end
 function _lower_asked!(s, out, x, chained::Bool=false)
     from, pending = length(out), length(s.beside)
     chained |= x.head === :(=) && Meta.isexpr(last(x.args), :(=))
-    _lower_assignment!(s, out, Expr(:(=), chained ? first(x.args) : _place_before!(s, out, x), last(x.args)), chained)
+    _lower_place!(s, out, chained ? first(x.args) : _place_before!(s, out, x), last(x.args), x, chained)
     resize!(s.beside, pending)
     _ask_assignment!(s, out, from, x)
 end
+# The line `x`, whose right side `rhs` holds a step, as `place = rhs`. `v .= step!()` and `v .+= step!()` write into the array
+# that `v` holds, so the statement that gives `v` its value has `.=` again. What a step returns has a name of its own first: `v`
+# is no second name of it.
+function _lower_place!(s, out, place, rhs, x, chained::Bool=false)
+    startswith(String(x.head), '.') && _is_dotted_name(place) ||
+        return _lower_assignment!(s, out, Expr(:(=), place, rhs), chained)
+    from = length(out)
+    if _is_method_call(s, rhs)
+        name = _fresh!(s, :value)
+        _lower_assignment!(s, out, Expr(:(=), name, rhs))
+        _assign!(s, out, place, name, Expr(:(=), name, _as_written(s, rhs)))
+    else
+        _lower_assignment!(s, out, Expr(:(=), place, rhs), chained)
+    end
+    map!(statement -> _filling(statement, place), @view(out[from+1:end]), @view(out[from+1:end]))
+    nothing
+end
+_filling(x, place) = x
+_filling(x::Expr, place) = Meta.isexpr(x, :(=), 2) && first(x.args) == place ? Expr(:.=, x.args...) :
+    x.head in (:if, :elseif, :block) ? Expr(x.head, Any[_filling(a, place) for a in x.args]...) : x
 # The same for the statements that `x` added to `out` after the first `from`.
 function _ask_assignment!(s, out, from::Int, x)
     (isempty(s.beside) || length(out) == from) && return nothing
@@ -3499,7 +3519,6 @@ function _lower_authored!(s, out, x, loop)
         push!(out, _step_statement(s, nothing, _method_call!(s, out, x), x))
         return _FALLS
     elseif x.head === :(=) || (x.head === :.= && _holds_step(s, x))
-        # The line is `w = ...` from here on, and the build does not ask about its right side (`_kernel_dotted`).
         x.head === :.= && _reaches_new_form(s, last(x.args), s.outside) && _refuse("`$(_text_said(x))`, which calls a method " *
             "or draws on the right of `.=` and has, there or in the text of the method, a `let`, a `do` block, a `local` or a " *
             "function that is defined in an expression", "give the result of the call a name in a statement before the line, as " *
@@ -3511,7 +3530,7 @@ function _lower_authored!(s, out, x, loop)
         from, pending = length(out), length(s.beside)
         if _holds_step(s, rhs) || _is_entry_field(lhs)
             lhs = _place_before!(s, out, x)
-            _lower_assignment!(s, out, Expr(:(=), lhs, Expr(:call, _kr_updates[x.head], lhs, rhs)))
+            _lower_place!(s, out, lhs, Expr(:call, _kr_updates[x.head], lhs, rhs), x)
             resize!(s.beside, pending)
         else
             push!(out, x)

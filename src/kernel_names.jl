@@ -45,6 +45,8 @@ _each_write(f, ::_NameLine) = nothing
 # - `into` says that the line writes into the value that its name stands for, as `z .= y` and `copy!(z, y)`. For `z = y .+ 1`
 #   and `z .= y .+ 1` the build has the same instructions. `onto` is what a `copy!` writes. Where that is a named tuple, each field
 #   gets a new value, and the array that the field had stays as it was.
+# - `own` are the places on the left that get a copy of what they held, as `r.p` in `r = (; r..., p=copy(r.p))`. The build has no
+#   instruction for that. From the line on such a place holds an array of its own.
 # - `callers` says that the names on the left are arguments of the update, as in `set!(r, q) = (r = q)`. The line writes what the
 #   call gave for `r`, as the manual says. Until the call ends `r` and `q` are one value. The caller's two are not.
 struct _NameLineFacts
@@ -58,6 +60,7 @@ struct _NameLineFacts
     renewed::Dict{Symbol,Int}
     into::Bool
     onto::Any
+    own::Vector{Symbol}
     callers::Bool
     update::Union{Nothing,Symbol}
     place::String
@@ -71,7 +74,8 @@ struct _CopyOf
     value::Any
 end
 function _name_line!(s, line::MethodInstruction, values::Vector{Any}, left::Vector{String}, right::Vector{String},
-        to::Vector{Vector{Symbol}}, bound::Vector{Symbol}, place::String; renewed=Dict{Symbol,Int}(), into::Bool=false, onto=nothing, callers::Bool=false)
+        to::Vector{Vector{Symbol}}, bound::Vector{Symbol}, place::String; renewed=Dict{Symbol,Int}(), into::Bool=false, onto=nothing,
+        own::Vector{Symbol}=Symbol[], callers::Bool=false)
     lines, update = s.source.build.name_lines, _kernel_update(s)
     computed, states = Set{Symbol}(), Set{Symbol}()
     for x in values
@@ -79,7 +83,8 @@ function _name_line!(s, line::MethodInstruction, values::Vector{Any}, left::Vect
         _read_inside(s.source, x, computed)
         _states_inside!(states, s, x)
     end
-    push!(lines, _NameLineFacts(values, left, right, to, computed, states, bound, renewed, into, onto, callers, isnothing(update) ? nothing : update.name, place))
+    push!(lines, _NameLineFacts(values, left, right, to, computed, states, bound, renewed, into, onto, own, callers,
+        isnothing(update) ? nothing : update.name, place))
     Sequence(_NameLine(length(lines)), line)
 end
 Base.@nospecializeinfer function _states_inside!(states, s, @nospecialize(x))
@@ -106,7 +111,8 @@ Base.@nospecializeinfer function _kernel_second!(s, @nospecialize(targets::Tuple
     foreach(t -> t isa _Name || _inside!(renewed, t, 0), targets)
     isempty(kept) && isempty(bound) && isempty(renewed) && return line
     to(i) = isempty(fields) ? slots(named[i]) : slots(_name_field(s, only(named), fields[i]))
-    _name_line!(s, line, values[kept], left[kept], right[kept], Vector{Symbol}[to(i) for i in kept], bound, place; renewed,
+    own = Symbol[n for i in eachindex(values) if values[i] isa _CopyOf for n in intersect(to(i), slots(values[i].value))]
+    _name_line!(s, line, values[kept], left[kept], right[kept], Vector{Symbol}[to(i) for i in kept], bound, place; renewed, own,
         callers=!isempty(targets) && all(t -> t isa _Name && _names_callers(s, t.name), targets))
 end
 # Whether `name` is an argument of the update whose text is being built, and stands for what the call gave. A default gives
@@ -556,6 +562,7 @@ struct _NameWalk{U}
     arrays::Bool                                  # whether a line of the method writes into an array
     deepest::Int                                  # how many fields deep a place can stand (`_same_fields!`)
     above::Dict{Symbol,Int}                       # how far inside the value that the line at hand gives a name or a field a place is
+    shown::Dict{Symbol,Vector{Pair{Symbol,Int}}}  # an equation => the values that it shows, each with its link (`_shown_by_equation`)
 end
 function _NameWalk(u::_NameUses, arrays::Bool)
     ctx = u.ctx
@@ -569,7 +576,7 @@ function _NameWalk(u::_NameUses, arrays::Bool)
     # A value can come through names that have it deeper than any line reads it.
     deepest = 2 * maximum(n -> _depth(u.whole, n), keys(u.whole); init=0) + 4
     _NameWalk(u, readers, copy(u.whole), fields, Dict{Symbol,Symbol}(), _ValueLink[],
-        Dict{Tuple{Symbol,Union{Nothing,Symbol}},String}(), arrays, deepest, Dict{Symbol,Int}())
+        Dict{Tuple{Symbol,Union{Nothing,Symbol}},String}(), arrays, deepest, Dict{Symbol,Int}(), Dict{Symbol,Vector{Pair{Symbol,Int}}}())
 end
 _depth(whole, n::Symbol) = haskey(whole, n) ? 1 + _depth(whole, whole[n]) : 0
 const _NO_PLACES = Dict{Symbol,Symbol}()
@@ -654,13 +661,15 @@ function _held_now!(w::_NameWalk, at::_Known, n::Symbol)
         q in seen && continue
         push!(seen, q)
         delete!(at.held, q)
+        # Its value is another one now. What it shows, a name that took it before shows by itself (`_same_with`).
+        _forgets!(at, w, q)
         append!(pending, get(w.readers, q, ()))
     end
     push!(at.held, n)
 end
 # The method writes into what `d` holds, or into a field of it. `d` has what was written, but for one entry of an array.
 function _writes_into!(w::_NameWalk, at::_Known, d::Symbol; entry::Bool=false)
-    foreach(((m, x),) -> _misses!(w, at, m, d, x.link, true), _same_as(at, d))
+    foreach(((m, x),) -> _misses!(w, at, m, d, x.link, true), _same_with(w, at, d))
     entry || delete!(at.missed, d)
     _held_now!(w, at, d)
     entry || foreach(p -> _writes_into!(w, at, p), values(_places_in(w, d)))
@@ -697,7 +706,7 @@ function _copies!(w::_NameWalk, at::_Known, pairs, links)
     foreach((p, x) -> _flat_pairs!(flat, w, first(p), last(p), x), pairs, links)
     # All are read before one is written.
     misses = Any[_missed_behind(w, at, n, isempty(_places_in(w, d))) for (d, n, _) in flat]
-    before = [_same_as(at, n) for (_, n, _) in flat]
+    before = [_same_with(w, at, n) for (_, n, _) in flat]
     given = Set{Symbol}(d for (d, _, _) in flat)
     for (d, _, _) in flat
         _new_value!(w, at, d, given)
@@ -736,7 +745,7 @@ end
 # The link from a value to its field.
 function _link_in!(w::_NameWalk, link::Int, d::Symbol, n::Symbol, field::Symbol)
     x = w.links[link]
-    _link!(w, _ValueLink(d, n, x.left, x.right, "$(x.path).$field", false, x.callers, x.update, x.place))
+    _link!(w, _ValueLink(d, n, x.left, x.right, "$(x.path).$field", x.made, x.callers, x.update, x.place))
 end
 function _link!(w::_NameWalk, x::_ValueLink)
     x.made || for (n, side) in ((x.new, x.left), (x.old, x.right))
@@ -791,16 +800,25 @@ function _in_line!(w::_NameWalk, at::_Known, facts::_NameLineFacts, i::MethodIns
     pairs, others = _handed(i), Symbol[]
     given = Set{Symbol}(first(p) for p in pairs)
     _each_write(d -> d in given || push!(others, d), i)
-    # An entry of an array on the right, `a = w[1]`, is read.
     if _only_copies(i)
         foreach(d -> _new_value!(w, at, d), others)
         _copies!(w, at, pairs, _line_links!(w, facts, pairs))
     else
-        _names_after!(w, at, i)
+        # An entry of an array on the right, as in `a, t = v[1], w`, is read, and one on the left is written after all is read.
+        _asks!(w, at, filter(!in(given), _reads_of(w, _beside_copies(i))))
+        _copies!(w, at, pairs, _line_links!(w, facts, pairs))
+        _names_after!(w, at, _beside_copies(i))
     end
-    union!(given, others)
+    foreach(d -> _own_now!(w, at, d), facts.own)
+    union!(given, others, facts.own)
     foreach(d -> _renews!(w, at, d, given), facts.bound)
     foreach(d -> _renews!(w, at, d, given), keys(facts.renewed))
+end
+# `d` gets a copy of what it held. A write that it had missed is missing in the copy too.
+function _own_now!(w::_NameWalk, at::_Known, d::Symbol)
+    missed = get(at.missed, d, nothing)
+    _new_value!(w, at, d)
+    isnothing(missed) || (at.missed[d] = missed)
 end
 function _above!(w::_NameWalk, d::Symbol, far::Int)
     w.above[d] = max(get(w.above, d, 0), far)
@@ -826,6 +844,8 @@ end
 _only_copies(::Union{Assign,CopyFields,Publish,SetValue,Materialize,Supply,_NameLine,_KnownAgain,_LeftOut}) = true
 _only_copies(x::Sequence) = all(_only_copies, x.instructions)
 _only_copies(::MethodInstruction) = false
+_beside_copies(x::Sequence) = Sequence(MethodInstruction[_beside_copies(i) for i in x.instructions if !(i isa Union{Assign,CopyFields,Publish})])
+_beside_copies(x::MethodInstruction) = x
 function _of_its_own!(w::_NameWalk, at::_Known, d::Symbol)
     for (m, x) in _same_as(at, d)
         0 < x.levels <= get(w.above, d, 0) || continue
@@ -853,22 +873,58 @@ function _names_after!(w::_NameWalk, at::_Known, x::Transition)
     end
     _asks!(w, at, x.inputs)
     # `t = y'` shows what `y` holds.
-    shown = Pair{Symbol,Int}[]
-    w.arrays && for d in x.outputs, line in w.uses.ctx.layouts.rules
-        line.outputs == x.outputs && line.inputs == x.inputs && line.infer isa _MathLayout && d ∉ x.inputs || continue
-        # `copy(first((w, v)))` before a later step of its line: the syntax pass leaves the copy to its own name (`_said_local`).
-        said = match(r"^the value of `(.*)` in `", string(get(w.uses.ctx.build.said, d, "")))
-        isnothing(said) || !_says_copy(only(said)) || continue
-        for n in _arrays_shown(w, line, d)
-            push!(shown, n => _link!(w, _ValueLink(d, n, _said_bare(w.uses.ctx, d), _shown_text(w, line, d), "", true, false,
-                _said_update(w.uses.ctx, d), "")))
-        end
+    flat = Tuple{Symbol,Symbol,Union{Nothing,_SameValue}}[]
+    for d in x.outputs, (n, link) in _shown_by(w, x.kernel, x.outputs, x.inputs, d)
+        n in x.outputs || _flat_pairs!(flat, w, d, n, _SameValue(0, link))
     end
+    same = [_same_with(w, at, n) for (_, n, _) in flat]
     foreach(d -> _new_value!(w, at, d, x.outputs), x.outputs)
-    for (n, link) in shown, (m, _) in [n => nothing; _same_as(at, n)]
-        _same!(at, w.links[link].new, m, _SameValue(0, link))
+    for ((d, n, x), others) in zip(flat, same)
+        isnothing(x) && continue
+        _same!(at, d, n, x)
+        foreach(((m, y),) -> _same!(at, d, m, _SameValue(min(x.levels, y.levels), x.link)), others)
     end
     at
+end
+# What the line or the equation with this `kernel` shows of what it reads under the name `d`, each with its link.
+function _shown_by(w::_NameWalk, kernel, outputs, inputs, d::Symbol)
+    shown = Pair{Symbol,Int}[]
+    (w.arrays || _name_kind(w, d) === :named_tuple) && kernel isa PureKernel || return shown
+    ctx = w.uses.ctx
+    # `copy(first((w, v)))` before a later step of its line: the syntax pass leaves the copy to its own name (`_said_local`).
+    said = match(r"^the value of `(.*)` in `", string(get(ctx.build.said, d, "")))
+    isnothing(said) || !_says_copy(only(said)) || return shown
+    # The build has one instruction for each value of `t, x = w, 1.0`, and one text for all.
+    for line in get(ctx.build.computed, getfield(kernel, :spec), ())
+        line = line::_LayoutRule
+        d in line.outputs && issubset(outputs, line.outputs) && issubset(inputs, line.inputs) || continue
+        for n in _values_shown(w, line, d)
+            n === d || push!(shown, n => _link!(w, _ValueLink(d, n, _said_bare(ctx, d), _shown_text(w, line, d), "", true, false,
+                _said_update(ctx, d), "")))
+        end
+    end
+    shown
+end
+# The same for an equation of the state, as `ew = w'`.
+function _shown_by_equation(w::_NameWalk, n::Symbol)
+    get!(w.shown, n) do
+        ctx = w.uses.ctx
+        _declared(ctx, n) || return Pair{Symbol,Int}[]
+        q = _quantity(ctx, n)
+        isnothing(q.kernel) ? Pair{Symbol,Int}[] : _shown_by(w, q.kernel, (n,), q.dependencies, n)
+    end
+end
+# The names that stand for the value of `n`: those of `_same_as`, and what the equation of `n` shows as long as no statement
+# has given `n` another value.
+function _same_with(w::_NameWalk, at::_Known, n::Symbol, seen=Set{Symbol}())
+    same = _same_as(at, n)
+    n in at.held || n in seen && return same
+    push!(seen, n)
+    for (m, link) in _shown_by_equation(w, n)
+        push!(same, m => _SameValue(0, link))
+        append!(same, (k => _SameValue(min(0, x.levels), link) for (k, x) in _same_with(w, at, m, seen) if k !== n))
+    end
+    same
 end
 function _names_after!(w::_NameWalk, at::_Known, x::MethodInstruction)
     _each_write(d -> _new_value!(w, at, d), x)
@@ -897,16 +953,18 @@ function _names_after!(w::_NameWalk, at::_Known, x::While)
         _either!(at, test!(_names_after!(w, copy(at), x.body))) || return at
     end
 end
-# The arrays of which `line` gives `y` a view, as `y'`, `transpose(y)` and `vec(y)` do. What a function of the author's gives
-# back the build does not know, and the manual says so.
-function _arrays_shown(w::_NameWalk, line::_LayoutRule, y::Symbol)
-    ctx, infer = w.uses.ctx, line.infer
-    _name_kind(w, y) in (:array, :unknown) || return Symbol[]
-    any(n -> _name_kind(w, n) in (:array, :unknown), line.inputs) || return Symbol[]
+# The arrays of which `line` gives `y` a view, as `y'`, `transpose(y)` and `vec(y)` do, or one that it chooses, as `c ? v : w`.
+# For a named tuple those that it chooses. What a function of the author's gives back the build does not know, and the
+# manual says so.
+function _values_shown(w::_NameWalk, line::_LayoutRule, y::Symbol)
+    ctx, infer, kind = w.uses.ctx, line.infer, _name_kind(w, y)
+    kinds = kind === :named_tuple ? (kind,) : kind in (:array, :unknown) ? (:array, :unknown) : ()
+    any(n -> _name_kind(w, n) in kinds, line.inputs) || return Symbol[]
     k = length(infer.expressions) == length(line.outputs) ? findfirst(==(y), line.outputs) : 1
     given = Dict{Symbol,Any}(port => _HeldPlace(n, _Part(n, _type_at_end(w, n))) for (port, n) in zip(infer.ports, line.inputs))
-    places = _given_places!(Any[], ctx, _typed_text(infer.expressions[k], given, infer.author), A -> !_holds_no_array(A))
-    Symbol[place.said for place in places if place.said isa Symbol]
+    can = kind === :named_tuple ? A -> !(typeintersect(A, NamedTuple) <: Union{}) : A -> !_holds_no_array(A)
+    places = _given_places!(Any[], ctx, _typed_text(infer.expressions[k], given, infer.author), can)
+    Symbol[place.said for place in places if place.said isa Symbol && _name_kind(w, place.said) in kinds]
 end
 function _shown_text(w::_NameWalk, line::_LayoutRule, y::Symbol)
     infer = line.infer
@@ -993,6 +1051,12 @@ function _missed_said(w::_NameWalk, x::_Missed, read::Symbol, back::Bool, what::
     # The caller can get the value itself, or another one that a line has taken from it.
     uses = "writes $into$written" * (back && _is_part_of(w, x.name, read) ?
         (endswith(written, ',') ? "" : ",") * " and the caller gets $name back" : " and reads $name after that")
+    # The build has no `copy` of a named tuple inside an expression.
+    whole = chopsuffix(text(old), path)
+    l.made && !isempty(path) && return "$by gives `$b` the value `$a`, which in Julia can be the named tuple " *
+        "`$whole` itself and is no copy of it. The method $uses. Here `$b` has values of its own, and a write under " *
+        "one name does not reach the other. Make `$b` after the write, or give it a copy in a line of its own, " *
+        "`$b = copy($whole)`, inside an `if` where the line makes a choice" * _said_at(l.place)
     l.made && return "$by gives `$b` the value `$a`, which in Julia shows an array and is no copy of it. The method $uses. " *
         "Here `$b` has values of its own, and a write under one name does not reach the other. Make `$b` after the write, or " *
         "take a copy, `$b = copy($a)`" * _said_at(l.place)
@@ -1003,8 +1067,10 @@ end
 _is_part_of(w::_NameWalk, n::Symbol, x::Symbol) = n === x || haskey(w.whole, n) && _is_part_of(w, w.whole[n], x)
 _said_at(place::String) = isempty(place) ? "" : "\n  at $place"
 function _said_place(w::_NameWalk, n::Symbol)
+    of = get(w.whole, n, nothing)
+    field = isnothing(of) ? nothing : findfirst(==(n), _places_in(w, of))
+    isnothing(field) || return string(_said_place(w, of), '.', field)
     _declared(w.uses.ctx, n) && return _said_bare(w.uses.ctx, n)
-    of = w.whole[n]
     string(_said_place(w, of), chopprefix(String(n), String(of)))
 end
 

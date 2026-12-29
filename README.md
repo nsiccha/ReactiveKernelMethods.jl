@@ -267,10 +267,11 @@ and a method's name says what the method does:
   counter alone, `rng.counter`, is a number: what a line reads of it before the
   first draw stays, and a method that reads it under the other name after a draw
   is refused.
-- The build does not see a second name in three places: where a function of Julia
+- The build does not see a second name in four places: where a function of Julia
   gives back the very array that it was given, as `same(y) = y`, where a name
-  lasts from one method of a state to the next, and in an entry of a bank, as
-  `row = rows[i]`. Write `copy` there if one of the two is written.
+  lasts from one method of a state to the next, in an entry of a bank, as
+  `row = rows[i]`, and in the column or row of a loop, as `q` in
+  `for q in eachcol(A)`. Write `copy` there if one of the two is written.
 - A named tuple or a random stream that is handed whole to an update of a
   state, with `!`, is no copy. `r = (; r..., counter=0)`, `r = q` and
   `copy!(r, q)` give the caller's the whole value, `r.counter = 0` writes its

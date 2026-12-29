@@ -2701,6 +2701,7 @@ function _names_needed(ctx, bodies, outputs)
     named = Symbol[outputs...]
     for body in bodies
         _joining(ctx, n -> (push!(named, n); n), body)
+        _each_test(n -> push!(named, n), body)
         _each_write(n -> push!(named, n), body)
         _each_copy((d, _) -> push!(named, d), body)
     end
@@ -2950,6 +2951,12 @@ _joining(ctx, r, x::Sequence) = Sequence(MethodInstruction[_joining(ctx, r, i) f
 _joining(ctx, r, x::Choose) = Choose(x.condition, _joining(ctx, r, x.yes), _joining(ctx, r, x.no))
 _joining(ctx, r, x::Repeat) = Repeat(x.count, _joining(ctx, r, x.body), x.index)
 _joining(ctx, r, x::While) = While(x.condition, _joining(ctx, r, x.body), isnothing(x.test) ? nothing : _joining(ctx, r, x.test))
+# The conditions and the numbers of rounds in `x`, which `_joining` leaves alone.
+_each_test(f, ::MethodInstruction) = nothing
+_each_test(f, x::Sequence) = foreach(i -> _each_test(f, i), x.instructions)
+_each_test(f, x::Choose) = (f(x.condition); _each_test(f, x.yes); _each_test(f, x.no))
+_each_test(f, x::Repeat) = (f(x.count); _each_test(f, x.body))
+_each_test(f, x::While) = (f(x.condition); _each_test(f, x.body); isnothing(x.test) || _each_test(f, x.test))
 
 # ---- Evaluate a field before the copy that will need it ------------------
 

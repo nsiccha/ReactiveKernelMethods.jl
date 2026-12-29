@@ -1428,6 +1428,8 @@ end
 Base.@nospecializeinfer function _given_places!(places::Vector{Any}, ctx, @nospecialize(x), @nospecialize(can))
     again(@nospecialize(a)) = _given_places!(places, ctx, a, can)
     Meta.isexpr(x, :kr_gives) && return again(first(x.args))
+    # `[w...]` holds the entries of `w`, and not `w`.
+    Meta.isexpr(x, :..., 1) && return again(Expr(:ref, only(x.args), _SOME_INDEX))
     x isa Union{_HeldPlace,_HeldCall,Expr} && can(_type_held(ctx, x)) || return places
     # Julia compares no array with a number.
     Meta.isexpr(x, :call) && _called_name(first(x.args)) in _HANDS_ON_LARGEST &&
@@ -1521,11 +1523,13 @@ end
 # arrays, are the same arrays. A name as an index is that of a field.
 function _takes_entries(ctx, x)
     Meta.isexpr(first(x.args), (:tuple, :vect)) && return false
-    several = any(x.args[2:end]) do i
+    of = _type_held(ctx, first(x.args))
+    _type_has_arrays(of) && return false
+    # In an array of numbers an index of no known type, as the `i` of `[w[i] for i in 1:2]`, finds a number or makes an array.
+    of <: AbstractArray || any(x.args[2:end]) do i
         T = _type_held(ctx, i)
         T !== Any && !(T <: Union{Integer,Symbol})
     end
-    several && !_type_has_arrays(_type_held(ctx, first(x.args)))
 end
 # Whether a value of the type `T` can have entries that hold an array. One of a type that is not known can.
 Base.@nospecializeinfer function _type_has_arrays(@nospecialize(T))

@@ -233,8 +233,9 @@ Base.@nospecializeinfer function _source_math(s, derived, @nospecialize(dest), @
     types = _source_ports(s,ports,names)
     if !isnothing(s.layouts)
         _called_identities!(s,expressions,ports,names,place)
-        _layout_rule!(_MathLayout(_julia_names(ports),Any[expressions...],place,later),
-            s,_source_names(s,dest),names)
+        rule = _LayoutRule(names,_source_names(s,dest),_MathLayout(_julia_names(ports),Any[expressions...],place,later))
+        _layout_rule!(rule.infer,s,rule.outputs,names)
+        push!(get!(Vector{Any},s.build.computed,spec),rule)
     end
     _source_recipe(s,derived,dest,_pure_kernel(spec,ports,want,types),names)
 end

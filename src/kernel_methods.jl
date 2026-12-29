@@ -354,12 +354,14 @@ mutable struct _BuildFacts
     name_lines::Vector{Any}          # the lines that bind a name, give a value a second name or write into one (`_NameLineFacts`)
     walks::Vector{Any}               # the walks through the lines of the finished methods, which wait for the types (`_refuse_missed`)
     given_back::Union{Nothing,Vector{Symbol}} # the names that the caller selected as outputs, or `nothing` where it can read every one (`_NameUses`)
+    computed::IdDict{Any,Vector{Any}} # the kernel of a line or an equation that computes => the rules of its text, one for each time that it was built (`_shown_by`)
 end
 _BuildFacts() = _BuildFacts(_BuildFrame(), Dict{Any,Symbol}(), Any[], Any[], 0, Set{Symbol}(), identity, Set{Symbol}(), Symbol[],
     Dict{Symbol,Vector{Symbol}}(), _BankLength[], Any[], IdDict{Any,Any}(), Dict{Symbol,Any}(), Dict{Symbol,Any}(), Dict{Symbol,Any}(), Any[],
     Pair{Symbol,Symbol}[], Dict{Symbol,Int}(),
     Any[], (), nothing, Dict{Symbol,Any}(), Set{Any}(), Dict{Any,Any}(), Dict{Symbol,String}(), Dict{Symbol,Union{Symbol,String}}(),
-    Set{Symbol}(), Set{Symbol}(), Any[], Dict{Symbol,Pair{Symbol,Symbol}}(), Any[], Pair{String,Symbol}[], Any[], Any[], Any[], Any[], nothing)
+    Set{Symbol}(), Set{Symbol}(), Any[], Dict{Symbol,Pair{Symbol,Symbol}}(), Any[], Pair{String,Symbol}[], Any[], Any[], Any[], Any[], nothing,
+    IdDict{Any,Vector{Any}}())
 
 # The arguments are a dictionary, since each call and each lifted operand adds
 # names: a `NamedTuple` of them would be a new type, and new code, every time.
@@ -4081,10 +4083,12 @@ function _kr_names_assignment(lhs, rhs, env, line, caller, derived, said=Expr(:(
     held(value) = !Meta.isexpr(value,:ref) ? _kr_member(value,env) :
         :($(_kr_call(:_kernel_is_tuple,_kr_member(first(value.args),env))) ? $(_kr_member(value,env)) : nothing)
     named_value(v,value) = _is_copy(caller,v) ? _kr_call(:_CopyOf,held(value)) : held(value)
-    any(t -> Meta.isexpr(t,:ref),targets) || (built = _kr_call(:_kernel_second!,env,
-        _kr_targets(targets,env),
-        Expr(:tuple,(named_value(v,value) for (v,value) in zip(given,values))...),
-        Expr(:tuple,(shown(t) for t in targets)...),Expr(:tuple,(shown(v) for v in values)...),built,_kr_place(line)))
+    # An entry on the left, as in `t, v[1] = w, a`, is written, and gets no name.
+    names = findall(t -> !Meta.isexpr(t,:ref),targets)
+    isempty(names) || (built = _kr_call(:_kernel_second!,env,
+        _kr_targets(targets[names],env),
+        Expr(:tuple,(named_value(given[i],values[i]) for i in names)...),
+        Expr(:tuple,(shown(targets[i]) for i in names)...),Expr(:tuple,(shown(values[i]) for i in names)...),built,_kr_place(line)))
     all(v -> _is_copy(caller,v),given) || return built
     deep = all(v -> _julias_name(first(v.args),caller) === :deepcopy,given)
     _kr_call(:_kernel_copies!,env,_kr_call(:_kernel_lines,env),built,deep)
