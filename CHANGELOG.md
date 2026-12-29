@@ -11,9 +11,19 @@ this file. An entry that breaks something a dependant relies on says
 
 ## 0.1.98
 
-**Breaking in this version:** the package needs ReactiveKernels 0.2.417 or
-later, and an environment that pins it by its URL has to name its folder. The
-next section says how.
+**Breaking in this version.** Each of these says Breaking where it stands
+below, with what to change.
+
+- **The package needs ReactiveKernels 0.2.417 or later,** and an environment
+  that pins it by its URL has to name its folder.
+- **Some updates that gave another value than Julia are refused,** above all a
+  write or a draw under one of two names of a value.
+- **Other such updates are built and give Julia's value now,** so their results
+  change.
+- **Four more names belong to a NUTS method,** and an extension cannot use them
+  for a function of its own.
+- **BRM models:** `brm_centering_kernels(rk)` can ask for a choice, and a new
+  WarmupHMC export has other sampler positions by default.
 
 ### ReactiveKernels 0.2.417
 
@@ -35,7 +45,7 @@ next section says how.
 
 0.1.97 lists sixteen such forms. Eight of them now give Julia's value or are
 refused when the method is built. The other eight are listed at the end of this
-section.
+section, with two more limits.
 
 **Breaking: refused now, with what to write instead**
 
