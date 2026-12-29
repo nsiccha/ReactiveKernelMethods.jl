@@ -763,8 +763,9 @@ function _copies!(w::_NameWalk, at::_Known, pairs, links)
     for (i, (d, n, x)) in enumerate(flat)
         isnothing(x) && continue
         n in given || _same!(at, d, n, x)
-        # `t, z.b = z, a`: `t` is `z` itself, and has the field that the line writes.
-        n in given && x.levels > 0 && !(get(w.whole, n, n) in given) && _misses!(w, at, d, n, x.link, false)
+        # `t, z.b = z, a`: `t` is `z` itself, and has the field that the line writes. In `t, z = z, t` the line writes no
+        # field: `z` stands for another named tuple after it.
+        n in given && x.levels > get(w.above, n, 0) && _misses!(w, at, d, n, x.link, false)
         for (m, y) in before[i]
             m in given || _same!(at, d, m, _SameValue(min(x.levels, y.levels), x.link))
         end
@@ -954,7 +955,8 @@ function _names_after!(w::_NameWalk, at::_Known, x::Transition)
     # Two results with one value, as in `t, s, x = w, w, 1.0`. Where the line chooses both, they can be never the same, as in
     # `t, s = c ? (w, v) : (v, w)`, and nothing says so.
     chosen(d) = count(y -> first(y) === d, flat) > 1
-    for (i, (d, n, x)) in enumerate(flat), (other, m, y) in flat[1:i-1]
+    for (i, (d, n, x)) in enumerate(flat), j in 1:i-1
+        (other, m, y) = flat[j]
         m === n && other !== d && !(isnothing(x) || isnothing(y) || chosen(d) && chosen(other)) &&
             _same!(at, d, other, _SameValue(min(x.levels, y.levels), x.link))
     end

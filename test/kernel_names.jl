@@ -532,6 +532,34 @@ end
     refused("t", "t = z.p\nz = (; z..., b=1.0)\nz.p[1] = 9.0\nout = sum(t)"; old="z.p")
 end
 
+# The names on the left stand for other named tuples after the line. That is no write into the old ones.
+@testset "named tuples that change their names in one line" begin
+    q, s = "q = (; p=3 .* w, b=7.0)\n", "s = (; p=4 .* w, b=5.0)\n"
+    right(body, outputs=(:out,); updates="") = @test gives_julias_values(body, outputs; updates)
+    refused(old, new, body) = @test_throws "`go!` gives the named tuple `$old` a second name, `$new`, " build("", body, (:out,))
+    right("$(q)z, q = q, z\nout = z.b + 10.0 * q.b + sum(z.p)")
+    right("$(q)z, q = q, z\nz.b = 9.0\nz.p[1] = 8.0\nout = q.b + sum(q.p)")
+    right("$(q)$(s)q, s = s, q\nout = q.b + 10.0 * s.b + sum(q.p)")
+    right("$(q)for i in 1:n\nz, q = q, z\nend\nout = z.b + 10.0 * q.b")
+    right("$(q)if c\nz, q = q, z\nend\nout = z.b + 10.0 * q.b")
+    @testset "three in a ring: $line" for line in ("z, q, s = q, s, z", "z, q, s = s, z, q", "q, s, z = s, z, q")
+        right("$q$s$line\nout = z.b + 10.0 * q.b + 100.0 * s.b + sum(s.p)")
+    end
+    @testset "arguments" begin
+        change(l) = "change!($l) = begin\nl, k = k, l\nreturn l.b + 10.0 * k.b\nend"
+        right("$(q)out = change!(z, q)"; updates=change("l, k"))
+        right("$(q)out = change!(q)"; updates=change("l; k=z"))
+    end
+    # A field that the line writes beside them is still a write into the old one.
+    right("$q$(s)q, s, z.b = s, q, x\nout = q.b + 10.0 * s.b + z.b")
+    refused("z", "s", "$q$(s)q, s, z.b = s, z, x\nout = s.b")
+    refused("q", "t", "$(q)t, q.b = q, x\nout = t.b")
+    refused("z", "q", "$(q)q, z.b = z, x\nout = q.b")
+    # Another name of the old one goes with it.
+    refused("z", "q", "$(q)t = z\nz, q = q, z\nq.b = 5.0\nout = t.b")
+    right("$(q)t = z\nz, q = q, z\nz.b = 5.0\nout = t.b + 10.0 * q.b")
+end
+
 @testset "a line that reads the name to which it gives a value" begin
     refused(new, text, body) = @test_throws "a line gives `$new` the value `$text`, which in Julia " build("", body, (:out,))
     right(body) = @test gives_julias_values(body, (:out,))
@@ -540,6 +568,9 @@ end
     refused("w", "c ? w : y", "t = w\nw = c ? w : y\nw[1] = 9.0\nout = sum(t)")
     refused("t", "vec(t)", "t = w\nt = vec(t)\nt[1] = 9.0\nout = sum(w)")
     right("t = w\nt = t .+ 1.0\nt[1] = 9.0\nout = sum(w)")
+    # `permutedims` makes a new matrix of a matrix, and shows a vector as one row.
+    right("m = y * w'\nt = m\nm = permutedims(m)\nm[:, 1] = w\nout = t[2, 1]")
+    refused("t", "permutedims(w)", "t = permutedims(w)\nw[1] = 9.0\nout = sum(t)")
     # Two results with one value, and two with values of their own.
     refused("s", "w", "t, s, x = w, w, 1.0\nt[1] = 9.0\nout = sum(s)")
     right("t, s, x = w, y, 1.0\nt[1] = 9.0\nout = sum(s)")
