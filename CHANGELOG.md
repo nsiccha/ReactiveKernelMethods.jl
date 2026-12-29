@@ -24,6 +24,23 @@ below, with what to change.
   a named tuple and one that a function made, and a choice between a matrix and a
   transposed vector.
 
+### A model's log density as the target of every gradient method but one
+
+- **New: eleven more builders take `logdensity` and `ad_backend`** in place of
+  `value_and_gradient`, as `warmuphmc_method` and `fixed_dense_method` do:
+  `reactive_nuts_method`, `nuts_advance_method`, `nuts_segment_method`,
+  `nuts_step_size_search_method`, `hamiltonian_monte_carlo`, `lbfgs_method`,
+  `finite_start_method`, `pathfinder_method`, `pathfinder_start_method`,
+  `mclmc_method` and `mclmc_tuning_method`. The model is a kernel of the position,
+  or of the position and its data, which the method takes as `control`. The
+  method differentiates it in the position. `riemannian_hmc` still takes
+  `value_and_gradient` alone, because it needs the derivative of its metric too.
+- **New: `nuts_advance_kernel(method; ...)` takes a method that is already built,**
+  and this is the way to give it a model:
+  `nuts_advance_kernel(nuts_advance_method(; logdensity, ad_backend); ...)`. In
+  the call of `nuts_advance_kernel` itself, `logdensity` is the value at the first
+  position, a number, as before. A model given there is refused with this call.
+
 ### Updates that gave another value than Julia, without an error
 
 - **Breaking: a choice between a named tuple and one that a function made is a
