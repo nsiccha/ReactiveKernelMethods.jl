@@ -21,6 +21,7 @@ Base.getproperty(x::Fields, n::Symbol) = of(x)[n]
 Base.setproperty!(x::Fields, n::Symbol, v) = (of(x)[n] = v)
 Base.keys(x::Fields) = keys(of(x))
 Base.merge(a::NamedTuple, x::Fields) = merge(a, NamedTuple(of(x)))
+Base.merge(x::Fields, y::Fields) = Fields(merge(of(x), of(y)))
 apart(x) = x isa Union{Fields,AbstractArray} ? copy(x) : x
 Base.copy(x::Fields) = Fields(Dict{Symbol,Any}(k => apart(v) for (k, v) in of(x)))
 # `copy!` gives each field a value of its own, and the array that the field had stays as it was.
@@ -435,6 +436,58 @@ end
         "after that", "t = copy(z)\nt = let r = z; r end\nt.b = 5.0\nout = z.b")
     @test_throws "a second name, `other`, and the method draws from " build("",
         "other = copy(rng)\nother = let r = rng; r end\nx = randn(other)\nout = randn(rng)", (:x, :out))
+end
+
+# A named tuple that a choice or a `let` makes holds the arrays and the streams that its text names.
+@testset "a second name in a field of a named tuple that an expression makes" begin
+    right(body, outputs=(:x, :out); kw...) = @test gives_julias_values(body, outputs; kw...)
+    refused(said, body, outputs=(:x, :out); updates="", kw...) = @test_throws said build(updates, body, outputs; kw...)
+    choice, after = "t = c ? (; p=w, s=1.0) : (; p=y, s=2.0)", "w[1] = 9.0\nout = sum(t.p)"
+    refused("gives `t.p` the value `c ? w : y`, which in Julia shows an array and is no copy of it. The method writes into `w` " *
+        "and reads `t.p` after that", "$choice\n$after")
+    refused("Make `t.p` after the write, or put a copy into it, `copy(w)`", "$choice\n$after")
+    @testset "$line" for line in (choice, "t = let v = w; (; p=v, s=1.0) end", "t = let r = (; p=w, s=1.0); r end",
+            "t, x = c ? ((; p=w, s=1.0), 1.0) : ((; p=y, s=1.0), 2.0)", "t = c ? (; p=w, s=1.0) : (; p=copy(y), s=2.0)")
+        refused("writes into `w` and reads `t.p` after that", "$line\n$after")
+        refused("writes into `t.p` and reads `w` after that", "$line\nt.p[1] = 9.0\nout = sum(w)")
+        right("$line\nout = sum(t.p) + sum(w)")
+        # The name, and the field, have another value before the write.
+        right("$line\nt.p = copy(w)\n$after")
+        right("$line\nw[1] = 9.0\nt.p = 2 .* w\nout = sum(t.p)")
+    end
+    right("$choice\nw[1] = 9.0\nout = t.s")
+    refused("reads `t.q.p` after that", "t = c ? (; q=(; p=w), s=1.0) : (; q=(; p=y), s=2.0)\nw[1] = 9.0\nout = sum(t.q.p)")
+    # The build knows the fields of these by an example alone. In the last three `p` can be that of the state's `z`.
+    hints = (; t=(; p=[0.0, 0.0], b=0.0))
+    @testset "$line" for line in ("t = first(((; p=w, b=1.0), (; p=y, b=2.0)))", "t = c ? (; z..., p=w) : (; z..., p=y)")
+        refused("writes into `w` and reads `t.p` after that", "$line\n$after"; hints)
+        right("$line\nt.p = copy(w)\n$after"; hints)
+    end
+    @testset "$line" for line in ("t = c ? (; z...) : (; p=y, b=1.0)", "t = c ? merge(z, (; b=1.0)) : (; p=y, b=1.0)",
+            "t = let r = z; (; p=r.p, b=1.0) end")
+        refused("writes into `z.p` and reads `t.p` after that", "$line\nz.p[1] = 9.0\nout = sum(t.p)"; hints)
+        right("$line\nt.p[1] = 9.0\nout = sum(t.p)"; hints)
+    end
+    right("t = c ? (; p=w, b=1.0, (; p=2 .* w)...) : (; p=y, b=1.0)\n$after"; hints)
+    @testset "a value of its own: $line" for line in ("t = c ? (; p=copy(w), s=1.0) : (; p=copy(y), s=2.0)",
+            "t = let v = w; (; p=2 .* v, s=1.0) end", "t = c ? (; p=copy(w), q=w) : (; p=y, q=w)",
+            "t, x = c ? ((; p=copy(w), s=1.0), sum(w)) : ((; p=copy(y), s=1.0), 2.0)")
+        right("$line\n$after")
+    end
+    # A stream, which the draw moves on.
+    @testset "$line" for line in ("t = c ? (; from=made, s=1.0) : (; from=stream_at(1), s=2.0)", "t = let r = made; (; from=r, s=1.0) end")
+        refused("gives the stream `made` a second name, `t.from`, and the method draws from `t.from` and uses `made` as well",
+            "made = stream_at(n)\n$line\nx = randn(t.from)\nout = randn(made)")
+        right("made = stream_at(n)\n$line\nx = randn(t.from)\nout = randn(t.from)")
+    end
+    refused("gives the stream `rng` a second name, `other`", "other = let r = rng; r end\nx = randn(other)", (:x, :rng))
+    # An equation of the state makes it. It gives the value again after a write into `w`.
+    ez = "ez = c ? (; p=w, b=n) : (; p=y, b=n)"
+    refused("an equation gives `ez.p` the value `c ? w : y`, in Julia an array that `w` holds too, and no copy of it. The method " *
+        "writes into `ez.p` and reads `w` after that", "ez.p[1] = 9.0\nout = sum(w)"; updates=ez)
+    refused("put a copy into it, `copy(w)`", "ez.p[1] = 9.0\nout = sum(w)"; updates=ez)
+    right("w[1] = 9.0\nout = sum(ez.p)"; updates=ez)
+    right("ez = (; p=copy(w), b=n)\nez.p[1] = 9.0\nout = sum(w)"; updates=ez)
 end
 
 # How the text of such a line is followed, also where no build comes to it.
