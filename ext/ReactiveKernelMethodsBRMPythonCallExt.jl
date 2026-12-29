@@ -5,6 +5,7 @@ module ReactiveKernelMethodsBRMPythonCallExt
 # packed layout and the returned fit; this extension owns the device run.
 
 using ReactiveKernelMethods, BayesianRegressionModels, PythonCall
+using LinearAlgebra: Symmetric, cholesky
 import ReactiveKernels
 const BRM = BayesianRegressionModels
 const RKM = ReactiveKernelMethods

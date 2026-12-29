@@ -144,6 +144,18 @@ this file. An entry that breaks something a dependant relies on says
   run with that call made for all of them at once. `design/transform-order.md` has
   the order of the transforms, from a method's text to the code of each target.
 
+### BRM's minibatch SVI on a GPU
+
+- **`brm_svi_fit(...; device=:gpu)` reads BRM's state by BRM's public names.**
+  The extension read private types and fields of BayesianRegressionModels, so a
+  change of one there could break a fit here. It now takes the state from
+  `brm_svi_state` and gives it back to `brm_svi_set_state!`.
+- **Breaking:** To use the optional integration, update BayesianRegressionModels
+  to 0.3.196 or later in the 0.3 series. Earlier versions can copy every growing
+  prefix when collecting reader sites for a sparse fit. From 0.3.196, the
+  allocation grows linearly with the number of sites. The test and held-out
+  panel projects use BRM 0.3.196 and ReactiveKernelsPPL 0.2.185.
+
 ### `examples/brm_export.jl` is gone
 
 - **Breaking: the file `examples/brm_export.jl` is removed.** Since 0.1.96 it

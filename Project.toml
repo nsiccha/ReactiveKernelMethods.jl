@@ -34,14 +34,14 @@ SpecialFunctions = {url = "https://github.com/nsiccha/SpecialFunctions.jl.git", 
 Treebars = {url = "https://github.com/nsiccha/Treebars.jl.git", rev = "d0d1b3925d5e7a02f37a364b83ba9ec5a33087e4"}
 
 [compat]
-BayesianRegressionModels = "0.3.173"
+BayesianRegressionModels = "0.3.196"
 # Six bounds came with `export_brm_method`: DifferentiationInterface, Enzyme,
 # JSON, LogDensityProblems, ReactiveKernelsPPL and WarmupHMC. Each is the
 # lowest version that reading showed to have what
 # ext/ReactiveKernelMethodsBRMExportExt.jl calls, and none of these versions
-# ran. An environment reaches fewer of them: BayesianRegressionModels 0.3.173,
+# ran. An environment reaches fewer of them. BayesianRegressionModels 0.3.196,
 # without which the extension is not loaded, asks Enzyme 0.13.222,
-# ReactiveKernelsPPL 0.2.130 and WarmupHMC 0.3.47.
+# ReactiveKernelsPPL 0.2.170 and WarmupHMC 0.3.59.
 # `AutoEnzyme` is exported in 0.7.0. ReactiveKernels, which loads this
 # package, asks 0.7 too.
 DifferentiationInterface = "0.7"
