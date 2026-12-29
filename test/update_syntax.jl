@@ -15449,8 +15449,8 @@ end
     end
 end
 # A state whose update takes a value apart by names, held by a state that has names of its own among them. A name that a
-# text assigns is a field of its state, in each way to write it: `(; a, b) = pair`, a tuple inside a tuple, and the
-# variable of a loop. `adds_each` has a line for each field.
+# text assigns is a field of its state, in each way to write it: `(; a, b) = pair` and a tuple inside a tuple. The variable
+# of a loop is the loop's own. `adds_each` has a line for each field.
 @kernel adds_product(total) = begin
     add!(pair) = begin
         (; a, b) = pair
@@ -15540,7 +15540,7 @@ end
     s.total = s.total + a * b * c
 end
 # The variable of a loop over records. No method is built from it: the build knows no shape for an entry of a vector of
-# named tuples. The names that the loop gives its entries' fields are the state's all the same.
+# named tuples. The names that the loop gives its entries' fields are the loop's own, and no fields of the state.
 @kernel adds_all(total) = begin
     add!(given) = begin
         for (; a, b) in given
@@ -23861,12 +23861,13 @@ end
 # Up to 0.1.96 a state had no field for a name that its text assigns by `(; a, b) = pair`, in a tuple inside a tuple or
 # as the variable `(; a, b)` of a loop. In the text of a state that another one holds, such a line then wrote the value
 # that the holder has under that name, without a word. A free update did not own the names of a tuple inside a tuple.
+# The names that a loop gives are its own since 0.1.99.
 @testset "a held state that takes a value apart by names writes its own fields" begin
     S = UpdateSyntax
     fields(state) = getfield(state, :fields)
     @test fields(S.adds_product) == fields(S.adds_each) == (:a, :b)
     @test fields(S.adds_nested) == (:a, :b, :c)
-    @test fields(S.adds_all) == (:a, :b)
+    @test fields(S.adds_all) == ()
     @test issubset((:a, :b, :c), getfield(S.adds_nested_free!, :locals))
     # The smallest text: one field of the record has the name of a value of the holder.
     add(total, (; a, b)) = total + a * b
