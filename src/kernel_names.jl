@@ -1051,6 +1051,11 @@ function _missed_said(w::_NameWalk, x::_Missed, read::Symbol, back::Bool, what::
     # The caller can get the value itself, or another one that a line has taken from it.
     uses = "writes $into$written" * (back && _is_part_of(w, x.name, read) ?
         (endswith(written, ',') ? "" : ",") * " and the caller gets $name back" : " and reads $name after that")
+    # A line that writes into what an expression gives, as `copy!(c ? w : v, x)`.
+    l.made && isempty(path) && !Base.isidentifier(first(eachsplit(b, '.'))) && _is_part_of(w, x.written, l.new) && return "$by writes " *
+        "into `$a`, which in Julia shows an array and is no copy of it, and " * (back ? "the caller gets $name back" : "reads $name after that") *
+        ". Here the expression has values of its own, and $name would stay as it is. Write into $name by its name, inside an `if` " *
+        "where the line makes a choice" * _said_at(l.place)
     # The build has no `copy` of a named tuple inside an expression.
     whole = chopsuffix(text(old), path)
     l.made && !isempty(path) && return "$by gives `$b` the value `$a`, which in Julia can be the named tuple " *

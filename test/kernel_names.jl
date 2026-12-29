@@ -322,6 +322,10 @@ end
     refused(chosen * "writes into `z.p` and reads `t.p` after that", "t = copy(z)\nt = c ? z : t\nz.p[1] = 5.0\nout = sum(t.p)")
     refused("gives `t` the value `z`, which in Julia can be the named tuple `z` itself", "t, s = z, 1.0\nt.b = 5.0\nout = z.b")
     @test gives_julias_values("t = copy(z)\nif c\nt = copy(z)\nend\nz.p[1] = 5.0\nout = sum(t.p)", (:out,))
+    # The array that the line writes into has no name of its own.
+    refused("writes into `c ? w : y`, which in Julia shows an array and is no copy of it, and reads `w` after that",
+        "copy!(c ? w : y, 2 .* w)\nout = sum(w)")
+    @test gives_julias_values("if c\ncopy!(w, 2 .* w)\nelse\ncopy!(y, 2 .* w)\nend\nout = sum(w)", (:out,))
     # An equation of the state is computed again after the write. A name that took its value before is not.
     refused("gives the array `ew` a second name, `t`, writes into `w`, which is that array too, and reads `t` after that",
         "t = ew\nw[1] = 9.0\nout = sum(t)"; updates="ew = w")
