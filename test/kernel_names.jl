@@ -312,6 +312,17 @@ end
     refused(shows("t", "w", "w") * "`t`", "s, t = 2 * x, w\nw[1] = 9.0\nout = sum(t)")
     refused(second("array", "w", "t", "into `w`", "t"), "t, y[1] = w, x\nw[1] = 9.0\nout = sum(t)")
     refused("writes into `w` and reads `t` after that", "s, t = y[1], w\nw[1] = 9.0\nout = sum(t)")
+    # The line writes a field of the named tuple to which it gives the second name. Julia assigns from the left.
+    @testset "$line" for line in ("t, z.b = z, x", "z.b, t = x, z")
+        refused(second("named tuple", "z", "t", "`z.b`", "t.b"), "$line\nout = t.b")
+        @test gives_julias_values("$line\nout = sum(t.p) + z.b", (:out,))
+    end
+    @test gives_julias_values("t, z.b = copy(z), x\nout = t.b", (:out,))
+    @test gives_julias_values("t, z.p = z.p, w\nout = sum(t)", (:out,))
+    # A tuple for a tuple.
+    refused(second("array", "w", "t", "into `w`", "t"), "(t, s), x = (w, x), 2.0\nw[1] = 9.0\nout = sum(t)")
+    @test gives_julias_values("(t, s), x = (copy(w), x), 2.0\nw[1] = 9.0\nout = sum(t) + s", (:out, :x))
+    @test gives_julias_values("(w, y), x = (y, w), 2.0\nout = sum(w)", (:out, :w, :y))
     # A step on the right of `.=` changes nothing: the line writes into the array.
     twice = "twice!() = begin\nreturn 2 .* w\nend"
     @testset "$line" for line in ("y .= twice!()", "y .+= twice!()", "y .= 2 .* twice!()", "y .= c ? twice!() : w")

@@ -3730,6 +3730,18 @@ function _reads_name(s, n, parts, calls::Bool)
     end
     any(x -> reads(x, setdiff(s.formals, (n,))), parts)
 end
+# `(a, b), c = (x, y), z` as `a, b, c = x, y, z`, where the text has a tuple for a tuple on both sides.
+function _flat_sides(lhs, rhs)
+    plain(x) = Meta.isexpr(x, :tuple) && !any(a -> Meta.isexpr(a, (:..., :parameters, :(=), :kw)), x.args)
+    plain(lhs) && plain(rhs) && length(lhs.args) == length(rhs.args) || return lhs, rhs
+    left, right = Any[], Any[]
+    for (l, r) in zip(lhs.args, rhs.args)
+        l, r = _flat_sides(l, r)
+        both = plain(l) && plain(r) && length(l.args) == length(r.args)
+        both ? (append!(left, l.args); append!(right, r.args)) : (push!(left, l); push!(right, r))
+    end
+    Expr(:tuple, left...), Expr(:tuple, right...)
+end
 function _lower_assignment!(s, out, x, chained::Bool=false)
     lhs, rhs = x.args[1], _expand_maps(x.args[2])
     if Meta.isexpr(rhs, :(=))       # a = b = value
@@ -3749,7 +3761,7 @@ function _lower_assignment!(s, out, x, chained::Bool=false)
     end
     _takes_first_entry(lhs, rhs) && _refuse_first_entry(lhs)
     # In a chain Julia makes the tuple first.
-    chained || ((lhs, rhs) = _take_at_once!(s, out, lhs, rhs))
+    chained || ((lhs, rhs) = _take_at_once!(s, out, _flat_sides(lhs, rhs)...))
     if Meta.isexpr(lhs, :tuple) && length(lhs.args) == 1 && Meta.isexpr(only(lhs.args), :parameters)
         # (; a, b) = record
         names = only(lhs.args).args
