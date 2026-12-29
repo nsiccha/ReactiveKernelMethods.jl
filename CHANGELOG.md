@@ -9,6 +9,48 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.100
+
+### A name gets another value while a second name stands for the one before
+
+- **Another value than before, now Julia's:** an argument keeps the named tuple
+  that the call gave when the update gives the caller's own name another one. In
+  an update that is called as `act!(d)` and has `d` as `p`,
+  `d = (; low=5.0, high=4.0); seen = p.low` gave 5.0 and gives the value of
+  `d.low` from before. The same for a second name that a line or an equation
+  gives, as `t = d`, also in a loop and under an `if`.
+- **Breaking:** such an update is refused where it also writes into one of the
+  two, as in `p.low = 1.0; d = (; low=5.0, high=4.0); seen = p.low`. The build
+  does not keep the written value under the second name, and gave the new one.
+  Read what you need before the line, as in `before = p.low`, or give the new
+  value a name of its own.
+
+### A copy of a state is a state of its own
+
+- **Another value than before, now Julia's:** after `e = copy(inner)`, or
+  `e = inner` for a new name, each input of `e` has a value of its own. This
+  held for an input that is a quantity of the state. It holds now for one that
+  an equation computes too: with `double = 2x` and `inner = state(x, double)`,
+  `e.u = 5.0` for the first input used to change `e.t`, the second one, as well.
+  A state inside of `e` follows the inputs of `e`: `e.u = 50.0` reaches
+  `e.part.u`.
+- **Another value than before, now Julia's:** `e = c ? one : other` between two
+  states of one kind gives a state, as `if c; e = one; else; e = other; end`
+  does. It gave one value, whose computed fields did not follow a write to an
+  input.
+- **Breaking:** a copy of a state that was given one quantity for two inputs, as
+  `inner = state(x, x)`, is refused where a line gives one of the two another
+  value and what the equations make of them is read after that. The equations do
+  not know which input is which, and gave the value for the first one. Give the
+  state a quantity for each: `again = copy(x)` and `inner = state(x, again)`.
+- **Breaking:** in two places a name gets the values of a state and not its
+  equations: from a function that gives the state back, as
+  `e = identity(inner)`, and in `e = other` where `e` held a named tuple or a
+  state of another kind. There a read of a field that the equations compute is
+  refused after a write to an input. It gave the value from before the write.
+  Write `e = copy(inner)`, or take the other state under a new name, as in
+  `mine = copy(other)`.
+
 ## 0.1.99
 
 **Breaking in this version.** Each of these says Breaking where it stands
