@@ -431,6 +431,10 @@ const RK_BACKENDS_IN_SRC = Dict("src/ReactiveKernelMethods.jl" => RK_BACKENDS_IN
 
     project = TOML.parsefile(joinpath(ROOT, "Project.toml"))
     @test [name for name in RK_BACKENDS if haskey(project["deps"], String(name))] == RK_BACKENDS_IN_DEPS
+    # From Julia 1.11 on, Pkg does not read a project file with a source for a
+    # package that stands in neither table, and a weak dependency alone does not
+    # count. Julia 1.10, on which these tests run, takes such a file.
+    @test setdiff(keys(project["sources"]), keys(project["deps"]), keys(project["extras"])) == Set{String}()
     sources = julia_sources(ROOT, ("src",))
     # An entry for a file that is gone would hold nothing.
     @test setdiff(collect(keys(RK_BACKENDS_IN_SRC)), sources) == String[]

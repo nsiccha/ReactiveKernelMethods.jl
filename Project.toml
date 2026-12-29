@@ -105,6 +105,8 @@ ReactiveKernelMethodsBRMExt = "BayesianRegressionModels"
 ReactiveKernelMethodsBRMPythonCallExt = ["BayesianRegressionModels", "PythonCall"]
 
 [extras]
+# From Julia 1.11 on, Pkg takes a source only for a name in `[deps]` or here.
+ReactiveKernelsCpp = "7aed6336-22ab-4d7f-8166-6ae0ccaa516a"
 Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
 
 [targets]

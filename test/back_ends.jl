@@ -105,7 +105,9 @@ end
     foreach(row -> println("=== WITH ", join(row, " | ")), probe.with)
     foreach(row -> println("=== DROPPED ", only(row)), probe.places)
     @test probe.alone == [["false", "false"]]
-    # All eleven are asked, and each is refused under its own name.
+    # All eleven are asked, and each is refused under its own name. A new exported function
+    # that writes C++ belongs in the list.
+    @test Set(string(n) for n in names(ReactiveKernelMethods) if occursin(r"cpp|wasm", string(n))) == Set(_CPP_REQUESTS)
     @test Set(first.(probe.without)) == Set(_CPP_REQUESTS)
     @testset "$name without the printer" for (name, kind, message) in probe.without
         @test kind == "missing"
