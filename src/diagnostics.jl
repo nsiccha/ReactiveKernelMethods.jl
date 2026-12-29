@@ -396,10 +396,7 @@ the sum runs to the last lag, and the result is a small number, as the library's
 """
 @traceable function effective_sample_size(Z, m, n; maxlag = n)
     varies = values_change(Z, m * n)
-    stats = chain_variances(Z, m, n)
-    within = stats[1]
-    estimator = stats[2]
-    means = stats[3]
+    within, estimator, means = chain_variances(Z, m, n)
     last_lag = min(maxlag, n - 4)
     # The first pair, lags 0 and 1. `running` is the last pair counted: the next one counts for no more.
     rho1 = 1.0 - (within - chain_autocovariance(Z, m, n, means, 1)) / estimator
@@ -668,14 +665,9 @@ lag is summed: the kernel has no input for `maxlag`.
 - ReactiveKernels emits it on its own, with `have = (:draws, :counted, :n)` and the four fields as the results of
   `jax_source` or `cpp_source`.
 - A state of your own holds it under a name in its equations, `look = ess_rhat_point(draws, counted, n)`, and
-  reads `look.rhat` there. `compile_state_transition` of that state needs the hint
-  `hints = (; look = (; got = (0.0, 0.0, 0.0, true)))`; without it the method is not built, and the error asks
-  for a hint. The numbers are computed again only after `draws`, `counted` or `n` changed and something reads them.
-- Why the hint: `got` is the field of this kernel that holds the four results of [`worst_ess_rhat`](@ref). The
-  layout of a state is found from its equations without running them, and a call of a function that takes arrays
-  tells it nothing, so that field needs an example. The four fields above follow from it.
+  reads `look.rhat` there. The numbers are computed again only after `draws`, `counted` or `n` changed and
+  something reads them.
 - A state can also call the function in an equation of its own, as this kernel does:
-  `look = worst_ess_rhat(draws, counted, n)`, with `look[1]` to `look[4]` for the results. Its hint is under the
-  state's own name, `hints = (; look = (0.0, 0.0, 0.0, true))`, and names nothing of this kernel.
+  `look = worst_ess_rhat(draws, counted, n)`, with `look[1]` to `look[4]` for the results.
 """
 ess_rhat_point

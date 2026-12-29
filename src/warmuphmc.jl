@@ -221,7 +221,6 @@ end
     # `step_number`, which the search and the start of a transition share.
     retains = (epoch_transitions + 1) > stepsize_adaptation_limit
     starting = !in_transition & !(retains & ((restarts != trace_epoch) | (trace_count >= segment_length)))
-    searching = (phase == 2) & !crossed & (search_iterations < max_search_iterations)
     mass = stream_mass(block_means, block_squares, block_range, density_means, density_squares,
         density_max, draw_index, n_draws, mass_min_blocks, mass_block_ratio, mass_growth_cap)
     summary = summarize(phase, step_size, sampling_divergences, draw_index, mass, window_step,
@@ -269,20 +268,8 @@ end
         end
     end
 
-    # DynamicHMC's `find_initial_stepsize(InitialStepsizeSearch(), A)` with
-    # `local_log_acceptance_ratio`: one momentum draw, one leapfrog step per
-    # trial step size, doubling or halving from `initial_step_size` until the
-    # log acceptance ratio crosses `log_acceptance_threshold`. A trial that
-    # ends where the log density is +Inf fails, as one that ends at NaN does:
-    # DynamicHMC reads every log density that is not finite as -Inf
-    # (`evaluate_ℓ`), so the search halves there.
-    trial_step!(trial) = begin
-        copy!!(point, left)
-        leapfrog!(point; step_size=trial)
-        acceptance_ratio = hamiltonian_difference(search_energy, energy)
-        acceptance_ratio = ifelse(point.logdensity == oftype(point.logdensity, Inf),
-            oftype(acceptance_ratio, -Inf), acceptance_ratio)
-    end
+    # DynamicHMC's search for a step size (`_cross_threshold!`), with one
+    # momentum draw.
     search_stepsize!() = begin
         # The search runs at the start of a round, for a chain that is to
         # search (`phase == 2`): a new chain in its first round, and a chain
@@ -303,21 +290,11 @@ end
             momentum0, tree_key = momentum_and_tree(key, point.position, diagonal_mass)
             point.momentum = momentum0
         end
-        search_energy = energy
-        copy!!(left, point)
-        search_step = initial_step_size
-        trial_step!(search_step)
-        doubling_search = acceptance_ratio > log_acceptance_threshold
-        search_iterations = 0
-        crossed = false
-        while searching
-            search_step = ifelse(doubling_search, 2 * search_step, search_step / 2)
-            trial_step!(search_step)
-            crossed = ifelse(doubling_search, acceptance_ratio < log_acceptance_threshold,
-                acceptance_ratio > log_acceptance_threshold)
-            search_iterations += 1
-        end
-        copy!!(point, left)
+        # A batch runs this for every chain while one of them searches. The
+        # limit of 0 keeps the others out of the loop.
+        search_limit = ifelse(phase == 2, max_search_iterations, 0)
+        search_step, doubling_search, crossed, search_iterations = _cross_threshold!(point, left;
+            step_size=initial_step_size, log_threshold=log_acceptance_threshold, max_iterations=search_limit)
         # Where the search doubled, its result is the first step size that
         # failed the test: a start for an adaptation, which the first updates
         # bring down, and too large to keep. A chain whose step size no
@@ -1437,7 +1414,7 @@ function warmuphmc_method(; value_and_gradient::Union{Nothing,BlackBoxKernel,Pur
     density_rise = rk(_whmc_rise, :rise; first_sum=T, second_sum=T, limit=Int, position=V)
     target = _chain_target(value_and_gradient, logdensity, to_model, ad_backend, prototype)
     bindings = (; target, kinetic_velocity=k.velocity, drift=k.drift_velocity,
-        hamiltonian_difference=k.energy_error, k.logaddexp, randomness...,
+        k.logaddexp, randomness...,
         record_counts=stream.record_counts, stream_blocks=stream.blocks, stream_mass=stream.mass,
         summarize, left_out, halo_condition=condition, halo_refit=refit, count_depth, density_rise)
     mapped && (bindings = (; bindings..., to_model))
@@ -1490,7 +1467,7 @@ function warmuphmc_method(; value_and_gradient::Union{Nothing,BlackBoxKernel,Pur
             leaf_log_scale=zeros(T, length(prototype.control)-ns), leaf_group=z,
             row_position=zeros(T, d), row_gradient=zeros(T, d), row_model=zeros(T, d), row_jacobian=z,
             moved_position=zeros(T, d), moved_gradient=zeros(T, d),
-            moved_model=zeros(T, d), moved_jacobian=z, row_returns=false, moved_returns=false,
+            moved_model=zeros(T, d), moved_jacobian=z, moved_returns=false,
             recovered_model=zeros(T, d), recovered_jacobian=z, point_returns=false,
             moved_q_delta=zeros(T, d), moved_g_delta=zeros(T, d), moved_above_g=zeros(Int, d),
             moved_below_g=zeros(Int, d), moved_finite=false,

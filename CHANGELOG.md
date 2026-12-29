@@ -144,11 +144,10 @@ this file. An entry that breaks something a dependant relies on says
   `M .= [x, y]`. The line fills the array now, as in Julia, and each entry keeps
   its type: `w .= k` with whole numbers in `k` gives an array of `Float64` where
   `w` is one.
-- **Built now:** `w .= 2.0`, `w .= x`, `w .= sum(w)`, `M[:, 1] .= x` and
+- **Built now:** `w .= 4.0`, `w .= x`, `w .= sum(w)`, `M[:, 1] .= x` and
   `r.p .= x`, which stopped with "inconsistent sampler layout", and each line
   that stopped with "has one number on the right", "cannot tell whether" or
-  "which calls a method or draws on the right of `.=`". The way out that these
-  named, `w = fill(y, size(w))`, still works and is not needed any more.
+  "which calls a method or draws on the right of `.=`".
 - **Still refused:** `u = let e = x; c && (e = v); e end; w .= u` for one number
   `x` and an array `v`. A name of its own needs a shape, and `u` can be either.
   Write the `let` on the right of `.=`, which is built.
@@ -156,6 +155,54 @@ this file. An entry that breaks something a dependant relies on says
   entries. It gave `w` two entries.
 - A second name of `w` is asked as before: after `t = w`, a line `w .= y` and
   then a read of `t` is refused.
+
+### Inferred results and kernel expressions
+
+- **Built now, without an example in `hints`: one number that a pure function
+  makes of a named tuple or a tuple of numbers,** as `b = mean_of(a)` after
+  `a = moments_of(x)`, in an equation of a state and in an update. The build
+  stopped with "cannot infer sampler layout for b" until the call gave
+  `hints=(; b=0.0)`. A call that still gives the example is built as before.
+- **The same for a function that is marked `@traceable`, whatever it takes:** a
+  number, or several in a tuple or a named tuple, that it makes of arrays, as
+  `near = all_near(before, after, 1e-9)`. The mark says that the function is pure,
+  which Julia does not prove for one that reads an array.
+  - A state that holds `ess_rhat_point`, or calls `worst_ess_rhat`, needs no
+    `hints` for it any more.
+- The build still asks for an example where the function returns an array or a
+  named tuple inside another one, where Julia cannot tell the type of the number
+  before the call, as for `s.mu > 0 ? s.mu : 0`, where an argument is a transposed
+  vector, and where a function without the mark is not pure, as one that reads a
+  `Ref`.
+- **The refusal of an assignment inside an expression says what to write where the
+  left side is no name.** For `t = begin (u > 0 ? x : y)[1] = 0.0; sum(x) end` it
+  gives `if u > 0; x[1] = 0.0; else; y[1] = 0.0; end`. For
+  `(u > 0 ? x : y) .= 4.0` the suggested `if` uses `x .= 4.0` and `y .= 4.0`
+  so the write reaches the chosen array. For `a'[1] = 0.0` the message asks
+  for a write into a name.
+- **Built now: an expression that writes into an array which it makes itself, under a
+  name of its own,** as `t = let a = copy(y); a[1] = 0.0; sum(a) end`, in an update
+  and in an equation of a state. The name can be that of a `let`, of a loop, of a
+  `local` in one of these, or the argument of a function that the expression defines.
+  The build stopped with "writes into `input_1`, an input of the kernel".
+  - A name for an array of the state is that array, as in `let a = y; sort!(a) end`.
+    A write into it stays refused, also where a function can hand on what it is given.
+- **`global` in a kernel is refused where the text is defined, with what to write in
+  its place:** the module's value goes to the kernel as an input. A `let` with it in
+  an equation or an update stopped at the build before, with Julia's "new globals
+  cannot be created in a generated function". In a function or a generator, as in
+  `sum(a -> (global k; k * a), x)`, the build found no shape for `k`, unless the
+  state had a quantity of that name too. Only then it gave the module's value.
+- An argument before a later step of the same call is kept only where it reads a
+  quantity. A name that a `local`, a `let`, a loop or a function of the argument
+  gives a value counted as one. No value changes.
+- **`@kernel` writes less for a line with several choices by one condition,** as
+  `y = (flag ? a : b) + (flag ? c : d)`. It writes such a line once for each answer
+  that the build may know, and asked the condition anew each time it stood in the
+  line: this one was written for nine cases, and is for three now. With four such
+  choices the code of the line is about 30 times shorter. Different conditions still
+  multiply: give each choice a name in a line of its own before. A named tuple with
+  a choice in each field is written field by field, as before.
 
 ## 0.1.99
 
