@@ -123,7 +123,13 @@ this file. An entry that breaks something a dependant relies on says
   one, as with the other draws. The numbers are the same, and so is a single
   chain's work. An exported module has to be written again to have it.
 
-### The cut of a method at its target, in the README
+### Supplying gradients between device launches
+
+- `prepare_device(program, prototypes; chains, gradient=:eval)` cuts a
+  method at the named target. `transition!(device, results, supply!, inputs)`
+  takes the gradient between launches for all waiting chains. This requires
+  an explicit name and cannot use `keep`. The default still runs one kernel
+  with the gradient inside, including `gradient=:eval => kernel`.
 
 - "A target outside the kernel", under "Many chains on a device", shows how a
   method is cut at a call that stays outside the kernel, and how many chains then

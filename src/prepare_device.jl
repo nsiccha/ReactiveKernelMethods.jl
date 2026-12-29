@@ -27,7 +27,9 @@ end
 
 A resolved method that [`prepare_device`](@ref) made ready for many chains, with
 the storage of every chain. [`transition!`](@ref) runs it. `storage` holds the
-entries of each element type that one chain has.
+entries of each element type that one chain has. For a method cut at its
+gradient it records only the requested storage, since ReactiveKernels also
+measures what it needs.
 """
 struct DeviceWorkspace{M,B,I<:NamedTuple,O<:NamedTuple,F<:AbstractVector{Int}}
     method::M
@@ -46,7 +48,7 @@ end
     prepare_device(program::ResolvedMethod, prototypes; chains, shared=(), keep=(), gradient=nothing,
         bindings=(;), storage=nothing, to=identity, backend=nothing) -> DeviceWorkspace
 
-Compile a resolved method into one kernel that runs it for `chains` chains at
+Compile a resolved method for a device that runs it for `chains` chains at
 once, and set aside the storage of every chain. [`transition!`](@ref) then runs
 it. Use it as [`prepare_julia`](@ref) is used for one chain: `prototypes` is a
 named tuple with one chain's example of every input and output, and of what a
@@ -54,7 +56,7 @@ black box takes and gives where a function answers it, for their types and
 sizes. A device takes numbers, arrays of numbers, and tuples and named tuples of
 them.
 
-**One call is one launch**, and it returns when every chain has finished. So
+**By default one call is one launch**, and it returns when every chain has finished. So
 resolve the method to a whole transition, a segment of transitions or a round,
 with the gradient inside. A method of one leapfrog step works too, and then the
 host waits for the device at every step.
@@ -81,9 +83,8 @@ host waits for the device at every step.
   own arrays, which every call allocates. A back end has no such copies: write
   the function for an `AbstractVector` there.
   `gradient = :eval => kernel` says the same of the target alone. A black box
-  without an answer is refused: this entry never stops the chains to wait for the
-  host. An array that a function captures stays where it is, so give data as a
-  `shared` input.
+  without an answer is refused. An array that a function captures stays where
+  it is, so give data as a `shared` input.
   A gradient that ReactiveKernels derives is taken inside the kernel as well, in
   the chain's own storage: `ad_value_and_gradient_kernel(density, AutoEnzyme(); ...)`
   as an answer in `bindings`, or called by a `PureKernel`, also by one that the
@@ -94,8 +95,18 @@ host waits for the device at every step.
   That `CPU()` also cannot compile the derivative of every density that a card
   can, of one with `exp` for example: ReactiveKernels' guide on devices names the
   limits.
-- `storage` is the number of entries of each element type that a chain gets, such
-  as `[Float64 => 200, Int => 20, Bool => 10]`. Without it ReactiveKernels works
+- `gradient = :eval` alone cuts the method at the black box named `eval`.
+  Use this only to supply the gradient **between kernels**. Each request
+  stops the launch and the host calls `supply!` once for all waiting chains
+  (see [`transition!`](@ref)). Other black boxes still need `bindings`.
+  A cut method takes no `keep`. Preparation runs one chain on the host
+  using the target's native binding, which must be the same function at
+  every site with this name. Give prototypes that reach the target
+  and set every array carried across calls, with sizes valid for every chain.
+  ReactiveKernels measures this run even if you request more `storage`.
+- For a single launch, `storage` is the number of entries of each element type
+  that a chain gets, such as `[Float64 => 200, Int => 20, Bool => 10]`.
+  Without it ReactiveKernels works
   it out from the method's steps, for every branch of the method and any number
   of passes (`storage_bound`), with the sizes and the integers of `prototypes`.
   For a method whose steps do not say, one run on `prototypes` is measured and
@@ -185,21 +196,42 @@ function prepare_device(program::ResolvedMethod, @nospecialize(prototypes::Named
             "`keep` names the input `$name`, which the program does not return, so every call would start from the " *
             "value that `keep!` set, whatever the last call did: resolve the method with `$name` among its `outputs`"))
     end
-    kernels, functions = _device_answers(program, gradient, bindings)
+    kernels, functions, target = _device_answers(program, gradient, bindings)
 
     lowered = resolved_procedure(program, prototypes; bindings=kernels)
     names = lowered.names
-    procedure = Procedures.update_in_place(lowered.procedure)
-    kept_examples = NamedTuple{map(n -> names[n], keep)}(map(n -> examples[n], keep))
-    if storage === nothing
-        # A shared array is no storage of a chain, whatever its size.
-        inputs = map(n -> n in shared ? _device_shared(examples[n]) : examples[n], program.inputs)
-        storage = _device_storage(procedure, inputs, kept_examples, functions)
+    if target === nothing
+        procedure = Procedures.update_in_place(lowered.procedure)
+        kept_examples = NamedTuple{map(n -> names[n], keep)}(map(n -> examples[n], keep))
+        if storage === nothing
+            # A shared array is no storage of a chain, whatever its size.
+            inputs = map(n -> n in shared ? _device_shared(examples[n]) : examples[n], program.inputs)
+            storage = _device_storage(procedure, inputs, kept_examples, functions)
+        end
+        storage = Dict{Type,Int}(storage)
+        # Leave derivative storage to ReactiveKernels, which sees all the callees.
+        method = prepare_device(procedure, chains; storage, keep=kept_examples, externals=functions, to)
+    else
+        isempty(keep) || throw(ArgumentError(
+            "a method cut at `$(target.name)` takes no `keep`: pass the state as inputs and results"))
+        # Cutting changes which slices can be written in place and the numbering
+        # of failure sites. Size the cut on ordinary inputs for a single chain.
+        # Include the temporaries that lowering introduced, as well as inputs
+        # and names of the method itself. A sampler can already use `phase`.
+        taken = Set{Symbol}(Base.values(names))
+        for step in lowered.procedure.body
+            Procedures.assigned_in(step, taken)
+        end
+        cut = Procedures.cut_at(lowered.procedure, target.name; phase=_fresh_name!(taken, :phase))
+        procedure = Procedures.update_in_place(cut.procedure)
+        storage = storage === nothing ? Dict{Type,Int}() : Dict{Type,Int}(storage)
+        inputs = map(n -> examples[n], program.inputs)
+        # A native target may reuse its gradient array. Keep earlier answers
+        # live across later requests, just as the interpreter does.
+        supply(args...) = _kept(target, invoke_kernel(target, args...), args)
+        method = prepare_device(Procedures.Cut(cut, procedure), chains, supply, inputs...;
+            storage, externals=functions, to)
     end
-    storage = Dict{Type,Int}(storage)
-    # Whether the method takes a derivative, and so needs storage for it, ReactiveKernels finds in all that the
-    # method calls. `derivatives` given here would overrule it.
-    method = prepare_device(procedure, chains; storage, keep=kept_examples, externals=functions, to)
 
     port(name, shared) = name in keep ? _KeptPort(method.kept[names[name]]) :
         name in shared ? _SharedPort(_julia_layout(examples[name])) : _device_layout(examples[name], Int(chains))
@@ -227,29 +259,42 @@ function _device_names(keyword::Symbol, names, known, what)
     end
 end
 
-# What answers each black box inside the kernel: the kernels that are inlined,
-# and the functions that are called.
+# A symbol names the call to cut. Keep its native binding for the sizing run.
 function _device_answers(program::ResolvedMethod, @nospecialize(gradient), @nospecialize(bindings::NamedTuple))
+    cut = gradient isa Symbol ? gradient : nothing
     if gradient !== nothing
-        gradient isa Pair{Symbol,<:PureKernel} || throw(ArgumentError(
-            "`gradient` takes the target's name and a kernel, `:eval => kernel`; " *
+        cut !== nothing || gradient isa Pair{Symbol,<:PureKernel} || throw(ArgumentError(
+            "`gradient` takes a target name such as `:eval` or a pair `:eval => kernel`; " *
             "a function that returns the value and the gradient goes into `bindings`"))
-        haskey(bindings, first(gradient)) && throw(ArgumentError(
-            "`gradient` and `bindings` both answer the black box `$(first(gradient))`"))
-        bindings = merge(bindings, NamedTuple{(first(gradient),)}((last(gradient),)))
+        name = gradient isa Symbol ? gradient : first(gradient)
+        haskey(bindings, name) && throw(ArgumentError(
+            "`gradient` and `bindings` both answer the black box `$name`"))
+        cut === nothing && (bindings = merge(bindings, NamedTuple{(name,)}((last(gradient),))))
     end
-    called = unique(Symbol[site.kernel for site in resolved_kernel_sites(program)])
+    called = Dict{Symbol,BlackBoxKernel}()
+    _each_instruction(program.body) do node
+        node isa _ResolvedCalling || return
+        k = _resolved_call(program.graph, node).kernel
+        k isa BlackBoxKernel || return
+        previous = get!(called, k.name, k)
+        if k.name === cut && previous.native.callable !== k.native.callable
+            throw(ArgumentError("`gradient` names `$cut` with different native functions for the sizing run"))
+        end
+    end
+    cut === nothing || haskey(called, cut) || throw(ArgumentError(
+        "`gradient` names `$cut`, and the method calls no black box of that name"))
     for name in keys(bindings)
-        name in called || throw(ArgumentError("`bindings` answers `$name`, and the method calls no black box of that name"))
+        haskey(called, name) || throw(ArgumentError("`bindings` answers `$name`, and the method calls no black box of that name"))
     end
-    for name in called
+    for name in keys(called)
+        name === cut && continue
         haskey(bindings, name) || throw(ArgumentError("nothing answers the black box `$name` inside the kernel: " *
             "give a kernel or a function for it, as in `bindings = (; $name = f)`. If it draws random numbers, " *
             "build the method so that it draws from a stream or takes its numbers as inputs"))
     end
     kernels = filter(n -> bindings[n] isa PureKernel, keys(bindings))
     functions = filter(n -> !(n in kernels), keys(bindings))
-    NamedTuple{kernels}(bindings), NamedTuple{functions}(bindings)
+    NamedTuple{kernels}(bindings), NamedTuple{functions}(bindings), get(called, cut, nothing)
 end
 
 function _device_storage(procedure, inputs::Tuple, keep::NamedTuple, externals::NamedTuple)
@@ -324,6 +369,7 @@ end
 
 """
     transition!(device::DeviceWorkspace, results::NamedTuple, inputs::NamedTuple) -> failures
+    transition!(device::DeviceWorkspace, results::NamedTuple, supply!, inputs::NamedTuple) -> failures
 
 Run a method from [`prepare_device`](@ref) once for every chain. `inputs` has the
 method's inputs by name and `results` an array for each of its outputs, which the
@@ -333,12 +379,28 @@ arrays. An input named in `shared` is given as one chain has it. What the chains
 keep is in neither, and has to be set once with `keep!` before the first call.
 `inputs` may hold more names than the method reads.
 
+Only a method prepared with `gradient=:eval` (or another black-box name)
+takes `supply!`. Between launches `supply!(supplied, request, waiting)` reads
+the tuple of arguments and fills the tuple of results for the chains marked
+in `waiting`. The arrays have chains last and are reused. For a NUTS segment
+the target returns a pair under one name, so the callback takes
+`((values, gradients),)`, `(positions, controls)` and the mask. For two
+separate output names the first argument is `(values, gradients)`.
+Read only waiting columns. Overwrite every result for each of those columns
+before returning. Skipped writes can leave stale values, and neither those
+nor nonfinite numbers automatically signal failure. The return value is
+ignored. An exception from this host callback ends the entire call. Discard
+all results and failure numbers from an interrupted call. A result may
+already have been written. Keep the inputs separate from the results so
+you can retry from the original state.
+
 `failures` holds a number for each chain: 0, or where the chain failed, which
 [`device_failure`](@ref) puts into words. **Look at it after every call.** A
 failure is one that the method states or that an array operation meets, or, on a
 back end, an error that the chain's code threw. It leaves the other chains alone.
-Use no result of a chain that failed. One that failed with another number than -9
-has written none. What a failed chain keeps means nothing until `keep!` sets it
+Use no result of a chain that failed. In a single launch a chain that failed
+with another number than -9 has written none. A cut method can already have
+written intermediate results. What a failed chain keeps means nothing until `keep!` sets it
 again, for all chains. `failures` belongs to the device method, and the next call
 writes over it.
 
@@ -366,14 +428,25 @@ again with `keep!`, and the next call runs. ReactiveKernels writes a slice
 update in place wherever that gives the same results.
 """
 function transition!(device::DeviceWorkspace, results::NamedTuple, inputs::NamedTuple)
+    device.method isa ProceduresDevice.DeviceCut && throw(ArgumentError(
+        "a method cut at its gradient needs `transition!(device, results, supply!, inputs)`"))
+    _device_launch!(device, results, inputs)
+end
+function transition!(device::DeviceWorkspace, results::NamedTuple, supply!, inputs::NamedTuple)
+    device.method isa ProceduresDevice.DeviceCut || throw(ArgumentError(
+        "`supply!` needs a method cut at a black box: prepare with `gradient=:eval` or its name"))
+    supply! === nothing && throw(ArgumentError("a method cut at its gradient needs a `supply!` callback"))
+    _device_launch!(device, results, inputs, supply!)
+end
+function _device_launch!(device, results, inputs, callbacks...)
     isempty(device.unset) || throw(ArgumentError(
         "set $(join(("`$n`" for n in sort!(collect(device.unset))), ", ")) with `keep!` before the first call"))
     filled = _device_values(device.outputs, results, Val(:result))
     given = _device_values(device.inputs, inputs, Val(:input))
     if device.backend === nothing
-        ProceduresDevice.launch!(device.method, device.failures, filled, given)
+        ProceduresDevice.launch!(device.method, callbacks..., device.failures, filled, given)
     else
-        ProceduresDevice.launch!(device.backend, device.method, device.failures, filled, given)
+        ProceduresDevice.launch!(device.backend, device.method, callbacks..., device.failures, filled, given)
     end
     device.failures
 end
@@ -422,5 +495,8 @@ function device_failure(device::DeviceWorkspace, number::Integer)
     throw(ArgumentError("a chain does not fail with the number $number"))
 end
 _no_storage(device) = string("the chain's storage ran out: prepare with more `storage` than ", _storage_given(device))
-_storage_given(device) =
+_storage_given(device::DeviceWorkspace{<:ProceduresDevice.DeviceCut}) =
+    "the sizing run measured (requested storage: $(_storage_request(device)))"
+_storage_given(device) = _storage_request(device)
+_storage_request(device) =
     string("[", join(("$T => $n" for (T, n) in sort!(collect(device.storage); by=string ∘ first)), ", "), "]")

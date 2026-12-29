@@ -268,3 +268,66 @@ function test_one_step(l::Launch, setup)
         report("The one-step NUTS of $chains chains on $(l.name)", seconds)
     end
 end
+
+# Draw from the chain's key and transition number instead of replaying tapes.
+# Feed back the returned count along with the tree. At the second call some
+# chains are still growing a tree while others have started the next one.
+function test_stream_step(l::Launch)
+    @testset "one-step NUTS from a stream on $(l.name)" begin
+        method = nuts_advance_method(; value_and_gradient=target(), randomness=nuts_randomness(:stream))
+        outputs = nuts_advance_outputs(method)
+        program = resolve_method(method; valid=nuts_advance_inputs(method), outputs)
+        chains = 4
+        prototypes = map(1:chains) do s
+            given = chain(s, 1)
+            keyed = Base.structdiff(given, (; variates=nothing))
+            nuts_advance_prototypes(method; keyed..., chain_key=40 + s)
+        end
+        example = first(prototypes)
+        device = prepare_device(program, example; chains, gradient=:eval => TARGET, shared=COMMON, l.options...)
+        inputs_for(ps) = there(l, merge(stacked([NamedTuple{program.inputs}(p) for p in ps]), NamedTuple{COMMON}(example)))
+        results = there(l, arrays(example, outputs, chains))
+        inputs = inputs_for(prototypes)
+        expected = [interpreted(program, p) for p in prototypes]
+        @test here(inputs.transition) == fill(1, chains)
+        @test all(iszero, here(transition!(device, results, inputs)))
+        got = here(results)
+        @test [(s, n) for s in 1:chains for n in differing(part(got, s), expected[s])] == []
+        @test got.transition == 1 .+ .!got.in_transition
+        @test any(got.in_transition) && !all(got.in_transition)
+
+        carried = (moving(method, example)..., :transition)
+        next = [replaced(prototypes[s], part(got, s), carried) for s in 1:chains]
+        @test all(iszero, here(transition!(device, results, inputs_for(next))))
+        advanced = here(results)
+        @test [(s, n) for s in 1:chains for n in differing(part(advanced, s), interpreted(program, next[s]))] == []
+
+        # With one starting state, swapping keys must swap the results.
+        keyed = [merge(example, (; chain_key=p.chain_key)) for p in prototypes]
+        @test all(iszero, here(transition!(device, results, inputs_for(keyed))))
+        by_key = here(results)
+        @test !same(part(by_key, 1), part(by_key, 2))
+        @test all(iszero, here(transition!(device, results, inputs_for(reverse(keyed)))))
+        swapped = here(results)
+        @test all(s -> same(part(swapped, chains + 1 - s), part(by_key, s)), 1:chains)
+        @test [(s, n) for s in 1:chains for n in differing(part(by_key, s), interpreted(program, keyed[s]))] == []
+
+        # Check both ends of a step. Chain four finishes on its first leaf,
+        # so its next transition number overflows at typemax(Int).
+        for (bad, number) in ((2, 0), (2, -3), (4, typemax(Int)))
+            numbers = fill(1, chains)
+            numbers[bad] = number
+            numbered = merge(inputs, (; transition=there(l, numbers)))
+            fresh = there(l, arrays(example, outputs, chains))
+            if isempty(l.options)
+                @test_throws "counts a chain's transitions from 1" transition!(device, fresh, numbered)
+            else
+                @test here(transition!(device, fresh, numbered)) == [s == bad ? -9 : 0 for s in 1:chains]
+                valid = here(fresh)
+                @test [(s, n) for s in setdiff(1:chains, bad) for n in differing(part(valid, s), expected[s])] == []
+            end
+        end
+        @test all(iszero, here(transition!(device, results, inputs)))
+        @test isequal(here(results), got)
+    end
+end
