@@ -165,6 +165,9 @@ end
 # result of a function that names one is no tuple, and has the same words.
 @noinline function _layouts_apart_said(s, name::Symbol, @nospecialize(held), @nospecialize(value))
     rules, slot, result = s.layouts.rules, name, 1
+    # A choice whose arms do not go together has the layout of one of them here, as `ifelse(c, transpose(w), A) * w` that of
+    # a number. Then the choice is what the author has to change.
+    _check_arms(s, filter(rule -> _may_choose(rule.infer), rules))
     at = findfirst(rule -> rule.infer === _layout_tuple && rule.outputs == (name,), rules)
     parts = isnothing(at) ? () : rules[at].inputs
     # In a state's equation `a, b = f(x)`, the build gives the results together a temporary name.
