@@ -38,6 +38,37 @@ end
     end
 end
 
+@RKM.kernel writes_frame() = begin
+    observe_leaf!(; energy_error) = begin
+        frame = (; proposal=energy_error)
+        last_error = energy_error
+    end
+end
+
+@testset "a record field can share the proposal's name" begin
+    for metric in (:diagonal, :pathfinder), max_reflections in (0, 2)
+        p = warmuphmc_prototype(Float64, 3; settings..., metric, halo=:ring, max_reflections)
+        q = warmuphmc_method(; prototype=p, value_and_gradient=target, observers=(writes_frame,))
+        start = (; initial.position, initial.inverse_mass, usable=true)
+        if metric === :pathfinder
+            start = (; start..., RKM._pf_initial(Float64, 3, 6)...)
+        end
+        s = warmuphmc_state(q, p; initial.key, start)
+        @test read!(s, :frame_proposal) === 0.0
+        @test :frame_proposal in q.extension_fields
+        names = warmuphmc_carried(q)
+        @test :frame_proposal in names
+        spec = warmuphmc_state_spec(q, p)
+        entry = only(x for x in spec if x.name == "frame_proposal")
+        @test entry.kind == "float" && entry.value === 0.0
+        @test occursin("\"frame_proposal\"", jax_source(q, names; runtime_checks=:checkify))
+        @test get(RKM._warmuphmc_settings(p), :max_reflections, 0) == max_reflections
+        run!(s, q.method)
+        @test !iszero(read!(s, :last_error))
+        @test read!(s, :frame_proposal) === read!(s, :last_error)
+    end
+end
+
 @RKM.kernel scalar_limits(reflections, reflection_variance, reflection_count, reflection_active, window_pending) = begin
     observe_initial!() = begin
         exceeded = 0

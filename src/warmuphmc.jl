@@ -1820,6 +1820,11 @@ end
 # has none, and a value of another kind is refused. The chain's own fields are
 # taken as they are.
 function _whmc_added(method::QuorumMethod, prototype::NamedTuple)
+    # Validation has read the build setting. A record field such as
+    # frame.proposal can share its flattened name and must start at zero.
+    if get(prototype, :frame_proposal, nothing) isa _WhmcFrameProposal
+        prototype = Base.structdiff(prototype, (; frame_proposal=nothing))
+    end
     isempty(method.inputs) && return prototype
     names = keys(method.inputs)
     merge(prototype, NamedTuple{names}(map(names) do name
