@@ -17,9 +17,10 @@ this file. An entry that breaks something a dependant relies on says
   that the call gave when the update gives the caller's own name another one. In
   an update that is called as `act!(d)` and has `d` as `p`,
   `d = (; low=5.0, high=4.0); seen = p.low` gave 5.0 and gives the value of
-  `d.low` from before. The same for a second name that a line or an equation
-  gives, as `t = d`, also in a loop and under an `if`. 0.1.99 refuses a new
-  value for one of two arguments that stand for what the call made, as
+  `d.low` from before. The same where the new value comes in a loop, under an
+  `if` or in another update, and where the update is called with a second name
+  that an equation gives, as `act!(t)` with `t = d`. 0.1.99 refuses a new value
+  for one of two arguments that stand for what the call made, as
   `a = (; low=5.0, high=4.0)` in `act!(p; a=p)`. It is built again, and `p`
   keeps what the call gave.
 - **Breaking:** such an update is refused where it also writes into one of the
@@ -38,12 +39,12 @@ this file. An entry that breaks something a dependant relies on says
 ### A copy of a state is a state of its own
 
 - **Another value than before, now Julia's:** after `e = copy(inner)`, or
-  `e = inner` for a new name, each input of `e` has a value of its own. This
-  held for an input that is a quantity of the state. It holds now for one that
-  an equation computes too: with `double = 2x` and `inner = state(x, double)`,
-  `e.u = 5.0` for the first input used to change `e.t`, the second one, as well.
-  A state inside of `e` follows the inputs of `e`: `e.u = 50.0` reaches
-  `e.part.u`.
+  `e = inner` for a new name, each input of `e` has a value of its own. For a
+  state with updates this held only for an input that is a quantity of the state
+  around it. It holds now for one that an equation computes too: with
+  `double = 2x` and `inner = state(x, double)`, `e.u = 5.0` for the first input
+  used to change `e.t`, the second one, as well. A state inside of `e` follows
+  the inputs of `e`: `e.u = 50.0` reaches `e.part.u`.
 - **Another value than before, now Julia's:** `e = c ? one : other` between two
   states of one kind gives a state, as `if c; e = one; else; e = other; end`
   does. It gave one value, whose computed fields did not follow a write to an

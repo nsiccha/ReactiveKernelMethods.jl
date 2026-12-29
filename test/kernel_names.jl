@@ -846,6 +846,10 @@ end
         right(act("out = renew!() + r.b") * "\nrenew!() = begin\n$anew\nreturn 1.0\nend")
         right("act!(r; q=r) = begin\n$anew\nout = q.b\nend")
         right("act!(; q=z) = begin\n$anew\nout = q.b\nend", "act!()")
+        # An equation gives the caller a second name. It is computed anew after the line, which the lines in plain Julia here
+        # are not: 2.0 + 10 * 7.0.
+        right("ez = z\n" * act("$anew\nout = r.b"), "act!(ez)")
+        @test gives((72.0,), "ez = z\n" * act("$anew\nout = r.b + 10 * ez.b"), "act!(z)", (:out,))
         right(act("rng = (; key=n + 4, counter=n)\nout = 1.0 * r.counter"), "x = randn(rng)\nact!(rng)", (:out, :rng))
     end
     @testset "in a branch and a loop" begin
