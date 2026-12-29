@@ -23009,7 +23009,7 @@ end
             (:((u > 0 ? w : v)[1] = 4.0), "if u > 0; w[1] = 4.0; else; v[1] = 4.0; end"),
             (:((u > 5 ? w : v)[1] = 4.0), "if u > 5; w[1] = 4.0; else; v[1] = 4.0; end"),
             (:((u > 0 ? w : v)[1] += 4.0), "if u > 0; w[1] += 4.0; else; v[1] += 4.0; end"),
-            (:((u > 5 ? w : v) .= 4.0), "if u > 5; w .= 4.0; else; v .= 4.0; end"),
+            (:((u > 5 ? w : v) .= 4.0), "if u > 5; w = fill(4.0, size(w)); else; v = fill(4.0, size(v)); end"),
             (:((u > 5 ? w : u > 0 ? v : w)[1] = 4.0),
                 "if u > 5; w[1] = 4.0; else; if u > 0; v[1] = 4.0; else; w[1] = 4.0; end; end"),
             (:((u > 0 ? w : 2w)[1] = 4.0), "if u > 0; w[1] = 4.0; end"),
@@ -23044,6 +23044,25 @@ end
         @test refused_within((:(go!() = ($line; x = sum(w))),)) isa String
         in_julia = julia_within((:(go!() = (x = ($line; sum(w)))),))
         @test run_within((:(go!() = (w[1] = 4.0; x = sum(w))),)) == (in_julia[1:2], in_julia[1:2])
+    end
+    # One number that the text has fills the array in Julia. Each line that the words give is built, and gives Julia's value.
+    @testset "one number into a whole array: $line" for (line, words, instead) in (
+            (:(w .= 4.0), "Write `w = fill(4.0, size(w))`", :(w = fill(4.0, size(w)))),
+            (:(w .= -1), "Write `w = fill(-1.0, size(w))` for an array of `Float64`s and `w = fill(-1, size(w))` for one of integers",
+                :(w = fill(-1.0, size(w)))),
+            (:(if u > 0; w .= 4.0; end), "Write `w = fill(4.0, size(w))`", :(if u > 0; w = fill(4.0, size(w)); end)),
+            (:(begin; local v = 2w; v .= 4.0; w = v; end), "Write `v = fill(4.0, size(v))`",
+                :(begin; local v = 2w; v = fill(4.0, size(v)); w = v; end)))
+        said = try
+            run_within((:(go!() = ($line; x = sum(w))),))
+            "a method was built"
+        catch e
+            e isa ArgumentError ? e.msg : rethrow()
+        end
+        @test endswith(said, "has one number on the right. In Julia the line fills the array, and this package would give the " *
+            "name the number. " * words)
+        in_julia = julia_within((:(go!() = ($line; x = sum(w))),))
+        @test run_within((:(go!() = ($instead; x = sum(w))),)) == (in_julia[1:2], in_julia[1:2])
     end
     # An array that the expression makes itself can be written into under a name of the expression. `x` has the state's own
     # `w` as well, which keeps its numbers.

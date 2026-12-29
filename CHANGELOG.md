@@ -32,6 +32,9 @@ this file. An entry that breaks something a dependant relies on says
   gives `if u > 0; x[1] = 0.0; else; y[1] = 0.0; end`. Before, it asked for the
   same line as a statement, which is refused too. For `a'[1] = 0.0` it asks for a
   write into a name.
+- **`w .= 4.0` onto an array is refused in the words for one number on the right,**
+  which give `w = fill(4.0, size(w))`. The build stopped at it with "inconsistent
+  sampler layout for w".
 - **Built now: an expression that writes into an array which it makes itself, under a
   name of its own,** as `t = let a = copy(y); a[1] = 0.0; sum(a) end`, in an update
   and in an equation of a state. The name can be that of a `let`, of a loop, of a

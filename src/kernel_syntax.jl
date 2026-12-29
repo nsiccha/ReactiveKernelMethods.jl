@@ -4368,8 +4368,14 @@ _with_root(target, old, new) = target === old ? new : Expr(target.head, _with_ro
 # The assignment `x` with `arm` in the place of `root`, as an `if` for a choice. Nothing for an arm that is no name, which
 # goes to `unnamed`.
 function _choice_written(x, root, unnamed, arm=root)
-    _written_root(arm) isa Symbol &&
-        return _text_said(Expr(x.head, _with_root(first(x.args), root, arm), x.args[2:end]...))
+    if _written_root(arm) isa Symbol
+        target, value = _with_root(first(x.args), root, arm), last(x.args)
+        # A whole array that is filled with one number is written as that. For `w .= 0` the line depends on what `w` holds,
+        # and the build says both (`_refuse_one_number`).
+        x.head === :.= && value isa AbstractFloat && !Meta.isexpr(target, :ref) &&
+            return _text_said(:($target = fill($value, size($target))))
+        return _text_said(Expr(x.head, target, value))
+    end
     Meta.isexpr(arm, :if, 3) || (push!(unnamed, arm); return nothing)
     condition = _text_said(first(arm.args))
     yes, no = (_choice_written(x, root, unnamed, a) for a in arm.args[2:3])
