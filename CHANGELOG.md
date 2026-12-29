@@ -26,9 +26,10 @@ below, with what to change.
   unfinished transition does not go on with this version.
 - **Some updates that gave another value than Julia are refused:** a choice between
   a named tuple and one that a function made, a `let` that gives back an array
-  under a second name, a choice between two of a vector, a matrix and a transposed
-  vector, and an argument whose default names a value that the call gives for
-  another argument.
+  under a second name, an array read from a named tuple as `z[1]`, `z[:p]` or
+  `getfield(z, :p)` and written under one of its two names, a choice between two of
+  a vector, a matrix and a transposed vector, and an argument whose default names a
+  value that the call gives for another argument.
 - **C++ is written only where ReactiveKernelsCpp is loaded.** The eleven functions that
   write it, and ReactiveKernels' own `cpp_source`, `cpp_entry` and `cpp_library`, stop
   after `using ReactiveKernelMethods` alone.
