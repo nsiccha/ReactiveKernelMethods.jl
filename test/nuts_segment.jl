@@ -12,6 +12,9 @@ import JSON
 const RKM = ReactiveKernelMethods
 include("nuts_segment_fixtures.jl")
 
+# The C host stores the Float32 search's arrays in single precision.
+ctype(::Type{Float32}) = "float"
+
 single(rule) = reactive_nuts_method(; value_and_gradient=TARGET, rule,
     randomness=nuts_randomness(:injected_graph))
 
@@ -254,9 +257,13 @@ function check_compiled_search(source, header, cases, expected, failures; kwargs
         @test lines[("search", "$k")] == "status 0"
         for n in keys(out)
             if out[n] isa NamedTuple
-                foreach(f -> @test(parity(lines, k, "search.$n.$f", out[n][f])), keys(out[n]))
+                for (f, value) in pairs(out[n])
+                    # Float32 logarithms can differ by a last bit across libraries.
+                    atol = value isa Float32 && f in (:mu, :log_step) ? 2eps(value) : 0.0
+                    @test parity(lines, k, "search.$n.$f", value; atol)
+                end
             else
-                @test parity(lines, k, "search.$n", out[n])
+                @test parity(lines, k, "search.$n", out[n]; exact=out[n] isa Float32)
             end
         end
     end
@@ -519,6 +526,34 @@ end
         broken = first_step_failures(all_cases[2])
         check_compiled_search(source, header, all_cases, expected, broken; name, entry=FIRST_STEP_ENTRY)
     end
+end
+
+@testset "PreWarmupHMC halves a Float32 step from a stream, compiled" begin
+    m = nuts_step_size_search_method(; value_and_gradient=TARGET, rule=:prewarmuphmc,
+        randomness=nuts_randomness(:stream), float_type=Float32)
+    entry = nuts_step_size_search_inputs(m)
+    @test entry == (:chain_key, FIRST_STEP_ENTRY[2:end]...)
+    # Raise the cached starting log density so even a trial that rounds back
+    # to the origin fails. Both calls start at the default step of 0.1f0.
+    start = (; chain_key=17, position=zeros(Float32, 3), control=ones(Float32, 3),
+        inverse_mass=ones(Float32, 3), logdensity=1000f0, gradient=zeros(Float32, 3))
+    inputs(; settings...) = nuts_step_size_search_prototypes(m; start..., settings...)[entry]
+    defaults = inputs()
+    explicit = inputs(; min_step_size=0.03, step_size_floor=0.04, max_step_size=Inf)
+    @test defaults.min_step_size === defaults.step_size_floor === floatmin(Float32)
+    @test explicit.max_step_size === Inf32
+    # The 123rd halving falls below the normal minimum. With the explicit
+    # bounds the second reaches 0.025, which the floor raises to 0.04.
+    expected(step_size, search_iterations) = (; step_size, adaptation=dual_averaging_state(step_size),
+        crossed=true, search_iterations)
+    results = (expected(floatmin(Float32), 123), expected(0.04f0, 2))
+    @test all(result -> all(isfinite, result.adaptation), results)
+    # Send the invalid values straight to the same entry, past the Julia checks.
+    failures = [(; args=merge(defaults, change)) for change in
+        ((; min_step_size=0f0), (; step_size_floor=0f0))]
+    source = nuts_step_size_search_cpp_source(m; start...)
+    header = nuts_step_size_search_cpp_header(m; start...)
+    check_compiled_search(source, header, (defaults, explicit), results, failures; entry)
 end
 
 # ---------------------------------------------------------------- the segment bound in another closed method
