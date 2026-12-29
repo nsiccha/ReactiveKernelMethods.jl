@@ -325,6 +325,7 @@ def check(case, directory):
           f"largest scaled deviation {worst:.1e}")
     if name == "diagonal":
         check_search(case, directory)
+        check_restart(case, directory)
 
 
 def check_search(case, directory):
@@ -378,6 +379,82 @@ def check_search(case, directory):
                                     (1, chain(18, 12, verdict=4), 1), (0, chain(18, 12, verdict=4), 0)):
         passes = run(limit, second) - baseline
         assert passes == expected, (limit, passes, expected)
+
+
+def check_restart(case, directory):
+    """Run a fresh search after a window ends while another chain is inside a NUTS tree."""
+    calls = []
+    gaussian = target(case)
+
+    def counted(q, control):
+        jax.debug.callback(lambda: calls.append(None))
+        return gaussian(q, control)
+
+    method = loaded(case["name"], directory).bind(value_and_gradient=counted)
+    index = method.QUANTITIES.index
+    begin, advance, single = map(jax.jit, (method.begin_quorum, method.round_quorum, method.run))
+
+    def get(state, name):
+        return state[0][index(name)]
+
+    def put(state, **settings):
+        for name, value in settings.items():
+            state = method.WRITERS[index(name)](state, jnp.asarray(value, dtype=get(state, name).dtype))
+        return state
+
+    def chain(key):
+        state = warmuphmc_state(method, case["spec"], key=key, position=case["position"],
+                                inverse_mass=case["inverse_mass"], dtype=jnp.float64)
+        return put(state, segment_evaluations=1, stepsize_adaptation_limit=1)
+
+    def count(f, state):
+        jax.effects_barrier()
+        calls.clear()
+        result = jax.block_until_ready(f(state))
+        jax.effects_barrier()
+        return result, len(calls)
+
+    # A one-evaluation budget makes the first completed tree end a window.
+    # A limit of one means that the chain searches again after the restart.
+    restart = put(chain(17), window_budget=1, thin=1, variance_cond_target=1., window_step=0.125)
+    for _ in range(7):  # At depth three there are at most seven leaves.
+        restart = single(restart)
+        if int(get(restart, "restarts")):
+            break
+    assert int(get(restart, "restarts")) == 1 and int(get(restart, "phase")) == 2
+    assert float(get(restart, "window_step")) == 0.125
+    partial = chain(18)
+    for _ in range(7):
+        partial = single(partial)
+        if bool(get(partial, "in_transition")):
+            break
+    assert bool(get(partial, "in_transition"))
+
+    def together(first):
+        batch = jax.tree.map(lambda a, b: jnp.stack((a, b)), first, partial)
+        after, work = count(advance, begin(batch, 2, quorum_thresholds()))
+        return after.states, work
+
+    _, baseline = together(put(restart, max_search_iterations=0))
+    batch, work = together(restart)
+    for i, state in enumerate((restart, partial)):
+        alone, own = count(single, state)
+        if i == 0:
+            trials = int(get(alone, "search_iterations"))
+            assert trials > 0 and int(get(alone, "phase")) != 5
+            assert own == 3 + trials and work - baseline == trials, (own, work, baseline, trials)
+            assert float(get(alone, "previous_window_step")) == 0.125
+            assert get(alone, "window_step") == get(alone, "initial_step")
+            assert get(alone, "key") == stream_fold(17, int(get(alone, "transitions")) + 1)
+        else:
+            assert own == 1 and get(alone, "key") == get(partial, "key")
+        got = jax.tree.map(lambda x: x[i], batch)
+        for x, y in zip(jax.tree.leaves(got), jax.tree.leaves(alone), strict=True):
+            if np.issubdtype(x.dtype, np.floating):
+                np.testing.assert_allclose(x, y, rtol=1e-10, atol=1e-12)
+            else:
+                np.testing.assert_array_equal(x, y)
+    print(f"restart and unfinished tree: {trials} search iterations, {work} mapped calls, {baseline} at zero")
 
 
 def typed_key(bits):
