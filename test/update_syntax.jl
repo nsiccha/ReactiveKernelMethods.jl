@@ -14800,9 +14800,14 @@ end
         return t
     end
 end
-@kernel steps_beside(n, t) = begin
+@kernel holds_both_steps(t) = begin
     up = adds_by(t)
     twice = doubles_by(t)
+end
+@kernel steps_beside(x, n, t) = begin
+    up = adds_by(t)
+    twice = doubles_by(t)
+    both = holds_both_steps(t)
     free!() = begin
         n = n + 1
         return n
@@ -14813,6 +14818,90 @@ end
     steps_with_a_value!() = begin
         v = free!()
         step!(twice, v)
+    end
+    value_of_the_other!() = begin
+        v = step!(up)
+        step!(twice, v)
+    end
+    twice_with_up!() = begin
+        step!(twice, step!(up))
+    end
+    up_with_twice!() = begin
+        step!(up, step!(twice))
+    end
+    up_with_up!() = begin
+        step!(up, step!(up))
+    end
+    more_than_a_step!() = begin
+        step!(twice, free!() + 1)
+    end
+    twice_a_step!() = begin
+        step!(twice, 2 * step!(up))
+    end
+    with_a_name!() = begin
+        x = step!(twice, step!(up))
+    end
+    inside_a_sum!() = begin
+        x = step!(twice, step!(up)) + n
+    end
+    in_a_loop!() = begin
+        for i in 1:2
+            step!(twice, free!())
+        end
+    end
+    in_a_branch!() = begin
+        if n > 1
+            step!(twice, free!())
+        else
+            step!(up, free!())
+        end
+    end
+    one_after_another!() = begin
+        step!(twice, free!())
+        step!(up, free!())
+        step!(twice, step!(up))
+    end
+    three_deep!() = begin
+        x = step!(up, step!(twice, step!(up, free!())))
+    end
+    # The state that holds the two holds them with a dot, and an argument is handed one of them.
+    by_a_dot!() = begin
+        step!(both.twice, free!())
+    end
+    by_two_dots!() = begin
+        step!(both.twice, step!(both.up))
+    end
+    step_it!(p) = begin
+        step!(p, free!())
+    end
+    handed_twice!() = begin
+        step_it!(twice)
+    end
+    handed_both!() = begin
+        step_it!(up)
+        step_it!(twice)
+    end
+end
+# One held state that keeps nothing of its own, and two of one text that were given different quantities.
+@kernel steps_alone(x, n, t) = begin
+    up = adds_by(t)
+    free!() = begin
+        n = n + 1
+        return n
+    end
+    with_itself!() = begin
+        step!(up, step!(up))
+    end
+    with_a_step!() = begin
+        step!(up, free!())
+    end
+end
+@kernel steps_of_two(x, n, t) = begin
+    up = adds_by(t)
+    more = adds_by(n)
+    one_with_the_other!() = begin
+        step!(more, step!(up))
+        x = n
     end
 end
 # A state with an update of the name that the state which its other update is handed has too.
@@ -16785,6 +16874,10 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
             (20.0, 2.0), 0),
         # The receiver and the name alone give the same count.
         "member_receiver_and_name" => (owned(S.holds_sightings, :mixed!, (; seen=10.0, inner_seen=0.0), (:inner_seen,)), (3.0,), 0),
+        # The call of an update on one of two held states with the same values, with a step in its other argument.
+        "held_beside_a_step" => (owned(S.steps_beside, :steps_with_a_step!, (; x=1.0, n=2.0, t=3.0), (:n, :t)), (3.0, 18.0), 0),
+        "held_beside_a_held_step" => (owned(S.steps_beside, :one_after_another!, (; x=1.0, n=2.0, t=3.0), (:n, :t)),
+            (4.0, 1058.0), 0),
         "member_name_alone" => (owned(S.holds_sightings, :names!, (; seen=10.0, inner_seen=0.0), (:inner_seen,)), (3.0,), 0),
         # The held state's `level` is the holder's `mode`, and the held state fixed a `mode` of its own:
         # the write to `level` was refused up to 0.1.94.
@@ -22886,13 +22979,33 @@ end
         "tell which of these it is: `up`, a state `adds_one`; `mine`, a state `doubles`.")
     @test occursin("by the state's name there, as in `step!(up)` or `step!(mine)`; or give one of the definitions another " *
         "input name or a field of its own.", text)
-    # Refused as well: a step in a later argument of the call. The statement then holds the state under a name of its
-    # own, and the build knows it by the values alone, which are those of `up` too. The step in a line before is built.
-    beside(name) = compile_state_transition(UpdateSyntax.steps_beside, name, (; n=2.0, t=3.0); outputs=(:n, :t))
-    @test_throws "and the build cannot tell which of these it is: `up`, a state `adds_by`; `twice`, a state `doubles_by`." beside(:steps_with_a_step!)
-    before = beside(:steps_with_a_value!)
-    @test Tuple(values(run!(before))) == (3.0, 18.0)
-    @test Tuple(values(transition!(prepare_julia(before)))) == (3.0, 18.0)
+    # A step in a later argument of the call. The statement then holds the state under a name of its own, and that name
+    # is the state too: by its values alone it could be `up`, and 0.1.97 refused it for that. The values are those of the
+    # same updates in plain Julia.
+    @testset "`$name` of `$(state.name)` runs the update of the state that it names" for (state, name, expected) in (
+            ((UpdateSyntax.steps_beside, name, expected) for (name, expected) in (
+                (:steps_with_a_step!, (1.0, 3.0, 18.0)), (:steps_with_a_value!, (1.0, 3.0, 18.0)),
+                (:value_of_the_other!, (1.0, 2.0, 32.0)), (:twice_with_up!, (1.0, 2.0, 32.0)), (:up_with_twice!, (1.0, 2.0, 12.0)),
+                (:up_with_up!, (1.0, 2.0, 8.0)), (:more_than_a_step!, (1.0, 3.0, 24.0)), (:twice_a_step!, (1.0, 2.0, 64.0)),
+                (:with_a_name!, (32.0, 2.0, 32.0)), (:inside_a_sum!, (34.0, 2.0, 32.0)), (:in_a_loop!, (1.0, 4.0, 144.0)),
+                (:in_a_branch!, (1.0, 3.0, 18.0)), (:one_after_another!, (1.0, 4.0, 1058.0)), (:three_deep!, (144.0, 3.0, 144.0)),
+                (:by_a_dot!, (1.0, 3.0, 18.0)), (:by_two_dots!, (1.0, 2.0, 32.0)), (:handed_twice!, (1.0, 3.0, 18.0)),
+                (:handed_both!, (1.0, 4.0, 48.0))))...,
+            (UpdateSyntax.steps_alone, :with_itself!, (1.0, 2.0, 8.0)), (UpdateSyntax.steps_alone, :with_a_step!, (1.0, 3.0, 6.0)),
+            (UpdateSyntax.steps_of_two, :one_with_the_other!, (6.0, 6.0, 4.0)))
+        s = compile_state_transition(state, name, (; x=1.0, n=2.0, t=3.0); outputs=(:x, :n, :t))
+        @test Tuple(values(run!(s))) == expected
+        @test Tuple(values(transition!(prepare_julia(s)))) == expected
+    end
+    # Such a name is the state for as long as it has that state's values.
+    ctx = ReactiveKernelMethods.MethodSource(; inputs=(; x=1.0, n=2.0, t=3.0))
+    ReactiveKernelMethods.kernel_method(ctx, UpdateSyntax.steps_beside, :steps_with_a_step!)
+    twice = last(only(filter(held -> first(held) === :twice, ctx.build.held_states)))
+    ctx.build.frame.states[:held] = twice
+    scope = ReactiveKernelMethods._KernelScope(ctx, (;), (;), (;), (;), Dict{Symbol,Any}())
+    @test ReactiveKernelMethods._handed_state(scope, :held, twice.record) === twice
+    @test isnothing(ReactiveKernelMethods._handed_state(scope, :held, merge(twice.record, (; t=:n))))
+    @test isnothing(ReactiveKernelMethods._handed_state(scope, :other, twice.record))
 end
 
 # Up to 0.1.96 a state had no field for a name that its text assigns by `(; a, b) = pair`, in a tuple inside a tuple or
