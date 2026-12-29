@@ -1091,15 +1091,29 @@ end
 end
 
 # `z[1]` and `z[:p]` are the array `z.p`. Plain Julia's side of this file has no such reading, so nothing is compared here.
-@testset "a field by its number or in brackets, $part" for part in ("z[1]", "z[:p]", "getfield(z, :p)", "(c ? z : s)[1]")
+@testset "a field by its number, in brackets or by a function of Base, $part" for part in ("z[1]", "z[:p]", "getfield(z, :p)",
+        "(c ? z : s)[1]", "first(z)", "values(z)[1]", "Tuple(z)[1]", "first(values(z))", "first(c ? z : s)", "values(c ? z : s)[1]",
+        # What the build does not take apart can be any array of the named tuple.
+        "get(z, :p, y)", "pairs(z)[:p]", "map(identity, z).p", "merge(z, (; b=1.0)).p")
     # `t` has an earlier value, since the build knows no shape for `z[:p]`.
     reads = "s = copy(z)\nt = copy(y)\nt = $part\n"
     refused(text, body) = @test_throws text build("", body, (:out,))
     refused("writes into `z.p` and reads `t` after that", reads * "z.p[1] = 9.0\nout = sum(t)")
     refused("writes into `t` and reads `z.p` after that", reads * "t[1] = 9.0\nout = sum(z.p)")
-    refused("`z.p`", "s = copy(z)\ncopy!($part, y)\nout = sum(z.p)")
-    # Without a write after it, `t` has the values: z.p = [1.0, 4.0].
+    # With a call on the left, an older question answers first, and says `z`.
+    @test_throws "writes into" build("", "s = copy(z)\ncopy!($part, y)\nout = sum(z.p)", (:out,))
+    # Without a write after it, `t` has the values: z.p = [1.0, 4.0]. The same for a copy, and for a new array.
     @test run!(build("", reads * "out = sum(t) + sum(z.p)", (:out,))).out == 10.0
+    @test run!(build("", "s = copy(z)\nt = copy(y)\nt = copy($part)\nz.p[1] = 9.0\nout = sum(t)", (:out,))).out == 5.0
+    @test run!(build("", "s = copy(z)\nt = copy(y)\nt = 2 .* $part\nz.p[1] = 9.0\nout = sum(t)", (:out,))).out == 10.0
+end
+@testset "another array of the named tuple than the one that a line reads" begin
+    # y = [1.0, 2.0] and w = [3.0, 5.0]
+    out(body) = run!(build("", "q = (; u=copy(y), v=copy(w))\nt = copy(y)\n" * body, (:out,))).out
+    @test out("t = first(q)\nq.v[1] = 9.0\nout = sum(t)") == 3.0
+    @test out("t = last(q)\nq.u[1] = 9.0\nout = sum(t)") == 8.0
+    @test out("t = values(q)[2]\nq.u[1] = 9.0\nout = sum(t)") == 8.0
+    @test_throws "`q.v`" out("t = last(q)\nq.v[1] = 9.0\nout = sum(t)")
 end
 
 # An argument of an update is a second name for what the call gave.
