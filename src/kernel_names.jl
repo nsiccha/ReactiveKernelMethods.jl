@@ -1218,6 +1218,11 @@ const _NAMES = (;
         # build, where the types are known (`_refuse_missed`).
         unknown=_writes_under_two_names,
     ),
+    # A loop gives its variable a value, as `for k in 1:n`, where `k` has a value outside: in the state, as an argument, or by
+    # a line of the method. The variable has a name of its own before the text is lowered (`_local_scope`), so whatever the
+    # name holds outside keeps its value.
+    loop_variable=(; stream=:built, array=:built, named_tuple=:built, factor=:built, number=:built, state=:built,
+        function_name=:built, unknown=:built),
 )
 
 # Asks the finished method, `bodies`, what the table says of its names, and returns the bodies without the marks.

@@ -5763,6 +5763,17 @@ macro kernel(given)
         _kr_kernel(given,def,__source__,__module__)
     end
 end
+# The text of a method with names of their own for its explicit locals and for the variables of its loops, where such a name
+# has a value outside of the loop: among `outside`, the names of the state, as an argument, or by an assignment of the
+# method. Beside it these names, each with the one that its author wrote; without any, the text is as it was.
+function _kr_scoped(text, arguments, outside, used; locals=true)
+    bindings = Dict{Symbol,Symbol}()
+    taken = _assigned_outside!(union(outside,arguments),text)
+    scoped = _local_scope(text,Dict{Symbol,Symbol}(),used,bindings,arguments,taken; locals)
+    isempty(bindings) && return text, bindings
+    _kr_written!(task_local_storage(_AS_WRITTEN),_kr_written(text),scoped)
+    scoped, bindings
+end
 function _kr_kernel(given, def, __source__, __module__)
     pure() = esc(Expr(:macrocall,GlobalRef(ReactiveKernels,Symbol("@kernel")),__source__,given))
     _kr_method(def) || return pure()
@@ -5773,7 +5784,11 @@ function _kr_kernel(given, def, __source__, __module__)
     name = first(sig.args)
     name isa Symbol || return pure()
     if endswith(String(name),"!")
-        _kr_calls_next(body) || return esc(Expr(:(=), name, _kr_routine(def,__source__,__module__; free=true)))
+        # An update that belongs to no state owns the names it assigns, and its loops still have variables of their own.
+        given_names = _kr_signature(sig.args[2:end],"kernel argument")
+        body, declared = _kr_scoped(body,[given_names[1]; given_names[2]],Set{Symbol}(),_syntax_names!(Set{Symbol}(),def); locals=false)
+        def = Expr(def.head,sig,body)
+        _kr_calls_next(body) || return esc(Expr(:(=), name, _kr_routine(def,__source__,__module__; free=true, declared)))
         # A free routine that a builder binds in place of another calls that one as `next`
         # (kernel_extensions.jl). Whether a routine is bound so is known when a method is built, and in every
         # other place `next` is a name as any other. So a text that calls `next` is read both ways, and the
@@ -5783,7 +5798,8 @@ function _kr_kernel(given, def, __source__, __module__)
         # macro has returned. They are expanded here, so that a refusal of that macro is one of its reading too.
         plain, layered = map((Set{Symbol}(), Set{Symbol}((:next,)))) do methods
             try
-                macroexpand(__module__, _kr_routine(deepcopy(def),__source__,__module__; free=true, methods, layered=:next in methods))
+                macroexpand(__module__, _kr_routine(deepcopy(def),__source__,__module__; free=true, methods, declared,
+                    layered=:next in methods))
             catch err
                 err isa InterruptException && rethrow()
                 # Julia wraps what a macro throws while it is expanded.
@@ -5810,25 +5826,32 @@ function _kr_kernel(given, def, __source__, __module__)
     nexts = Tuple(first(first(x.args).args) for x in defs
         if first(first(x.args).args) in first.(replaces) && _kr_calls_next(last(x.args)))
     equations = Expr(:block,filter(x -> !_kr_method(x),parts)...)
-    # Separate explicit locals before any method contributes names to the state. Reserve every spelling in
-    # the definition, including the names used by another method and by a default.
+    pos, keywords, defaults = _kr_signature(sig.args[2:end],"kernel input")
+    # A method without `!` owns the names it assigns and changes nothing. One that a text puts in place of another
+    # state's writes what that one may (`_kr_owns`).
+    layered = first.(replaces)
+    # The state has its inputs and the names that an equation or a method gives a value. Leave out arguments,
+    # the names a method without `!` owns and those that a `let`, a loop or a function binds for itself.
+    arguments(d) = (r = _kr_signature(first(d.args).args[2:end],"kernel argument"); [r[1]; r[2]])
+    function names_of_state(defs)
+        names = _assigned_outside!(Set{Symbol}((pos...,keywords...)),equations)
+        foreach(d -> _kr_owns(d,layered) || union!(names,setdiff!(_assigned_outside!(Set{Symbol}(),last(d.args)),arguments(d))),defs)
+        names
+    end
+    # Separate explicit locals and the variables of loops before any method contributes names to the state. Reserve every
+    # spelling in the definition, including the names used by another method and by a default.
     private = Set{Symbol}()
     declared = Dict{Symbol,Dict{Symbol,Symbol}}()
-    if _has_explicit_local(body)
-        used = _syntax_names!(Set{Symbol}(), def)
-        defs = map(defs) do d
-            header, text = d.args
-            _has_explicit_local(text) || return d
-            bindings = declared[first(header.args)] = Dict{Symbol,Symbol}()
-            args, kw, _ = _kr_signature(header.args[2:end], "kernel argument")
-            scoped = _local_scope(text, Dict{Symbol,Symbol}(), used, bindings, [args; kw])
-            union!(private, keys(bindings))
-            _kr_written!(task_local_storage(_AS_WRITTEN), _kr_written(text), scoped)
-            Expr(d.head, header, scoped)
-        end
+    used, outside = _syntax_names!(Set{Symbol}(),def), names_of_state(defs)
+    defs = map(defs) do d
+        header, text = d.args
+        scoped, bindings = _kr_scoped(text,arguments(d),outside,used)
+        isempty(bindings) && return d
+        declared[first(header.args)] = bindings
+        union!(private,keys(bindings))
+        Expr(d.head,header,scoped)
     end
-    methods, pure_methods = _pure_methods(defs,first.(replaces))
-    pos, keywords, defaults = _kr_signature(sig.args[2:end],"kernel input")
+    methods, pure_methods = _pure_methods(defs,layered)
     texts = Expr(:block,equations,(Expr(:(=),n,x) for (n,x) in defaults)...)
     given = _assigned_outside!(Set{Symbol}((pos...,keywords...)),equations)
     caught = _caught_name(texts,given)
@@ -5848,19 +5871,7 @@ function _kr_kernel(given, def, __source__, __module__)
     counts = _assignments!(Dict{Symbol,Int}(),equations)
     foreach(d -> _assignments!(counts,last(d.args)),defs)
     single = Set{Symbol}(n for (n,count) in counts if count == 1 && n ∉ pos && n ∉ keywords)
-    # A method without `!` owns the names it assigns and changes nothing. One that a text puts in place of another
-    # state's writes what that one may (`_kr_owns`).
-    layered = first.(replaces)
-    # The state has its inputs and the names that an equation or a method gives a value. Leave out arguments,
-    # explicit locals, the names a method without `!` owns and those that a
-    # `let`, a loop or a function binds for itself.
-    state_names = _assigned_outside!(Set{Symbol}((pos...,keywords...)),equations)
-    for d in defs
-        _kr_owns(d,layered) && continue
-        arguments, options, _ = _kr_signature(first(d.args).args[2:end],"kernel argument")
-        union!(state_names,setdiff!(_assigned_outside!(Set{Symbol}(),last(d.args)),arguments,options))
-    end
-    setdiff!(state_names, private)
+    state_names = setdiff!(names_of_state(defs),private)
     state = _state_texts(__module__,defs,layered,equations.args,defaults,state_names,known)
     # In the routine that a layer puts in place of another, `next` is the routine it replaces, also where the
     # state has a method of that name. In every other method `next` is a name as any other.

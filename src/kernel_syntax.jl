@@ -1232,35 +1232,69 @@ end
 # before following the returned values and the arrays they may hold, so both see the same `r.a` as the build.
 _field_assignment(targets, fields, record) =
     Expr(:(=), Expr(:tuple, targets...), Expr(:tuple, (Expr(:., record, QuoteNode(n)) for n in fields)...))
+_takes_fields(target) = Meta.isexpr(target, :tuple, 1) && Meta.isexpr(only(target.args), :parameters)
 _local_target(x, names) = Meta.isexpr(x, (:tuple, :parameters)) ?
     Expr(x.head, Any[_local_target(a, names) for a in x.args]...) : _put_names(x, names)
 
-# Give each declaration a private name before the state collects its fields and follows its methods' calls.
-# `declared` keeps the spelling for diagnostics. Defaults and other methods see the state's name.
-function _local_scope(body, outer, used, declared, arguments)
+# Give each declaration a private name before the state collects its fields and follows its methods' calls, and the
+# variable of a loop one where its name is among `taken`, the names with a value outside of the loop: a method writes the
+# state by name, so the loop would write there. `declared` keeps the spelling for diagnostics. Defaults and other methods
+# see the state's name. With `locals=false` a declaration stays as it is.
+function _local_scope(body, outer, used, declared, arguments, taken; locals=true)
     names = copy(outer)
-    for n in unique!(_declared_names!(Symbol[], body; explicit=true))
-        n in arguments && throw(ArgumentError("`local $n` conflicts with the argument `$n` of this scope"))
-        fresh = _fresh!(used, Symbol(:local_, n))
+    function private!(names, stem, n)
+        fresh = _fresh!(used, Symbol(stem, n))
         declared[fresh] = n
         names[n] = fresh
     end
-    function statement(x)
-        if Meta.isexpr(x, (:for, :while))
-            # The range sees the surrounding names. In a later range the earlier indices are already bound.
-            return _walk_names(x) do part, bound
-                outside = filter(p -> first(p) ∉ bound, names)
-                part === last(x.args) || return _put_names(part, outside)
-                indices = x.head === :for ? _bound_names!(Symbol[], first(x.args)) : Symbol[]
-                _local_scope(part, outside, used, declared, indices)
+    for n in (locals ? unique!(_declared_names!(Symbol[], body; explicit=true)) : Symbol[])
+        n in arguments && throw(ArgumentError("`local $n` conflicts with the argument `$n` of this scope"))
+        private!(names, :local_, n)
+    end
+    function loop(x)
+        # What a name means in the body, and what it means in a later range, where a field of the round's record has no
+        # name yet.
+        own, ranges, begins = copy(names), Dict{Symbol,Any}(names), Any[]
+        bound, around = Symbol[], copy(taken)
+        function header(a)
+            Meta.isexpr(a, :block) && return Expr(:block, Any[header(b) for b in a.args]...)
+            Meta.isexpr(a, :(=), 2) || return a
+            target, range = first(a.args), _put_names(last(a.args), ranges)
+            inside = _bound_names!(Symbol[], target)
+            hides = false
+            for n in inside
+                # `_` is a name that nothing reads.
+                hidden = n in around && n !== :_
+                hidden ? private!(own, :loop_, n) : delete!(own, n)
+                hides |= hidden
+                ranges[n] = get(own, n, n)
             end
+            union!(bound, inside)
+            union!(around, inside)
+            hides || return Expr(:(=), target, range)
+            _takes_fields(target) || return Expr(:(=), _local_target(target, own), range)
+            record = private!(Dict{Symbol,Symbol}(), :loop_, :record)
+            push!(begins, _field_assignment(Any[ranges[n] for n in inside], inside, record))
+            foreach(n -> ranges[n] = Expr(:., record, QuoteNode(n)), inside)
+            Expr(:(=), record, range)
+        end
+        head = header(first(x.args))
+        body = _local_scope(last(x.args), own, used, declared, bound, around; locals)
+        Expr(:for, head, isempty(begins) ? body : _block(Any[begins; body.args]))
+    end
+    function statement(x)
+        if Meta.isexpr(x, :for, 2)
+            return loop(x)
+        elseif Meta.isexpr(x, :while, 2)
+            return Expr(:while, _put_names(first(x.args), names),
+                _local_scope(last(x.args), names, used, declared, Symbol[], taken; locals))
         elseif x isa Expr && x.head in (:block, :if, :elseif, :&&, :||, :local, :macrocall)
             return Expr(x.head, Any[statement(a) for a in x.args]...)
         elseif Meta.isexpr(x, :(=), 2) && !_kr_method(x)
             # Here the left side is a target. In a keyword or named tuple it is a label.
             lhs, rhs = first(x.args), statement(last(x.args))
             target = _local_target(lhs, names)
-            if target != lhs && Meta.isexpr(lhs, :tuple, 1) && Meta.isexpr(only(lhs.args), :parameters)
+            if target != lhs && _takes_fields(lhs)
                 fields, targets = only(lhs.args).args, only(target.args).args
                 all(n -> n isa Symbol, fields) || _refuse("`$lhs` on the left of an assignment", "name each field")
                 _is_dotted_name(rhs) && return _field_assignment(targets, fields, rhs)
