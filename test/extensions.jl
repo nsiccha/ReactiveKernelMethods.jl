@@ -4113,12 +4113,13 @@ end
     # passed the door when the method was made, and passes it again here.
     @test !isempty(warm.method.graph.lengths) && !isempty(dense.method.graph.lengths)
     @test dense.synchronize isa Transition && MethodSpec(dense.method.graph, dense.synchronize) isa MethodSpec
-    # The results of `dual_averaging`'s functions that a chain takes apart: each has the field `log_step_bar`.
+    # The results of `dual_averaging`'s functions that a chain takes apart: each has the field `log_step_bar`. The
+    # warm-up that adapts its centring asks once more, for the flag `row_returns`, which a function makes of two arrays.
     of_dual_averaging(chain) = count(q -> endswith(String(q.name), "_record_log_step_bar"), chain.method.graph.quantities)
-    @testset "the second asks of $name" for (i, (name, chain)) in enumerate((("the warm-up", warm),
-            ("the warm-up that adapts its centring", framed), ("the fixed-metric chain", dense)))
+    @testset "the second asks of $name" for (i, (name, chain, flags)) in enumerate((("the warm-up", warm, 0),
+            ("the warm-up that adapts its centring", framed, 1), ("the fixed-metric chain", dense, 0)))
         @test of_dual_averaging(chain) > 0
-        @test counts[i + 1] - counts[i] == of_dual_averaging(chain)
+        @test counts[i + 1] - counts[i] == of_dual_averaging(chain) + flags
     end
     # A layer written for DynamicHMC's test of a turn is refused where the
     # method has BlackJAX's, with the routine that is open there.

@@ -44,6 +44,5 @@ function ess_rhat_method(; draws::AbstractMatrix, counted::AbstractVector{Bool},
     capacity = size(draws, 2) ÷ chains
     0 <= n <= capacity || throw(ArgumentError("n is $n; a chain has $capacity columns"))
     inputs = (; draws=Matrix{T}(draws), counted=Vector{Bool}(counted), n=Int(n))
-    compile_state_transition(ess_rhat_point, _look!, inputs;
-        hints=(; got=(0.0, 0.0, 0.0, true)), outputs=(:ess_bulk, :ess_tail, :rhat, :finite))
+    compile_state_transition(ess_rhat_point, _look!, inputs; outputs=(:ess_bulk, :ess_tail, :rhat, :finite))
 end

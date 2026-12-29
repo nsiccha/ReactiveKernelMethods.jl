@@ -16,10 +16,17 @@ this file. An entry that breaks something a dependant relies on says
   `a = moments_of(x)`, in an equation of a state and in an update. The build
   stopped with "cannot infer sampler layout for b" until the call gave
   `hints=(; b=0.0)`. A call that still gives the example is built as before.
-  - The build still asks for an example where the function returns an array or a
-    named tuple inside another one, where Julia cannot tell the type of the number
-    before the call, as for `s.mu > 0 ? s.mu : 0`, and where the function is not
-    pure, as one that reads a `Ref`.
+- **The same for a function that is marked `@traceable`, whatever it takes:** a
+  number, or several in a tuple or a named tuple, that it makes of arrays, as
+  `near = all_near(before, after, 1e-9)`. The mark says that the function is pure,
+  which Julia does not prove for one that reads an array.
+  - A state that holds `ess_rhat_point`, or calls `worst_ess_rhat`, needs no
+    `hints` for it any more.
+- The build still asks for an example where the function returns an array or a
+  named tuple inside another one, where Julia cannot tell the type of the number
+  before the call, as for `s.mu > 0 ? s.mu : 0`, where an argument is a transposed
+  vector, and where a function without the mark is not pure, as one that reads a
+  `Ref`.
 
 ## 0.1.99
 

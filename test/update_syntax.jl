@@ -9817,11 +9817,11 @@ end
     end
 end
 # What these two give depends on a value that no call hands them. The build has no shape for such a result, though it is
-# one number.
+# one number. (With `@traceable` before them it would: that mark says that a function is pure.)
 const MEAN_SHIFT = Ref(0.0)
 const ROUNDS_SET = Ref(2)
-@traceable shifted_mean_of(s) = s.mu + MEAN_SHIFT[]
-@traceable rounds_set_for(s) = ROUNDS_SET[]
+shifted_mean_of(s) = s.mu + MEAN_SHIFT[]
+rounds_set_for(s) = ROUNDS_SET[]
 # So the build knows no shape for `b`, nor for `c`, which is computed from it.
 @kernel reads_beside(x, out) = begin
     a = moments_of(x)
@@ -9893,6 +9893,39 @@ end
     end
     inside_a_line!() = begin
         out = 2 * mean_of(a) + width_between((b, x))
+    end
+end
+# What a function marked `@traceable` makes of arrays, and of a named tuple inside another one: a flag inside an
+# expression, several numbers together, and a number of a method without `!`.
+@traceable all_near(before, after, tolerance) = all(abs.(before .- after) .<= tolerance)
+@traceable function least_and_sum(v; from=1)
+    least, total = Inf, 0.0
+    for i in from:length(v)
+        least = min(least, v[i])
+        total += v[i]
+    end
+    least, total, from > 0
+end
+@kernel numbers_of_arrays(v, w, x, out) = begin
+    parts = least_and_sum(v)
+    nested = (; part=(; mu=x, n=x), n=x)
+    flag!() = begin
+        near = true
+        near = near & all_near(v, w, x)
+        out = near ? 1.0 : 2.0
+    end
+    several!() = begin
+        out = parts[3] ? parts[1] + 10 * parts[2] : 0.0
+    end
+    inside_another!() = begin
+        out = 2 * mean_of_part(nested)
+    end
+    without!() = begin
+        near = all_near(v, w, x)
+        return near ? x : -x
+    end
+    by_method!() = begin
+        out = without!()
     end
 end
 # Results of such a function that are no single number, or whose type Julia does not know before the call.
@@ -20278,7 +20311,8 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
     @testset "two such names, and a named tuple inside another: $update" for (state, update, expected, kw) in (
             (S.follows_twice, :by_field!, 0.0, (;)), (S.follows_twice, :chain!, 0.0, (;)),
             (S.follows_twice, :chain_turned!, 1.0, (;)), (S.follows_twice, :chain_and_field!, 10.0, (;)),
-            (S.follows_nest, :deep!, 1.0, known_nest), (S.follows_nest, :deep_moved!, 221.0, known_nest_and_mean),
+            (S.follows_nest, :deep!, 1.0, known_nest), (S.follows_nest, :deep_moved!, 221.0, known_nest),
+            (S.follows_nest, :deep_moved!, 221.0, known_nest_and_mean),
             (S.follows_nest, :literal!, 0.0, known_nest), (S.follows_two_means, :longer_own!, 6.0, known_lengths))
         s = following(update; state, kw...)
         @test values(run!(s)) == (expected,)
@@ -24473,6 +24507,16 @@ end
     @testset "$update, x = $x" for (update, in_julia) in ((:in_equations!, in_equations), (:in_lines!, in_lines),
             (:inside_a_line!, inside_a_line)), x in (3.0, 1.0)
         s = build(U.numbers_of_a_record, update, x)
+        @test only(values(run!(s))) === only(values(transition!(prepare_julia(s)))) === in_julia(x)
+    end
+    # The same of arrays, and of a named tuple inside another one, for a function that is marked `@traceable`. With
+    # `x = 1.0` the two arrays are near each other, and with `x = 0.25` they are not.
+    @testset "of arrays: $update, x = $x" for (update, in_julia) in (
+            (:flag!, x -> U.all_near([1.0, 2.0], [1.5, 2.0], x) ? 1.0 : 2.0),
+            (:several!, x -> (parts = U.least_and_sum([1.0, 2.0]); parts[3] ? parts[1] + 10 * parts[2] : 0.0)),
+            (:inside_another!, x -> 2 * U.mean_of_part((; part=(; mu=x, n=x), n=x))),
+            (:by_method!, x -> U.all_near([1.0, 2.0], [1.5, 2.0], x) ? x : -x)), x in (1.0, 0.25)
+        s = compile_state_transition(U.numbers_of_arrays, update, (; v=[1.0, 2.0], w=[1.5, 2.0], x, out=0.0); outputs=(:out,))
         @test only(values(run!(s))) === only(values(transition!(prepare_julia(s)))) === in_julia(x)
     end
     # Anything else stops the build in the words that it has for every name without a shape.
