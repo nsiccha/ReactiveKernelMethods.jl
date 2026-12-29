@@ -31,6 +31,14 @@ next section says how.
   error was seen with ReactiveKernels 0.2.417, where 0.1.97 loads. That it
   begins with 0.2.395 is read from the source.
 
+### Four more names belong to a NUTS method
+
+- **Breaking: an extension of a NUTS method cannot use the names
+  `seed_weights!`, `record_seed!`, `propose_first!` and `propose_next!`.** They
+  are updates of the method now, which its rules share. An observer or a layer
+  that calls a function of its own by one of these names was built before. It is
+  refused now with "is a routine of the method": give the function another name.
+
 ### A `Float32` NUTS chain with a stream runs as a JAX module
 
 - A NUTS method built with `nuts_randomness(:stream)` can now run as a
@@ -76,9 +84,12 @@ next section says how.
   values, and not `init=0`.
   - `total = sum(abs2, r; init=0.0)` with `r = transpose(x)` is built too, as
     `total = sum(abs2, r)` was.
-  - JAX takes a start for `sum` and `prod` alone. Writing the JAX module of
-    `maximum(abs, v; init=x)` stops with ReactiveKernels' error "keyword
-    arguments init to `maximum` have no JAX translation".
+  - Over an array, JAX takes a start for `sum` and `prod` alone, and C++ for
+    `maximum` and `minimum` alone. The others stop with ReactiveKernels' error
+    when the JAX or C++ text is written, as "keyword arguments init to `maximum`
+    have no JAX translation". The interpreter and compiled Julia take all four.
+  - For a vector that is not empty, `max(x, maximum(abs, v))` is written for
+    both, and so is `sum(abs(y) for y in v; init=x)`.
 - **The product of a vector of flags with a transposed one.**
   `a * transpose(b)` for two `Vector{Bool}` has the shape and the flags of
   `a .* transpose(b)`. Where `row = transpose(b)` stands in a line before,
@@ -132,8 +143,13 @@ next section says how.
 - **The builder of a NUTS method generates about 15 % less code.** It compared
   the states of its pieces in code that Julia compiled for the types of all
   their fields, and now compares them one by one.
-- No emitted text changes. The first use of both still takes longer than in
-  0.1.96.
+- **The first write of a bundle's two Pathfinder start files in a session** takes
+  about 12 % less CPU time: 202 s in place of 229 s, for 100 coordinates, the
+  mean of two sessions each. That is for everything that is new since 0.1.97,
+  ReactiveKernels 0.2.417 among it. Nearly all of it is Julia compiling.
+- No emitted text changes. The first JAX text of a warm-up and the first NUTS
+  builder still take longer than in 0.1.96. The start files were not compared
+  with it.
 
 ### The JAX form of `ess_rhat_method` is much faster
 

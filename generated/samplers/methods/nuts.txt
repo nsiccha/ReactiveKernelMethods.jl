@@ -1,4 +1,4 @@
-method: 111 instructions
+method: 112 instructions
 
 quantities
   stored: key, position, inverse_mass, control, step_size, max_depth, divergence_threshold,
@@ -124,6 +124,7 @@ body
               copy half_accept = log_accept
               copy half_sum = momentum
             else:
+              materialize leaf  # compute it unless it is current
               update probability = inv(one(half_weight) + exp(half_weight - energy_error))
               update take = choose_leaf(subtree_key, leaf, probability)
               if take

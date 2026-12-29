@@ -56,7 +56,10 @@ above) and start a fresh Julia session.
 nuts_workload = true
 ```
 
-This trades a larger build for faster first use of JAX. See
+This trades a larger build for faster first use of JAX. It helps most with the
+JAX code of NUTS and of the warm-up. A bundle's two Pathfinder start files are
+other code, and writing them for the first time in a session still takes about
+143 s of CPU time, in place of 202 s (100 coordinates, one CPU). See
 [Development](#development) for memory costs and the other settings.
 
 **To work on the package,** clone it and give the same commands in the clone,

@@ -81,13 +81,13 @@ function routes_of(case, label, shared)
     routes
 end
 
-# A form's function may have been evaluated just now, so everything that calls
-# a route runs in a later world.
+# The routes are called in the world that built them, as a user's function calls
+# them. A form whose first call needs a later world fails there and is reported.
 function compare!(rows, build, d, shared; count=false)
     case = first(build(d))
     label = "$(case.name) d=$d"
     routes = routes_of(case, label, shared)
-    Base.invokelatest(measure!, rows, build, d, case, label, routes; count)
+    measure!(rows, build, d, case, label, routes; count)
 end
 
 function measure!(rows, build, d, case, label, routes; count=false)
@@ -116,7 +116,7 @@ function measure!(rows, build, d, case, label, routes; count=false)
         counters = Pair{String,Any}["interpreter" => (args -> run_resolved(counted.program, args...))]
         append!(counters, routes_of(counted, "$label, counting", Dict{Symbol,Any}()))
         for (name, route) in counters
-            totals = attempt(() -> [Base.invokelatest(evaluations, route, counted.entry(seed)) for seed in SEEDS],
+            totals = attempt(() -> [evaluations(route, counted.entry(seed)) for seed in SEEDS],
                 "$label count: $name")
             totals === nothing ||
                 (counts[name] = (value=sum(t -> t.value, totals), gradient=sum(t -> t.gradient, totals)))
