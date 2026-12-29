@@ -1342,7 +1342,8 @@ Base.@nospecializeinfer function _kernel_expand(s, @nospecialize(f::_KernelRouti
                 parted && _writes_unknown(s,f,asked,handed,name) === :field)
             itself && _check_held_copy(s, f, name, slot)
             if !affected || itself
-                push!(prelude, Materialize(slot))
+                # The number of a round has its value already (`_enter_round!`).
+                slot in s.source.build.rounds || push!(prelude, Materialize(slot))
             elseif name in f.read_first
                 push!(prelude, Materialize(slot))
                 push!(read_first, (name, slot, length(prelude)))

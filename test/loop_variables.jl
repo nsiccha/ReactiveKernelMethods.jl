@@ -215,6 +215,17 @@ end
     test_values("for i in 1:3\nat = i\nx += row\nend", (; x=8.0); more="row = w[at]", julia=false)
     test_values("last = 0\nfor i in 1:3\nlast = i\nend\ny = 1.0 * last", (; y=3.0))
 end
+# The variable has its value in each round, so nothing is computed before a call that takes it.
+@testset "a call that takes the variable has no line of its own for it" begin
+    for more in ("bump!(j) = begin\nx += w[j]\nend", "bump!(j) = begin\nx += 1.0\nend",
+            "bump!(j) = begin\nadd!(j)\nend\nadd!(j) = begin\nx += w[j]\nend")
+        @test !occursin("materialize", method_text(build(more, "for i in 1:3\nbump!(i)\nend", (:x,)).method))
+    end
+    # A value that an equation gives is still computed before the call.
+    @test occursin("materialize", method_text(build("row = 2 * w[1]\nbump!(j) = begin\nx += j\nend", "bump!(row)", (:x,)).method))
+    # After the loop there is no such value, also for an update that does not read its argument.
+    @test_throws "unknown quantity i" build("bump!(j) = begin\nx += 1.0\nend", "for i in 1:3\nx += i\nend\nbump!(i)", (:x,))
+end
 
 # An observer's loops count with a name that the sampler assigns, with one that it reads, and with a field of the observer's own.
 @kernel counts_leaves() = begin
