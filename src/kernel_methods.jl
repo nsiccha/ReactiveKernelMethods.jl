@@ -3016,6 +3016,43 @@ Base.@nospecializeinfer function _kernel_map(s, @nospecialize(dest), name::Symbo
     _source_recipe(ctx,false,dest,MappedKernel(kernel; mapped),args)
 end
 
+# A result of a counted comprehension has the shape of one cell followed
+# by the length of the range. Allocate the slot from layouts, so that no
+# iteration has to run to discover the shape, even for an empty range.
+function _kernel_collect(s, target, value, index, source, axis, number)
+    ctx = s.source
+    value isa Symbol || throw(ArgumentError("read a field of the result of the cell by name"))
+    slot = _source_slot(ctx, target)
+    T = _type_so_far(ctx, value; spare=false)
+    if !number && T === Any && !isnothing(ctx.layouts)
+        # _source_index records this rule after building the loop. At
+        # the end of the body we already need the rank of the slice.
+        _layout_rule!(ctx, (index,), ()) do _
+            1
+        end
+        example = _layout_so_far(ctx, value)
+        isnothing(example) || (T = typeof(example))
+    end
+    rank = number || T <: Number ? 1 : T <: AbstractArray && isconcretetype(T) ? ndims(T) + 1 :
+        throw(ArgumentError("the shape of the result to stack must be known when the method is built"))
+    if isnothing(ctx.layouts)
+        isconcretetype(T) && (ctx.types[slot] = Array{T <: AbstractArray ? eltype(T) : T,rank})
+    else
+        _layout_rule!(ctx, (slot,), (value, source)) do args
+            x, range = args
+            axis < 0 && !(range isa AbstractVector) && throw(ArgumentError(
+                "a method in a comprehension takes a vector or an axis. Use `eachindex` to count all entries"))
+            n = axis <= 0 ? length(range) : size(range, axis)
+            x isa Number && return zeros(typeof(x), n)
+            x isa AbstractArray && !number || throw(ArgumentError(
+                "a comprehension collects one number per cell. Use `stack` for arrays"))
+            zeros(eltype(x), size(x)..., n)
+        end
+    end
+    push!(ctx.build.own_banks, _KernelBank(slot, value, source))
+    _source_recipe(ctx, false, slot, _ReplaceSlice{rank}(1), (slot, index, value))
+end
+
 # The lowering of an equation of a state gives some quantities of its own a
 # scratch name: the joint result of `(a, b) = f(x)`, and an entry and its index
 # that are read inside a larger expression (`_kr_name_entries!`). They are
@@ -4046,7 +4083,14 @@ function _kr_handing(x,env,caller; peek=false)
     _kr_call(:_kernel_handing,env,value,QuoteNode(root),QuoteNode(path))
 end
 # `line` is that of the statement, for a call that stands alone.
-function _kr_invoke(x,env,caller; writes=nothing, targets=nothing, line=nothing)
+function _kernel_cell_values(s, targets, f, args, kws)
+    _asked_twice(() -> _kernel_call_values(s, targets, f, args, kws),
+            writes -> _kernel_writes!(writes, s, f, args, kws)) do writes
+        isempty(writes.slots) || throw(ArgumentError(
+            "a comprehension must not change the state or draw from a stream. Call `$(_kernel_routine(f).name)` in a loop"))
+    end
+end
+function _kr_invoke(x,env,caller; writes=nothing, targets=nothing, line=nothing, cell=false)
     name = first(x.args)
     if name in _COPIES && length(x.args) == 3
         isnothing(writes) || return _kr_call(:_kernel_copied!,writes,env,_kr_member(x.args[2],env))
@@ -4083,7 +4127,7 @@ function _kr_invoke(x,env,caller; writes=nothing, targets=nothing, line=nothing)
         _kr_call(:_kernel_callee,env,QuoteNode(name),_kr_outer(name,caller),on)
     actuals = (callee, Expr(:tuple,args...), Expr(:tuple,Expr(:parameters,kws...)))
     isnothing(writes) || return _kr_call(:_kernel_writes!,writes,env,actuals...)
-    isnothing(targets) || return _kr_call(:_kernel_call_values,env,_kr_targets(targets,env),actuals...)
+    isnothing(targets) || return _kr_call(cell ? :_kernel_cell_values : :_kernel_call_values,env,_kr_targets(targets,env),actuals...)
     endswith(String(name),"!") ? _kr_call(:_kernel_invoke,env,actuals...) :
         _kr_call(:_kernel_alone,env,QuoteNode(name),_kr_place(line),actuals...)
 end
@@ -4582,6 +4626,11 @@ function _kr_block(x, env, line, caller, derived, of=nothing)
         return length(items) == 1 ? only(items) : _kr_call(:Sequence,items...)
     elseif x.head === :(=) || x.head === :(.=)
         Meta.isexpr(last(x.args),:kr_map) && return _kr_map(x.args...,env,caller)
+        if Meta.isexpr(last(x.args),:kr_collect)
+            field, index, source, axis, number = last(x.args).args
+            return _kr_call(:_kernel_collect, env, _kr_member(first(x.args),env),
+                _kr_member(field,env), _kr_member(index,env), _kr_member(source,env), axis, number)
+        end
         fields = derived && x.head === :(=) ? _kr_field_equations(x.args...) : nothing
         isnothing(fields) || return Expr(:block,_kr_call(:_kernel_scratch!,env,QuoteNode(first(fields))),
             _kr_block(last(fields),env,line,caller,true))
@@ -4673,7 +4722,7 @@ function _kr_block(x, env, line, caller, derived, of=nothing)
         end)
     elseif x.head === :kr_call
         targets, call = x.args
-        return _kr_only_read(Expr(:tuple,targets...),env,_kr_invoke(call,env,caller; targets))
+        return _kr_only_read(Expr(:tuple,targets...),env,_kr_invoke(call,env,caller; targets, cell=length(x.args) == 3))
     elseif x.head === :kr_beside
         statement, asked, said = x.args
         return _kr_beside(statement,asked,said,_kr_block(statement,env,line,caller,derived),env,caller)
@@ -4753,7 +4802,7 @@ function _kr_beside(step, asked, said, made, env, caller)
     # What the call itself writes, without the names that take its results, for the questions on one that is taken for a
     # call that changes nothing (`_late_beside`).
     is_late(a) = a.held in (:late,:moved)
-    call = Meta.isexpr(step,:kr_call) ? last(step.args) : step
+    call = Meta.isexpr(step,:kr_call) ? step.args[2] : step
     apart = any(is_late,asked) ? :($called = $(_kr_call(:_no_writes)); $(_kr_effects(call,env,called,caller))) : nothing
     # The layers that the call reaches, for the questions on a name that the step gives another value (`_layer_left_out`).
     is_anew(a) = _is_held_anew(a.held)

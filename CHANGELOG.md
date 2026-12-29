@@ -25,6 +25,11 @@ this file. An entry that breaks something a dependant relies on says
   for each pair. A write to `x[1]` or `x.value` changes the part. Assigning
   `x` itself changes only the local binding. Use `continue` to skip a part.
   The loop cannot contain a `break` or `return` that leaves it.
+- A comprehension or a generator in `sum` or `stack` can call a method that
+  changes nothing. For example, after `cells = [reading(v) for v in x]`,
+  read `[c.value for c in cells]` and `stack(c.slope.point for c in cells)`.
+  One call per entry supplies both results. The loop can be empty when
+  the build knows the shape of an entry.
 
 ## 0.1.99
 

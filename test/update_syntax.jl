@@ -729,6 +729,21 @@ end
         end
     end
 end
+@kernel method_cells(x, rate, totals, slopes, total) = begin
+    reading(v) = begin
+        amount = rate * sum(v)
+        return (; amount, slope=(; point=rate .* v))
+    end
+    weighted(v) = rate * v
+    read!() = begin
+        cells = [reading(x[:, j]) for j in axes(x, 2)]
+        totals = [cell.amount for cell in cells]
+        slopes = stack(cell.slope.point for cell in cells)
+    end
+    add!() = begin
+        total = sum(weighted(v) for v in x)
+    end
+end
 @kernel swapped(a, b) = begin
     swap!() = begin
         a, b = b, a
@@ -7893,6 +7908,15 @@ end
     end
     replace!() = begin
         y += replaced(rng, rng)
+    end
+end
+# This call of named uses the held state's stream, even though the
+# definition in the caller is pure.
+@kernel held_draw_cells(y, rng, x) = begin
+    source = own_draws(y, rng)
+    named() = 0.0
+    read!() = begin
+        y = sum(named(source) + v for v in x)
     end
 end
 # The same three where an update of the state draws from the stream by its name. The build then holds it as a record,
@@ -17311,6 +17335,14 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
             (; a=[5.0, 7.0], b=(; value=[0.0, 1.0], slope=X), k=2), (:b,)),
             ((; value=[0.0, 12.0], slope=[1.0 5.0; 3.0 7.0]),), 0),
         "slice_matrix" => (owned(S.slice_iteration, :matrix!, (; rows=X, k=1, total=0.0), (:total,)), (1324.0,), 0),
+        "method_read" => (owned(S.method_cells, :read!,
+            (; x=[1.0 2.5 4.0; 4.0 3.0 2.0], rate=2.0, totals=zeros(3), slopes=zeros(2, 3), total=0.0),
+            (:totals, :slopes)), ([10.0, 11.0, 12.0], [2.0 5.0 8.0; 8.0 6.0 4.0]), 0),
+        "method_sum" => (owned(S.method_cells, :add!,
+            (; x=[1.0, 2.5, 4.0], rate=2.0, totals=zeros(3), slopes=zeros(2, 3), total=0.0), (:total,)), (15.0,), 0),
+        "method_empty" => (owned(S.method_cells, :read!,
+            (; x=zeros(2, 0), rate=2.0, totals=zeros(0), slopes=zeros(2, 0), total=0.0),
+            (:totals, :slopes)), (Float64[], zeros(2, 0)), 0),
         "zip_grow" => (owned(S.zipped_parts, :grow!,
             (; xs=([1.0, 2.0], [3.0], [4.0, 5.0, 6.0]), steps=(0.5, 1.0, -1.0), on=(true, false, true), total=0.0),
             (:xs, :total)), (([1.5, 2.0], [3.0], [3.0, 5.0, 6.0]), 17.5), 0),
@@ -21113,6 +21145,8 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
     @test_throws "the state was given no update `measure!` here, so the call returns no value; give it one where the " *
         "state is held" owned(S.gives_no_update, :run!, measured, (:y,))
     expanded(text) = macroexpand(S, Meta.parse(text))
+    @test_throws "a comprehension must not change the state or draw from a stream" owned(
+        S.held_draw_cells, :read!, (; y=0.0, rng=random_stream(3, 2), x=ones(2)), (:y,))
     @testset "fixed tuples in zip" begin
         together(xs, steps) = owned(S.zipped_parts, :spread!, (; xs, steps, on=(), total=1.0), (:total,))
         @test_throws "tuples of the same length" together(([1.0], [2.0]), (1.0,))
@@ -21344,13 +21378,10 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
                     return values
                 end
             end)),
-        "a method of the state in a cell" => ("the method half in the cell of a comprehension; call a kernel there, as in `[cell(A[:, j], b) for j in axes(A, 2)]`, " *
-            "and a method in a loop",
-            :(@kernel method_cell(X, w) = begin
-                half(x) = x ./ 2
+        "a draw in a cell" => ("a method, a draw or the field of an entry inside a generator",
+            :(@kernel method_cell(X, rng) = begin
                 go!() = begin
-                    terms = [half(X[:, j]) for j in axes(X, 2)]
-                    X = stack(t.value for t in terms)
+                    X = stack([X[:, j] .+ randn(rng) for j in axes(X, 2)])
                 end
             end)),
         "the index outside a slice" => ("`X[1, j]` in the cell of a comprehension; give the cell a whole value, or a slice that counts along the last axis, " *
