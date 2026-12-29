@@ -287,6 +287,23 @@ if VERSION < v"1.11-"
     end
     report("reactive_nuts_method", typeof(other_nuts_joint))
 end
+# Up to 0.1.97 a `filter` compared the states of the pieces with those of the other rule. Julia
+# compiled it for the types of all of them, field by field: 2.6 of the 15.5 s of code generation
+# in the first build of a checkout (28 December 2026).
+@testset "a NUTS build compares its states in code that names none of them" begin
+    for f in (R._state_of_another, R._stands_in)
+        signatures = [mi.specTypes for m in methods(f) for mi in Base.specializations(m) if mi isa Core.MethodInstance]
+        @test (nameof(f), isempty(signatures)) == (nameof(f), false)
+        @test (nameof(f), count(T -> occursin("_KernelState{", string(T)), signatures)) == (nameof(f), 0)
+    end
+    # What they answer: the first state that the other rule has and this one has not.
+    mine, other = R._nuts_states(:dynamichmc), R._nuts_states(:blackjax)
+    @test isnothing(R._state_of_another(mine, mine, other))
+    @test R._state_of_another(other, mine, other) === first(s for s in other if !any(m -> m === s, mine))
+    @test_throws("the pieces hold the text `nuts`, which is the text of another rule than this method's, `:blackjax`",
+        reactive_nuts_method(; value_and_gradient=BlackBoxKernel(:eval; native=NativeBinding(other_nuts_joint)),
+            rule=:blackjax, pieces=R.nuts_pieces(R.DynamicHMCRule(), :diagonal)))
+end
 else
 # Julia 1.11 and later keep these records in another form, which this file does not read. The
 # set says so there and holds nothing: whether the same is true on those versions is not known.

@@ -56,4 +56,12 @@ end
         end
     end
 end
+
+# The fresh-source checks of the bundled helpers and of every Python script of
+# the repository, in processes of their own, with the interpreter of PythonCall.
+@testset "Python scripts start without writing bytecode" begin
+    python = pyconvert(String, pyimport("sys").executable)
+    script = joinpath(@__DIR__, "python_imports.py")
+    @test success(pipeline(`$python -B $script $(EXT._treebars_python())`; stdout, stderr))
+end
 end

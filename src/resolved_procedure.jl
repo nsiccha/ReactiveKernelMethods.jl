@@ -173,9 +173,9 @@ _procedure_declare!(b::_ProcedureBuilder, n::Symbol, T::Type) = (b.types[b.names
 # declared for it, and ReactiveKernels refuses a step that assigns the name
 # another type, as it does for an input. A type can be declared only for a
 # name that a step assigns, and a name that a joint is kept under is none
-# where the joint is kept as its fields. The index of a loop has the type of
-# its count whatever its example is, and a type that a step has declared (a
-# literal's, a reserved slot's) stays.
+# where the joint is kept as its fields. The index of a loop is an `Int`
+# whatever its example is (`_procedure_count!`), and a type that a step has
+# declared (a literal's, a reserved slot's) stays.
 function _procedure_types!(b::_ProcedureBuilder, program::ResolvedMethod, steps)
     assigned = Set{Symbol}()
     for step in steps
@@ -523,18 +523,26 @@ end
 _procedure_step!(out, b::_ProcedureBuilder, node::ResolvedIf) = push!(out,
     Procedures.If(_procedure_name(b, node.condition), _procedure_steps(b, node.yes), _procedure_steps(b, node.no);
         merged=_procedure_hint(b, node.merged)))
-_procedure_step!(out, b::_ProcedureBuilder, node::ResolvedRepeat) = push!(out,
-    Procedures.Repeat(_procedure_name(b, node.count), _procedure_steps(b, node.body);
+# The count of a loop, by the name that the loop reads. ReactiveKernels gives the
+# index of a loop the type of its count. The index is an `Int` in every form of a
+# method, so a count of another integer type is made one first.
+function _procedure_count!(out, b::_ProcedureBuilder, count::Symbol)
+    name = _procedure_name(b, count)
+    haskey(b.prototypes, count) && !(b.prototypes[count] isa Int) || return name
+    like, converted = _procedure_fresh!(b, Symbol(name, :_as)), _procedure_fresh!(b, Symbol(name, :_rounds))
+    push!(out, Procedures.Literal(like, 1))
+    push!(out, Procedures.Call(converted, _own_callee(:number, Int, typeof(b.prototypes[count])), Symbol[like, name]))
+    converted
+end
+function _procedure_step!(out, b::_ProcedureBuilder, node::ResolvedRepeat)
+    count = _procedure_count!(out, b, node.count)
+    push!(out, Procedures.Repeat(count, _procedure_steps(b, node.body);
         index=_procedure_name(b, node.index), carried=_procedure_hint(b, node.carried)))
+end
 # The form's `peeled_repeat` takes a first round, so a round that every trip
 # runs (`_rounds_alike`) is written twice here.
 function _procedure_step!(out, b::_ProcedureBuilder, node::ResolvedPeelRepeat)
-    count = _procedure_name(b, node.count)
-    # The first pass gives the index the literal 1. The index of a loop has the
-    # type of its count, so it is declared where that is not `Int`.
-    if node.index !== nothing && haskey(b.prototypes, node.count) && !(b.prototypes[node.count] isa Int)
-        _procedure_declare!(b, node.index, typeof(b.prototypes[node.count]))
-    end
+    count = _procedure_count!(out, b, node.count)
     append!(out, Procedures.peeled_repeat(count; index=_procedure_name(b, node.index),
         first=_procedure_steps(b, node.first), body=_procedure_steps(b, node.body),
         finish=_procedure_steps(b, node.finish), empty=_procedure_steps(b, node.empty),
@@ -762,7 +770,7 @@ before it reads it, needs no example value. Where it has one, the procedure
 holds the source to that type as it holds an input: ReactiveKernels refuses a
 step that assigns it a value of another type (`is declared`). A quantity with
 a recipe is not held to an example value, and neither is the index of a loop,
-which has the type of its count.
+which is an `Int`.
 
 A name has one type in the procedure, and a store writes a value of the type
 of the array's entries. Where the example values of an array and of what is

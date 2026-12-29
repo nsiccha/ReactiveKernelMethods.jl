@@ -5,6 +5,9 @@ it) both call `check_vectors`: the two modes are two processes, and in each
 the module must give the numbers compiled Julia gives.
 """
 import importlib
+import sys
+
+sys.dont_write_bytecode = True
 
 import jax
 import jax.numpy as jnp

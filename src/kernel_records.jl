@@ -663,7 +663,44 @@ function _note_places!(s)
 end
 # The same for the methods of one build, which run in any order and go by the same quantities. Called when a method is
 # built, for those that come after it. A name that has had a named tuple from its first line on stands for that in each.
-_note_shared!(s) = (union!(s.source.build.shared, (quantity.name for quantity in s.source.quantities)); nothing)
+function _note_shared!(s)
+    union!(s.source.build.shared, (quantity.name for quantity in s.source.quantities))
+    empty!(s.source.build.given)
+    nothing
+end
+# And for the lines of one method, which runs again: where it reads a value of the state before a line of it gives one, as
+# in `out = kept.mu` and then `kept = (; mu=0.0, n=x)`, the first call reads the caller's value and the next one the
+# line's. Called where a line gives the quantity `dest` a value. `_LEFT`: only an arm or the body of a loop that has ended
+# gave it one, and no line has read it since.
+const _READ, _LEFT = -1, -2
+Base.@nospecializeinfer function _note_first_given!(s, @nospecialize(dest))
+    dest isa Symbol && dest !== :self || return nothing
+    given, depth = s.source.build.given, s.source.build.depth
+    now = get(() -> _declared(s.source, dest) ? _READ : depth, given, dest)
+    given[dest] = now == _LEFT ? depth : now
+    nothing
+end
+_read_before_given(ctx, dest::Symbol) = dest ∉ ctx.entries &&
+    (get(() -> _declared(ctx, dest) ? _READ : 0, ctx.build.given, dest) == _READ || _given_from_itself(ctx, dest))
+# Where an arm or the body of a loop ends: the quantities that it was the first to give a value. The run can leave it out, so
+# a line after it can read what they held before (`_note_read!`).
+function _first_given_left!(facts)
+    left = Symbol[name for (name, depth) in facts.given if depth == facts.depth]
+    foreach(name -> facts.given[name] = _LEFT, left)
+    left
+end
+Base.@nospecializeinfer function _note_read!(given::Dict{Symbol,Int}, @nospecialize(x))
+    x isa Symbol && get(given, x, 0) == _LEFT && (given[x] = _READ)
+    x
+end
+# Whether the first value that a line gives `dest` is computed from `dest` or a field of it, as in `kept = shifted(kept)`.
+# There the build asks for the target before it reads the right side.
+function _given_from_itself(ctx, dest::Symbol)
+    isnothing(ctx.layouts) && return false
+    i = findfirst(rule -> dest in rule.outputs, ctx.layouts.rules)
+    !isnothing(i) && any(n -> n === dest || any(p -> last(p) === n && first(first(p)) === dest, ctx.projections),
+        ctx.layouts.rules[i].inputs)
+end
 # Whether `dest`, which the target of an assignment stands for, is such a value: one that is written with a dot, one of
 # those above, or one that a held state has to itself. That one has its first value from a line as this, and then it has
 # no quantity yet. The name of an argument is none here (`_told_name`), nor is a name that the update has to itself.
@@ -671,7 +708,7 @@ Base.@nospecializeinfer function _one_place(s, @nospecialize(target), dest::Symb
     dest === :self && return false
     target isa _Name || return true
     (haskey(s.arguments, target.name) || _own_name(s, target.name)) && return false
-    dest in s.source.build.placed || dest in s.source.build.shared || _own_of_held(s, dest)
+    dest in s.source.build.placed || dest in s.source.build.shared || _own_of_held(s, dest) || _read_before_given(s.source, dest)
 end
 # Whether `dest` is a value that the held state whose text this scope builds has to itself.
 function _own_of_held(s, dest::Symbol)
@@ -1130,7 +1167,7 @@ Base.@nospecializeinfer function _kernel_apart(s, places::_Places, @nospecialize
     _beside!(targets, values, places, value, nothing)
     records = any(_holds_record, values)
     for t in targets
-        records |= _holds_record(t isa _Name ? _kernel_ref(s, t.name) : t)
+        records |= _holds_record(t isa _Name ? _kernel_refers(s, t.name) : t)
     end
     records || return nothing
     empty!(targets)
@@ -1179,7 +1216,8 @@ Base.@nospecializeinfer function _check_held_value(s, target::_Name, dest::Symbo
     # Who reads the value: the state that holds this one, those of `_note_places!`, or a method that was built before.
     held = _own_of_held(s, dest)
     reader = dest in ctx.build.placed ? "An equation of the state makes or reads `$name`, or a state that it holds reads it" :
-        "Another method of this build gives or reads `$name` as one value"
+        dest in ctx.build.shared ? "Another method of this build gives or reads `$name` as one value" :
+        "The method reads `$name` as one value before that line"
     fixed = Symbol[]
     if value isa NamedTuple && !isnothing(_whole_type(ctx, dest))
         # The same words as where the build holds the value as a record.
@@ -1214,7 +1252,7 @@ end
 Base.@nospecializeinfer function _check_one_value(s, @nospecialize(targets::Tuple), @nospecialize(line::Tuple))
     for i in 1:nfields(targets)
         target = getfield(targets, i)
-        held = target isa _Name ? _kernel_ref(s, target.name) : target
+        held = target isa _Name ? _kernel_refers(s, target.name) : target
         held isa NamedTuple || continue
         _check_only_read(s, held)
         throw(ArgumentError(_one_value_said(s, held, line[1], line[2], line[3][i])))
@@ -1274,10 +1312,11 @@ Base.@nospecializeinfer function _kernel_store!(s, @nospecialize(targets::Tuple)
             records = true
             continue
         end
-        dest = target isa _Name ? _kernel_ref(s, target.name) : target
+        dest = target isa _Name ? _kernel_refers(s, target.name) : target
         _check_only_read(s, dest)
         # A name of `constants` takes no value of the run, here as in a plain assignment.
         dest isa Symbol && _kernel_unfixed(s, target isa _Name ? target.name : dest, dest)
+        target isa _Name && _note_first_given!(s, dest)
         dest isa Symbol && (target isa _Name ? _own_assigned!(s, target.name, dest) : _check_owned_write(s.source, dest))
         if value isa _Built
             # `b = a`, where the build fixed `a`: an update gives no name such a value (`_kernel_bind!`).
@@ -1412,21 +1451,30 @@ end
 
 # `(; a, b=x, r...)`: the fields are copied, as the values of a named tuple are. `said` is the left side of the line,
 # and `line` the words for the whole of it where the author wrote no such left side, as in `return (; a, b=x)`.
-Base.@nospecializeinfer function _kernel_literal!(s, target, @nospecialize(entries::Tuple), said::String="", line::String="")
+Base.@nospecializeinfer function _kernel_literal!(s, target, @nospecialize(entries::Tuple), said::String="", line::String="",
+        @nospecialize(given::Tuple=ntuple(Returns(nothing), nfields(entries))), place::String="")
     names, values = Symbol[], Any[]
+    texts = Dict{Symbol,Union{Nothing,String}}()
     for i in 1:nfields(entries)
-        entry = getfield(entries, i)
+        entry, text = getfield(entries, i), getfield(given, i)
         name, value = first(entry), last(entry)
         if isnothing(name)
             value = _kernel_unpack(s, value)
             for j in 1:nfields(value)
-                _set_field!(names, values, fieldname(typeof(value), j), getfield(value, j))
+                field = fieldname(typeof(value), j)
+                _set_field!(names, values, field, getfield(value, j))
+                texts[field] = isnothing(text) ? nothing : "$text.$field"
             end
         else
             _set_field!(names, values, name, value)
+            texts[name] = text
         end
     end
-    _kernel_store!(s, (target,), (NamedTuple{Tuple(names)}(Tuple(values)),), said, "", "", line)
+    stored = _kernel_store!(s, (target,), (NamedTuple{Tuple(names)}(Tuple(values)),), said, "", "", line)
+    # A field has the value itself, which has a name already, where the text does not take a copy (kernel_names.jl).
+    left = _is_made_name(s, Symbol(said)) ? "" : said
+    _kernel_second!(s, (target,), Any[isnothing(texts[n]) ? _CopyOf(x) : x for (n, x) in zip(names, values)],
+        String["$left.$n" for n in names], String[something(texts[n], "") for n in names], stored, place; fields=names)
 end
 function _set_field!(names, values, name, @nospecialize(value))
     i = findfirst(==(name), names)
@@ -1446,8 +1494,8 @@ end
 function _project!(ctx, x::Symbol, field::Symbol)
     get!(ctx.projections, x => field) do
         T = _type_so_far(ctx, x; spare=false)
-        T <: NamedTuple && T !== Union{} && !Base.isabstracttype(T) && field ∉ fieldnames(T) && throw(ArgumentError(
-            "$(_said_bare(ctx, x)) has no field $field; available fields: $(fieldnames(T))"))
+        T <: NamedTuple && T !== Union{} && !Base.isabstracttype(T) && field ∉ fieldnames(T) && !_can_have_more(ctx, T) &&
+            throw(ArgumentError("$(_said_bare(ctx, x)) has no field $field; available fields: $(fieldnames(T))"))
         T === Nothing && throw(ArgumentError(
             "`.$field` is read of $(_said_name(ctx, x)), which is `nothing` here; read it under " *
             "`if !isnothing($(_plain_name(_text_name(ctx, x)) ? _text_name(ctx, x) : "..."))`, which the build decides"))
@@ -1458,7 +1506,7 @@ function _project!(ctx, x::Symbol, field::Symbol)
         _say_fields!(ctx, NamedTuple{(field,)}((name,)), _field_words(ctx, x))
         value = Expr(:., :x, QuoteNode(field))
         ctx.quantities[ctx.index[name]] = Quantity(name, (x,), _record_equation(ctx, [:x], value, (x,)))
-        T <: NamedTuple && isconcretetype(T) && (ctx.types[name] = fieldtype(T, field))
+        T <: NamedTuple && isconcretetype(T) && hasfield(T, field) && (ctx.types[name] = fieldtype(T, field))
         _layout_rule!(_MathLayout([:x], Any[value], @__MODULE__), ctx, (name,), (x,))
         name
     end
@@ -1931,6 +1979,11 @@ _copies_records(::MethodInstruction) = false
 _kernel_own_value(x::Assign, slot) = x.destination === slot && x.source === slot ? Materialize(slot) : x
 function _kernel_own_value(x::Sequence, slot)
     isempty(x.instructions) && return x
+    line = _marked_line(x)                      # the line behind its mark (kernel_names.jl)
+    if !isnothing(line)
+        own = _kernel_own_value(last(line), slot)
+        return own === last(line) ? x : Sequence(first(x.instructions), own)
+    end
     head = _kernel_own_value(first(x.instructions), slot)
     head === first(x.instructions) ? x : Sequence(MethodInstruction[head; x.instructions[2:end]])
 end
@@ -2626,17 +2679,33 @@ end
 # The names that the method reads, by itself or through equations, those that it writes, and its outputs. One of the build's
 # own, as the copy that a call makes for an argument, counts only where something reads it.
 function _names_used(ctx, bodies, written, outputs)
-    seen = Set{Symbol}()
     own(n) = startswith(String(n), '#')
     pending = Symbol[n for n in values(outputs) if n isa Symbol && !own(n)]
     foreach(body -> _joining(ctx, n -> (push!(pending, n); n), body), bodies)
+    union!(_with_equations(ctx, pending), filter(!own, written))
+end
+# The names of `pending`, and all that their equations read.
+function _with_equations(ctx, pending::Vector{Symbol})
+    seen = Set{Symbol}()
     while !isempty(pending)
         n = pop!(pending)
         n in seen && continue
         push!(seen, n)
         _declared(ctx, n) && append!(pending, _quantity(ctx, n).dependencies)
     end
-    union!(seen, filter(!own, written))
+    seen
+end
+# The names that a finished method needs a shape for: each that a line of it reads or writes, its outputs, and what the
+# equations of those read.
+function _names_needed(ctx, bodies, outputs)
+    named = Symbol[outputs...]
+    for body in bodies
+        _joining(ctx, n -> (push!(named, n); n), body)
+        _each_test(n -> push!(named, n), body)
+        _each_write(n -> push!(named, n), body)
+        _each_copy((d, _) -> push!(named, d), body)
+    end
+    _with_equations(ctx, named)
 end
 # Whether `x`, a `T` that is no named tuple and of which the method writes a field, has one name in the method. `place` is the
 # name of that field and its quantity. In Julia `q = F` and the `a` of `(; a=F)` are the factor `F`, and in the build each is
@@ -2882,6 +2951,12 @@ _joining(ctx, r, x::Sequence) = Sequence(MethodInstruction[_joining(ctx, r, i) f
 _joining(ctx, r, x::Choose) = Choose(x.condition, _joining(ctx, r, x.yes), _joining(ctx, r, x.no))
 _joining(ctx, r, x::Repeat) = Repeat(x.count, _joining(ctx, r, x.body), x.index)
 _joining(ctx, r, x::While) = While(x.condition, _joining(ctx, r, x.body), isnothing(x.test) ? nothing : _joining(ctx, r, x.test))
+# The conditions and the numbers of rounds in `x`, which `_joining` leaves alone.
+_each_test(f, ::MethodInstruction) = nothing
+_each_test(f, x::Sequence) = foreach(i -> _each_test(f, i), x.instructions)
+_each_test(f, x::Choose) = (f(x.condition); _each_test(f, x.yes); _each_test(f, x.no))
+_each_test(f, x::Repeat) = (f(x.count); _each_test(f, x.body))
+_each_test(f, x::While) = (f(x.condition); _each_test(f, x.body); isnothing(x.test) || _each_test(f, x.test))
 
 # ---- Evaluate a field before the copy that will need it ------------------
 

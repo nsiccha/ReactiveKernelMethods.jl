@@ -8,6 +8,7 @@ import importlib
 
 import jax
 import numpy as np
+from same_shape import close
 
 sys.path[:0] = [sys.argv[1], str(__import__("pathlib").Path(__file__).resolve().parents[1] / "python")]
 jax.config.update("jax_enable_x64", True)
@@ -20,7 +21,7 @@ for rule in ("dynamichmc", "stan", "blackjax"):
         state = run(module.initialize(**values))
         for quantity, value in expected.items():
             _, computed = module.READERS[module.QUANTITIES.index(quantity)](state)
-            np.testing.assert_allclose(computed, value, rtol=1e-12, atol=1e-12, err_msg=f"{rule} {quantity}")
+            close(computed, value, rtol=1e-12, atol=1e-12, err_msg=f"{rule} {quantity}")
         depths.append((int(expected["depth"]), bool(expected["diverged"])))
     print(rule, "depth and divergence:", depths)
     assert len({depth for depth, _ in depths}) > 1 and any(diverged for _, diverged in depths)

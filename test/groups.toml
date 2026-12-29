@@ -48,16 +48,22 @@ warmup = [
 ]
 
 # 586 s without jax_declared_data.jl, which was added after the seconds were
-# taken: five small modules, and one Python process that runs them.
+# taken: five small modules, and one Python process that runs them. Without
+# heads_of_calls.jl too, which takes 44 s in a process of its own.
 authoring = [
     "sampler_authoring.jl", "update_syntax.jl", "loop_variables.jl", "states_together.jl", "bound_call_arguments.jl",
+    "heads_of_calls.jl",
     "jax_static_sizes.jl", "jax_mixed_ranges.jl", "jax_prepared_metadata.jl", "jax_declared_data.jl",
 ]
+
+# 192 s alone on a busy machine (29 December, one thread, JAX on): small texts of updates beside plain Julia, on three
+# routes, in a process of their own without optimization, with one Python process for all of them.
+against-julia = ["against_julia.jl"]
 
 # 831 s
 samplers = [
     "kernel_methods.jl", "factorizations.jl", "standard_mh_hmc.jl", "builder_new_target.jl",
-    "replica_exchange.jl", "standard_rmhmc.jl", "sampler_entry.jl", "random_draws.jl",
+    "replica_exchange.jl", "standard_rmhmc.jl", "sampler_entry.jl", "random_draws.jl", "kernel_names.jl",
 ]
 
 # No seconds yet: new at 0.1.95. The optimizer, the finite start, Pathfinder and importance resampling.
@@ -80,10 +86,11 @@ programs = [
 # emitted JAX modules without RK_JAX_PYTHON, and nothing with it.
 # nuts_stream.jl has no seconds yet, and skips one test without RK_JAX_PYTHON
 # and none with it. The two sets of nuts_cpp.jl that draw from a stream were
-# added after its seconds were taken.
+# added after its seconds were taken. dhmc_transitions.jl has no seconds yet and
+# skips nothing.
 nuts = [
-    "reactive_nuts.jl", "nuts_reference.jl", "nuts_stream.jl", "nuts_cpp.jl", "nuts_advance.jl",
-    "extensions.jl",
+    "reactive_nuts.jl", "nuts_reference.jl", "nuts_stream.jl", "dhmc_transitions.jl", "nuts_cpp.jl",
+    "nuts_advance.jl", "extensions.jl",
 ]
 
 # 983 s on 24 December, in a process with other files before it. Of these at
@@ -107,15 +114,14 @@ forms = ["sampler_forms.jl"]
 # for the same scale and has no seconds yet either.
 brm = ["centering_floor.jl", "warmuphmc_hsgp_frame.jl", "brm_centering.jl"]
 
-# python_imports.jl (17 s) and gpu_diagnostics.jl (no seconds yet; 8 s beside
-# PythonCall alone) are in test/runtests.jl behind RKM_PYTHON_TESTS; the other
-# two stand outside it. brm_export.jl also fits two of its exports with
-# 4 chains of 4000 draws each and holds the draws in distribution
-# (test/brm_draws.jl). On a hosted runner (25 December 2026, 0.1.96) the
-# process of the first fit took 8 s and that of the second 36 s, of 1,131 s
-# for the file and 1,194 s for the group, then without gpu_diagnostics.jl.
-# A third fit, the second export with the bundle's defaults, was added after
-# that and has no seconds yet.
+# python_imports.jl and gpu_diagnostics.jl are in test/runtests.jl behind
+# RKM_PYTHON_TESTS; the other two stand outside it. brm_export.jl also makes
+# three fits of 4 chains of 4000 draws each, from two of its exports, and holds
+# the draws in distribution (test/brm_draws.jl). On a hosted runner
+# (28 December 2026, the code of 0.1.97) the processes of the three fits took
+# 9 s, 39 s and 70 s, of 1,837 s for the file. The group took 1,903 s, with 6 s
+# for python_imports.jl, which did not start python_imports.py then, and 7 s
+# for gpu_diagnostics.jl.
 brm-export = ["python_imports.jl", "gpu_diagnostics.jl", "brm_export.jl", "panel_export.jl"]
 
 # The SVI iteration against its JAX program, on the CPU: 1,580 s in a process
@@ -124,8 +130,8 @@ brm-export = ["python_imports.jl", "gpu_diagnostics.jl", "brm_export.jl", "panel
 # RKM_PYTHON_TESTS.
 svi-iteration = ["brm_svi_iteration.jl"]
 
-# The files whose test sets stand behind RKM_ENZYME_PLUGIN (Enzyme built for
-# clang), RKM_ISYSTEM (wasm32) or RKM_GPU_TESTS are under [local] and run once,
+# The files whose test sets stand behind RK_CPP_ENZYME_PLUGIN or RKM_ENZYME_PLUGIN
+# (Enzyme built for clang), RKM_ISYSTEM (wasm32) or RKM_GPU_TESTS are under [local] and run once,
 # where those are. So no file of a group skips a test for want of a tool.
 [skipped]
 # Its set on `leaf_recorder` asks whether an observer can hold that recorder with
@@ -138,18 +144,19 @@ svi-iteration = ["brm_svi_iteration.jl"]
 "brm_gpu_fixed_hyper.jl" = "the GPU process (RKM_GPU_TESTS): a CUDA build of JAX"
 
 # Enzyme built for clang, and wasm32.
-"nuts_cpp_enzyme.jl" = "the compiled checks of the AD target need RKM_ENZYME_PLUGIN"
-"nuts_segment_enzyme.jl" = "the compiled checks of the AD target need RKM_ENZYME_PLUGIN"
+"nuts_cpp_enzyme.jl" = "the compiled checks of the AD target need RK_CPP_ENZYME_PLUGIN"
+"nuts_segment_enzyme.jl" = "the compiled checks of the AD target need RK_CPP_ENZYME_PLUGIN"
 "diagnostics_wasm.jl" = "its modules need RKM_ENZYME_PLUGIN, RKM_ISYSTEM and the wasi-sdk"
 
 # Checks outside test/runtests.jl, each run by hand as its first lines say.
 "precompile_consumer/runtests.jl" = "a process of its own that builds the package image with the NUTS workload on"
-"dhmc_replay/candidate.jl" = "the replay of DynamicHMC's stored transitions, with test/dhmc_replay/replay.jl"
 "dhmc_replay/reference.jl" = "an environment of its own with DynamicHMC (test/dhmc_replay/Project.toml)"
 "dhmc_replay/cross_target.jl" = "writes modules and reference values for test/dhmc_replay/cross_target.py"
 "logexp/runtests.jl" = "an environment of its own (test/logexp/Project.toml)"
 "device/nuts_advance.jl" = "an environment of its own with KernelAbstractions (test/device/Project.toml)"
 "device/prepare_device.jl" = "an environment of its own with KernelAbstractions (test/device/Project.toml)"
+"against_julia/run.jl" = "run by hand: thousands of texts of updates beside plain Julia, and hours of the CPU"
+"against_julia/outcomes.jl" = "writes test/against_julia/outcomes.toml from the tables of test/against_julia/run.jl"
 "fit_diagnostics.jl" = "run by hand beside the Python fit checks"
 "warmuphmc_emit.jl" = "writes the replay cases that test/warmuphmc_jax.py reads"
 "fixed_dense_emit.jl" = "writes the dense replay case that test/warmuphmc_jax.py reads"

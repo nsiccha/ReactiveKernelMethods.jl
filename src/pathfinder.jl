@@ -602,8 +602,7 @@ function pathfinder_method(; value_and_gradient, position::AbstractVector{T}, rn
     q = Vector{T}(position)
     settings = _lbfgs_settings(T, q, history_length, max_iterations, max_trials, first_step, sufficient_increase,
         curvature, gradient_tolerance, relative_tolerance)
-    first_inverse_hessian in (:diagonal, :scalar) ||
-        throw(ArgumentError("first_inverse_hessian is :diagonal or :scalar, not $(repr(first_inverse_hessian))"))
+    diagonal = _first_is_diagonal(first_inverse_hessian)
     _check_stream(T, rng, "Pathfinder")
     n_draws >= 1 || throw(ArgumentError("n_draws must be at least one"))
     _check_settings((; n_draws_elbo))
@@ -617,7 +616,7 @@ function pathfinder_method(; value_and_gradient, position::AbstractVector{T}, rn
         inputs;
         bindings=(; target=_sampler_binding(:value_and_gradient, value_and_gradient),
             importance_weights=_pathfinder_weights),
-        constants=(; diagonal=first_inverse_hessian === :diagonal, scalar_path, history_length=Int(history_length),
+        constants=(; diagonal, scalar_path, history_length=Int(history_length),
             chain_start=false, drawn...),
         hints=(; target=(zero(T), q), importance_weights=(zeros(T, n_draws), zero(T), zero(T))),
         outputs=drawn.random_start ? (outputs..., :tries, :rng) : (outputs..., :rng))
@@ -698,8 +697,7 @@ function pathfinder_start_method(; value_and_gradient, position::AbstractVector{
     q = Vector{T}(position)
     settings = _lbfgs_settings(T, q, history_length, max_iterations, max_trials, first_step, sufficient_increase,
         curvature, gradient_tolerance, relative_tolerance)
-    first_inverse_hessian in (:diagonal, :scalar) ||
-        throw(ArgumentError("first_inverse_hessian is :diagonal or :scalar, not $(repr(first_inverse_hessian))"))
+    diagonal = _first_is_diagonal(first_inverse_hessian)
     # The stream's vectors of draws have the element type of the position in both precisions.
     _check_stream(Float64, rng, "a start from Pathfinder")
     _check_settings((; n_draws_elbo))
@@ -717,7 +715,7 @@ function pathfinder_start_method(; value_and_gradient, position::AbstractVector{
         (_lbfgs_path, _pathfinder, _chain_start, (drawn ? (_batched_start, _finite_start) : ())...),
         drawn ? :start_anywhere! : :start_at_point!, (; position=q, control, numbers..., rng);
         bindings=(; target=_sampler_binding(:value_and_gradient, value_and_gradient)),
-        constants=(; diagonal=first_inverse_hessian === :diagonal, scalar_path, history_length=Int(history_length),
+        constants=(; diagonal, scalar_path, history_length=Int(history_length),
             span_length=Int(history_length) + 1, chain_start=true, random_start=drawn),
         hints=(; target=(zero(T), q)),
         outputs=(:position, :inverse_mass, :usable, :elbo, :batches, :refused, :evaluations, :rng))

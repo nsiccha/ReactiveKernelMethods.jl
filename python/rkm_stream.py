@@ -19,9 +19,8 @@ def stream_key(seed):
     A ``float32`` module reads a chain's key as this integer too. The keys
     that such a module computes from it are JAX's typed keys, and
     ``rkm_warmuphmc.warmuphmc_state`` gives a state's computed keys in that
-    form. Without its 64-bit mode JAX has no 64-bit integer. Nothing here
-    builds a chain's state for a process without that mode, and no test runs
-    a chain in one.
+    form. With 64-bit mode off, give a Float32 NUTS step a scalar typed
+    Threefry key directly, as in ``jax.random.key(17)``.
     """
     if not jax.config.jax_enable_x64:
         raise ValueError("a chain that draws from a stream needs JAX's 64-bit mode: "

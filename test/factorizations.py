@@ -8,6 +8,7 @@ from importlib import import_module
 import jax
 import jax.numpy as jnp
 import numpy as np
+from same_shape import close
 
 jax.config.update("jax_enable_x64", True)
 sys.path.insert(0, sys.argv[1])
@@ -27,4 +28,4 @@ for name, dtype in (("Float32", np.float32), ("Float64", np.float64)):
                               (velocity, np.linalg.solve(mass, replacement)),
                               (solutions, np.linalg.solve(mass, directions)),
                               (volume, np.linalg.slogdet(mass)[1])):
-            np.testing.assert_allclose(got, expected, rtol=tolerance, atol=tolerance)
+            close(got, expected, rtol=tolerance, atol=tolerance)

@@ -49,7 +49,7 @@ function check_result(actual, trace, expected)
 end
 
 """
-    check_replay(run)
+    check_replay(run; name="DynamicHMC trajectory replay")
 
 Run an injected Float64 NUTS transition for each stored case. The adapter
 `run(input, value_gradient!)` gets fresh inputs and an in-place standard normal
@@ -57,11 +57,12 @@ target. It evaluates the initial state once, then once per leapfrog step.
 Return a named tuple with `steps`, `depth` (successful doublings), `termination`
 (:max_depth, :turning or :divergent), `acceptance_rate`, `energy_errors`
 (initial energy minus leaf energy) and `weights` (marginal proposal probabilities).
-Both vectors begin with the initial state and follow evaluation order.
+Both vectors begin with the initial state and follow evaluation order. `name` is
+the name of the test set.
 """
-function check_replay(run)
+function check_replay(run; name="DynamicHMC trajectory replay")
     fixtures = TOML.parsefile(FIXTURES)
-    @testset "DynamicHMC trajectory replay" begin
+    @testset "$name" begin
         for row in fixtures["case"]
             @testset "$(row["name"])" begin
                 trace = recording_target()

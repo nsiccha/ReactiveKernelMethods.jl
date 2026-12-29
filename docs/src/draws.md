@@ -9,7 +9,7 @@ A method draws its random numbers where a paper writes them: `p ~ N(0, M)` becom
 ## The calls
 
 | Call | Draw |
-| --- | --- |
+| :-- | :-- |
 | `rand(rng)` | a uniform number in the open interval (0, 1) |
 | `rand(rng, Bool)` | a fair coin |
 | `rand(rng, 1:n)` | a uniform index from 1 to `n`; `n` can differ from call to call |

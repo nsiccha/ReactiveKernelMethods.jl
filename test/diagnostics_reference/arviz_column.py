@@ -22,6 +22,8 @@ from datetime import date
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
+sys.dont_write_bytecode = True
+
 import numpy as np
 from arviz_stats.base import array_stats
 

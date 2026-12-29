@@ -36,6 +36,8 @@ import sys
 from pathlib import Path
 from types import SimpleNamespace
 
+sys.dont_write_bytecode = True
+
 import numpy as np
 import jax
 

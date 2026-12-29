@@ -11,6 +11,7 @@ import jax
 import jax.numpy as jnp
 from jax.experimental import checkify
 import numpy as np
+from same_shape import close, equal
 
 
 globals()["class"] = jnp.negative
@@ -36,8 +37,8 @@ def refused(bind, **bindings):
 def assert_tree(actual, expected):
     assert jax.tree.structure(actual) == jax.tree.structure(expected)
     for a, b in zip(jax.tree.leaves(actual), jax.tree.leaves(expected)):
+        assert (a.shape, a.dtype) == (b.shape, b.dtype), (a.shape, a.dtype, b.shape, b.dtype)
         np.testing.assert_array_equal(a, b)
-        assert a.dtype == b.dtype, (a.dtype, b.dtype)
 
 
 def test_quorum(module):
@@ -48,12 +49,17 @@ def test_quorum(module):
     states = jax.tree.map(lambda value: value[None], initial)
     thresholds = jnp.float32([np.inf, 1, np.inf, 4, 10, 1])
     carry = jax.jit(module.begin_quorum)(states, 1, thresholds)
-    assert not carry.finished and not carry.pending and carry.rounds == 0
+    equal(carry.finished, False)
+    equal(carry.pending, False)
+    equal(carry.rounds, 0)
     pending = jax.jit(module.round_quorum)(carry)
-    assert pending.pending and pending.rounds == 1
+    equal(pending.pending, True)
+    equal(pending.rounds, 1)
     assert_tree(jax.jit(module.advance_quorum)(pending, 0), pending)
     done = jax.jit(module.judge_quorum)(pending)
-    assert done.finished and not done.pending and done.admitted == 1
+    equal(done.finished, True)
+    equal(done.pending, False)
+    equal(done.admitted, 1)
     assert_tree(jax.jit(module.advance_quorum)(carry, 1), done)
     assert_tree(jax.jit(module.run_quorum)(states, 1, thresholds), done.states)
 
@@ -214,7 +220,7 @@ def test_side_at(module):
         for place, expected in ((1, 3.0), (2, 6.0)):
             for run in (module.transition, jax.jit(module.transition)):
                 result, = run(sides, jnp.int64(place))
-                np.testing.assert_array_equal(np.asarray(result), expected)
+                equal(result, expected)
         # A place outside the record is Julia's bounds error, raised by the
         # module's check, and not a part: without the check an array indexed
         # at `left - 1` gives the last part at 0 and, clamped, at 3.
@@ -245,10 +251,10 @@ if __name__ == "__main__":
     assert_tree(jax.jit(foreign.transition)(jnp.int32(3)), (jnp.int32(-3),))
     special = importlib.import_module("inline_special")
     q_div, erf_val = jax.jit(special.transition)(jnp.int64(7), jnp.float64(1.0), jnp.float64(0.5))
-    assert int(q_div) == 3
-    np.testing.assert_allclose(float(erf_val), float(jax.scipy.special.erf(0.5)), rtol=1e-12)
+    equal(q_div, 3)
+    close(erf_val, jax.scipy.special.erf(0.5), rtol=1e-12)
     _, nan_val = jax.jit(special.transition)(jnp.int64(7), jnp.float64(1.0), jnp.float64(np.nan))
-    assert nan_val == -np.inf
+    equal(nan_val, -np.inf)
     for dtype in (jnp.float32, jnp.float64):
         test_while(importlib.import_module("while_program"), dtype)
     test_branch(importlib.import_module("branch_program"))
@@ -267,7 +273,7 @@ if __name__ == "__main__":
     key = jax.random.key(47)
     saved, replacement = jax.jit(importlib.import_module("replace_slot").transition)(key)
     np.testing.assert_array_equal(jax.random.key_data(saved), jax.random.key_data(key))
-    assert replacement == 1
+    equal(replacement, 1)
     counts = jnp.bool_([False, True])
     boolean_repeats = jax.vmap(importlib.import_module("bool_count").transition,
                                in_axes=(0, None, None))

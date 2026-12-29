@@ -9,6 +9,7 @@ import importlib
 import jax
 import jax.numpy as jnp
 import numpy as np
+from same_shape import equal
 
 
 def reference(name, x, step=1.0):
@@ -71,7 +72,7 @@ if len(sys.argv) > 2 and sys.argv[2] == "overrides":
         for result in (jax.jit(joint)(1.0, n, change), jax.tree.map(lambda v: v[i], actual_joint)):
             assert jax.tree.structure(result) == jax.tree.structure(expected_joint)
             for a, b in zip(jax.tree.leaves(result), jax.tree.leaves(expected_joint)):
-                np.testing.assert_array_equal(a, b)
+                equal(a, b)
     print("runtime_cache: override and joint-cache scalar/vmap checks passed", flush=True)
     sys.exit(0)
 

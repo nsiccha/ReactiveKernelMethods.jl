@@ -31,6 +31,9 @@ function MethodSource(types; quantities=Quantity[], groups=(;))
         groups, Dict{Symbol,Any}(), nothing, Set{Symbol}(), Set{Symbol}(), Dict{Pair{Symbol,Symbol},Symbol}(),
         Dict{Any,Symbol}(), Dict{Any,Symbol}(), Dict{Any,Any}(), Dict{Symbol,Symbol}(), _BuildFacts())
 end
+# The same source, which keeps the quantities that it has now when a later pass of the build renames or merges them.
+_as_it_is(s::MethodSource) = MethodSource(s.types, copy(s.quantities), copy(s.index), s.groups, s.predicates, s.layouts,
+    copy(s.entries), copy(s.roots), copy(s.projections), s.packs, s.packed, s.instances, s.seconds, s.build)
 """
     MethodSource(; inputs, hints=(;), quantities=Quantity[], groups=(;))
 
@@ -53,9 +56,10 @@ end
 # sizes that decided a branch are sizes of the entries (`_entry_conditions`),
 # and whether a bank's length is a number that every run has as the example has
 # it (`_check_bank_lengths`). The graph keeps what that check found, for an instruction that is attached to it
-# later (`_check_kept_lengths`).
-function method_graph(s::MethodSource, bodies...)
-    _resolve_layouts!(s)
+# later (`_check_kept_lengths`). With the names that the caller gets back, `outputs`, an equation that nothing reads
+# needs no shape (`_leave_out!`). Without them the caller can still ask the graph for every name.
+function method_graph(s::MethodSource, bodies...; outputs=nothing)
+    _resolve_layouts!(s, isnothing(outputs) ? nothing : _names_needed(s, bodies, outputs))
     lengths = _check_bank_lengths(s, bodies)
     MethodGraph(s.quantities; implicit=s.predicates, s.seconds, layouts=method_layouts(s),
         conditions=_entry_conditions(s, bodies), entry_types=method_entry_types(s), lengths, unassigned=s.build.unassigned)
@@ -229,8 +233,9 @@ Base.@nospecializeinfer function _source_math(s, derived, @nospecialize(dest), @
     types = _source_ports(s,ports,names)
     if !isnothing(s.layouts)
         _called_identities!(s,expressions,ports,names,place)
-        _layout_rule!(_MathLayout(_julia_names(ports),Any[expressions...],place,later),
-            s,_source_names(s,dest),names)
+        rule = _LayoutRule(names,_source_names(s,dest),_MathLayout(_julia_names(ports),Any[expressions...],place,later))
+        _layout_rule!(rule.infer,s,rule.outputs,names)
+        push!(get!(Vector{Any},s.build.computed,spec),rule)
     end
     _source_recipe(s,derived,dest,_pure_kernel(spec,ports,want,types),names)
 end
@@ -300,10 +305,8 @@ function _src_globals!(used, x)
             f = first(f.args)
         end
         f isa Symbol && push!(used, f)
-        if f in (:sum, :prod, :maximum, :minimum, :all, :any) && length(x.args) >= 3
-            op = x.args[2]
-            op isa Symbol && push!(used, op)
-        end
+        at = _reduced_by(f, @view x.args[2:end])
+        isnothing(at) || push!(used, x.args[at+1])
     end
     foreach(a -> _src_globals!(used, a), x.args::Vector{Any})
 end
@@ -323,8 +326,8 @@ function _src_called!(called, x, own=(), head=false)
     end
     call = x.head === :call || (x.head === :. && Meta.isexpr(last(x.args),:tuple))
     called_at(i) = call && i == 1 || x.head === :comparison && iseven(i)
-    call && first(x.args) in (:sum, :prod, :maximum, :minimum, :all, :any) && length(x.args) >= 3 &&
-        x.args[2] isa Symbol && _src_called!(called, x.args[2], own, true)
+    at = call ? _reduced_by(first(x.args), @view x.args[2:end]) : nothing
+    isnothing(at) || _src_called!(called, x.args[at+1], own, true)
     for i in eachindex(x.args)
         _src_called!(called, x.args[i], own, head || called_at(i))
     end
@@ -376,12 +379,8 @@ function _src_operands(x, names, ports, used, caller, own=())
         callee = first(x.args)
         args = x.args[2:end]
         # In sum(abs2, q), abs2 is Julia code and q is a method quantity.
-        if callee in (:sum, :prod, :maximum, :minimum, :all, :any) &&
-                length(args) >= 2 && first(args) isa Symbol && isdefined(caller, first(args)) &&
-                getfield(caller, first(args)) isa Function
-            return Expr(:call, callee, first(args), (_src_operands(y,names,ports,used,caller,own) for y in args[2:end])...)
-        end
-        return Expr(x.head,callee,(_src_operands(y,names,ports,used,caller,own) for y in args)...)
+        at = _reduced_function(callee, args, caller)
+        return Expr(x.head,callee,(i === at ? y : _src_operands(y,names,ports,used,caller,own) for (i,y) in enumerate(args))...)
     elseif x.head === :kw
         return Expr(:kw, first(x.args), _src_operands(last(x.args),names,ports,used,caller,own))
     elseif x.head === :->
@@ -576,7 +575,7 @@ end
 function _source_index(s,n,count)
     if !isnothing(s.layouts)
         _layout_rule!(s,(n,),(count,)) do args
-            one(eltype(1:only(args)))
+            1   # an `Int` for every count (`_repeat_count`)
         end
     end
     _source_slot(s,n)

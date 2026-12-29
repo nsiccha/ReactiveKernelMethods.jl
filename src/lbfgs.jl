@@ -285,6 +285,13 @@ function _lbfgs_settings(::Type{T}, position, history_length, max_iterations, ma
         gradient_tolerance=T(gradient_tolerance), relative_tolerance=T(relative_tolerance))
 end
 
+# The constant `diagonal` of the texts, from the setting `first_inverse_hessian` of a builder.
+function _first_is_diagonal(first_inverse_hessian::Symbol)
+    first_inverse_hessian in (:diagonal, :scalar) ||
+        throw(ArgumentError("first_inverse_hessian is :diagonal or :scalar, not $(repr(first_inverse_hessian))"))
+    first_inverse_hessian === :diagonal
+end
+
 # A stream for the draws of a method, which are 64-bit numbers.
 function _check_stream(::Type{T}, rng, purpose) where T
     rng isa NamedTuple{(:key, :counter),Tuple{Int64,Int64}} ||
@@ -380,15 +387,14 @@ function lbfgs_method(; value_and_gradient, position::AbstractVector{T}, control
     q = Vector{T}(position)
     settings = _lbfgs_settings(T, q, history_length, max_iterations, max_trials, first_step, sufficient_increase,
         curvature, gradient_tolerance, relative_tolerance)
-    first_inverse_hessian in (:diagonal, :scalar) ||
-        throw(ArgumentError("first_inverse_hessian is :diagonal or :scalar, not $(repr(first_inverse_hessian))"))
+    diagonal = _first_is_diagonal(first_inverse_hessian)
     isnothing(rng) || !isnothing(init_radius) ||
         throw(ArgumentError("`rng` is the stream of a start that is drawn; give `init_radius` with it"))
     start, starts, drawn = _lbfgs_start(q, rng, init_radius, max_tries)
     ascent = compile_state_transition((_lbfgs_path, starts...), :maximize!,
         (; position=q, control, settings..., start...);
         bindings=(; target=_sampler_binding(:value_and_gradient, value_and_gradient)),
-        constants=(; diagonal=first_inverse_hessian === :diagonal, scalar_path=false, chain_start=false,
+        constants=(; diagonal, scalar_path=false, chain_start=false,
             history_length=Int(history_length), drawn...),
         hints=(; target=(zero(T), q)),
         outputs=drawn.random_start ? (_LBFGS_OUTPUTS..., :tries, :rng) : _LBFGS_OUTPUTS)
