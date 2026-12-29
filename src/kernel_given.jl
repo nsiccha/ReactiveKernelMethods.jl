@@ -641,14 +641,26 @@ end
 # `target` takes the entries of `range` in turn.
 function _takes_entry!(t::_TextValues, target, range)
     called = Meta.isexpr(range, :call) ? _called_name(first(range.args)) : nothing
-    if Meta.isexpr(target, :tuple) && called in (:enumerate, :pairs) && length(target.args) == 2 && length(range.args) == 2
-        _takes_value!(t, target.args[1], _SOME_INDEX)
-        _takes_value!(t, target.args[2], _entry_of(range.args[2]))
-    elseif Meta.isexpr(target, :tuple) && called === :zip && length(target.args) == length(range.args) - 1
-        foreach((a, r) -> _takes_value!(t, a, _entry_of(r)), target.args, range.args[2:end])
+    if Meta.isexpr(target, :tuple) && called in (:enumerate, :pairs) && length(range.args) == 2
+        _takes_value!(t, target, Expr(:tuple, _SOME_INDEX, _entry_of(range.args[2])))
+    elseif Meta.isexpr(target, :tuple) && called === :zip && !any(a -> Meta.isexpr(a, :...), range.args)
+        _takes_value!(t, target, Expr(:tuple, map(_entry_of, range.args[2:end])...))
     else
         _takes_value!(t, target, _entry_of(range))
     end
+end
+# In `a, b..., u, v = value`, the last two names count from the end. Each possible tuple can have a different length.
+# If the text does not say the length, any entry can stand in one of those places.
+function _from_rest(value, rest, after, offset)
+    if Meta.isexpr(value, (:if, :elseif), 3)
+        return Expr(:if, first(value.args), (_from_rest(a, rest, after, offset) for a in value.args[2:3])...)
+    elseif Meta.isexpr(value, (:tuple, :vect)) && !any(a -> Meta.isexpr(a, (:parameters, :...)), value.args)
+        stop = length(value.args) - after
+        if stop >= rest - 1
+            return iszero(offset) ? Expr(value.head, value.args[rest:stop]...) : value.args[stop + offset]
+        end
+    end
+    iszero(offset) ? Expr(:kr_of, value) : _entry_of(value)
 end
 # `target = value`.
 function _takes_value!(t::_TextValues, target, value)
@@ -666,9 +678,15 @@ function _takes_value!(t::_TextValues, target, value)
         end
         whole = Meta.isexpr(value, :tuple) && length(value.args) == length(target.args) &&
             !any(a -> Meta.isexpr(a, (:parameters, :...)), value.args)
-        foreach(eachindex(target.args), target.args) do i, a
-            Meta.isexpr(a, :...) ? _takes_value!(t, only(a.args), Expr(:kr_of, value)) :       # `a, rest... = value`
+        rest = findfirst(a -> Meta.isexpr(a, :...), target.args)
+        entries = isnothing(rest) ? value : _spelled_out(value, t.caller, false, _HANDS_ON_BY_TYPE)
+        for (i, a) in enumerate(target.args)
+            if !isnothing(rest) && i >= rest
+                part = _from_rest(entries, rest, length(target.args) - rest, i - rest)
+                _takes_value!(t, i == rest ? only(a.args) : a, part)
+            else
                 _takes_value!(t, a, whole ? value.args[i] : Expr(:ref, value, i))
+            end
         end
     elseif Meta.isexpr(target, (:ref, :.))
         # A value inside one that has a name of the text's own. A part of an argument is the caller's, and stays what it is.

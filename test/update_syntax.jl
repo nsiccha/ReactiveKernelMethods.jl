@@ -25459,6 +25459,28 @@ end
         @test occursin("where `$part` can hold one of them itself. ", said)
         @test occursin("Write into a copy, `deepcopy($part)`, and assign `x`", said)
     end
+    # Names after `...` count from the end of each tuple. Swapping the last two entries makes the write a write into a copy.
+    @testset "after a splat: $body" for (body, part) in (
+            ("for (a, b..., u) in r; sort!(u); end", "r"), ("for f in r; local (a, b..., u) = f; sort!(u); end", "f"),
+            ("for (u..., a) in r; sort!(a); end", "r"), ("for (a..., b, u) in r; sort!(u); end", "r"))
+        line(entries) = in_each("local r = [$entries]; $body; 0.0")
+        said = refused_alone(line("(copy(y), 1.0, copy(y), x)"); names...)
+        @test startswith(said, "`go!` writes into `x` in `")
+        @test occursin("where `$part` can hold `x` itself. ", said)
+        @test refused_alone(line("(copy(y), 1.0, x, copy(y))"); names...) == "a method was built"
+    end
+    for (entries, body) in (("(x, copy(y))", "for (a, b..., u) in r; sort!(u); end"),
+            ("(x, copy(y), x)", "for (a, b..., u) in r; sort!(b[1]); end"),
+            ("(1.0, x, copy(y), x), (copy(y), x)", "for (a..., b, u) in r; sort!(b); end"))
+        @test refused_alone(in_each("local r = [$entries]; $body; 0.0"); names...) == "a method was built"
+    end
+    for (entries, body) in (("(copy(y), x)", "for (a, b..., u) in r; sort!(u); end"),
+            ("(copy(y), x, copy(y))", "for (a, b..., u) in r; sort!(b[1]); end"),
+            ("(1.0, copy(y), x, copy(y)), (x, copy(y))", "for (a..., b, u) in r; sort!(b); end"),
+            ("(copy(y), copy(y), x)[1:length(v)+1]", "for (a..., u) in r; sort!(u); end"))
+        said = refused_alone(in_each("local r = [$entries]; $body; 0.0"); names...)
+        @test startswith(said, "`go!` writes into `x` in `")
+    end
     pairs_line = :(t = sum(map(v -> (for (a, b) in v[1:2]; sort!(a); end; 0.0), (((x, 1.0), (y, 2.0)),))))
     said = refused_alone(pairs_line; names...)
     @test startswith(said, "`go!` writes into `x` or `y` in `")
