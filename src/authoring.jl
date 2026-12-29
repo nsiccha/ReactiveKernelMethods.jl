@@ -236,14 +236,21 @@ Base.@nospecializeinfer function _source_math(s, derived, @nospecialize(dest), @
     types = _source_ports(s,ports,names)
     if !isnothing(s.layouts)
         _called_identities!(s,expressions,ports,names,place)
-        rule = _LayoutRule(names,_source_names(s,dest),_MathLayout(_julia_names(ports),Any[expressions...],place,later))
+        parameters = _julia_names(ports)
+        rule = _LayoutRule(names,_source_names(s,dest),_MathLayout(parameters,Any[expressions...],place,later))
         _layout_rule!(rule.infer,s,rule.outputs,names)
         push!(get!(Vector{Any},s.build.computed,spec),rule)
         w, u = length(expressions) == 1 ? _filled(only(expressions)) : (nothing,nothing)
-        at = Dict{Any,Symbol}(zip(_julia_names(ports),rule.inputs))
+        at = Dict{Any,Symbol}(zip(parameters,rule.inputs))
         if haskey(at,w) && haskey(at,u)
-            _layout_rule!(_FilledLayout(s,at[u],Ref(false)),s,(at[u],),(at[w],))
-            _layout_rule!(_FilledLayout(s,at[w],Ref(false)),s,(at[w],),(at[u],))
+            _layout_rule!(_FilledLayout(s,at[u]),s,(at[u],),(at[w],))
+            _layout_rule!(_FilledLayout(s,at[w]),s,(at[w],),(at[u],))
+        elseif haskey(at,w) && u isa Expr && !_holds_symbol(u,w)
+            # In `lent.Vt .= 2 .* A` the type of the field can be known without its shape. Ask the right side for
+            # that shape without asking for the shape of the field itself.
+            ports_rhs = filter(!=(w), parameters)
+            rhs = _MathLayout(ports_rhs, Any[u], place, later)
+            _layout_rule!(_FilledLayout(s,at[w],rhs),s,(at[w],),Tuple(at[p] for p in ports_rhs))
         end
     end
     _source_recipe(s,derived,dest,_pure_kernel(spec,ports,want,types),names)

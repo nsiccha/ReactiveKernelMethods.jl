@@ -11755,7 +11755,7 @@ end
     lent.mu .= 2 .* lent.mu
     s.out = sum(diag(lent.mu)) + lent.n
 end
-# Julia knows what these two calls return, and the build does not ask it: neither calls a function by its name.
+# Neither call names a function directly. Julia infers the type of the whole equation in both cases.
 const makers_of_stats = (stats_of,)
 @kernel stats_by_text!(s) = begin
     lent = (x -> stats_of(x))(s.A)
@@ -19733,7 +19733,9 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
     end
     @testset "a function that is not called by its name: $update" for (update, named) in (
             (:by_text!, :by_text_named!), (:by_entry!, :by_entry_named!))
-        @test_throws "the method writes `.mu` of `lent`, and the build does not know what `lent` is" gives_stats(update)
+        t = gives_stats(update)
+        @test only(values(run!(t))) ≈ 15
+        @test only(values(transition!(prepare_julia(t)))) ≈ 15
         s = gives_stats(named; hints=(; drawn=S.stats_of(spd)))
         @test only(values(run!(s))) ≈ 15
         @test only(values(transition!(prepare_julia(s)))) ≈ 15
@@ -19755,6 +19757,13 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
     @testset "it is built where the function says its type" begin
         s = writes_view(:copied_vt!; opaque_factor=A -> Base.invokelatest(svd, A)::typeof(svd(spd)))
         @test only(values(run!(s))) ≈ 2 * sum(diag(spd))
+        # A one-by-one matrix fills every entry. The example of the field gives its two rows and three columns.
+        small = spd[1:1, 1:1]
+        wide(A) = (; Vt=zeros(2, 3))
+        t = compile_state_transition(S.writes_view, :copied_vt!, (; A=small, out=0.0, lent=wide(small));
+            outputs=(:out,), bindings=(; opaque_factor=wide))
+        @test only(values(run!(t))) ≈ 4 * only(small)
+        @test only(values(transition!(prepare_julia(t)))) ≈ 4 * only(small)
     end
     returned(f; kw...) = compile_state_transition(S.returns_a_factor, :go!, (; A=spd, out=0.0, result=pair_of(spd));
         outputs=(:out,), bindings=(; opaque_factor=f), kw...)

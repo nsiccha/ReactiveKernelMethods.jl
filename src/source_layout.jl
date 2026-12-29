@@ -636,23 +636,26 @@ function _more_layouts!(s, waiting, missing, ready)
     rules, values = s.layouts.rules, s.layouts.values
     asked = falses(length(rules))
     by_name = Tuple{_LayoutRule,Tuple{Vararg{Symbol}}}[]
+    can_ask(i) = !asked[i] && iszero(missing[i]) && rules[i].infer isa _EquationLayout &&
+        any(n -> !haskey(values, n), rules[i].outputs)
     while true
-        k = findfirst(eachindex(rules)) do i
-            !asked[i] && iszero(missing[i]) && rules[i].infer isa _EquationLayout &&
-                any(n -> !haskey(values, n), rules[i].outputs)
-        end
+        k = findfirst(i -> can_ask(i) && !_last_fill(rules[i]), eachindex(rules))
         if isnothing(k)
             n = _next_spare(s, keys(s.index), values, (rule for (i,rule) in enumerate(rules) if missing[i] > 0))
-            isnothing(n) && break
-            # Where the example is a transposed vector, so is the value, and the lines that read it are asked with Julia's row.
-            # An equation that gives the input itself one, as `result = transpose(x)`, says nothing of the value.
-            input, example = s.layouts.spares[n]
-            # No rule gives the value a layout at another example either: there it takes the input's other one, which is asked
-            # before any rule (`_layouts_at`).
-            push!(s.layouts.handed, n => _InputExample(input))
-            _give_layout!(s, n, example, waiting, missing, ready)
-            _follow_layouts!(s, waiting, missing, ready)
-            continue
+            if isnothing(n)
+                k = findfirst(can_ask, eachindex(rules))
+                isnothing(k) && break
+            else
+                # Where the example is a transposed vector, so is the value, and the lines that read it are asked with Julia's row.
+                # An equation that gives the input itself one, as `result = transpose(x)`, says nothing of the value.
+                input, example = s.layouts.spares[n]
+                # No rule gives the value a layout at another example either: there it takes the input's other one, which is asked
+                # before any rule (`_layouts_at`).
+                push!(s.layouts.handed, n => _InputExample(input))
+                _give_layout!(s, n, example, waiting, missing, ready)
+                _follow_layouts!(s, waiting, missing, ready)
+                continue
+            end
         end
         asked[k] = true
         result = _ask_again(rules[k], _operands(rules[k], values))
@@ -945,10 +948,16 @@ struct _FilledLayout <: _EquationLayout
     source::Any
     name::Symbol
     asking::Base.RefValue{Bool}      # `_made_type` asks the lines that give `u` a value, and this one is among them
+    rhs::Union{Nothing,_EquationLayout}
 end
+_FilledLayout(s, name, rhs=nothing) = _FilledLayout(s, name, Ref(false), rhs)
+# In `w .= 2 .* A` the right side can be smaller than `w`. Its shape is a last resort once even the example of
+# the whole value has given the field no shape. It cannot decide how a line is read while the method is built.
+_last_fill(rule::_LayoutRule) = rule.infer isa _FilledLayout && !isnothing(rule.infer.rhs)
 function (r::_FilledLayout)(args; again::Bool=false, arms=nothing)
-    w = only(args)
-    again && !r.asking[] && w isa AbstractArray || return _unknown_layout
+    again && !r.asking[] || return _unknown_layout
+    w = isnothing(r.rhs) ? only(args) : r.rhs(args; again, arms)
+    w isa AbstractArray || return _unknown_layout
     r.asking[] = true
     T = try _made_type(r.source, r.name) finally r.asking[] = false end
     T <: Number && return _typed_example(T)
@@ -988,7 +997,7 @@ function _layout_found(s, name::Symbol; again::Bool=false, spare::Bool=true)
         (haskey(layouts.values, n) || n in seen) && continue
         push!(seen, n)
         for rule in layouts.rules
-            n in rule.outputs && !(rule in rules) || continue
+            n in rule.outputs && !_last_fill(rule) && !(rule in rules) || continue
             push!(rules, rule)
             append!(pending, rule.inputs)
         end
