@@ -65,6 +65,21 @@ def fixed(directory):
     np.testing.assert_allclose(a["pf_variance"][1], 1, atol=1e-10)
     np.testing.assert_array_equal(a["window_pending"], [False, False, False])
     np.testing.assert_array_equal(a["halo_size"], [0, 0, 0])
+    # Split the marginal scales between a nonunit Pathfinder factor
+    # and its fitted diagonal. The product matches the plain control.
+    rows = values(bundle, states[2])
+    mass = np.std(rows["halo_positions"], axis=0) / np.std(rows["halo_gradients"], axis=0)
+    unit = np.array([2., 0.5, 1.])
+    ridge = replace(bundle, states[2], variance_cond_target=2., pf_active=True,
+                    pf_unit=unit, pf_variance=mass / unit**2)
+    control = replace(bundle, ridge, variance_cond_target=100.)
+    plain = replace(bundle, states[2], variance_cond_target=2., inverse_mass=mass)
+    changed = values(bundle, between(stack([ridge, control, plain])))
+    np.testing.assert_array_equal(changed["restarts"], [1, 0, 1])
+    np.testing.assert_array_equal(changed["reflection_active"], [True, False, True])
+    np.testing.assert_array_equal(changed["pf_active"], [False, True, False])
+    np.testing.assert_array_equal(changed["halo_size"], [0, len(z), 0])
+    np.testing.assert_allclose(changed["reflection_variance"][0], changed["reflection_variance"][2])
     # A forward step must actually use each lane's installed transform.
     run = bundle.checks.compiled(bundle.checks.lanes(bound.run))
     after = values(bundle, run(result))
@@ -204,9 +219,14 @@ def windows(directory):
     along = np.outer(z @ direction, direction)
     seed, width = 17, 24.
     x = np.array([0.3, -0.4])
+    positions = z + (width - 1) * along
+    gradients = -z - (1 / width - 1) * along
+    # Perfect marginal scales. Only the shape test can trigger the restart
+    # whose first draw is checked below.
+    mass = positions.std(axis=0) / gradients.std(axis=0)
     pending = replace(bundle, chain(seed), phase=3, position=x, logdensity=-(x @ x) / 2, gradient=-x,
-                      window_pending=True, window_evaluations=8, variance_cond_target=1., halo_size=5,
-                      halo_positions=z + (width - 1) * along, halo_gradients=-z - (1 / width - 1) * along)
+                      window_pending=True, window_evaluations=8, variance_cond_target=2., halo_size=5,
+                      inverse_mass=mass, halo_positions=positions, halo_gradients=gradients)
     lanes = [pending,
              replace(bundle, chain(23), phase=3, step_size=0.1),
              replace(bundle, chain(41), phase=4, draw_index=8)]

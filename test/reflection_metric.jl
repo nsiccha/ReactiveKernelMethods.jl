@@ -115,8 +115,11 @@ end
     for A in frames, B in frames
         M = scale_of(A) \ scale_of(B)
         @test RKM._relative_normal(x, A, B, pf) ≈ M' * (M * x)
+        @test RKM._shape_change(Inf, A, B, pf) ≈ cond(M) rtol=1e-6
     end
 end
+
+include("reflection_shape.jl")
 
 @testset "restart evidence for a ridge with well fitted marginal scales" begin
     P, G = window(Xoshiro(13), [0.1, 0.2, 1.0, 2.0, 6.0], 96)
@@ -134,6 +137,7 @@ end
         adaptive=WH.MatrixFactorization(WH.SuccessiveReflections(d), Diagonal(ones(d))))
     oracle = WH._metric_change_condition(options, :diagonal, P, G; max_reflections=4)
     @test shape ≈ oracle rtol=1e-4
+    @test RKM._shape_change(q.improvement, A, B, nothing) ≈ oracle rtol=1e-4
     @test q.condition < 2 <= shape
     @test RKM._shape_evidence(q.improvement, (4.0, true), (NaN, false)) == 1
     @test RKM._shape_evidence(q.improvement, (Inf, true), (1.0, true)) == 1

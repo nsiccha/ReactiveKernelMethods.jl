@@ -337,3 +337,48 @@ end
     ok = last(forward) & last(backward) & isfinite(condition)
     ifelse(ok, min(improvement, condition), one(improvement))
 end
+
+# Use WarmupHMC's deterministic start in each frame. The library checks
+# the relative residual of each eigenpair. A starting vector orthogonal to
+# a leading eigenspace can still converge to a smaller eigenvalue.
+@traceable function _shape_start(variance)
+    T = eltype(variance)
+    ones(T, length(variance)) .+ (axes(variance, 1) .- 1) ./ convert(T, length(variance))
+end
+
+@traceable function _shape_estimates(A, B, pf, start, rtol)
+    forward = ReactiveKernels.rk_try_largest_eigenvalue(_relative_normal, start, rtol, A, B, pf)
+    backward = ReactiveKernels.rk_try_largest_eigenvalue(_relative_normal, start, rtol, B, A, pf)
+    (; forward, backward)
+end
+
+@traceable function _shape_change(improvement, A, B, pf)
+    T = eltype(A.variance)
+    estimates = _shape_estimates(A, B, pf, _shape_start(A.variance), sqrt(eps(T)))
+    _shape_evidence(improvement, estimates.forward, estimates.backward)
+end
+
+@kernel _reflection_shape(improvement, active, H, count, variance, mass,
+        winner, vectors, used, rotated, diagonal) = begin
+    A = _metric_frame(ifelse(active, 3, 1), H, count, variance, mass, mass)
+    B = _metric_frame(winner, vectors, used, rotated, diagonal, diagonal)
+    evidence = _shape_change(improvement, A, B, nothing)
+end
+
+@kernel _combined_shape(improvement, active, H, count, variance, mass,
+        winner, vectors, used, rotated, diagonal, enabled, pf_variance, stretched,
+        unit, scale, along, across, gain) = begin
+    A = _metric_frame(ifelse(enabled, 2, ifelse(active, 3, 1)), H, count, variance, mass, pf_variance)
+    B = _metric_frame(winner, vectors, used, rotated, diagonal, stretched)
+    factor = (; unit, scale, along, across, gain)
+    evidence = _shape_change(improvement, A, B, factor)
+end
+
+function _shape_kernel(T, pathfinder)
+    V, M = Vector{T}, Matrix{T}
+    types = (; improvement=T, active=Bool, H=M, count=Int, variance=V, mass=V,
+        winner=Int, vectors=M, used=Int, rotated=V, diagonal=V)
+    pathfinder || return _typed_kernel(_reflection_shape, :evidence, types)
+    _typed_kernel(_combined_shape, :evidence; types..., enabled=Bool, pf_variance=V,
+        stretched=V, unit=V, scale=V, along=M, across=M, gain=V)
+end

@@ -130,18 +130,21 @@ end
         @test_throws "reflection frame" RKM._warmuphmc_settings(malformed)
         for (observer, inputs) in ((scalar_limits, scalar), (frame_limits, frame))
             q = build(p; observers=(observer,), inputs)
-            overrides = merge(p, inputs)
+            # A scalar with this name belongs to the observer at cap zero.
+            # Give it a value different from the one used to build the method.
+            values = observer === frame_limits ? (; inputs..., frame_proposal=0.75) : inputs
+            overrides = merge(p, values)
             @test isnothing(q.between_when)
             @test !haskey(RKM._warmuphmc_settings(overrides), :max_reflections)
             s = state(q, overrides)
             spec = Dict(Symbol(x.name) => x for x in warmuphmc_state_spec(q, overrides))
             for name in keys(inputs)
-                @test read!(s, name) == inputs[name]
-                if inputs[name] isa AbstractArray
-                    @test spec[name].shape == collect(size(inputs[name]))
-                    @test spec[name].fill == first(inputs[name])
+                @test read!(s, name) == values[name]
+                if values[name] isa AbstractArray
+                    @test spec[name].shape == collect(size(values[name]))
+                    @test spec[name].fill == first(values[name])
                 else
-                    @test spec[name].value === inputs[name]
+                    @test spec[name].value === values[name]
                 end
             end
             source = jax_source(q, warmuphmc_carried(q); runtime_checks=:checkify)

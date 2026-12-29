@@ -65,6 +65,46 @@ end
     end
 end
 
+@testset "a better shape alone restarts a window" begin
+    z = [1. 1.; 1. -1.; -1. 1.; -1. -1.; 0. 0.]
+    u = normalize([3., -2.])
+    along = (z * u) * u'
+    X, G = z + 23along, -z + (23/24)along
+    # Match the marginal scales exactly. The covariance has a ridge
+    # of width 24, invisible to the first restart test.
+    old = vec(sqrt.(sum(abs2, X; dims=1) ./ sum(abs2, G; dims=1)))
+    @test RKM._frame_summary(X', G', 5, old).condition ≈ 1
+    options = (; diagonal=Diagonal(sqrt.(old)),
+        adaptive=WH.MatrixFactorization(WH.SuccessiveReflections(2), Diagonal(ones(2))))
+    oracle = WH._metric_change_condition(options, :diagonal, Matrix(X'), Matrix(G'); max_reflections=2)
+    @test 2 < oracle < 100
+    for metric in (:diagonal, :pathfinder)
+        p = warmuphmc_prototype(Float64, 2; settings..., metric, max_reflections=2, recording_target=5)
+        q = warmuphmc_method(; prototype=p, value_and_gradient=gaussian_target(ScaledGaussian(ones(2))))
+        # Represent the same old metric in a different coordinate system.
+        unit = [2., 0.5]
+        fields = metric === :diagonal ? (; inverse_mass=old) :
+            (; pf_active=true, pf_unit=unit, pf_variance=old ./ unit.^2)
+        state(t) = pending(q, p, X, G; fields..., variance_cond_target=t)
+        names = warmuphmc_carried(q)
+        between = compiled(q, q.between, names, values_of(state(2.), q), nothing)
+        for (limit, restart) in ((2., true), (100., false))
+            s = state(limit)
+            after = between(values_of(s, q))
+            RKM._between!(s, q)
+            @test isempty(disagreeing(names, after, values_of(s, q)))
+            @test read!(s, :variance_cond) ≈ oracle rtol=1e-5
+            @test read!(s, :restarts) == Int(restart)
+            @test read!(s, :reflection_active) == restart
+            @test read!(s, :halo_size) == (restart ? 0 : 5)
+            @test !read!(s, :window_pending)
+            if restart
+                @test read!(s, :reflection_variance) ≈ [24.0^2, 1.]
+            end
+        end
+    end
+end
+
 # Two noncommuting Householders. Replay one forward step per transition
 # and always take the new half. All expected quantities use dense matrices
 # and the analytic gradient, independent of the method's product bindings.

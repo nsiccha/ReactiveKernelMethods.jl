@@ -297,7 +297,7 @@ end
         point.position = point.position
         step_number = ifelse(stepsize_adaptation_limit > 1, 0, transitions + restarts)
         key = transition_key(chain_key, step_number)
-        if factor_metric.transformed
+        if factor_metric !== :diagonal
             refresh!()
         else
             momentum0, tree_key = momentum_and_tree(key, point.position, diagonal_mass)
@@ -398,12 +398,12 @@ end
     # Install the refit after any centring update moved the halo. Without
     # frame selection the refitted diagonal replaces Pathfinder's factor.
     finish_restart!() = begin
-        if factor_metric.reflect
+        if factor_metric === :reflections || factor_metric === :combined
             install_frame!()
         else
             diagonal_mass = halo_refit(halo.size, halo.sum_q, halo.sum_qq, halo.sum_g, halo.sum_gg,
                 halo.shift_g, halo.above_g, halo.below_g, diagonal_mass)
-            if factor_metric.pathfinder
+            if factor_metric === :pathfinder
                 pf_active = false
             end
         end
@@ -519,7 +519,7 @@ end
         empty!(moved_q)
         empty!(moved_g)
         empty!(moved_signs)
-        if factor_metric.reflect
+        if factor_metric === :reflections || factor_metric === :combined
             begin_move!()
         end
         for row in 1:halo.size
@@ -531,7 +531,7 @@ end
             row_returns = roundtrip_holds(row_model, moved_model, roundtrip_tolerance)
             moved_returns = moved_returns & row_returns
             moved_gradient = transport_gradient(moved_position, row_gradient, control, pending_control)
-            if factor_metric.reflect
+            if factor_metric === :reflections || factor_metric === :combined
                 store_moved!(row)
             end
             moved_finite = moved_finite & all_finite(moved_position, moved_gradient)
@@ -567,7 +567,7 @@ end
             halo.sum_gg = moved_sum_gg
             halo.above_g = moved_above_g
             halo.below_g = moved_below_g
-            if factor_metric.reflect
+            if factor_metric === :reflections || factor_metric === :combined
                 propose!(moved_positions, moved_gradients)
             end
             centering_updates += 1
@@ -577,8 +577,8 @@ end
     end
     finish_window!() = begin
         if window_evaluations >= window_budget
-            if factor_metric.reflect
-                variance_cond = marginal
+            if factor_metric === :reflections || factor_metric === :combined
+                test_shape!()
             else
                 variance_cond = halo_condition(halo.size, halo.sum_q, halo.sum_qq, halo.sum_g,
                     halo.sum_gg, diagonal_mass)
@@ -695,7 +695,7 @@ end
         else
             record_draw!()
         end
-        if factor_metric.reflect
+        if factor_metric === :reflections || factor_metric === :combined
             defer_window!()
         else
             finish_window!()
@@ -746,7 +746,7 @@ end
             end
         end
         for _ in 1:segment_evaluations
-            if factor_metric.reflect
+            if factor_metric === :reflections || factor_metric === :combined
                 if active & !window_pending
                     evaluation!()
                 end
@@ -762,7 +762,7 @@ end
                 end
             end
         end
-        if factor_metric.reflect
+        if factor_metric === :reflections || factor_metric === :combined
             if !window_pending
                 join_blocks!()
             end
@@ -774,8 +774,8 @@ end
 
 # Only a chain that fits reflections includes this piece. The extension
 # builder reserves the fields of both branches before it specializes an
-# update, so even writes under `if factor_metric.reflect` would take names
-# away from observers of the original chain.
+# update, so even guarded writes would take names away from observers
+# of the original chain.
 @kernel _whmc_reflection_window() = begin
     defer_window!() = begin
         window_pending = (draw_index >= n_draws) | (window_evaluations >= window_budget)
@@ -796,7 +796,7 @@ end
         reflection_count = next_count
         reflection_variance = next_variance
         reflection_active = next_frame == 3
-        if factor_metric.pathfinder
+        if factor_metric === :combined
             pf_available = pf_active | pf_available
             pf_active = next_frame == 2
             pf_variance = next_pf
@@ -806,7 +806,7 @@ end
     # Window fitting runs in the chain's own step between rounds. Under vmap
     # a fit inside the evaluation loop would run for every leaf of the batch.
     propose!(positions, gradients) = begin
-        if factor_metric.pathfinder
+        if factor_metric === :combined
             (next_diagonal, next_variance, next_reflections, next_count, marginal, next_frame,
                 improvement, next_pf) = frame_proposal(positions, gradients, halo.size, diagonal_mass,
                     reflection_active, reflections, reflection_count, reflection_variance,
@@ -815,6 +815,25 @@ end
             (next_diagonal, next_variance, next_reflections, next_count, marginal, next_frame,
                 improvement) = frame_proposal(positions, gradients, halo.size, diagonal_mass,
                     reflection_active, reflections, reflection_count, reflection_variance)
+        end
+    end
+    # Test the original proposal once, before a centring change can refit
+    # the moved observations. The active diagonal still belongs to the old
+    # window, even if the winning frame is another set of reflections.
+    test_shape!() = begin
+        variance_cond = marginal
+        if (marginal < variance_cond_target) & (improvement > 1)
+            if factor_metric === :combined
+                shape_evidence = shape_change(improvement, reflection_active, reflections,
+                    reflection_count, reflection_variance, diagonal_mass, next_frame,
+                    next_reflections, next_count, next_variance, next_diagonal, pf_active,
+                    pf_variance, next_pf, pf_unit, pf_scale, pf_along, pf_across, pf_gain)
+            else
+                shape_evidence = shape_change(improvement, reflection_active, reflections,
+                    reflection_count, reflection_variance, diagonal_mass, next_frame,
+                    next_reflections, next_count, next_variance, next_diagonal)
+            end
+            variance_cond = max(marginal, shape_evidence)
         end
     end
     close_window!() = begin
@@ -1018,6 +1037,17 @@ smallest mean product of position and gradient standard deviations. A change
 of centring moves the observations before this refit. `reflection_active`
 says whether the chain uses the fitted frame. `reflection_count` counts the
 fitted columns even when a different frame won.
+
+When the marginal scales fit, a better frame can still trigger a restart.
+Both its score improvement and the estimated condition number of the change
+of scale must reach `variance_cond_target`. An adaptive fit that improves the
+mean by a factor above 1.1 may also use its improvement in the worst score.
+For old scale A and proposed scale B the estimate multiplies the largest
+singular values of A⁻¹B and B⁻¹A. Each comes from a library eigensolver on
+the corresponding normal operator, with relative residual at most
+`sqrt(eps(T))`. Failure of either check supplies no shape evidence. The
+fixed start can miss a leading direction. WarmupHMC uses the same start
+with a different iteration and stopping rule, so decisions can differ.
 
 With reflections, the spread is computed from differences to the first
 observation. Near the resolution of a coordinate, WarmupHMC's running mean
@@ -1574,7 +1604,8 @@ function warmuphmc_method(; value_and_gradient::Union{Nothing,BlackBoxKernel,Pur
     randomness = _whmc_randomness(randomness, prototype)
     T = eltype(prototype.position)
     d = length(prototype.position)
-    factor_metric = _pf_metric_of(prototype) === :pathfinder
+    initial_metric = _pf_metric_of(prototype)
+    factor_metric = initial_metric === :pathfinder
     reflect = _whmc_reflection_cap(prototype) > 0
     # Bind the proposal below. Only the numerical frame enters the graph.
     reflect && (prototype = Base.structdiff(prototype, (; frame_proposal=nothing)))
@@ -1612,7 +1643,8 @@ function warmuphmc_method(; value_and_gradient::Union{Nothing,BlackBoxKernel,Pur
         hamiltonian_difference=k.energy_error, k.logaddexp, randomness...,
         record_counts=stream.record_counts, stream_blocks=stream.blocks, stream_mass=stream.mass,
         summarize, left_out, halo_condition=condition, halo_refit=refit, count_depth, density_rise)
-    reflect && (bindings = (; bindings..., frame_proposal=_proposal_kernel(T, factor_metric)))
+    reflect && (bindings = (; bindings..., frame_proposal=_proposal_kernel(T, factor_metric),
+        shape_change=_shape_kernel(T, factor_metric)))
     mapped && (bindings = (; bindings..., to_model))
     # The chain holds its step-size rule as `da = dual_averaging(...)`. Another
     # rule (`step_size_rule`) is bound under that name, and the prototype carries
@@ -1647,6 +1679,7 @@ function warmuphmc_method(; value_and_gradient::Union{Nothing,BlackBoxKernel,Pur
         (factor_metric || reflect ? (; pulled_gradient=zeros(T, d), pushed_velocity=zeros(T, d)) : (;))...,
         (reflect ? (; next_diagonal=zeros(T, d), next_variance=zeros(T, d),
             next_reflections=zero(prototype.reflections), next_count=0, next_frame=1, marginal=z, improvement=z,
+            shape_evidence=z,
             (factor_metric ? (; next_pf=zeros(T, d)) : (;))...,
             (adapt_centering ? (; moved_positions=zero(prototype.halo_positions),
                 moved_gradients=zero(prototype.halo_gradients)) : (;))...) : (;))...,
@@ -1709,10 +1742,13 @@ function warmuphmc_method(; value_and_gradient::Union{Nothing,BlackBoxKernel,Pur
     # The chain has no `rule`: it tests a turn by the rule that its pieces are of.
     # Keep the new choices under the existing name. Each top-level
     # constant reserves a name that an extension could otherwise use.
+    # A record here also changes the order of the packed records in
+    # the original diagonal program, so keep this choice a scalar.
+    mode = reflect ? (factor_metric ? :combined : :reflections) : initial_metric
     constants = (; _nuts_constants(:dynamichmc, :diagonal; record, observe=true,
             zero_turns=_zero_turns(specs, :dynamichmc))...,
         mapped, online_halo, adapt_centering, score_pairs, adapt_chains, holds_data,
-        factor_metric=(; pathfinder=factor_metric, reflect, transformed=factor_metric || reflect))
+        factor_metric=mode)
     # The text writes a row of the ring and a draw where its rule says so, in a
     # branch. Under `vmap` a branch selects each array it writes whole, so these
     # three are stored after their branches (`stored_outside.jl`).
