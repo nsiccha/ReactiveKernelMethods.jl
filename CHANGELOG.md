@@ -154,8 +154,11 @@ for the inverse mass factor `C`. This avoids losing the velocity when a
 small directional variance minus one rounds to −1. A saved low-rank leaf
 tree has a new field `standard_momentum=true`. Finish an old transition
 with the old version or start from the last completed draw with a fresh
-`nuts_advance_state(q, L; rule, metric=:lowrank)`. Rebuild bound kernels
-and emitted programs. Observers see w as momentum and Cw as velocity.
+`nuts_advance_state(q, L; rule, metric=:lowrank)`. A caller that takes the
+names or the layout of the tree from `nuts_advance_state` has to give
+`metric=:lowrank` there too. A fresh tree is no longer zero in every field,
+so take it from that function. Both also work with 0.1.98. Rebuild bound
+kernels and emitted programs. Observers see w as momentum and Cw as velocity.
 An all-zero set of directions agrees with a diagonal run up to rounding.
 
 For low-rank prototypes and the dedicated C++ segment and search, the
