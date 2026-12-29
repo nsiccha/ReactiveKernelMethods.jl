@@ -26,12 +26,15 @@ below, with what to change.
   unfinished transition does not go on with this version.
 - **Some updates that gave another value than Julia are refused:** a choice between
   a named tuple and one that a function made, a `let` that gives back an array
-  under a second name, a choice between two of a vector, a matrix and a transposed
-  vector, and an argument whose default names a value that the call gives for
-  another argument.
+  under a second name, an array read from a named tuple as `z[1]`, `z[:p]` or
+  `getfield(z, :p)` and written under one of its two names, a choice between two of
+  a vector, a matrix and a transposed vector, and an argument whose default names a
+  value that the call gives for another argument.
 - **C++ is written only where ReactiveKernelsCpp is loaded.** The eleven functions that
   write it, and ReactiveKernels' own `cpp_source`, `cpp_entry` and `cpp_library`, stop
   after `using ReactiveKernelMethods` alone.
+- **BRM models: `brm_centering_kernels(rk)` takes BRM's default,** `block_means=true`,
+  where 0.1.98 asked for a choice.
 
 ### C++ is written only where ReactiveKernelsCpp is loaded
 
@@ -92,6 +95,14 @@ below, with what to change.
   no longer needs. The update is now refused if the other name is used after the
   write or the draw. Write `(; p=copy(w))`, or use one name for both. An equation
   of the state that makes such a named tuple is asked the same.
+- **Breaking: `z[1]`, `z[:p]` and `getfield(z, :p)` of a named tuple `z` are the
+  array `z.p`.** After `t = z[1]`, a write into `z.p` did not reach `t`, and
+  `copy!(z[1], v)` did not reach `z.p`, and nothing was said. The update is now
+  refused if the other name is used after the write, as it is for `t = z.p`.
+  Write `z.p`, or take a copy. Not seen by the check yet: after `t = first(z)`,
+  `t = last(z)` or `t = values(z)[1]` with an earlier value of `t`, such a write
+  still does not reach the other name, as in 0.1.98. Write `copy(first(z))`
+  there.
 - **A layer in place of a step in a line that fills an array.** In
   `w .= v .* renew!()`, where the method's `renew!` gives `w` a new array, Julia
   writes into the array that `w` had before. A layer in place of `renew!` that
@@ -154,8 +165,14 @@ for the inverse mass factor `C`. This avoids losing the velocity when a
 small directional variance minus one rounds to −1. A saved low-rank leaf
 tree has a new field `standard_momentum=true`. Finish an old transition
 with the old version or start from the last completed draw with a fresh
-`nuts_advance_state(q, L; rule, metric=:lowrank)`. Rebuild bound kernels
-and emitted programs. Observers see w as momentum and Cw as velocity.
+`nuts_advance_state(q, L; rule, metric=:lowrank)`. A caller that takes the
+names or the layout of the tree from `nuts_advance_state` has to give
+`metric=:lowrank` there too. A fresh tree is no longer zero in every field,
+so take it from that function. Both also work with 0.1.98. **Without them an
+old tree can go unnoticed:** a caller that fills the inputs of
+`nuts_advance_method` by name from its prototypes gets the new field from there,
+and the old momenta are then read as the new ones, without an error. Rebuild
+bound kernels and emitted programs. Observers see w as momentum and Cw as velocity.
 An all-zero set of directions agrees with a diagonal run up to rounding.
 
 For low-rank prototypes and the dedicated C++ segment and search, the
@@ -424,6 +441,21 @@ with zeros and variance 1. Check later replacements yourself.
   `QuorumMethod` with `between`; a method without one keeps its text.
 
   Emit a stored module again to get both. The values are the same.
+
+### BRM models: the centring kernels take BRM's default
+
+- **Breaking: `brm_centering_kernels(rk)` has `block_means=true` by default,**
+  as BRM's `adaptive_centering_problem` has. Where the mean of a grouping's
+  effects can be separated from the differences between its levels, that mean has
+  a coordinate of its own. 0.1.98 raised an `ArgumentError` there and asked for
+  the keyword.
+  - **If you give `adaptive_centering_problem` the option `block_means=false`,
+    as 0.1.97 advised, give it to the kernels too.** Nothing reports it when you
+    come from 0.1.97 or older and leave it out: one position is then another
+    point of the model in the two.
+  - A call that names the keyword gives what it gave, and so does a call for a
+    model without such a grouping. `export_brm_method` does not change.
+  - `block_means=nothing`, the default of 0.1.98, is no longer a value of it.
 
 ## 0.1.98
 

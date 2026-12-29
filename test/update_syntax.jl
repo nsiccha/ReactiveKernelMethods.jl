@@ -4668,11 +4668,11 @@ const LENT_WITHOUT_SHAPE = (;
     arm=(:(x = total_with(isnothing(part) ? handed_back(w) : 2 .* part, poke!())), "handed_back(w)", "w", "poke!"),
     # A function that the text gives a name can hand on what it reads itself, and a tuple with a name what is in it.
     function_with_a_name=(:(x = total_with(let pick(i) = w; pick(1) end, poke!())),
-        "let pick(i) = begin w end pick(1) end", "w", "poke!"),
+        "let pick(i) = begin; w end; pick(1) end", "w", "poke!"),
     function_for_each=(:(x = total_with(let pick(i) = w; first(map(pick, 1:2)) end, poke!())),
-        "let pick(i) = begin w end first(map(pick, 1:2)) end", "w", "poke!"),
+        "let pick(i) = begin; w end; first(map(pick, 1:2)) end", "w", "poke!"),
     tuple_with_a_name=(:(x = total_with(let t = (w, v); first(collect(t)) end, poke!())),
-        "let t = (w, v) first(collect(t)) end", "w", "poke!"))
+        "let t = (w, v); first(collect(t)) end", "w", "poke!"))
 # A function that the text writes out where it calls it is computed from what it reads, and the build computes none from a value.
 # The line, the call and the name.
 const LENT_COMPUTED = (; function_in_place=(:(x = count_with((i -> r)(1), nudge!(r))), "(i -> r)(1)", "r"))

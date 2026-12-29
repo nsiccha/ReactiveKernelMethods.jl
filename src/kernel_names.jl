@@ -1123,8 +1123,16 @@ end
 function _parts_made(@nospecialize(x))
     x isa Expr && x.head ∉ (:quote, :inert) || return x
     x = Expr(x.head, Any[_parts_made(a) for a in x.args]...)
-    at = Meta.isexpr(x, :., 2) && last(x.args) isa QuoteNode ? last(x.args).value : Meta.isexpr(x, :ref, 2) ? last(x.args) : nothing
-    at isa Union{Symbol,Int} && (at isa Int || x.head === :.) ? _part_made(first(x.args), at, true) : x
+    read = _part_read(x)
+    isnothing(read) ? x : _part_made(first(read), last(read), true)
+end
+# The value of which `x` reads a part, and that part: `z` and `:p` for `z.p`, `z[:p]` and `getfield(z, :p)`, `z` and 1 for `z[1]`,
+# or `nothing`.
+function _part_read(@nospecialize(x))
+    of, at = Meta.isexpr(x, (:., :ref), 2) ? x.args :
+        Meta.isexpr(x, :call, 3) && _called_name(first(x.args)) in (:getfield, :getproperty, :getindex) ? x.args[2:3] : return nothing
+    at isa QuoteNode && at.value isa Symbol && return of, at.value
+    at isa Int ? (of, at) : nothing
 end
 # The same for an equation of the state, as `ew = w'`.
 function _shown_by_equation(w::_NameWalk, n::Symbol)
@@ -1213,16 +1221,22 @@ function _values_shown(w::_NameWalk, line::_LayoutRule, y::Symbol, xs)
     Symbol[place.said for place in places if place.said isa Symbol && _name_kind(w, place.said) in kinds]
 end
 _place_held(w::_NameWalk, n::Symbol) = _HeldPlace(n, _Part(n, _type_at_end(w, n)))
-# The text `x` with the place of the field for each `z.p` of a named tuple `z` that the line reads. `names` are those of the
-# text, each with its name in the build.
+# The text `x` with the place of the field for each `z.p` of a named tuple `z` that the line reads, also as `z[:p]` and by its
+# number. `names` are those of the text, each with its name in the build.
 function _with_fields_held(w::_NameWalk, @nospecialize(x), names::Dict{Symbol,Symbol})
     x isa Expr && x.head ∉ (:quote, :inert) || return x
     x = Expr(x.head, Any[_with_fields_held(w, a, names) for a in x.args]...)
-    Meta.isexpr(x, :., 2) && last(x.args) isa QuoteNode || return x
-    of, field = first(x.args), last(x.args).value
+    read = _part_read(x)
+    isnothing(read) && return x
+    of, field = read
     n = of isa Symbol ? get(names, of, nothing) : of isa _HeldPlace ? of.said : nothing
-    n isa Symbol && field isa Symbol && _name_kind(w, n) === :named_tuple || return x
+    n isa Symbol && _name_kind(w, n) === :named_tuple || return x
     T = _type_at_end(w, n)
+    if field isa Int
+        # `z[1]` is the first field.
+        isconcretetype(T) && field in 1:fieldcount(T) || return x
+        field = fieldname(T, field)
+    end
     # `(; p=w, z...)` with a `z` that has no field `p`.
     isconcretetype(T) && !hasfield(T, field) && return Expr(:kr_new, Union{})
     _place_held(w, _place_at!(w, n, field))
