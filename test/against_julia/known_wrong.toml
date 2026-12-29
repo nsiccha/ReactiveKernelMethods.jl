@@ -22,11 +22,6 @@ form = 'one value in the place of an array with .='
 update = 'w .= last(v)'
 
 [[text]]
-form = 'a default that gets a new value and a written field'
-state = 'u!(p; a=p) = begin; a.low = 3.0; a = (; low=5.0, high=4.0); seen = p.low; end'
-update = 'made = (; low=x, high=y); u!(made)'
-
-[[text]]
 form = 'a copy of a state that holds another one with the same input'
 state = 'outer = holder(x, y)'
 update = 'e = outer; e.u = 50.0; seen = e.part.u'

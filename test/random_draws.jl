@@ -311,7 +311,7 @@ end
     end
 end
 
-# What an update does with a stream that it is told under a name of its own. Each text is built twice. Built from this
+# What an update does with the caller's stream under a name of its own. Each text is built twice. Built from this
 # state, the stream is a record, since the texts write its fields. Under `holds_restarts` it is one value, since the text
 # that has it as an input writes none of them. The two give the same.
 @kernel restarts(rng, spare, x) = begin
@@ -323,8 +323,9 @@ end
         copy!(r, q)
     end
     skip!(r) = begin
-        r = (; r..., counter=r.counter + 1)
+        copy!(r, (; r..., counter=r.counter + 1))
     end
+    # Refused: the name of the argument would stand for the other stream in Julia, and the caller's would stay.
     set_to!(r, q) = begin
         r = q
     end
@@ -364,9 +365,9 @@ end
     by_default!() = begin
         x = noisy()
     end
-    # The draw is after the assignment.
+    # The draw is after the copy.
     anew!(r) = begin
-        r = (; r..., counter=0)
+        copy!(r, (; r..., counter=0))
         x = rand(r)
     end
     by_draw!() = begin
@@ -442,13 +443,12 @@ end
             (:by_field!, () -> random_uniform(7, 0), random_stream(7, 1)),
             (:by_copy!, () -> random_uniform(9, 5), random_stream(9, 6)),
             (:by_record!, () -> random_uniform(7, 3), random_stream(7, 4)),
-            (:by_name!, () -> random_uniform(9, 5), random_stream(9, 6)),
             (:in_an_update!, () -> random_uniform(7, 0), random_stream(7, 1)),
             (:by_default!, () -> random_normal(7, 2), random_stream(7, 3)),
             (:by_draw!, () -> random_uniform(7, 0), random_stream(7, 1)),
             (:by_default_field!, () -> random_uniform(7, 0), random_stream(7, 1)),
             (:by_read_default!, () -> 2.0, random_stream(7, 0)))
-    state === mixes_restarts && update ∉ (:by_copy!, :by_name!) && continue
+    state === mixes_restarts && update !== :by_copy! && continue
     spare = random_stream(9, 5)
     step = compile_state_transition(state, update, (; rng=random_stream(7, 2), spare, x=0.0); outputs=(:x, :rng, :spare))
     for out in (run!(step), transition!(prepare_julia(step)))
@@ -456,6 +456,12 @@ end
         @test out.rng == stream
         @test out.spare == spare
     end
+end
+@testset "the name of an argument takes no other stream, held as $held" for (held, state) in (
+        ("a record", restarts), ("one value", holds_restarts), ("a record beside one value", mixes_restarts))
+    @test_throws "`r = ...` in `set_to!` gives another value to `r`, an argument that was told a named tuple or a stream. In " *
+        "Julia the name stands for the new value from there on, and the caller's value stays as it is" compile_state_transition(
+            state, :by_name!, (; rng=random_stream(7, 2), spare=random_stream(9, 5), x=0.0); outputs=(:x, :rng, :spare))
 end
 # A method without `!` changes nothing but the stream that it draws from, also not through an update that it calls.
 # Up to 0.1.96 `restarted` was built, and set the caller's counter through `restart!`. With a `!` of its own it does
@@ -1166,7 +1172,7 @@ end
     end
     # An update that is handed the name gives the method's copy another stream.
     restream!(a) = begin
-        a = noted
+        copy!(a, noted)
     end
     noise_restreamed(r) = begin
         kept = noted

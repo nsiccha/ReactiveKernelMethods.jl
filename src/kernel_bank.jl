@@ -533,7 +533,7 @@ end
 Base.@nospecializeinfer function _first_value(s, target::Symbol, @nospecialize(dest))
     dest isa Symbol && !_had_value(s, target, dest) || return false
     frame = s.source.build.frame
-    !(target in frame.told || haskey(frame.ofcall, target) || dest in s.source.entries || _one_place(s, _Name(target), dest))
+    !(haskey(frame.told, target) || haskey(frame.ofcall, target) || dest in s.source.entries || _one_place(s, _Name(target), dest))
 end
 # Whether a line that writes the fields of the record `dest` changes the value of `level`, the index in that line.
 Base.@nospecializeinfer _moves_index(ctx, @nospecialize(dest), level::Symbol) =

@@ -302,7 +302,7 @@ mutable struct _BuildFrame
     floor::Int                       # the branches and loops of the run that were open where the update began
     own::Dict{Symbol,Symbol}         # a name that the update assigns and owns, and that is no argument => its quantity (`_kernel_owns`)
     early::Set{Symbol}               # the names in which the syntax pass holds what a call reads before a step (`_hold!`)
-    told::Set{Symbol}                # the arguments that the call gives, unless it made the value itself, or whose default names a named tuple (`_kernel_taking`)
+    told::Dict{Symbol,Bool}          # the arguments that hold what the caller has, and not what the call itself made => whether the call gave it, and not the default (`_told_name`)
     kept::Set{Symbol}                # those of `early` that hold a name where the text keeps a name (`_hold_name!`, `_kernel_keeps`)
     copies::Dict{Symbol,Symbol}      # the quantities of those among `kept` that hold a copy => what each is a copy of (`_check_held_copy`)
     written::Dict{Symbol,Any}        # a name that the lowering of a text with `===` made => what the author wrote there (`_with_texts`)
@@ -311,7 +311,7 @@ mutable struct _BuildFrame
     ofcall::Dict{Symbol,Any}         # an argument whose value the call itself made => `nothing`, or the refusal that waits where nothing reads the name after (`_made_anew`)
 end
 _BuildFrame(floor::Int=0) = _BuildFrame(Dict{Symbol,Any}(), Set{Symbol}(), Dict{Symbol,Any}(), floor, Dict{Symbol,Symbol}(),
-    Set{Symbol}(), Set{Symbol}(), Set{Symbol}(), Dict{Symbol,Symbol}(), Dict{Symbol,Any}(), Any[], Dict{Symbol,Symbol}(),
+    Set{Symbol}(), Dict{Symbol,Bool}(), Set{Symbol}(), Dict{Symbol,Symbol}(), Dict{Symbol,Any}(), Any[], Dict{Symbol,Symbol}(),
     Dict{Symbol,Any}())
 # What the build of one method has decided so far.
 mutable struct _BuildFacts
@@ -1235,7 +1235,7 @@ function _kernel_hold(s, @nospecialize(f::_KernelRoutine), prefix, name, slot)
     _same_type!(s.source,saved,slot)
     known = s.source.build.frame.values
     haskey(known,slot) && (known[saved] = known[slot])
-    _source_copy(s.source,saved,slot)::Assign
+    _kernel_told!(s, f, name, slot, _source_copy(s.source,saved,slot)::Assign)
 end
 
 Base.@nospecializeinfer function _kernel_expand(s, @nospecialize(f::_KernelRoutine), @nospecialize(args), @nospecialize(kws))
@@ -1360,7 +1360,7 @@ Base.@nospecializeinfer function _kernel_expand(s, @nospecialize(f::_KernelRouti
                 push!(read_first, (name, slot, length(prelude)))
             else
                 push!(prelude, _kernel_hold(s, f, prefix, name, slot))
-                formals[name] = last(prelude).destination
+                formals[name] = _told_copy(last(prelude))
                 unsure && !_made_by_call(s.source.build.frame,slot) && _keep_unsure!(s, formals[name], slot)
             end
         end
@@ -1380,7 +1380,7 @@ Base.@nospecializeinfer function _kernel_expand(s, @nospecialize(f::_KernelRouti
         if given isa Union{Symbol,NamedTuple} && _made_by_call(outer, given)
             frame.ofcall[name] = nothing
         else
-            push!(frame.told, name)
+            frame.told[name] = haskey(called, name)
             given isa Symbol && haskey(callers, name) && endswith(String(f.name), '!') && (frame.callers[name] = given)
         end
     end
@@ -1493,8 +1493,7 @@ function _owned_said(own, named::Bool)
     own.how === :own && return named ? _own_argument_said(own.method, own.name) : _own_fields_said(own.method, own.name)
     given = own.how === :told
     stays = given ? "the caller's value" : "the value that the default names"
-    named && return _free_argument_said(own.method, own.name, given ? "that was told a named tuple or a stream" :
-        "whose default names a named tuple or a stream", stays)
+    named && return _free_argument_said(own.method, own.name, _whose_argument(given, false)...)
     "$(_free_assigned_said(own.method, own.name, "of which the update writes a field", stays)). Give the new value a name " *
         "of its own"
 end
@@ -1699,15 +1698,47 @@ Base.@nospecializeinfer function _check_given_argument(s, f::_KernelRoutine, nam
         "`mine = (; $name..., field=value)`, and use that from there on; or name the method `$(f.name)!` if it is to " *
         "change what it is given"))
 end
+# A line of an update of a state, with `!`, gives `name` another value. If that is the name of an argument, it stands for
+# `held`. For a number or an array that is a copy which the update has to itself, as in Julia. A named tuple, a stream or a
+# state is the caller's own under the argument's name, since a write to a field of it is the caller's too, and so the line
+# would write the caller's: in Julia the name stands for the new value from there on. So the line is refused, whether the
+# build holds the named tuple as a record or as one value. What the call itself made has no caller whose value the line could
+# write (`_told_name`). Not asked in an arm that the build leaves out.
+# Where the build did not know the fields at the call, the words name `hints`: without them a `copy!` onto the argument would
+# not be built either. `value` is the named tuple that the line gives, or `nothing`. The end of the build asks the other
+# lines that give a copy of such a value another one (`_check_copied_onto`).
+Base.@nospecializeinfer function _check_state_argument(s, name::Symbol, @nospecialize(held), @nospecialize(value=nothing))
+    _told_name(s, name) && _holds_named_tuple(s, held) || return
+    if held isa Symbol
+        _check_told_unknown(s, name, value)
+        _check_unsure(s, name, held, value)
+        layouts = s.source.layouts
+        isnothing(layouts) || !haskey(layouts.unsure, held) || return
+    end
+    state = held isa NamedTuple && !isnothing(_kernel_held(s, held))
+    throw(ArgumentError(_state_argument_said(_kernel_update(s).name, name,
+        _whose_argument(s.source.build.frame.told[name], state)...)))
+end
+# What the argument is that a line gives another value, and what is the caller's: for the words of the two refusals.
+_whose_argument(given::Bool, held::Bool) =
+    held ? ("that was told a state that another state holds", "the caller's state") :
+    given ? ("that was told a named tuple or a stream", "the caller's value") :
+    ("whose default names a named tuple or a stream", "the value that the default names")
+_state_argument_said(update::Symbol, name::Symbol, whose::String, stays::String) =
+    "`$name = ...` in `$update` gives another value to `$name`, an argument $whose. In Julia the name stands for the new " *
+    "value from there on, and $stays stays as it is. Here the line would write into $stays. $(_write_told_said(name))"
+_write_told_said(name::Symbol) = "Write `copy!($name, ...)` to give it the fields of another value, assign the fields " *
+    "that change, as in `$name.field = value`, or give the new value a name of its own, as in " *
+    "`mine = (; $name..., field=value)`"
 # A free update assigns `name`, and has every name that it assigns to itself (`f.locals`): the name gets a quantity of
 # its own, which starts as a copy of what the argument was told. For a number or an array that is the copy that every
-# update is handed. For a named tuple or a stream the caller's would stay as it is without a word, where an update of
-# a state writes the caller's with the same line (`_kernel_taking`). So the line is refused, whether the build holds
-# the named tuple as a record or as one value, and whether the call gave it or the default of the argument names it
-# (`_named_default`, with `told` for a default that names another argument). A method of a state with `!` has only the
-# temporaries of the syntax pass in `f.locals`, and none of them is an argument. One without `!` has the names that it
-# assigns there too (`f.own`): of these an argument that holds a named tuple or a stream is refused before this, in words
-# of its own (`_check_own_argument`).
+# update is handed. For a named tuple or a stream a write to a field would be a write into that copy, and the caller's
+# would stay as it is without a word. So the line is refused, whether the build holds the named tuple as a record or as one
+# value, and whether the call gave it or the default of the argument names it (`_named_default`, with `told` for a default
+# that names another argument). A method of a state with `!` has only the temporaries of the syntax pass in `f.locals`, and
+# none of them is an argument: those are asked by `_check_state_argument`. One without `!` has the names that it assigns
+# there too (`f.own`): of these an argument that holds a named tuple or a stream is refused before this, in words of its own
+# (`_check_own_argument`).
 Base.@nospecializeinfer function _check_free_argument(s, @nospecialize(f::_KernelRoutine), formals::Dict{Symbol,Any},
         told::Dict{Symbol,Any}, name::Symbol)
     given = haskey(formals, name)
@@ -1720,20 +1751,15 @@ Base.@nospecializeinfer function _check_free_argument(s, @nospecialize(f::_Kerne
     end
     # A state that another state holds is a record too, and is called what it is.
     held = given && formals[name] isa NamedTuple && !isnothing(_kernel_held(s, formals[name]))
-    whose = held ? "that was told a state that another state holds" :
-        given ? "that was told a named tuple or a stream" : "whose default names a named tuple or a stream"
-    stays = held ? "the caller's state" : given ? "the caller's value" : "the value that the default names"
     # `copy!` first: for `to = from` it is what the text means, and it writes the caller's in a free update
     # (`_kernel_expand`).
-    throw(ArgumentError(_free_argument_said(f.name, name, whose, stays)))
+    throw(ArgumentError(_free_argument_said(f.name, name, _whose_argument(given, held)...)))
 end
 _free_assigned_said(update::Symbol, name::Symbol, whose::String, stays::String) = "`$name = ...` in `$update` gives " *
     "another value to `$name`, an argument $whose. A free update has every name that it assigns to itself, so $stays " *
     "would stay as it is"
 _free_argument_said(update::Symbol, name::Symbol, whose::String, stays::String) =
-    "$(_free_assigned_said(update, name, whose, stays)). Write `copy!($name, ...)` to give it the fields of another " *
-    "value, assign the fields that change, as in `$name.field = value`, or give the new value a name of its own, as in " *
-    "`mine = (; $name..., field=value)`"
+    "$(_free_assigned_said(update, name, whose, stays)). $(_write_told_said(name))"
 # Whether the argument `name` of a free update is a named tuple that the call itself made, as a record or as one value.
 # The name then stands for it, or for a copy of it. A state that another state holds is none.
 Base.@nospecializeinfer function _free_takes_made(s, name::Symbol, @nospecialize(given))
@@ -1804,7 +1830,8 @@ Base.@nospecializeinfer function _kernel_expanded(s, @nospecialize(f::_KernelRou
         if haskey(formals,name)
             given = formals[name]
             if !(given isa _Built)
-                push!(prelude,_source_copy(s.source,slot,given))
+                line = _source_copy(s.source,slot,given)
+                push!(prelude,given isa Symbol && line isa Assign ? _kernel_told!(s,f,name,given,line) : line)
                 push!(frame.set,name)
             elseif given.value isa Union{Bool,Integer}
                 # A number fixed at build that the update assigns again starts as that number.
@@ -1862,7 +1889,7 @@ Base.@nospecializeinfer function _kernel_expanded(s, @nospecialize(f::_KernelRou
         for (name, slot, at) in read_first
             _kernel_affected(s.source, slot, early, _wholes(s.source)) || continue
             prelude[at] = _kernel_hold(s, f, prefix, name, slot)
-            scope.arguments[name] = prelude[at].destination
+            scope.arguments[name] = _told_copy(prelude[at])
         end
     end
     held = _unsure_copies(s, f, scope.arguments)

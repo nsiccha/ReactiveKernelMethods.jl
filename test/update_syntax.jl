@@ -2408,7 +2408,7 @@ end
         again = (; low=2.0, high=20.0)
     end
     takes_anew!(r) = begin
-        r = (; low=2.0, high=20.0)
+        copy!(r, (; low=2.0, high=20.0))
         out = r.high
     end
     told_whole!() = begin
@@ -4372,7 +4372,7 @@ end
         return 1.0
     end
     reset!(p) = begin
-        p = (; n=0.0, w=0 .* p.w, v=p.v)
+        copy!(p, (; n=0.0, w=0 .* p.w, v=p.v))
         return 1.0
     end
     read_fields!(p, c) = begin
@@ -6740,7 +6740,7 @@ end
     end
 end
 # The texts that are refused for a plain value, told a named tuple and a random stream that the state carries. A
-# method of the state is handed their fields, so an assignment to the name of the argument writes the state's.
+# method of the state is handed their fields, so a `copy!` onto the argument writes the state's. `set_to!` assigns its name.
 @kernel name_another!(state, to, from) = begin
     to = from
 end
@@ -6749,7 +6749,7 @@ end
         to = from
     end
     skip!(r) = begin
-        r = (; r..., counter=r.counter + 1)
+        copy!(r, (; r..., counter=r.counter + 1))
     end
     onto!(to, from) = begin
         copy!(to, from)
@@ -11693,7 +11693,7 @@ end
     r = (; mu=r.mu + 1.0, n=r.n, extra=1.0)
     s.out = r.mu + r.extra
 end
-# An update that gives the name of an argument a named tuple with other fields than the one it was told. No method of
+# An update that gives the name of an argument another named tuple than the one it was told. No method of
 # this state hands `stats` to an update by its name, writes a field of it or assigns it a named tuple, so the build
 # holds `stats`, and the copy `best`, as one value.
 @kernel clears_copy(stats, out) = begin
@@ -11789,10 +11789,10 @@ end
         out = r.mu + r.extra
     end
     set_mean!(r) = begin
-        r = (; mu=0.0, n=r.n)
+        copy!(r, (; mu=0.0, n=r.n))
     end
     settle!(r) = begin
-        r = (; r..., mu=r.mu + 1.0)
+        copy!(r, (; r..., mu=r.mu + 1.0))
         out = mean_of(r)
     end
     settled!() = begin
@@ -13626,7 +13626,7 @@ end
 # `copy!(stats, a)` asks `moments_of`. The line after it calls `reset!`, which writes `made`, or assigns the argument.
 @kernel learns_fields(stats, x, out) = begin
     reset!(; r=made) = begin
-        r = (; mu=0.0, n=1.0)
+        copy!(r, (; mu=0.0, n=1.0))
         out = r.mu
     end
     zeroes!(r) = begin
@@ -13653,7 +13653,7 @@ end
         out = r.mu
     end
     blank!(t; r=made) = begin
-        r = (; mu=0.0, n=1.0)
+        copy!(r, (; mu=0.0, n=1.0))
         t.mu = r.mu
     end
     peeks(a) = begin
@@ -19098,43 +19098,37 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         @test_throws "`r` takes a whole value, and `$read` is read or returned after that" results(update)
     end
     @test_throws "takes a whole value, and `saved_twice` is read or returned after that" copied_results(:result!)
-    # An update that gives the name of an argument a named tuple with other fields than the one it was told is refused
-    # where the build holds the caller's as one value.
-    @testset "the name of an argument takes no other fields: $update" for (update, name, fields) in (
-            (:fewer!, "clear!", "(:mu,)"), (:more!, "widen!", "(:mu, :n, :extra)"))
-        @test_throws "`r = ...` in `$name` gives a named tuple with the fields $fields to `r`, an argument that was told a " *
-            "named tuple with the fields (:mu, :n)" owned(S.clears_copy, update, (; stats=(; mu=1.0, n=3), out=0.0), (:out, :stats))
+    # An update of a state that gives the name of an argument another named tuple is refused where the call gave the caller's:
+    # in Julia the caller's stays as it is. The words are the same however the build holds the caller's: as one value in
+    # `clears_copy`, as a record in `clears_mean`, and as a record with a field that `constants` fixes in the last two. They do
+    # not ask the fields of the new value. `fewer!` and `more!` hand over a copy of the input, `more_of_named!` a named tuple of
+    # the update's own, and the others the input.
+    renewed(name, update) = "`$name = ...` in `$update` gives another value to `$name`, an argument that was told a named tuple " *
+        "or a stream. In Julia the name stands for the new value from there on, and the caller's value stays as it is. Here the " *
+        "line would write into the caller's value. Write `copy!($name, ...)` to give it the fields of another value, assign the " *
+        "fields that change, as in `$name.field = value`, or give the new value a name of its own, as in " *
+        "`mine = (; $name..., field=value)`"
+    renewed_default(name, update) = "`$name = ...` in `$update` gives another value to `$name`, an argument whose default names " *
+        "a named tuple or a stream. In Julia the name stands for the new value from there on, and the value that the default names " *
+        "stays as it is"
+    @testset "the name of an argument takes no other named tuple: $update" for (update, name) in (
+            (:fewer!, "clear!"), (:more!, "widen!"), (:more_of_named!, "widen!"))
+        @test_throws renewed("r", name) owned(S.clears_copy, update, (; stats=(; mu=1.0, n=3), out=0.0), (:out, :stats))
     end
-    # The same where the build holds the caller's as a record, in the same words: a text means one thing however the
-    # build holds the value. `fewer!` and `more!` hand over a copy of the input, the next two the input itself, and
-    # `grown!` gives a field more that nothing reads. With fewer fields the build would write the fields that the new
-    # value has into the caller's and leave the others, and it would leave out a field more.
-    @testset "the same where the caller's is held as a record: $update" for (update, name, fields) in (
-            (:fewer!, "clear!", "(:mu,)"), (:fewer_of_input!, "clear!", "(:mu,)"), (:fewer_then_whole!, "clear!", "(:mu,)"),
-            (:more!, "widen!", "(:mu, :n, :extra)"), (:more_of_input!, "widen!", "(:mu, :n, :extra)"),
-            (:grown!, "grow!", "(:mu, :n, :extra)"))
-        @test_throws "`r = ...` in `$name` gives a named tuple with the fields $fields to `r`, an argument that was told a " *
-            "named tuple with the fields (:mu, :n). The caller's value would stay as it is" clears(update)
+    @testset "the same where the caller's is held as a record: $update" for (update, name) in (
+            (:fewer!, "clear!"), (:fewer_of_input!, "clear!"), (:fewer_then_whole!, "clear!"), (:more!, "widen!"),
+            (:more_of_input!, "widen!"), (:more_of_named!, "widen!"), (:grown!, "grow!"))
+        @test_throws renewed("r", name) clears(update)
     end
-    # The same where `constants` fixes a field of the caller's, which makes it a record: here `n` of `stats`.
-    @testset "the same where `constants` fixes a field of the caller's: $update" for (update, name, fields) in (
-            (:fewer!, "clear!", "(:mu,)"), (:more!, "widen!", "(:mu, :n, :extra)"))
-        @test_throws "`r = ...` in `$name` gives a named tuple with the fields $fields to `r`, an argument that was told a " *
-            "named tuple with the fields (:mu, :n)" compile_state_transition(S.clears_copy, update,
-                (; stats=(; mu=1.0, n=3), out=0.0); outputs=(:out, :stats), constants=(; stats=(; n=3)))
+    @testset "the same where `constants` fixes a field of the caller's: $update" for (state, update, name) in (
+            (S.clears_copy, :fewer!, "clear!"), (S.clears_copy, :more!, "widen!"), (S.recounts, :fixed!, "fix_again!"),
+            (S.recounts, :counted!, "count_again!"))
+        inputs = (; stats=(; mu=1.0, n=3), out=0.0)
+        @test_throws renewed("r", name) compile_state_transition(state, update, state === S.recounts ? (; inputs..., seen=5) : inputs;
+            outputs=(:out,), constants=(; stats=(; n=3)))
     end
-    # With the fields that it was told, the name takes no other value where one is fixed when the method is built:
-    # another fixed value in `fixed!`, a value of the run in `counted!`. The name would stand for a record of the
-    # update's own from there on, and the caller's would stay as it is. The words name the field.
-    @testset "the name of an argument takes no other value in a field that is fixed: $update" for (update, name) in (
-            (:fixed!, "fix_again!"), (:counted!, "count_again!"))
-        @test_throws "`r = ...` in `$name` gives `r` a named tuple that differs in `n` in what is fixed when the method is " *
-            "built. `r` is an argument that was told a named tuple with the fields (:mu, :n), and the caller's value would " *
-            "stay as it is. A field that is fixed when the method is built takes no other value: keep the field, as in " *
-            "`r = (; r..., field=value)`, or give the new value a name of its own" compile_state_transition(
-                S.recounts, update, (; stats=(; mu=1.0, n=3), seen=5, out=0.0); outputs=(:out,), constants=(; stats=(; n=3)))
-    end
-    # The same for a state that another state holds and that was given the named tuple, in the same words.
+    # A state that another state holds and that was given the named tuple takes one with the same fields. A field that is
+    # fixed when the method is built takes no other value.
     @test_throws "`a = ...` in `fix_again!` gives `a` a named tuple that differs in `n` in what is fixed when the method is " *
         "built. `a` is an input that the state was given as a named tuple with the fields (:mu, :n), and the value that it " *
         "was given would stay as it is" compile_state_transition(S.holds_recounts, :fixed!, (; stats=(; mu=1.0, n=3), out=0.0);
@@ -19169,12 +19163,6 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         s = build(update)
         @test isapprox_values(values(run!(s)), (out, (; mu=1.0, n=3)))
         @test isapprox_values(values(transition!(prepare_julia(s))), (out, (; mu=1.0, n=3)))
-    end
-    # The same literal under a name of the text is the caller's, and stays refused in both forms.
-    @testset "a named tuple under a name of the text is the caller's: $held" for (held, build) in
-            (("as a record", clears), ("as one value", made_copy))
-        @test_throws "`r = ...` in `widen!` gives a named tuple with the fields (:mu, :n, :extra) to `r`, an argument that " *
-            "was told a named tuple with the fields (:mu, :n)" build(:more_of_named!)
     end
     # Where nothing reads the name after the assignment, the rule for such an argument speaks, as it does for what a
     # function returned in the call.
@@ -19212,17 +19200,16 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         "nothing else in it reads `r` after that" compile_state_transition(S.switches_off, :unread_of_fixed!, (; out=0.0);
         outputs=(:out,), constants=(; table=(; on=true)))
     # An update that is told a named tuple of which the build knows no fields: an equation of the state makes `stats`.
-    # The name of the argument would come to stand for a named tuple of the update's own and the caller's would stay as
-    # it is, where the same line writes the caller's once `hints` says the fields. So the line is refused, in an update
+    # The line is refused once `hints` says that the caller's is a named tuple. So it is refused without them too, in an update
     # of a state and in a free update, and the words name the caller's quantity. By reading its source, 0.1.96 builds
     # both: `out` is 0.0, and `stats` stays `(; mu=2.0, n=1.0)`. A run of it did so for the update of the state.
     told_computed(update; hints=(;)) = compile_state_transition(S.resets_computed, update, (; x=1.0, out=0.0);
         outputs=(:out, :stats), hints)
     unknown = "gives a named tuple with the fields (:mu, :n) to `r`, an argument that was told `stats`. The build does not " *
         "know that the value there is a named tuple with these fields"
-    @test_throws "`r = ...` in `reset!` $unknown, so `r` would stand for a named tuple of the update's own, and the " *
-        "caller's value would stay as it is. Say which fields `stats` has with `hints`, as in " *
-        "`hints=(; stats=(; field=0.0))`, or give the new value a name of its own" told_computed(:go!)
+    @test_throws "`r = ...` in `reset!` $unknown. Say which fields `stats` has with `hints`, as in " *
+        "`hints=(; stats=(; field=0.0))`, and write `copy!(r, ...)` or assign the fields that change, as in " *
+        "`r.field = value`; or give the new value a name of its own" told_computed(:go!)
     @test_throws "`r = ...` in `reset_told!` $unknown. A free update has every name that it assigns to itself, so the " *
         "caller's value would stay as it is. Say which fields `stats` has with `hints`, as in " *
         "`hints=(; stats=(; field=0.0))`, and write `copy!(r, ...)` or assign the fields that change, as in " *
@@ -19251,28 +19238,21 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
             "stream. A free update has every name that it assigns to itself, so the caller's value would stay as it is" compile_state_transition(
                 S.hands_on_stats, :free!, (; stats, x=1.0, out=0.0); outputs=(:out,))
     end
-    # The call leaves the argument out, and its default names the value. With `hints` the line writes `made`, so `out` is
-    # 0.0. Without them the name would stand for a named tuple of the update's own, and `out` would be 2.0: the `made` of
-    # before. By reading its source, 0.1.96 builds that where no input shares the name.
+    # The call leaves the argument out, and its default names the value.
     @testset "an update that leaves out an argument is told what its default names: $(length(input)) inputs of its name" for
             (state, input) in ((S.resets_by_default, (; result=(; mu=2.0, n=3.0))), (S.resets_left_out, (;)))
         left_to_default(; kw...) = compile_state_transition(state, :go!, (; input..., x=1.0, out=0.0);
             outputs=(:out,), kw...)
         @test_throws "`r = ...` in `reset!` gives a named tuple with the fields (:mu, :n) to `r`, an argument that was told " *
             "`made`. The build does not know that the value there is a named tuple with these fields" left_to_default()
-        s = left_to_default(; hints=(; made=(; mu=0.0, n=0.0)))
-        @test values(run!(s)) == (0.0,)
-        @test values(transition!(prepare_julia(s))) == (0.0,)
+        @test_throws renewed_default("r", "reset!") left_to_default(; hints=(; made=(; mu=0.0, n=0.0)))
     end
-    # The same where the default names another argument that the call leaves out. By reading its source, 0.1.96 gives the
-    # 2.0 of `q.mu` there without `hints`.
+    # The same where the default names another argument that the call leaves out.
     @testset "an update leaves out two arguments, and the default of one names the other" begin
         second(; kw...) = compile_state_transition(S.resets_left_out, :second!, (; x=1.0, out=0.0); outputs=(:out,), kw...)
         @test_throws "`r = ...` in `reset_second!` gives a named tuple with the fields (:mu, :n) to `r`, an argument that " *
             "was told `made`. The build does not know that the value there is a named tuple with these fields" second()
-        s = second(; hints=(; made=(; mu=0.0, n=0.0)))
-        @test values(run!(s)) == (0.0,)
-        @test values(transition!(prepare_julia(s))) == (0.0,)
+        @test_throws renewed_default("r", "reset_second!") second(; hints=(; made=(; mu=0.0, n=0.0)))
     end
     # A method without `!` that writes into an argument whose name it assigns. With `hints` for `made` the build knows at the
     # call that `r` holds a named tuple, and refuses `r = ...`. Without them the write would be one to the method's copy: by
@@ -19759,23 +19739,15 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         @test values(run!(s)) == (expected,)
         @test values(transition!(prepare_julia(s))) == (expected,)
     end
-    # A line `r = ...` gives the second name another value, and the first one keeps the 2.0 of the call, as in Julia. The
-    # caller's value is written by it, so `made.mu` is 5.0, where Julia has 2.0 there too.
-    @testset "a new named tuple under the name whose default names another argument leaves that one: $update" for
-            (update, expected, hints) in ((:opaque_kept!, 2.0, known.hints), (:opaque_kept_of_copy!, 2.0, known.hints),
-                (:opaque_kept_by_call!, 2.0, known.hints), (:opaque_kept_and_written!, 2.0, known.hints),
-                (:opaque_given_new!, 7.0, known.hints), (:opaque_given_spliced!, 7.0, known.hints),
-                (:opaque_kept_part!, 2.0, (; nest=(; part=(; mu=0.0, n=0.0), n=0.0))))
-        s = copying(update; hints)
-        @test values(run!(s)) == (expected,)
-        @test values(transition!(prepare_julia(s))) == (expected,)
+    # In Julia a line `r = ...` gives the second name another value, and `made` and the first name keep theirs. It is refused
+    # however the method holds the named tuple: by its fields in the last one, and as one value in the others.
+    @testset "the name whose default names another argument takes no other named tuple: $update" for
+            (update, name, hints) in ((:opaque_kept!, "gives_new!", known.hints), (:opaque_kept_and_written!, "gives_and_writes!", known.hints),
+                (:opaque_given_new!, "gives_new!", known.hints), (:opaque_given_spliced!, "gives_spliced!", known.hints),
+                (:opaque_kept_part!, "gives_part!", (; nest=(; part=(; mu=0.0, n=0.0), n=0.0))), (:fields_given_new!, "gives_new!", (;)))
+        @test_throws renewed_default("r", name) copying(update; hints)
     end
-    # Where the method holds the named tuple by its fields, the first name is the caller's too: 5.0 and 5.0.
-    @testset "a new named tuple under the name whose default names another argument, held by its fields" begin
-        s = copying(:fields_given_new!)
-        @test values(run!(s)) == (10.0,)
-        @test values(transition!(prepare_julia(s))) == (10.0,)
-    end
+    @test_throws renewed("a", "gives_anew!") copying(:opaque_kept_by_call!; known.hints)
     # 5.0 from the copy, and the 4.0 of `stats`, which nobody wrote.
     @testset "the same for a copy that the call makes of an input" begin
         s = compile_state_transition(S.raises_copy, :raised_copy!, (; stats=(; mu=4.0, n=2.0), out=0.0); outputs=(:out,))
@@ -19826,25 +19798,22 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         @test values(run!(s)) == (expected,)
         @test values(transition!(prepare_julia(s))) == (expected,)
     end
-    # `r = moments_of(r.mu)` writes the caller's named tuple where the build knows its fields. Where it did not know them
-    # at the call, the update would have written a copy, and the text is refused. `made.mu` is 2.0 before the call,
-    # `moments_of(2.0).mu` is 4.0, and `spare.mu` is 6.0.
+    # `r = moments_of(r.mu)` is refused where the build knows that the caller's is a named tuple. Where it learns that after
+    # the call alone, the end of the build refuses the text.
     giving(update; kw...) = compile_state_transition(S.gives_anew, update,
         (; stats=(; mu=4.0, n=2.0), v=[1.0, 2.0], x=1.0, out=0.0); outputs=(:out,),
         bindings=(; opaque=u -> (; mu=2 * u, n=u), counted=u -> 3 * u), constants=(; table=(; on=false)), kw...)
     not_known = ", which was told `made`. That is a named tuple with the fields (:mu, :n), and the build did not know them " *
         "where the update was called"
     @testset "another value for an argument that was told a named tuple of unknown fields: $update" for
-            (update, name, argument, expected) in ((:told!, "moved!", :r, 8.0), (:left_out!, "moved_default!", :r, 8.0),
-                (:passed!, "moved!", :r, 12.0), (:told_if!, "moved_if!", :r, 8.0),
-                (:skipped_by_text!, "skips_by_text!", :r, 4.0),
-                (:opaque_told!, "replaces!", :r, 12.0), (:adopted!, "adopts!", :a, 12.0))
-        @test_throws "`$name` gives another value to its argument `$argument`$not_known, so `$argument` would be a copy, " *
-            "and the caller's value would stay as it is. Say which fields `made` has with `hints`, as in " *
-            "`hints=(; made=(; field=0.0))`, or give the new value a name of its own" giving(update)
-        s = giving(update; (update in (:opaque_told!, :adopted!) ? both : known)...)
-        @test values(run!(s)) == (expected,)
-        @test values(transition!(prepare_julia(s))) == (expected,)
+            (update, name, argument) in ((:told!, "moved!", :r), (:left_out!, "moved_default!", :r), (:passed!, "moved!", :r),
+                (:told_if!, "moved_if!", :r), (:skipped_by_text!, "skips_by_text!", :r), (:opaque_told!, "replaces!", :r),
+                (:adopted!, "adopts!", :a))
+        @test_throws "`$name` gives another value to its argument `$argument`$not_known. Say which fields `made` has with " *
+            "`hints`, as in `hints=(; made=(; field=0.0))`, and write `copy!($argument, ...)` or assign the fields that change, as " *
+            "in `$argument.field = value`; or give the new value a name of its own" giving(update)
+        words = update === :left_out! ? renewed_default : renewed
+        @test_throws words(argument, name) giving(update; (update in (:opaque_told!, :adopted!) ? both : known)...)
     end
     # The other way that the words advise, an arm that the build leaves out, and what an update has a copy of:
     # 4.0 + 2.0, 2.0 + 2.0, 0.5 * (2 + 3) + 5, 1.5 + 3.
@@ -19874,18 +19843,16 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         @test values(run!(s)) == (2.0,)
         @test values(transition!(prepare_julia(s))) == (2.0,)
     end
-    # The update has a copy of `made`, since the build did not know its fields at the call. With `hints` the line writes
-    # `made`, which is 0.0 then.
-    @testset "a named tuple for the copy is refused where a line has found the fields, and built with `hints`: $update" for
+    # The update has a copy of `made`, since the build did not know its fields at the call. With `hints` it is refused as any
+    # other named tuple for the name of an argument.
+    @testset "a named tuple for the copy is refused where a line has found the fields, and with `hints`: $update" for
             (update, name, line) in ((:cleared!, "a", "clears!"), (:cleared_by!, "r", "zeroes!"),
                 (:cleared_default!, "r", "clears_default!"))
         @test_throws "`$name = ...` in `$line` gives a named tuple with the fields (:mu, :n) to `$name`, an argument that " *
-            "holds a copy of `made`. The build did not know the fields of `made` where the update was called, so the " *
-            "caller's value would stay as it is. Say which fields `made` has with `hints`, as in " *
-            "`hints=(; made=(; field=0.0))`, or give the new value a name of its own" learning(update)
-        s = learning(update; known...)
-        @test values(run!(s)) == (0.0,)
-        @test values(transition!(prepare_julia(s))) == (0.0,)
+            "holds a copy of `made`. The build did not know the fields of `made` where the update was called. Say which fields " *
+            "`made` has with `hints`, as in `hints=(; made=(; field=0.0))`, and write `copy!($name, ...)` or assign the fields " *
+            "that change, as in `$name.field = value`; or give the new value a name of its own" learning(update)
+        @test_throws (update === :cleared_default! ? renewed_default : renewed)(name, line) learning(update; known...)
     end
     # A free update has the name to itself, so the line is refused with `hints` too, in the words for a value of known
     # fields. `copy!` is what the words advise.
@@ -24949,15 +24916,17 @@ end
     end
 end
 
-@testset "an argument that holds a named tuple or a random stream can be assigned: a method of the state writes the caller's" begin
+@testset "a method of the state writes the caller's named tuple or random stream by `copy!`, and does not assign the argument's name" begin
     p, q, rng = (; first=1.0, second=2.0), (; first=3.0, second=4.0), random_stream(7)
     build(name) = compile_state_transition(UpdateSyntax.told_records, name, (; p, q, rng, x=0.0); outputs=(:p, :rng, :x))
-    @testset "$name" for (name, expected) in ((:sets!, (q, rng, 0.0)), (:copies!, (q, rng, 0.0)),
+    @testset "$name" for (name, expected) in ((:copies!, (q, rng, 0.0)),
             (:skips!, (p, random_stream(7, 2), ReactiveKernels.random_uniform(7, 1))))
         s = build(name)
         @test Tuple(values(run!(s))) == expected
         @test Tuple(values(transition!(prepare_julia(s)))) == expected
     end
+    @test_throws "`to = ...` in `set_to!` gives another value to `to`, an argument that was told a named tuple or a stream. In " *
+        "Julia the name stands for the new value from there on, and the caller's value stays as it is" build(:sets!)
     # A free update has every name that it assigns to itself, so the same line would leave the caller's as it is. It is
     # refused in the same words where the build holds what the update was told as a record (`told_records`) and where it
     # holds it as one value (`told_copy`).

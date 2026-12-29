@@ -6,6 +6,7 @@ module TestKernelNames
 using Test, ReactiveKernelMethods
 using ReactiveKernelMethods: @kernel
 using ReactiveKernels: @traceable
+using LinearAlgebra: cholesky, Symmetric
 
 # The lines in plain Julia. A named tuple of a state is a value whose fields can be written, and so is a stream.
 module PlainJulia
@@ -291,13 +292,14 @@ end
     end
 end
 
-# `r = s` in an update writes what the call gave for `r`. The two are one value until the call ends, and the caller's are two.
+# `r = s` in an update, where the call itself makes what it gives for `r`: the two are one value until the call ends. Where the
+# caller has a name for that value, the line is refused ("a line gives an argument another value").
 @testset "an argument that the update assigns" begin
-    @test gives_julias_values("made = (; p=w, b=1.0)\nset!(z, made)\nz.b = 7.0\nout = made.b", (:out,);
+    @test gives_julias_values("made = (; p=w, b=1.0)\nset!(copy(z), made)\nz.b = 7.0\nout = made.b", (:out,);
         updates="set!(r, s) = begin\nr = s\nend")
     refused(line, said) = @test_throws "`act!` gives the $said" build("act!(r, s) = begin\nr = s\n$line\nend",
         "made = $(occursin("randn", line) ? "stream_at(n)" : "(; p=w, b=1.0)")\n" *
-        "act!($(occursin("randn", line) ? "rng" : "z"), made)", (:x, :out))
+        "act!(copy($(occursin("randn", line) ? "rng" : "z")), made)", (:x, :out))
     refused("s.b = 5.0\nout = r.b", "named tuple `s` a second name, `r`, writes `s.b` and reads `r.b` after that")
     refused("x = randn(s)\nout = randn(r)", "stream `s` a second name, `r`, and the method draws from ")
     refused("x = randn(s)\nout = 1.0 * r.counter", "stream `s` a second name, `r`, and the method draws from ")
@@ -545,10 +547,16 @@ end
     @testset "three in a ring: $line" for line in ("z, q, s = q, s, z", "z, q, s = s, z, q", "q, s, z = s, z, q")
         right("$q$s$line\nout = z.b + 10.0 * q.b + 100.0 * s.b + sum(s.p)")
     end
+    # Two arguments that hold the caller's named tuples keep them, as with any other new value for such an argument, and what
+    # the call itself makes can change its name.
     @testset "arguments" begin
-        change(l) = "change!($l) = begin\nl, k = k, l\nreturn l.b + 10.0 * k.b\nend"
-        right("$(q)out = change!(z, q)"; updates=change("l, k"))
-        right("$(q)out = change!(q)"; updates=change("l; k=z"))
+        change(l, line="l, k = k, l") = "change!($l) = begin\n$line\nreturn l.b + 10.0 * k.b\nend"
+        for (call, arguments) in (("change!(z, q)", "l, k"), ("change!(q)", "l; k=z"))
+            @test_throws "`l = ...` in `change!` gives another value to `l`, an argument that was told a named tuple or a stream" build(
+                change(arguments), "$(q)out = $call", (:out,))
+        end
+        right("$(q)out = change!(copy(z), copy(q))"; updates=change("l, k"))
+        right("$(q)out = change!(z, q)"; updates="change!(l, k) = begin\nm, j = k, l\nreturn m.b + 10.0 * j.b\nend")
     end
     # A field that the line writes beside them is still a write into the old one.
     right("$q$(s)q, s, z.b = s, q, x\nout = q.b + 10.0 * s.b + z.b")
@@ -652,6 +660,144 @@ end
     end
     # The way out that the words name.
     @test gives_julias_values("local w = copy(y)\nz2 = copy(w)\nz2[1] = 9.0\nout = sum(w)", (:out, :w))
+end
+
+# An argument of an update is a second name for what the call gave.
+act(lines, arguments="r") = "act!($arguments) = begin\n$lines\nend"
+@testset "a line gives an argument another value" begin
+    right(updates, body="act!(z)", outputs=(:out, :z); kw...) = @test gives_julias_values(body, outputs; updates, kw...)
+    refused(updates, body="act!(z)"; name="r", by="act!", whose="that was told a named tuple or a stream", stays="the caller's value") =
+        @test_throws "`$name = ...` in `$by` gives another value to `$name`, an argument $whose. In Julia the name stands for the " *
+            "new value from there on, and $stays stays as it is. Here the line would write into $stays. Write `copy!($name, ...)`" build(
+                updates, body, (:out,))
+    @testset "a number, an array and a function" begin
+        right(act("r = 5.0\nout = r"), "act!(x)", (:out, :x))
+        right(act("r += 1.0\nout = r"), "act!(x)", (:out, :x))
+        right(act("r = 2 .* r\nout = sum(r)"), "act!(w)", (:out, :w))
+        right(act("r += [1.0, 1.0]\nout = sum(r)"), "act!(w)", (:out, :w))
+        right(act("r = z.p\nout = sum(r)"), "act!(w)", (:out, :w, :z))
+        right(act("if c\nr = 2 .* r\nend\nout = sum(r)"), "act!(w)", (:out, :w))
+        right(act("r, q = q, r\nout = sum(r) - 2sum(q)", "r, q"), "act!(w, y)", (:out, :w, :y))
+    end
+    @testset "a named tuple" begin
+        refused(act("r = (; p=w, b=7.0)\nout = r.b"))
+        refused(act("r = (; r..., b=7.0)\nout = r.b"))
+        refused(act("r = (; mu=7.0)\nout = r.mu"))
+        refused(act("if c\nr = (; r..., b=7.0)\nend\nout = r.b"))
+        refused(act("r = (; r..., b=7.0)\nout = r.b"), "z.b = 5.0\nact!(z)")
+        refused(act("r = (; r..., b=7.0)\nout = r.b"), "t = (; p=w, b=x)\nact!(t)\nout += t.b")
+        refused(act("r = q\nout = r.b", "r, q"), "t = copy(z)\nact!(z, t)")
+        refused(act("r, q = q, r\nout = r.b + q.b", "r, q"), "t = copy(z)\nact!(z, t)")
+        refused(act("r = (; mu=1.0, n=x)\nout = r.mu"), "t = (; in=(; mu=x, n=x), k=1.0)\nact!(t.in)")
+        refused(act("again!(r)") * "\nagain!(q) = begin\nq = (; q..., b=7.0)\nout = q.b\nend"; name="q", by="again!")
+        refused(act("r = (; r..., b=7.0)\nout = r.b", "; r=z"), "act!()"; whose="whose default names a named tuple or a stream",
+            stays="the value that the default names")
+        # A text of this form was built up to 0.1.98 and gave the caller's field the new value (`q.b` is 3.0 in Julia).
+        refused(act("r.b = 3.0\nr = (; p=w, b=7.0)\nout = q.b", "q; r=q"), "act!(z)"; whose="whose default names a named tuple or a stream",
+            stays="the value that the default names")
+    end
+    @testset "a stream" begin
+        refused(act("r = (; r..., counter=0)\nout = randn(r)"), "act!(rng)")
+        refused(act("r = stream_at(n)\nout = randn(r)"), "act!(rng)")
+        refused(act("r, q = q, r\nout = randn(r) + randn(q)", "r, q"), "t = (; key=n + 4, counter=n)\nact!(rng, t)")
+    end
+    # What the call itself makes has no other name.
+    @testset "what the call makes" begin
+        right(act("r = (; r..., b=7.0)\nout = r.b"), "act!(copy(z))")
+        right(act("r = (; r..., b=7.0)\nout = r.b + sum(r.p)"), "act!((; p=w, b=x))")
+        right(act("r = (; mu=7.0)\nout = r.mu"), "act!((; p=w, b=x))")
+        right(act("r = (; r..., b=7.0)\nout = r.b", "; r=copy(z)"), "act!()")
+    end
+    # What the words propose.
+    @testset "a name of its own, and a write into the caller's" begin
+        right(act("mine = (; r..., b=7.0)\nout = mine.b"))
+        right(act("copy!(r, (; r..., b=7.0))\nout = r.b"))
+        right(act("r.b = 7.0\nout = r.b"))
+        right(act("copy!(r, stream_at(n))\nout = randn(r)"), "act!(rng)", (:out, :rng))
+    end
+end
+
+@testset "a line writes into an array that an argument holds" begin
+    right(updates, body="act!(w)", outputs=(:out,); kw...) = @test gives_julias_values(body, outputs; updates, kw...)
+    refused(said, updates, body="act!(w)", outputs=(:out, :w)) = @test_throws said build(updates, body, outputs)
+    told = "`go!` hands the array `w` to `act!` under the name `r`"
+    entry = "r[1] = 9.0\nout = sum(r)"
+    @testset "and the caller's is read after that" begin
+        refused("$told, writes into `r`, and the caller gets `w` back. In Julia both names are one array. Here `r` is a copy, and " *
+            "a write under one name does not reach the other. Use `w` in `act!` by that name alone, or hand over a copy, `copy(w)`, " *
+            "where it is to stay as it is. Or let `act!` return `r`, as in `w = act!(w)`", act(entry))
+        after = "$told, writes into `r` and reads `w` after that"
+        for lines in (entry, "r .= 2 .* r\nout = sum(r)", "r .+= 1.0\nout = sum(r)", "copy!(r, y)\nout = sum(r)",
+                "if c\nr[1] = 9.0\nend\nout = sum(r)", "for i in 1:2\nr[i] += 1.0\nend\nout = sum(r)")
+            refused(after, act(lines), "act!(w)\nout += sum(w)", (:out,))
+        end
+        refused(after, act("r[1] += 1.0\nout = r[1]"), "act!(w)\nact!(w)", (:out,))
+        refused(after, act("r[1] += 1.0\nout += r[1]"), "for i in 1:n\nact!(w)\nend", (:out,))
+        refused("hands the array `z.p` to `act!` under the name `r`, writes into `r` and reads `z.p` after that", act(entry),
+            "act!(z.p)\nout += sum(z.p)", (:out,))
+        # An expression has no name to use instead.
+        refused("hands the array `view(w, 1:2)` to `act!` under the name `r`, writes into `r` and reads `w`, which is that array " *
+            "too, after that. In Julia both names are one array. Here `r` is a copy, and a write under one name does not reach the " *
+            "other. Hand over a copy, `copy(view(w, 1:2))`, where it is to stay as it is", act(entry),
+            "act!(view(w, 1:2))\nout += sum(w)", (:out,))
+    end
+    @testset "and an update reads it by another name" begin
+        refused("$told, writes into `w` and reads `r` after that", act("w[1] = 9.0\nout = sum(r)"))
+        refused("$told, writes into `w` and reads `r` after that", act("w .= 2 .* w\nout = sum(r)"))
+        refused("hands the array", act("r[1] = 9.0\nout = sum(q) + sum(r)", "r, q"), "act!(w, w)", (:out,))
+        refused("hands the array `r` to `again!` under the name `q`, writes into `q` and reads `r` after that",
+            act("again!(r)\nout += sum(r)") * "\nagain!(q) = begin\nq[1] = 9.0\nout = sum(q)\nend", "act!(w)", (:out,))
+    end
+    # A named tuple that the build holds as one value, and a stream.
+    @testset "a field of what the argument holds" begin
+        right(act("z.b = 9.0\nout = r.b"), "act!(z)")
+        right(act("out = 1.0 * r.counter\nx = randn(rng)"), "act!(rng)")
+        right(act("x = randn(rng)\nout = 1.0 * r"), "act!(rng.counter)")
+    end
+    @testset "and nobody misses it" begin
+        right(act(entry))
+        right(act(entry), "act!(w)\nw = [7.0, 8.0]\nout += sum(w)")
+        right(act(entry), "act!(copy(w))\nout += sum(w)")
+        right(act(entry), "act!(2 .* w)\nout += sum(w)")
+        right(act("r = 2 .* r\nr[1] = 9.0\nout = sum(r)"), "act!(w)\nout += sum(w)")
+        right(act("r[1] = 9.0\nreturn r"), "w = act!(w)\nout = sum(w)", (:out, :w))
+        right(act("out = sum(r)\nw[1] = 9.0"), "act!(w)", (:out, :w))
+        right(act("w = [7.0, 8.0]\nout = sum(r)"), "act!(w)", (:out, :w))
+        right(act("r[1] = 9.0\nout = sum(q) + sum(r)", "r, q"), "act!(w, copy(w))")
+        right(act("out = sum(r)"), "act!(w)\nw[1] = 9.0\nout += sum(w)", (:out, :w))
+    end
+end
+
+# A write to a field of a factor reaches the caller. `copy!` onto the whole of one, which Julia does not have, is a write into
+# the copy that the update has.
+@kernel hands_a_factor(A, B, out) = begin
+    F = cholesky(Symmetric(A))
+    doubles!(r) = begin
+        r.factors .= 2 .* r.factors
+        out = r.factors[1, 1]
+    end
+    replaces!(r) = begin
+        copy!(r, cholesky(Symmetric(B)))
+        out = r.factors[1, 1]
+    end
+    a_field!() = begin
+        doubles!(F)
+        out += F.factors[1, 1]
+    end
+    the_whole!() = begin
+        replaces!(F)
+        out += F.factors[1, 1]
+    end
+    nobody_reads!() = begin
+        replaces!(F)
+    end
+end
+@testset "an update writes into a factor that an argument holds" begin
+    built(update) = compile_state_transition(hands_a_factor, update, (; A=[4.0 0.0; 0.0 9.0], B=[25.0 0.0; 0.0 1.0], out=0.0); outputs=(:out,))
+    for (update, value) in ((:a_field!, 8.0), (:nobody_reads!, 5.0))
+        @test run!(built(update)).out == transition!(prepare_julia(built(update))).out == value
+    end
+    @test_throws "`the_whole!` hands the value `F` to `replaces!` under the name `r`, writes into `r` and reads `F" built(:the_whole!)
 end
 
 end

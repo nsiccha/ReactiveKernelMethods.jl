@@ -115,7 +115,7 @@ end
 @traceable number_with(p, c) = p + 10 * c
 @kernel finds_late(n, kept) = begin
     clear!(; q=position) = begin
-        q = (; mu=0.0, n=q.n)
+        copy!(q, (; mu=0.0, n=q.n))
         low = q.mu
     end
     grow!(; q=position) = begin
@@ -164,7 +164,7 @@ end
     end
     named_before!() = begin
         open_pair!()
-        before = position
+        before = copy(position)
         x = low_with(before, keep_and_clear!())
     end
 end

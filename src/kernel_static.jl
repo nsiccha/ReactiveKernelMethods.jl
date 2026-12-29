@@ -2218,6 +2218,7 @@ end
 function _kernel_target(s, name::Symbol)
     held = _kernel_refers(s, name)
     _check_only_read(s, held)
+    _check_state_argument(s, name, held)
     facts = s.source.build
     frame = facts.frame
     push!(frame.set, name)

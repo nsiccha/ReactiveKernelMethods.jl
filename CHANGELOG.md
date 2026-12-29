@@ -20,6 +20,8 @@ below, with what to change.
   used to set the state's `a`.
 - **The variable of a loop belongs to the loop,** as in Julia. An update that the loop
   calls does not read it any more, and is handed it as an argument.
+- **An update that gives an argument another named tuple or stream is refused,** and so
+  is a write into an array argument that the caller's array would miss.
 - **The low-rank metric holds another momentum,** so a saved leaf tree of an
   unfinished transition does not go on with this version.
 - **Some updates that gave another value than Julia are refused:** a choice between
@@ -102,6 +104,19 @@ with zeros and variance 1. Check later replacements yourself.
   the local a value before reading it. The local may have a different shape
   from the field. Declare and assign each name separately. Typed declarations
   and a tuple after `local` are refused.
+
+### What an update does to its arguments
+
+- **Breaking:** an update of a state that gives an argument another named tuple, stream or state is refused, as in
+  `r = (; r..., counter=0)` for `reset!(rng)`. It wrote the caller's value, and in Julia the caller's value stays as it is. An
+  update outside a state has refused this before. Write `copy!(r, (; r..., counter=0))` or `r.counter = 0` where the caller's
+  is to change, and give the new value a name of its own where it is not. What the call itself makes, as in
+  `act!((; low=x))` or `act!(copy(d))`, can be given another value as before.
+- **Breaking:** an update that writes into an array argument, as `x[1] = 5.0`, `x .= y` or `copy!(x, y)`, is refused where a
+  later line reads the caller's array or the caller gets it back. The update has a copy, so the write did not reach the caller's
+  array, and in Julia it does. The same the other way round: a write into the caller's array by its own name, and a read of the
+  argument after it. Use the caller's name in the update, return the new array, as in `w = act!(w)`, or hand over `copy(w)`.
+- `x = 2 .* x` and `x += y` give the argument a new array, as in Julia, and are built as before.
 
 ### The variable of a loop is the loop's own
 
