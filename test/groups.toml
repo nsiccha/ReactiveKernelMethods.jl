@@ -155,6 +155,7 @@ svi-iteration = ["brm_svi_iteration.jl"]
 "logexp/runtests.jl" = "an environment of its own (test/logexp/Project.toml)"
 "device/nuts_advance.jl" = "an environment of its own with KernelAbstractions (test/device/Project.toml)"
 "device/prepare_device.jl" = "an environment of its own with KernelAbstractions (test/device/Project.toml)"
+"device/card.jl" = "an NVIDIA card, and an environment of its own with CUDA (test/device/Project.toml)"
 "against_julia/run.jl" = "run by hand: thousands of texts of updates beside plain Julia, and hours of the CPU"
 "against_julia/outcomes.jl" = "writes test/against_julia/outcomes.toml from the tables of test/against_julia/run.jl"
 "fit_diagnostics.jl" = "run by hand beside the Python fit checks"
