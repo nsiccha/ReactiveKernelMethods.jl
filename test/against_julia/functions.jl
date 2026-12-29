@@ -29,6 +29,7 @@ import ReactiveKernels, Random
 @traceable kw_opt(a; by) = isnothing(by) ? a : a + by
 @traceable key_of(s) = s.key
 @traceable tools(n) = (; half=half)
+@traceable apply_in(r, a) = r.f(a)
 double_it!(q) = 2q
 const turned = (half, abs)
 const PICKS = (half, abs)
@@ -76,6 +77,26 @@ end
 end
 @kernel outside!(s, f) = begin
     s.y = f(s.x)
+end
+@kernel tells!(s, act) = begin
+    act(s.x)
+    s.y = s.y + 1
+end
+# States that an equation of the text makes: one of a function, one that is given the whole state, and one that calls an
+# update of the state that holds it.
+@kernel measured(measure, q) = begin
+    value = measure(q)
+end
+@kernel peeks(owner) = begin
+    shows!() = begin
+        owner.y = owner.x + 1
+    end
+end
+@kernel walker(t; tell! = nothing) = begin
+    advance!() = begin
+        t += 1
+        tell!(t)
+    end
 end
 
 # In plain Julia a named tuple whose fields a text writes is a `Record`: the same names, and a field can be written. A
