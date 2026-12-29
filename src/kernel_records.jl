@@ -95,6 +95,13 @@ function _is_made_name(s, name::Symbol)
     update = _kernel_update(s)
     !isnothing(update) && _said_local(update.name, update.made, name) !== name
 end
+# The name `name` as the text of the update that is built has it: that of a `local` as its author wrote it, and none for a
+# value that only the syntax pass gave a name.
+function _name_of_text(s, name::Symbol)
+    update = _kernel_update(s)
+    said = isnothing(update) ? name : _said_local(update.name, update.made, name)
+    said isa Symbol && said !== :_ ? String(said) : ""
+end
 # What a refusal says for the name `name` that takes a value in the line `line` of the author (`_kr_line_words`): the name
 # between backticks, and for one that the syntax pass gave, as for what two `return`s give, a value of that line.
 function _said_taker(s, name::Symbol, line::String="")
