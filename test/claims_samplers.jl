@@ -23,8 +23,8 @@ module ClaimsSamplers
 #
 # 3. `only_saves_work`. A text that states a guard claims that the guarded
 #    statements change no result where its condition is false. Compiled Julia
-#    tests the condition; emitted JAX and the kernel for C, C++ and
-#    WebAssembly run the statements always. Every program here is run on its
+#    tests the condition, as do C, C++ and WebAssembly from `resolved_kernel`.
+#    Emitted JAX runs the statements always. Every program here is run on its
 #    entry values both ways (`check_only_saves_work`): the outputs must be the
 #    same bits, and a guard must have been false at least once. `GUARDED`
 #    holds the number of guards of each sampler that has any, so a sampler

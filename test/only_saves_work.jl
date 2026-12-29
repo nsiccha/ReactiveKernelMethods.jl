@@ -54,6 +54,13 @@ end
             a += doubled * n
         end
     end
+    nested!() = begin
+        if only_saves_work(n > 0)
+            if only_saves_work(n > 1)
+                a += doubled * n * (n - 1)
+            end
+        end
+    end
     plain!() = begin
         if n > 0
             a += doubled * n
@@ -84,10 +91,20 @@ end
 end
 end
 
+module ClosedGuardModel
+using ReactiveKernels: @kernel
+@kernel twice(x) = begin
+    result = 2x
+end
+end
+
 @testset "only_saves_work" begin
     R, S = ReactiveKernelMethods, OnlySavesWork
     build(update, n) = compile_state_transition(S.sums, update, (; a=1.0, b=0.5, n); outputs=(:a,))
     entry(s) = Tuple(s.inputs[k] for k in s.program.inputs)
+    model_binding = (; model=PureKernel(ClosedGuardModel.twice; have=(:x,), want=:result))
+    kernel_branches(s; kwargs...) = count("jax.lax.cond(",
+        string(ReactiveKernels.jax_source(resolved_kernel(s; kwargs...); want=:result)))
     guards(s) = [q.name for q in s.method.graph.quantities if R._is_guard(q.name)]
     function branches(s)
         found = 0
@@ -183,10 +200,18 @@ end
         @test count("jax.lax.cond(", jax_source(build(:holds!, 3))) == 0
         @test count("jax.lax.cond(", jax_source(build(:plain!, 3))) == 1
         @test !occursin("only_saves_work", jax_source(build(:holds!, 3)))
-        # The kernel that ReactiveKernels prints for C, C++ and WebAssembly runs the statements always.
-        s = build(:fails!, 0)
-        result = ReactiveKernels.prepare(resolved_kernel(s); want=:result)(entry(s)...)
-        @test (result isa NamedTuple ? only(values(result)) : result) == 1.5
+        # A false claim distinguishes the two paths. The closed kernel keeps
+        # the test for native execution and the mark for its JAX printer.
+        for n in (0, 3)
+            s = build(:fails!, n)
+            result = ReactiveKernels.prepare(resolved_kernel(s); want=:result)(entry(s)...)
+            @test (result isa NamedTuple ? only(values(result)) : result) == (n == 0 ? 1.0 : 1.5)
+            @test kernel_branches(s) == 0
+            # A procedure can be cut. It still gets the first arm alone.
+            @test !any(i -> i isa ReactiveKernels.Procedures.If, resolved_procedure(s).procedure.body)
+        end
+        @test kernel_branches(build(:plain!, 3)) == 1
+        @test kernel_branches(build(:field!, 3)) == 1
         # A program without a guard is not run.
         @test check_only_saves_work(build(:plain!, 0).program) == (; guards=0, skipped=0, differ=Symbol[])
     end
@@ -198,7 +223,7 @@ end
             outputs=(:a,), bindings=(; model), hints=(; doubled=1.0))
         called(f) = (calls[] = 0; f(); calls[])
         s = modelled(:guarded!, 0)
-        always = R._run_guarded(s.program)                  # what emitted JAX and the kernel text get
+        always = R._run_guarded(s.program)                  # what emitted JAX and the open procedure get
         @test R._count_guards(s.program) == 1 == R._count_guards(always)
         @test check_program(always) === always              # the guard's condition is still computed for its branch
         @test R._count_guards(R._run_guarded(s.program; every=true)) == 0
@@ -213,6 +238,10 @@ end
         # Emitted JAX has the branch of an ordinary `if` there.
         branches_of(update) = count("jax.lax.cond(", jax_source(modelled(update, 3)))
         @test branches_of(:guarded!) == branches_of(:plain!) > 0
+        # Closing the model over a pure kernel must keep the test, including
+        # both tests when the call is nested under a second guard.
+        @test kernel_branches(s; bindings=model_binding) == 1
+        @test kernel_branches(modelled(:nested!, 0); bindings=model_binding) == 2
         # The module of a method (`jax_source(method)`) computes a quantity where it is
         # read, so there the read of `doubled` is the call. It follows the same two rules.
         lazy(s) = count("jax.lax.cond(", jax_source(s.method))
@@ -230,7 +259,7 @@ end
         called(f) = (calls[] = 0; f(); calls[])
         # Where `n` is zero `b` stays, so the three reads of `doubled` are one call of the model.
         s = moved(:guarded!, 0)
-        always = R._run_guarded(s.program)                  # what emitted JAX and the kernel text get
+        always = R._run_guarded(s.program)                  # what emitted JAX and the open procedure get
         @test R._count_guards(s.program) > 0 && R._count_guards(always) == R._count_guards(s.program)
         # A record copy gives the flag of its destination the flag of its source, which may be
         # false. Onto the flag of a value of the model that counts as a call, as clearing it does.
@@ -257,6 +286,8 @@ end
         @test called(() -> @test values(run!(t)) == (16.0, 6.5)) == 3
         @test called(() -> @test run_resolved(R._run_guarded(t.program), entry(t)...) == (16.0, 6.5)) == 3
         # Emitted JAX, and the module of a method, have the branches of an ordinary `if` there.
+        @test kernel_branches(s; bindings=model_binding) ==
+            kernel_branches(moved(:plain!, 0); bindings=model_binding) > 0
         @test count("jax.lax.cond(", jax_source(moved(:guarded!, 2))) == count("jax.lax.cond(", jax_source(moved(:plain!, 2))) > 0
         @test count("jax.lax.cond(", jax_source(t.method)) == count("jax.lax.cond(", jax_source(moved(:plain!, 2).method)) > 0
     end

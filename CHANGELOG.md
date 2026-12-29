@@ -9,6 +9,13 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## After 0.1.99
+
+- **C, C++ and WebAssembly from `resolved_kernel`** skip the statements
+  under `only_saves_work` when the condition is false, as compiled Julia
+  does. NUTS saves two turn tests when joining two single states. JAX and
+  `resolved_procedure` keep their previous behavior.
+
 ## 0.1.100
 
 **Breaking:** `compile_state_transition` now compares two sizes at run time
