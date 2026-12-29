@@ -220,15 +220,20 @@ section, with two more limits.
   further one, also where the answer is no. To build the same kernel again takes
   1 to 2 ms longer.
 
-### The first JAX text and the first NUTS method of a session compile less
+### The first JAX text of a session takes less time, and building a method takes more
 
 - **The JAX text of a warm-up takes about 11 % less time** to generate its code:
   151 s in place of 170 s on one CPU, where 0.1.96 took 134 s. Julia compiled
   parts of the JAX writer again for every kernel of a method, and now compiles
   them once: 4,134 functions in place of 5,208.
-- **The builder of a NUTS method generates about 15 % less code.** It compared
-  the states of its pieces in code that Julia compiled for the types of all
-  their fields, and now compares them one by one.
+- **Building a method takes longer than in 0.1.97.** The build does more now, the
+  check for two names of one value among it. In a checkout the first NUTS method
+  of a session took 17.2 s in place of 15.8 s, and each later one 0.13 s in place
+  of 0.10 s. An installed package compiles its Julia samplers ahead of time and
+  was not timed.
+- One part of the NUTS builder generates about 15 % less code. It compared the
+  states of its pieces in code that Julia compiled for the types of all their
+  fields, and now compares them one by one.
 - **The first write of a bundle's two Pathfinder start files in a session** takes
   about 12 % less CPU time: 202 s in place of 229 s, for 100 coordinates, the
   mean of two sessions each. That is for everything that is new since 0.1.97,
