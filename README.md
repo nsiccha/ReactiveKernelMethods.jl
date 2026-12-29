@@ -1626,9 +1626,6 @@ export_brm_method("my-fixed-export", rk; kind=:fixed_dense)
 export_brm_method("my-device-export", rk; kind=:fixed_dense, float_type=Float32, values=(:mu,))
 ```
 
-`examples/brm_export.jl` held the function before. It now loads these packages
-and defines nothing, for a script that still includes it.
-
 Each export contains `model.py`, `method.py`, `export.json` and, for centring,
 `centering.py`. An export of `kind=:warmuphmc` also contains `start.py` and
 `start_at_point.py`, the chains' starts from Pathfinder
