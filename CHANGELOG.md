@@ -316,9 +316,9 @@ section, with two more limits.
   Julia and as a JAX module, and its results are compared with those of the same
   text as a function of plain Julia.
 - **All 5,364 texts ran once, by hand, and 3,302 of them were built.** 11 of
-  these gave another value than plain Julia without an error. That was before the
-  repairs in "Updates that gave another value than Julia" above, and neither
-  fault here is repaired by them:
+  these gave another value than plain Julia without an error. With the repairs in
+  "Updates that gave another value than Julia" above they ran again, with 41 more
+  texts, and each has the result that it had. The 11 stay:
   - Ten write one value over an array with `.=`, as `w .= Float64(n)` does. That
     fault is known since 0.1.97.
   - `w = b ? (w') : v`, with vectors `w` and `v`, gives a vector under JAX, where
@@ -332,6 +332,10 @@ section, with two more limits.
 - **The sixteen forms that 0.1.97 lists with another value than in Julia** are
   confirmed for 0.1.97. That list came from reading the build, and each has now
   been run. Eight of them are settled in this version.
+- **1,259 texts for what can happen to a name** ran on this version too. No text
+  that was right in 0.1.97 gives another value now. Of the 197 that were wrong,
+  166 give Julia's value or are refused, and 31 stay wrong, in forms that this
+  changelog or the README names.
 - 137 of the texts run in the test suite, as the group `against-julia`. The
   known wrong ones stand there as broken tests.
 
