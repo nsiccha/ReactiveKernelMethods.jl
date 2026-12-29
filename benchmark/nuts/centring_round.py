@@ -76,8 +76,13 @@ def round_with_both(version, states, limit):
     """The states before the first round after which some chains ask for the step and others, with halo rows, do not."""
     method, flag = version.method, version.method.BETWEEN_WHEN
     count = version.names.index("segment_evaluations")
-    evaluations = states[0][count][0]
-    run = jax.jit(jax.vmap(lambda s: method.run(method.WRITERS[count](s, evaluations))))
+
+    @jax.jit
+    def run(batch):
+        # Read the common loop bound inside the trace, just as the emitted batch does.
+        evaluations = batch[0][count][0]
+        return jax.vmap(lambda s: method.run(method.WRITERS[count](s, evaluations)))(batch)
+
     step = jax.jit(jax.vmap(lambda s: jax.lax.cond(s[0][flag], method.between, lambda s: s, s)))
     for number in range(1, limit + 1):
         after = run(states)
