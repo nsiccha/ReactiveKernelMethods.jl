@@ -225,7 +225,7 @@ method = fixed_dense_method(; logdensity=regression, ad_backend=AutoEnzyme(), pr
 
 With `fixed_dense_method(; value_and_gradient, prototype)`, leave out `ad_backend`. Only `warmuphmc_method` can use it beside a supplied gradient to differentiate a centring frame.
 
-The same model kernel works for [fixed-metric NUTS](nuts.md#a-model-kernel-and-its-data) and [fixed-length HMC](hmc.md#letting-the-method-take-the-gradient). Those methods take the data through `control`. A warm-up reserves `control` for centring and takes the model's data through its prototype.
+The same model kernel works for [fixed-metric NUTS](nuts.md#A-model-kernel-and-its-data) and [fixed-length HMC](hmc.md#Letting-the-method-take-the-gradient). Those methods take the data through `control`. A warm-up reserves `control` for centring and takes the model's data through its prototype.
 
 ## The random draws
 
