@@ -95,11 +95,16 @@ section, with two more limits.
   - A second name that is only read stays as it is.
   - The build does not ask which entry a line writes or whether a branch runs.
     So `z = y; z[1] = 9.0; out = y[2]` is refused too, although its value was
-    right.
+    right. The same goes for `t, e.at = e, z` before a line that reads `t.at.b`,
+    where `e.at` held `z` already.
 - **A draw from a random stream that has two names, where the method uses the
   other one too.** After `other = rng; x = randn(other)` the stream `rng` had not
   moved, so the next step drew the same number again. Draw from `rng`, or write
   `other = copy(rng)` for equal numbers on purpose.
+  - Two right texts are refused with it. A line that reads `other.counter` and
+    then calls a step that draws: read the counter in a line before. And
+    `other = rng` where `other` gets another stream before any draw: leave the
+    first line out.
 - **`w .= v .* renew!()` where the step gives `w` a new array only in some runs,**
   or where the build cannot tell. Give the step's result a name in a line before.
 - **A dotted expression with an array of a held state, before a step of which
@@ -147,7 +152,7 @@ section, with two more limits.
   one quantity twice, or of which one input is computed from another; and a state
   that comes out of an expression, as `identity(inner)`.
 - `a, x = b, f!()`, where `f!` is handed in and reads or writes `a`.
-- The build does not see a second name in four places, which the README names.
+- The build does not see a second name in five places, which the README names.
   Write `copy` there.
 
 ### Four more names belong to a NUTS method
@@ -350,14 +355,14 @@ section, with two more limits.
   Julia and as a JAX module, and its results are compared with those of the same
   text as a function of plain Julia.
 - **All 5,364 texts ran once, by hand, and 3,302 of them were built.** 11 of
-  these gave another value than plain Julia without an error. That was before the
-  repairs in "Updates that gave another value than Julia" above, and neither
-  fault here is repaired by them:
+  these gave another value than plain Julia without an error. With the repairs in
+  "Updates that gave another value than Julia" above they ran again, with 41 more
+  texts, and each has the result that it had. The 11 stay:
   - Ten write one value over an array with `.=`, as `w .= Float64(n)` does. That
     fault is known since 0.1.97.
   - `w = b ? (w') : v`, with vectors `w` and `v`, gives a vector under JAX, where
-    Julia has a matrix of one row. The interpreter and compiled Julia are right.
-    This one is new.
+    Julia has a matrix of one row. The interpreter is right, and compiled Julia
+    stops with a `DimensionMismatch`. This one is new.
 - Of the rest, 1,948 texts are refused, and 114 have no value in plain Julia.
   `test/against_julia/outcomes.toml` says what became of each.
 - **The forms in use were run again with one more line beside each.** They gave
@@ -366,6 +371,10 @@ section, with two more limits.
 - **The sixteen forms that 0.1.97 lists with another value than in Julia** are
   confirmed for 0.1.97. That list came from reading the build, and each has now
   been run. Eight of them are settled in this version.
+- **1,259 texts for what can happen to a name** ran on this version too. No text
+  that was right in 0.1.97 gives another value now. Of the 197 that were wrong,
+  166 give Julia's value or are refused, and 31 stay wrong, in forms that this
+  changelog or the README names.
 - 137 of the texts run in the test suite, as the group `against-julia`. The
   known wrong ones stand there as broken tests.
 
@@ -393,8 +402,14 @@ section, with two more limits.
   1.12.7 that line, with its repair `noinline_replaced_calls`, gave the right
   values too.
 
-### Known: three more limits, as in 0.1.97
+### Known: four more limits, as in 0.1.97
 
+- **`ifelse` between a matrix of one row and a transposed vector, in compiled
+  Julia.** After `r = ifelse(u > 0, A, transpose(w))` with a matrix `A` of one
+  row, `r * w` is a vector where Julia has a number, if `u` chose `transpose(w)`.
+  So `r * w == 5.0` is false where it is true in Julia, without an error. The
+  interpreter is right, and JAX refuses the line. Choose between two numbers, as
+  in `p = ifelse(u > 0, sum(A * w), sum(w .* w))`.
 - **`local a = v` in a method with `!`.** In a state with an input `a`, it sets
   the state's `a`, even inside a `for` loop, and a method without `!` refuses
   the declaration. Give the temporary a distinct name.

@@ -1431,6 +1431,8 @@ Base.@nospecializeinfer function _given_places!(places::Vector{Any}, ctx, @nospe
     # `[w...]` holds the entries of `w`, and not `w`.
     Meta.isexpr(x, :..., 1) && return again(Expr(:ref, only(x.args), _SOME_INDEX))
     x isa Union{_HeldPlace,_HeldCall,Expr} && can(_type_held(ctx, x)) || return places
+    # `permutedims` makes a new matrix of a matrix. That of a vector is the vector, as one row.
+    Meta.isexpr(x, :call, 2) && _called_name(first(x.args)) === :permutedims && _type_held(ctx, last(x.args)) <: Matrix && return places
     # Julia compares no array with a number.
     Meta.isexpr(x, :call) && _called_name(first(x.args)) in _HANDS_ON_LARGEST &&
         any(a -> _type_held(ctx, a) <: Number, x.args[2:end]) && return places

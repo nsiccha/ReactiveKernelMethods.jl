@@ -4042,8 +4042,8 @@ function _kr_names_assignment(lhs, rhs, env, line, caller, derived, said=Expr(:(
         return _kr_call(:_kernel_literal!,env,first(_kr_targets((lhs,),env).args),Expr(:tuple,entries...),string(lhs),words,
             Expr(:tuple,given...),_kr_place(line))
     end
-    targets = Meta.isexpr(lhs,:tuple) ? lhs.args : Any[lhs]
-    given = Meta.isexpr(rhs,:tuple) && !_is_record(rhs) ? rhs.args : Any[rhs]
+    targets = Meta.isexpr(lhs,:tuple) ? (lhs::Expr).args : Any[lhs]
+    given = Meta.isexpr(rhs,:tuple) && !_is_record(rhs) ? (rhs::Expr).args : Any[rhs]
     length(targets) == length(given) || return nothing
     values = Any[_is_copy(caller,v) ? last(v.args) : v for v in given]
     named(v) = _is_dotted_name(v) || (Meta.isexpr(v,:ref,2) && last(v.args) isa Int && _is_dotted_name(first(v.args)))
@@ -4059,10 +4059,10 @@ function _kr_names_assignment(lhs, rhs, env, line, caller, derived, said=Expr(:(
     plain = if length(targets) > 1 && any(t -> Meta.isexpr(t,:ref),targets)
         # Entries of an array are written one by one, after every value is read.
         scope = gensym(:entries)
-        held = [gensym(:entry) for _ in targets]
-        steps = Any[_kr_assign_leaf(n,v,scope,line,caller,false,said) for (n,v) in zip(held,values)]
-        for (t,n) in zip(targets,held)
-            push!(steps,_kr_assign_leaf(t,n,scope,line,caller,false,said))
+        held = Symbol[gensym(:entry) for _ in targets]
+        steps = Any[_kr_assign_leaf(held[i],values[i],scope,line,caller,false,said) for i in eachindex(targets)]
+        for i in eachindex(targets)
+            push!(steps,_kr_assign_leaf(targets[i],held[i],scope,line,caller,false,said))
         end
         _kr_call(:_kernel_temps,Expr(:->,scope,_kr_call(:Sequence,steps...)),env,
             QuoteNode(Tuple(held)),QuoteNode(ntuple(_ -> nothing,length(held))))
