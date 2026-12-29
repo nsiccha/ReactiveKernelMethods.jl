@@ -163,6 +163,9 @@ const RK_PRIVATE = Dict(
     # `_julia_math_step`, which writes a copy that ReactiveKernels put in straight into the result.
     :_owned_copy => 1,
     :_recipe_source_names => 4, :_record_struct => 3, :_source_captures => 2, :_source_record => 2,
+    # `_traced_example` checks whether a positional or keyword method has a
+    # recorded @traceable body before inferring its result on array inputs.
+    :_traceable_source => 1, :_traceable_keyword_source => 1,
     # `_written_names`, which asks the check of writes about a text in the author's words.
     :_written_values => 1,
     :_stable_generated_name => 1, :kernel_sourceop_form => 2,

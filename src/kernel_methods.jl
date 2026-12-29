@@ -2297,21 +2297,23 @@ function _state_has(s, name::Symbol)
     name in s.source.entries || name in s.source.build.assigned || _declared(s.source,name)
 end
 
-# The names of a kernel's fields here, and the ports it is asked for. An input
+# The local names of the fields, the requested ports and the original inputs.
+# A phase record needs those inputs even when a group renames one. An input
 # that `groups` gives another name reads that quantity. It may depend on the
 # original one, so it is not asked for under its original name: publishing it
 # back there would introduce a cycle.
 function _renamed_ports(env, spec)
     names = _phase_names(spec)
     requested = copy(getfield(spec, :port_order))
-    for port in getfield(spec, :have_names)
+    have = getfield(spec, :have_names)
+    for port in have
         slot = _kernel_ref(env, port)
         if slot isa Symbol && slot !== port
             names[_field_id(spec, getfield(spec, :ports)[port])] = slot
             filter!(!=(port), requested)
         end
     end
-    names, requested
+    names, requested, have
 end
 
 """Build a method from reactive equations and the named update in a stateful
@@ -2366,11 +2368,11 @@ Base.@nospecializeinfer function _kernel_bodies(ctx, @nospecialize(states::Tuple
     env = _KernelScope(ctx, bindings, constants, groups, members, Dict{Symbol,Any}())
     _bind_tables!(env)
     for (name, spec) in pairs(phases)
-        names, requested = _renamed_ports(env, spec)
+        names, requested, have = _renamed_ports(env, spec)
         _attach_kernel!(ctx, spec, bindings; names, requested)
         bound = _julia_names(fieldnames(typeof(bindings)))
         env.records[name] = _phase_record(spec, names, bound)
-        _note_state!(ctx, name, env.records[name], (spec, Any[]), Symbol[n for n in getfield(spec, :have_names) if n ∉ bound])
+        _note_state!(ctx, name, env.records[name], (spec, Any[]), Symbol[n for n in have if n ∉ bound])
     end
     for i in 1:nfields(states)
         spec = getfield(states, i)
@@ -2385,7 +2387,7 @@ Base.@nospecializeinfer function _kernel_bodies(ctx, @nospecialize(states::Tuple
             _unpack_arguments!(scope, spec.unpacked)
             getfield(spec, :equations)(scope)
         else
-            names, requested = _renamed_ports(env, spec)
+            names, requested, _ = _renamed_ports(env, spec)
             _attach_kernel!(ctx, spec, bindings; names, requested)
         end
     end

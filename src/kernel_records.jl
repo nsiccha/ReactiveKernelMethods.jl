@@ -3059,7 +3059,7 @@ end
 function _equation_type(ctx, rule::_LayoutRule, types::Vector{Any})
     for (spec, rules) in ctx.build.computed
         any(r -> r.infer === rule.infer, rules) || continue
-        recipes = getfield(spec, :graph).recipes
+        recipes = ReactiveKernels.kernel_graph(spec).recipes
         length(recipes) == 1 || return Any
         recipe, of = only(recipes), Dict{Symbol,Any}(zip(rule.infer.ports, types))
         all(v -> haskey(of, v.name), recipe.inputs) || return Any
