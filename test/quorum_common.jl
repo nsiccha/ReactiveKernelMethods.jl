@@ -235,10 +235,34 @@ end
     advance!(quorum_state([state], short), 1)
     @test read!(state, :clock) == 3 && !read!(state, :late)
 
+    # The round counts to one in both chains. Only a requested step reads the
+    # updated clock as a count, and the first chain's clock is still negative.
+    counted = shortened_quorum(; common=:steps, between_when=:late, between=Repeat(:clock, SetValue(:late, false)))
+    chains(flags) = [MethodState(counted.method.graph; clock, steps=1, late, verdict=[0.0, NaN, NaN, NaN])
+        for (clock, late) in zip((-2, 0), flags)]
+    pair = chains((false, true))
+    advance!(quorum_state(pair, counted), 1)
+    @test read!.(pair, :clock) == [-1, 1] && !any(read!.(pair, :late))
+    @test_throws "repeat count must be" advance!(quorum_state(chains((true, false)), counted), 1)
+
+    with_step(q, between) = QuorumMethod(q.method, q.admission; q.summary, q.verdict, q.phases, q.statuses,
+        q.between_when, between)
+    # No instruction reads this cache. The step writes it after invalidating it.
+    following = Symbol("#following")
+    writing = with_step(copying_quorum(), Sequence(SetValue(:clock, 4), SetValue(following, 99)))
+    pair = [counted_chain(writing; clock, steps=1) for clock in (1, 2)]
+    advance!(quorum_state(pair, writing), 1)
+    @test read!.(pair, :clock) == [2, 4]
+    @test [s.valid[s.graph.index[following]] for s in pair] == [false, true]
+    @test read!.(pair, following) == [3, 99]
+
+    moving = moving_quorum()
+    reset = with_step(moving, Sequence(moving.between, SetValue(:by, 0.0)))
     together = moving_quorum(; common=:steps, GATHERING...)
-    texts = (; short_step=jax_source(short), independent=jax_source(moving_quorum(); float_type=Float32),
+    texts = (; short_step=jax_source(short), independent=jax_source(moving; float_type=Float32),
         together=jax_source(together), together_checked=jax_source(together; runtime_checks=:checkify),
-        copying=jax_source(copying_quorum()))
+        copying=jax_source(copying_quorum()), writing=jax_source(writing), reset_by=jax_source(reset; float_type=Float32),
+        clock_count=jax_source(counted), clock_count_checked=jax_source(counted; runtime_checks=:checkify))
     @test occursin("BINDINGS = (\"shift\",)", texts.together)
     @test occursin("rkm_checks.lanes(lambda s: _after_round(_with_common(s, common)))", texts.together_checked)
     @test occursin("def _copy_fields(", texts.copying)

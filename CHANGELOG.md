@@ -13,8 +13,11 @@ this file. An entry that breaks something a dependant relies on says
 
 - **JAX quorum rounds.** For a method without `data`, `jax_source(q)` now
   applies `between` where `between_when` holds after the round, before
-  synchronization and admission. Earlier modules silently skipped the step
-  and could omit a binding used only there. Regenerate those modules.
+  synchronization and admission. The step keeps the caches it writes and
+  the width of scalar values it resets. A negative repeat count in a chain
+  that skips the step does not stop the other chains. Earlier modules
+  silently skipped the step and could omit a binding used only there.
+  Regenerate those modules.
   `jax_source(q, carried)` already ran the step.
 
 ## 0.1.99

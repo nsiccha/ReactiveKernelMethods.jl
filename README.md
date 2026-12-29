@@ -1974,6 +1974,15 @@ batch skips it. Otherwise JAX evaluates it across the batch and keeps the
 previous values for chains that did not request it. `judge_quorum` sees the
 result after synchronization.
 
+In the stateful module from `jax_source(q)`, a negative repeat count in
+`between` fails the round only for a chain that requested the step. The
+general limit on host callbacks under `vmap` applies to this internal map
+too. For checks inside a kernel or a nested branch, use
+`runtime_checks = :checkify` with `rkm_checks.compiled`, subject to the
+mapped loop limits above. A `SetValue` in the step keeps the width of a
+scalar of the same kind, so a literal `0.0` can reset a Float32 value even
+when JAX has 64-bit types enabled.
+
 ### Likelihood replica exchange on lanes
 
 For a WarmupHMC export with a model-frame log prior, log likelihood and log Jacobian,

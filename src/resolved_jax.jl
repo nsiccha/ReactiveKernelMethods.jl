@@ -1459,15 +1459,7 @@ def _record_input(value, fields):
     return tuple(_record_input(value[key] if isinstance(value, dict) else value[i], child)
                  for i, (key, child) in enumerate(fields))
 
-def _scalar_like(value, previous):
-    if jnp.isscalar(previous):
-        dtype = jnp.result_type(previous)
-        previous_kind = getattr(dtype, 'kind', None)  # extended dtypes include PRNG keys
-        kind = jnp.result_type(value).kind
-        if previous_kind == kind or previous_kind in ('i', 'u') and kind in ('i', 'u'):
-            return jnp.asarray(value, dtype=dtype)
-    return jnp.asarray(value)
-
+$(_JAX_SCALAR_LIKE)
 def _boolean(value):
     value = jnp.asarray(value)
     if value.shape != () or value.dtype != jnp.bool_:
