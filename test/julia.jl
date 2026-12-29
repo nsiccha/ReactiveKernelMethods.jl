@@ -1048,8 +1048,8 @@ end
         @test transition!(ws, (dest,), nothing, y) == (plain_two(y, bound),)
     end
 
-    # Lines over matrices of one size are one loop too, but the writer has no direct way for them
-    # (ReactiveKernels' snag `prepare-into-cop-002d8bc6`): the result is copied.
+    # Lines over matrices of one size are one loop too, but the writer of ReactiveKernels has no direct way for them: the
+    # result is copied.
     A, B = [1.0 2.0; 3.0 4.0; 5.0 6.0], [0.5 1.0; -2.0 0.25; 0.0 1.0]
     ws = prepare_julia(single_method(two, (:y, :w), (:g,)), (y=A, w=B, g=A))
     @test_broken fills_slot(ws)
