@@ -18483,6 +18483,59 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
             go!() = begin $line end
         end))
     end
+    @testset "a step in a plain indexed write to a choice" begin
+        step = :(next!() = begin
+            visits += 1
+            k = 3 - k
+            return k
+        end)
+        original(line) = Core.eval(S, :(function (w, v, k, visits, flag)
+            $step
+            $line
+            (w, v, k, visits)
+        end))
+        example(body) = :(@kernel ordered_write(w, v, k, visits, flag) = begin
+            $step
+            go!() = begin $body end
+        end)
+        order = "for indexed `=`, Julia evaluates the whole right side first, then selects the array and evaluates the indices in order. "
+        for rhs in (:(next!()), :(10.0 * k + next!()), :(flag ? next!() : 4.0))
+            line = :((k == 1 ? w : v)[1] = $rhs)
+            advice = "Save the whole right side in a fresh local name, keeping earlier reads and guards in place. Assign that value " *
+                "to the original target. If the right side chooses between different types, compute and write each value inside its arm"
+            @test_throws order * advice macroexpand(S, example(line))
+            f = original(line)
+            # The guard chooses between Int and Float64. A shared local would need a single type.
+            guarded = Meta.isexpr(rhs, :if)
+            saved = guarded ? :(if flag
+                local before = next!()
+                (k == 1 ? w : v)[1] = before
+            else
+                (k == 1 ? w : v)[1] = 4.0
+            end) : :(local before = $rhs; (k == 1 ? w : v)[1] = before)
+            state = Core.eval(S, example(saved))
+            for k in 1:2, flag in (guarded ? (true, false) : (true,))
+                arg = (; w=[3.0, 5.0], v=[6.0, 7.0], k, visits=0, flag)
+                expected = Base.invokelatest(f, values(deepcopy(arg))...)
+                skipped = guarded && !flag
+                @test expected[3:4] == (skipped ? (k, 0) : (3 - k, 1))
+                s = Base.invokelatest(compile_state_transition, state, :go!, arg; outputs=(:w, :v, :k, :visits))
+                @test values(Base.invokelatest(run!, s)) == expected
+                @test values(Base.invokelatest(transition!, Base.invokelatest(prepare_julia, s))) == expected
+            end
+        end
+        # The array is already selected when an index changes k. A step in the selector changes the choice itself.
+        for (line, arrays) in (
+                (:((k == 1 ? w : v)[next!()] = 10.0 * k), (([3.0, 10.0], [6.0, 7.0]), ([3.0, 5.0], [20.0, 7.0]))),
+                (:((next!() == 1 ? w : v)[1] = 10.0 * k), (([3.0, 5.0], [10.0, 7.0]), ([20.0, 5.0], [6.0, 7.0]))))
+            @test_throws order * "Keep steps in the choice or indices at those points, under their original conditions" macroexpand(
+                S, example(line))
+            f = original(line)
+            for k in 1:2
+                @test Base.invokelatest(f, [3.0, 5.0], [6.0, 7.0], k, 0, true) == (arrays[k]..., 3 - k, 1)
+            end
+        end
+    end
     @testset "a choice on the left that is refused" begin
         given = (; w=old, v=[10.0, 20.0], n=1.0, flag=true)
         # Julia takes the right side of `place[i] = y` before the place.

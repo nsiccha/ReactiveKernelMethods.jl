@@ -3702,9 +3702,16 @@ function _write_in_arms(s, x)
     at = x.head === :call ? (length(x.args) == 3 && first(x.args) in _COPIES ? 2 : 0) : Int(_is_assigning(x))
     choice = iszero(at) ? nothing : _chosen_place(x.args[at])
     isnothing(choice) && return x
-    x.head === :(=) && Meta.isexpr(x.args[1], :ref) && any(a -> _holds_step(s, a), x.args) && _refuse("`$(_text_said(x))`, " *
-        "which writes into one of two arrays and calls a method or draws in the same line", "give the result of the call a " *
-        "name in a statement before the line, as in `before = step!()`, and write `before` in its place")
+    if x.head === :(=) && Meta.isexpr(x.args[1], :ref) && any(a -> _holds_step(s, a), x.args)
+        order = "for indexed `=`, Julia evaluates the whole right side first, then selects the array and evaluates the indices in order. "
+        advice = if _holds_step(s, x.args[1])
+            "Keep steps in the choice or indices at those points, under their original conditions"
+        else
+            "Save the whole right side in a fresh local name, keeping earlier reads and guards in place. Assign that value " *
+                "to the original target. If the right side chooses between different types, compute and write each value inside its arm"
+        end
+        _refuse("`$(_text_said(x))`, which combines a step with an indexed write to a choice of arrays", order * advice)
+    end
     function arm(place)
         value = _strip_block(place)
         y = copy(x)
