@@ -16882,8 +16882,9 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         # The receiver and the name alone give the same count.
         "member_receiver_and_name" => (owned(S.holds_sightings, :mixed!, (; seen=10.0, inner_seen=0.0), (:inner_seen,)), (3.0,), 0),
         # The call of an update on one of two held states with the same values, with a step in its other argument.
-        "held_beside_a_step" => (owned(S.steps_beside, :steps_with_a_step!, (; x=1.0, n=2.0, t=3.0), (:n, :t)), (3.0, 18.0), 0),
-        "held_beside_a_held_step" => (owned(S.steps_beside, :one_after_another!, (; x=1.0, n=2.0, t=3.0), (:n, :t)),
+        "member_held_beside_a_step" => (owned(S.steps_beside, :steps_with_a_step!, (; x=1.0, n=2.0, t=3.0), (:n, :t)),
+            (3.0, 18.0), 0),
+        "member_held_beside_a_held_step" => (owned(S.steps_beside, :one_after_another!, (; x=1.0, n=2.0, t=3.0), (:n, :t)),
             (4.0, 1058.0), 0),
         "member_name_alone" => (owned(S.holds_sightings, :names!, (; seen=10.0, inner_seen=0.0), (:inner_seen,)), (3.0,), 0),
         # The held state's `level` is the holder's `mode`, and the held state fixed a `mode` of its own:
@@ -23006,13 +23007,13 @@ end
     end
     # Such a name is the state for as long as it has that state's values.
     ctx = ReactiveKernelMethods.MethodSource(; inputs=(; x=1.0, n=2.0, t=3.0))
-    ReactiveKernelMethods.kernel_method(ctx, UpdateSyntax.steps_beside, :steps_with_a_step!)
-    twice = last(only(filter(held -> first(held) === :twice, ctx.build.held_states)))
-    ctx.build.frame.states[:held] = twice
+    ReactiveKernelMethods.kernel_method(ctx, UpdateSyntax.steps_alone, :with_a_step!)
+    up = last(only(ctx.build.held_states))
+    ctx.build.frame.states[:held] = up
     scope = ReactiveKernelMethods._KernelScope(ctx, (;), (;), (;), (;), Dict{Symbol,Any}())
-    @test ReactiveKernelMethods._handed_state(scope, :held, twice.record) === twice
-    @test isnothing(ReactiveKernelMethods._handed_state(scope, :held, merge(twice.record, (; t=:n))))
-    @test isnothing(ReactiveKernelMethods._handed_state(scope, :other, twice.record))
+    @test ReactiveKernelMethods._handed_state(scope, :held, up.record) === up
+    @test isnothing(ReactiveKernelMethods._handed_state(scope, :held, merge(up.record, (; t=:n))))
+    @test isnothing(ReactiveKernelMethods._handed_state(scope, :other, up.record))
 end
 
 # Up to 0.1.96 a state had no field for a name that its text assigns by `(; a, b) = pair`, in a tuple inside a tuple or
