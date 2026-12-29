@@ -9,6 +9,23 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.99
+
+### BRM models: the centring kernels take BRM's default
+
+- **Breaking: `brm_centering_kernels(rk)` has `block_means=true` by default,**
+  as BRM's `adaptive_centering_problem` has. Where the mean of a grouping's
+  effects can be separated from the differences between its levels, that mean has
+  a coordinate of its own. 0.1.98 raised an `ArgumentError` there and asked for
+  the keyword.
+  - **If you give `adaptive_centering_problem` the option `block_means=false`,
+    as 0.1.97 advised, give it to the kernels too.** Nothing reports it when you
+    come from 0.1.97 or older and leave it out: one position is then another
+    point of the model in the two.
+  - A call that names the keyword gives what it gave, and so does a call for a
+    model without such a grouping. `export_brm_method` does not change.
+  - `block_means=nothing`, the default of 0.1.98, is no longer a value of it.
+
 ## 0.1.98
 
 **Breaking in this version.** Each of these says Breaking where it stands

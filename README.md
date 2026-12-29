@@ -1324,15 +1324,17 @@ spectral log scale once more; that benchmark has no such frame.
 
 ## BRM integration
 
-Load BayesianRegressionModels (BRM) and call `brm_centering_kernels(rk; block_means=true)`
-on an RKBRMI model to match BRM's default `adaptive_centering_problem`.
-If you followed the 0.1.97 advice to set `block_means=false` on the wrapper,
-set it on the kernels too. Omitting the keyword raises an `ArgumentError`
-when a grouping's mean can be separated. Otherwise the keyword is optional.
+Load BayesianRegressionModels (BRM) and call `brm_centering_kernels(rk)` on an
+RKBRMI model. With their defaults, these kernels and BRM's
+`adaptive_centering_problem` have the same coordinates. If you followed the
+0.1.97 advice to set `block_means=false` on the wrapper, set it on the kernels
+too. From 0.1.99 nothing reports two different settings: 0.1.98 raised an
+`ArgumentError` when the keyword was left out and the setting mattered.
 
 The extension reads BRM's public `adaptive_centering_frame`. When reading it
-directly, specify the same `block_means` setting. BRM 0.3.173's frame defaults
-to `false`. `centering_kernels(rows)` follows the supplied rows.
+directly, specify the same `block_means` setting. The frame defaults to `false`
+in BRM 0.3.173 to 0.3.193 and to `true` from 0.3.194.
+`centering_kernels(rows)` follows the supplied rows.
 Both return `indices`, `map`, `to_model`, `log_jacobian`, `from_model`,
 `geometry` and `score`. `invoke_kernel(kernels.map, position, control)` returns
 the model-frame point and the log absolute Jacobian. `score` is the leaf score
@@ -1387,8 +1389,8 @@ both. BRM computes the scale with double-precision constants; a frame with
 BRM reads model code outside formulas as plain Julia. Write one observation
 per row as `y .~ Normal.(mu, sigma)`.
 
-`brm_centering_kernels(rk; block_means=true, hsgp=true, hsgp_levels=false, fields=false)`
-matches the defaults of `adaptive_centering_problem`. An eligible grouping has a
+`brm_centering_kernels(rk)` takes `block_means=true, hsgp=true, hsgp_levels=false, fields=false`,
+the defaults of `adaptive_centering_problem`. An eligible grouping has a
 mean and contrasts. The population coefficient absorbs the weighted mean effect
 of each matching grouping. Even at control zero, convert a model point with
 `invoke_kernel(k.from_model, start, control)` before using it in the sampler.
@@ -1407,7 +1409,7 @@ the per-level frame. Keep the original bundle for an exact resume.
 ### Stationary walks in level coordinates
 
 ```julia
-k = brm_centering_kernels(rk; fields=true, block_means=true)
+k = brm_centering_kernels(rk; fields=true)
 point = invoke_kernel(k.from_model, start, k.initial_control)
 model_point, logjac = invoke_kernel(k.map, point, k.initial_control)
 export_brm_method(dir, rk; kind=:warmuphmc, fields=true,

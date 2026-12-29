@@ -17,13 +17,15 @@ ReactiveKernelMethods._centering_hsgp_scales(scales, ::Type{T}) where {T<:Abstra
     (; table=adaptive_centering_scale_table(scales; float_type=T), add=_centering_add_hsgp)
 
 """
-    brm_centering_kernels(model; float_type=Float64, block_means=nothing, kwargs...)
+    brm_centering_kernels(model; float_type=Float64, block_means=true, kwargs...)
 
-Build RK kernels from BRM's public `adaptive_centering_frame`. When a grouping's
-mean can be separated, specify `block_means=true` to match the default
-`adaptive_centering_problem` or `block_means=false` to match a wrapper built
-with `block_means=false`. Otherwise the keyword is optional. Even at control
-zero a split grouping changes coordinates. Convert a model point with
+Build RK kernels from BRM's public `adaptive_centering_frame`. The defaults give
+the coordinates of `adaptive_centering_problem` with its defaults: where BRM can
+separate the mean of a grouping's effects from the differences between its
+levels, that mean has a coordinate of its own. Pass `block_means=false` for the
+per-level coordinates, and give the wrapper the same setting: an RKBRMI does not
+say how a wrapper was built, so two different settings are not noticed. Even at
+control zero a separated mean changes coordinates. Convert a model point with
 `from_model`. See [`centering_kernels`](@ref) for the map, inverse,
 log-Jacobian, geometry and control order.
 
@@ -31,17 +33,10 @@ With `fields=true` an active `cdar` walk uses BRM's level map by default. Use th
 starts. Pass `cdar_coordinates=:innovations` for per-innovation cells.
 """
 function ReactiveKernelMethods.brm_centering_kernels(model; float_type=Float64,
-        block_means=nothing, kwargs...)
-    # An RKBRMI alone cannot tell us how a separate wrapper was built.
-    # Ask BRM whether this model has a choice, using the same family options.
-    rows = adaptive_centering_frame(model; block_means=something(block_means, true), kwargs...)
-    if isnothing(block_means) && !isnothing(rows.fixed) &&
-            get(rows.fixed, :kind, nothing) === :block_means
-        throw(ArgumentError("this model can separate grouping means. Pass block_means=true " *
-            "to match the default adaptive_centering_problem, or block_means=false " *
-            "to match adaptive_centering_problem built with block_means=false."))
-    end
-    centering_kernels(rows; float_type)
+        block_means=true, kwargs...)
+    # Always name the setting: the frame's own default is `false` in BRM 0.3.173
+    # to 0.3.193 and `true` from 0.3.194, and the wrapper's is `true` in both.
+    centering_kernels(adaptive_centering_frame(model; block_means, kwargs...); float_type)
 end
 
 end
