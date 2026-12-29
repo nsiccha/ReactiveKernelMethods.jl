@@ -5260,12 +5260,12 @@ function _kr_live!(found::Vector{Any}, x, live::Set{Symbol}, names, caller::Modu
         reads
     end
     # A line that writes into `y`, as `w[1] = 9.0`, or gives a field another value. An argument can stand for that field, or
-    # have an entry that an equation computes from it.
-    function late_at(y)
+    # have an entry that an equation computes from it. `after` are the names that are read after the line.
+    function late_at(y, after::Set{Symbol})
         while Meta.isexpr(y,:ref)
             y = first(y.args)
         end
-        (y isa Symbol || _is_dotted_name(y)) && foreach(n -> push!(found,(:late_at,n,_kr_path(y),line)),live)
+        (y isa Symbol || _is_dotted_name(y)) && foreach(n -> push!(found,(:late_at,n,_kr_path(y),line)),after)
     end
     x isa Expr || return _kr_reads!(copy(live),x,names)
     if x.head === :block
@@ -5320,7 +5320,7 @@ function _kr_live!(found::Vector{Any}, x, live::Set{Symbol}, names, caller::Modu
             else
                 _kr_reads!(after,name,names)       # `s.field = x` uses what the name holds
             end
-            late_at(name)
+            late_at(name,live)
         end
         # An argument can share what it stands for with another one, as `a` in `act!(p; a=p)`.
         renews && _kr_late!(found,setdiff(live,assigned),x,line)
@@ -5337,7 +5337,7 @@ function _kr_live!(found::Vector{Any}, x, live::Set{Symbol}, names, caller::Modu
         return setdiff(before(rhs,after),own)
     elseif x.head === :call && length(x.args) == 3 && first(x.args) in _COPIES && x.args[2] in names
         name, from = x.args[2:3]
-        late_at(name)
+        late_at(name,live)
         after = reading(from,live)
         name in live && return after
         push!(found,(:part,name,x,line))
