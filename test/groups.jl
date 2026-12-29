@@ -19,7 +19,7 @@
 #   === GROUP END <group> files=<n> pass=<n> fail=<n> error=<n> broken=<n> skipped=<n> secs=<s> result=passed|failed
 #
 # `broken` counts `@test_broken` and `@test_skip`; `skipped` is the `@test_skip`
-# part, known only for a file without failure (`?` otherwise). The process ends
+# part, including when another test in the same file fails. The process ends
 # with code 1 when a file failed or errored, when a file of the group did not
 # run because a condition of test/runtests.jl was false, or when a file skipped
 # more tests than test/groups.toml declares for it under [skipped]. Many test
@@ -111,44 +111,42 @@ counts(::Test.Fail) = merge(NONE, (fail = 1,))
 counts(::Test.Error) = merge(NONE, (error = 1,))
 counts(result::Test.Broken) = merge(NONE, (broken = 1, skipped = Int(result.test_type === :skipped)))
 counts(_) = NONE
-# A failing top-level test set is thrown, with its totals but without its results.
-counts(thrown::Test.TestSetException) =
-    (pass = thrown.pass, fail = thrown.fail, error = thrown.error, broken = thrown.broken, skipped = missing)
-
-show_count(n) = ismissing(n) ? "?" : string(n)
 
 function row_line(label, name, row)
     string("=== ", label, " ", name,
         label == "GROUP END" ? " files=$(row.files)" : "",
         " pass=", row.pass, " fail=", row.fail, " error=", row.error, " broken=", row.broken,
-        " skipped=", show_count(row.skipped), " secs=", round(row.secs; digits = 1))
+        " skipped=", row.skipped, " secs=", round(row.secs; digits = 1))
 end
 
 const ROWS = NamedTuple[]
-const DECLARED_SKIPS = Dict{String,Int}()
-const SKIPPED_MORE = String[]
+const STARTED = Set{String}()
+const DUPLICATES = Set{String}()
 
 function run_file(file)
+    if file in STARTED
+        push!(DUPLICATES, file)
+        println("=== FILE DUPLICATE ", file)
+        return
+    end
+    push!(STARTED, file)
     println("\n=== FILE BEGIN ", file)
     flush(stdout); flush(stderr)
     start = time()
-    outcome = try
+    # TestSetException omits the distinction between skips and broken tests.
+    # Keep the actual set even when finish throws.
+    outcome = Ref{Test.DefaultTestSet}()
+    try
         @testset verbose = true "$file" begin
+            outcome[] = Test.get_testset()
             Base.include(Main, joinpath(TEST_DIR, file))
         end
     catch thrown
         thrown isa Test.TestSetException || rethrow()
-        thrown
     end
-    row = merge((; file), counts(outcome), (secs = time() - start,))
+    row = merge((; file), counts(outcome[]), (secs = time() - start,))
     push!(ROWS, row)
     println(row_line("FILE END", file, row))
-    declared = get(DECLARED_SKIPS, file, 0)
-    if !ismissing(row.skipped) && row.skipped > declared
-        push!(SKIPPED_MORE, file)
-        println("=== FILE SKIPPED MORE ", file, " skipped=", row.skipped, " declared=", declared,
-            ": a tool the tests call is missing here, or [skipped] in test/groups.toml needs this file's count")
-    end
     flush(stdout); flush(stderr)
     nothing
 end
@@ -160,7 +158,7 @@ function only_group(ex::Expr, wanted)
     Expr(ex.head, Any[only_group(arg, wanted) for arg in ex.args]...)
 end
 
-function summary_table(name, total, missing_files, passed)
+function summary_table(name, total, missing_files, skipped_more, passed)
     path = get(ENV, "GITHUB_STEP_SUMMARY", "")
     isempty(path) && return
     open(path, "a") do io
@@ -169,15 +167,59 @@ function summary_table(name, total, missing_files, passed)
         println(io, "| :-- | --: | --: | --: | --: | --: | --: |")
         for row in vcat(ROWS, [merge((file = "**total**",), total)])
             println(io, "| ", row.file, " | ", row.pass, " | ", row.fail, " | ", row.error, " | ", row.broken,
-                " | ", show_count(row.skipped), " | ", round(row.secs; digits = 1), " |")
+                " | ", row.skipped, " | ", round(row.secs; digits = 1), " |")
         end
         for file in missing_files
-            println(io, "\n`", file, "` did not run: a condition of `test/runtests.jl` was false.")
+            println(io, "\n`", file, "` returned no result.")
         end
-        for file in SKIPPED_MORE
+        for file in skipped_more
             println(io, "\n`", file, "` skipped more tests than `test/groups.toml` declares for it.")
         end
     end
+end
+
+function begin_group(name, files)
+    println("=== GROUP BEGIN ", name, " files=", length(files), " julia=", VERSION, " project=", Base.active_project())
+    for variable in ("RK_JAX_PYTHON", "JAX_PLATFORMS", "RKM_PYTHON_TESTS", "RKM_GPU_TESTS", "RKM_ENZYME_PLUGIN",
+                     "RK_CPP_ENZYME_PLUGIN",
+                     "RKM_NODE", "JULIA_PYTHONCALL_EXE", "JULIA_CONDAPKG_BACKEND")
+        println("=== ENV ", variable, "=", get(ENV, variable, "(unset)"))
+    end
+end
+
+function run_files(files, g)
+    # The runner starts without arguments; a test file must not read the group's name as its own.
+    empty!(ARGS)
+    wanted = Set(files)
+    Base.include(ex -> only_group(ex, wanted), Main, RUNNER)
+    for file in files
+        file in g.in_runner || run_file(file)
+    end
+end
+
+function finish_group(name, files, g, start; processes_ok = true)
+    ran = Set(row.file for row in ROWS)
+    missing_files = [file for file in files if !(file in ran)]
+    for file in missing_files
+        println("=== FILE MISSING ", file, ": no result from test/runtests.jl")
+    end
+    skipped_more = String[]
+    for row in ROWS
+        declared = get(g.skipped, row.file, 0)
+        if row.skipped > declared
+            push!(skipped_more, row.file)
+            println("=== FILE SKIPPED MORE ", row.file, " skipped=", row.skipped, " declared=", declared,
+                ": a tool the tests call is missing here, or [skipped] in test/groups.toml needs this file's count")
+        end
+    end
+    total = merge((files = length(ROWS),), foldl(plus, (counts_of(row) for row in ROWS); init = NONE),
+        (secs = time() - start,))
+    passed = processes_ok && total.fail == 0 && total.error == 0 && isempty(skipped_more) &&
+        isempty(DUPLICATES) && length(ROWS) == length(ran) == length(files) && isempty(missing_files)
+    println("\n", row_line("GROUP END", name, total), " result=", passed ? "passed" : "failed")
+    summary_table(name, total, missing_files, skipped_more, passed)
+    flush(stdout); flush(stderr)
+    exit(passed ? 0 : 1)
 end
 
 function run_group(name)
@@ -186,33 +228,10 @@ function run_group(name)
         stop("`$name` is no group; the groups are: $(join(known_names(g), ", "))")
     files = name == "rest" ? g.rest : g.listed[name]
     isempty(files) && stop("the group `$name` holds no file at this commit")
-    println("=== GROUP BEGIN ", name, " files=", length(files), " julia=", VERSION, " project=", Base.active_project())
-    for variable in ("RK_JAX_PYTHON", "JAX_PLATFORMS", "RKM_PYTHON_TESTS", "RKM_GPU_TESTS", "RKM_ENZYME_PLUGIN",
-                     "RK_CPP_ENZYME_PLUGIN",
-                     "RKM_NODE", "JULIA_PYTHONCALL_EXE", "JULIA_CONDAPKG_BACKEND")
-        println("=== ENV ", variable, "=", get(ENV, variable, "(unset)"))
-    end
-    # The runner starts without arguments; a test file must not read the group's name as its own.
-    empty!(ARGS)
-    merge!(DECLARED_SKIPS, g.skipped)
+    begin_group(name, files)
     start = time()
-    wanted = Set(files)
-    Base.include(ex -> only_group(ex, wanted), Main, RUNNER)
-    for file in files
-        file in g.in_runner || run_file(file)
-    end
-    ran = Set(row.file for row in ROWS)
-    missing_files = [file for file in files if !(file in ran)]
-    for file in missing_files
-        println("=== FILE MISSING ", file, ": test/runtests.jl did not reach it (a condition there was false)")
-    end
-    total = merge((files = length(ROWS),), foldl(plus, (counts_of(row) for row in ROWS); init = NONE),
-        (secs = time() - start,))
-    passed = total.fail == 0 && total.error == 0 && isempty(missing_files) && isempty(SKIPPED_MORE)
-    println("\n", row_line("GROUP END", name, total), " result=", passed ? "passed" : "failed")
-    summary_table(name, total, missing_files, passed)
-    flush(stdout); flush(stderr)
-    exit(passed ? 0 : 1)
+    run_files(files, g)
+    finish_group(name, files, g, start)
 end
 
 counts_of(row) = (pass = row.pass, fail = row.fail, error = row.error, broken = row.broken, skipped = row.skipped)
@@ -230,4 +249,6 @@ end
 
 end # module TestGroups
 
-TestGroups.main(copy(ARGS))
+if abspath(PROGRAM_FILE) == @__FILE__
+    TestGroups.main(copy(ARGS))
+end
