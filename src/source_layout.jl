@@ -1341,7 +1341,9 @@ function _layout_call_more(author, @nospecialize(op), args::Vector{Any}, broadca
         fn in _NUMBERS_OF_AN_ARRAY && length(args) == 1 && return _number_or_unknown(Base.promote_op(fn, typeof(args[1])))
         fn === Base.size && length(args) == 2 && args[2] isa Integer && return 0
     end
-    fn isa Function ? _joint_example(fn, args) : _unknown_layout
+    fn isa Function || return _unknown_layout
+    joint = _joint_example(fn, args)
+    joint === _unknown_layout ? _traced_example(fn, args) : joint
 end
 _number_or_unknown(@nospecialize(T)) = isconcretetype(T) && T <: Number ? zero(T) : _unknown_layout
 
@@ -1573,15 +1575,38 @@ end
 # or under names, as `(; mu, m) = restart(step_size)`. It may take numbers
 # together too, as `update((; mu, m), rate)`. As for one number, inference
 # reads the function's code and never runs it, and only a pure function has a
-# layout.
+# layout. One number that it makes of such numbers has a layout too, as
+# `mean_of((; mu, m))`. For numbers alone `_layout_call` has said what there is.
 function _joint_example(@nospecialize(fn), args::Vector{Any})
     all(a -> a isa Number || _is_numbers(a), args) || return _unknown_layout
     T, _ = _pure_scalar(fn, Any[typeof(a) for a in args])
-    !isnothing(T) && T <: Union{Tuple,NamedTuple} && isbitstype(T) || return _unknown_layout
+    !isnothing(T) && T <: Number && !any(_is_numbers, args) ? _unknown_layout : _numbers_example(T)
+end
+# The example of a result of the type `T`: one number, or several in a tuple or a
+# named tuple that holds nothing else.
+function _numbers_example(@nospecialize(T))
+    T isa DataType && isbitstype(T) || return _unknown_layout
+    T <: Number && return zero(T)
+    T <: Union{Tuple,NamedTuple} || return _unknown_layout
     parts = Any[fieldtypes(T)...]
     !isempty(parts) && all(t -> t <: Number, parts) || return _unknown_layout
     zeros = Tuple(Any[zero(t) for t in parts])
     T <: NamedTuple ? NamedTuple{fieldnames(T)}(zeros) : zeros
+end
+# The same for a function that is marked `@traceable`, whatever its arguments are, as
+# `all_near(before, after, tolerance)` for two arrays. ReactiveKernels records the
+# text of such a function, also under the types of a call that leaves out keywords.
+# The mark stands in the place of the proof that the function is pure, which Julia
+# does not give for one that reads an array. A name keeps a transposed vector as a
+# matrix of one row, of which the function can make another number: such an argument
+# gives no layout here.
+function _traced_example(@nospecialize(fn), args::Vector{Any})
+    any(a -> a isa _Row, args) && return _unknown_layout
+    types = Any[typeof(a) for a in args]
+    recorded = any((ReactiveKernels._traceable_source, ReactiveKernels._traceable_keyword_source)) do sources
+        !isnothing(sources(typeof(fn), types...))
+    end
+    recorded ? _numbers_example(Base.promote_op(fn, types...)) : _unknown_layout
 end
 _is_numbers(@nospecialize(x)) = x isa Union{Tuple,NamedTuple} && nfields(x) > 0 && all(i -> getfield(x, i) isa Number, 1:nfields(x))
 

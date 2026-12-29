@@ -9825,10 +9825,16 @@ end
         out = mean_of(stats)
     end
 end
-# The build knows no shape for `b`, nor for `c`, which is computed from it.
+# What these two give depends on a value that no call hands them. The build has no shape for such a result, though it is
+# one number. (With `@traceable` before them it would: that mark says that a function is pure.)
+const MEAN_SHIFT = Ref(0.0)
+const ROUNDS_SET = Ref(2)
+shifted_mean_of(s) = s.mu + MEAN_SHIFT[]
+rounds_set_for(s) = ROUNDS_SET[]
+# So the build knows no shape for `b`, nor for `c`, which is computed from it.
 @kernel reads_beside(x, out) = begin
     a = moments_of(x)
-    b = mean_of(a)
+    b = shifted_mean_of(a)
     c = b + x
     plain!() = begin
         out = 2 * x
@@ -9860,7 +9866,7 @@ end
 # The number of rounds of a loop comes from such an equation.
 @kernel counts_beside(x, out) = begin
     a = moments_of(x)
-    k = rounds_of(a)
+    k = rounds_set_for(a)
     plain!() = begin
         out = 2 * x
     end
@@ -9868,6 +9874,87 @@ end
         for _ in 1:k
             out += x
         end
+    end
+end
+# One number that a function makes of a named tuple or of a tuple: a real number, an integer and a flag, in an equation of
+# the state, in a line of an update and inside a larger line.
+@traceable is_high(s, limit) = s.mu > limit
+@traceable width_between(ends) = last(ends) - first(ends)
+@kernel numbers_of_a_record(x, out) = begin
+    a = moments_of(x)
+    b = mean_of(a)
+    k = rounds_of(a)
+    high = is_high(a, 5.0)
+    in_equations!() = begin
+        for _ in 1:k
+            out += b
+        end
+        if high
+            out += 100.0
+        end
+    end
+    in_lines!() = begin
+        own = (; mu=x + 1.0, n=x)
+        m = mean_of(own)
+        up = is_high(own, x)
+        d = width_between((x, m))
+        out = up ? m + d : 0.0
+    end
+    inside_a_line!() = begin
+        out = 2 * mean_of(a) + width_between((b, x))
+    end
+end
+# What a function marked `@traceable` makes of arrays, and of a named tuple inside another one: a flag inside an
+# expression, several numbers together, and a number of a method without `!`.
+@traceable all_near(before, after, tolerance) = all(abs.(before .- after) .<= tolerance)
+@traceable function least_and_sum(v; from=1)
+    least, total = Inf, 0.0
+    for i in from:length(v)
+        least = min(least, v[i])
+        total += v[i]
+    end
+    least, total, from > 0
+end
+@kernel numbers_of_arrays(v, w, x, out) = begin
+    parts = least_and_sum(v)
+    part = (; mu=x, n=x)
+    nested = (; part, n=x)
+    flag!() = begin
+        near = true
+        near = near & all_near(v, w, x)
+        out = near ? 1.0 : 2.0
+    end
+    several!() = begin
+        out = parts[3] ? parts[1] + 10 * parts[2] : 0.0
+    end
+    inside_another!() = begin
+        out = 2 * mean_of_part(nested)
+    end
+    without!() = begin
+        near = all_near(v, w, x)
+        return near ? x : -x
+    end
+    by_method!() = begin
+        out = without!()
+    end
+end
+# Results of such a function that are no single number, or whose type Julia does not know before the call.
+@traceable pair_of_numbers(s) = [s.mu, s.n]
+@traceable nested_mean_of(s) = (; part=(; mu=s.mu), n=s.n)
+@traceable real_or_whole_of(s) = s.mu > 0 ? s.mu : 0
+@kernel no_number_of_a_record(x, out) = begin
+    a = moments_of(x)
+    pair = pair_of_numbers(a)
+    nested = nested_mean_of(a)
+    either = real_or_whole_of(a)
+    array!() = begin
+        out = sum(pair)
+    end
+    record!() = begin
+        out = nested.n
+    end
+    two_types!() = begin
+        out = 2.0 * either
     end
 end
 # Before a step that changes `x`, Julia hands on the `stats` of before it, and `stats` is computed anew.
@@ -20215,8 +20302,9 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
     following(update; state=S.follows_made, outputs=(:out,), kw...) = compile_state_transition(state, update,
         state === S.follows_made ? (; x=1.0, n=2, out=0.0) : (; x=1.0, out=0.0); outputs, kw...)
     known_pair = (; hints=(; a=(; mu=0.0, n=0.0)))
-    # The build knows no shape for one number that a function makes of a named tuple, as `b = mean_of(a)`, nor for an array
-    # or a named tuple inside another one that a function returns. `hints` give an example of each.
+    # The build knows the shape of one number that a function makes of a named tuple, as `b = mean_of(a)`, and an example of
+    # it changes nothing. It knows none for an array or a named tuple inside another one that a function returns. `hints`
+    # give an example of each.
     known_mean = (; hints=(; b=0.0))
     known_both = (; hints=(; known_pair.hints..., known_mean.hints...))
     known_nest = (; hints=(; nest=(; part=(; mu=0.0, n=0.0), n=0.0)))
@@ -20229,7 +20317,7 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
             (:moves!, 4.0), (:moves_by_field!, 4.0), (:moves_equation!, 4.0), (:moves_loop!, 3.0),
             (:moved_and_written!, 5.0), (:moved_and_given!, 3.0), (:given_between!, 1.0), (:given_first!, 2.0),
             (:swapped!, 21.0), (:under_if!, 0.0), (:not_under_if!, 2.0), (:by_entry!, 0.0), (:fewer_own!, 2.0),
-            (:number_own!, 4.5)), kw in (known_mean, known_both)
+            (:number_own!, 4.5)), kw in ((;), known_pair, known_mean, known_both)
         s = following(update; kw...)
         @test values(run!(s)) == (expected,)
         @test values(transition!(prepare_julia(s))) == (expected,)
@@ -20237,7 +20325,8 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
     @testset "two such names, and a named tuple inside another: $update" for (state, update, expected, kw) in (
             (S.follows_twice, :by_field!, 0.0, (;)), (S.follows_twice, :chain!, 0.0, (;)),
             (S.follows_twice, :chain_turned!, 1.0, (;)), (S.follows_twice, :chain_and_field!, 10.0, (;)),
-            (S.follows_nest, :deep!, 1.0, known_nest), (S.follows_nest, :deep_moved!, 221.0, known_nest_and_mean),
+            (S.follows_nest, :deep!, 1.0, known_nest), (S.follows_nest, :deep_moved!, 221.0, known_nest),
+            (S.follows_nest, :deep_moved!, 221.0, known_nest_and_mean),
             (S.follows_nest, :literal!, 0.0, known_nest), (S.follows_two_means, :longer_own!, 6.0, known_lengths))
         s = following(update; state, kw...)
         @test values(run!(s)) == (expected,)
@@ -20248,13 +20337,13 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         :integer!; state=S.follows_mean_alone)
     @test_throws "Write `0.0`." following(:integer!; state=S.follows_mean_alone)
     # The caller gets both, the name and what an equation makes of it.
-    @testset "the caller asks for `a` and `b`" for kw in (known_mean, known_both)
+    @testset "the caller asks for `a` and `b`" for kw in ((;), known_mean, known_both)
         s = following(:clear_a!; outputs=(:a, :b), kw...)
         @test values(run!(s)) == ((; mu=0.0, n=1.0), 0.0)
         @test values(transition!(prepare_julia(s))) == ((; mu=0.0, n=1.0), 0.0)
     end
     # What another method of the build reads, and the same method in its next call.
-    @testset "several methods of one build share the value" for kw in (known_mean, known_both)
+    @testset "several methods of one build share the value" for kw in ((;), known_mean, known_both)
         built = ReactiveKernelMethods.kernel_method(ReactiveKernelMethods.MethodSource(; inputs=(; x=1.0, n=2, out=0.0), kw...),
             S.follows_made, (:clear_a!, :see_b!, :see_and_clear!))
         # `out` after these methods have run, one after the other, on one state.
@@ -20371,7 +20460,7 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
             ((:number!, "tripled"), (:function_number!, "b"))
         @test_throws "`$name = ...` in `$update` gives a named tuple with the fields (:mu,) to `$name`, which holds no named " *
             "tuple. An equation of the state makes or reads `$name`, or a state that it holds reads it, so `$name` cannot " *
-            "come to stand for one. Give the named tuple a name of its own" following(update; known_mean...)
+            "come to stand for one. Give the named tuple a name of its own" following(update)
     end
     # The same inside the named tuple: the words name the field.
     decided = "Which of the two it holds is decided when the method is built. Give the new named tuple a name of its own"
@@ -20507,9 +20596,8 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         end
         @testset "$update" for (update, go) in ((:by_place!, walk), (:by_sum!, walk), (:by_whole!, walk),
                 (:by_rounds!, three_rounds))
-            # The build knows no shape for a number that a function makes of a named tuple.
-            @test two_calls(S.walks_by_place, update, (; node=(; next=1, mu=0.0), out=0.0), (:node, :out);
-                hints=(; whole=1)) == two_plain_calls(go, (; next=1, mu=0.0), 0.0)
+            @test two_calls(S.walks_by_place, update, (; node=(; next=1, mu=0.0), out=0.0), (:node, :out)) ==
+                two_plain_calls(go, (; next=1, mu=0.0), 0.0)
         end
         # Where `node` is a name for reading `next` and `mu`, Julia leaves the two as they are, and the line is refused.
         function by_names(next, mu)
@@ -20785,10 +20873,16 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         # A function, a type and a number are no quantity. A function that is an argument itself is called after the step.
         @test !held(:sin) && !held(:Float64) && !held(:(Vector{Float64})) && !held(:(y -> y * n))
         # What a call runs is read where the call stands: a function among its arguments, and its head.
-        read = (:(sum(y -> y * n, 1:3)), :((y -> y * n)(2.0)), :((y -> y * n).((1.0, 2.0))), :((sin, cos)[n](2.0)), :(offsets(n)(2.0)))
+        read = (:(sum(y -> y * n, 1:3)), :((y -> y * n)(2.0)), :((y -> y * n).((1.0, 2.0))), :((sin, cos)[n](2.0)), :(offsets(n)(2.0)),
+            :(maximum((local count = n * step; count) for step in 1:3)), :(let count = n; 3count end), :(let n = 2n; 3n end),
+            :(sum(y -> (for count in 1:n; y += count; end; y), 1:3)), :(begin scaled(count) = n * count; scaled(2.0) end))
         # `y` is the function's own, and `NAMED_FACTOR` is the module's.
         unread = (:(sum(y -> 2y, 1:3)), :((y -> y * NAMED_FACTOR)(2.0)), :(offsets(NAMED_FACTOR)(2.0)), :(sum(abs2, (1.0, 2.0))),
-            :(maximum(step for step in 1:3)), :(maximum(step for step in 1:3 if step > 1)), :(sum(y -> sum(y * step for step in 1:3), 1:3)))
+            :(maximum(step for step in 1:3)), :(maximum(step for step in 1:3 if step > 1)), :(sum(y -> sum(y * step for step in 1:3), 1:3)),
+            # So is what a `local`, a `let`, a loop or a function of the argument names.
+            :(maximum((local count = 2step; count) for step in 1:3)), :(sum(y -> (local count = 2y; count), 1:3)),
+            :(let count = 2.0; 3count end), :(sum(y -> (for count in 1:2; y += count; end; y), 1:3)),
+            :(begin twice(count) = 2count; twice(2.0) end))
         @test all(x -> held(x; fields=(:n,)), read)
         @test !any(x -> held(x; fields=(:n,)), unread)
         # What is left where it stands and has a name of the module is asked about where the method is built.
@@ -22886,10 +22980,10 @@ kernel_within(parts) = :(@kernel assigned_within(n, u, w, flag, part, x) = begin
     end
     $(filter(p -> Meta.isexpr(first(p.args), :call), collect(parts))...)
 end)
-function run_within(parts)
+function run_within(parts; hints=(;))
     state = Core.eval(UpdateSyntax, kernel_within(parts))
     s = Base.invokelatest(compile_state_transition, state, :go!, (; n=3.0, u=1.0, w=[1.0, 2.0], flag=true, part=nothing, x=0.0);
-        outputs=(:x, :n))
+        outputs=(:x, :n), hints)
     values(Base.invokelatest(run!, s)), values(Base.invokelatest(transition!, Base.invokelatest(prepare_julia, s)))
 end
 refused_within(parts) = try
@@ -22907,10 +23001,112 @@ end
         @test julia_within(parts)[1:2] == expected
         @test run_within(parts) == (expected, expected)
     end
-    # What a call gives to a name of a `let` is a value of its own for the build, so ReactiveKernels refuses a write into it.
-    @testset "into an array of a `let`: $line" for line in (:(view(v, 1:1) .= 0.0), :(identity(v)[1] = 0.0), :(v[1] = 0.0))
-        @test_throws "writes into `input_1`, an input of the kernel" macroexpand(
-            UpdateSyntax, kernel_within((:(go!() = (x = let v = 2w; $line; sum(v) end)),)))
+    # As a statement a choice is no left side either. The words have the `if` to write, and that text is built here as it
+    # stands in the message. In both, `x` is that of the refused line in Julia, for `u = 1.0` as everywhere here.
+    @testset "into a choice, as the words say to write it: $line" for (line, form) in (
+            (:((u > 0 ? w : v)[1] = 4.0), "if u > 0; w[1] = 4.0; else; v[1] = 4.0; end"),
+            (:((u > 5 ? w : v)[1] = 4.0), "if u > 5; w[1] = 4.0; else; v[1] = 4.0; end"),
+            (:((u > 0 ? w : v)[1] += 4.0), "if u > 0; w[1] += 4.0; else; v[1] += 4.0; end"),
+            (:((u > 5 ? w : v) .= 4.0), "if u > 5; w = fill(4.0, size(w)); else; v = fill(4.0, size(v)); end"),
+            (:((u > 5 ? w : u > 0 ? v : w)[1] = 4.0),
+                "if u > 5; w[1] = 4.0; else; if u > 0; v[1] = 4.0; else; w[1] = 4.0; end; end"),
+            (:((u > 0 ? w : 2w)[1] = 4.0), "if u > 0; w[1] = 4.0; end"),
+            (:((u > 5 ? 2w : w)[1] = 4.0), "if !(u > 5); w[1] = 4.0; end"))
+        said = refused_within((:(go!() = (v = 3 .* w; x = ($line; sum(w) + 10 * sum(v)))),))
+        written = match(r"write it before the line that uses the value, as an `if` with the write in its arm: `(.*?)`", said)
+        @test !isnothing(written) && only(written.captures) == form
+        @test occursin("`2w` is no name. Where it makes a new array, no name holds what is written there", said) ==
+            occursin("2w", string(line))
+        in_julia = julia_within((:(go!() = (v = 3 .* w; x = ($line; sum(w) + 10 * sum(v)))),))
+        @test run_within((:(go!() = (v = 3 .* w; $(Meta.parse(form)); x = sum(w) + 10 * sum(v))),)) == (in_julia[1:2], in_julia[1:2])
+    end
+    # Any other expression is no left side of a statement, and has no text to write in its place. Beside each stands what
+    # gives Julia's value: the write into the name, or no write where the expression makes a new array.
+    @testset "into an expression: $line" for (line, root, instead) in ((:(w'[1] = 4.0), "w'", :(w[1] = 4.0)),
+            (:(identity.(w)[1] = 4.0), "identity.(w)", nothing))
+        @test refused_within((:(go!() = (x = ($line; sum(w)))),)) == "a kernel update cannot use the assignment " *
+            "`$(line)` inside an expression; write it before the line that uses the value, into a name, as `y[1] = 0.0` " *
+            "does. `$root` is an expression, and a write into one is refused as a statement too. Where it makes a new array, " *
+            "no name holds what is written, and the write can be left out"
+        @test refused_within((:(go!() = ($line; x = sum(w))),)) isa String
+        in_julia = julia_within((:(go!() = (x = ($line; sum(w)))),))
+        @test run_within((:(go!() = ($instead; x = sum(w))),)) == (in_julia[1:2], in_julia[1:2])
+    end
+    # Where the expression can be an array of the state itself, the words name that array.
+    @testset "into an expression that can be an array of the state" begin
+        line = :([w, 2w][1][1] = 4.0)
+        said = refused_within((:(go!() = (x = ($line; sum(w)))),))
+        @test startswith(said, "`go!` writes into `w` in `x = begin (([w, 2w])[1])[1] = 4.0 sum(w) end`, where " *
+            "`([w, 2w])[1]` can be `w` itself. ")
+        @test occursin("Write into a copy, `copy(([w, 2w])[1])`, and assign `w` its new value where it has to change.", said)
+        @test refused_within((:(go!() = ($line; x = sum(w))),)) isa String
+        in_julia = julia_within((:(go!() = (x = ($line; sum(w)))),))
+        @test run_within((:(go!() = (w[1] = 4.0; x = sum(w))),)) == (in_julia[1:2], in_julia[1:2])
+    end
+    # One number that the text has fills the array in Julia. Each line that the words give is built, and gives Julia's value.
+    @testset "one number into a whole array: $line" for (line, words, instead) in (
+            (:(w .= 4.0), "Write `w = fill(4.0, size(w))`", :(w = fill(4.0, size(w)))),
+            (:(w .= -1), "Write `w = fill(-1.0, size(w))` for an array of `Float64`s and `w = fill(-1, size(w))` for one of integers",
+                :(w = fill(-1.0, size(w)))),
+            (:(if u > 0; w .= 4.0; end), "Write `w = fill(4.0, size(w))`", :(if u > 0; w = fill(4.0, size(w)); end)),
+            (:(begin; local v = 2w; v .= 4.0; w = v; end), "Write `v = fill(4.0, size(v))`",
+                :(begin; local v = 2w; v = fill(4.0, size(v)); w = v; end)))
+        said = try
+            run_within((:(go!() = ($line; x = sum(w))),))
+            "a method was built"
+        catch e
+            e isa ArgumentError ? e.msg : rethrow()
+        end
+        @test endswith(said, "has one number on the right. In Julia the line fills the array, and this package would give the " *
+            "name the number. " * words)
+        in_julia = julia_within((:(go!() = ($line; x = sum(w))),))
+        @test run_within((:(go!() = ($instead; x = sum(w))),)) == (in_julia[1:2], in_julia[1:2])
+    end
+    # An array that the expression makes itself can be written into under a name of the expression. `x` has the state's own
+    # `w` as well, which keeps its numbers.
+    @testset "into an array of the expression: $made" for made in (
+            :(let v = 2w; view(v, 1:1) .= 0.0; sum(v) end), :(let v = 2w; identity(v)[1] = 0.0; sum(v) end),
+            :(let v = 2w; v[1] = 0.0; sum(v) end), :(let v = copy(w); sort!(v; rev=true); v[1] end),
+            :(let v = w .+ 0.5; v[1] = 0.0; sum(v) end), :(let v = zeros(3); v[1] = w[2]; sum(v) end),
+            :(let r = (; b=-w); sort!(r.b)[1] end), :(let v = copy(w), z = v; z[1] = 5.0; sum(v) end),
+            :(let (v, z) = (copy(w), 2 .* w); v[1] = 5.0; sum(v) + sum(z) end),
+            :(let v; v = copy(w); v[1] = 5.0; sum(v) end),
+            :(let s = 0.0; for v in (copy(w), -2 .* w); s += sort!(v)[1]; end; s end),
+            :(let s = 0.0; for i in 1:2; local v = copy(w); v[1] += i; s += sum(v); end; s end),
+            :(let first_of(v) = sort!(v)[1]; first_of(-w) end))
+        for (parts, hints) in (((:(go!() = (x = $made + 10 * sum(w))),), (;)),
+                ((:(total = $made), :(go!() = (x = total + 10 * sum(w)))), (; total=0.0)))
+            expected = julia_within(parts)
+            @test expected[3] == [1.0, 2.0]
+            @test run_within(parts; hints) == (expected[1:2], expected[1:2])
+        end
+    end
+    # Alone, and as an argument of a call, which the build also writes for a function of `bindings`.
+    @testset "into an array of the expression, in $place: $made" for made in (
+            :(let v = 2w; v[1] = 0.0; sum(v) end), :(let first_of(v) = sort!(v)[1]; first_of(-w) end)),
+            (place, parts, hints) in (("a line", (:(go!() = (x = $made)),), (;)),
+                ("an argument of a line", (:(go!() = (x = max(sum(w), $made, 0.5))),), (;)),
+                ("an argument of an equation", (:(total = $made + 10 * sum(w)), :(go!() = (x = total))), (; total=0.0)))
+        expected = julia_within(parts)
+        @test expected[3] == [1.0, 2.0]
+        @test run_within(parts; hints) == (expected[1:2], expected[1:2])
+    end
+    # A name for an array of the state is that array, and Julia writes into it. So it stays refused, also where a call can
+    # hand on what it is given.
+    @testset "into an array of the state: $made" for made in (:(let v = w; v[1] = 0.0; sum(v) end),
+            :(let v = identity(w); v[1] = 0.0; sum(v) end), :(let v = handed_back(w); sort!(v; rev=true); v[1] end),
+            :(let v = view(w, 1:1); v .= 0.0; sum(v) end), :(let r = (; b=w); sort!(r.b; rev=true)[1] end),
+            :(let s = 0.0; for v in (copy(w), w); s += sort!(v; rev=true)[1]; end; s end),
+            :(let first_of(v) = sort!(v; rev=true)[1]; first_of(handed_back(w)) end))
+        for (parts, hints) in (((:(go!() = (x = $made)),), (;)), ((:(total = $made), :(go!() = (x = total))), (; total=0.0)))
+            @test julia_within(parts)[3] != [1.0, 2.0]
+            said = try
+                run_within(parts; hints)
+            catch e
+                sprint(showerror, e isa LoadError ? e.error : e)
+            end
+            @test said isa String && occursin("`w`", said)
+        end
     end
     @testset "$statement" for (statement, expected, said) in ASSIGNED_IN_LET
         @test julia_within((:(go!() = $statement),))[1:2] == expected
@@ -22926,6 +23122,57 @@ end
                 z.x = z.flag ? (z.n += 1.0; 2.0) : 3.0
             end))
     end
+end
+
+# Every value that a kernel reads is one of its quantities. The module's value of a name is none, also in a function.
+@testset "a `global` in a kernel" begin
+    said(name) = "cannot use `global $name`; where a line needs the module's `$name`, give it to the kernel as an input, under a " *
+        "name that no other quantity has"
+    @testset "$text" for (text, name) in (:(let; global NAMED_FACTOR; NAMED_FACTOR * n end) => :NAMED_FACTOR,
+            :(sum((global NAMED_FACTOR; a * NAMED_FACTOR) for a in w)) => :NAMED_FACTOR, :(sum(a -> (global u; a * u), w)) => :u,
+            :(sum(let; global NAMED_FACTOR; a * NAMED_FACTOR end for a in w)) => :NAMED_FACTOR,
+            :(begin scaled(a) = (global NAMED_FACTOR; a * NAMED_FACTOR); scaled(n) end) => :NAMED_FACTOR,
+            :(global NAMED_FACTOR; NAMED_FACTOR * n) => :NAMED_FACTOR, :(let a = n; global u; a + u end) => :u,
+            :(let a = n; for i in 1:2; global u; a += u; end; a end) => :u)
+        @test refused_within((:(go!() = (x = $text)),)) == "a kernel update " * said(name)
+        @test refused_within((:(total = $text), :(go!() = (x = total)))) == "an equation of a state " * said(name)
+    end
+    @test refused_within((:(go!() = (global u; x = u)),)) == "a kernel update " * said(:u)
+    # The way out that the words name: `u` as the module's value, under a name of its own.
+    @test run_within((:(go!() = (x = let a = u; a * n end)),)) == ((3.0, 3.0), (3.0, 3.0))
+    @test refused_within((:(go!() = (x = let; global u = 2.0; u + n end)),)) ==
+        "a kernel update cannot use `global u = 2.0`; a kernel gives a value to its own names, and to none of the module"
+end
+
+# The build splits a line at a choice whose condition it may know. One that stands in the line again has the same answer.
+@testset "a condition that a line asks again is decided once" begin
+    splits(x) = x isa GlobalRef ? Int(x.name === :_kernel_choice) : x isa Expr ? sum(splits, x.args; init=0) : 0
+    written(parts...) = splits(macroexpand(UpdateSyntax, kernel_within(parts); recursive=false))
+    sum_of(choices) = Expr(:call, :+, choices...)
+    # An update leaves `isnothing(part) ? a : b` whole in its line, and an equation is split at it.
+    again(count) = sum_of(:(isnothing(part) ? $k * n : u) for k in 1:count)
+    apart(count) = sum_of(:(isnothing($name) ? $name : u) for name in (:part, :flag, :n)[1:count])
+    in_equation(right) = written(:(total = $right), :(go!() = (x = total)))
+    @test [in_equation(again(count)) for count in 1:4] == [1, 1, 1, 1]
+    @test [in_equation(apart(count)) for count in 1:3] == [1, 4, 13]
+    by_flag(count) = [:(flag ? $k * n : u) for k in 1:count]
+    @test [written(:(go!() = (x = $(sum_of(by_flag(count)))))) for count in 1:4] == [1, 1, 1, 1]
+    @test [written(:(go!() = (x = max($(by_flag(count)...))))) for count in 1:4] == [1, 1, 1, 1]
+    @testset "$right" for (right, expected) in (again(4) => 30.0,
+            :((!isnothing(part) ? part : n) + (!isnothing(part) ? part : u)) => 4.0,
+            :((flag ? n : u) + (flag ? 2n : u) + (flag ? 1.0 : n) + (flag ? sum(w) : u)) => 13.0,
+            :((isnothing(part) ? n : u) + (flag ? n : u) + (isnothing(part) ? u : n) + (flag ? u : n)) => 8.0,
+            :(isnothing(part) ? (isnothing(part) ? n : u) : part) => 3.0,
+            # The name of the `let` is another one.
+            :((isnothing(part) ? n : u) + let part = 2.0; isnothing(part) ? 0.0 : part end) => 5.0)
+        parts = (:(go!() = (x = $right)),)
+        @test julia_within(parts)[1] == expected
+        @test run_within(parts) == ((expected, 3.0), (expected, 3.0))
+    end
+    # A fault is said of the arm that has it, also behind an arm of the same condition.
+    line = :(x = (isnothing(part) ? n : u) + (isnothing(part) ? nowhere(n) : u))
+    @test_throws "in the arm `nowhere(n)` of `x = (isnothing(part) ? n : u) + (isnothing(part) ? nowhere(n) : u)`" run_within(
+        (:(go!() = $line),))
 end
 
 # What a line holds of the methods of the state is moved in front of it. Out of a loop or a function in the line it can only
@@ -24388,14 +24635,62 @@ end
             (:through!, (:out,), (18.0,)), (:in_branch!, (:out,), (6.0,)), (:in_condition!, (:out,), (6.0,)),
             (:in_while!, (:out,), (6.0,)), (:plain!, (:out, :b), (6.0, 6.0)),
             (:plain!, (:out, :c), (6.0, 9.0)))
-        @test_throws "cannot infer sampler layout for b, c: the build knows no shape for the result of `b = mean_of(a)`" build(
-            update, outputs)
+        @test_throws "cannot infer sampler layout for b, c: the build knows no shape for the result of " *
+            "`b = shifted_mean_of(a)`" build(update, outputs)
         @test both_ways(build(update, outputs; hints=(; b=1.0))) == (expected, expected)
     end
     counts(update; kw...) = compile_state_transition(UpdateSyntax.counts_beside, update, (; x=3.0, out=0.0); outputs=(:out,), kw...)
     @test both_ways(counts(:plain!)) == ((6.0,), (6.0,))
-    @test_throws "cannot infer sampler layout for k: the build knows no shape for the result of `k = rounds_of(a)`" counts(:in_count!)
+    @test_throws "cannot infer sampler layout for k: the build knows no shape for the result of `k = rounds_set_for(a)`" counts(
+        :in_count!)
     @test both_ways(counts(:in_count!; hints=(; k=1))) == ((6.0,), (6.0,))
+end
+
+@testset "one number that a function makes of a named tuple or a tuple has a shape" begin
+    build(state, update, x=3.0; kw...) = compile_state_transition(state, update, (; x, out=0.0); outputs=(:out,), kw...)
+    # The same in plain Julia. `out` is 0.0 before the call.
+    U = UpdateSyntax
+    function in_equations(x)
+        a, out = U.moments_of(x), 0.0
+        for _ in 1:U.rounds_of(a)
+            out += U.mean_of(a)
+        end
+        U.is_high(a, 5.0) ? out + 100.0 : out
+    end
+    function in_lines(x)
+        own = (; mu=x + 1.0, n=x)
+        m = U.mean_of(own)
+        U.is_high(own, x) ? m + U.width_between((x, m)) : 0.0
+    end
+    inside_a_line(x) = (a = U.moments_of(x); 2 * U.mean_of(a) + U.width_between((U.mean_of(a), x)))
+    @testset "$update, x = $x" for (update, in_julia) in ((:in_equations!, in_equations), (:in_lines!, in_lines),
+            (:inside_a_line!, inside_a_line)), x in (3.0, 1.0)
+        s = build(U.numbers_of_a_record, update, x)
+        @test only(values(run!(s))) === only(values(transition!(prepare_julia(s)))) === in_julia(x)
+    end
+    # The same of arrays, and of a named tuple inside another one, for a function that is marked `@traceable`. With
+    # `x = 1.0` the two arrays are near each other, and with `x = 0.25` they are not.
+    @testset "of arrays: $update, x = $x" for (update, in_julia) in (
+            (:flag!, x -> U.all_near([1.0, 2.0], [1.5, 2.0], x) ? 1.0 : 2.0),
+            (:several!, x -> (parts = U.least_and_sum([1.0, 2.0]); parts[3] ? parts[1] + 10 * parts[2] : 0.0)),
+            (:inside_another!, x -> 2 * U.mean_of_part((; part=(; mu=x, n=x), n=x))),
+            (:by_method!, x -> U.all_near([1.0, 2.0], [1.5, 2.0], x) ? x : -x)), x in (1.0, 0.25)
+        s = compile_state_transition(U.numbers_of_arrays, update, (; v=[1.0, 2.0], w=[1.5, 2.0], x, out=0.0); outputs=(:out,))
+        @test only(values(run!(s))) === only(values(transition!(prepare_julia(s)))) === in_julia(x)
+    end
+    # Anything else stops the build in the words that it has for every name without a shape, which list all of the state's.
+    @testset "still without a shape: $update" for update in (:array!, :record!, :two_types!)
+        said = try
+            build(U.no_number_of_a_record, update)
+            "a method was built"
+        catch err
+            err isa ArgumentError ? err.msg : rethrow()
+        end
+        @test said == "cannot infer sampler layout for pair, nested, either: the build knows no shape for the result of " *
+            "`pair = pair_of_numbers(a)`. In an update, an earlier line can start the name from a value whose shape is " *
+            "known, as `pair = zero(x)` does. Where the function that builds the method takes `hints`, an example of the " *
+            "value does it too: `hints=(; pair=value)`"
+    end
 end
 
 @testset "a named tuple written in the argument of a call" begin
@@ -24482,20 +24777,17 @@ end
         @test values(out) == (4.5, 4)
         @test out.scale isa AbstractFloat && out.steps isa Integer
     end
-    # The build knows the shape of numbers that a function returns under names, and not of one number that it
-    # makes of a named tuple. The copy `scale = width` gives `width` the shape of `scale`. Elsewhere an example gives it.
+    # The build knows the shape of one number that a function makes of a named tuple, as `width`. An example of it, as
+    # versions up to 0.1.99 need for `take_more!`, changes nothing.
     equation(name, state=UpdateSyntax.record_equation; kw...) =
         compile_state_transition(state, name, (; low=1.0, high=3.5, scale=2.0); outputs=(:scale,), kw...)
-    @test_throws "the build knows no shape for the result of `width = gap_of(" equation(:take_more!)
     for (s, expected) in ((equation(:take!), 5.0), (equation(:take!, UpdateSyntax.record_equation_plain), 5.0),
-            (equation(:take_more!; hints=(; width=0.0)), 6.0))
+            (equation(:take_more!), 6.0), (equation(:take_more!; hints=(; width=0.0)), 6.0))
         @test only(values(run!(s))) == only(values(transition!(prepare_julia(s)))) == expected
     end
-    # Fields named like no quantity of the state: 2.0 * (3.5 - 1.0), in an update and in an equation. The equation
-    # of `width` is set up for `gap!` too, which has no line with `width`: there an example gives it its shape, as
-    # for `take_more!`. In `take!` the copy `s = width` does.
-    @testset "fields named like no quantity: $name" for (name, hints) in ((:gap!, (; width=0.0)), (:take!, (;)))
-        s = compile_state_transition(UpdateSyntax.record_other_names, name, (; a=1.0, b=3.5, s=2.0); outputs=(:s,), hints)
+    # Fields named like no quantity of the state: 2.0 * (3.5 - 1.0), in an update and in an equation.
+    @testset "fields named like no quantity: $name" for name in (:gap!, :take!)
+        s = compile_state_transition(UpdateSyntax.record_other_names, name, (; a=1.0, b=3.5, s=2.0); outputs=(:s,))
         @test only(values(run!(s))) == only(values(transition!(prepare_julia(s)))) == 5.0
     end
     # The forms that the refusal of `a, = ...` names (`entry_forms`): 2 * 2.0 beside a dropped result, the quotient

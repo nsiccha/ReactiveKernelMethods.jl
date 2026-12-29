@@ -1094,11 +1094,8 @@ effective = kish_effective_size(log_weights, n)
   A state of your own holds the kernel under a name in its equations,
   `look = ess_rhat_point(draws, counted, n)`, and reads `look.rhat`. The
   numbers are computed again only after `draws`, `counted` or `n` changed.
-  `compile_state_transition` of that state needs the hint
-  `hints = (; look = (; got = (0.0, 0.0, 0.0, true)))`: `got` is the kernel's
-  field with the four results. A state that calls `worst_ess_rhat` in an
-  equation of its own, `look = worst_ess_rhat(draws, counted, n)`, gives the
-  hint under its own name, `hints = (; look = (0.0, 0.0, 0.0, true))`.
+  It can also call `worst_ess_rhat` in an equation of its own,
+  `look = worst_ess_rhat(draws, counted, n)`, and read `look[1]` to `look[4]`.
 - What the method costs in Julia, timed once with version 0.1.96 on one CPU
   of a busy host, for 100 coordinates and 4 chains of 1,000 draws
   (`benchmark/diagnostics/time.jl`). Building the method took 4.2 s,

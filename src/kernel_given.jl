@@ -1590,15 +1590,24 @@ function _kernel_dotted(build, s, @nospecialize(target), @nospecialize(said), pl
             length(rule.outputs) == 1 && get(layouts.values, only(rule.outputs), nothing) isa AbstractArray || continue
             what = _on_the_right(ctx, rule, only(rule.outputs), Symbol[])
             what === :other && continue
-            line, fills = _text_said(_said_built(said)), "`$target = fill(y, size($target))`"
-            throw(ArgumentError(what === :number ? "`$line` has one number on the right. In Julia the line fills the array, " *
-                "and this package would give the name the number. Write $fills, with the expression that computes the number " *
-                "in the place of `y`" : "the build cannot tell whether `$line` has one number or an array on the right. Julia " *
-                "fills the array with one number, and this package would give the name the number. Write $fills for a number " *
-                "and `$target = y` for an array, with the expression that computes it in the place of `y`"))
+            what === :number && _refuse_one_number(target, said)
+            throw(ArgumentError("the build cannot tell whether `$(_text_said(_said_built(said)))` has one number or an array " *
+                "on the right. Julia fills the array with one number, and this package would give the name the number. Write " *
+                "$(_filled_with(target, :y)) for a number and `$target = y` for an array, with the expression that computes it " *
+                "in the place of `y`"))
         end
     end
     _kernel_into!(s, built, place)
+end
+_filled_with(@nospecialize(target), number) = "`$target = fill($number, size($target))`"
+# `number` is the one that the text has on the right, and `nothing` for an expression that computes it. Julia converts the 0
+# of `w .= 0` for an array of `Float64`s, and `fill(0, size(w))` holds integers.
+function _refuse_one_number(@nospecialize(target), @nospecialize(said), @nospecialize(number)=nothing)
+    write = isnothing(number) ? _filled_with(target, :y) * ", with the expression that computes the number in the place of `y`" :
+        number isa Int ? _filled_with(target, float(number)) * " for an array of `Float64`s and " *
+            _filled_with(target, number) * " for one of integers" : _filled_with(target, number)
+    throw(ArgumentError("`$(_text_said(_said_built(said)))` has one number on the right. In Julia the line fills the array, " *
+        "and this package would give the name the number. Write $write"))
 end
 # What the equation `rule` gives `name`: one `:number` on every path, `:unknown` where a form that is new in 0.1.97 keeps the
 # build from telling, or something `:other`. For `w .= u` the name `u` got its layout from `w`, so the lines that give `u` a

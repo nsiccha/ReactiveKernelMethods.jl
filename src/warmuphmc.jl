@@ -1490,7 +1490,7 @@ function warmuphmc_method(; value_and_gradient::Union{Nothing,BlackBoxKernel,Pur
             leaf_log_scale=zeros(T, length(prototype.control)-ns), leaf_group=z,
             row_position=zeros(T, d), row_gradient=zeros(T, d), row_model=zeros(T, d), row_jacobian=z,
             moved_position=zeros(T, d), moved_gradient=zeros(T, d),
-            moved_model=zeros(T, d), moved_jacobian=z, row_returns=false, moved_returns=false,
+            moved_model=zeros(T, d), moved_jacobian=z, moved_returns=false,
             recovered_model=zeros(T, d), recovered_jacobian=z, point_returns=false,
             moved_q_delta=zeros(T, d), moved_g_delta=zeros(T, d), moved_above_g=zeros(Int, d),
             moved_below_g=zeros(Int, d), moved_finite=false,
