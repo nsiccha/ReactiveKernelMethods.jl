@@ -898,6 +898,16 @@ metric, so a restart can replace a factor that was the better metric. Dual avera
 goes on from the step size that it found under the factor, so the first transitions
 after that restart may be poor.
 
+Take the factor for a target with a few long directions, not everywhere. Three Gaussians
+in 50 coordinates, 20 chains of 1,000 draws each, against the diagonal:
+
+- Every pair correlated by 0.95: the worst direction had over 1,000 effective draws in
+  19 chains, and 1 to 13 with the diagonal.
+- Neighbours correlated by 0.95: no gain was shown. Nearly every chain restarted after its
+  first window and went on with the diagonal.
+- Independent coordinates with scales from 0.1 to 10: every chain restarted, and an
+  effective draw cost about 3 percent more gradients.
+
 For an adaptive level frame, `n_cells=length(k.indices)` counts all cells and
 `n_states=length(k.level.effect)` counts the trailing walk states. Pass
 `indices=k.indices, control=k.initial_control`. The prototype appends one phi
