@@ -114,8 +114,11 @@ this file. An entry that breaks something a dependant relies on says
   the arrays of `v[1:2]` is refused where these are quantities of the state, as
   `t = sum(map(v -> (for u in v[1:2]; sort!(u); end; 0.0), ((x, w), (x, w))))`.
   `x` and `w` kept their values, and Julia sorts both. The message names the part
-  to copy: `deepcopy(v[1:2])`. The same loop over `v` was refused already. So
-  is a loop over a name for such entries, as after `r = v[1:2]`.
+  to copy: `deepcopy(v[1:2])`. The same loop over `v` was refused already.
+  - The same goes for a loop over a name for such entries, as after
+    `r = v[1:2]`, for a loop over a choice between two ranges or over a name
+    for a list `[x, w]`, and for a tuple on the left, as in
+    `local (a, b) = v[1:2]; sort!(b)`.
 
 ### A write into what `float(x)` gives
 

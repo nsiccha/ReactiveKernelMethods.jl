@@ -29,13 +29,20 @@
 # and one stands for a condition that the run answers, and not the build (`_by_build`):
 #   Expr(:kr_run, c)
 
+# The names to which a line gives entries of its right side: in turn, as `u in v[1:2]` does, or by a tuple on the left, as
+# `(a, b) = v[1:2]`.
+struct _NamesGiven
+    names::Tuple{Vararg{Symbol}}
+    in_turn::Bool
+end
 # One reading of a call, or of a read of an entry or a field; or of a function of the text, whose argument `name` has the
-# value. `called` is false where it was read in a function of the text for no call of that function.
+# value; or of a line that gives `name` entries of the value. `called` is false where it was read in a function of the text for
+# no call of that function.
 struct _ReadValue
     node::Expr
     value::Any
     called::Bool
-    name::Union{Nothing,Symbol}
+    name::Union{Nothing,Symbol,_NamesGiven}
 end
 # A function of the text that a function of which nothing is known can call: with what, and what comes back. Each reading of
 # the function around it makes it anew. All that are made are held as this one.
@@ -160,7 +167,9 @@ function _value_in!(t::_TextValues, x)
         # `a .= b` and `a .+= b` write numbers into the array that `a` is.
         (head === :.= || startswith(String(head), ".")) && return nothing
         head === :(=) || (given = Expr(:call, _kr_updates[head], target isa Symbol ? value(target) : target, given))
+        seen = length(t.taken)
         _takes_value!(t, target, given)
+        Meta.isexpr(target, :tuple) && _note_names!(t, x, given, seen, false)
         return given
     elseif head in (:if, :elseif)
         c, before, depth = _condition_in!(t, x), copy(t.names), length(t.path)
@@ -615,11 +624,39 @@ function _value_of_generator(t::_TextValues, x)
     end
     Expr(:generator, _value_in!(inner, term))
 end
-# The loop over `head`, as `u = parts`, whose right side has the value `range`. A name is no call that a question can be about,
-# so the head is read in its place.
+# The loop over `head`, as `u = parts`, whose right side has the value `range`.
 function _takes_entries!(t::_TextValues, head, range)
-    last(head.args) isa Symbol && _note!(t, head, range)
+    seen = length(t.taken)
     _takes_entry!(t, first(head.args), range)
+    _note_names!(t, head, range, seen, true)
+end
+# Notes the line `x` where it gives names entries of its right side, which has this `value`, and ReactiveKernels takes them
+# for new arrays. No call and no bracket in the text says there that `a` is an array of the state. `t.taken` has what the line
+# gave after `seen`.
+function _note_names!(t::_TextValues, x, value, seen, in_turn)
+    names = unique!(Symbol[n for (n, v) in t.taken[seen+1:end] if _is_taken_for_new(v) && !isempty(_held_names(v, t.caller))])
+    isempty(names) || _note!(t, x, value, _NamesGiven(Tuple(names), in_turn))
+end
+# For ReactiveKernels a range as `parts[1:2]` and a list as `[x, w]` are arrays of their own, and it follows a tuple. Whether the
+# value `x` is an entry of such an array, and whether the entries of `x` are.
+_is_taken_for_new(x) = Meta.isexpr(x, :ref) ? !_names_several(x.args[2:end]) && _has_entries_as_new(first(x.args)) :
+    Meta.isexpr(x, :if) ? any(_is_taken_for_new, x.args[2:end]) : Meta.isexpr(x, :kr_of) && any(_is_taken_for_new, x.args)
+function _has_entries_as_new(x)
+    Meta.isexpr(x, :vect) && return true
+    Meta.isexpr(x, :if) && return any(_has_entries_as_new, x.args[2:end])
+    Meta.isexpr(x, :kr_of) && return any(_has_entries_as_new, x.args)
+    Meta.isexpr(x, :tuple) && return any(a -> Meta.isexpr(a, :...) && _has_entries_as_new(only(a.args)), x.args)
+    Meta.isexpr(x, :ref) || return false
+    _names_several(x.args[2:end]) || _has_entries_as_new(_entry_spelled_out(first(x.args), x.args[2:end], nothing, false))
+end
+# The line `x` with `entry` for these names, and with a new value for each other one.
+function _with_names_given(x, given::_NamesGiven, entry)
+    value(a) = a isa Symbol ? (a in given.names ? entry : gensym(:given)) : Meta.isexpr(a, :(::), 2) ? value(first(a.args)) :
+        Meta.isexpr(a, :...) ? Expr(:..., Expr(:tuple, value(only(a.args)))) :
+        Meta.isexpr(a, :parameters) ? Expr(:parameters, (Expr(:kw, n, value(n)) for n in a.args)...) :
+        Meta.isexpr(a, :tuple) ? Expr(:tuple, (value(b) for b in a.args)...) : gensym(:given)
+    right = value(first(x.args))
+    Expr(:(=), first(x.args), given.in_turn ? Expr(:tuple, right) : right)
 end
 # `target` takes the entries of `range` in turn.
 function _takes_entry!(t::_TextValues, target, range)
@@ -945,7 +982,7 @@ function _given_questions(updates, caller, counting, x, said, choices=_choices)
     end
     for (k, r) in enumerate(readings)
         call, its = r.node, r.value
-        if !isnothing(r.name)
+        if r.name isa Symbol
             isempty(_held_names(its, caller)) && continue
             # The text has the body of a function, and no `arguments -> body` where it writes `function`.
             body = last(call.args)
@@ -976,22 +1013,20 @@ function _given_questions(updates, caller, counting, x, said, choices=_choices)
         asked_of = of_several ? !isempty(_held_names(its, caller)) :
             Meta.isexpr(its, :call) ? call.head in (:call, :do) && _is_asked(its, caller) :
             (call.head in (:call, :do) || (_is_dotted_call(call) && !_is_dotted_call(its))) && !isempty(_held_names(its, caller))
-        # A loop over such a range writes into its entries, as `for u in v[1:2]; sort!(u); end` does.
-        # So does one over a name for it, whose head is read (`_takes_entries!`).
-        named = Meta.isexpr(call, :(=))
-        in_turn = !isempty(_held_names(its, caller)) &&
-            (named ? _can_be_range(its) : Meta.isexpr(call, :ref) && _names_several(call.args[2:end]) && _loops_over(x, call))
-        (named ? in_turn : asked_of || in_turn || _can_hold_entries(its, caller) || _can_be_bound(its)) || continue
+        # A line that gives names such entries writes into them where the text writes into the names, as
+        # `for u in v[1:2]; sort!(u); end` does.
+        named = r.name isa _NamesGiven
+        named || asked_of || _can_hold_entries(its, caller) || _can_be_bound(its) || continue
         # What is written can be one entry of the value, as in `sort!(pair(x)[1])`.
         part, value = call, its
         for next in Iterators.drop(readings, k)
             next.node === call && break
             _reads_entry(next.node, part) && ((part, value) = (next.node, next.value))
         end
-        get!(written, part) do
+        get!(written, (part, r.name)) do
             entry = gensym(:entry)
             # `float(mine(x))` is asked about as a whole.
-            reads = _replace_node(x, part, named ? Expr(:(=), first(part.args), entry) : entry)
+            reads = _replace_node(x, part, named ? _with_names_given(part, r.name, entry) : entry)
             reads = _without_updates(updates, _splats_as_arguments(reads))
             reads = _spelled_out(reads, caller, false, _HANDS_ON_BY_TYPE)
             # The whole text does not show a write in a function that another one returns, as in `a -> (b -> sort!(f(b)))`,
@@ -1002,15 +1037,6 @@ function _given_questions(updates, caller, counting, x, said, choices=_choices)
         ask!(part, named ? last(part.args) : part, value)
     end
     append!(asked, unnamed)
-end
-# Whether the value `x` can be several entries of another one, as `v[1:2]` and `c ? v[1:2] : w`.
-_can_be_range(x) = Meta.isexpr(x, :ref) ? _names_several(x.args[2:end]) : Meta.isexpr(x, :if) ? any(_can_be_range, x.args[2:end]) :
-    Meta.isexpr(x, :kr_of) && any(_can_be_range, x.args)
-# Whether a loop, a comprehension or a generator in `x` runs over what `node` gives.
-function _loops_over(x, node)
-    x isa Expr && x.head ∉ (:quote, :inert) || return false
-    over = x.head === :for ? _statements(first(x.args)) : x.head in (:generator, :filter) ? x.args[2:end] : ()
-    any(a -> Meta.isexpr(a, :(=), 2) && last(a.args) === node, over) || any(a -> _loops_over(a, node), x.args)
 end
 # `x` and the texts in it that have the name `n`, the innermost first.
 function _texts_around(x, n, found=Any[])

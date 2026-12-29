@@ -25441,7 +25441,13 @@ end
                 "sum(sum(sort!(u)) for u in r)", "sum([sum(sort!(u)) for u in r])", "for u in r, i in 1:2; u[i] = 0.0; end; 0.0"))...,
             ("local r = v[1:2]; local f = r; for u in f; sort!(u); end; 0.0", "f"), ("let r = v[1:2]; for u in r; sort!(u); end; 0.0 end", "r"),
             ("local r = length(v) > 1 ? v[1:2] : v[2:2]; for u in r; sort!(u); end; 0.0", "r"),
-            ("local (r, a) = (v[1:2], 1.0); for u in r; sort!(u); end; 0.0", "r"))
+            ("local (r, a) = (v[1:2], 1.0); for u in r; sort!(u); end; 0.0", "r"),
+            # A tuple on the left, and a loop over a choice, a list of ranges or the entries of one.
+            ("local (a, b) = v[1:2]; sort!(b); 0.0", "v[1:2]"), ("let (a, b) = v[1:2]; sort!(b); 0.0 end", "v[1:2]"),
+            ("local r = v[1:2]; local (a, b) = r; sort!(a); 0.0", "r"), ("local (a, b...) = v[1:2]; sort!(a); 0.0", "v[1:2]"),
+            ("for u in (length(v) > 1 ? v[1:2] : v[2:2]); sort!(u); end; 0.0", "length(v) > 1 ? v[1:2] : v[2:2]"),
+            ("for r in (v[1:2], v[2:2]), u in r; sort!(u); end; 0.0", "r"), ("for (a, b) in (v[1:2],); sort!(a); end; 0.0", "(v[1:2],)"),
+            ("for u in [v[1:2]...]; sort!(u); end; 0.0", "[v[1:2]...]"), ("local r = [x, y]; for u in r; sort!(u); end; 0.0", "r"))
         said = refused_alone(in_each(body); names...)
         @test startswith(said, "`go!` writes into `x` or `y` in `")
         @test occursin("where `$part` can hold one of them itself. ", said)
@@ -25463,6 +25469,10 @@ end
             in_each("local r = deepcopy(v[1:2]); for u in r; sort!(u); end; 0.0"),
             in_each("local r = v[1:2]; for u in r; u = copy(u); sort!(u); end; 0.0"),
             in_each("local r = v[1:2]; r = (2 .* r[1], 1 .* r[2]); for u in r; sort!(u); end; 0.0"),
+            # The other name of the line is that of a new array.
+            in_each("local (a, b) = (copy(x), v[1:2]); sort!(a); 0.0"), in_each("for (a, b) in ((copy(x), v[1:2]),); sort!(a); end; 0.0"),
+            in_each("local (a, (b, u)) = (copy(x), v[1:2]); sort!(a); 0.0"), in_each("local (a, b) = v[1:2]; sort!(copy(b)); 0.0"),
+            in_each("local (a, b) = v[1:2]; a = copy(a); sort!(a); 0.0"), in_each("local (a, b) = copy.(v[1:2]); sort!(b); 0.0"),
             :(t = sum(map(v -> (for u in v[1:2]; u += 1.0; end; sum(v)), (x, y)))),
             :(t = sum(map(v -> sum(sum(sort!([u, 1.0])) for u in v[1:2]), (x, y)))))
         @test refused_alone(line; names...) == "a method was built"
