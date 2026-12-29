@@ -212,6 +212,16 @@ end
     right("a1, b1 = y, copy(y)\nb1[1] = 9.0\nout = sum(a1)")
     right("t = copy(w')\nw[1] = 9.0\nout = sum(t)")
     right("w[1] = 9.0\nt = w'\nout = sum(t)")
+    # A line that writes every entry needs none of the old ones, and one that reads them does.
+    @testset "$write after a write that the name has missed" for write in ("y .= w", "y .= 2.0", "y .= 2 .* w", "y .= z2", "copy!(y, w)")
+        right("z2 = y\nz2[1] = 9.0\n$write\nout = sum(y)")
+        right("hands_on!(a) = begin\na[1] = 9.0\nreturn a\nend", "z2 = hands_on!(y)\n$write\nout = sum(y)")
+        right("z2 = y\nz2[1] = 9.0\n$write\ny[1] += 1.0\nout = sum(y)")
+    end
+    for write in ("y .= y .+ 1.0", "y .+= 1.0", "y .= w .+ y[1]", "y .= sum(y)", "y .= y", "y[1:1] .= 0.0", "if c\ny .= w\nend")
+        refused("y", "z2", "z2", "y", "z2 = y\nz2[1] = 9.0\n$write\nout = sum(y)")
+    end
+    refused("y", "z2", "y", "z2", "z2 = y\nz2[1] = 9.0\ny .= w\nout = sum(z2)")
     # What the second name holds is computed anew, or the name gets another value.
     right("z2 = y\nz2 = 2 .* z2\nout = sum(y)")
     right("z2 = y\nz2 = w\ny[1] = 9.0\nout = sum(z2)")
@@ -1137,6 +1147,19 @@ end
     right(9.0, chosen * "r.in.u = 50.0\nr.in.total = 9.0\nout = r.in.total")
     # What the words propose.
     right(55.0, "if c\nr = (; in=inner, k=1.0)\nelse\nr = (; in=other, k=2.0)\nend\n" * follows("r.in"))
+end
+
+@kernel with_weights(u) = begin
+    weights = 2 .* u
+end
+@testset "every entry of an array that a state in a named tuple computes" begin
+    of_two(write) = build("inner = with_weights(y)\nother = with_weights(w)", "r = c ? (; in=inner, k=1.0) : (; in=other, k=2.0)\n" *
+        "r.in.u = 3 .* w\n$write\nout = sum(r.in.weights)", (:out,))
+    for (write, value) in ("r.in.weights .= 4.0" => 8.0, "r.in.weights .= 2 .* y" => 6.0)
+        s = of_two(write)
+        @test run!(s).out == value && transition!(prepare_julia(s)).out == value
+    end
+    @test_throws "A line gives `r.in.u` another value, and `r.in.weights` is read after that" of_two("r.in.weights .= 2 .* r.in.weights")
 end
 
 # A function can give back the state that it took, and the build sees one value with the state's fields.

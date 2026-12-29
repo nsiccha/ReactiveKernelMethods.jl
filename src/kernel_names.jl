@@ -1002,9 +1002,26 @@ end
 function _reads_of(w::_NameWalk, x::MethodInstruction)
     reads = Symbol[]
     alone = _NameUses(w.uses.ctx, w.uses.whole, w.uses.counters, Int[])
-    _uses!(alone, reads, x)
+    _uses!(alone, reads, _beside_filled(w.uses.ctx, x))
     append!(reads, alone.numbers)
 end
+# `x` without the array `w` of `w .= v` among what it reads. The line takes the type and the shape of `w`, and no write into
+# its entries changes those. In `w .= w .+ 1.0` the right side reads the entries.
+_beside_filled(ctx, x::MethodInstruction) = x
+_beside_filled(ctx, x::Sequence) = Sequence(MethodInstruction[_beside_filled(ctx, i) for i in x.instructions])
+_beside_filled(ctx, x::Choose) = Choose(x.condition, _beside_filled(ctx, x.yes), _beside_filled(ctx, x.no))
+function _beside_filled(ctx, x::Transition)
+    x.kernel isa PureKernel || return x
+    for line in get(ctx.build.computed, getfield(x.kernel, :spec), ())
+        math = (line::_LayoutRule).infer
+        math isa _MathLayout && length(math.expressions) == 1 && length(math.ports) == length(x.inputs) || continue
+        w, v = _filled(only(math.expressions))
+        at = findfirst(==(w), math.ports)
+        isnothing(at) || _holds_symbol(v, w) || return Transition(x.outputs, x.kernel, (x.inputs[1:at-1]..., x.inputs[at+1:end]...))
+    end
+    x
+end
+_holds_symbol(@nospecialize(x), n::Symbol) = x === n || x isa Expr && any(a -> _holds_symbol(a, n), x.args)
 _names_after!(w::_NameWalk, at::_Known, x::Materialize) = at
 function _names_after!(w::_NameWalk, at::_Known, x::Union{Assign,CopyFields,Publish})
     pairs = _handed(x)
@@ -1597,7 +1614,7 @@ _given_after(u, x, behind, at, ::Union{Materialize,_NameLine}) = at
 _given_after(u, x, behind, at, i::MethodInstruction) = _given_by_line(u, x, behind, at, i)
 function _given_by_line(u, x, behind, at::_GivenLast, i)
     reads = Symbol[]
-    _joining(u.ctx, n -> (push!(reads, n); n), i)
+    _joining(u.ctx, n -> (push!(reads, n); n), _beside_filled(u.ctx, i))
     _read_of_given(u, x, behind, at, reads)
     written = Set{Symbol}()
     _each_write(n -> push!(written, n), i)
@@ -1782,7 +1799,7 @@ function _field_of(u, x::_WithoutEquations, n::Symbol)
 end
 function _given_by_line(u, (x, states), behind, at::_LeftBehind, i)
     reads = Symbol[]
-    _joining(u.ctx, n -> (push!(reads, n); n), i)
+    _joining(u.ctx, n -> (push!(reads, n); n), _beside_filled(u.ctx, i))
     _read_of_given(u, (x, states), behind, at, reads)
     written = Set{Symbol}()
     _each_write(n -> push!(written, n), i)
