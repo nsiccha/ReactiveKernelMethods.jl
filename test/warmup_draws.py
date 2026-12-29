@@ -15,6 +15,12 @@ dense bundle builds has two keys. The dense chain's first transition takes the
 target's value and gradient at the start from the state: the builder is given
 both and refuses the chain without them.
 
+The dense chain's momentum factor is computed anew where the metric changed. A
+batch of chains must factor only at an evaluation where one of its chains has a
+new metric, and each chain must end where it ends by itself. The factorizations
+that run are counted, for the factor's kernel in both modes of the runtime checks
+and for the batch's rounds.
+
 A ``Float32`` case, where the directory has one, starts from the builder's
 state too. The builder gives the chain's own key as the 64-bit integer and the
 keys that a round computes as typed JAX keys, which is how a ``float32`` module
@@ -32,7 +38,9 @@ sys.dont_write_bytecode = True
 import importlib.util
 import json
 import traceback
+from contextlib import contextmanager
 from pathlib import Path
+from unittest.mock import patch
 
 import jax
 
@@ -42,6 +50,7 @@ import numpy as np
 
 from module_frames import refusal
 from rkm_bundle import ExportBundle
+from rkm_checks import Checks
 from rkm_warmuphmc import stream_fold, stream_key, transition_key, warmuphmc_state
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -163,13 +172,16 @@ def target(case):
     return value_and_gradient
 
 
-def bound(case, directory):
-    """The case's emitted module with the test's target bound, in the case's floating-point type."""
-    name = case["name"]
+def loaded(name, directory):
     spec = importlib.util.spec_from_file_location(f"warmup_draws_{name}", directory / f"{name}.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    return module.bind(value_and_gradient=target(case))
+    return module
+
+
+def bound(case, directory):
+    """The case's emitted module with the test's target bound, in the case's floating-point type."""
+    return loaded(case["name"], directory).bind(value_and_gradient=target(case))
 
 
 def advance(method, state, rounds):
@@ -205,6 +217,66 @@ def compare(method, state, final, tolerance=1e-7):
                 failures.append(quantity)
             checked += 1
     return checked, worst, failures
+
+
+@contextmanager
+def counted_factorizations():
+    """A function that calls another and gives its result and how many factorizations ran.
+
+    The count is of the programs traced inside this context. A run for a whole
+    batch counts once, because the callback is given nothing that a map batches.
+    """
+    ran, factorize = [], jnp.linalg.cholesky
+
+    def counted(*args, **kwargs):
+        jax.debug.callback(lambda: ran.append(None))
+        return factorize(*args, **kwargs)
+
+    def count(function, *args):
+        jax.effects_barrier()
+        ran.clear()
+        result = jax.block_until_ready(function(*args))
+        jax.effects_barrier()
+        return result, len(ran)
+
+    with patch.object(jnp.linalg, "cholesky", counted):
+        yield count
+
+
+def check_batch(case, directory):
+    """A batch factors a metric only where one of its chains has a new one, in both modes of the checks."""
+    metric, old, new = (value(case["batch"][name]) for name in ("metric", "old", "new"))
+    flags = ([False] * 4, [False, True, False, False], [True] * 4)
+    with counted_factorizations() as count:
+        for mode in ("raise", "checkify"):
+            module = loaded(f"factor_{mode}", directory)
+            checks = Checks.of(module)
+            assert checks.mode == mode, checks.mode
+            refresh = checks.compiled(checks.lanes(module.refresh, in_axes=(None, None, 0)))
+            for changed in flags:
+                got, ran = count(refresh, metric, old, jnp.array(changed))
+                assert ran == any(changed), (mode, changed, ran)
+                for factor, renewed in zip(got, changed, strict=True):
+                    np.testing.assert_allclose(factor, new if renewed else old, rtol=1e-12, atol=1e-12,
+                                               err_msg=f"{mode}, {changed}")
+
+        # Whole rounds of two chains, each against the interpreter's.
+        batch = loaded("dense_batch", directory).bind(value_and_gradient=target(case))
+        checks, chains = Checks.of(batch), case["batch"]["chains"]
+        states = [batch.initialize(**{n: value(v) for n, v in chain["initial"].items()}) for chain in chains]
+        states = jax.tree.map(lambda *x: jnp.stack(x), *states)
+        run = checks.compiled(checks.lanes(batch.run))
+        counts = []
+        for _ in range(case["rounds"]):
+            states, ran = count(run, states)
+            counts.append(ran)
+    for lane, chain in enumerate(chains):
+        checked, worst, failures = compare(batch, jax.tree.map(lambda x: x[lane], states), chain["final"])
+        assert not failures, f"chain {lane} of the batch: {len(failures)} of {checked} values differ: {failures[:20]}"
+    # Both chains factor their first metric at the first evaluation. Each has one new metric after that, at
+    # the end of its slow window.
+    assert counts[0] == 1 and 1 <= sum(counts[1:]) <= 2, counts
+    print(f"dense, two chains in a batch: factorizations in each round {counts}")
 
 
 def check(case, directory):
@@ -294,6 +366,8 @@ def main(directory):
     directory = Path(directory)
     for case in json.loads((directory / "cases.json").read_text()):
         check(case, directory)
+        if "batch" in case:
+            check_batch(case, directory)
     check_bundle_keys()
     # The script's exit is the verdict on the cases above alone. What the
     # `Float32` case does is written for Julia's test, which holds it.

@@ -73,13 +73,14 @@ end
 # (`warmuphmc_randomness(:stream)`): Lᵀ⁻¹ of M⁻¹ = L Lᵀ, which is the inverse
 # of the upper factor Lᵀ.
 #
-# Under `jax.vmap` the branch computes both arms for every chain, so a batch
-# pays the factor at every evaluation. The host function of the other modes
-# tests the batch once (python/rkm_nuts_random.py). A loop in place of the
-# branch does not help: XLA computes what the loop needs before the loop.
+# A round asks for the factor before every evaluation, and the metric is a new
+# one a few times in a chain. Under `jax.vmap` a plain branch computes both arms
+# for every chain at every evaluation. `seldom` has the batch factor only where
+# some chain has a new metric, as the host function of the other modes does
+# (python/rkm_nuts_random.py). Other targets read a plain branch.
 @traceable function _momentum_factor(metric, factor, changed)
     refreshed = factor
-    if changed
+    if ReactiveKernels.seldom(changed)
         lower = ReactiveKernels.rk_cholesky_lower(metric)
         identity = Matrix{Float64}(LinearAlgebra.I, size(metric, 1), size(metric, 2))
         refreshed = oftype.(metric, transpose(lower) \ identity)
