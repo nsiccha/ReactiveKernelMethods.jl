@@ -4334,12 +4334,8 @@ function _assigns_own(target, own)
     target.head in (:tuple, :parameters) && return all(a -> _assigns_own(a, own), target.args)
     target.head in (:., :ref, :(::), :...) && _assigns_own(first(target.args), own)
 end
-# The first `global` of the text `x`, or `nothing`. One in a function or a generator stays: what stands there runs as Julia
-# reads it.
-function _global_in(x)
-    x isa Expr && x.head ∉ (:quote, :generator) && !_is_function(x) || return nothing
-    x.head === :global ? x : _first_found(_global_in, x.args)
-end
+# The first `global` of the text `x`, or `nothing`.
+_global_in(x) = !(x isa Expr) || x.head === :quote ? nothing : x.head === :global ? x : _first_found(_global_in, x.args)
 # The words for it. A line has the module's value of a name as an input of the kernel.
 function _global_said(x)
     name, said = first(x.args), "`$(_text_said(x))`; "

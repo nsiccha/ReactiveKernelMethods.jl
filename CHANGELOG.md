@@ -46,7 +46,8 @@ this file. An entry that breaks something a dependant relies on says
   its place:** the module's value goes to the kernel as an input. A `let` with it in
   an equation or an update stopped at the build before, with Julia's "new globals
   cannot be created in a generated function". In a function or a generator, as in
-  `sum(a -> (global k; k * a), x)`, it still gives the module's value.
+  `sum(a -> (global k; k * a), x)`, the build found no shape for `k`, unless the
+  state had a quantity of that name too. Only then it gave the module's value.
 - An argument before a later step of the same call is kept only where it reads a
   quantity. A name that a `local`, a `let`, a loop or a function of the argument
   gives a value counted as one. No value changes.

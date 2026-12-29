@@ -23126,20 +23126,14 @@ end
     end
 end
 
-# Julia reads a `global` in a function or a generator where the function runs, and so does the kernel. Anywhere else the
-# name would stand in the code that the build makes.
+# Every value that a kernel reads is one of its quantities. The module's value of a name is none, also in a function.
 @testset "a `global` in a kernel" begin
-    @testset "in a function or a generator: $text" for text in (:(sum((global NAMED_FACTOR; a * NAMED_FACTOR) for a in w)),
-            :(sum(a -> (global NAMED_FACTOR; a * NAMED_FACTOR), w)), :(sum(let; global NAMED_FACTOR; a * NAMED_FACTOR end for a in w)),
-            :(begin scaled(a) = (global NAMED_FACTOR; a * NAMED_FACTOR); scaled(n) end))
-        for (parts, hints) in (((:(go!() = (x = $text)),), (;)), ((:(total = $text), :(go!() = (x = total))), (; total=0.0)))
-            @test julia_within(parts)[1] == 9.0
-            @test run_within(parts; hints) == ((9.0, 3.0), (9.0, 3.0))
-        end
-    end
     said(name) = "cannot use `global $name`; where a line needs the module's `$name`, give it to the kernel as an input, under a " *
         "name that no other quantity has"
-    @testset "anywhere else: $text" for (text, name) in (:(let; global NAMED_FACTOR; NAMED_FACTOR * n end) => :NAMED_FACTOR,
+    @testset "$text" for (text, name) in (:(let; global NAMED_FACTOR; NAMED_FACTOR * n end) => :NAMED_FACTOR,
+            :(sum((global NAMED_FACTOR; a * NAMED_FACTOR) for a in w)) => :NAMED_FACTOR, :(sum(a -> (global u; a * u), w)) => :u,
+            :(sum(let; global NAMED_FACTOR; a * NAMED_FACTOR end for a in w)) => :NAMED_FACTOR,
+            :(begin scaled(a) = (global NAMED_FACTOR; a * NAMED_FACTOR); scaled(n) end) => :NAMED_FACTOR,
             :(global NAMED_FACTOR; NAMED_FACTOR * n) => :NAMED_FACTOR, :(let a = n; global u; a + u end) => :u,
             :(let a = n; for i in 1:2; global u; a += u; end; a end) => :u)
         @test refused_within((:(go!() = (x = $text)),)) == "a kernel update " * said(name)
