@@ -1088,7 +1088,11 @@ end
     header = nuts_step_size_search_cpp_header(m; name, all_cases[1]...)
     @test source == nuts_step_size_search_cpp_source(m; name, all_cases[end]...)
     doubled = (; metric_directions=2 .* all_cases[2].metric_directions, metric_variances=[4.0, 0.25, 4.0])
-    broken = [(; args=merge(all_cases[2], change)) for change in ((; metric_variances=ones(4)), doubled)]
+    # One entry that is not finite, in the last place that the entry reads.
+    not_finite = copy(all_cases[2].metric_directions)
+    not_finite[end] = NaN
+    broken = [(; args=merge(all_cases[2], change)) for change in ((; metric_variances=ones(4)), doubled,
+        (; metric_directions=not_finite), (; metric_variances=[1.0, Inf, 1.0]), (; metric_variances=[1.0, 1.0, 0.0]))]
     check_compiled_search(source, header, all_cases, expected, broken; name, entry=s.entry)
 end
 
