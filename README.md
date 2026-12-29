@@ -269,9 +269,14 @@ and a method's name says what the method does:
   and not the caller's value. An update that assigns the name and then
   neither reads it for anything else nor returns it is refused when the
   method is built, and so is `x[i] = v` or `copy!(x, v)` where the call gives
-  `x` as a plain value. To change the caller's value, return the new one
-  (`x = add!(x, y)`), or hand the update the state and write through a dot
-  (`s.x = ...`, `s.x[i] = ...`).
+  `x` as a plain value. In Julia a write into an array, as `x[i] = v` or
+  `x .= v`, reaches the caller's array too. So where the update does read `x`
+  after such a write, the method is refused if a later line reads the caller's
+  array or the caller gets it back, and also if the update writes into the
+  caller's array by its own name and then reads `x`. To change the caller's
+  value, return the new one (`x = add!(x, y)`), use the caller's name in the
+  update, or hand the update the state and write through a dot (`s.x = ...`,
+  `s.x[i] = ...`). Hand over `copy(x)` where the caller's array is to stay.
 - In an update, `z = y` gives `z` a copy of the array, and so does a field of a
   new named tuple, as `a` of `(; a=y)`. In Julia both names are one array. So a
   method is refused when it is built where a line writes into one of the two, as
@@ -301,17 +306,17 @@ and a method's name says what the method does:
   tuple of named tuples, as `row = rows[i]`, and in the column or row of a loop,
   as `q` in `for q in eachcol(A)`. Write `copy` there if one of the two is
   written.
-- A named tuple or a random stream that is handed whole to an update of a
-  state, with `!`, is no copy. `r = (; r..., counter=0)`, `r = q` and
-  `copy!(r, q)` give the caller's the whole value, `r.counter = 0` writes its
-  field, and a random stream moves with each draw. The new value has the
-  fields of the named tuple that was told: one with other fields is refused
-  when the method is built. Where the caller's value is to stay, give the
-  new one a name of its own, as in `moved = (; r..., counter=0)`. A free
-  update has every name that it assigns to itself, so there an assignment
-  to the name of an argument that holds a named tuple or a random stream is
-  refused: write `copy!(r, q)`, assign the fields, or give the new value a
-  name of its own.
+- A named tuple, a random stream or a state that is handed whole to an update is
+  no copy. `copy!(r, q)` gives the caller's the whole value, `r.counter = 0`
+  writes its field, and a random stream moves with each draw. An assignment to
+  the name of such an argument, as `r = (; r..., counter=0)` or `r = q`, is
+  refused when the method is built: in Julia the caller's value stays as it is
+  there. Write `copy!(r, q)` or assign the fields where the caller's value is to
+  change, and give the new value a name of its own where it is not, as in
+  `moved = (; r..., counter=0)`. What the call itself makes, as in
+  `act!((; low=x))`, has no caller's value behind it, and there the assignment
+  is built, unless another argument stands for the same value, as `a` does in
+  `act!(p; a=p)`.
 - `copy!(to, from)`, `copy!!(to, from)` and `copyto!(to, from)` between two
   named tuples of values take the same fields: with other fields the copy is
   refused when the method is built. Where one of the two is a state, the copy

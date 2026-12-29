@@ -86,6 +86,7 @@ const BUILT = (
     of_matrices = :(p = ifelse(u > 0, A, 2 .* A) * w; x = sum(p)),
     of_vectors = :(p = ifelse(u > 0, transpose(w), transpose(2 .* w)) * w; x = p),
     with_a_matrix_as_input = :(p = ifelse(u > 0, A, B) * w; x = sum(p)),
+    a_vector_of_a_transposed_one = :(w = u > 0 ? vec(transpose(w)) : 2 .* w; x = sum(w)),
     sums_in_the_arms = :(x = u > 0 ? sum(A) : sum(w)),
     products_in_the_arms = :(p = u > 0 ? sum(A * w) : dot(w, w); x = p == 5.0 ? 1.0 : 2.0))
 state(name, lines) = Core.eval(@__MODULE__, :(@kernel $name(x, u, w, A, B) = begin
@@ -104,6 +105,15 @@ end
         # Julia has a value for each arm.
         @test all(u -> Base.invokelatest(C.in_julia(lines), inputs(u)...) isa Float64, (1.0, -1.0))
         @test_throws apart(choice) build(C.state(:refused, lines), inputs(1.0); hints)
+    end
+    # A name with a shape from an earlier line or from outside takes the value of the choice. The JAX module gave a vector for
+    # each arm, and compiled Julia stopped at the transposed vector.
+    @testset "beside a vector: $choice" for (choice, other) in (("u > 0 ? w' : v", "a transposed vector"), ("u > 0 ? v : w'", "a transposed vector"),
+            ("ifelse(u > 0, w', v)", "a transposed vector"), ("ifelse(u > 0, v, w')", "a transposed vector"), ("u > 0 ? v : A", "a matrix"))
+        told = "One arm of `$choice` is a vector and the other $other. A method has one shape for a value. Give both arms one shape"
+        for lines in ("v = 2 .* w; w = $choice; x = sum(w)", "v = 2 .* w; x = sum($choice)", "v = zero(w); v = $choice; x = v[1]")
+            @test_throws told build(C.state(:refused, Meta.parse("begin; $lines; end")), inputs(1.0))
+        end
     end
     @testset "a transposed vector under a name, first: $first" for first in (true, false)
         @test_throws apart(first ? "ifelse(u > 0, t, A)" : "ifelse(u > 0, A, t)") build(C.state(:refused, C.named(first)), inputs(1.0))
@@ -134,6 +144,8 @@ end
             (:(unread(A) * sum(ifelse(u > 0, A, w'))), [:(ifelse(u > 0, A, w'))]),
             (:(ifelse(u > 0, A, w') * w == 5.0 ? 1.0 : 2.0), [:(ifelse(u > 0, A, w'))]),
             (:(ifelse(u > 0, A, 2 .* A) * w), []), (:(ifelse(u > 0, w', transpose(w)) * w), []), (:(u > 0 ? 1.0 : A), []),
+            (:(u > 0 ? w' : w), [:(u > 0 ? w' : w)]), (:(sum(ifelse(u > 0, w, A))), [:(ifelse(u > 0, w, A))]),
+            (:(u > 0 ? (w, u) : (w', u)), [:(u > 0 ? (w, u) : (w', u))]), (:(u > 0 ? w : vec(w')), []),
             (:(ifelse.(u > 0, A, w')), []),
             (:(ifelse(u > 0, A, transpose(identity(w)))), [:(ifelse(u > 0, A, transpose(identity(w))))]),
             # An `elseif` is a choice of its own.
@@ -155,7 +167,7 @@ end
         names = Dict{Symbol,Any}(:u => 1.0, :w => [1.0, 2.0], :A => [1.0 2.0], ReactiveKernelMethods._SECOND_PASS => true,
             ReactiveKernelMethods._ARMS_APART => arms)
         ReactiveKernelMethods._find_apart!(x, names, C)
-        @test arms == found
+        @test first.(arms) == found
     end
     # Both arms are transposed vectors, so the name holds one, whatever its example says.
     @testset "a name with an example that is given a transposed vector by each arm" begin

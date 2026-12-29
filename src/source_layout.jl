@@ -165,6 +165,9 @@ end
 # result of a function that names one is no tuple, and has the same words.
 @noinline function _layouts_apart_said(s, name::Symbol, @nospecialize(held), @nospecialize(value))
     rules, slot, result = s.layouts.rules, name, 1
+    # A choice whose arms do not go together has the layout of one of them here, as `ifelse(c, transpose(w), A) * w` that of
+    # a number. Then the choice is what the author has to change.
+    _check_arms(s, filter(rule -> _may_choose(rule.infer), rules))
     at = findfirst(rule -> rule.infer === _layout_tuple && rule.outputs == (name,), rules)
     parts = isnothing(at) ? () : rules[at].inputs
     # In a state's equation `a, b = f(x)`, the build gives the results together a temporary name.
@@ -729,7 +732,7 @@ function _find_rows!(s)
     end
 end
 
-# A choice whose arms are a matrix and a transposed vector is refused, whatever reads
+# A choice whose arms are two of a vector, a matrix and a transposed vector is refused, whatever reads
 # it, and also where its result has an example, from `hints` or from an earlier line:
 # Julia gives `A * w` and `transpose(w) * w` other shapes, and a method has one. So
 # the text of every equation that can hold a choice is read once more, by the rules of
@@ -745,15 +748,22 @@ function _check_arms(s, rules)
         arms = Any[]
         given = Any[get(rows, n, get(values, n, _unknown_layout)) for n in rule.inputs]
         result = _asked_for_arms(rule.infer, given, arms)
-        isempty(arms) || throw(ArgumentError("One arm of `$(_said_text(first(arms)))` is a matrix and the other a transposed " *
-            "vector. Julia calculates in different ways with the two, as `A * v` is a vector and `transpose(v) * v` is a number, " *
-            "and a method has one shape for both. Put what reads the choice into its arms, where that gives them one shape: " *
-            "`c ? sum(A) : sum(v)` for `sum(c ? A : transpose(v))`, and `c ? sum(A * v) : dot(v, v)` for the one number of a product"))
+        isempty(arms) || throw(ArgumentError(_arms_said(first(arms)...)))
         results = length(rule.outputs) == 1 ? (result,) : result isa Tuple ? result : ()
         for (n, value) in zip(rule.outputs, results)
             _has_row(value) && _has_flat(get(values, n, nothing)) && get!(rows, n, _row_sized(value, values[n]))
         end
     end
+end
+# `one` and `other` are what the arms of the choice `x` are.
+function _arms_said(x, (one, other))
+    begins = "One arm of `$(_said_text(x))` is $one and the other $other. "
+    one == "a matrix" && return begins * "Julia calculates in different ways with the two, as `A * v` is a vector and " *
+        "`transpose(v) * v` is a number, and a method has one shape for both. Put what reads the choice into its arms, where that " *
+        "gives them one shape: `c ? sum(A) : sum(v)` for `sum(c ? A : transpose(v))`, and `c ? sum(A * v) : dot(v, v)` for the " *
+        "one number of a product"
+    begins * "A method has one shape for a value. Give both arms one shape, as `c ? w : vec(transpose(v))`, or put what reads the " *
+        "choice into its arms, as `c ? sum(w) : sum(A)` for `sum(c ? w : A)`"
 end
 function _asked_for_arms(@nospecialize(infer), args::Vector{Any}, arms::Vector{Any})
     # A call whose results have examples has the kernel in the place of its rule (`_CallLayout`).
@@ -796,12 +806,23 @@ function _is_choosing(x::Expr, held::Dict{Symbol,Any}, author::Module)
     _chooses(f) || f isa ReactiveKernels.KernelSpec && _has_choice(f)
 end
 _chooses(@nospecialize(f)) = f === Base.ifelse || f === Core.ifelse
-# Whether one of the two is a transposed vector where the other is a matrix, also inside a tuple or a named tuple.
-function _rows_apart(@nospecialize(a), @nospecialize(b))
-    a isa AbstractMatrix && b isa AbstractMatrix && return (a isa _Row) != (b isa _Row)
-    a isa Tuple && b isa Tuple || a isa NamedTuple && b isa NamedTuple || return false
-    nfields(a) == nfields(b) && any(i -> _rows_apart(getfield(a, i), getfield(b, i)), 1:nfields(a))
+# What the arms `a` and `b` of a choice are where they are arrays of two kinds, also inside a tuple or a named tuple, and
+# `nothing` where they go together.
+Base.@nospecializeinfer function _arms_apart(@nospecialize(a), @nospecialize(b))::Union{Nothing,Tuple{String,String}}
+    if a isa AbstractVecOrMat && b isa AbstractVecOrMat
+        i, j = minmax(_array_kind(a), _array_kind(b))
+        return i == j ? nothing : (_ARRAY_KINDS[i], _ARRAY_KINDS[j])
+    end
+    a isa Tuple && b isa Tuple || a isa NamedTuple && b isa NamedTuple || return nothing
+    nfields(a) == nfields(b) || return nothing
+    for i in 1:nfields(a)
+        found = _arms_apart(getfield(a, i), getfield(b, i))
+        isnothing(found) || return found
+    end
+    nothing
 end
+const _ARRAY_KINDS = ("a vector", "a matrix", "a transposed vector")
+Base.@nospecializeinfer _array_kind(@nospecialize(x)) = x isa _Row ? 3 : x isa AbstractVector ? 1 : 2
 
 # A name keeps a transposed vector as a matrix of one row: that is what compiled
 # Julia stores, while the interpreter holds Julia's own row. The two agree where
@@ -1718,17 +1739,18 @@ const _CALLED_LATER = Symbol("#called later")
 const _OF_THE_BLOCK = Symbol("#of the block")
 # And so does this one, for the question of `_kernel_dotted` alone: whether a value is one number.
 const _ASKED_FOR_A_NUMBER = Symbol("#asked for a number")
-# And so does this one, for `_check_arms` alone: what stands under it is a list, which gets the choices whose arms are a
-# matrix and a transposed vector, each once.
+# And so does this one, for `_check_arms` alone: what stands under it is a list, which gets the choices whose arms do not go
+# together, each once and with what its arms are (`_arms_apart`).
 const _ARMS_APART = Symbol("#arms apart")
 _asks_arms(env::Dict{Symbol,Any}) = haskey(env, _ARMS_APART)
 _arms_of(env::Dict{Symbol,Any}) = get(env, _ARMS_APART, nothing)
 function _tell_apart!(env::Dict{Symbol,Any}, x::Expr, @nospecialize(a), @nospecialize(b))
-    _asks_arms(env) && _rows_apart(a, b) || return nothing
+    kinds = _asks_arms(env) ? _arms_apart(a, b) : nothing
+    isnothing(kinds) && return nothing
     # An `elseif` is said as the choice that it is.
     x.head === :elseif && (x = Expr(:if, Any[_strip_block(part) for part in x.args]...))
     arms = env[_ARMS_APART]::Vector{Any}
-    x in arms || push!(arms, x)
+    any(y -> first(y) == x, arms) || push!(arms, x => kinds)
     nothing
 end
 # The layout of `x`, the right side of an equation. `_check_arms` has every choice in it asked first, each in its own
@@ -1774,7 +1796,7 @@ function _layout_of_form(x::Expr, env::Dict{Symbol,Any}, author::Module)
         haskey(env, _ASKED_FOR_A_NUMBER) && a isa Number && b isa Number && return a
         _tell_apart!(env, x, a, b)
         _layout_known(a) && _layout_known(b) && _same_layout(a, b) || return _unknown_layout
-        return !_has_one_row(a) || _asks_arms(env) && !_rows_apart(a, b) ? a : _unknown_layout
+        return !_has_one_row(a) || _asks_arms(env) && isnothing(_arms_apart(a, b)) ? a : _unknown_layout
     elseif x.head in (:&&, :||)
         return all(a -> _layout_expr(a, env, author) isa Bool, x.args) ? false : _unknown_layout
     elseif x.head in (:let, :block)
