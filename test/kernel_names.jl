@@ -456,6 +456,7 @@ end
         right("$line\nw[1] = 9.0\nt.p = 2 .* w\nout = sum(t.p)")
     end
     right("$choice\nw[1] = 9.0\nout = t.s")
+    refused("gives `t.p` the value `let r = (; p = z.p, s = 1.0); r.p end`", "t = let r = (; p=z.p, s=1.0); r end\nz.p[1] = 9.0\nout = sum(t.p)")
     refused("reads `t.q.p` after that", "t = c ? (; q=(; p=w), s=1.0) : (; q=(; p=y), s=2.0)\nw[1] = 9.0\nout = sum(t.q.p)")
     # The build knows the fields of these by an example alone. In the last three `p` can be that of the state's `z`.
     hints = (; t=(; p=[0.0, 0.0], b=0.0))

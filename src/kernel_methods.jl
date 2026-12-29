@@ -3500,7 +3500,9 @@ function _said_written(@nospecialize(x), @nospecialize(said))
     end
     _said_replaced(x,made)
 end
+# The name of a field or of a keyword, as `p` in `(; p=w)`, is none of these.
 _said_replaced(@nospecialize(x), made::Dict{Symbol,Any}) = x isa Symbol ? get(made,x,x) :
+    Meta.isexpr(x,:kw,2) ? Expr(:kw,first(x.args),_said_replaced(last(x.args),made)) :
     x isa Expr ? Expr(x.head,Any[_said_replaced(a,made) for a in x.args]...) : x
 # A condition has a name of the build's making, which is none of the text.
 _said_text(@nospecialize(x)) = _statement_said(Meta.isexpr(x,:(=),2) && first(x.args) isa Symbol &&
