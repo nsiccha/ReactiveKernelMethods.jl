@@ -219,6 +219,7 @@ _NameUses(ctx, whole, counters, own) = _NameUses(ctx, whole, Tuple{Int,Vector{Pa
 # The caller reads the outputs that it selected, each a value of `outputs`.
 function _NameUses(ctx, bodies, outputs; own=nothing)
     u = _NameUses(ctx, _wholes(ctx), _stream_counters(ctx), own)
+    foreach(body -> _counters_handed!(u, body), bodies)
     isnothing(own) && foreach(n -> _output_read!(u.back, get(outputs, n, n)), something(ctx.build.given_back, ()))
     reads = copy(u.back)
     foreach(body -> _uses!(u, reads, body), bodies)
@@ -278,6 +279,29 @@ function _stream_counters(ctx)
         line isa _NameLineFacts && foreach(x -> _values_in!(Dict{Symbol,String}(), found, x isa _CopyOf ? x.value : x), line.values)
     end
     found
+end
+# With the counter of each name that a line gives a stream, as `t` in `t = rng`: `t.counter` is a number too.
+_counters_handed!(u::_NameUses, ::MethodInstruction) = nothing
+_counters_handed!(u::_NameUses, x::Choose) = (_counters_handed!(u, x.yes); _counters_handed!(u, x.no))
+_counters_handed!(u::_NameUses, x::Repeat) = _counters_handed!(u, x.body)
+_counters_handed!(u::_NameUses, x::While) = (isnothing(x.test) || _counters_handed!(u, x.test); _counters_handed!(u, x.body))
+function _counters_handed!(u::_NameUses, x::Sequence)
+    line = _marked_line(x)
+    isnothing(line) && return foreach(i -> _counters_handed!(u, i), x.instructions)
+    at, i = line
+    facts = u.ctx.build.name_lines[at]
+    facts isa _NameCallFacts && return _counters_handed!(u, i)
+    isempty(facts.values) && return
+    pairs = _handed(i)
+    for ((d, n), side) in zip(pairs, _sides(u, facts, pairs))
+        isnothing(side) || _hands_stream(facts, n, first(side)) && push!(u.counters, d)
+    end
+end
+# Whether the value `k` of the line is or holds the stream with the counter `n`, and is not `n` alone.
+function _hands_stream(line::_NameLineFacts, n::Symbol, k::Int)
+    streams = Set{Symbol}()
+    _values_in!(Dict{Symbol,String}(), streams, line.values[k])
+    n in streams
 end
 # Whether a line hands on `n`, the counter of a stream, by itself, as in `at = rng.counter`: a number, and not the stream.
 function _is_number_of(u::_NameUses, line::_NameLineFacts, n::Symbol, (k, _)::Tuple{Int,String})
@@ -357,9 +381,11 @@ end
 # In Julia `other = rng` gives one stream a second name, and a draw under either moves it on. Here each name has a copy. A
 # draw under one leaves the other where it was: the next draw there gives the same number again, or the caller gets back a
 # stream that has not moved and draws the same numbers in the next call. Neither is seen in the numbers of one call. So a
-# draw from a stream of which another name is used as well refuses the method. The order of the lines is not asked: a
-# stream has one name in a method that draws from it. The counter by itself, as in `at = rng.counter` or `2 * rng.counter`, is
-# a number and no use of the stream. Whether it is read too late is asked line by line (`_writes_under_two_names`).
+# draw from a stream of which another name is used as well refuses the method. Whether a name is one of the stream is asked
+# where the method draws (`_names_at_draws`): in `rng, mate = mate, rng` each stream has one name after the line. Whether that
+# other name is used before the draw or after it is not asked. The counter by itself, as in `at = rng.counter` or
+# `2 * rng.counter`, is a number and no use of the stream. Whether it is read too late is asked line by line
+# (`_writes_under_two_names`).
 #
 # A stream stands here for its counter, which a draw writes and whose quantity it has also where the build holds the
 # stream field by field. A stream that no line has taken apart stands for itself.
@@ -387,10 +413,10 @@ end
 # One value under two names: `new` has it from `old`, in a line of `update`.
 const _NameLink = @NamedTuple{new::Symbol, old::Symbol, update::Union{Nothing,Symbol}, place::String}
 function _streams_with_two_names(u::_NameUses, bodies)
-    _ask_streams(u)
-    foreach(((own, body),) -> _ask_streams(_NameUses(u.ctx, (body,), Dict{Symbol,Any}(); own)), u.calls)
+    _ask_streams(u, bodies)
+    foreach(((own, body),) -> _ask_streams(_NameUses(u.ctx, (body,), Dict{Symbol,Any}(); own), (body,)), u.calls)
 end
-function _ask_streams(u::_NameUses)
+function _ask_streams(u::_NameUses, bodies)
     isempty(u.lines) && return
     ctx = u.ctx
     said = Dict{Tuple{Symbol,Union{Nothing,Symbol}},String}()     # the name that an update has for a stream
@@ -424,19 +450,22 @@ function _ask_streams(u::_NameUses)
     behind = _names_behind(links)
     names = sort!(collect(keys(behind)))
     used(n) = n in u.read || get(u.whole, n, n) in u.read || _comes_back(u, n)
+    # The walk is asked where the lines alone would refuse the method.
+    asked = [(drawn, other) for drawn in names for other in names if
+        drawn !== other && drawn in u.drawn && used(other) && !isdisjoint(behind[drawn], behind[other])]
+    isempty(asked) && return
+    at_draws = _names_at_draws(u, bodies)
+    filter!(in(at_draws), asked)
     # The words name a line that gives one of the two its name. Of several, they take one that the text names on both
     # sides, then one between the two names themselves, and then the one that names the stream of the draw: an update that is
     # called twice has such a name in each call.
     best, words = typemax(Int), nothing
-    for drawn in names, other in names
-        drawn !== other && drawn in u.drawn && used(other) && !isdisjoint(behind[drawn], behind[other]) || continue
-        for l in links
-            l.new === drawn || l.new === other || continue
-            unnamed = count(n -> startswith(get(said, (n, l.update), "."), '.'), (l.new, l.old))
-            rank = 4 * unnamed + 2 * (l.old !== drawn && l.old !== other) + (l.new !== drawn)
-            rank < best || continue
-            best, words = rank, (l, drawn, other)
-        end
+    for (drawn, other) in asked, l in links
+        l.new === drawn || l.new === other || continue
+        unnamed = count(n -> startswith(get(said, (n, l.update), "."), '.'), (l.new, l.old))
+        rank = 4 * unnamed + 2 * (l.old !== drawn && l.old !== other) + (l.new !== drawn)
+        rank < best || continue
+        best, words = rank, (l, drawn, other)
     end
     isnothing(words) && return
     link, drawn, other = words
@@ -591,8 +620,11 @@ struct _NameWalk{U}
     deepest::Int                                  # how many fields deep a place can stand (`_same_fields!`)
     above::Dict{Symbol,Int}                       # how far inside the value that the line at hand gives a name or a field a place is
     shown::Dict{Symbol,Vector{Pair{Symbol,Int}}}  # an equation => the values that it shows, each with its link (`_shown_by_equation`)
+    # The counters of the streams from which the method draws, each with those that are one stream with it there. A walk that
+    # notes them refuses nothing (`_names_at_draws`). `nothing` in any other walk.
+    draws::Union{Nothing,Set{Tuple{Symbol,Symbol}}}
 end
-function _NameWalk(u::_NameUses, arrays::Bool)
+function _NameWalk(u::_NameUses, arrays::Bool, draws=nothing)
     ctx = u.ctx
     readers, fields = Dict{Symbol,Vector{Symbol}}(), Dict{Symbol,Dict{Symbol,Symbol}}()
     for q in ctx.quantities
@@ -609,7 +641,7 @@ function _NameWalk(u::_NameUses, arrays::Bool)
     # A value can come through names that have it deeper than any line reads it.
     deepest = 2 * maximum(n -> _depth(whole, n), keys(whole); init=0) + 4
     _NameWalk(u, readers, whole, fields, Dict{Symbol,Symbol}(), _ValueLink[],
-        Dict{Tuple{Symbol,Union{Nothing,Symbol}},String}(), arrays, deepest, Dict{Symbol,Int}(), Dict{Symbol,Vector{Pair{Symbol,Int}}}())
+        Dict{Tuple{Symbol,Union{Nothing,Symbol}},String}(), arrays, deepest, Dict{Symbol,Int}(), Dict{Symbol,Vector{Pair{Symbol,Int}}}(), draws)
 end
 Base.@nospecializeinfer function _pack_fields!(fields, whole, name::Symbol, @nospecialize(record::NamedTuple))
     places = get!(Dict{Symbol,Symbol}, fields, name)
@@ -955,6 +987,7 @@ function _names_after!(w::_NameWalk, at::_Known, x::Transition)
         return at
     end
     _asks!(w, at, x.inputs)
+    isnothing(w.draws) || foreach(d -> d in x.inputs && _notes_draw!(w, at, d), x.outputs)
     # `t = y'` shows what `y` holds.
     flat = Tuple{Symbol,Symbol,Union{Nothing,_SameValue}}[]
     for d in x.outputs, (n, link) in _shown_by(w, x.kernel, x.outputs, x.inputs, d, false)
@@ -1100,10 +1133,29 @@ function _refuse_missed(ctx)
     empty!(ctx.build.walks)
     foreach(x -> _walk!(x...), walks)
 end
+function _all_same_fields!(w::_NameWalk)
+    while any(((_, pairs),) -> any(p -> _same_fields!(w, first(p), last(p)), pairs), w.uses.lines)
+    end
+end
+# Each stream from which the method draws, with the other names that it can have where that happens, by their counters: the
+# same walk, before the types are known and without a refusal.
+function _names_at_draws(u::_NameUses, bodies)
+    draws = Set{Tuple{Symbol,Symbol}}()
+    w = _NameWalk(u, false, draws)
+    _all_same_fields!(w)
+    foreach(body -> _names_after!(w, _Known(), body), bodies)
+    draws
+end
+function _notes_draw!(w::_NameWalk, at::_Known, d::Symbol)
+    draws = w.draws::Set{Tuple{Symbol,Symbol}}
+    for (m, x) in _same_with(w, at, d)
+        # A stream that no line has taken apart stands for itself (`_place_of_stream`).
+        x.levels > 0 && push!(draws, (d, haskey(w.whole, m) ? _place_of_stream(w.uses.ctx, w.whole[m]) : m))
+    end
+end
 function _walk!(w::_NameWalk, bodies)
     u, ctx = w.uses, w.uses.ctx
-    while any(((_, pairs),) -> any(p -> _same_fields!(w, first(p), last(p)), pairs), u.lines)
-    end
+    _all_same_fields!(w)
     for body in bodies
         at = _names_after!(w, _Known(), body)
         # The caller reads what it selected, or everything that stays.
@@ -1118,6 +1170,7 @@ function _walk!(w::_NameWalk, bodies)
 end
 # A read of `read` has missed the write `x`. A number has no entries that a line could write.
 function _refuses!(w::_NameWalk, x::_Missed, read::Symbol, back::Bool)
+    isnothing(w.draws) || return
     types = (_type_at_end(w, x.written), _type_at_end(w, x.name))
     x.into && all(T -> T !== Any && _holds_no_array(T), types) && return
     throw(ArgumentError(_missed_said(w, x, read, back, any(T -> T <: NamedTuple, types) ? "named tuple" :
