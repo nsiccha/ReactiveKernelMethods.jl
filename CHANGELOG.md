@@ -9,6 +9,17 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## After 0.1.99
+
+- **A guarded copy can take a field from the previous iteration.** In
+  `for i in 1:n`, a `copy!(b, a)` under `if i > 1` can copy a field that
+  `a` first receives later in the loop. Give the field a value in `b`
+  before the loop and in `a` on every iteration. The first iteration
+  leaves the field in `b` alone. This applies to individual values when
+  the loop index is compared with an integer literal. The build still
+  refuses a read of a missing field if the copy could run on the first
+  iteration or an earlier iteration could skip the assignment.
+
 ## 0.1.99
 
 **Breaking in this version.** Each of these says Breaking where it stands

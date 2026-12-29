@@ -9902,7 +9902,7 @@ end
 @kernel holds_noted(sum_a, sum_b, x, n, out) = begin
     a = noted(sum_a)
     b = noted(sum_b)
-    # From the second round on, `a.seen` has the value of the round before, and `b` does not get it.
+    # From the second round on, `a.seen` has the value of the round before.
     in_loop!() = begin
         note!(b, x)
         for i in 1:n
@@ -9923,6 +9923,47 @@ end
             note!(a, x + i)
         end
         out = b.total
+    end
+    unguarded!() = begin
+        note!(b, x)
+        for i in 1:n
+            copy!(b, a)
+            note!(a, x + i)
+        end
+        out = b.seen
+    end
+    # This guard can be omitted on targets that always do the work.
+    work_guard!() = begin
+        note!(b, x)
+        for i in 1:n
+            if only_saves_work(i > 1)
+                copy!(b, a)
+            end
+            note!(a, x + i)
+        end
+        out = b.seen
+    end
+    skipped!() = begin
+        note!(b, x)
+        for i in 1:n
+            if i > 1
+                copy!(b, a)
+            end
+            if x > 0
+                note!(a, x + i)
+            end
+        end
+        out = b.seen
+    end
+    late!() = begin
+        note!(b, x)
+        for i in 1:n
+            if i > 2
+                copy!(b, a)
+            end
+            note!(a, x + i)
+            out += b.seen
+        end
     end
     # Without a loop: `snap` is made before `a.seen` has its first value.
     under_new_name!() = begin
@@ -17210,8 +17251,33 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         "narrow_count_break" => (narrow(:until_enough!, short), (squares(1:49324),), 0),
         "narrow_count_none" => (narrow(:squares!, (; short..., n=Int32(0), total=1.0)), (1.0,), 0),
     ]
+    # The first copy can run only after a complete iteration. The first
+    # two trip counts leave the destination at its initial value.
+    function previous_seen(x, n, threshold)
+        seen, total, accumulated = x, x, zero(x)
+        source_total = zero(x)
+        local previous
+        for i in 1:n
+            if i > threshold
+                seen, total = previous, source_total
+            end
+            previous = x + i
+            source_total += previous
+            accumulated += seen
+        end
+        (; seen, total, accumulated)
+    end
+    @test [previous_seen(2.0, n, 1).seen for n in 0:3] == [2.0, 2.0, 3.0, 4.0]
+    guarded_copies = map(0:3) do n
+        data = (; sum_a=0.0, sum_b=0.0, x=2.0, n, out=0.0)
+        p = previous_seen(data.x, n, 1)
+        ("previous_read_$n" => (owned(S.holds_noted, :in_loop!, data, (:out,)), (p.seen,), 0),
+         "previous_return_$n" => (owned(S.holds_noted, :returned!, data, (:out, :b_seen)), (p.total, p.seen), 0),
+         "previous_late_$n" => (owned(S.holds_noted, :late!, data, (:out,)), (previous_seen(data.x, n, 2).accumulated,), 0))
+    end
     cases = [
         decided...,
+        Iterators.flatten(guarded_copies)...,
         counted_narrow...,
         left...,
         # A loop over three ranges, one whose second range counts up to the index
@@ -18786,11 +18852,11 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         @test isapprox_values(values(run!(s)), expected)
         @test isapprox_values(values(transition!(native)), expected)
     end
-    # Built without a word, `in_loop!` would give `out = 2.0`, what `b.seen` was before the loop, and `returned!` would
-    # give it as `b_seen`, where the value of the last copy is 4.0. The words name the field, also for a copy under a
-    # new name.
+    # A copy cannot take the field on the first round, or after a round
+    # that could have skipped the assignment, even for a positive example x.
     @testset "a field that a copy leaves out is not read: $update" for (update, outputs, field) in (
-            (:in_loop!, (:out,), "b_seen"), (:returned!, (:out, :b_seen), "b_seen"), (:under_new_name!, (:out,), "snap_seen"))
+            (:unguarded!, (:out,), "b_seen"), (:work_guard!, (:out,), "b_seen"),
+            (:skipped!, (:out,), "b_seen"), (:under_new_name!, (:out,), "snap_seen"))
         @test_throws "a copy leaves out the field `$field`, which is read or returned after it" left_out(update; outputs)
     end
     # The same for a field that is a named tuple. By reading its source, 0.1.96 refused these texts without `hints` for the two
@@ -20870,10 +20936,11 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         values=[10.0, 20.0, 30.0], shift=[1.0, 0.5]), (:point,)))
     # Each way to read several results, of a function of `bindings` and of a
     # kernel of the module, with and without a function among its arguments,
-    # gives a program in which every value is there where it is read.
+    # gives a program in which every value is there where it is read. So
+    # does a guarded copy from a previous round, even when n is zero.
     @testset "$name is a sound program" for (name, (s, _, _)) in cases
         occursin("results_", name) || startswith(name, "kernel_") || startswith(name, "function_") ||
-            startswith(name, "own_names_") || startswith(name, "own_draws_") || continue
+            startswith(name, "own_names_") || startswith(name, "own_draws_") || startswith(name, "previous_") || continue
         @test check_program(s) === s
     end
     # A condition on the size of what a round reads is the run's to decide, so the method takes a matrix of another size.
