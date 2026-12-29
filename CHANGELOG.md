@@ -44,6 +44,24 @@ next section says how.
     and BlackJAX with a unit, a diagonal, a dense and a low-rank metric: keys,
     directions and uniform numbers are equal, and positions agree to 3.5e-4.
 
+### The index of a loop is an `Int`, also in JAX
+
+- **A loop counts in `Int` in every form of a method, whatever integer its count
+  is.** Up to 0.1.97 two forms counted in the type of the count: the JAX module,
+  and the method as one kernel (`resolved_kernel` prepared in Julia). So
+  arithmetic on the index could overflow a narrow type without an error.
+  `total += i * i` in `for i in 1:n`, with `n = Int32(50000)`, gave
+  2.594833637164e13 there under `jit`, in place of 4.1667916675e13.
+- **Which results were wrong:** only those with a count of another integer type
+  than `Int`, where the arithmetic on the index leaves that type. The
+  interpreter, `prepare_julia` and C++ were right. No sampler of this package
+  has such a count, and no emitted text with an `Int` count changes.
+- Where JAX runs with its 64-bit types off, the index has 32 bits, as every
+  integer has there.
+- **Still wrong in JAX:** a range that computes with a narrow count and a
+  literal, as `n:-1:1` with `n = UInt8(200)`. ReactiveKernels computes `1 - n`
+  in the narrow type; it is reported there.
+
 ### Three forms of a line are built that 0.1.97 refused
 
 - **A reduction by a function with its keyword after a semicolon.**
@@ -58,10 +76,37 @@ next section says how.
   values, and not `init=0`.
   - `total = sum(abs2, r; init=0.0)` with `r = transpose(x)` is built too, as
     `total = sum(abs2, r)` was.
+  - JAX takes a start for `sum` and `prod` alone. Writing the JAX module of
+    `maximum(abs, v; init=x)` stops with ReactiveKernels' error "keyword
+    arguments init to `maximum` have no JAX translation".
 - **The product of a vector of flags with a transposed one.**
   `a * transpose(b)` for two `Vector{Bool}` has the shape and the flags of
   `a .* transpose(b)`. Where `row = transpose(b)` stands in a line before,
   `a * row` stays refused.
+
+### BRM models: the mean of a grouping's effects in a coordinate of its own
+
+- **Breaking: `brm_centering_kernels(rk)` asks for a choice** where the mean of
+  a grouping's effects can be separated from the differences between its
+  levels. Pass `block_means=true` to match the default of BRM's
+  `adaptive_centering_problem`. If you followed the advice of 0.1.97 and gave
+  that function `block_means=false`, give it to the kernels too. Where the
+  choice changes nothing, the keyword stays optional.
+  - With `block_means=true` a model point and a sampler position differ also at
+    control zero. Convert the point with the kernel `from_model`.
+  - With 0.1.97 and BRM 0.3.194 or later, give `block_means=false` to both
+    functions: from that version on, BRM's `adaptive_centering_frame` separates
+    the means by default.
+- **Breaking: a new WarmupHMC export of `export_brm_method` separates the means
+  by default.** This changes the sampler's positions, and not the model or its
+  posterior. Pass `block_means=false` for the coordinates of 0.1.97.
+  - Existing exports keep their own coordinates. Keep the original bundle to
+    resume a run exactly.
+  - Give the export's `start` in the model's coordinates, and Python's
+    `FitJob.initial["position"]` in the sampler's coordinates of that bundle.
+  - An export with `kind=:fixed_dense` still samples in the model's coordinates.
+    Its native checkpoint and its list of cells follow the new setting.
+- The tests run with BRM 0.3.173. No version from 0.3.194 on has been run.
 
 ### Several linked elementwise lines over vectors fill the result in one pass again
 
@@ -73,10 +118,10 @@ next section says how.
 - Kernels with `ifelse.`, with undotted `+` and `-` of arrays, or over matrices
   are still copied.
 - **The first build takes longer,** because ReactiveKernels prepares such a
-  kernel a second time to give the answer. In a new session that is about 1.5 s
-  for the first kernel (0.4 to 2.6 s for the six measured), and 0.3 to 0.6 s for
-  each further one, also where the answer is no. To build the same kernel again
-  takes 1 to 2 ms longer.
+  kernel a second time to give the answer. In a new session that is about 1 s
+  for the first kernel (0.7 to 1.3 s measured), and 0.3 to 0.6 s for each
+  further one, also where the answer is no. To build the same kernel again takes
+  1 to 2 ms longer.
 
 ### The first JAX text and the first NUTS method of a session compile less
 
@@ -163,6 +208,29 @@ next section says how.
 - `benchmark/nuts/README.md` says how to get the environment of its published
   comparison.
 
+### Small texts of updates run beside plain Julia
+
+- **New in the tests:** `test/against_julia` builds small updates from tables,
+  one or more for each form of a line. Each runs in the interpreter, in compiled
+  Julia and as a JAX module, and its results are compared with those of the same
+  text as a function of plain Julia.
+- **All 5,364 texts ran once, by hand, and 3,302 of them are built.** 11 of
+  these give another value than plain Julia without an error:
+  - Ten write one value over an array with `.=`, as `w .= Float64(n)` does. That
+    fault is known since 0.1.97.
+  - `w = b ? (w') : v`, with vectors `w` and `v`, gives a vector under JAX, where
+    Julia has a matrix of one row. The interpreter and compiled Julia are right.
+    This one is new, and 0.1.98 does not repair it.
+- Of the rest, 1,948 texts are refused, and 114 have no value in plain Julia.
+  `test/against_julia/outcomes.toml` says what became of each.
+- **The forms in use were run again with one more line beside each.** They gave
+  what they give alone, but for one text with a second name for an array, which
+  is a fault known since 0.1.97.
+- **The sixteen forms that 0.1.97 lists with another value than in Julia** are
+  confirmed. That list came from reading the build, and each has now been run.
+- 137 of the texts run in the test suite, as the group `against-julia`. The
+  known wrong ones stand there as broken tests.
+
 ### What four Pathfinder paths cost
 
 - 0.1.97 starts each chain from the best of four Pathfinder paths. For four
@@ -181,10 +249,11 @@ next section says how.
 - **Where it was seen:** 0.1.97 on Julia 1.12.7, with the registered Enzyme
   0.13.234 and 0.13.238. 0.1.98 has not been run there, and nothing in it
   repairs this.
-- **What to do:** run such a model on Julia 1.10. ReactiveKernels' changelog
-  says that a registered Enzyme gives the right values there; the tests of this
-  package run on Julia 1.10 with Enzyme's `dogfood` line. On Julia 1.12.7 that
-  line, with its repair `noinline_replaced_calls`, gave the right values too.
+- **What to do:** run such a model on Julia 1.10. On 1.10.12, Enzyme 0.13.234
+  and 0.13.238 both gave the right values for such a loop in plain Julia. The
+  tests of this package run on Julia 1.10 with Enzyme's `dogfood` line. On Julia
+  1.12.7 that line, with its repair `noinline_replaced_calls`, gave the right
+  values too.
 
 ### Known: three more limits, as in 0.1.97
 
@@ -199,6 +268,13 @@ next section says how.
   the draws without an error.
 
 ## 0.1.97
+
+**Wrong on Julia 1.12 with a registered Enzyme, without an error:** the log
+density and the gradient of a model whose loop reads the array of the pass
+before in another order than it fills the new one, as
+`v = view(v, length(v):-1:1) .+ 1`. The repair that this version brings for
+such a loop does not reach that fault. "ReactiveKernels 0.2.399" below says
+where it was seen.
 
 **Breaking in this version.** Each of these says Breaking where it stands
 below, with what it meets or what to change.
@@ -5290,6 +5366,14 @@ tests, its examples and its pages had before it.
     move to 0.1.97, or keep 0.1.96 with ReactiveKernels 0.2.267, and sample the
     model again.
   - The repair is in the pinned commit and in ReactiveKernels 0.2.405 and later.
+  - **On Julia 1.12 a registered Enzyme still gets such a loop wrong,** from its
+    second pass on and without an error. The same loop in plain Julia is wrong
+    too, so this fault is Enzyme's, and the repair in ReactiveKernels does not
+    reach it. It was seen with this version on Julia 1.12.7, with Enzyme
+    0.13.234 and 0.13.238. ReactiveKernels' changelog names 0.13.233 too, and
+    says that Julia 1.10 gives the right numbers. Enzyme's `dogfood` line with
+    its repair `noinline_replaced_calls` gave them on Julia 1.12.7. The tests of
+    this version ran on Julia 1.10, with an Enzyme of that line.
   - Another commit of ReactiveKernels is numbered 0.2.399 too and lacks the
     repair. The bound cannot tell the two apart, so name the source by the
     commit that the README gives.
