@@ -32,6 +32,13 @@ this file. An entry that breaks something a dependant relies on says
   gives `if u > 0; x[1] = 0.0; else; y[1] = 0.0; end`. Before, it asked for the
   same line as a statement, which is refused too. For `a'[1] = 0.0` it asks for a
   write into a name.
+- **Built now: an expression that writes into an array which it makes itself, under a
+  name of its own,** as `t = let a = copy(y); a[1] = 0.0; sum(a) end`, in an update
+  and in an equation of a state. The name can be that of a `let`, of a loop, of a
+  `local` in one of these, or the argument of a function that the expression defines.
+  The build stopped with "writes into `input_1`, an input of the kernel".
+  - A name for an array of the state is that array, as in `let a = y; sort!(a) end`.
+    A write into it stays refused, also where a function can hand on what it is given.
 
 ## 0.1.99
 

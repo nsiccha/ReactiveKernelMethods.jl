@@ -22975,10 +22975,10 @@ kernel_within(parts) = :(@kernel assigned_within(n, u, w, flag, part, x) = begin
     end
     $(filter(p -> Meta.isexpr(first(p.args), :call), collect(parts))...)
 end)
-function run_within(parts)
+function run_within(parts; hints=(;))
     state = Core.eval(UpdateSyntax, kernel_within(parts))
     s = Base.invokelatest(compile_state_transition, state, :go!, (; n=3.0, u=1.0, w=[1.0, 2.0], flag=true, part=nothing, x=0.0);
-        outputs=(:x, :n))
+        outputs=(:x, :n), hints)
     values(Base.invokelatest(run!, s)), values(Base.invokelatest(transition!, Base.invokelatest(prepare_julia, s)))
 end
 refused_within(parts) = try
@@ -23027,10 +23027,41 @@ end
         in_julia = julia_within((:(go!() = (x = ($line; sum(w)))),))
         @test run_within((:(go!() = ($instead; x = sum(w))),)) == (in_julia[1:2], in_julia[1:2])
     end
-    # What a call gives to a name of a `let` is a value of its own for the build, so ReactiveKernels refuses a write into it.
-    @testset "into an array of a `let`: $line" for line in (:(view(v, 1:1) .= 0.0), :(identity(v)[1] = 0.0), :(v[1] = 0.0))
-        @test_throws "writes into `input_1`, an input of the kernel" macroexpand(
-            UpdateSyntax, kernel_within((:(go!() = (x = let v = 2w; $line; sum(v) end)),)))
+    # An array that the expression makes itself can be written into under a name of the expression. `x` has the state's own
+    # `w` as well, which keeps its numbers.
+    @testset "into an array of the expression: $made" for made in (
+            :(let v = 2w; view(v, 1:1) .= 0.0; sum(v) end), :(let v = 2w; identity(v)[1] = 0.0; sum(v) end),
+            :(let v = 2w; v[1] = 0.0; sum(v) end), :(let v = copy(w); sort!(v; rev=true); v[1] end),
+            :(let v = w .+ 0.5; v[1] = 0.0; sum(v) end), :(let v = zeros(3); v[1] = w[2]; sum(v) end),
+            :(let r = (; b=-w); sort!(r.b)[1] end), :(let v = copy(w), z = v; z[1] = 5.0; sum(v) end),
+            :(let (v, z) = (copy(w), 2 .* w); v[1] = 5.0; sum(v) + sum(z) end),
+            :(let v; v = copy(w); v[1] = 5.0; sum(v) end),
+            :(let s = 0.0; for v in (copy(w), -2 .* w); s += sort!(v)[1]; end; s end),
+            :(let s = 0.0; for i in 1:2; local v = copy(w); v[1] += i; s += sum(v); end; s end),
+            :(let first_of(v) = sort!(v)[1]; first_of(-w) end))
+        for (parts, hints) in (((:(go!() = (x = $made + 10 * sum(w))),), (;)),
+                ((:(total = $made), :(go!() = (x = total + 10 * sum(w)))), (; total=0.0)))
+            expected = julia_within(parts)
+            @test expected[3] == [1.0, 2.0]
+            @test run_within(parts; hints) == (expected[1:2], expected[1:2])
+        end
+    end
+    # A name for an array of the state is that array, and Julia writes into it. So it stays refused, also where a call can
+    # hand on what it is given.
+    @testset "into an array of the state: $made" for made in (:(let v = w; v[1] = 0.0; sum(v) end),
+            :(let v = identity(w); v[1] = 0.0; sum(v) end), :(let v = handed_back(w); sort!(v; rev=true); v[1] end),
+            :(let v = view(w, 1:1); v .= 0.0; sum(v) end), :(let r = (; b=w); sort!(r.b; rev=true)[1] end),
+            :(let s = 0.0; for v in (copy(w), w); s += sort!(v; rev=true)[1]; end; s end),
+            :(let first_of(v) = sort!(v; rev=true)[1]; first_of(handed_back(w)) end))
+        for (parts, hints) in (((:(go!() = (x = $made)),), (;)), ((:(total = $made), :(go!() = (x = total))), (; total=0.0)))
+            @test julia_within(parts)[3] != [1.0, 2.0]
+            said = try
+                run_within(parts; hints)
+            catch e
+                sprint(showerror, e isa LoadError ? e.error : e)
+            end
+            @test said isa String && occursin("`w`", said)
+        end
     end
     @testset "$statement" for (statement, expected, said) in ASSIGNED_IN_LET
         @test julia_within((:(go!() = $statement),))[1:2] == expected

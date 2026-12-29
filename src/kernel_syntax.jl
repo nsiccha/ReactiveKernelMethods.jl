@@ -411,12 +411,30 @@ _is_write(x) = x.head in (:call, :.) ? _is_writing_name(first(x.args)) :
         (startswith(String(x.head), ".") || any(a -> Meta.isexpr(a, (:ref, :.)), _targets(first(x.args))))
 # What `a = ...` and `(a, b[1]) = ...` write to.
 _targets(x) = Meta.isexpr(x, :tuple) ? x.args : Any[x]
+# `x` where whatever it writes into one of the names `made` goes into a value of its own by the function `own`. First what
+# its calls `f!` are given (`_own_given`). A name of `made` that is written into after that has another name in `x`, as
+# `made_1` in `let a = made_1; a[1] = 0.0; sum(a) end`, or stands in the argument of a function that `x` defines. It stands
+# where the author wrote what makes the value, so each such place gives a value of its own (`_own_places`). An array of the
+# state that `made_1` can be, as for `identity(y)`, has been asked for by then (`_ask_given`).
+function _own_writes(x, made, caller, own=_OWN_VALUE)
+    given = _own_given(x, made, caller, own)
+    _has_write(given) || return given
+    written = _written_names(given, caller, made)
+    isempty(written) ? given : _own_places(given, written, own)
+end
+# `x` with `own(n)` for each name `n` of `written`, or `own(n.a)` for a field of one, but not where the text writes
+# `n[1] = b` itself.
+function _own_places(x, written, own)
+    _is_dotted_name(x) && return _kr_root(x) in written ? Expr(:call, own, x) : x
+    x isa Expr && x.head ∉ (:quote, :inert) && !_is_own_value(x) || return x
+    Expr(x.head, Any[i == 1 && _writes_left(x) ? a : _own_places(a, written, own) for (i, a) in enumerate(x.args)]...)
+end
 # `x` with its calls that write into an argument, where each argument that is one of the names `made`, or is read from
 # one, is a value of its own by the function `own`. Every argument is asked: `map!(f, a, b)` writes into its second. An
 # anonymous function and a generator run more than once and hold no such name.
-function _own_writes(x, made, caller, own=_OWN_VALUE)
+function _own_given(x, made, caller, own)
     x isa Expr && x.head ∉ (:quote, :inert, :macrocall, :->, :generator) || return x
-    args = Any[_own_writes(a, made, caller, own) for a in x.args]
+    args = Any[_own_given(a, made, caller, own) for a in x.args]
     owned(given) = Any[_own_argument(a, made, caller, own) for a in given]
     if x.head === :do
         f, given... = first(args).args
