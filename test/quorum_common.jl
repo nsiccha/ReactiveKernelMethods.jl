@@ -212,3 +212,45 @@ end
         end
     end
 end
+
+# The flag and the copy's source have no other reader. The copy invalidates both.
+@kernel counted_late(clock) = begin
+    late = clock >= 3
+end
+function copying_quorum()
+    base = counted_quorum()
+    flag, following = Symbol("#late"), Symbol("#following")
+    late = PureKernel(counted_late; have=(:clock,), want=:late, types=(clock=Int,))
+    tick = PureKernel(counted_tick; have=(:clock,), want=:next_clock, types=(clock=Int,))
+    graph = MethodGraph([base.method.graph.quantities; Quantity(flag, (:clock,), late);
+        Quantity(following, (:clock,), tick)])
+    QuorumMethod(MethodSpec(graph, base.method.body), base.admission; summary=:summary, verdict=:verdict,
+        phases=base.phases, statuses=base.statuses, between_when=flag,
+        between=ReactiveKernelMethods.CopyFields((:clock,), (following,)))
+end
+
+@testset "the stateful JAX quorum takes its step before synchronization" begin
+    short = shortened_quorum(; between=SetValue(:late, false), between_when=:late)
+    state = MethodState(short.method.graph; clock=0, steps=3, late=true, verdict=[0.0, NaN, NaN, NaN])
+    advance!(quorum_state([state], short), 1)
+    @test read!(state, :clock) == 3 && !read!(state, :late)
+
+    together = moving_quorum(; common=:steps, GATHERING...)
+    texts = (; short_step=jax_source(short), independent=jax_source(moving_quorum(); float_type=Float32),
+        together=jax_source(together), together_checked=jax_source(together; runtime_checks=:checkify),
+        copying=jax_source(copying_quorum()))
+    @test occursin("BINDINGS = (\"shift\",)", texts.together)
+    @test occursin("rkm_checks.lanes(lambda s: _after_round(_with_common(s, common)))", texts.together_checked)
+    @test occursin("def _copy_fields(", texts.copying)
+    python = get(ENV, "RK_JAX_PYTHON", "")
+    if isempty(python)
+        @test_skip "set RK_JAX_PYTHON to run the emitted modules"
+    else
+        mktempdir() do dir
+            for (name, text) in pairs(texts)
+                write(joinpath(dir, "$name.py"), text)
+            end
+            @test success(pipeline(`$python $(joinpath(@__DIR__, "quorum_stateful.py")) $dir`; stdout, stderr))
+        end
+    end
+end
