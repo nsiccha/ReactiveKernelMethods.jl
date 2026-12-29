@@ -13,11 +13,6 @@
 # The last one was found by the run of all texts: a transposed vector is a matrix of one row under JAX too, but not here.
 
 [[text]]
-form = 'a new value for a second name of an input'
-state = 'twin = d'
-update = 'd.low = 0.0; twin = (; low=x, high=10x); seen = d.low'
-
-[[text]]
 form = 'one value in the place of an array with .='
 update = 'w .= last(v)'
 

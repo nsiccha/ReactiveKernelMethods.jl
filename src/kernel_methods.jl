@@ -36,18 +36,22 @@ struct _KernelRoutine{F,W}
     values::Any
     # What of its arguments and of its state its value can be or hold, as `v` for `same(v) = v` (`_returned_arguments`).
     gives::_Gives
+    # The arguments that its text reads after a line that can give a name of the caller's another value: the assignment to
+    # another name, or the call of an update (`_hold_renewed!`).
+    read_late::Tuple
 end
 _KernelRoutine(name, positional, keywords, locals, returns, build, writes!, defaults, unpacked, read_first, layered, own, open,
         assigned, written) =
     _KernelRoutine(name, positional, keywords, locals, returns, build, writes!, defaults, unpacked, read_first, layered, own, open,
-        assigned, written, (), nothing, _gives_all((:__self__, positional..., keywords...)))
+        assigned, written, (), nothing, _gives_all((:__self__, positional..., keywords...)), (positional..., keywords...))
 _KernelRoutine(name, positional, keywords, locals, returns, build, writes!, defaults, unpacked, read_first, layered) =
     _KernelRoutine(name, positional, keywords, locals, returns, build, writes!, defaults, unpacked, read_first, layered, nothing,
         Pair{Symbol,String}[], (), ())
 _KernelRoutine(name, positional, keywords, locals, returns, build, writes!, defaults, unpacked, read_first) =
     _KernelRoutine(name, positional, keywords, locals, returns, build, writes!, defaults, unpacked, read_first, nothing)
 _routine_with(r::_KernelRoutine, other) = _KernelRoutine(r.name, r.positional, r.keywords, r.locals, r.returns,
-    r.build, r.writes!, r.defaults, r.unpacked, r.read_first, other, r.own, r.open, r.assigned, r.written, r.made, r.values, r.gives)
+    r.build, r.writes!, r.defaults, r.unpacked, r.read_first, other, r.own, r.open, r.assigned, r.written, r.made, r.values, r.gives,
+    r.read_late)
 # A routine's type holds the types of its two closures, so every routine is of a type of its own, and a method
 # has a routine for every update. The builder reads a routine's fields wherever it inlines one, mostly of a
 # value it has taken unspecialized, and Julia would compile `getproperty` once for each routine it meets.
@@ -838,6 +842,16 @@ mutable struct _GivenAnew
 end
 Base.push!(writes::_GivenAnew, ::Symbol) = writes
 _kernel_assign!(writes::_GivenAnew, x::_Part) = (x.of === _TOLD && (writes.any = true); writes)
+# What a routine can write, by the way it does: `anew` are the quantities of a name that a line gives another value, as in
+# `d = (; low=1.0, high=2.0)`, and `into` those that it writes by any other line, as in `d.low = 1.0` (`_hold_renewed!`).
+struct _WrittenHow
+    anew::Set{Symbol}
+    into::Set{Symbol}
+end
+Base.push!(writes::_WrittenHow, slot::Symbol) = (push!(writes.into, slot); writes)
+Base.@nospecializeinfer _kernel_assign!(writes::_WrittenHow, @nospecialize(x)) =
+    (_kernel_write!(_BesideDraws(writes.anew), x); writes)
+_kernel_assign!(writes::_WrittenHow, x::_Part) = (_kernel_write!(_BesideDraws(writes.anew), x); writes)
 # Whether a routine can change anything, for a call that stands alone (`_kernel_alone`). A draw is a change, since it moves
 # its stream. A text that changes something in one build is not to be refused in another, so these count too, whatever
 # they come to in this build:
@@ -1354,6 +1368,7 @@ Base.@nospecializeinfer function _kernel_expand(s, @nospecialize(f::_KernelRouti
             end
         end
     end
+    _hold_renewed!(prelude, s, f, formals, handed, prefix)
 
     # What the build knows of an argument it knows in the update too. A
     # condition or a loop of the run around this call is not one inside it.
@@ -1391,6 +1406,39 @@ Base.@nospecializeinfer function _kernel_expand(s, @nospecialize(f::_KernelRouti
         _check_changes_nothing(s, f, writes.slots, again, args, kws)
     end
     built
+end
+# An argument that holds a named tuple stands for the caller's quantities themselves, since a write under the argument's name
+# is the caller's too. In Julia a line of the update that gives the caller's name another value, as `d = (; low=1.0)` in
+# `u!(d)`, leaves the argument what it was. So the update gets a copy where it reads the argument after such a line. The copy
+# does not see what is written into the named tuple under either name. Where the update does that too, it is refused.
+Base.@nospecializeinfer function _hold_renewed!(prelude, s, @nospecialize(f), formals::Dict{Symbol,Any},
+        handed::Union{Nothing,Dict{Symbol,Any}}, prefix::Symbol)
+    isnothing(s.source.layouts) && return
+    for name in _julia_names(f.read_late)
+        given = get(formals, name, nothing)
+        given isa NamedTuple && isnothing(_kernel_held(s, given)) && !_holds_state(s, given) || continue
+        slots = _record_slots(given)
+        isempty(slots) && continue
+        told, writes = copy(formals), _WrittenHow(Set{Symbol}(), Set{Symbol}())
+        told[name] = _map_record(x -> _Part(_TOLD, something(_whole_type(s.source, x; spare=true), Any)), given)
+        _formal_writes!(writes, s, f, told, handed)
+        isdisjoint(writes.anew, slots) && continue
+        isdisjoint(writes.into, (slots..., _TOLD, _DRAWN_FROM, _COPIED_ONTO)) && _TOLD ∉ writes.anew ||
+            throw(ArgumentError(_renewed_said(s, f, name, given, writes)))
+        saved = Symbol(prefix, :arg_, name)
+        s.source.build.said[saved] = _said_argument(f.name, name)
+        held = _clone_record!(s, saved, given, true)
+        push!(prelude, _kernel_copy_record(s, held, given))
+        formals[name] = held
+    end
+end
+function _renewed_said(s, @nospecialize(f), name::Symbol, @nospecialize(given), writes::_WrittenHow)
+    caller = _said_whole(s, given)
+    into = _TOLD in writes.into || _TOLD in writes.anew ? String(name) : caller
+    "`$(f.name)` gives `$caller` another value, and reads its argument `$name` after that, which the call gave the value of " *
+        "`$caller`. In Julia `$name` is still the named tuple from before. Here it would be the new one: the update keeps no " *
+        "copy of it, since it also writes into `$into`. Read what you need of `$name` before that line, as in " *
+        "`before = $name.$(fieldname(typeof(given), 1))`"
 end
 # The update `f` can write a field of its argument `name`, so the call hands it the value `slot` itself. Julia reads that value
 # before a later step of the same statement, and the build may hold it in a copy for that (`_kernel_keeps`): of a value of
@@ -5038,7 +5086,7 @@ function _kr_live!(found::Vector{Any}, x, live::Set{Symbol}, names, caller::Modu
         assigned, entered, after = Set{Symbol}(), Set{Symbol}(), copy(live)
         for name in _left_places(lhs)
             if name isa Symbol
-                name in names && push!(assigned,name)
+                name in names ? push!(assigned,name) : _kr_late!(found,live,x,line)
             elseif Meta.isexpr(name,:ref) && first(name.args) in names
                 push!(entered,first(name.args))
                 foreach(i -> _kr_reads!(after,i,names),name.args[2:end])
@@ -5064,10 +5112,17 @@ function _kr_live!(found::Vector{Any}, x, live::Set{Symbol}, names, caller::Modu
         push!(found,(:part,name,x,line))
         return _kr_calls_update(from,layered) ? after : setdiff(after,(name,))
     end
-    _kr_reads!(copy(live),x,names)
+    reads = _kr_reads!(copy(live),x,names)
+    # Julia reads the arguments of a call before the call. Beside another part of the line they can be read after it.
+    alone = Meta.isexpr(x,:call) && !any(a -> _kr_calls_update(a,layered),x.args[2:end])
+    _kr_calls_update(x,layered) && _kr_late!(found,alone ? live : reads,x,line)
+    reads
 end
+# The names `live` are read after `x`, which can give a name of the caller's another value: `:late` in `found`.
+_kr_late!(found,live,x,line) = foreach(n -> push!(found,(:late,n,x,line)),live)
 # What an update assigns and nothing reads: the first assignment to the name of an argument, or nothing, and for each
-# argument the first write into an entry of it or copy onto it. Each is the name, the statement and its line. `layered`
+# argument the first write into an entry of it or copy onto it. Each is the name, the statement and its line. The third is
+# `read_late` of the routine. `layered`
 # says that the text is read as a routine in place of another. Such a routine is asked like an update, whatever its name:
 # one of a layer owns no name that it assigns (`_kr_owns`). What the method's call gives it is not its to assign, and
 # `_check_layer` refuses that (kernel_extensions.jl), so what is left for this are the arguments that its own signature
@@ -5077,7 +5132,7 @@ function _kr_unread(name::Symbol, arguments, body, caller::Module, line, layered
     (layered || endswith(String(name),'!')) && _kr_live!(found,body,Set{Symbol}(),arguments,caller,line,layered)
     of(kind) = Any[f[2:4] for f in Iterators.reverse(found) if first(f) === kind]
     names = of(:name)
-    isempty(names) ? nothing : first(names), unique(first,of(:part))
+    isempty(names) ? nothing : first(names), unique(first,of(:part)), Tuple(unique!(Symbol[first(f) for f in of(:late)]))
 end
 # Whether this call gives the argument `name` as a record, or as a named tuple or a random stream that stands as one
 # value. Such a value is written field by field, and what becomes of the write is not for the two refusals to say. It
@@ -5589,7 +5644,7 @@ function _kr_routine(def, line, caller; free=false, own=false, methods=Set{Symbo
     body, returns, added, early, texts, made, kept, wrote, values = _lower_method(caller,name,[pos;kw],body; methods,pure,fields,
         changes=!own && !free,state,declared)
     isempty(declared) || (texts = (texts..., declared...))
-    unread, lost = _kr_unread(name,[pos;kw],authored,caller,line,layered)
+    unread, lost, read_late = _kr_unread(name,[pos;kw],authored,caller,line,layered)
     read_first = _kr_read_first(body,[pos;kw],returns,defaults)
     env, writes = gensym.((:scope,:writes))
     locals = Symbol[]
@@ -5684,7 +5739,7 @@ function _kr_routine(def, line, caller; free=false, own=false, methods=Set{Symbo
         QuoteNode(open),QuoteNode(own_arguments),QuoteNode(written),QuoteNode(texts),
         isempty(values) ? nothing : _kr_call(:_ReturnedValues,caller,QuoteNode(values),QuoteNode(Pair{Symbol,Any}[
             n => x for (n,x) in followed]),_kr_place_then(Expr(:tuple,values...,last.(followed)...),caller)),
-        _kr_gives(gives))
+        _kr_gives(gives),QuoteNode(read_late))
 end
 
 # The argument that the body's first statement stores, as in `z.momentum = momentum`,

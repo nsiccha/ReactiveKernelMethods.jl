@@ -1323,6 +1323,7 @@ Base.@nospecializeinfer function _kernel_store!(s, @nospecialize(targets::Tuple)
         end
         dest = target isa _Name ? _kernel_refers(s, target.name) : target
         _check_only_read(s, dest)
+        target isa _Name && value !== dest && _check_second_name(s, target.name, dest)
         # A name of `constants` takes no value of the run, here as in a plain assignment.
         dest isa Symbol && _kernel_unfixed(s, target isa _Name ? target.name : dest, dest)
         target isa _Name && _note_first_given!(s, dest)
@@ -1957,6 +1958,29 @@ Base.@nospecializeinfer function _check_only_read(s, @nospecialize(x), field::Un
             "leaves alone. To change what the state holds, assign $(said(written)); or give the new value a name of its " *
             "own, as in `mine = (; $new)`"))
     end
+end
+
+# `twin = d` in the state's equations gives the named tuple `d` a second name, where the build has the fields of `d` each as
+# a quantity. A line that gives `twin` another value would write them too, so it is refused like one for a name for reading.
+Base.@nospecializeinfer function _check_second_name(s, name::Symbol, @nospecialize(dest))
+    dest isa NamedTuple && !haskey(s.arguments, name) && !_holds_state(s, dest) || return
+    any(x -> first(x) === s.records && last(x) === name, s.source.build.second) || return
+    update, names = _kernel_update(s), fieldnames(typeof(dest))
+    old = _said_whole(s, dest, name)
+    throw(ArgumentError("$(isnothing(update) ? "a line" : "`$(update.name)`") gives `$name` another value. An equation of the " *
+        "state makes `$name` a second name for `$old`, and the line would write `$old`, which Julia leaves alone. To change " *
+        "what the state holds, assign `$old`; or give the new value a name of its own, as in " *
+        "`mine = (; $(join(("$n=..." for n in names), ", ")))`"))
+end
+
+# The name that the state has for the named tuple `x`, or for one that it is a part of, as `nest` for `nest.part`. Its
+# quantities have names that no text has, as `d_low`. `but` is a second name, which the refusal has already said.
+Base.@nospecializeinfer function _said_whole(s, @nospecialize(x), but::Union{Nothing,Symbol}=nothing)::String
+    slots = _record_slots(x)
+    second = Symbol[last(y) for y in s.source.build.second if first(y) === s.records]
+    names = Symbol[n for (n, record) in s.records if n !== but && issubset(slots, _record_slots(record))]
+    isempty(names) && return isempty(slots) ? "" : _said_bare(s.source, first(slots))
+    String(first(sort!(names; by=n -> (s.records[n] !== x, n in second, n))))
 end
 
 # In a state's equations, `b = a` names the same phase point again, while

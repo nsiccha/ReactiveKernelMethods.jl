@@ -302,7 +302,10 @@ and a method's name says what the method does:
   field, and a random stream moves with each draw. The new value has the
   fields of the named tuple that was told: one with other fields is refused
   when the method is built. Where the caller's value is to stay, give the
-  new one a name of its own, as in `moved = (; r..., counter=0)`. A free
+  new one a name of its own, as in `moved = (; r..., counter=0)`. If the update
+  gives the caller's own name another value, as `d = (; d..., low=1.0)` in an
+  update that is called as `act!(d)`, its argument stays what the call gave, as
+  in Julia. An update that also writes into one of the two is refused there. A free
   update has every name that it assigns to itself, so there an assignment
   to the name of an argument that holds a named tuple or a random stream is
   refused: write `copy!(r, q)`, assign the fields, or give the new value a

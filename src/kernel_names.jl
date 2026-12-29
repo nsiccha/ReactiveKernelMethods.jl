@@ -1222,6 +1222,22 @@ const _NAMES = (;
     # outside keeps its value, whatever it holds, and an update that the loop calls can count with the same name.
     loop_variable=(; stream=:built, array=:built, named_tuple=:built, factor=:built, number=:built, state=:built,
         function_name=:built, unknown=:built),
+    # A line gives a name another value while a second one stands for the value from before: an argument in an update that
+    # gives the caller's name another value, or a name that an equation gives. A second name from a line of an update has a
+    # value of its own.
+    source_renewed=(;
+        # An update has a copy of an argument with one value (`_kernel_expand`), and an equation a quantity of its own.
+        number=:built,
+        array=:built,
+        # The update has a copy of the named tuple or the stream where it needs one, and is refused where it also writes into
+        # it (`_hold_renewed!`): that has to be known when the call is built. So has the name of an equation (`_check_second_name`).
+        stream=:elsewhere,
+        named_tuple=:elsewhere,
+        factor=:built,
+        state=:built,
+        function_name=:built,
+        unknown=:built,
+    ),
 )
 
 # Asks the finished method, `bodies`, what the table says of its names, and returns the bodies without the marks.

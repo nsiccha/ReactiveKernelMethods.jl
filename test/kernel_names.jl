@@ -625,4 +625,56 @@ end
     end
 end
 
+# An argument that holds a named tuple is the caller's, and a line can give the caller's name another one.
+@testset "a name gets another named tuple while a second name stands for the one before" begin
+    anew = "z = (; p=w, b=7.0)"
+    act(lines) = "act!(r) = begin\n$lines\nend"
+    right(updates, body="act!(z)", outputs=(:out, :z); kw...) = @test gives_julias_values(body, outputs; updates, kw...)
+    refused(text, updates, body="act!(z)", outputs=(:out, :z)) = @test_throws text build(updates, body, outputs)
+    @testset "an argument keeps what the call gave" begin
+        right(act("$anew\nout = r.b + sum(r.p)"))
+        right(act("z = (; z..., b=7.0)\nout = r.b"))
+        right(act("$anew\nout = r.b"), "z.b = 5.0\nact!(z)")
+        right(act("$anew\nout = r.b"), "z.p[1] = 5.0\nact!(z)")
+        right(act("$anew\nout = r.a.b + r.k"), "act!((; a=z, k=1.0))")
+        right(act("$anew\nread!(r)") * "\nread!(q) = begin\nout = q.b\nend")
+        right(act("renew!()\nout = r.b") * "\nrenew!() = begin\n$anew\nend")
+        right(act("out = renew!() + r.b") * "\nrenew!() = begin\n$anew\nreturn 1.0\nend")
+        right("act!(r; q=r) = begin\n$anew\nout = q.b\nend")
+        right("act!(; q=z) = begin\n$anew\nout = q.b\nend", "act!()")
+        right(act("rng = (; key=n + 4, counter=n)\nout = 1.0 * r.counter"), "x = randn(rng)\nact!(rng)", (:out, :rng))
+    end
+    @testset "in a branch and a loop" begin
+        right(act("if c\n$anew\nend\nout = r.b"))
+        right(act("if !c\n$anew\nend\nout = r.b"))
+        right(act("for i in 1:n\nout += r.b\n$anew\nend"))
+        right(act("for i in 1:n\nz = (; p=w, b=z.b + 1.0)\nout += r.b\nend"))
+        right(act("$anew\nout = r.b"), "for i in 1:n\nact!(z)\nend")
+    end
+    # Nothing reads the argument after the line, so its writes are the caller's as before.
+    @testset "that is not read any more" begin
+        right(act("r.b = 5.0\nout = r.b\n$anew"))
+        right(act("r.b = 5.0\nif c\n$anew\nelse\nout = r.b\nend"))
+        right(act("r.b = 5.0\nout = renew!(r.b)") * "\nrenew!(x) = begin\n$anew\nreturn x\nend")
+    end
+    @testset "beside a write into it" begin
+        said = "`act!` gives `z` another value, and reads its argument `r` after that"
+        refused(said, act("r.b = 5.0\n$anew\nout = r.b"))
+        refused(said, act("z.b = 5.0\n$anew\nout = r.b"))
+        refused(said, act("$anew\nr.b = 5.0\nout = r.b"))
+        refused(said, act("$anew\nz.b = 5.0\nout = r.b"))
+        refused(said, act("r.b = 5.0\nrenew!()\nout = r.b") * "\nrenew!() = begin\n$anew\nend")
+        refused("`act!` gives `rng` another value", act("rng = (; key=n + 4, counter=n)\nout = randn(r)"), "act!(rng)", (:out, :rng))
+        # What the words propose.
+        right(act("r.b = 5.0\nbefore = r.b\n$anew\nout = before"))
+    end
+    # A name that a line of an update gives, or an equation.
+    right("", "t = z\n$anew\nout = t.b")
+    right("", "z.b = 5.0\nt = z\n$anew\nout = t.b")
+    right("ez = z", "ez = (; p=w, b=7.0)\nout = z.b")
+    refused("`go!` gives `ez` another value. An equation of the state makes `ez` a second name for `z`", "ez = z",
+        "z.b = 5.0\nez = (; p=w, b=7.0)\nout = z.b")
+    right("ez = z", "z.b = 5.0\nez = z\nout = ez.b")
+end
+
 end
