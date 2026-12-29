@@ -11,15 +11,17 @@ with `transition!`, `keep!`, `kept` and `device_failure`: a small method against
 the interpreter, also with a gradient that ReactiveKernels derives, what the
 entry refuses, the one-step NUTS against both the route by hand of
 `nuts_advance.jl` and compiled Julia, and the one-step NUTS from a stream with a
-transition number below 1. It checks which chains need a gradient between
-launches, the host callback's failure and recovery, and a reset with `keep!`
+transition number below 1 or one that overflows at the end of a transition.
+It checks gradient buffer reuse during preparation, which chains need a gradient
+between launches, the host callback's failure and recovery, and a reset with `keep!`
 after a slice write and `KeptChanged` on the plain loop.
 
 `card.jl` runs on an NVIDIA card what `prepare_device.jl` runs on the CPU
 backend: the small method, the derived gradient, draws from a stream, an error
 that one chain throws, the one-step NUTS with its state kept on the card,
 and two successive steps from a stream with a separate key per chain. It
-checks that a bad transition number fails just its chain. It
+checks that swapping keys swaps the results from identical starts and that
+a bad transition number fails just its chain. It
 also prints what a call costs for 4,096 chains, on the card and on a plain loop.
 
 `chains.jl` holds what all three files share: the chains, their target and the

@@ -302,17 +302,29 @@ function test_stream_step(l::Launch)
         advanced = here(results)
         @test [(s, n) for s in 1:chains for n in differing(part(advanced, s), interpreted(program, next[s]))] == []
 
-        # A bad number throws on the plain loop. On a compiling backend it
-        # must fail only that chain. Fresh outputs expose any missing writes.
-        for number in (0, -3)
-            numbered = merge(inputs, (; transition=there(l, [1, number, 1, 1])))
+        # With one starting state, swapping keys must swap the results.
+        keyed = [merge(example, (; chain_key=p.chain_key)) for p in prototypes]
+        @test all(iszero, here(transition!(device, results, inputs_for(keyed))))
+        by_key = here(results)
+        @test !same(part(by_key, 1), part(by_key, 2))
+        @test all(iszero, here(transition!(device, results, inputs_for(reverse(keyed)))))
+        swapped = here(results)
+        @test all(s -> same(part(swapped, chains + 1 - s), part(by_key, s)), 1:chains)
+        @test [(s, n) for s in 1:chains for n in differing(part(by_key, s), interpreted(program, keyed[s]))] == []
+
+        # Check both ends of a step. Chain four finishes on its first leaf,
+        # so its next transition number overflows at typemax(Int).
+        for (bad, number) in ((2, 0), (2, -3), (4, typemax(Int)))
+            numbers = fill(1, chains)
+            numbers[bad] = number
+            numbered = merge(inputs, (; transition=there(l, numbers)))
             fresh = there(l, arrays(example, outputs, chains))
             if isempty(l.options)
                 @test_throws "counts a chain's transitions from 1" transition!(device, fresh, numbered)
             else
-                @test here(transition!(device, fresh, numbered)) == [0, -9, 0, 0]
+                @test here(transition!(device, fresh, numbered)) == [s == bad ? -9 : 0 for s in 1:chains]
                 valid = here(fresh)
-                @test [(s, n) for s in (1, 3, 4) for n in differing(part(valid, s), expected[s])] == []
+                @test [(s, n) for s in setdiff(1:chains, bad) for n in differing(part(valid, s), expected[s])] == []
             end
         end
         @test all(iszero, here(transition!(device, results, inputs)))

@@ -966,7 +966,9 @@ Pass the state as inputs and results. A cut method cannot use `keep`.
 The host waits at each batch of requests. The callback reads only the waiting
 chains and must fill all their outputs before it returns. The buffers are
 reused, so an unwritten value can be stale. Neither stale values nor `NaN`
-automatically signal failure. If the callback throws, discard the whole call.
+automatically signal failure. Keep the inputs separate from the results.
+If the callback throws, some results may already have been written. Discard
+all results and failure numbers for that call and retry from the saved inputs.
 See [the segment test](test/device/nuts_advance.jl) for a complete example.
 
 For a graphics card, load its package, pass `to = CuArray` or its like, and give

@@ -216,11 +216,19 @@ function prepare_device(program::ResolvedMethod, @nospecialize(prototypes::Named
             "a method cut at `$(target.name)` takes no `keep`: pass the state as inputs and results"))
         # Cutting changes which slices can be written in place and the numbering
         # of failure sites. Size the cut on ordinary inputs for a single chain.
-        cut = Procedures.cut_at(lowered.procedure, target.name)
+        # Include the temporaries that lowering introduced, as well as inputs
+        # and names of the method itself. A sampler can already use `phase`.
+        taken = Set{Symbol}(Base.values(names))
+        for step in lowered.procedure.body
+            Procedures.assigned_in(step, taken)
+        end
+        cut = Procedures.cut_at(lowered.procedure, target.name; phase=_fresh_name!(taken, :phase))
         procedure = Procedures.update_in_place(cut.procedure)
         storage = storage === nothing ? Dict{Type,Int}() : Dict{Type,Int}(storage)
         inputs = map(n -> examples[n], program.inputs)
-        supply = target_binding(target, Val(:native)).callable
+        # A native target may reuse its gradient array. Keep earlier answers
+        # live across later requests, just as the interpreter does.
+        supply(args...) = _kept(target, invoke_kernel(target, args...), args)
         method = prepare_device(Procedures.Cut(cut, procedure), chains, supply, inputs...;
             storage, externals=functions, to)
     end
@@ -382,7 +390,9 @@ Read only waiting columns. Overwrite every result for each of those columns
 before returning. Skipped writes can leave stale values, and neither those
 nor nonfinite numbers automatically signal failure. The return value is
 ignored. An exception from this host callback ends the entire call. Discard
-all results and failure numbers from an interrupted call.
+all results and failure numbers from an interrupted call. A result may
+already have been written. Keep the inputs separate from the results so
+you can retry from the original state.
 
 `failures` holds a number for each chain: 0, or where the chain failed, which
 [`device_failure`](@ref) puts into words. **Look at it after every call.** A
