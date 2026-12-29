@@ -710,13 +710,19 @@ finding(update; kw...) = compile_state_transition(draws_when_found, update, (; k
     outputs=(:x, :drawn), kw...)
 # The counter is 1 before the draw and 2 after it.
 @testset "a draw from a stream of which the build knows no fields at the call: $update" for (update, drawn) in ((:told!, 2),
-        (:by_default!, 2), (:by_method!, 2), (:alone!, 2), (:by_part!, 2), (:kept!, 1), (:kept_by_name!, 1)),
+        (:by_default!, 2), (:by_method!, 2), (:alone!, 2), (:by_part!, 2)),
         kw in ((;), (; hints=(; made=random_stream(0))))
     step = finding(update; kw...)
     for out in (run!(step), transition!(prepare_julia(step)))
         @test out.x ≈ .5 + random_normal(5, 1)
         @test out.drawn == drawn
     end
+end
+# In Julia `a` and `made` are one stream, whose counter is 2 after the draw. The build has a copy under the name `a`.
+@testset "a draw from the caller's stream before `$by` reads its argument" for (update, by) in ((:kept!, "keeps!"),
+        (:kept_by_name!, "keeps_by_name!")), kw in ((;), (; hints=(; made=random_stream(0))))
+    @test_throws "`$update` hands the named tuple `made` to `$by` under the name `a`, draws from `made` and reads " *
+        "`a.counter` after that" finding(update; kw...)
 end
 # The text itself draws from a stream that it has made, or a method without `!` from one of its own, which `hints` name by
 # the name that it has there. `stream_at` says that its result is a stream when the build asks once more. A function of
@@ -1172,7 +1178,7 @@ end
     end
     # An update that is handed the name gives the method's copy another stream.
     restream!(a) = begin
-        copy!(a, noted)
+        copy!(a, (; key=9, counter=4))
     end
     noise_restreamed(r) = begin
         kept = noted
