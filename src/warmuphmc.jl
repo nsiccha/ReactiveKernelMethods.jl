@@ -290,11 +290,12 @@ end
             momentum0, tree_key = momentum_and_tree(key, point.position, diagonal_mass)
             point.momentum = momentum0
         end
-        # A batch runs this for every chain while one of them searches. The
-        # limit of 0 keeps the others out of the loop.
-        search_limit = ifelse(phase == 2, max_search_iterations, 0)
+        # A mapped branch can try the initial step for every chain. Only chains
+        # that enter the search in round! may keep the loop running. A stopped
+        # chain can still be in phase 2 after a restart.
         search_step, doubling_search, crossed, search_iterations = _cross_threshold!(point, left;
-            step_size=initial_step_size, log_threshold=log_acceptance_threshold, max_iterations=search_limit)
+            step_size=initial_step_size, log_threshold=log_acceptance_threshold,
+            max_iterations=ifelse((phase == 2) & !stopped, max_search_iterations, 0))
         # Where the search doubled, its result is the first step size that
         # failed the test: a start for an adaptation, which the first updates
         # bring down, and too large to keep. A chain whose step size no
@@ -910,8 +911,9 @@ that window's metric. What this means for a caller:
   evaluates nothing and its `phase` is 2 (`"initializing"`), which up to 0.1.96
   only a new chain had. A chain that is left out before its search does not
   search and keeps that phase.
-- A search that does not cross the threshold within `max_search_iterations`
-  trials ends the chain as `"exhausted"`, as that of a new chain does.
+- Each search tries the initial step once, then makes up to `max_search_iterations`
+  further trials. Only those further trials count toward `search_iterations`.
+  If the search never crosses the threshold, the chain ends as `"exhausted"`.
 - `initial_step` is the step size that the latest search gave.
 - The step sizes of the chain's last two window ends, which the judgment of
   collapsed step sizes compares, move up when that search has run: to its step
@@ -1347,9 +1349,10 @@ Known differences from WarmupHMC 0.3.14 in the rules the method has:
   leaves. Its statistics differ from WarmupHMC's when a window picks more or
   fewer than `recording_target`.
 - A chain ends as `exhausted` when it has not returned its draws after
-  `max_windows` windows, or when its step-size search has not crossed its
-  threshold after 400 trials. WarmupHMC does not bound the number of windows,
-  and DynamicHMC raises an error where the search runs out.
+  `max_windows` windows, or when its step-size search fails to cross the
+  threshold. Each search makes one initial trial and up to
+  `max_search_iterations` further trials (400 by default). WarmupHMC does not
+  bound the number of windows, and DynamicHMC raises an error where the search runs out.
 
 The tests compare with WarmupHMC's own code from a diagonal start and without
 reflections.

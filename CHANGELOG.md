@@ -2639,8 +2639,9 @@ each with what to write. No default of a keyword changes.
 - **What a result says at these limits.** `initial_step`, the runner's
   `initial_step_size`, is the step size that the latest search gave. The
   trials of a search are no evaluations of the chain's count, after a restart
-  as for a new chain. A search that does not cross the threshold within
-  `max_search_iterations` trials ends the chain as `"exhausted"`.
+  as for a new chain. A search that does not cross the threshold after the
+  initial trial and `max_search_iterations` further trials ends the chain as
+  `"exhausted"`.
 - **The random numbers at these limits.** Each search draws one momentum under
   a number of its own, between those of the transitions: a transition or a
   search takes the number `transitions + restarts`. So a chain draws other
