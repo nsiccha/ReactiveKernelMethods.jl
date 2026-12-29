@@ -109,6 +109,10 @@ end
 Base.@nospecializeinfer function _kernel_second!(s, @nospecialize(targets::Tuple), values::Vector{Any}, left::Vector{String},
         right::Vector{String}, line::MethodInstruction, place::String=""; fields::Vector{Symbol}=Symbol[])
     isnothing(s.source.layouts) && return line
+    # In `made = p` the source of the assignment is the quantity that holds the tuple argument.
+    if length(values) == 1 && only(values) isa Tuple && line isa Assign
+        values = Any[line.source]
+    end
     isempty(fields) && (values = Any[_made_copy(s, t) ? _CopyOf(x) : x for (t, x) in zip(targets, values)])
     hands(x) = x isa Union{Symbol,NamedTuple} && x !== :self && !_holds_state(s, x)
     kept = [i for i in eachindex(values) if hands(values[i]) || values[i] isa _CopyOf && hands(values[i].value)]

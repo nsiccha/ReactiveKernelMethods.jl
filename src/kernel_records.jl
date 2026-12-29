@@ -1621,11 +1621,42 @@ Base.@nospecializeinfer function _pack!(ctx, @nospecialize(record))
         end
         value = build(record)
         name = _source_slot(ctx, _free_slot(ctx, Symbol("#record", length(ctx.index) + 1)))
-        ctx.quantities[ctx.index[name]] = Quantity(name, Tuple(slots), _record_equation(ctx, ports, value, Tuple(slots)))
-        _layout_rule!(_MathLayout(ports, Any[value], @__MODULE__), ctx, (name,), Tuple(slots))
+        kernel = _record_equation(ctx, ports, value, Tuple(slots))
+        ctx.quantities[ctx.index[name]] = Quantity(name, Tuple(slots), kernel)
+        infer = _MathLayout(ports, Any[value], @__MODULE__)
+        _layout_rule!(infer, ctx, (name,), Tuple(slots))
+        # A saved tuple still holds its arrays. Let the walk over names follow the equation back to them.
+        if record isa Tuple && !isnothing(ctx.layouts)
+            push!(get!(Vector{Any}, ctx.build.computed, getfield(kernel, :spec)), _LayoutRule(Tuple(slots), (name,), infer))
+        end
         name
     end
 end
+# An argument such as `(x, y)` names two quantities. An equation that reads the argument needs one port.
+# A call to a bound function or a comprehension cell still checks the group itself (`_kernel_operand`).
+Base.@nospecializeinfer function _kernel_tuple_value(s, @nospecialize(x::Tuple))
+    for i in 1:nfields(x)
+        entry = getfield(x, i)
+        entry isa _KernelWhole && _kernel_slots(entry)
+        entry isa Union{Tuple,NamedTuple} && _holds_state(s, entry) && throw(ArgumentError(
+            "entry $i of the tuple argument holds a state. Give the entry a name of its own before reading its fields"))
+    end
+    # A missing entry cannot be left out as an unset field of a record can. That would move every entry after it.
+    for n in _record_slots(x)
+        _declared(s.source, n) && continue
+        known = _known_name(s.source, n)
+        !isnothing(known) && _known_value(s.source, known) isa Union{Bool,Integer} && continue
+        throw(ArgumentError("the tuple argument names `$n`, which has no value here. Give it a value before the call"))
+    end
+    slot = _pack!(s.source, x)
+    name = _record_name(s, x)
+    isnothing(name) || get!(s.source.build.said, slot, name)
+    slot
+end
+Base.@nospecializeinfer _kernel_single_slot(s, @nospecialize(x)) =
+    x isa Tuple ? _kernel_tuple_value(s, x) : _kernel_slots(s, x)
+Base.@nospecializeinfer _kernel_expression_value(s, @nospecialize(x)) =
+    x isa Tuple ? _kernel_tuple_value(s, x) : _kernel_operand(s, x)
 Base.@nospecializeinfer function _kernel_operand(s, @nospecialize(x))
     x isa NamedTuple || return _kernel_slots(s, x)
     # An expression that takes a state can give it back (`_states_without_equations`).

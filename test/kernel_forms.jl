@@ -4,6 +4,7 @@ module KernelForms
 using Test
 using ReactiveKernelMethods
 using ReactiveKernelMethods: @kernel
+using ReactiveKernels: @traceable
 
 const INPUTS = (; x=[3.0, 1.0, 2.0], w=[5.0, 4.0, 6.0], M=[3.0 1.0; 2.0 4.0], r=(; low=[1.0, 2.0], high=3.0), n=2, y=0.0, z=1.0)
 const STATES = Ref(0)
@@ -32,6 +33,28 @@ function refusal(body, equations="")
         return err isa ArgumentError ? err.msg : rethrow()
     end
     "a method was built"
+end
+
+@traceable weighted(p) = p[1] + 10p[2]
+@testset "an update takes a tuple of names" begin
+    right("take!((z, n))", "take!(p) = begin\ny = p[1] + p[2]\nend")
+    right("take!((n, z))", "take!(p) = begin\ny = weighted(p)\nend")
+    right("take!((z, y))\ny = pair[1]", "take!(p) = begin\npair = p\nend\npair = (y, z)")
+    right("take!((z, n))", "take!(p) = begin\nmade = p\na = made[1]\ny = a + n\nend")
+    right("take!((r, r))", "take!(p) = begin\nmade = p\na = made[1]\ny = a.high + z\nend")
+    right("take!((r, n))", "take!(p) = begin\nentry = p[1]\ny = entry.high + z\nend")
+    @test occursin("first, as in `entry = p[1]`, then read `entry.high`",
+        refusal("take!((r, n))", "take!(p) = begin\ny = p[1].high + z\nend"))
+    right("take!((z,))", "take!(p) = begin\nlocal made = p\ny = made[1]\nend")
+    right("take!((n, z))", "take!(p) = begin\n(a, b) = p\ny = a + 10b\nend")
+    right("take!((z, n))", "take!(p) = begin\nz = 8.0\ny = p[1] + p[2]\nend")
+    right("take!((x, z))", "take!(p) = begin\nx[1] = 8.0\ny = sum(p[1])\nend")
+    right("take!((x, z))", "take!(p) = begin\nmade = p\nx = 2x\ny = sum(made[1])\nend")
+    # A saved tuple still refers to the same array. Reading the old array after a write would give 6 instead of 11.
+    saved = "take!(p) = begin\nmade = p\nx[1] = 8.0\ny = sum(made[1])\nend"
+    @test plain("take!((x, z))", saved).y == 11
+    @test occursin("writes into `x`", refusal("take!((x, z))", saved))
+    @test occursin("the tuple argument names `absent`", refusal("take!((absent, n, z))", "take!(p) = begin\ny = p[1] + p[2]\nend"))
 end
 
 @testset "Julia's own macros in an update: $body" for body in ("y = (@inbounds w[2]) + 1", "@inbounds y = w[2]", "@inbounds w[2] = 9.0",

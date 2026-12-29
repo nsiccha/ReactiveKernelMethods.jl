@@ -292,7 +292,8 @@ function _src_port_hint(x)
     _src_splice(x) && return _src_port_hint(only(x.args))
     Meta.isexpr(x, :call) || return nothing
     op = first(x.args)
-    op in (_src_ref(:_kernel_slots), _src_ref(:_kernel_operand), _src_ref(:_kernel_target)) && return _src_port_hint(last(x.args))
+    op in (_src_ref(:_kernel_slots), _src_ref(:_kernel_operand), _src_ref(:_kernel_target),
+        _src_ref(:_kernel_single_slot), _src_ref(:_kernel_expression_value)) && return _src_port_hint(last(x.args))
     op in (_src_ref(:_kernel_field), _src_ref(:_kernel_ref)) || return nothing
     _src_port_hint(last(x.args))
 end

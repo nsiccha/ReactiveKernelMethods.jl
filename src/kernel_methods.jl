@@ -584,6 +584,11 @@ _kernel_field(s, x::Symbol, field::Symbol) = x === :self ? _kernel_own(s, field)
 _kernel_field(s, x::_KernelWhole, field::Symbol) = _kernel_own(x.scope, field)
 # A private local, while collecting what an update can write.
 _kernel_field(s, ::Tuple{}, field::Symbol) = ()
+Base.@nospecializeinfer function _kernel_field(s, @nospecialize(x::Tuple), field::Symbol)
+    name = something(_record_name(s, x), :pair)
+    throw(ArgumentError("the tuple `$name` has no field `$field`. To read a field of an entry, give the entry a name " *
+        "first, as in `entry = $name[1]`, then read `entry.$field`"))
+end
 _kernel_field(s, x::_Built, field::Symbol) = throw(ArgumentError(isnothing(x.value) ?
     "`.$field` is read of a part that is `nothing` here; read it under `if !isnothing(...)`, which the build decides" :
     "`.$field` is read of $(repr(x.value)), a value fixed when the method is built, which has no fields"))
@@ -2747,7 +2752,7 @@ end
 # `own` are the names that belong to the anonymous functions and the generators
 # around `x`. With `target`, `x` is the left side of an assignment: the
 # quantities it writes. `whole` says that `x` is no part of a larger value.
-function _kr_expr(x, env, caller, own=(); target=false, whole=true)
+function _kr_expr(x, env, caller, own=(); target=false, whole=true, single=false)
     x isa Union{Symbol,Expr} && _kr_isfield(x) && _kr_root(x) in own && return x
     # Such a field has a name by now (`_entry_field!`, `_kr_name_entries!`),
     # which it cannot get inside a function, a generator or a loop, or in an arm.
@@ -2761,7 +2766,8 @@ function _kr_expr(x, env, caller, own=(); target=false, whole=true)
         # A name that held a value of the build takes a quantity when it is
         # assigned. A number fixed at build is a quantity where an equation reads it.
         target && x isa Symbol && return _kr_code(_kr_call(:_kernel_target, env, QuoteNode(x)))
-        return _kr_code(target ? _kr_call(:_kernel_slots, _kr_written(x,env)) : _kr_call(:_kernel_slots, env, _kr_member(x,env)))
+        read = single ? :_kernel_single_slot : :_kernel_slots
+        return _kr_code(target ? _kr_call(:_kernel_slots, _kr_written(x,env)) : _kr_call(read, env, _kr_member(x,env)))
     end
     x isa Expr || return x
     if target && x.head === :tuple
@@ -2769,9 +2775,9 @@ function _kr_expr(x, env, caller, own=(); target=false, whole=true)
     elseif target && x.head === :ref
         return Expr(:ref,_kr_expr(first(x.args),env,caller,own; target),(_kr_expr(a,env,caller,own) for a in x.args[2:end])...)
     end
-    # A function takes a record as one named tuple.
+    # A function, or an index into a tuple, takes the whole argument as one value.
     operand(a, own=own) = _kr_isfield(a) && a ∉ _KERNEL_CONSTANTS && _kr_root(a) ∉ own ?
-        _kr_code(_kr_call(:_kernel_operand, env, _kr_member(a,env))) : _kr_expr(a,env,caller,own; whole=false)
+        _kr_code(_kr_call(:_kernel_expression_value, env, _kr_member(a,env))) : _kr_expr(a,env,caller,own; whole=false)
     x.head === :kw && return Expr(:kw,first(x.args),operand(last(x.args)))
     x.head === :... && return Expr(:...,operand(only(x.args)))
     if x.head === :->
@@ -4048,7 +4054,8 @@ function _kr_leaf(lhs,rhs,env,line,caller,derived,said,joint::Int)
     asking(code) = isempty(same) ? code : Expr(:block,same...,code)
     ctx = _kr_scope_field(env,:source)
     l = _kr_expr(lhs,env,caller; target=true)
-    r = _kr_expr(rhs,env,caller)
+    # In `made = p` a tuple handed to the update as `p` is one value. In `a, b = p` its entries go to separate names.
+    r = _kr_expr(rhs,env,caller; single=!Meta.isexpr(lhs, :tuple))
     said = _without_own_values(said)
     # A swap of fixed entries between names is handled by `_kr_names_assignment`. An indexed target still
     # here would reach `_src_name` as a reference to a slot of the build, with the author's names lost.

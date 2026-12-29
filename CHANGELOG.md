@@ -36,6 +36,13 @@ this file. An entry that breaks something a dependant relies on says
   to now both stopped with an error of Julia's. `$(:x)` names a quantity, as
   before.
 
+### A tuple of names passed to an update
+
+- In `take!((x, y))`, the update can read its argument `p` in an expression
+  such as `p[1] + p[2]` or save it with `made = p`. Assigning `a, b = p`
+  still gives each name its own entry. If a later write to an array would
+  leave a saved tuple with an old value, the build refuses the update.
+
 ### A name gets another value while a second name stands for the one before
 
 - **Another value than before, now Julia's:** an argument keeps the named tuple
