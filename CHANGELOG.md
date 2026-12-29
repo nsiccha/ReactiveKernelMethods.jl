@@ -263,6 +263,17 @@ this file. An entry that breaks something a dependant relies on says
   multiply: give each choice a name in a line of its own before. A named tuple with
   a choice in each field is written field by field, as before.
 
+### JAX steps between rounds
+
+- **JAX quorum rounds.** For a method without `data`, `jax_source(q)` now
+  applies `between` where `between_when` holds after the round, before
+  synchronization and admission. The step keeps the caches it writes and
+  the width of scalar values it resets. A negative repeat count in a chain
+  that skips the step does not stop the other chains. Earlier modules
+  silently skipped the step and could omit a binding used only there.
+  Regenerate those modules.
+  `jax_source(q, carried)` already ran the step.
+
 ## 0.1.100
 
 **Breaking:** `compile_state_transition` now compares two sizes at run time

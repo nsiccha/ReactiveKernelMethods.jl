@@ -2043,6 +2043,23 @@ The emitted equivalents are `begin_quorum` and `advance_quorum`. Zero rounds
 is a no-op; finished carries are unchanged. The split `round_quorum` /
 `judge_quorum` operations are each idempotent until their counterpart runs.
 
+In both `jax_source(q)` and `jax_source(q, carried)`, `run(state)` runs one
+chain's round. The batch operation `round_quorum` also checks `between_when`
+on the resulting states, applies `between` to chains that requested it, then
+synchronizes if all chains are ready. If no chain requests the step, the
+batch skips it. Otherwise JAX evaluates it across the batch and keeps the
+previous values for chains that did not request it. `judge_quorum` sees the
+result after synchronization.
+
+In the stateful module from `jax_source(q)`, a negative repeat count in
+`between` fails the round only for a chain that requested the step. The
+general limit on host callbacks under `vmap` applies to this internal map
+too. For checks inside a kernel or a nested branch, use
+`runtime_checks = :checkify` with `rkm_checks.compiled`, subject to the
+mapped loop limits above. A `SetValue` in the step keeps the width of a
+scalar of the same kind, so a literal `0.0` can reset a Float32 value even
+when JAX has 64-bit types enabled.
+
 ### Likelihood replica exchange on lanes
 
 For a WarmupHMC export with a model-frame log prior, log likelihood and log Jacobian,
