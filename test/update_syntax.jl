@@ -23149,11 +23149,17 @@ end
 # The build splits a line at a choice whose condition it may know. One that stands in the line again has the same answer.
 @testset "a condition that a line asks again is decided once" begin
     splits(x) = x isa GlobalRef ? Int(x.name === :_kernel_choice) : x isa Expr ? sum(splits, x.args; init=0) : 0
-    written(right) = splits(macroexpand(UpdateSyntax, kernel_within((:(go!() = (x = $right)),)); recursive=false))
-    again(count) = Expr(:call, :+, (:(isnothing(part) ? $k * n : u) for k in 1:count)...)
-    apart(count) = Expr(:call, :+, (:(isnothing($name) ? $name : u) for name in (:part, :flag, :n)[1:count])...)
-    @test all(count -> written(again(count)) == 1, 1:6)
-    @test [written(apart(count)) for count in 1:3] == [1, 4, 13]
+    written(parts...) = splits(macroexpand(UpdateSyntax, kernel_within(parts); recursive=false))
+    sum_of(choices) = Expr(:call, :+, choices...)
+    # An update leaves `isnothing(part) ? a : b` whole in its line, and an equation is split at it.
+    again(count) = sum_of(:(isnothing(part) ? $k * n : u) for k in 1:count)
+    apart(count) = sum_of(:(isnothing($name) ? $name : u) for name in (:part, :flag, :n)[1:count])
+    in_equation(right) = written(:(total = $right), :(go!() = (x = total)))
+    @test [in_equation(again(count)) for count in 1:4] == [1, 1, 1, 1]
+    @test [in_equation(apart(count)) for count in 1:3] == [1, 4, 13]
+    by_flag(count) = [:(flag ? $k * n : u) for k in 1:count]
+    @test [written(:(go!() = (x = $(sum_of(by_flag(count)))))) for count in 1:4] == [1, 1, 1, 1]
+    @test [written(:(go!() = (x = max($(by_flag(count)...))))) for count in 1:4] == [1, 1, 1, 1]
     @testset "$right" for (right, expected) in (again(4) => 30.0,
             :((!isnothing(part) ? part : n) + (!isnothing(part) ? part : u)) => 4.0,
             :((flag ? n : u) + (flag ? 2n : u) + (flag ? 1.0 : n) + (flag ? sum(w) : u)) => 13.0,

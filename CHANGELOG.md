@@ -51,10 +51,13 @@ this file. An entry that breaks something a dependant relies on says
 - An argument before a later step of the same call is kept only where it reads a
   quantity. A name that a `local`, a `let`, a loop or a function of the argument
   gives a value counted as one. No value changes.
-- **A line with several choices by one condition is built in less time.** The build
-  writes such a line once for each answer that it may know, and asked a condition
-  anew each time it stood in the line: `(; a=dense ? x : nothing, b=dense ? y : nothing)`
-  was written for nine cases, and for three now. Different conditions still multiply.
+- **`@kernel` writes less for a line with several choices by one condition,** as
+  `y = (flag ? a : b) + (flag ? c : d)`. It writes such a line once for each answer
+  that the build may know, and asked the condition anew each time it stood in the
+  line: this one was written for nine cases, and is for three now. With four such
+  choices the code of the line is about 30 times shorter. Different conditions still
+  multiply: give each choice a name in a line of its own before. A named tuple with
+  a choice in each field is written field by field, as before.
 
 ## 0.1.99
 
