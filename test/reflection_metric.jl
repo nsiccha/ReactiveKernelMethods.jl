@@ -49,6 +49,26 @@ end
     @test empty_fit.adaptive.count == 0
 end
 
+@testset "window spreads at constant and nearly constant coordinates" begin
+    for T in (Float32, Float64)
+        # A rounded mean of three copies of 0.1 need not be exactly 0.1.
+        constant = fill(T(-0.1), 1, 3)
+        varying = T[1 2 3]
+        for (P, G) in ((constant, varying), (varying, constant))
+            fit = RKM._window_fit(P, G, 3, ones(T, 1))
+            @test isinf(fit.loss)
+            @test isinf(RKM._frame_summary(P, G, 3, ones(T, 1)).condition)
+        end
+        # Subtracting the rounded absolute mean loses a significant part
+        # of the variance. Neither the shift nor the stale suffix contributes.
+        a = T(2)^10
+        x = T[a a+eps(a) a+eps(a) NaN]
+        m = RKM._window_moments(x, 3)
+        @test m.sd[1] ≈ eps(a) / sqrt(T(3))
+        @test vec(m.centered) ≈ T[-2, 1, 1, 0] .* (eps(a) / 3)
+    end
+end
+
 @testset "old frame, candidate scores and the change of shape" begin
     P, G = window(Xoshiro(13), [0.1, 0.2, 1.0, 2.0, 6.0], 96)
     d, n = size(P)

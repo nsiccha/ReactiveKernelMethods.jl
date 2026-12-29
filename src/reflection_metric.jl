@@ -28,9 +28,15 @@ end
 
 @traceable function _window_moments(X, n)
     T = eltype(X)
-    mu = vec(sum(X; dims=2)) ./ convert(T, max(n, 1))
     live = permutedims(axes(X, 2)) .<= n
-    centered = ifelse.(live, X .- mu, zero(T))
+    # A rounded mean of identical gradients can create a spurious spread.
+    # Center differences from a live column, even when the absolute mean
+    # would round back to that column. Padding must contribute no difference.
+    shift = ifelse.(n > 0, X[:, 1], zero(T))
+    delta = ifelse.(live, X .- shift, zero(T))
+    average = vec(sum(delta; dims=2)) ./ convert(T, max(n, 1))
+    mu = shift .+ average
+    centered = ifelse.(live, delta .- average, zero(T))
     sd = sqrt.(vec(sum(centered .* centered; dims=2)) ./ convert(T, max(n - 1, 1)))
     (; mu, centered, sd)
 end

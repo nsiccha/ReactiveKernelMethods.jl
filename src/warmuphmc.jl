@@ -297,7 +297,7 @@ end
         point.position = point.position
         step_number = ifelse(stepsize_adaptation_limit > 1, 0, transitions + restarts)
         key = transition_key(chain_key, step_number)
-        if transformed_metric
+        if factor_metric.transformed
             refresh!()
         else
             momentum0, tree_key = momentum_and_tree(key, point.position, diagonal_mass)
@@ -398,13 +398,13 @@ end
     # Install the refit after any centring update moved the halo. Without
     # frame selection the refitted diagonal replaces Pathfinder's factor.
     finish_restart!() = begin
-        if reflect
+        if factor_metric.reflect
             diagonal_mass = next_diagonal
             reflections = next_reflections
             reflection_count = next_count
             reflection_variance = next_variance
             reflection_active = next_frame == 3
-            if factor_metric
+            if factor_metric.pathfinder
                 pf_available = pf_active | pf_available
                 pf_active = next_frame == 2
                 pf_variance = next_pf
@@ -412,7 +412,7 @@ end
         else
             diagonal_mass = halo_refit(halo.size, halo.sum_q, halo.sum_qq, halo.sum_g, halo.sum_gg,
                 halo.shift_g, halo.above_g, halo.below_g, diagonal_mass)
-            if factor_metric
+            if factor_metric.pathfinder
                 pf_active = false
             end
         end
@@ -528,6 +528,12 @@ end
         empty!(moved_q)
         empty!(moved_g)
         empty!(moved_signs)
+        if factor_metric.reflect
+            # Row writes preserve the other rows. Start with defined local
+            # buffers even for an empty or partially filled window.
+            moved_positions = zero(halo_positions)
+            moved_gradients = zero(halo_gradients)
+        end
         for row in 1:halo.size
             row_position = ring[row].position
             row_gradient = ring[row].gradient
@@ -537,7 +543,7 @@ end
             row_returns = roundtrip_holds(row_model, moved_model, roundtrip_tolerance)
             moved_returns = moved_returns & row_returns
             moved_gradient = transport_gradient(moved_position, row_gradient, control, pending_control)
-            if reflect
+            if factor_metric.reflect
                 moved_positions[row, :] = moved_position
                 moved_gradients[row, :] = moved_gradient
             end
@@ -574,7 +580,7 @@ end
             halo.sum_gg = moved_sum_gg
             halo.above_g = moved_above_g
             halo.below_g = moved_below_g
-            if reflect
+            if factor_metric.reflect
                 propose!(moved_positions, moved_gradients)
             end
             centering_updates += 1
@@ -677,7 +683,7 @@ end
         else
             record_draw!()
         end
-        if reflect
+        if factor_metric.reflect
             window_pending = (draw_index >= n_draws) | (window_evaluations >= window_budget)
         else
             test_window!()
@@ -687,7 +693,7 @@ end
     # Window fitting runs in the chain's own step between rounds. Under vmap
     # a fit inside the evaluation loop would run for every leaf of the batch.
     propose!(positions, gradients) = begin
-        if factor_metric
+        if factor_metric.pathfinder
             (next_diagonal, next_variance, next_reflections, next_count, marginal, next_frame,
                 improvement, next_pf) = frame_proposal(positions, gradients, halo.size, diagonal_mass,
                     reflection_active, reflections, reflection_count, reflection_variance,
@@ -711,7 +717,7 @@ end
     end
     test_window!() = begin
         if window_evaluations >= window_budget
-            if reflect
+            if factor_metric.reflect
                 variance_cond = marginal
             else
                 variance_cond = halo_condition(halo.size, halo.sum_q, halo.sum_qq, halo.sum_g,
@@ -782,7 +788,7 @@ end
             end
         end
         for _ in 1:segment_evaluations
-            if reflect
+            if factor_metric.reflect
                 if active & !window_pending
                     evaluation!()
                 end
@@ -798,7 +804,7 @@ end
                 end
             end
         end
-        if reflect
+        if factor_metric.reflect
             if !window_pending
                 join_blocks!()
             end
@@ -1647,10 +1653,12 @@ function warmuphmc_method(; value_and_gradient::Union{Nothing,BlackBoxKernel,Pur
     settings = _chain_settings(warmuphmc_prototype, prototype, specs, groups)
     kept = _kept_fields(prototype, settings)
     # The chain has no `rule`: it tests a turn by the rule that its pieces are of.
+    # Keep the new choices under the existing name. Each top-level
+    # constant reserves a name that an extension could otherwise use.
     constants = (; _nuts_constants(:dynamichmc, :diagonal; record, observe=true,
             zero_turns=_zero_turns(specs, :dynamichmc))...,
-        mapped, online_halo, adapt_centering, score_pairs, adapt_chains, holds_data, factor_metric, reflect,
-        transformed_metric=factor_metric || reflect)
+        mapped, online_halo, adapt_centering, score_pairs, adapt_chains, holds_data,
+        factor_metric=(; pathfinder=factor_metric, reflect, transformed=factor_metric || reflect))
     # The text writes a row of the ring and a draw where its rule says so, in a
     # branch. Under `vmap` a branch selects each array it writes whole, so these
     # three are stored after their branches (`stored_outside.jl`).

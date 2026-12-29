@@ -19,6 +19,27 @@ function chain(; options...)
     (; method, prototype, state)
 end
 
+@RKM.kernel limit_observer(reflect, transformed_metric) = begin
+    observe_initial!() = begin
+        exceeded = 0
+    end
+    observe_leaf!(; energy_error) = begin
+        if abs(energy_error) > reflect + transformed_metric
+            exceeded += 1
+        end
+    end
+end
+
+@testset "disabled reflections leave extension inputs available" begin
+    inputs = (; reflect=0.25, transformed_metric=0.5)
+    for metric in (:diagonal, :pathfinder)
+        p = warmuphmc_prototype(Float64, 3; settings..., metric)
+        q = warmuphmc_method(; prototype=p, value_and_gradient=target, observers=(limit_observer,), inputs)
+        @test q.inputs == inputs
+        @test all(in(warmuphmc_carried(q)), keys(inputs))
+    end
+end
+
 @testset "max_reflections=0 preserves the diagonal method" begin
     a = chain()
     b = chain(; max_reflections=0)
@@ -67,6 +88,7 @@ end
 end
 
 include("warmuphmc_compiled.jl")
+include("warmuphmc_reflection_windows.jl")
 
 function check_compiled_frames()
     p = warmuphmc_prototype(Float64, 3; settings..., metric=:pathfinder, max_reflections=3, variance_cond_target=1.0,
@@ -143,6 +165,9 @@ end
                 variance_cond_target=1.0)
             write_gaussian_bundle(joinpath(directory, "fixed"); options..., dimension=3)
             write_one_cell_bundle(joinpath(directory, "adapt"); options...)
+            write_gaussian_bundle(joinpath(directory, "windows"); dimension=2, max_reflections=2,
+                n_draws=8, n_evaluations=8, recording_target=5, segment_evaluations=1,
+                max_tree_depth=1, segment_length=8, stepsize_adaptation_limit=0, variance_cond_target=2.0)
             script = joinpath(@__DIR__, "warmuphmc_reflections.py")
             @test success(`$python -B $script $directory`)
         end

@@ -736,7 +736,9 @@ With `metric=:pathfinder` the start also returns the winning Gaussian's factor C
 a direction in the working precision. In the units of the initial diagonal, the product
 of their reciprocal condition numbers must exceed three times machine epsilon.
 In either case the position and the marginal variances in `inverse_mass` are unchanged.
-A warm-up uses the factor until its first restart, and a refitted diagonal after it ([`warmuphmc_prototype`](@ref)).
+With `max_reflections=0`, a warm-up uses a valid factor until its first restart and a refitted diagonal after it.
+With reflections enabled the factor stays eligible at later restarts even after another frame wins
+([`warmuphmc_prototype`](@ref)).
 The default `metric=:diagonal` omits these additional fields.
 
 One ELBO draw for each iterate, the default, is enough to choose a path: for a draw from any Gaussian the logarithm
