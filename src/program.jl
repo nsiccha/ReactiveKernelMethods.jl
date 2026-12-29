@@ -138,7 +138,7 @@ _run!(s, x::Materialize) = (read!(s, x.quantity); s)
 _run!(s, x::Assign) = (assign!(s, x.destination, read!(s, x.source)); s)
 function _run!(s, x::Transition)
     args = map(n -> read!(s, n), x.inputs)
-    result = _kept(x.kernel, invoke_kernel(x.kernel, args...), args)
+    result = _kept(x.kernel, _number_call(s.numbers, s.graph, x.kernel, x.outputs, args), args)
     values = length(x.outputs) == 1 ? (result,) : _results_by_place(x.kernel, result)
     assign!(s, x.outputs, values)
     s

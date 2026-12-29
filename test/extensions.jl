@@ -449,6 +449,28 @@ end
         visited += 1
     end
 end
+# The method already has an energy. Only visited belongs to either observer.
+@kernel count_from_local() = begin
+    observe_initial!() = begin
+        local energy = 0
+        visited = energy
+    end
+    observe_leaf!() = begin
+        visited += 1
+    end
+end
+@kernel count_from_let() = begin
+    observe_initial!() = begin
+        visited = let
+            local energy = 0
+            energy
+        end
+    end
+    observe_leaf!() = begin
+        visited += 1
+    end
+end
+
 # `leaf_count` without its start: the observer updates a field that its text never starts.
 @kernel counts_unstarted() = begin
     observe_leaf!() = begin
@@ -569,6 +591,12 @@ end
     errors = read!(b, :energy_errors)
     @test read!(b, :worst) == maximum(abs, errors[2:n + 1])
     @test read!(b, :visited) == n
+    for observer in (count_from_local, count_from_let)
+        @test observer.fields == (:visited,)
+        counting = reactive_nuts_method(; value_and_gradient=target, observers=(observer,))
+        result, _ = emitted_julia(counting, (nuts_outputs(counting)..., :visited))
+        @test result.visited == result.n_states == n
+    end
     energies = read!(b, :energies)
     @test length(energies) == 1 << EXT_ARGS.max_depth
     @test energies[1] == read!(b, :energy0)
@@ -1795,6 +1823,104 @@ end
     # And a state that only reads by such a name takes nothing from the one that writes: 1.0 and twice 3.0.
     out = built(merge(pieces, sums_shown_by_name), :go!, (:drawn, :seen))
     @test (out.drawn, out.seen) == (1, 7.0)
+end
+
+# ---- A layer that leaves out what the statement counts on ----
+#
+# `x = total_three(w, renew!(), poke!())` names `w` before a step that assigns it, so the call has `w` from before. Under a
+# layer that leaves the assignment out, `poke!` writes into the array that Julia's call was given.
+total_three(w, a, b) = sum(w) + a + b
+total_two(n, a) = n + a
+@kernel renews_array(w, x) = begin
+    renew!() = begin
+        w = zeros(2)
+        return 1.0
+    end
+    renew_by_call!() = begin
+        a = renew!()
+        return a
+    end
+    poke!() = begin
+        w[1] = 5.0
+        return 1.0
+    end
+    go!() = begin
+        x = total_three(w, renew!(), poke!())
+    end
+    go_by_call!() = begin
+        x = total_three(w, renew_by_call!(), poke!())
+    end
+    go_with_copy!() = begin
+        x = total_three(copy(w), renew!(), poke!())
+    end
+    go_after!() = begin
+        a = renew!()
+        x = total_three(w, a, poke!())
+    end
+end
+@kernel renews_number(n, x) = begin
+    renew!() = begin
+        n = 7.0
+        return 1.0
+    end
+    go!() = begin
+        x = total_two(n, renew!())
+    end
+end
+@kernel skips_array() = begin
+    renews_array.renew!() = 1.0
+end
+# One layer in place of both, so nothing that runs is the method's own `renew!`.
+@kernel skips_both() = begin
+    renews_array.renew!() = 1.0
+    renews_array.renew_by_call!() = 1.0
+end
+@kernel skips_call() = begin
+    renews_array.renew_by_call!() = 1.0
+end
+@kernel skips_number() = begin
+    renews_number.renew!() = 1.0
+end
+
+@testset "an array named before a step that assigns it is refused under a layer in place of that step" begin
+    built(state, layers, entry, inputs, outputs; replace=(:renew!,)) = begin
+        pieces = R._KernelPieces((state,); open=replace)
+        isempty(layers) || (pieces = merge(pieces, layers...; replace))
+        ctx = R.MethodSource(; inputs=deepcopy(inputs))
+        s = R._sampler_transition(R.kernel_method(ctx, pieces, entry), R.method_prototypes(ctx), keys(inputs), outputs)
+        out, compiled = values(R.run!(s)), values(transition!(prepare_julia(s)))
+        @test out == compiled
+        out
+    end
+    inputs, outputs = (; w=[4.0, 2.0], x=0.0), (:x, :w)
+    # The method in Julia. Without the assignment the call sees the 5.0 that `poke!` writes.
+    function in_julia(assigns; by_copy=false, after=false)
+        w = [4.0, 2.0]
+        renew!() = (assigns && (w = zeros(2)); 1.0)
+        poke!() = (w[1] = 5.0; 1.0)
+        x = after ? (a = renew!(); total_three(w, a, poke!())) :
+            by_copy ? total_three(copy(w), renew!(), poke!()) : total_three(w, renew!(), poke!())
+        (x, w)
+    end
+    @test in_julia(true) == (8.0, [5.0, 0.0]) && in_julia(false) == (9.0, [5.0, 2.0])
+    @testset "$entry" for entry in (:go!, :go_by_call!)
+        @test built(renews_array, (), entry, inputs, outputs) == in_julia(true)
+        @test_throws "and the layer `skips_array` stands in place of `renew!`, which gives `w` another value there" built(
+            renews_array, (skips_array,), entry, inputs, outputs)
+    end
+    # The layer stands in place of the routine that calls `renew!`, alone and with one in place of `renew!` itself.
+    @testset "$(layer.name)" for (layer, replace) in ((skips_call, (:renew_by_call!,)), (skips_both, (:renew!, :renew_by_call!)))
+        @test_throws "and the layer `$(layer.name)` stands in place of `renew_by_call!`, which gives `w` another value there" built(
+            renews_array, (layer,), :go_by_call!, inputs, outputs; replace)
+    end
+    # Both ways out that the refusal names are built, and have Julia's value with the layer and without it.
+    @testset "$entry" for (entry, way) in ((:go_with_copy!, (; by_copy=true)), (:go_after!, (; after=true)))
+        @test built(renews_array, (), entry, inputs, outputs) == in_julia(true; way...)
+        @test built(renews_array, (skips_array,), entry, inputs, outputs) == in_julia(false; way...)
+    end
+    # A number is the same with the assignment and without it.
+    @test built(renews_number, (), :go!, (; n=3.0, x=0.0), (:x, :n)) == (4.0, 7.0)
+    @test built(renews_number, (skips_number,), :go!, (; n=3.0, x=0.0), (:x, :n)) == (4.0, 3.0)
 end
 
 # How many equations the builds in `f` asked a second time for the shape of their result.
@@ -4778,7 +4904,7 @@ plain_step(z; step_size, max_iterations, tolerance) = true
         @test endswith(text, "Read `$argument` after that line, in the call of `next` or in what the routine returns$out")
     end
     # A failed solve can leave a new position whose gradient the step has yet to ask for.
-    @test_throws "validity of gradient depends on the incoming path" build(0.125, 3;
+    @test_throws r"Whether result 2 of the binding `value_and_gradient` is current depends on the incoming path at .*In the compiled method.*`gradient`" build(0.125, 3;
         bindings=(; generalized_leapfrog! = unheeded_step!))
     # Reassigning the argument and returning the step's result gives the same half step.
     @test run!(build(0.125, 3; bindings=(; generalized_leapfrog! = kept_step!))) == replaced
@@ -6786,7 +6912,7 @@ end
 # What `reactive_nuts_method` builds from for these observers and inputs.
 function nuts_build(observers, added)
     pieces = R._nuts_method_pieces(:dynamichmc, :diagonal; pieces=nothing, layers=(), observers, added=keys(added))
-    R._NUTSBuild((example, added) -> R._nuts_source(Float64, :diagonal, false; example, added), pieces, :step!,
+    R._NUTSBuild(:diagonal, (example, added) -> R._nuts_source(Float64, :diagonal, false; example, added), pieces, :step!,
         R._nuts_bindings(Float64, :dynamichmc, :diagonal, ext_target(), nuts_randomness()),
         R._nuts_constants(:dynamichmc, :diagonal; record=false, observe=R._listens(pieces),
             zero_turns=R._zero_turns(pieces, :dynamichmc)), (; point=R._POINT), ())
@@ -7465,7 +7591,10 @@ end
     own, listed = nuts_inputs(method), nuts_inputs(method; outputs=places)
     @test :last_position ∉ own && :last_position in listed
     @test !isempty(resolve_method(method; valid=own, outputs=counts).inputs)
-    @test occursin(r"(source|validity of) last_position", refused(() -> resolve_method(method; valid=own, outputs=places)))
+    message = refused(() -> resolve_method(method; valid=own, outputs=places))
+    @test occursin("source last_position", message)
+    @test occursin("has no entry value", message)
+    @test occursin("assign it on every path", message)
     @test :last_position in resolve_method(method; valid=listed, outputs=places).inputs
 
     # An array input takes an array of as many dimensions, by a state and by the prototypes.

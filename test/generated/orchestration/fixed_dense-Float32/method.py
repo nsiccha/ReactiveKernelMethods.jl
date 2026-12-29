@@ -112,14 +112,14 @@ def bind(**bindings):
                         condition2 = jnp.asarray(phase == 1, dtype=jnp.bool_)
                         def when_condition2():
                             call_89_1 = _kernel__call_89_1(warmup_index)
-                            key_2 = callbacks.transition_key(chain_key, call_89_1)
+                            key_2 = _returned(callbacks.transition_key(chain_key, call_89_1), "transition_key", ("key", jnp.uint64))
                             return (key_2,)
                         def unless_condition2():
                             call_90_1 = _kernel__call_90_1(draw_index)
-                            key_3 = callbacks.transition_key(sampling_key, call_90_1)
+                            key_3 = _returned(callbacks.transition_key(sampling_key, call_90_1), "transition_key", ("key", jnp.uint64))
                             return (key_3,)
                         (key_4,) = jax.lax.cond(_boolean(condition2), when_condition2, unless_condition2)
-                        (noise, tree_key_2) = _outputs(callbacks.momentum_and_tree(key_4, position, unit_mass), 2)
+                        (noise, tree_key_2) = _returned(_outputs(callbacks.momentum_and_tree(key_4, position, unit_mass), 2), "momentum_and_tree", [(0, None), (1, ("tree_key", jnp.uint64))])
                         momentum0 = _kernel_momentum0(momentum_factor, noise)
                         momentum_2 = momentum0
                         momentum0 = momentum_2
@@ -149,7 +149,7 @@ def bind(**bindings):
                         num_doublings_2 = _scalar_like(0, num_doublings)
                         turning_2 = _scalar_like(False, turning)
                         half_size_2 = _kernel_half_size(num_doublings_2)
-                        (forward_2, subtree_key_2, choice_key_2) = _outputs(callbacks.doubling(tree_key_2, num_doublings_2), 3)
+                        (forward_2, subtree_key_2, choice_key_2) = _returned(_outputs(callbacks.doubling(tree_key_2, num_doublings_2), 3), "doubling", [(0, ("forward", jnp.bool_)), (1, ("subtree_key", jnp.uint64)), (2, ("choice_key", jnp.uint64))])
                         signed_step_2 = _kernel_signed_step(forward_2, step_size)
                         def when_forward():
                             (position_2, momentum_3, gradient_2) = (right_position_2, right_momentum_2, right_gradient_2)
@@ -187,7 +187,7 @@ def bind(**bindings):
                     momentum_5 = _kernel_momentum(momentum_5, signed_step_3, gradient_5)
                     drift_velocity = _kernel_drift_velocity(inverse_mass, momentum_5)
                     position_5 = _kernel_position(position_5, signed_step_3, drift_velocity)
-                    joint56 = callbacks.value_and_gradient(position_5, control)
+                    joint56 = _returned(callbacks.value_and_gradient(position_5, control), "value_and_gradient", [(0, ("result[0]", jnp.float32)), (1, None)])
                     gradient_5 = _kernel_gradient(_record_input(joint56, ((0, None), (1, None))))
                     momentum_5 = _kernel_momentum_2(momentum_5, signed_step_3, gradient_5)
                     n_states_3 = _kernel_n_states(n_states_3)
@@ -214,7 +214,7 @@ def bind(**bindings):
                         )
                     def unless_condition3():
                         probability = _kernel_probability(half_weight_3, energy_error)
-                        take = callbacks.choose_leaf(subtree_key_3, leaf_3, probability)
+                        take = _returned(callbacks.choose_leaf(subtree_key_3, leaf_3, probability), "choose_leaf", ("take", jnp.bool_))
                         def when_take():
                             (
                                 candidate_position_5, candidate_momentum_5,
@@ -275,7 +275,7 @@ def bind(**bindings):
                         def when_condition6():
                             log_switch = _kernel_log_switch(half_weight_3, weight_3)
                             probability = _kernel_probability_2(log_switch)
-                            take = callbacks.choose_doubling(choice_key_3, probability)
+                            take = _returned(callbacks.choose_doubling(choice_key_3, probability), "choose_doubling", ("take", jnp.bool_))
                             def when_take_2():
                                 (
                                     proposal_position_4, proposal_momentum_4,
@@ -348,7 +348,7 @@ def bind(**bindings):
                         expanding = jnp.asarray((num_doublings_4 < max_depth) & jnp.logical_not(diverged) & jnp.logical_not(turning_4), dtype=jnp.bool_)
                         def when_expanding():
                             half_size_4 = _kernel_half_size_2(num_doublings_4)
-                            (forward_4, subtree_key_4, choice_key_4) = _outputs(callbacks.doubling(tree_key_3, num_doublings_4), 3)
+                            (forward_4, subtree_key_4, choice_key_4) = _returned(_outputs(callbacks.doubling(tree_key_3, num_doublings_4), 3), "doubling", [(0, ("forward", jnp.bool_)), (1, ("subtree_key", jnp.uint64)), (2, ("choice_key", jnp.uint64))])
                             signed_step_4 = _kernel_signed_step_2(forward_4, step_size)
                             def when_forward_3():
                                 (position_6, momentum_6, logdensity_3, gradient_6) = (
@@ -740,6 +740,26 @@ def bind(**bindings):
                 subtree_key, choice_key, signed_step, leaf, depth, acceptance_rate, logdensity,
                 gradient,
             )
+
+        def _returned(value, function, held):
+            # A number that a function returns has the type of its prototype. A plain Python number, and a weakly typed
+            # value of the same kind, count as that type. A random key and an array are no numbers.
+            if isinstance(held, list):
+                if isinstance(value, (tuple, list, dict)) and len(value) == len(held):
+                    for i, (key, child) in enumerate(held):
+                        _returned(value[key] if isinstance(value, dict) else value[i], function, child)
+            elif held is not None and value is not None and jnp.ndim(value) == 0:
+                place, expected = held
+                expected, found = jax.dtypes.canonicalize_dtype(expected), jnp.result_type(value)
+                if jnp.issubdtype(found, jax.dtypes.prng_key):
+                    return value
+                kinds = [{'u': 'i'}.get(getattr(d, 'kind', None), getattr(d, 'kind', None)) for d in (expected, found)]
+                weak = isinstance(value, (bool, int, float)) or getattr(value, 'weak_type', False)
+                if found != expected and not (weak and kinds[0] == kinds[1]):
+                    raise TypeError(f'`{function}` returned a number of type {found} for `{place}`, and the prototype of '
+                                    f'`{place}` is of type {expected}. A number that a method makes has the type of its '
+                                    f'prototype. Convert the result: jnp.asarray(value, dtype=jnp.{expected})')
+            return value
 
         def _outputs(value, n):
             if not isinstance(value, tuple) or len(value) != n:

@@ -15,6 +15,7 @@ module PathGroupTests
 using Test, LinearAlgebra, ReactiveKernelMethods
 using ReactiveKernelMethods: @kernel
 const R = ReactiveKernelMethods
+include("riemannian_fixture.jl")
 
 @kernel solve_momentum!(z; half_step, max_iterations, tolerance) = begin
     p0 = z.momentum
@@ -96,7 +97,7 @@ end
 function scheduled(m; path_groups=16)
     how = R._Scheduling(; path_groups)
     program = R._resolve_program(m.method, m.inputs, m.slots, :static, m.arrays, how)
-    (; text=program_text(program), blocks=how.blocks[])
+    (; text=program_text(program), instructions=R._program_size(program).instructions, blocks=how.blocks[])
 end
 
 # The standard method, one to four solves in a row, and the standard implicit
@@ -105,6 +106,17 @@ const STEPS = ("the standard step" => nothing, "one solve" => one_solve!, "two s
     "three solves" => three_solves!, "four solves" => four_solves!, "the standard step twice" => standard_twice!)
 const METHODS = Dict(name => riemannian_method(step) for (name, step) in STEPS)
 const SCHEDULED = Dict(name => scheduled(m) for (name, m) in METHODS)
+
+@testset "sharing the loop adds no scheduling work" begin
+    before = scheduled(riemannian_method(separate_solves!))
+    after = SCHEDULED["the standard step"]
+    counts(s) = (; s.instructions, s.blocks)
+    old, new = counts(before), counts(after)
+    @info "generalized leapfrog" old new
+    @test new.instructions <= old.instructions
+    @test new.blocks <= old.blocks
+    @test !occursin("isnothing", after.text)
+end
 
 @testset "a row of implicit solves does not double the scheduler's work" begin
     blocks = [SCHEDULED[name].blocks for name in ("one solve", "two solves", "three solves", "four solves")]

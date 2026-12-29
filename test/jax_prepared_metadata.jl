@@ -26,7 +26,7 @@ end
 # Two different pure kernels in the arms of an `if` on a changing flag each
 # return a record holding the run-fixed data, labels included; their results
 # join in `jax.lax.cond`, which needs one static-value class per Python
-# process (RK 0.1.667, snag jax-source-of-a-5085ed0b).
+# process (RK 0.1.667).
 @traceable framed(control, data) = (; control, data)
 @traceable defaulted(data) = (; control=0.0, data)
 @traceable from_frame(x, fc) = sum(abs2, x) + fc.control + sum(fc.data.weights)

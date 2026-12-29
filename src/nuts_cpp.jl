@@ -155,7 +155,7 @@ function _portable_entry(name::Symbol, kernel, entry, values, defaults, inputs, 
     scope = Module(:RKMPortableEntry)
     resolved = _entry_own(:resolved, entry)
     Core.eval(scope, :(const $resolved = $(QuoteNode(kernel))))
-    Core.eval(scope, :(const _momentum_errors = $_momentum_errors))      # for `_lowrank_checks`
+    Core.eval(scope, :(const _orthonormal_directions = $_orthonormal_directions))      # for `_lowrank_checks`
     args = map(n -> Expr(:(::), argument(n), typeof(values[n])), entry)
     call = Expr(:call, resolved, (arguments[n] for n in inputs)...)
     definition = Expr(:(=), Expr(:call, name, args...),

@@ -561,8 +561,8 @@ end
 end
 
 @testset "a line that reads the name to which it gives a value" begin
-    refused(new, text, body) = @test_throws "a line gives `$new` the value `$text`, which in Julia " build("", body, (:out,))
-    right(body) = @test gives_julias_values(body, (:out,))
+    refused(new, text, body; kw...) = @test_throws "a line gives `$new` the value `$text`, which in Julia " build("", body, (:out,); kw...)
+    right(body; kw...) = @test gives_julias_values(body, (:out,); kw...)
     # `t` can still have what it had.
     refused("t", "c ? t : y", "t = w\nt = c ? t : y\nt[1] = 9.0\nout = sum(w)")
     refused("w", "c ? w : y", "t = w\nw = c ? w : y\nw[1] = 9.0\nout = sum(t)")
@@ -579,6 +579,13 @@ end
     @test_throws "a line gives `t` the value `c ? z : t`" build("", "t = copy(z)\nt = c ? z : t\nt.b = 5.0", (:z,))
     refused("t", "c ? (z, 1.0) : (t, 2.0)", "t = copy(z)\ns = 1.0\nt, s = c ? (z, 1.0) : (t, 2.0)\nt.b = 9.0\nout = z.b")
     right("t = copy(z)\nt = c ? z : t\nout = t.b + z.b")
+    # A write into one field of `z` alone. The build joins `z` from its fields for the line then.
+    bindings, hints = (; like_z=u -> (; p=[u, u], b=u)), (; t=(; p=[0.0, 0.0], b=0.0))
+    refused("t", "c ? z : t", "t = like_z(x)\nt = c ? z : t\nz.b = 5.0\nout = t.b"; bindings)
+    refused("t", "c ? z : t", "t = like_z(x)\nt = c ? z : t\nz.p[1] = 5.0\nout = sum(t.p)"; bindings)
+    refused("t", "c ? q : t", "q = (; p=2 .* w, b=1.0)\nt = like_z(x)\nt = c ? q : t\nq.b = 5.0\nout = t.b"; bindings)
+    right("t = like_z(x)\nt = c ? z : t\nz.b = 5.0\nout = t.p[1]"; bindings, hints)
+    right("t = like_z(x)\nz.b = 5.0\nt = c ? z : t\nout = t.b + z.b"; bindings, hints)
     # The words have the places of the text.
     refused("t", "c ? z.p : w", "t = c ? z.p : w\nt[1] = 9.0\nout = sum(w)")
     @test_throws "put a copy into it, `copy(w)`" build("", "t, s = c ? (w, 1.0) : (y, 2.0)\nt[1] = 9.0\nout = sum(w)", (:out,))
@@ -623,6 +630,28 @@ end
         right("act!(1.0; q=z)"; updates="act!(x; q=z) = begin\nz.b = 7.0\nout = q.b * x\nend")
         right("act!(1.0)"; updates="act!(x; q=copy(z)) = begin\nz.b = 7.0\nout = q.b * x\nend")
     end
+end
+
+@testset "a name that `local` declares is said as the text has it" begin
+    # `w`, `z` and `rng` are fields of the state too. The local of that name hides them, and has a name of its own in the build.
+    said(body) = try
+        build("", body, (:out,))
+        ""
+    catch err
+        err isa ArgumentError ? err.msg : rethrow()
+    end
+    @testset "$body" for (body, words) in (
+            "local w = copy(y)\nz2 = w\nz2[1] = 9.0\nout = sum(w)" => second("array", "w", "z2", "into `z2`", "w"),
+            "local w = copy(y)\nlocal z2\nz2 = w\nw[1] = 9.0\nout = sum(z2)" => second("array", "w", "z2", "into `w`", "z2"),
+            "local z = copy(w)\nlocal r = (; a=z)\nz[1] = 9.0\nout = sum(r.a)" => second("array", "z", "r.a", "into `z`", "r.a"),
+            "local rng = copy(stream_at(5))\nother = rng\nx = randn(other)\nout = randn(rng)" =>
+                "`go!` gives the stream `rng` a second name, `other`, and the method draws from `other` and uses `rng` as well")
+        message = said(body)
+        @test occursin(words, message)
+        @test !occursin("local_", message)
+    end
+    # The way out that the words name.
+    @test gives_julias_values("local w = copy(y)\nz2 = copy(w)\nz2[1] = 9.0\nout = sum(w)", (:out, :w))
 end
 
 end
