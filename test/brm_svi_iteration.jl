@@ -247,8 +247,9 @@ function station_fixture(; dimensions=[3, 1, 0, 3, 2], unit_dense_limit=2, sites
         couplings = Vector{Union{Nothing,NamedTuple}}(nothing, N)
         couplings[1] = (; rows=[1,3], columns=[1], W=reshape([0.3, -0.4], 2, 1), center=[-0.1])
         controls = Vector{Union{Nothing,Vector{Float64}}}(nothing, N)
+        # This window carries individual reader sites and no joint factor.
         prior = BRM._BRMSVIStreamingPrior(BRM._brm_svi_global_factor(q), BRM._brm_svi_global_geometry(q),
-            old, BitVector(1:N .<= 2), nothing, controls, couplings)
+            old, BitVector(1:N .<= 2), nothing, controls, couplings, nothing)
         t = GaussianStations(t.globals, units, plan, t.plans, t.work, t.sd_prior, touched, prior)
     end
     _, q = BRM._brm_svi_with_coupling(t, q, BRM.LinearCoupling())
