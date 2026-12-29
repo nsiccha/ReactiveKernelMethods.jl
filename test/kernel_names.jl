@@ -878,6 +878,15 @@ end
     right("ez = z", "ez = (; p=w, b=7.0)\nout = z.b")
     refused("`go!` gives `ez` another value. An equation of the state makes `ez` a second name for `z`", "ez = z",
         "z.b = 5.0\nez = (; p=w, b=7.0)\nout = z.b")
+    # The same with the write after the line, through an update that is told `z`, with the whole of `z`, and in an update that
+    # `go!` does not call.
+    second = "`go!` gives `ez` another value. An equation of the state makes `ez` a second name for `z`"
+    refused(second, "ez = z", "ez = (; p=w, b=7.0)\nz.b = 5.0\nout = ez.b")
+    refused(second, "ez = z\nlow!(q) = begin\nq.b = 5.0\nend", "low!(z)\nez = (; p=w, b=7.0)\nout = z.b")
+    refused(second, "ez = z", "z = (; p=z.p, b=5.0)\nez = (; p=w, b=7.0)\nout = z.b")
+    refused(second, "ez = z\nset!() = begin\nz.b = 5.0\nend", "ez = (; p=w, b=7.0)\nout = z.b")
+    # What the words propose.
+    right("ez = z", "z.b = 5.0\nmine = (; p=w, b=7.0)\nout = z.b + 10 * mine.b")
     right("ez = z", "z.b = 5.0\nez = z\nout = ez.b")
 end
 
@@ -1094,7 +1103,7 @@ end
 @testset "a field by its number, in brackets or by a function of Base, $part" for part in ("z[1]", "z[:p]", "getfield(z, :p)",
         "(c ? z : s)[1]", "first(z)", "values(z)[1]", "Tuple(z)[1]", "first(values(z))", "first(c ? z : s)", "values(c ? z : s)[1]",
         # What the build does not take apart can be any array of the named tuple.
-        "get(z, :p, y)", "pairs(z)[:p]", "map(identity, z).p", "merge(z, (; b=1.0)).p")
+        "get(z, :p, y)", "pairs(z)[:p]", "merge(z, (; b=1.0)).p", "(; z..., b=1.0).p")
     # `t` has an earlier value, since the build knows no shape for `z[:p]`.
     reads = "s = copy(z)\nt = copy(y)\nt = $part\n"
     refused(text, body) = @test_throws text build("", body, (:out,))
@@ -1113,7 +1122,7 @@ end
     @test out("t = first(q)\nq.v[1] = 9.0\nout = sum(t)") == 3.0
     @test out("t = last(q)\nq.u[1] = 9.0\nout = sum(t)") == 8.0
     @test out("t = values(q)[2]\nq.u[1] = 9.0\nout = sum(t)") == 8.0
-    @test_throws "`q.v`" out("t = last(q)\nq.v[1] = 9.0\nout = sum(t)")
+    @test_throws "and reads `t` after that" out("t = last(q)\nq.v[1] = 9.0\nout = sum(t)")
 end
 
 # An argument of an update is a second name for what the call gave.
