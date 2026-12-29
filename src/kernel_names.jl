@@ -1105,9 +1105,24 @@ function _values_shown(w::_NameWalk, line::_LayoutRule, y::Symbol)
     given = Dict{Symbol,Any}(port => _HeldPlace(n, _Part(n, _type_at_end(w, n))) for (port, n) in zip(infer.ports, line.inputs))
     can = kind === :named_tuple ? A -> _can_have(A, NamedTuple) : A -> !_holds_no_array(A)
     places = Any[]
-    foreach(x -> _given_places!(places, ctx, _typed_text(x, given, infer.author), can), _expressions_of(line, y))
+    foreach(x -> _given_places!(places, ctx, _typed_text(_with_lines_followed(x, infer.author), given, infer.author), can),
+        _expressions_of(line, y))
     Symbol[place.said for place in places if place.said isa Symbol && _name_kind(w, place.said) in kinds]
 end
+# The expression `x` with the value of the lines in the place of each `let` and each block of several lines, as `w` for
+# `let v = w; v end`. The reading that follows the names (`_value_in!`) goes on with those that a `let` binds behind it. So a
+# `let` inside other lines (`inside`) is followed first, and its value is in the names around it.
+function _with_lines_followed(@nospecialize(x), author::Module, inside::Bool=false)
+    x isa Expr && x.head ∉ (:quote, :inert) || return x
+    lines = x.head === :let || !inside && x.head === :block && count(a -> !(a isa LineNumberNode), x.args) > 1
+    # One that gives a name around it another value cannot be read by itself. Then the lines can give whatever they name.
+    lines && !inside && _assigns_around(x) && return Expr(:kr_of, sort!(collect(_syntax_names!(Set{Symbol}(), x)))...)
+    x = Expr(x.head, Any[_with_lines_followed(a, author, inside || lines) for a in x.args]...)
+    lines ? _as_followed(_value_in!(_TextValues(author, n -> true, Any[]), x)) : x
+end
+# Whether a `let` inside `x` assigns a name that it does not bind.
+_assigns_around(@nospecialize(x)) = x isa Expr && x.head ∉ (:quote, :inert) &&
+    any(a -> (Meta.isexpr(a, :let) && !isempty(_equation_names!(Symbol[], a))) || _assigns_around(a), x.args)
 # What `line` gives `y`: one expression, or each part of the tuple in `y = (2.0, w)`.
 function _expressions_of(line::_LayoutRule, y::Symbol)
     xs = line.infer.expressions::Vector{Any}
@@ -1249,7 +1264,7 @@ end
 # Whether the text is a tuple or a list, `(2.0, w)` or `[w, v]`. A `copy` of it holds the same arrays.
 _has_parts(text::String) = _has_parts(Meta.parse(text; raise=false))
 _has_parts(@nospecialize(x)) = Meta.isexpr(x, (:tuple, :vect)) || Meta.isexpr(x, :if, 3) && any(_has_parts, x.args[2:3])
-_is_expression(text::String) = (x = Meta.parse(text; raise=false); Meta.isexpr(x, (:call, Symbol("'"), :if, :tuple, :vect, :ref)))
+_is_expression(text::String) = (x = Meta.parse(text; raise=false); Meta.isexpr(x, (:call, Symbol("'"), :if, :tuple, :vect, :ref, :let, :block)))
 _is_part_of(w::_NameWalk, n::Symbol, x::Symbol) = n === x || haskey(w.whole, n) && _is_part_of(w, w.whole[n], x)
 _said_at(place::String) = isempty(place) ? "" : "\n  at $place"
 # The same in a text, as `z.p`.

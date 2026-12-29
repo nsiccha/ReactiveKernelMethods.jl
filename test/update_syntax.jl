@@ -22702,7 +22702,6 @@ end
 # give 12, with a dot and without one. 0.1.96 read the name of the dotted call before the step and gave 11.
 # ReactiveKernels takes the call without a dot since 0.2.330; before, Julia refused what it wrote for the call where
 # the text is defined. The text is defined inside the test, so that a refusal is this test's and not the file's.
-# Written and not run.
 @testset "a call with a keyword on each side of the `;` reads the one before it after a step: `$call`" for call in (
         :(shifted.(by=n, tick!(); scale=1.0)), :(shifted(by=n, tick!(); scale=1.0)))
     text = quote

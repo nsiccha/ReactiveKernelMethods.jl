@@ -470,7 +470,6 @@ end
 # default of `r` names the state's stream, also where the call gives the argument `rng` another stream: the draw comes
 # from the state's stream and moves it on, and the given one stays. Up to 0.1.96 `r` was the stream that the call gives
 # for `rng`: the draw came from `spare` and moved it on. A state of its own, so that a refusal costs this test alone.
-# Written and not run.
 @kernel later_default(rng, spare, x) = begin
     draw_before!(; r=rng, rng) = begin
         x = randn(r) + 100.0 * rng.counter
