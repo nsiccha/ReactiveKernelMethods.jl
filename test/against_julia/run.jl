@@ -11,6 +11,7 @@
 #   only=words  the texts whose place, kind and number contain the words
 #   texts=file  the texts whose titles stand in the file, one on each line
 #   first       the first text of each form alone
+#   names       the texts of names.toml, and no others
 #   beside=n    each text with n of the lines of [beside] in forms.toml, in turn, and not alone
 #
 # `-O0` halves the time and changed no verdict in a sample of 50 texts.
@@ -29,7 +30,7 @@ const CHOSEN = Tuple(Symbol.(split(option("routes", "interpreter,julia,jax"), ',
 
 function chosen()
     forms = sort!(filter(form -> !ONLY_USED || form in Texts.USED, Texts.forms()); by=!in(Texts.USED))
-    alone = [t for (place, kind) in forms for t in Iterators.take(Texts.texts(place, kind), ONE_EACH ? 1 : typemax(Int))]
+    alone = "names" in ARGS ? Texts.cells() : [t for (place, kind) in forms for t in Iterators.take(Texts.texts(place, kind), ONE_EACH ? 1 : typemax(Int))]
     lines = sort!(collect(keys(Texts.TABLES["beside"])))
     all = BESIDE == 0 ? alone : [Texts.beside(t, lines[mod1(BESIDE * (i - 1) + j, length(lines))]) for (i, t) in enumerate(alone) for j in 1:BESIDE]
     n = parse(Int, option("sample", string(length(all))))

@@ -346,6 +346,14 @@ function _first_pair!(ctx, given::Dict{Symbol,Symbol}, d::Symbol, n::Symbol, lat
         "meant one by one"))
     !again
 end
+
+# The number of a round has a value in the loop. Where a named tuple takes it before another line has read it, as in
+# `(; low=k, b=1.0)`, it gets its quantity here: a name without one is taken for a name without a value.
+Base.@nospecializeinfer function _read_rounds!(ctx, @nospecialize(record))
+    isempty(ctx.build.rounds) && return
+    foreach(n -> n in ctx.build.rounds && _source_slot(ctx, n), _record_slots(record))
+end
+
 # The fields to copy, with the unnamed intermediate results behind them. A
 # field whose two equations differ is copied by value. This is the one place where a
 # copy leaves out a pair: one name for both, or a name that has no quantity. What
@@ -388,6 +396,7 @@ function _copy_lanes(ctx, outputs, inputs, forced=Symbol[], apart=Pair{Symbol,Sy
 end
 Base.@nospecializeinfer function _kernel_copy_record(s, @nospecialize(dest), @nospecialize(src), said::Tuple=())
     _holds_record(dest) || _holds_record(src) || return _kernel_copy(s, dest, src, said)
+    _read_rounds!(s.source, src)
     asked = length(s.source.build.returned)
     _ask_copied!(s, dest, src)
     to, from = _kernel_paired(s, dest, src), _kernel_paired(s, src, dest)
@@ -1341,6 +1350,7 @@ Base.@nospecializeinfer function _kernel_store!(s, @nospecialize(targets::Tuple)
         dest isa NamedTuple && value isa Symbol && (value = _kernel_paired(s, value, dest))
         if _holds_record(value)
             records = true
+            _read_rounds!(s.source, value)
             # Whether the line gives the name a record of its own, which has the fields of the value. `before` is
             # the record that a name of the update's own held until this line, where it takes another (`_own_anew`).
             fresh, before = false, nothing

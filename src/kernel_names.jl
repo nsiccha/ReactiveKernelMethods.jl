@@ -1249,6 +1249,10 @@ const _NAMES = (;
         # build, where the types are known (`_refuse_missed`).
         unknown=_writes_under_two_names,
     ),
+    # A loop gives its variable a value, as `for k in 1:n`. The variable is the loop's own (`_local_scope`): what has the name
+    # outside keeps its value, whatever it holds, and an update that the loop calls can count with the same name.
+    loop_variable=(; stream=:built, array=:built, named_tuple=:built, factor=:built, number=:built, state=:built,
+        function_name=:built, unknown=:built),
 )
 
 # Asks the finished method, `bodies`, what the table says of its names, and returns the bodies without the marks.
