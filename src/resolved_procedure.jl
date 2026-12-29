@@ -697,7 +697,7 @@ function _resolved_procedure(entry::Symbol, program::ResolvedMethod, prototypes:
     # package image when another package gives `merge` a method for its own type.
     implicit = merge((; program.graph.implicit...), (; (n => false for n in program.cache_flags)...))::NamedTuple
     prototypes = merge(implicit, prototypes)
-    _check_number_types(program, name -> get(prototypes, name, nothing))
+    _check_number_types(program, _Prototypes(prototypes))
     named = Symbol[q.name for q in graph.quantities]
     append!(named, _julia_names(output_names))
     # The one result of a kernel is `result`, so no port of it is. A field of that result can have the name.

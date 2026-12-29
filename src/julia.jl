@@ -1389,7 +1389,7 @@ function prepare_julia(program::ResolvedMethod, @nospecialize(prototypes::NamedT
 end
 function _prepare_julia(program::ResolvedMethod, prototypes::Dict{Symbol,Any}, gradient, data::Set{Symbol},
         @nospecialize(_destinations))
-    _check_number_types(program, name -> get(prototypes, name, nothing))
+    _check_number_types(program, _Prototypes(prototypes))
     p = _JuliaPlan(_resolved_storage_graph(program),prototypes,gradient)
     program = ResolvedMethod(program.graph, program.inputs, program.outputs,
         _without_needless_copies(p.graph, program.body, program.outputs, prototypes, data), program.cache_flags)

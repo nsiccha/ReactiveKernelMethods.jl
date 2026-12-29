@@ -603,5 +603,5 @@ Base.@nospecializeinfer function _state_transition(states, update, inputs, @nosp
     method = MethodSpec(method_graph(ctx, body), body)
     slots = map(n -> _output_slot(records,n), selected)
     _sampler_transition(method, method_prototypes(ctx), _entry_with_storage(keys(inputs), storage), slots;
-        names=selected, cache_mode, hinted=keys(hints))
+        names=selected, cache_mode, hinted=keys(hints), listed=n -> _listed(ctx, n))
 end

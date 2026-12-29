@@ -36,7 +36,9 @@ of its prototype.
     text of a compiled step is the same as before.
   - A JAX module checks what a bound function returns while JAX traces it, and
     raises a `TypeError`. A plain Python number and a weakly typed value of the
-    same kind count as the prototype's type. The numbers do not change.
+    same kind count as the prototype's type. A random key of JAX is no number,
+    so a prototype such as `UInt64(0)` for it stays right. The numbers do not
+    change.
 - **Breaking: the interpreter refuses an input number of another type,** as
   compiled Julia does: `run!(sampler; step_size=1)` where the sampler was built
   with `0.125`. Until now it went on with the `Int`.

@@ -16260,7 +16260,9 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
     @test_throws r"built for isnothing\(part\), which decided a branch when it was built; build the method with an example of what it runs on" run!(absent; part=[5.0])
     @test_throws r"built for mean isa Number, which decided a branch" run!(typed; mean=[1.0, 2.0])
     @test_throws r"built for !isnothing\(prior\), which decided a branch" run!(there; prior=nothing)
-    @test_throws r"built for typeof\(prior.shift\) == Float64: the type of centering, which the method computes, decided a branch" run!(there; prior=(; shift=4))
+    # Another number type is refused as a number of the entry. The words for the branch are those of any other value there.
+    @test_throws "`prior.shift`: expected a scalar of type Float64, got a value of type Int64" run!(there; prior=(; shift=4))
+    @test_throws r"built for typeof\(prior.shift\) == Float64: the type of centering, which the method computes, decided a branch" run!(there; prior=(; shift=[4.0]))
     @test_throws r"built for size\(x, 1\) > 0, which decided a branch when it was built \(size\(x, 1\) was 2 at its example\); build the method with an example of the sizes it runs at" run!(sized; x=Float64[])
     @test_throws r"built for length\(x\) < length\(mean\).*length\(x\) was 2 and length\(mean\) was 3" run!(longer; mean=[4.0, 5.0])
     @test_throws r"built for size\(x\) == \(2,\): a size of x, which the method computes, decided a branch" run!(written; x=[1.0, 2.0, 3.0])
@@ -19468,10 +19470,10 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         @test values(run!(s)) == (expected,)
         @test values(transition!(prepare_julia(s))) == (expected,)
     end
-    # Compiled Julia keeps the 0 an integer, and the prepared `mean_of` takes the `Float64` that `a.mu` was built with.
-    s = following(:integer!; state=S.follows_mean_alone)
-    @test values(run!(s)) == (0.0,)
-    @test_throws ArgumentError transition!(prepare_julia(s))
+    # The text gives the field an integer, and `a.mu` is a `Float64`. The words have the names of the text.
+    @test_throws "The method sets `a.mu` to the constant `0`, an `Int64`, and the prototype of `a.mu` is a `Float64`" following(
+        :integer!; state=S.follows_mean_alone)
+    @test_throws "Write `0.0`." following(:integer!; state=S.follows_mean_alone)
     # The caller gets both, the name and what an equation makes of it.
     @testset "the caller asks for `a` and `b`" for kw in (known_mean, known_both)
         s = following(:clear_a!; outputs=(:a, :b), kw...)
@@ -23140,8 +23142,11 @@ end
             (:by_kept_rows!, (:u, :y), (u, _...) -> (u + 1, x[[1, 2]]), 2.0))
         @test two_calls(S.beside_named, update, beside, outputs) == two_plain_calls(go, start)
     end
-    # The name and the value beside a named tuple may be numbers of two types.
-    @test values(run!(compile_state_transition(S.beside_named, :other_number!, beside; outputs=(:low, :n)))) == (1, 2)
+    # The name and the value beside a named tuple are numbers of one type, as in `low = n`.
+    other_number() = compile_state_transition(S.beside_named, :other_number!, beside; outputs=(:low, :n))
+    @test_throws "The method copies `n` to `low`. The prototype of `n` is an `Int64`, and the prototype of `low` is a " *
+        "`Float64`" other_number()
+    @test_throws "or convert the number on a line of its own, `low = Float64(n)`." other_number()
     # Three numbers for a name that holds two and one that holds one: up to 0.1.96 the three went there in a row.
     @test_throws "`(r, rest) = three` takes a value apart, and a named tuple is among the names or the values" build(:more_values!)
     @test_throws "`(r, rest) = u` takes a value apart, and a named tuple is among the names or the values" build(:one_value!)

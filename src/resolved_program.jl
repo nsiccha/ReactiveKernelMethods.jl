@@ -426,7 +426,7 @@ function run_resolved(program::ResolvedMethod, args...; prototypes=nothing)
     values = Vector{Any}(undef, length(graph.quantities))
     numbers = nothing
     if !isnothing(prototypes)
-        prototype = name -> get(prototypes, name, nothing)
+        prototype = _Prototypes(prototypes)
         _check_number_types(program, prototype)
         foreach((n, x) -> _check_entry_number(n, prototype(n), x), program.inputs, args)
         numbers = _graph_numbers(graph, prototype)

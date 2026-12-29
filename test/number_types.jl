@@ -35,6 +35,16 @@ two(f) = compile_state_transition(bound, :two!, (; x=1.0, y=0.0); outputs=(:y,),
 whole(f) = compile_state_transition(bound, :whole!, (; x=1.0, y=0.0); outputs=(:y,), bindings=(; f),
     hints=(; r=(; half=0.0, unit=0.0)))
 
+# A key goes from one function to the next. Julia has a `UInt64` there, and JAX a key of its own.
+@kernel keyed(key, y) = begin
+    draw!() = begin
+        k = f(key)
+        y = g(k)
+    end
+end
+with_key() = compile_state_transition(keyed, :draw!, (; key=UInt64(1), y=0.0); outputs=(:y,),
+    bindings=(; f=k -> k + 0x01, g=k -> Float64(k)), hints=(; k=UInt64(0)))
+
 # The words of a refusal: the function, the name, both types and what to write instead.
 function words(f)
     try
@@ -125,6 +135,32 @@ const PREPARED = (;
     @test way(by_hand(R.ResolvedPublish((:c,), (:x,)))) isa Any
 end
 
+# The same in a text. The words have the names of the text, where the build has `a_mu` and a quantity for the `0`.
+@kernel in_a_text(n, low, u, a, r) = begin
+    field!() = (a = (; mu=0, sd=a.sd))
+    field_right!() = (a = (; mu=0.0, sd=a.sd))
+    beside!() = begin
+        s = (; y=10 * u, x=3.0)
+        low, r = n, s
+    end
+    line!() = (low = n)
+    line_right!() = (low = Float64(n))
+    constant!() = (low = 0)
+end
+in_text(update; outputs) = compile_state_transition(in_a_text, update,
+    (; n=1, low=0.0, u=2.0, a=(; mu=1.0, sd=2.0), r=(; x=0.0, y=0.0)); outputs)
+@testset "a text is refused in its own names, with what to write" begin
+    @test says(words(() -> in_text(:field!; outputs=(:a,))), "`a.mu` to the constant `0`", "`Int64`", "`Float64`", "Write `0.0`")
+    @test says(words(() -> in_text(:beside!; outputs=(:low,))), "copies `n` to `low`", "`Int64`", "`Float64`", "`low = Float64(n)`")
+    @test says(words(() -> in_text(:line!; outputs=(:low,))), "Int64 and Float64 must agree", "`Float64(x)`")
+    @test says(words(() -> in_text(:constant!; outputs=(:low,))), "for low: Float64 and Int64 must agree", "write `0.0` in place of `0`")
+    # What the words advise is taken.
+    for way in (s -> run!(s), s -> transition!(prepare_julia(s)))
+        @test only(way(in_text(:field_right!; outputs=(:a,)))) === (; mu=0.0, sd=2.0)
+        @test only(way(in_text(:line_right!; outputs=(:low,)))) === 1.0
+    end
+end
+
 # What compiled Julia adds is a check around the function that the workspace holds, and only where Julia cannot tell the
 # type. A driver's text and the workspace of any other method stay as they were.
 @testset "compiled Julia checks only a result whose type it cannot infer" begin
@@ -151,9 +187,10 @@ end
             write(joinpath(dir, "single.py"), jax_source(one(hidden)))
             write(joinpath(dir, "several.py"), jax_source(two(pair)))
             write(joinpath(dir, "fields.py"), jax_source(whole(record)))
+            write(joinpath(dir, "keyed.py"), jax_source(with_key()))
             write(joinpath(dir, "check.py"), """
 import jax, jax.numpy as jnp
-import single, several, fields
+import single, several, fields, keyed
 def run(module, f):
     return jax.jit(module.bind(f=f).transition)(1.0, 0.0)
 def taken(module, f, expected):
@@ -176,6 +213,10 @@ taken(several, lambda x: (x, 1.0), 2.0)
 refused(several, lambda x: (x, 1), '`f`', '`c`')
 taken(fields, lambda x: {'half': x, 'unit': 1.0}, 2.0)
 refused(fields, lambda x: {'half': x, 'unit': 1}, '`f`', '`r.unit`')
+# A random key is no number, though Julia's example of it is one. Nor is the array that JAX's older form of a key is.
+for key in (jax.random.key(1), jax.random.PRNGKey(1)):
+    drawn = keyed.bind(f=lambda k: jax.random.fold_in(k, 1), g=jax.random.uniform)
+    assert float(jax.jit(drawn.transition)(key, 0.0)[0]) == float(jax.random.uniform(jax.random.fold_in(key, 1)))
 print('the modules hold')
 """)
             @test occursin("the modules hold", read(setenv(`$jax_python -I -c "import sys; sys.path.insert(0, '$dir'); import check"`,

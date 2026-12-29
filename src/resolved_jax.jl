@@ -1384,7 +1384,7 @@ function _resolved_jax_body(program::ResolvedMethod; float_type=Float64, output_
     _jax_checkify(runtime_checks)
     program = _run_guarded(program)     # JAX does not test an `only_saves_work`
     data = _jax_data_inputs(program, data)
-    _check_number_types(program, name -> get(prototypes, name, nothing))
+    _check_number_types(program, _Prototypes(prototypes))
     graph = _resolved_storage_graph(program)
     # No instruction writes a declared input, which is the rule of the Julia
     # driver and its check. What follows takes a declared input for the value

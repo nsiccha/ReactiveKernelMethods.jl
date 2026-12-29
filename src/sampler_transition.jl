@@ -124,13 +124,13 @@ Base.@nospecializeinfer function _sampler_bindings(@nospecialize(bindings::Named
 end
 
 function _sampler_transition(method, prototypes::NamedTuple, inputs, outputs; gradient=nothing, draw=nothing,
-        random_inputs=nothing, names=outputs, cache_mode=:static, hinted=())
+        random_inputs=nothing, names=outputs, cache_mode=:static, hinted=(), listed=nothing)
     method = _choose_producers(_before_copies(method, inputs, outputs), inputs, outputs)
     locals = Tuple(q.name for q in method.graph.quantities if isnothing(q.kernel) && q.name ∉ inputs)
     arrays = Set{Symbol}(n for (n, x) in pairs(prototypes) if x isa AbstractArray)
     program = resolve_method(method; valid=inputs, outputs, locals, cache_mode, arrays)
-    prototype = name -> get(prototypes, name, nothing)
-    _check_number_types(program, prototype)
+    prototype = _Prototypes(prototypes)
+    _check_number_types(program, prototype, listed)
     _check_returned_types(program, prototype, gradient, hinted)
     entry = NamedTuple{inputs}(prototypes)
     exemplars = _compact_exemplars(prototypes, entry)

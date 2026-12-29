@@ -21,6 +21,13 @@ function _number_types(@nospecialize(x::Union{Tuple,NamedTuple}))
     all(isnothing, fields) ? nothing : fields
 end
 
+# The prototypes of a method by name, as the checks ask for them: an example, or `nothing` without one. It has one type
+# for every method, so Julia compiles the checks once and not again for the examples of each method.
+struct _Prototypes
+    examples::Any
+end
+(p::_Prototypes)(name) = get(p.examples, name, nothing)
+
 # The first number in `value` that has another type than `held` says, as the way to it and the two types, or nothing.
 # Whatever is no number is another refusal's matter, as a result with too few fields is.
 function _other_number(@nospecialize(held), @nospecialize(value), way=())
@@ -75,8 +82,8 @@ function _value_said(name)
     startswith(said, '#') ? "result" : said
 end
 # The number as the author reads it: `c`, `c.slope` or `c[2]`.
-function _number_place(outputs, way)
-    place = _value_said(length(outputs) == 1 ? only(outputs) : outputs[first(way)])
+function _number_place(outputs, way, said=_value_said)
+    place = said(length(outputs) == 1 ? only(outputs) : outputs[first(way)])
     for step in (length(outputs) == 1 ? way : Base.tail(way))
         place *= step isa Symbol ? ".$step" : "[$step]"
     end
@@ -136,31 +143,57 @@ function _check_entry_number(name, @nospecialize(prototype), @nospecialize(value
 end
 
 # The constants and the copies of a program. Each is in the text, so its type is known where the method is built.
-function _check_number_types(program::ResolvedMethod, prototype)
+# `listed` gives the author's name of a quantity for a method that is written as a text, as `a.mu` for the field `mu` of
+# `a`, or `nothing` where the text has none. A method that is built by hand has no text, and its own names are said.
+function _check_number_types(program::ResolvedMethod, prototype::_Prototypes, listed=nothing)
+    said(name) = something(isnothing(listed) ? nothing : listed(name), _value_said(name))
+    # A field that the text gives a constant is a copy of a quantity of the build's own, which holds the constant.
+    constants = Dict{Symbol,Any}()
     _each_instruction(program.body) do x
         if x isa ResolvedConst
+            constants[x.destination] = x.value
             held = _number_types(prototype(x.destination))
-            held isa Type && typeof(x.value) !== held || return
-            throw(ArgumentError("The method sets `$(x.destination)` to the constant `$(x.value)`, $(_a_number(typeof(x.value)))" *
-                _number_rule(x.destination, held) * (held <: Union{Bool,Int,Float64} && isinteger(x.value) && !(held === Bool) ?
-                "Write `$(held(x.value))`." : "Give the constant and the prototype one type.")))
+            held isa Type && typeof(x.value) !== held && _refuse_constant(said(x.destination), x.value, held)
         elseif x isa ResolvedPublish
             for (to, from) in zip(x.destinations, x.sources)
                 other = _other_number(_number_types(prototype(to)), prototype(from))
-                isnothing(other) && continue
-                place, source = _number_place((to,), other.way), _number_place((from,), other.way)
-                throw(ArgumentError("The method copies `$source` to `$place`. The prototype of `$source` is " *
-                    _a_number(other.found) * _number_rule(place, other.held) * "Give both prototypes one type."))
+                isnothing(other) || _refuse_copy(to, from, other, constants, said, !isnothing(listed))
             end
+            foreach(to -> delete!(constants, to), x.destinations)
+        elseif x isa _ResolvedCalling
+            foreach(to -> delete!(constants, to), _resolved_call(program.graph, x).outputs)
         end
     end
+end
+function _refuse_constant(place, @nospecialize(value), held)
+    throw(ArgumentError("The method sets `$place` to the constant `$value`, $(_a_number(typeof(value)))" *
+        _number_rule(place, held) * (held <: Union{Bool,Int,Float64} && isinteger(value) && !(held === Bool) ?
+        "Write `$(held(value))`." : "Give the constant and the prototype one type.")))
+end
+function _refuse_copy(to, from, other, constants, said, text::Bool)
+    place = _number_place((to,), other.way, said)
+    isempty(other.way) && haskey(constants, from) && typeof(constants[from]) === other.found &&
+        _refuse_constant(place, constants[from], other.held)
+    source = _number_place((from,), other.way, said)
+    throw(ArgumentError("The method copies `$source` to `$place`. The prototype of `$source` is " * _a_number(other.found) *
+        _number_rule(place, other.held) * "Give both prototypes one type" *
+        (text ? ", or convert the number on a line of its own, `$place = $(other.held)($source)`." : ".")))
+end
+# What the words for two layouts of one name add where these are two number types. `held` and `value` are the examples.
+function _two_numbers_said(@nospecialize(held), @nospecialize(value))
+    A, B = _number_types(held), _number_types(value)
+    A isa Type && B isa Type && A !== B || return ""
+    F = promote_type(A, B)
+    isconcretetype(F) || return ""
+    ". A number keeps one type in a method. Give the examples one type, or convert the value, as in `$F(x)`" *
+        (F === Float64 && (A <: Integer || B <: Integer) ? ". For a number in the text write `0.0` in place of `0`" : "")
 end
 
 # What Julia knows of a function's results before any call: a function that can return another number type is refused
 # where the method is built. The model of `gradient` is left to its call: its text is the longest that a method calls,
 # and compiled Julia hands it other arguments than the interpreter does. A kernel of ReactiveKernels is asked only where
 # the type of its result is the author's word, the names in `hinted`: any other the build has from the kernel itself.
-Base.@nospecializeinfer function _check_returned_types(program::ResolvedMethod, @nospecialize(prototype), gradient, hinted)
+function _check_returned_types(program::ResolvedMethod, prototype::_Prototypes, gradient, hinted)
     seen = Set{Any}()
     _each_instruction(program.body) do x
         x isa _ResolvedCalling || return
@@ -247,14 +280,16 @@ end
 const _JAX_RETURNED = """
 def _returned(value, function, held):
     # A number that a function returns has the type of its prototype. A plain Python number, and a weakly typed
-    # value of the same kind, count as that type.
+    # value of the same kind, count as that type. A random key and an array are no numbers.
     if isinstance(held, list):
         if isinstance(value, (tuple, list, dict)) and len(value) == len(held):
             for i, (key, child) in enumerate(held):
                 _returned(value[key] if isinstance(value, dict) else value[i], function, child)
-    elif held is not None and value is not None:
+    elif held is not None and value is not None and jnp.ndim(value) == 0:
         place, expected = held
         expected, found = jnp.zeros((), dtype=expected).dtype, jnp.result_type(value)
+        if jnp.issubdtype(found, jax.dtypes.prng_key):
+            return value
         kinds = [{'u': 'i'}.get(getattr(d, 'kind', None), getattr(d, 'kind', None)) for d in (expected, found)]
         weak = isinstance(value, (bool, int, float)) or getattr(value, 'weak_type', False)
         if found != expected and not (weak and kinds[0] == kinds[1]):

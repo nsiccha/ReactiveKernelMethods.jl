@@ -1466,14 +1466,16 @@ def bind(**bindings):
 
     def _returned(value, function, held):
         # A number that a function returns has the type of its prototype. A plain Python number, and a weakly typed
-        # value of the same kind, count as that type.
+        # value of the same kind, count as that type. A random key and an array are no numbers.
         if isinstance(held, list):
             if isinstance(value, (tuple, list, dict)) and len(value) == len(held):
                 for i, (key, child) in enumerate(held):
                     _returned(value[key] if isinstance(value, dict) else value[i], function, child)
-        elif held is not None and value is not None:
+        elif held is not None and value is not None and jnp.ndim(value) == 0:
             place, expected = held
             expected, found = jnp.zeros((), dtype=expected).dtype, jnp.result_type(value)
+            if jnp.issubdtype(found, jax.dtypes.prng_key):
+                return value
             kinds = [{'u': 'i'}.get(getattr(d, 'kind', None), getattr(d, 'kind', None)) for d in (expected, found)]
             weak = isinstance(value, (bool, int, float)) or getattr(value, 'weak_type', False)
             if found != expected and not (weak and kinds[0] == kinds[1]):

@@ -188,7 +188,8 @@ end
         said = !isempty(fields) && (slot !== name || length(fields) == 1) ?
             "the result `$(fields[result])` of `$(rules[called].infer.name)`" : _listed_or_value(s, slot)
     end
-    "inconsistent sampler layout for $said: $(typeof(held)) and $(typeof(value)) must agree in type and array axes"
+    "inconsistent sampler layout for $said: $(typeof(held)) and $(typeof(value)) must agree in type and array axes" *
+        _two_numbers_said(held, value)
 end
 # The example of `name` as it was given, for another name that takes it over: with Julia's own row in it.
 _given_example(layouts::_SourceLayouts, name::Symbol) = haskey(layouts.rows, name) ? layouts.rows[name] : layouts.values[name]
