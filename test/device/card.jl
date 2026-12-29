@@ -60,11 +60,34 @@ function test_many_chains(l::Launch, setup; copies=512)
     end
 end
 
-foreach(test -> test(ON_CARD), (test_answers, test_derived_gradient, test_streams, test_thrown_error))
-for rule in RULES
-    setup = one_step(rule)
-    test_one_step(ON_CARD, setup)
-    foreach(l -> test_many_chains(l, setup), (ON_CARD, Launch("a plain loop", (;), identity)))
+# Every test runs, also after one that failed: the card is taken once, and each
+# set prints its verdict when it ends. The file fails at its end if any did.
+const FAILED = String[]
+function attempt(f, what)
+    try
+        f()
+    catch e
+        push!(FAILED, what)
+        # A set that failed has printed its checks already.
+        e isa Test.TestSetException || showerror(stderr, e, catch_backtrace())
+        println(stderr)
+    end
+    flush(stdout)
+    flush(stderr)
 end
+
+for test in (test_answers, test_derived_gradient, test_streams, test_thrown_error)
+    attempt(() -> test(ON_CARD), string(test))
+end
+const SETUPS = map(one_step, RULES)
+for setup in SETUPS
+    attempt(() -> test_one_step(ON_CARD, setup), "test_one_step, $(setup.rule)")
+    attempt(() -> test_many_chains(ON_CARD, setup), "test_many_chains, $(setup.rule)")
+end
+# The same chains without the card, last.
+for setup in SETUPS
+    attempt(() -> test_many_chains(Launch("a plain loop", (;), identity), setup), "test_many_chains on a plain loop, $(setup.rule)")
+end
+isempty(FAILED) || error("failed on the card: " * join(FAILED, "; "))
 
 end
