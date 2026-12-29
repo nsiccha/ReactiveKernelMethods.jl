@@ -180,6 +180,15 @@ end
     return total
 end
 
+# A bound kernel that has a name of its own for the data that it is given.
+ReactiveKernels.@kernel weighted(x::Float64, weights::Vector{Int64}) = begin
+    result = x * sum(weights)
+end
+@kernel renamed!(s, counts, scale) = begin
+    total = weigh(scale, counts)
+    return total
+end
+
 # Rows of their own lengths, which a caller may give as a generator.
 @traceable row_count(rows) = length(rows)
 @kernel rowed!(s, rows, scale) = begin
@@ -363,6 +372,14 @@ _variates_py(M::AbstractMatrix) = "[" * join(("[" * join((_variates_py(M[i, j]) 
         "(\"weights\", (\"numbers\", \"float64\", 1)),)), strict=False)", counted_source)
     # An integer scalar becomes a static one, as `int(1.5)` is 1. A module without data has no word of them.
     @test occursin("_check_data(\"k\", k, (\"numbers\", \"int64\", 0), strict=False)", data_source)
+    # A kernel's own name for the data is not the caller's, who is told of the entry by the method's name.
+    weigh = ReactiveKernelMethods.PureKernel(S.weighted; have=(:x, :weights), want=:result,
+        types=(; x=Float64, weights=Vector{Int64}))
+    renamed = compile_state_transition(S.phase, S.renamed!, (; X0, counts=[1, 2], scale);
+        bindings=(; weigh), hints=(; total=0.0), outputs=(:total,))
+    @test run!(renamed) == (; total=4.5)
+    renamed_source = jax_source(renamed; data=(:counts,))
+    @test occursin("_check_data(\"counts\", counts, (\"numbers\", \"int64\", 1), strict=False)", renamed_source)
     rowed = compile_state_transition(S.phase, S.rowed!, (; X0, rows=[[1, 2], [3]], scale);
         hints=(; n=2, total=0.0), outputs=(:total,))
     @test run!(rowed) == (; total=3.0)
@@ -430,6 +447,7 @@ _variates_py(M::AbstractMatrix) = "[" * join(("[" * join((_variates_py(M[i, j]) 
             write(joinpath(dir, "counted_data.py"), counted_source)
             write(joinpath(dir, "counted_single.py"), counted_single)
             write(joinpath(dir, "shifted_data.py"), shifted_source)
+            write(joinpath(dir, "renamed_data.py"), renamed_source)
             write(joinpath(dir, "rowed_data.py"), rowed_source)
             write(joinpath(dir, "repeated_sizes.py"), repeated_source)
             write(joinpath(dir, "repeated_data_sizes.py"), repeated_data_source)

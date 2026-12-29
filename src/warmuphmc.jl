@@ -427,7 +427,9 @@ end
     # the model frame into the selected one. A moved row's gradient is its
     # stored gradient taken through the derivative of the two frame maps
     # (`_centering_transport`, `src/centering.jl`), as in WarmupHMC; the target
-    # is evaluated for the current point only. The moved rows only feed the
+    # is evaluated once, for the current point: an accepted update carries its
+    # log density and gradient on, and a rejected one leaves the point's own.
+    # The moved rows only feed the
     # metric refit, as WarmupHMC empties the halo after it, so their running
     # sums are formed here and nothing is overwritten until the update is
     # accepted. A nonfinite
@@ -541,6 +543,9 @@ end
         if moved_finite & point_finite & moved_returns & point_returns
             control = pending_control
             point.position = moved_point
+            # The target was asked just now at this point and these controls,
+            # so the chain takes its answer into the next round.
+            point.logdensity, point.gradient = point_value, point_gradient
             halo.shift_q = moved_shift_q
             halo.shift_g = moved_shift_g
             halo.sum_q = moved_sum_q
@@ -1293,11 +1298,10 @@ in `ad_backend=AutoEnzyme()` after `using DifferentiationInterface, Enzyme`.
 When a chain changes its controls, that derivative takes each retained halo
 row's gradient into the new frame without evaluating the target at the row.
 The step between rounds checks the target at the chain's current point in
-the proposed frame. In `advance!` and `advance_streaming!` the interpreter's
-`_between!` makes this one call whether the change is accepted or rejected.
-The compiled Julia step and the emitted JAX `between` make one call on
-rejection and two on acceptance. The second supplies the log density and
-gradient that the chain carries into the next round.
+the proposed frame. This is its only call of the target, in the interpreter,
+in a compiled Julia step and in the emitted JAX `between`. If the change is
+accepted, the chain carries this log density and gradient into the next round.
+If it is rejected, the chain keeps those it had.
 
 The moved gradient is correct when the target is the model's log density
 at the first result of `k.map(position, control)` plus the log Jacobian

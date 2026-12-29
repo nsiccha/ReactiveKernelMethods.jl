@@ -142,14 +142,19 @@ np.testing.assert_array_equal(O, np.zeros(5))
 # ReactiveKernels' cast reads the entries of a record by name since its 0.2.296 and refuses a name it does not know.
 refused("expected the fields (counts, weights); unknown: label", counted.prepare_data, {**table, "label": "unused"})
 refused("expected the fields (counts, weights); missing: weights", counted.prepare_data, {"counts": [1, 2, 3]})
+# The kernel that reads `counts` calls it `weights`. The caller is told of `counts`.
+renamed = importlib.import_module("renamed_data")
+assert renamed.DATA == ("counts",), renamed.DATA
+assert total(renamed, [1, 2]) == total(renamed, [1.0, 2.0]) == 4.5
+refused("`counts` holds 1.5, which int64 does not hold", renamed.prepare_data, [1.5, 2])
 # Rows that can be read only once: the check hands on what it read.
 rowed = importlib.import_module("rowed_data")
 rows = [[1, 2], [3]]
 assert total(rowed, rows) == total(rowed, (row for row in rows)) == total(rowed, map(tuple, rows)) == 3.0
 refused("`rows[1]` holds 2.5, which int64 does not hold", rowed.prepare_data, iter([[1], [2.5]]))
-# 1.5 is refused for every integer scalar, because this package cannot tell the ways apart. Up to 0.1.96 a module made
-# 1 of it in `k` above, which sets a size, and in `shift`, which the transition is handed. It read 1.5 in `step`, with which
-# `prepare_data` computes, and in `moves.by`, an entry of a record: a later rule that takes those two starts here.
+# 1.5 is refused for every integer scalar, as ReactiveKernels refuses it for every one that a kernel declares. Up to
+# 0.1.96 a module made 1 of it in `k` above, which sets a size, and in `shift`, which the transition is handed. It read
+# 1.5 in `step`, with which `prepare_data` computes, and in `moves.by`, an entry of a record.
 shifted = importlib.import_module("shifted_data")
 assert shifted.DATA == ("shift", "step", "moves"), shifted.DATA
 right = {"shift": 1, "step": 2, "moves": {"by": 3}}
