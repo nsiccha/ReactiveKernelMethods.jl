@@ -50,7 +50,7 @@ end
 end
 
 @testset "a range reads the names outside: $(line(body))" for (body, expected) in (
-        "for k in 1:k\nx += k\nend" => (; k=5, x=16.0),
+        "for k in 1:k-2\nx += k\nend" => (; k=5, x=7.0),
         # In a later range the variables before it are bound.
         "for k in 1:2, j in 1:k\nx += j\nend" => (; k=5, x=5.0),
         "for k in 1:2\nfor k in 3:4\nx += k\nend\nx += k\nend" => (; k=5, x=18.0),
@@ -75,7 +75,7 @@ end
 @testset "an equation reads the state's value, in the loop and after it" begin
     # Plain Julia has no equations: `twice` is 10 throughout.
     for body in ("for k in 1:3\nx += twice\nend", "for k in 1:3\nx += twice\nend\ny = twice")
-        test_values(body, (; k=5, x=31.0, y=(occursin("y =", body) ? 10.0 : 0.0)); more="twice = 2 * k", julia=false)
+        test_values(body, (; k=5, x=31.0, y=(occursin("y =", body) ? 10.0 : 0.0)); more="twice = 2.0 * k", julia=false)
     end
 end
 
@@ -85,7 +85,8 @@ end
     # The state's own value under the name of the argument.
     test_values("add!(k)", (; k=5, x=8.0, y=5.0); more=adds)
     test_values("x = summed()", (; k=5, x=7.0); more="summed() = begin\ns = 0.0\nfor k in 1:3\ns += w[k]\nend\nreturn s\nend")
-    # Plain Julia would need `global` here. As fields of one state, both updates mean the same `seen`.
+    # Plain Julia would need `global` here. As fields of one state, both updates mean the same `seen`. It holds a `Float64`,
+    # and the loop counts in integers: as one name the two were refused for their types.
     test_values("mark!()\nfor seen in 1:3\nx += seen\nend\ny = seen", (; x=7.0, y=9.0);
         more="mark!() = begin\nseen = 9.0\nend", julia=false)
 end
@@ -98,25 +99,25 @@ end
 # An update that belongs to no state reads a state as `s.k`. Its loop can have the name of one of its own arguments, or of a
 # name that it gave a value before.
 @kernel add_up!(s, k) = begin
-    m = 2.0
+    m = 2
     for k in 1:3
         s.x += k
     end
-    for m in 1:2
+    for m in 1:1
         s.x += m
     end
-    s.y = k + m
+    s.y = 1.0 * (k + m)
 end
 @kernel called_on_a_point(k, point) = begin
     go!() = begin
-        add_up!(point, 10.0 * k)
+        add_up!(point, 2 * k)
     end
 end
 @testset "an update that belongs to no state" begin
     point = (; x=1.0, y=0.0)
     s = compile_state_transition(called_on_a_point, :go!, (; k=5, point); outputs=(:k, :point))
     for out in (run!(s), transition!(prepare_julia(s)))
-        @test (out.k, out.point.x, out.point.y) == (5, 10.0, 52.0)
+        @test (out.k, out.point.x, out.point.y) == (5, 8.0, 12.0)
     end
 end
 
