@@ -313,11 +313,11 @@ and a method's name says what the method does:
   change, and give the new value a name of its own where it is not, as in
   `moved = (; r..., counter=0)`. What the call itself makes, as in
   `act!((; low=x))`, has no caller's value behind it, and there the assignment
-  is built, unless another argument stands for the same value, as `a` does in
-  `act!(p; a=p)`. If the update gives the caller's own name another value, as
+  is built. If the update gives the caller's own name another value, as
   `d = (; d..., low=1.0)` in an update that is called as `act!(d)`, its argument
-  stays what the call gave, as in Julia. An update that also writes into one of
-  the two is refused there.
+  stays what the call gave, as in Julia. So does `p` in `act!(p; a=p)`, where
+  the call itself made the value and a line assigns `a`. An update that also
+  writes into one of the two is refused there.
 - `copy!(to, from)`, `copy!!(to, from)` and `copyto!(to, from)` between two
   named tuples of values take the same fields: with other fields the copy is
   refused when the method is built. Where one of the two is a state, the copy

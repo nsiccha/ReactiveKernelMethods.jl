@@ -957,8 +957,13 @@ end
         right(175.0, equations, "for i in 1:n\ne = i > 1 ? one : other\ne.u = 50.0\nout += e.total\nend")
         right(1.5, equations, "e = c ? a : b\nout = e")
     end
-    @testset "another choice" begin
-        right(5.5, "p = (; q=a)\nr = (; q=b)", "e = c ? p : r\ne.q = 4.0\nout = e.q + p.q")
+    # A named tuple that is no state is what the choice gives, as in Julia.
+    @testset "a choice between two named tuples" begin
+        equations = "p = (; q=a)\nr = (; q=b)"
+        @test_throws "a line gives `e` the value `c ? p : r`, which in Julia can be the named tuple `p` itself and is no copy " *
+            "of it. The method writes `e.q` and reads `a` after that" of_states(equations, "e = c ? p : r\ne.q = 4.0\nout = e.q + p.q")
+        right(1.5, equations, "e = c ? p : r\nout = e.q")
+        right(5.5, equations, "if c\ne = copy(p)\nelse\ne = copy(r)\nend\ne.q = 4.0\nout = e.q + p.q")
     end
 end
 
@@ -1085,6 +1090,18 @@ end
     @test gives_julias_values("local w = copy(y)\nz2 = copy(w)\nz2[1] = 9.0\nout = sum(w)", (:out, :w))
 end
 
+# `z[1]` and `z[:p]` are the array `z.p`. Plain Julia's side of this file has no such reading, so nothing is compared here.
+@testset "a field by its number or in brackets, $part" for part in ("z[1]", "z[:p]", "getfield(z, :p)", "(c ? z : s)[1]")
+    # `t` has an earlier value, since the build knows no shape for `z[:p]`.
+    reads = "s = copy(z)\nt = copy(y)\nt = $part\n"
+    refused(text, body) = @test_throws text build("", body, (:out,))
+    refused("writes into `z.p` and reads `t` after that", reads * "z.p[1] = 9.0\nout = sum(t)")
+    refused("writes into `t` and reads `z.p` after that", reads * "t[1] = 9.0\nout = sum(z.p)")
+    refused("`z.p`", "s = copy(z)\ncopy!($part, y)\nout = sum(z.p)")
+    # Without a write after it, `t` has the values: z.p = [1.0, 4.0].
+    @test run!(build("", reads * "out = sum(t) + sum(z.p)", (:out,))).out == 10.0
+end
+
 # An argument of an update is a second name for what the call gave.
 act(lines, arguments="r") = "act!($arguments) = begin\n$lines\nend"
 @testset "a line gives an argument another value" begin
@@ -1134,11 +1151,12 @@ act(lines, arguments="r") = "act!($arguments) = begin\n$lines\nend"
     # Two arguments can stand for it. In Julia each gets another value alone, and up to 0.1.98 the other one had it too.
     @testset "what the call makes for two arguments: $call" for call in ("act!((; p=w, b=x))", "z.b = 2.0\nact!(copy(z))")
         default = (; whose="whose default names a named tuple or a stream", stays="the value that the default names")
-        refused(act("r = (; p=y, b=4.0)\nout = q.b", "q; r=q"), call; default...)
+        # `q` keeps what the call gave, unless a line writes into it too.
+        right(act("r = (; p=y, b=4.0)\nout = q.b", "q; r=q"), call)
         refused(act("r.b = 3.0\nr = (; p=y, b=4.0)\nout = q.b", "q; r=q"), call; default...)
         refused(act("r.b = 3.0\nq = (; p=y, b=4.0)\nout = r.b", "q; r=q"), call; name="q")
         rows = "part = (; p=y, b=4.0)\nrows = Vector{typeof(part)}(undef, 1)\nrows[1] = part\n"
-        refused(act("$(rows)r = rows[1]\nout = q.b", "q; r=q"), call; default...)
+        right(act("$(rows)r = rows[1]\nout = q.b", "q; r=q"), call)
         # A write to a field reaches both, and the new value can have a name of its own.
         right(act("r.b = 3.0\nout = q.b", "q; r=q"), call)
         right(act("r.b = 3.0\nmine = (; p=y, b=4.0)\nout = q.b + mine.b", "q; r=q"), call)

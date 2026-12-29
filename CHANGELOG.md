@@ -18,12 +18,20 @@ this file. An entry that breaks something a dependant relies on says
   an update that is called as `act!(d)` and has `d` as `p`,
   `d = (; low=5.0, high=4.0); seen = p.low` gave 5.0 and gives the value of
   `d.low` from before. The same for a second name that a line or an equation
-  gives, as `t = d`, also in a loop and under an `if`.
+  gives, as `t = d`, also in a loop and under an `if`. 0.1.99 refuses a new
+  value for one of two arguments that stand for what the call made, as
+  `a = (; low=5.0, high=4.0)` in `act!(p; a=p)`. It is built again, and `p`
+  keeps what the call gave.
 - **Breaking:** such an update is refused where it also writes into one of the
   two, as in `p.low = 1.0; d = (; low=5.0, high=4.0); seen = p.low`. The build
   does not keep the written value under the second name, and gave the new one.
   Read what you need before the line, as in `before = p.low`, or give the new
   value a name of its own.
+- **Breaking:** `z[1]`, `z[:p]` and `getfield(z, :p)` of a named tuple `z` are
+  the array `z.p`, as in Julia. After `t = z[1]`, a write into `z.p` did not
+  reach `t`, and `copy!(z[1], v)` did not reach `z.p`, and nothing was said.
+  Such an update is refused now where the other name is read after the write, as
+  it was for `t = z.p`. Write `z.p`, or take a copy.
 
 ### A copy of a state is a state of its own
 

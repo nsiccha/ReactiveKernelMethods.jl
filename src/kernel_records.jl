@@ -1631,11 +1631,18 @@ Base.@nospecializeinfer function _kernel_operand(s, @nospecialize(x))
     # An expression that takes a state can give it back (`_states_without_equations`).
     state = _state_behind(s, x)
     slot = _pack!(s.source, x)
-    if !isnothing(state)
-        push!(s.source.build.states_of, state)
-        get!(s.source.build.said, slot, Symbol(state.name))
-    end
+    isnothing(state) || push!(s.source.build.states_of, state)
+    name = isnothing(state) ? _record_name(s, x) : Symbol(state.name)
+    isnothing(name) || get!(s.source.build.said, slot, name)
     slot
+end
+# The name that the text has for the record `x`, or `nothing`.
+Base.@nospecializeinfer function _record_name(s, @nospecialize(x))::Union{Nothing,Symbol}
+    for names in (s.arguments, s.records)
+        same = Symbol[n for (n, record) in names if (record isa _NamedQuantities ? record.fields : record) === x]
+        isempty(same) || return _text_name(s.source, first(sort!(same)))
+    end
+    nothing
 end
 
 # ---- Phase points inside a state -----------------------------------------

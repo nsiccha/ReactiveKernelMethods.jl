@@ -1436,12 +1436,24 @@ Base.@nospecializeinfer function _hold_renewed!(prelude, s, @nospecialize(f), fo
         given isa NamedTuple && isnothing(_kernel_held(s, given)) && !_holds_state(s, given) || continue
         slots = _record_slots(given)
         isempty(slots) && continue
-        told, writes = copy(formals), _WrittenHow(Set{Symbol}(), Set{Symbol}())
-        told[name] = _map_record(x -> _Part(_TOLD, something(_whole_type(s.source, x; spare=true), Any)), given)
-        _formal_writes!(writes, s, f, told, handed)
+        # `told`: the arguments that stand for what the call told, and not for the caller's name of it.
+        function written(told)
+            all, writes = copy(formals), _WrittenHow(Set{Symbol}(), Set{Symbol}())
+            for n in told
+                all[n] = _map_record(x -> x in slots ? _Part(_TOLD, something(_whole_type(s.source, x; spare=true), Any)) : x, formals[n])
+            end
+            _formal_writes!(writes, s, f, all, handed)
+            writes
+        end
+        writes = written((name,))
         isdisjoint(writes.anew, slots) && continue
-        isdisjoint(writes.into, (slots..., _TOLD, _DRAWN_FROM, _COPIED_ONTO)) && _TOLD ∉ writes.anew ||
+        if !isdisjoint(writes.into, (slots..., _TOLD, _DRAWN_FROM, _COPIED_ONTO)) || _TOLD in writes.anew
+            # Where a line gives another argument with that value a new one, and none the caller's name, the refusal speaks
+            # at that line (`_check_state_argument`): without a copy the two arguments share the value.
+            shares = Symbol[n for (n, x) in formals if x isa NamedTuple && !isdisjoint(slots, _record_slots(x))]
+            length(shares) > 1 && isdisjoint(written(shares).anew, slots) && continue
             throw(ArgumentError(_renewed_said(s, f, name, given, writes)))
+        end
         saved = Symbol(prefix, :arg_, name)
         s.source.build.said[saved] = _said_argument(f.name, name)
         held = _clone_record!(s, saved, given, true)
@@ -5201,10 +5213,11 @@ function _kr_live!(found::Vector{Any}, x, live::Set{Symbol}, names, caller::Modu
         return before(macroexpand(caller,x),live)
     elseif x.head in (:(=),:.=) || haskey(_kr_updates,x.head)
         lhs, rhs = x.args
-        assigned, entered, after = Set{Symbol}(), Set{Symbol}(), copy(live)
+        assigned, entered, after, renews = Set{Symbol}(), Set{Symbol}(), copy(live), false
         for name in _left_places(lhs)
             if name isa Symbol
-                name in names ? push!(assigned,name) : _kr_late!(found,live,x,line)
+                name in names && push!(assigned,name)
+                renews = true
             elseif Meta.isexpr(name,:ref) && first(name.args) in names
                 push!(entered,first(name.args))
                 foreach(i -> _kr_reads!(after,i,names),name.args[2:end])
@@ -5212,6 +5225,8 @@ function _kr_live!(found::Vector{Any}, x, live::Set{Symbol}, names, caller::Modu
                 _kr_reads!(after,name,names)       # `s.field = x` uses what the name holds
             end
         end
+        # An argument can share what it stands for with another one, as `a` in `act!(p; a=p)`.
+        renews && _kr_late!(found,setdiff(live,assigned),x,line)
         unread, lost = setdiff(assigned,after), setdiff(entered,after)
         isempty(lost) || push!(found,(:part,first(sort!(collect(lost))),x,line))
         isempty(unread) || push!(found,(:name,first(sort!(collect(unread))),x,line))
@@ -5236,7 +5251,7 @@ function _kr_live!(found::Vector{Any}, x, live::Set{Symbol}, names, caller::Modu
     _kr_calls_update(x,layered) && _kr_late!(found,alone ? live : reads,x,line)
     reads
 end
-# The names `live` are read after `x`, which can give a name of the caller's another value: `:late` in `found`.
+# The names `live` are read after `x`, which can give another name of their value another one: `:late` in `found`.
 function _kr_late!(found::Vector{Any},live::Set{Symbol},@nospecialize(x),@nospecialize(line))
     for n in live
         push!(found,(:late,n,x,line))

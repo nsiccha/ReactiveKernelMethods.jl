@@ -1108,8 +1108,16 @@ end
 function _parts_made(@nospecialize(x))
     x isa Expr && x.head ∉ (:quote, :inert) || return x
     x = Expr(x.head, Any[_parts_made(a) for a in x.args]...)
-    at = Meta.isexpr(x, :., 2) && last(x.args) isa QuoteNode ? last(x.args).value : Meta.isexpr(x, :ref, 2) ? last(x.args) : nothing
-    at isa Union{Symbol,Int} && (at isa Int || x.head === :.) ? _part_made(first(x.args), at, true) : x
+    read = _part_read(x)
+    isnothing(read) ? x : _part_made(first(read), last(read), true)
+end
+# The value of which `x` reads a part, and that part: `z` and `:p` for `z.p`, `z[:p]` and `getfield(z, :p)`, `z` and 1 for `z[1]`,
+# or `nothing`.
+function _part_read(@nospecialize(x))
+    of, at = Meta.isexpr(x, (:., :ref), 2) ? x.args :
+        Meta.isexpr(x, :call, 3) && _called_name(first(x.args)) in (:getfield, :getproperty, :getindex) ? x.args[2:3] : return nothing
+    at isa QuoteNode && at.value isa Symbol && return of, at.value
+    at isa Int ? (of, at) : nothing
 end
 # The same for an equation of the state, as `ew = w'`.
 function _shown_by_equation(w::_NameWalk, n::Symbol)
@@ -1198,16 +1206,22 @@ function _values_shown(w::_NameWalk, line::_LayoutRule, y::Symbol, xs)
     Symbol[place.said for place in places if place.said isa Symbol && _name_kind(w, place.said) in kinds]
 end
 _place_held(w::_NameWalk, n::Symbol) = _HeldPlace(n, _Part(n, _type_at_end(w, n)))
-# The text `x` with the place of the field for each `z.p` of a named tuple `z` that the line reads. `names` are those of the
-# text, each with its name in the build.
+# The text `x` with the place of the field for each `z.p` of a named tuple `z` that the line reads, also as `z[:p]` and by its
+# number. `names` are those of the text, each with its name in the build.
 function _with_fields_held(w::_NameWalk, @nospecialize(x), names::Dict{Symbol,Symbol})
     x isa Expr && x.head ∉ (:quote, :inert) || return x
     x = Expr(x.head, Any[_with_fields_held(w, a, names) for a in x.args]...)
-    Meta.isexpr(x, :., 2) && last(x.args) isa QuoteNode || return x
-    of, field = first(x.args), last(x.args).value
+    read = _part_read(x)
+    isnothing(read) && return x
+    of, field = read
     n = of isa Symbol ? get(names, of, nothing) : of isa _HeldPlace ? of.said : nothing
-    n isa Symbol && field isa Symbol && _name_kind(w, n) === :named_tuple || return x
+    n isa Symbol && _name_kind(w, n) === :named_tuple || return x
     T = _type_at_end(w, n)
+    if field isa Int
+        # `z[1]` is the first field.
+        isconcretetype(T) && field in 1:fieldcount(T) || return x
+        field = fieldname(T, field)
+    end
     # `(; p=w, z...)` with a `z` that has no field `p`.
     isconcretetype(T) && !hasfield(T, field) && return Expr(:kr_new, Union{})
     _place_held(w, _place_at!(w, n, field))
@@ -1330,6 +1344,13 @@ function _told_way_out(told::Symbol, a::String, b::String, other::String, return
     "Use `$other` in `$told` by its own name" * (chosen ? ", inside an `if` where the call makes a choice" : "")
 end
 
+# The named tuple of the text that has the quantity `n` at `path`, as `p` for `p = (; q=a)`, the input `a` and `.q`.
+function _holder_said(ctx, n::Symbol, path::String)::String
+    said = String[String(ctx.build.said[slot]) for (record, slot) in ctx.packs
+        if haskey(ctx.build.said, slot) && record isa NamedTuple && _path_of(record, n, "") == path]
+    isempty(said) ? _said_bare(ctx, n) : minimum(said)
+end
+
 # The refusal of a read of `read`, which has missed the write `x`. `back`: the caller gets the value back. `what` is what the
 # value is where the line names the value itself and no part of it.
 function _missed_said(w::_NameWalk, x::_Missed, read::Symbol, back::Bool, what::String)
@@ -1390,7 +1411,7 @@ function _missed_said(w::_NameWalk, x::_Missed, read::Symbol, back::Bool, what::
         "has values of its own, and a write under one name does not reach the other. Use one of the two names for both" *
         (isempty(path) ? ", or take a copy in the equation, `$b = copy($a)`" : "") * _said_at(l.place)
     # The build has no `copy` of a named tuple inside an expression.
-    whole = chopsuffix(text(old), path)
+    whole = endswith(text(old), path) ? chopsuffix(text(old), path) : _holder_said(w.uses.ctx, old, path)
     l.made && !isempty(path) && return "$by gives `$b` the value `$a`, which in Julia can be the named tuple " *
         "`$whole` itself and is no copy of it. The method $uses. Here `$b` has values of its own, and a write under " *
         "one name does not reach the other. Make `$b` after the write, or give it a copy in a line of its own, " *
