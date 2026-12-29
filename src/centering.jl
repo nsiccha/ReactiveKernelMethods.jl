@@ -322,9 +322,7 @@ end
 function _centering_transport(to_model::PureKernel, from_model::PureKernel, backend)
     forward, inverse = to_model.prepared, from_model.prepared
     objective = @kernel centering_transport_objective(position, old_gradient, old_control, new_control) = begin
-        mapped = forward(position, new_control)
-        model_position = mapped[1]
-        new_jacobian = mapped[2]
+        model_position, new_jacobian = forward(position, new_control)
         old_position = inverse(model_position, old_control)
         old_mapped = forward(old_position, old_control)
         old_jacobian = old_mapped[2]

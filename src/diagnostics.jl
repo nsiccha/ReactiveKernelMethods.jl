@@ -396,10 +396,7 @@ the sum runs to the last lag, and the result is a small number, as the library's
 """
 @traceable function effective_sample_size(Z, m, n; maxlag = n)
     varies = values_change(Z, m * n)
-    stats = chain_variances(Z, m, n)
-    within = stats[1]
-    estimator = stats[2]
-    means = stats[3]
+    within, estimator, means = chain_variances(Z, m, n)
     last_lag = min(maxlag, n - 4)
     # The first pair, lags 0 and 1. `running` is the last pair counted: the next one counts for no more.
     rho1 = 1.0 - (within - chain_autocovariance(Z, m, n, means, 1)) / estimator

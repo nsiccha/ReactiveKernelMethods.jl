@@ -36,10 +36,7 @@ end
     return result, admitted, active
 end
 @kernel _fixed_admission(summaries, verdicts, settle, thresholds) = begin
-    judged = _fixed_verdicts(summaries, verdicts)
-    result = judged[1]
-    admitted = judged[2]
-    active = judged[3]
+    result, admitted, active = _fixed_verdicts(summaries, verdicts)
     return result, admitted, active
 end
 # Summary row per chain for the quorum, with the columns of the warm-up's
@@ -52,10 +49,7 @@ end
 end
 
 @kernel _freeze_dense(averages, metrics, draws, positions, densities, gradients) = begin
-    tuning = _shared_tuning(averages, metrics, draws)
-    steps = tuning[1]
-    masses = tuning[2]
-    phases = tuning[3]
+    steps, masses, phases = _shared_tuning(averages, metrics, draws)
     cleared = fill(false, length(draws))
     stopped = fill(false, length(draws))
     changed = fill(true, length(draws))
