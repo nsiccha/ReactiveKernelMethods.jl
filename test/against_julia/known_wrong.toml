@@ -46,7 +46,7 @@ julia = {seen = 3.0}
 
 [[text]]
 form = 'a state that comes out of an expression'
-state = 'inner = weighed(x, y)'
+state = 'double = 2x; inner = weighed(double, y)'
 update = 'e = identity(inner); e.u = 50.0; seen = e.total'
 julia = {seen = 55.0}
 
