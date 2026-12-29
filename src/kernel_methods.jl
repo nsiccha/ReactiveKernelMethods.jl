@@ -2789,7 +2789,7 @@ function _kr_expr(x, env, caller, own=(); target=false, whole=true)
     end
     # `a < b < c` has its operators at the even places. They are Julia's functions, as the head of a call is.
     x.head === :comparison && return Expr(:comparison,(iseven(i) ? a : operand(a) for (i,a) in enumerate(x.args))...)
-    # Those of Julia's that say an expression in another way are written out already (`_macros_written_out`).
+    # Those of Julia's that say an expression in another way are written out already (`_forms_written_out`).
     x.head === :macrocall && _refuse("`$(_kr_macro_name(first(x.args)))` in an expression", "write out what the macro makes of " *
         "its text, or call a function of your own that uses it")
     # So does a part of any larger value, as `p` in `x > 0 ? p : q` and in `f((p, q))`. A tuple that is the whole right side
@@ -3614,7 +3614,7 @@ function _statement_said(@nospecialize(x))
     end
     text
 end
-# `view(w, 1:2)` where the build has put the function of Base itself (`_macros_written_out`).
+# `view(w, 1:2)` where the build has put the function of Base itself (`_forms_written_out`).
 _julias_names(@nospecialize(x)) = x isa GlobalRef && x.mod === Base ? x.name : x isa Expr && x.head ∉ (:quote,:inert) ?
     Expr(x.head,Any[_julias_names(a) for a in x.args]...) : x
 # The text of `x` in one line that Julia reads as `x`: `let v = w; v end`.
@@ -6077,9 +6077,9 @@ function _kr_scoped(text, arguments, outside, used; locals=true)
     _kr_written!(task_local_storage(_AS_WRITTEN),_kr_written(text),scoped)
     scoped, bindings
 end
-# The method or equation `def` with Julia's own macros written out. A refusal shows them as the author wrote them.
-function _kr_macros_out(def, caller)
-    out = _macros_written_out(def,caller)
+# The method or equation `def` with some forms written out. A refusal shows them as the author wrote them.
+function _kr_forms_out(def, caller)
+    out = _forms_written_out(def,caller)
     _kr_written!(task_local_storage(_AS_WRITTEN),def,out)
     out
 end
@@ -6093,7 +6093,7 @@ function _kr_kernel(given, def, __source__, __module__)
     name = first(sig.args)
     name isa Symbol || return pure()
     if endswith(String(name),"!")
-        def = _kr_macros_out(def,__module__)
+        def = _kr_forms_out(def,__module__)
         sig,body = def.args
         # An update that belongs to no state owns the names it assigns, and its loops still have variables of their own.
         given, options, _ = _kr_signature(sig.args[2:end],"kernel argument")
@@ -6134,7 +6134,7 @@ function _kr_kernel(given, def, __source__, __module__)
     _kr_refuse_hidden(name,parts,!isempty(defs))
     # A kernel with methods is a state, also when none of them changes it.
     isempty(defs) && return pure()
-    parts = Any[_kr_macros_out(x,__module__) for x in parts]
+    parts = Any[_kr_forms_out(x,__module__) for x in parts]
     defs = filter(_kr_method,parts)
     foreach(_kr_plain_signature,defs)
     nexts = Tuple(first(first(x.args).args) for x in defs

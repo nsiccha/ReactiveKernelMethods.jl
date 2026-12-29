@@ -1251,7 +1251,8 @@ function _layout_callee(author, @nospecialize(op))
 end
 
 # The functions that give one number for an array.
-const _NUMBERS_OF_AN_ARRAY = (Base.sum, Base.prod, Base.maximum, Base.minimum, Base.all, Base.any, Base.length, LinearAlgebra.norm)
+const _NUMBERS_OF_AN_ARRAY = (Base.sum, Base.prod, Base.maximum, Base.minimum, Base.all, Base.any, Base.length, Base.firstindex,
+    Base.lastindex, LinearAlgebra.norm)
 
 function _layout_call(author, @nospecialize(op), args::Vector{Any}, broadcasted)
     fn = _layout_callee(author, op)
@@ -1296,6 +1297,9 @@ function _layout_call(author, @nospecialize(op), args::Vector{Any}, broadcasted)
         # An array's size is an Int, or a tuple of them; like `length` below,
         # its layout is only its type. JAX emission keeps the value static.
         return length(args) == 1 ? map(zero, size(first(args))) : zero(Int)
+    elseif !broadcasted && fn in (Base.firstindex, Base.lastindex) && length(args) == 2 &&
+            first(args) isa AbstractArray && last(args) isa Integer
+        return zero(Int)
     elseif !broadcasted && fn === Base.vec && length(args) == 1 && only(args) isa AbstractArray
         a = only(args)
         return _array_example(eltype(a), (Base.OneTo(length(a)),), (a,))
@@ -1360,7 +1364,7 @@ function _layout_call_more(author, @nospecialize(op), args::Vector{Any}, broadca
     if !isempty(args) && args[1] isa Number
         # A number is read as an array of one entry: `sum(transpose(x) * y)`.
         fn in _NUMBERS_OF_AN_ARRAY && length(args) == 1 && return _number_or_unknown(Base.promote_op(fn, typeof(args[1])))
-        fn === Base.size && length(args) == 2 && args[2] isa Integer && return 0
+        fn in (Base.size, Base.firstindex, Base.lastindex) && length(args) == 2 && args[2] isa Integer && return 0
     end
     fn isa Function ? _joint_example(fn, args) : _unknown_layout
 end

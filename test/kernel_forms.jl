@@ -71,8 +71,23 @@ end
     end
     @test occursin("cannot use `@inbounds` in an expression", said)
 end
+@testset "the end of an array: $body" for body in ("y = w[end]", "y = w[begin]", "y = w[end-1]", "y = sum(w[2:end])", "y = M[end, 1]",
+        "y = sum(M[:, end])", "y = r.low[end]", "y = w[M[end] > 1 ? 1 : 2]", "y = (2 .* w)[end]", "y = sum((x, w)[end])",
+        "w[end] = 9.0", "w[end] += x[1]", "w[end-1] = w[end]", "M[:, end] .= 0.0", "for i in 1:n\nw[end] += i\nend",
+        "y = sum(map(v -> v[end], (x, w)))", "y = sum(map(i -> w[end] * i, x))", "y = sum(v[end] for v in (x, w))",
+        "y = let v = w; v[end] end", "y = sum(w[i] for i in 1:n if w[end] > i)")
+    right(body)
+end
+@testset "the end of an array in a function of the state" begin
+    right("y = last_of(w)", "last_of(v) = v[end]")
+    right("y = b", "b = sum(w[2:end])")
+end
+@testset "a place that no name says, with an end" begin
+    @test startswith(refusal("(n > 1 ? w : x)[end] = 1.0"), "a kernel update cannot use `(n > 1 ? w : x)[end]` on the left side; say the index")
+end
 # The words show the author's text, and not what the macro became.
 @testset "a refusal says the view as an author does" begin
+    @test occursin("no shape for the result of `v = view(w, 1:2)`", refusal("v = @view w[1:2]\ny = sum(v)"))
     said = refusal("v = @view w[1:2]\nw[1] = 9.0\ny = sum(v)")
     @test startswith(said, "a line gives `v` the value `")
     @test !occursin("Base.", first(split(said, ", which in Julia")))

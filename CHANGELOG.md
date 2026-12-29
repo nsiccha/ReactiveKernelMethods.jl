@@ -21,6 +21,13 @@ this file. An entry that breaks something a dependant relies on says
 - Any other macro in an expression is refused by its name, as `@views` and
   `raw"..."`.
 
+### `w[end]` in an update
+
+- `end` and `begin` are built in the index of an array, on both sides of a line:
+  `y = w[end]`, `y = sum(w[2:end])`, `w[end] = 9.0`, `M[:, end] .= 0.0`. They stand
+  for `lastindex(w)` and `firstindex(w)`, which have a shape now too. Up to now
+  the build asked for the shape of a name `end`.
+
 ### A name gets another value while a second name stands for the one before
 
 - **Another value than before, now Julia's:** an argument keeps the named tuple
