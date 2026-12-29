@@ -1623,20 +1623,34 @@ function _numbers_example(@nospecialize(T))
     zeros = Tuple(Any[zero(t) for t in parts])
     T <: NamedTuple ? NamedTuple{fieldnames(T)}(zeros) : zeros
 end
-# The same for a function that is marked `@traceable`, whatever its arguments are, as
-# `all_near(before, after, tolerance)` for two arrays. ReactiveKernels records the
-# text of such a function, also under the types of a call that leaves out keywords.
-# The mark stands in the place of the proof that the function is pure, which Julia
-# does not give for one that reads an array. A name keeps a transposed vector as a
-# matrix of one row, of which the function can make another number: such an argument
-# gives no layout here.
+# An array can be an argument of a recorded method, as in `all_near(before, after, tolerance)`.
+# Registration supplies source for translation. It proves neither purity nor the safety
+# of a write. Ask Julia for the result type without running the function. A transposed
+# vector kept as a matrix of one row could select another method, so has no layout here.
 function _traced_example(@nospecialize(fn), args::Vector{Any})
     any(a -> a isa _Row, args) && return _unknown_layout
     types = Any[typeof(a) for a in args]
-    recorded = any((ReactiveKernels._traceable_source, ReactiveKernels._traceable_keyword_source)) do sources
-        !isnothing(sources(typeof(fn), types...))
+    # Even a method with keyword defaults dispatches on the positional arguments
+    # here. The source tables alone can select a broader method, or retain the
+    # source of a method since replaced under the same signature.
+    selected = Base._which(Tuple{typeof(fn), types...}; raise=false)
+    isnothing(selected) && return _unknown_layout
+    for sources in (ReactiveKernels._traceable_source, ReactiveKernels._traceable_keyword_source)
+        # Two recorded signatures can be ambiguous even when a third,
+        # unrecorded one resolves the call. Check before querying the table.
+        signature = Tuple{typeof(sources), Type{typeof(fn)}, (Type{T} for T in types)...}
+        record = Base._which(signature; raise=false)
+        isnothing(record) && return _unknown_layout
+        source = sources(typeof(fn), types...)
+        isnothing(source) && continue
+        selected.method.sig == source[4] || continue
+        selected.method.primary_world <= record.method.primary_world || continue
+        # A wrapper that supplies omitted positional arguments dispatches
+        # again. Its signature says nothing about the method called then.
+        length(source) >= 9 && !isempty(source[9]) && return _unknown_layout
+        return _numbers_example(Base.promote_op(fn, types...))
     end
-    recorded ? _numbers_example(Base.promote_op(fn, types...)) : _unknown_layout
+    _unknown_layout
 end
 _is_numbers(@nospecialize(x)) = x isa Union{Tuple,NamedTuple} && nfields(x) > 0 && all(i -> getfield(x, i) isa Number, 1:nfields(x))
 

@@ -10036,8 +10036,8 @@ end
         out = mean_of(stats)
     end
 end
-# What these two give depends on a value that no call hands them. The build has no shape for such a result, though it is
-# one number. (With `@traceable` before them it would: that mark says that a function is pure.)
+# These unrecorded functions read values outside their arguments. The build
+# cannot establish purity and has no shape for either result.
 const MEAN_SHIFT = Ref(0.0)
 const ROUNDS_SET = Ref(2)
 shifted_mean_of(s) = s.mu + MEAN_SHIFT[]
@@ -10115,6 +10115,28 @@ end
         out = 2 * mean_of(a) + width_between((b, x))
     end
 end
+# A positional call can select a more specific method than the one with
+# recorded source. This includes a call that omits a keyword.
+@traceable probe(v) = v[1]
+probe(v::Vector{Float64}) = v[1] + 10.0
+@traceable probe_default(v; by=1.0) = v[1] + by
+probe_default(v::Vector{Float64}) = v[1] + 10.0
+@traceable probe_pair(v::AbstractVector, c) = (v[1], c)
+probe_pair(v, c::Float64) = (v[1] + 10.0, c)
+@traceable probe_both(v::AbstractVector, w) = v[1]
+@traceable probe_both(v, w::AbstractVector) = w[1]
+probe_both(v::Vector{Float64}, w::Vector{Float64}) = v[1] + 10.0
+@traceable probe_forward(v, i=1; by=0.0) = v[i] + by
+probe_forward(v::Vector{Float64}, i::Int) = v[i] + 10.0
+@kernel probe_state(v, out) = begin
+    result = probe(v)
+    take!() = (out = result)
+end
+@kernel probe_default_state(v, out) = begin
+    result = probe_default(v)
+    take!() = (out = result)
+end
+
 # What a function marked `@traceable` makes of arrays, and of a named tuple inside another one: a flag inside an
 # expression, several numbers together, and a number of a method without `!`.
 @traceable all_near(before, after, tolerance) = all(abs.(before .- after) .<= tolerance)
@@ -25151,6 +25173,33 @@ end
     @test_throws "cannot infer sampler layout for k: the build knows no shape for the result of `k = rounds_set_for(a)`" counts(
         :in_count!)
     @test both_ways(counts(:in_count!; hints=(; k=1))) == ((6.0,), (6.0,))
+end
+
+@testset "only the selected method can supply recorded source for a layout" begin
+    U, R = UpdateSyntax, ReactiveKernelMethods
+    build(state, v; kw...) = compile_state_transition(state, :take!, (; v, out=0.0); outputs=(:out,), kw...)
+    for (f, state, expected) in ((U.probe, U.probe_state, 2.0), (U.probe_default, U.probe_default_state, 3.0))
+        v = [2.0]
+        @test f(v) === 12.0
+        @test R._traced_example(f, Any[v]) === R._unknown_layout
+        @test_throws "cannot infer sampler layout for result" build(state, v)
+        told = build(state, v; hints=(; result=0.0))
+        @test run!(told).out === transition!(prepare_julia(told)).out === f(v)
+        # The same recorded method still applies to a matrix.
+        m = [2.0;;]
+        @test R._traced_example(f, Any[m]) === 0.0
+        known = build(state, m)
+        @test run!(known).out === transition!(prepare_julia(known)).out === f(m) === expected
+    end
+    @test R._traced_example(U.probe_pair, Any[[2.0], 1]) === (0.0, 0)
+    @test R._traced_example(U.probe_pair, Any[[2.0], 1.0]) === R._unknown_layout  # ambiguous
+    @test R._traced_example(U.probe_pair, Any[2.0, 1]) === R._unknown_layout      # no method
+    v = [2.0]
+    @test U.probe_both(v, v) === 12.0
+    @test R._traced_example(U.probe_both, Any[v, v]) === R._unknown_layout        # ambiguous source
+    @test U.probe_forward(v) === 12.0
+    @test R._traced_example(U.probe_forward, Any[v]) === R._unknown_layout
+    @test R._traced_example(U.probe_forward, Any[[2.0;;], 1]) === 0.0
 end
 
 @testset "one number that a function makes of a named tuple or a tuple has a shape" begin

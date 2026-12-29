@@ -229,10 +229,14 @@ this file. An entry that breaks something a dependant relies on says
   `a = moments_of(x)`, in an equation of a state and in an update. The build
   stopped with "cannot infer sampler layout for b" until the call gave
   `hints=(; b=0.0)`. A call that still gives the example is built as before.
-- **The same for a function that is marked `@traceable`, whatever it takes:** a
-  number, or several in a tuple or a named tuple, that it makes of arrays, as
-  `near = all_near(before, after, 1e-9)`. The mark says that the function is pure,
-  which Julia does not prove for one that reads an array.
+- **A method marked `@traceable` can take arrays** and return a number or several
+  numbers in a tuple or a named tuple, as in `near = all_near(before, after, 1e-9)`.
+  The build checks that Julia selects the recorded method, including when a call
+  omits keywords. A more specific unmarked method cannot borrow its source.
+  Supply positional arguments explicitly when a default would make Julia
+  select a method a second time.
+  The mark records source for translation. It does not establish purity or allow
+  a function to write into a kernel input.
   - A state that holds `ess_rhat_point`, or calls `worst_ess_rhat`, needs no
     `hints` for it any more.
 - The build still asks for an example where the function returns an array or a
