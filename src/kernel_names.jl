@@ -1203,8 +1203,10 @@ end
 function _values_shown(w::_NameWalk, line::_LayoutRule, y::Symbol, xs)
     ctx, infer, kind = w.uses.ctx, line.infer, _name_kind(w, y)
     kinds = kind === :named_tuple ? (kind,) : kind in (:array, :unknown) ? (:array, :unknown) : ()
+    isempty(kinds) && return Symbol[]
     # An array can be a field of a named tuple that the line reads.
-    isempty(kinds) || !any(n -> _name_kind(w, n) in (:named_tuple, kinds...), line.inputs) && return Symbol[]
+    of_fields = kind !== :named_tuple && any(n -> _name_kind(w, n) === :named_tuple, line.inputs)
+    of_fields || any(n -> _name_kind(w, n) in kinds, line.inputs) || return Symbol[]
     names = Dict{Symbol,Symbol}(zip(infer.ports, line.inputs))
     given = Dict{Symbol,Any}(port => _place_held(w, n) for (port, n) in names)
     can = kind === :named_tuple ? A -> _can_have(A, NamedTuple) : A -> !_holds_no_array(A)
@@ -1212,15 +1214,15 @@ function _values_shown(w::_NameWalk, line::_LayoutRule, y::Symbol, xs)
     for x in xs
         x = _typed_text(_with_fields_held(w, _parts_made(_with_lines_followed(x, infer.author)), names), given, infer.author)
         _given_places!(places, ctx, x, can)
-        kind === :named_tuple || _given_places!(whole, ctx, _with_calls(x, infer.author), can, false)
+        of_fields && _given_places!(whole, ctx, _with_calls(x, infer.author), can, false)
     end
     said(found) = Symbol[place.said for place in found if place.said isa Symbol]
     shown = filter!(n -> _name_kind(w, n) in kinds, said(places))
     foreach(n -> _array_fields!(shown, w, n), said(whole))
     unique!(shown)
 end
-# The arrays in the named tuple `n`. `get(z, :p, w)` gives one of them, and the text does not say which in a way that is read here.
-# `scaled(z)` of a function of the author's can make a new one, as `2 .* z.p`.
+# The arrays in the named tuple `n`. `get(z, name, w)` gives one of them, and the text does not say which. `scaled(z)` of a
+# function of the author's can make a new one, as `2 .* z.p`, and so can `scaled(values(z))`.
 function _array_fields!(shown, w::_NameWalk, n::Symbol)
     T = _name_kind(w, n) === :named_tuple ? _type_at_end(w, n) : Any
     isconcretetype(T) || return shown
@@ -1240,22 +1242,36 @@ function _fields_held(w::_NameWalk, @nospecialize(of), names)
     isconcretetype(T) && fieldcount(T) > 0 || return nothing
     Any[_place_held(w, _place_at!(w, n, field)) for field in fieldnames(T)]
 end
+# What has the entries of `x`, which are `z`'s own for `values(z)` and `Tuple(z)`.
+_entries_of(@nospecialize(x)) =
+    _is_of_entries(x) && _called_name(first(x.args)) in (:values, :Tuple) ? _entries_of(last(x.args)) : x
 # The text `x` with the place of the field for each `z.p` of a named tuple `z` that the line reads, also as `z[:p]`, by its
-# number and as `first(z)`. `names` are those of the text, each with its name in the build.
+# number, as `first(z)` and as `get(z, :p, w)`. `names` are those of the text, each with its name in the build. `values(z)`
+# stays as it is where nothing reads one entry of it: a function of the author's that is given it is asked as with `z`.
 function _with_fields_held(w::_NameWalk, @nospecialize(x), names::Dict{Symbol,Symbol})
     x isa Expr && x.head ∉ (:quote, :inert) || return x
     x = Expr(x.head, Any[_with_fields_held(w, a, names) for a in x.args]...)
     if _is_of_entries(x)
         f, of = _called_name(first(x.args)), last(x.args)
-        Meta.isexpr(of, :tuple) && !_is_record(of) && f in (:values, :Tuple) && return of
-        fields = _fields_held(w, of, names)
-        return isnothing(fields) ? x : f === :first ? first(fields) : f === :last ? last(fields) : Expr(:tuple, fields...)
+        if f in (:values, :Tuple)
+            return Meta.isexpr(of, :tuple) && !_is_record(of) ? of : x
+        end
+        fields = _fields_held(w, _entries_of(of), names)
+        return isnothing(fields) ? x : f === :first ? first(fields) : last(fields)
+    end
+    if Meta.isexpr(x, :call, 4) && _called_name(first(x.args)) === :get
+        _, of, at, otherwise = x.args
+        n = _held_name(of, names)
+        T = n isa Symbol && _name_kind(w, n) === :named_tuple ? _type_at_end(w, n) : Any
+        at isa QuoteNode && at.value isa Symbol && T <: NamedTuple && isconcretetype(T) || return x
+        return hasfield(T, at.value) ? _place_held(w, _place_at!(w, n, at.value)) : otherwise
     end
     read = _part_read(x)
     isnothing(read) && return x
     of, field = read
-    # An entry of `values(z)`.
     Meta.isexpr(of, :tuple) && field isa Int && return _part_made(of, field, true)
+    # An entry of `values(z)`.
+    field isa Int && (of = _entries_of(of))
     n = _held_name(of, names)
     n isa Symbol && _name_kind(w, n) === :named_tuple || return x
     T = _type_at_end(w, n)

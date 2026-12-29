@@ -1136,11 +1136,38 @@ function moved_p(q)
     p = q.p .+ 1
     p .* q.b
 end
+raised(v) = first(v) .+ 1
+twice(v) = 2 .* v
 @testset "a new array that a call makes of the named tuple, $part" for (part, expected) in ("twice_p(z)" => 10.0,
         "scaled_p(z; by=2)" => 10.0, "moved_p(z)" => 14.0, "map(a -> 2 .* a, z).p" => 10.0, "vcat(z...)" => 7.0,
         "vcat(values(z)...)" => 7.0, "first(z) .+ last(z)" => 9.0, "merge(z, (; p=2 .* z.p)).p" => 10.0,
-        "(; z..., p=2 .* z.p).p" => 10.0, "(c ? twice_p(z) : y)" => 10.0), write in ("z.p[1] = 9.0", "z.p .+= 1")
+        "(; z..., p=2 .* z.p).p" => 10.0, "(c ? twice_p(z) : y)" => 10.0, "raised(values(z))" => 7.0, "raised(Tuple(z))" => 7.0),
+        write in ("z.p[1] = 9.0", "z.p .+= 1")
     @test run!(build("", "t = copy(y)\nt = $part\n$write\nout = sum(t)", (:out,))).out == expected
+end
+# `get` with the name of a field, and one entry of all: a line reads one array of the named tuple, or a number.
+@testset "one value of a named tuple by `get` and `values`" begin
+    q = "q = (; u=copy(y), v=copy(w), n=x)\n"
+    out(body) = run!(build("", q * body, (:out,))).out
+    missed(body) = @test_throws "and reads `t` after that" out(body)
+    @test out("t = 0.0\nt = get(z, :b, 0.0)\nz.p[1] = 5.0\nout = t") == 2.0
+    @test out("t = 0.0\nt = get(q, :n, 0.0)\nq.u[1] = 5.0\nout = t") == 0.0
+    @test out("t = copy(y)\nt = get(z, :q, w)\nz.p[1] = 9.0\nout = sum(t)") == 8.0
+    missed("t = copy(y)\nt = get(z, :q, w)\nw[1] = 9.0\nout = sum(t)")
+    missed("t = copy(y)\nt = get(z, :p, w)\nz.p[1] = 9.0\nout = sum(t)")
+    missed("t = copy(y)\nt = map(a -> a, z).p\nz.p[1] = 9.0\nout = sum(t)")
+    @test out("t = copy(y)\nt = get(z, :p, w)\nw[1] = 9.0\nout = sum(t)") == 5.0
+    for all in ("values(q)", "Tuple(q)")
+        @test out("t = copy(y)\nt = first($all)\nq.v[1] = 9.0\nout = sum(t)") == 3.0
+        missed("t = copy(y)\nt = first($all)\nq.u[1] = 9.0\nout = sum(t)")
+        @test out("t = copy(y)\nt = $all[2]\nq.u[1] = 9.0\nout = sum(t)") == 8.0
+        missed("t = copy(y)\nt = $all[2]\nq.v[1] = 9.0\nout = sum(t)")
+        @test out("t = copy(y)\nt = raised($all)\nq.u[1] = 9.0\nout = sum(t)") == 5.0
+        @test out("t = copy(y)\nt = first(twice.($all))\nq.u[1] = 9.0\nout = sum(t)") == 6.0
+        @test out("t = copy(y)\nt = first(map(a -> 2 .* a, $all))\nq.u[1] = 9.0\nout = sum(t)") == 6.0
+        missed("t = copy(y)\nt = first(map(a -> a, $all))\nq.u[1] = 9.0\nout = sum(t)")
+        missed("t = copy(y)\nt = first(map(a -> c ? a : 2 .* a, $all))\nq.u[1] = 9.0\nout = sum(t)")
+    end
 end
 
 # An argument of an update is a second name for what the call gave.
