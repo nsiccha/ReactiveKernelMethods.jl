@@ -3440,7 +3440,13 @@ function _statement_said(@nospecialize(x))
     end
     text
 end
-_one_line(@nospecialize(x)) = replace(string(x),r"\s+" => " ")
+# The text of `x` in one line that Julia reads as `x`: `let v = w; v end`.
+function _one_line(@nospecialize(x))
+    text = string(x)
+    x isa Expr && '\n' in text &&
+        (text = replace(replace(text,r"\n\s*(?=(?:end|else|elseif|catch|finally)\b)" => " "),r"\n\s*" => "; "))
+    replace(text,r"\s+" => " ")
+end
 # What stands in the place of the `i`-th choice until its text is put back: a call that no text holds.
 _choice_mark(i::Int) = Expr(:call,Symbol("#choice#"),i)
 # `x` with each `c ? a : b` replaced by its mark, and the text of each in `choices`. `bare` says that a choice in this

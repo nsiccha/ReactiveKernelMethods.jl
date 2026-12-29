@@ -21,8 +21,8 @@ below, with what to change.
 - **The low-rank metric holds another momentum,** so a saved leaf tree of an
   unfinished transition does not go on with this version.
 - **Some updates that gave another value than Julia are refused:** a choice between
-  a named tuple and one that a function made, and a choice between a matrix and a
-  transposed vector.
+  a named tuple and one that a function made, a `let` that gives back an array
+  under a second name, and a choice between a matrix and a transposed vector.
 
 ### A model's log density as the target of every gradient method but one
 
@@ -48,6 +48,13 @@ below, with what to change.
   left the old value in `t`, where Julia changes both. The build now refuses the
   update if the other name is used after the write. Write `copy(z)` in the
   choice.
+- **Breaking: a `let` that gives back an array or a named tuple of the method
+  gives it a second name.** After `t = let v = w; v end`, Julia has one array with
+  the names `w` and `t`. The build gave `t` a copy, so that a write into `w` did
+  not reach it, and said nothing. In 0.1.98 this took an earlier line or `hints`
+  that gave `t` a shape, which a `let` no longer needs. The update is now refused
+  if the other name is used after the write. Write
+  `t = copy(let v = w; v end)`, or use one name for both.
 - **A layer in place of a step in a line that fills an array.** In
   `w .= v .* renew!()`, where the method's `renew!` gives `w` a new array, Julia
   writes into the array that `w` had before. A layer in place of `renew!` that
@@ -69,6 +76,8 @@ below, with what to change.
 
 ### Words of refusals
 
+- A refusal that quotes a `let`, a block or an `if` of several lines puts `;`
+  between them, `let v = w; v end`, so that the text can be copied.
 - When only some paths leave a result current, `resolve_method` now names
   the binding or equation that computed it alongside the place the paths split.
   For a source it explains which paths need an assignment.
