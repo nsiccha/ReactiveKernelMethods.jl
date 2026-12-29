@@ -1239,11 +1239,26 @@ _takes_fields(target) = Meta.isexpr(target, :tuple, 1) && Meta.isexpr(only(targe
 _local_target(x, names) = Meta.isexpr(x, (:tuple, :parameters)) ?
     Expr(x.head, Any[_local_target(a, names) for a in x.args]...) : _put_names(x, names)
 
+# The private name of a loop's variable begins so (`_local_scope`), and that of a `local` does not.
+const _LOOP_STEM = :loop_
+_names_loop(name::Symbol) = startswith(String(name), String(_LOOP_STEM))
+# Whether `x` calls `f`, or hands it to a function that calls it for each entry, as in `sum(f, x)`.
+function _is_called(x, f::Symbol)
+    x isa Expr && x.head !== :quote || return false
+    if x.head === :call
+        called, given... = filter(a -> !Meta.isexpr(a, :parameters), x.args)
+        (called === f || called in _OVER_ENTRIES && length(given) > 1 && first(given) === f) && return true
+    end
+    x.head === :. && first(x.args) === f && Meta.isexpr(last(x.args), :tuple) && return true
+    any(a -> _is_called(a, f), x.args)
+end
 # Give each declaration a private name before the state collects its fields and follows its methods' calls. The variable of
 # a loop gets one where its name is among `taken`, the names that mean something outside of the loop: a method writes the
 # state by name, so the loop would write there. It gets one too where an earlier loop has the name: the two can hold values
-# of two types. `declared` keeps the spelling for diagnostics, and has the variables of the other loops under their own
-# names. Defaults and other methods see the state's name. With `locals=false` a declaration stays as it is.
+# of two types. And it gets one where the loop calls it: a function of the module can have the name, and the build would call
+# that one, where Julia calls the loop's value. `declared` keeps the spelling for diagnostics, and has the variables of the
+# other loops under their own names. Defaults and other methods see the state's name. With `locals=false` a declaration stays
+# as it is.
 function _local_scope(body, outer, used, declared, arguments, taken; locals=true)
     names = copy(outer)
     function private!(names, stem, n)
@@ -1268,8 +1283,8 @@ function _local_scope(body, outer, used, declared, arguments, taken; locals=true
             hides = false
             for n in inside
                 # `_` is a name that nothing reads.
-                hidden = (n in around || haskey(declared, n)) && n !== :_
-                hidden ? private!(own, :loop_, n) : delete!(own, n)
+                hidden = (n in around || haskey(declared, n) || _is_called(x, n)) && n !== :_
+                hidden ? private!(own, _LOOP_STEM, n) : delete!(own, n)
                 hidden || n === :_ || (declared[n] = n)
                 hides |= hidden
                 ranges[n] = get(own, n, n)
@@ -1278,7 +1293,7 @@ function _local_scope(body, outer, used, declared, arguments, taken; locals=true
             union!(around, inside)
             hides || return Expr(:(=), target, range)
             _takes_fields(target) || return Expr(:(=), _local_target(target, own), range)
-            record = private!(Dict{Symbol,Symbol}(), :loop_, :record)
+            record = private!(Dict{Symbol,Symbol}(), _LOOP_STEM, :record)
             push!(begins, _field_assignment(Any[ranges[n] for n in inside], inside, record))
             foreach(n -> ranges[n] = Expr(:., record, QuoteNode(n)), inside)
             Expr(:(=), record, range)

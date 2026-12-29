@@ -518,8 +518,7 @@ function _check_copied_onto(layouts, slot::Symbol, update::Symbol, name::Symbol,
     begins = "`$update` gives another value to its argument `$name`, $whose. That is a named tuple with the fields " *
         "$fields, and the build did not know them where the update was called"
     how === :free && throw(ArgumentError("$begins. $(_free_name_said(name, slot))"))
-    throw(ArgumentError("$begins, so `$name` would be a copy, and the caller's value would stay as it is. " *
-        "$(_hints_said(slot)), or give the new value a name of its own"))
+    throw(ArgumentError("$begins. $(_hints_or_name_said(name, slot))"))
 end
 # `to = from`, where `to` held the record `dest` before the line and takes the record `value` with other fields, as
 # far down as the build knows them. In Julia the name stands for the other value from there on, whole. By reading its
@@ -736,12 +735,11 @@ end
 # named tuple of these fields that others read by another name: an entry, what a call gave under the name of an argument,
 # a value that an equation makes or reads, what a held state was given or keeps, or a field that is written with a dot
 # (`_one_place`). Where the build does not know its fields, it asks the equations. Any other name comes to stand for
-# another record (`_kernel_store!`). For the name of an argument that the call gave, that would leave the caller's value
-# as it is without a word, so there a record of other fields is refused.
+# another record (`_kernel_store!`). The name of an argument that the call gave takes none: the line would write the
+# caller's value, and has been refused before this (`_check_state_argument`).
 Base.@nospecializeinfer function _kernel_taking(s, @nospecialize(target), dest::Symbol, @nospecialize(value))
     ctx = s.source
     value isa NamedTuple && dest !== :self || return dest
-    told = target isa _Name && _told_name(s, target.name)
     placed = _one_place(s, target, dest)
     # A value that a held state was given and that no line has made so far has its quantity from here on.
     placed && target isa _Name && _source_slot(ctx, dest)
@@ -755,15 +753,10 @@ Base.@nospecializeinfer function _kernel_taking(s, @nospecialize(target), dest::
     # which no line under such a condition can decide.
     made = target isa _Name && haskey(s.source.build.frame.ofcall, target.name)
     !(target isa _Name) || dest in ctx.entries || placed || shared(target.name) || made || return dest
-    fixed = Symbol[]
-    if issetequal(fieldnames(T), fieldnames(typeof(value)))
-        record = _parts!(ctx, dest)
-        # What the build fixed of a field is no value that a quantity takes.
-        fixed = _fixed_apart(record, value)
-        isempty(fixed) && return record
-    end
-    told && dest ∉ ctx.entries || return dest
-    throw(ArgumentError(_other_record_said(s, target.name, true, fieldnames(T), value, fixed, nothing)))
+    issetequal(fieldnames(T), fieldnames(typeof(value))) || return dest
+    record = _parts!(ctx, dest)
+    # What the build fixed of a field is no value that a quantity takes.
+    isempty(_fixed_apart(record, value)) ? record : dest
 end
 # The fields in which the records `a` and `b` differ in what the build fixed (`_differs_built`).
 Base.@nospecializeinfer function _fixed_apart(@nospecialize(a), @nospecialize(b))
@@ -786,7 +779,7 @@ end
 # Whether `name` is an argument that the call gave, or whose default names a named tuple, and that the update does not
 # hold under a name of its own. What the update assigns to it is the caller's. An argument for which the call itself
 # made the value is none (`_kernel_expand`): nobody else holds that value.
-_told_name(s, name::Symbol) = name in s.source.build.frame.told && !_own_name(s, name)
+_told_name(s, name::Symbol) = haskey(s.source.build.frame.told, name) && !_own_name(s, name)
 # Whether `name` is an input that the state of this scope was given by the state that holds it. In a held state
 # `groups` is that state's record (`_kernel_instance!`), which has the holder's value under the name of an input that
 # was given, and a quantity of the state's own under every other name. An argument of the update, a record of the
@@ -817,11 +810,11 @@ function _held_here(s)
 end
 
 # What is said where `name = ...` gives the record `value` to a name that stands for a named tuple of someone else: an
-# argument that the call gave (`told`), or an input that the state was given by the state that holds it. `fields` are
+# input that the state was given by the state that holds it. `fields` are
 # the fields of that named tuple, or `nothing` where the build does not know them, and `known` is then the quantity that
 # holds it, for which `hints` can say them. `fixed` are the fields in which `value`, with the same fields, differs in
 # what is fixed when the method is built (`_fixed_apart`).
-Base.@nospecializeinfer function _other_record_said(s, name::Symbol, told::Bool, @nospecialize(fields), @nospecialize(value),
+Base.@nospecializeinfer function _other_record_said(s, name::Symbol, @nospecialize(fields), @nospecialize(value),
         fixed::Vector{Symbol}, known::Union{Nothing,Symbol})
     update = _kernel_update(s)
     said = "`$name = ...`" * (isnothing(update) ? "" : " in `$(update.name)`")
@@ -832,18 +825,16 @@ Base.@nospecializeinfer function _other_record_said(s, name::Symbol, told::Bool,
             "own, and the value that it was given would stay as it is. $(_hints_said(known)), or give the new value a " *
             "name of its own"
     end
-    whose = told ? "an argument that was told" : "an input that the state was given as"
+    whose = "an input that the state was given as"
     if !isempty(fixed)
         which = join(("`$f`" for f in fixed), ", ")
-        stays = told ? "the caller's value" : "the value that it was given"
         return "$said gives `$name` a named tuple that differs in $which in what is fixed when the method is built. " *
-            "`$name` is $whose a named tuple with the fields $fields, and $stays would stay as it is. A field that is " *
-            "fixed when the method is built takes no other value: keep the field, as in " *
+            "`$name` is $whose a named tuple with the fields $fields, and the value that it was given would stay as it " *
+            "is. A field that is fixed when the method is built takes no other value: keep the field, as in " *
             "`$name = (; $name..., field=value)`, or give the new value a name of its own"
     end
-    stays = told ? "The caller's value" : "The value that it was given"
-    "$said gives $gives to `$name`, $whose a named tuple with the fields $fields. $stays would stay as it is. Assign " *
-        "the fields that change, as in `$name.field = value`, or give the new value a name of its own"
+    "$said gives $gives to `$name`, $whose a named tuple with the fields $fields. The value that it was given would stay " *
+        "as it is. Assign the fields that change, as in `$name.field = value`, or give the new value a name of its own"
 end
 
 # How `hints` says the fields of the named tuple that the quantity `known` holds. A name of the build's own, as that of
@@ -864,13 +855,11 @@ Base.@nospecializeinfer _unknown_fields_said(line::String, said::String, dest::S
 # `name = ...` gives the record `value` to a name that stands for `dest`, a named tuple of someone else (see above).
 # Such a name takes the fields that it has, and no others: with fewer, the fields that the new value has would be
 # written and the others would stay, and one more would be left out. Nor does it take another value in a field that
-# is fixed when the method is built, or come to stand for a named tuple of the state's own: the caller's, or the
-# holder's, would stay as it is. One text means the same however the build holds the value, so this is asked where
-# the build holds it as a record, as `_kernel_taking` asks it of an argument that it holds as one value.
+# is fixed when the method is built, or come to stand for a named tuple of the state's own: the holder's would stay as it
+# is. The name of an argument that was told a named tuple takes no other at all (`_check_state_argument`).
 Base.@nospecializeinfer function _check_other_record(s, name::Symbol, @nospecialize(dest), @nospecialize(value))
     value isa NamedTuple || return
-    told = _told_name(s, name)
-    told || _given_name(s, name) || return
+    _given_name(s, name) || return
     if dest isa NamedTuple
         # A state that another state holds is no named tuple: what it takes is asked field by field (`_kernel_copy_asked`).
         isnothing(_kernel_held(s, dest)) || return
@@ -880,16 +869,16 @@ Base.@nospecializeinfer function _check_other_record(s, name::Symbol, @nospecial
             fixed = _fixed_apart(dest, value)
             isempty(fixed) && return
         end
-        throw(ArgumentError(_other_record_said(s, name, told, fields, value, fixed, nothing)))
+        throw(ArgumentError(_other_record_said(s, name, fields, value, fixed, nothing)))
     end
     # An input that was given, held as one value: its name would come to stand for a record of the state's own.
-    (told || !(dest isa Symbol) || dest === :self) && return
+    (!(dest isa Symbol) || dest === :self) && return
     T = _whole_type(s.source, dest)
-    isnothing(T) && throw(ArgumentError(_other_record_said(s, name, false, nothing, value, Symbol[], dest)))
+    isnothing(T) && throw(ArgumentError(_other_record_said(s, name, nothing, value, Symbol[], dest)))
     fields = fieldnames(T)
     # With the same fields the name is one value still only where the two differ in what is fixed (`_kernel_taking`).
     fixed = issetequal(fields, fieldnames(typeof(value))) ? _fixed_apart(_parts!(s.source, dest), value) : Symbol[]
-    throw(ArgumentError(_other_record_said(s, name, false, fields, value, fixed, nothing)))
+    throw(ArgumentError(_other_record_said(s, name, fields, value, fixed, nothing)))
 end
 
 # Where the named tuple `given` and the one that `held` holds differ in their fields: the fields that lead to the place,
@@ -1042,12 +1031,9 @@ Base.@nospecializeinfer function _check_dropped_field(s, @nospecialize(x::NamedT
         "of its own to keep both"))
 end
 # `name = ...` gives the record `value` to the name of an argument, in an update that was told a quantity of the
-# caller's for it of which the build knows nothing: no type, no example. The name would come to stand for a named tuple
-# of the update's own from here on (`_kernel_store!`), and the caller's value would stay as it is. If that value is a
-# named tuple with these fields, the same line writes the caller's once `hints` says the fields (`_kernel_taking`), so
-# one text would give two results. It is refused in the words that a held state has for an input that it was given
-# (`_other_record_said`), with the caller's quantity, for which `hints` says the fields.
-# A free update has the name to itself in any case (`_check_free_argument`), and its words say so.
+# caller's for it of which the build knows nothing: no type, no example. If that value is a named tuple, the line is
+# refused once `hints` says the fields (`_check_state_argument`, `_check_free_argument`), so it is refused here too: one
+# text is not to depend on them. The words name the caller's quantity, for which `hints` says the fields.
 # Not asked: what the call itself made, which nobody else holds (`_kernel_made!`); a method without `!`, which changes
 # nothing that it is given; and a line that nothing reads the name after, which is refused before the body is built
 # in words that are true here (`_kernel_unread`).
@@ -1062,20 +1048,19 @@ Base.@nospecializeinfer function _check_told_unknown(s, name::Symbol, @nospecial
     whose = Base.isidentifier(caller) ? "an argument that was told `$caller`" : "an argument that the call gave"
     begins = "$said gives a named tuple with the fields $(fieldnames(typeof(value))) to `$name`, $whose. The build does " *
         "not know that the value there is a named tuple with these fields"
-    _own_name(s, name) && throw(ArgumentError("$begins. $(_free_name_said(name, caller))"))
-    throw(ArgumentError("$begins, so `$name` would stand for a named tuple of the update's own, and the caller's value " *
-        "would stay as it is. $(_hints_said(caller)), or give the new value a name of its own"))
+    throw(ArgumentError("$begins. $(_own_name(s, name) ? _free_name_said(name, caller) : _hints_or_name_said(name, caller))"))
 end
 
 # The words for a free update, which has every name that it assigns to itself. With `hints` the line is refused too
-# (`_check_free_argument`), so they say what to write besides.
+# (`_check_free_argument`, `_check_state_argument`), so they say what to write besides.
 _free_name_said(name::Symbol, caller::Symbol) = "A free update has every name that it assigns to itself, so the caller's " *
-    "value would stay as it is. $(_hints_said(caller)), and write `copy!($name, ...)` or assign the fields that change, as " *
-    "in `$name.field = value`; or give the new value a name of its own"
+    "value would stay as it is. $(_hints_or_name_said(name, caller))"
+_hints_or_name_said(name::Symbol, caller::Symbol) = "$(_hints_said(caller)), and write `copy!($name, ...)` or assign the " *
+    "fields that change, as in `$name.field = value`; or give the new value a name of its own"
 
 # The same where a line of the update has found the fields since: `copy!(stats, a)` asks the equations of `a`. The name is a
-# copy of the caller's value, since the build did not know at the call that this is a named tuple (`_keep_unsure!`), and
-# `a = (; ...)` would write the copy (`_kernel_taking`). As long as no line has found them, the words are those above.
+# copy of the caller's value, since the build did not know at the call that this is a named tuple (`_keep_unsure!`). As long
+# as no line has found them, the words are those above.
 Base.@nospecializeinfer function _check_unsure(s, name::Symbol, dest::Symbol, @nospecialize(value))
     ctx = s.source
     value isa NamedTuple && !isnothing(ctx.layouts) && haskey(ctx.layouts.unsure, dest) || return
@@ -1083,9 +1068,7 @@ Base.@nospecializeinfer function _check_unsure(s, name::Symbol, dest::Symbol, @n
     update, caller = _kernel_update(s), ctx.layouts.unsure[dest]
     begins = "`$name = ...`$(isnothing(update) ? "" : " in `$(update.name)`") gives a named tuple with the fields " *
         "$(fieldnames(typeof(value))) to `$name`, an argument that $(_unsure_said(caller))"
-    _own_name(s, name) && throw(ArgumentError("$begins. $(_free_name_said(name, caller))"))
-    throw(ArgumentError("$begins, so the caller's value would stay as it is. $(_hints_said(caller)), or give the new " *
-        "value a name of its own"))
+    throw(ArgumentError("$begins. $(_own_name(s, name) ? _free_name_said(name, caller) : _hints_or_name_said(name, caller))"))
 end
 # What is said of such a copy of the quantity `caller`, here and where a draw would move it (`_check_unsure_draw`).
 function _unsure_said(caller::Symbol)
@@ -1271,6 +1254,8 @@ Base.@nospecializeinfer function _check_one_value(s, @nospecialize(targets::Tupl
         held = target isa _Name ? _kernel_refers(s, target.name) : target
         held isa NamedTuple || continue
         _check_only_read(s, held)
+        # The words below propose a named tuple for the name, which an argument does not take.
+        target isa _Name && _check_state_argument(s, target.name, held)
         throw(ArgumentError(_one_value_said(s, held, line[1], line[2], line[3][i])))
     end
 end
@@ -1330,6 +1315,7 @@ Base.@nospecializeinfer function _kernel_store!(s, @nospecialize(targets::Tuple)
         end
         dest = target isa _Name ? _kernel_refers(s, target.name) : target
         _check_only_read(s, dest)
+        target isa _Name && _check_state_argument(s, target.name, dest, value)
         # A name of `constants` takes no value of the run, here as in a plain assignment.
         dest isa Symbol && _kernel_unfixed(s, target isa _Name ? target.name : dest, dest)
         target isa _Name && _note_first_given!(s, dest)

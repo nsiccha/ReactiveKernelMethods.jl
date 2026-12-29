@@ -20,12 +20,15 @@ below, with what to change.
   used to set the state's `a`.
 - **The variable of a loop belongs to the loop,** as in Julia. An update that the loop
   calls does not read it any more, and is handed it as an argument.
+- **An update that gives an argument another named tuple or stream is refused,** and so
+  is a write into an array argument that the caller's array would miss.
 - **The low-rank metric holds another momentum,** so a saved leaf tree of an
   unfinished transition does not go on with this version.
 - **Some updates that gave another value than Julia are refused:** a choice between
   a named tuple and one that a function made, a `let` that gives back an array
-  under a second name, a choice between a matrix and a transposed vector, and an
-  argument whose default names a value that the call gives for another argument.
+  under a second name, a choice between two of a vector, a matrix and a transposed
+  vector, and an argument whose default names a value that the call gives for
+  another argument.
 
 ### A model's log density as the target of every gradient method but one
 
@@ -183,6 +186,36 @@ with zeros and variance 1. Check later replacements yourself.
   from the field. Declare and assign each name separately. Typed declarations
   and a tuple after `local` are refused.
 
+### What an update does to its arguments
+
+- **Breaking:** an update of a state that gives an argument another named tuple,
+  stream or state is refused, as in `r = (; r..., counter=0)` for `reset!(rng)`
+  or `r = rows[1]` for a bank `rows` of named tuples. It wrote the caller's
+  value, and in Julia the caller's value stays as it is. An update outside a
+  state has refused this before. Write `copy!(r, (; r..., counter=0))` or
+  `r.counter = 0` where the caller's is to change, and give the new value a name
+  of its own where it is not. What the call itself makes, as in
+  `act!((; low=x))` or `act!(copy(d))`, can be given another value as before,
+  unless another argument stands for the same value, as `a` does in
+  `act!(p; a=p)`: there the other one took the new value too. A swap of two such
+  arguments, `a, b = b, a`, is refused too, also where nothing reads the
+  caller's values after it: give the two other names, as in `c, d = b, a`.
+- **Breaking:** an update that writes into an array argument, as `x[1] = 5.0`,
+  `x .= y` or `copy!(x, y)`, is refused where a later line reads the caller's
+  array or the caller gets it back. The update has a copy, so the write did not
+  reach the caller's array, and in Julia it does. The same the other way round:
+  a write into the caller's array by its own name, and a read of the argument
+  after it. Use the caller's name in the update, return the new array, as in
+  `w = act!(w)`, or hand over `copy(w)`. A `copy!` onto an argument that holds a
+  factor is refused in the same way, as `copy!(r, cholesky(B))`.
+- `x = 2 .* x` and `x += y` give the argument a new array, as in Julia, and are
+  built as before.
+- **Known, as in 0.1.98:** where an update gives the caller's own name another
+  named tuple, its argument can get it too. In an update that is called as
+  `act!(d)` and has `d` as `p`, `d = (; low=5.0, high=4.0); seen = p.low` gives
+  5.0, where Julia has the value of `d.low` from before. Read what you need of
+  `p` before that line.
+
 ### The variable of a loop is the loop's own
 
 - **Another value than before, now Julia's:** in a method with `!`,
@@ -199,6 +232,10 @@ with zeros and variance 1. Check later replacements yourself.
   `bump!(i)` for `bump!() = begin x += w[i] end` and `bump!()`. Where an equation
   needs it, as `row = w[i]`, give it to a name of the state first: `at = i` in
   the loop and `row = w[at]`.
+- **Breaking:** a loop that calls its own variable is refused. Where a function has
+  that name, as in `for scaled in w; x += scaled(2.0); end`, the build called the
+  function, and Julia stops there, as the variable holds a number. Give the variable
+  another name.
 - **Clearer words:** the variable read after its loop, and as an output, was
   refused before. The refusal now says what to write: `last = i` in the loop,
   and then `last`.
@@ -259,6 +296,11 @@ with zeros and variance 1. Check later replacements yourself.
     what reads the choice into its arms: `u > 0 ? sum(A) : sum(w)`, and
     `u > 0 ? sum(A * w) : dot(w, w)` for the one number of a product. Two matrices
     of one shape are built as before.
+  - **Breaking:** a choice between a vector and a transposed vector or a matrix is
+    refused in the same way, as `w = u > 0 ? w' : v`. The JAX module gave a vector
+    for both arms, where Julia has a matrix of one row for `w'`, and compiled Julia
+    stopped with an error that did not name the line. Give both arms one shape, as
+    `vec(w')` for `w'`, or put what reads the choice into its arms.
   - This check cannot distinguish the arms when one has no known shape, as
     `transpose(f(w))` with a function `f` that gives an array. If a hint or an
     earlier line supplies the shape of the result, compiled Julia can still give
