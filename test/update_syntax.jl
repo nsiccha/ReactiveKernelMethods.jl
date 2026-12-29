@@ -23036,7 +23036,7 @@ end
     @testset "into an expression that can be an array of the state" begin
         line = :([w, 2w][1][1] = 4.0)
         said = refused_within((:(go!() = (x = ($line; sum(w)))),))
-        @test startswith(said, "`go!` writes into `w` in `x = begin (([w, 2w])[1])[1] = 4.0 sum(w) end`, where " *
+        @test startswith(said, "`go!` writes into `w` in `x = begin; (([w, 2w])[1])[1] = 4.0; sum(w) end`, where " *
             "`([w, 2w])[1]` can be `w` itself. ")
         @test occursin("Write into a copy, `copy(([w, 2w])[1])`, and assign `w` its new value where it has to change.", said)
         @test refused_within((:(go!() = ($line; x = sum(w))),)) isa String
@@ -23063,7 +23063,7 @@ end
     # `local` or the variable of a loop in it. Each line that they give is built, and gives Julia's value.
     @testset "one number into a whole array: $line" for (line, quoted, words, instead) in (
             (:(w .= 4.0), "w .= 4.0", "Write `w = fill(4.0, size(w))`", :(w = fill(4.0, size(w)))),
-            (:(for u in 1:2; w .= u + 0.5; end), "w .= u + 0.5",
+            (:(for u in 1:2; w .= let e = u; e + 0.5 end; end), "w .= let e = u; e + 0.5 end",
                 "Write `w = fill(y, size(w))`, with the expression that computes the number in the place of `y`",
                 :(for u in 1:2; w = fill(u + 0.5, size(w)); end)),
             (:(w .= -1), "w .= -1", "Write `w = fill(-1.0, size(w))` for an array of `Float64`s and " *
