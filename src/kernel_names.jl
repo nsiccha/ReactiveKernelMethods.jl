@@ -1208,20 +1208,19 @@ function _values_shown(w::_NameWalk, line::_LayoutRule, y::Symbol, xs)
     names = Dict{Symbol,Symbol}(zip(infer.ports, line.inputs))
     given = Dict{Symbol,Any}(port => _place_held(w, n) for (port, n) in names)
     can = kind === :named_tuple ? A -> _can_have(A, NamedTuple) : A -> !_holds_no_array(A)
-    places = Any[]
+    places, whole = Any[], Any[]
     for x in xs
-        x = _with_fields_held(w, _parts_made(_with_lines_followed(x, infer.author)), names)
-        _given_places!(places, ctx, _typed_text(x, given, infer.author), can)
+        x = _typed_text(_with_fields_held(w, _parts_made(_with_lines_followed(x, infer.author)), names), given, infer.author)
+        _given_places!(places, ctx, x, can)
+        kind === :named_tuple || _given_places!(whole, ctx, _with_calls(x, infer.author), can, false)
     end
-    shown = Symbol[]
-    for place in places
-        n = place.said
-        n isa Symbol || continue
-        _name_kind(w, n) in kinds ? push!(shown, n) : kind === :named_tuple || _array_fields!(shown, w, n)
-    end
+    said(found) = Symbol[place.said for place in found if place.said isa Symbol]
+    shown = filter!(n -> _name_kind(w, n) in kinds, said(places))
+    foreach(n -> _array_fields!(shown, w, n), said(whole))
     unique!(shown)
 end
 # The arrays in the named tuple `n`. `get(z, :p, w)` gives one of them, and the text does not say which in a way that is read here.
+# `scaled(z)` of a function of the author's can make a new one, as `2 .* z.p`.
 function _array_fields!(shown, w::_NameWalk, n::Symbol)
     T = _name_kind(w, n) === :named_tuple ? _type_at_end(w, n) : Any
     isconcretetype(T) || return shown

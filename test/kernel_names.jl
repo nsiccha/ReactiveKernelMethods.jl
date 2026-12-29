@@ -1128,6 +1128,20 @@ end
     @test out("t = values(q)[2]\nq.u[1] = 9.0\nout = sum(t)") == 8.0
     @test_throws "and reads `t` after that" out("t = last(q)\nq.v[1] = 9.0\nout = sum(t)")
 end
+# A call that makes a new array out of the named tuple, z.p = [1.0, 4.0] and z.b = 2.0, keeps the values from before a write.
+# What a function of the author's gives back the build does not ask, also where it is an array of the named tuple.
+twice_p(q) = 2 .* q.p
+scaled_p(q; by) = by .* q.p
+function moved_p(q)
+    p = q.p .+ 1
+    p .* q.b
+end
+@testset "a new array that a call makes of the named tuple, $part" for (part, expected) in ("twice_p(z)" => 10.0,
+        "scaled_p(z; by=2)" => 10.0, "moved_p(z)" => 14.0, "map(a -> 2 .* a, z).p" => 10.0, "vcat(z...)" => 7.0,
+        "vcat(values(z)...)" => 7.0, "first(z) .+ last(z)" => 9.0, "merge(z, (; p=2 .* z.p)).p" => 10.0,
+        "(; z..., p=2 .* z.p).p" => 10.0, "(c ? twice_p(z) : y)" => 10.0), write in ("z.p[1] = 9.0", "z.p .+= 1")
+    @test run!(build("", "t = copy(y)\nt = $part\n$write\nout = sum(t)", (:out,))).out == expected
+end
 
 # An argument of an update is a second name for what the call gave.
 act(lines, arguments="r") = "act!($arguments) = begin\n$lines\nend"

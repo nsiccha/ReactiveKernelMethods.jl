@@ -34,7 +34,8 @@ this file. An entry that breaks something a dependant relies on says
   into `z.p` did not reach `t`, and nothing was said. Such an update is refused
   now where the other name is read after the write. Where the build cannot tell
   which array a call gives, as for `get(z, :p, w)`, it takes any of them. Write
-  `z.p`, or `copy(first(z))`.
+  `z.p`, or `copy(first(z))`. What a function of your own gives back is not
+  asked, as before: `t = f(z)` is built, also where `f` gives `z.p` itself.
 
 ### A copy of a state is a state of its own
 

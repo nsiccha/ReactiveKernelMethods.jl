@@ -1424,9 +1424,11 @@ end
 
 # The places of the text (`_HeldPlace`) that the followed value `x` can be or hold, where `can(T)` says of a type whether a
 # value of it can: be or hold an array, or a certain named tuple. A function that is not Julia's own hands on all that it was
-# given and that its value can be.
-Base.@nospecializeinfer function _given_places!(places::Vector{Any}, ctx, @nospecialize(x), @nospecialize(can))
-    again(@nospecialize(a)) = _given_places!(places, ctx, a, can)
+# given and that its value can be. Without `own` its value is a new one.
+Base.@nospecializeinfer function _given_places!(places::Vector{Any}, ctx, @nospecialize(x), @nospecialize(can), own::Bool=true)
+    again(@nospecialize(a)) = _given_places!(places, ctx, a, can, own)
+    # `map(a -> 2 .* a, z)` calls a function of the text's own on each entry (`_applied`).
+    own || !(x isa _HeldCall || Meta.isexpr(x, :kr_of) && Meta.isexpr(first(x.args), :->)) || return places
     Meta.isexpr(x, :kr_gives) && return again(first(x.args))
     # `[w...]` holds the entries of `w`, and not `w`.
     Meta.isexpr(x, :..., 1) && return again(Expr(:ref, only(x.args), _SOME_INDEX))
