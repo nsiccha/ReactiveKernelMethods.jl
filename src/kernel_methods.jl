@@ -1824,7 +1824,7 @@ Base.@nospecializeinfer function _kernel_expanded(s, @nospecialize(f::_KernelRou
     end
     drawn = length(prelude)
     facts = s.source.build
-    around, facts.default = facts.default, (f, length(s.active), called)
+    around, facts.default = facts.default, (f, length(s.active))
     # An argument that the call leaves out, not one of `called`, has its value from its place among them on. Where its
     # default names another argument, it is the value which that one has, and from there on. A field of a state is read
     # where the default runs.

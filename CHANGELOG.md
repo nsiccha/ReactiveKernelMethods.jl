@@ -21,8 +21,9 @@ below, with what to change.
 - **The low-rank metric holds another momentum,** so a saved leaf tree of an
   unfinished transition does not go on with this version.
 - **Some updates that gave another value than Julia are refused:** a choice between
-  a named tuple and one that a function made, and a choice between a matrix and a
-  transposed vector.
+  a named tuple and one that a function made, a choice between a matrix and a
+  transposed vector, and an argument whose default names a value that the call
+  gives for another argument.
 
 ### A model's log density as the target of every gradient method but one
 
@@ -48,6 +49,15 @@ below, with what to change.
   left the old value in `t`, where Julia changes both. The build now refuses the
   update if the other name is used after the write. Write `copy(z)` in the
   choice.
+
+- **Breaking: an argument whose default names a value that the call gives for
+  another argument is a second name for it.** With `act!(s; r=z)` called as
+  `act!(z)`, the lines `s.b = 9.0; out = r.b` gave the old `b`, where Julia gives
+  9.0. The same for an array of `z` and for the counter of a random stream. The
+  build now refuses the update where one name is written and the other one is used
+  after it, as it does for any other second name. Use one of the two names, or
+  give `r` a copy: `act!(s; r=copy(z))`. A write under `r` and a read under `s` had
+  Julia's value and stays.
 
 ### Kernels in an update
 
