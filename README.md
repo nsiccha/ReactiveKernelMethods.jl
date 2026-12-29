@@ -210,7 +210,10 @@ and a method's name says what the method does:
   state's `a`. Use a plain name after `local`, as in `local a = v`.
 - **The variable of a loop is the loop's own,** as in Julia. `for k in 1:3`
   leaves the state's `k` as it is, and so does an assignment to `k` inside
-  the loop. What the loop calls reads the state's `k`.
+  the loop. What the loop calls reads the state's `k`, and so does an
+  equation. Hand the variable over where a call needs it, as in `add!(k)`,
+  and assign it to a name of the state, as in `last = k`, to read it after
+  the loop.
 - **A method without `!` returns its value and changes nothing but a stream
   that it draws from.** It can hold a loop. The names it assigns are its own,
   one set for each call. To reuse the name of a state input or equation,
