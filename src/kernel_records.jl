@@ -1987,17 +1987,28 @@ Base.@nospecializeinfer function _note_given_state!(s, name::String, @nospeciali
     end
     nothing
 end
-# Whether each of `names` stands for a state here, or for a copy of one, and all are of one kind. Nothing is read by it.
+# Whether each of `names` stands for a state here, for a copy of one or for a named tuple with states in it, and all have
+# states of the same kinds in the same places. Nothing is read by it.
 function _states_of_one_kind(s, names::Vector{Symbol})::Bool
-    kind = nothing
+    first_kinds = nothing
     for n in names
-        x = haskey(s.arguments, n) ? _kernel_refers(s, n) : _kernel_named(s, n)
-        state = x isa NamedTuple ? _state_behind(s, x) : nothing
-        isnothing(state) && return false
-        isnothing(kind) || _is_one_kind(kind, state.kind) || return false
-        kind = state.kind
+        kinds = _state_kinds!(Pair{Any,Any}[], s, haskey(s.arguments, n) ? _kernel_refers(s, n) : _kernel_named(s, n))
+        isempty(kinds) && return false
+        isnothing(first_kinds) && (first_kinds = kinds)
+        length(kinds) == length(first_kinds) || return false
+        all(i -> first(kinds[i]) == first(first_kinds[i]) && _is_one_kind(last(kinds[i]), last(first_kinds[i])), eachindex(kinds)) || return false
     end
-    !isnothing(kind)
+    !isempty(names)
+end
+# The kind of the state `x`, or of each state in the named tuple `x`, after its place there.
+Base.@nospecializeinfer function _state_kinds!(kinds::Vector{Pair{Any,Any}}, s, @nospecialize(x), place::Tuple=())
+    x isa NamedTuple || return kinds
+    state = _state_behind(s, x)
+    isnothing(state) || return push!(kinds, place => state.kind)
+    for f in _julia_names(fieldnames(typeof(x)))
+        isdefined(x, f) && _state_kinds!(kinds, s, getfield(x, f), (place..., f))
+    end
+    kinds
 end
 # A phase point is made with its kernel and the functions that the kernel is given.
 Base.@nospecializeinfer _is_one_kind(@nospecialize(a), @nospecialize(b)) =

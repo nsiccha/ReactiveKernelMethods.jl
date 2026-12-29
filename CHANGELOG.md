@@ -86,6 +86,15 @@ this file. An entry that breaks something a dependant relies on says
   states of one kind gives a state, as `if c; e = one; else; e = other; end`
   does. It gave one value, whose computed fields did not follow a write to an
   input.
+- **Another value than before, now Julia's:** a state in a named tuple keeps its
+  equations in `(; e, k) = (; e=inner, k=1.0)`, and in `r = c ? z : y` for two
+  named tuples with states of one kind. After `e.u = 50.0`, `e.total` was the
+  value from before.
+- **Breaking:** where an expression makes the named tuple, as in
+  `r = c ? (; in=one, k=1.0) : (; in=other, k=2.0)`, `r.in` has the values of the
+  state and not its equations. A read of a field that they compute is refused
+  after a write to an input, as `r.in.u = 50.0; out = r.in.total`. It gave the
+  value from before the write. Write `if c; r = (; in=one, k=1.0); else; ...`.
 - **Breaking:** a copy of a state that was given one quantity for two inputs, as
   `inner = state(x, x)`, is refused where a line gives one of the two another
   value and what the equations make of them is read after that. The equations do

@@ -3992,8 +3992,9 @@ function _lower_assignment!(s, out, x, chained::Bool=false)
         # (; a, b) = record
         names = only(lhs.args).args
         all(n -> n isa Symbol, names) || _refuse("`$lhs` on the left of an assignment", "name each field")
-        record = _lift!(s, out, rhs)
-        _is_dotted_name(record) || (record = _save!(s, out, record, :record))
+        # A named tuple that the text writes gets a name as in `r = (; a=x, b=y)`: a state in it keeps its equations.
+        record = _is_record(rhs) ? rhs : _lift!(s, out, rhs)
+        _is_dotted_name(record) || (record = _save_whole!(s, out, record, :record))
         built = _field_assignment(names, names, record)
         # The words go by the names of the text on the left, and never by that of the value with these fields.
         _tell_written!(s, out, built; names=nothing)

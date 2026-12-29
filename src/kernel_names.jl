@@ -1646,6 +1646,7 @@ end
 
 # In two places a name gets the values of a state here, and not its equations.
 # - `e = identity(inner)` gives `e` one value, and the build knows its fields and not whether the function gave the state back.
+#   `r = c ? (; a=inner) : (; a=other)` does so for `r.a`.
 # - `e = other` gives the fields of a state to a name that holds a named tuple or a state of another kind. `e` keeps the
 #   equations that it had, or none.
 # In Julia `e.total` follows `e.u` as the state's equations say. So where a line writes an input of the state under such a
@@ -1665,10 +1666,13 @@ const _STATE_TAKEN = Symbol("#state") => Symbol("#state")
 
 function _states_without_equations(u::_NameUses, bodies)
     ctx = u.ctx
-    states = Dict{Symbol,_StateRecord}()
-    for x in ctx.build.states_of
-        slot = get(ctx.packs, (x::_StateRecord).record, nothing)
-        slot isa Symbol && (states[slot] = x)
+    # The states in the value of each quantity that an expression can read whole: the state that it is, or those in it.
+    states = Dict{Symbol,Vector{_StateRecord}}()
+    if !isempty(ctx.build.states_of)
+        for (record, slot) in ctx.packs
+            held = _StateRecord[x for x in ctx.build.states_of if _has_record(record, (x::_StateRecord).record)]
+            isempty(held) || (states[slot] = held)
+        end
     end
     found = _WithoutEquations[_given_state(ctx, x...) for x in ctx.build.given_states]
     # A line further up in a loop can read what one further down gives.
@@ -1683,7 +1687,7 @@ function _states_without_equations(u::_NameUses, bodies)
             haskey(behind, g) || (behind[g] = _behind_field(ctx, x, g))
         end
         for body in bodies, (f, g) in sort!(collect(_given_after(u, (x, states), behind, _LeftBehind(), body))), n in behind[g]
-            (n in u.back || _comes_back(u, n)) && _refuse_without_equations(x, f, g)
+            (n in u.back || _comes_back(u, n)) && _refuse_without_equations(u, x, f, g)
         end
     end
 end
@@ -1709,23 +1713,31 @@ _made_of_states!(found, states, u, x::While) =
 _made_of_states!(found, states, u, ::Union{Materialize,_NameLine}) = nothing
 function _made_of_states!(found, states, u, i::MethodInstruction)
     from = _states_read(u.ctx, states, i)
-    isempty(from) && return
-    _each_write(i) do e
-        haskey(states, e) && return
-        for state in from
-            _has_fields_of(u.ctx, e, state.record) || continue
-            states[e] = state
-            fields = Dict{Symbol,Vector{Symbol}}(f => [slot] for ((x, f), slot) in u.ctx.projections if x === e)
-            push!(found, _WithoutEquations(_said_bare(u.ctx, e), state.name, e, Pair{Symbol,Symbol}[], fields, _followed_fields(u.ctx, state)))
-            break
-        end
-    end
+    isempty(from) || _each_write(e -> _takes_state!(found, states, u, from, e), i)
 end
-# The states that a line reads whole.
-function _states_read(ctx, states::Dict{Symbol,_StateRecord}, i)
+# What takes the value of a line that reads the states `from` whole: `e`, or a field of it.
+function _takes_state!(found, states, u, from, e::Symbol)
+    haskey(states, e) && return
+    fields = Dict{Symbol,Vector{Symbol}}(f => [slot] for ((x, f), slot) in u.ctx.projections if x === e)
+    at = findfirst(state -> _has_fields_of(u.ctx, e, state.record), from)
+    if isnothing(at)
+        foreach(f -> _takes_state!(found, states, u, from, only(fields[f])), sort!(collect(keys(fields))))
+        return
+    end
+    state = from[at]
+    states[e] = _StateRecord[state]
+    push!(found, _WithoutEquations(_said_field(u, e), state.name, e, Pair{Symbol,Symbol}[], fields, _followed_fields(u.ctx, state)))
+end
+# The states in what a line reads whole.
+function _states_read(ctx, states::Dict{Symbol,Vector{_StateRecord}}, i)
     from = _StateRecord[]
-    _joining(ctx, n -> (haskey(states, n) && push!(from, states[n]); n), i)
+    _joining(ctx, n -> (haskey(states, n) && append!(from, states[n]); n), i)
     from
+end
+# Whether `x` is the record `held` or has it in a field.
+Base.@nospecializeinfer function _has_record(@nospecialize(x), @nospecialize(held))::Bool
+    x === held && return true
+    x isa NamedTuple && any(i -> _has_record(getfield(x, i), held), 1:nfields(x))
 end
 # Whether the value of `e` has the fields of the record, by the type that Julia infers for it, or can have them where it infers none.
 Base.@nospecializeinfer function _has_fields_of(ctx, e::Symbol, @nospecialize(record::NamedTuple))::Bool
@@ -1733,8 +1745,9 @@ Base.@nospecializeinfer function _has_fields_of(ctx, e::Symbol, @nospecialize(re
     isconcretetype(T) || return !(T <: Union{Number,AbstractArray})
     T <: NamedTuple || return false
     # What the state holds and no quantity has, as a function, is not in the value that the expression took (`_pack!`).
-    whole = _made_type(ctx, ctx.packs[record]::Symbol)
-    names, theirs = _julia_names(fieldnames(T)), _julia_names(fieldnames(whole <: NamedTuple && isconcretetype(whole) ? whole : typeof(record)))
+    whole = haskey(ctx.packs, record) ? _made_type(ctx, ctx.packs[record]) : Any
+    names, theirs = _julia_names(fieldnames(T)), whole <: NamedTuple && isconcretetype(whole) ? _julia_names(fieldnames(whole)) :
+        filter(f -> any(n -> _declared(ctx, n), _record_slots(getfield(record, f))), _julia_names(fieldnames(typeof(record))))
     length(names) == length(theirs) && all(in(theirs), names)
 end
 # The fields that the equations of a state make of each input.
@@ -1779,7 +1792,7 @@ function _given_by_line(u, (x, states), behind, at::_LeftBehind, i)
         !isempty(x.given) && all(in(copied), x.given) && return _LeftBehind((_STATE_TAKEN,))
         # Other values for all inputs at once are another state, or a named tuple.
         all(f -> !haskey(x.fields, f) || all(in(written), x.fields[f]), keys(x.follows)) && return _LeftBehind()
-    elseif x.whole in written
+    elseif _is_given(u, x.whole, written)
         return isempty(_states_read(u.ctx, states, i)) ? _LeftBehind() : _LeftBehind((_STATE_TAKEN,))
     end
     _STATE_TAKEN in at || return at
@@ -1794,21 +1807,27 @@ function _given_by_line(u, (x, states), behind, at::_LeftBehind, i)
     filter!(p -> last(p) ∉ fields, after)
 end
 _either_given(a::_LeftBehind, b::_LeftBehind) = union(a, b)
+# `n` as the text has it, `r.a` for a field of a named tuple.
+_said_field(u, n::Symbol)::String = haskey(u.whole, n) ? string(_said_field(u, u.whole[n]), '.',
+    last(findfirst(==(n), u.ctx.projections))) : _said_bare(u.ctx, n)
+# Whether `n`, or a named tuple that it is a field of, is among `written`.
+_is_given(u, n::Symbol, written) = n in written || haskey(u.whole, n) && _is_given(u, u.whole[n], written)
 function _read_of_given(u, (x, _), behind, at::_LeftBehind, reads)
     isempty(at) && return
     for (f, g) in sort!(collect(at)), n in reads
-        n in behind[g] && _refuse_without_equations(x, f, g)
+        n in behind[g] && _refuse_without_equations(u, x, f, g)
     end
 end
-function _refuse_without_equations(x::_WithoutEquations, f::Symbol, g::Symbol)
+function _refuse_without_equations(u, x::_WithoutEquations, f::Symbol, g::Symbol)
     e = x.name
     after = "A line gives `$e.$f` another value, and `$e.$g` is read after that, which `$(x.of)` computes from it"
     throw(ArgumentError(isnothing(x.whole) ?
         "a line gives `$e` the state `$(x.of)`, and `$e` held a named tuple or a state of another kind before. It takes the values, " *
         "and not the equations. $after. Give the state a name of its own, as in `mine = copy($(x.of))`" :
         "`$e` is what an expression made of the state `$(x.of)`, and the build cannot tell whether that is the state again. $after, " *
-        "and a named tuple does not. If it is the state, let the line do no more than take it, as in `$e = copy($(x.of))` or " *
-        "`$e = c ? x : y`. If it is a named tuple, give `$e.$g` its value too"))
+        "and a named tuple does not. If it is the state, " * (haskey(u.whole, x.whole) ? "make the named tuple around it in a line of its own, as in " *
+        "`r = (; a=$(x.of))`, inside an `if` where the line makes a choice" : "let the line do no more than take it, as in " *
+        "`$e = copy($(x.of))` or `$e = c ? x : y`") * ". If it is a named tuple, give `$e.$g` its value too"))
 end
 
 # ---- The table -----------------------------------------------------------

@@ -1110,6 +1110,35 @@ end
     right(65.0, "e = copy(one)\ncopy!(e, other)\ne.u = 50.0\nout = e.total")
 end
 
+# A state that stands in a named tuple. A line that names the tuple, or writes it out, hands the state on with its equations. An
+# expression makes one value of it, and the build does not know what it made it of.
+@testset "a state in a named tuple that a line hands on, $kind" for kind in ("weighed", "point")
+    equations = "inner = $kind(a, b)\nother = $kind(b, a)"
+    right(value, body) = @test gives_out(value, equations, body)
+    refused(at, body) = @test_throws "`$at` is what an expression made of the state `inner`, and the build cannot tell whether that " *
+        "is the state again. A line gives `$at.u` another value, and `$at.total` is read after that" of_states(equations, body)
+    follows(e) = "$e.u = 50.0\nout = $e.total"
+    right(55.0, "(; e, k) = (; e=inner, k=1.0)\n" * follows("e"))
+    right(55.0, "(; k, e) = (; e=inner, k=a + 1.0)\n" * follows("e"))
+    right(6.5, "(; e, k) = (; e=inner, k=1.0)\ne.u = 50.0\nout = inner.total")
+    named = "z = (; in=inner, k=1.0)\ny = (; in=other, k=2.0)\nr = c ? z : y\n"
+    right(55.0, named * follows("r.in"))
+    right(55.0, named * "e = r.in\n" * follows("e"))
+    right(6.5, named * "r.in.u = 50.0\nout = z.in.total")
+    chosen = "r = c ? (; in=inner, k=1.0) : (; in=other, k=2.0)\n"
+    refused("r.in", chosen * follows("r.in"))
+    refused("e", chosen * "e = r.in\n" * follows("e"))
+    refused("e", "(; e, k) = c ? (; e=inner, k=1.0) : (; e=other, k=2.0)\n" * follows("e"))
+    refused("e", "r = let z = (; in=inner, k=1.0); z end\ne = r.in\n" * follows("e"))
+    refused("r.of.in", "r = c ? (; of=(; in=inner), k=1.0) : (; of=(; in=other), k=2.0)\n" * follows("r.of.in"))
+    # Where no line writes an input, or nothing reads what follows it, the values are Julia's.
+    right(6.5, chosen * "out = r.in.total")
+    right(50.5, chosen * "r.in.u = 50.0\nout = r.in.u + r.in.t")
+    right(9.0, chosen * "r.in.u = 50.0\nr.in.total = 9.0\nout = r.in.total")
+    # What the words propose.
+    right(55.0, "if c\nr = (; in=inner, k=1.0)\nelse\nr = (; in=other, k=2.0)\nend\n" * follows("r.in"))
+end
+
 # A function can give back the state that it took, and the build sees one value with the state's fields.
 back_again(s) = s
 with_t(s, v) = merge(s, (; t=v))
