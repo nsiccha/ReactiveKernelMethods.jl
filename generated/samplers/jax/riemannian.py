@@ -1473,7 +1473,7 @@ def bind(**bindings):
                     _returned(value[key] if isinstance(value, dict) else value[i], function, child)
         elif held is not None and value is not None and jnp.ndim(value) == 0:
             place, expected = held
-            expected, found = jnp.zeros((), dtype=expected).dtype, jnp.result_type(value)
+            expected, found = jax.dtypes.canonicalize_dtype(expected), jnp.result_type(value)
             if jnp.issubdtype(found, jax.dtypes.prng_key):
                 return value
             kinds = [{'u': 'i'}.get(getattr(d, 'kind', None), getattr(d, 'kind', None)) for d in (expected, found)]

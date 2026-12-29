@@ -996,8 +996,14 @@ function _jax_placeholder(e, value)
     shape = value isa AbstractArray ? _jax_pack(string.(size(value))) : "()"
     "jnp.zeros($shape, dtype=$dtype)"
 end
-# The dtype of a module for numbers of the type `T`.
+# The dtype of a module for numbers of the type `T` that it makes. One of 64 bits needs JAX's 64-bit mode.
 function _jax_dtype(e, @nospecialize(T))
+    name = _jax_dtype_name(e, T)
+    endswith(name, "64") && (e.enable_x64 = true)
+    name
+end
+# The same for a dtype that the module only names, as what a function of Python is held to.
+function _jax_dtype_name(e, @nospecialize(T))
     T <: AbstractFloat && (T = e.float_type)
     if T === Bool
         "jnp.bool_"
@@ -1005,7 +1011,6 @@ function _jax_dtype(e, @nospecialize(T))
         # As in RK's Float32 modules, JAX's x64 setting decides an Int's width.
         "int"
     elseif T <: Union{Signed,Unsigned,AbstractFloat} && isbitstype(T)
-        sizeof(T) == 8 && (e.enable_x64 = true)
         "jnp." * lowercase(string(T))
     else
         throw(ArgumentError("unsupported JAX cache placeholder type $T"))

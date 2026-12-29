@@ -42,8 +42,8 @@ whole(f) = compile_state_transition(bound, :whole!, (; x=1.0, y=0.0); outputs=(:
         y = g(k)
     end
 end
-with_key() = compile_state_transition(keyed, :draw!, (; key=UInt64(1), y=0.0); outputs=(:y,),
-    bindings=(; f=k -> k + 0x01, g=k -> Float64(k)), hints=(; k=UInt64(0)))
+with_key(T=Float64) = compile_state_transition(keyed, :draw!, (; key=UInt64(1), y=zero(T)); outputs=(:y,),
+    bindings=(; f=k -> k + 0x01, g=k -> T(k)), hints=(; k=UInt64(0)))
 
 # The words of a refusal: the function, the name, both types and what to write instead.
 function words(f)
@@ -178,6 +178,13 @@ end
     @test run_resolved(by_hand(R.ResolvedConst(:c, 2)), 1.0, 3) === (2,)
 end
 
+# The module names the key's `uint64` for the check alone, and no number of 64 bits is made.
+@testset "a check leaves a module in single precision in JAX's 32-bit mode" begin
+    source = jax_source(with_key(Float32))
+    @test says(source, "_returned(", "jnp.uint64", "jnp.float32")
+    @test !occursin("jax_enable_x64", source) && !occursin("float64", source)
+end
+
 @testset "a JAX module checks what a function of Python returns" begin
     jax_python = get(ENV, "RK_JAX_PYTHON", "")
     if isempty(jax_python)
@@ -188,8 +195,25 @@ end
             write(joinpath(dir, "several.py"), jax_source(two(pair)))
             write(joinpath(dir, "fields.py"), jax_source(whole(record)))
             write(joinpath(dir, "keyed.py"), jax_source(with_key()))
+            write(joinpath(dir, "keyed32.py"), jax_source(with_key(Float32)))
             write(joinpath(dir, "check.py"), """
+import warnings
 import jax, jax.numpy as jnp
+import keyed32
+# Before a module in double precision is loaded. JAX warns of a type that it cuts to 32 bits.
+warnings.simplefilter('error')
+assert not jax.config.jax_enable_x64
+narrow = lambda g: jax.jit(keyed32.bind(f=lambda k: jax.random.fold_in(k, 1), g=g).transition)(jax.random.key(1), jnp.float32(0))[0]
+assert narrow(jax.random.uniform).dtype == jnp.float32
+try:
+    narrow(lambda k: jnp.int32(1))
+except TypeError as err:
+    assert all(p in str(err) for p in ('`g`', '`y`', 'int32', 'float32')), str(err)
+else:
+    raise AssertionError('keyed32 took an integer')
+assert not jax.config.jax_enable_x64
+warnings.resetwarnings()
+jax.config.update('jax_enable_x64', True)
 import single, several, fields, keyed
 def run(module, f):
     return jax.jit(module.bind(f=f).transition)(1.0, 0.0)

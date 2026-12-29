@@ -263,7 +263,7 @@ function _jax_numbers(e, @nospecialize(x), place)
         return _jax_fields(Any[k => _jax_numbers(e, getfield(x, k), x isa NamedTuple ? "$place.$k" : "$place[$(k - 1)]")
             for k in (x isa NamedTuple ? keys(x) : eachindex(x))])
     end
-    isnothing(_number_types(x)) ? "None" : "(" * _jax_name(place) * ", " * _jax_dtype(e, typeof(x)) * ")"
+    isnothing(_number_types(x)) ? "None" : "(" * _jax_name(place) * ", " * _jax_dtype_name(e, typeof(x)) * ")"
 end
 _jax_fields(fields) = "[" * join(("(" * (k isa Symbol ? _jax_name(k) : string(k - 1)) * ", " * v * ")" for (k, v) in fields), ", ") * "]"
 # The result of a call of a function of `bindings`, checked while JAX traces it. The module says what it expects, as
@@ -287,7 +287,7 @@ def _returned(value, function, held):
                 _returned(value[key] if isinstance(value, dict) else value[i], function, child)
     elif held is not None and value is not None and jnp.ndim(value) == 0:
         place, expected = held
-        expected, found = jnp.zeros((), dtype=expected).dtype, jnp.result_type(value)
+        expected, found = jax.dtypes.canonicalize_dtype(expected), jnp.result_type(value)
         if jnp.issubdtype(found, jax.dtypes.prng_key):
             return value
         kinds = [{'u': 'i'}.get(getattr(d, 'kind', None), getattr(d, 'kind', None)) for d in (expected, found)]
