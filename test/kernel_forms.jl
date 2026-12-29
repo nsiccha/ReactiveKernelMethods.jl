@@ -102,6 +102,38 @@ end
         "y = let v = w; v[end] end", "y = sum(w[i] for i in 1:n if w[end] > i)")
     right(body)
 end
+# The brackets of q introduce their own end. A call to getindex inside the brackets of w keeps the end of w.
+const NESTED_INDEX = quote
+    go!() = begin
+        a = w[end - 1]
+        b = w[getindex(q, end - 1)]
+        c = w[q[end - 1]]
+        d = w[begin + 1]
+        e = w[getindex(q, begin + 1)]
+        f = w[q[begin + 1]]
+    end
+end
+@eval @kernel nested_index(w, q, a, b, c, d, e, f) = begin
+    $(NESTED_INDEX.args...)
+end
+@eval function julia_nested_index(w, q, a, b, c, d, e, f)
+    $(NESTED_INDEX.args...)
+    go!()
+    (; a, b, c, d, e, f)
+end
+@testset "the brackets that own begin and end" begin
+    inputs = (; w=[0.1, 0.2, 0.3, 0.4, 0.5, 0.6], q=[1, 2, 3, 4, 5, 6, 1, 1], a=0.0, b=0.0, c=0.0, d=0.0, e=0.0, f=0.0)
+    expected = julia_nested_index(values(inputs)...)
+    @test values(expected) == (0.5, 0.5, 0.1, 0.2, 0.2, 0.2)
+    s = compile_state_transition(nested_index, :go!, inputs; outputs=keys(expected))
+    @test run!(s) == expected
+    @test transition!(prepare_julia(s)) == expected
+    # Julia's ordinary vectors both start at 1. Check the array used to find the start as well.
+    spelled(x) = ReactiveKernelMethods._forms_written_out(x, @__MODULE__)
+    @test spelled(:(w[getindex(q, begin + 1)])) == :(w[getindex(q, $(GlobalRef(Base, :firstindex))(w) + 1)])
+    @test spelled(:(w[q[begin + 1]])) == :(w[q[$(GlobalRef(Base, :firstindex))(q) + 1]])
+end
+
 @testset "the end of an array in a function of the state" begin
     right("y = last_of(w)", "last_of(v) = v[end]")
     right("y = b", "b = sum(w[2:end])")
