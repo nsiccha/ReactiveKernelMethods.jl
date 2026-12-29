@@ -28,6 +28,9 @@ makedocs(
         devurl = "dev",
         devbranch = "master",
         deploy_decision = decision,
+        # The site's npm packages are those of docs/package-lock.json, which
+        # `npm ci` installs before this file runs (README, "Documentation").
+        install_npm = false,
     ),
     pages = [
         "Authoring" => ["Harmonic trajectory" => "index.md", "Random draws" => "draws.md",
