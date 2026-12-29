@@ -1,4 +1,4 @@
-method: 233 instructions
+method: 234 instructions
 
 quantities
   stored: key, position, inverse_mass, control, step_size, max_depth, divergence_threshold,
@@ -79,6 +79,7 @@ quantities
       #only_saves_work2 = false, #only_saves_work3 = false
 
 body
+  materialize transition  # compute it unless it is current
   update key = (variates, transition)
   if in_transition
     then:

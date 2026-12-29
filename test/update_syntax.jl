@@ -7149,9 +7149,13 @@ end
     results!() = begin
         fast, a = both()
     end
+    # The variable is the loop's own: `fast` is after it what it was before.
     index!() = begin
         for fast in 1:n
             a += 1
+        end
+        if fast
+            a += 10
         end
     end
     copied!() = begin
@@ -22078,15 +22082,16 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         @test_throws "a state that was handed whole to a state it holds stands where one value is read or " *
             "written" compile_state_transition(S.hands_itself, :spreads!, (; seen=5.0, inner_seen=1.0); outputs=(:inner_seen,))
         # A name of `constants` takes no value of the run, at any place where a write finds its quantity:
-        # a plain assignment, the result of a call, one of two results, the index of a loop, `copy!`, a
-        # field of the state handed whole, and a parameter of an update of the state that was handed the
-        # name. The first built before, with the arm that `constants` chooses.
+        # a plain assignment, the result of a call, one of two results, `copy!`, a field of the state handed whole, and a
+        # parameter of an update of the state that was handed the name. The first built before, with the arm that `constants`
+        # chooses.
         writes(update) = compile_state_transition(S.writers, update, (; a=1.0, x=[1.0, 2.0], n=2); outputs=(:a,), constants=(; fast=true))
         no_write(name, held) = "`$name` takes a value of the run here, and `constants` gives $held as true, fixed when the method " *
             "is built: the build decides by that value, so no update assigns the name. Give the value of the run another name"
-        for update in (:assigned!, :result!, :results!, :index!, :copied!, :whole!)
+        for update in (:assigned!, :result!, :results!, :copied!, :whole!)
             @test_throws no_write("fast", "it") writes(update)
         end
+        @test run!(writes(:index!)).a == transition!(prepare_julia(writes(:index!))).a == 13.0
         @test_throws no_write("flag", "`fast`, which it stands for here,") writes(:handed!)
         # An equation of a state for the name, with a value of the run on its right, meets the same words.
         @test_throws no_write("fast", "it") compile_state_transition(S.constant_named_by_run, :add!, (; a=1.0); outputs=(:a,),

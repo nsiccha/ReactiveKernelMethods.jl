@@ -111,7 +111,7 @@ def bind(**bindings):
                 ) = carry_4
                 index = jnp.asarray(index + 1, dtype=jnp.int64)
                 more = jnp.asarray(index < count, dtype=jnp.bool_)
-                leaf = jnp.asarray(index - 1, dtype=jnp.int64)
+                loop_leaf = jnp.asarray(index - 1, dtype=jnp.int64)
                 momentum_array_2 = jnp.asarray(momentum)
                 gradient_array = jnp.asarray(gradient)
                 momentum = momentum_array_2 + signed_step / 2 * gradient_array
@@ -130,7 +130,7 @@ def bind(**bindings):
                 energy_error = jnp.asarray(jnp.where(jnp.isnan(energy_error), -jnp.inf, energy_error), dtype=jnp.float64)
                 log_accept = jnp.asarray(jnp.minimum(energy_error, jnp.zeros_like(energy_error)), dtype=jnp.float64)
                 diverged = jnp.asarray(energy_error < -divergence_threshold, dtype=jnp.bool_)
-                condition1 = jnp.asarray(leaf == 0, dtype=jnp.bool_)
+                condition1 = jnp.asarray(loop_leaf == 0, dtype=jnp.bool_)
                 def when_condition1():
                     (
                         candidate_position_2, candidate_logdensity_2, candidate_gradient_2,
@@ -145,7 +145,7 @@ def bind(**bindings):
                     )
                 def unless_condition1():
                     probability = jnp.asarray(jnp.ones_like(jnp.ones_like(half_weight) + jnp.exp(half_weight - energy_error)) / (jnp.ones_like(half_weight) + jnp.exp(half_weight - energy_error)), dtype=jnp.float64)
-                    take = callbacks.choose_leaf(subtree_key, leaf, probability)
+                    take = callbacks.choose_leaf(subtree_key, loop_leaf, probability)
                     def when_take():
                         (
                             candidate_position_3, candidate_logdensity_3,
@@ -180,7 +180,7 @@ def bind(**bindings):
                 height = _scalar_like(0, None)
                 def test_condition2(carry_5):
                     (turning, tree_first, tree_sum, height) = carry_5
-                    condition2 = _kernel__condition2(leaf, height, turning)
+                    condition2 = _kernel__condition2(loop_leaf, height, turning)
                     return (condition2, turning, tree_first, tree_sum, height)
                 def advance_condition2(carry_6):
                     (condition2, turning, tree_first, tree_sum, height) = carry_6
@@ -190,10 +190,10 @@ def bind(**bindings):
                     waiting_sum_array = jnp.asarray(waiting_sum)
                     waiting_first_array = jnp.asarray(waiting_first)
                     rho = half_sum_array_2 - waiting_sum_array + waiting_first_array
-                    turns_70_inner = rho - (waiting_first_array + momentum) / 2
-                    turns_70_v_a = inverse_mass_array * waiting_first_array
-                    turns_70_result = jnp.asarray((jnp.vdot(turns_70_v_a, turns_70_inner) <= 0) | (jnp.vdot(velocity_2, turns_70_inner) <= 0), dtype=jnp.bool_)
-                    turning = turns_70_result
+                    turns_71_inner = rho - (waiting_first_array + momentum) / 2
+                    turns_71_v_a = inverse_mass_array * waiting_first_array
+                    turns_71_result = jnp.asarray((jnp.vdot(turns_71_v_a, turns_71_inner) <= 0) | (jnp.vdot(velocity_2, turns_71_inner) <= 0), dtype=jnp.bool_)
+                    turning = turns_71_result
                     (tree_first, tree_sum) = (waiting_first, waiting_sum)
                     height = jnp.asarray(height + 1, dtype=jnp.int64)
                     return test_condition2((turning, tree_first, tree_sum, height))
@@ -271,11 +271,11 @@ def bind(**bindings):
             def when_forward_2():
                 left_momentum_array = jnp.asarray(left_momentum)
                 momentum_4_array = jnp.asarray(momentum_4)
-                turns_76_inner = total - (left_momentum_array + momentum_4_array) / 2
-                turns_76_v_a = inverse_mass_array * left_momentum_array
+                turns_77_inner = total - (left_momentum_array + momentum_4_array) / 2
+                turns_77_v_a = inverse_mass_array * left_momentum_array
                 velocity_3 = inverse_mass_array * momentum_4_array
-                turns_76_result = jnp.asarray((jnp.vdot(turns_76_v_a, turns_76_inner) <= 0) | (jnp.vdot(velocity_3, turns_76_inner) <= 0), dtype=jnp.bool_)
-                far_turn = turns_76_result
+                turns_77_result = jnp.asarray((jnp.vdot(turns_77_v_a, turns_77_inner) <= 0) | (jnp.vdot(velocity_3, turns_77_inner) <= 0), dtype=jnp.bool_)
+                far_turn = turns_77_result
                 (right_position_2, right_momentum_2, right_logdensity_2, right_gradient_2) = (position_4, momentum_4, logdensity_4, gradient_4)
                 return (
                     left_position, left_momentum, left_logdensity, left_gradient,
@@ -285,11 +285,11 @@ def bind(**bindings):
             def unless_forward_2():
                 right_momentum_array = jnp.asarray(right_momentum)
                 momentum_4_array_2 = jnp.asarray(momentum_4)
-                turns_80_inner = total - (right_momentum_array + momentum_4_array_2) / 2
-                turns_80_v_a = inverse_mass_array * right_momentum_array
+                turns_81_inner = total - (right_momentum_array + momentum_4_array_2) / 2
+                turns_81_v_a = inverse_mass_array * right_momentum_array
                 velocity_4 = inverse_mass_array * momentum_4_array_2
-                turns_80_result = jnp.asarray((jnp.vdot(turns_80_v_a, turns_80_inner) <= 0) | (jnp.vdot(velocity_4, turns_80_inner) <= 0), dtype=jnp.bool_)
-                far_turn = turns_80_result
+                turns_81_result = jnp.asarray((jnp.vdot(turns_81_v_a, turns_81_inner) <= 0) | (jnp.vdot(velocity_4, turns_81_inner) <= 0), dtype=jnp.bool_)
+                far_turn = turns_81_result
                 (left_position_2, left_momentum_2, left_logdensity_2, left_gradient_2) = (position_4, momentum_4, logdensity_4, gradient_4)
                 return (
                     left_position_2, left_momentum_2, left_logdensity_2, left_gradient_2,

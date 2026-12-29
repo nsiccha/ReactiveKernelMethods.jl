@@ -18,6 +18,8 @@ below, with what to change.
   place of a `Float64` is refused.
 - **`local a = v` in a method with `!` is a variable of its own,** as in Julia. It
   used to set the state's `a`.
+- **The variable of a loop belongs to the loop,** as in Julia. An update that the loop
+  calls does not read it any more, and is handed it as an argument.
 - **The low-rank metric holds another momentum,** so a saved leaf tree of an
   unfinished transition does not go on with this version.
 - **Some updates that gave another value than Julia are refused:** a choice between
@@ -138,6 +140,37 @@ a basis previously accepted, even when every variance is 1. Give finite
 orthonormal columns and positive finite variances. Pad unused columns
 with zeros and variance 1. Check later replacements yourself.
 
+### Pathfinder's factor as a warm-up's metric until the first restart
+
+- **New: with `metric=:pathfinder` a chain starts with the whole covariance that
+  Pathfinder fitted,** where the default starts with its diagonal. Give the
+  keyword to `warmuphmc_prototype` and to `pathfinder_start_method`, and the
+  complete result of the start as `start=` to `warmuphmc_state`. An exported
+  bundle takes the metric from its prototype and gives each chain the factor of
+  its own start. A prototype, a method and a start that disagree are refused.
+- **The factor is the metric until the chain's first restart,** and the diagonal
+  that the restart refits is the metric after it. A chain that never restarts
+  keeps the factor for its draws. `pf_active` in the chain's state says which of
+  the two it uses.
+- **A restart can replace a factor that was the better metric.** The test at a
+  window's end compares the window with the diagonal, also while the factor is
+  the metric, and a restart does not compare the two.
+- **The first transitions after that restart may be poor.** Dual averaging goes
+  on from the step size that it found under the factor.
+- **A start can come without a usable factor.** Its `pf_active` is false then,
+  and the chain starts with the diagonal: where the start fell back to one, and
+  where the updates of the factor together could lose a direction in the working
+  precision.
+- **The factor is kept as six rank-one updates,** so the work and the memory of a
+  leaf grow linearly in the number of coordinates.
+- **While the factor is the metric, an observer reads `momentum` as `w = Cᵀp`,**
+  as with the low-rank metric. `velocity` and `gradient` are in the coordinates
+  of the position.
+- The default is `metric=:diagonal`, as before.
+- For a reader of the source: `src/leapfrog.jl` writes the kick, the drift and the
+  second kick once and defines two steps from them. `leapfrog!` reads the gradient
+  and the velocity, as before. `_factor_leapfrog!` reads both through the factor.
+
 ### Explicit locals in a state method
 
 - **Breaking:** In a method with `!`, `local a = v` used to set the state's
@@ -149,6 +182,33 @@ with zeros and variance 1. Check later replacements yourself.
   the local a value before reading it. The local may have a different shape
   from the field. Declare and assign each name separately. Typed declarations
   and a tuple after `local` are refused.
+
+### The variable of a loop is the loop's own
+
+- **Another value than before, now Julia's:** in a method with `!`,
+  `for k in 1:3` used to overwrite the state's `k`, and the loop of an update
+  that it calls shared the variable where both count with one name. `x` was
+  then wrong without an error: with `w = [1.0, 2.0, 4.0]` and
+  `add!() = begin for i in w; y += i; end end`, the loop
+  `for i in w; add!(); x += i; end` added 12.0 to `x`, and Julia adds 7.0. Every loop
+  now has a variable of its own. The state's `k` stays as it is, and what the
+  loop calls reads the state's `k`, as does an equation.
+- **Breaking:** an update, a method or an equation that reads the variable of
+  a loop which calls it is refused where the state has no value of that name.
+  Julia has none there either. Hand the variable over: `bump!(i) = begin x += w[i] end` and
+  `bump!(i)` for `bump!() = begin x += w[i] end` and `bump!()`. Where an equation
+  needs it, as `row = w[i]`, give it to a name of the state first: `at = i` in
+  the loop and `row = w[at]`.
+- **Clearer words:** the variable read after its loop, and as an output, was
+  refused before. The refusal now says what to write: `last = i` in the loop,
+  and then `last`.
+- **Built now, where it was refused:** a loop that counts in integers with the
+  name of a `Float64` of the state, two loops of one update with one name whose
+  values have other types, and a named tuple that takes the variable,
+  `q = (; k, b=1.0)`. An observer's loop can count with a name of the sampler, as
+  `num_doublings`.
+- The emitted programs name some of these variables `loop_k`. The draws of the
+  package's samplers are as before.
 
 ### A `let` whose names a method reads, and the shape of a choice
 
