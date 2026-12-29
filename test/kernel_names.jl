@@ -320,7 +320,7 @@ end
     @test gives_julias_values("t, z.b = copy(z), x\nout = t.b", (:out,))
     @test gives_julias_values("t, z.p = z.p, w\nout = sum(t)", (:out,))
     # A tuple for a tuple.
-    refused(second("array", "w", "t", "into `w`", "t"), "(t, s), x = (w, x), 2.0\nw[1] = 9.0\nout = sum(t)")
+    refused("writes into `w` and reads `t` after that", "(t, s), x = (w, x), 2.0\nw[1] = 9.0\nout = sum(t)")
     @test gives_julias_values("(t, s), x = (copy(w), x), 2.0\nw[1] = 9.0\nout = sum(t) + s", (:out, :x))
     @test gives_julias_values("(w, y), x = (y, w), 2.0\nout = sum(w)", (:out, :w, :y))
     # A step on the right of `.=` changes nothing: the line writes into the array.
