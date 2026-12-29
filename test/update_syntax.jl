@@ -705,6 +705,30 @@ end
         total = sum(row)
     end
 end
+@kernel zipped_parts(xs, steps, on, total) = begin
+    grow!() = begin
+        for (part, by, moves) in zip(xs, steps, on)
+            moves || continue
+            part[1] += by
+            total += sum(part)
+        end
+    end
+    spread!() = begin
+        for (part, by) in zip(xs, steps)
+            part = part .+ by
+            total += sum(part)
+        end
+    end
+    fields!() = begin
+        for (part, by, moves) in zip(xs, steps, on)
+            part.value += by
+            if moves
+                by = 2 * by
+            end
+            total += by + part.value
+        end
+    end
+end
 @kernel swapped(a, b) = begin
     swap!() = begin
         a, b = b, a
@@ -16066,6 +16090,7 @@ end
 end
 
 isapprox_record(a::NamedTuple, b::NamedTuple) = keys(a) == keys(b) && all(map(isapprox, values(a), values(b)))
+isapprox_record(a::Tuple, b::Tuple) = length(a) == length(b) && all(map(isapprox_record, a, b))
 isapprox_record(a, b) = isapprox(a, b; atol=1e-14)
 # The values of a case against the values it expects. `map` over two tuples stops at the shorter one,
 # so the two lengths are compared first: a case that expects fewer values than it gets does not pass.
@@ -16079,9 +16104,11 @@ _python(x::AbstractFloat) = "np.float64($(repr(Float64(x))))"
 _python(x::AbstractVector) = "np.array([$(join(map(_python, x), ","))])"
 _python(x::AbstractMatrix) = "np.array([$(join(map(_python, eachrow(x)), ","))])"
 _python(x::NamedTuple) = "($(join(map(_python, values(x)), ","))$(isempty(x) ? "" : ","))"
+_python(x::Tuple) = "($(join(map(_python, x), ","))$(isempty(x) ? "" : ","))"
 _python(::Nothing) = "None"
 # Emitted JAX returns a tuple of outputs, with a record as a dictionary.
 _python_output(x) = _python(x)
+_python_output(x::Tuple) = "($(join(map(_python_output, x), ","))$(isempty(x) ? "" : ","))"
 _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k, v) in pairs(x)), ", "))}"
 
 # ---- An argument of a kernel's call that is no name --------------------------
@@ -17284,6 +17311,15 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
             (; a=[5.0, 7.0], b=(; value=[0.0, 1.0], slope=X), k=2), (:b,)),
             ((; value=[0.0, 12.0], slope=[1.0 5.0; 3.0 7.0]),), 0),
         "slice_matrix" => (owned(S.slice_iteration, :matrix!, (; rows=X, k=1, total=0.0), (:total,)), (1324.0,), 0),
+        "zip_grow" => (owned(S.zipped_parts, :grow!,
+            (; xs=([1.0, 2.0], [3.0], [4.0, 5.0, 6.0]), steps=(0.5, 1.0, -1.0), on=(true, false, true), total=0.0),
+            (:xs, :total)), (([1.5, 2.0], [3.0], [3.0, 5.0, 6.0]), 17.5), 0),
+        "zip_spread" => (owned(S.zipped_parts, :spread!,
+            (; xs=([1.0, 2.0], [3.0], [4.0, 5.0, 6.0]), steps=(0.5, 1.0, -1.0), on=(true, false, true), total=0.0),
+            (:xs, :total)), (([1.0, 2.0], [3.0], [4.0, 5.0, 6.0]), 20.0), 0),
+        "zip_fields" => (owned(S.zipped_parts, :fields!,
+            (; xs=((; value=1.0), (; value=3.0)), steps=(1.0, 2.0), on=(false, true), total=0.0),
+            (:xs, :steps, :total)), (((; value=2.0), (; value=5.0)), (1.0, 2.0), 12.0), 0),
         # A loop over three ranges, one whose second range counts up to the index
         # of the first, and one inside a loop that `break` leaves.
         "nest_three_ranges" => (owned(S.nests, :three_ranges!, nested, (:a,)), (26.0,), 0),
@@ -21077,6 +21113,16 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
     @test_throws "the state was given no update `measure!` here, so the call returns no value; give it one where the " *
         "state is held" owned(S.gives_no_update, :run!, measured, (:y,))
     expanded(text) = macroexpand(S, Meta.parse(text))
+    @testset "fixed tuples in zip" begin
+        together(xs, steps) = owned(S.zipped_parts, :spread!, (; xs, steps, on=(), total=1.0), (:total,))
+        @test_throws "tuples of the same length" together(([1.0], [2.0]), (1.0,))
+        @test_throws "tuples of parts" together([1.0, 2.0], (1.0, 2.0))
+        @test values(run!(together((), ()))) == (1.0,)
+        for leave in ("break", "return")
+            @test_throws "in a loop over `zip`" expanded(
+                "@kernel skip(xs, ys) = begin\n go!() = begin\n for (x,y) in zip(xs,ys)\n $leave\n end\n end\nend")
+        end
+    end
     # In a state's equations a call under one name makes a phase point or a held state.
     # A name may stand for the input by position or after a keyword.
     @testset "an input to a phase point or a held state needs a name" begin

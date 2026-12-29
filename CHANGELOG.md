@@ -20,6 +20,11 @@ this file. An entry that breaks something a dependant relies on says
   the last one stands.
 - An update can take an entry or a slice directly from the result of an
   index or a call, as in `A[:, i][j]` and `copy(A)[j, :]`.
+- An update can loop over tuples of parts with `for (x, y) in zip(xs, ys)`.
+  The build checks that the tuples have equal lengths and builds the body
+  for each pair. A write to `x[1]` or `x.value` changes the part. Assigning
+  `x` itself changes only the local binding. Use `continue` to skip a part.
+  The loop cannot contain a `break` or `return` that leaves it.
 
 ## 0.1.99
 

@@ -4210,6 +4210,32 @@ function _round_name(target, range)
     counts && target isa Symbol ? target : nothing
 end
 
+# The name of a part stands for the part itself until the body gives the
+# name a new value. The latter is local to this pass through the loop.
+function _zip_rebindings!(s, statements, parts)
+    names = Dict{Symbol,Symbol}()
+    rename(x) = isempty(names) ? x :
+        _local_scope(x, names, s.used, Dict{Symbol,Symbol}(), Symbol[], Set{Symbol}(); locals=false)
+    for (i, statement) in pairs(statements)
+        line = rename(statement)
+        if Meta.isexpr(line, :(=)) && first(line.args) in parts && first(line.args) !== :_
+            n = first(line.args)
+            names[n] = _fresh!(s, n)
+            line = Expr(:(=), names[n], last(line.args))
+        end
+        assigned = Symbol[]
+        _kernel_locals!(assigned, line)
+        # A conditional rebind needs the old value on the untaken path.
+        before = Any[]
+        for n in intersect(assigned, parts)
+            names[n] = _fresh!(s, n)
+            push!(before, Expr(:(=), names[n], n))
+        end
+        isempty(before) || (line = _block(Any[before; rename(line)]))
+        statements[i] = line
+    end
+end
+
 function _lower_loop!(s, out, x, outer)
     head, body = x.args
     if x.head === :for && Meta.isexpr(head, :block)
@@ -4235,6 +4261,16 @@ function _lower_loop!(s, out, x, outer)
     s.said[] = _said_alone(_strip_block(x.head === :for ? last(head.args) : head))
     if x.head === :for
         target, range = head.args
+        if Meta.isexpr(range, :call) && first(range.args) === :zip
+            lists = range.args[2:end]
+            Meta.isexpr(target, :tuple, length(lists)) && !isempty(lists) &&
+                all(t -> t isa Symbol, target.args) && all(_is_dotted_name, lists) ||
+                _refuse("`$target in $range`", "give one loop name per tuple, as in `(x, y) in zip(xs, ys)`")
+            leaves && _refuse("`break` or `return` in a loop over `zip`", "skip a part with `continue`")
+            _zip_rebindings!(s, statements, target.args)
+            push!(out, Expr(:for, head, body_block()))
+            return _FALLS
+        end
         # A loop that the text can leave counts by itself, in a name of its own: the author's may be assigned in a round.
         own = leaves ? nothing : _round_name(target, range)
         k = isnothing(own) ? _fresh!(s, :index) : own

@@ -4534,6 +4534,30 @@ _kr_no_step(what, step, would="this would be built and never run") = throw(Argum
     "$what among the equations of a state, where nothing runs: " *
     "an equation gives a name its value, and $would. Write the $step inside an update of the state"))
 
+# Build each pass with the corresponding part under each name of the loop.
+function _kernel_zip(f, s, names, lists, assigned)
+    parts = map(x -> _zip_parts!(s.source, x), lists)
+    n = length(first(parts))
+    all(xs -> length(xs) == n, parts) || throw(ArgumentError(
+        "`zip` needs tuples of the same length, got $(join(length.(parts), ", "))"))
+    # Quantities first assigned within a pass can have a different size
+    # for the next part. Keep only the surrounding names between passes.
+    locals = filter(assigned) do name
+        name in names && return false
+        value = _kernel_refers(s, name)
+        value isa Symbol && !_declared(s.source, value)
+    end
+    steps = MethodInstruction[]
+    for entries in zip(parts...)
+        args = merge(s.arguments, _kernel_arguments(names, entries))
+        for name in locals
+            args[name] = _source_slot(s.source, _free_slot(s.source, Symbol("#part_", name)))
+        end
+        push!(steps, f(_kernel_subscope(s, args, s.handed)))
+    end
+    Sequence(steps...)
+end
+
 # `of` says what the author wrote, where `x` is a statement of the syntax pass (`_Authored`).
 function _kr_block(x, env, line, caller, derived, of=nothing)
     ctx = _kr_scope_field(env,:source)
@@ -4695,6 +4719,14 @@ function _kr_block(x, env, line, caller, derived, of=nothing)
     elseif x.head === :for
         derived && _kr_no_step("a `for` loop stands", "loop")
         (i, range), body = x.args[1].args,x.args[2]
+        if Meta.isexpr(range,:call) && first(range.args) === :zip
+            lists = Expr(:tuple, (_kr_member(a, env) for a in range.args[2:end])...)
+            scope = gensym(:part)
+            assigned = Symbol[]
+            _kernel_locals!(assigned, body)
+            return _kr_call(:_kernel_zip, Expr(:->, scope, _kr_block(body,scope,line,caller,false)), env,
+                QuoteNode(Tuple(i.args)), lists, QuoteNode(Tuple(unique(assigned))))
+        end
         Meta.isexpr(range,:call,3) && range.args[1] === :(:) && range.args[2] === 1 ||
             throw(ArgumentError("expected a counted 1:n kernel loop"))
         # A count fixed at build is a quantity where the loop reads it.
@@ -5642,7 +5674,9 @@ function _kr_own_expr!(found::_OwnReads, reached::_OwnReached, x::Expr)
         for h in (Meta.isexpr(args[1], :block) ? args[1].args : (args[1],))
             Meta.isexpr(h, :(=), 2) || continue
             _kr_own_reads!(found, _inside_value(inner), h.args[2])
-            h.args[1] isa Symbol ? _reach!(inner, h.args[1]) : _kr_own_reads!(found, inner, h.args[1])
+            for name in _left_places(h.args[1])
+                name isa Symbol ? _reach!(inner, name) : _kr_own_reads!(found, inner, name)
+            end
         end
         _kr_own_reads!(found, inner, args[2])
         union!(reached.some, reached.within ? setdiff(inner.some, last(last(_named_parts(x)))) : inner.some)
