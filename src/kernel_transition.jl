@@ -336,10 +336,11 @@ Base.@nospecializeinfer function _requested_fields(update!, fields, inputs, grou
 end
 
 """
-    compile_state_transition(state, update!, inputs; outputs, bindings=(;), hints=(;))
-    compile_state_transition(state, :method!, inputs; outputs, bindings=(;), hints=(;), constants=(;), stored_outside=())
+    compile_state_transition(state, update!, inputs; outputs, bindings=(;), hints=(;), size_comparisons=:runtime)
+    compile_state_transition(state, :method!, inputs; outputs, bindings=(;), hints=(;), constants=(;),
+        stored_outside=(), size_comparisons=:runtime)
     compile_state_transition((state, more...), :method!, inputs; outputs, bindings=(;), hints=(;), constants=(;),
-        stored_outside=())
+        stored_outside=(), size_comparisons=:runtime)
 
 Compile a pure RK state definition and a free update kernel into one
 `SamplerTransition`. The first argument of the update method is the state.
@@ -357,6 +358,17 @@ The default `cache_mode=:auto` first tries a static schedule. If a loop needs
 to remember whether a derived field is current, the compiler adds selective
 runtime cache checks. Use `cache_mode=:static` to require a flag-free schedule.
 Existing statically resolved updates use the same emission in both modes.
+
+By default (`size_comparisons=:runtime`), a condition comparing two sizes,
+such as `length(x) == length(y)` or `size(A, 2) < length(y)`, runs on each
+call. Both arms must build. Only the selected arm runs, so a mismatch can
+take a fallback before reading an element. Use `size_comparisons=:static`
+to build only the arm selected by the examples, for instance when the other
+arm reads a missing field. The method then checks the assumptions behind
+that choice at entry. In either mode a size compared with an integer literal
+or fixed integer in `constants` can still decide a branch at build time.
+Ordinary `prepare_julia` inputs keep their example shapes. Declare inputs
+whose lengths may change with `prepare_julia(s; data=(:x, :y))`.
 Under JAX `vmap`, conditional target work can execute on both arms; cache
 checks preserve results but do not promise per-lane evaluation counts.
 For a state with its own update methods, select the entry by name. Its fields
@@ -408,8 +420,8 @@ value of the run, also where it is assigned from a size or from one of these
 conditions, and so is a literal `true` or `false` handed to a method: a branch
 on it has both arms. An update gives no name `nothing`. What the build knows,
 no update writes: one that assigns a name of `constants`, or a name that an
-equation of the state fixed, is refused where the method is built. A
-size is that of the example the method is built with, and so is a type: the
+equation of the state fixed, is refused where the method is built. When a
+size or type decides a branch at build time, it comes from the example. The
 method holds for the inputs that decide each such branch the same way, and
 every way of running it refuses the others at entry, with a
 `DimensionMismatch` for a size and an `ArgumentError` for a type.
@@ -482,12 +494,13 @@ For a dense real SPD matrix, a published Cholesky factor is a
 `L` satisfying `A = L * L'`.
 """
 function compile_state_transition(state::ReactiveKernels.KernelSpec, update!::_KernelRoutine,
-        inputs::NamedTuple; outputs=Tuple(getfield(state, :want_names)), bindings=(;), hints=(;), cache_mode=:auto)
+        inputs::NamedTuple; outputs=Tuple(getfield(state, :want_names)), bindings=(;), hints=(;), cache_mode=:auto,
+        size_comparisons=:runtime)
     selected = _name_tuple(outputs)
     # The builder takes a named tuple. Whatever else gives names and functions
     # by `pairs`, a dictionary for one, is made into one here, as it always was.
     named = bindings isa NamedTuple ? bindings : (; pairs(bindings)...)
-    method, prototypes, slots, storage = _update_method(state, update!, inputs, selected, named; hints)
+    method, prototypes, slots, storage = _update_method(state, update!, inputs, selected, named; hints, size_comparisons)
     _sampler_transition(method, prototypes, _entry_with_storage(keys(inputs), storage), slots; names=selected, cache_mode,
         hinted=keys(hints))
 end
@@ -519,13 +532,22 @@ function _check_supplied(ctx, body, missed, inputs, outputs)
     end
 end
 
+function _transition_source(inputs, hints, selected, size_comparisons)
+    size_comparisons === :runtime || size_comparisons === :static ||
+        throw(ArgumentError("size_comparisons must be :runtime or :static, got $(repr(size_comparisons))"))
+    ctx = MethodSource(; inputs, hints)
+    ctx.build.given_back = collect(Symbol, selected)
+    ctx.build.size_comparisons = size_comparisons
+    ctx
+end
+
 # The method of an update on one phase point, with its exemplars and the
 # quantities that hold the selected outputs. `bindings` holds the type of the
 # user's function and stands before the `;` (`_standard_transition`). What is
 # asked of it is asked of its names, `bound`: a closure over `bindings` would
 # have its type in its own.
 Base.@nospecializeinfer function _update_method(state, update!, inputs, selected,
-        @nospecialize(bindings::NamedTuple); hints)
+        @nospecialize(bindings::NamedTuple); hints, size_comparisons=:static)
     isempty(update!.positional) && throw(ArgumentError("the first update argument must be the phase point"))
     bound = _julia_names(fieldnames(typeof(bindings)))
     any(n -> haskey(inputs,n), bound) && throw(ArgumentError("bind callable fields separately from numeric inputs"))
@@ -551,8 +573,7 @@ Base.@nospecializeinfer function _update_method(state, update!, inputs, selected
     end
     kernels = _sampler_bindings(bindings)
     requested = _requested_fields(update!, fields, inputs, group, kernels, filter(n -> n ∉ update!.returns,selected))
-    ctx = MethodSource(; inputs, hints)
-    ctx.build.given_back = collect(Symbol, selected)
+    ctx = _transition_source(inputs, hints, selected, size_comparisons)
     _attach_kernel!(ctx, state, kernels; requested, names, absent=setdiff(absent, missed))
     fields_read = filter(n -> n ∉ update!.returns && haskey(fields, n), selected)
     method, results, storage = _kernel_entry(ctx, update!, kernels; groups=group, supplied=keys(inputs),
@@ -570,14 +591,15 @@ compile_state_transition(state::_KernelState, update::Symbol, inputs::NamedTuple
 # one, and hand it on before a `;` (`_standard_transition`,
 # `test/builder_new_target.jl`).
 function compile_state_transition(states::Tuple{_KernelState,Vararg{_KernelState}}, update::Symbol, inputs::NamedTuple;
-        outputs, bindings=(;), hints=(;), constants=(;), cache_mode=:auto, stored_outside=())
+        outputs, bindings=(;), hints=(;), constants=(;), cache_mode=:auto, stored_outside=(), size_comparisons=:runtime)
     named = bindings isa NamedTuple ? bindings : (; pairs(bindings)...)
-    _state_transition(states, update, inputs, named, outputs, hints, constants, cache_mode, _name_tuple(stored_outside))
+    _state_transition(states, update, inputs, named, outputs, hints, constants, cache_mode, _name_tuple(stored_outside),
+        size_comparisons)
 end
 # What is asked of `bindings` is asked of its names, `bound`, and a loop makes
 # its kernels (`_update_method`, `_sampler_bindings`).
 Base.@nospecializeinfer function _state_transition(states, update, inputs, @nospecialize(bindings::NamedTuple),
-        outputs, hints, constants, cache_mode, stored_outside::Tuple)
+        outputs, hints, constants, cache_mode, stored_outside::Tuple, size_comparisons)
     bound = _julia_names(fieldnames(typeof(bindings)))
     phases = NamedTuple{filter(n -> inputs[n] isa ReactiveKernels.KernelSpec,keys(inputs))}(inputs)
     inputs = Base.structdiff(inputs,phases)
@@ -604,8 +626,7 @@ Base.@nospecializeinfer function _state_transition(states, update, inputs, @nosp
     any(n -> haskey(constants,n), bound) && throw(ArgumentError("a name has both a binding and a constant"))
     selected = _name_tuple(outputs)
     _check_own_outputs(states, update, selected)
-    ctx = MethodSource(; inputs, hints)
-    ctx.build.given_back = collect(Symbol, selected)
+    ctx = _transition_source(inputs, hints, selected, size_comparisons)
     kernels = _sampler_bindings(bindings)
     (body,), records, storage = _kernel_bodies(ctx, states, (update,), kernels, constants, (;); phases, stored_outside)
     # The variable of a loop is no output. The last round's value of it needs a name of the state.

@@ -319,6 +319,7 @@ mutable struct _BuildFacts
     literals::Dict{Any,Symbol}       # a number fixed at build => the quantity that holds it for the run
     reading::Vector{Any}             # the comparisons of sizes made for the condition now being decided
     sizes::Vector{Any}               # the comparisons of sizes that decided a branch, each as it held (`_SizeTest`)
+    size_comparisons::Symbol         # when to compare two sizes (`_static_compare`)
     depth::Int                       # the branches and loops of the run that are open
     rebound::Set{Symbol}             # the quantities of names that held `nothing` and then took a value
     renamed::Any                     # a quantity => the one that stands for it after copies were merged
@@ -357,7 +358,7 @@ mutable struct _BuildFacts
     computed::IdDict{Any,Vector{Any}} # the kernel of a line or an equation that computes => the rules of its text, one for each time that it was built (`_shown_by`)
     rounds::Set{Symbol}              # the numbers of the rounds of the loops so far (`_enter_round!`)
 end
-_BuildFacts() = _BuildFacts(_BuildFrame(), Dict{Any,Symbol}(), Any[], Any[], 0, Set{Symbol}(), identity, Set{Symbol}(), Symbol[],
+_BuildFacts() = _BuildFacts(_BuildFrame(), Dict{Any,Symbol}(), Any[], Any[], :static, 0, Set{Symbol}(), identity, Set{Symbol}(), Symbol[],
     Dict{Symbol,Vector{Symbol}}(), _BankLength[], Any[], IdDict{Any,Any}(), Dict{Symbol,Any}(), Dict{Symbol,Any}(), Dict{Symbol,Any}(), Any[],
     Pair{Symbol,Symbol}[], Dict{Symbol,Int}(),
     Any[], (), nothing, Dict{Symbol,Any}(), Set{Any}(), Dict{Any,Any}(), Dict{Symbol,String}(), Dict{Symbol,Union{Symbol,String}}(),

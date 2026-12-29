@@ -150,8 +150,7 @@ end
         end
     end
 end
-# What a size decides. The method keeps each comparison as it held at its
-# example, and the form tests it ahead of its first step.
+# The form checks the size comparisons that decided a branch at build time.
 @kernel sizes(a, x, mean) = begin
     # A size compared with an integer.
     size!() = begin
@@ -167,6 +166,21 @@ end
             a += mean[1]
         else
             a += x[1]
+        end
+    end
+    layout!() = begin
+        if size(x.values, 1) == length(mean)
+            a += x.values[1]
+        else
+            a += x.offset
+        end
+    end
+    identity!() = begin
+        if size(x, 2) === length(mean)
+            a += 1
+        end
+        if size(x, 2) !== size(mean, 1)
+            a += 10
         end
     end
     # The size of an array that the method gives a new value is not known before
@@ -405,7 +419,7 @@ owned(state, update, inputs, outputs; kwargs...) = compile_state_transition(stat
         owned(sizes, :size!, sized, (:a,))
     end
     on_route("build_longer", (5.0,)) do
-        owned(sizes, :longer!, sized, (:a,))
+        owned(sizes, :longer!, sized, (:a,); size_comparisons=:static)
     end
     on_route("build_written", (3.0,)) do
         owned(sizes, :written!, sized, (:a,))
@@ -433,7 +447,7 @@ end
     given(s; changed...) = Tuple(deepcopy(merge(s.inputs, (; changed...))[n]) for n in s.program.inputs)
     checks(p) = count(step -> step isa Procedures.Check, p.body)
     built = (; a=1.0, x=[1.0, 2.0], mean=[4.0, 5.0, 6.0])
-    form(update) = (s = owned(sizes, update, built, (:a,)); (s, resolved_procedure(s).procedure))
+    form(update; kw...) = (s = owned(sizes, update, built, (:a,); kw...); (s, resolved_procedure(s).procedure))
 
     @testset "a size compared with an integer" begin
         # Built at 2 for `size(x, 1) > 0` and for `length(x) != 0`: 3 is taken, 0 is refused.
@@ -449,10 +463,31 @@ end
         @test_throws DimensionMismatch kernel(given(s; x=Float64[])...)
     end
     @testset "a size compared with another size" begin
-        s, p = form(:longer!)
+        dynamic, both = form(:longer!)
+        @test checks(both) == 0
+        @test Procedures.interpret(both, given(dynamic)...) == 5.0
+        @test Procedures.interpret(both, given(dynamic; mean=[4.0])...) == 2.0
+        s, p = form(:longer!; size_comparisons=:static)
         @test checks(p) == 1
         @test Procedures.interpret(p, given(s; x=[1.0], mean=[4.0, 5.0])...) == 5.0
         @test_throws "built for length(x) < length(mean)" Procedures.interpret(p, given(s; mean=[4.0, 5.0])...)
+        @test_throws "size_comparisons" form(:longer!; size_comparisons=:auto)
+    end
+    @testset "only a static comparison can omit a read of a missing field" begin
+        equal = (; a=1.0, x=(; values=[1.0, 2.0]), mean=[4.0, 5.0])
+        @test_throws "offset" owned(sizes, :layout!, equal, (:a,))
+        s = owned(sizes, :layout!, equal, (:a,); size_comparisons=:static)
+        @test only(run!(s; x=(; values=[7.0],), mean=[8.0])) == 8.0
+        @test_throws DimensionMismatch run!(s; mean=[4.0])
+    end
+    @testset "identity comparisons between integer sizes" begin
+        example = merge(built, (; x=zeros(2, 3)))
+        s = owned((sizes,), :identity!, example, (:a,))
+        @test only(run!(s)) == 2.0
+        @test only(run!(s; mean=[4.0])) == 11.0
+        fixed = owned(sizes, :identity!, example, (:a,); size_comparisons=:static)
+        @test only(run!(fixed)) == 2.0
+        @test_throws DimensionMismatch run!(fixed; mean=[4.0])
     end
     @testset "the size of an array that the method gives a new value" begin
         s, p = form(:written!)

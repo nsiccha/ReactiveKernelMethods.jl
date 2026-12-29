@@ -9,6 +9,18 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.100
+
+**Breaking:** `compile_state_transition` now compares two sizes at run time
+by default, for both free updates and state methods. For example, an update
+with `if length(x) == size(y, 1)` can take either branch on successive calls.
+Both branches must build. If one branch reads a field the example lacks,
+pass `size_comparisons=:static` to keep the previous behavior. The compiler
+then builds only the selected branch and checks its assumptions at entry.
+
+Comparisons with fixed integers still use the example. For prepared Julia
+calls, declare variable-length inputs with `prepare_julia(s; data=(:x, :y))`.
+
 ## 0.1.99
 
 **Breaking in this version.** Each of these says Breaking where it stands
@@ -380,6 +392,12 @@ with zeros and variance 1. Check later replacements yourself.
     write `a < b && b < c`.
   - A chain with plain and dotted operators gives a name no shape. Where nothing
     else gives it one, the text is refused.
+  - **For JAX and C++, write a dotted chain as two comparisons,**
+    `(a .< b) .& (b .< c)`. ReactiveKernels writes no `a .< b .< c` there, and
+    refuses it with "`.<` is not defined" or "unresolved name `.<`". In C++ such
+    a mask has to stand in the expression that uses it. As a line of its own,
+    `mask = (a .< b) .& (b .< c)`, it is refused there. A plain chain,
+    `a < b < c`, is written for JAX.
 
 ### An update that is given a `Symbol` or `nothing` of `constants`
 
