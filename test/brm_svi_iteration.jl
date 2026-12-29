@@ -533,6 +533,20 @@ end
     check_state_round_trip()
 end
 
+@testset "the bound SVI callbacks do not specialize on the kernel table" begin
+    ext = Base.get_extension(RKM, :ReactiveKernelMethodsBRMPythonCallExt)
+    (; p, run, c) = station_fixture()
+    function callback_types(problem)
+        types = Ref{Tuple}()
+        # Inspect the callbacks without executing them, so no device program is needed.
+        ext._svi_advance(nothing, nothing, problem, run, c) do step!, sync!
+            types[] = (typeof(step!), typeof(sync!))
+        end
+        types[]
+    end
+    @test callback_types(p) == callback_types(merge(p, (; kernels=nothing)))
+end
+
 # A single checkpoint advanced through all three phases against native BRM.
 function check_buckets(; expected_buckets=4, fixture...)
     f = station_fixture(; fixture...)

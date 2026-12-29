@@ -271,7 +271,7 @@ end
 
 function _svi_inputs(py, draw, opts, run, problem, c, bucket=nothing)
     rows = map(eachindex(draw), draw, opts) do k, row, opt
-        has_fields = !isnothing(get(problem, :fields, nothing)) || !isnothing(get(problem, :field_sweep, nothing))
+        has_fields = !isnothing(problem.fields) || !isnothing(problem.field_sweep)
         !isnothing(row.field) == has_fields ||
             throw(ArgumentError("field draw and BRM field layout disagree"))
         opt.reoptimize == 0 || opt.reoptimize_newton ||
@@ -292,8 +292,8 @@ end
 # A unit's record: its mean and log standard deviations, its centering controls
 # and its coupling loadings, whose last `rank` columns read the global rank.
 function _svi_record_length(problem, i, rank)
-    (; centering, coupling) = problem
-    2length(problem.units[i]) + (isnothing(centering) ? 0 : centering.ncells[i]) +
+    (; ncells, coupling) = problem
+    2length(problem.units[i]) + (isnothing(ncells) ? 0 : ncells[i]) +
         (isnothing(coupling) ? 0 : length(coupling.rows[i]) * (length(coupling.columns[i]) + rank))
 end
 
@@ -363,7 +363,15 @@ function _svi_require_geometry(py, narrow, run, draws, last, bucketed)
     nothing
 end
 
-function _svi_advance(advance, block, py, problem, run, c)
+function _svi_advance(advance, block, py, source, run, c)
+    # The kernel table and model are needed only to bind the program. Capturing
+    # them in the callbacks makes Julia compile every step with that whole type.
+    centered = !isnothing(source.centering)
+    has_sites = !isnothing(source.sites)
+    problem = (; source.iteration_draws, source.iteration_controls, source.globals, source.units,
+        source.sd_prior, source.adam, source.global_clip, source.unit_trust, source.unit_mean_trust,
+        source.coupling, ncells=centered ? source.centering.ncells : nothing,
+        fields=get(source, :fields, nothing), field_sweep=get(source, :field_sweep, nothing))
     buckets = block isa NamedTuple ? block.buckets : nothing
     if buckets !== nothing
         limits = block.limits
@@ -378,7 +386,6 @@ function _svi_advance(advance, block, py, problem, run, c)
     device = nothing
     outlines = nothing
     groups = buckets === nothing ? [collect(eachindex(problem.units))] : [b.ids for b in buckets]
-    centered = !isnothing(problem.centering)
     function upload(whiten)
         state = BRM.brm_svi_state(run; groups, whiten)
         (; globals, sites) = state
@@ -398,7 +405,7 @@ function _svi_advance(advance, block, py, problem, run, c)
         # Every block holds the same globals. The sum over all units is beside them.
         globals = merge(first(blocks).globals, (; entropy_sum=pyconvert(Float64, values[1].item())))
         (; globals, units=getproperty.(blocks, :units),
-           sites=isnothing(problem.sites) ? nothing : _svi_download_sites(py, values[2]))
+           sites=has_sites ? _svi_download_sites(py, values[2]) : nothing)
     end
     function synchronize!(what)
         if what === :state && device !== nothing
@@ -426,7 +433,7 @@ function _svi_advance(advance, block, py, problem, run, c)
             else
                 inputs = [_svi_inputs(py, draws, opts, run, problem, c, bucket) for bucket in buckets]
                 xs, settings = pytuple(first.(inputs)), last(first(inputs))
-                if !isnothing(problem.sites)
+                if has_sites
                     xs = pytuple((xs, _svi_site_inputs(py, draws, opts, c.batch_size)))
                 end
                 if !isnothing(limits)
@@ -457,7 +464,7 @@ function _svi_advance(advance, block, py, problem, run, c)
             isnothing(invalid) || error("nonfinite device SVI update at iteration ", run.iteration + invalid,
                 " for stations ", draws[invalid].batch.indices)
             records = history ? Tuple(pyconvert(Array, py.np.asarray(x)) for x in outputs[1]) : nothing
-            trials = isnothing(get(problem, :field_sweep, nothing)) ? nothing :
+            trials = isnothing(problem.field_sweep) ? nothing :
                 pyconvert(Matrix{Int}, py.np.asarray(outputs[4]))
             _svi_records!(run, problem, draws, trace, records, trials)
             download_seconds += (time_ns() - t) * 1e-9
