@@ -41,8 +41,9 @@ class CompactionTest(unittest.TestCase):
         outcomes = [dict(status="admitted", restarts=0, retained_draws=2),
                     dict(status="stuck_divergence", restarts=0, retained_draws=2)]
         self.fits = {i: dict(traces=[self.refs[i]], outcomes=deepcopy(outcomes),
-                            diagnostics=dict(status="disagree", max_rhat=1.5,
-                                             finite=False, selection_warning=SELECTION_WARNING))
+                            diagnostics=dict(status="disagree", max_rhat=1.5, rhat_threshold=1.02,
+                                             min_bulk_ess=None, min_tail_ess=None,
+                                             worst=dict(max_rhat=dict(coordinate="x")), finite=False, selection_warning=SELECTION_WARNING))
                      for i in self.ids}
         self.fits["failed"]["outcomes"][0]["status"] = "stuck_mixing"
         identity = dict(bundle=dict(settings=dict(min_completed=1), source="model-source-sha"),

@@ -9,6 +9,21 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.100
+
+### Python says it when a fit's chains disagree
+
+- **New warning:** `rkm_fits.admitted_draws` gives a `UserWarning` if the fit's
+  report reads `disagree`. It names the largest R-hat, the smallest bulk and tail
+  ESS, and a chain that was left out and lies elsewhere. Until now only the ledger
+  said so, and the fit's status is `complete` in either case. The draws are the
+  same as before. A program that turns warnings into errors stops there:
+  `warn=False` leaves the check to the caller.
+- **New key:** the result has the fit's stored report as `diagnostics`.
+- A fit of `sample_fits` without a report is refused as before, and the message
+  now names the call that makes the report, `finalize_fit_diagnostics(output)`.
+- Julia's `WarmupHMCGPU` warns as before, once.
+
 ## 0.1.99
 
 **Breaking in this version.** Each of these says Breaking where it stands
