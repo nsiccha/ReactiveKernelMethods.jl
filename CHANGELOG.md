@@ -359,8 +359,14 @@ section, with two more limits.
   1.12.7 that line, with its repair `noinline_replaced_calls`, gave the right
   values too.
 
-### Known: three more limits, as in 0.1.97
+### Known: four more limits, as in 0.1.97
 
+- **`ifelse` between a matrix of one row and a transposed vector, in compiled
+  Julia.** After `r = ifelse(u > 0, A, transpose(w))` with a matrix `A` of one
+  row, `r * w` is a vector where Julia has a number, if `u` chose `transpose(w)`.
+  So `r * w == 5.0` is false where it is true in Julia, without an error. The
+  interpreter is right, and JAX refuses the line. Choose between two numbers, as
+  in `p = ifelse(u > 0, sum(A * w), sum(w .* w))`.
 - **`local a = v` in a method with `!`.** In a state with an input `a`, it sets
   the state's `a`, even inside a `for` loop, and a method without `!` refuses
   the declaration. Give the temporary a distinct name.
