@@ -1,10 +1,10 @@
 # Native Julia: RKM's emitter against the single route, on the same entry
 # values. For each case and dimension: equal bits of every output, the number
-# of target evaluations, warm allocations per transition, and time per
-# transition. The single route runs as one kernel in ReactiveKernels' default
-# form (`prepare`), and as the method's structured form in storage that it keeps
-# (`prepare_nonallocating(procedure)`). What a first use costs is measured by
-# `first_use.jl`, in a process for each form.
+# of target evaluations, warm allocations per transition, time per transition,
+# and its ratio to the emitter's with an interval. The single route runs as one
+# kernel in ReactiveKernels' default form (`prepare`), and as the method's
+# structured form in storage that it keeps (`prepare_nonallocating(procedure)`).
+# What a first use costs is measured by `first_use.jl`, in a process for each form.
 #
 #   julia --project=<env> benchmark/single_route/native.jl <output directory> [dimensions...]
 include(joinpath(@__DIR__, "cases.jl"))
@@ -42,19 +42,40 @@ function sample(f::F, args::A, n) where {F,A}
     (time_ns() - start) / n
 end
 
-# Interleaved samples, so drift in the host's load reaches every route alike.
-# Returns the least and the median nanoseconds per call of each route.
-function timings(routes, args; budget_ns=1.5e9, repetitions=15)
+# Interleaved samples, so drift in the host's load reaches every route alike:
+# one of each route in every repetition, in the opposite order every second time.
+# Returns the nanoseconds per call of each route, by repetition.
+function timings(routes, args; budget_ns=1.5e9, repetitions=45)
     counts = map(routes) do f
         f(args)
         once = sample(f, args, 3)
         clamp(round(Int, budget_ns / repetitions / once), 1, 100_000)
     end
     samples = [Float64[] for _ in routes]
-    for _ in 1:repetitions, (i, f) in enumerate(routes)
-        push!(samples[i], sample(f, args, counts[i]))
+    for repetition in 1:repetitions
+        order = isodd(repetition) ? eachindex(routes) : reverse(eachindex(routes))
+        for i in order
+            push!(samples[i], sample(routes[i], args, counts[i]))
+        end
     end
-    [(least=minimum(s), median=median(s)) for s in samples]
+    samples
+end
+
+# The median of the ratios `times ./ base`, repetition by repetition, and an
+# interval that holds it with at least 95 %: two of the sorted ratios, by the sign
+# test, so it assumes nothing about how times are distributed. It covers the noise
+# within this process, and not what differs from one process to the next.
+function time_ratio(times, base)
+    ratios = sort(times ./ base)
+    n = length(ratios)
+    # `below` is the probability that at most `k` of `n` ratios lie under the median.
+    k, below = 0, 0.5^n
+    while below <= 0.025
+        k += 1
+        below += binomial(n, k) * 0.5^n
+    end
+    k > 0 || throw(ArgumentError("$n repetitions are too few for an interval"))
+    (; median=median(ratios), low=ratios[k], high=ratios[n + 1 - k])
 end
 
 # Results are copied before the next call: a route may return its own buffers.
@@ -128,25 +149,30 @@ function measure!(rows, build, d, case, label, routes; count=false)
     result = NamedTuple{case.names}(snapshot(first(routes)[2](args)))
     states = haskey(result, :n_states) ? Int(result.n_states) : nothing
     times = timings(last.(routes), args)
+    base = findfirst(==(EMITTER), first.(routes))
     for ((name, route), time) in zip(routes, times)
         allocations = warm_allocations(route, args)
         push!(rows, (; case=case.name, d, route=name,
             bits=isempty(mismatches[name]) ? "same" : first(mismatches[name]) * " (+$(length(mismatches[name]) - 1))",
             calls=get(counts, name, nothing), reference=get(counts, "interpreter", nothing), allocations...,
-            least_us=time.least / 1e3, median_us=time.median / 1e3, states))
+            least_us=minimum(time) / 1e3, median_us=median(time) / 1e3,
+            ratio=base === nothing || name == EMITTER ? nothing : time_ratio(time, times[base]), states))
     end
 end
 
 calls(c) = c === nothing ? "" : "$(c.value) / $(c.gradient)"
+interval(r) = r === nothing ? "" : @sprintf("%.3f (%.3f to %.3f)", r.median, r.low, r.high)
 
 function table(rows)
     io = IOBuffer()
     println(io, "| case | d | form | bits vs. interpreter, $(length(SEEDS)) inputs | value / gradient evaluations ",
-        "| interpreter | warm bytes | warm allocations | µs per transition, least | median | states |")
-    println(io, "|---|---|---|---|---|---|---|---|---|---|---|")
+        "| interpreter | warm bytes | warm allocations | µs per transition, least | median ",
+        "| time over the emitter's (95 % interval) | states |")
+    println(io, "|---|---|---|---|---|---|---|---|---|---|---|---|")
     for r in rows
-        @printf(io, "| %s | %d | %s | %s | %s | %s | %d | %d | %.2f | %.2f | %s |\n", r.case, r.d, r.route, r.bits,
-            calls(r.calls), calls(r.reference), r.bytes, r.count, r.least_us, r.median_us, something(r.states, ""))
+        @printf(io, "| %s | %d | %s | %s | %s | %s | %d | %d | %.2f | %.2f | %s | %s |\n", r.case, r.d, r.route,
+            r.bits, calls(r.calls), calls(r.reference), r.bytes, r.count, r.least_us, r.median_us, interval(r.ratio),
+            something(r.states, ""))
     end
     String(take!(io))
 end
