@@ -45,13 +45,19 @@ end
 @kernel counted_raise(level, by) = begin
     raised = level + by
 end
+# A synchronization that gives another result before that step than after it.
+@kernel counted_gather(level) = begin
+    gathered = level .+ maximum(level)
+end
+const GATHERING = (; synchronize_when=:shared, synchronize=Transition(:level,
+    PureKernel(counted_gather; have=(:level,), want=:gathered, types=(level=Vector{Float64},)), (:level,)))
 function moving_quorum(; options...)
     summary = PureKernel(counted_summary; have=(:clock,), want=:summary, types=(clock=Int,))
     tick = PureKernel(counted_tick; have=(:clock,), want=:next_clock, types=(clock=Int,))
     shift = BlackBoxKernel(:shift; native=NativeBinding(level -> level / 4))
     raise = PureKernel(counted_raise; have=(:level, :by), want=:raised, types=(level=Float64, by=Float64))
-    graph = MethodGraph([Quantity(:clock), Quantity(:steps), Quantity(:late), Quantity(:level), Quantity(:by),
-        Quantity(:summary, (:clock,), summary), Quantity(:verdict)])
+    graph = MethodGraph([Quantity(:clock), Quantity(:steps), Quantity(:late), Quantity(:shared), Quantity(:level),
+        Quantity(:by), Quantity(:summary, (:clock,), summary), Quantity(:verdict)])
     between = Sequence(Transition(:by, shift, (:level,)),
         Repeat(:steps, Transition(:level, raise, (:level, :by))), SetValue(:late, false))
     QuorumMethod(MethodSpec(graph, Repeat(:steps, Transition(:clock, tick, (:clock,)))),
@@ -176,10 +182,11 @@ end
 # Under `vmap` a chain's own `cond` computes its step in every chain and selects. So the batch asks once whether any of
 # its chains is to take the step, and a round in which none is computes nothing of it.
 @testset "a batch takes the step between rounds where a chain asks for it" begin
-    carried = (:clock, :steps, :late, :level, :verdict)
+    carried = (:clock, :steps, :late, :shared, :level, :verdict)
     texts = (; moving=jax_source(moving_quorum(; common=(:steps,)), carried),
         moving_plain=jax_source(moving_quorum(), carried),
-        moving_checked=jax_source(moving_quorum(; common=(:steps,)), carried; runtime_checks=:checkify))
+        moving_checked=jax_source(moving_quorum(; common=(:steps,)), carried; runtime_checks=:checkify),
+        moving_synchronized=jax_source(moving_quorum(; common=(:steps,), GATHERING...), carried))
     driver(text) = replace(text, r"^    "m => "")
     batch(run, step) = "\ndef _run_batch(states):\n" * run *
         "    states = jax.lax.cond(jnp.any(states[0][BETWEEN_WHEN]), $step, lambda s: s, states)\n"
@@ -188,6 +195,8 @@ end
         "    states = $map(lambda s: run(_with_common(s, common)))(states)\n",
         "$map(lambda s: _after_round(_with_common(s, common)))")
     @test occursin(in_common("jax.vmap"), driver(texts.moving))
+    @test occursin(in_common("jax.vmap") * "    return jax.lax.cond(jnp.all(states[0][SYNC_WHEN]), synchronize,",
+        driver(texts.moving_synchronized))
     @test occursin(in_common("rkm_checks.lanes"), driver(texts.moving_checked))
     @test occursin(batch("    states = jax.vmap(run)(states)\n", "jax.vmap(_after_round)"), driver(texts.moving_plain))
 
