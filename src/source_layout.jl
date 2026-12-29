@@ -228,7 +228,7 @@ end
 # that the lowering gives, and an input `index` says nothing of it. Until the body is built, nothing else says what the
 # number is either (`_source_index`). If something did, the build would decide a condition on the size of what the round
 # reads, and the method would take no other size. That it has a value is known (`_BuildFacts.rounds`): a copy of it into a
-# named tuple is no copy of a name without one (`_record_lanes`).
+# named tuple is no copy of a name without one (`_read_rounds!`).
 function _enter_round!(s, @nospecialize(x))
     x isa Symbol || return
     isnothing(s.layouts) || delete!(s.layouts.spares, x)
@@ -468,8 +468,25 @@ function _refuse_absent(s, rules, missing::Vector{Int}, absent::Vector{Symbol})
         break
     end
     what = isempty(listed) ? "a value that has no name in the text" : join(listed, ", ")
-    throw(ArgumentError("cannot infer sampler layout for $what: the build knows no shape for $shown. " * reason *
-        (elsewhere ? "" : isnothing(results) ? _ways_out(s, name) : _ways_out(s, results))))
+    within = _own_elsewhere(s, absent)
+    throw(ArgumentError("cannot infer sampler layout for $what: the build knows no shape for $shown. " *
+        (isnothing(within) ? reason : within) *
+        (elsewhere || !isnothing(within) ? "" : isnothing(results) ? _ways_out(s, name) : _ways_out(s, results))))
+end
+# The words for one of the `absent` names that no line gives the state a value for, where an update has a name of its own
+# with the same letters. An author who reads it means that one, as in `bump!() = (x += k)` with `for k in 1:3; bump!(); end`.
+function _own_elsewhere(s, absent::Vector{Symbol})
+    for name in absent
+        isnothing(_said_update(s, name)) && _plain_name(name) || continue
+        for slot in sort!(Symbol[n for (n, said) in s.build.said if said === name && n !== name])
+            update = _said_update(s, slot)
+            isnothing(update) || return "In `$update` the name `$name` belongs to a scope of its own, as the variable of a " *
+                "loop and a `local` do. What stands outside of it, and what is called in it, does not read that value, as in " *
+                "Julia. Hand it to a call as an argument, as in `f($name)`, or give it to a name of the state in there, as in " *
+                "`last = $name`"
+        end
+    end
+    nothing
 end
 _named_results(rule::_LayoutRule) = rule.infer isa _CallLayout ? rule.infer.results : nothing
 # The quantity `n` as that refusal lists it, or nothing for a name of the build's own that has no words, as `#joint7` for

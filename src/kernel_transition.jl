@@ -595,6 +595,11 @@ Base.@nospecializeinfer function _state_transition(states, update, inputs, @nosp
     ctx.build.given_back = collect(Symbol, selected)
     kernels = _sampler_bindings(bindings)
     (body,), records, storage = _kernel_bodies(ctx, states, (update,), kernels, constants, (;); phases, stored_outside)
+    # The variable of a loop is no output. The last round's value of it needs a name of the state.
+    for n in selected
+        within = haskey(records, n) || _declared(ctx, n) ? nothing : _own_elsewhere(ctx, [n])
+        isnothing(within) || throw(ArgumentError("the state has no value `$n` to give back as an output. $within"))
+    end
     given_back = filter!(n -> n isa Symbol, Any[get(records, n, n) for n in selected])
     method = MethodSpec(method_graph(ctx, body; outputs=given_back), body)
     slots = map(n -> _output_slot(records,n), selected)

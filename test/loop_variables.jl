@@ -31,6 +31,16 @@ function test_values(body, expected; more="", julia=true)
     @test Tuple(values(transition!(prepare_julia(s)))) == values(expected)
 end
 
+# The words with which the state is refused.
+function refusal(more, body, outputs=(:x,))
+    try
+        build(more, body, outputs)
+        ""
+    catch err
+        sprint(showerror, err)
+    end
+end
+
 @testset "a loop leaves the state's value of its variable's name: $(line(body))" for (body, expected) in (
         "for k in 1:3\nx += w[k]\nend" => (; k=5, x=8.0),
         "for n in w\nx += n\nend" => (; n=7.0, x=8.0),
@@ -107,16 +117,28 @@ end
     test_values("for i in w\nadd!()\nx += i\nend", (; x=8.0, y=9.0); more=adds("1:2"))
 end
 
+@testset "each loop of an update has a variable of its own: $(line(body))" for (body, expected) in (
+        "for i in 1:3\nx += i\nend\nfor i in 1:2\ny += i\nend" => (; x=7.0, y=3.0),
+        # Integers in one loop and numbers of an array in the other.
+        "for i in 1:3\nx += i\nend\nfor i in w\ny += i\nend" => (; x=7.0, y=7.0),
+        "for i in w\nx += i\nend\nfor i in 1:3\ny += i\nend" => (; x=8.0, y=6.0),
+        "for i in 1:3\nfor j in 1:i\nx += j\nend\nend\nfor j in w\ny += j\nend" => (; x=11.0, y=7.0),
+        "for i in w\nx += i\nend\ni = 2\ny += i" => (; x=8.0, y=2.0),
+        "for (i, a) in enumerate(w)\nx += i * a\nend\nfor (a, i) in enumerate(w)\ny += i\nend" => (; x=18.0, y=7.0))
+    test_values(body, expected)
+end
+
 @testset "a constant of the module has the name of the variable" begin
-    test_values("for MANY in 1:3\nx += MANY\nend\ny = 1.0 * MANY", (; x=7.0, y=5.0))
-    test_values("for MANY in 1:3\nbump!()\nend", (; x=16.0); more="bump!() = begin\nx += MANY\nend")
-    test_values("for MANY in 1:3\nx += plus()\nend", (; x=16.0); more="plus() = 1.0 * MANY")
-    test_values("for MANY in 1:3\nx += twice\nend", (; x=31.0); more="twice = 2.0 * MANY", julia=false)
+    # An update reads no value of its module, with a loop or without one, so the loop has nothing to hide.
+    test_values("for MANY in 1:3\nx += MANY\nend", (; x=7.0))
+    @test occursin("cannot infer sampler layout for MANY", refusal("", "x += MANY"))
+    @test occursin("cannot infer sampler layout for MANY", refusal("bump!() = begin\nx += MANY\nend", "for MANY in 1:3\nbump!()\nend"))
 end
 
 @testset "a named tuple takes the variable: $(line(body))" for (body, expected) in (
         "for i in 1:2\nq = (; i, b=1.0)\nx += q.i\nend" => (; x=4.0),
-        "for i in 1:2\nq = (; low=i, b=x)\nx += q.low + q.b\nend" => (; x=9.0),
+        "for i in 1:2\nq = (; low=i, b=x)\nx += q.low + q.b\nend" => (; x=8.0),
+        "for i in w\nq = (; low=i, b=1.0)\nx += q.low\nend" => (; x=8.0),
         "q = (; low=0, b=1.0)\nfor i in 1:3\nq = (; low=i, b=x)\nend\nx = 1.0 * q.low" => (; x=3.0))
     test_values(body, expected)
 end
@@ -166,14 +188,32 @@ end
 end
 
 @testset "a refusal names the variable as its author wrote it" begin
-    said = try
-        build("", "for k in 1:3\nx += not_defined(k)\nend", (:x,))
-        ""
-    catch err
-        sprint(showerror, err)
-    end
+    said = refusal("", "for k in 1:3\nx += not_defined(k)\nend")
     @test occursin("not_defined(k)", said)
     @test !occursin("loop_k", said)
+end
+
+# In Julia nothing outside of a loop sees its variable, and `i` has no other value here.
+@testset "a variable that is read outside of its loop: $(line(more)) $(line(body))" for (more, body) in (
+        ("bump!() = begin\nx += i\nend", "for i in 1:3\nbump!()\nend"),
+        ("bump!() = begin\nx += i\nend", "for i in w\nbump!()\nend"),
+        ("tripled() = 3 * i", "for i in 1:3\nx += tripled()\nend"),
+        ("row = w[i]", "for i in 1:3\nx += row\nend"),
+        ("", "for i in 1:3\nx += i\nend\ny = 1.0 * i\nx += y"))
+    said = refusal(more, body)
+    @test occursin("In `go!` the name `i` belongs to a scope of its own", said)
+    @test occursin("as in `f(i)`", said)
+end
+@testset "a variable of a loop as an output" begin
+    said = refusal("", "for i in 1:3\nx += i\nend", (:x, :i))
+    @test occursin("the state has no value `i` to give back as an output. In `go!` the name `i` belongs to a scope", said)
+    @test occursin("as in `last = i`", said)
+end
+@testset "what to write instead" begin
+    test_values("for i in 1:3\nbump!(i)\nend", (; x=8.0); more="bump!(j) = begin\nx += w[j]\nend")
+    test_values("for i in 1:3\nx += tripled(i)\nend", (; x=19.0); more="tripled(j) = 3 * j")
+    test_values("for i in 1:3\nat = i\nx += row\nend", (; x=8.0); more="row = w[at]", julia=false)
+    test_values("last = 0\nfor i in 1:3\nlast = i\nend\ny = 1.0 * last", (; y=3.0))
 end
 
 end

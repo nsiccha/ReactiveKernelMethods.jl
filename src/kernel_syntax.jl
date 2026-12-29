@@ -1236,11 +1236,11 @@ _takes_fields(target) = Meta.isexpr(target, :tuple, 1) && Meta.isexpr(only(targe
 _local_target(x, names) = Meta.isexpr(x, (:tuple, :parameters)) ?
     Expr(x.head, Any[_local_target(a, names) for a in x.args]...) : _put_names(x, names)
 
-# Give each declaration a private name before the state collects its fields and follows its methods' calls, and the
-# variable of a loop one where its name is among `taken`, the names that mean something outside of the loop: a method
-# writes the state by name, so the loop would write there. `declared` keeps the spelling for diagnostics, and has the
-# variables of the other loops under their own names. Defaults and other methods see the state's name. With `locals=false`
-# a declaration stays as it is.
+# Give each declaration a private name before the state collects its fields and follows its methods' calls. The variable of
+# a loop gets one where its name is among `taken`, the names that mean something outside of the loop: a method writes the
+# state by name, so the loop would write there. It gets one too where an earlier loop has the name: the two can hold values
+# of two types. `declared` keeps the spelling for diagnostics, and has the variables of the other loops under their own
+# names. Defaults and other methods see the state's name. With `locals=false` a declaration stays as it is.
 function _local_scope(body, outer, used, declared, arguments, taken; locals=true)
     names = copy(outer)
     function private!(names, stem, n)
@@ -1265,7 +1265,7 @@ function _local_scope(body, outer, used, declared, arguments, taken; locals=true
             hides = false
             for n in inside
                 # `_` is a name that nothing reads.
-                hidden = n in around && n !== :_
+                hidden = (n in around || haskey(declared, n)) && n !== :_
                 hidden ? private!(own, :loop_, n) : delete!(own, n)
                 hidden || n === :_ || (declared[n] = n)
                 hides |= hidden
