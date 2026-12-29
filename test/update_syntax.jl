@@ -9616,6 +9616,7 @@ end
 # A named tuple that the caller carries, written by a held state that was given it: by a field, whole, or
 # through the free update that is handed it. `out` reads it whole after the write.
 @traceable mean_of(s) = s.mu
+@traceable rounds_of(s) = 2
 @traceable moved_mean(s) = (; mu=s.mu + 4.0, n=s.n)
 @kernel moves_mean(a) = begin
     nudge!() = begin
@@ -9735,6 +9736,29 @@ end
             out = 2 * b
         else
             out = 2 * x
+        end
+    end
+    in_condition!() = begin
+        if b > 1
+            out = 2 * x
+        end
+    end
+    in_while!() = begin
+        while out < b
+            out += x
+        end
+    end
+end
+# The number of rounds of a loop comes from such an equation.
+@kernel counts_beside(x, out) = begin
+    a = moments_of(x)
+    k = rounds_of(a)
+    plain!() = begin
+        out = 2 * x
+    end
+    in_count!() = begin
+        for _ in 1:k
+            out += x
         end
     end
 end
@@ -23984,12 +24008,17 @@ end
     @test both_ways(build(:plain!, (:out, :x))) == ((6.0, 3.0), (6.0, 3.0))
     # Read by a line, through another equation, in a branch that does not run, or by the caller.
     @testset "$update with the outputs $outputs" for (update, outputs, expected) in ((:reads!, (:out,), (9.0,)),
-            (:through!, (:out,), (18.0,)), (:in_branch!, (:out,), (6.0,)), (:plain!, (:out, :b), (6.0, 6.0)),
+            (:through!, (:out,), (18.0,)), (:in_branch!, (:out,), (6.0,)), (:in_condition!, (:out,), (6.0,)),
+            (:in_while!, (:out,), (6.0,)), (:plain!, (:out, :b), (6.0, 6.0)),
             (:plain!, (:out, :c), (6.0, 9.0)))
         @test_throws "cannot infer sampler layout for b, c: the build knows no shape for the result of `b = mean_of(a)`" build(
             update, outputs)
         @test both_ways(build(update, outputs; hints=(; b=1.0))) == (expected, expected)
     end
+    counts(update; kw...) = compile_state_transition(UpdateSyntax.counts_beside, update, (; x=3.0, out=0.0); outputs=(:out,), kw...)
+    @test both_ways(counts(:plain!)) == ((6.0,), (6.0,))
+    @test_throws "cannot infer sampler layout for k: the build knows no shape for the result of `k = rounds_of(a)`" counts(:in_count!)
+    @test both_ways(counts(:in_count!; hints=(; k=1))) == ((6.0,), (6.0,))
 end
 
 @testset "a named tuple written in the argument of a call" begin

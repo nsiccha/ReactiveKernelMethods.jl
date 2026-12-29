@@ -1,5 +1,6 @@
 # What a second name for a value does in an update (src/kernel_names.jl). Each text is run as an update and, line by line,
-# in plain Julia, where a second name is the same value. The build gives Julia's numbers or refuses the text.
+# in plain Julia, where a second name is the same value. The build gives Julia's numbers or refuses the text, but where a
+# comment beside a test says otherwise.
 module TestKernelNames
 
 using Test, ReactiveKernelMethods
@@ -300,6 +301,53 @@ end
     refused("s.b = 5.0\nout = r.b", "named tuple `s` a second name, `r`, writes `s.b` and reads `r.b` after that")
     refused("x = randn(s)\nout = randn(r)", "stream `s` a second name, `r`, and the method draws from ")
     refused("x = randn(s)\nout = 1.0 * r.counter", "stream `s` a second name, `r`, and the method draws from ")
+end
+
+# Lines that give a second name in another form than `z2 = y`.
+@testset "a line that gives a second name beside another value, by a choice, or through an equation" begin
+    refused(said, body; updates="") = @test_throws said build(updates, body, (:out,))
+    shows(t, value, read) = "gives `$t` the value `$value`, which in Julia shows an array and is no copy of it. The method " *
+        "writes into `$read` and reads "
+    refused(shows("t", "w", "w") * "`t`", "t, s = w, 1.0\nw[1] = 9.0\nout = sum(t)")
+    refused(shows("t", "w", "w") * "`t`", "s, t = 2 * x, w\nw[1] = 9.0\nout = sum(t)")
+    refused(second("array", "w", "t", "into `w`", "t"), "t, y[1] = w, x\nw[1] = 9.0\nout = sum(t)")
+    refused("writes into `w` and reads `t` after that", "s, t = y[1], w\nw[1] = 9.0\nout = sum(t)")
+    # A step on the right of `.=` changes nothing: the line writes into the array.
+    twice = "twice!() = begin\nreturn 2 .* w\nend"
+    @testset "$line" for line in ("y .= twice!()", "y .+= twice!()", "y .= 2 .* twice!()", "y .= c ? twice!() : w")
+        refused(second("array", "y", "z2", "into `y`", "z2"), "z2 = y\n$line\nout = sum(z2)"; updates=twice)
+    end
+    chosen = "gives `t` the value `c ? z : t`, which in Julia can be the named tuple `z` itself and is no copy of it. The method "
+    refused(chosen * "writes `t.b` and reads `z.b` after that", "t = copy(z)\nt = c ? z : t\nt.b = 5.0\nout = z.b")
+    refused(chosen * "writes into `z.p` and reads `t.p` after that", "t = copy(z)\nt = c ? z : t\nz.p[1] = 5.0\nout = sum(t.p)")
+    refused("gives `t` the value `z`, which in Julia can be the named tuple `z` itself", "t, s = z, 1.0\nt.b = 5.0\nout = z.b")
+    @test gives_julias_values("t = copy(z)\nif c\nt = copy(z)\nend\nz.p[1] = 5.0\nout = sum(t.p)", (:out,))
+    # An equation of the state is computed again after the write. A name that took its value before is not.
+    refused("gives the array `ew` a second name, `t`, writes into `w`, which is that array too, and reads `t` after that",
+        "t = ew\nw[1] = 9.0\nout = sum(t)"; updates="ew = w")
+    refused(shows("ew", "w", "ew") * "`w`", "ew[1] = 9.0\nout = sum(w)"; updates="ew = w")
+    @test gives_julias_values("t = ew\nw[1] = 9.0\nout = sum(t)", (:out,); updates="ew = 2 .* w")
+end
+
+@testset "a line that makes a value of its own from one with a name" begin
+    right(body; updates="") = @test gives_julias_values(body, (:out,); updates)
+    @testset "$made" for made in ("[y[i] for i in 1:2]", "[y...]", "copy([y...])")
+        right("w = $made\ny[1] = 9.0\nout = sum(w)")
+    end
+    right("t = z\nz = (; z..., p=copy(z.p))\nz.p[1] = 9.0\nout = sum(t.p)")
+    right("r = (; a=w, b=y)\nr = copy(r)\nw[1] = 9.0\nout = sum(r.a)")
+    # The field of `z` gets another array, and `t` is `z`.
+    @test_throws second("named tuple", "z", "t", "`z.p`", "t.p") build("", "t = z\nz.p = copy(z.p)\nz.p[1] = 9.0\nout = sum(t.p)", (:out,))
+    # `.=` copies the entries of what the step returns, and `=` gives the array a second name.
+    whole = "whole!() = begin\nreturn w\nend"
+    right("y .= whole!()\nw[1] = 9.0\nout = sum(y)"; updates=whole)
+    @test_throws second("array", "w", "y", "into `w`", "y") build(whole, "y = whole!()\nw[1] = 9.0\nout = sum(y)", (:out,))
+    right("t, s = copy(w), 1.0\nw[1] = 9.0\nout = sum(t)")
+    right("t, y[1] = copy(w), x\nw[1] = 9.0\nout = sum(t)")
+    # Two lines that read `w` and give `t` a value: the second one shows nothing.
+    @testset "$view" for view in ("w'", "vec(w)")
+        right("t = $view\nx = sum(t)\nt = 2 .* $view\nw .= 5.0 .* w\nout = x + sum(t)")
+    end
 end
 
 # The text of `act!(s; r=z)` does not say that the call `act!(z)` gives `s` the value that the default names. `r` has the value
