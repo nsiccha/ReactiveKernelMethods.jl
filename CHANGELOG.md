@@ -44,6 +44,24 @@ next section says how.
     and BlackJAX with a unit, a diagonal, a dense and a low-rank metric: keys,
     directions and uniform numbers are equal, and positions agree to 3.5e-4.
 
+### The index of a loop is an `Int`, also in JAX
+
+- **A loop counts in `Int` in every form of a method, whatever integer its count
+  is.** Up to 0.1.97 two forms counted in the type of the count: the JAX module,
+  and the method as one kernel (`resolved_kernel` prepared in Julia). So
+  arithmetic on the index could overflow a narrow type without an error.
+  `total += i * i` in `for i in 1:n`, with `n = Int32(50000)`, gave
+  2.594833637164e13 there under `jit`, in place of 4.1667916675e13.
+- **Which results were wrong:** only those with a count of another integer type
+  than `Int`, where the arithmetic on the index leaves that type. The
+  interpreter, `prepare_julia` and C++ were right. No sampler of this package
+  has such a count, and no emitted text with an `Int` count changes.
+- Where JAX runs with its 64-bit types off, the index has 32 bits, as every
+  integer has there.
+- **Still wrong in JAX:** a range that computes with a narrow count and a
+  literal, as `n:-1:1` with `n = UInt8(200)`. ReactiveKernels computes `1 - n`
+  in the narrow type; it is reported there.
+
 ### Three forms of a line are built that 0.1.97 refused
 
 - **A reduction by a function with its keyword after a semicolon.**
@@ -58,6 +76,9 @@ next section says how.
   values, and not `init=0`.
   - `total = sum(abs2, r; init=0.0)` with `r = transpose(x)` is built too, as
     `total = sum(abs2, r)` was.
+  - JAX takes a start for `sum` and `prod` alone. Writing the JAX module of
+    `maximum(abs, v; init=x)` stops with ReactiveKernels' error "keyword
+    arguments init to `maximum` have no JAX translation".
 - **The product of a vector of flags with a transposed one.**
   `a * transpose(b)` for two `Vector{Bool}` has the shape and the flags of
   `a .* transpose(b)`. Where `row = transpose(b)` stands in a line before,
