@@ -3432,9 +3432,10 @@ end
 
 # How a refusal says a statement, on one line, and the place of it, on a line of its own. A choice is said as it is
 # written, `c ? a : b`: Julia prints one as an `if` over several lines, which is no text of the author's.
+# A name that the text declares `local` has another one in the build, and is said as the text has it.
 function _statement_said(@nospecialize(x))
     choices = String[]
-    text = _one_line(_said_choices!(choices,Base.remove_linenums!(deepcopy(x)),true))
+    text = _one_line(_said_choices!(choices,_local_spelled(Base.remove_linenums!(deepcopy(x))),true))
     # A choice in a part of another was noted before that one, so the last is put back first.
     for i in reverse(eachindex(choices))
         text = replace(text,_one_line(_choice_mark(i)) => choices[i])
@@ -5787,7 +5788,9 @@ macro kernel(given)
     def = _kr_semicolons(given)
     # While the definition is read, a refusal can ask how its author wrote a part that the rewrite changed.
     task_local_storage(_AS_WRITTEN,_kr_written!(Dict{Any,Any}(),given,def)) do
-        _kr_kernel(given,def,__source__,__module__)
+        task_local_storage(_LOCAL_SPELLING,Dict{Symbol,Any}()) do
+            _kr_kernel(given,def,__source__,__module__)
+        end
     end
 end
 # The text of a method with names of their own for its explicit locals and for the variables of its loops, where such a name
@@ -5799,6 +5802,7 @@ function _kr_scoped(text, arguments, outside, used; locals=true)
     taken = _unbound_names!(union(outside,arguments),text)
     scoped = _local_scope(text,Dict{Symbol,Symbol}(),used,bindings,arguments,taken; locals)
     all(((n,written),) -> n === written,bindings) && return text, bindings
+    merge!(task_local_storage(_LOCAL_SPELLING),bindings)
     _kr_written!(task_local_storage(_AS_WRITTEN),_kr_written(text),scoped)
     scoped, bindings
 end
@@ -5964,6 +5968,13 @@ function _kr_written(x)
     Meta.isexpr(x,:(=),2) ? Expr(:(=),get(table,x.args[1],x.args[1]),get(table,x.args[2],x.args[2])) : x
 end
 _kr_quoted(x::QuoteNode) = QuoteNode(_kr_written(x.value))
+# The name that `_local_scope` gave each explicit `local` and each variable of a loop of the definition that is being read
+# => its name in the text. No other part of the definition has the first one, but where the two are the same.
+const _LOCAL_SPELLING = :ReactiveKernelMethods_local_spelling
+function _local_spelled(@nospecialize(x))
+    names = get(task_local_storage(),_LOCAL_SPELLING,nothing)
+    isnothing(names) || isempty(names) ? x : _said_replaced(x,names::Dict{Symbol,Any})
+end
 
 # `state.routine(...) = body` as `routine(...) = body`, noting `routine => state`.
 function _kr_replacing!(replaces, x)

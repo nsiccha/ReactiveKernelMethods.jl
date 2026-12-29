@@ -42,7 +42,7 @@ end
 #
 # The last three are functions of a black box, which ReactiveKernels never
 # sees, so nothing but this list answers for them. The eight kernels before
-# them call functions of Base and `_lowrank_momentum`, which is `@traceable`.
+# them call functions of Base alone.
 # ReactiveKernels would copy an argument that one of these wrote, but it has no
 # way to say so of a kernel. Without their entries the driver would copy the
 # variates again.
