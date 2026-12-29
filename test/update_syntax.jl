@@ -17227,30 +17227,6 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         ("build_type_number", merge(typed.inputs, (; mean=[1.0, 2.0])), "built for mean isa Number"),
         ("build_equation_value", merge(there.inputs, (; prior=nothing)), "built for !isnothing(prior)"),
     ]
-    nested = (; a=0.0, go=true, n=3, v=[1.0, -1.0, 2.0])
-    flagged = (; flags=[true, true, false], v=[1.0, -1.0, 2.0], n=3)
-    rounds = (; count=[7, 8], index=[9, 9, 9], x=[1.0, 2.0, 3.0], X=[1.0 2.0; 3.0 4.0], a=0.0)
-    # The index of a loop is an `Int`, whatever integer its count is (0.1.98). Up to 0.1.97 the module of JAX and the
-    # method as one kernel counted in the type of the count, and the squares left it: `squares!` gave 2.594833637164e13
-    # for the 50000 of an `Int32`. The values are those of the sum of the squares, 4.1667916675e13 of all 50000 and
-    # 2686700.0 of 200.
-    short, tiny = (; n=Int32(50000), from=Int32(50000), by=Int32(-1), to=Int32(1), total=0.0),
-        (; n=UInt8(200), from=UInt8(2), by=UInt8(2), to=UInt8(200), total=0.0)
-    squares(range) = Float64(sum(i -> i^2, range))
-    @test (squares(1:50000), squares(1:200)) == (4.1667916675e13, 2686700.0)
-    narrow(update, inputs) = owned(S.narrow_counts, update, inputs, (:total,))
-    counted_narrow = [
-        "narrow_count" => (narrow(:squares!, short), (4.1667916675e13,), 0),
-        "narrow_count_uint8" => (narrow(:squares!, tiny), (2686700.0,), 0),
-        "narrow_count_first_apart" => (narrow(:through_equation!, short), (4.1667916675e13,), 0),
-        "narrow_count_first_apart_uint8" => (narrow(:through_equation!, tiny), (2686700.0,), 0),
-        "narrow_count_down" => (narrow(:downwards!, short), (4.1667916675e13,), 0),
-        "narrow_count_step" => (narrow(:every_second!, short), (squares(1:2:50000),), 0),
-        "narrow_count_given_step" => (narrow(:by_steps!, short), (4.1667916675e13,), 0),
-        "narrow_count_given_step_uint8" => (narrow(:by_steps!, tiny), (squares(2:2:200),), 0),
-        "narrow_count_break" => (narrow(:until_enough!, short), (squares(1:49324),), 0),
-        "narrow_count_none" => (narrow(:squares!, (; short..., n=Int32(0), total=1.0)), (1.0,), 0),
-    ]
     # The first copy can run only after a complete iteration. The first
     # two trip counts leave the destination at its initial value.
     function previous_seen(x, n, threshold)
@@ -17275,6 +17251,30 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
          "previous_return_$n" => (owned(S.holds_noted, :returned!, data, (:out, :b_seen)), (p.total, p.seen), 0),
          "previous_late_$n" => (owned(S.holds_noted, :late!, data, (:out,)), (previous_seen(data.x, n, 2).accumulated,), 0))
     end
+    nested = (; a=0.0, go=true, n=3, v=[1.0, -1.0, 2.0])
+    flagged = (; flags=[true, true, false], v=[1.0, -1.0, 2.0], n=3)
+    rounds = (; count=[7, 8], index=[9, 9, 9], x=[1.0, 2.0, 3.0], X=[1.0 2.0; 3.0 4.0], a=0.0)
+    # The index of a loop is an `Int`, whatever integer its count is (0.1.98). Up to 0.1.97 the module of JAX and the
+    # method as one kernel counted in the type of the count, and the squares left it: `squares!` gave 2.594833637164e13
+    # for the 50000 of an `Int32`. The values are those of the sum of the squares, 4.1667916675e13 of all 50000 and
+    # 2686700.0 of 200.
+    short, tiny = (; n=Int32(50000), from=Int32(50000), by=Int32(-1), to=Int32(1), total=0.0),
+        (; n=UInt8(200), from=UInt8(2), by=UInt8(2), to=UInt8(200), total=0.0)
+    squares(range) = Float64(sum(i -> i^2, range))
+    @test (squares(1:50000), squares(1:200)) == (4.1667916675e13, 2686700.0)
+    narrow(update, inputs) = owned(S.narrow_counts, update, inputs, (:total,))
+    counted_narrow = [
+        "narrow_count" => (narrow(:squares!, short), (4.1667916675e13,), 0),
+        "narrow_count_uint8" => (narrow(:squares!, tiny), (2686700.0,), 0),
+        "narrow_count_first_apart" => (narrow(:through_equation!, short), (4.1667916675e13,), 0),
+        "narrow_count_first_apart_uint8" => (narrow(:through_equation!, tiny), (2686700.0,), 0),
+        "narrow_count_down" => (narrow(:downwards!, short), (4.1667916675e13,), 0),
+        "narrow_count_step" => (narrow(:every_second!, short), (squares(1:2:50000),), 0),
+        "narrow_count_given_step" => (narrow(:by_steps!, short), (4.1667916675e13,), 0),
+        "narrow_count_given_step_uint8" => (narrow(:by_steps!, tiny), (squares(2:2:200),), 0),
+        "narrow_count_break" => (narrow(:until_enough!, short), (squares(1:49324),), 0),
+        "narrow_count_none" => (narrow(:squares!, (; short..., n=Int32(0), total=1.0)), (1.0,), 0),
+    ]
     cases = [
         decided...,
         Iterators.flatten(guarded_copies)...,
