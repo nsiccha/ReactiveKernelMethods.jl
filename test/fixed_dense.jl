@@ -137,6 +137,56 @@ end
     end
 end
 
+@testset "dense warm-up against one leapfrog step per transition" begin
+    # At depth one the tree proposes its only leaf with the Metropolis
+    # probability. Replay the chain with the same noise, a triangular solve
+    # for the momentum and a batch covariance for the slow window.
+    target = BlackBoxKernel(:value_and_gradient; native=NativeBinding((q, c) -> (-sum(abs2, q)/2, -q)))
+    proto = fixed_dense_prototype(Float64, 2; segment_evaluations=1, warmup=20, n_draws=0, max_tree_depth=1)
+    method = fixed_dense_method(; value_and_gradient=target, prototype=proto)
+    key, q, step = UInt64(2), [0.1, -0.2], 0.25
+    metric = [1.0 0.3; 0.3 1.5]
+    state = fixed_dense_state(method, proto; key, sampling_key=UInt64(3), position=q,
+        step_size=step, inverse_mass=metric)
+    da = dual_averaging_restart(step)
+    window = zeros(2, 15)
+    for i in 1:20
+        noise, tree = RKM._nuts_momentum(RKM._whmc_transition_key(key, i), q, ones(2))
+        forward, _, choice = RKM._nuts_doubling(tree, 0)
+        h = forward ? step : -step
+        p = cholesky(Symmetric(metric)).U \ noise
+        half = p - (h/2) * q
+        proposal = q + h * (metric * half)
+        final = half - (h/2) * proposal
+        initial_energy = (dot(q, q) + dot(p, metric * p)) / 2
+        final_energy = (dot(proposal, proposal) + dot(final, metric * final)) / 2
+        acceptance = exp(min(0.0, initial_energy - final_energy))
+        RKM._nuts_choice(choice, acceptance) && (q = proposal)
+
+        # The scalar update is checked against its equations above. At the
+        # end of the window, restart from the average of the steps used.
+        da = dual_averaging_update_used(da, acceptance, proto.target_acceptance, 0.05, 10, 0.75)
+        step, average = exp(da.log_step), exp(da.log_step_bar)
+        if i in 4:18
+            window[:, i-3] = q
+            if i == 18
+                centered = window .- sum(window, dims=2) ./ 15
+                metric = ((15/14) * (centered * centered') + 0.005I) / 20
+                step = average
+                da = dual_averaging_restart(step)
+            end
+        end
+
+        run!(state, method.method)
+        @test read!(state, :warmup_index) == i
+        @test read!(state, :position) ≈ q
+        @test read!(state, :step_size) ≈ step
+        @test read!(state, :average_step) ≈ average
+        @test read!(state, :inverse_mass) ≈ metric
+        @test read!(state, :ready) == (i == 20)
+    end
+end
+
 @testset "dense windows and independent trees" begin
     target = BlackBoxKernel(:value_and_gradient; native=NativeBinding((q, c) -> (-sum(abs2,q)/2, -q)))
     p = fixed_dense_prototype(Float64, 2; segment_evaluations=3, warmup=40, n_draws=12, max_tree_depth=5)

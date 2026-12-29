@@ -1053,7 +1053,9 @@ const LOWRANK_SEARCHES = (
 @testset "NUTS step-size search, low-rank metric, native: $(s.rule)" for s in LOWRANK_SEARCHES
     m, diagonal = lowrank_search(s.rule), s.diagonal()
     @test nuts_step_size_search_inputs(m) == s.entry
-    @test nuts_step_size_search_locals(m) == nuts_step_size_search_locals(diagonal)
+    # A name of the shared search carries the number of its call, which moves with the metric.
+    unnumbered(names) = map(name -> replace(String(name), r"(?<=!_)\d+(?=_)" => ""), names)
+    @test unnumbered(nuts_step_size_search_locals(m)) == unnumbered(nuts_step_size_search_locals(diagonal))
     rng = Xoshiro(20261212)
     all_cases = s.cases()
     kernel = nuts_step_size_search_kernel(m; with_directions(rng, all_cases[1], 2)...)

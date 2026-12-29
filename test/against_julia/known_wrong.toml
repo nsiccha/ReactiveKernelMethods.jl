@@ -8,9 +8,10 @@
 #             a state that is held, whose equations follow its inputs
 #   wrong_in  the route with the other value, "interpreter" where nothing is said
 #
-# All are of the changelog of 0.1.97, "Known: sixteen forms that give another value than in Julia". 0.1.98 and the
-# version after it give the others the value of plain Julia or refuse them.
+# The changelog of 0.1.97, "Known: sixteen forms that give another value than in Julia", has what stood here first. The
+# versions since then give those the value of plain Julia or refuse them. The README names the form below as one of the
+# places where the build does not see a second name.
 
 [[text]]
-form = 'one value in the place of an array with .='
-update = 'w .= last(v)'
+form = 'a write into a column that a loop goes over'
+update = 'for el in eachcol(M); el[1] = 9.0; end'

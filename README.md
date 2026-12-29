@@ -203,6 +203,25 @@ and a method's name says what the method does:
   a free update, as `leapfrog!`.
 - **A method named with a final `!` changes the state.** A name it assigns
   is a field of the state unless it is an argument or a declared local.
+- **A dotted assignment fills its destination.** In `M[:, k] .= next!()`,
+  Julia selects the column before calling `next!()`. Even if the call changes
+  `k`, its result fills the original column. A single number fills every
+  entry and each entry keeps its type. In `M[:, k] = next!()` the call runs
+  first and must supply a replacement column. For a vector, use `w .= 4.0`
+  to fill it. The build refuses `w[:] .= 4.0`. To fill a matrix `M` in
+  column order from a vector `v` with one value per entry, write
+  `M .= reshape(v, size(M))`.
+- **Where you put the index matters.** With ordinary matrices,
+  `(c ? M[:, 1] : w) .= next!()` fills a copy of the column when `c` is
+  true. The call still runs once and the fill leaves `M` alone. When `c`
+  is false the result fills `w`. To change the first column of either `M` or
+  `N`, write `(c ? M : N)[:, 1] .= next!()`.
+- **When an assignment inside an expression is refused**, split the expression
+  into statements in evaluation order. Keep the write inside the same branches
+  and loops. For example, in `x = w[1] + (w .= 4.0; sum(w))`, save
+  `before = w[1]`, then write `w .= 4.0` and `x = before + sum(w)`. If a
+  choice selects the destination, account for both arms. A view or an
+  adjoint can change the original array.
 - **In either kind of method, `local a` gives this call its own `a`.** It
   can have a different shape from the state's `a`. The declaration covers
   its whole scope, even the lines above it. A `begin` or an `if` shares
@@ -1151,11 +1170,8 @@ effective = kish_effective_size(log_weights, n)
   A state of your own holds the kernel under a name in its equations,
   `look = ess_rhat_point(draws, counted, n)`, and reads `look.rhat`. The
   numbers are computed again only after `draws`, `counted` or `n` changed.
-  `compile_state_transition` of that state needs the hint
-  `hints = (; look = (; got = (0.0, 0.0, 0.0, true)))`: `got` is the kernel's
-  field with the four results. A state that calls `worst_ess_rhat` in an
-  equation of its own, `look = worst_ess_rhat(draws, counted, n)`, gives the
-  hint under its own name, `hints = (; look = (0.0, 0.0, 0.0, true))`.
+  It can also call `worst_ess_rhat` in an equation of its own,
+  `look = worst_ess_rhat(draws, counted, n)`, and read `look[1]` to `look[4]`.
 - What the method costs in Julia, timed once with version 0.1.96 on one CPU
   of a busy host, for 100 coordinates and 4 chains of 1,000 draws
   (`benchmark/diagnostics/time.jl`). Building the method took 4.2 s,

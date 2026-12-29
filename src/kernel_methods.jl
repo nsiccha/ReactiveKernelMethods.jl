@@ -3327,10 +3327,23 @@ function _kr_assign(lhs, rhs, env, line, caller, derived, said=Expr(:(=),lhs,rhs
     asked(Expr(:block,_kr_call(:_kernel_check_calls,env,QuoteNode(Tuple(unique(unsupported)))),lowered))
 end
 
+# One colon selects a vector even for a matrix. Dropping it preserves the shape only for a vector.
+# Use the author's right side, before a step there acquired a temporary name.
+function _refuse_full_fill(lhs, said)
+    written = Meta.isexpr(said, :kr_arm) ? said.args[2] : said
+    line = Meta.isexpr(written, :.=, 2) ? written : _said_built(said)
+    whole = _statement_said(Expr(:.=, first(lhs.args), last(line.args)))
+    advice = length(lhs.args) == 2 ? "For a vector, write `$whole`. A single colon selects a matrix in column order. " *
+        "For a matrix `M` and a vector `v` of length `length(M)`, write `M .= reshape(v, size(M))`" :
+        "With one colon for each dimension, write `$whole`"
+    throw(ArgumentError("`$(_statement_said(line))` writes every entry at once. $advice"))
+end
+
 # The storage behind `v[i] = x` takes the index and the value from quantities.
 # Name those that are not one yet, as in `v[1] = x + y`.
 function _kr_entry_write(lhs,rhs,env,line,caller,said)
     axes = [k for k in 2:length(lhs.args) if lhs.args[k] !== :(:)]
+    isempty(axes) && length(lhs.args) > 1 && Meta.isexpr(_said_built(said), :.=, 2) && _refuse_full_fill(lhs, said)
     isempty(axes) && throw(ArgumentError(
         "`$lhs = ...` writes every entry at once; write one entry (`v[i] = x`), or assign the whole array (`v = x`)"))
     length(axes) == 1 || throw(ArgumentError(
@@ -4227,9 +4240,15 @@ function _kr_only_read(lhs,env,code)
 end
 _kr_targets(targets,env) = Expr(:tuple,(t isa Symbol ? _Name(t) : _kr_written(t,env) for t in targets)...)
 
+# The new value of the array `lhs` after `lhs .= rhs`: Julia fills it with `rhs`, also where that is one number or a smaller
+# array, and converts each entry to the type of those in `lhs`.
+_kr_filled(lhs, rhs) = Expr(:.,GlobalRef(Base,:oftype),Expr(:tuple,lhs,rhs))
+# `lhs` and `rhs` of such a value.
+_filled(@nospecialize(x)) = Meta.isexpr(x,:.,2) && first(x.args) == GlobalRef(Base,:oftype) ? Tuple(last(x.args).args) : (nothing,nothing)
 # An assignment between names moves whole records where they stand for one.
-# Every value is copied, so `x0 = x` and `x0 = copy(x)` mean the same. `said` is that of `_kr_assign`.
-function _kr_names_assignment(lhs, rhs, env, line, caller, derived, said=Expr(:(=),lhs,rhs))
+# Every value is copied, so `x0 = x` and `x0 = copy(x)` mean the same. `said` is that of `_kr_assign`. With `fills` the line is
+# `lhs .= rhs`.
+function _kr_names_assignment(lhs, rhs, env, line, caller, derived, said=Expr(:(=),lhs,rhs); fills::Bool=false)
     # `leaf = (; position = z.position, error)` in a state's equations puts
     # quantities under one name. Nothing is copied.
     if derived && lhs isa Symbol && _is_record(rhs)
@@ -4281,7 +4300,8 @@ function _kr_names_assignment(lhs, rhs, env, line, caller, derived, said=Expr(:(
         _kr_call(:_kernel_temps,Expr(:->,scope,_kr_call(:Sequence,steps...)),env,
             QuoteNode(Tuple(held)),QuoteNode(ntuple(_ -> nothing,length(held))))
     else
-        _kr_assign(lhs,Meta.isexpr(rhs,:tuple) ? Expr(:tuple,values...) : only(values),env,line,caller,false,said)
+        value = Meta.isexpr(rhs,:tuple) ? Expr(:tuple,values...) : only(values)
+        _kr_assign(lhs,fills ? _kr_filled(lhs,value) : value,env,line,caller,false,said)
     end
     items = filter(v -> Meta.isexpr(v,:ref),[targets; values])
     # `x[1]` can be an entry of an array or of a tuple of records.
@@ -4488,9 +4508,12 @@ const _kr_updates = Dict(:(+=)=>:+, :(-=)=>:-, :(*=)=>:*, :(/=)=>:/,
 # `values[family.scale]` reads the field that the name `family.scale` is fixed
 # to. `plainly` builds an assignment as it is written, which is what any other
 # statement becomes. Where the method leaves such a place to the run, the search
-# goes on behind it: `tried` holds the places that are left so. Behind a third
-# one of a statement nothing is looked at, and what stands there is built as it
-# is written.
+# goes on behind it: `tried` holds the places that are left so. `decided` has what
+# each split asked and what was taken: the `:first` arm, the `:second`, or the text
+# as it is `:written`. The build knows the same of a condition that stands in the
+# line again, so that one is not asked, and four choices by one name cost what one
+# costs. Behind a third condition that is left to the run nothing is looked at, and
+# what stands there is built as it is written.
 #
 # The arms are built where the text is read, so what the build of an assignment
 # refuses there is refused for each arm, whichever the method takes. An arm is
@@ -4499,7 +4522,7 @@ const _kr_updates = Dict(:(+=)=>:+, :(-=)=>:-, :(*=)=>:*, :(/=)=>:/,
 # gets it for the words of a refusal (`_kr_said`). It is `nothing` where `x` is
 # the author's own. Where `x` is an assignment of the syntax pass, `of` comes
 # from there (`_Authored`).
-function _kr_chosen(plainly, x, env, derived, tried=(), of=nothing)
+function _kr_chosen(plainly, x, env, derived, tried=(), of=nothing, decided=())
     lhs, rhs = x.args
     if x.head === :(=) && Meta.isexpr(lhs,:tuple) && Meta.isexpr(rhs,:tuple) && !_is_record(rhs) &&
             length(lhs.args) == length(rhs.args) && any(==(:nothing),rhs.args)
@@ -4509,7 +4532,7 @@ function _kr_chosen(plainly, x, env, derived, tried=(), of=nothing)
         said = isnothing(of) ? _said_alone(x) : of
         rest = isempty(kept) ? () : (_kr_chosen(plainly,length(kept) == 1 ?
             Expr(:(=),lhs.args[only(kept)],rhs.args[only(kept)]) :
-            Expr(:(=),Expr(:tuple,lhs.args[kept]...),Expr(:tuple,rhs.args[kept]...)),env,derived,tried,said),)
+            Expr(:(=),Expr(:tuple,lhs.args[kept]...),Expr(:tuple,rhs.args[kept]...)),env,derived,tried,said,decided),)
         return _kr_call(:Sequence,rest...,(_kr_chosen(plainly,Expr(:(=),lhs.args[i],:nothing),env,derived) for i in absent)...)
     end
     if x.head === :(=) && rhs === :nothing
@@ -4523,24 +4546,32 @@ function _kr_chosen(plainly, x, env, derived, tried=(), of=nothing)
         words = derived ? () : _kr_line_words(lhs,rhs,_kr_said(x,of))
         return _kr_call(:_kernel_bind!,env,QuoteNode(lhs),nothing,derived,(length(words) == 3 ? (words[3],) : ())...)
     end
-    found = length(tried) < 3 ? _kr_find_choice(rhs,env,tried) : nothing
+    found = count(d -> last(d) === :written,decided) < 3 ? _kr_find_choice(rhs,env,tried) : nothing
     isnothing(found) && return plainly(x,of)
     node, flag = found
-    function with(value, as)
+    # `values[p.q]` can be a condition too, which is another question than the name of the field.
+    asked = node.head === :ref ? (:name,node) : (:condition,first(node.args))
+    function with(value, as, taken)
         # The right side is made anew, and the places in `tried` with it.
         made = IdDict{Any,Any}()
         right = _kr_replaced!(made,rhs,node,value)
-        _kr_chosen(plainly,Expr(x.head,lhs,right),env,derived,map(t -> made[t],tried),as)
+        _kr_chosen(plainly,Expr(x.head,lhs,right),env,derived,map(t -> made[t],tried),as,(decided...,asked => taken))
     end
-    written = _kr_chosen(plainly,x,env,derived,(tried...,node),of)
-    # A name fixed at build names a field.
-    node.head === :ref && return Expr(:if,flag,with(Expr(:kr_at,node.args...),of),written)
-    thunk(body) = Expr(:->,Expr(:tuple),body)
     # An arm of an arm is said as an arm of the author's statement, which is the first that was split.
     whole, names = isnothing(of) ? (x,()) : (first((of::Expr).args),(of::Expr).args[3:end])
-    arm(value) = with(value,Expr(:kr_arm,whole,value,names...))
-    _kr_call(:_kernel_choice,env,_kr_begin_static(env,flag),
-        thunk(arm(_strip_block(node.args[2]))),thunk(arm(_strip_block(node.args[3]))),thunk(written))
+    # A name fixed at build names a field.
+    known(taken) = node.head === :ref ? with(Expr(:kr_at,node.args...),of,taken) :
+        (value = _strip_block(node.args[taken === :first ? 2 : 3]); with(value,Expr(:kr_arm,whole,value,names...),taken))
+    written(decided) = _kr_chosen(plainly,x,env,derived,(tried...,node),of,decided)
+    earlier = findfirst(d -> first(d) == asked,decided)
+    if !isnothing(earlier)
+        taken = last(decided[earlier])
+        return taken === :written ? written(decided) : known(taken)
+    end
+    left = written((decided...,asked => :written))
+    node.head === :ref && return Expr(:if,flag,known(:first),left)
+    thunk(body) = Expr(:->,Expr(:tuple),body)
+    _kr_call(:_kernel_choice,env,_kr_begin_static(env,flag),thunk(known(:first)),thunk(known(:second)),thunk(left))
 end
 
 # `x` with `value` in the place of `node`. `made` gets what each expression of `x`
@@ -4733,22 +4764,30 @@ function _kr_block(x, env, line, caller, derived, of=nothing)
             end
             function plain()
                 said = _kr_said(x,of)
-                whole = _kr_names_assignment(x.args...,env,line,caller,derived,said)
+                fills = !derived && x.head === :.=
+                whole = _kr_names_assignment(x.args...,env,line,caller,derived,said; fills)
                 isnothing(whole) || return whole
                 function assigned()
-                    code = _kr_assign(x.args...,env,line,caller,derived,said)
-                    derived ? code : _kr_apart(code,x.args...,env,caller,said)
+                    lhs, value = x.args
+                    # `w .= rows[i].at`: the field of an entry is read by a line of its own.
+                    if fills && _is_entry_field(value)
+                        scope, entry = gensym(:entry), gensym(:value)
+                        steps = (_kr_assign(entry,value,scope,line,caller,false,said),
+                            _kr_assign(lhs,_kr_filled(lhs,entry),scope,line,caller,false,said))
+                        code = _kr_call(:_kernel_temps,Expr(:->,scope,_kr_call(:Sequence,steps...)),env,
+                            QuoteNode((entry,)),QuoteNode((nothing,)))
+                        return _kr_apart(code,lhs,value,env,caller,said)
+                    end
+                    fills && (value = _kr_filled(lhs,value))
+                    code = _kr_assign(lhs,value,env,line,caller,derived,said)
+                    derived ? code : _kr_apart(code,first(x.args),value,env,caller,said)
                 end
                 derived ? _kr_instance(assigned,x.args...,env,line,caller) : assigned()
             end
             x.head === :(=) && !derived ? _kr_bank_assignment(x.args...,env,plain,
                 (name,value,scope) -> _kr_assign(name,value,scope,line,caller,false,_kr_said(x,of))) : plain()
         end
-        names = _names_of_new_form(last(x.args))
-        isnothing(names) || (code = _kr_call(:_kernel_new_form,Expr(:->,Expr(:tuple),code),env,QuoteNode(names)))
-        # `w .= y` with one number on the right is taken as `w = y`, and refused where the build can tell.
-        !derived && x.head === :.= && (code = _kr_call(:_kernel_dotted,Expr(:->,Expr(:tuple),code),env,
-            QuoteNode(first(x.args)),QuoteNode(_kr_said(x,of)),_kr_place(line)))
+        !derived && x.head === :.= && (code = _kr_call(:_kernel_into!,env,code,_kr_place(line)))
         # `r .= other` writes into what the name holds, as `copy!` does.
         onto = !derived && x.head === :.= && first(x.args) isa Symbol
         onto && return Expr(:block,_kr_call(:_kernel_onto!,env,_kr_member(first(x.args),env)),code)
@@ -6142,6 +6181,8 @@ function _kr_kernel(given, def, __source__, __module__)
     methods, pure_methods = _pure_methods(defs,layered)
     texts = Expr(:block,equations,(Expr(:(=),n,x) for (n,x) in defaults)...)
     given = _assigned_outside!(Set{Symbol}((pos...,keywords...)),equations)
+    outside = _global_in(texts)
+    isnothing(outside) || throw(ArgumentError("an equation of a state cannot use " * _global_said(outside)))
     caught = _caught_name(texts,given)
     isnothing(caught) || throw(ArgumentError("an equation of a state cannot use " * _caught_said(caught,given)))
     inner = _assignment_within(texts)

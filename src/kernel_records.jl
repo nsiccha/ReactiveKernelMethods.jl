@@ -1987,17 +1987,28 @@ Base.@nospecializeinfer function _note_given_state!(s, name::String, @nospeciali
     end
     nothing
 end
-# Whether each of `names` stands for a state here, or for a copy of one, and all are of one kind. Nothing is read by it.
+# Whether each of `names` stands for a state here, for a copy of one or for a named tuple with states in it, and all have
+# states of the same kinds in the same places. Nothing is read by it.
 function _states_of_one_kind(s, names::Vector{Symbol})::Bool
-    kind = nothing
+    first_kinds = nothing
     for n in names
-        x = haskey(s.arguments, n) ? _kernel_refers(s, n) : _kernel_named(s, n)
-        state = x isa NamedTuple ? _state_behind(s, x) : nothing
-        isnothing(state) && return false
-        isnothing(kind) || _is_one_kind(kind, state.kind) || return false
-        kind = state.kind
+        kinds = _state_kinds!(Pair{Any,Any}[], s, haskey(s.arguments, n) ? _kernel_refers(s, n) : _kernel_named(s, n))
+        isempty(kinds) && return false
+        isnothing(first_kinds) && (first_kinds = kinds)
+        length(kinds) == length(first_kinds) || return false
+        all(i -> first(kinds[i]) == first(first_kinds[i]) && _is_one_kind(last(kinds[i]), last(first_kinds[i])), eachindex(kinds)) || return false
     end
-    !isnothing(kind)
+    !isempty(names)
+end
+# The kind of the state `x`, or of each state in the named tuple `x`, after its place there.
+Base.@nospecializeinfer function _state_kinds!(kinds::Vector{Pair{Any,Any}}, s, @nospecialize(x), place::Tuple=())
+    x isa NamedTuple || return kinds
+    state = _state_behind(s, x)
+    isnothing(state) || return push!(kinds, place => state.kind)
+    for f in _julia_names(fieldnames(typeof(x)))
+        isdefined(x, f) && _state_kinds!(kinds, s, getfield(x, f), (place..., f))
+    end
+    kinds
 end
 # A phase point is made with its kernel and the functions that the kernel is given.
 Base.@nospecializeinfer _is_one_kind(@nospecialize(a), @nospecialize(b)) =
@@ -2908,12 +2919,12 @@ Base.@nospecializeinfer function _has_one_name(ctx, bodies, outputs, x::Symbol, 
     end
     !any(hands_on, around) && !any(hands_on, parts) && all(n -> _has_itself(ctx, lines, n, field, whole, written), around)
 end
-_lines_reading(lines, n::Symbol) = count(line -> n in line.inputs && line.infer !== _layout_back, lines)
+_lines_reading(lines, n::Symbol) = count(line -> n in line.inputs && !_goes_back(line.infer), lines)
 # Whether each line that gives `x` makes a new value, as far as a write to `field` asks, or is given no array that the value
 # could hold. An input that no line gives has its own. A name that the build made on the way, as for `cholesky(A)` in
 # `(; F=cholesky(A))`, hands on what it holds where one line alone reads it.
 function _has_itself(ctx, lines, x::Symbol, field::Symbol, whole, written)
-    given = [line for line in lines if x in line.outputs && line.infer !== _layout_back && line.inputs != (get(whole, x, nothing),)]
+    given = [line for line in lines if x in line.outputs && !_goes_back(line.infer) && line.inputs != (get(whole, x, nothing),)]
     isempty(given) && return haskey(whole, x) || x ∉ written
     all(given) do line
         _makes_new(ctx, line, x, field) && return true
@@ -2943,7 +2954,7 @@ end
 # Whether `line` gives `y` a value of which a write to `field` reaches no other one: a factor that Julia computes, or a copy.
 function _makes_new(ctx, line::_LayoutRule, y::Symbol, field::Symbol)
     infer, apart = line.infer, _copied_apart(_made_type(ctx, y), field)
-    (infer === _layout_back || infer === _copied_deep) && return true
+    (_goes_back(infer) || infer === _copied_deep) && return true
     infer === _copied && return apart
     made = apart ? (LinearAlgebra.cholesky, deepcopy, copy) : (LinearAlgebra.cholesky, deepcopy)
     infer isa _CallLayout && return infer.own isa _CallableLayout && infer.own.callable in made
@@ -3011,7 +3022,7 @@ function _made_type(ctx, x::Symbol, held::Dict{Symbol,Any}=Dict{Symbol,Any}(), a
         return isconcretetype(T) && hasfield(T, last(of)) ? fieldtype(T, last(of)) : Any
     end
     # The rule from a copy back to what is copied gives nothing.
-    lines = [rule for rule in ctx.layouts.rules if x in rule.outputs && rule.infer !== _layout_back]
+    lines = [rule for rule in ctx.layouts.rules if x in rule.outputs && !_goes_back(rule.infer)]
     given() = Union{Any[_given_type(ctx, rule, x, held, again) for rule in lines]...}
     held[x] = Union{}
     T = given()
@@ -3032,6 +3043,7 @@ function _given_type(ctx, rule::_LayoutRule, x::Symbol, held::Dict{Symbol,Any}, 
     if infer isa _MathLayout
         several = length(infer.expressions) == length(rule.outputs)
         T = _type_held(ctx, _typed_text(infer.expressions[several ? k : 1], Dict{Symbol,Any}(zip(infer.ports, types)), infer.author))
+        T === Any && length(infer.expressions) == 1 && (T = _equation_type(ctx, rule, types))
         several && return T
     else
         infer isa _CallLayout || return Any
@@ -3041,6 +3053,19 @@ function _given_type(ctx, rule::_LayoutRule, x::Symbol, held::Dict{Symbol,Any}, 
     end
     length(rule.outputs) == 1 && return T
     T <: Tuple && isconcretetype(T) && fieldcount(T) == length(rule.outputs) ? fieldtype(T, k) : Any
+end
+# The type that Julia infers for the function of the equation `rule`, as for a `let` or a `do` block, of which `_type_held`
+# knows none.
+function _equation_type(ctx, rule::_LayoutRule, types::Vector{Any})
+    for (spec, rules) in ctx.build.computed
+        any(r -> r.infer === rule.infer, rules) || continue
+        recipes = getfield(spec, :graph).recipes
+        length(recipes) == 1 || return Any
+        recipe, of = only(recipes), Dict{Symbol,Any}(zip(rule.infer.ports, types))
+        all(v -> haskey(of, v.name), recipe.inputs) || return Any
+        return _inferred(recipe.op, Any[of[v.name] for v in recipe.inputs])
+    end
+    Any
 end
 # The expression `x` of an equation with the type of each value in the place of its name, as `_type_held` reads it.
 function _typed_text(@nospecialize(x), types::Dict{Symbol,Any}, author::Module)

@@ -101,6 +101,23 @@ function keyed(key, position, inverse_mass)
        doubling=(depth, probability) -> RKM._nuts_choice(RKM._nuts_doubling(tree, depth)[3], probability))
 end
 
+# Both the recursion and the compiled loop use the native draws. Keep one
+# independent fixture from 0.1.98 (a98ad8009), including the exact cutoffs
+# at which a leaf or a doubling replaces the previous proposal.
+@testset "native NUTS draws for a fixed key" begin
+    draws = keyed(UInt64(1001), zeros(3), [1.0, 4.0, 0.25])
+    @test draws.momentum == [-1.0759241557663726, -0.31013792615699215, -0.5656503133913267]
+    @test draws.forward.(0:2) == [false, false, true]
+    for (depth, u) in enumerate((0.4414959715596891, 0.40125540120059844, 0.7483537184217902))
+        @test !draws.doubling(depth - 1, u)
+        @test draws.doubling(depth - 1, nextfloat(u))
+    end
+    for (leaf, u) in enumerate((0.06858178619151378, 0.4414745985867977, 0.907912828810455))
+        @test !draws.leaf(2, leaf, u)
+        @test draws.leaf(2, leaf, nextfloat(u))
+    end
+end
+
 gaussian(q) = (-dot(q, q ./ (1:length(q))) / 2, -q ./ (1:length(q)))
 function funnel(q)
     v, x2, k = q[1], sum(abs2, @view q[2:end]), length(q) - 1

@@ -10,6 +10,7 @@ module NUTSStream
 # under test. A method with a stream must then make the same transitions, bit
 # for bit.
 include("nuts_stream_cases.jl")
+using ReactiveKernelMethods: _cross_threshold!
 
 transition_method(mode; more...) =
     reactive_nuts_method(; value_and_gradient=TARGET, randomness=nuts_randomness(mode), more...)
@@ -517,30 +518,10 @@ end
 # what gives it its momentum. A search with `normals` is held to its program.
 @kernel search_with_normals(point, left, normals, inverse_mass, settings, initial_step_size,
         log_threshold, max_iterations) = begin
-    searching = !crossed & (search_iterations < max_iterations)
-    search_trial!(trial) = begin
-        copy!!(point, left)
-        leapfrog!(point; step_size=trial)
-        acceptance_ratio = hamiltonian_difference(search_energy, energy)
-        acceptance_ratio = ifelse(point.logdensity == oftype(point.logdensity, Inf),
-            oftype(acceptance_ratio, -Inf), acceptance_ratio)
-    end
     search!() = begin
         point.momentum = metric_momentum(inverse_mass, normals)
-        search_energy = energy
-        copy!!(left, point)
-        step_size = initial_step_size
-        search_trial!(step_size)
-        doubles = acceptance_ratio > log_threshold
-        search_iterations = 0
-        crossed = false
-        while searching
-            step_size = ifelse(doubles, 2 * step_size, step_size / 2)
-            search_trial!(step_size)
-            crossed = ifelse(doubles, acceptance_ratio < log_threshold, acceptance_ratio > log_threshold)
-            search_iterations += 1
-        end
-        copy!!(point, left)
+        step_size, doubled, crossed, search_iterations = _cross_threshold!(point, left;
+            step_size=initial_step_size, log_threshold, max_iterations)
         adaptation = start_step_size(step_size, settings)
     end
 end
@@ -552,13 +533,16 @@ end
             left_gradient=q), hints=(; acceptance_ratio=0.0, adaptation=nothing))
     source.types[:settings], source.types[:adaptation] = start_step_size.types.settings, Any
     alone = RKM.kernel_method(source, (search_with_normals,), :search!;
-        bindings=(; target=TARGET, kinetic_velocity=k.velocity, hamiltonian_difference=k.energy_error, start_step_size,
+        bindings=(; target=TARGET, kinetic_velocity=k.velocity, start_step_size,
             metric_momentum=k.momentum, RKM._factor_bindings(Float64, metric)...), phases=(; z=RKM._nuts_phase(metric)),
         groups=(; point=RKM._search_point(metric), left=RKM._SEARCH_START, RKM._metric_groups(metric)...))
     program(m) = program_text(resolve_method(m; valid=nuts_step_size_search_inputs(m),
         outputs=nuts_step_size_search_outputs(m)))
+    # A name of the shared search carries the number of its call, which the call of `draw_momentum!` moves.
+    unnumbered(text) = replace(text, r"(?<=!_)\d+(?=_)" => "")
     method = search_method(nothing; metric)
-    @test method_text(method) == method_text(alone) && program(method) == program(alone)
+    @test unnumbered(method_text(method)) == unnumbered(method_text(alone))
+    @test unnumbered(program(method)) == unnumbered(program(alone))
 end
 
 # ---- The emitted entries -------------------------------------------------

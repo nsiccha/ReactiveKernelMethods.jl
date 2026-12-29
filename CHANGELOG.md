@@ -59,6 +59,25 @@ this file. An entry that breaks something a dependant relies on says
   not asked, as before: `t = f(z)` and `t = f(values(z))` are built, also where
   `f` gives `z.p` itself.
 
+### A write into one of two arrays
+
+- **Another value than before, now Julia's:** `copy!(c ? w : v, y)` in an update
+  writes into the array that the choice gives. It wrote into a value of its
+  own, and `w` and `v` stayed as they were, without an error. The same goes for
+  `copyto!` and `copy!!`, and for a choice among fields, as `c ? z.p : w` and
+  `(c ? z : s).p`.
+- **Built now:** `(c ? w : v) .= y`, `(c ? w : v)[1] = 9.0`,
+  `(c ? w : v)[1] += 1.0` and `(c ? z : s).q = 2.0`. They stopped with
+  "expected a reactive field or method argument".
+- In `(c ? M[:, 1] : w) .= next!()`, selecting the column runs `next!()`
+  once and fills a copy of the column. The same holds for
+  a row and for `.+=`. Indexing after the choice, as in
+  `(c ? M : N)[:, 1] .= next!()`, changes the selected matrix. A choice
+  with a view or adjoint as a destination is refused.
+- **Refused:** `(c ? w : v)[1] = step!()`, where the right side calls a method.
+  Julia runs it before it takes the array, which `step!` can change. Give the
+  result a name in a line before.
+
 ### A copy of a state is a state of its own
 
 - **Another value than before, now Julia's:** after `e = copy(inner)`, or
@@ -72,6 +91,15 @@ this file. An entry that breaks something a dependant relies on says
   states of one kind gives a state, as `if c; e = one; else; e = other; end`
   does. It gave one value, whose computed fields did not follow a write to an
   input.
+- **Another value than before, now Julia's:** a state in a named tuple keeps its
+  equations in `(; e, k) = (; e=inner, k=1.0)`, and in `r = c ? z : y` for two
+  named tuples with states of one kind. After `e.u = 50.0`, `e.total` was the
+  value from before.
+- **Breaking:** where an expression makes the named tuple, as in
+  `r = c ? (; in=one, k=1.0) : (; in=other, k=2.0)`, `r.in` has the values of the
+  state and not its equations. A read of a field that they compute is refused
+  after a write to an input, as `r.in.u = 50.0; out = r.in.total`. It gave the
+  value from before the write. Write `if c; r = (; in=one, k=1.0); else; ...`.
 - **Breaking:** a copy of a state that was given one quantity for two inputs, as
   `inner = state(x, x)`, is refused where a line gives one of the two another
   value and what the equations make of them is read after that. The equations do
@@ -131,6 +159,109 @@ this file. An entry that breaks something a dependant relies on says
 - A fit of `sample_fits` without a report is refused as before, and the message
   now names the call that makes the report, `finalize_fit_diagnostics(output)`.
 - Julia's `WarmupHMCGPU` warns as before, once.
+
+### A loop over several entries that writes into them
+
+- **Breaking:** a loop or a comprehension inside of an expression that writes into
+  the arrays of `v[1:2]` is refused where these are quantities of the state, as
+  `t = sum(map(v -> (for u in v[1:2]; sort!(u); end; 0.0), ((x, w), (x, w))))`.
+  `x` and `w` kept their values, and Julia sorts both. The message names the part
+  to copy: `deepcopy(v[1:2])`. The same loop over `v` was refused already.
+  - The same goes for a loop over a name for such entries, as after
+    `r = v[1:2]`, for a loop over a choice between two ranges or over a name
+    for a list `[x, w]`, and for a tuple on the left, as in
+    `local (a, b) = v[1:2]; sort!(b)`.
+  - In `local (a, b..., u) = r`, Julia takes `u` from the end of `r`. The
+    check follows that entry even when the tuples in a loop differ in length.
+    After a change to a list, such as `pop!(r)` or `push!(r, x)`, it allows
+    for any of the arrays the list can hold. This can also refuse a write
+    into a copy when the same list holds an array of the state.
+
+### A write into what `float(x)` gives
+
+- `sort!(float(k))` is built where `k` holds whole numbers: Julia makes a new
+  array there. Up to now such a line was refused by the call, whatever `k` was.
+  The build goes by the type now, for `float`, `real`, `conj` and
+  `permutedims`. For an `x` that has the type already, `float(x)` is `x`
+  itself, and the line is refused as before, when the method is built. So is
+  one with `permutedims` of a matrix whose entries are arrays: the new matrix
+  has the same ones. For `oftype(w, x)` and `convert(T, x)` the refusal still
+  goes by the call.
+
+### `w .= y` fills the array `w`
+
+- **Another value than before, now Julia's:** `w .= y` was built as `w = y`. A
+  `y` of one number or of fewer entries than `w` took the place of the array
+  where the build could not tell, as in `w .= last(v)`, `w .= [x]` and
+  `M .= [x, y]`. The line fills the array now, as in Julia, and each entry keeps
+  its type: `w .= k` with whole numbers in `k` gives an array of `Float64` where
+  `w` is one.
+- **Built now:** `w .= 4.0`, `w .= x`, `w .= sum(w)`, `M[:, 1] .= x` and
+  `r.p .= x`, which stopped with "inconsistent sampler layout", and each line
+  that stopped with "has one number on the right", "cannot tell whether" or
+  "which calls a method or draws on the right of `.=`".
+- `M[:, k] .= next!()` and `M[k, :] .= next!()` now fill the selected column
+  or row when the call returns a number or a vector of length one. They used
+  to stop at the slice size check. The call runs once, after the selection.
+  A plain `=` still takes a replacement of the required size. A step
+  returning a 2×1 matrix for a length-two column still stops at the
+  slice size check, even though Julia allows the trailing singleton axis.
+- The refusal of `w[:] .= 4.0` now suggests `w .= 4.0` for a vector. A single
+  colon on a matrix selects its entries in column order.
+- **Still refused:** `u = let e = x; c && (e = v); e end; w .= u` for one number
+  `x` and an array `v`. A name of its own needs a shape, and `u` can be either.
+  Write the `let` on the right of `.=`, which is built.
+- **Refused now, as in Julia:** `w .= v[1:2]` for an array `w` with three
+  entries. It gave `w` two entries.
+- A second name of `w` is asked as before: after `t = w`, a line `w .= y` and
+  then a read of `t` is refused.
+
+### Inferred results and kernel expressions
+
+- **Built now, without an example in `hints`: one number that a pure function
+  makes of a named tuple or a tuple of numbers,** as `b = mean_of(a)` after
+  `a = moments_of(x)`, in an equation of a state and in an update. The build
+  stopped with "cannot infer sampler layout for b" until the call gave
+  `hints=(; b=0.0)`. A call that still gives the example is built as before.
+- **The same for a function that is marked `@traceable`, whatever it takes:** a
+  number, or several in a tuple or a named tuple, that it makes of arrays, as
+  `near = all_near(before, after, 1e-9)`. The mark says that the function is pure,
+  which Julia does not prove for one that reads an array.
+  - A state that holds `ess_rhat_point`, or calls `worst_ess_rhat`, needs no
+    `hints` for it any more.
+- The build still asks for an example where the function returns an array or a
+  named tuple inside another one, where Julia cannot tell the type of the number
+  before the call, as for `s.mu > 0 ? s.mu : 0`, where an argument is a transposed
+  vector, and where a function without the mark is not pure, as one that reads a
+  `Ref`.
+- **The refusal of an assignment inside an expression explains how to keep
+  the order of reads and writes.** For `(u > 0 ? x : y) .= 4.0` the example
+  uses `x .= 4.0` and `y .= 4.0` in the two arms. Save earlier reads and keep
+  the write under the same conditions. When an arm is an expression such as
+  `x'`, check which array the expression writes into.
+- **Built now: an expression that writes into an array which it makes itself, under a
+  name of its own,** as `t = let a = copy(y); a[1] = 0.0; sum(a) end`, in an update
+  and in an equation of a state. The name can be that of a `let`, of a loop, of a
+  `local` in one of these, or the argument of a function that the expression defines.
+  The build stopped with "writes into `input_1`, an input of the kernel".
+  - A name for an array of the state is that array, as in `let a = y; sort!(a) end`.
+    A write into it stays refused, also where a function can hand on what it is given.
+- **`global` in a kernel is refused where the text is defined, with what to write in
+  its place:** the module's value goes to the kernel as an input. A `let` with it in
+  an equation or an update stopped at the build before, with Julia's "new globals
+  cannot be created in a generated function". In a function or a generator, as in
+  `sum(a -> (global k; k * a), x)`, the build found no shape for `k`, unless the
+  state had a quantity of that name too. Only then it gave the module's value.
+- An argument before a later step of the same call is kept only where it reads a
+  quantity. A name that a `local`, a `let`, a loop or a function of the argument
+  gives a value counted as one. No value changes.
+- **`@kernel` writes less for a line with several choices by one condition,** as
+  `y = (flag ? a : b) + (flag ? c : d)`. It writes such a line once for each answer
+  that the build may know, and asked the condition anew each time it stood in the
+  line: this one was written for nine cases, and is for three now. With four such
+  choices the code of the line is about 30 times shorter. Different conditions still
+  multiply: give each choice a name in a line of its own before. A named tuple with
+  a choice in each field is written field by field, as before.
 
 ## 0.1.100
 

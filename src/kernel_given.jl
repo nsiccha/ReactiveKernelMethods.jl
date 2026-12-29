@@ -29,13 +29,20 @@
 # and one stands for a condition that the run answers, and not the build (`_by_build`):
 #   Expr(:kr_run, c)
 
+# A name that a line gives a part of its right side: in turn, as `u in v[1:2]` does, or by a tuple on the left, as
+# `(a, b) = v[1:2]`.
+struct _NameGiven
+    name::Symbol
+    in_turn::Bool
+end
 # One reading of a call, or of a read of an entry or a field; or of a function of the text, whose argument `name` has the
-# value. `called` is false where it was read in a function of the text for no call of that function.
+# value; or of a line that gives `name` the value. `called` is false where it was read in a function of the text for no call of
+# that function.
 struct _ReadValue
     node::Expr
     value::Any
     called::Bool
-    name::Union{Nothing,Symbol}
+    name::Union{Nothing,Symbol,_NameGiven}
 end
 # A function of the text that a function of which nothing is known can call: with what, and what comes back. Each reading of
 # the function around it makes it anew. All that are made are held as this one.
@@ -157,10 +164,21 @@ function _value_in!(t::_TextValues, x)
         for a in _targets(target)
             Meta.isexpr(a, (:ref, :.)) ? foreach(right, a.args) : Meta.isexpr(a, :call) && right(a)
         end
-        # `a .= b` and `a .+= b` write numbers into the array that `a` is.
-        (head === :.= || startswith(String(head), ".")) && return nothing
+        # `r[1:1] .= [x]` writes into r. In `b = r[1:1]; b .= [x]` only the copy b changes.
+        # A single index can select a list itself, as in `f[1] .= [x]` for `f = [r]`.
+        if head === :.=
+            dest = Meta.isexpr(target, :ref) && _names_several(target.args[2:end]) ? first(target.args) : target
+            name = _kr_root(dest)
+            if name isa Symbol && Meta.isexpr(get(t.names, name, nothing), (:vect, :kr_of, :ref, :tuple, :.))
+                _list_after_write!(t, _replace_node(dest, name, t.names[name]), Any[_entry_of(given)])
+            end
+        end
+        # A dotted assignment keeps the array under the same name.
+        startswith(String(head), ".") && return nothing
         head === :(=) || (given = Expr(:call, _kr_updates[head], target isa Symbol ? value(target) : target, given))
+        seen = length(t.taken)
         _takes_value!(t, target, given)
+        Meta.isexpr(target, :tuple) && _note_names!(t, x, seen, false)
         return given
     elseif head in (:if, :elseif)
         c, before, depth = _condition_in!(t, x), copy(t.names), length(t.path)
@@ -195,6 +213,10 @@ function _value_in!(t::_TextValues, x)
         return value(last(args))
     elseif isnothing(t.decided)
         return right(x)
+    elseif head in (:vcat, :hcat) || (head === :ncat && first(args) == 2 && !any(a -> Meta.isexpr(a, :nrow), args))
+        # `[[x]; [y]]` has the same entries as `vcat([x], [y])`. A row in the brackets joins its entries horizontally.
+        rows = head === :ncat ? args[2:end] : Any[Meta.isexpr(a, :row) ? Expr(:hcat, a.args...) : a for a in args]
+        return _value_of_call!(t, x, GlobalRef(Base, head === :vcat ? :vcat : :hcat), rows)
     elseif head === :do
         f, given... = first(args).args
         return _value_of_call!(t, x, f, Any[last(args); given])
@@ -387,9 +409,64 @@ function _called_with!(t::_TextValues, f, args)
 end
 # The value of `x`, the call of `f` with the arguments `args`.
 function _value_of_call!(t::_TextValues, x, f, args)
-    found = _returned_by(t, _called_with!(t, f, args)...)
+    called, given = _called_with!(t, f, args)
+    found = _returned_by(t, called, given)
+    _is_writing_name(called) && _changed_list!(t, called, filter(!_is_keyword, given))
     _note!(t, x, found)
     found
+end
+# After `pop!(r)` or `reverse!(r)`, the last entry of `r` need no longer be the last one written in the list.
+# A write can add an entry too. In `f = [r]; push!(r, x)`, both `r` and the list in `f` can now hold `x`.
+function _changed_list!(t::_TextValues, called, given)
+    isempty(given) && return
+    list, name = first(given), _julias_name(called, t.caller)
+    list isa Expr || return
+    added = name in (:push!, :pushfirst!) ? _each_given(given[2:end]) :
+        name in (:append!, :prepend!) ? map(_entry_of, given[2:end]) :
+        name in (:copy!, :copyto!) && length(given) == 2 ? Any[_entry_of(last(given))] :
+        name === :copyto! && 3 <= length(given) <= 5 ? Any[_entry_of(given[3])] :
+        name === :splice! && length(given) == 3 ? Any[_entry_of(last(given))] :
+        name === :insert! ? given[3:end] :
+        name in (:setindex!, :fill!) ? first(given[2:end], 1) : Any[]
+    _list_after_write!(t, list, added)
+end
+function _list_after_write!(t::_TextValues, list, added)
+    made = IdDict{Any,Any}()
+    # Follow the same objects as the names hold. A number chooses one list in `f[1]`, an unknown index any of them.
+    function written(a, at)
+        a isa Expr || return
+        if Meta.isexpr(a, :ref, 2) && _names_several(a.args[2:2])
+            # A slice is a new list. A list that it holds, as in `f[1:n][i]`, can be any entry of the original.
+            isempty(at) || written(first(a.args), (_SOME_INDEX, Base.tail(at)...))
+        elseif Meta.isexpr(a, (:ref, :.), 2) && !_is_dotted_call(a)
+            written(first(a.args), (last(a.args), at...))
+        elseif Meta.isexpr(a, (:if, :elseif))
+            foreach(v -> written(v, at), a.args[2:end])
+        elseif !isempty(at) && a.head === :kr_of
+            foreach(v -> written(v, Base.tail(at)), a.args)
+        elseif !isempty(at)
+            selected = _entry_spelled_out(a, Any[first(at)], nothing, false)
+            isnothing(selected) || written(selected, Base.tail(at))
+        end
+        isempty(at) && (Meta.isexpr(a, :vect) || !isempty(added)) || return
+        # A reordered list still holds the same entries. A later `f[i]` can name any of them.
+        entries = a.head in (:vect, :kr_of) ? a.args : (a,)
+        made[a] = _shortened(Expr(:kr_of, entries..., added...), t.caller)
+    end
+    written(list, ())
+    isempty(made) && return
+    # Keep untouched lists by identity. If `f = [r, s]`, a change to `r` must leave the other entry the very same `s`.
+    function after(a)
+        a isa Expr && a.head ∉ (:quote, :inert) || return a
+        get!(made, a) do
+            parts = Any[after(p) for p in a.args]
+            all(i -> parts[i] === a.args[i], eachindex(parts)) ? a : Expr(a.head, parts...)
+        end
+    end
+    for (n, v) in t.names
+        next = after(v)
+        next === v || _takes_value!(t, n, next)
+    end
 end
 # The value of `f.(args...)`, which calls `f` on an entry of each argument.
 function _value_of_dotted!(t::_TextValues, f, args)
@@ -611,21 +688,47 @@ function _value_of_generator(t::_TextValues, x)
     x.head === :flatten && return _value_in!(t, term)
     inner = _TextValues(t.caller, n -> true, Any[], copy(t.names), t.read, t.calls)
     for range in ranges, r in (Meta.isexpr(range, (:filter, :block)) ? Iterators.reverse(range.args) : (range,))
-        Meta.isexpr(r, :(=)) && _takes_entry!(inner, r.args[1], _value_in!(inner, r.args[2]))
+        Meta.isexpr(r, :(=)) && _takes_entries!(inner, r, _value_in!(inner, r.args[2]))
     end
     Expr(:generator, _value_in!(inner, term))
+end
+# The loop over `head`, as `u = parts`, whose right side has the value `range`.
+function _takes_entries!(t::_TextValues, head, range)
+    seen = length(t.taken)
+    _takes_entry!(t, first(head.args), range)
+    _note_names!(t, head, seen, true)
+end
+# Notes the line `x` for each name that it gives a value with an array of the state in it: `t.taken` has what the line gave after
+# `seen`. No call and no bracket says in the text that `a` is such an array after `(a, b) = v[1:2]`. ReactiveKernels asks about
+# some of these names itself, and takes others for new arrays.
+function _note_names!(t::_TextValues, x, seen, in_turn)
+    for (n, value) in Iterators.drop(t.taken, seen)
+        isempty(_held_names(value, t.caller)) || _note!(t, x, value, _NameGiven(n, in_turn))
+    end
 end
 # `target` takes the entries of `range` in turn.
 function _takes_entry!(t::_TextValues, target, range)
     called = Meta.isexpr(range, :call) ? _called_name(first(range.args)) : nothing
-    if Meta.isexpr(target, :tuple) && called in (:enumerate, :pairs) && length(target.args) == 2 && length(range.args) == 2
-        _takes_value!(t, target.args[1], _SOME_INDEX)
-        _takes_value!(t, target.args[2], _entry_of(range.args[2]))
-    elseif Meta.isexpr(target, :tuple) && called === :zip && length(target.args) == length(range.args) - 1
-        foreach((a, r) -> _takes_value!(t, a, _entry_of(r)), target.args, range.args[2:end])
+    if Meta.isexpr(target, :tuple) && called in (:enumerate, :pairs) && length(range.args) == 2
+        _takes_value!(t, target, Expr(:tuple, _SOME_INDEX, _entry_of(range.args[2])))
+    elseif Meta.isexpr(target, :tuple) && called === :zip && !any(a -> Meta.isexpr(a, :...), range.args)
+        _takes_value!(t, target, Expr(:tuple, map(_entry_of, range.args[2:end])...))
     else
         _takes_value!(t, target, _entry_of(range))
     end
+end
+# In `a, b..., u, v = value`, the last two names count from the end. Each possible tuple can have a different length.
+# If the text does not say the length, any entry can stand in one of those places.
+function _from_rest(value, rest, after, offset)
+    if Meta.isexpr(value, (:if, :elseif), 3)
+        return Expr(:if, first(value.args), (_from_rest(a, rest, after, offset) for a in value.args[2:3])...)
+    elseif Meta.isexpr(value, (:tuple, :vect)) && !any(a -> Meta.isexpr(a, (:parameters, :...)), value.args)
+        stop = length(value.args) - after
+        if stop >= rest - 1
+            return iszero(offset) ? Expr(value.head, value.args[rest:stop]...) : value.args[stop + offset]
+        end
+    end
+    iszero(offset) ? Expr(:kr_of, value) : _entry_of(value)
 end
 # `target = value`.
 function _takes_value!(t::_TextValues, target, value)
@@ -643,14 +746,28 @@ function _takes_value!(t::_TextValues, target, value)
         end
         whole = Meta.isexpr(value, :tuple) && length(value.args) == length(target.args) &&
             !any(a -> Meta.isexpr(a, (:parameters, :...)), value.args)
-        foreach(eachindex(target.args), target.args) do i, a
-            Meta.isexpr(a, :...) ? _takes_value!(t, only(a.args), Expr(:kr_of, value)) :       # `a, rest... = value`
+        rest = findfirst(a -> Meta.isexpr(a, :...), target.args)
+        entries = isnothing(rest) ? value : _spelled_out(value, t.caller, false, _HANDS_ON_BY_TYPE)
+        for (i, a) in enumerate(target.args)
+            if !isnothing(rest) && i >= rest
+                part = _from_rest(entries, rest, length(target.args) - rest, i - rest)
+                _takes_value!(t, i == rest ? only(a.args) : a, part)
+            else
                 _takes_value!(t, a, whole ? value.args[i] : Expr(:ref, value, i))
+            end
         end
     elseif Meta.isexpr(target, (:ref, :.))
         # A value inside one that has a name of the text's own. A part of an argument is the caller's, and stays what it is.
         name = _kr_root(target)
-        name isa Symbol && get(t.names, name, name) !== name && _takes_value!(t, name, Expr(:kr_of, t.names[name], value))
+        if name isa Symbol && get(t.names, name, name) !== name
+            list = t.names[name]
+            if target.head === :ref && Meta.isexpr(list, (:vect, :kr_of, :ref, :tuple, :.))
+                # `f[1][1] = x` changes the list at `f[1]`, just as `setindex!(f[1], x, 1)` does.
+                _list_after_write!(t, _replace_node(first(target.args), name, list), Any[value])
+            else
+                _takes_value!(t, name, Expr(:kr_of, list, value))
+            end
+        end
     end
     nothing
 end
@@ -681,15 +798,29 @@ function _value_of_loop!(t::_TextValues, x)
         foreach(n -> t.names[n] = holding(n), carried)
         if x.head === :for
             for r in (Meta.isexpr(first(x.args), :block) ? first(x.args).args : x.args[1:1])
-                Meta.isexpr(r, :(=)) && _takes_entry!(t, r.args[1], _value_in!(_as_value(t, r.args[2]), r.args[2]))
+                Meta.isexpr(r, :(=)) && _takes_entries!(t, r, _value_in!(_as_value(t, r.args[2]), r.args[2]))
             end
         else
             _value_in!(t, first(x.args))
         end
+        inside = length(t.taken)
         _value_in!(t, last(x.args))
         settled = true
-        for (n, value) in t.taken[taken+1:end]
-            n in carried || continue
+        for i in taken+1:length(t.taken)
+            n, value = t.taken[i]
+            if !(n in carried)
+                # A call in the range or body can change a list without assigning its name. Its value still holds
+                # what it held before the call. Keep the lists themselves so that a later write finds their other names.
+                haskey(before, n) && before[n] isa Expr || continue
+                i <= inside && x.head === :for && haskey(_assignments!(Dict{Symbol,Int}(), first(x.args)), n) && continue
+                if !haskey(held, n)
+                    held[n] = Expr(:kr_of)
+                    _hold_parts!(held[n], before[n], t.caller)
+                    functions[n] = _functions_in(before[n])
+                    settled = false
+                end
+                before[n] = value
+            end
             _hold_parts!(held[n], value, t.caller) && (settled = false)
             for f in _functions_in(value)
                 k = findfirst(g -> g.text === f.text, functions[n])
@@ -719,9 +850,10 @@ _where(c, holds, value) = (none = Expr(:kr_new, Union{}); Expr(:if, c, holds ? v
 
 # The parts of the expression `x` that its value can be, can be read from, or can hold: `a` and `b` for `c ? a : b`, and
 # `x` for `vec(x)`. None for a value that Julia makes, as `2 .* x`. A call of a function that is not Julia's own is no such
-# expression (`_is_asked`). The names of `x` are those of a text in `caller`.
+# expression (`_is_asked`). The names of `x` are those of a text in `caller`. A value that the build follows is read in `Base`:
+# there `_given_places!` answers for `float(x)` by the type.
 function _parts_of(x::Expr, caller)
-    out = _spelled_out(x, caller, true)
+    out = _spelled_out(x, caller, true, caller === Base ? _HANDS_ON_BY_TYPE : ())
     isequal(out, x) ? _parts_there(x, caller) : Any[out]
 end
 function _parts_there(x, caller)
@@ -924,6 +1056,14 @@ function _given_questions(updates, caller, counting, x, said, choices=_choices)
     readings = filter(r -> r.called || !haskey(called, r.node), text.read)
     asked, unnamed, written, done = Any[], Any[], IdDict{Any,Any}(), Tuple{Any,Any,Any}[]
     bound = _names_bound_in!(Set{Symbol}(), x)
+    # In `(r, a) = ...; for (u, b) in r; sort!(b); end`, the head is asked about each entry of `r` itself. Following
+    # a write back through it as well would count a write into `b` against `u`. Only a bare name has no other reads or
+    # writes of its own to keep in the question.
+    separate = IdDict{Any,Any}()
+    for r in readings
+        r.name isa _NameGiven && last(r.node.args) isa Symbol || continue
+        separate[r.node] = Expr(:(=), first(r.node.args), gensym(:given))
+    end
     # Asks whether `value`, which `part` has in the text at `node`, can be an array of the text. `part` is written there.
     function ask!(node, part, value)
         value = _as_followed(value)
@@ -938,7 +1078,7 @@ function _given_questions(updates, caller, counting, x, said, choices=_choices)
     end
     for (k, r) in enumerate(readings)
         call, its = r.node, r.value
-        if !isnothing(r.name)
+        if r.name isa Symbol
             isempty(_held_names(its, caller)) && continue
             # The text has the body of a function, and no `arguments -> body` where it writes `function`.
             body = last(call.args)
@@ -949,7 +1089,7 @@ function _given_questions(updates, caller, counting, x, said, choices=_choices)
             functions = apart ? Tuple(_is_written(a) for a in entries) : ()
             whole, places = get!(written, (call, r.name, functions)) do
                 each = isempty(functions) ? Any[r.name] : Any[f ? :(() -> nothing) : gensym(:given) for f in functions]
-                reads = _spelled_out(_without_updates(updates, _splats_as_arguments(body, r.name, each)), caller)
+                reads = _spelled_out(_without_updates(updates, _splats_as_arguments(body, r.name, each)), caller, false, _HANDS_ON_BY_TYPE)
                 into = _written_names(reads, caller, union(bound, (r.name,), Iterators.filter(n -> n isa Symbol, each)), counting)
                 r.name in into, findall(in(into), each)
             end
@@ -969,22 +1109,34 @@ function _given_questions(updates, caller, counting, x, said, choices=_choices)
         asked_of = of_several ? !isempty(_held_names(its, caller)) :
             Meta.isexpr(its, :call) ? call.head in (:call, :do) && _is_asked(its, caller) :
             (call.head in (:call, :do) || (_is_dotted_call(call) && !_is_dotted_call(its))) && !isempty(_held_names(its, caller))
-        asked_of || _can_hold_entries(its, caller) || _can_be_bound(its) || continue
+        # A line that gives a name such an entry is asked about where the text writes into the name, as in
+        # `for u in v[1:2]; sort!(u); end`.
+        named = r.name isa _NameGiven
+        named || asked_of || _can_hold_entries(its, caller) || _can_be_bound(its) || continue
         # What is written can be one entry of the value, as in `sort!(pair(x)[1])`.
         part, value = call, its
-        for next in Iterators.drop(readings, k)
-            next.node === call && break
-            _reads_entry(next.node, part) && ((part, value) = (next.node, next.value))
+        if !named
+            for next in Iterators.drop(readings, k)
+                next.node === call && break
+                _reads_entry(next.node, part) && ((part, value) = (next.node, next.value))
+            end
         end
-        get!(written, part) do
+        get!(written, (part, r.name)) do
             entry = gensym(:entry)
-            reads = _spelled_out(_without_updates(updates, _splats_as_arguments(_replace_node(x, part, entry))), caller)
+            # `float(mine(x))` is asked about as a whole.
+            # No other name of the line has a part in this question.
+            line = named ? Expr(:(=), r.name.name, r.name.in_turn ? Expr(:tuple, entry) : entry) : entry
+            reads = named ? _kr_replaced!(copy(separate), x, part, line) : _replace_node(x, part, line)
+            reads = _without_updates(updates, _splats_as_arguments(reads))
+            reads = _spelled_out(reads, caller, false, _HANDS_ON_BY_TYPE)
             # The whole text does not show a write in a function that another one returns, as in `a -> (b -> sort!(f(b)))`,
             # and none in what is called, as in `pick(sort!(f(x)))(y)`.
             names = union(bound, (entry,))
             any(e -> entry in _written_names(e, caller, names, counting), _texts_around(reads, entry))
         end || continue
-        ask!(part, part, value)
+        # For a loop or a tuple on the left, the part to copy is the whole right side. Represent it by just the
+        # entry that is written: in `(a, b) = (x, y[1:2]); sort!(b)`, the presence of `x` must not count against `b`.
+        named ? ask!(part, last(part.args), Expr(:tuple, value)) : ask!(part, part, value)
     end
     append!(asked, unnamed)
 end
@@ -1439,8 +1591,7 @@ Base.@nospecializeinfer function _given_places!(places::Vector{Any}, ctx, @nospe
     # `[w...]` holds the entries of `w`, and not `w`.
     Meta.isexpr(x, :..., 1) && return again(Expr(:ref, only(x.args), _SOME_INDEX))
     x isa Union{_HeldPlace,_HeldCall,Expr} && can(_type_held(ctx, x)) || return places
-    # `permutedims` makes a new matrix of a matrix. That of a vector is the vector, as one row.
-    Meta.isexpr(x, :call, 2) && _called_name(first(x.args)) === :permutedims && _type_held(ctx, last(x.args)) <: Matrix && return places
+    _goes_by_type(x) && return _makes_by_type(ctx, x) ? places : again(last(x.args))
     # Julia compares no array with a number.
     Meta.isexpr(x, :call) && _called_name(first(x.args)) in _HANDS_ON_LARGEST &&
         any(a -> _type_held(ctx, a) <: Number, x.args[2:end]) && return places
@@ -1454,6 +1605,24 @@ Base.@nospecializeinfer function _given_places!(places::Vector{Any}, ctx, @nospe
         foreach(again, isempty(parts) ? _entry_parts(ctx, x, can) : parts)
     end
     places
+end
+# Whether `x`, a value that the build follows, is a call of `_HANDS_ON_BY_TYPE`, and whether that makes a new array of the array
+# that it is given. `permutedims` does of a matrix, and that of a vector is the vector, as one row. `conj` does of complex
+# numbers. The others give an `Array` back where it has the type already, and make a new one of another type and of a view.
+# Of any other array, as of a `Diagonal`, the value can hold a part.
+function _goes_by_type(@nospecialize(x))
+    Meta.isexpr(x, :call) && (name = _julias_name(first(x.args), Base)) in _HANDS_ON_BY_TYPE &&
+        length(x.args) == (name in _HANDS_ON_LAST ? 3 : 2) && !any(_is_keyword, x.args[2:end])
+end
+Base.@nospecializeinfer function _makes_by_type(ctx, x::Expr)
+    name, A = _julias_name(first(x.args), Base), _type_held(ctx, last(x.args))
+    A <: Union{Array,SubArray} && A !== Union{} || return false
+    # The new array of `permutedims([x w])` with arrays for its entries has the same ones.
+    _type_has_arrays(A) && return false
+    name === :permutedims && return A <: AbstractMatrix
+    name === :conj && A <: AbstractArray{<:Complex} && return true
+    made = _type_held(ctx, x)
+    made <: Array && typeintersect(A, made) === Union{}
 end
 # The text of the function `f`, as `a -> 2 .* a`, with what it is `given` in the place of its arguments, or `nothing` where these
 # are more than names.
@@ -1590,91 +1759,6 @@ Base.@nospecializeinfer function _kernel_asks_given(s, text::_TextPlace, @nospec
             is=several ? "can hold" : whole ? "can be" : "can share memory with", copied=several ? :deepcopy : :copy)
     end
 end
-# `w .= y` fills the array `w` in Julia, also where `y` is one number. The build takes the line as `w = y` (`_kr_block`), which
-# would give the name the number. It compares the layouts of the two sides, but where `w` has one already, a `let`, a `do`
-# block or a choice is not asked for its own. So the equations of the line are asked once more at the end of the build, with
-# these forms read as well, and the line is refused where `y` is one number on every path. With a form at which every version before 0.1.97 stopped, it is
-# refused unless `y` is known to be none.
-function _kernel_dotted(build, s, @nospecialize(target), @nospecialize(said), place::String="")
-    ctx = s.source
-    layouts = ctx.layouts
-    isnothing(layouts) && return build()
-    before = length(layouts.rules)
-    built = build()
-    rules = layouts.rules[before+1:end]
-    _ask!(ctx) do
-        for rule in rules
-            length(rule.outputs) == 1 && get(layouts.values, only(rule.outputs), nothing) isa AbstractArray || continue
-            what = _on_the_right(ctx, rule, only(rule.outputs), Symbol[])
-            what === :other && continue
-            line, fills = _text_said(_said_built(said)), "`$target = fill(y, size($target))`"
-            throw(ArgumentError(what === :number ? "`$line` has one number on the right. In Julia the line fills the array, " *
-                "and this package would give the name the number. Write $fills, with the expression that computes the number " *
-                "in the place of `y`" : "the build cannot tell whether `$line` has one number or an array on the right. Julia " *
-                "fills the array with one number, and this package would give the name the number. Write $fills for a number " *
-                "and `$target = y` for an array, with the expression that computes it in the place of `y`"))
-        end
-    end
-    _kernel_into!(s, built, place)
-end
-# What the equation `rule` gives `name`: one `:number` on every path, `:unknown` where a form that is new in 0.1.97 keeps the
-# build from telling, or something `:other`. For `w .= u` the name `u` got its layout from `w`, so the lines that give `u` a
-# value are asked. `seen` are the names on the way.
-function _on_the_right(ctx, rule, name::Symbol, seen::Vector{Symbol})
-    layouts, infer = ctx.layouts, rule.infer
-    all(n -> haskey(layouts.values, n), rule.inputs) || return :other
-    if infer isa _MathLayout
-        length(infer.expressions) == length(rule.outputs) || return :other
-        x = infer.expressions[findfirst(==(name), rule.outputs)]
-        env = _math_values(infer, _operands(rule, layouts.values), true)
-        env[_ASKED_FOR_A_NUMBER] = true
-        value = _layout_expr(x, env, infer.author)
-        return value isa Number ? :number : value isa AbstractArray || !haskey(infer.held, _NEW_FORM) ? :other :
-            any(at -> at isa Symbol && !(_declared(ctx, at) || haskey(ctx.types, at)), infer.held[_NEW_FORM]) ? :unknown : :other
-    end
-    !(infer isa _EquationLayout) && length(rule.inputs) == 1 || return :other
-    from = only(rule.inputs)
-    from in seen && return :other
-    lines = filter(r -> from in r.outputs && r.infer !== _layout_back, layouts.rules)
-    found = Symbol[_on_the_right(ctx, r, from, Symbol[seen; from]) for r in lines]
-    isempty(found) || :other in found ? :other : :unknown in found ? :unknown : :number
-end
-# A line of a text whose right side has a form at which every version before 0.1.97 stopped, if none of `names` stands for a
-# quantity where the line is. Each equation that the line adds takes with it what they stand for there: the text has other
-# names than the build for an argument of an update that is called and for what a held state has. `_not_there` is a form that
-# is new whatever the names are.
-const _NEW_FORM = Symbol("#new form")
-const _not_there = Symbol("#not there")
-Base.@nospecializeinfer function _kernel_new_form(build, s, @nospecialize(names::Tuple))
-    layouts = s.source.layouts
-    isnothing(layouts) && return build()
-    before = length(layouts.rules)
-    built = build()
-    stand = Any[haskey(s.arguments, n) ? s.arguments[n] : _kernel_named(s, n) for n in _julia_names(names)]
-    for rule in layouts.rules[before+1:end]
-        rule.infer isa _MathLayout && (rule.infer.held[_NEW_FORM] = stand)
-    end
-    built
-end
-# The names of the right side `x` that this asks for, or `nothing` where it has no such form.
-function _names_of_new_form(x)
-    names = Symbol[]
-    _has_new_form(n -> (push!(names, n); true), x) && push!(names, _not_there)
-    isempty(names) ? nothing : Tuple(unique!(names))
-end
-# Whether `x` has a form at which every version before 0.1.97 stopped: a `do` block, a type in the head of a `let`, or a name
-# that a `let`, a `local` or the definition of a function in it binds and that is neither `known` nor one of `own`, which a
-# function or a comprehension around it binds.
-function _has_new_form(known, x, own=Symbol[])
-    x isa Expr && x.head ∉ (:quote, :inert) || return false
-    x.head === :do && return true
-    names = _declared_names!(Symbol[], x.head in (:let, :->) ? last(x.args) : x)
-    x.head === :let && (_names_type(first(x.args)) && return true; _bound_names!(names, first(x.args)))
-    any(n -> !(n in own || known(n)), names) && return true
-    any(((part, bound),) -> _has_new_form(known, part, bound), _parts_with_names(x, own))
-end
-_names_type(t) = Meta.isexpr(t, :(::)) || Meta.isexpr(t, :(=)) && _names_type(first(t.args)) ||
-    Meta.isexpr(t, (:block, :tuple, :parameters)) && any(_names_type, t.args)
 # The update `called` writes `part`, which it is told as the value `given` of its own: a copy of one of `places`, or with
 # `value`, the text of a call, what the call returned. If that is a named tuple, nothing reads the write after the call. So
 # the statement is refused where the named tuple can be one of the text. A number or an array is told in a copy. With `way`,

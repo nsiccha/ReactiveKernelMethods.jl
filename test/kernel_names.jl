@@ -190,6 +190,11 @@ second(what, old, new, wrote, read; by="go!", back=false) = "`$by` gives the $wh
         refused("y", "r", "y", "r", "act!(1.0)"; by="act!",
             updates="act!(a; r=y) = begin\nstep!()\nout = a * sum(r)\nend\nstep!() = begin\ny .= 2 .* y\nend")
     end
+    # Reading an entry under the name that missed a write still needs its old value.
+    for write in ("y .= y .+ 1.0", "y .+= 1.0", "y .= w .+ y[1]", "y .= sum(y)", "y .= y", "y[1:1] .= 0.0", "if c\ny .= w\nend")
+        refused("y", "z2", "z2", "y", "z2 = y\nz2[1] = 9.0\n$write\nout = sum(y)")
+    end
+    refused("y", "z2", "y", "z2", "z2 = y\nz2[1] = 9.0\ny .= w\nout = sum(z2)")
     # What the update returns has no name in the text, and goes by the one that it had.
     refused("y", "t.a", "y", "t.a", "t = both(y)\ny[1] = 5.0\nout = sum(t.a)";
         updates="both(r) = begin\nreturn (; a=r, b=1.0)\nend")
@@ -212,6 +217,12 @@ end
     right("a1, b1 = y, copy(y)\nb1[1] = 9.0\nout = sum(a1)")
     right("t = copy(w')\nw[1] = 9.0\nout = sum(t)")
     right("w[1] = 9.0\nt = w'\nout = sum(t)")
+    # A line that writes every entry needs none of the old ones, and one that reads them does.
+    @testset "$write after a write that the name has missed" for write in ("y .= w", "y .= 2.0", "y .= 2 .* w", "y .= z2", "copy!(y, w)")
+        right("z2 = y\nz2[1] = 9.0\n$write\nout = sum(y)")
+        right("z2 = hands_on!(y)\n$write\nout = sum(y)"; updates="hands_on!(a) = begin\na[1] = 9.0\nreturn a\nend")
+        right("z2 = y\nz2[1] = 9.0\n$write\ny[1] += 1.0\nout = sum(y)")
+    end
     # What the second name holds is computed anew, or the name gets another value.
     right("z2 = y\nz2 = 2 .* z2\nout = sum(y)")
     right("z2 = y\nz2 = w\ny[1] = 9.0\nout = sum(z2)")
@@ -390,9 +401,10 @@ end
     refused(chosen * "writes into `z.p` and reads `t.p` after that", "t = copy(z)\nt = c ? z : t\nz.p[1] = 5.0\nout = sum(t.p)")
     refused("gives `t` the value `z`, which in Julia can be the named tuple `z` itself", "t, s = z, 1.0\nt.b = 5.0\nout = z.b")
     @test gives_julias_values("t = copy(z)\nif c\nt = copy(z)\nend\nz.p[1] = 5.0\nout = sum(t.p)", (:out,))
-    # The array that the line writes into has no name of its own.
-    refused("writes into `c ? w : y`, which in Julia shows an array and is no copy of it, and reads `w` after that",
-        "copy!(c ? w : y, 2 .* w)\nout = sum(w)")
+    # Julia writes into the chosen array. Check both arrays, whichever one the condition selects.
+    for c in (true, false)
+        @test gives_julias_values("copy!(c ? w : y, 2 .* w)\nout = sum(w)", (:out, :w, :y); inputs=(; INPUTS..., c))
+    end
     @test gives_julias_values("if c\ncopy!(w, 2 .* w)\nelse\ncopy!(y, 2 .* w)\nend\nout = sum(w)", (:out,))
     # A tuple holds the array in any of its places, and a copy of the tuple would hold it too.
     @testset "$pair" for pair in ("(y, w)", "(w, 2.0)", "(2.0, w)", "(2.0, w')")
@@ -1108,6 +1120,48 @@ end
     right(15.5, "e = copy(one)\ncopy!(e, other)\nout = e.total")
     right(15.5, "copy!(one, other)\nout = one.total")
     right(65.0, "e = copy(one)\ncopy!(e, other)\ne.u = 50.0\nout = e.total")
+end
+
+# A state that stands in a named tuple. A line that names the tuple, or writes it out, hands the state on with its equations. An
+# expression makes one value of it, and the build does not know what it made it of.
+@testset "a state in a named tuple that a line hands on, $kind" for kind in ("weighed", "point")
+    equations = "inner = $kind(a, b)\nother = $kind(b, a)"
+    right(value, body) = @test gives_out(value, equations, body)
+    refused(at, body) = @test_throws "`$at` is what an expression made of the state `inner`, and the build cannot tell whether that " *
+        "is the state again. A line gives `$at.u` another value, and `$at.total` is read after that" of_states(equations, body)
+    follows(e) = "$e.u = 50.0\nout = $e.total"
+    right(55.0, "(; e, k) = (; e=inner, k=1.0)\n" * follows("e"))
+    right(55.0, "(; k, e) = (; e=inner, k=a + 1.0)\n" * follows("e"))
+    right(6.5, "(; e, k) = (; e=inner, k=1.0)\ne.u = 50.0\nout = inner.total")
+    named = "z = (; in=inner, k=1.0)\ny = (; in=other, k=2.0)\nr = c ? z : y\n"
+    right(55.0, named * follows("r.in"))
+    right(55.0, named * "e = r.in\n" * follows("e"))
+    right(6.5, named * "r.in.u = 50.0\nout = z.in.total")
+    chosen = "r = c ? (; in=inner, k=1.0) : (; in=other, k=2.0)\n"
+    refused("r.in", chosen * follows("r.in"))
+    refused("e", chosen * "e = r.in\n" * follows("e"))
+    refused("e", "(; e, k) = c ? (; e=inner, k=1.0) : (; e=other, k=2.0)\n" * follows("e"))
+    refused("e", "r = let z = (; in=inner, k=1.0); z end\ne = r.in\n" * follows("e"))
+    refused("r.of.in", "r = c ? (; of=(; in=inner), k=1.0) : (; of=(; in=other), k=2.0)\n" * follows("r.of.in"))
+    # Where no line writes an input, or nothing reads what follows it, the values are Julia's.
+    right(6.5, chosen * "out = r.in.total")
+    right(50.5, chosen * "r.in.u = 50.0\nout = r.in.u + r.in.t")
+    right(9.0, chosen * "r.in.u = 50.0\nr.in.total = 9.0\nout = r.in.total")
+    # What the words propose.
+    right(55.0, "if c\nr = (; in=inner, k=1.0)\nelse\nr = (; in=other, k=2.0)\nend\n" * follows("r.in"))
+end
+
+@kernel with_weights(u) = begin
+    weights = 2 .* u
+end
+@testset "every entry of an array that a state in a named tuple computes" begin
+    of_two(write) = build("inner = with_weights(y)\nother = with_weights(w)", "r = c ? (; in=inner, k=1.0) : (; in=other, k=2.0)\n" *
+        "r.in.u = 3 .* w\n$write\nout = sum(r.in.weights)", (:out,))
+    for (write, value) in ("r.in.weights .= 4.0" => 8.0, "r.in.weights .= 2 .* y" => 6.0)
+        s = of_two(write)
+        @test run!(s).out == value && transition!(prepare_julia(s)).out == value
+    end
+    @test_throws "A line gives `r.in.u` another value, and `r.in.weights` is read after that" of_two("r.in.weights .= 2 .* r.in.weights")
 end
 
 # A function can give back the state that it took, and the build sees one value with the state's fields.
