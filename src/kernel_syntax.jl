@@ -90,6 +90,8 @@ end
 _refuse(what, instead) = throw(ArgumentError(_local_words("a kernel update cannot use $what; $instead")))
 
 const _KERNEL_CONSTANTS = (:Inf, :NaN, :π, :nothing, :missing, Symbol(":"))
+# In a subscript Julia binds `begin` and `end` to the indexed dimension.
+_kernel_literal(x) = x in _KERNEL_CONSTANTS || x in (:begin, :end)
 _is_dotted_name(x) = (x isa Symbol && x ∉ _KERNEL_CONSTANTS) || (Meta.isexpr(x, :., 2) && x.args[2] isa QuoteNode && _is_dotted_name(x.args[1]))
 _strip_block(x) = Meta.isexpr(x, :block) && count(a -> !(a isa LineNumberNode), x.args) == 1 ?
     _strip_block(only(filter(a -> !(a isa LineNumberNode), x.args))) : x
@@ -3523,6 +3525,25 @@ function _slice_read(x)
     range.args[2], length(path) == 2 ? path[2] : Tuple(path[2:end]), number
 end
 
+# For `n = length(v)` followed by `1:n`, the result has the length of v.
+# A scalar layout for n alone cannot tell us how many elements to store.
+function _cell_counted_range(s, out, var, upper)
+    if upper isa Symbol && upper ∉ s.state.around && upper ∉ s.formals
+        for line in Iterators.reverse(out)
+            if Meta.isexpr(line, :(=)) && first(line.args) === upper
+                upper = last(line.args)
+                break
+            end
+            assigned = Symbol[]
+            _kernel_locals!(assigned, line)
+            (upper in assigned || _calls_writer(s, line)) && return nothing
+        end
+    end
+    Meta.isexpr(upper, :call, 2) && first(upper.args) === :length && _is_dotted_name(last(upper.args)) ||
+        return nothing
+    var, last(upper.args), 0
+end
+
 # Read all requested fields in the same round. The record returned by
 # the call has one cell's lifetime, even when several fields are kept.
 function _collect_cells!(s, out, generator, paths, numbers)
@@ -3535,6 +3556,8 @@ function _collect_cells!(s, out, generator, paths, numbers)
             "write a loop over its range and make each of them a statement there")
     end
     slice = _slice_range(last(generator.args))
+    counted = Meta.isexpr(range, :call, 3) && first(range.args) === :(:) && range.args[2] == 1
+    counted && (slice = _cell_counted_range(s, out, var, last(range.args)))
     var isa Symbol && (!isnothing(slice) || _is_dotted_name(range)) ||
         _refuse("a method in `$generator`", "call it over an array, `eachindex` or `axes`")
     source = isnothing(slice) ? range : slice[2]
@@ -3572,14 +3595,29 @@ end
 
 function _slice_map(s, x, results)
     name, generator = x.args[1], only(x.args[2].args)
+    # A numerical comprehension is one equation. It can index any
+    # dimension and have more than one axis or a choice in the cell.
+    isempty(results) && return x
     if _holds_call(s, first(generator.args)) || any(r -> r[1] isa Tuple, results)
-        isempty(results) && return x
         return Expr(:(=), Expr(:tuple, (r[2] for r in results)...),
             Expr(:kr_cells, generator, Tuple(r[1] for r in results), Tuple(r[3] for r in results)))
     end
+    # Fold reads of individual numbers into the cell expression before
+    # handing the comprehension to ReactiveKernels. No array of records
+    # crosses an equation boundary.
+    function projected()
+        all(last, results) || _refuse("stacked results over these axes",
+            "stack slices along one last axis, or use a loop")
+        statements = Any[]
+        for (field, target, _) in results
+            term = Expr(:., first(generator.args), QuoteNode(field))
+            terms = Expr(:comprehension, Expr(:generator, term, generator.args[2:end]...))
+            push!(statements, Expr(:(=), target, terms))
+        end
+        _block(statements)
+    end
     supported = "`[cell(A[:, j], b) for j in axes(A, 2)]`"
-    length(generator.args) == 2 || _refuse("a comprehension over more than one axis",
-        "count the cells along one last axis, as in $supported")
+    length(generator.args) == 2 || return projected()
     cell, (j, array, axis) = generator.args[1], _slice_range(generator.args[2])
     Meta.isexpr(cell, :call) && cell.args[1] isa Symbol && !Base.isoperator(cell.args[1]) &&
         !any(a -> Meta.isexpr(a, :parameters) || Meta.isexpr(a, :kw) || Meta.isexpr(a, :...), cell.args[2:end]) ||
@@ -3590,16 +3628,13 @@ function _slice_map(s, x, results)
     for a in cell.args[2:end]
         sliced = Meta.isexpr(a, :ref) && length(a.args) >= 2 && a.args[end] === j && all(==(:(:)), a.args[2:end-1])
         whole = sliced ? a.args[1] : a
-        _mentions(whole, j) && _refuse("`$(_as_written(s, a))` in the cell of a comprehension",
-            "give the cell a whole value, or a slice that counts along the last axis, as in `A[:, $j]`")
+        _mentions(whole, j) && return projected()
         push!(arguments, whole)
         push!(ranks, sliced ? length(a.args) - 1 : 0)
     end
     any(i -> arguments[i] == array && ranks[i] == axis, eachindex(ranks)) ||
         _refuse("`for $j in $(_as_written(s, generator.args[2].args[2]))` without a slice of that axis in the cell",
             "slice the array it counts, as in $supported")
-    isempty(results) && _refuse("the comprehension `$name` without a read of its results",
-        "read each result by name, as in `[t.value for t in $name]` or `stack(t.slope for t in $name)`")
     targets = [r[2] for r in results]
     Expr(:(=), length(targets) == 1 ? only(targets) : Expr(:tuple, targets...),
         Expr(:kr_map, cell.args[1], Expr(:tuple, arguments...), Tuple(ranks),
@@ -3612,6 +3647,12 @@ function _lower_comprehensions(s, body)
     find(body)
     isempty(names) && return body
     allunique(names) || _refuse("two comprehensions with one name", "give each a name of its own")
+    read_here = _read_names!(Set{Symbol}(), body)
+    for name in names
+        name in read_here || name in s.state.around || name in s.formals ||
+            _refuse("the comprehension `$name` without a read of its results",
+                "read each result by name, as in `[t.value for t in $name]` or `stack(t.slope for t in $name)`")
+    end
     # For every comprehension, the results that are read: the result, the name
     # it gets here, and whether every cell gives one number.
     reads = Dict(n => Tuple{Union{Symbol,Tuple},Symbol,Bool}[] for n in names)

@@ -366,7 +366,7 @@ end
 
 function _src_operands(x, names, ports, used, caller, own=())
     x isa Symbol && x in own && return x
-    if _src_splice(x) || (x isa Symbol && x ∉ (:Inf,:NaN,:π,:nothing,:missing,Symbol(":")))
+    if _src_splice(x) || (x isa Symbol && !_kernel_literal(x))
         arg = _src_name(x)
         i = findfirst(==(arg), names)
         if isnothing(i)

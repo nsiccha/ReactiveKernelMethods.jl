@@ -743,6 +743,35 @@ end
     add!() = begin
         total = sum(weighted(v) for v in x)
     end
+    counted!() = begin
+        n = length(x)
+        totals = [weighted(x[k]) for k in 1:n]
+    end
+end
+@kernel price_cell(x, rate) = begin
+    value = x * rate
+end
+@kernel price_parts(x, rate) = begin
+    charge = x * rate
+    change = x - rate
+end
+@kernel chosen_cells(table, ids, raw, rates, grid, values) = begin
+    charge(k) = table[ids[k], k] * rates[k]
+    choose!() = begin
+        values = [ids[k] > 0 ? table[ids[k], k] : raw[k] for k in eachindex(ids)]
+    end
+    choose_charge!() = begin
+        values = [ids[k] > 0 ? charge(k) : raw[k] for k in eachindex(ids)]
+    end
+    price!() = begin
+        grid = [price_cell(table[i, j], rates[i]) for i in axes(table, 1), j in axes(table, 2)]
+    end
+    parts!() = begin
+        prices = [price_parts(table[i, j], rates[i]) for i in axes(table, 1), j in axes(table, 2)]
+        grid = [p.charge for p in prices]
+        lastrow = [price_parts(table[end, j], rates[j]) for j in axes(table, 2)]
+        values = [p.change for p in lastrow]
+    end
 end
 @kernel swapped(a, b) = begin
     swap!() = begin
@@ -17335,6 +17364,18 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
             (; a=[5.0, 7.0], b=(; value=[0.0, 1.0], slope=X), k=2), (:b,)),
             ((; value=[0.0, 12.0], slope=[1.0 5.0; 3.0 7.0]),), 0),
         "slice_matrix" => (owned(S.slice_iteration, :matrix!, (; rows=X, k=1, total=0.0), (:total,)), (1324.0,), 0),
+        "chosen_branch" => (owned(S.chosen_cells, :choose!,
+            (; table=X, ids=[2, 0], raw=[7.0, 9.0], rates=[3.0, -2.0], grid=zeros(2, 2), values=zeros(2)),
+            (:values,)), ([3.0, 9.0],), 0),
+        "chosen_method" => (owned(S.chosen_cells, :choose_charge!,
+            (; table=X, ids=[2, 0], raw=[7.0, 8.0], rates=[3.0, -2.0], grid=zeros(2, 2), values=zeros(2)),
+            (:values,)), ([9.0, 8.0],), 0),
+        "chosen_grid" => (owned(S.chosen_cells, :price!,
+            (; table=X, ids=[2, 0], raw=[7.0, 9.0], rates=[3.0, -2.0], grid=zeros(2, 2), values=zeros(2)),
+            (:grid,)), ([3.0 6.0; -6.0 -8.0],), 0),
+        "chosen_parts" => (owned(S.chosen_cells, :parts!,
+            (; table=X, ids=[2, 0], raw=[7.0, 9.0], rates=[3.0, -2.0], grid=zeros(2, 2), values=zeros(2)),
+            (:grid, :values)), ([3.0 6.0; -6.0 -8.0], [0.0, 6.0]), 0),
         "method_read" => (owned(S.method_cells, :read!,
             (; x=[1.0 2.5 4.0; 4.0 3.0 2.0], rate=2.0, totals=zeros(3), slopes=zeros(2, 3), total=0.0),
             (:totals, :slopes)), ([10.0, 11.0, 12.0], [2.0 5.0 8.0; 8.0 6.0 4.0]), 0),
@@ -17343,6 +17384,9 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         "method_empty" => (owned(S.method_cells, :read!,
             (; x=zeros(2, 0), rate=2.0, totals=zeros(0), slopes=zeros(2, 0), total=0.0),
             (:totals, :slopes)), (Float64[], zeros(2, 0)), 0),
+        "method_counted" => (owned(S.method_cells, :counted!,
+            (; x=[1.0, 2.5, 4.0], rate=2.0, totals=zeros(3), slopes=zeros(2, 3), total=0.0),
+            (:totals,)), ([2.0, 5.0, 8.0],), 0),
         "zip_grow" => (owned(S.zipped_parts, :grow!,
             (; xs=([1.0, 2.0], [3.0], [4.0, 5.0, 6.0]), steps=(0.5, 1.0, -1.0), on=(true, false, true), total=0.0),
             (:xs, :total)), (([1.5, 2.0], [3.0], [3.0, 5.0, 6.0]), 17.5), 0),
@@ -21215,10 +21259,10 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         "holder's text sets it to 0 where it starts the sums and adds one to it beside each `add!`" owned(
         S.uncounted_sums, :take!, (; x=[1.0], sums_shift=[0.5], sums_total=[0.0], sums_squares=[0.0]), (:sums_total,))
     @test_throws r"collects one number from every cell.*write `stack\(t\.slope" owned(S.descent, :misread!, columns, (:X,))
-    @test_throws r"more than one axis" macroexpand(S, :(@kernel grid(X, w) = begin
+    @test_throws r"stacked results over these axes" macroexpand(S, :(@kernel grid(X, w) = begin
         step!() = begin
             terms = [projection(X[:, j], w[k]) for j in axes(X, 2), k in eachindex(w)]
-            return [t.value for t in terms]
+            return stack(t.slope for t in terms)
         end
     end))
     # What the build decides: the refusals, each with the form to use instead.
@@ -21362,12 +21406,12 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
                     x = 4 * half(x)
                 end
             end)),
-        # The cell of a comprehension calls one kernel, with its inputs by position.
-        "a cell that calls no kernel" => ("the comprehension `[x[i] ^ 2 for i = eachindex(x)]`; call one kernel in its cell, with its inputs by position, " *
-            "as in `[cell(A[:, j], b) for j in axes(A, 2)]`",
-            :(@kernel squares(x, y) = begin
+        # A method still needs a single range of known length.
+        "a method over a runtime count" => ("call it over an array, `eachindex` or `axes`",
+            :(@kernel squares(x, y, n) = begin
+                square(v) = v^2
                 go!() = begin
-                    y = [x[i]^2 for i in eachindex(x)]
+                    y = [square(x[i]) for i in 1:n]
                 end
             end)),
         "a cell with a keyword" => ("the comprehension `[projection(X[:, j]; w) for j = axes(X, 2)]`; call one kernel in its cell, with its inputs by position",
@@ -21384,12 +21428,11 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
                     X = stack([X[:, j] .+ randn(rng) for j in axes(X, 2)])
                 end
             end)),
-        "the index outside a slice" => ("`X[1, j]` in the cell of a comprehension; give the cell a whole value, or a slice that counts along the last axis, " *
-            "as in `A[:, j]`",
+        "stacking away from the last axis" => ("stacked results over these axes",
             :(@kernel entry_cell(X, w) = begin
                 go!() = begin
                     terms = [projection(X[1, j], w) for j in axes(X, 2)]
-                    values = [t.value for t in terms]
+                    values = stack(t.slope for t in terms)
                     return values
                 end
             end)),

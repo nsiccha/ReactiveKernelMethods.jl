@@ -30,6 +30,12 @@ this file. An entry that breaks something a dependant relies on says
   read `[c.value for c in cells]` and `stack(c.slope.point for c in cells)`.
   One call per entry supplies both results. The loop can be empty when
   the build knows the shape of an entry.
+- A numerical comprehension can select a matrix entry, choose between
+  expressions or call a kernel over several axes. For example, write
+  `[id[k] > 0 ? A[id[k], k] : raw[k] for k in eachindex(id)]` or
+  `[cost(A[i,j], rate[i]) for i in axes(A,1), j in axes(A,2)]`.
+  A named scalar result can be read from each cell. To stack array
+  results of a kernel, use slices along one last axis.
 
 ## 0.1.99
 

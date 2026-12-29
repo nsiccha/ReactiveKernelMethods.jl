@@ -2627,7 +2627,7 @@ function _kr_expr(x, env, caller, own=(); target=false, whole=true)
     x isa QuoteNode && return x
     # The author's own `$name`: a quantity by its name, which no lookup sees (`_kernel_spliced`).
     Meta.isexpr(x, :$, 1) && return Expr(:$, _kr_call(:_kernel_spliced, env, only(x.args)))
-    x isa Symbol && x in (:Inf,:NaN,:π,:nothing,:missing,Symbol(":")) && return x
+    x isa Symbol && _kernel_literal(x) && return x
     if _kr_isfield(x)
         # A name that held a value of the build takes a quantity when it is
         # assigned. A number fixed at build is a quantity where an equation reads it.
@@ -2641,7 +2641,7 @@ function _kr_expr(x, env, caller, own=(); target=false, whole=true)
         return Expr(:ref,_kr_expr(first(x.args),env,caller,own; target),(_kr_expr(a,env,caller,own) for a in x.args[2:end])...)
     end
     # A function takes a record as one named tuple.
-    operand(a, own=own) = _kr_isfield(a) && a ∉ _KERNEL_CONSTANTS && _kr_root(a) ∉ own ?
+    operand(a, own=own) = _kr_isfield(a) && !_kernel_literal(a) && _kr_root(a) ∉ own ?
         _kr_code(_kr_call(:_kernel_operand, env, _kr_member(a,env))) : _kr_expr(a,env,caller,own; whole=false)
     x.head === :kw && return Expr(:kw,first(x.args),operand(last(x.args)))
     x.head === :... && return Expr(:...,operand(only(x.args)))
