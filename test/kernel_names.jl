@@ -898,6 +898,19 @@ end
         # A named tuple that a line made.
         right("act!(r, s) = begin\ns.a = (; p=w, b=7.0)\nout = r.b + sum(r.p)\nend", "t = (; a=copy(z), n=x)\nact!(t.a, t)\nout += 100 * t.a.b")
     end
+    # The update stands outside of the state and is told the state itself. In plain Julia here it has the names of the state.
+    @testset "the update is told the state, `$first_line`" for (first_line, read, given) in (
+            ("s.z = (; p=s.w, b=7.0)", "p.b + sum(p.p)", "z"), ("if s.c\ns.z = (; p=s.w, b=7.0)\nend", "p.b", "z"),
+            ("s.z.b = 7.0", "p.b", "z"), ("s.k.a = (; b=7.0, c=0.0)", "p.b", "k.a"), ("s.w = 2 .* s.w\na = p[1]", "sum(a)", "(w, y)"),
+            ("s.w[1] = 9.0", "p[1]", "(total, y)"), ("s.x += 5.0", "p[1]", "(x, y)"))
+        inputs = (; INPUTS..., k=(; a=(; b=2.0, c=1.0), n=3))
+        name, lines = "told_state_$(STATES[] += 1)!", "$first_line\ns.out = $read"
+        Core.eval(@__MODULE__, Meta.parse("@kernel $name(s, p) = begin\n$lines\nend"))
+        julia = plain("total = sum(w)\n" * "act!(p) = begin\n$(replace(lines, r"\bs\." => ""))\nend", "act!($given)", (:out,); inputs)
+        s = build("total = sum(w)", "$name(__self__, $given)", (:out,); inputs)
+        @test run!(s).out ≈ only(julia) && transition!(prepare_julia(s)).out ≈ only(julia)
+    end
+    @test gives((2.0,), act("__self__.z = (; p=w, b=7.0)\nout = r.b"), "act!(z)", (:out,))
     # The update that gives it another value is called within a line that does something else with what it returns.
     @testset "by a call within $kind" for (kind, line, call) in (("a `return`", "return renew!() + r.b", "out = act!(z)"),
             ("the tuple of a `return`", "return (renew!(), r.b)", "x, out = act!(z)"),
@@ -920,6 +933,14 @@ end
         right(act("w[1] = 9.0\n$(both)out = sum(a) + 10 * sum(b)"), "act!((w, y))")
         right(act("z.b = 9.0\na = r[1]\nout = a.b"), "act!((z, x))")
         right(act("$(both)w = 2 .* w\nout = sum(a)"), "act!((w, y))")
+        # An entry that an equation computes from what the line writes. The tuple has its value at the call.
+        for (equation, line) in ("total = sum(w)" => "w[1] = 9.0", "total = sum(w)" => "w = 2 .* w", "total = sum(w)" => "copy!(w, y)",
+                "total = 10 * z.b" => "z.b = 5.0", "total = sum(z.p)" => "z.p[1] = 5.0", "total = sum(z.p)" => "z.p .= y",
+                "total = sum(w)" => "y[1] = 9.0", "total = 2x" => "x += 5.0")
+            right("$equation\n" * act("$line\nout = r[1]"), "act!((total, y))")
+        end
+        right("twofold = 2 .* w\n" * act("w[1] = 9.0\na = r[1]\nout = sum(a)"), "act!((twofold, y))")
+        right("total = sum(w)\n" * act("out = r[1]\nw[1] = 9.0"), "act!((total, y))")
         refused("`act!` gives `z` another value, and reads its argument `r[1]` after that",
             act("$anew\nz.b = 5.0\na = r[1]\nout = a.b"), "act!((z, x))")
     end

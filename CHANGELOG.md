@@ -24,21 +24,31 @@ this file. An entry that breaks something a dependant relies on says
   `a = (; low=5.0, high=4.0)` in `act!(p; a=p)`. It is built again, and `p`
   keeps what the call gave.
   - The caller's name can have a dot: after `act!(k.a)` the argument keeps its
-    value when a line does `k.a = (; low=5.0, high=4.0)`.
+    value when a line does `k.a = (; low=5.0, high=4.0)`. The same goes for
+    `s.d = (; low=5.0, high=4.0)` in an update outside of the state that is told
+    the state as `s`, as in `act!(__self__, d)`.
   - The new value can come from an update that is called within a `return`, in
     the head of a `for` or in a `copy!`, as in `return renew!() + p.low`.
   - An argument that was told a tuple of names keeps each entry. In an update
     that is called as `act!((w, y))` and has the tuple as `r`,
-    `w = 2 .* w; a, b = r` gave `a` the new `w`.
+    `w = 2 .* w; a, b = r` gave `a` the new `w`. The same goes for an entry
+    that an equation computes: with `total = sum(w)`, `act!((total, y))` and
+    `w[1] = 9.0; seen = r[1]`, `seen` is the sum at the call.
 - **Breaking:** such an update is refused where it also writes into one of the
   two, as in `p.low = 1.0; d = (; low=5.0, high=4.0); seen = p.low`. The build
   does not keep the written value under the second name, and gave the new one.
   Read what you need before the line, as in `before = p.low`, or give the new
   value a name of its own. The build does not ask which field is read, so this
   holds also where only a field is read that no line writes.
-- **Still another value than in Julia:** an argument that stands for a state.
-  After `inner = other` in an update that is called as `act!(inner)` and has
-  `inner` as `q`, `q.u` is that of `other`. Read `q.u` before the line.
+- **Still another value than in Julia:**
+  - An argument that stands for a state. After `inner = other` in an update that
+    is called as `act!(inner)` and has `inner` as `q`, `q.u` is that of `other`.
+    Read `q.u` before the line.
+  - An argument that stands for a named tuple with a field that an equation
+    computes, as `e = (; a=total, x)` with `total = sum(w)`. After `w[1] = 9.0`
+    in an update that is called as `act!(e)` and has `e` as `r`, `r.a` is the new
+    sum. Read `r.a` before the line. For `act!((; a=total, x))` it is the sum at
+    the call, as in Julia.
 - **Breaking:** an array that a line takes out of a named tuple `z` in any way
   is the array of `z`, as in Julia: `first(z)`, `last(z)`, `values(z)[1]`,
   `get(z, :p, w)`. After `t = first(z)` with an earlier value of `t`, a write

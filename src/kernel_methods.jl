@@ -38,7 +38,7 @@ struct _KernelRoutine{F,W}
     gives::_Gives
     # The arguments that its text reads after a line that can give a name of the caller's another value: the assignment to
     # another name, or the call of an update (`_hold_renewed!`). One that it reads only after an assignment to a field, as
-    # `s.a`, stands there with the path of the field, `r => (:s, :a)`.
+    # `s.a`, or a write into `s.a[1]`, stands there with the path of the field, `r => (:s, :a)`.
     read_late::Tuple
 end
 _KernelRoutine(name, positional, keywords, locals, returns, build, writes!, defaults, unpacked, read_first, layered, own, open,
@@ -1450,7 +1450,7 @@ Base.@nospecializeinfer function _hold_renewed!(prelude, s, @nospecialize(f), fo
         any(n -> _kernel_affected(s.source, n, all, whole), _record_slots(given))
     end
     for late in f.read_late
-        # `r => (:s, :a)`: `r` is read after a line that gives `s.a` another value.
+        # `r => (:s, :a)`: `r` is read after a line that gives `s.a` another value or writes into it.
         name = late isa Pair ? first(late) : late::Symbol
         given = get(formals, name, nothing)
         given isa Union{Tuple,NamedTuple} && (!(late isa Pair) || _renews_part(s, formals, last(late), given)) || continue
@@ -1464,14 +1464,17 @@ Base.@nospecializeinfer function _hold_renewed!(prelude, s, @nospecialize(f), fo
         end
     end
 end
-# Whether a line that gives the field at `path` another value does so for `given` or an entry of it.
+# Whether a line that writes at `path`, a name or a field, can give `given` or an entry of it another value.
 Base.@nospecializeinfer function _renews_part(s, formals::Dict{Symbol,Any}, path::Tuple, @nospecialize(given))
+    # An entry that an equation gives follows what it is computed from, which is asked with the writes of the update.
+    given isa Tuple && any(x -> x isa Symbol && _declared(s.source, x) && !_is_root(s.source, x), given) && return true
     x = haskey(formals, first(path)) ? formals[first(path)] : _kernel_named(s, first(path))
     for field in Base.tail(path)
-        x isa NamedTuple && hasfield(typeof(x), field) || return false
-        x = getfield(x, field)
+        # `s.z = ...` in an update that is told the state itself, and a field of a named tuple that is held as one value.
+        x = x isa _KernelWhole ? _kernel_named(x.scope, field) : x isa Symbol ? _kernel_peek(s, x, field) :
+            x isa NamedTuple && hasfield(typeof(x), field) ? getfield(x, field) : return false
     end
-    _has_value(x, given) || given isa Tuple && any(i -> _has_value(x, getfield(given, i)), 1:nfields(given))
+    _has_value(x, given) || given isa Tuple && any(entry -> _has_value(x, entry), given)
 end
 # What stands for `given` in the update `f`: the argument `name`, or an entry of a tuple that it was told. The words say it as
 # `said`. It is `given` itself or a copy of it, which has the name `saved`.
@@ -5241,6 +5244,14 @@ function _kr_live!(found::Vector{Any}, x, live::Set{Symbol}, names, caller::Modu
         _kr_calls_update(y,layered) && _kr_late!(found,alone ? after : reads,x,line)
         reads
     end
+    # A line that writes into `y`, as `w[1] = 9.0`, or gives a field another value. An argument can stand for that field, or
+    # have an entry that an equation computes from it.
+    function late_at(y)
+        while Meta.isexpr(y,:ref)
+            y = first(y.args)
+        end
+        (y isa Symbol || _is_dotted_name(y)) && foreach(n -> push!(found,(:late_at,n,_kr_path(y),line)),live)
+    end
     x isa Expr || return _kr_reads!(copy(live),x,names)
     if x.head === :block
         at, lines = line, Any[]
@@ -5287,16 +5298,14 @@ function _kr_live!(found::Vector{Any}, x, live::Set{Symbol}, names, caller::Modu
             if name isa Symbol
                 name in names && push!(assigned,name)
                 renews = true
+                continue
             elseif Meta.isexpr(name,:ref) && first(name.args) in names
                 push!(entered,first(name.args))
                 foreach(i -> _kr_reads!(after,i,names),name.args[2:end])
             else
                 _kr_reads!(after,name,names)       # `s.field = x` uses what the name holds
-                # An argument can stand for `s.field`.
-                if _is_dotted_name(name) && !startswith(String(x.head),".")
-                    foreach(n -> push!(found,(:late_at,n,_kr_path(name),line)),live)
-                end
             end
+            late_at(name)
         end
         # An argument can share what it stands for with another one, as `a` in `act!(p; a=p)`.
         renews && _kr_late!(found,setdiff(live,assigned),x,line)
@@ -5313,6 +5322,7 @@ function _kr_live!(found::Vector{Any}, x, live::Set{Symbol}, names, caller::Modu
         return setdiff(before(rhs,after),own)
     elseif x.head === :call && length(x.args) == 3 && first(x.args) in _COPIES && x.args[2] in names
         name, from = x.args[2:3]
+        late_at(name)
         after = reading(from,live)
         name in live && return after
         push!(found,(:part,name,x,line))
@@ -5323,7 +5333,7 @@ end
 # `s`, `field` for `s.field`.
 _kr_path(x) = x isa Symbol ? (x,) : (_kr_path(first(x.args))...,last(x.args).value::Symbol)
 # The names `live` are read after `x`, which can give another name of their value another one: `:late` in `found`. A line that
-# gives a field another value is there as `:late_at`, with the path of the field.
+# gives a field another value or writes into an array is there as `:late_at`, with the path of the field.
 function _kr_late!(found::Vector{Any},live::Set{Symbol},@nospecialize(x),@nospecialize(line))
     for n in live
         push!(found,(:late,n,x,line))
