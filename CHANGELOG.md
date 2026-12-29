@@ -57,7 +57,8 @@ section, with two more limits.
   - A second name that is only read stays as it is.
   - The build does not ask which entry a line writes or whether a branch runs.
     So `z = y; z[1] = 9.0; out = y[2]` is refused too, although its value was
-    right.
+    right. The same goes for `t, e.at = e, z` before a line that reads `t.at.b`,
+    where `e.at` held `z` already.
 - **A draw from a random stream that has two names, where the method uses the
   other one too.** After `other = rng; x = randn(other)` the stream `rng` had not
   moved, so the next step drew the same number again. Draw from `rng`, or write
@@ -113,7 +114,7 @@ section, with two more limits.
   one quantity twice, or of which one input is computed from another; and a state
   that comes out of an expression, as `identity(inner)`.
 - `a, x = b, f!()`, where `f!` is handed in and reads or writes `a`.
-- The build does not see a second name in four places, which the README names.
+- The build does not see a second name in five places, which the README names.
   Write `copy` there.
 
 ### Four more names belong to a NUTS method
