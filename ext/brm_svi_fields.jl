@@ -1,14 +1,14 @@
 # RK emits positional field reads for records inside an object array.
-# Preserve the support vector's rank even when records have equal lengths.
-function _input(np, values::AbstractVector{<:BRM._BRMGMRFFootprintSupport})
+# Preserve the vector's rank even when its records have equal lengths.
+function _input(np, values::AbstractVector{<:BRM.BRMBoundRecord})
     out = np.empty(length(values); dtype="object")
-    for (i, support) in enumerate(values)
-        out[i-1] = _input(np, support)
+    for (i, record) in enumerate(values)
+        out[i-1] = _input(np, record)
     end
     out
 end
 
-function _input(np, x::Union{BRM._BRMGMRFFootprintSupport,BRM._BRMGMRFFootprint})
+function _input(np, x::BRM.BRMBoundRecord)
     pytuple([_input(np, getfield(x, i)) for i in 1:nfields(x)])
 end
 
@@ -70,13 +70,11 @@ function _svi_field_limits(fields, buckets, B)
     (; readers, patterns)
 end
 
-function _svi_reader_inputs(buckets, q, draws, limits)
+function _svi_reader_inputs(problem, buckets, q, draws, limits)
     # BRM has already drawn the union of readers in checkpoint RNG order.
     # Split by factor shape without drawing again, including padding.
     map(buckets, limits.readers) do bucket, width
-        i = first(bucket.ids)
-        root = q.Λ[i]
-        n = length(q.M[i]) + (root isa BRM._BRMSVIUnitPrecision ? size(root.factor.Β, 2) : 0)
+        n = _svi_noise_length(problem, q, first(bucket.ids))
         index = fill(-1, length(draws), width)
         noise = zeros(length(draws), width, n)
         for (t, draw) in enumerate(draws)
@@ -94,9 +92,9 @@ function _svi_reader_inputs(buckets, q, draws, limits)
     end
 end
 
-function _svi_field_inputs(py, fields, buckets, q, draws, limits)
-    readers = _svi_reader_inputs(buckets, q, draws, limits)
-    patterns = map(fields.fields, limits.patterns) do field, width
+function _svi_field_inputs(py, problem, buckets, q, draws, limits)
+    readers = _svi_reader_inputs(problem, buckets, q, draws, limits)
+    patterns = map(problem.fields.fields, limits.patterns) do field, width
         out = fill(length(field.f.pattern_ptr)-1, length(draws), width)
         for (t, draw) in enumerate(draws)
             plans = field.plans

@@ -252,6 +252,14 @@ with zeros and variance 1. Check later replacements yourself.
 
   Emit a stored module again to get both. The values are the same.
 
+### BRM's minibatch SVI on a GPU
+
+- **`brm_svi_fit(...; device=:gpu)` reads BRM's state by BRM's public names.**
+  The extension read private types and fields of BayesianRegressionModels, so a
+  change of one there could break a fit here. It now takes the state from
+  `brm_svi_state` and gives it back to `brm_svi_set_state!`. The results are the
+  same, and BayesianRegressionModels 0.3.173 is still the lowest version.
+
 ## 0.1.98
 
 **Breaking in this version.** Each of these says Breaking where it stands

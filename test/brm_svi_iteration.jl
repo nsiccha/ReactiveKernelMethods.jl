@@ -268,7 +268,11 @@ function station_fixture(; dimensions=[3, 1, 0, 3, 2], unit_dense_limit=2, sites
         iteration_draws=draws, iteration_controls=BRM._brm_svi_iteration_controls,
         kernels=BRM._rk_svi_kernels(), global_clip=BRM._BRM_SVI_GLOBAL_CLIP,
         unit_trust=BRM._BRM_SVI_UNIT_TRUST, unit_mean_trust=BRM._BRM_SVI_UNIT_MEAN_TRUST,
-        coupling_trust=BRM._BRM_SVI_COUPLING_TRUST)
+        coupling_trust=BRM._BRM_SVI_COUPLING_TRUST,
+        # What BRM reads from the run and its controls (`brm_svi_device_runner`).
+        unit_curvature=BRM._brm_svi_unit_curvature_mode(c), unit_reoptimize=BRM._brm_svi_unit_reoptimize(c),
+        coupling=(; run.q.coupling.step, run.q.coupling.rows, run.q.coupling.columns),
+        adam=(; beta1=run.adam.β1, beta2=run.adam.β2))
     owner = zeros(Int, last(stops))
     for (i, u) in enumerate(units)
         owner[u] .= i
@@ -332,10 +336,10 @@ function check_site_order()
     BRM._brm_svi_update_sites!(ref, t, q, q.μ + epsilon, epsilon, batch, terms, 0.1, 0.25)
     ext = Base.get_extension(RKM, :ReactiveKernelMethodsBRMPythonCallExt)
     py = ext._jax_runtime()
-    problem = (; t.touched, sites=BRM._brm_svi_device_sites(actual), kernels=BRM._rk_svi_kernels())
+    problem = (; t.globals, t.touched, sites=BRM._brm_svi_device_sites(actual), kernels=BRM._rk_svi_kernels())
     layout = ext._svi_site_layout(problem)
     # The fifth batch slot is padding. Its gradient column must not be read.
-    visits = ext._svi_site_visits(problem, q, length(batch) + 1)
+    visits = ext._svi_site_visits(problem, length(batch) + 1)
     inputs = (; layout.offsets, layout.coordinate, layout.position, batch=vcat(batch, 0), mean=q.μ, log_scale=q.ρ,
         draw=q.μ + epsilon, epsilon, gradient=hcat(gradients, fill(100., 3)), step=0.1, scale=0.25)
     flat(sites) = (; precision=reduce(vcat, sites.precision), pull=reduce(vcat, sites.pull),
@@ -349,20 +353,24 @@ function check_site_order()
     check_result(run!(visits; flat(actual)..., inputs...))
     check_result(transition!(prepare_julia(visits); flat(actual)..., inputs...))
     # A running sum can differ from a fresh reduction by a rounding error.
+    # The device's copy keeps it, whatever the host writes meanwhile.
+    parts = BRM._brm_svi_site_parts(actual)
+    upload() = ext._svi_upload_sites(py, BRM._brm_svi_part(parts))
+    download!(device) = BRM._brm_svi_set_part!(parts, ext._svi_download_sites(py, device))
     actual.pull_sum[1] = eps()
-    checkpoint = ext._svi_upload_sites(py, actual)
+    checkpoint = upload()
     actual.pull_sum[1] = 0.0
-    ext._svi_download_sites!(py, actual, checkpoint)
+    download!(checkpoint)
     @test actual.pull_sum[1] == eps()
     actual.pull_sum[1] = 0.0
-    uploaded = ext._svi_upload_sites(py, actual)
+    uploaded = upload()
     mktempdir() do dir
         path = joinpath(dir, "sites.py")
         write(path, jax_source(visits))
         visit = py.modules.load_module(path)
         values = merge(NamedTuple{keys(expected)}(Tuple(uploaded)), map(py.np.asarray, inputs))
         result = py.jax.jit(visit.transition)((values[Symbol(pyconvert(String, name))] for name in visit.INPUTS)...)
-        ext._svi_download_sites!(py, actual, result)
+        download!(result)
     end
     record_bits("site order", (; actual.precision, actual.pull, seen=collect(actual.seen), actual.precision_sum, actual.pull_sum))
     @test actual.seen == ref.seen == [true, true, false, false]
@@ -474,6 +482,55 @@ def unknown_axis(module):
         refused = pyconvert(String, trials.unknown_axis(plain_module))
         @test startswith(refused, "ValueError") && occursin("has no input ['mean']", refused)
     end
+end
+
+# What one block takes from `brm_svi_state` and gives back for
+# `brm_svi_set_state!` is the same, for each kind of group: with and without
+# centering controls, coupling, a coupling's scale, an own optimizer and an
+# average. The Gaussian stations have no centering, so the values here are
+# written by hand, a different one in every place.
+function check_state_round_trip()
+    ext = Base.get_extension(RKM, :ReactiveKernelMethodsBRMPythonCallExt)
+    py = ext._jax_runtime()
+    last_value = Ref(0)
+    value() = last_value[] += 1
+    values(n...) = [Float64(value()) for _ in CartesianIndices(n)]
+    counts(n) = [value() for _ in 1:n]
+    n, d, r, D = 3, 2, 1, 4
+    for structured in (false, true), controls in (0, 5), coupled in (0, 1, 2), averaged in (false, true)
+        scales() = (; structured, log_scale=values(d, n), loading=values(d, r, n))
+        globals = (; mean=values(D), log_scale=values(D), loading=values(D, r),
+            adam=(; moment=values(3D + r), variance=values(3D + r), count=value(), clipped=value()),
+            entropy_sum=Float64(value()),
+            average=averaged ? (; mean=values(D), log_scale=values(D), loading=values(D, r)) : nothing)
+        units = (; mean=values(d, n),
+            factor=structured ? scales() : (; structured, precision=values(d, d, n), root=values(d, d, n)),
+            adam=structured ? (; moment=values(6, n), variance=values(6, n), count=counts(n), clipped=counts(n)) : nothing,
+            centering=controls == 0 ? nothing : (; logits=values(controls, n), adam=(; moment=values(controls, n),
+                variance=values(controls, n), count=counts(n), rate=values(n))),
+            # An older checkpoint has a coupling without its scale.
+            coupling=coupled == 0 ? nothing : (; loading=values(1, 3, n), noise=coupled == 1 ? nothing : values(1, n),
+                updates=coupled == 1 ? nothing : counts(n)),
+            entropy=values(n),
+            average=averaged ? (; mean=values(d, n), factor=structured ? scales() : (; structured, covariance=values(d, d, n)),
+                coupling=coupled == 0 ? nothing : values(1, 3, n)) : nothing,
+            averaged_through=counts(n))
+        for centered in (controls == 0 ? (false, true) : (true,))
+            block = ext._svi_upload(py, globals, units, globals.entropy_sum, centered)
+            # A group without controls has empty ones in a fit that has some.
+            @test pylen(block[1]) == (centered ? 5 : 0)
+            @test all(pyconvert(Int, x.shape[-1]) == n for x in block[1])
+            back = ext._svi_download(py, py.jax.device_get(block), ext._svi_outline(units))
+            same(a::NamedTuple, b) = b isa NamedTuple && issetequal(keys(a), keys(b)) && all(k -> same(a[k], b[k]), keys(a))
+            same(a, b) = isequal(a, b) && size(a) == size(b) && eltype(a) == eltype(b)
+            same(::Nothing, b) = b === nothing
+            @test same(globals, back.globals)
+            @test same(units, back.units)
+        end
+    end
+end
+@testset "a block gives BRM's state back as it took it" begin
+    check_state_round_trip()
 end
 
 # A single checkpoint advanced through all three phases against native BRM.
@@ -821,7 +878,8 @@ function check_shared_law_argument()
     runtime = pyimport("rkm_svi")
     # Port 1 is the mean and port 2 the scale. Station i owns elements 3i-2:3i.
     stations = [[BRM._BRMSVICenteringVector(1, 2, [1, 2, 3], collect(3i-2:3i), 1:3)] for i in 1:2]
-    plan = (; ports=[:mu, :sigma], families=(), instances=stations, base=zeros(8))
+    plan = (; ports=[:mu, :sigma], families=(), instances=stations, base=zeros(8),
+        log_scale_floor=BRM._ADAPTIVE_HSGP_LOG_SCALE_FLOOR, log_scale_exact=BRM._ADAPTIVE_HSGP_LOG_SCALE_EXACT)
     problem = (; globals=[1, 2], centering=plan, expected_layout=(; name_paths=Dict{Symbol,Tuple}()))
     law_mean(g) = [g[1], g[2], g[1] + g[2], g[1] - g[2], 2g[1], 3g[2]]
     mean_jacobian = [1.0 0.0; 0.0 1.0; 1.0 1.0; 1.0 -1.0; 2.0 0.0; 0.0 3.0]
