@@ -116,6 +116,15 @@ this file. An entry that breaks something a dependant relies on says
   `x` and `w` kept their values, and Julia sorts both. The message names the part
   to copy: `deepcopy(v[1:2])`. The same loop over `v` was refused already.
 
+### A write into what `float(x)` gives
+
+- `sort!(float(k))` is built where `k` holds whole numbers: Julia makes a new
+  array there. Up to now such a line was refused by the call, whatever `k` was.
+  The build goes by the type now, for `float`, `real`, `conj` and
+  `permutedims`. For an `x` that has the type already, `float(x)` is `x`
+  itself, and the line is refused as before, when the method is built. For
+  `oftype(w, x)` and `convert(T, x)` the refusal still goes by the call.
+
 ### `w .= y` fills the array `w`
 
 - **Another value than before, now Julia's:** `w .= y` was built as `w = y`. A

@@ -719,9 +719,10 @@ _where(c, holds, value) = (none = Expr(:kr_new, Union{}); Expr(:if, c, holds ? v
 
 # The parts of the expression `x` that its value can be, can be read from, or can hold: `a` and `b` for `c ? a : b`, and
 # `x` for `vec(x)`. None for a value that Julia makes, as `2 .* x`. A call of a function that is not Julia's own is no such
-# expression (`_is_asked`). The names of `x` are those of a text in `caller`.
+# expression (`_is_asked`). The names of `x` are those of a text in `caller`. A value that the build follows is read in `Base`:
+# there `_given_places!` answers for `float(x)` by the type.
 function _parts_of(x::Expr, caller)
-    out = _spelled_out(x, caller, true)
+    out = _spelled_out(x, caller, true, caller === Base ? _HANDS_ON_BY_TYPE : ())
     isequal(out, x) ? _parts_there(x, caller) : Any[out]
 end
 function _parts_there(x, caller)
@@ -949,7 +950,7 @@ function _given_questions(updates, caller, counting, x, said, choices=_choices)
             functions = apart ? Tuple(_is_written(a) for a in entries) : ()
             whole, places = get!(written, (call, r.name, functions)) do
                 each = isempty(functions) ? Any[r.name] : Any[f ? :(() -> nothing) : gensym(:given) for f in functions]
-                reads = _spelled_out(_without_updates(updates, _splats_as_arguments(body, r.name, each)), caller)
+                reads = _spelled_out(_without_updates(updates, _splats_as_arguments(body, r.name, each)), caller, false, _HANDS_ON_BY_TYPE)
                 into = _written_names(reads, caller, union(bound, (r.name,), Iterators.filter(n -> n isa Symbol, each)), counting)
                 r.name in into, findall(in(into), each)
             end
@@ -980,7 +981,9 @@ function _given_questions(updates, caller, counting, x, said, choices=_choices)
         end
         get!(written, part) do
             entry = gensym(:entry)
-            reads = _spelled_out(_without_updates(updates, _splats_as_arguments(_replace_node(x, part, entry))), caller)
+            # `float(mine(x))` is asked about as a whole.
+            reads = _without_updates(updates, _splats_as_arguments(_replace_node(x, part, entry)))
+            reads = _spelled_out(reads, caller, false, _HANDS_ON_BY_TYPE)
             # The whole text does not show a write in a function that another one returns, as in `a -> (b -> sort!(f(b)))`,
             # and none in what is called, as in `pick(sort!(f(x)))(y)`.
             names = union(bound, (entry,))
@@ -1447,8 +1450,7 @@ Base.@nospecializeinfer function _given_places!(places::Vector{Any}, ctx, @nospe
     # `[w...]` holds the entries of `w`, and not `w`.
     Meta.isexpr(x, :..., 1) && return again(Expr(:ref, only(x.args), _SOME_INDEX))
     x isa Union{_HeldPlace,_HeldCall,Expr} && can(_type_held(ctx, x)) || return places
-    # `permutedims` makes a new matrix of a matrix. That of a vector is the vector, as one row.
-    Meta.isexpr(x, :call, 2) && _called_name(first(x.args)) === :permutedims && _type_held(ctx, last(x.args)) <: Matrix && return places
+    _goes_by_type(x) && return _makes_by_type(ctx, x) ? places : again(last(x.args))
     # Julia compares no array with a number.
     Meta.isexpr(x, :call) && _called_name(first(x.args)) in _HANDS_ON_LARGEST &&
         any(a -> _type_held(ctx, a) <: Number, x.args[2:end]) && return places
@@ -1462,6 +1464,22 @@ Base.@nospecializeinfer function _given_places!(places::Vector{Any}, ctx, @nospe
         foreach(again, isempty(parts) ? _entry_parts(ctx, x, can) : parts)
     end
     places
+end
+# Whether `x`, a value that the build follows, is a call of `_HANDS_ON_BY_TYPE`, and whether that makes a new array of the array
+# that it is given. `permutedims` does of a matrix, and that of a vector is the vector, as one row. `conj` does of complex
+# numbers. The others give an `Array` back where it has the type already, and make a new one of another type and of a view.
+# Of any other array, as of a `Diagonal`, the value can hold a part.
+function _goes_by_type(@nospecialize(x))
+    Meta.isexpr(x, :call) && (name = _julias_name(first(x.args), Base)) in _HANDS_ON_BY_TYPE &&
+        length(x.args) == (name in _HANDS_ON_LAST ? 3 : 2) && !any(_is_keyword, x.args[2:end])
+end
+Base.@nospecializeinfer function _makes_by_type(ctx, x::Expr)
+    name, A = _julias_name(first(x.args), Base), _type_held(ctx, last(x.args))
+    A <: Union{Array,SubArray} && A !== Union{} || return false
+    name === :permutedims && return A <: AbstractMatrix
+    name === :conj && A <: AbstractArray{<:Complex} && return true
+    made = _type_held(ctx, x)
+    made <: Array && typeintersect(A, made) === Union{}
 end
 # The text of the function `f`, as `a -> 2 .* a`, with what it is `given` in the place of its arguments, or `nothing` where these
 # are more than names.

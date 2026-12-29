@@ -682,8 +682,11 @@ end
 # (`_VIEWS`), and those that hand on an entry of a tuple or of an array of arrays, or the value of a function that they are
 # given, which the build answers by the types (`_can_hold_entries`).
 #
-# The refusal goes by the call, not by the types: `float(x)` of whole numbers and `permutedims(A)` of a matrix are arrays
-# of their own in Julia, and are refused with the others.
+# The refusal where a text is defined goes by the call. `_HANDS_ON_BY_TYPE` are those that hand on the array or make a new
+# one by its type, as `float(x)` of whole numbers and `permutedims(A)` of a matrix do. The build knows the type and answers
+# for them (`_makes_by_type`). `oftype` and `convert` ReactiveKernels refuses by the call too, with no word on what to copy.
+const _LEFT_TO_BUILD = (:float, :real, :conj, :permutedims)
+const _HANDS_ON_BY_TYPE = (_LEFT_TO_BUILD..., :oftype, :convert)
 const _HANDS_ON_LAST = (:oftype, :convert)
 const _HANDS_ON_ONLY = (:float, :real, :conj, :values, :dropdims, :permutedims, :UpperHessenberg, :htol, :ltoh)
 const _HANDS_ON_ANY = (:something, :coalesce, :Bidiagonal, :Tridiagonal, :SymTridiagonal)
@@ -703,24 +706,25 @@ function _julias_name(f, caller)
     home = nameof(Base.moduleroot(parentmodule(found)))
     home in (:Base, :Core, :LinearAlgebra, :Random, :Statistics) ? nameof(found) : nothing
 end
-# `x` with every such call spelled out. `julias`: a function of Julia's own writes into the value.
-function _spelled_out(x, caller, julias=false)
+# `x` with every such call spelled out. `julias`: a function of Julia's own writes into the value. The calls
+# of `left` stay as they are.
+function _spelled_out(x, caller, julias=false, left=())
     x isa Expr && x.head ∉ (:quote, :inert) || return x
     if x.head === :macrocall
         Meta.isexpr(last(x.args), :ref) && _called_name(first(x.args)) === Symbol("@view") || return x
-        return Expr(:call, GlobalRef(Base, :view), Any[_spelled_out(a, caller, julias) for a in last(x.args).args]...)
+        return Expr(:call, GlobalRef(Base, :view), Any[_spelled_out(a, caller, julias, left) for a in last(x.args).args]...)
     end
     called = x.head === :call ? _julias_name(first(x.args), caller) : nothing
-    called === :|> && length(x.args) == 3 && return _spelled_out(Expr(:call, x.args[3], x.args[2]), caller, julias)
+    called === :|> && length(x.args) == 3 && return _spelled_out(Expr(:call, x.args[3], x.args[2]), caller, julias, left)
     x.head in (:call, :.) && _is_writing_name(first(x.args)) && (julias = !isnothing(_julias_name(first(x.args), caller)))
-    parts = Any[_spelled_out(a, caller, julias) for a in x.args]
+    parts = Any[_spelled_out(a, caller, julias, left) for a in x.args]
     whole = Expr(x.head, parts...)
     listed(a) = _is_typed_list(a, caller) ? Expr(:vect, a.args[2:end]...) : a
     # The names of a value that the build follows are not those of a text, so it is read in `Base` (`_given_places!`).
     entry(all, at, whole) = _entry_spelled_out(all, at, whole, caller === Base)
     x.head === :ref && return entry(listed(first(parts)), parts[2:end], whole)
     x.head === :. && last(parts) isa QuoteNode && return entry(first(parts), parts[2:end], whole)
-    isnothing(called) && return whole
+    (isnothing(called) || called in left) && return whole
     given = Any[a for a in parts[2:end] if !Meta.isexpr(a, (:parameters, :kw))]
     n = length(given)
     any(a -> Meta.isexpr(a, :...), given) || n == 0 ? whole :
@@ -809,7 +813,7 @@ end
 _written_names(x, caller, names, counting=()) = ReactiveKernels._written_values(x, caller, names, counting)
 function _check_write(updates, caller, update, known, x, said, line)
     plain = _without_updates(updates, x)
-    spelled = _spelled_out(plain, caller)
+    spelled = _spelled_out(plain, caller, false, _LEFT_TO_BUILD)
     spelled == plain && return
     quantities = filter!(_syntax_names!(Set{Symbol}(), spelled)) do n
         n in known || !(n in _KERNEL_CONSTANTS || (isdefined(caller, n) && getglobal(caller, n) isa Union{Function,Type,Module}))
@@ -820,7 +824,7 @@ function _check_write(updates, caller, update, known, x, said, line)
     # on, so what it sees in the plain text does not tell the two apart.
     function behind(e)
         e = _without_updates(updates, e)
-        setdiff(written(_spelled_out(e, caller)), written(_with_copies(e, _handing_on!(Any[], e, caller))))
+        setdiff(written(_spelled_out(e, caller, false, _LEFT_TO_BUILD)), written(_with_copies(e, _handing_on!(Any[], e, caller))))
     end
     names = behind(x)
     isempty(names) && return
