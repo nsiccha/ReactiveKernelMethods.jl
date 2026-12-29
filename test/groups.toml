@@ -54,7 +54,8 @@ authoring = [
     "jax_static_sizes.jl", "jax_mixed_ranges.jl", "jax_prepared_metadata.jl", "jax_declared_data.jl",
 ]
 
-# No seconds yet: small texts of updates beside plain Julia, on three routes, with one Python process for all of them.
+# 192 s alone on a busy machine (29 December, one thread, JAX on): small texts of updates beside plain Julia, on three
+# routes, in a process of their own without optimization, with one Python process for all of them.
 against-julia = ["against_julia.jl"]
 
 # 831 s
