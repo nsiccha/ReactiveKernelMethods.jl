@@ -1922,6 +1922,8 @@ the fit met its quorum or `quorum_failed` if it fell short. Both statuses
 are terminal on resume. Other fits in the batch finish independently.
 `admitted_draws` and Julia's GPU sampler report a shortfall before returning
 samples. All chain outcomes and traces remain available in the batch.
+`admitted_draws` also returns the fit's report as `diagnostics`. It warns for
+every status of the report but `ok`; the draws stay the same.
 Read `rkm_fits.fit_ledger(output)` after a hard stop or for an older run.
 It reconciles pending, interrupted and sampled attempts and derives missing
 quorum counts from the original outcomes and settings.
@@ -1967,6 +1969,11 @@ that of the log density. A chain with another status has no `result`.
 | `unavailable` | R-hat could not be computed: too few chains, short or unequal lengths, or an undefined value. |
 | `nonfinite` | Some recorded draw of any chain, in any epoch, is not finite. This takes precedence. |
 | `error` | The report itself failed. The entry has the exception. |
+
+In Python, `run_fits` writes the status into its ledger and says nothing.
+`admitted_draws` gives a `UserWarning` for every status but `ok`, with the reason
+and, where they were computed, the largest R-hat and the smallest ESS.
+`warn=False` turns that off.
 
 Julia's GPU sampler (`WarmupHMCGPU`) warns if the status is not `ok`, and names
 the reason. It takes the same `rhat_threshold`; its docstring says when short
@@ -2131,6 +2138,7 @@ julia --startup-file=no --project=test test/brm_centering.jl
 julia --startup-file=no --project=test test/brm_export.jl
 julia --startup-file=no --project=test test/fit_diagnostics.jl
 python3 -B test/left_out_chain.py
+python3 -B test/fit_draws_report.py
 julia --startup-file=no --project=test test/panel_export.jl
 julia --startup-file=no --project=test test/orchestration_export.jl
 python3 -B test/fit_acceptance.py /new/artifacts --kind fixed_dense --dtype Float64 --extended

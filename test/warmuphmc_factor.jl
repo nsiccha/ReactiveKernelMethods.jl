@@ -265,4 +265,20 @@ end
     end
 end
 
+@testset "a JAX restart that changes the centring leaves the diagonal's chain" begin
+    if haskey(ENV, "RK_JAX_PYTHON")
+        mktempdir() do directory
+            for metric in (:pathfinder, :diagonal)
+                write_one_cell_bundle(joinpath(directory, string(metric)); SETTINGS..., metric,
+                    starts=metric === :pathfinder)
+            end
+            script = joinpath(@__DIR__, "warmuphmc_factor_centring.py")
+            cmd = `$(ENV["RK_JAX_PYTHON"]) -B $script $directory`
+            @test success(pipeline(addenv(cmd, "JAX_PLATFORMS" => "cpu"); stdout, stderr))
+        end
+    else
+        @test_skip "set RK_JAX_PYTHON for the emitted Pathfinder metric"
+    end
+end
+
 end
