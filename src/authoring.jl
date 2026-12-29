@@ -471,7 +471,9 @@ function _src_assignment(ctx,lhs,rhs,derived,line,caller)
     end
     dest = _src_name(lhs)
     selection = _src_selection(rhs)
-    if !isnothing(selection)
+    # A storage read needs a named array. A slice of a computed value
+    # belongs to the expression that computes it, as in A[:, i][j].
+    if !isnothing(selection) && _src_isname(selection[3])
         d,o,array,i=selection
         kernel = Expr(:call,Expr(:curly,_src_ref(:_ReadSlice),d),o)
         return _src_call(:_source_read,ctx,derived,dest,kernel,Expr(:tuple,_src_name(array),_src_name(i)),length(rhs.args)-1)

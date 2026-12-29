@@ -18,6 +18,8 @@ this file. An entry that breaks something a dependant relies on says
   `value[k], slope[:, k] = a, b`. The update takes the results first and
   writes entries from left to right. When two writes select the same entry,
   the last one stands.
+- An update can take an entry or a slice directly from the result of an
+  index or a call, as in `A[:, i][j]` and `copy(A)[j, :]`.
 
 ## 0.1.99
 

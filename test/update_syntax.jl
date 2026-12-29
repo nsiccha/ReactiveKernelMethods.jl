@@ -692,6 +692,19 @@ end
         b.value[k], b.slope[:, k] = sum(a), a
     end
 end
+@kernel slice_result(a, i, j, total) = begin
+    pick!() = begin
+        total = a[:, i][j]
+    end
+    made!() = begin
+        row = copy(a)[j, :]
+        total = sum(row)
+    end
+    select!() = begin
+        row = a[i, :][j, :]
+        total = sum(row)
+    end
+end
 @kernel swapped(a, b) = begin
     swap!() = begin
         a, b = b, a
@@ -17258,6 +17271,9 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         "slice_column" => (owned(S.slice_iteration, :column!, (; rows=X, k=1, total=0.0), (:rows, :k, :total)),
             (zeros(2, 2), 1, 13.0), 0),
         "slice_row" => (owned(S.slice_iteration, :row!, (; rows=X, k=2, total=0.0), (:total,)), (11.0,), 0),
+        "result_pick" => (owned(S.slice_result, :pick!, (; a=X, i=2, j=1, total=0.0), (:total,)), (2.0,), 0),
+        "result_call" => (owned(S.slice_result, :made!, (; a=X, i=1, j=2, total=0.0), (:total,)), (7.0,), 0),
+        "result_nested" => (owned(S.slice_result, :select!, (; a=X, i=[2, 1], j=2, total=0.0), (:total,)), (3.0,), 0),
         "joint_swap" => (owned(S.joint_entries, :swap!, (; a=[5.0, 7.0], b=X, k=2), (:a,)), ([7.0, 5.0],), 0),
         "joint_slice" => (owned(S.joint_entries, :together!, (; a=[5.0, 7.0], b=X, k=1), (:a, :b)),
             ([4.0, 7.0], [10.0 2.0; 14.0 4.0]), 0),
