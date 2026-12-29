@@ -153,10 +153,14 @@ A hint can also supply the layout. Neither determines which Julia method runs.
 For example, if `probe(v) = v[1]` is marked and an unmarked
 `probe(v::Vector{Float64}) = v[1] + 10` is more specific, `probe([2.0])`
 must give `12.0`. ReactiveKernelsJAX 0.1.23 could emit the broader method and
-give `2.0`. Version 0.1.24 corrected this case. Version 0.1.25 also checks
-method selection when the type of an argument depends on a branch or loop.
-Regenerate affected modules with 0.1.25 or later and run `prepare_data` again
-if the module uses prepared data.
+give `2.0`. Version 0.1.24 corrected the selection. Version 0.1.25 could
+refuse this export when `v` had no annotation, even when the caller supplied
+`types=(; v=Vector{Float64})`. Version 0.1.26 uses the supplied type in that case.
+An explicit `v::AbstractVector` still allows views, so export can stop when
+the choice of method depends on whether `v` is a view.
+
+Regenerate affected modules with ReactiveKernelsJAX 0.1.26 or later.
+If the module uses prepared data, run `prepare_data` again.
 
 The method is built and run as any other, here with both observers and an example of `aim`. `ext_target()` is the test's target, and `EXT_ARGS` holds its key, position, step size, inverse mass and depth limit:
 

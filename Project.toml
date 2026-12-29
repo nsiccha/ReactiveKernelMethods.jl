@@ -24,9 +24,9 @@ LogExpFunctions = {url = "https://github.com/nsiccha/LogExpFunctions.jl.git", re
 MutatingFunctions = {url = "https://github.com/nsiccha/MutatingFunctions.jl.git", rev = "9a8d312faaf6a66f5e3ecb5d1e2d47b053aa12e8"}
 # Both printers use the same revision as the core. ReactiveKernelsCpp is a weak
 # dependency: this entry and its bound below say which one fits.
-ReactiveKernels = {url = "https://github.com/nsiccha/ReactiveKernels.jl.git", rev = "19e7f3d40def86ec51987ab7fdc8f3bc5bc8778a", subdir = "packages/ReactiveKernels"}
-ReactiveKernelsCpp = {url = "https://github.com/nsiccha/ReactiveKernels.jl.git", rev = "19e7f3d40def86ec51987ab7fdc8f3bc5bc8778a", subdir = "packages/ReactiveKernelsCpp"}
-ReactiveKernelsJAX = {url = "https://github.com/nsiccha/ReactiveKernels.jl.git", rev = "19e7f3d40def86ec51987ab7fdc8f3bc5bc8778a", subdir = "packages/ReactiveKernelsJAX"}
+ReactiveKernels = {url = "https://github.com/nsiccha/ReactiveKernels.jl.git", rev = "2180cc43e489f5002b550b1bf3ec6d460f191b48", subdir = "packages/ReactiveKernels"}
+ReactiveKernelsCpp = {url = "https://github.com/nsiccha/ReactiveKernels.jl.git", rev = "2180cc43e489f5002b550b1bf3ec6d460f191b48", subdir = "packages/ReactiveKernelsCpp"}
+ReactiveKernelsJAX = {url = "https://github.com/nsiccha/ReactiveKernels.jl.git", rev = "2180cc43e489f5002b550b1bf3ec6d460f191b48", subdir = "packages/ReactiveKernelsJAX"}
 # BayesianRegressionModels and its pinned Distributions fork declare this as
 # `rev = "dogfood"`. A consumer's resolver reads every table, so this one must
 # name the same url and rev, or it stops with `[sources] conflict`.
@@ -67,7 +67,7 @@ ReactiveKernels = "0.2.454"
 # The JAX printer must take `end` in w[getindex(q, end)] from w.
 # Callers that emit C++ load the matching printer (src/back_ends.jl).
 ReactiveKernelsCpp = "0.1.25"
-ReactiveKernelsJAX = "0.1.25"
+ReactiveKernelsJAX = "0.1.26"
 # The emission of a model takes `runtime_checks` in every 0.2 (first in
 # 0.1.410), and `coordinate_names` is exported. 0.2.150 is the first that
 # loads beside ReactiveKernels 0.2.346 or later, whose C++ back end is a

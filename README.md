@@ -23,9 +23,9 @@ Pkg.activate("rkm-env")
 Pkg.add([
     PackageSpec(url="https://github.com/nsiccha/LogExpFunctions.jl.git", rev="e6105c2f6238776e6e78883deea2820479eb267b"),
     PackageSpec(url="https://github.com/nsiccha/MutatingFunctions.jl.git", rev="9a8d312faaf6a66f5e3ecb5d1e2d47b053aa12e8"),
-    PackageSpec(url="https://github.com/nsiccha/ReactiveKernels.jl.git", rev="19e7f3d40def86ec51987ab7fdc8f3bc5bc8778a", subdir="packages/ReactiveKernels"),
-    PackageSpec(url="https://github.com/nsiccha/ReactiveKernels.jl.git", rev="19e7f3d40def86ec51987ab7fdc8f3bc5bc8778a", subdir="packages/ReactiveKernelsCpp"),
-    PackageSpec(url="https://github.com/nsiccha/ReactiveKernels.jl.git", rev="19e7f3d40def86ec51987ab7fdc8f3bc5bc8778a", subdir="packages/ReactiveKernelsJAX"),
+    PackageSpec(url="https://github.com/nsiccha/ReactiveKernels.jl.git", rev="2180cc43e489f5002b550b1bf3ec6d460f191b48", subdir="packages/ReactiveKernels"),
+    PackageSpec(url="https://github.com/nsiccha/ReactiveKernels.jl.git", rev="2180cc43e489f5002b550b1bf3ec6d460f191b48", subdir="packages/ReactiveKernelsCpp"),
+    PackageSpec(url="https://github.com/nsiccha/ReactiveKernels.jl.git", rev="2180cc43e489f5002b550b1bf3ec6d460f191b48", subdir="packages/ReactiveKernelsJAX"),
     PackageSpec(url="https://github.com/nsiccha/SpecialFunctions.jl.git", rev="dogfood"),
     PackageSpec(url="https://github.com/nsiccha/Treebars.jl.git", rev="d0d1b3925d5e7a02f37a364b83ba9ec5a33087e4"),
     PackageSpec(url="https://github.com/nsiccha/OutputSignatures.jl.git", rev="3c8788e3aaed0a7b2ad2c73181e5af6bbb4e0b3b"),

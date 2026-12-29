@@ -70,7 +70,7 @@ rev = "12e056b8a3c84f77bd773361f986d5dad3dcc1ab"
 
 [sources.ReactiveKernels]
 url = "https://github.com/nsiccha/ReactiveKernels.jl.git"
-rev = "19e7f3d40def86ec51987ab7fdc8f3bc5bc8778a"
+rev = "2180cc43e489f5002b550b1bf3ec6d460f191b48"
 subdir = "packages/ReactiveKernels"
 
 [sources.BayesianRegressionModels]

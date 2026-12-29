@@ -323,12 +323,15 @@ this file. An entry that breaks something a dependant relies on says
 ### Exporting methods with ReactiveKernels 0.2.454
 
 - **Breaking:** use ReactiveKernels 0.2.454 or later in the 0.2 series,
-  ReactiveKernelsJAX 0.1.25 or later in the 0.1 series and, for C++,
+  ReactiveKernelsJAX 0.1.26 or later in the 0.1 series and, for C++,
   ReactiveKernelsCpp 0.1.25 or later in the 0.1 series.
 - **Regenerate JAX modules** that use `end` in a `getindex` or `view` call
   inside another array's brackets. In `w[getindex(q, end - 1)]`, `end` now
   means the last index of `w`, as in Julia. Using the last index of `q` could
   silently select another entry. In `w[q[end - 1]]` it still belongs to `q`.
+  This applies to exported helpers. If an ordered update refuses `end`
+  on one-based vectors, write `w[getindex(q, length(w) - 1)]` for the first
+  expression and `w[q[length(q) - 1]]` for the second.
 - Recheck model results if a function returns a logical mask to a
   `plate_cell` that indexes an array the kernel makes. ReactiveKernels
   could read `true` as row 1 and give a wrong value or gradient. RKM's
@@ -347,8 +350,8 @@ this file. An entry that breaks something a dependant relies on says
   `typeof(x) === typeof(y)`. Where the printer cannot tell whether an
   array is a view, it refuses a comparison that needs that information.
   Earlier modules could contain invalid Python.
-- **Regenerate affected JAX modules and rerun `prepare_data`.** Two
-  changes correct values that could be wrong without a warning.
+- **Regenerate affected JAX modules.** If the module uses prepared
+  data, rerun `prepare_data`. Check these cases for earlier silent errors.
   - From ReactiveKernelsJAX 0.1.24, a call without explicit keywords
     respects the more specific method Julia selects even when only a
     broader method has `@traceable`. This includes calls that use keyword
@@ -357,6 +360,9 @@ this file. An entry that breaks something a dependant relies on says
     loop index. For example, after `x = c > 0 ? 1 : 2.0`, `typeof(x) <: Integer`
     follows `c > 0`. If different user methods apply depending on the
     run-time type, export names the call and stops.
+  - Version 0.1.26 fixes a refusal introduced in 0.1.25. For an array
+    input without an annotation, the exporter again uses the concrete
+    Julia type supplied in `types` to choose a method.
 - **Breaking:** `cpp_source(...; name=:gamma)` and `name=:round` now fail
   at export because the C library declares those names. Choose a distinct
   entry name such as `name=:warmup_round`.
