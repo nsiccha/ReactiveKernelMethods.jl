@@ -11,6 +11,19 @@ this file. An entry that breaks something a dependant relies on says
 
 ## 0.1.99
 
+**Breaking in this version.** Each of these says Breaking where it stands
+below, with what to change.
+
+- **A number that a method makes has the type of its prototype.** An `Int` in the
+  place of a `Float64` is refused.
+- **`local a = v` in a method with `!` is a variable of its own,** as in Julia. It
+  used to set the state's `a`.
+- **The low-rank metric holds another momentum,** so a saved leaf tree of an
+  unfinished transition does not go on with this version.
+- **Some updates that gave another value than Julia are refused:** a choice between
+  a named tuple and one that a function made, and a choice between a matrix and a
+  transposed vector.
+
 ### Updates that gave another value than Julia, without an error
 
 - **Breaking: a choice between a named tuple and one that a function made is a
@@ -173,6 +186,39 @@ with zeros and variance 1. Check later replacements yourself.
   that is no `Bool`, `Int` or `Float64`, as `1.5f0` or `Int32(2)`. An example that
   `hints` has under such a name gives it no value: a `Symbol` or `nothing` is
   refused all the same, and a number is set as without the example.
+
+### A number has the type of its prototype
+
+- **Breaking: a constant, a copy or a function's result of another number type
+  than the prototype's is refused,** in every way of running a method. Until
+  now each way did something else with an `Int` in the place of a `Float64`: the
+  interpreter and compiled Julia went on with the `Int`, which can overflow and
+  divides as integers do, and C++ and JAX converted some of them.
+  - **What to change:** write `0.0` or `zero(x)` where a function returns `0`, as
+    in `x > 0 ? x : 0`, or convert the result, `Float64(f(x))`. If the other
+    type is the one that is meant, give it to the prototype. The refusal names
+    the function, the value and both types, and says this.
+  - The build refuses a function of `bindings` that Julia knows can return
+    another number type. What Julia cannot know before the call is refused at
+    the call that returned the number. A field of a tuple or a named tuple is
+    held in the same way.
+  - A method built by hand from `MethodSpec` has its constants and copies
+    checked where it gets its prototypes: by `prepare_julia`, `jax_source`,
+    `resolved_procedure`, `resolved_kernel` and the C++ functions.
+  - Compiled Julia checks a result only where it cannot infer the type. The
+    text of a compiled step is the same as before.
+  - A JAX module checks what a bound function returns while JAX traces it, and
+    raises a `TypeError`. A plain Python number and a weakly typed value of the
+    same kind count as the prototype's type. A random key of JAX is no number,
+    so a prototype such as `UInt64(0)` for it stays right. The numbers do not
+    change.
+- **Breaking: the interpreter refuses an input number of another type,** as
+  compiled Julia does: `run!(sampler; step_size=1)` where the sampler was built
+  with `0.125`. Until now it went on with the `Int`.
+- `run_resolved` takes `prototypes`, and then holds a program's numbers to them.
+  Without them it has nothing to compare with, and runs as before.
+- A target that returns a value of another type is refused with these words too.
+  That was a `TypeError` without a name.
 
 ## 0.1.98
 

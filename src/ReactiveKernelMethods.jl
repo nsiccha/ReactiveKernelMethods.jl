@@ -91,6 +91,8 @@ include("kernel_records.jl")
 include("kernel_names.jl")
 include("stored_outside.jl")
 include("resolved_program.jl")
+# After the instructions that it walks. state.jl and program.jl call it at a run.
+include("number_types.jl")
 # Before julia.jl, whose plans keep the value flows it computes.
 include("resolve_liveness.jl")
 # The Julia planner assigns storage from each name's lifetime.

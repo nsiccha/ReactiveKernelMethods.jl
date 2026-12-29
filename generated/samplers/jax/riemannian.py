@@ -292,7 +292,7 @@ def bind(**bindings):
                                 return (logdensity, gradient, momentum_3, result_16)
                             def unless_returned_2_2():
                                 def when_converged_6():
-                                    joint12 = callbacks.value_and_gradient(position_2, control)
+                                    joint12 = _returned(callbacks.value_and_gradient(position_2, control), "value_and_gradient", [(0, ("result[0]", jnp.float64)), (1, None)])
                                     gradient_2 = _kernel_gradient(_record_input(joint12, ((0, None), (1, None))))
                                     metric_jacobian = _kernel_metric_jacobian(_record_input(joint13_3, ((0, None), (1, None))))
                                     dH_dq = _kernel_dH_dq(gradient_2, precision_3, velocity_6, metric_jacobian)
@@ -579,7 +579,7 @@ def bind(**bindings):
                                     return (logdensity, gradient, momentum, result_33)
                                 def unless_returned_2_5():
                                     def when_converged_12():
-                                        joint12 = callbacks.value_and_gradient(position_6, control)
+                                        joint12 = _returned(callbacks.value_and_gradient(position_6, control), "value_and_gradient", [(0, ("result[0]", jnp.float64)), (1, None)])
                                         gradient_8 = _kernel_gradient(_record_input(joint12, ((0, None), (1, None))))
                                         metric_jacobian = _kernel_metric_jacobian(_record_input(joint13_8, ((0, None), (1, None))))
                                         dH_dq = _kernel_dH_dq(
@@ -924,7 +924,7 @@ def bind(**bindings):
                                         return (logdensity, gradient, momentum, result_3_9)
                                     def unless_returned_4_2():
                                         def when_converged_2_6():
-                                            joint12 = callbacks.value_and_gradient(position_9, control)
+                                            joint12 = _returned(callbacks.value_and_gradient(position_9, control), "value_and_gradient", [(0, ("result[0]", jnp.float64)), (1, None)])
                                             gradient_13 = _kernel_gradient(_record_input(joint12, ((0, None), (1, None))))
                                             metric_jacobian = _kernel_metric_jacobian(
                                                 _record_input(joint13_12, ((0, None), (1, None))),
@@ -1306,7 +1306,7 @@ def bind(**bindings):
                                     return (logdensity, gradient, momentum, result_3_27)
                                 def unless_returned_4_5():
                                     def when_converged_2_12():
-                                        joint12 = callbacks.value_and_gradient(position_13, control)
+                                        joint12 = _returned(callbacks.value_and_gradient(position_13, control), "value_and_gradient", [(0, ("result[0]", jnp.float64)), (1, None)])
                                         gradient_19 = _kernel_gradient(_record_input(joint12, ((0, None), (1, None))))
                                         metric_jacobian = _kernel_metric_jacobian(_record_input(joint13_17, ((0, None), (1, None))))
                                         dH_dq = _kernel_dH_dq(
@@ -1463,6 +1463,26 @@ def bind(**bindings):
             position, logdensity, gradient, momentum, accepted, log_acceptance,
             forward_converged, reverse_converged, reverse_error, reversible,
         )
+
+    def _returned(value, function, held):
+        # A number that a function returns has the type of its prototype. A plain Python number, and a weakly typed
+        # value of the same kind, count as that type. A random key and an array are no numbers.
+        if isinstance(held, list):
+            if isinstance(value, (tuple, list, dict)) and len(value) == len(held):
+                for i, (key, child) in enumerate(held):
+                    _returned(value[key] if isinstance(value, dict) else value[i], function, child)
+        elif held is not None and value is not None and jnp.ndim(value) == 0:
+            place, expected = held
+            expected, found = jax.dtypes.canonicalize_dtype(expected), jnp.result_type(value)
+            if jnp.issubdtype(found, jax.dtypes.prng_key):
+                return value
+            kinds = [{'u': 'i'}.get(getattr(d, 'kind', None), getattr(d, 'kind', None)) for d in (expected, found)]
+            weak = isinstance(value, (bool, int, float)) or getattr(value, 'weak_type', False)
+            if found != expected and not (weak and kinds[0] == kinds[1]):
+                raise TypeError(f'`{function}` returned a number of type {found} for `{place}`, and the prototype of '
+                                f'`{place}` is of type {expected}. A number that a method makes has the type of its '
+                                f'prototype. Convert the result: jnp.asarray(value, dtype=jnp.{expected})')
+        return value
 
     def _outputs(value, n):
         if not isinstance(value, tuple) or len(value) != n:

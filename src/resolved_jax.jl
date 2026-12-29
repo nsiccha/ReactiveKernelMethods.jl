@@ -38,7 +38,7 @@ const _JAX_KEYWORDS = Set(split("""
     return try while with yield"""))
 const _JAX_RESERVED = union(_JAX_KEYWORDS, split("""
     __debug__ float jax jnp checkify bindings callbacks SimpleNamespace transition
-    INPUTS OUTPUTS _outputs _scalar_like _boolean _repeat_count _record_input _check_data _check_handed"""))
+    INPUTS OUTPUTS _outputs _returned _scalar_like _boolean _repeat_count _record_input _check_data _check_handed"""))
 
 # `##joint#225` is `joint`: the number is the session's. So is `##joint#225#2`, the name that the same equation has where
 # the method builds it a second time (`_kernel_scratch!`).
@@ -951,6 +951,7 @@ function _resolved_jax!(e, out, indent, env, original::ResolvedCall)
         end
         rhs = "_outputs($rhs, $(length(x.outputs)))"
     end
+    rhs = _jax_held_result(e, x, rhs)
     _jax_assign!(e, out, indent, env, x.outputs, rhs)
     if !isnothing(f.inline) && length(x.outputs) == 1 && startswith(f.inline.returned,"jnp.asarray(")
         result = env.values[only(x.outputs)]
@@ -991,21 +992,29 @@ function _jax_placeholder(e, value)
     elseif value isa LinearAlgebra.Cholesky
         return _jax_placeholder(e, value.factors)
     end
-    T = value isa AbstractArray ? eltype(value) : typeof(value)
+    dtype = _jax_dtype(e, value isa AbstractArray ? eltype(value) : typeof(value))
+    shape = value isa AbstractArray ? _jax_pack(string.(size(value))) : "()"
+    "jnp.zeros($shape, dtype=$dtype)"
+end
+# The dtype of a module for numbers of the type `T` that it makes. One of 64 bits needs JAX's 64-bit mode.
+function _jax_dtype(e, @nospecialize(T))
+    name = _jax_dtype_name(e, T)
+    endswith(name, "64") && (e.enable_x64 = true)
+    name
+end
+# The same for a dtype that the module only names, as what a function of Python is held to.
+function _jax_dtype_name(e, @nospecialize(T))
     T <: AbstractFloat && (T = e.float_type)
-    dtype = if T === Bool
+    if T === Bool
         "jnp.bool_"
     elseif T === Int64 && e.float_type === Float32
         # As in RK's Float32 modules, JAX's x64 setting decides an Int's width.
         "int"
     elseif T <: Union{Signed,Unsigned,AbstractFloat} && isbitstype(T)
-        sizeof(T) == 8 && (e.enable_x64 = true)
         "jnp." * lowercase(string(T))
     else
         throw(ArgumentError("unsupported JAX cache placeholder type $T"))
     end
-    shape = value isa AbstractArray ? _jax_pack(string.(size(value))) : "()"
-    "jnp.zeros($shape, dtype=$dtype)"
 end
 
 function _resolved_jax!(e, out, indent, env, x::ResolvedPlaceholder)
@@ -1216,6 +1225,11 @@ supplies its inferred layouts and caller hints automatically.
 JAX leaves low-rank NUTS directions unchecked, so with `D = I` a single
 column `U = [1,1]` and `S = [1/4]` can keep `q₁ + q₂` fixed forever.
 
+A number that a bound function returns has the type of its prototype, where
+`prototypes` has one. The module raises a `TypeError` for another type while JAX
+traces it, with the names of the function and the value and both types. A plain
+Python number and a weakly typed value of the same kind count as that type.
+
 `data` names entry inputs that stay the same for every call of a run, such as
 sizes, settings and the model's data. The module's `prepare_data(*DATA)` takes
 them, in the order of `DATA`, and computes once what depends on them alone;
@@ -1377,6 +1391,7 @@ function _resolved_jax_body(program::ResolvedMethod; float_type=Float64, output_
     _jax_checkify(runtime_checks)
     program = _run_guarded(program)     # JAX does not test an `only_saves_work`
     data = _jax_data_inputs(program, data)
+    _check_number_types(program, _Prototypes(prototypes))
     graph = _resolved_storage_graph(program)
     # No instruction writes a declared input, which is the rule of the Julia
     # driver and its check. What follows takes a declared input for the value
@@ -1415,7 +1430,8 @@ function _resolved_jax_body(program::ResolvedMethod; float_type=Float64, output_
     parameters = isempty(keywords) ? python(positional) : [python(positional)..., "*", keywords...]
     body = IOBuffer()
     println(body,"def transition", _jax_pack(parameters;single_comma=false),":")
-    write(body, take!(code))
+    code = String(take!(code))
+    write(body, code)
     isempty(data) || _jax_prepare_data!(body, e, python(data), python(runtime_data), casts)
 
     out = IOBuffer()
@@ -1431,6 +1447,7 @@ function _resolved_jax_body(program::ResolvedMethod; float_type=Float64, output_
     !isempty(data) && isnothing(casts) && println(out, _JAX_DATA_CHECK)
     write(out, take!(body))
     println(out)
+    occursin("_returned(", code) && println(out, _JAX_RETURNED)
     println(out, """def _outputs(value, n):
     if not isinstance(value, tuple) or len(value) != n:
         raise ValueError(f'kernel must return a tuple of {n} outputs')
