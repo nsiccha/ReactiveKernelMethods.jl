@@ -21427,7 +21427,14 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         mktempdir() do dir
             open(joinpath(dir, "cases.py"), "w") do io
                 println(io, "import numpy as np\nCASES = (")
+                # What ReactiveKernels 0.2.417 has no JAX for. The refusal says so where the module is written. A case
+                # joins the others when ReactiveKernels takes its call, and then the test here fails.
+                untranslated = Dict("reduced_largest" => "keyword arguments init to `maximum` have no JAX translation")
                 for (name, (s, expected, _)) in cases
+                    if haskey(untranslated, name)
+                        @test_throws untranslated[name] jax_source(s)
+                        continue
+                    end
                     write(joinpath(dir, "case_$name.py"), jax_source(s))
                     # The black boxes that the program of the case calls, which are the names that `bind` of
                     # its module takes. They are read off the program and not off the module's text, so a
