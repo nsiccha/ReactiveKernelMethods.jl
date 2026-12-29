@@ -1275,9 +1275,9 @@ function _next_example(routine::_KernelRoutine)
 end
 
 # When the bodies are built: no extension assigns a field of its own in the
-# statements of an `only_saves_work`. Compiled Julia and the interpreters test
-# the guard and skip them; emitted JAX, C, C++ and WebAssembly run them always
-# (the docstring of `check_only_saves_work`).
+# statements of an `only_saves_work`. Compiled Julia tests the guard and
+# can skip them. Emitted JAX runs them always. See `check_only_saves_work`
+# for the other targets.
 # NUTS tests a turn of two single states once and, under its guard, three
 # times for longer runs (`join`, nuts.jl), so a layer that counts the calls of
 # the test it replaces would count more on the targets that do not test the

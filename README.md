@@ -407,8 +407,10 @@ end
 | Target | What it does with the guard |
 | :-- | :-- |
 | Compiled Julia (`prepare_julia`) and the interpreters | Tests the condition and skips the statements. |
+| Native execution, C, C++ and WebAssembly from `resolved_kernel` | Test the condition and skip the statements when it is false. |
 | Emitted JAX (`jax_source`, `jax_nuts_source`) | Runs the statements always. The module has no branch for the guard. |
-| C, C++, WebAssembly and the JAX form of `resolved_kernel` and of `resolved_procedure` | Run the statements always: one method form goes to all of ReactiveKernels' printers, and this package does not hand the mark on to it yet. |
+| JAX from `resolved_kernel` | Takes the first arm for a dynamic condition. A static condition can select its arm when tracing. |
+| `resolved_procedure`, including procedures cut at a model call | Keeps the statements without the test on every target. |
 
 Statements that call a kernel no target sees into (a `BlackBoxKernel`, as a
 rule the model), or that write what its value depends on, are the exception:

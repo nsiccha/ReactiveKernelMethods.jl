@@ -47,10 +47,15 @@ the message "this method was built for ...". A value of another type than its
 example's is refused by ReactiveKernels in its own words: a port of the kernel
 has the type of the example.
 
-The kernel is `ReactiveKernels.KernelSpec` of the method's structured form,
-[`resolved_procedure`](@ref), after `Procedures.update_in_place`: an array the
-method updates slice by slice is written in place wherever that gives the same
-results, and an input array is never written.
+The kernel is `ReactiveKernels.KernelSpec` of the method's structured form
+after `Procedures.update_in_place`. The method writes slice updates in place
+wherever that gives the same results. It never writes an input array.
+
+This route retains eligible `only_saves_work` tests. Native execution, C,
+C++ and WebAssembly can skip the guarded statements. The JAX printer takes
+the first arm for a dynamic condition. Building a kernel from the public
+[`resolved_procedure`](@ref) instead unfolds eligible guards before printing.
+See [`check_only_saves_work`](@ref) for guards that every target tests.
 
 Every black-box operation must be closed over an explicit `PureKernel` in
 `bindings`, keyed by its binding name; a method built from `PureKernel`s

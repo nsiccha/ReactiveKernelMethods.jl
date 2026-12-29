@@ -109,17 +109,21 @@ Both are in `src/kernel_records.jl`, called by `_sampler_transition`
 The type checks of `_sampler_transition` come after this, because they ask about
 the instructions that are really run.
 
-**A guard (`only_saves_work`) is still a branch in the program.** Some targets test
-it and others run its statements always, so it can only be unfolded for one target:
+**A guard (`only_saves_work`) is still a branch in the program.** Each target
+chooses how to handle a guard that only saves work.
 
 | Target | Guard | Where |
 | :-- | :-- | :-- |
 | Interpreters, native Julia | tested | |
 | JAX of a scheduled program | unfolded | `_run_guarded` in `_resolved_jax_body` |
-| ReactiveKernels' form, so C++, WebAssembly, `prepare_device` | unfolded | `_run_guarded` in `_resolved_procedure` |
+| `resolved_procedure`, including `prepare_device` and cuts | unfolded | `_run_guarded` in `_resolved_procedure` |
+| `resolved_kernel` for native code, C, C++ and WebAssembly | tested | `_procedure_step!` keeps the branch and its condition |
+| JAX from `resolved_kernel` | first arm for a dynamic condition | the printer reads `mark=:only_saves_work` |
 
-A guard around a call that no target sees into, as a rule the model, stays a
-branch everywhere.
+Every target keeps a test around an opaque model call or an update that
+would force such a call. Classify guards from the inside out. The scheduler
+can copy a later model call into both arms of an inner guard. After unfolding
+that guard, only the copy in the first arm counts for the outer test.
 
 ## 4. Native Julia
 
@@ -172,12 +176,15 @@ maps it (`python/rkm_lanes.py` for the fits).
 `_resolved_procedure` (`src/resolved_procedure.jl`):
 
 1. Choose the outputs.
-2. Unfold the guards, then make cache flags quantities.
+2. For `resolved_procedure`, unfold eligible guards. For `resolved_kernel`,
+   keep both arms and the predicate equations. Then make cache flags quantities.
 3. Number types, with the flags' own examples joined in.
 4. Names (`_procedure_names`), then joint results that are read only through
    their fields become those fields (`_split_joints!`), which needs the names.
-5. One step for each instruction (`_procedure_steps`). In front of them stands one
-   check for each size that decided a branch (`_procedure_conditions`).
+5. One step for each instruction (`_procedure_steps`). The closed kernel
+   marks eligible branches using the same inside-out test as `_run_guarded`.
+   The steps begin with a check for each size that decided a branch
+   (`_procedure_conditions`).
 6. Types of all names (`_procedure_types!`), which needs the finished steps.
 
 The form is by value and says nothing about storage. What follows belongs to
