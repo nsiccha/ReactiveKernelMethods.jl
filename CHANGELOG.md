@@ -27,6 +27,11 @@ this file. An entry that breaks something a dependant relies on says
   before the call, as for `s.mu > 0 ? s.mu : 0`, where an argument is a transposed
   vector, and where a function without the mark is not pure, as one that reads a
   `Ref`.
+- **The refusal of an assignment inside an expression says what to write where the
+  left side is no name.** For `t = begin (u > 0 ? x : y)[1] = 0.0; sum(x) end` it
+  gives `if u > 0; x[1] = 0.0; else; y[1] = 0.0; end`. Before, it asked for the
+  same line as a statement, which is refused too. For `a'[1] = 0.0` it asks for a
+  write into a name.
 
 ## 0.1.99
 

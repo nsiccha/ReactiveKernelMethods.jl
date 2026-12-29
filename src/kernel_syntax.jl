@@ -4323,6 +4323,37 @@ function _assigns_own(target, own)
 end
 const _ASSIGN_BEFORE = "write it before the line that uses the value"
 
+# How the assignment `x` of an update is written before its line. As a statement its left side has to be a name, or an
+# entry or a field of one. `(c ? a : b)[1] = v` is a statement for each arm, and a write into any other expression has no
+# form of its own.
+function _assign_before(x)
+    root = _written_root(first(x.args))
+    plain = "$_ASSIGN_BEFORE, as a statement of its own. One in an arm of `c ? a : b` goes into an arm of `if c ... else ... end`"
+    root isa Expr && root.head ∉ (:tuple, :parameters) && !startswith(String(root.head), "kr_") || return plain
+    unnamed = Any[]
+    text = _choice_written(x, root, unnamed)
+    isnothing(text) && return "$_ASSIGN_BEFORE, into a name, as `y[1] = 0.0` does. `$(_text_said(root))` is an expression, and " *
+        "a write into one is refused as a statement too. Where it makes a new array, no name holds what is written, and the " *
+        "write can be left out"
+    "$_ASSIGN_BEFORE, as an `if` with the write in its arm: `$text`" * (isempty(unnamed) ? "" :
+        ". `$(_text_said(first(unnamed)))` is no name. Where it makes a new array, no name holds what is written there")
+end
+# What the left side `target` writes into: `a` for `a[1]`, `a.b` and `a.b[1].c`.
+_written_root(target) = Meta.isexpr(target, (:ref, :(::))) || Meta.isexpr(target, :., 2) && target.args[2] isa QuoteNode ?
+    _written_root(first(target.args)) : target
+_with_root(target, old, new) = target === old ? new : Expr(target.head, _with_root(first(target.args), old, new), target.args[2:end]...)
+# The assignment `x` with `arm` in the place of `root`, as an `if` for a choice. Nothing for an arm that is no name, which
+# goes to `unnamed`.
+function _choice_written(x, root, unnamed, arm=root)
+    _written_root(arm) isa Symbol &&
+        return _text_said(Expr(x.head, _with_root(first(x.args), root, arm), x.args[2:end]...))
+    Meta.isexpr(arm, :if, 3) || (push!(unnamed, arm); return nothing)
+    condition = _text_said(first(arm.args))
+    yes, no = (_choice_written(x, root, unnamed, a) for a in arm.args[2:3])
+    isnothing(no) && return isnothing(yes) ? nothing : "if $condition; $yes; end"
+    isnothing(yes) ? "if !($condition); $no; end" : "if $condition; $yes; else; $no; end"
+end
+
 # In Julia `catch r` gives the exception to an `r` that has a value around the `try`, as an assignment does. The name behind
 # the first such `catch` in `x`, of the names `given`, which have a value there, or nothing. `own` are as above.
 function _caught_name(x, given, own=Symbol[])
@@ -4490,8 +4521,10 @@ function _lower_method(caller, name, formals, body; methods=Set{Symbol}(), pure=
     caught = _caught_name(written, given)
     isnothing(caught) || throw(ArgumentError("a kernel update cannot use " * _caught_said(caught, given)))
     inner = _assignment_within(lowered)
-    isnothing(inner) || _refuse("the assignment `$(_text_said(_as_written(s, inner)))` inside an expression",
-        "$_ASSIGN_BEFORE, as a statement of its own. One in an arm of `c ? a : b` goes into an arm of `if c ... else ... end`")
+    if !isnothing(inner)
+        inner = _as_written(s, inner)
+        _refuse("the assignment `$(_text_said(inner))` inside an expression", _assign_before(inner))
+    end
     lowered, Tuple(s.results), Tuple(s.fresh), Tuple(s.early), Tuple(Any[n => _made_text(s, n) for n in s.fresh]), Tuple(s.made),
         Tuple(s.kept), Pair{Symbol,Any}[n => _as_written(s, n) for n in (identity ? s.fresh : ()) if haskey(s.texts, n)],
         isempty(s.results) ? Any[] : _returned_values(caller, formals, own, _as_drawn(_block(statements)), length(s.results))

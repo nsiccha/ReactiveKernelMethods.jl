@@ -22996,6 +22996,37 @@ end
         @test julia_within(parts)[1:2] == expected
         @test run_within(parts) == (expected, expected)
     end
+    # As a statement a choice is no left side either. The words have the `if` to write, and that text is built here as it
+    # stands in the message. In both, `x` is that of the refused line in Julia, for `u = 1.0` as everywhere here.
+    @testset "into a choice, as the words say to write it: $line" for (line, form) in (
+            (:((u > 0 ? w : v)[1] = 4.0), "if u > 0; w[1] = 4.0; else; v[1] = 4.0; end"),
+            (:((u > 5 ? w : v)[1] = 4.0), "if u > 5; w[1] = 4.0; else; v[1] = 4.0; end"),
+            (:((u > 0 ? w : v)[1] += 4.0), "if u > 0; w[1] += 4.0; else; v[1] += 4.0; end"),
+            (:((u > 5 ? w : v) .= 4.0), "if u > 5; w .= 4.0; else; v .= 4.0; end"),
+            (:((u > 5 ? w : u > 0 ? v : w)[1] = 4.0),
+                "if u > 5; w[1] = 4.0; else; if u > 0; v[1] = 4.0; else; w[1] = 4.0; end; end"),
+            (:((u > 0 ? w : 2w)[1] = 4.0), "if u > 0; w[1] = 4.0; end"),
+            (:((u > 5 ? 2w : w)[1] = 4.0), "if !(u > 5); w[1] = 4.0; end"))
+        said = refused_within((:(go!() = (v = 3 .* w; x = ($line; sum(w) + 10 * sum(v)))),))
+        written = match(r"write it before the line that uses the value, as an `if` with the write in its arm: `(.*?)`", said)
+        @test !isnothing(written) && only(written.captures) == form
+        @test occursin("`2w` is no name. Where it makes a new array, no name holds what is written there", said) ==
+            occursin("2w", string(line))
+        in_julia = julia_within((:(go!() = (v = 3 .* w; x = ($line; sum(w) + 10 * sum(v)))),))
+        @test run_within((:(go!() = (v = 3 .* w; $(Meta.parse(form)); x = sum(w) + 10 * sum(v))),)) == (in_julia[1:2], in_julia[1:2])
+    end
+    # Any other expression is no left side of a statement, and has no text to write in its place. Beside each stands what
+    # gives Julia's value: the write into the name, or no write where the expression makes a new array.
+    @testset "into an expression: $line" for (line, root, instead) in ((:(w'[1] = 4.0), "w'", :(w[1] = 4.0)),
+            (:([w, 2w][1][1] = 4.0), "[w, 2w]", :(w[1] = 4.0)), (:(identity.(w)[1] = 4.0), "identity.(w)", nothing))
+        @test refused_within((:(go!() = (x = ($line; sum(w)))),)) == "a kernel update cannot use the assignment " *
+            "`$(line)` inside an expression; write it before the line that uses the value, into a name, as `y[1] = 0.0` " *
+            "does. `$root` is an expression, and a write into one is refused as a statement too. Where it makes a new array, " *
+            "no name holds what is written, and the write can be left out"
+        @test refused_within((:(go!() = ($line; x = sum(w))),)) isa String
+        in_julia = julia_within((:(go!() = (x = ($line; sum(w)))),))
+        @test run_within((:(go!() = ($instead; x = sum(w))),)) == (in_julia[1:2], in_julia[1:2])
+    end
     # What a call gives to a name of a `let` is a value of its own for the build, so ReactiveKernels refuses a write into it.
     @testset "into an array of a `let`: $line" for line in (:(view(v, 1:1) .= 0.0), :(identity(v)[1] = 0.0), :(v[1] = 0.0))
         @test_throws "writes into `input_1`, an input of the kernel" macroexpand(
