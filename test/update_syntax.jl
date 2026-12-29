@@ -3620,6 +3620,20 @@ const PLACE_BEFORE_STEP = quote
     old_column!() = begin
         m[:, k] .= w .* renew!()
     end
+    # What the step returns is the whole right side, one number or an array.
+    renew_and_give!() = begin
+        renew!()
+        return 3 .* w
+    end
+    old_with_a_number!() = begin
+        w .= renew!()
+    end
+    old_with_an_array!() = begin
+        w .= renew_and_give!()
+    end
+    old_with_both!() = begin
+        w .+= renew_and_give!()
+    end
     # The build knows that `w` keeps its array here, and does not know it in the update after it.
     renew_long!() = begin
         if length(w) > 5
@@ -3646,7 +3660,7 @@ end
 @eval function julia_place_before_step(update, w, m, k)
     $(PLACE_BEFORE_STEP.args...)
     (; computed!, times!, plain!, set!, column!, adds_column!, adds_row!, computed_column!, set_column!, in_loop!,
-        old_array!, adds_to_old!, old_column!, same_array!)[update]()
+        old_array!, adds_to_old!, old_column!, old_with_a_number!, old_with_an_array!, old_with_both!, same_array!)[update]()
     (w, m, k)
 end
 # The same for a field of an entry: Julia takes `table[k]` before the step, but after it where the line gives the value to two
@@ -17893,6 +17907,8 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
             (:set_column!, sides, [1.0 6.0; 3.0 10.0], 2),
             (:in_loop!, sides, [7.0 5.0; 13.0 9.0], 1), (:old_array!, [30.0, 50.0], [2.0 4.0; 6.0 8.0], 1),
             (:adds_to_old!, [30.0, 50.0], [2.0 4.0; 6.0 8.0], 1), (:old_column!, [30.0, 50.0], [2.0 4.0; 6.0 8.0], 1),
+            (:old_with_a_number!, [30.0, 50.0], [2.0 4.0; 6.0 8.0], 1), (:old_with_both!, [30.0, 50.0], [2.0 4.0; 6.0 8.0], 1),
+            (:old_with_an_array!, [30.0, 50.0], [2.0 4.0; 6.0 8.0], 1),
             (:same_array!, [3.0, 9.0], table_, 1))
         @test S.julia_place_before_step(update, copy(sides), copy(table_), 1) == (w, m, k)
         both_give((w, m, k), owned(S.place_before_step, update, (; w=sides, m=table_, k=1), (:w, :m, :k)))
