@@ -260,7 +260,8 @@ and a method's name says what the method does:
   `z .= 2 .* z` or `z[1] = 0.0`, and a later line reads the other one or the
   caller gets it back. Write `z = copy(y)` where `z` is to have its own array, and
   write into `y` itself where both are to change. The same holds for `y'`,
-  `transpose(y)` and `vec(y)`, for a named tuple with two names, and for an
+  `transpose(y)` and `vec(y)`, for a choice, as `c ? y : w`, for an equation of
+  the state, as `e = y`, for a named tuple with two names, and for an
   argument that the call leaves out and whose default names the value. A second
   name that is only read, or that is read before the write alone, is right as it
   stands. `copy!(z, q)` between named tuples gives each field of `z` a new value,
