@@ -59,6 +59,21 @@ this file. An entry that breaks something a dependant relies on says
   multiply: give each choice a name in a line of its own before. A named tuple with
   a choice in each field is written field by field, as before.
 
+### Step-size searches
+
+- **A stopped chain no longer prolongs the search of a batch.** Each warm-up
+  search, including one after a restart, tries the initial step once, then
+  makes up to `max_search_iterations` further trials (400 by default).
+- **The `:prewarmuphmc` search works with the defaults in `Float32`.** Both
+  `min_step_size` and `step_size_floor` default to `floatmin(Float32)` in
+  that precision. If every trial from `0.1f0` fails, the search stops at
+  the 123rd halving and returns that positive floor. Use `Float64` to keep
+  PreWarmupHMC's bounds of `1e-250` and `1e-290`.
+- **Breaking:** `nuts_step_size_search_prototypes` now refuses settings and
+  starting steps for `:prewarmuphmc` that become invalid on conversion, as
+  the portable entry already did. For example, an explicit `min_step_size=1e-250`
+  rounds to zero in `Float32`. Omit it or give a representable positive minimum.
+
 ## 0.1.99
 
 **Breaking in this version.** Each of these says Breaking where it stands

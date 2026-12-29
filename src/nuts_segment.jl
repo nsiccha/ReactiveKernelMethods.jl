@@ -883,10 +883,11 @@ reproduces, with its own settings among the inputs
 - `:prewarmuphmc`, PreWarmupHMC's first-step heuristic (`first_step_size`): a
   trial passes when its acceptance probability `exp(min(0, ΔH))` is at least
   `acceptance_threshold`. Doubling keeps the last step size that passed, and
-  stops at `max_step_size`; halving stops at the first step size that passes
-  or at `min_step_size`; at most `max_iterations` rounds. The result is at
-  least `step_size_floor` (PreWarmupHMC: 0.8, 220, 1e6, 1e-250, 1e-290; it
-  starts from the chain's current step size, or `8 d^(-1/4)` the first time).
+  stops at `max_step_size`. Halving stops at the first step size that passes
+  or at `min_step_size`. Both take at most `max_iterations` rounds after the
+  first trial. The result is at least `step_size_floor`. PreWarmupHMC starts
+  from the chain's current step size, or `8 d^(-1/4)` the first time. See
+  [`nuts_step_size_search_prototypes`](@ref) for the bounds in each precision.
 
 With `randomness=nuts_randomness(:stream)` the search draws its momentum
 itself and takes the chain's key, `chain_key`, in place of `normals`. Give it
@@ -994,16 +995,23 @@ function _search_settings(::Val{:dynamichmc}, ::Type{T}; log_threshold=log(0.8),
     log_threshold < 0 || throw(ArgumentError("log_threshold must be negative"))
     (; log_threshold=T(log_threshold), max_iterations=Int(max_iterations))
 end
-function _search_settings(::Val{:prewarmuphmc}, ::Type{T}; acceptance_threshold=0.8, max_iterations::Integer=220,
-        max_step_size=1e6, min_step_size=1e-250, step_size_floor=1e-290) where {T}
-    max_iterations >= 0 || throw(ArgumentError("max_iterations must be nonnegative"))
-    0 < acceptance_threshold < 1 || throw(ArgumentError("acceptance_threshold must lie in (0, 1)"))
-    0 < min_step_size < max_step_size ||
-        throw(ArgumentError("the step-size bounds must satisfy 0 < min_step_size < max_step_size"))
+function _check_first_step_settings(acceptance_threshold, min_step_size, max_step_size, step_size_floor, context)
+    0 < acceptance_threshold < 1 || throw(ArgumentError("acceptance_threshold must lie in (0, 1)$context"))
+    min_step_size > 0 || throw(ArgumentError("min_step_size must be positive$context"))
+    min_step_size < max_step_size || throw(ArgumentError("min_step_size must be less than max_step_size$context"))
     isfinite(step_size_floor) && step_size_floor > 0 ||
-        throw(ArgumentError("step_size_floor must be positive and finite"))
-    (; acceptance_threshold=T(acceptance_threshold), max_iterations=Int(max_iterations),
-       max_step_size=T(max_step_size), min_step_size=T(min_step_size), step_size_floor=T(step_size_floor))
+        throw(ArgumentError("step_size_floor must be positive and finite$context"))
+end
+function _search_settings(::Val{:prewarmuphmc}, ::Type{T}; acceptance_threshold=0.8, max_iterations::Integer=220,
+        max_step_size=1e6, min_step_size=T === Float32 ? floatmin(T) : 1e-250,
+        step_size_floor=T === Float32 ? floatmin(T) : 1e-290) where {T}
+    max_iterations >= 0 || throw(ArgumentError("max_iterations must be nonnegative"))
+    _check_first_step_settings(acceptance_threshold, min_step_size, max_step_size, step_size_floor, "")
+    values = (; acceptance_threshold=T(acceptance_threshold), max_iterations=Int(max_iterations),
+        max_step_size=T(max_step_size), min_step_size=T(min_step_size), step_size_floor=T(step_size_floor))
+    _check_first_step_settings(values.acceptance_threshold, values.min_step_size, values.max_step_size,
+        values.step_size_floor, " after conversion to $T")
+    values
 end
 
 """
@@ -1018,8 +1026,16 @@ A search with a stream takes `chain_key`, an integer, in place of `normals`.
 A `:lowrank` search takes `metric_directions` and `metric_variances` as
 [`nuts_segment_prototypes`](@ref) does. `rule_settings` are the method's rule's: `log_threshold=log(0.8)` and
 `max_iterations=400` (`:dynamichmc`), or `acceptance_threshold=0.8`,
-`max_iterations=220`, `max_step_size=1e6`, `min_step_size=1e-250` and
-`step_size_floor=1e-290` (`:prewarmuphmc`); the other rule's are refused.
+`max_iterations=220`, `max_step_size=1e6`, `min_step_size` and
+`step_size_floor` (`:prewarmuphmc`). Each rule refuses the other's settings.
+
+For `:prewarmuphmc`, use `Float64` to retain the reference defaults
+`min_step_size=1e-250` and `step_size_floor=1e-290`. Both round to zero in
+`Float32`, so each omitted bound defaults to `floatmin(Float32)`, the smallest
+positive normal number of that type. If every trial from `0.1f0` fails, the
+123rd halving falls below that minimum and the search returns the floor.
+Each bound can be supplied independently. The settings and starting step
+must remain valid after conversion to the method's floating-point type.
 
 `adaptation` is the example of the state that `step_size_start` returns. Give
 it where the method has a `step_size_start` of its own: the emitted search
@@ -1051,6 +1067,10 @@ function nuts_step_size_search_prototypes(method::MethodSpec; normals=_NotGiven(
     rule_values = _search_settings(rule, T; rule_settings...)
     isfinite(initial_step_size) && initial_step_size > 0 ||
         throw(ArgumentError("initial_step_size must be positive and finite"))
+    step = T(initial_step_size)
+    if rule === :prewarmuphmc && !(isfinite(step) && step > 0)
+        throw(ArgumentError("initial_step_size must be positive and finite after conversion to $T"))
+    end
     (logdensity === nothing) == (gradient === nothing) ||
         throw(ArgumentError("supply logdensity and gradient together"))
     gradient === nothing || size(gradient) == (d,) || throw(DimensionMismatch("gradient"))
@@ -1059,7 +1079,7 @@ function nuts_step_size_search_prototypes(method::MethodSpec; normals=_NotGiven(
     grad = gradient === nothing ? vec : convert(Vector{T}, gradient)
     values = _nuts_workspace(graph, d, 0; more=_lowrank_size(lowrank))
     merge!(values, graph.implicit, pairs((;
-        draws..., settings, initial_step_size=T(initial_step_size),
+        draws..., settings, initial_step_size=step,
         rule_values..., left_position=vec, left_momentum=vec, left_logdensity=zero(T), left_gradient=vec,
         adaptation, position=convert(Vector{T}, position), control, inverse_mass=convert(Vector{T}, inverse_mass),
         logdensity=value, gradient=grad)))

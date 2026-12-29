@@ -471,7 +471,8 @@ searched(method, options; compiled=false) = scheduled(
 
 @testset "a search from a stream begins with the momentum of number 0, $rule, $metric, $T" for (rule, metric, T) in
         ((:dynamichmc, :diagonal, Float64), (:dynamichmc, :lowrank, Float64), (:prewarmuphmc, :diagonal, Float64),
-         (:prewarmuphmc, :lowrank, Float64), (:dynamichmc, :diagonal, Float32), (:dynamichmc, :lowrank, Float32))
+         (:prewarmuphmc, :lowrank, Float64), (:dynamichmc, :diagonal, Float32), (:dynamichmc, :lowrank, Float32),
+         (:prewarmuphmc, :diagonal, Float32))
     options = search_start(T, metric)
     tape, stream = search_method.((nothing, nuts_randomness(:stream)); rule, metric, float_type=T)
     normals(t) = T.(tapes(KEY, t).normals)
@@ -495,6 +496,51 @@ searched(method, options; compiled=false) = scheduled(
     entered(values) = invoke_kernel(kernel, map(name -> values[name], inputs)...)
     @test isequal(entered(values), got[nuts_step_size_search_outputs(stream)])
     @test_throws DimensionMismatch entered(merge(values, (; inverse_mass=values.inverse_mass[1:end-1])))
+end
+
+@testset "PreWarmupHMC stops halving at the bounds of $T" for T in (Float32, Float64)
+    tape, stream = search_method.((nothing, nuts_randomness(:stream)); rule=:prewarmuphmc, float_type=T)
+    # Raise only the cached starting log density. Every Gaussian trial fails,
+    # even where the displacement is too small to change the position.
+    start = (; search_start(T, :diagonal)..., logdensity=T(1000))
+    from_key = (; start..., chain_key=KEY)
+    normals = T.(tapes(KEY, 0).normals)
+    inputs, outputs = nuts_step_size_search_inputs(stream), nuts_step_size_search_outputs(stream)
+    kernel = nuts_step_size_search_kernel(stream; from_key...)
+    given(; settings...) = nuts_step_size_search_prototypes(stream; from_key..., settings...)
+    function halved(; settings...)
+        values = given(; settings...)
+        got = searched(stream, (; from_key..., settings...))
+        @test isequal(got, searched(tape, (; start..., normals, settings...)))
+        @test isequal(got[outputs], invoke_kernel(kernel, map(name -> values[name], inputs)...))
+        got
+    end
+    bounds(v) = (v.min_step_size, v.step_size_floor)
+    result = halved()
+    if T === Float32
+        @test bounds(given()) === (floatmin(T), floatmin(T))
+        @test ldexp(0.1f0, -123) < floatmin(T) < ldexp(0.1f0, -122)
+        @test result.crossed && result.search_iterations == 123 && result.step_size === floatmin(T)
+        @test bounds(given(; min_step_size=0.03)) === (0.03f0, floatmin(T))
+        @test bounds(given(; step_size_floor=0.05)) === (floatmin(T), 0.05f0)
+        @test_throws "min_step_size" given(; min_step_size=1e-250)
+        @test_throws "step_size_floor" given(; step_size_floor=1e-290)
+        @test_throws "step_size_floor" given(; step_size_floor=1e100)
+        @test_throws "min_step_size must be less than max_step_size" given(; min_step_size=1.0,
+            max_step_size=nextfloat(1.0))
+        @test_throws "acceptance_threshold" given(; acceptance_threshold=prevfloat(1.0))
+        @test_throws "acceptance_threshold" given(; acceptance_threshold=1e-100)
+        @test_throws "initial_step_size" given(; initial_step_size=1e-100)
+        @test_throws "initial_step_size" given(; initial_step_size=1e100)
+    else
+        @test bounds(given()) === (1e-250, 1e-290)
+        @test !result.crossed && result.search_iterations == 220 && result.step_size === ldexp(0.1, -220)
+    end
+    # The minimum ends the search. Only the floor raises the returned step.
+    @test halved(; min_step_size=0.03).step_size === T(0.025)
+    @test halved(; step_size_floor=0.05).step_size === T(0.05)
+    both = halved(; min_step_size=0.03, step_size_floor=0.04)
+    @test both.crossed && both.search_iterations == 2 && both.step_size === T(0.04)
 end
 
 @testset "a search takes a chain's key or its normal numbers" begin
