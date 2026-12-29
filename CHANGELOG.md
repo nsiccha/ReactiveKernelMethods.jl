@@ -187,6 +187,29 @@ next section says how.
 - `benchmark/nuts/README.md` says how to get the environment of its published
   comparison.
 
+### Small texts of updates run beside plain Julia
+
+- **New in the tests:** `test/against_julia` builds small updates from tables,
+  one or more for each form of a line. Each runs in the interpreter, in compiled
+  Julia and as a JAX module, and its results are compared with those of the same
+  text as a function of plain Julia.
+- **All 5,364 texts ran once, by hand, and 3,302 of them are built.** 11 of
+  these give another value than plain Julia without an error:
+  - Ten write one value over an array with `.=`, as `w .= Float64(n)` does. That
+    fault is known since 0.1.97.
+  - `w = b ? (w') : v`, with vectors `w` and `v`, gives a vector under JAX, where
+    Julia has a matrix of one row. The interpreter and compiled Julia are right.
+    This one is new, and 0.1.98 does not repair it.
+- Of the rest, 1,948 texts are refused, and 114 have no value in plain Julia.
+  `test/against_julia/outcomes.toml` says what became of each.
+- **The forms in use were run again with one more line beside each.** They gave
+  what they give alone, but for one text with a second name for an array, which
+  is a fault known since 0.1.97.
+- **The sixteen forms that 0.1.97 lists with another value than in Julia** are
+  confirmed. That list came from reading the build, and each has now been run.
+- 137 of the texts run in the test suite, as the group `against-julia`. The
+  known wrong ones stand there as broken tests.
+
 ### What four Pathfinder paths cost
 
 - 0.1.97 starts each chain from the best of four Pathfinder paths. For four
