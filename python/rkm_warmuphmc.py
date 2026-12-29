@@ -99,8 +99,11 @@ def spec_value(entry, dtype):
     return jnp.asarray(data, dtype=dt).reshape(tuple(entry["shape"]))
 
 
+PATHFINDER_FACTOR = ("pf_active", "pf_unit", "pf_scale", "pf_along", "pf_across", "pf_gain")
+
+
 def warmuphmc_state(module, spec, *, key, sampling_key=None, position, inverse_mass, control=None,
-                    logdensity=None, gradient=None, dtype):
+                    logdensity=None, gradient=None, factor=None, dtype):
     """One chain's state from Julia's ``warmuphmc_state_spec`` (export.json).
 
     WarmupHMC's ``init = (; position, squared_scale)``: the start and the
@@ -179,6 +182,16 @@ def warmuphmc_state(module, spec, *, key, sampling_key=None, position, inverse_m
     if position.shape != values["position"].shape or inverse_mass.shape != values["inverse_mass"].shape:
         raise ValueError("position and inverse_mass must match the exported dimension")
     values.update(position=position, inverse_mass=inverse_mass)
+    if ("pf_active" in values) != (factor is not None):
+        raise ValueError("the start and exported warm-up must have the same metric")
+    if factor is not None:
+        if set(factor) != set(PATHFINDER_FACTOR):
+            raise ValueError("a Pathfinder start needs every field of its factor")
+        for name in PATHFINDER_FACTOR:
+            x = jnp.asarray(factor[name], dtype=values[name].dtype)
+            if x.shape != values[name].shape:
+                raise ValueError(f"{name} must match the exported factor shape {values[name].shape}")
+            values[name] = x
     if two_keys:
         logdensity, gradient = jnp.asarray(logdensity, dtype=dtype), jnp.asarray(gradient, dtype=dtype)
         if logdensity.shape != values["logdensity"].shape or gradient.shape != values["gradient"].shape:

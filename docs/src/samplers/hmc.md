@@ -10,11 +10,13 @@ For mass ``M`` and log density ``\ell(q)``, the Hamiltonian is ``H(q,p)=-\ell(q)
 
 Use the gradient at the starting position for a half momentum kick. The updated momentum sets the velocity for the position drift. Evaluating the target at that new position provides the gradient for the final half kick.
 
+The loop below defines two routines when the package loads. Euclidean HMC uses the first, `leapfrog!`, which reads `gradient` and `velocity`. The second uses the same three updates for a sampler that holds momentum in a factor's coordinates.
+
 ```@eval kernels
 comparison("A complete Euclidean leapfrog step";
     source = [
         excerpt("src/hamiltonian.jl"; from=r"^@kernel euclidean_phasepoint", to=r"^end$"),
-        excerpt("src/leapfrog.jl"; from=r"^@kernel leapfrog!", to=r"^end$"),
+        excerpt("src/leapfrog.jl"; from=r"^for \(step, force, drift\) in", to=r"^end$"),
     ],
     julia = [
         excerpt("generated/samplers/julia/hmc.jl";
@@ -62,6 +64,32 @@ code("docs/examples/archived_nuts_kernel.jl";
 ```@eval kernels
 files("Archived phase point and leapfrog" => "docs/examples/archived_nuts_kernel.jl")
 ```
+
+## Letting the method take the gradient
+
+The following kernel returns the standard Gaussian log density up to a constant.
+
+```julia
+using ReactiveKernelMethods
+using ReactiveKernels: @kernel
+using DifferentiationInterface: AutoEnzyme
+import Enzyme
+```
+
+```@eval kernels
+code("test/density_targets.jl"; from=r"^@kernel unit_density", to=r"^end$", limit=5)
+```
+
+Pass it by keyword with the backend that differentiates it. The call computes the initial value and gradient and returns both at the retained position.
+
+```julia
+step = hamiltonian_monte_carlo(; logdensity=unit_density, ad_backend=AutoEnzyme(),
+    position=[0.25, -0.5], step_size=0.125, n_steps=3, momentum=[0.5, 0.375], uniform=0.2)
+draw = run!(step)
+draw.position, draw.logdensity, draw.gradient
+```
+
+For a kernel with a second input, pass the data as `control`, as in [the NUTS regression](nuts.md#a-model-kernel-and-its-data). The L-BFGS, finite start, Pathfinder and MCLMC builders take these same keywords. A joint target with its own gradient still goes before the semicolon in `hamiltonian_monte_carlo`.
 
 ## Three steps on a Gaussian
 

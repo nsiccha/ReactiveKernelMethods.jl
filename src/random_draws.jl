@@ -1,4 +1,4 @@
-# Random draws written inside an update (decisions `0ms3c0j` and `1ybe6sh`).
+# Random draws written inside an update.
 #
 # An update draws with ordinary Julia calls on a stream that it receives or has
 # made itself:

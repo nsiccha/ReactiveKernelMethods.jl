@@ -1,7 +1,6 @@
 module TestPreparedStorage
 
-# What a compiled and a natively prepared transition hold (snag
-# prepared-transit-dd609b0c): the entry examples, which are the values of
+# What a compiled and a natively prepared transition hold: the entry examples, which are the values of
 # omitted entry inputs, and each array result only in the prepared sampler's
 # two alternating result buffers.
 using Test, ReactiveKernelMethods

@@ -1,8 +1,7 @@
 module TestBankSharing
 
 # A prepared Julia method keeps the values of names whose lifetimes do not
-# overlap in one array (`src/julia_banks.jl`; snag prepared-transit-dd609b0c,
-# follow-up 1). Every result must still be the interpreter's.
+# overlap in one array (`src/julia_banks.jl`). Every result must still be the interpreter's.
 using Test, Random
 using ReactiveKernelMethods
 using ReactiveKernels: @kernel

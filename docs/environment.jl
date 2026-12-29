@@ -5,7 +5,8 @@
 #   julia --startup-file=no docs/environment.jl <directory>   build the environment
 #   julia --startup-file=no docs/environment.jl --pins        print the pins and where each comes from
 #
-# The manual is then built with
+# The manual is then built, with the site's npm packages installed (README,
+# "Documentation"), by
 #
 #   julia --startup-file=no --project=<directory> docs/make.jl
 #

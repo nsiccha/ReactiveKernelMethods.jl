@@ -416,7 +416,12 @@ function _julia_math(p,@nospecialize(f),inputs::Vector{Symbol},dest::Symbol,vouc
             op = _julia_math_function(first(call.args),k)
             if op isa Function && parentmodule(op) !== Base && op !== LinearAlgebra.dot
                 mod,name = parentmodule(op),nameof(op)
-                if Base.isidentifier(String(name)) && isdefined(mod,name) && isconst(mod,name) && getglobal(mod,name) === op
+                # A number whose type inference leaves open goes through the workspace, which checks it (`_julia_held`).
+                held = _number_types(p.prototypes[dest])
+                known = isnothing(held) ||
+                    _numbers_known(held,Base.promote_op(op,Any[typeof(p.prototypes[n]) for n in inputs]...))
+                if known && Base.isidentifier(String(name)) && isdefined(mod,name) && isconst(mod,name) &&
+                        getglobal(mod,name) === op
                     fun = mod === (@__MODULE__) && name ∉ p.used ? name : GlobalRef(mod,name)
                     rhs = Expr(:call,fun,(_julia_value(p,n) for n in inputs)...)
                     own = vouched ? nothing : _julia_own_code!(p,inputs)

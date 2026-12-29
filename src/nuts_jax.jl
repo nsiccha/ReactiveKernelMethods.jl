@@ -97,8 +97,11 @@ const _JAX_NUTS_CHAIN = """
     jax_nuts_source(method; runtime_checks = :raise, outputs = nuts_outputs(method))
 
 Emit a cached NUTS transition and a Python `pack_inputs` function for it.
-Call `rkm_nuts.bind_nuts(module, value_and_gradient=..., max_depth=...)`
-to bind a joint target and get a JIT-compatible step. The position dimension
+A method built with a `logdensity` kernel emits its own target, differentiated
+by JAX. Declare the type of the model's data in the kernel. Call
+`rkm_nuts.bind_nuts(module, max_depth=...)` and pass the data to the resulting
+step as `control`. For a black box, pass `value_and_gradient=...` or
+`logdensity=...` to `bind_nuts` to supply the target. The position dimension
 and static depth determine the workspace shape when JAX traces that step.
 A method with a stream (`nuts_randomness(:stream)`) gives a step that takes
 the chain's key and the number of the transition in place of a key. Its module

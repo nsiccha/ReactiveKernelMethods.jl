@@ -9,7 +9,70 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
-## After 0.1.98
+## 0.1.99
+
+**Breaking in this version.** Each of these says Breaking where it stands
+below, with what to change.
+
+- **A number that a method makes has the type of its prototype.** An `Int` in the
+  place of a `Float64` is refused.
+- **`local a = v` in a method with `!` is a variable of its own,** as in Julia. It
+  used to set the state's `a`.
+- **The variable of a loop belongs to the loop,** as in Julia. An update that the loop
+  calls does not read it any more, and is handed it as an argument.
+- **The low-rank metric holds another momentum,** so a saved leaf tree of an
+  unfinished transition does not go on with this version.
+- **Some updates that gave another value than Julia are refused:** a choice between
+  a named tuple and one that a function made, and a choice between a matrix and a
+  transposed vector.
+
+### Updates that gave another value than Julia, without an error
+
+- **Breaking: a choice between a named tuple and one that a function made is a
+  second name.** After `t = f(x)` and `t = c ? z : t`, a write to a field of `z`
+  left the old value in `t`, where Julia changes both. The build now refuses the
+  update if the other name is used after the write. Write `copy(z)` in the
+  choice.
+
+### Kernels in an update
+
+- **A call of a kernel can leave out an array default whose numbers stand in the
+  kernel's own line,** as `y = mine(x)` for
+  `@kernel mine(x; slopes=[0.5, 2.0]) = ...`. Since 0.1.97 the build refused it,
+  because it knew no size for the array. It now counts the numbers in the text
+  and still runs no default. The call gives what `mine(x; slopes=[0.5, 2.0])`
+  gives, and a length that does not fit is refused where the method is built, in
+  both. Every other array default is refused as before, with the way out: one
+  that is computed, as `fill(0.5, 3)`, one with a name or a call among its
+  numbers, as `[0.5, -Inf]`, a matrix, and `Float64[0.5, 2.0]`.
+
+### Words of refusals
+
+- When only some paths leave a result current, `resolve_method` now names
+  the binding or equation that computed it alongside the place the paths split.
+  For a source it explains which paths need an assignment.
+  For a joint call it gives the result number. For a kernel with several
+  equations it lists the results and counts the equations. When a call assigns
+  the wrong number of results, `resolved_procedure` gives both counts and
+  the binding name when known.
+
+### The low-rank metric
+
+**Breaking:** Low-rank NUTS now stores the standard momentum `w = Cᵀp`
+for the inverse mass factor `C`. This avoids losing the velocity when a
+small directional variance minus one rounds to −1. A saved low-rank leaf
+tree has a new field `standard_momentum=true`. Finish an old transition
+with the old version or start from the last completed draw with a fresh
+`nuts_advance_state(q, L; rule, metric=:lowrank)`. Rebuild bound kernels
+and emitted programs. Observers see w as momentum and Cw as velocity.
+An all-zero set of directions agrees with a diagonal run up to rounding.
+
+For low-rank prototypes and the dedicated C++ segment and search, the
+tolerance now applies to the active columns of `metric_directions`.
+Each entry of `UᵀU` must be within 0.01 of the identity. This can refuse
+a basis previously accepted, even when every variance is 1. Give finite
+orthonormal columns and positive finite variances. Pad unused columns
+with zeros and variance 1. Check later replacements yourself.
 
 ### Explicit locals in a state method
 
@@ -22,6 +85,33 @@ this file. An entry that breaks something a dependant relies on says
   the local a value before reading it. The local may have a different shape
   from the field. Declare and assign each name separately. Typed declarations
   and a tuple after `local` are refused.
+
+### The variable of a loop is the loop's own
+
+- **Another value than before, now Julia's:** in a method with `!`,
+  `for k in 1:3` used to overwrite the state's `k`, and the loop of an update
+  that it calls shared the variable where both count with one name. `x` was
+  then wrong without an error: with `w = [1.0, 2.0, 4.0]` and
+  `add!() = begin for i in w; y += i; end end`, the loop
+  `for i in w; add!(); x += i; end` added 12.0 to `x`, and Julia adds 7.0. Every loop
+  now has a variable of its own. The state's `k` stays as it is, and what the
+  loop calls reads the state's `k`, as does an equation.
+- **Breaking:** an update, a method or an equation that reads the variable of
+  a loop which calls it is refused where the state has no value of that name.
+  Julia has none there either. Hand the variable over: `bump!(i) = begin x += w[i] end` and
+  `bump!(i)` for `bump!() = begin x += w[i] end` and `bump!()`. Where an equation
+  needs it, as `row = w[i]`, give it to a name of the state first: `at = i` in
+  the loop and `row = w[at]`.
+- **Clearer words:** the variable read after its loop, and as an output, was
+  refused before. The refusal now says what to write: `last = i` in the loop,
+  and then `last`.
+- **Built now, where it was refused:** a loop that counts in integers with the
+  name of a `Float64` of the state, two loops of one update with one name whose
+  values have other types, and a named tuple that takes the variable,
+  `q = (; k, b=1.0)`. An observer's loop can count with a name of the sampler, as
+  `num_doublings`.
+- The emitted programs name some of these variables `loop_k`. The draws of the
+  package's samplers are as before.
 
 ### A `let` whose names a method reads, and the shape of a choice
 
@@ -57,20 +147,107 @@ this file. An entry that breaks something a dependant relies on says
   - `a && b` and `a || b` have a shape where every part is true or false.
   - A name to which a loop or an arm gives a value inside the `let` has no shape.
   - A choice with a matrix of one row or a transposed vector in an arm, as
-    `r = u > 0 ? A : transpose(w)`, has no shape and is refused as before. For
-    `r * w` Julia gives a vector with `A` and a number with `transpose(w)`.
+    `r = u > 0 ? A : transpose(w)`, gets no shape from its arms. For `r * w`
+    Julia gives a vector with `A` and a number with `transpose(w)`. Such a text
+    is refused where nothing else, as an earlier line or `hints`, gives `r` a
+    shape.
+  - **Breaking:** a choice between a matrix and a transposed vector is refused
+    where the build knows the shape of each arm. It is refused as `c ? a : b` and
+    with `ifelse`, whatever reads it, and also where an earlier line or `hints`
+    gives its result a shape. The build took the first arm of
+    `ifelse(u > 0, A, transpose(w))` for both. With the other arm the run stopped,
+    or compiled Julia calculated with a matrix where Julia has the transposed
+    vector, and `r * w == 5.0` was false where Julia says true. Texts that were
+    right are refused with them, as `sum(ifelse(u > 0, A, transpose(w)))`. Put
+    what reads the choice into its arms: `u > 0 ? sum(A) : sum(w)`, and
+    `u > 0 ? sum(A * w) : dot(w, w)` for the one number of a product. Two matrices
+    of one shape are built as before.
+  - This check cannot distinguish the arms when one has no known shape, as
+    `transpose(f(w))` with a function `f` that gives an array. If a hint or an
+    earlier line supplies the shape of the result, compiled Julia can still give
+    the wrong number.
+  - **Breaking:** a name that has a matrix of one row from an earlier line or from
+    `hints`, and that each arm of a choice gives a transposed vector, counts as
+    one that holds a transposed vector, as after `r = transpose(w)`.
   - So the build can tell the right side of `w .= let; local e = v; e .+ 1 end`
     from one number and builds it. With a number for `v` the refusal says that
     the right side is one number, in place of "the build cannot tell".
 - **Breaking:** a name that has a matrix of one row from an earlier line or from
   `hints`, and that a `let` or a block then gives a transposed vector, counts as
   one that holds a transposed vector, as it does after `r = transpose(w)`. So
-  `r = zero(A); r = let v = w; transpose(v) end; p = r * w` is refused, where
-  0.1.97 built it: Julia gives a number there, and compiled Julia gave a vector
-  of one entry. Write `dot(v, w)` for the product of two vectors.
-- No other text that 0.1.97 builds is changed by this: the `let` is taken apart
-  only where it was refused, and apart from the case above these shapes are asked
-  only where nothing else gives a value one.
+  `r = zero(A); r = let v = w; transpose(v) end; p = r * w` is refused: Julia
+  gives `p` another shape for the transposed vector than for a matrix. Write
+  `p = dot(w, w)` in place of the three lines.
+
+### A chained comparison
+
+- **Built now, where 0.1.97 refused it:** `a < b < c` in an update or in an
+  equation of a state with methods, as `x = 0.0 < a < b ? 1.0 : 2.0`, and
+  `a .< b .< c` for arrays. The refusal was "cannot infer sampler layout for <".
+  - As in Julia, `c` is computed only where `a < b` holds. In an update that also
+    holds for a method of the state, the field of an entry and a choice that the
+    build decides, as in `0.0 < a < limit()` and `0 < k < rows[k].mu`.
+  - **In an equation of a state, the field of an entry is refused as such an
+    operand,** as in `ok = 0 < k < rows[k].mu`. Write the comparison in an update,
+    which reads the entry only where `0 < k` holds. The refusal says to give the
+    entry a name first. Do that only where `k` is always the number of an entry:
+    `m = rows[k].mu` is read for every `k`.
+  - In an update with `given` from `bindings`, `x = 0.0 < a < given(b) ? 1.0 : 2.0`
+    is refused. Write an `if` statement on `0.0 < a`, with `top = given(b)` as a
+    line in it and then `x = a < top ? 1.0 : 2.0`, and `x = 2.0` after its `else`.
+    For the following two comparisons the build writes the branch itself, with
+    `limit()` a method of the state: `0.0 < a < given(limit())` and
+    `0.0 < a < given(b) < limit()`.
+  - A step or a draw in such a comparison is refused as before, with the advice to
+    write `a < b && b < c`.
+  - A chain with plain and dotted operators gives a name no shape. Where nothing
+    else gives it one, the text is refused.
+
+### An update that is given a `Symbol` or `nothing` of `constants`
+
+- **Built now, where 0.1.97 stopped:** a call that gives an update a name of
+  `constants` that holds a `Symbol` or `nothing`, as `by_rule!(__self__, family)`
+  with `constants=(; family=:normal)`. The update decides its branches by it, as in
+  `if how == :normal`, `if how === :normal` or `if isnothing(part)`. The build
+  stopped with a `MethodError` from `convert`.
+- **Refused in words now:** such a name that is read as a value, in an update and in
+  the text of the state, and a number of `constants` that the build has to set and
+  that is no `Bool`, `Int` or `Float64`, as `1.5f0` or `Int32(2)`. An example that
+  `hints` has under such a name gives it no value: a `Symbol` or `nothing` is
+  refused all the same, and a number is set as without the example.
+
+### A number has the type of its prototype
+
+- **Breaking: a constant, a copy or a function's result of another number type
+  than the prototype's is refused,** in every way of running a method. Until
+  now each way did something else with an `Int` in the place of a `Float64`: the
+  interpreter and compiled Julia went on with the `Int`, which can overflow and
+  divides as integers do, and C++ and JAX converted some of them.
+  - **What to change:** write `0.0` or `zero(x)` where a function returns `0`, as
+    in `x > 0 ? x : 0`, or convert the result, `Float64(f(x))`. If the other
+    type is the one that is meant, give it to the prototype. The refusal names
+    the function, the value and both types, and says this.
+  - The build refuses a function of `bindings` that Julia knows can return
+    another number type. What Julia cannot know before the call is refused at
+    the call that returned the number. A field of a tuple or a named tuple is
+    held in the same way.
+  - A method built by hand from `MethodSpec` has its constants and copies
+    checked where it gets its prototypes: by `prepare_julia`, `jax_source`,
+    `resolved_procedure`, `resolved_kernel` and the C++ functions.
+  - Compiled Julia checks a result only where it cannot infer the type. The
+    text of a compiled step is the same as before.
+  - A JAX module checks what a bound function returns while JAX traces it, and
+    raises a `TypeError`. A plain Python number and a weakly typed value of the
+    same kind count as the prototype's type. A random key of JAX is no number,
+    so a prototype such as `UInt64(0)` for it stays right. The numbers do not
+    change.
+- **Breaking: the interpreter refuses an input number of another type,** as
+  compiled Julia does: `run!(sampler; step_size=1)` where the sampler was built
+  with `0.125`. Until now it went on with the `Int`.
+- `run_resolved` takes `prototypes`, and then holds a program's numbers to them.
+  Without them it has nothing to compare with, and runs as before.
+- A target that returns a value of another type is refused with these words too.
+  That was a `TypeError` without a name.
 
 ## 0.1.98
 
@@ -108,7 +285,7 @@ below, with what to change.
 
 0.1.97 lists sixteen such forms. Eight of them now give Julia's value or are
 refused when the method is built. The other eight are listed at the end of this
-section, with two more limits.
+section, with three more limits.
 
 **Breaking: refused now, with what to write instead**
 
@@ -126,10 +303,12 @@ section, with two more limits.
   other one too.** After `other = rng; x = randn(other)` the stream `rng` had not
   moved, so the next step drew the same number again. Draw from `rng`, or write
   `other = copy(rng)` for equal numbers on purpose.
-  - Two right texts are refused with it. A line that reads `other.counter` and
-    then calls a step that draws: read the counter in a line before. And
-    `other = rng` where `other` gets another stream before any draw: leave the
-    first line out.
+  - Three kinds of right texts are refused with it. A line that reads
+    `other.counter` and then calls a step that draws: read the counter in a line
+    before. `other = rng` where `other` gets another stream before any draw: leave
+    the first line out. And a swap of two streams before a draw, as in
+    `rng, mate = mate, rng`: leave the names as they are, and draw from the other
+    one.
 - **`w .= v .* renew!()` where the step gives `w` a new array only in some runs,**
   or where the build cannot tell. Give the step's result a name in a line before.
 - **A dotted expression with an array of a held state, before a step of which
@@ -171,6 +350,12 @@ section, with two more limits.
 
 - `w .= last(v)`, with one number on the right.
 - `for k in 1:3` where the state has a value `k`, which the loop writes.
+- Two updates whose loops have one name for their variable, where one calls the
+  other inside its loop, and the inner loop runs over an array or ends with
+  `break`: the outer loop goes on with the inner one's last value. The same goes
+  for `for big in 1:3` around the call of an update that reads a constant `big`
+  of the module. Give the variables names of their own. No sampler of the
+  package has such a pair.
 - A new value for an input that has a second name, and for an argument whose
   default is a named tuple with a written field.
 - A copy of a state that holds another state with the same input, that was given
@@ -283,15 +468,20 @@ section, with two more limits.
   further one, also where the answer is no. To build the same kernel again takes
   1 to 2 ms longer.
 
-### The first JAX text and the first NUTS method of a session compile less
+### The first JAX text of a session takes less time, and building a method takes more
 
 - **The JAX text of a warm-up takes about 11 % less time** to generate its code:
   151 s in place of 170 s on one CPU, where 0.1.96 took 134 s. Julia compiled
   parts of the JAX writer again for every kernel of a method, and now compiles
   them once: 4,134 functions in place of 5,208.
-- **The builder of a NUTS method generates about 15 % less code.** It compared
-  the states of its pieces in code that Julia compiled for the types of all
-  their fields, and now compares them one by one.
+- **Building a method takes longer than in 0.1.97.** The build does more now, the
+  check for two names of one value among it. In a checkout the first NUTS method
+  of a session took about 10 % longer, 19.9 s in place of 18.1 s, and a further
+  one 0.21 s in place of 0.15 s, on one CPU of a laptop. An installed package
+  compiles its Julia samplers ahead of time and was not timed.
+- One part of the NUTS builder generates about 15 % less code. It compared the
+  states of its pieces in code that Julia compiled for the types of all their
+  fields, and now compares them one by one.
 - **The first write of a bundle's two Pathfinder start files in a session** takes
   about 12 % less CPU time: 202 s in place of 229 s, for 100 coordinates, the
   mean of two sessions each. That is for everything that is new since 0.1.97,

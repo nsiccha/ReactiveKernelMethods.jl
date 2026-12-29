@@ -601,10 +601,28 @@ function _NameWalk(u::_NameUses, arrays::Bool)
     for ((x, field), slot) in ctx.projections
         get(u.whole, slot, nothing) === x && (get!(Dict{Symbol,Symbol}, fields, x)[field] = slot)
     end
+    whole = copy(u.whole)
+    # The value that a line gets for a named tuple whose fields stand by themselves (`_pack!`) has these fields.
+    for (record, name) in ctx.packs
+        record isa NamedTuple && _pack_fields!(fields, whole, name, record)
+    end
     # A value can come through names that have it deeper than any line reads it.
-    deepest = 2 * maximum(n -> _depth(u.whole, n), keys(u.whole); init=0) + 4
-    _NameWalk(u, readers, copy(u.whole), fields, Dict{Symbol,Symbol}(), _ValueLink[],
+    deepest = 2 * maximum(n -> _depth(whole, n), keys(whole); init=0) + 4
+    _NameWalk(u, readers, whole, fields, Dict{Symbol,Symbol}(), _ValueLink[],
         Dict{Tuple{Symbol,Union{Nothing,Symbol}},String}(), arrays, deepest, Dict{Symbol,Int}(), Dict{Symbol,Vector{Pair{Symbol,Int}}}())
+end
+Base.@nospecializeinfer function _pack_fields!(fields, whole, name::Symbol, @nospecialize(record::NamedTuple))
+    places = get!(Dict{Symbol,Symbol}, fields, name)
+    for i in 1:nfields(record)
+        field, x = fieldname(typeof(record), i), getfield(record, i)
+        if x isa Symbol
+            places[field] = x
+        elseif x isa NamedTuple
+            place = Symbol(name, '.', field)
+            places[field], whole[place] = place, name
+            _pack_fields!(fields, whole, place, x)
+        end
+    end
 end
 _depth(whole, n::Symbol) = haskey(whole, n) ? 1 + _depth(whole, whole[n]) : 0
 const _NO_PLACES = Dict{Symbol,Symbol}()
@@ -742,7 +760,9 @@ end
 function _forgets!(at::_Known, w::_NameWalk, p::Symbol)
     foreach(((m, _),) -> _part!(at, p, m), _same_as(at, p))
     delete!(at.missed, p)
-    foreach(q -> _forgets!(at, w, q), values(_places_in(w, p)))
+    # A value that the build joined from fields (`_pack_fields!`) is made again after a write into one of them. The fields are
+    # those of the named tuple that it is joined from, and keep what they have.
+    foreach(q -> get(w.whole, q, nothing) === p && _forgets!(at, w, q), values(_places_in(w, p)))
 end
 
 # A copy of values, by a line between names or by another one. `links` has, for each pair, the entry of `w.links` with
@@ -937,7 +957,7 @@ function _names_after!(w::_NameWalk, at::_Known, x::Transition)
     _asks!(w, at, x.inputs)
     # `t = y'` shows what `y` holds.
     flat = Tuple{Symbol,Symbol,Union{Nothing,_SameValue}}[]
-    for d in x.outputs, (n, link) in _shown_by(w, x.kernel, x.outputs, x.inputs, d)
+    for d in x.outputs, (n, link) in _shown_by(w, x.kernel, x.outputs, x.inputs, d, false)
         # A field that no line reads by itself has a place too.
         _name_kind(w, d) === :named_tuple && _same_fields!(w, d, n)
         _flat_pairs!(flat, w, d, n, _SameValue(0, link))
@@ -963,7 +983,7 @@ function _names_after!(w::_NameWalk, at::_Known, x::Transition)
     at
 end
 # What the line or the equation with this `kernel` shows of what it reads under the name `d`, each with its link.
-function _shown_by(w::_NameWalk, kernel, outputs, inputs, d::Symbol; equation::Bool=false)
+Base.@nospecializeinfer function _shown_by(w::_NameWalk, @nospecialize(kernel), outputs, inputs, d::Symbol, equation::Bool)
     shown = Pair{Symbol,Int}[]
     (w.arrays || _name_kind(w, d) === :named_tuple) && kernel isa PureKernel || return shown
     ctx = w.uses.ctx
@@ -987,7 +1007,7 @@ function _shown_by_equation(w::_NameWalk, n::Symbol)
         ctx = w.uses.ctx
         _declared(ctx, n) || return Pair{Symbol,Int}[]
         q = _quantity(ctx, n)
-        isnothing(q.kernel) ? Pair{Symbol,Int}[] : _shown_by(w, q.kernel, (n,), q.dependencies, n; equation=true)
+        isnothing(q.kernel) ? Pair{Symbol,Int}[] : _shown_by(w, q.kernel, (n,), q.dependencies, n, true)
     end
 end
 # With the fields of a named tuple that an equation gives, as `ez.b` after `ez = z`.
@@ -1186,6 +1206,17 @@ function _place_in_text(w::_NameWalk, n::Symbol)
     x isa Symbol || Meta.isexpr(x, :.) ? x : Symbol(said)
 end
 function _said_place(w::_NameWalk, n::Symbol)::String
+    # A value that the build joined from fields has no name in the text: `z.b` says that it is `z`.
+    if startswith(String(n), '#')
+        for (field, p) in _places_in(w, n)
+            get(w.whole, p, nothing) === n && continue
+            said = _said_place(w, p)
+            # A named tuple that a line made has `q_b` for its field, as in the words of other refusals.
+            for at in (".$field", "_$field")
+                endswith(said, at) && return String(chopsuffix(said, at))
+            end
+        end
+    end
     of = get(w.whole, n, nothing)
     field = isnothing(of) ? nothing : findfirst(==(n), _places_in(w, of))
     isnothing(field) || return string(_said_place(w, of), '.', field)

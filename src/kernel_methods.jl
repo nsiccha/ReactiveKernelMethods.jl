@@ -1218,6 +1218,16 @@ end
 # argument out: the text has the argument's name alone, and no name for the copy.
 _said_argument(update::Symbol, name::Symbol) = "the argument `$name` of `$update`"
 
+# An argument that is given a name of `constants` holding a `Symbol` or `nothing` is told that value, as it is told one of a
+# table (`_bind_tables!`). No quantity of the run can hold it. A number stays the name of the quantity that holds it.
+function _tell_fixed!(s, formals::Dict{Symbol,Any})
+    for name in collect(keys(formals))
+        given = formals[name]
+        given isa Symbol && given !== :self || continue
+        value = _constant_value(s, given)
+        value isa Union{Symbol,Nothing} && (formals[name] = _Built(value))
+    end
+end
 # The copy that holds the value argument `name` of `f`, bound to `slot`, across a call.
 function _kernel_hold(s, @nospecialize(f::_KernelRoutine), prefix, name, slot)
     saved = Symbol(prefix, :arg_, name)
@@ -1230,6 +1240,7 @@ end
 
 Base.@nospecializeinfer function _kernel_expand(s, @nospecialize(f::_KernelRoutine), @nospecialize(args), @nospecialize(kws))
     formals, order, handed = _kernel_formals(f, args, kws)
+    _tell_fixed!(s, formals)
     # `noisy(; r=rng) = randn(r)`: where the update writes the named tuple that the default names, leaving the argument
     # out is giving it that name. Otherwise it gets a copy, as from every default (`_kernel_expanded`).
     # A method without `!` that assigns the name is given it too, and is refused as with the argument written out
@@ -2532,7 +2543,8 @@ function _kr_name_entries!(eqs, x; whole=false, own=(), each=())
         x = Expr(:., Expr(:ref, bank, i), x.args[2])
         return whole ? x : name(x, :entry)
     end
-    Expr(x.head, (_kr_name_entries!(eqs, a; own, each, whole=whole && x.head in (:tuple, :parameters, :kw, :(=))) for a in x.args)...)
+    Expr(x.head, (_can_be_skipped(x, i) ? a :
+        _kr_name_entries!(eqs, a; own, each, whole=whole && x.head in (:tuple, :parameters, :kw, :(=))) for (i, a) in enumerate(x.args))...)
 end
 
 # How the name begins that such an equation makes for the whole value; the names on the left follow (`_said_holder`).
@@ -2606,6 +2618,8 @@ function _kr_expr(x, env, caller, own=(); target=false, whole=true)
         isnothing(at) || (ys[at] = args[at])
         return Expr(x.head,f,ys...)
     end
+    # `a < b < c` has its operators at the even places. They are Julia's functions, as the head of a call is.
+    x.head === :comparison && return Expr(:comparison,(iseven(i) ? a : operand(a) for (i,a) in enumerate(x.args))...)
     # So does a part of any larger value, as `p` in `x > 0 ? p : q` and in `f((p, q))`. A tuple that is the whole right side
     # stands for the quantities of its names, which go to those of the left side one by one.
     several = whole && x.head === :tuple
@@ -3033,7 +3047,8 @@ function _kr_lift_calls!(eqs, callees, x; top=false, own=())
         end
         return call
     end
-    Expr(x.head,(_kr_lift_calls!(eqs,callees,a; own) for a in x.args)...)
+    # A later operand of `a < b < c` stays, as the right side of `&&` does: Julia may not compute it.
+    Expr(x.head,(_can_be_skipped(x,i) ? a : _kr_lift_calls!(eqs,callees,a; own) for (i,a) in enumerate(x.args))...)
 end
 
 # Whether `x` is an assignment inside a larger expression, as `x[1] = b`, `x .+= b` or `a, b = c`.
@@ -3059,7 +3074,8 @@ function _kr_unsupported_bindings!(names,x,lazy=false,own=())
         push!(names,first(x.args))
     end
     # A call on the left side of an assignment inside of `x` is not lifted either.
-    foreach(((i,a),) -> _kr_unsupported_bindings!(names,a,lazy || (i == 1 && _writes_left(x)),own),enumerate(x.args))
+    foreach(((i,a),) -> _kr_unsupported_bindings!(names,a,lazy || (i == 1 && _writes_left(x)) || _can_be_skipped(x,i),own),
+        enumerate(x.args))
     nothing
 end
 
@@ -4648,6 +4664,10 @@ function _kr_beside(step, asked, said, made, env, caller)
     is_late(a) = a.held in (:late,:moved)
     call = Meta.isexpr(step,:kr_call) ? last(step.args) : step
     apart = any(is_late,asked) ? :($called = $(_kr_call(:_no_writes)); $(_kr_effects(call,env,called,caller))) : nothing
+    # The layers that the call reaches, for the questions on a name that the step gives another value (`_layer_left_out`).
+    is_anew(a) = a.held in (:anew,:onto_anew)
+    under = gensym(:under)
+    layers = any(is_anew,asked) ? :($under = $(_kr_call(:_UnderLayers)); $(_kr_effects(call,env,under,caller))) : nothing
     before, questions = Any[], Any[]
     named(x) = _kr_call(:_kernel_other,env,QuoteNode.(_name_parts(x))...)
     for a in asked
@@ -4682,11 +4702,16 @@ function _kr_beside(step, asked, said, made, env, caller)
         given = gensym(:given)
         push!(before,Expr(:(=),given,standing))
         part(i) = :(getfield($given,$i))
+        if is_anew(a)
+            push!(questions,:(isnothing($given) || $(_kr_call(:_layer_left_out,env,under,QuoteNode(a.name),part(1),
+                QuoteNode(a.held),said))))
+            continue
+        end
         changed = is_late(a) ? called : writes
         push!(questions,:(isnothing($given) || $(_kr_call(:_kernel_beside,env,changed,QuoteNode(a.name),part(1),QuoteNode(a.held),
             a.unread,a.as_own,a.through,a.assigned,part(2),said,part(3),a.call))))
     end
-    Expr(:let,Expr(:block,before...),Expr(:block,_kr_call(:_asked_twice,Expr(:->,writes,Expr(:block,apart,questions...)),
+    Expr(:let,Expr(:block,before...),Expr(:block,_kr_call(:_asked_twice,Expr(:->,writes,Expr(:block,apart,layers,questions...)),
         Expr(:->,Expr(:tuple),made),Expr(:->,collected,_kr_effects(step,env,collected,caller)))))
 end
 

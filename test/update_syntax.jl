@@ -16048,8 +16048,11 @@ using ReactiveKernelMethods: @kernel
 @kernel grown(x; factor=2.0) = begin
     grew = factor .* x
 end
-@kernel slanted(v; slopes=[0.5, 2.0, 1.0]) = begin
+@kernel slanted(v; slopes=1 ./ [2.0, 0.5, 1.0]) = begin
     slant = v .* slopes
+end
+@kernel tilted(v; slopes=[0.5, 2.0, 1.0]) = begin
+    tilt = v .* slopes
 end
 @kernel apart(v; rate=0.5) = begin
     low = rate .* v
@@ -16076,7 +16079,9 @@ catch err
     sprint(showerror, err isa LoadError ? err.error : err)
 end
 # Kernels with arguments that a call can leave out, by position and by keyword. The second default of `ranged` reads
-# the first. `parted` and `parted_by` have two results, and the default of `bent` and `bent_parts` is an array.
+# the first. `parted` and `parted_by` have two results. The default of `bent` and `bent_parts` is an array that is
+# computed, and that of `tilted` and the kernels after it is one whose numbers stand in the kernel's own line. The text of
+# `tilted_twice` leaves it out itself, and the last default of `numbered` reads it.
 const ARGUMENT_KERNELS = (;
     stretches=argument_text(:(@kernel stretches(x; factor=2.0) = begin
         stretched = factor .* x
@@ -16097,14 +16102,41 @@ const ARGUMENT_KERNELS = (;
         high = v .- low
         return low, high
     end)),
-    bent=argument_text(:(@kernel bent(v; slopes=[0.5, 2.0, 1.0]) = begin
+    bent=argument_text(:(@kernel bent(v; slopes=1 ./ [2.0, 0.5, 1.0]) = begin
         bend = v .* slopes
     end)),
-    bent_parts=argument_text(:(@kernel bent_parts(v; slopes=[0.5, 2.0, 1.0]) = begin
+    bent_parts=argument_text(:(@kernel bent_parts(v; slopes=1 ./ [2.0, 0.5, 1.0]) = begin
         low = v .* slopes
         high = v .- low
         return low, high
+    end)),
+    tilted=argument_text(:(@kernel tilted(v; slopes=[0.5, 2.0, 1.0]) = begin
+        tilt = v .* slopes
+    end)),
+    tilted_by=argument_text(:(@kernel tilted_by(v, slopes=[0.5, 2.0, 1.0]) = begin
+        tilt = v .* slopes
+    end)),
+    tilted_parts=argument_text(:(@kernel tilted_parts(v; slopes=[0.5, 2.0, 1.0]) = begin
+        low = v .* slopes
+        high = v .- low
+        return low, high
+    end)),
+    tilted_twice=argument_text(:(@kernel tilted_twice(v) = begin
+        once = tilted(v)
+        twice = tilted(once)
+    end)),
+    numbered=argument_text(:(@kernel numbered(v; slopes=[0.5, 2, 1], many=length(slopes)) = begin
+        number = v .* slopes .+ many
     end)))
+# Defaults that are an array and are not written as `[...]` with numbers alone. The build has no size for them.
+const COMPUTED_DEFAULTS = (; of_a_call=:(fill(0.5, 3)), with_a_sum=:([0.5, 1 + 1, 1.0]), with_a_name=:([0.5, length(v), 1.0]),
+    of_a_row=:(vec([0.5 2.0 1.0])))
+computed_name(name) = Symbol(:bent_, name)
+const COMPUTED_DEFAULT_TEXTS = NamedTuple{keys(COMPUTED_DEFAULTS)}(map(collect(pairs(COMPUTED_DEFAULTS))) do (name, slopes)
+    argument_text(:(@kernel $(computed_name(name))(v; slopes=$slopes) = begin
+        bend = v .* slopes
+    end))
+end)
 const ARGUMENT_TEXTS = (;
     # The argument is an expression. Beside it the two lines that name the argument first.
     alone=argument_text(:(@kernel alone(x) = begin
@@ -16283,6 +16315,12 @@ const ARGUMENT_TEXTS = (;
             total = 2 .* moved
         end
     end)),
+    state_array_default=argument_text(:(@kernel state_array_default(x) = begin
+        low, high = tilted_parts(x)
+        go!() = begin
+            total = low .+ 2 .* high
+        end
+    end)),
     # Three names for two results, and a default without a shape.
     state_function_of_a_module=argument_text(:(@kernel state_function_of_a_module(x, rate) = begin
         low, high = Within.halves(rate)
@@ -16302,7 +16340,7 @@ const ARGUMENT_TEXTS = (;
             total = low .+ high
         end
     end)),
-    # The build computes no default, and an array's type does not say its size. The third hands the array over.
+    # The build computes no default, and the type of a computed array does not say its size. The third hands the array over.
     array_left_out=argument_text(:(@kernel array_left_out(x) = begin
         go!() = begin
             total = bent(2 .* x)
@@ -16363,9 +16401,15 @@ shifted(v, by=1.5) = v .+ by
 ranged(v; low=length(v), high=low + 1) = v .* low .+ high
 parted(v, rate=0.5) = (; low=rate .* v, high=v .- rate .* v)
 parted_by(v; rate=0.5) = parted(v, rate)
+tilted(v; slopes=[0.5, 2.0, 1.0]) = v .* slopes
+tilted_by(v, slopes=[0.5, 2.0, 1.0]) = v .* slopes
+tilted_parts(v; slopes=[0.5, 2.0, 1.0]) = (; low=v .* slopes, high=v .- v .* slopes)
+tilted_twice(v) = tilted(tilted(v))
+numbered(v; slopes=[0.5, 2, 1], many=length(slopes)) = v .* slopes .+ many
 raised(v; by=1.0) = v + by
 module Within
 grown(x; factor=2.0) = factor .* x
+tilted(v; slopes=[0.5, 2.0, 1.0]) = v .* slopes
 apart(v; rate=0.5) = (; low=rate .* v, high=v .- rate .* v)
 module Inner
 tripled(v) = 3 .* v
@@ -16389,6 +16433,20 @@ const TAKEN_CALLS = let x = [1.0, 2.0, 5.0], y = [0.5, 0.5, 1.0]
     defaults_in_turn=(:(total = ranged(x)), (; x), [7.0, 10.0, 19.0]),
     first_default_given=(:(total = ranged(x; low=2)), (; x), [5.0, 7.0, 13.0]),
     second_default_given=(:(total = ranged(x; high=0)), (; x), [3.0, 6.0, 15.0]),
+    # A default whose numbers stand in the kernel's line has its size there. The calls with `handed` in their names give the
+    # kernel the same three numbers. The other default of `numbered` is the length of its array.
+    array_default=(:(total = tilted(x)), (; x), [0.5, 4.0, 5.0]),
+    array_handed=(:(total = tilted(x; slopes)), (; x, slopes=[0.5, 2.0, 1.0]), [0.5, 4.0, 5.0]),
+    array_default_inside_a_sum=(:(total = y .+ tilted(2 .* x) ./ 2), (; x, y), [1.0, 4.5, 6.0]),
+    array_handed_inside_a_sum=(:(total = y .+ tilted(2 .* x; slopes) ./ 2), (; x, y, slopes=[0.5, 2.0, 1.0]), [1.0, 4.5, 6.0]),
+    array_default_by_place=(:(total = tilted_by(x)), (; x), [0.5, 4.0, 5.0]),
+    array_handed_by_place=(:(total = tilted_by(x, slopes)), (; x, slopes=[0.5, 2.0, 1.0]), [0.5, 4.0, 5.0]),
+    array_default_of_several=(:(r = tilted_parts(x); total = r.low .+ 2 .* r.high), (; x), [1.5, 0.0, 5.0]),
+    array_handed_to_several=(:(r = tilted_parts(x; slopes); total = r.low .+ 2 .* r.high), (; x, slopes=[0.5, 2.0, 1.0]),
+        [1.5, 0.0, 5.0]),
+    array_default_in_turn=(:(total = numbered(x)), (; x), [3.5, 7.0, 8.0]),
+    array_handed_in_turn=(:(total = numbered(x; slopes)), (; x, slopes=[0.5, 2.0, 1.0]), [3.5, 7.0, 8.0]),
+    array_default_of_the_text=(:(total = tilted_twice(x)), (; x), [0.25, 8.0, 5.0]),
     # A splat: of an input, of a tuple that the line before made, of one written there, behind another argument, inside
     # an expression, with a default left out, and of keywords.
     splat=(:(total = weighs(both...)), (; both=(2.0, y)), [1.0, 1.0, 2.0]),
@@ -16414,6 +16472,8 @@ const TAKEN_CALLS = let x = [1.0, 2.0, 5.0], y = [0.5, 0.5, 1.0]
         (; x=-x, y, other=0.25), 0.25),
     keyword_in_a_loop=(:(total = sum(k * sum(stretches(x; factor=3.0)) for k in 1:3; init=0.0)), (; x), 144.0),
     default_in_a_function=(:(total = map(u -> u * sum(stretches(x)), x)), (; x), [16.0, 32.0, 80.0]),
+    array_default_in_an_arm=(:(total = zero(x); total = sum(x) > 0 ? tilted(x) : x), (; x), [0.5, 4.0, 5.0]),
+    array_default_in_a_loop=(:(total = sum(k * sum(tilted(x)) for k in 1:3; init=0.0)), (; x), 57.0),
     # A kernel with several results: under one name, by their names, by their place, and one of them alone.
     several_by_keyword=(:(r = parted_by(x; rate=0.25); total = r.low .+ 2 .* r.high), (; x), [1.75, 3.5, 8.75]),
     several_default=(:(r = parted_by(x); total = r.low .+ 2 .* r.high), (; x), [1.5, 3.0, 7.5]),
@@ -16436,6 +16496,7 @@ const TAKEN_CALLS = let x = [1.0, 2.0, 5.0], y = [0.5, 0.5, 1.0]
     through_two_modules=(:(total = Within.Inner.tripled(x)), (; x), [3.0, 6.0, 15.0]),
     several_default_by_place_through_a_module=(:((low, high) = Within.apart(x); total = low .+ 2 .* high), (; x),
         [1.5, 3.0, 7.5]),
+    array_default_through_a_module=(:(total = Within.tilted(x)), (; x), [0.5, 4.0, 5.0]),
     # A function of Julia with a splat. The build has no length for an array's entries, so a line starts the last.
     julia_splat=(:(total = muladd(given...)), (; given=(2.0, 3.0, 0.5)), 6.5),
     julia_splat_inside_a_sum=(:(total = y .+ muladd(given...)), (; y, given=(2.0, 3.0, 0.5)), [7.0, 7.0, 7.5]),
@@ -16872,7 +16933,9 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
     @test_throws r"built for isnothing\(part\), which decided a branch when it was built; build the method with an example of what it runs on" run!(absent; part=[5.0])
     @test_throws r"built for mean isa Number, which decided a branch" run!(typed; mean=[1.0, 2.0])
     @test_throws r"built for !isnothing\(prior\), which decided a branch" run!(there; prior=nothing)
-    @test_throws r"built for typeof\(prior.shift\) == Float64: the type of centering, which the method computes, decided a branch" run!(there; prior=(; shift=4))
+    # Another number type is refused as a number of the entry. The words for the branch are those of any other value there.
+    @test_throws "`prior.shift`: expected a scalar of type Float64, got a value of type Int64" run!(there; prior=(; shift=4))
+    @test_throws r"built for typeof\(prior.shift\) == Float64: the type of centering, which the method computes, decided a branch" run!(there; prior=(; shift=[4.0]))
     @test_throws r"built for size\(x, 1\) > 0, which decided a branch when it was built \(size\(x, 1\) was 2 at its example\); build the method with an example of the sizes it runs at" run!(sized; x=Float64[])
     @test_throws r"built for length\(x\) < length\(mean\).*length\(x\) was 2 and length\(mean\) was 3" run!(longer; mean=[4.0, 5.0])
     @test_throws r"built for size\(x\) == \(2,\): a size of x, which the method computes, decided a branch" run!(written; x=[1.0, 2.0, 3.0])
@@ -20167,10 +20230,10 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         @test values(run!(s)) == (expected,)
         @test values(transition!(prepare_julia(s))) == (expected,)
     end
-    # Compiled Julia keeps the 0 an integer, and the prepared `mean_of` takes the `Float64` that `a.mu` was built with.
-    s = following(:integer!; state=S.follows_mean_alone)
-    @test values(run!(s)) == (0.0,)
-    @test_throws ArgumentError transition!(prepare_julia(s))
+    # The text gives the field an integer, and `a.mu` is a `Float64`. The words have the names of the text.
+    @test_throws "The method sets `a.mu` to the constant `0`, an `Int64`, and the prototype of `a.mu` is a `Float64`" following(
+        :integer!; state=S.follows_mean_alone)
+    @test_throws "Write `0.0`." following(:integer!; state=S.follows_mean_alone)
     # The caller gets both, the name and what an equation makes of it.
     @testset "the caller asks for `a` and `b`" for kw in (known_mean, known_both)
         s = following(:clear_a!; outputs=(:a, :b), kw...)
@@ -22223,7 +22286,7 @@ end
     end
 end
 
-# The six calls below take one or two vectors and give one vector or one number. With one such result the C++
+# The calls below take one to three vectors and give one vector or one number. With one such result the C++
 # entry takes pointers and lengths. Its header checks the call, and the host prints the length it got.
 module ArgumentCpp
 using ReactiveKernelMethods: cpp_source, cpp_header
@@ -22269,7 +22332,8 @@ end
     catch err
         (nothing, sprint(showerror, err))
     end
-    @testset "the text `$name` is defined" for texts in (ARGUMENT_KERNELS, ARGUMENT_TEXTS, TAKEN_TEXTS), name in keys(texts)
+    @testset "the text `$name` is defined" for texts in (ARGUMENT_KERNELS, ARGUMENT_TEXTS, TAKEN_TEXTS, COMPUTED_DEFAULT_TEXTS),
+            name in keys(texts)
         @test texts[name] == "defined"
     end
     # A call that the kernel cannot take is refused where the text is defined, in the words of ReactiveKernels and with
@@ -22338,6 +22402,13 @@ end
     @test keys(parts) == (:low, :high) && all(part -> part isa Vector{Float64} && size(part) == (3,), parts)
     @test example(:(parted_by(x; rate=0.25)), false) === example(:(bent(x)), true) === ReactiveKernelMethods._unknown_layout
     @test example(:(orders(transpose(x))), true) === ReactiveKernelMethods._unknown_layout
+    # An array default has a shape where its numbers stand in the kernel's line and nothing else does. The build reads how
+    # many there are and runs no default, so it has no size for any other array.
+    @test example(:(tilted(x)), true) isa Vector{Float64} && size(example(:(tilted(x)), true)) == (3,)
+    @test example(:(tilted(x)), false) === ReactiveKernelMethods._unknown_layout
+    @testset "the default `$slopes` has no shape" for (name, slopes) in pairs(COMPUTED_DEFAULTS)
+        @test example(:($(computed_name(name))(x)), true) === ReactiveKernelMethods._unknown_layout
+    end
 
     # Twice x is [2, 4, 10] and its sum is 16, so `times_sum` gives [32, 64, 160]. Handed `x` in the place of the
     # argument it would give [8, 16, 40]: plain Julia holds first that the two differ, alone and inside the
@@ -22354,6 +22425,13 @@ end
     cases = [("alone", (; x), scaled), ("named", (; x), scaled), ("inside", (; x, y), y .+ scaled ./ 2),
         ("named_inside", (; x, y), y .+ scaled ./ 2), ("nested", (; x), [512.0, 1024.0, 2560.0]),
         ("turned", (; x, y), 6.5)]
+    # The array that the kernel's line has, left out of the call and handed over.
+    for name in (:array_default, :array_handed, :array_default_inside_a_sum, :array_handed_inside_a_sum,
+            :array_default_of_several, :array_handed_to_several, :array_default_in_turn, :array_handed_in_turn,
+            :array_default_of_the_text)
+        _, inputs, expected = TAKEN_CALLS[name]
+        push!(cases, (string(taken_name(name)), inputs, expected))
+    end
     transitions = Tuple{String,Any,Any}[]
     @testset "`$name` on the interpreter, as compiled Julia, as one kernel and in C++" for (name, inputs, expected) in cases
         s, why = built(Symbol(name), inputs)
@@ -22400,14 +22478,25 @@ end
         name in (:own_keyword, :keyword_inside_a_sum, :several_by_keyword) && push!(transitions, (string(name), s, expected))
         @test all(value -> value ≈ expected, both_ways(s))
     end
+    # The array in the kernel's line and the same array handed over give the same digits.
+    @testset "`$left` and `$handed` give the same digits" for (left, handed) in (:array_default => :array_handed,
+            :array_default_inside_a_sum => :array_handed_inside_a_sum, :array_default_by_place => :array_handed_by_place,
+            :array_default_of_several => :array_handed_to_several, :array_default_in_turn => :array_handed_in_turn)
+        ways = map((left, handed)) do name
+            s, why = built(taken_name(name), TAKEN_CALLS[name][2])
+            @test why == ""
+            isnothing(s) ? nothing : both_ways(s)
+        end
+        @test !isnothing(first(ways)) && first(ways) == last(ways)
+    end
     # The value of a keyword is what a step returns.
     @test all(==([3.0, 6.0, 15.0]), both_ways(first(built(:keyword_of_a_step, (; x)))))
     # A splat has a length where the method is built.
     @test last(built(:splat_too_long, (; both=(2.0, y, 3.0)))) == "ArgumentError: nested KernelSpec call has 3 argument(s), " *
         "but its default HAVE boundary has 2 port(s)"
 
-    # The build computes no default. A number has a shape by its type, and an array has none: the refusal says so, and
-    # each way out that it names builds the method. The defaults of `bent` and `bent_parts` are [0.5, 2.0, 1.0].
+    # The build computes no default. A number has a shape by its type, and a computed array has none: the refusal says so,
+    # and each way out that it names builds the method. The defaults of `bent` and `bent_parts` give [0.5, 2.0, 1.0].
     no_shape(listed, line) = "ArgumentError: cannot infer sampler layout for $listed: the build knows no shape for the result " *
         "of `$line`. "
     left_out(call, instead) = "The call `$call` leaves out `slopes`. The build computes no default and knows no shape for " *
@@ -22426,6 +22515,13 @@ end
     hinted(name, hints) = compile_state_transition(getfield(K, name), :go!, (; x); outputs=(:total,), hints)
     @test all(==([1.0, 8.0, 10.0]), both_ways(hinted(:array_left_out, (; total=x))))
     @test all(==(x), both_ways(hinted(:array_of_several_left_out, (; bent_parts=(; low=x, high=x)))))
+    # Where the build finds the shape itself, an example that agrees with it is taken as before.
+    @test all(==([0.5, 4.0, 5.0]), both_ways(hinted(:taken_array_default, (; total=x))))
+    @test all(==([1.5, 0.0, 5.0]), both_ways(hinted(:taken_array_default_of_several, (; tilted_parts=(; low=x, high=x)))))
+    # Four numbers do not fit the three of the kernel's line. The build says so, as for the array that is handed over.
+    four = [1.0, 2.0, 5.0, 3.0]
+    @test startswith(last(built(:taken_array_default, (; x=four))), "DimensionMismatch")
+    @test startswith(last(built(:taken_array_handed, (; x=four, slopes=[0.5, 2.0, 1.0]))), "DimensionMismatch")
 
     # A kernel that is defined below the text is called when the method runs. The build asks ReactiveKernels for the call
     # too, in the same words. Its several results have names only in a call that gives every argument by position.
@@ -22450,10 +22546,11 @@ end
     @test all(==([1.75, 3.5, 8.75]), both_ways(first(built(:several_by_place_below, (; x)))))
 
     # The equations of a state take the results of a kernel by their place, as an update does: a quarter of x and the rest
-    # of it, and two halves for the default of `parted`.
+    # of it, two halves for the default of `parted`, and [0.5, 4, 5] and what it leaves of x for that of `tilted_parts`.
     quarters = [1.75, 3.5, 8.75]
     @testset "`$name` among the equations of a state" for (name, expected) in pairs((; state_by_keyword=quarters,
             state_by_position=quarters, state_default=[1.5, 3.0, 7.5], state_through_a_module=quarters,
+            state_array_default=[1.5, 0.0, 5.0],
             state_inside_a_sum=[8.0, 16.0, 40.0]))
         s, why = built(name, (; x))
         @test why == ""
@@ -23004,9 +23101,25 @@ end
         state = Core.eval(UpdateSyntax, :(@kernel one_row_choice(x, u, w, A) = begin
             go!() = (r = $choice; $line)
         end))
-        @test_throws "cannot infer sampler layout for r" Base.invokelatest(compile_state_transition, state, :go!,
-            (; x=0.0, u=1.0, w=[1.0, 2.0], A=[1.0 2.0]); outputs=(:x,))
+        said = try
+            Base.invokelatest(compile_state_transition, state, :go!, (; x=0.0, u=1.0, w=[1.0, 2.0], A=[1.0 2.0]); outputs=(:x,))
+            "built"
+        catch e
+            sprint(showerror, e)
+        end
+        @test occursin("cannot infer sampler layout for r", said)
+        # The reason is given where the choice is the whole right side.
+        @test occursin("An arm of this choice is or holds a matrix of one row or a transposed vector. ", said) ==
+            Meta.isexpr(choice, :if)
     end
+end
+# The same for a matrix of one row inside a tuple and a named tuple, by the function that the build asks. The last two hold none.
+@testset "a choice of tuples: $choice" for (choice, shaped) in (
+        (:(u > 0 ? (u, A) : (u, transpose(w))), false), (:(u > 0 ? (; k=u, r=transpose(w)) : (; k=u, r=A)), false),
+        (:(u > 0 ? (u, w) : (u, 2 .* w)), true), (:(u > 0 ? (; k=u, r=w) : (; k=u, r=2 .* w)), true))
+    names = Dict{Symbol,Any}(:u => 1.0, :w => [1.0, 2.0], :A => [1.0 2.0], ReactiveKernelMethods._SECOND_PASS => true)
+    found = ReactiveKernelMethods._layout_expr(choice, names, UpdateSyntax)
+    @test ReactiveKernelMethods._layout_known(found) == shaped
 end
 # A `let` that gives a transposed vector to a name that an earlier line gave a matrix of one row.
 @testset "a `let` that gives a transposed vector" begin
@@ -23948,8 +24061,11 @@ end
             (:by_kept_rows!, (:u, :y), (u, _...) -> (u + 1, x[[1, 2]]), 2.0))
         @test two_calls(S.beside_named, update, beside, outputs) == two_plain_calls(go, start)
     end
-    # The name and the value beside a named tuple may be numbers of two types.
-    @test values(run!(compile_state_transition(S.beside_named, :other_number!, beside; outputs=(:low, :n)))) == (1, 2)
+    # The name and the value beside a named tuple are numbers of one type, as in `low = n`.
+    other_number() = compile_state_transition(S.beside_named, :other_number!, beside; outputs=(:low, :n))
+    @test_throws "The method copies `n` to `low`. The prototype of `n` is an `Int64`, and the prototype of `low` is a " *
+        "`Float64`" other_number()
+    @test_throws "or convert the number on a line of its own, `low = Float64(n)`." other_number()
     # Three numbers for a name that holds two and one that holds one: up to 0.1.96 the three went there in a row.
     @test_throws "`(r, rest) = three` takes a value apart, and a named tuple is among the names or the values" build(:more_values!)
     @test_throws "`(r, rest) = u` takes a value apart, and a named tuple is among the names or the values" build(:one_value!)
@@ -25137,8 +25253,23 @@ end
     end
     @testset "built alone: $line" for line in (:(y = foldl((u, v) -> (u .+= v; u), (2 .* x, 2 .* y)[1:2])),
             :(y = foldl((u, v) -> (u .+= v; u), (2 .* x, 3 .* x, x)[1:2])), :(y = sort!(x[1:3])), :(y = sort!(vec([x, y][1:2][1])[1:3])),
-            :(t = sum(map(v -> maximum(sort!(v[1:2][1])), ((2 .* x, 2 .* y), (3 .* x, 4 .* x))))))
+            :(t = sum(map(v -> maximum(sort!(v[1:2][1])), ((2 .* x, 2 .* y), (3 .* x, 4 .* x))))),
+            :(t = sum(copyto!(copy(x), y))))
         @test refused_alone(line) == "a method was built"
+    end
+    # A copy inside an expression, and an entry that is written under a name of the expression's own. In Julia each line
+    # changes `x`, and what is computed from `x` would not follow a write that the build does not see.
+    @testset "a write into a quantity inside an expression is refused: $line" for (line, total, after) in (
+            (:(t = sum(copyto!(x, y))), 15.0, [4.0, 5.0, 6.0]), (:(t = sum(copy!(x, y))), 15.0, [4.0, 5.0, 6.0]),
+            (:(t = 1.0 + sum(copyto!(x, y))), 16.0, [4.0, 5.0, 6.0]),
+            (:(t = sum((v[1] = 4.0; sum(v)) for v in (x,))), 7.0, [4.0, 1.0, 2.0]),
+            (:(t = sum(map(v -> (v[1] = 4.0; sum(v)), (x,)))), 7.0, [4.0, 1.0, 2.0]),
+            (:(t = sum(let v = x; v[1] = 4.0; v end)), 7.0, [4.0, 1.0, 2.0]))
+        in_julia = Core.eval(S, :((x, y, t) -> ($line; (t, x))))
+        @test Base.invokelatest(in_julia, copy(x), [4.0, 5.0, 6.0], 0.0) == (total, after)
+        said = refused_alone(line)
+        @test startswith(said, "`go!` writes into `x` in `") ||
+            startswith(said, "@kernel: `") && occursin("` writes into `x`, an input of the kernel.", said)
     end
     # ReactiveKernels 0.2.363 sees such a write behind a name of the text's own. The refusal then has the name that is written.
     # The part to copy is the array that is written: no list that holds it, and no number in it.

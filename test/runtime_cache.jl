@@ -172,8 +172,8 @@ end
             @test length(calls) == count
             if name in (:b,:c,:d,:c_local,:own)
                 @test !isempty(s.program.cache_flags)
-                @test_throws "depends on the incoming path" compile_state_transition(state, update, entry; options...,
-                    cache_mode=:static)
+                @test_throws r"the binding `f` is current depends on the incoming path at method/.*(While|Choose)" compile_state_transition(
+                    state, update, entry; options..., cache_mode=:static)
             else
                 static = compile_state_transition(state, update, entry; kwargs..., cache_mode=:static)
                 @test isempty(s.program.cache_flags)

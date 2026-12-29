@@ -289,13 +289,12 @@ and a method's name says what the method does:
   counter alone, `rng.counter`, is a number: a line before the first draw can
   read it under either name. A method that reads it under the other name in the
   line of the draw or after it is refused.
-- The build does not see a second name in five places: where a function of Julia
+- The build does not see a second name in four places: where a function of Julia
   gives back the very array that it was given, as `same(y) = y`, where a name
   lasts from one method of a state to the next, in an entry of a bank or of a
-  tuple of named tuples, as `row = rows[i]`, in the column or row of a loop,
-  as `q` in `for q in eachcol(A)`, and in a choice between a named tuple and one
-  that a function made, as `t = c ? z : t` after `t = f(x)`, if a field of `z` is
-  written after it. Write `copy` there if one of the two is written.
+  tuple of named tuples, as `row = rows[i]`, and in the column or row of a loop,
+  as `q` in `for q in eachcol(A)`. Write `copy` there if one of the two is
+  written.
 - A named tuple or a random stream that is handed whole to an update of a
   state, with `!`, is no copy. `r = (; r..., counter=0)`, `r = q` and
   `copy!(r, q)` give the caller's the whole value, `r.counter = 0` writes its
@@ -420,6 +419,28 @@ p = prepare_julia(step)
 rng = Xoshiro(17)
 a = transition!(p, rng)
 b = transition!(p, rng; position=a.position, logdensity=a.logdensity, gradient=a.gradient)
+```
+
+For fixed-length HMC, the four NUTS methods, L-BFGS, a finite start,
+Pathfinder and MCLMC, a model kernel can supply the log density alone.
+Give the builder `logdensity` and `ad_backend` in place of `value_and_gradient`.
+The method differentiates in the position. A second input takes the model's
+data as `control`. For NUTS, give it to the state or prototypes.
+
+```julia
+using ReactiveKernelMethods
+using ReactiveKernels: @kernel
+using DifferentiationInterface: AutoEnzyme
+import Enzyme
+
+@kernel quadratic(q, centre) = begin
+    lp = -sum(abs2, q .- centre) / 2
+    return lp
+end
+step = hamiltonian_monte_carlo(; logdensity=quadratic, ad_backend=AutoEnzyme(),
+    position=zeros(3), control=ones(3), step_size=0.2, n_steps=5, rng=random_stream(17))
+draw = run!(step)
+draw.position, draw.gradient
 ```
 
 A cached HMC step evaluates the target once per leapfrog step. Prepared Julia
@@ -575,12 +596,16 @@ Two shapes of a round with a row of `k` branches after one another are
 therefore still scheduled far larger than they are written. A pure equation
 of what the round writes at its end, read only inside the arms of the
 branches, gives `2(k+1)^2` instructions. An equation over what each arm
-writes, read before the row and after it, gives 20, 35, 58, 97, 168 and 303
-instructions for one to six branches. Write such a quantity as a stored field
-that a statement updates, and the program is as large as the method. Outside
-a loop both shapes are that already. `program_notes(step)` says when the
-program has more than four times the instructions of its method; for a
-program of `resolve_method`, pass the method as `program_notes(program; method)`.
+writes, read before the row and after it, gives `4 * 2^k + 7k + 5`
+instructions, measured for one to six branches: 303 for six. Write such a
+quantity as a stored field that a statement updates, and the program is as
+large as the method. Outside a loop both shapes are that already. With a
+black box in place of the first equation the program is large there too,
+because a black box is never called again on purpose: `2(k+1)^2 - 1`
+instructions outside a loop and `2(k+1)^2` in one. `program_notes(step)` says
+when the program has more than four times the instructions of its method; for
+a program of `resolve_method`, pass the method as
+`program_notes(program; method)`.
 
 `generated/samplers/methods/` and `generated/samplers/programs/` hold both
 texts for every example, and the NUTS leaf step as `nuts_advance.txt`. The
@@ -606,18 +631,27 @@ Pkg.add([
 ])
 ```
 
-Run `julia --project=.local-env docs/make.jl` from the repository root.
+Then, from the repository root, install the site's npm packages as
+`docs/package-lock.json` names them, and build the site:
+
+```sh
+julia --project=.local-env -e 'using DocumenterVitepress; cd("docs") do; run(`$(DocumenterVitepress.npm_cmd()) ci --ignore-scripts --engine-strict --strict-peer-deps`); end'
+julia --project=.local-env docs/make.jl
+```
+
 The build writes `docs/build/1/`; preview it with
-`python3 -m http.server --directory docs/build/1 8000`.
+`python3 -m http.server --directory docs/build/1 8000`. After a change of
+`docs/package.json`, run the first command once with `install` in the place of
+`ci`, and commit the new lock file with it.
 
 The site is built at every push to `master` (`.github/workflows/Docs.yml`), in
 an environment of its own that names no address a second time:
 `julia --startup-file=no docs/environment.jl <directory>` reads the `[sources]`
 tables of `docs/Project.toml`, of `Project.toml` and of the pinned packages and
-builds the environment in `<directory>`, and
-`julia --project=<directory> docs/make.jl` builds the manual in it. With
-`--pins` in the place of the directory, the script prints each pin and the
-table it comes from and builds nothing.
+builds the environment in `<directory>`. The two commands above, with
+`--project=<directory>`, then build the manual in it. With `--pins` in the
+place of the directory, the script prints each pin and the table it comes from
+and builds nothing.
 
 ## Reactive state
 
