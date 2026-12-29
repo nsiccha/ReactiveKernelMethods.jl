@@ -2456,6 +2456,38 @@ function _assigned_fields!(given, x)
     given
 end
 
+# Which omitted pairs may read a value already changed in this round?
+# A copy to a field that has no quantity yet still counts as a possible
+# write. The two arms start with the same writes. After the branch, a
+# write in either arm counts, as does a write inside a nested loop.
+function _earlier_writes!(written, changed, x, pairs)
+    if x isa Sequence
+        foreach(i -> _earlier_writes!(written, changed, i, pairs), x.instructions)
+    elseif x isa Choose
+        other = copy(written)
+        _earlier_writes!(written, changed, x.yes, pairs)
+        _earlier_writes!(other, changed, x.no, pairs)
+        union!(written, other)
+    elseif x isa Repeat
+        isnothing(x.index) || push!(written, x.index)
+        _earlier_writes!(written, changed, x.body, pairs)
+    elseif x isa While
+        isnothing(x.test) || _earlier_writes!(written, changed, x.test, pairs)
+        _earlier_writes!(written, changed, x.body, pairs)
+    elseif x isa _LeftOut
+        for i in x.first:x.last
+            last(pairs[i]) in written && push!(changed, i)
+        end
+        for i in x.first:x.last
+            push!(written, first(pairs[i]))
+        end
+    else
+        _each_write(n -> push!(written, n), x)
+        _each_copy((d, _) -> push!(written, d), x)
+    end
+    nothing
+end
+
 # The resolver considers both arms even on the first round, when the
 # source has no value. Carry a private previous value instead. It starts
 # with the destination's already assigned value and is written only after
@@ -2464,8 +2496,8 @@ end
 function _guarded_round(ctx, loop, before, needed)
     index = loop.index
     isnothing(index) && return loop
-    written = Set{Symbol}()
-    _assigned!(written, loop.body)
+    written, changed = Set{Symbol}(), BitSet()
+    _earlier_writes!(written, changed, loop.body, ctx.build.left_out)
     index in written && return loop
     assigned = _assigned_fields!(Set{Symbol}(), loop.body)
     start, finish = MethodInstruction[], MethodInstruction[]
@@ -2483,9 +2515,9 @@ function _guarded_round(ctx, loop, before, needed)
         for i in x.first:x.last
             pair = ctx.build.left_out[i]
             d, n = pair
-            # Since d already has a value, this pair was omitted because
-            # n had no quantity yet. No earlier line in the body wrote n.
-            if pair in needed && d in before && n in assigned
+            # Keep the mark for the final refusal walk if another copy
+            # may have replaced the previous round's value of n.
+            if pair in needed && d in before && n in assigned && i ∉ changed
                 prev = _free_slot(ctx, Symbol("#previous_", n))
                 push!(start, _source_copy(ctx, prev, d))
                 push!(steps, CopyFields((d,), (prev,)))

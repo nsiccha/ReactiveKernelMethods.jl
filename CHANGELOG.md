@@ -18,7 +18,8 @@ this file. An entry that breaks something a dependant relies on says
   leaves the field in `b` alone. This applies to individual values when
   the loop index is compared with an integer literal. The build still
   refuses a read of a missing field if the copy could run on the first
-  iteration or an earlier iteration could skip the assignment.
+  iteration, an earlier iteration could skip the assignment, or another
+  copy could already have changed the source in the current iteration.
 
 ## 0.1.99
 
