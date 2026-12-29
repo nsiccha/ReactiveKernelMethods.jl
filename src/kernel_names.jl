@@ -763,8 +763,9 @@ function _copies!(w::_NameWalk, at::_Known, pairs, links)
     for (i, (d, n, x)) in enumerate(flat)
         isnothing(x) && continue
         n in given || _same!(at, d, n, x)
-        # `t, z.b = z, a`: `t` is `z` itself, and has the field that the line writes.
-        n in given && x.levels > 0 && !(get(w.whole, n, n) in given) && _misses!(w, at, d, n, x.link, false)
+        # `t, z.b = z, a`: `t` is `z` itself, and has the field that the line writes. In `t, z = z, t` the line writes no
+        # field: `z` stands for another named tuple after it.
+        n in given && x.levels > get(w.above, n, 0) && _misses!(w, at, d, n, x.link, false)
         for (m, y) in before[i]
             m in given || _same!(at, d, m, _SameValue(min(x.levels, y.levels), x.link))
         end
