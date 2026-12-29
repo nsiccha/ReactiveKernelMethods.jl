@@ -733,41 +733,53 @@ function nuts_segment_cpp_header(method::MethodSpec; name=:nuts_segment, kwargs.
     _added_comment(_portable_cpp_header(spec, name), name, Tuple(spec.have_names)[length(own)+1:end])
 end
 
-# The initial step-size search: DynamicHMC's `find_initial_stepsize(
-# InitialStepsizeSearch(), A)` with `local_log_acceptance_ratio`, as
-# `warmuphmc_method`'s `search_stepsize!` runs it. One momentum
-# (`draw_momentum!`), one leapfrog step per trial step size, doubling or
-# halving from `initial_step_size` until the log acceptance ratio crosses
-# `log_threshold`, at most `max_iterations` trials after the first. The step
-# size where it crosses starts the step-size rule; the position is unchanged.
-# A trial that ends where the log density is +Inf fails, as one that ends at
-# NaN does: DynamicHMC reads every log density that is not finite as -Inf
-# (`evaluate_ℓ`).
-@kernel _step_size_search(point, left, settings, initial_step_size, log_threshold, max_iterations) = begin
-    searching = !crossed & (search_iterations < max_iterations)
-    search_trial!(trial) = begin
-        copy!!(point, left)
-        leapfrog!(point; step_size=trial)
-        acceptance_ratio = hamiltonian_difference(search_energy, energy)
-        acceptance_ratio = ifelse(point.logdensity == oftype(point.logdensity, Inf),
-            oftype(acceptance_ratio, -Inf), acceptance_ratio)
+# One trial of a search for a step size: a leapfrog step from the point
+# `start`, and the log acceptance ratio of where it ends, -Inf for a NaN.
+@kernel _trial_step!(z, start; start_energy, step_size) = begin
+    copy!!(z, start)
+    leapfrog!(z; step_size)
+    log_ratio = start_energy - z.energy
+    return ifelse(isnan(log_ratio), oftype(log_ratio, -Inf), log_ratio)
+end
+# The same, where a trial that ends at a log density of +Inf fails too.
+@kernel _finite_trial_step!(z, start; start_energy, step_size) = begin
+    log_ratio = _trial_step!(z, start; start_energy, step_size)
+    return ifelse(z.logdensity == oftype(z.logdensity, Inf), oftype(log_ratio, -Inf), log_ratio)
+end
+
+# DynamicHMC's `find_initial_stepsize(InitialStepsizeSearch(), A)` with
+# `local_log_acceptance_ratio`, from the point `z` with its momentum: one
+# trial per step size, doubling or halving from `step_size` until the log
+# acceptance ratio crosses `log_threshold`, at most `max_iterations` trials
+# after the first. It returns the step size where it stopped, whether it
+# doubled, whether it crossed and the number of trials after the first. `z`
+# ends where it began, and `start` holds that point meanwhile.
+# DynamicHMC reads every log density that is not finite as -Inf
+# (`evaluate_ℓ`), so a trial that ends at +Inf fails.
+@kernel _cross_threshold!(z, start; step_size, log_threshold, max_iterations) = begin
+    start_energy = z.energy
+    copy!!(start, z)
+    log_ratio = _finite_trial_step!(z, start; start_energy, step_size)
+    doubled = log_ratio > log_threshold
+    crossed, iterations = false, 0
+    while !crossed & (iterations < max_iterations)
+        step_size = ifelse(doubled, 2 * step_size, step_size / 2)
+        log_ratio = _finite_trial_step!(z, start; start_energy, step_size)
+        crossed = ifelse(doubled, log_ratio < log_threshold, log_ratio > log_threshold)
+        iterations += 1
     end
+    copy!!(z, start)
+    return step_size, doubled, crossed, iterations
+end
+
+# The initial step-size search as an entry of its own. The warm-up runs the
+# same one (`search_stepsize!`). The step size where it crosses starts the
+# step-size rule; the position is unchanged.
+@kernel _step_size_search(point, left, settings, initial_step_size, log_threshold, max_iterations) = begin
     search!() = begin
         draw_momentum!()
-        search_energy = energy
-        copy!!(left, point)
-        step_size = initial_step_size
-        search_trial!(step_size)
-        doubles = acceptance_ratio > log_threshold
-        search_iterations = 0
-        crossed = false
-        while searching
-            step_size = ifelse(doubles, 2 * step_size, step_size / 2)
-            search_trial!(step_size)
-            crossed = ifelse(doubles, acceptance_ratio < log_threshold, acceptance_ratio > log_threshold)
-            search_iterations += 1
-        end
-        copy!!(point, left)
+        step_size, doubled, crossed, search_iterations = _cross_threshold!(point, left;
+            step_size=initial_step_size, log_threshold, max_iterations)
         adaptation = start_step_size(step_size, settings)
     end
 end
@@ -784,9 +796,7 @@ end
         max_iterations, max_step_size, min_step_size, step_size_floor) = begin
     searching = !crossed & (search_iterations < max_iterations)
     try_step!(e) = begin
-        copy!!(point, left)
-        leapfrog!(point; step_size=e)
-        acceptance_ratio = hamiltonian_difference(search_energy, energy)
+        acceptance_ratio = _trial_step!(point, left; start_energy=search_energy, step_size=e)
         accepted = exp(min(zero(acceptance_ratio), acceptance_ratio)) >= acceptance_threshold
     end
     search!() = begin
@@ -920,7 +930,7 @@ function nuts_step_size_search_method(; value_and_gradient=nothing, logdensity=n
         piece, from, drawn, made = _tape_momentum, (; normals=q), (; metric_momentum=k.momentum), (;)
     end
     bindings = (; target, kinetic_velocity=k.velocity,
-        hamiltonian_difference=k.energy_error, start_step_size=step_size_start, drawn..., _factor_bindings(T, metric)...)
+        start_step_size=step_size_start, drawn..., _factor_bindings(T, metric)...)
     settings = NamedTuple{_SEARCH_SETTINGS[rule]}(map(n -> n === :max_iterations ? 0 : one(T), _SEARCH_SETTINGS[rule]))
     # The point that every trial starts from.
     start = (; left_position=q, left_momentum=q, left_logdensity=zero(T), left_gradient=q)

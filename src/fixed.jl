@@ -257,7 +257,7 @@ function fixed_dense_method(; value_and_gradient=nothing, prototype,
     randomness = _whmc_randomness(randomness, prototype)
     target = _chain_target(value_and_gradient, logdensity, nothing, ad_backend, prototype)
     bindings = (; target, kinetic_velocity=k.velocity, drift=k.drift_velocity,
-        hamiltonian_difference=k.energy_error, k.logaddexp, randomness..., refresh_factor,
+        k.logaddexp, randomness..., refresh_factor,
         record_sample=_stream_kernels(T).record,
         count_depth=rk(_count_at, :counted; counts=Vector{Int}, depth=Int),
         summarize=rk(_fixed_summary, :summary; phase=Int, step_size=T, divergences=Int,
