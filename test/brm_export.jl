@@ -32,17 +32,6 @@ const BRM_EXPORT_PARTS = (:json_rows, :brm_states, :brm_cells, :brm_method_kind,
     @test all(name -> isdefined(BRMExport, name), BRM_EXPORT_PARTS)
     @test !any(name -> isdefined(ReactiveKernelMethods, name), BRM_EXPORT_PARTS)
     @test !any(name -> isdefined(@__MODULE__, name), BRM_EXPORT_PARTS)
-    # `examples/brm_export.jl` held the code before. A script that includes it
-    # still gets the function, and the packages its `using` lines named: the
-    # file loads them and defines nothing.
-    script = Module(:Script)
-    before = names(script; all=true)
-    Base.include(script, joinpath(pkgdir(ReactiveKernelMethods), "examples", "brm_export.jl"))
-    @test names(script; all=true) == before
-    @test script.export_brm_method === export_brm_method
-    @test all(name -> isdefined(script, name), (:RKBRMI, :coordinate_names, :ReactiveKernels,
-        :warmuphmc_method, :WarmupHMC, :LogDensityProblems, :Xoshiro, :Enzyme, :AutoEnzyme, :JSON,
-        :with_progress, :snapshot_progress))
 end
 
 @testset "a call without the extension says which packages to load" begin

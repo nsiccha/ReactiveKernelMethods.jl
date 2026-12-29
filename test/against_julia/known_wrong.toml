@@ -8,43 +8,10 @@
 #             a state that is held, whose equations follow its inputs
 #   wrong_in  the route with the other value, "interpreter" where nothing is said
 #
-# All are of the changelog of 0.1.97, "Known: sixteen forms that give another value than in Julia". 0.1.98 and the
-# version after it give the others the value of plain Julia or refuse them.
+# The changelog of 0.1.97, "Known: sixteen forms that give another value than in Julia", has what stood here first. The
+# versions since then give those the value of plain Julia or refuse them. The README names the form below as one of the
+# places where the build does not see a second name.
 
 [[text]]
-form = 'a new value for a second name of an input'
-state = 'twin = d'
-update = 'd.low = 0.0; twin = (; low=x, high=10x); seen = d.low'
-
-[[text]]
-form = 'one value in the place of an array with .='
-update = 'w .= last(v)'
-
-[[text]]
-form = 'a copy of a state that holds another one with the same input'
-state = 'outer = holder(x, y)'
-update = 'e = outer; e.u = 50.0; seen = e.part.u'
-julia = {seen = 50.0}
-
-[[text]]
-form = 'a copy of a state whose two inputs were given one quantity'
-state = 'inner = weighed(x, x)'
-update = 'e = inner; e.t = 5.0; seen = e.total'
-julia = {seen = 51.5}
-
-[[text]]
-form = 'a copy of a state of which one input is computed from another'
-state = 'double = 2x; inner = weighed(x, double)'
-update = 'e = inner; e.u = 5.0; seen = e.t'
-julia = {seen = 3.0}
-
-[[text]]
-form = 'a state that comes out of an expression'
-state = 'double = 2x; inner = weighed(double, y)'
-update = 'e = identity(inner); e.u = 50.0; seen = e.total'
-julia = {seen = 55.0}
-
-[[text]]
-form = "the caller's name gets another named tuple while an argument stands for the one from before"
-state = 'u!(p) = begin; d = (; low=5.0, high=4.0); seen = p.low; end'
-update = 'u!(d)'
+form = 'a write into a column that a loop goes over'
+update = 'for el in eachcol(M); el[1] = 9.0; end'

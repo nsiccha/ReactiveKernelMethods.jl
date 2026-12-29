@@ -349,13 +349,9 @@ function _cdar_kernels(plan, T)
             scales = _cdar_scales(position, level, true)
             decoded = scales[1]
             pair_count = length(indices)
-            leaf = _centering_floor_leaf(decoded, position, gradient, control[1:pair_count],
-                location[1:pair_count], log_scale[1:pair_count], metadata, f_blk,
-                f_lin, f_unit, f_bnd, f_smp, f_mix, f_spec, f_fld)
-            leaf_position = leaf[1]
-            leaf_gradient = leaf[2]
-            leaf_location = leaf[3]
-            leaf_log_scale = leaf[4]
+            leaf_position, leaf_gradient, leaf_location, leaf_log_scale = _centering_floor_leaf(decoded,
+                position, gradient, control[1:pair_count], location[1:pair_count], log_scale[1:pair_count],
+                metadata, f_blk, f_lin, f_unit, f_bnd, f_smp, f_mix, f_spec, f_fld)
             updated = _score_leaf(acc, leaf_position, leaf_gradient, control[1:pair_count], leaf_location,
                 leaf_log_scale, indices, candidates, new_group)
             return updated

@@ -82,8 +82,8 @@ end
             spec = Native.single_kernel(small)
             forms = Pair{String,Any}[
                 Native.EMITTER => () -> Native.rkm_route(small),
-                Native.DEFAULT => () -> Native.single_route(spec, small.entry(0)),
-                Native.REUSED => () -> Native.single_route(spec, small.entry(0); nonallocating=true)]
+                Native.DEFAULT => () -> Native.single_route(spec),
+                Native.REUSED => () -> Native.storage_route(small)]
             for (label, make) in forms
                 outcome = try
                     route = make()

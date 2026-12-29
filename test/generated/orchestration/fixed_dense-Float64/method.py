@@ -2160,13 +2160,13 @@ def bind(**bindings):
                 flags = jnp.asarray(flags)
                 model_position = jnp.asarray(model_position)
                 stream_retained = _stream_retained(draws, densities, flags, used, count, limit, divergences, model_position, logdensity - log_jacobian, divergent)
-                recorded = stream_retained[0]
-                new_draws = recorded[0]
-                new_densities = recorded[1]
-                new_flags = recorded[2]
-                new_used = recorded[3]
-                new_count = recorded[4]
-                new_divergences = recorded[5]
+                outputs = stream_retained[0]
+                new_draws = outputs[0]
+                new_densities = outputs[1]
+                new_flags = outputs[2]
+                new_used = outputs[3]
+                new_count = outputs[4]
+                new_divergences = outputs[5]
                 return (jnp.asarray(new_draws), jnp.asarray(new_densities), jnp.asarray(new_flags), jnp.asarray(new_used, dtype=jnp.int64), jnp.asarray(new_count, dtype=jnp.int64), jnp.asarray(new_divergences, dtype=jnp.int64))
 
             return kernel
@@ -2401,10 +2401,10 @@ def bind(**bindings):
             verdicts = jnp.asarray(verdicts)
             thresholds = jnp.asarray(thresholds)
             fixed_verdicts = _fixed_verdicts(summaries, verdicts)
-            judged = fixed_verdicts[0]
-            result = judged[0]
-            admitted = judged[1]
-            active = judged[2]
+            outputs = fixed_verdicts[0]
+            result = outputs[0]
+            admitted = outputs[1]
+            active = outputs[2]
             return (jnp.asarray(result), jnp.asarray(admitted, dtype=jnp.int64), jnp.asarray(active, dtype=jnp.bool_))
 
         return kernel
@@ -2512,10 +2512,10 @@ def bind(**bindings):
             densities = jnp.asarray(densities)
             gradients = jnp.asarray(gradients)
             shared_tuning = _shared_tuning(averages, metrics, draws)
-            tuning = shared_tuning[0]
-            steps = tuning[0]
-            masses = tuning[1]
-            phases = tuning[2]
+            outputs = shared_tuning[0]
+            steps = outputs[0]
+            masses = outputs[1]
+            phases = outputs[2]
             cleared = jnp.full((draws.size,), False, dtype=jnp.bool_)
             stopped = jnp.full((draws.size,), False, dtype=jnp.bool_)
             changed = jnp.full((draws.size,), True, dtype=jnp.bool_)
