@@ -81,8 +81,16 @@ Both are in `src/kernel_records.jl`, called by `_sampler_transition`
   and every other `QuorumMethod`, and the minibatch SVI. A second producer in
   such a method is never chosen, and a stale field is computed after the copy,
   from the copied sources. The results are the same and the work may not be.
-  The shipped NUTS copies records (`generated/samplers/methods/nuts.txt`), so
-  `_before_copies` could change it. Whether it does is not measured.
+- **The shipped methods lose nothing by it.** Only the phase point of Riemannian
+  HMC has a second producer, and it goes through `_sampler_transition`. NUTS, and
+  the warm-ups with it, copy records, but only between the phase point and plain
+  values: the two ends, the candidate and the proposal have no equations
+  (`generated/samplers/methods/nuts.txt`). A copy into a plain value asks for the
+  field itself (`_schedule!` of `CopyFields`), and a plain source is left alone by
+  `_before_copies`, so the added read changes nothing. A piece added to NUTS that
+  copies a whole phase point, as HMC's `z0 = copy(z)` does, would be the first
+  that could gain.
+- **One check goes with them:**
   `_sampler_transition` also checks the types of returned values
   (`_check_returned_types`), which those methods do not get either.
 
