@@ -25,8 +25,8 @@ below, with what to change.
 - **The low-rank metric holds another momentum,** so a saved leaf tree of an
   unfinished transition does not go on with this version.
 - **Some updates that gave another value than Julia are refused:** a choice between
-  a named tuple and one that a function made, and a choice between a matrix and a
-  transposed vector.
+  a named tuple and one that a function made, and a choice between two of a vector,
+  a matrix and a transposed vector.
 
 ### A model's log density as the target of every gradient method but one
 
@@ -194,6 +194,11 @@ with zeros and variance 1. Check later replacements yourself.
     what reads the choice into its arms: `u > 0 ? sum(A) : sum(w)`, and
     `u > 0 ? sum(A * w) : dot(w, w)` for the one number of a product. Two matrices
     of one shape are built as before.
+  - **Breaking:** a choice between a vector and a transposed vector or a matrix is
+    refused in the same way, as `w = u > 0 ? w' : v`. The JAX module gave a vector
+    for both arms, where Julia has a matrix of one row for `w'`, and compiled Julia
+    stopped with an error that did not name the line. Give both arms one shape, as
+    `vec(w')` for `w'`, or put what reads the choice into its arms.
   - This check cannot distinguish the arms when one has no known shape, as
     `transpose(f(w))` with a function `f` that gives an array. If a hint or an
     earlier line supplies the shape of the result, compiled Julia can still give

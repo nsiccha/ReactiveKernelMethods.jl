@@ -44,8 +44,3 @@ form = 'a state that comes out of an expression'
 state = 'inner = weighed(x, y)'
 update = 'e = identity(inner); e.u = 50.0; seen = e.total'
 julia = {seen = 55.0}
-
-[[text]]
-form = 'a transposed vector as an arm of a choice, beside a vector'
-update = "w = b ? (w') : v"
-wrong_in = 'jax'
