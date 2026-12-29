@@ -632,4 +632,26 @@ end
     end
 end
 
+@testset "a name that `local` declares is said as the text has it" begin
+    # `w`, `z` and `rng` are fields of the state too. The local of that name hides them, and has a name of its own in the build.
+    said(body) = try
+        build("", body, (:out,))
+        ""
+    catch err
+        err isa ArgumentError ? err.msg : rethrow()
+    end
+    @testset "$body" for (body, words) in (
+            "local w = copy(y)\nz2 = w\nz2[1] = 9.0\nout = sum(w)" => second("array", "w", "z2", "into `z2`", "w"),
+            "local w = copy(y)\nlocal z2\nz2 = w\nw[1] = 9.0\nout = sum(z2)" => second("array", "w", "z2", "into `w`", "z2"),
+            "local z = copy(w)\nlocal r = (; a=z)\nz[1] = 9.0\nout = sum(r.a)" => second("array", "z", "r.a", "into `z`", "r.a"),
+            "local rng = copy(stream_at(5))\nother = rng\nx = randn(other)\nout = randn(rng)" =>
+                "`go!` gives the stream `rng` a second name, `other`, and the method draws from `other` and uses `rng` as well")
+        message = said(body)
+        @test occursin(words, message)
+        @test !occursin("local_", message)
+    end
+    # The way out that the words name.
+    @test gives_julias_values("local w = copy(y)\nz2 = copy(w)\nz2[1] = 9.0\nout = sum(w)", (:out, :w))
+end
+
 end
