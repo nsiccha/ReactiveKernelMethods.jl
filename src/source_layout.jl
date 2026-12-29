@@ -1737,8 +1737,6 @@ const _CALLED_LATER = Symbol("#called later")
 # So does this one, where the block around the text binds a name that the equation calls: what stands under it is a
 # dictionary of these names. Such a name goes before one of the module, as in Julia.
 const _OF_THE_BLOCK = Symbol("#of the block")
-# And so does this one, for the question of `_kernel_dotted` alone: whether a value is one number.
-const _ASKED_FOR_A_NUMBER = Symbol("#asked for a number")
 # And so does this one, for `_check_arms` alone: what stands under it is a list, which gets the choices whose arms do not go
 # together, each once and with what its arms are (`_arms_apart`).
 const _ARMS_APART = Symbol("#arms apart")
@@ -1793,7 +1791,6 @@ function _layout_of_form(x::Expr, env::Dict{Symbol,Any}, author::Module)
         return _layout_expr(_do_as_call(x), env, author)
     elseif x.head in (:if, :elseif) && length(x.args) == 3
         a, b = _layout_expr(x.args[2], env, author), _layout_expr(x.args[3], env, author)
-        haskey(env, _ASKED_FOR_A_NUMBER) && a isa Number && b isa Number && return a
         _tell_apart!(env, x, a, b)
         _layout_known(a) && _layout_known(b) && _same_layout(a, b) || return _unknown_layout
         return !_has_one_row(a) || _asks_arms(env) && isnothing(_arms_apart(a, b)) ? a : _unknown_layout

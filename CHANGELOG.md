@@ -63,6 +63,24 @@ this file. An entry that breaks something a dependant relies on says
   Write `e = copy(inner)`, or take the other state under a new name, as in
   `mine = copy(other)`.
 
+### `w .= y` fills the array `w`
+
+- **Another value than before, now Julia's:** `w .= y` was built as `w = y`. A
+  `y` of one number or of fewer entries than `w` took the place of the array
+  where the build could not tell, as in `w .= last(v)`, `w .= [x]` and
+  `M .= [x, y]`. The line fills the array now, as in Julia, and each entry keeps
+  its type: `w .= k` with whole numbers in `k` gives an array of `Float64` where
+  `w` is one.
+- **Built now:** `w .= 2.0`, `w .= x`, `w .= sum(w)`, `M[:, 1] .= x` and
+  `r.p .= x`, which stopped with "inconsistent sampler layout", and each line
+  that stopped with "has one number on the right", "cannot tell whether" or
+  "which calls a method or draws on the right of `.=`". The way out that these
+  named, `w = fill(y, size(w))`, still works and is not needed any more.
+- **Refused now, as in Julia:** `w .= v[1:2]` for an array `w` with three
+  entries. It gave `w` two entries.
+- A second name of `w` is asked as before: after `t = w`, a line `w .= y` and
+  then a read of `t` is refused.
+
 ## 0.1.99
 
 **Breaking in this version.** Each of these says Breaking where it stands

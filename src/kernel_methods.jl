@@ -4163,9 +4163,13 @@ function _kr_only_read(lhs,env,code)
 end
 _kr_targets(targets,env) = Expr(:tuple,(t isa Symbol ? _Name(t) : _kr_written(t,env) for t in targets)...)
 
+# The new value of the array `lhs` after `lhs .= rhs`: Julia fills it with `rhs`, also where that is one number or a smaller
+# array, and converts each entry to the type of those in `lhs`.
+_kr_filled(lhs, rhs) = Expr(:.,GlobalRef(Base,:oftype),Expr(:tuple,lhs,rhs))
 # An assignment between names moves whole records where they stand for one.
-# Every value is copied, so `x0 = x` and `x0 = copy(x)` mean the same. `said` is that of `_kr_assign`.
-function _kr_names_assignment(lhs, rhs, env, line, caller, derived, said=Expr(:(=),lhs,rhs))
+# Every value is copied, so `x0 = x` and `x0 = copy(x)` mean the same. `said` is that of `_kr_assign`. With `fills` the line is
+# `lhs .= rhs`.
+function _kr_names_assignment(lhs, rhs, env, line, caller, derived, said=Expr(:(=),lhs,rhs); fills::Bool=false)
     # `leaf = (; position = z.position, error)` in a state's equations puts
     # quantities under one name. Nothing is copied.
     if derived && lhs isa Symbol && _is_record(rhs)
@@ -4217,7 +4221,8 @@ function _kr_names_assignment(lhs, rhs, env, line, caller, derived, said=Expr(:(
         _kr_call(:_kernel_temps,Expr(:->,scope,_kr_call(:Sequence,steps...)),env,
             QuoteNode(Tuple(held)),QuoteNode(ntuple(_ -> nothing,length(held))))
     else
-        _kr_assign(lhs,Meta.isexpr(rhs,:tuple) ? Expr(:tuple,values...) : only(values),env,line,caller,false,said)
+        value = Meta.isexpr(rhs,:tuple) ? Expr(:tuple,values...) : only(values)
+        _kr_assign(lhs,fills ? _kr_filled(lhs,value) : value,env,line,caller,false,said)
     end
     items = filter(v -> Meta.isexpr(v,:ref),[targets; values])
     # `x[1]` can be an entry of an array or of a tuple of records.
@@ -4669,22 +4674,20 @@ function _kr_block(x, env, line, caller, derived, of=nothing)
             end
             function plain()
                 said = _kr_said(x,of)
-                whole = _kr_names_assignment(x.args...,env,line,caller,derived,said)
+                fills = !derived && x.head === :.=
+                whole = _kr_names_assignment(x.args...,env,line,caller,derived,said; fills)
                 isnothing(whole) || return whole
                 function assigned()
-                    code = _kr_assign(x.args...,env,line,caller,derived,said)
-                    derived ? code : _kr_apart(code,x.args...,env,caller,said)
+                    value = fills ? _kr_filled(x.args...) : last(x.args)
+                    code = _kr_assign(first(x.args),value,env,line,caller,derived,said)
+                    derived ? code : _kr_apart(code,first(x.args),value,env,caller,said)
                 end
                 derived ? _kr_instance(assigned,x.args...,env,line,caller) : assigned()
             end
             x.head === :(=) && !derived ? _kr_bank_assignment(x.args...,env,plain,
                 (name,value,scope) -> _kr_assign(name,value,scope,line,caller,false,_kr_said(x,of))) : plain()
         end
-        names = _names_of_new_form(last(x.args))
-        isnothing(names) || (code = _kr_call(:_kernel_new_form,Expr(:->,Expr(:tuple),code),env,QuoteNode(names)))
-        # `w .= y` with one number on the right is taken as `w = y`, and refused where the build can tell.
-        !derived && x.head === :.= && (code = _kr_call(:_kernel_dotted,Expr(:->,Expr(:tuple),code),env,
-            QuoteNode(first(x.args)),QuoteNode(_kr_said(x,of)),_kr_place(line)))
+        !derived && x.head === :.= && (code = _kr_call(:_kernel_into!,env,code,_kr_place(line)))
         # `r .= other` writes into what the name holds, as `copy!` does.
         onto = !derived && x.head === :.= && first(x.args) isa Symbol
         onto && return Expr(:block,_kr_call(:_kernel_onto!,env,_kr_member(first(x.args),env)),code)

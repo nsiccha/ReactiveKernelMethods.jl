@@ -4793,13 +4793,12 @@ end
     (; summed!, handed!, beside_a_call!)[update]()
     x
 end
-# One number on the right of `.=` fills the array `w` in Julia. Each of these has the update that fills it by the line, and
-# one by `fill`, which the refusal of the line names.
+# One number on the right of `.=` fills the array `w` in Julia.
 const ONE_NUMBER = (; of_let=:(let e = x; e + 1 end), of_two_names=:(let e = x, f = 2e; e + f end),
     of_do=:(sum(v) do e; e + x end), beside_let=:(2 * let e = x; e + 1 end), of_block=:((x; x + 1)),
     of_choice=:(flag ? 1.0 : x), of_let_in_arm=:(flag ? (let e = x; e end) : 2.0), of_dotted_choice=:((flag ? x : 1.0) .+ 0),
     of_target=:(let e = w; sum(e) end), of_its_entry=:(let e = w; e[1] end), of_local=:(let; local e = x; e + 1 end))
-# An array on the right in the same forms, which is built.
+# An array on the right in the same forms.
 const ONE_ARRAY = (; of_let=:(let e = x; e .+ v end), of_do=:(map(e -> 2e, v)), of_do_block=:(map(v) do e; e + x end),
     of_block=:((x; 2 .* v)), of_choice=:(flag ? v : 2 .* v), beside_let=:(v .+ let e = x; e + 1 end),
     of_local=:(let; local e = v; e .+ 1 end))
@@ -4824,15 +4823,12 @@ const UNTOLD_ARRAY = (; of_choice=:(let e = x; if flag; e = v; else; e = 2 .* v;
 const DOTTED = Expr(:block)
 for (kind, texts) in ((:number, ONE_NUMBER), (:array, ONE_ARRAY), (:known, KNOWN_ARRAY), (:untold, UNTOLD_NUMBER),
         (:untold_array, UNTOLD_ARRAY)), (name, y) in pairs(texts)
-    dotted, filled, named = (Symbol(kind, :_, name, way) for way in (:!, :_filled!, :_by_name!))
+    dotted, named = (Symbol(kind, :_, name, way) for way in (:!, :_by_name!))
     push!(DOTTED.args, :($dotted() = begin
         w .= $y
     end), :($named() = begin
         u = $y
         w .= u
-    end))
-    kind in (:number, :untold, :untold_array) && push!(DOTTED.args, :($filled() = begin
-        w = $(kind === :untold_array ? y : :(fill($y, size(w))))
     end))
     @eval $(Symbol(:julia_, kind, :_, name))(w, v, x, flag) = (w .= $y; w)
 end
@@ -4938,6 +4934,37 @@ function julia_dotted_steps(update, w, v, x)
         w .= let e = before; e .+ x end
     end
     w, x
+end
+# A step or a draw on the right of `.=`, and there or in the method that the line calls a `let`, a `do` block or a `local` that
+# binds a new name. 0.1.97 to 0.1.99 refused these.
+const STEP_AND_LET = (; step_in_let=:(let e = step!(); e end), draw_in_let=:(let e = randn(rng); e end),
+    draw_and_do=:(randn(rng) .* sum(v) do e; e + x end), let_in_method=:(of_let(x)),
+    let_in_second_method=:(calls_it(x) .+ 1), draw_and_local=:(randn(rng) .* let; local e = v; e end))
+const STEP_AND_LET_METHODS = quote
+    step!() = begin
+        x = x + 1
+        return x
+    end
+    of_let(p) = begin
+        return let e = p; e + 1 end
+    end
+    calls_it(p) = begin
+        return of_let(p)
+    end
+end
+@eval @kernel dotted_step_and_let(w, v, x, rng) = begin
+    $(STEP_AND_LET_METHODS.args...)
+    $((:($(Symbol(name, :!))() = begin
+        w .= $y
+    end) for (name, y) in pairs(STEP_AND_LET))...)
+end
+for (name, y) in pairs(STEP_AND_LET)
+    @eval function $(Symbol(:julia_, name))(w, v, x, rng)
+        randn(_) = ReactiveKernels.random_normal(rng.key, rng.counter)
+        $(STEP_AND_LET_METHODS.args...)
+        w .= $y
+        w, x
+    end
 end
 # The target of a copy whose second argument has a step. Julia takes the array of `w` before the step and writes into it
 # after the step.
@@ -18039,37 +18066,22 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         @test S.julia_two_draws(update, rng, old, 0.0, zeroed) == expected
         both_give((expected,), owned(S.two_draws, update, (; rng, w=old, x=0.0, drawn=zeroed), (:x,)))
     end
-    # `w .= y` is built as `w = y`. With one number on the right it would give the name the number, where Julia fills the
-    # array. By a stand-in in plain Julia 0.1.96 stops at each of these with a `let` that binds a name or a `do` block, and
-    # gives `w` the number in the others.
+    # `w .= y` fills the array `w` with `y`, whether the build knows that `y` is one number or not. By a stand-in in plain Julia
+    # 0.1.96 stops at each number with a `let` that binds a name or a `do` block, and gives `w` the number in the others.
     dotted = (; w=old, v=[10.0, 20.0], x=1.5, flag=true)
     dotted_in_julia(kind, name, flag=true) = getfield(S, Symbol(:julia_, kind, :_, name))(copy(old), dotted.v, dotted.x, flag)
-    one_number = "has one number on the right. In Julia the line fills the array, and this package would give the name the " *
-        "number. Write `w = fill(y, size(w))`"
-    @testset "one number on the right of `.=` is refused, $name by_name=$by_name" for name in keys(S.ONE_NUMBER), by_name in (false, true)
-        line = Symbol(:number_, name, by_name ? :_by_name! : :!)
-        @test_throws one_number owned(S.dotted_numbers, line, dotted, (:w,))
-        expected = dotted_in_julia(:number, name)
+    @testset "one number on the right of `.=` fills the array, $kind $name by_name=$by_name" for (kind, names) in
+            (:number => keys(S.ONE_NUMBER), :untold => keys(S.UNTOLD_NUMBER)), name in names, by_name in (false, true)
+        expected = dotted_in_julia(kind, name)
         @test allequal(expected)
-        both_give((expected,), owned(S.dotted_numbers, Symbol(:number_, name, :_filled!), dotted, (:w,)))
+        both_give((expected,), owned(S.dotted_numbers, Symbol(kind, :_, name, by_name ? :_by_name! : :!), dotted, (:w,)))
     end
     @testset "one of two values on the right of `.=`" begin
-        @test_throws "`w .= u` " * one_number owned(S.dotted_numbers, :one_of_two!, dotted, (:w,))
-    end
-    # By the same stand-in 0.1.96 stops at each of these. The build cannot tell which of them is a number, so it says that,
-    # and the way out for each kind.
-    @testset "what the build cannot tell on the right of `.=` is refused, $kind $name by_name=$by_name" for (kind, names) in
-            (:untold => keys(S.UNTOLD_NUMBER), :untold_array => keys(S.UNTOLD_ARRAY)), name in names, by_name in (false, true)
-        line = Symbol(kind, :_, name, by_name ? :_by_name! : :!)
-        @test_throws ["the build cannot tell whether `w .= ", "has one number or an array on the right. Julia fills the array with " *
-            "one number, and this package would give the name the number. Write `w = fill(y, size(w))` for a number and `w = y` " *
-            "for an array"] owned(S.dotted_numbers, line, dotted, (:w,))
-        expected = dotted_in_julia(kind, name)
-        @test allequal(expected) == (kind === :untold)
-        both_give((expected,), owned(S.dotted_numbers, Symbol(kind, :_, name, :_filled!), dotted, (:w,)))
+        both_give((fill(dotted.x + 1, 2),), owned(S.dotted_numbers, :one_of_two!, dotted, (:w,)))
     end
     @testset "an array on the right of `.=` is built, $kind $name flag=$flag" for (kind, names) in
-            (:array => keys(S.ONE_ARRAY), :known => keys(S.KNOWN_ARRAY)), name in names, flag in (true, false)
+            (:array => keys(S.ONE_ARRAY), :known => keys(S.KNOWN_ARRAY), :untold_array => keys(S.UNTOLD_ARRAY)),
+            name in names, flag in (true, false)
         expected = dotted_in_julia(kind, name, flag)
         both_give((expected,), owned(S.dotted_numbers, Symbol(kind, :_, name, :!), (; dotted..., flag), (:w,)))
         both_give((expected,), owned(S.dotted_numbers, Symbol(kind, :_, name, :_by_name!), (; dotted..., flag), (:w,)))
@@ -18085,35 +18097,16 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         state = (; u0, s0=0.5, w=zeroed, dotted.v)
         both_give((expected,), owned(S.dotted_apart, Symbol(name, by_name ? :_by_name! : :!), state, (:w,)))
     end
-    # With a step on the right the line is `w = ...` before the build sees it, so the text is refused where the build could
-    # not ask. A `let` of names that the text has is built, as by 0.1.96, and so is each line after its step.
     @testset "a step on the right of `.=`, $update" for update in
             (:beside_let!, :beside_known!, :beside_function!, :of_method!, :before_new_let!)
         x = 1.5
         expected = S.julia_dotted_steps(update, copy(old), dotted.v, x)
         both_give(expected, owned(S.dotted_steps, update, (; w=old, dotted.v, x), (:w, :x)))
     end
-    @testset "a step and a new form on the right of `.=` are refused, $line" for line in (:(w .= let e = step!(); e end),
-            :(w .= let e = x; e + step!() end), :(w .= let e = randn(rng); e end), :(w .= randn(rng) .* sum(v) do e; e + x end),
-            :(w .= of_let(x)), :(w .= calls_it(x) .+ 1), :(w .= randn(rng) .* let; local e = v; e end))
-        text = :(@kernel dotted_step(w, v, x, rng) = begin
-            step!() = begin
-                x = x + 1
-                return x
-            end
-            of_let(p) = begin
-                return let e = p; e + 1 end
-            end
-            calls_it(p) = begin
-                return of_let(p)
-            end
-            go!() = begin
-                $line
-            end
-        end)
-        @test_throws ["which calls a method or draws on the right of `.=` and has, there or in the text of the method, a `let`, a " *
-            "`do` block, a `local` or a function that is defined in an expression", "give the result of the call a name in a " *
-            "statement before the line, as in `before = step!()`, and write `before` in its place"] macroexpand(S, text)
+    @testset "a step and a `let` on the right of `.=`, $name" for name in keys(S.STEP_AND_LET)
+        rng = random_stream(3, 2)
+        expected = getfield(S, Symbol(:julia_, name))(copy(old), dotted.v, 1.5, rng)
+        both_give(expected, owned(S.dotted_step_and_let, Symbol(name, :!), (; w=old, dotted.v, x=1.5, rng), (:w, :x)))
     end
     # The target of a copy is written and not read, so no step before the write takes it from its name. The values are those
     # of the same text in plain Julia: `x`, `w` and `n`. 0.1.96 has them too, by its source, except in `renewed!`, where it

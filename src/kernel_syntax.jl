@@ -311,18 +311,6 @@ end
 # an expression is refused.
 _holds_assigning_choice(x) = x isa Expr && !_binds_within(x) && x.head ∉ _KEEPS_CHOICES &&
     (_is_build_choice(x) && any(arm -> !isnothing(_assignment_in(arm)), x.args[2:3]) || any(_holds_assigning_choice, x.args))
-# Whether `x`, or the text of a method that it calls, has a form that is new in 0.1.97 (`_has_new_form`). `outside` are the
-# names that the text of `x` knows (`_names_outside`), and `asked` the methods on the way.
-_reaches_new_form(s, x, outside, asked=Symbol[]) = _has_new_form(in(outside), x) || _calls_new_form(s, x, asked)
-function _calls_new_form(s, x, asked)
-    x isa Expr || return false
-    if _is_method_call(s, x) && haskey(s.state.methods, first(x.args)) && first(x.args) ∉ asked
-        push!(asked, first(x.args))
-        m = s.state.methods[first(x.args)]
-        _reaches_new_form(s, m.body, _names_outside(s.state.names, [m.positional; m.keywords], m.body), asked) && return true
-    end
-    any(a -> _calls_new_form(s, a, asked), x.args)
-end
 # The names that a text knows outside of a `let` and a `do` block: those of its state, its arguments, what it assigns there
 # and the variables of its loops.
 _names_outside(fields, formals, body) =
@@ -3743,10 +3731,6 @@ function _lower_authored!(s, out, x, loop)
         push!(out, _step_statement(s, nothing, _method_call!(s, out, x), x))
         return _FALLS
     elseif x.head === :(=) || (x.head === :.= && _holds_step(s, x))
-        x.head === :.= && _reaches_new_form(s, last(x.args), s.outside) && _refuse("`$(_text_said(x))`, which calls a method " *
-            "or draws on the right of `.=` and has, there or in the text of the method, a `let`, a `do` block, a `local` or a " *
-            "function that is defined in an expression", "give the result of the call a name in a statement before the line, as " *
-            "in `before = step!()`, and write `before` in its place")
         _lower_asked!(s, out, x)
         return _FALLS
     elseif haskey(_kr_updates, x.head)
