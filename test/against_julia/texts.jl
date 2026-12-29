@@ -72,6 +72,29 @@ function forms()
     [(place, kind) for place in places for kind in kinds if !isempty(texts(place, kind))]
 end
 
+# The texts of names.toml: what a name holds, its role and what happens to it, a text for each. The place of such a text is
+# the first two, and its kind the third.
+function cells()
+    table = TOML.parsefile(joinpath(@__DIR__, "names.toml"))
+    held = Dict("N" => "a number", "V" => "an array", "R" => "a named tuple", "S" => "a stream")
+    out = Text[]
+    for letter in ("N", "V", "R", "S"), (role, how) in sort!(collect(table["roles"][letter]); by=first),
+            (event, lines) in sort!(collect(table["events"][letter]); by=first)
+        source = get(how, "of", nothing)
+        writes = get(how, "writes", isnothing(source) ? nothing : table["writes"][letter])
+        x = parts(lines)
+        both = x.state * x.update
+        occursin('◆', both) && isnothing(writes) && continue
+        occursin('◇', both) && isnothing(source) && continue
+        fill(s) = replace(replace(s, "◆" => something(writes, "")), "□" => how["name"], "◇" => something(source, ""))
+        state, update = fill(x.state), join(filter(!isempty, [get(how, "before", ""), fill(x.update)]), "; ")
+        haskey(how, "around") && (update = replace(how["around"], "□" => update))
+        haskey(how, "head") && ((state, update) = (join(filter(!isempty, [state, "$(how["head"]) = begin; $update; end"]), "; "), how["call"]))
+        push!(out, Text("$(held[letter]), $role", event, 1, "", "", join(filter(!isempty, [get(how, "state", ""), state]), "; "), update))
+    end
+    filter(reads, out)
+end
+
 # A few texts that are right on every route and have, together, every place and every kind that such a text has.
 function fixed()
     right = [form for form in forms() if occursin('R', get(OUTCOMES, form, ""))]

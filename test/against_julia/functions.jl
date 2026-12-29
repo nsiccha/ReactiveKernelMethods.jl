@@ -122,6 +122,7 @@ function Base.setproperty!(r::Record, n::Symbol, v)
     n in getfield(r, :names) || error("no field $n")
     getfield(r, :values)[n] = record(v)
 end
+Base.convert(::Type{Record}, x::NamedTuple) = Record(x)
 Base.copy(r::Record) = Record(copy(getfield(r, :values)), getfield(r, :names))
 Base.copy!(a::Record, b::Record) = (merge!(getfield(a, :values), getfield(b, :values)); a)
 Base.merge(a::NamedTuple, r::Record) = merge(a, NamedTuple{propertynames(r)}(Tuple(getproperty(r, n) for n in propertynames(r))))
