@@ -348,6 +348,8 @@ end
 function _record_lanes(ctx, outputs, inputs)
     lanes, forced = Pair{Symbol,Symbol}[], Symbol[]
     pairs = Dict{Symbol,Symbol}()
+    # The number of a round has a value in the loop, and gets its quantity here where no line above has read it.
+    foreach(n -> n in ctx.build.rounds && _source_slot(ctx, n), inputs)
     for (d, n) in zip(outputs, inputs)
         _declared(ctx, n) && _declared(ctx, d) && d !== n || continue
         _first_pair!(ctx, pairs, d, n) && push!(lanes, d => n)

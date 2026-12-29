@@ -355,13 +355,14 @@ mutable struct _BuildFacts
     walks::Vector{Any}               # the walks through the lines of the finished methods, which wait for the types (`_refuse_missed`)
     given_back::Union{Nothing,Vector{Symbol}} # the names that the caller selected as outputs, or `nothing` where it can read every one (`_NameUses`)
     computed::IdDict{Any,Vector{Any}} # the kernel of a line or an equation that computes => the rules of its text, one for each time that it was built (`_shown_by`)
+    rounds::Set{Symbol}              # the numbers of the rounds of the loops so far (`_enter_round!`)
 end
 _BuildFacts() = _BuildFacts(_BuildFrame(), Dict{Any,Symbol}(), Any[], Any[], 0, Set{Symbol}(), identity, Set{Symbol}(), Symbol[],
     Dict{Symbol,Vector{Symbol}}(), _BankLength[], Any[], IdDict{Any,Any}(), Dict{Symbol,Any}(), Dict{Symbol,Any}(), Dict{Symbol,Any}(), Any[],
     Pair{Symbol,Symbol}[], Dict{Symbol,Int}(),
     Any[], (), nothing, Dict{Symbol,Any}(), Set{Any}(), Dict{Any,Any}(), Dict{Symbol,String}(), Dict{Symbol,Union{Symbol,String}}(),
     Set{Symbol}(), Set{Symbol}(), Any[], Dict{Symbol,Pair{Symbol,Symbol}}(), Any[], Pair{String,Symbol}[], Any[], Any[], Any[], Any[], nothing,
-    IdDict{Any,Vector{Any}}())
+    IdDict{Any,Vector{Any}}(), Set{Symbol}())
 
 # The arguments are a dictionary, since each call and each lifted operand adds
 # names: a `NamedTuple` of them would be a new type, and new code, every time.
@@ -4627,7 +4628,7 @@ function _kr_block(x, env, line, caller, derived, of=nothing)
         index = i === :_ ? nothing : _kr_call(:_source_index,ctx,named,count)
         loop = _kr_call(:Repeat,_kr_call(:_source_slot,ctx,count),_kr_looped(_kr_block(body,env,line,caller,derived),env),index)
         # Before the body is built, so that no line of it is read by the example of an input.
-        return i === :_ ? loop : Expr(:block,_kr_call(:_drop_spare!,ctx,_kr_member(i,env)),loop)
+        return i === :_ ? loop : Expr(:block,_kr_call(:_enter_round!,ctx,_kr_member(i,env)),loop)
     elseif x.head === :call
         derived && _kr_no_step("`$x` stands by itself", "call")
         return _kr_invoke(x,env,caller; line)
@@ -5764,13 +5765,14 @@ macro kernel(given)
     end
 end
 # The text of a method with names of their own for its explicit locals and for the variables of its loops, where such a name
-# has a value outside of the loop: among `outside`, the names of the state, as an argument, or by an assignment of the
-# method. Beside it these names, each with the one that its author wrote; without any, the text is as it was.
+# means something outside of the loop: among `outside`, the names of the state, as an argument, or because the method reads
+# or assigns it there. Beside it these names, each with the one that its author wrote, and the variable of every other loop.
+# A method with `!` owns all of them: what it calls can count with the same name.
 function _kr_scoped(text, arguments, outside, used; locals=true)
     bindings = Dict{Symbol,Symbol}()
-    taken = _assigned_outside!(union(outside,arguments),text)
+    taken = _unbound_names!(union(outside,arguments),text)
     scoped = _local_scope(text,Dict{Symbol,Symbol}(),used,bindings,arguments,taken; locals)
-    isempty(bindings) && return text, bindings
+    all(((n,written),) -> n === written,bindings) && return text, bindings
     _kr_written!(task_local_storage(_AS_WRITTEN),_kr_written(text),scoped)
     scoped, bindings
 end
@@ -5785,8 +5787,9 @@ function _kr_kernel(given, def, __source__, __module__)
     name isa Symbol || return pure()
     if endswith(String(name),"!")
         # An update that belongs to no state owns the names it assigns, and its loops still have variables of their own.
-        given_names = _kr_signature(sig.args[2:end],"kernel argument")
-        body, declared = _kr_scoped(body,[given_names[1]; given_names[2]],Set{Symbol}(),_syntax_names!(Set{Symbol}(),def); locals=false)
+        given, options, _ = _kr_signature(sig.args[2:end],"kernel argument")
+        body, declared = _kr_scoped(body,[given; options],Set{Symbol}(),_syntax_names!(Set{Symbol}(),def); locals=false)
+        filter!(((n,written),) -> n !== written,declared)
         def = Expr(def.head,sig,body)
         _kr_calls_next(body) || return esc(Expr(:(=), name, _kr_routine(def,__source__,__module__; free=true, declared)))
         # A free routine that a builder binds in place of another calls that one as `next`
@@ -5846,6 +5849,8 @@ function _kr_kernel(given, def, __source__, __module__)
     defs = map(defs) do d
         header, text = d.args
         scoped, bindings = _kr_scoped(text,arguments(d),outside,used)
+        # A method without `!` owns the names that it assigns, those of its loops among them.
+        _kr_owns(d,layered) && filter!(((n,written),) -> n !== written,bindings)
         isempty(bindings) && return d
         declared[first(header.args)] = bindings
         union!(private,keys(bindings))

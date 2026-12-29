@@ -6,6 +6,7 @@ using Test, ReactiveKernelMethods
 using ReactiveKernelMethods: @kernel
 
 scaled(; k=0) = 10.0 * k
+const MANY = 5
 const INPUTS = (; k=5, n=7.0, x=1.0, y=0.0, w=[1.0, 2.0, 4.0], r=(; k=0.5, b=2.0))
 const STATES = Ref(0)
 line(body) = replace(body, '\n' => "; ")
@@ -94,6 +95,30 @@ end
 @testset "an update and a method that the loop calls read the state's value" begin
     test_values("for k in 1:3\nbump!()\nend", (; k=5, x=16.0); more="bump!() = begin\nx += k\nend")
     test_values("for k in 1:3\nx += k * tripled()\nend", (; k=5, x=91.0); more="tripled() = 3 * k")
+end
+
+@testset "an update that the loop calls counts with the same name" begin
+    # The state has no `i`. Each loop has one of its own.
+    adds(range, line="y += i") = "add!() = begin\nfor i in $range\n$line\nend\nend"
+    test_values("for i in w\nadd!()\nx += i\nend", (; x=8.0, y=21.0); more=adds("w"))
+    test_values("for i in 1:3\nadd!()\nx += i\nend", (; x=7.0, y=9.0); more=adds("1:4", "i > 2 && break\ny += i"))
+    # Integers in one loop and numbers of an array in the other.
+    test_values("for i in 1:3\nadd!()\nx += i\nend", (; x=7.0, y=21.0); more=adds("w"))
+    test_values("for i in w\nadd!()\nx += i\nend", (; x=8.0, y=9.0); more=adds("1:2"))
+end
+
+@testset "a constant of the module has the name of the variable" begin
+    test_values("for MANY in 1:3\nx += MANY\nend\ny = 1.0 * MANY", (; x=7.0, y=5.0))
+    test_values("for MANY in 1:3\nbump!()\nend", (; x=16.0); more="bump!() = begin\nx += MANY\nend")
+    test_values("for MANY in 1:3\nx += plus()\nend", (; x=16.0); more="plus() = 1.0 * MANY")
+    test_values("for MANY in 1:3\nx += twice\nend", (; x=31.0); more="twice = 2.0 * MANY", julia=false)
+end
+
+@testset "a named tuple takes the variable: $(line(body))" for (body, expected) in (
+        "for i in 1:2\nq = (; i, b=1.0)\nx += q.i\nend" => (; x=4.0),
+        "for i in 1:2\nq = (; low=i, b=x)\nx += q.low + q.b\nend" => (; x=9.0),
+        "q = (; low=0, b=1.0)\nfor i in 1:3\nq = (; low=i, b=x)\nend\nx = 1.0 * q.low" => (; x=3.0))
+    test_values(body, expected)
 end
 
 # An update that belongs to no state reads a state as `s.k`. Its loop can have the name of one of its own arguments, or of a

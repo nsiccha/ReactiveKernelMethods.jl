@@ -1237,9 +1237,10 @@ _local_target(x, names) = Meta.isexpr(x, (:tuple, :parameters)) ?
     Expr(x.head, Any[_local_target(a, names) for a in x.args]...) : _put_names(x, names)
 
 # Give each declaration a private name before the state collects its fields and follows its methods' calls, and the
-# variable of a loop one where its name is among `taken`, the names with a value outside of the loop: a method writes the
-# state by name, so the loop would write there. `declared` keeps the spelling for diagnostics. Defaults and other methods
-# see the state's name. With `locals=false` a declaration stays as it is.
+# variable of a loop one where its name is among `taken`, the names that mean something outside of the loop: a method
+# writes the state by name, so the loop would write there. `declared` keeps the spelling for diagnostics, and has the
+# variables of the other loops under their own names. Defaults and other methods see the state's name. With `locals=false`
+# a declaration stays as it is.
 function _local_scope(body, outer, used, declared, arguments, taken; locals=true)
     names = copy(outer)
     function private!(names, stem, n)
@@ -1266,6 +1267,7 @@ function _local_scope(body, outer, used, declared, arguments, taken; locals=true
                 # `_` is a name that nothing reads.
                 hidden = n in around && n !== :_
                 hidden ? private!(own, :loop_, n) : delete!(own, n)
+                hidden || n === :_ || (declared[n] = n)
                 hides |= hidden
                 ranges[n] = get(own, n, n)
             end
@@ -4326,6 +4328,14 @@ function _assigned_outside!(given, x, own=Symbol[])
     inside(part) = x.head === :tuple && Meta.isexpr(part, :(=), 2) ? last(part.args) : part
     foreach(((part, names),) -> _assigned_outside!(given, inside(part), names), _parts_with_names(x, own))
     given
+end
+# `found` with the names in `x` that nothing in it binds, read or assigned. The label of a keyword or of a field in
+# `(; a=1)` is taken for one too.
+function _unbound_names!(found, x, own=Symbol[])
+    x isa Symbol && x ∉ own && push!(found, x)
+    x isa Expr && x.head ∉ (:quote, :inert) || return found
+    foreach(((part, names),) -> _unbound_names!(found, part, names), _parts_with_names(x, own))
+    found
 end
 # What a refusal says of it.
 function _caught_said(name, given)
