@@ -21,10 +21,10 @@ end
 # from: it stays while the tree grows and moves on by one when it is done.
 @kernel _nuts_chain_advance(chain_key, transition, in_transition) = begin
     name_draws!(number) = begin
-        transition = counted_from_one(number)
-        key = transition_key(chain_key, transition)
+        key = transition_key(chain_key, number)
     end
     chain_advance!() = begin
+        transition = counted_from_one(transition)
         advance!()
         transition = ifelse(in_transition, transition, transition + 1)
         transition = counted_from_one(transition)

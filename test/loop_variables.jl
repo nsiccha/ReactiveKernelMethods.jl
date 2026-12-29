@@ -216,4 +216,45 @@ end
     test_values("last = 0\nfor i in 1:3\nlast = i\nend\ny = 1.0 * last", (; y=3.0))
 end
 
+# An observer's loops count with a name that the sampler assigns, with one that it reads, and with a field of the observer's own.
+@kernel counts_leaves() = begin
+    observe_initial!(; z) = begin
+        counted = 0.0
+        i = 7
+    end
+    observe_leaf!(; z, energy_error) = begin
+        for num_doublings in 1:2
+            counted += num_doublings
+        end
+        for step_size in z.position
+            counted += 0.0 * step_size
+        end
+        for i in 1:2
+            counted += i
+        end
+        i += 0
+    end
+end
+gaussian(q, control) = (-sum(abs2, q) / 2, -q)
+# The draw, the number of its points, and `more` of the observer.
+function one_transition(observers, more)
+    m = reactive_nuts_method(; value_and_gradient=BlackBoxKernel(:eval; native=NativeBinding(gaussian)), observers)
+    q, outputs = [0.3, -0.2], (nuts_outputs(m)..., more...)
+    logdensity, gradient = gaussian(q, ())
+    given = reactive_nuts_prototypes(m; key=UInt64(731), position=q, control=(), step_size=0.25, inverse_mass=ones(2),
+        max_depth=6, logdensity, gradient)
+    inputs = nuts_inputs(m; outputs)
+    after = NamedTuple{outputs}(run_resolved(resolve_method(m; valid=inputs, outputs), map(n -> given[n], inputs)...))
+    after[(:position, :n_states, more...)]
+end
+@testset "an observer's loop leaves the names of the sampler" begin
+    alone = Base.invokelatest(one_transition, (), ())
+    watched = Base.invokelatest(one_transition, (counts_leaves,), (:counted, :i))
+    @test watched.position == alone.position
+    @test watched.n_states == alone.n_states
+    # Each leaf adds 1 + 2 twice.
+    @test watched.counted == 6.0 * alone.n_states
+    @test watched.i == 7
+end
+
 end
