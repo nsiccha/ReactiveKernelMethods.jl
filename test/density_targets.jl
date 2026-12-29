@@ -396,8 +396,9 @@ end
     kernel = nuts_advance_kernel(watched; example..., inputs=added)
     @test last(kernel.have) === :updated
     @test same(invoke_kernel(kernel, map(name -> merge(start, added)[name], kernel.have)...), by_keyword)
-    clash = nuts_advance_method(; value_and_gradient=TARGET, observers=(named_tree,), inputs=(; tree=0.1))
-    @test_throws "an extension added `tree`" nuts_advance_kernel(clash; example..., inputs=(; tree=0.1))
+    # The builder of the method refuses a name of the method before any kernel is asked for.
+    @test_throws "`inputs` gives an example of `tree`, which belongs to `nuts` of this method" nuts_advance_method(;
+        value_and_gradient=TARGET, observers=(named_tree,), inputs=(; tree=0.1))
     # A stream has no variates, and the number of the transition is also an output.
     randomness = nuts_randomness(:stream)
     stream = (; position, logdensity, gradient, step_size=0.01, example.inverse_mass, control, max_depth=3,
