@@ -1466,12 +1466,12 @@ function _reads_quantity(s, x, passed)
 end
 # The same of a part `x` of an argument.
 # - The argument runs a function that is written in it, as `sum(y -> y * n, 1:3)` does, so what the function reads is
-#   read here. `own` are the names that such a function or a generator binds.
+#   read here. `own` are the names that such a function, a generator, a loop or a `let` binds (`_parts_with_names`).
 # - A larger head of a call, as in `steps[n](2.0)`, stays as it is written (`_src_operands`), so a name there that the
 #   text does not give a value and the module does is the module's.
 # - Elsewhere the name of a function counts, since it can be a quantity of another state of the build. The `f` of
 #   `sum(f, x)` is the module's function.
-function _reads_inside(s, x, passed, own=Set{Symbol}(), head=false)
+function _reads_inside(s, x, passed, own=Symbol[], head=false)
     if x isa Symbol
         (x in own || x in _KERNEL_CONSTANTS) && return false
         reads = x in s.given || !isdefined(s.caller, x) || !head && !(getglobal(s.caller, x) isa Type)
@@ -1479,15 +1479,8 @@ function _reads_inside(s, x, passed, own=Set{Symbol}(), head=false)
         return reads
     end
     x isa Expr || return false
-    x.head === :-> && return _reads_inside(s, last(x.args), passed, _syntax_names!(copy(own), first(x.args)), head)
     x.head === :kw && return _reads_inside(s, last(x.args), passed, own, head)
-    if x.head === :generator
-        # Its variables are its own in its term and its condition, and not in its ranges.
-        term, condition, _, ranges = _generator_parts(x)
-        bound = union(own, _generator_names(x))
-        return any(a -> _reads_inside(s, a, passed, own, head), ranges) ||
-            any(a -> _reads_inside(s, a, passed, bound, head), (term, condition))
-    end
+    _binds_within(x) && return any(((part, names),) -> _reads_inside(s, part, passed, names, head), _parts_with_names(x, own))
     parts = x.args
     if x.head === :call || (x.head === :. && Meta.isexpr(last(x.args), :tuple))
         f, parts = first(x.args), x.args[2:end]
@@ -4339,6 +4332,18 @@ function _assigns_own(target, own)
     target.head in (:tuple, :parameters) && return all(a -> _assigns_own(a, own), target.args)
     target.head in (:., :ref, :(::), :...) && _assigns_own(first(target.args), own)
 end
+# The first `global` of the text `x`, or `nothing`. One in a function or a generator stays: what stands there runs as Julia
+# reads it.
+function _global_in(x)
+    x isa Expr && x.head ∉ (:quote, :generator) && !_is_function(x) || return nothing
+    x.head === :global ? x : _first_found(_global_in, x.args)
+end
+# The words for it. A line has the module's value of a name as an input of the kernel.
+function _global_said(x)
+    name, said = first(x.args), "`$(_text_said(x))`; "
+    name isa Symbol || return said * "a kernel gives a value to its own names, and to none of the module"
+    said * "where a line needs the module's `$name`, give it to the kernel as an input, under a name that no other quantity has"
+end
 const _ASSIGN_BEFORE = "write it before the line that uses the value"
 
 # How the assignment `x` of an update is written before its line. As a statement its left side has to be a name, or an
@@ -4501,6 +4506,8 @@ function _lower_method(caller, name, formals, body; methods=Set{Symbol}(), pure=
     updates(f) = _is_method(s, f)
     _check_writes(updates, caller, name, known, body)
     written = body
+    outside = _global_in(body)
+    isnothing(outside) || throw(ArgumentError("a kernel update cannot use " * _global_said(outside)))
     body = _mark_draws(s, _ask_given(updates, caller, counting, body))
     named_update = endswith(String(name), "!")
     statements = _implicit_return(s, _statements(_lower_comprehensions(s, body)), named_update)

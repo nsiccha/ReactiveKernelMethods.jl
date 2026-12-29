@@ -39,6 +39,14 @@ this file. An entry that breaks something a dependant relies on says
   The build stopped with "writes into `input_1`, an input of the kernel".
   - A name for an array of the state is that array, as in `let a = y; sort!(a) end`.
     A write into it stays refused, also where a function can hand on what it is given.
+- **`global` in a kernel is refused where the text is defined, with what to write in
+  its place:** the module's value goes to the kernel as an input. A `let` with it in
+  an equation or an update stopped at the build before, with Julia's "new globals
+  cannot be created in a generated function". In a function or a generator, as in
+  `sum(a -> (global k; k * a), x)`, it still gives the module's value.
+- An argument before a later step of the same call is kept only where it reads a
+  quantity. A name that a `local`, a `let`, a loop or a function of the argument
+  gives a value counted as one. No value changes.
 
 ## 0.1.99
 

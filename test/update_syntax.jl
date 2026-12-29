@@ -20874,10 +20874,16 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         # A function, a type and a number are no quantity. A function that is an argument itself is called after the step.
         @test !held(:sin) && !held(:Float64) && !held(:(Vector{Float64})) && !held(:(y -> y * n))
         # What a call runs is read where the call stands: a function among its arguments, and its head.
-        read = (:(sum(y -> y * n, 1:3)), :((y -> y * n)(2.0)), :((y -> y * n).((1.0, 2.0))), :((sin, cos)[n](2.0)), :(offsets(n)(2.0)))
+        read = (:(sum(y -> y * n, 1:3)), :((y -> y * n)(2.0)), :((y -> y * n).((1.0, 2.0))), :((sin, cos)[n](2.0)), :(offsets(n)(2.0)),
+            :(maximum((local count = n * step; count) for step in 1:3)), :(let count = n; 3count end), :(let n = 2n; 3n end),
+            :(sum(y -> (for count in 1:n; y += count; end; y), 1:3)), :(begin scaled(count) = n * count; scaled(2.0) end))
         # `y` is the function's own, and `NAMED_FACTOR` is the module's.
         unread = (:(sum(y -> 2y, 1:3)), :((y -> y * NAMED_FACTOR)(2.0)), :(offsets(NAMED_FACTOR)(2.0)), :(sum(abs2, (1.0, 2.0))),
-            :(maximum(step for step in 1:3)), :(maximum(step for step in 1:3 if step > 1)), :(sum(y -> sum(y * step for step in 1:3), 1:3)))
+            :(maximum(step for step in 1:3)), :(maximum(step for step in 1:3 if step > 1)), :(sum(y -> sum(y * step for step in 1:3), 1:3)),
+            # So is what a `local`, a `let`, a loop or a function of the argument names.
+            :(maximum((local count = 2step; count) for step in 1:3)), :(sum(y -> (local count = 2y; count), 1:3)),
+            :(let count = 2.0; 3count end), :(sum(y -> (for count in 1:2; y += count; end; y), 1:3)),
+            :(begin twice(count) = 2count; twice(2.0) end))
         @test all(x -> held(x; fields=(:n,)), read)
         @test !any(x -> held(x; fields=(:n,)), unread)
         # What is left where it stands and has a name of the module is asked about where the method is built.
@@ -23077,6 +23083,32 @@ end
                 z.x = z.flag ? (z.n += 1.0; 2.0) : 3.0
             end))
     end
+end
+
+# Julia reads a `global` in a function or a generator where the function runs, and so does the kernel. Anywhere else the
+# name would stand in the code that the build makes.
+@testset "a `global` in a kernel" begin
+    @testset "in a function or a generator: $text" for text in (:(sum((global NAMED_FACTOR; a * NAMED_FACTOR) for a in w)),
+            :(sum(a -> (global NAMED_FACTOR; a * NAMED_FACTOR), w)), :(sum(let; global NAMED_FACTOR; a * NAMED_FACTOR end for a in w)),
+            :(begin scaled(a) = (global NAMED_FACTOR; a * NAMED_FACTOR); scaled(n) end))
+        for (parts, hints) in (((:(go!() = (x = $text)),), (;)), ((:(total = $text), :(go!() = (x = total))), (; total=0.0)))
+            @test julia_within(parts)[1] == 9.0
+            @test run_within(parts; hints) == ((9.0, 3.0), (9.0, 3.0))
+        end
+    end
+    said(name) = "cannot use `global $name`; where a line needs the module's `$name`, give it to the kernel as an input, under a " *
+        "name that no other quantity has"
+    @testset "anywhere else: $text" for (text, name) in (:(let; global NAMED_FACTOR; NAMED_FACTOR * n end) => :NAMED_FACTOR,
+            :(global NAMED_FACTOR; NAMED_FACTOR * n) => :NAMED_FACTOR, :(let a = n; global u; a + u end) => :u,
+            :(let a = n; for i in 1:2; global u; a += u; end; a end) => :u)
+        @test refused_within((:(go!() = (x = $text)),)) == "a kernel update " * said(name)
+        @test refused_within((:(total = $text), :(go!() = (x = total)))) == "an equation of a state " * said(name)
+    end
+    @test refused_within((:(go!() = (global u; x = u)),)) == "a kernel update " * said(:u)
+    # The way out that the words name: `u` as the module's value, under a name of its own.
+    @test run_within((:(go!() = (x = let a = u; a * n end)),)) == ((3.0, 3.0), (3.0, 3.0))
+    @test refused_within((:(go!() = (x = let; global u = 2.0; u + n end)),)) ==
+        "a kernel update cannot use `global u = 2.0`; a kernel gives a value to its own names, and to none of the module"
 end
 
 # What a line holds of the methods of the state is moved in front of it. Out of a loop or a function in the line it can only
