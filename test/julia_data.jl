@@ -158,6 +158,17 @@ end
     total = dense_only(data)
 end
 
+# Both results of the inner call are read. That path used to bypass the
+# declared argument type, even when the caller passed a view.
+@kernel dense_pair(y::Vector{Float64}) = begin
+    first_entry = y[1]
+    last_entry = y[end]
+end
+@kernel sum_pair(data) = begin
+    pair = dense_pair(data.y)
+    total = pair.first_entry + pair.last_entry
+end
+
 @testset "a view in declared data reaches a nested resolved kernel" begin
     longer = (; y=view([2., 4., 8., 16.], [4, 1, 3]))
     dense = (; y=collect(longer.y))
@@ -179,6 +190,10 @@ end
     typed = prepare_julia(sum_method(dense_sum), view_examples; data=:data)
     @test_throws MethodError transition!(typed, (nothing,), nothing, view_data)
     @test transition!(typed, (nothing,), nothing, dense) == (26.0,)
+
+    pair = prepare_julia(sum_method(sum_pair), view_examples; data=:data)
+    @test_throws MethodError transition!(pair, (nothing,), nothing, view_data)
+    @test transition!(pair, (nothing,), nothing, dense) == (18.0,)
 
     # Only one of two views is replaced with a dense array on a later call.
     both = (; y=view_data.y, z=longer.y)

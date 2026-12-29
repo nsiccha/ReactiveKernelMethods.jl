@@ -910,6 +910,9 @@ end
     largest!() = begin
         total = maximum(abs, v; init=start)
     end
+    smallest!() = begin
+        total = minimum(abs, v; init=start)
+    end
     inside!() = begin
         total = 1 + sum(abs2, v; init=0.5) / 2
     end
@@ -16147,6 +16150,38 @@ end
         n += 1
     end
 end
+# The two occurrences of `end` belong to different arrays. Only brackets introduce a new index scope.
+@kernel nested_indices(w, q, by_call, by_brackets) = begin
+    read!() = begin
+        by_call = w[getindex(q, end - 1)]
+        by_brackets = w[q[end - 1]]
+    end
+end
+
+@kernel in_band(w, total) = begin
+    weigh!() = begin
+        total = sum(w .* (0.0 .< w .< 2.0))
+    end
+end
+
+# The printer has to decide the type comparison before it can write Python.
+@traceable quotient(x, y) = typeof(x) === typeof(y) ? x / y : div(x, y)
+@kernel mixed_quotient(x, y, result) = begin
+    divide!() = begin
+        result = quotient(x, y)
+    end
+end
+
+# In a traced function the range itself reaches the JAX printer. An update instead
+# computes a number of rounds and the value of the index in each round.
+@traceable function descending_squares(n)
+    total = 0.0
+    for i in n:-1:1
+        total += i * i
+    end
+    total
+end
+
 # Loops whose count can be an integer of fewer bits than an `Int`. A round squares its index, which such an integer
 # does not hold: that of 46341 is past `Int32`, and that of 16 is past `UInt8`. In `through_equation!` `half` is
 # current in the first round and stale in the others, so that round stands ahead of the loop.
@@ -16156,6 +16191,9 @@ end
         for i in 1:n
             total += i * i
         end
+    end
+    through_helper!() = begin
+        total = descending_squares(n)
     end
     through_equation!() = begin
         at_entry = half
@@ -16334,7 +16372,7 @@ isapprox_values(actual, expected) = length(actual) == length(expected) && all(ma
 _python(x::Bool) = x ? "True" : "False"
 _python(x::Integer) = "np.int64($x)"
 # An integer of fewer bits goes to JAX as it is: a loop that counts to it could count in its type.
-_python(x::Union{Int32,UInt8}) = "np.$(lowercase(string(typeof(x))))($x)"
+_python(x::Union{Int32,UInt8,UInt32}) = "np.$(lowercase(string(typeof(x))))($x)"
 _python(x::AbstractFloat) = "np.float64($(repr(Float64(x))))"
 _python(x::AbstractVector) = "np.array([$(join(map(_python, x), ","))])"
 _python(x::AbstractMatrix) = "np.array([$(join(map(_python, eachrow(x)), ","))])"
@@ -17520,12 +17558,20 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
     squares(range) = Float64(sum(i -> i^2, range))
     @test (squares(1:50000), squares(1:200)) == (4.1667916675e13, 2686700.0)
     narrow(update, inputs) = owned(S.narrow_counts, update, inputs, (:total,))
+    # A literal -1 promotes the smaller unsigned counts to Int. The JAX printer
+    # explicitly refuses a UInt64 endpoint in a traced descending range.
+    wide_count = narrow(:through_helper!, (; tiny..., n=UInt64(200)))
+    @test only(values(run!(wide_count))) == only(values(transition!(prepare_julia(wide_count)))) == squares(UInt64(200):-1:1)
+    @test_throws "a descending loop end of type `UInt64`" jax_source(wide_count)
     counted_narrow = [
         "narrow_count" => (narrow(:squares!, short), (4.1667916675e13,), 0),
         "narrow_count_uint8" => (narrow(:squares!, tiny), (2686700.0,), 0),
         "narrow_count_first_apart" => (narrow(:through_equation!, short), (4.1667916675e13,), 0),
         "narrow_count_first_apart_uint8" => (narrow(:through_equation!, tiny), (2686700.0,), 0),
         "narrow_count_down" => (narrow(:downwards!, short), (4.1667916675e13,), 0),
+        ("narrow_count_down_$(typeof(n))" => (narrow(:downwards!, (; tiny..., n)), (squares(n:-1:1),), 0)
+            for n in (UInt8(200), UInt32(70000)))...,
+        "narrow_count_helper" => (narrow(:through_helper!, tiny), (squares(tiny.n:-1:1),), 0),
         "narrow_count_step" => (narrow(:every_second!, short), (squares(1:2:50000),), 0),
         "narrow_count_given_step" => (narrow(:by_steps!, short), (4.1667916675e13,), 0),
         "narrow_count_given_step_uint8" => (narrow(:by_steps!, tiny), (squares(2:2:200),), 0),
@@ -17540,9 +17586,19 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         @test expected[3] == 3-k && expected[5] == 1
         "chosen_slice_$(chop(string(update)))_$k" => (owned(S.chosen_slice, update, given, keys(given)), expected, 0)
     end
+    indexed = let w = [0.1, 0.2, 0.3, 0.4, 0.5, 0.6], q = [1, 2, 3, 4, 5, 6, 1, 1]
+        @test (w[getindex(q, end - 1)], w[q[end - 1]]) == (0.5, 0.1)
+        owned(S.nested_indices, :read!, (; w, q, by_call=0.0, by_brackets=0.0), (:by_call, :by_brackets))
+    end
+    band = owned(S.in_band, :weigh!, (; w=[-1.0, 0.0, 0.5, 1.0, 2.0, 3.0], total=0.0), (:total,))
+    @test occursin("band_sum", cpp_source(band; name=:band_sum))
     cases = [
         decided...,
         counted_narrow...,
+        "nested_indices" => (indexed, (0.5, 0.1), 0),
+        "dotted_comparisons" => (band, (1.5,), 0),
+        ("quotient_$name" => (owned(S.mixed_quotient, :divide!, (; x=7.0, y, result=0.0), (:result,)), (expected,), 0)
+            for (name, y, expected) in (("mixed", 2, 3.0), ("same", 2.0, 3.5)))...,
         left...,
         (slice_case(update, k) for update in (:column!, :row!, :matrix!, :overlap!) for k in 1:2)...,
         # Also run this through JAX. The integer the step returns fills three entries of the original row.
@@ -17761,6 +17817,9 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
             for (name, want) in (("after_semicolon", 5.5), ("after_comma", 5.5), ("largest", 2.0), ("inside", 3.75),
                 ("of_equation", 5.5), ("beside_update", 6.5), ("by_default", 6.5), ("values_after_semicolon", -0.5),
                 ("values_after_comma", -0.5)))...,
+        ("reduced_$(name)_empty" => (owned(S.reduced, Symbol(name, "!"), (; total=1.0, v=Float64[], start=0.5),
+            (:total,)), (0.5,), 0) for name in ("largest", "smallest"))...,
+        "reduced_smallest" => (owned(S.reduced, :smallest!, (; total=1.0, v=[-2.0, 1.0], start=3.0), (:total,)), (1.0,), 0),
         # One equation that Julia owns, with a variable of its own.
         "comprehension_over_values" => (owned(S.squared, :square!, (; v=[1.0, 2.0], w=zeros(2)), (:w,)), ([1.0, 4.0],), 0),
         "same_value_twice" => (owned(S.swapped, :ends!, (; a=[1.0, 2.0], b=[3.0, 4.0]), (:total,)), ([4.0, 6.0],), 0),
@@ -22575,14 +22634,7 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         mktempdir() do dir
             open(joinpath(dir, "cases.py"), "w") do io
                 println(io, "import numpy as np\nCASES = (")
-                # What ReactiveKernels 0.2.417 has no JAX for. The refusal says so where the module is written. A case
-                # joins the others when ReactiveKernels takes its call, and then the test here fails.
-                untranslated = Dict("reduced_largest" => "keyword arguments init to `maximum` have no JAX translation")
                 for (name, (s, expected, _)) in cases
-                    if haskey(untranslated, name)
-                        @test_throws untranslated[name] jax_source(s)
-                        continue
-                    end
                     write(joinpath(dir, "case_$name.py"), jax_source(s))
                     # The black boxes that the program of the case calls, which are the names that `bind` of
                     # its module takes. They are read off the program and not off the module's text, so a
