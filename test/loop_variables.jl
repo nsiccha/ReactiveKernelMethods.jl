@@ -1,0 +1,123 @@
+# In Julia the variable of a loop is a name of its own, also where a value outside has the same name. Each text below runs
+# in plain Julia, by the interpreter and as compiled Julia, and its values were written down by hand.
+module TestLoopVariables
+
+using Test, ReactiveKernelMethods
+using ReactiveKernelMethods: @kernel
+
+scaled(; k=0) = 10.0 * k
+const INPUTS = (; k=5, n=7.0, x=1.0, y=0.0, w=[1.0, 2.0, 4.0], r=(; k=0.5, b=2.0))
+const STATES = Ref(0)
+line(body) = replace(body, '\n' => "; ")
+# A state with these inputs, the lines `more` and the update `go!`, whose lines are `body`.
+function state_of(more, body)
+    name = "loops_$(STATES[] += 1)"
+    Core.eval(@__MODULE__, Meta.parse("@kernel $name($(join(keys(INPUTS), ", "))) = begin\n$more\ngo!() = begin\n$body\nend\nend"))
+end
+build(more, body, outputs) =
+    Base.invokelatest(compile_state_transition, Base.invokelatest(state_of, more, body), :go!, INPUTS; outputs)
+function in_julia(more, body, outputs)
+    given = (Expr(:(=), n, deepcopy(v)) for (n, v) in pairs(INPUTS))
+    lines = Meta.parse("begin\n$more\ngo!() = begin\n$body\nend\ngo!()\n($(join(outputs, ", ")),)\nend")
+    Core.eval(@__MODULE__, Expr(:let, Expr(:block, given...), lines))
+end
+# Whether `expected`, values under their names, is what each of the three gives.
+function test_values(body, expected; more="", julia=true)
+    outputs = keys(expected)
+    julia && @test in_julia(more, body, outputs) == values(expected)
+    s = build(more, body, outputs)
+    @test Tuple(values(run!(s))) == values(expected)
+    @test Tuple(values(transition!(prepare_julia(s)))) == values(expected)
+end
+
+@testset "a loop leaves the state's value of its variable's name: $(line(body))" for (body, expected) in (
+        "for k in 1:3\nx += w[k]\nend" => (; k=5, x=8.0),
+        "for n in w\nx += n\nend" => (; n=7.0, x=8.0),
+        "for (k, n) in enumerate(w)\nx += k * n\nend" => (; k=5, n=7.0, x=18.0),
+        "for k in 1:2, j in 1:2\nx += k + j\nend" => (; k=5, x=13.0),
+        "for k in 1:3\nif k > 1\nbreak\nend\nx += w[k]\nend" => (; k=5, x=2.0),
+        "for k in 1:3\nk = 2 * k\nx += k\nend" => (; k=5, x=13.0),
+        "for k in 1:2\nk += 1\nx += k\nend" => (; k=5, x=6.0),
+        "for k in 1:2\nw[k] = 3 * k\nend" => (; k=5, w=[3.0, 6.0, 4.0]),
+        # A loop without a round.
+        "for k in 1:0\nx += k\nend" => (; k=5, x=1.0),
+        # What stands after the loop reads the value outside.
+        "for k in 1:2\nx += k\nend\nx += k" => (; k=5, x=9.0),
+        "for k in 1:2\nx += k\nend\nfor k in 1:k\ny += 1\nend" => (; k=5, x=4.0, y=5.0),
+        # A name that the update gave a value before the loop.
+        "m = 2.0\nfor m in w\nx += m\nend\ny = m" => (; x=8.0, y=2.0))
+    test_values(body, expected)
+end
+
+@testset "a range reads the names outside: $(line(body))" for (body, expected) in (
+        "for k in 1:k\nx += k\nend" => (; k=5, x=16.0),
+        # In a later range the variables before it are bound.
+        "for k in 1:2, j in 1:k\nx += j\nend" => (; k=5, x=5.0),
+        "for k in 1:2\nfor k in 3:4\nx += k\nend\nx += k\nend" => (; k=5, x=18.0),
+        "for k in 1:2\nfor j in k:2\nx += j\nend\nend" => (; k=5, x=6.0))
+    test_values(body, expected)
+end
+
+@testset "a name that is bound further in, and a label, stay as they are: $(line(body))" for (body, expected) in (
+        "for k in 1:2\nx += sum(k * e for e in w)\nend" => (; k=5, x=22.0),
+        "for k in 1:2\nx += sum(k for k in w)\nend" => (; k=5, x=15.0),
+        "for k in 1:2\nx += let k = 5.0\nk\nend\nend" => (; k=5, x=11.0),
+        "for k in 1:2\ny += sum(map(k -> 2 * k, w))\nx += k\nend" => (; k=5, x=4.0, y=28.0),
+        "for k in 1:2\nx += scaled(; k)\nend" => (; k=5, x=31.0),
+        "for k in 1:2\nx += scaled(; k=1)\nend" => (; k=5, x=21.0),
+        "for k in 1:2\nx += r.k * k\nend" => (; k=5, x=2.5),
+        "for k in 1:2\nq = (; k, b=1.0)\nx += q.k\nend" => (; k=5, x=4.0),
+        "for k in 1:2\nx += getfield(r, :k)\nend" => (; k=5, x=2.0),
+        "for k in 1:2\nlocal a = k\nx += a\nend\ny = 1.0 * k" => (; k=5, x=4.0, y=5.0))
+    test_values(body, expected)
+end
+
+@testset "an equation reads the state's value, in the loop and after it" begin
+    # Plain Julia has no equations: `twice` is 10 throughout.
+    for body in ("for k in 1:3\nx += twice\nend", "for k in 1:3\nx += twice\nend\ny = twice")
+        test_values(body, (; k=5, x=31.0, y=(occursin("y =", body) ? 10.0 : 0.0)); more="twice = 2 * k", julia=false)
+    end
+end
+
+@testset "the argument of an update and of a method, and a name that another update assigns" begin
+    adds = "add!(k) = begin\nfor k in 1:3\nx += w[k]\nend\ny = 1.0 * k\nend"
+    test_values("add!(6)", (; k=5, x=8.0, y=6.0); more=adds)
+    # The state's own value under the name of the argument.
+    test_values("add!(k)", (; k=5, x=8.0, y=5.0); more=adds)
+    test_values("x = summed()", (; k=5, x=7.0); more="summed() = begin\ns = 0.0\nfor k in 1:3\ns += w[k]\nend\nreturn s\nend")
+    # Plain Julia would need `global` here. As fields of one state, both updates mean the same `seen`.
+    test_values("mark!()\nfor seen in 1:3\nx += seen\nend\ny = seen", (; x=7.0, y=9.0);
+        more="mark!() = begin\nseen = 9.0\nend", julia=false)
+end
+
+@kernel counts(k, total) = begin
+    tally!() = begin
+        for k in 1:3
+            total += k
+        end
+    end
+end
+@kernel holds_counts(k, total) = begin
+    counted = counts(k, total)
+    go!() = begin
+        tally!(counted)
+    end
+end
+@testset "a held state whose loop counts with the name of its input" begin
+    s = compile_state_transition(holds_counts, :go!, (; k=5, total=0.5); outputs=(:k, :total))
+    @test values(run!(s)) == (5, 6.5)
+    @test values(transition!(prepare_julia(s))) == (5, 6.5)
+end
+
+@testset "a refusal names the variable as its author wrote it" begin
+    said = try
+        build("", "for k in 1:3\nx += not_defined(k)\nend", (:x,))
+        ""
+    catch err
+        sprint(showerror, err)
+    end
+    @test occursin("not_defined(k)", said)
+    @test !occursin("local_k", said)
+end
+
+end
