@@ -551,6 +551,11 @@ end
     # A field that is a number gives no second name.
     right("s; r=z.b", "s.b = 9.0\nout = r", "act!(z)")
     right("s; r=rng", "x = randn(s)\nout = randn(r)", "act!(rng)", (:x, :out, :rng))
+    # The counter is a number until the draw.
+    right("s; r=rng", "out = 1.0 * r.counter\nx = randn(s)", "act!(rng)", (:x, :out, :rng))
+    right("s; r=rng", "out = r.counter + randn(s)", "act!(rng)", (:out, :rng))
+    @test_throws "`act!` gives the stream `rng` a second name, `r`, and the method draws from `rng` and uses `r` as well" build(
+        act("s; r=rng", "x = randn(s)\nout = 1.0 * r.counter"), "act!(rng)", (:x, :out))
     # An array that is told is a value, as the manual says, and no name for the caller's: Julia gives 28.0.
     @test gives((22.0,), act("s; r=w", "s[1] = 9.0\nout = sum(r) + sum(s)"), "act!(w)", (:out,))
 end
