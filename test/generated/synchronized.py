@@ -66,6 +66,92 @@ def bind(**bindings):
         jax.config.update("jax_enable_x64", True)
 
 
+        from contextvars import ContextVar as _ContextVar
+        from functools import wraps as _rk_wraps
+        from jax.extend.core import get_opaque_trace_state as _rk_trace_state
+
+
+        # A single Boolean on the device says whether all preceding checks passed.
+        # The context connects calls in one trace. Each map or conditional returns
+        # the flag explicitly, so none of its local tracers escape.
+        _RK_PASSED = _ContextVar("rk_passed", default=None)
+
+
+        def _rk_run_checks(f, passed, args, kwargs):
+            token = _RK_PASSED.set((_rk_trace_state(), passed))
+            try:
+                return f(*args, **kwargs), _RK_PASSED.get()[1]
+            finally:
+                _RK_PASSED.reset(token)
+
+
+        def _rk_passed():
+            state = _RK_PASSED.get()
+            return state[1] if state is not None else True
+
+
+        def _rk_record(passed):
+            # Other nested traces, e.g. a scan step, may read the enclosing
+            # guard but cannot write a step's tracer into the enclosing function.
+            state = _RK_PASSED.get()
+            if state is not None and state[0] == _rk_trace_state():
+                _RK_PASSED.set((state[0], passed))
+
+
+        @jax.custom_batching.custom_vmap
+        def _rk_has_lanes(inputs):
+            # Under shard_map the flag must be able to vary on all the axes a
+            # check can read, even in a branch without checks. Only the scalar
+            # takes on the inputs' sharding. No input values are read.
+            def like_input(active, x):
+                return jax.lax.full_like(x, active, dtype=jnp.bool_, shape=())
+            return jax.tree.reduce(like_input, inputs, jnp.bool_(True))
+
+
+        @_rk_has_lanes.def_vmap
+        def _rk_has_lanes_batch(axis_size, in_batched, inputs):
+            return (_rk_has_lanes(inputs) if axis_size else jnp.bool_(False)), False
+
+
+        def _rk_check_order(f):
+            @_rk_wraps(f)
+            def run(*args, **kwargs):
+                # A check of a shape can be constant over an empty caller's vmap.
+                inputs = [x for x in jax.tree.leaves((args, kwargs)) if isinstance(x, jax.core.Tracer)]
+                active = _rk_has_lanes(jax.lax.stop_gradient(inputs)) if inputs else True
+                return _rk_run_checks(f, active, args, kwargs)[0]
+            return run
+
+
+        def _rk_vmap(f, in_axes=0, out_axes=0):
+            def run(*args):
+                def cell(*xs):
+                    return _rk_run_checks(f, _rk_passed(), xs, {})
+                value, passed = jax.vmap(cell, in_axes, (out_axes, None))(*args)
+                _rk_record(passed)
+                return value
+            return run
+
+
+        @jax.custom_batching.custom_vmap
+        def _rk_all_passed(passed):
+            return passed
+
+
+        @_rk_all_passed.def_vmap
+        def _rk_all_passed_batch(axis_size, in_batched, passed):
+            return _rk_all_passed(jnp.all(jax.lax.optimization_barrier(passed))), False
+
+
+        def _rk_cond(predicate, yes, no, *args):
+            def branch(f):
+                return lambda *xs: _rk_run_checks(f, _rk_passed(), xs, {})
+            value, passed = jax.lax.cond(predicate, branch(yes), branch(no), *args)
+            # A mapped predicate selects the branch's flag for each active lane.
+            _rk_record(_rk_all_passed(passed))
+            return value
+
+
         def _rk_check(valid: ArrayLike, message: str) -> None:
             # ReactiveKernels._runtime_check: raises when the program runs on values
             # that fail the check. Tuples hold the checks of one run of code in their
@@ -80,23 +166,24 @@ def bind(**bindings):
                 import numpy as np
                 if not np.all(v):
                     raise ValueError(message[int(np.argmin(v))] if several else message)
-            # A plate checks all active lanes together. Re-entering checked
-            # batches outer vmap axes too; an empty axis executes no checks.
             @jax.custom_batching.custom_vmap
-            def checked(v):
-                # Keep a successful check on the device, including inside scans.
-                jax.lax.cond(jnp.all(v), lambda: None, lambda: jax.debug.callback(check, v))
-                return ()
+            def checked(v, prior):
+                # JAX may schedule independent callbacks in either order. Only
+                # the first failing report may call the host.
+                report = jnp.logical_or(jnp.logical_not(prior), v)
+                jax.lax.cond(jnp.all(report), lambda: None, lambda: jax.debug.callback(check, report))
+                return jnp.logical_and(prior, jnp.all(v))
             @checked.def_vmap
-            def checked_batch(axis_size, in_batched, v):
-                if axis_size:
-                    # The lanes' flags are stored first. Without the barrier the GPU
-                    # compiler puts what computes them into the reducing kernel.
-                    checked(jnp.all(jax.lax.optimization_barrier(v), axis=0 if several else None))
-                return (), ()
-            # Indexed reads may batch this call: every lane shares its failure guard.
+            def checked_batch(axis_size, in_batched, v, prior):
+                if in_batched[1]:
+                    prior = jnp.all(jax.lax.optimization_barrier(prior))
+                if not axis_size:
+                    return prior, False
+                if in_batched[0]:
+                    v = jnp.all(jax.lax.optimization_barrier(v), axis=0 if several else None)
+                return checked(v, prior), False
             checked_batch._rk_checks_all_lanes = True
-            checked(valid)
+            _rk_record(checked(valid, _rk_passed()))
 
 
         def _rk_empty_access(value: Any, valid: ArrayLike, message: str) -> Any:
@@ -162,7 +249,7 @@ def bind(**bindings):
                     _rk_check((holds, holds_2, holds_3, holds_4, holds_5, holds_6, holds_7), ("BoundsError: attempt to access an empty axis of Matrix{Float64}", "BoundsError: attempt to access an empty axis of Matrix{Float64}", "BoundsError: index outside array axis 1", "BoundsError: attempt to access an empty axis of Matrix{Float64}", "BoundsError: attempt to access an empty axis of Matrix{Float64}", "BoundsError: index outside array axis 2", "BoundsError: attempt to access an empty axis of Matrix{Float64}"))
                     return (None, jnp.asarray(eligible_3, dtype=jnp.float64), jnp.asarray(steps_3, dtype=jnp.float64))
                 _rk_check((holds_8, holds_9, holds_10, holds_11, holds_12, holds_13, holds_14), ("BoundsError: index outside array axis 1", "BoundsError: attempt to access an empty axis of Vector{Float64}", "BoundsError: attempt to access an empty axis of Vector{Float64}", "BoundsError: attempt to access an empty axis of Vector{Float64}", "BoundsError: index outside array axis 1", "BoundsError: index outside array axis 2", "BoundsError: index outside array axis 2"))
-                branch = jax.lax.cond(((summary[k - 1, 5] if summary.size != 0 else _rk_empty_access(jnp.zeros((), dtype=summary.dtype), jnp.logical_not(jnp.logical_and(running, active)), "BoundsError: attempt to access an empty axis of Matrix{Float64}")) > 0) & ((summary[k - 1, 1] if summary.size != 0 else _rk_empty_access(jnp.zeros((), dtype=summary.dtype), jnp.logical_not(jnp.logical_and(running, active)), "BoundsError: attempt to access an empty axis of Matrix{Float64}")) > 0) & jnp.logical_not(left_out), then_arm, lambda: (None, jnp.asarray(eligible_2, dtype=jnp.float64), jnp.asarray(steps_2, dtype=jnp.float64)))
+                branch = _rk_cond(((summary[k - 1, 5] if summary.size != 0 else _rk_empty_access(jnp.zeros((), dtype=summary.dtype), jnp.logical_not(jnp.logical_and(running, active)), "BoundsError: attempt to access an empty axis of Matrix{Float64}")) > 0) & ((summary[k - 1, 1] if summary.size != 0 else _rk_empty_access(jnp.zeros((), dtype=summary.dtype), jnp.logical_not(jnp.logical_and(running, active)), "BoundsError: attempt to access an empty axis of Matrix{Float64}")) > 0) & jnp.logical_not(left_out), then_arm, lambda: (None, jnp.asarray(eligible_2, dtype=jnp.float64), jnp.asarray(steps_2, dtype=jnp.float64)))
                 return (branch[1], branch[2])
             mapped_rows = _rk_mapped_rows(position, (eligible, steps), (0, 0), n, ordered=(not (status.shape[0] == 0 or ((1) >= 1 and (n) <= status.shape[0]))) or (status.size == 0) or (not (summary.shape[0] == 0 or ((1) >= 1 and (n) <= summary.shape[0]))) or (not (summary.shape[1] == 0 or ((6) >= 1 and (6) <= summary.shape[1]))) or (not (summary.shape[1] == 0 or ((2) >= 1 and (2) <= summary.shape[1]))) or (summary.size == 0))
             return ((mapped_rows[0], mapped_rows[1]),)
@@ -222,9 +309,9 @@ def bind(**bindings):
                     def then_arm_2():
                         low_3 = branch[2]
                         return (None, jnp.asarray(low_3, dtype=jnp.float64))
-                    branch_2 = jax.lax.cond((values[i - 1] if values.size != 0 else _rk_empty_access(jnp.zeros((), dtype=values.dtype), jnp.logical_not(jnp.logical_and(jnp.logical_and(running, active), own > 0)), "BoundsError: attempt to access an empty axis of Vector{Float64}")) <= branch[1], then_arm_2, lambda: (None, jnp.asarray(branch[1], dtype=jnp.float64)))
+                    branch_2 = _rk_cond((values[i - 1] if values.size != 0 else _rk_empty_access(jnp.zeros((), dtype=values.dtype), jnp.logical_not(jnp.logical_and(jnp.logical_and(running, active), own > 0)), "BoundsError: attempt to access an empty axis of Vector{Float64}")) <= branch[1], then_arm_2, lambda: (None, jnp.asarray(branch[1], dtype=jnp.float64)))
                     return (None, jnp.asarray(branch_2[1], dtype=jnp.float64))
-                branch_3 = jax.lax.cond(own > 0, then_arm_3, lambda: (None, jnp.asarray(branch[1], dtype=jnp.float64)))
+                branch_3 = _rk_cond(own > 0, then_arm_3, lambda: (None, jnp.asarray(branch[1], dtype=jnp.float64)))
                 high = b
                 next_high = c
                 def then_arm_4():
@@ -236,9 +323,9 @@ def bind(**bindings):
                     def then_arm_5():
                         high_3 = branch_4[2]
                         return (None, jnp.asarray(high_3, dtype=jnp.float64))
-                    branch_5 = jax.lax.cond((values[i - 1] if values.size != 0 else _rk_empty_access(jnp.zeros((), dtype=values.dtype), jnp.logical_not(jnp.logical_and(jnp.logical_and(running, active), own > 0)), "BoundsError: attempt to access an empty axis of Vector{Float64}")) <= branch_4[1], then_arm_5, lambda: (None, jnp.asarray(branch_4[1], dtype=jnp.float64)))
+                    branch_5 = _rk_cond((values[i - 1] if values.size != 0 else _rk_empty_access(jnp.zeros((), dtype=values.dtype), jnp.logical_not(jnp.logical_and(jnp.logical_and(running, active), own > 0)), "BoundsError: attempt to access an empty axis of Vector{Float64}")) <= branch_4[1], then_arm_5, lambda: (None, jnp.asarray(branch_4[1], dtype=jnp.float64)))
                     return (None, jnp.asarray(branch_5[1], dtype=jnp.float64))
-                branch_6 = jax.lax.cond(own > 0, then_arm_6, lambda: (None, jnp.asarray(branch_4[1], dtype=jnp.float64)))
+                branch_6 = _rk_cond(own > 0, then_arm_6, lambda: (None, jnp.asarray(branch_4[1], dtype=jnp.float64)))
                 median = (branch_3[1] + branch_6[1]) / 2
                 def then_arm_7():
                     median_2 = jnp.nan
@@ -290,7 +377,7 @@ def bind(**bindings):
                         if not (status_2.shape[0] == 0 or ((1) >= 1 and (n) <= status_2.shape[0])): _rk_check(jnp.logical_or((status_2.shape[0] == 0 or ((i >= 1) & (i <= status_2.shape[0]))), jnp.logical_not(jnp.logical_and(condition, condition_2))), "BoundsError: index outside array axis 1")
                         status_3 = (status_2.at[i - 1].set(np.asarray(6, dtype=np.float64)) if status_2.size != 0 else _rk_empty_access(status_2, jnp.logical_not(jnp.logical_and(condition, condition_2)), "BoundsError: attempt to access an empty axis of Vector{Float64}"))
                         return (None, status_3)
-                    branch = jax.lax.cond(condition_2, then_arm, lambda: (None, status_2))
+                    branch = _rk_cond(condition_2, then_arm, lambda: (None, status_2))
                     condition_3 = phase == 4
                     def then_arm_3():
                         if not (branch[1].shape[0] == 0 or ((1) >= 1 and (n) <= branch[1].shape[0])): _rk_check(jnp.logical_or((branch[1].shape[0] == 0 or ((i >= 1) & (i <= branch[1].shape[0]))), jnp.logical_not(jnp.logical_and(condition, condition_3))), "BoundsError: index outside array axis 1")
@@ -304,11 +391,11 @@ def bind(**bindings):
                             status_5 = (status_4.at[i - 1].set(np.asarray(3, dtype=np.float64)) if status_4.size != 0 else _rk_empty_access(status_4, jnp.logical_not(jnp.logical_and(jnp.logical_and(condition, condition_3), condition_4)), "BoundsError: attempt to access an empty axis of Vector{Float64}"))
                             return (None, status_5)
                         _rk_check((holds, holds_2, holds_3), ("BoundsError: index outside array axis 1", "BoundsError: index outside array axis 2", "BoundsError: attempt to access an empty axis of Matrix{Float64}"))
-                        branch_2 = jax.lax.cond(condition_4, then_arm_2, lambda: (None, status_4))
+                        branch_2 = _rk_cond(condition_4, then_arm_2, lambda: (None, status_4))
                         return (None, branch_2[1])
-                    branch_3 = jax.lax.cond(condition_3, then_arm_3, lambda: (None, branch[1]))
+                    branch_3 = _rk_cond(condition_3, then_arm_3, lambda: (None, branch[1]))
                     return (None, branch_3[1])
-                branch_4 = jax.lax.cond(condition, then_arm_4, lambda: (None, status_2))
+                branch_4 = _rk_cond(condition, then_arm_4, lambda: (None, status_2))
                 return (branch_4[1],)
             carry_init = (status,)
             _rk_check((holds_4, holds_5, holds_6, holds_7, holds_8, holds_9, holds_10), ("BoundsError: index outside array axis 1", "BoundsError: index outside array axis 1", "BoundsError: index outside array axis 1", "BoundsError: index outside array axis 1", "BoundsError: index outside array axis 1", "BoundsError: index outside array axis 1", "BoundsError: index outside array axis 2"))
@@ -354,20 +441,20 @@ def bind(**bindings):
                                     _rk_check((holds_11, holds_12, holds_13, holds_14, holds_15), ("BoundsError: index outside array axis 1", "BoundsError: attempt to access an empty axis of Vector{Float64}", "BoundsError: index outside array axis 1", "BoundsError: index outside array axis 2", "BoundsError: attempt to access an empty axis of Matrix{Float64}"))
                                     return (None, result_4, status_4, jnp.asarray(True, dtype=jnp.bool_))
                                 _rk_check((holds_16, holds_17, holds_18, holds_19, holds_20), ("BoundsError: index outside array axis 1", "BoundsError: index outside array axis 2", "BoundsError: index outside array axis 2", "BoundsError: attempt to access an empty axis of Matrix{Float64}", "BoundsError: attempt to access an empty axis of Matrix{Float64}"))
-                                branch = jax.lax.cond(condition_4, then_arm, lambda: (None, result_3, status_3, jnp.asarray(warming_left_out_2, dtype=jnp.bool_)))
+                                branch = _rk_cond(condition_4, then_arm, lambda: (None, result_3, status_3, jnp.asarray(warming_left_out_2, dtype=jnp.bool_)))
                                 return (None, branch[1], branch[2], jnp.asarray(branch[3], dtype=jnp.bool_))
                             _rk_check((holds_21, holds_22, holds_23, holds_24, holds_25, holds_26, holds_27), ("BoundsError: index outside array axis 1", "BoundsError: attempt to access an empty axis of Vector{Float64}", "BoundsError: index outside array axis 1", "BoundsError: index outside array axis 2", "BoundsError: index outside array axis 2", "BoundsError: attempt to access an empty axis of Matrix{Float64}", "BoundsError: attempt to access an empty axis of Matrix{Float64}"))
-                            branch_2 = jax.lax.cond(condition_3, then_arm_2, lambda: (None, result_3, status_3, jnp.asarray(warming_left_out_2, dtype=jnp.bool_)))
+                            branch_2 = _rk_cond(condition_3, then_arm_2, lambda: (None, result_3, status_3, jnp.asarray(warming_left_out_2, dtype=jnp.bool_)))
                             return (None, branch_2[1], branch_2[2], jnp.asarray(branch_2[3], dtype=jnp.bool_))
                         _rk_check((holds_28, holds_29, holds_30, holds_31), ("BoundsError: index outside array axis 1", "BoundsError: index outside array axis 1", "BoundsError: attempt to access an empty axis of Vector{Float64}", "BoundsError: attempt to access an empty axis of Matrix{Float64}"))
-                        branch_3 = jax.lax.cond(condition_2, then_arm_3, lambda: (None, result_3, status_3, jnp.asarray(warming_left_out_2, dtype=jnp.bool_)))
+                        branch_3 = _rk_cond(condition_2, then_arm_3, lambda: (None, result_3, status_3, jnp.asarray(warming_left_out_2, dtype=jnp.bool_)))
                         return (branch_3[1], branch_3[2], branch_3[3])
                     carry_init_2 = (result_2, status_2, jnp.asarray(False, dtype=jnp.bool_))
                     loop_carry_2 = jax.lax.fori_loop(1, n + 1, loop_body_3, carry_init_2) if 1 <= n else carry_init_2
                     return (loop_carry_2[0], loop_carry_2[1], loop_carry_2[2], loop_carry_2[2])
                 loop_carry_2 = jax.lax.while_loop(lambda carry: carry[-1], loop_body_2, (result, loop_carry[0], jnp.asarray(True, dtype=jnp.bool_), jnp.logical_and(True, jnp.any(condition)))) if True else (result, loop_carry[0], jnp.asarray(True, dtype=jnp.bool_), jnp.logical_and(True, jnp.any(condition)))
                 return (None, loop_carry_2[0], loop_carry_2[1])
-            branch = jax.lax.cond(condition, then_arm, lambda: (None, result, loop_carry[0]))
+            branch = _rk_cond(condition, then_arm, lambda: (None, result, loop_carry[0]))
             def then_arm_2():
                 def loop_body_3(i_2, carry_3):
                     (status_2,) = carry_3
@@ -381,12 +468,12 @@ def bind(**bindings):
                         status_3 = (status_2.at[i_2 - 1].set(np.asarray(7, dtype=np.float64)) if status_2.size != 0 else _rk_empty_access(status_2, jnp.logical_not(jnp.logical_and(settle, condition_2)), "BoundsError: attempt to access an empty axis of Vector{Float64}"))
                         return (None, status_3)
                     _rk_check((holds_32, holds_33, holds_34, holds_35), ("BoundsError: index outside array axis 1", "BoundsError: index outside array axis 1", "BoundsError: attempt to access an empty axis of Vector{Float64}", "BoundsError: attempt to access an empty axis of Matrix{Float64}"))
-                    branch_2 = jax.lax.cond(condition_2, then_arm_2, lambda: (None, status_2))
+                    branch_2 = _rk_cond(condition_2, then_arm_2, lambda: (None, status_2))
                     return (branch_2[1],)
                 carry_init_2 = (branch[2],)
                 loop_carry_3 = jax.lax.fori_loop(1, n + 1, loop_body_3, carry_init_2) if 1 <= n else carry_init_2
                 return (None, loop_carry_3[0])
-            branch_2 = jax.lax.cond(settle, then_arm_2, lambda: (None, branch[2]))
+            branch_2 = _rk_cond(settle, then_arm_2, lambda: (None, branch[2]))
             medians = jnp.zeros((n,), dtype=jnp.float64)
             condition_2 = jnp.isfinite(ratio)
             def then_arm_3():
@@ -418,18 +505,18 @@ def bind(**bindings):
                                     _rk_check((holds_36, holds_37, holds_38, holds_39, holds_40), ("BoundsError: index outside array axis 1", "BoundsError: attempt to access an empty axis of Vector{Float64}", "BoundsError: index outside array axis 1", "BoundsError: index outside array axis 2", "BoundsError: attempt to access an empty axis of Matrix{Float64}"))
                                     return (None, result_4, status_4, jnp.asarray(True, dtype=jnp.bool_))
                                 _rk_check((holds_41, holds_42, holds_43), ("BoundsError: index outside array axis 1", "BoundsError: index outside array axis 2", "BoundsError: attempt to access an empty axis of Matrix{Float64}"))
-                                branch_3 = jax.lax.cond(condition_5, then_arm_3, lambda: (None, result_3, status_3, jnp.asarray(waiting_left_out_2, dtype=jnp.bool_)))
+                                branch_3 = _rk_cond(condition_5, then_arm_3, lambda: (None, result_3, status_3, jnp.asarray(waiting_left_out_2, dtype=jnp.bool_)))
                                 return (None, branch_3[1], branch_3[2], jnp.asarray(branch_3[3], dtype=jnp.bool_))
-                            branch_4 = jax.lax.cond(condition_4, then_arm_4, lambda: (None, result_3, status_3, jnp.asarray(waiting_left_out_2, dtype=jnp.bool_)))
+                            branch_4 = _rk_cond(condition_4, then_arm_4, lambda: (None, result_3, status_3, jnp.asarray(waiting_left_out_2, dtype=jnp.bool_)))
                             return (None, branch_4[1], branch_4[2], jnp.asarray(branch_4[3], dtype=jnp.bool_))
-                        branch_5 = jax.lax.cond(condition_3, then_arm_5, lambda: (None, result_3, status_3, jnp.asarray(waiting_left_out_2, dtype=jnp.bool_)))
+                        branch_5 = _rk_cond(condition_3, then_arm_5, lambda: (None, result_3, status_3, jnp.asarray(waiting_left_out_2, dtype=jnp.bool_)))
                         return (branch_5[1], branch_5[2], branch_5[3])
                     carry_init_3 = (result_2, status_2, jnp.asarray(False, dtype=jnp.bool_))
                     loop_carry_4 = jax.lax.fori_loop(1, n + 1, loop_body_5, carry_init_3) if 1 <= n else carry_init_3
                     return (medians_3, loop_carry_4[0], loop_carry_4[1], loop_carry_4[2], loop_carry_4[2])
                 loop_carry_4 = jax.lax.while_loop(lambda carry: carry[-1], loop_body_4, (medians, branch[1], branch_2[1], jnp.asarray(True, dtype=jnp.bool_), jnp.logical_and(True, jnp.any(condition_2)))) if True else (medians, branch[1], branch_2[1], jnp.asarray(True, dtype=jnp.bool_), jnp.logical_and(True, jnp.any(condition_2)))
                 return (None, loop_carry_4[0], loop_carry_4[1], loop_carry_4[2])
-            branch_3 = jax.lax.cond(condition_2, then_arm_3, lambda: (None, medians, branch[1], branch_2[1]))
+            branch_3 = _rk_cond(condition_2, then_arm_3, lambda: (None, medians, branch[1], branch_2[1]))
             running = 0
             def loop_body_5(k, carry_5):
                 (running_2, failed) = carry_5
@@ -467,17 +554,17 @@ def bind(**bindings):
                             result_3 = (result_2.at[i_3 - 1, 1].set(reference) if result_2.size != 0 else result_2)
                             _rk_check((holds_44, holds_45, holds_46), ("BoundsError: index outside array axis 1", "BoundsError: index outside array axis 2", "BoundsError: attempt to access an empty axis of Matrix{Float64}"))
                             return (None, result_3, jnp.asarray(False, dtype=jnp.bool_))
-                        branch_4 = jax.lax.cond(condition_5, then_arm_4, else_arm)
+                        branch_4 = _rk_cond(condition_5, then_arm_4, else_arm)
                         return (None, branch_4[1], jnp.asarray(branch_4[2], dtype=jnp.bool_))
-                    branch_5 = jax.lax.cond(condition_4, then_arm_5, lambda: (None, result_2, jnp.asarray(False, dtype=jnp.bool_)))
+                    branch_5 = _rk_cond(condition_4, then_arm_5, lambda: (None, result_2, jnp.asarray(False, dtype=jnp.bool_)))
                     condition_6 = jnp.logical_not(branch_5[2])
                     def then_arm_6():
                         if not (status_2.shape[0] == 0 or ((1) >= 1 and (n) <= status_2.shape[0])): _rk_check(jnp.logical_or((status_2.shape[0] == 0 or ((i_3 >= 1) & (i_3 <= status_2.shape[0]))), jnp.logical_not(jnp.logical_and(condition_3, condition_6))), "BoundsError: index outside array axis 1")
                         status_3 = (status_2.at[i_3 - 1].set(np.asarray(2, dtype=np.float64)) if status_2.size != 0 else _rk_empty_access(status_2, jnp.logical_not(jnp.logical_and(condition_3, condition_6)), "BoundsError: attempt to access an empty axis of Vector{Float64}"))
                         return (None, status_3)
-                    branch_6 = jax.lax.cond(condition_6, then_arm_6, lambda: (None, status_2))
+                    branch_6 = _rk_cond(condition_6, then_arm_6, lambda: (None, status_2))
                     return (None, branch_5[1], branch_6[1])
-                branch_7 = jax.lax.cond(condition_3, then_arm_7, lambda: (None, result_2, status_2))
+                branch_7 = _rk_cond(condition_3, then_arm_7, lambda: (None, result_2, status_2))
                 return (branch_7[1], branch_7[2])
             carry_init_4 = (branch_3[2], branch_3[3])
             _rk_check((holds_47, holds_48, holds_49), ("BoundsError: index outside array axis 1", "BoundsError: index outside array axis 1", "BoundsError: index outside array axis 2"))
@@ -523,7 +610,7 @@ def bind(**bindings):
                             _rk_check((holds_50, holds_51, holds_52, holds_53, holds_54, holds_55, holds_56), ("BoundsError: attempt to access an empty axis of Matrix{Float64}", "BoundsError: attempt to access an empty axis of Matrix{Float64}", "BoundsError: index outside array axis 1", "BoundsError: attempt to access an empty axis of Matrix{Float64}", "BoundsError: attempt to access an empty axis of Matrix{Float64}", "BoundsError: index outside array axis 2", "BoundsError: attempt to access an empty axis of Matrix{Float64}"))
                             return (None, jnp.asarray(highest_3, dtype=jnp.float64))
                         _rk_check((holds_57, holds_58, holds_59, holds_60), ("BoundsError: attempt to access an empty axis of Matrix{Float64}", "BoundsError: index outside array axis 1", "BoundsError: attempt to access an empty axis of Matrix{Float64}", "BoundsError: index outside array axis 2"))
-                        branch_4 = jax.lax.cond((summary[k_2 - 1, 3] if summary.size != 0 else _rk_empty_access(jnp.zeros((), dtype=summary.dtype), jnp.logical_not(jnp.logical_and(condition_3, jnp.isfinite((summary[k_2 - 1, 3] if summary.size != 0 else _rk_empty_access(jnp.zeros((), dtype=summary.dtype), jnp.logical_not(condition_3), "BoundsError: attempt to access an empty axis of Matrix{Float64}"))) & (finished | running_reference & unfinished))), "BoundsError: attempt to access an empty axis of Matrix{Float64}")) > highest_2, then_arm_4, lambda: (None, jnp.asarray(highest_2, dtype=jnp.float64)))
+                        branch_4 = _rk_cond((summary[k_2 - 1, 3] if summary.size != 0 else _rk_empty_access(jnp.zeros((), dtype=summary.dtype), jnp.logical_not(jnp.logical_and(condition_3, jnp.isfinite((summary[k_2 - 1, 3] if summary.size != 0 else _rk_empty_access(jnp.zeros((), dtype=summary.dtype), jnp.logical_not(condition_3), "BoundsError: attempt to access an empty axis of Matrix{Float64}"))) & (finished | running_reference & unfinished))), "BoundsError: attempt to access an empty axis of Matrix{Float64}")) > highest_2, then_arm_4, lambda: (None, jnp.asarray(highest_2, dtype=jnp.float64)))
                         if not (summary.shape[1] == 0 or ((5) >= 1 and (5) <= summary.shape[1])): _rk_check(jnp.logical_or((summary.shape[1] == 0 or ((5 >= 1) & (5 <= summary.shape[1]))), jnp.logical_not(jnp.logical_and(condition_3, jnp.isfinite((summary[k_2 - 1, 3] if summary.size != 0 else _rk_empty_access(jnp.zeros((), dtype=summary.dtype), jnp.logical_not(condition_3), "BoundsError: attempt to access an empty axis of Matrix{Float64}"))) & (finished | running_reference & unfinished)))), "BoundsError: index outside array axis 2")
                         def then_arm_6():
                             holds_75 = (jnp.logical_not(condition_3)) if (not (summary.shape[0] == 0 or ((1) >= 1 and (n) <= summary.shape[0]))) and not (summary.size != 0) else None
@@ -552,12 +639,12 @@ def bind(**bindings):
                                 _rk_check((holds_61, holds_62, holds_63, holds_64, holds_65, holds_66, holds_67, holds_68, holds_69, holds_70, holds_71, holds_72, holds_73, holds_74), ("BoundsError: attempt to access an empty axis of Matrix{Float64}", "BoundsError: attempt to access an empty axis of Matrix{Float64}", "BoundsError: attempt to access an empty axis of Matrix{Float64}", "BoundsError: index outside array axis 1", "BoundsError: attempt to access an empty axis of Matrix{Float64}", "BoundsError: attempt to access an empty axis of Matrix{Float64}", "BoundsError: attempt to access an empty axis of Matrix{Float64}", "BoundsError: index outside array axis 2", "BoundsError: attempt to access an empty axis of Matrix{Float64}", "BoundsError: attempt to access an empty axis of Matrix{Float64}", "BoundsError: attempt to access an empty axis of Matrix{Float64}", "BoundsError: attempt to access an empty axis of Matrix{Float64}", "BoundsError: index outside array axis 2", "BoundsError: attempt to access an empty axis of Matrix{Float64}"))
                                 return (None, jnp.asarray(best_3, dtype=jnp.float64), jnp.asarray(best_error_3, dtype=jnp.float64))
                             _rk_check((holds_75, holds_76, holds_77, holds_78, holds_79, holds_80), ("BoundsError: attempt to access an empty axis of Matrix{Float64}", "BoundsError: attempt to access an empty axis of Matrix{Float64}", "BoundsError: index outside array axis 1", "BoundsError: attempt to access an empty axis of Matrix{Float64}", "BoundsError: attempt to access an empty axis of Matrix{Float64}", "BoundsError: index outside array axis 2"))
-                            branch_5 = jax.lax.cond((summary[k_2 - 1, 3] if summary.size != 0 else _rk_empty_access(jnp.zeros((), dtype=summary.dtype), jnp.logical_not(jnp.logical_and(jnp.logical_and(condition_3, jnp.isfinite((summary[k_2 - 1, 3] if summary.size != 0 else _rk_empty_access(jnp.zeros((), dtype=summary.dtype), jnp.logical_not(condition_3), "BoundsError: attempt to access an empty axis of Matrix{Float64}"))) & (finished | running_reference & unfinished)), jnp.isfinite((summary[k_2 - 1, 4] if summary.size != 0 else _rk_empty_access(jnp.zeros((), dtype=summary.dtype), jnp.logical_not(jnp.logical_and(condition_3, jnp.isfinite((summary[k_2 - 1, 3] if summary.size != 0 else _rk_empty_access(jnp.zeros((), dtype=summary.dtype), jnp.logical_not(condition_3), "BoundsError: attempt to access an empty axis of Matrix{Float64}"))) & (finished | running_reference & unfinished))), "BoundsError: attempt to access an empty axis of Matrix{Float64}"))))), "BoundsError: attempt to access an empty axis of Matrix{Float64}")) > best_2, then_arm_5, lambda: (None, jnp.asarray(best_2, dtype=jnp.float64), jnp.asarray(best_error_2, dtype=jnp.float64)))
+                            branch_5 = _rk_cond((summary[k_2 - 1, 3] if summary.size != 0 else _rk_empty_access(jnp.zeros((), dtype=summary.dtype), jnp.logical_not(jnp.logical_and(jnp.logical_and(condition_3, jnp.isfinite((summary[k_2 - 1, 3] if summary.size != 0 else _rk_empty_access(jnp.zeros((), dtype=summary.dtype), jnp.logical_not(condition_3), "BoundsError: attempt to access an empty axis of Matrix{Float64}"))) & (finished | running_reference & unfinished)), jnp.isfinite((summary[k_2 - 1, 4] if summary.size != 0 else _rk_empty_access(jnp.zeros((), dtype=summary.dtype), jnp.logical_not(jnp.logical_and(condition_3, jnp.isfinite((summary[k_2 - 1, 3] if summary.size != 0 else _rk_empty_access(jnp.zeros((), dtype=summary.dtype), jnp.logical_not(condition_3), "BoundsError: attempt to access an empty axis of Matrix{Float64}"))) & (finished | running_reference & unfinished))), "BoundsError: attempt to access an empty axis of Matrix{Float64}"))))), "BoundsError: attempt to access an empty axis of Matrix{Float64}")) > best_2, then_arm_5, lambda: (None, jnp.asarray(best_2, dtype=jnp.float64), jnp.asarray(best_error_2, dtype=jnp.float64)))
                             return (None, jnp.asarray(branch_5[1], dtype=jnp.float64), jnp.asarray(branch_5[2], dtype=jnp.float64))
-                        branch_6 = jax.lax.cond(jnp.isfinite((summary[k_2 - 1, 4] if summary.size != 0 else _rk_empty_access(jnp.zeros((), dtype=summary.dtype), jnp.logical_not(jnp.logical_and(condition_3, jnp.isfinite((summary[k_2 - 1, 3] if summary.size != 0 else _rk_empty_access(jnp.zeros((), dtype=summary.dtype), jnp.logical_not(condition_3), "BoundsError: attempt to access an empty axis of Matrix{Float64}"))) & (finished | running_reference & unfinished))), "BoundsError: attempt to access an empty axis of Matrix{Float64}"))), then_arm_6, lambda: (None, jnp.asarray(best_2, dtype=jnp.float64), jnp.asarray(best_error_2, dtype=jnp.float64)))
+                        branch_6 = _rk_cond(jnp.isfinite((summary[k_2 - 1, 4] if summary.size != 0 else _rk_empty_access(jnp.zeros((), dtype=summary.dtype), jnp.logical_not(jnp.logical_and(condition_3, jnp.isfinite((summary[k_2 - 1, 3] if summary.size != 0 else _rk_empty_access(jnp.zeros((), dtype=summary.dtype), jnp.logical_not(condition_3), "BoundsError: attempt to access an empty axis of Matrix{Float64}"))) & (finished | running_reference & unfinished))), "BoundsError: attempt to access an empty axis of Matrix{Float64}"))), then_arm_6, lambda: (None, jnp.asarray(best_2, dtype=jnp.float64), jnp.asarray(best_error_2, dtype=jnp.float64)))
                         return (None, jnp.asarray(branch_6[1], dtype=jnp.float64), jnp.asarray(branch_6[2], dtype=jnp.float64), jnp.asarray(branch_4[1], dtype=jnp.float64), jnp.asarray(scored_3, dtype=jnp.int64))
                     _rk_check((holds_81, holds_82, holds_83, holds_84, holds_85, holds_86, holds_87, holds_88), ("BoundsError: index outside array axis 1", "BoundsError: attempt to access an empty axis of Vector{Float64}", "BoundsError: attempt to access an empty axis of Vector{Float64}", "BoundsError: attempt to access an empty axis of Vector{Float64}", "BoundsError: attempt to access an empty axis of Vector{Float64}", "BoundsError: attempt to access an empty axis of Vector{Float64}", "BoundsError: index outside array axis 1", "BoundsError: index outside array axis 2"))
-                    branch_7 = jax.lax.cond(jnp.isfinite((summary[k_2 - 1, 3] if summary.size != 0 else _rk_empty_access(jnp.zeros((), dtype=summary.dtype), jnp.logical_not(condition_3), "BoundsError: attempt to access an empty axis of Matrix{Float64}"))) & (finished | running_reference & unfinished), then_arm_7, lambda: (None, jnp.asarray(best_2, dtype=jnp.float64), jnp.asarray(best_error_2, dtype=jnp.float64), jnp.asarray(highest_2, dtype=jnp.float64), jnp.asarray(scored_2, dtype=jnp.int64)))
+                    branch_7 = _rk_cond(jnp.isfinite((summary[k_2 - 1, 3] if summary.size != 0 else _rk_empty_access(jnp.zeros((), dtype=summary.dtype), jnp.logical_not(condition_3), "BoundsError: attempt to access an empty axis of Matrix{Float64}"))) & (finished | running_reference & unfinished), then_arm_7, lambda: (None, jnp.asarray(best_2, dtype=jnp.float64), jnp.asarray(best_error_2, dtype=jnp.float64), jnp.asarray(highest_2, dtype=jnp.float64), jnp.asarray(scored_2, dtype=jnp.int64)))
                     return (branch_7[1], branch_7[2], branch_7[3], branch_7[4])
                 carry_init_5 = (jnp.asarray(best, dtype=jnp.float64), jnp.asarray(best_error, dtype=jnp.float64), jnp.asarray(highest, dtype=jnp.float64), jnp.asarray(scored, dtype=jnp.int64))
                 loop_carry_7 = jax.lax.fori_loop(1, n + 1, loop_body_7, carry_init_5) if 1 <= n else carry_init_5
@@ -606,10 +693,10 @@ def bind(**bindings):
                                         holds_91 = (jnp.logical_not(jnp.logical_and(jnp.logical_and(jnp.logical_and(condition_3, condition_4), condition_5), condition_6))) if (not (summary.shape[1] == 0 or ((5) >= 1 and (5) <= summary.shape[1]))) and not (summary.size != 0) else None
                                         holds_92 = (jnp.logical_or((summary.shape[1] == 0 or ((5 >= 1) & (5 <= summary.shape[1]))), jnp.logical_not(jnp.logical_and(jnp.logical_and(jnp.logical_and(jnp.logical_and(jnp.logical_and(condition_3, condition_4), condition_5), condition_6), jnp.isfinite((summary[i_4 - 1, 4] if summary.size != 0 else jnp.zeros((), dtype=summary.dtype)))), gap > max_gap)))) if not (summary.shape[1] == 0 or ((5) >= 1 and (5) <= summary.shape[1])) else None
                                         _rk_check((holds_89, holds_90, holds_91, holds_92), ("BoundsError: attempt to access an empty axis of Matrix{Float64}", "BoundsError: index outside array axis 1", "BoundsError: attempt to access an empty axis of Matrix{Float64}", "BoundsError: index outside array axis 2"))
-                                        branch_4 = jax.lax.cond(gap > standard_errors * jnp.sqrt((summary[i_4 - 1, 4] if summary.size != 0 else _rk_empty_access(jnp.zeros((), dtype=summary.dtype), jnp.logical_not(jnp.logical_and(jnp.logical_and(jnp.logical_and(jnp.logical_and(jnp.logical_and(condition_3, condition_4), condition_5), condition_6), jnp.isfinite((summary[i_4 - 1, 4] if summary.size != 0 else _rk_empty_access(jnp.zeros((), dtype=summary.dtype), jnp.logical_not(jnp.logical_and(jnp.logical_and(jnp.logical_and(condition_3, condition_4), condition_5), condition_6)), "BoundsError: attempt to access an empty axis of Matrix{Float64}")))), gap > max_gap)), "BoundsError: attempt to access an empty axis of Matrix{Float64}")) * (summary[i_4 - 1, 4] if summary.size != 0 else _rk_empty_access(jnp.zeros((), dtype=summary.dtype), jnp.logical_not(jnp.logical_and(jnp.logical_and(jnp.logical_and(jnp.logical_and(jnp.logical_and(condition_3, condition_4), condition_5), condition_6), jnp.isfinite((summary[i_4 - 1, 4] if summary.size != 0 else _rk_empty_access(jnp.zeros((), dtype=summary.dtype), jnp.logical_not(jnp.logical_and(jnp.logical_and(jnp.logical_and(condition_3, condition_4), condition_5), condition_6)), "BoundsError: attempt to access an empty axis of Matrix{Float64}")))), gap > max_gap)), "BoundsError: attempt to access an empty axis of Matrix{Float64}")) + loop_carry_7[1] * loop_carry_7[1]), lambda: (None, jnp.asarray(True, dtype=jnp.bool_)), lambda: (None, jnp.asarray(False, dtype=jnp.bool_)))
+                                        branch_4 = _rk_cond(gap > standard_errors * jnp.sqrt((summary[i_4 - 1, 4] if summary.size != 0 else _rk_empty_access(jnp.zeros((), dtype=summary.dtype), jnp.logical_not(jnp.logical_and(jnp.logical_and(jnp.logical_and(jnp.logical_and(jnp.logical_and(condition_3, condition_4), condition_5), condition_6), jnp.isfinite((summary[i_4 - 1, 4] if summary.size != 0 else _rk_empty_access(jnp.zeros((), dtype=summary.dtype), jnp.logical_not(jnp.logical_and(jnp.logical_and(jnp.logical_and(condition_3, condition_4), condition_5), condition_6)), "BoundsError: attempt to access an empty axis of Matrix{Float64}")))), gap > max_gap)), "BoundsError: attempt to access an empty axis of Matrix{Float64}")) * (summary[i_4 - 1, 4] if summary.size != 0 else _rk_empty_access(jnp.zeros((), dtype=summary.dtype), jnp.logical_not(jnp.logical_and(jnp.logical_and(jnp.logical_and(jnp.logical_and(jnp.logical_and(condition_3, condition_4), condition_5), condition_6), jnp.isfinite((summary[i_4 - 1, 4] if summary.size != 0 else _rk_empty_access(jnp.zeros((), dtype=summary.dtype), jnp.logical_not(jnp.logical_and(jnp.logical_and(jnp.logical_and(condition_3, condition_4), condition_5), condition_6)), "BoundsError: attempt to access an empty axis of Matrix{Float64}")))), gap > max_gap)), "BoundsError: attempt to access an empty axis of Matrix{Float64}")) + loop_carry_7[1] * loop_carry_7[1]), lambda: (None, jnp.asarray(True, dtype=jnp.bool_)), lambda: (None, jnp.asarray(False, dtype=jnp.bool_)))
                                         return (None, jnp.asarray(branch_4[1], dtype=jnp.bool_))
                                     _rk_check((holds_93, holds_94, holds_95, holds_96, holds_97), ("BoundsError: attempt to access an empty axis of Matrix{Float64}", "BoundsError: index outside array axis 1", "BoundsError: attempt to access an empty axis of Matrix{Float64}", "BoundsError: index outside array axis 2", "BoundsError: attempt to access an empty axis of Matrix{Float64}"))
-                                    branch_5 = jax.lax.cond(gap > max_gap, then_arm_4, lambda: (None, jnp.asarray(False, dtype=jnp.bool_)))
+                                    branch_5 = _rk_cond(gap > max_gap, then_arm_4, lambda: (None, jnp.asarray(False, dtype=jnp.bool_)))
                                     return (None, jnp.asarray(branch_5[1], dtype=jnp.bool_))
                                 def else_arm():
                                     holds_98 = (jnp.logical_not(jnp.logical_and(jnp.logical_and(jnp.logical_and(condition_3, condition_4), condition_5), condition_6))) if (not (summary.shape[0] == 0 or ((1) >= 1 and (n) <= summary.shape[0]))) and not (summary.size != 0) else None
@@ -617,10 +704,10 @@ def bind(**bindings):
                                     holds_100 = (jnp.logical_not(jnp.logical_and(jnp.logical_and(jnp.logical_and(condition_3, condition_4), condition_5), condition_6))) if (not (summary.shape[1] == 0 or ((7) >= 1 and (7) <= summary.shape[1]))) and not (summary.size != 0) else None
                                     holds_101 = (jnp.logical_or((summary.shape[1] == 0 or ((7 >= 1) & (7 <= summary.shape[1]))), jnp.logical_not(jnp.logical_and(jnp.logical_and(jnp.logical_and(jnp.logical_and(condition_3, condition_4), condition_5), condition_6), jnp.logical_not(jnp.isfinite((summary[i_4 - 1, 4] if summary.size != 0 else jnp.zeros((), dtype=summary.dtype)))))))) if not (summary.shape[1] == 0 or ((7) >= 1 and (7) <= summary.shape[1])) else None
                                     _rk_check((holds_98, holds_99, holds_100, holds_101), ("BoundsError: attempt to access an empty axis of Matrix{Float64}", "BoundsError: index outside array axis 1", "BoundsError: attempt to access an empty axis of Matrix{Float64}", "BoundsError: index outside array axis 2"))
-                                    branch_6 = jax.lax.cond(loop_carry_7[0] - standard_errors * loop_carry_7[1] - (summary[i_4 - 1, 6] if summary.size != 0 else _rk_empty_access(jnp.zeros((), dtype=summary.dtype), jnp.logical_not(jnp.logical_and(jnp.logical_and(jnp.logical_and(jnp.logical_and(condition_3, condition_4), condition_5), condition_6), jnp.logical_not(jnp.isfinite((summary[i_4 - 1, 4] if summary.size != 0 else _rk_empty_access(jnp.zeros((), dtype=summary.dtype), jnp.logical_not(jnp.logical_and(jnp.logical_and(jnp.logical_and(condition_3, condition_4), condition_5), condition_6)), "BoundsError: attempt to access an empty axis of Matrix{Float64}")))))), "BoundsError: attempt to access an empty axis of Matrix{Float64}")) > max_gap, lambda: (None, jnp.asarray(True, dtype=jnp.bool_)), lambda: (None, jnp.asarray(False, dtype=jnp.bool_)))
+                                    branch_6 = _rk_cond(loop_carry_7[0] - standard_errors * loop_carry_7[1] - (summary[i_4 - 1, 6] if summary.size != 0 else _rk_empty_access(jnp.zeros((), dtype=summary.dtype), jnp.logical_not(jnp.logical_and(jnp.logical_and(jnp.logical_and(jnp.logical_and(condition_3, condition_4), condition_5), condition_6), jnp.logical_not(jnp.isfinite((summary[i_4 - 1, 4] if summary.size != 0 else _rk_empty_access(jnp.zeros((), dtype=summary.dtype), jnp.logical_not(jnp.logical_and(jnp.logical_and(jnp.logical_and(condition_3, condition_4), condition_5), condition_6)), "BoundsError: attempt to access an empty axis of Matrix{Float64}")))))), "BoundsError: attempt to access an empty axis of Matrix{Float64}")) > max_gap, lambda: (None, jnp.asarray(True, dtype=jnp.bool_)), lambda: (None, jnp.asarray(False, dtype=jnp.bool_)))
                                     return (None, jnp.asarray(branch_6[1], dtype=jnp.bool_))
                                 _rk_check((holds_102, holds_103, holds_104, holds_105, holds_106, holds_107, holds_108, holds_109), ("BoundsError: index outside array axis 1", "BoundsError: index outside array axis 2", "BoundsError: attempt to access an empty axis of Matrix{Float64}", "BoundsError: index outside array axis 1", "BoundsError: index outside array axis 2", "BoundsError: attempt to access an empty axis of Matrix{Float64}", "BoundsError: index outside array axis 1", "BoundsError: index outside array axis 2"))
-                                branch_7 = jax.lax.cond(jnp.isfinite((summary[i_4 - 1, 4] if summary.size != 0 else _rk_empty_access(jnp.zeros((), dtype=summary.dtype), jnp.logical_not(jnp.logical_and(jnp.logical_and(jnp.logical_and(condition_3, condition_4), condition_5), condition_6)), "BoundsError: attempt to access an empty axis of Matrix{Float64}"))), then_arm_5, else_arm)
+                                branch_7 = _rk_cond(jnp.isfinite((summary[i_4 - 1, 4] if summary.size != 0 else _rk_empty_access(jnp.zeros((), dtype=summary.dtype), jnp.logical_not(jnp.logical_and(jnp.logical_and(jnp.logical_and(condition_3, condition_4), condition_5), condition_6)), "BoundsError: attempt to access an empty axis of Matrix{Float64}"))), then_arm_5, else_arm)
                                 return (None, jnp.asarray(branch_7[1], dtype=jnp.bool_), result_6)
                             def else_arm_2():
                                 holds_110 = (jnp.logical_or((result_4.shape[0] == 0 or ((i_4 >= 1) & (i_4 <= result_4.shape[0]))), jnp.logical_not(jnp.logical_and(jnp.logical_and(jnp.logical_and(condition_3, condition_4), condition_5), jnp.logical_not(condition_6))))) if not (result_4.shape[0] == 0 or ((1) >= 1 and (n) <= result_4.shape[0])) else None
@@ -629,10 +716,10 @@ def bind(**bindings):
                                 result_7 = (result_4.at[i_4 - 1, 2].set(loop_carry_7[2]) if result_4.size != 0 else result_4)
                                 _rk_check((holds_110, holds_111, holds_112), ("BoundsError: index outside array axis 1", "BoundsError: index outside array axis 2", "BoundsError: attempt to access an empty axis of Matrix{Float64}"))
                                 return (None, jnp.asarray(False, dtype=jnp.bool_), result_7)
-                            branch_8 = jax.lax.cond(condition_6, then_arm_6, else_arm_2)
+                            branch_8 = _rk_cond(condition_6, then_arm_6, else_arm_2)
                             return (None, jnp.asarray(branch_8[1], dtype=jnp.bool_), branch_8[2])
                         _rk_check((holds_113, holds_114, holds_115, holds_116, holds_117, holds_118), ("BoundsError: index outside array axis 1", "BoundsError: index outside array axis 2", "BoundsError: attempt to access an empty axis of Matrix{Float64}", "BoundsError: index outside array axis 1", "BoundsError: index outside array axis 2", "BoundsError: attempt to access an empty axis of Matrix{Float64}"))
-                        branch_9 = jax.lax.cond(condition_5, then_arm_7, lambda: (None, jnp.asarray(False, dtype=jnp.bool_), result_4))
+                        branch_9 = _rk_cond(condition_5, then_arm_7, lambda: (None, jnp.asarray(False, dtype=jnp.bool_), result_4))
                         if not (status_2.shape[0] == 0 or ((1) >= 1 and (n) <= status_2.shape[0])): _rk_check(jnp.logical_or((status_2.shape[0] == 0 or ((i_4 >= 1) & (i_4 <= status_2.shape[0]))), jnp.logical_not(jnp.logical_and(condition_3, condition_4))), "BoundsError: index outside array axis 1")
                         status_3 = (status_2.at[i_4 - 1].set(np.asarray(2, dtype=np.float64)) if status_2.size != 0 else _rk_empty_access(status_2, jnp.logical_not(jnp.logical_and(condition_3, condition_4)), "BoundsError: attempt to access an empty axis of Vector{Float64}"))
                         condition_7 = branch_9[1]
@@ -640,15 +727,15 @@ def bind(**bindings):
                             if not (status_3.shape[0] == 0 or ((1) >= 1 and (n) <= status_3.shape[0])): _rk_check(jnp.logical_or((status_3.shape[0] == 0 or ((i_4 >= 1) & (i_4 <= status_3.shape[0]))), jnp.logical_not(jnp.logical_and(jnp.logical_and(condition_3, condition_4), condition_7))), "BoundsError: index outside array axis 1")
                             status_4 = (status_3.at[i_4 - 1].set(np.asarray(5, dtype=np.float64)) if status_3.size != 0 else _rk_empty_access(status_3, jnp.logical_not(jnp.logical_and(jnp.logical_and(condition_3, condition_4), condition_7)), "BoundsError: attempt to access an empty axis of Vector{Float64}"))
                             return (None, status_4)
-                        branch_10 = jax.lax.cond(condition_7, then_arm_8, lambda: (None, status_3))
+                        branch_10 = _rk_cond(condition_7, then_arm_8, lambda: (None, status_3))
                         return (None, branch_9[2], branch_10[1])
                     _rk_check((holds_119, holds_120, holds_121, holds_122, holds_123, holds_124), ("BoundsError: index outside array axis 1", "BoundsError: index outside array axis 1", "BoundsError: index outside array axis 2", "BoundsError: attempt to access an empty axis of Vector{Float64}", "BoundsError: attempt to access an empty axis of Vector{Float64}", "BoundsError: attempt to access an empty axis of Matrix{Float64}"))
-                    branch_11 = jax.lax.cond(condition_4, then_arm_9, lambda: (None, result_2, status_2))
+                    branch_11 = _rk_cond(condition_4, then_arm_9, lambda: (None, result_2, status_2))
                     return (branch_11[1], branch_11[2])
                 carry_init_6 = (loop_carry_6[0], loop_carry_6[1])
                 loop_carry_8 = jax.lax.fori_loop(1, n + 1, loop_body_8, carry_init_6) if 1 <= n else carry_init_6
                 return (None, loop_carry_8[0], loop_carry_8[1])
-            branch_4 = jax.lax.cond(condition_3, then_arm_4, lambda: (None, loop_carry_6[0], loop_carry_6[1]))
+            branch_4 = _rk_cond(condition_3, then_arm_4, lambda: (None, loop_carry_6[0], loop_carry_6[1]))
             admitted = 0
             def loop_body_9(i_5, carry_9):
                 (active, admitted_2, result_2, failed) = carry_9
@@ -675,6 +762,7 @@ def bind(**bindings):
             return ((loop_carry_9[2], loop_carry_9[1], loop_carry_9[0]),)
 
 
+        @_rk_check_order
         def kernel(summaries: ArrayLike, verdicts: ArrayLike, settle: ArrayLike, thresholds: ArrayLike) -> tuple:
             """Compute `next_verdicts`, `admitted`, `active` from the inputs, as a tuple."""
             summaries = jnp.asarray(summaries)
