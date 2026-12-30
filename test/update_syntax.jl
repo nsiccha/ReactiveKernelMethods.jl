@@ -4680,6 +4680,8 @@ const LENT_BUILT = (;
     step_before_record=(:(c = nudge!(m); x = count_with(same(m), c)), 3.0),
     arm_not_built=(:(x = total_with(isnothing(part) ? 2 .* w : handed_back(part), poke!())), 7.0),
     name_in_an_arm=(:(x = total_with(isnothing(part) ? w : 2 .* part, poke!())), 8.0),
+    # The inferred scalar keeps the sum from before poke! writes into w.
+    number=(:(x = total_with(half_the_sum(w), poke!())), 2.5),
     number_in_an_arm=(:(x = total_with(isnothing(part) ? 0.0 : half_the_sum(part), poke!())), 1.0),
     numbers_copied=(:(x = count_with(copy(handed_back(r)), nudge!(r))), 2.0),
     entry=(:(x = total_with((w, v)[1], poke!())), 8.0), other_entry=(:(x = total_with((; a=w, b=v).b, poke!())), 8.0),
@@ -4701,7 +4703,6 @@ const LENT_REFUSED = (;
 const LENT_WITHOUT_SHAPE = (;
     argument=(:(x = total_with(handed_back(w), poke!())), "handed_back(w)", "w", "poke!"),
     new_array=(:(x = total_with(twice_as_much(w), poke!())), "twice_as_much(w)", "w", "poke!"),
-    number=(:(x = total_with(half_the_sum(w), poke!())), "half_the_sum(w)", "w", "poke!"),
     of_base=(:(x = total_with(first((w, v)), poke!())), "first((w, v))", "w", "poke!"),
     of_a_record=(:(x = count_with(handed_back(m), nudge!(m))), "handed_back(m)", "m", "nudge!"),
     array_in_other_fields=(:(x = count_all(summed_beside(m), nudge!(m))), "summed_beside(m)", "m", "nudge!"),
@@ -18605,9 +18606,9 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         order = "for indexed `=`, Julia evaluates the whole right side first, then selects the array and evaluates the indices in order. "
         for rhs in (:(next!()), :(10.0 * k + next!()), :(flag ? next!() : 4.0))
             line = :((k == 1 ? w : v)[1] = $rhs)
-            advice = "Save the whole right side in a fresh local name, keeping earlier reads and guards in place. Assign that value " *
+            indexed_advice = "Save the whole right side in a fresh local name, keeping earlier reads and guards in place. Assign that value " *
                 "to the original target. If the right side chooses between different types, compute and write each value inside its arm"
-            @test_throws order * advice macroexpand(S, example(line))
+            @test_throws order * indexed_advice macroexpand(S, example(line))
             f = original(line)
             # The guard chooses between Int and Float64. A shared local would need a single type.
             guarded = Meta.isexpr(rhs, :if)
