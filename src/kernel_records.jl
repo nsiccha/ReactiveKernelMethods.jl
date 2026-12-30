@@ -2362,10 +2362,10 @@ _known_both!(held, other) = filter!(p -> get(other, first(p), _not_built) === la
 # without a loop, where `b.seen` is the name without a value: `snap = a` stands above the first value of `a.seen` and
 # `copy!(snap, a)` below it.
 #
-# Giving the field its value takes the copy once more, with the names of the whole method. This version refuses such a
-# method, and no other. The copy leaves a mark where it stands, for the entries `first` to `last` of
-# `_BuildFacts.left_out`, and the finished body is walked. It is refused where the source can have a value at the copy
-# and the target is read, or returned, before it takes another one.
+# Giving the field its value takes the copy once more, with the names of the whole method.
+# The copy leaves a mark where it stands, for the entries `first` to `last` of `_BuildFacts.left_out`. A walk of the
+# finished body finds copies whose source can have a value and whose target is read, or returned, before it takes
+# another one. Restore a previous round's field where that is safe, then refuse anything still missing.
 struct _LeftOut <: MethodInstruction
     first::Int
     last::Int
@@ -2412,15 +2412,16 @@ struct _GapWalk{C}
     parts::Dict{Symbol,Vector{Symbol}}       # a name that a copy left out => it, and the quantities of its fields (`_left_parts`)
     inside::Dict{Symbol,Vector{Pair{Symbol,Symbol}}}     # a named tuple among these => each of its fields that has a name, with it
     complete::Set{Symbol}                    # those of `inside` of which each field has a name
+    needed::Union{Nothing,Set{Pair{Symbol,Symbol}}}  # first walk only, the missing copies a read can observe
 end
 function _GapWalk(ctx, whole=Dict{Symbol,Symbol}(), others=Dict{Symbol,String}(), fields=Set{Symbol}(),
         results=Dict{Symbol,Vector{Symbol}}(), parts=Dict{Symbol,Vector{Symbol}}(),
-        inside=Dict{Symbol,Vector{Pair{Symbol,Symbol}}}(), complete=Set{Symbol}())
+        inside=Dict{Symbol,Vector{Pair{Symbol,Symbol}}}(), complete=Set{Symbol}(); needed=nothing)
     readers = Dict{Symbol,Vector{Symbol}}()
     for q in ctx.quantities
         isnothing(q.kernel) || foreach(n -> push!(get!(Vector{Symbol}, readers, n), q.name), q.dependencies)
     end
-    _GapWalk(ctx, readers, whole, others, fields, results, parts, inside, complete)
+    _GapWalk(ctx, readers, whole, others, fields, results, parts, inside, complete, needed)
 end
 const _NO_FIELDS = Pair{Symbol,Symbol}[]
 _inside(w::_GapWalk, n::Symbol) = get(w.inside, n, _NO_FIELDS)
@@ -2474,7 +2475,9 @@ end
 function _asks!(w::_GapWalk, at::_Gaps, names)
     for n in names
         d = _gap_behind(w, at, n)
-        isnothing(d) || throw(ArgumentError(_gap_said(w, at, d)))
+        isnothing(d) && continue
+        isnothing(w.needed) && throw(ArgumentError(_gap_said(w, at, d)))
+        push!(w.needed, d => at.open[d])
     end
 end
 # `n` has the value that a statement gave it, and so have the fields of a named tuple.
@@ -2652,6 +2655,137 @@ function _whole_of(whole::Dict{Symbol,Symbol}, n::Symbol)
     end
     n
 end
+# A test of this loop's own index against an integer literal. The first
+# index is always Int(1), even for a count of another integer type. Never
+# use a predicate's example value, or call a function of the author here.
+function _first_round(ctx, index, condition)
+    haskey(ctx.predicates, condition) || return nothing
+    q = _quantity(ctx, condition)
+    q.dependencies == (index,) && q.kernel isa PureKernel || return nothing
+    rules = get(ctx.build.computed, getfield(q.kernel, :spec), ())
+    for r in rules
+        r.outputs == (condition,) && r.inputs == (index,) && r.infer isa _MathLayout || continue
+        m = r.infer
+        length(m.expressions) == length(m.ports) == 1 || continue
+        x = only(m.expressions)
+        Meta.isexpr(x, :call, 3) || continue
+        f, a, b = x.args
+        f isa Symbol && !haskey(m.held, f) || continue
+        op = _function_named(f, m.author)
+        any(t -> t === op, (>, >=, <, <=, ==, !=)) || continue
+        a === only(m.ports) && b isa Int && return op(1, b)
+        b === only(m.ports) && a isa Int && return op(a, 1)
+    end
+    nothing
+end
+
+# A loop can run zero times. Count direct writes on every path, leaving
+# out copies, which can themselves have missing fields.
+function _assigned_fields!(given, x)
+    if x isa Sequence
+        foreach(i -> _assigned_fields!(given, i), x.instructions)
+    elseif x isa Choose
+        other = _assigned_fields!(copy(given), x.no)
+        intersect!(_assigned_fields!(given, x.yes), other)
+    elseif x isa Union{Assign,Transition,Publish,SetValue}
+        _each_write(n -> push!(given, n), x)
+    end
+    given
+end
+
+# Which omitted pairs may read a value already changed in this round?
+# A copy to a field that has no quantity yet still counts as a possible
+# write. The two arms start with the same writes. After the branch, a
+# write in either arm counts, as does a write inside a nested loop.
+function _earlier_writes!(written, changed, x, pairs)
+    if x isa Sequence
+        foreach(i -> _earlier_writes!(written, changed, i, pairs), x.instructions)
+    elseif x isa Choose
+        other = copy(written)
+        _earlier_writes!(written, changed, x.yes, pairs)
+        _earlier_writes!(other, changed, x.no, pairs)
+        union!(written, other)
+    elseif x isa Repeat
+        isnothing(x.index) || push!(written, x.index)
+        _earlier_writes!(written, changed, x.body, pairs)
+    elseif x isa While
+        isnothing(x.test) || _earlier_writes!(written, changed, x.test, pairs)
+        _earlier_writes!(written, changed, x.body, pairs)
+    elseif x isa _LeftOut
+        for i in x.first:x.last
+            last(pairs[i]) in written && push!(changed, i)
+        end
+        for i in x.first:x.last
+            push!(written, first(pairs[i]))
+        end
+    else
+        _each_write(n -> push!(written, n), x)
+        _each_copy((d, _) -> push!(written, d), x)
+    end
+    nothing
+end
+
+# The resolver considers both arms even on the first round, when the
+# source has no value. Carry a private previous value instead. It starts
+# with the destination's already assigned value and is written only after
+# the source has been assigned on every path. No first round reads the
+# source early and no zero-trip path changes either field.
+function _guarded_round(ctx, loop, before, needed)
+    index = loop.index
+    isnothing(index) && return loop
+    written, changed = Set{Symbol}(), BitSet()
+    _earlier_writes!(written, changed, loop.body, ctx.build.left_out)
+    index in written && return loop
+    assigned = _assigned_fields!(Set{Symbol}(), loop.body)
+    start, finish = MethodInstruction[], MethodInstruction[]
+    function replace(x, later)
+        if x isa Sequence
+            return Sequence(MethodInstruction[replace(i, later) for i in x.instructions])
+        elseif x isa Choose
+            # Some targets run an only_saves_work arm unconditionally.
+            _is_guard(x.condition) && return x
+            onfirst = _first_round(ctx, index, x.condition)
+            return Choose(x.condition, replace(x.yes, later || onfirst === false), replace(x.no, later || onfirst === true))
+        end
+        later && x isa _LeftOut || return x
+        steps = MethodInstruction[]
+        for i in x.first:x.last
+            pair = ctx.build.left_out[i]
+            d, n = pair
+            # Keep the mark for the final refusal walk if another copy
+            # may have replaced the previous round's value of n.
+            if pair in needed && d in before && n in assigned && i ∉ changed
+                prev = _free_slot(ctx, Symbol("#previous_", n))
+                push!(start, _source_copy(ctx, prev, d))
+                push!(steps, CopyFields((d,), (prev,)))
+                push!(finish, _source_copy(ctx, prev, n))
+            else
+                push!(steps, _LeftOut(i, i))
+            end
+        end
+        Sequence(steps)
+    end
+    body = replace(loop.body, false)
+    isempty(start) && return loop
+    Sequence(start..., Repeat(loop.count, Sequence(body, finish...), index))
+end
+
+function _guarded_copies(ctx, body, needed, before=Set{Symbol}())
+    if body isa Sequence
+        return Sequence(MethodInstruction[_guarded_copies(ctx, x, needed, before) for x in body.instructions])
+    elseif body isa Repeat
+        return _guarded_round(ctx, body, before, needed)
+    elseif body isa Choose
+        yes, no = copy(before), copy(before)
+        result = Choose(body.condition, _guarded_copies(ctx, body.yes, needed, yes),
+            _guarded_copies(ctx, body.no, needed, no))
+        union!(before, intersect(yes, no))
+        return result
+    end
+    _assigned_fields!(before, body)
+    body
+end
+
 # The bodies without the marks. Each was walked, if one of them gives a value to a name that a copy left out. A field
 # that is only returned is refused where the caller asks for it (`_output_slot`).
 function _check_left_out!(ctx, bodies, outputs::Dict{Symbol,Any})
@@ -2664,8 +2798,19 @@ function _check_left_out!(ctx, bodies, outputs::Dict{Symbol,Any})
     end
     whole, parts, inside, complete = _left_parts(ctx, pairs)
     if any(((_, n),) -> any(in(given), parts[n]), pairs)
-        _walk_gaps!(_GapWalk(ctx, whole, Dict{Symbol,String}(), Set{Symbol}(), Dict{Symbol,Vector{Symbol}}(), parts, inside,
-            complete), bodies, outputs)
+        walk(needed) = _GapWalk(ctx, whole, Dict{Symbol,String}(), Set{Symbol}(), Dict{Symbol,Vector{Symbol}}(),
+            parts, inside, complete; needed)
+        # A pair of plain slots gives the whole field. A missing named
+        # tuple can instead stand for several different projections.
+        plain(n) = _declared(ctx, n) && isnothing(_quantity(ctx, n).kernel) &&
+            !haskey(whole, n) && !haskey(inside, n) && isnothing(_whole_type(ctx, n))
+        if !isnothing(ctx.layouts) && any(p -> all(plain, p), pairs)
+            needed = Set{Pair{Symbol,Symbol}}()
+            _walk_gaps!(walk(needed), bodies, outputs)
+            filter!(p -> p in pairs && all(plain, p), needed)
+            isempty(needed) || (bodies = MethodInstruction[_guarded_copies(ctx, body, needed) for body in bodies])
+        end
+        _walk_gaps!(walk(nothing), bodies, outputs)
     end
     MethodInstruction[_without_marks(_LeftOut, body) for body in bodies]
 end
@@ -2681,7 +2826,12 @@ function _walk_gaps!(w::_GapWalk, bodies, outputs::Dict{Symbol,Any})
         end
         for (n, x) in asked
             gap = _gap_behind(w, at, x)
-            isnothing(gap) || (outputs[n] = _NoOutput(_gap_said(w, at, gap)))
+            isnothing(gap) && continue
+            if isnothing(w.needed)
+                outputs[n] = _NoOutput(_gap_said(w, at, gap))
+            elseif isnothing(w.ctx.build.given_back) || n in w.ctx.build.given_back
+                push!(w.needed, gap => at.open[gap])
+            end
         end
     end
 end
