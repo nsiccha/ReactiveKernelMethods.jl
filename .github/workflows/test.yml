@@ -4,10 +4,6 @@
 #   `ci/<name>/<group>+<group>` runs the named groups.
 # - "Run workflow" takes the groups and, if wanted, a commit.
 # - Nothing runs on a push to any other branch.
-# - To compare one and three processes, put the Git trailer
-#   RKM-Compare: optimization
-#   on the exact commit being tested and select optimization (or all).
-#   Only that commit gets the extra job, reported as optimization-3.
 #
 # `plan` turns the request into the list of groups and stops the run on a name
 # that is no group. Each group then runs as a job of its own (test/groups.jl)
@@ -25,7 +21,7 @@
 # What a job's log says, one line per file and one at the end:
 #   === FILE END <file> pass=… fail=… error=… broken=… skipped=… secs=…
 #   === GROUP END <group> files=… pass=… fail=… error=… broken=… skipped=… secs=… result=passed|failed
-# A job without a GROUP END line has no complete result.
+# A job without a GROUP END line did not reach its tests.
 name: Run tests
 
 on:
@@ -56,7 +52,6 @@ jobs:
     timeout-minutes: 10
     outputs:
       groups: ${{ steps.plan.outputs.groups }}
-      jobs: ${{ steps.plan.outputs.jobs }}
       commit: ${{ steps.commit.outputs.sha }}
     steps:
       - name: Refuse a commit that is not a full SHA
@@ -91,24 +86,16 @@ jobs:
           groups=$(julia --startup-file=no test/groups.jl --plan "$request")
           echo "=== PLAN commit=$(git rev-parse HEAD) request=$request groups=$groups"
           echo "groups=$groups" >> "$GITHUB_OUTPUT"
-          compare=$(git log -1 --format='%(trailers:key=RKM-Compare,valueonly)')
-          jobs=$(jq -c --arg compare "$compare" '[
-            .[] | if . == "optimization" and . == $compare then
-              {group: ., processes: 1}, {group: ., processes: 3}
-            else {group: .} end
-          ]' <<< "$groups")
-          echo "=== JOBS $jobs"
-          echo "jobs=$jobs" >> "$GITHUB_OUTPUT"
 
   test:
-    name: ${{ matrix.processes == 3 && 'compare (optimization, 3)' || format('test ({0})', matrix.group) }}
+    name: test (${{ matrix.group }})
     needs: plan
     runs-on: ubuntu-26.04
     timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(needs.plan.outputs.jobs) }}
+        group: ${{ fromJSON(needs.plan.outputs.groups) }}
     env:
       # What the tests read. No job sets RKM_GPU_TESTS, RKM_ENZYME_PLUGIN or
       # RKM_ISYSTEM: the parts behind them need a GPU or an Enzyme build for
@@ -131,20 +118,6 @@ jobs:
       # needs its own value.
       JULIA_CPU_TARGET: 'haswell,-rdrnd'
     steps:
-      - name: Monitor runner memory during setup and tests
-        if: matrix.processes
-        run: |
-          cd "$RUNNER_TEMP"
-          # The VM includes Julia, its children and setup. Sample available
-          # RAM as well as reading memory.peak, which includes file caches.
-          touch trial-active
-          (
-            while [[ -e trial-active ]]; do
-              awk -v t="$EPOCHSECONDS" '/^MemAvailable:/ {print t, $2}' /proc/meminfo
-              sleep 1
-            done
-          ) </dev/null > trial-memory 2> trial-errors &
-
       - uses: actions/checkout@v7
         with:
           ref: ${{ needs.plan.outputs.commit }}
@@ -250,62 +223,10 @@ jobs:
           key: ${{ steps.cache.outputs.cache-primary-key }}
 
       - name: Run the group
-        shell: bash
         env:
           GROUP: ${{ matrix.group }}
-          PROCESSES: ${{ matrix.processes }}
-          CACHE_KEY: ${{ steps.cache.outputs.cache-primary-key }}
-          RESTORED: ${{ steps.cache.outputs.cache-matched-key }}
-        run: |
-          project="$HOME/.cache/rkm-test/environment"
-          if [[ -z "$PROCESSES" ]]; then
-            exec julia --startup-file=no --project="$project" test/groups.jl "$GROUP"
-          fi
-          export JULIA_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
-          echo "=== TRIAL commit=$(git rev-parse HEAD) processes=$PROCESSES key=$CACHE_KEY restored=${RESTORED:-none}"
-          sha256sum "$project/Manifest.toml"
-          case "$PROCESSES" in
-            1) args=(test/groups.jl "$GROUP"); label=$GROUP ;;
-            3) args=(test/compare_optimization.jl); label=optimization-3 ;;
-            *) exit 2 ;;
-          esac
-          log="$RUNNER_TEMP/$label.log"
-          julia --startup-file=no --threads=1 --project="$project" "${args[@]}" 2>&1 | tee "$log"
-          # An early exit(0) in the main process must not pass the job.
-          awk -v label="$label" '
-            /^=== FILE END / {files++; seen[$4]++}
-            /^=== GROUP END / {groups++; ok = ($4 == label && $5 == "files=3" && $NF == "result=passed")}
-            END {
-              if (groups != 1 || !ok || files != 3 || length(seen) != 3) {
-                print "::error::Incomplete or duplicate results for " label
-                exit 1
-              }
-            }' "$log"
+        run: julia --startup-file=no --project="$HOME/.cache/rkm-test/environment" test/groups.jl "$GROUP"
 
       - name: Report files the tests changed
         if: always()
         run: git status --porcelain | sed 's/^/=== TREE CHANGED /'
-
-      - name: Report job memory including child processes
-        if: always() && matrix.processes
-        run: |
-          cd "$RUNNER_TEMP"
-          rm -f trial-active
-          cg="/sys/fs/cgroup$(awk -F: '$1 == 0 {print $3}' /proc/self/cgroup)"
-          if [[ -r "$cg/memory.peak" ]]; then
-            echo "=== MEMORY cgroup_peak_bytes=$(cat "$cg/memory.peak")"
-          else
-            echo "=== MEMORY cgroup_peak_bytes=unavailable"
-          fi
-          cat trial-errors
-          total=$(awk '/^MemTotal:/ {print $2}' /proc/meminfo)
-          awk -v now="$EPOCHSECONDS" -v total="$total" '
-            NR == 1 || $2 < low {low = $2}
-            NR > 1 && $1 - prev > gap {gap = $1 - prev}
-            {prev = $1}
-            END {
-              if (now - prev > gap) gap = now - prev
-              if (!NR || !low || !total) {print "::error::Missing memory samples"; exit 1}
-              print "=== MEMORY total_kib=" total, "sampled_peak_used_kib=" total - low,
-                    "min_available_kib=" low, "samples=" NR, "max_gap_s=" gap
-            }' trial-memory
