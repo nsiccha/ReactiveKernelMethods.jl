@@ -7,7 +7,7 @@
         scale = args[4]
         control = args[5]
         logdensity = args[6]
-        start = _from_usable_start(logdensity, logdensity)
+        start = _julia_store!(nothing, _from_usable_start(logdensity, logdensity))
         y_position = (y_position_buffer .= position .+ scale .* noise)
         log_hastings = zero(scale)
         accepted = false

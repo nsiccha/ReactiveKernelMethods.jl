@@ -24,7 +24,7 @@ def bind(**bindings):
     def transition(position, noise, uniform, scale, control, logdensity):
         if jnp.ndim(position) != 1 or jnp.shape(noise) != jnp.shape(position):
             raise ValueError('noise must be a vector matching position')
-        start = _kernel_start(logdensity)
+        start = _kernel_start(logdensity, logdensity)
         position_array = jnp.asarray(position)
         noise_array = jnp.asarray(noise)
         y_position = position_array + scale * noise_array
@@ -155,9 +155,9 @@ def bind(**bindings):
             return value
 
 
-        def kernel(logdensity: ArrayLike) -> jax.Array:
+        def kernel(logdensity: ArrayLike, input_logdensity: ArrayLike) -> jax.Array:
             """Compute `start` from the inputs."""
-            from_usable_start = _from_usable_start(logdensity, logdensity)
+            from_usable_start = _from_usable_start(logdensity, input_logdensity)
             start = from_usable_start
             return jnp.asarray(start, dtype=jnp.float64)
 

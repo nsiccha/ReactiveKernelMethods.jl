@@ -195,8 +195,8 @@ def bind(**bindings):
                     logdensity_2 = _kernel_logdensity(_record_input(joint56, ((0, None), (1, None))))
                     energy = _kernel_energy(momentum_5, velocity, logdensity_2)
                     energy_error = _kernel_energy_error(energy0_3, energy)
-                    energy_error = _kernel_energy_error_2(energy_error)
-                    log_accept = _kernel_log_accept(energy_error)
+                    energy_error = _kernel_energy_error_2(energy_error, energy_error, energy_error)
+                    log_accept = _kernel_log_accept(energy_error, energy_error)
                     diverged = _kernel_diverged(energy_error, divergence_threshold)
                     condition3 = jnp.asarray(leaf_3 == 0, dtype=jnp.bool_)
                     def when_condition3():
@@ -213,7 +213,7 @@ def bind(**bindings):
                             half_accept_4,
                         )
                     def unless_condition3():
-                        probability = _kernel_probability(half_weight_3, energy_error)
+                        probability = _kernel_probability(half_weight_3, half_weight_3, energy_error)
                         take = _returned(callbacks.choose_leaf(subtree_key_3, leaf_3, probability), "choose_leaf", ("take", jnp.bool_))
                         def when_take():
                             (
@@ -273,7 +273,7 @@ def bind(**bindings):
                         sum_log_accept_4 = _kernel_half_weight_2(sum_log_accept_3, half_accept_3)
                         condition6 = jnp.asarray(jnp.logical_not(diverged) & jnp.logical_not(turning_3), dtype=jnp.bool_)
                         def when_condition6():
-                            log_switch = _kernel_log_switch(half_weight_3, weight_3)
+                            log_switch = _kernel_log_switch(half_weight_3, weight_3, weight_3)
                             probability = _kernel_probability_2(log_switch)
                             take = _returned(callbacks.choose_doubling(choice_key_3, probability), "choose_doubling", ("take", jnp.bool_))
                             def when_take_2():
@@ -466,7 +466,7 @@ def bind(**bindings):
                             da_average = _kernel_da_average(da_log_step_bar_3)
                             average_step_2 = da_average
                             schedule_initial = _kernel_schedule_initial(warmup)
-                            schedule_terminal = _kernel_schedule_terminal(warmup)
+                            schedule_terminal = _kernel_schedule_terminal(warmup, warmup)
                             schedule_slow = jnp.asarray((warmup >= 20) & (warmup_index_2 > schedule_initial) & (warmup_index_2 <= schedule_terminal), dtype=jnp.bool_)
                             def when_schedule_slow():
                                 samples_2 = _kernel_samples(samples)
@@ -478,7 +478,7 @@ def bind(**bindings):
                                 schedule_refit = jnp.asarray(schedule_slow & (warmup_index_2 == schedule_boundary), dtype=jnp.bool_)
                                 def when_schedule_refit():
                                     covariance_weight = _kernel_covariance_weight(m2_2, samples_2)
-                                    covariance_regularized = _kernel_covariance_regularized(covariance_weight, m2_2, identity_matrix)
+                                    covariance_regularized = _kernel_covariance_regularized(covariance_weight, m2_2, covariance_weight, identity_matrix)
                                     inverse_mass_2 = covariance_regularized
                                     metric_changed_2 = _scalar_like(True, metric_changed)
                                     window_stop_2 = _kernel_window_stop(samples_2, schedule_terminal, schedule_boundary)
@@ -1561,10 +1561,12 @@ def bind(**bindings):
             from jax.typing import ArrayLike
 
 
-            def kernel(energy_error: ArrayLike) -> jax.Array:
+            def kernel(energy_error: ArrayLike, input_energy_error: ArrayLike, input_energy_error_2: ArrayLike) -> jax.Array:
                 """Compute `updated_energy_error` from the inputs."""
                 energy_error = jnp.asarray(energy_error, dtype=jnp.float32)
-                updated_energy_error = jnp.where(jnp.isnan(energy_error), np.float32(np.asarray(-np.inf, dtype=np.float32)), energy_error)
+                input_energy_error = jnp.asarray(input_energy_error, dtype=jnp.float32)
+                input_energy_error_2 = jnp.asarray(input_energy_error_2, dtype=jnp.float32)
+                updated_energy_error = jnp.where(jnp.isnan(energy_error), np.float32(np.asarray(-np.inf, dtype=np.float32)), input_energy_error_2)
                 return jnp.asarray(updated_energy_error, dtype=jnp.float32)
 
             return kernel
@@ -1582,10 +1584,11 @@ def bind(**bindings):
             from jax.typing import ArrayLike
 
 
-            def kernel(energy_error: ArrayLike) -> jax.Array:
+            def kernel(energy_error: ArrayLike, input_energy_error: ArrayLike) -> jax.Array:
                 """Compute `log_accept` from the inputs."""
                 energy_error = jnp.asarray(energy_error, dtype=jnp.float32)
-                log_accept = jnp.minimum(energy_error, jnp.zeros_like(energy_error))
+                input_energy_error = jnp.asarray(input_energy_error, dtype=jnp.float32)
+                log_accept = jnp.minimum(energy_error, jnp.zeros_like(input_energy_error))
                 return jnp.asarray(log_accept, dtype=jnp.float32)
 
             return kernel
@@ -1625,11 +1628,12 @@ def bind(**bindings):
             from jax.typing import ArrayLike
 
 
-            def kernel(half_weight: ArrayLike, energy_error: ArrayLike) -> jax.Array:
+            def kernel(half_weight: ArrayLike, input_half_weight: ArrayLike, energy_error: ArrayLike) -> jax.Array:
                 """Compute `probability` from the inputs."""
                 half_weight = jnp.asarray(half_weight, dtype=jnp.float32)
+                input_half_weight = jnp.asarray(input_half_weight, dtype=jnp.float32)
                 energy_error = jnp.asarray(energy_error, dtype=jnp.float32)
-                probability = jnp.ones_like(jnp.ones_like(half_weight) + jnp.exp(half_weight - energy_error)) / (jnp.ones_like(half_weight) + jnp.exp(half_weight - energy_error))
+                probability = jnp.ones_like(jnp.ones_like(half_weight) + jnp.exp(input_half_weight - energy_error)) / (jnp.ones_like(half_weight) + jnp.exp(input_half_weight - energy_error))
                 return jnp.asarray(probability, dtype=jnp.float32)
 
             return kernel
@@ -1915,11 +1919,12 @@ def bind(**bindings):
             from jax.typing import ArrayLike
 
 
-            def kernel(half_weight: ArrayLike, weight: ArrayLike) -> jax.Array:
+            def kernel(half_weight: ArrayLike, weight: ArrayLike, input_weight: ArrayLike) -> jax.Array:
                 """Compute `log_switch` from the inputs."""
                 half_weight = jnp.asarray(half_weight, dtype=jnp.float32)
                 weight = jnp.asarray(weight, dtype=jnp.float32)
-                log_switch = jnp.minimum(half_weight - weight, jnp.zeros_like(weight))
+                input_weight = jnp.asarray(input_weight, dtype=jnp.float32)
+                log_switch = jnp.minimum(half_weight - weight, jnp.zeros_like(input_weight))
                 return jnp.asarray(log_switch, dtype=jnp.float32)
 
             return kernel
@@ -2797,9 +2802,9 @@ def bind(**bindings):
                 return jnp.asarray(x, dtype=int)
 
 
-            def kernel(total: ArrayLike) -> jax.Array:
+            def kernel(total: ArrayLike, input_total: ArrayLike) -> jax.Array:
                 """Compute `terminal` from the inputs."""
-                terminal = total - jnp.where(total < 150, jax.lax.div(jnp.asarray(total, dtype=int), jnp.asarray(10, dtype=int)), 50)
+                terminal = total - jnp.where(total < 150, jax.lax.div(jnp.asarray(input_total, dtype=int), jnp.asarray(10, dtype=int)), 50)
                 return _rk_key_or_integer(terminal)
 
             return kernel
@@ -3027,10 +3032,11 @@ def bind(**bindings):
             from jax.typing import ArrayLike
 
 
-            def kernel(weight: ArrayLike, m2: ArrayLike, eye: ArrayLike) -> jax.Array:
+            def kernel(weight: ArrayLike, m2: ArrayLike, input_weight: ArrayLike, eye: ArrayLike) -> jax.Array:
                 """Compute `regularized` from the inputs."""
                 weight = jnp.asarray(weight, dtype=jnp.float32)
                 m2 = jnp.asarray(m2, dtype=jnp.float32)
+                input_weight = jnp.asarray(input_weight, dtype=jnp.float32)
                 eye = jnp.asarray(eye, dtype=jnp.float32)
                 regularized = weight / ((weight + 5) * (weight - 1)) * m2 + np.float32(np.asarray(0.005, dtype=np.float32)) / (weight + 5) * eye
                 return jnp.asarray(regularized, dtype=jnp.float32)
