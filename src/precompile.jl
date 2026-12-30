@@ -6,8 +6,8 @@
 #
 # The same holds for a method as one kernel (`resolved_kernel`): the converter
 # and the code of ReactiveKernels' method form that it calls are compiled once
-# for every method. The workload builds the kernel of one small closed method
-# with each kind of step, and prepares no such kernel. The kernels it made
+# for every method. The small driver workload builds the kernel of one closed
+# method with each kind of step, and prepares no such kernel. The kernels it made
 # callees of are not kept: the image holds no prepared kernel of the workload.
 using PrecompileTools: @setup_workload, @compile_workload
 using Preferences: @load_preference
@@ -112,10 +112,22 @@ _precompile_target() = BlackBoxKernel(:eval; native=NativeBinding((q, control) -
                 end
                 let target = PureKernel(_precompile_gaussian; have=(:position, :control),
                         want=(:logdensity, :gradient))
+                    variates = nuts_variates(20261223, 1, 2, d, 2)
+                    # The procedure in benchmark/single_route/cases.jl needs a closed
+                    # target and reads one transition's draws from the supplied tape.
+                    method = reactive_nuts_method(; value_and_gradient=target, rule=:dynamichmc,
+                        randomness=nuts_randomness(:injected_graph))
+                    program = resolve_method(method; valid=nuts_inputs(method), outputs=nuts_outputs(method))
+                    prototypes = reactive_nuts_prototypes(method; key=map(x -> x[:, 1], variates),
+                        position=q, logdensity=value, gradient=-q, step_size=0.25, inverse_mass=ones(d),
+                        control=ones(d), max_depth=2)
+                    procedure = resolved_procedure(program, prototypes).procedure
+                    ReactiveKernels.prepare_nonallocating(Procedures.update_in_place(procedure))
+
                     method = nuts_segment_method(; value_and_gradient=target, rule=:dynamichmc)
                     inputs, results = nuts_segment_inputs(method), nuts_segment_outputs(method)
                     program = resolve_method(method; valid=inputs, outputs=results)
-                    prototypes = nuts_segment_prototypes(method; variates=nuts_variates(20261223, 1, 2, d, 2),
+                    prototypes = nuts_segment_prototypes(method; variates,
                         position=q, logdensity=value, gradient=-q, step_size=0.25, inverse_mass=ones(d),
                         adaptation=dual_averaging_state(0.25), control=ones(d), n_transitions=2, max_depth=2,
                         divergence_threshold=1000.0)
@@ -128,7 +140,7 @@ _precompile_target() = BlackBoxKernel(:eval; native=NativeBinding((q, control) -
         # `nuts_variates` keeps its prepared kernel: a session makes it again at
         # its first call.
         _NUTS_VARIATES[] = nothing
-        # No method of a session uses the schedules of the two transitions or segment.
+        # No method of a session uses the schedules of the transitions or segment.
         lock(() -> empty!(_NUTS_ENTRIES), _NUTS_ENTRIES_LOCK)
         _NUTS_WORKLOAD[] = true
     end
