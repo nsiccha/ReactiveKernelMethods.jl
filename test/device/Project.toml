@@ -21,9 +21,9 @@ CUDA = "6.4"
 DifferentiationInterface = "0.7.22"
 Enzyme = "0.13.222"
 KernelAbstractions = "0.10"
-ReactiveKernels = "0.2.454"
+ReactiveKernels = "0.2.459"
 ReactiveKernelsCpp = "0.1.25"
-ReactiveKernelsJAX = "0.1.26"
+ReactiveKernelsJAX = "0.1.29"
 julia = "1.10"
 
 # Each of these is named at the commit of test/Project.toml, the two back ends
@@ -49,17 +49,17 @@ rev = "9a8d312faaf6a66f5e3ecb5d1e2d47b053aa12e8"
 
 [sources.ReactiveKernels]
 url = "https://github.com/nsiccha/ReactiveKernels.jl.git"
-rev = "2180cc43e489f5002b550b1bf3ec6d460f191b48"
+rev = "0403c86c73fe9ef8c774b5c3a687811056cc1859"
 subdir = "packages/ReactiveKernels"
 
 [sources.ReactiveKernelsCpp]
 url = "https://github.com/nsiccha/ReactiveKernels.jl.git"
-rev = "2180cc43e489f5002b550b1bf3ec6d460f191b48"
+rev = "0403c86c73fe9ef8c774b5c3a687811056cc1859"
 subdir = "packages/ReactiveKernelsCpp"
 
 [sources.ReactiveKernelsJAX]
 url = "https://github.com/nsiccha/ReactiveKernels.jl.git"
-rev = "2180cc43e489f5002b550b1bf3ec6d460f191b48"
+rev = "0403c86c73fe9ef8c774b5c3a687811056cc1859"
 subdir = "packages/ReactiveKernelsJAX"
 
 [sources.Treebars]

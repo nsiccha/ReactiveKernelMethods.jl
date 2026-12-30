@@ -323,10 +323,10 @@ this file. An entry that breaks something a dependant relies on says
   the portable entry already did. For example, an explicit `min_step_size=1e-250`
   rounds to zero in `Float32`. Omit it or give a representable positive minimum.
 
-### Exporting methods with ReactiveKernels 0.2.454
+### Exporting methods with ReactiveKernels 0.2.459
 
-- **Breaking:** use ReactiveKernels 0.2.454 or later in the 0.2 series,
-  ReactiveKernelsJAX 0.1.26 or later in the 0.1 series and, for C++,
+- **Breaking:** use ReactiveKernels 0.2.459 or later in the 0.2 series,
+  ReactiveKernelsJAX 0.1.29 or later in the 0.1 series and, for C++,
   ReactiveKernelsCpp 0.1.25 or later in the 0.1 series.
 - In prepared Julia transitions, ReactiveKernels can now write expressions
   such as `q + dt * p` and `(q + p - dt * p) / dt` straight into the result
@@ -370,6 +370,13 @@ this file. An entry that breaks something a dependant relies on says
   - Version 0.1.26 fixes a refusal introduced in 0.1.25. For an array
     input without an annotation, the exporter again uses the concrete
     Julia type supplied in `types` to choose a method.
+  - From 0.1.27, with `runtime_checks=:raise`, a compiled function and its
+    gradient report the first failed check across a map. A bounds error in
+    a comprehension could hide an earlier domain error.
+- ReactiveKernelsJAX 0.1.29 can export the HSGP scale when an explicit
+  conversion to `Float32` follows a choice between `Float64` and `Float32`.
+  Earlier versions could refuse the conversion, including when a helper
+  returned the choice.
 - **Breaking:** `cpp_source(...; name=:gamma)` and `name=:round` now fail
   at export because the C library declares those names. Choose a distinct
   entry name such as `name=:warmup_round`.
