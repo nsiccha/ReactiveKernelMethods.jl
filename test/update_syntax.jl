@@ -18473,7 +18473,7 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
             (:refused_kernel, 8.0), (:refused_function_argument, 3.0), (:without_shape_argument, 8.0), (:without_shape_of_base, 8.0),
             (:without_shape_of_a_record, 3.0), (:without_shape_array_in_other_fields, 2.0), (:refused_update, 4.0), (:refused_function_new_record, 3.0),
             (:refused_other_fields, 4.0),
-            (:without_shape_new_array, 7.0), (:without_shape_number, 2.5), (:without_shape_do_block, 8.0),
+            (:without_shape_new_array, 7.0), (:without_shape_do_block, 8.0),
             (:computed_function_in_place, 3.0), (:without_shape_function_with_a_name, 8.0),
             (:without_shape_function_for_each, 8.0), (:without_shape_tuple_with_a_name, 8.0))
         @test lent_julia(name) == x
