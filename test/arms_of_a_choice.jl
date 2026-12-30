@@ -106,6 +106,9 @@ end
         @test all(u -> Base.invokelatest(C.in_julia(lines), inputs(u)...) isa Float64, (1.0, -1.0))
         @test_throws apart(choice) build(C.state(:refused, lines), inputs(1.0); hints)
     end
+    # The author can bind `input_w` while the equation needs two ports for `w`.
+    lines = :(x = let input_w = 2 .* w; sum(ifelse(sum(input_w) > 0, A, transpose(w))) end)
+    @test_throws apart("ifelse(sum(input_w) > 0, A, transpose(w))") build(C.state(:refused, lines), inputs(1.0))
     # A name with a shape from an earlier line or from outside takes the value of the choice. The JAX module gave a vector for
     # each arm, and compiled Julia stopped at the transposed vector.
     @testset "beside a vector: $choice" for (choice, other) in (("u > 0 ? w' : v", "a transposed vector"), ("u > 0 ? v : w'", "a transposed vector"),

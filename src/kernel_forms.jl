@@ -22,7 +22,7 @@ const _KERNEL_FORMS = let
         :body => kinds("block"),
         :branch => kinds("adjoint and assignment block boolean comparison do elseif lambda number or range " *
             "record splice try tuple", operands),
-        :broadcast => kinds("adjoint block do kw number parameters splice try tuple", operands),
+        :broadcast => kinds("adjoint block comparison do kw number parameters splice try tuple", operands),
         :call => kinds("adjoint and annotation block boolean colon comparison curly do first_index generator " *
             "kw lambda last_index literal number or parameters quoted range record self splat " *
             "splice string string_literal try tuple", operands),
@@ -30,7 +30,7 @@ const _KERNEL_FORMS = let
         :comparison_operator => kinds("name"),
         :comprehension => kinds("generator"),
         :computed_call => kinds("adjoint block do function lambda number range splice try tuple", operands),
-        :condition => kinds("and block boolean call choice comparison draw field name operator or qualified_call " *
+        :condition => kinds("and block boolean call choice comparison draw field let name operator or qualified_call " *
             "ref splice step"),
         :curly => kinds("call field name number"),
         :destination => kinds("annotation call choice discard field name record ref splat tuple"),

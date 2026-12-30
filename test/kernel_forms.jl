@@ -186,7 +186,8 @@ end
     end
     @test_throws "as a function argument" expand("step!(n, y) = begin y = sum(Float64[i for i in 1:n]) end")
     # Keep a more specific diagnostic, even for syntax missing from the list.
-    @test_throws "cannot use `global`;" expand("step!(n, y) = begin global y = n end")
+    @test_throws "cannot use `global y = n`; a kernel gives a value to its own names, and to none of the module" expand(
+        "step!(n, y) = begin global y = n end")
     # A pure kernel goes directly to ReactiveKernels.
     pure = expand("sample(w, n) = w[let i = n; i end]")
     @test Meta.isexpr(pure, :macrocall) && first(pure.args) == GlobalRef(ReactiveKernelMethods.ReactiveKernels, Symbol("@kernel"))

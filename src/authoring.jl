@@ -179,14 +179,19 @@ struct _MathLayout <: _EquationLayout
     author::Module
     held::Dict{Symbol,Any}    # what the block around the text binds (`_TextPlace`)
     later::Vector{Any}
+    spelling::Tuple           # renamed input ports => names in the author's text
 end
-_MathLayout(ports, expressions, place, later=()) = _MathLayout(ports, expressions, place.author, place.held, Any[later...])
+_MathLayout(ports, expressions, place, later=(), spelling=()) =
+    _MathLayout(ports, expressions, place.author, place.held, Any[later...], spelling)
 _MathLayout(ports, expressions, author::Module) = _MathLayout(ports, expressions, _TextPlace(author))
 function _math_values(m::_MathLayout, args, again::Bool, arms=nothing)
     env = _kernel_arguments(m.ports,args)
     isempty(m.held) || (env[_OF_THE_BLOCK] = m.held)
     again && (env[_SECOND_PASS] = true)
-    isnothing(arms) || (env[_ARMS_APART] = arms)
+    if !isnothing(arms)
+        env[_ARMS_APART] = arms
+        isempty(m.spelling) || (env[_ARM_NAMES] = m.spelling)
+    end
     isempty(m.later) || (env[_CALLED_LATER] = m.later)
     env
 end
@@ -236,13 +241,14 @@ function _check_kernels_there(place)
 end
 
 Base.@nospecializeinfer function _source_math(s, derived, @nospecialize(dest), @nospecialize(spec), @nospecialize(ports::Tuple),
-        @nospecialize(names::Tuple), @nospecialize(want), @nospecialize(expressions::Tuple), place, @nospecialize(later::Tuple=()))
+        @nospecialize(names::Tuple), @nospecialize(want), @nospecialize(expressions::Tuple), @nospecialize(spelling::Tuple),
+        place, @nospecialize(later::Tuple=()))
     _check_kernels_there(place)
     types = _source_ports(s,ports,names)
     if !isnothing(s.layouts)
         _called_identities!(s,expressions,ports,names,place)
         parameters = _julia_names(ports)
-        rule = _LayoutRule(names,_source_names(s,dest),_MathLayout(parameters,Any[expressions...],place,later))
+        rule = _LayoutRule(names,_source_names(s,dest),_MathLayout(parameters,Any[expressions...],place,later,spelling))
         _layout_rule!(rule.infer,s,rule.outputs,names)
         push!(get!(Vector{Any},s.build.computed,spec),rule)
         w, u = length(expressions) == 1 ? _filled(only(expressions)) : (nothing,nothing)
@@ -296,16 +302,28 @@ _src_isname(x) = x isa Symbol || _src_splice(x) || (Meta.isexpr(x,:tuple) && all
 
 # A call to a captured free method resolves its field dynamically. Keep the
 # lexical spelling as the RK port while binding it to the resolved quantity.
-function _src_port_hint(x)
+function _src_port_hint(x, fields=true)
     x isa QuoteNode && return x.value isa Symbol ? x.value : nothing
     x isa Symbol && return x
-    _src_splice(x) && return _src_port_hint(only(x.args))
+    _src_splice(x) && return _src_port_hint(only(x.args), fields)
     Meta.isexpr(x, :call) || return nothing
     op = first(x.args)
     op in (_src_ref(:_kernel_slots), _src_ref(:_kernel_operand), _src_ref(:_kernel_target),
-        _src_ref(:_kernel_single_slot), _src_ref(:_kernel_expression_value)) && return _src_port_hint(last(x.args))
-    op in (_src_ref(:_kernel_field), _src_ref(:_kernel_ref)) || return nothing
-    _src_port_hint(last(x.args))
+        _src_ref(:_kernel_single_slot), _src_ref(:_kernel_expression_value)) && return _src_port_hint(last(x.args), fields)
+    op === _src_ref(:_kernel_ref) || fields && op === _src_ref(:_kernel_field) || return nothing
+    _src_port_hint(last(x.args), fields)
+end
+
+# The reads of `w` in `2 .* w` and `transpose(w)` can have different ports: the latter also checks for a
+# method of the state. Keep both reads. Only a diagnostic uses the original name. A field's last part
+# alone does not identify it, and an author can have a name such as `input_w` too.
+function _src_port_spelling(ports, names)
+    spelling = Pair{Symbol,Symbol}[]
+    for i in eachindex(ports)
+        name = _src_port_hint(names[i], false)
+        name isa Symbol && name !== ports[i] && Base.isidentifier(name) && push!(spelling, ports[i] => name)
+    end
+    Tuple(spelling)
 end
 
 # The RK definition shares a lexical namespace with the Julia calls in its
@@ -432,7 +450,7 @@ function _src_math(ctx,dest,rhs,derived,line,caller)
         Expr(:(=), Expr(:call,gensym(:equation),ports...),Expr(:block,line,eqs...)))
     want = length(wants)==1 ? only(wants) : Tuple(wants)
     _src_call(:_source_math,ctx,derived,dest,spec,QuoteNode(Tuple(ports)),Expr(:tuple,names...),QuoteNode(want),
-        QuoteNode(Tuple(Any[_without_own_values(last(eq.args)) for eq in eqs])),
+        QuoteNode(Tuple(Any[_without_own_values(last(eq.args)) for eq in eqs])), QuoteNode(_src_port_spelling(ports, names)),
         _src_place(rhs, Expr(:macrocall,GlobalRef(Base,Symbol("@__MODULE__")),line)), _src_later(rhs,caller)...)
 end
 # The functions that `rhs` calls and that `caller` does not have now, as the last argument of the two functions that

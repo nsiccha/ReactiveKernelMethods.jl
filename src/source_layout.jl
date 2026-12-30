@@ -1837,6 +1837,7 @@ const _OF_THE_BLOCK = Symbol("#of the block")
 # And so does this one, for `_check_arms` alone: what stands under it is a list, which gets the choices whose arms do not go
 # together, each once and with what its arms are (`_arms_apart`).
 const _ARMS_APART = Symbol("#arms apart")
+const _ARM_NAMES = Symbol("#arm names")
 _asks_arms(env::Dict{Symbol,Any}) = haskey(env, _ARMS_APART)
 _arms_of(env::Dict{Symbol,Any}) = get(env, _ARMS_APART, nothing)
 function _tell_apart!(env::Dict{Symbol,Any}, x::Expr, @nospecialize(a), @nospecialize(b))
@@ -1844,6 +1845,7 @@ function _tell_apart!(env::Dict{Symbol,Any}, x::Expr, @nospecialize(a), @nospeci
     isnothing(kinds) && return nothing
     # An `elseif` is said as the choice that it is.
     x.head === :elseif && (x = Expr(:if, Any[_strip_block(part) for part in x.args]...))
+    haskey(env, _ARM_NAMES) && (x = _said_replaced(x, Dict{Symbol,Any}(env[_ARM_NAMES])))
     arms = env[_ARMS_APART]::Vector{Any}
     any(y -> first(y) == x, arms) || push!(arms, x => kinds)
     nothing

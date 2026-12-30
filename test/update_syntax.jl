@@ -24193,14 +24193,15 @@ end
         @test julia_within(guarded) == (5.0, 3.0, [1.0, 2.0])
         @test occursin(order, refused_within(guarded))
     end
-    @testset "into an expression: $line" for (line, root, instead) in ((:(w'[1] = 4.0), "w'", :(w[1] = 4.0)),
-            (:(identity.(w)[1] = 4.0), "identity.(w)", nothing))
+    # The adjoint shares storage with w. The broadcast writes a fresh array, so it leaves no write to w.
+    @testset "into an expression: $line" for (line, root, instead) in ((:(w'[1] = 4.0), "w'", (:(w[1] = 4.0),)),
+            (:(identity.(w)[1] = 4.0), "identity.(w)", ()))
         @test refused_within((:(go!() = (x = ($line; sum(w)))),)) == "a kernel update cannot use the assignment " *
             "`$(line)` inside an expression; $order. Check whether `$root` shares storage. For a view, write through " *
             "the original array at the corresponding indices"
         @test refused_within((:(go!() = ($line; x = sum(w))),)) isa String
         in_julia = julia_within((:(go!() = (x = ($line; sum(w)))),))
-        @test run_within((:(go!() = ($instead; x = sum(w))),)) == (in_julia[1:2], in_julia[1:2])
+        @test run_within((:(go!() = ($(instead...); x = sum(w))),); outputs=(:x, :n, :w)) == (in_julia, in_julia)
     end
     # Where the expression can be an array of the state itself, the words name that array.
     @testset "into an expression that can be an array of the state" begin
