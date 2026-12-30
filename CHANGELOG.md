@@ -345,6 +345,14 @@ this file. An entry that breaks something a dependant relies on says
   such as `q + dt * p` and `(q + p - dt * p) / dt` straight into the result
   in one loop. For dense vectors of the prepared type, the driver borrows
   both inputs. A view can still need a conversion buffer.
+- A prepared Julia kernel that copies a matrix and updates a column can
+  now keep one working matrix after the first call. For a store of draws
+  this costs one extra store per preparation and saves allocating it at
+  each step. The sampler still alternates between two result buffers.
+- When a method saves an array under a second name before a loop fills
+  its columns, the compiled procedure can copy the saved value once and
+  write each column in place. Earlier versions copied the entire array
+  on every write.
 - **Regenerate JAX modules** that use `end` in a `getindex` or `view` call
   inside another array's brackets. In `w[getindex(q, end - 1)]`, `end` now
   means the last index of `w`, as in Julia. Using the last index of `q` could
