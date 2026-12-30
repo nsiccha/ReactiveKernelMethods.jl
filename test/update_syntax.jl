@@ -24683,7 +24683,7 @@ end
     @testset "a slice of a computed vector: $line" for line in (
             :(x = sum((2w)[order])),
             :(y = 2w; x = sum(y[order])),
-            :(y = [2w[j] for j in axes(w, 1)]; x = sum(y[order])))
+            :(y = zero(w); y = [2w[j] for j in axes(w, 1)]; x = sum(y[order])))
         check(line, 8.0)
     end
     @testset "not built yet: $line" for (line, instead, value) in (
