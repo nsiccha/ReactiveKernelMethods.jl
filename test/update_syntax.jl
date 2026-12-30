@@ -5246,8 +5246,7 @@ end
             a += sum(part.values)
         end
     end
-    # What a size decides holds for the sizes that decide it the same way. A
-    # size compared with another size:
+    # Compare two sizes, either at each call or once with size_comparisons=:static.
     longer!() = begin
         if length(x) < length(mean)
             a += mean[1]
@@ -16791,7 +16790,8 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
     branches(x::ReactiveKernelMethods.Repeat) = branches(x.body)
     branches(x) = 0
     chosen = (; a=1.0, x=[1.0, 2.0], part=nothing, mean=0.5)
-    build(update, inputs=chosen; constants=(; fast=true)) = compile_state_transition(S.choices, update, inputs; outputs=(:a,), constants)
+    build(update, inputs=chosen; constants=(; fast=true), kw...) =
+        compile_state_transition(S.choices, update, inputs; outputs=(:a,), constants, kw...)
     fixed = (; bucket=(; structured=true, baseline=false, rounds=3), family=(; scale=:log_scale))
     without = (; a=1.0, x=[1.0, 2.0], bucket=(; loading=[1.0, 2.0], weight=0.5),
         values=(; log_scale=[1.0, 3.0], other=[5.0]), prior=nothing, n=2)
@@ -16906,7 +16906,14 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
     # What a size decided holds for the sizes that decide it the same way. The
     # program prints each such comparison, and every way of running it tests them.
     holds(s) = String[m.captures[1] for m in eachmatch(r"holds at entry: (.*)", program_text(s))]
-    sized, longer = build(:size!), build(:longer!, (; chosen..., mean=[4.0, 5.0, 6.0]))
+    sized = build(:size!)
+    vectors = (; chosen..., mean=[4.0, 5.0, 6.0])
+    longer = build(:longer!, vectors; size_comparisons=:static)
+    by_length = build(:longer!, vectors)
+    @test isempty(holds(by_length))
+    @test branches(by_length.method.body) == 1
+    @test only(run!(by_length)) == 5.0
+    @test only(run!(by_length; mean=[4.0, 5.0])) == 2.0
     sliced, written, computed = build(:sliced!), build(:written!), build(:computed!, (; chosen..., mean=[2.0, 3.0]))
     field = part(:field_size!)
     @test holds(sized) == ["size(x, 1) > 0", "length(x) != 0"]

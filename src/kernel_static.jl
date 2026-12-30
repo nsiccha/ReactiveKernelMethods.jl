@@ -12,9 +12,10 @@
 #      values of the run. A `Symbol` names a field: `values[family.scale]`;
 #   2. `isnothing(x)` and `x isa T`: every quantity has one type, that of its example.
 #      `x === nothing` and `x !== nothing` are `isnothing(x)` and `!isnothing(x)`;
-#   3. a size compared with an integer or with another size: `size(x, d) > 0`,
-#      `length(x) == 0`, `length(rows) < length(gradient)`. A size is an `Int`,
-#      so `length(x) === 0` is `length(x) == 0`.
+#   3. a size compared with a fixed integer: `size(x, d) > 0`, `length(x) == 0`.
+#      With `size_comparisons=:static` this includes two sizes, as in
+#      `length(rows) < length(gradient)`. A size is an `Int`, so `length(x) === 0`
+#      is `length(x) == 0`.
 #      What 2 and 3 decide holds for the example. The method tests at entry
 #      that what it is given decides the same way (`_entry_conditions`);
 #   4. a parameter that the call leaves out and whose default is `nothing`, and
@@ -249,6 +250,8 @@ end
 Base.@nospecializeinfer function _static_compare(s, op, @nospecialize(a), @nospecialize(b))
     (a === _not_built || b === _not_built) && return _not_built       # beside a value of the run, the run compares
     (a isa _LentTest || b isa _LentTest) && return _static_asks(a, b)
+    # Leave both arms in the program. Only a comparison that chose an arm needs an entry check.
+    a isa _BuiltSize && b isa _BuiltSize && s.source.build.size_comparisons === :runtime && return _not_built
     identical = op === (===) || op === (!==)
     if a isa _BuiltSize || b isa _BuiltSize
         if identical
