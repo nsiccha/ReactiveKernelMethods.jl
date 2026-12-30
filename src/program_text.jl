@@ -239,7 +239,8 @@ function _slice_text(kernel, inputs)
     index = origin == 1 ? String(inputs[2]) :
         origin < 1 ? string(inputs[2], " + ", 1 - origin) : string(inputs[2], " - ", origin - 1)
     read ? string(name, "(", inputs[1], "; dim = ", dimension, ", index = ", index, ")") :
-        string(name, "(", inputs[1], "; dim = ", dimension, ", index = ", index, ", with = ", inputs[3], ")")
+        string(name, "(", inputs[1], "; dim = ", dimension, ", index = ", index, ", with = ", inputs[3],
+            kernel.add ? ", add = true)" : ")")
 end
 
 # The lines of `outputs = kernel(inputs)`. The first is the statement. Any

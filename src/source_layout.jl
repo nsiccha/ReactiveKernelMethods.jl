@@ -986,7 +986,7 @@ end
 # (`_more_layouts!`): what a line is read by has to be true there (`_check_told`).
 # With `spare=false` the example of an input is not taken, and only what the
 # equations and `hints` say is an answer (`_spare_hinted`).
-function _layout_found(s, name::Symbol; again::Bool=false, spare::Bool=true)
+function _layout_found(s, name::Symbol; again::Bool=false, spare::Bool=true, rounds::Bool=false)
     layouts = s.layouts
     isnothing(layouts) && return nothing
     haskey(layouts.values, name) && return Some(layouts.values[name])
@@ -1004,6 +1004,15 @@ function _layout_found(s, name::Symbol; again::Bool=false, spare::Bool=true)
     end
     among = Symbol[n for n in seen if haskey(layouts.spares, n) && (spare || _spare_hinted(s, n))]
     found, unanswered, input = copy(layouts.values), _LayoutRule[], nothing
+    # A slice update asks only for the type of the index, which may come
+    # from a table indexed by a round number. The round has type Int even
+    # before its loop has a body. Keep that example local to this query
+    # so it cannot decide a later branch by the size of the table.
+    if rounds
+        for n in seen
+            n in s.build.rounds && get!(found, n, 1)
+        end
+    end
     while !haskey(found, name)
         k = findfirst(rule -> all(n -> haskey(found, n), rule.inputs), rules)
         if !isnothing(k)

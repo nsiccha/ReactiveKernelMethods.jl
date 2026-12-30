@@ -450,7 +450,7 @@ function _procedure_call!(out, b::_ProcedureBuilder, k::_ReplaceSlice{D}, inputs
     array, index, value = inputs
     stored = _procedure_entry!(out, b, array, value)
     push!(out, Procedures.ReplaceSlice(only(_procedure_name(b, outputs)), b.names[array], b.names[index], stored;
-        dimension=D, origin=k.origin))
+        dimension=D, origin=k.origin, add=k.add))
 end
 # The value a store writes. Julia converts what is stored in an array of
 # another number type, entry by entry, and so did the kernel text this package

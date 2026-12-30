@@ -284,7 +284,8 @@ function _emit_kernel(out, op::_IndexedStorage{D}, id; rk_options...) where D
     if writing
         println(out, "    if jnp.shape(rhs) != shape:")
         println(out, "        raise ValueError('replacement slice shape')")
-        println(out, "    return array.at[selection].set(rhs) if n else array")
+        update = op.add ? "add" : "set"
+        println(out, "    return array.at[selection].$(update)(rhs) if n else array")
     else
         println(out, "    return array[selection] if n else jnp.zeros(shape, dtype=array.dtype)")
     end

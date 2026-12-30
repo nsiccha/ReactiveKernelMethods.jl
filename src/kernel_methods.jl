@@ -365,13 +365,14 @@ mutable struct _BuildFacts
     given_twice::Vector{Any}         # the copies of a state that was given one quantity for two inputs (`_GivenTwice`)
     states_of::Vector{Any}           # the phase points, the copies of states, and the states that an expression takes whole (`_StateRecord`)
     given_states::Vector{Any}        # what held a named tuple or a state of another kind and is given a state (`_note_given_state!`)
+    stored_outside::Tuple            # a branch of the method can defer the replacement of one of these arrays
 end
 _BuildFacts() = _BuildFacts(_BuildFrame(), Dict{Any,Symbol}(), Any[], Any[], :static, 0, Set{Symbol}(), identity, Set{Symbol}(), Symbol[],
     Dict{Symbol,Vector{Symbol}}(), _BankLength[], Any[], IdDict{Any,Any}(), Dict{Symbol,Any}(), Dict{Symbol,Any}(), Dict{Symbol,Any}(), Any[],
     Pair{Symbol,Symbol}[], Dict{Symbol,Int}(),
     Any[], (), nothing, Dict{Symbol,Any}(), Set{Any}(), Dict{Any,Any}(), Dict{Symbol,String}(), Dict{Symbol,Union{Symbol,String}}(),
     Set{Symbol}(), Set{Symbol}(), Any[], Dict{Symbol,Pair{Symbol,Symbol}}(), Any[], Pair{String,Symbol}[], Any[], Any[], Any[], Any[], nothing,
-    IdDict{Any,Vector{Any}}(), Set{Symbol}(), Any[], Any[], Any[])
+    IdDict{Any,Vector{Any}}(), Set{Symbol}(), Any[], Any[], Any[], ())
 
 # The arguments are a dictionary, since each call and each lifted operand adds
 # names: a `NamedTuple` of them would be a new type, and new code, every time.
@@ -2345,6 +2346,7 @@ end
 Base.@nospecializeinfer function _kernel_bodies(ctx, @nospecialize(states::Tuple), @nospecialize(entries::Tuple),
         @nospecialize(bindings::NamedTuple), @nospecialize(constants::NamedTuple), @nospecialize(groups::NamedTuple);
         @nospecialize(phases::NamedTuple=(;)), pieces=nothing, @nospecialize(stored_outside::Tuple=()))
+    ctx.build.stored_outside = stored_outside
     members = (;)
     for i in 1:nfields(states)
         spec = getfield(states, i)
@@ -3417,6 +3419,79 @@ function _refuse_full_fill(lhs, said)
         "For a matrix `M` and a vector `v` of length `length(M)`, write `M .= reshape(v, size(M))`" :
         "With one colon for each dimension, write `$whole`"
     throw(ArgumentError("`$(_statement_said(line))` writes every entry at once. $advice"))
+end
+
+# A single index and a value already at hand, as in `visits[i] += 1` or
+# `a[:, i] .+= delta`. Keep the full expression where a call can change the
+# place, or where the build cannot prove this is a single, matching slice.
+function _kr_add_slice(lhs, rhs, env, fallback)
+    selection = _src_selection(lhs)
+    isnothing(selection) && return fallback
+    d, origin, array, index = selection
+    array isa Symbol && index isa Symbol || return fallback
+    other = Meta.isexpr(lhs, :ref, 2) && Meta.isexpr(rhs, :ref, 2) &&
+        first(rhs.args) === array && last(rhs.args) isa Symbol
+    other || rhs isa Union{Symbol,Int,Float64} || return fallback
+    step = gensym(:step)
+    add = _kr_call(:_kernel_add_slice, env, QuoteNode(array), QuoteNode(index), QuoteNode(rhs),
+        d, origin, length(lhs.args) - 1)
+    :(let $step = $add
+        $step === nothing ? $fallback : $step
+    end)
+end
+function _one_slice_index(ctx, n)
+    n isa Symbol || return false
+    # A local can share its spelling with an unrelated scalar input. Until
+    # the equations or a hint establish its layout, keep the ordinary write
+    # and its check of any example it uses. This applies to both indices.
+    at = _layout_found(ctx, n; again=true, spare=false, rounds=true)
+    !isnothing(at) && something(at) isa Integer && !(something(at) isa Bool)
+end
+function _kernel_add_slice(s, name, i, rhs, d, origin, rank)
+    ctx = s.source
+    isnothing(ctx.layouts) && return nothing
+    array, index = _kernel_refers(s, name), _kernel_refers(s, i)
+    array isa Symbol && index isa Symbol || return nothing
+    # A deferred write can replace the original slice with itself on the
+    # path without a write. Adding it there would double its value.
+    array in ctx.build.stored_outside && return nothing
+    # A vector of indices reads all the old entries first. Repeated indices
+    # then keep the last replacement, even for an updating assignment.
+    _one_slice_index(ctx, index) || return nothing
+    a = _layout_so_far(ctx, array)
+    a isa AbstractArray && ndims(a) == rank || return nothing
+    T = eltype(typeof(a))
+    T in (Int, Float32, Float64) || return nothing
+    if rhs isa Expr
+        # x[i] += x[j] reads the *current* x[j], even when i == j.
+        j = _kernel_refers(s, last(rhs.args))
+        _one_slice_index(ctx, j) || return nothing
+    else
+        value = rhs isa Symbol ? _kernel_refers(s, rhs) : rhs
+        v = value isa Symbol ? _layout_so_far(ctx, value) : value
+        # The portable store converts before adding. Julia usually converts
+        # afterwards. Keep mixed arithmetic and broadcasting in the expression.
+        if rank == 1
+            typeof(v) === T || (rhs isa Int && T <: AbstractFloat) || return nothing
+        else
+            v isa AbstractArray && eltype(typeof(v)) === T &&
+                axes(v) == Tuple(axes(a, k) for k in 1:rank if k != d) || return nothing
+        end
+    end
+    _kernel_ref(s, name)
+    _kernel_ref(s, i)
+    if rhs isa Symbol
+        slot = _kernel_ref(s, rhs)
+        before = nothing
+    else
+        slot = _free_slot(ctx, Symbol("#increment", length(ctx.index) + 1))
+        before = rhs isa Expr ?
+            _source_recipe(ctx, false, slot, _ReadSlice{1}(1), (array, _kernel_ref(s, last(rhs.args)))) :
+            _source_literal(ctx, slot, rhs)
+    end
+    target = _kernel_target(s, name)
+    write = _source_recipe(ctx, false, target, _ReplaceSlice{d}(origin, true), (array, index, slot))
+    isnothing(before) ? write : Sequence(before, write)
 end
 
 # The storage behind `v[i] = x` takes the index and the value from quantities.
@@ -5007,6 +5082,9 @@ function _kr_block(x, env, line, caller, derived, of=nothing)
             isnothing(refused) || return refused
             lhs, rhs = x.args
             code = _kr_assign(lhs,Expr(:call,_kr_updates[x.head],lhs,rhs),env,line,caller,derived,_kr_said(x,of))
+            if x.head in (:(+=), :(.+=)) && isdefined(caller, :+) && getglobal(caller, :+) === (+)
+                code = _kr_add_slice(lhs, rhs, env, code)
+            end
             startswith(String(x.head),'.') ? _kr_call(:_kernel_into!,env,code,_kr_place(line)) : _kr_only_read(lhs,env,code)
         end
     elseif x.head === :macrocall && first(x.args) === Symbol("@__dot__")

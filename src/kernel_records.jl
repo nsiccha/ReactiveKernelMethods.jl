@@ -2317,7 +2317,9 @@ function _known_after!(ctx, held, x::Transition)
     x.kernel isa _ReadSlice && return _now_holds!(held, only(x.outputs), get(held, first(x.inputs), _not_built))
     if x.kernel isa _ReplaceSlice
         n = only(x.outputs)
-        get(held, n, _not_built) === get(held, last(x.inputs), _not_built) || delete!(held, n)
+        if x.kernel.add || get(held, n, _not_built) !== get(held, last(x.inputs), _not_built)
+            delete!(held, n)
+        end
         return held
     end
     foreach(n -> delete!(held, n), x.outputs)

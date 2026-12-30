@@ -1034,7 +1034,7 @@ function _names_after!(w::_NameWalk, at::_Known, x::Union{Assign,CopyFields,Publ
 end
 function _names_after!(w::_NameWalk, at::_Known, x::Transition)
     if x.kernel isa _ReplaceSlice && x.outputs == (first(x.inputs),)
-        _asks!(w, at, Base.tail(x.inputs))
+        _asks!(w, at, x.kernel.add ? x.inputs : Base.tail(x.inputs))
         _writes_into!(w, at, only(x.outputs); entry=true)
         return at
     end

@@ -844,6 +844,47 @@ end
         a = (; n, mu=a.mu + d / n, var=a.var + (d * d - a.var) / n)
     end
 end
+@kernel visit_counts(visits) = begin
+    go!() = begin
+        for i in eachindex(visits)
+            visits[i] += 1
+        end
+    end
+end
+@kernel add_columns(total, delta) = begin
+    go!() = begin
+        for i in axes(total, 2)
+            total[:, i] .+= delta
+        end
+    end
+end
+@kernel add_entries(total, i, delta) = begin
+    go!() = begin
+        total[i] += delta
+    end
+end
+@kernel add_from_self(x, j) = begin
+    go!() = begin
+        for i in eachindex(x)
+            x[i] += x[j]
+        end
+    end
+end
+@kernel deferred_sum(total, i, delta, take) = begin
+    go!() = begin
+        if take
+            total[i] += delta
+        end
+    end
+end
+# A small equation for the shipped reader loop. Two stations update one coordinate.
+ReactiveKernels.@kernel site_step(p, q, seen, mu, log_scale, draw, epsilon, gradient, step, scale) = begin
+    next_precision = p + step
+    next_pull = q + gradient
+    precision_step = step
+    pull_step = gradient
+end
+
 # One column of totals per bin. Each column of a batch goes to the bin it
 # names, in order, and several columns can name the same bin.
 @kernel binned(total, bin, value) = begin
@@ -1607,6 +1648,40 @@ end
 @kernel late_rows(at, rows, v, x) = begin
     go!() = begin
         pick_late!(__self__, v)
+    end
+end
+# The input `at` belongs to the state. Only the copy into `rows` establishes
+# the layout of the free update's variable with the same spelling.
+@kernel double_late!(t, v) = begin
+    at = opaque(v)
+    u = copy(v)
+    u[at] += u[at]
+    t.result = u
+    t.rows = at
+end
+@kernel double_known!(t, v) = begin
+    at = opaque(v)
+    t.rows = at
+    u = copy(v)
+    u[at] += u[at]
+    t.result = u
+end
+@kernel add_late_rhs!(t, v, i) = begin
+    at = opaque(v)
+    u = copy(v)
+    u[i] += u[at]
+    t.result = u
+    t.rows = at
+end
+@kernel indexed_sum(at, rows, result, v, i) = begin
+    late!() = begin
+        double_late!(__self__, v)
+    end
+    known!() = begin
+        double_known!(__self__, v)
+    end
+    rhs!() = begin
+        add_late_rhs!(__self__, v, i)
     end
 end
 # The same, handed to an update that only reads it: no line is read by the example of the input `at`.
@@ -18134,6 +18209,17 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         "write_columns" => (owned(S.grid, :columns!, (; A=reshape(collect(1.0:12.0), 3, 4), picked=[4, 2],
             V=[-1.0 -4.0; -2.0 -5.0; -3.0 -6.0]), (:A,)),
             ([1.0 -4.0 7.0 -1.0; 2.0 -5.0 8.0 -2.0; 3.0 -6.0 9.0 -3.0],), 0),
+        "add_visit" => (owned(S.visit_counts, :go!, (; visits=[3, 0, 7]), (:visits,)), ([4, 1, 8],), 0),
+        "add_from_self" => (owned(S.add_from_self, :go!, (; x=[2.0, 4.0, 8.0], j=2), (:x,)), ([6.0, 8.0, 16.0],), 0),
+        "add_column" => (owned(S.add_columns, :go!, (; total=[1.0 2.0; 3.0 4.0], delta=[0.5, -1.0]), (:total,)),
+            ([1.5 2.5; 2.0 3.0],), 0),
+        "add_repeated" => (owned(S.add_entries, :go!, (; total=[3.0, 2.0], i=[2, 2], delta=[5.0, 7.0]), (:total,)),
+            ([3.0, 9.0],), 0),
+        "add_sites" => (ReactiveKernelMethods.reader_site_visits((; site_visit=S.site_step);
+            precision=[1.0, 2.0], pull=[3.0, 5.0], seen=[false, false], precision_sum=[3.0], pull_sum=[8.0],
+            offsets=[0, 1, 2], coordinate=[1, 1], position=[1], batch=[1, 2], mean=[0.0], log_scale=[0.0],
+            draw=[0.0], epsilon=[0.0], gradient=[2.0 3.0], step=0.5, scale=1.0),
+            ([1.5, 2.5], [5.0, 8.0], [true, true], [4.0], [13.0]), 0),
         "column_sum" => (owned(S.binned, :add_columns!, binned, (:total,)), ([3.0 1.0 5.0; 5.0 0.0 3.0],), 0),
         "column_from_itself" => (owned(S.binned, :reflect_columns!, binned, (:total,)), ([6.0 2.0 10.0; 10.0 0.0 6.0],), 0),
         # Slot 3 reads the column that slot 1 moved: dot([3, 7], [3.5, 8.5]) = 70.
@@ -18426,6 +18512,30 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         @test calls[] == n
         @test isapprox_values(values(transition!(native)), expected)
         @test calls[] == 2n
+    end
+    @testset "slice addition in $name" for name in ("add_visit", "add_column", "add_from_self", "add_repeated", "add_sites")
+        s, expected, _ = last(only(filter(pair -> first(pair) == name, cases)))
+        @test check_program(s) === s
+        text = program_text(s.program)
+        P = ReactiveKernels.Procedures
+        procedure = resolved_procedure(s).procedure
+        result = P.interpret(procedure, (s.inputs[n] for n in s.program.inputs)...)
+        @test (length(expected) == 1 ? (result,) : Tuple(result)) == expected
+        if name == "add_repeated"
+            # Julia reads both old entries before replacing either. The last write wins.
+            @test !occursin("add = true", text)
+        elseif name == "add_sites"
+            @test count("add = true", text) == 2
+            additions(block) = sum(step -> step isa P.ReplaceSlice ? Int(step.add) :
+                sum(additions, P.blocks(step); init=0), block; init=0)
+            @test additions(procedure.body) == 2
+        else
+            @test count("replace_slice(", text) == count("add = true", text) == 1
+            @test count("read_slice(", text) == (name == "add_from_self" ? 1 : 0)
+            loop = only(filter(x -> x isa P.Repeat, procedure.body))
+            @test only(filter(x -> x isa P.ReplaceSlice, loop.body)).add
+            @test count(x -> x isa P.ReadSlice, loop.body) == (name == "add_from_self" ? 1 : 0)
+        end
     end
     # A default sees the arguments declared before it and no later one, also where the call gives the later one
     # (0.1.97). Each is built by itself and held to the same text in plain Julia, which gives these values from 1.10.12
@@ -23216,24 +23326,39 @@ end
     end
 end
 
-# The calls below take one to three vectors and give one vector or one number. With one such result the C++
-# entry takes pointers and lengths. Its header checks the call, and the host prints the length it got.
+# Vectors and numbers use pointers and lengths. A matrix uses the record interface.
 module ArgumentCpp
 using ReactiveKernelMethods: cpp_source, cpp_header
 include("portable_c_host.jl")
+function check(s, name, expected::AbstractMatrix)
+    decl, body = String[], IOBuffer()
+    println(body, "static void check(void) {\n  $(name)_inputs in = {0};\n  $(name)_outputs out = {0};")
+    assign!(body, decl, "in", s.inputs)
+    buffers!(body, decl, "out.rk_result", expected)
+    println(body, "  int status = $name(&in, &out);\n  printf(\"case 1 status %d\\n\", status);")
+    emit_print(body, "1 total", "out.rk_result", expected)
+    println(body, "}")
+    host = host_program(decl, String(take!(body)), ["check"])
+    lines = output_lines(compile_and_run(cpp_source(s; name), cpp_header(s; name), host))
+    lines[("case", "1")] == "status 0" && parity(lines, 1, "total", expected; exact=true)
+end
 function check(s, name, expected)
     decl, args = String[], String[]
     for n in s.program.inputs
         v = s.inputs[n]
-        push!(decl, "static double $n[] = {$(join(cvalue.(v), ", "))};")
-        push!(args, "$n, $(length(v))")
+        if v isa AbstractVector
+            push!(decl, "static $(ctype(eltype(v))) $n[] = {$(join(cvalue.(v), ", "))};")
+            push!(args, "$n, $(length(v))")
+        else
+            push!(args, cvalue(v))
+        end
     end
     if expected isa AbstractVector
-        out = "double result[$(length(expected))] = {0}; int64_t length = -1;"
+        out = "$(ctype(eltype(expected))) result[$(length(expected))] = {0}; int64_t length = -1;"
         push!(args, "result, $(length(expected)), &length")
         print_result = """
             printf(" %lld", (long long)length);
-            if (length == $(length(expected))) for (int64_t i = 0; i < length; ++i) print_double(result[i]);
+            if (length == $(length(expected))) for (int64_t i = 0; i < length; ++i) $(printer(eltype(expected)))(result[i]);
         """
     else
         out = "double result = 0;"
@@ -23252,6 +23377,48 @@ function check(s, name, expected)
     lines = output_lines(compile_and_run(cpp_source(s; name), cpp_header(s; name), host_program(decl, body, ["check"])))
     lines[("case", "1")] == "status 0" && parity(lines, 1, "total", expected; exact=true)
 end
+end
+
+@testset "an unrelated input cannot establish either index of a slice addition" begin
+    build(step, at, rows=[1, 1], i=1) = compile_state_transition(UpdateSyntax.indexed_sum, step,
+        (; at, rows, result=zeros(3), v=[1.0, 3.0, 5.0], i); outputs=(:result, :rows),
+        bindings=(; opaque=v -> rows isa Int ? Base.inferencebarrier(2) : [2, 2]))
+    @test_throws "a line of the text was read by the example of the input `at`, `Int64`" build(:late!, 1)
+    for (step, at) in ((:late!, [1, 1]), (:known!, 1), (:known!, [1, 1]))
+        s = build(step, at)
+        @test occursin("_replace_entries", program_text(s.program))
+        @test values(run!(s)) == ([1.0, 6.0, 5.0], [2, 2])
+    end
+    # A known scalar destination alone cannot justify a scalar read of u[at].
+    # Hide the type of the scalar result from inference. The later copy
+    # agrees with the input but cannot justify a scalar read at this line.
+    s = build(:rhs!, 1, 1)
+    @test !occursin("add = true", program_text(s.program))
+    @test values(run!(s)) == ([4.0, 3.0, 5.0], 2)
+    s = build(:rhs!, 1, [1, 1], [1, 1])
+    @test occursin("_replace_entries", program_text(s.program))
+    @test values(run!(s)) == ([4.0, 3.0, 5.0], [2, 2])
+end
+
+@testset "deferring a write leaves the slice alone on the other path" begin
+    s = compile_state_transition(UpdateSyntax.deferred_sum, :go!, (; total=[3.0, 2.0], i=2, delta=7.0, take=false);
+        outputs=(:total,), stored_outside=(:total,))
+    @test check_program(s) === s
+    @test !occursin("add = true", program_text(s.program))
+    @test run!(s).total == [3.0, 2.0]
+    @test run!(s; take=true).total == [3.0, 9.0]
+end
+
+@testset "an emitted C++ entry adds to a slice" begin
+    U = UpdateSyntax
+    for (name, state, inputs, output, expected) in (
+            (:add_visit, U.visit_counts, (; visits=[3, 0, 7]), :visits, [4, 1, 8]),
+            (:add_from_self, U.add_from_self, (; x=[2.0, 4.0, 8.0], j=2), :x, [6.0, 8.0, 16.0]),
+            (:add_repeated, U.add_entries, (; total=[3.0, 2.0], i=[2, 2], delta=[5.0, 7.0]), :total, [3.0, 9.0]),
+            (:add_column, U.add_columns, (; total=[1.0 2.0; 3.0 4.0], delta=[0.5, -1.0]), :total, [1.5 2.5; 2.0 3.0]))
+        s = compile_state_transition(state, :go!, inputs; outputs=(output,))
+        @test ArgumentCpp.check(s, name, expected)
+    end
 end
 
 @testset "an argument of a kernel's call that is no name is computed once, in the equation of the call" begin

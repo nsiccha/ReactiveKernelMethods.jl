@@ -294,7 +294,7 @@ function _jax_helper!(render, e, outputs; prepare=false)
     _JAXCallee(name, nothing, prepare ? "_prepare_"*id(name) : "")
 end
 function _jax_callee!(e, k::_IndexedStorage{D}, outputs) where D
-    op = k isa _ReplaceSlice ? "store" : "load"
+    op = k isa _ReadSlice ? "load" : k.add ? "add" : "store"
     _jax_helper!(e, ("$(op)_axis_$(D)",)) do io, id
         _emit_kernel(io, k, id)
     end
