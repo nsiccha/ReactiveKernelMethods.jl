@@ -1569,7 +1569,8 @@ function _zip_parts!(ctx, x::Symbol)
     T <: Tuple && isconcretetype(T) || throw(ArgumentError(
         "`zip` needs tuples of parts of known length. Give $(_said_bare(ctx, x)) as a tuple"))
     get!(ctx.types, x, T)
-    parts = ntuple(fieldcount(T)) do i
+    items = Any[]
+    for i in 1:fieldcount(T)
         entry = get!(ctx.projections, x => Symbol(i)) do
             name = _source_slot(ctx, _free_slot(ctx, Symbol(x, :_, i)))
             value = Expr(:ref, :x, i)
@@ -1579,8 +1580,9 @@ function _zip_parts!(ctx, x::Symbol)
             _layout_rule!(_MathLayout([:x], Any[value], @__MODULE__), ctx, (name,), (x,))
             name
         end
-        _unpack!(ctx, entry)
+        push!(items, _unpack!(ctx, entry))
     end
+    parts = Tuple(items)
     ctx.packed[parts] = x
     parts
 end

@@ -117,15 +117,17 @@ _needs_axes(@nospecialize(x)) = x isa Union{Tuple,NamedTuple} ? any(_needs_axes,
 function _count_origin(s, lengths, name)
     index = findfirst(k -> k.counted === s.build.renamed(name), lengths)
     isnothing(index) && return nothing
-    n, places... = lengths[index].found
+    found = lengths[index].found
+    n = first(found)
     n isa Integer && return Int(n)
+    places = Base.tail(found)
     value = s.layouts.values[n]
     fields = Any[]
     for i in places
         push!(fields, fieldname(typeof(value), i))
         value = getfield(value, i)
     end
-    _EntryPath(n, Tuple(fields), Tuple(places))
+    _EntryPath(n, Tuple(fields), places)
 end
 
 function _axis_results(s, lengths, rule, args)

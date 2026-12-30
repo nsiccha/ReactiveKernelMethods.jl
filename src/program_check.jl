@@ -381,11 +381,20 @@ end
 function _copy_fits(@nospecialize(a), @nospecialize(b))
     (isnothing(a) || isnothing(b) || a === Any || b === Any) && return true
     if a isa _AxesLayout && b isa _AxesLayout
-        return typeof(a) === typeof(b) && all(!(x isa Int && y isa Int) || x == y for (x,y) in zip(a.axes,b.axes))
+        typeof(a) === typeof(b) || return false
+        for i in 1:nfields(a.axes)
+            x, y = getfield(a.axes, i), getfield(b.axes, i)
+            x isa Int && y isa Int && x != y && return false
+        end
+        return true
     elseif a isa _CholeskyLayout && b isa _CholeskyLayout
         return a.uplo == b.uplo && _copy_fits(a.factors, b.factors)
     elseif (a isa Tuple && b isa Tuple) || (a isa NamedTuple && b isa NamedTuple && keys(a) == keys(b))
-        return nfields(a) == nfields(b) && all(_copy_fits(x,y) for (x,y) in zip(a,b))
+        nfields(a) == nfields(b) || return false
+        for i in 1:nfields(a)
+            _copy_fits(getfield(a, i), getfield(b, i)) || return false
+        end
+        return true
     end
     a === b
 end
