@@ -9,6 +9,12 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## Unreleased
+
+- The printed NUTS methods and programs omit unused equations that assembled
+  whole records from their fields. A caller that requests a record as an
+  output still receives the whole record, even when a helper uses just one field.
+
 ## 0.1.99
 
 **Breaking in this version.** Each of these says Breaking where it stands

@@ -2291,15 +2291,24 @@ Base.@nospecializeinfer function _kernel_bodies(ctx, @nospecialize(states::Tuple
     isnothing(pieces) || _check_guarded(env, pieces, bodies)
     isempty(env.prologue) || map!(body -> Sequence(env.prologue..., body), bodies, bodies)
     bodies = _check_returned(ctx, bodies)
-    # A record of the state is returned as one named tuple, and a record of a
-    # state inside it under the name it is carried as (`path_right`). A name that
-    # holds `nothing`, and a table of `constants` alone, is no value of the run.
-    outputs = Dict{Symbol,Any}(n => _runs(record) ? _pack!(ctx, record) : record
-        for (n, record) in env.records if !(record isa Union{_KernelBank,_NamedQuantities}))
-    _member_outputs!(outputs, ctx, env)
-    # A name that an entry returns is the entry's, also where a record of the state has that name.
-    for (n, value) in returned
-        outputs[n] = _runs(value) ? _pack!(ctx, value) : value
+    # Only compile_state_transition takes the record outputs. kernel_method
+    # returns the graph with its individual fields. Packing every record here
+    # would add an anonymous equation even for a helper that reads only fields.
+    outputs = Dict{Symbol,Any}()
+    selected = ctx.build.given_back
+    if !isnothing(selected)
+        # An entry's return takes precedence over a record of the same name.
+        for n in selected
+            if haskey(returned, n)
+                value = returned[n]
+            elseif haskey(env.records, n) && !(env.records[n] isa Union{_KernelBank,_NamedQuantities})
+                value = env.records[n]
+            else
+                continue
+            end
+            outputs[n] = _runs(value) ? _pack!(ctx, value) : value
+        end
+        _member_outputs!(outputs, ctx, env)
     end
     bodies = _join_parts!(ctx, _ask_names!(ctx, _check_left_out!(ctx, bodies, outputs), outputs), outputs)
     # The checks above read the bodies as the texts wrote them, and a named tuple that is written in parts
@@ -2319,7 +2328,8 @@ function _member_outputs!(outputs, ctx, s)
             # the state was set up with. The one that its holder reads has the record itself in that place, where
             # an equation of the state made it (`_kernel_outward`).
             slot = _record_get(member.scope.groups, n, nothing)
-            slot isa Symbol && record isa NamedTuple && !haskey(outputs, slot) && (outputs[slot] = _pack!(ctx, record))
+            slot isa Symbol && slot in ctx.build.given_back && record isa NamedTuple && !haskey(outputs, slot) &&
+                (outputs[slot] = _pack!(ctx, record))
         end
         _member_outputs!(outputs, ctx, member.scope)
     end

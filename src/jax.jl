@@ -470,9 +470,10 @@ const _JAX_QUORUM_PREAMBLE = "QuorumCarry = namedtuple('QuorumCarry', 'states ad
 const _JAX_QUORUM_OPERATIONS = ("run_quorum", "begin_quorum", "advance_quorum", "round_quorum", "judge_quorum")
 
 # The graph without the derived values that have no name in the text and that
-# nothing reads. A record given to a helper is packed as one value, but the
-# helper mostly takes its fields, and the type of the whole record need not be
-# known. A named value stays: a caller may read it.
+# nothing reads. A selected record output of compile_state_transition can
+# have an anonymous equation that only the caller's output list reads.
+# This module has the method body alone and emits a kernel for every
+# remaining equation. A named value stays: a caller may read it.
 function _without_unread_values(method::MethodSpec)
     graph = method.graph
     read = Set{Symbol}(Iterators.flatten((keys(graph.implicit), keys(graph.seconds), values(graph.seconds))))
