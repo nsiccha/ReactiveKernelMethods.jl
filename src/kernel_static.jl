@@ -1708,7 +1708,11 @@ Base.@nospecializeinfer function _kernel_reads_julia(s, text::String, @nospecial
         name = getfield(names, i)::Symbol
         bound = _kernel_has_binding(s, name)
         given = bound ? getfield(s.bindings, _kernel_called(s, name)::Symbol) : get(place.held, name, _not_built)
-        given === _not_built || given === getfield(theirs, i) || throw(ArgumentError(
+        (given === _not_built || given === getfield(theirs, i)) && continue
+        getfield(theirs, i) isa Type && throw(ArgumentError(
+            "$text uses Julia's type `$name`, but " * (bound ? "`bindings` gives" : "the block around the text gives") *
+            " that name another value. Give that one another name"))
+        throw(ArgumentError(
             "$text calls `$name`, and this package reads that call as one of the function that Julia has under the name: when " *
             "the call runs and what it hands on follow from what that function does. Here " *
             (bound ? "`bindings` gives" : "the block around the text gives") * " the name `$name` another value. Give that " *

@@ -704,10 +704,9 @@ end
 #
 # The refusal where a text is defined goes by the call. `_HANDS_ON_BY_TYPE` are those that hand on the array or make a new
 # one by its type, as `float(x)` of whole numbers and `permutedims(A)` of a matrix do. The build knows the type and answers
-# for them (`_makes_by_type`). `oftype` and `convert` ReactiveKernels refuses by the call too, with no word on what to copy.
-const _LEFT_TO_BUILD = (:float, :real, :conj, :permutedims)
-const _HANDS_ON_BY_TYPE = (_LEFT_TO_BUILD..., :oftype, :convert)
+# for them (`_makes_by_type`).
 const _HANDS_ON_LAST = (:oftype, :convert)
+const _HANDS_ON_BY_TYPE = (:float, :real, :conj, :permutedims, _HANDS_ON_LAST...)
 const _HANDS_ON_ONLY = (:float, :real, :conj, :values, :dropdims, :permutedims, :UpperHessenberg, :htol, :ltoh)
 const _HANDS_ON_ANY = (:something, :coalesce, :Bidiagonal, :Tridiagonal, :SymTridiagonal)
 # Those of numbers, and of an array of numbers. They hand on an array only where a function of Julia's writes into it: a
@@ -727,7 +726,8 @@ function _julias_name(f, caller)
     home in (:Base, :Core, :LinearAlgebra, :Random, :Statistics) ? nameof(found) : nothing
 end
 # `x` with every such call spelled out. `julias`: a function of Julia's own writes into the value. The calls
-# of `left` stay as they are.
+# of `left` stay as they are. For a write, ask about the conversion as a whole. If ReactiveKernels sees the plain
+# call in this check it also counts a write into its argument, even when the conversion makes a new array.
 function _spelled_out(x, caller, julias=false, left=())
     x isa Expr && x.head ∉ (:quote, :inert) || return x
     if x.head === :macrocall
@@ -744,7 +744,17 @@ function _spelled_out(x, caller, julias=false, left=())
     entry(all, at, whole) = _entry_spelled_out(all, at, whole, caller === Base)
     x.head === :ref && return entry(listed(first(parts)), parts[2:end], whole)
     x.head === :. && last(parts) isa QuoteNode && return entry(first(parts), parts[2:end], whole)
-    (isnothing(called) || called in left) && return whole
+    isnothing(called) && return whole
+    if left === :writes
+        if called in _HANDS_ON_LAST
+            checked = _checked_conversion(whole, caller)
+            isnothing(checked) || return checked
+        elseif called in _HANDS_ON_BY_TYPE
+            return whole
+        end
+    elseif called in left
+        return whole
+    end
     given = Any[a for a in parts[2:end] if !Meta.isexpr(a, (:parameters, :kw))]
     n = length(given)
     any(a -> Meta.isexpr(a, :...), given) || n == 0 ? whole :
@@ -833,7 +843,7 @@ end
 _written_names(x, caller, names, counting=()) = ReactiveKernels._written_values(x, caller, names, counting)
 function _check_write(updates, caller, update, known, x, said, line)
     plain = _without_updates(updates, x)
-    spelled = _spelled_out(plain, caller, false, _LEFT_TO_BUILD)
+    spelled = _spelled_out(plain, caller, false, :writes)
     spelled == plain && return
     quantities = filter!(_syntax_names!(Set{Symbol}(), spelled)) do n
         n in known || !(n in _KERNEL_CONSTANTS || (isdefined(caller, n) && getglobal(caller, n) isa Union{Function,Type,Module}))
@@ -844,7 +854,7 @@ function _check_write(updates, caller, update, known, x, said, line)
     # on, so what it sees in the plain text does not tell the two apart.
     function behind(e)
         e = _without_updates(updates, e)
-        setdiff(written(_spelled_out(e, caller, false, _LEFT_TO_BUILD)), written(_with_copies(e, _handing_on!(Any[], e, caller))))
+        setdiff(written(_spelled_out(e, caller, false, :writes)), written(_with_copies(e, _handing_on!(Any[], e, caller))))
     end
     names = behind(x)
     isempty(names) && return
