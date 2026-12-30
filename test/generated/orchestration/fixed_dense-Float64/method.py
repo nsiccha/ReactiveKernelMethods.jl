@@ -2141,6 +2141,40 @@ def bind(**bindings):
                 return ((branch[2], branch[4], branch[5], branch[1], branch[3]),)
 
 
+            def _rk_assigned(v, a, at, one_index=False):
+                # `v` in the shape of the entries `a[at]` that Julia's `A[...] = v` writes.
+                import math
+                want, have = jax.eval_shape(lambda a: a[at], a).shape, jnp.shape(v)
+                if have == want:
+                    return v
+                # Julia's comparison of `v` with the lengths of all indices.
+                written = [math.prod(want)] if one_index else [
+                    len(range(n)[k]) if isinstance(k, slice) else math.prod(jnp.shape(k))
+                    for k, n in zip(at, a.shape)]
+                given = list(have)
+                while len(given) > 1 and len(written) > 1:
+                    if given[0] == written[0]:
+                        given, written = given[1:], written[1:]
+                    elif given[0] == 1:
+                        given = given[1:]
+                    elif written[0] == 1:
+                        written = written[1:]
+                    else:
+                        break
+                if (len(given) == 1 or len(written) == 1) and math.prod(given) == math.prod(written):
+                    return jnp.reshape(v, want, order="F")
+                raise ValueError(f"DimensionMismatch: an array of size {have} assigned to entries of size {want}")
+
+
+            def _rk_assigned_if(skip, v, a, at, one_index=False):
+                # `_rk_assigned` for a store that does not run where `skip` holds.
+                try:
+                    return _rk_assigned(v, a, at, one_index)
+                except ValueError as mismatch:
+                    _rk_check(skip, str(mismatch))
+                    return jnp.zeros(jax.eval_shape(lambda a: a[at], a).shape, jnp.result_type(v))
+
+
             def _stream_retained(draws: ArrayLike, densities: ArrayLike, divergent_flags: ArrayLike, used: ArrayLike, count: ArrayLike, limit: ArrayLike, divergences: ArrayLike, column: ArrayLike, density: ArrayLike, divergent: ArrayLike) -> tuple:
                 """Compute `_stream_retained` from its authored source."""
                 stream_counted = _stream_counted(densities, divergent_flags, used, count, limit, divergences, density, divergent)
@@ -2149,7 +2183,7 @@ def bind(**bindings):
                 condition = count < limit
                 def then_arm():
                     _rk_check(jnp.logical_or((next_draws.shape[1] == 0 or ((counted[2] >= 1) & (counted[2] <= next_draws.shape[1]))), jnp.logical_not(condition)), "BoundsError: index outside array axis 2")
-                    next_draws_2 = (next_draws.at[:, counted[2] - 1].set(column) if next_draws.shape[1] != 0 else _rk_empty_access(next_draws, jnp.logical_not(condition), "BoundsError: attempt to access an empty axis of Matrix{Float64}"))
+                    next_draws_2 = (next_draws.at[:, counted[2] - 1].set(_rk_assigned_if(jnp.logical_or(False, jnp.logical_not(condition)), column, next_draws, jnp.s_[:, counted[2] - 1])) if next_draws.shape[1] != 0 else _rk_empty_access(next_draws, jnp.logical_not(condition), "BoundsError: attempt to access an empty axis of Matrix{Float64}"))
                     return (None, next_draws_2)
                 branch = jax.lax.cond(condition, then_arm, lambda: (None, next_draws))
                 return ((branch[1], counted[0], counted[1], counted[2], counted[3], counted[4]),)
@@ -2507,11 +2541,15 @@ def bind(**bindings):
 
 
         def _rk_cond(predicate, yes, no, *args):
+            # A vmap over an explicitly sharded predicate also batches the closed
+            # operands of both branches. Give the incoming flag the same mesh.
+            prior = jax.lax.full_like(predicate, _rk_passed(), dtype=jnp.bool_)
             def branch(f):
-                return lambda *xs: _rk_run_checks(f, _rk_passed(), xs, {})
+                return lambda *xs: _rk_run_checks(f, prior, xs, {})
             value, passed = jax.lax.cond(predicate, branch(yes), branch(no), *args)
-            # A mapped predicate selects the branch's flag for each active lane.
-            _rk_record(_rk_all_passed(passed))
+            # An empty mapped predicate reduces to true. It must not re-enable
+            # a later check on a shared input when the outer map has no lanes.
+            _rk_record(jnp.logical_and(prior, _rk_all_passed(passed)))
             return value
 
 
