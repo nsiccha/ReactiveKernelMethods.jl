@@ -23,9 +23,9 @@ Pkg.activate("rkm-env")
 Pkg.add([
     PackageSpec(url="https://github.com/nsiccha/LogExpFunctions.jl.git", rev="e6105c2f6238776e6e78883deea2820479eb267b"),
     PackageSpec(url="https://github.com/nsiccha/MutatingFunctions.jl.git", rev="9a8d312faaf6a66f5e3ecb5d1e2d47b053aa12e8"),
-    PackageSpec(url="https://github.com/nsiccha/ReactiveKernels.jl.git", rev="0403c86c73fe9ef8c774b5c3a687811056cc1859", subdir="packages/ReactiveKernels"),
-    PackageSpec(url="https://github.com/nsiccha/ReactiveKernels.jl.git", rev="0403c86c73fe9ef8c774b5c3a687811056cc1859", subdir="packages/ReactiveKernelsCpp"),
-    PackageSpec(url="https://github.com/nsiccha/ReactiveKernels.jl.git", rev="0403c86c73fe9ef8c774b5c3a687811056cc1859", subdir="packages/ReactiveKernelsJAX"),
+    PackageSpec(url="https://github.com/nsiccha/ReactiveKernels.jl.git", rev="34efd4b62b3a4d737a7f282fb195fb2ffb856921", subdir="packages/ReactiveKernels"),
+    PackageSpec(url="https://github.com/nsiccha/ReactiveKernels.jl.git", rev="34efd4b62b3a4d737a7f282fb195fb2ffb856921", subdir="packages/ReactiveKernelsCpp"),
+    PackageSpec(url="https://github.com/nsiccha/ReactiveKernels.jl.git", rev="34efd4b62b3a4d737a7f282fb195fb2ffb856921", subdir="packages/ReactiveKernelsJAX"),
     PackageSpec(url="https://github.com/nsiccha/SpecialFunctions.jl.git", rev="dogfood"),
     PackageSpec(url="https://github.com/nsiccha/Treebars.jl.git", rev="d0d1b3925d5e7a02f37a364b83ba9ec5a33087e4"),
     PackageSpec(url="https://github.com/nsiccha/OutputSignatures.jl.git", rev="3c8788e3aaed0a7b2ad2c73181e5af6bbb4e0b3b"),
@@ -37,9 +37,9 @@ using ReactiveKernelMethods
 This lists the unregistered transitive dependency OutputSignatures explicitly;
 with the Pkg of Julia 1.12 or older, `Pkg.instantiate()` alone does not
 discover its source from ReactiveKernels.
-ReactiveKernelsCpp and ReactiveKernelsJAX supply the C++ and JAX printers.
-Keep both at the same commit as ReactiveKernels. ReactiveKernelMethods loads the
-JAX printer itself. The C++ printer is loaded by whoever asks for C++: write
+Keep both printers at the same commit as ReactiveKernels. This recipe selects
+ReactiveKernels 0.2.461, ReactiveKernelsCpp 0.1.28 and ReactiveKernelsJAX 0.1.31.
+ReactiveKernelMethods loads the JAX printer itself. For C++ exports, write
 `using ReactiveKernelsCpp` before the first call of a function that writes C++
 ([Portable C++ and C](#portable-c-and-c)).
 The resulting Manifest records the resolved versions.
@@ -94,7 +94,7 @@ package paths and keeps it active for later imports in that interpreter.
 
 ## Author a sampler
 
-RKM needs ReactiveKernels 0.2.459 or later in the 0.2 series. The recipe above
+RKM needs ReactiveKernels 0.2.461 or later in the 0.2 series. The recipe above
 names its commit.
 In a pure `@kernel`, define names before use and give each new value its
 own name. When `energy = potential(q)` already defines `energy`, write

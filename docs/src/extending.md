@@ -163,7 +163,7 @@ ReactiveKernelsJAX 0.1.29 also accepts an explicit conversion to `Float32`
 after a choice between `Float64` and `Float32`, as in the HSGP scale.
 This works even when a helper returns the choice.
 
-Regenerate affected modules with ReactiveKernelsJAX 0.1.29 or later.
+Regenerate affected modules with ReactiveKernelsJAX 0.1.31 or later.
 If the module uses prepared data, run `prepare_data` again.
 
 The method is built and run as any other, here with both observers and an example of `aim`. `ext_target()` is the test's target, and `EXT_ARGS` holds its key, position, step size, inverse mass and depth limit:

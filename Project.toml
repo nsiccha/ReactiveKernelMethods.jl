@@ -1,7 +1,7 @@
 name = "ReactiveKernelMethods"
 uuid = "5337a054-8c84-4baa-b1c0-323172177eff"
 authors = ["Nikolas Siccha <nikolassiccha@gmail.com>"]
-version = "0.1.100"
+version = "0.1.101"
 
 [deps]
 DifferentiationInterface = "a0c0ee7d-e4b9-4e03-894e-1c5f64a51d63"
@@ -24,9 +24,9 @@ LogExpFunctions = {url = "https://github.com/nsiccha/LogExpFunctions.jl.git", re
 MutatingFunctions = {url = "https://github.com/nsiccha/MutatingFunctions.jl.git", rev = "9a8d312faaf6a66f5e3ecb5d1e2d47b053aa12e8"}
 # Both printers use the same revision as the core. ReactiveKernelsCpp is a weak
 # dependency: this entry and its bound below say which one fits.
-ReactiveKernels = {url = "https://github.com/nsiccha/ReactiveKernels.jl.git", rev = "0403c86c73fe9ef8c774b5c3a687811056cc1859", subdir = "packages/ReactiveKernels"}
-ReactiveKernelsCpp = {url = "https://github.com/nsiccha/ReactiveKernels.jl.git", rev = "0403c86c73fe9ef8c774b5c3a687811056cc1859", subdir = "packages/ReactiveKernelsCpp"}
-ReactiveKernelsJAX = {url = "https://github.com/nsiccha/ReactiveKernels.jl.git", rev = "0403c86c73fe9ef8c774b5c3a687811056cc1859", subdir = "packages/ReactiveKernelsJAX"}
+ReactiveKernels = {url = "https://github.com/nsiccha/ReactiveKernels.jl.git", rev = "34efd4b62b3a4d737a7f282fb195fb2ffb856921", subdir = "packages/ReactiveKernels"}
+ReactiveKernelsCpp = {url = "https://github.com/nsiccha/ReactiveKernels.jl.git", rev = "34efd4b62b3a4d737a7f282fb195fb2ffb856921", subdir = "packages/ReactiveKernelsCpp"}
+ReactiveKernelsJAX = {url = "https://github.com/nsiccha/ReactiveKernels.jl.git", rev = "34efd4b62b3a4d737a7f282fb195fb2ffb856921", subdir = "packages/ReactiveKernelsJAX"}
 # BayesianRegressionModels and its pinned Distributions fork declare this as
 # `rev = "dogfood"`. A consumer's resolver reads every table, so this one must
 # name the same url and rev, or it stops with `[sources] conflict`.
@@ -63,12 +63,12 @@ PythonCall = "0.9.37"
 # Before 0.2.405 a model's log density and gradient could come out wrong,
 # without an error, where a loop's step reads the array of the pass before in
 # another order than it fills the new one (test/loop_gradients.jl).
-ReactiveKernels = "0.2.459"
-# The JAX printer must handle explicit Float32 conversion after a choice
-# between Float64 and Float32 in the HSGP scale (test/centering_floor.jl).
-# Callers that emit C++ load the matching printer (src/back_ends.jl).
-ReactiveKernelsCpp = "0.1.25"
-ReactiveKernelsJAX = "0.1.29"
+ReactiveKernels = "0.2.461"
+# The portable NUTS stream checks call a helper that always throws on the
+# invalid branch. Earlier C++ printers could inspect its nonexistent result.
+ReactiveKernelsCpp = "0.1.28"
+# Use the matching JAX printer for assignment order and runtime dimensions.
+ReactiveKernelsJAX = "0.1.31"
 # The emission of a model takes `runtime_checks` in every 0.2 (first in
 # 0.1.410), and `coordinate_names` is exported. 0.2.150 is the first that
 # loads beside ReactiveKernels 0.2.346 or later, whose C++ back end is a

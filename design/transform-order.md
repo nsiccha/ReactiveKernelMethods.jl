@@ -1,6 +1,6 @@
 # The order of the transforms, from a method's text to running code
 
-This page describes ReactiveKernelMethods 0.1.100 with ReactiveKernels 0.2.453.
+This page describes ReactiveKernelMethods 0.1.101 with ReactiveKernels 0.2.461.
 When adding or moving a step, explain why it belongs at that point in the order.
 
 ## The whole way in one view

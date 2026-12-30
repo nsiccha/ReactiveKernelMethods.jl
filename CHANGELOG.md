@@ -323,11 +323,24 @@ this file. An entry that breaks something a dependant relies on says
   the portable entry already did. For example, an explicit `min_step_size=1e-250`
   rounds to zero in `Float32`. Omit it or give a representable positive minimum.
 
-### Exporting methods with ReactiveKernels 0.2.459
+### Exporting methods with ReactiveKernels 0.2.461
 
-- **Breaking:** use ReactiveKernels 0.2.459 or later in the 0.2 series,
-  ReactiveKernelsJAX 0.1.29 or later in the 0.1 series and, for C++,
-  ReactiveKernelsCpp 0.1.25 or later in the 0.1 series.
+- **Breaking:** use ReactiveKernels 0.2.461 or later in the 0.2 series,
+  ReactiveKernelsJAX 0.1.31 or later in the 0.1 series and, for C++,
+  ReactiveKernelsCpp 0.1.28 or later in the 0.1 series.
+- Portable C++ export of a NUTS transition or segment with
+  `nuts_randomness(:stream)` now keeps the check that transition numbers
+  start at 1. Earlier printers could stop while looking for array fields
+  in the result of a helper that always throws. Checks that return
+  `nothing` no longer produce an empty C++ initializer.
+- **Regenerate C++ and JAX exports** if a keyword argument or a reduction's
+  `init` reassigns a name read by the same call. Earlier exports could use
+  the wrong value. Recheck JAX modules that assign an array to a slice.
+  A length mismatch could silently repeat a row or column and now raises
+  `DimensionMismatch`.
+- With released Enzyme, a gradient can now raise `EnzymeRuntimeActivityError`
+  when a model joins columns, one constant and one differentiated, then
+  picks a column at run time. See the ReactiveKernels 0.2.461 release notes.
 - In prepared Julia transitions, ReactiveKernels can now write expressions
   such as `q + dt * p` and `(q + p - dt * p) / dt` straight into the result
   in one loop. For dense vectors of the prepared type, the driver borrows
