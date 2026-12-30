@@ -595,6 +595,26 @@ function _kr_bank_declaration(x)
     like.args[2], x.args[3]
 end
 
+# Only for the bank branch, put back the ends that `_with_its_ends` wrote
+# out for ordinary arrays. In `rows[order[end]]` the end belongs to order.
+# Leave an index without such a call intact.
+function _kr_bank_index(bank, i)
+    i isa Expr && i.head ∉ (:quote, :inert) || return i
+    if Meta.isexpr(i, :call, 2) && i.args[2] === bank
+        i.args[1] === GlobalRef(Base, :firstindex) && return :begin
+        i.args[1] === GlobalRef(Base, :lastindex) && return :end
+    end
+    index = i
+    for (j, part) in enumerate(i.args)
+        i.head === :ref && j > 1 && break
+        written = _kr_bank_index(bank, part)
+        written === part && continue
+        index === i && (index = Expr(i.head, i.args...))
+        index.args[j] = written
+    end
+    index
+end
+
 # `bank[i]` or `bank[i + 1]`: the bank, the index and where it counts from. Any
 # other index has no quantity yet, and `nothing` stands for where it counts from.
 function _kr_bank_entry(x)
@@ -602,7 +622,7 @@ function _kr_bank_entry(x)
     i = x.args[2]
     i isa Symbol && !_kr_is_open_index(i) && return x.args[1], i, 1
     Meta.isexpr(i, :call, 3) && i.args[1] === :+ && i.args[2] isa Symbol && i.args[3] === 1 &&
-        !_kr_is_open_index(i) || return x.args[1], i, nothing
+        !_kr_is_open_index(i) || return x.args[1], _kr_bank_index(x.args[1], i), nothing
     x.args[1], i.args[2], 0
 end
 # Does the index need the length of what it indexes, as `end` and `:` do?

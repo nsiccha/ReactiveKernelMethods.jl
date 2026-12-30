@@ -1480,6 +1480,18 @@ end
         rows = Vector{typeof(v)}(undef, heights)
         rows[begin] = v
     end
+    before_last!() = begin
+        rows = Vector{typeof(v)}(undef, heights)
+        rows[depth] = v
+        v = @inbounds rows[end - 1]
+    end
+    by_order!() = begin
+        rows = Vector{typeof(v)}(undef, heights)
+        for i in 1:heights
+            rows[i] = i .* v
+        end
+        v = rows[x[end]]
+    end
     every!() = begin
         rows = Vector{typeof(v)}(undef, heights)
         rows[depth] = v
@@ -22115,9 +22127,14 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         @test all(n -> ReactiveKernelMethods._kernel_is_scratch(scope, n), scratch)
         @test !ReactiveKernelMethods._kernel_is_scratch(scope, :joined)
     end
-    @testset "rows[$index] is refused" for (update, index) in ((:last!, "end"), (:first!, "begin"), (:every!, ":"))
+    @testset "rows[$index] is refused" for (update, index) in (
+            (:last!, "end"), (:first!, "begin"), (:before_last!, "end - 1"), (:every!, ":"))
         @test_throws "rows[$index]: a bank has no `end`, `begin` or `:`" owned(S.banked, update, bank, (:v,))
     end
+    # The last index of the vector x is valid even when it selects a bank entry.
+    by_order = owned(S.banked, :by_order!, (; bank..., x=[4, 1, 3]), (:v,))
+    @test only(values(run!(by_order))) == 3 .* bank.v
+    @test only(values(transition!(prepare_julia(by_order)))) == 3 .* bank.v
     @test_throws "writes every entry at once" ReactiveKernelMethods._kr_entry_write(:(rows[:]), :v, :env, LineNumberNode(1), S,
         :(rows[:] = v))
     @test_throws r"missing phase-point input p" free(S.hmc!, (; q, uniform=0.5, stepsize=h, n=3), (:q,))

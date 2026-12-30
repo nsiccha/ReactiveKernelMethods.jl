@@ -64,6 +64,9 @@ this file. An entry that breaks something a dependant relies on says
   For example, `y = w[end]` reads the last entry and `M[:, end] .= 0.0`
   clears the last column. The builder previously asked for the shape of
   a variable named `end`.
+- A bank still needs the index of one entry. Use `row = rows[i]` or
+  `row = rows[order[end]]` when an array supplies the index. The builder
+  explains why `rows[end]`, `rows[begin]` and `rows[:]` are invalid for a bank.
 
 ### `$half(x)` and `r.$FIELD` in an update
 
