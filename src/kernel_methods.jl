@@ -313,11 +313,12 @@ mutable struct _BuildFrame
     written::Dict{Symbol,Any}        # a name that the lowering of a text with `===` made => what the author wrote there (`_with_texts`)
     made::Vector{Any}                # the names in which the syntax pass holds what an argument of a call made itself, with the scope's names (`_kernel_made!`)
     callers::Dict{Symbol,Symbol}     # an argument of an update => the caller's quantity that the call gave for it as one value, or that its default names (`_check_told_unknown`, `_check_handed_whole`, `_check_given_beside`)
+    states::Dict{Symbol,_KernelMember}   # those of `kept` that hold a state => that state (`_kernel_holds`)
     ofcall::Dict{Symbol,Any}         # an argument whose value the call itself made => `nothing`, or the refusal that waits where nothing reads the name after (`_made_anew`)
 end
 _BuildFrame(floor::Int=0) = _BuildFrame(Dict{Symbol,Any}(), Set{Symbol}(), Dict{Symbol,Any}(), floor, Dict{Symbol,Symbol}(),
     Set{Symbol}(), Dict{Symbol,Bool}(), Set{Symbol}(), Dict{Symbol,Symbol}(), Dict{Symbol,Any}(), Any[], Dict{Symbol,Symbol}(),
-    Dict{Symbol,Any}())
+    Dict{Symbol,_KernelMember}(), Dict{Symbol,Any}())
 # What the build of one method has decided so far.
 mutable struct _BuildFacts
     frame::_BuildFrame               # of the update being built
@@ -505,11 +506,12 @@ end
 # The state that the argument `name`, which holds `actual`, was handed by its call (`_kernel_formals`), or `nothing`.
 # A name can come to stand for another record while its update is built, as where the update gives it a record with
 # other fields fixed (`_kernel_store!`). So it is that state for as long as it holds that state's record
-# (`_reads_member`).
+# (`_reads_member`). The same for a name in which the syntax pass holds a state before a later step of the line, as
+# `twice` in `step!(twice, free!())` (`_kernel_holds`).
 Base.@nospecializeinfer function _handed_state(s, name::Symbol, @nospecialize(actual))
     handed = s.handed
-    isnothing(handed) && return nothing
-    member = get(handed, name, nothing)
+    member = isnothing(handed) ? nothing : get(handed, name, nothing)
+    isnothing(member) && (member = get(s.source.build.frame.states, name, nothing))
     isnothing(member) || !(actual isa NamedTuple) || !_reads_member(member, actual) ? nothing : member
 end
 # The state that `name` is in this text, where the text says which: one that the text's own state holds under the
@@ -4367,7 +4369,7 @@ end
 Base.@nospecializeinfer function _kernel_operand(s, caller::Module, name::Symbol, root::Symbol, @nospecialize(path::Tuple),
         @nospecialize(value))
     value isa NamedTuple && _kernel_member_call(s, caller, name, root, path)
-    _kernel_operand(s, value)
+    _kernel_expression_value(s, value)
 end
 function _kernel_cell_values(s, targets, f, args, kws)
     _asked_twice(() -> _kernel_call_values(s, targets, f, args, kws),
@@ -4493,7 +4495,8 @@ function _kr_names_assignment(lhs, rhs, env, line, caller, derived, said=Expr(:(
     items = filter(v -> Meta.isexpr(v,:ref),[targets; values])
     # `x[1]` can be an entry of an array or of a tuple of records.
     records = isempty(items) ?
-        _kr_call(:_kernel_holds,env,Expr(:tuple,(_kr_member(v,env) for v in values)...),_kr_targets(targets,env)) :
+        _kr_call(:_kernel_holds,env,Expr(:tuple,(_kr_member(v,env) for v in values)...),_kr_targets(targets,env),
+            QuoteNode(Tuple(Any[_is_dotted_name(v) ? _default_path(v) : nothing for v in given]))) :
         Expr(:&&,(_kr_call(:_kernel_is_tuple,_kr_member(first(v.args),env)) for v in items)...)
     built = :($records ? $(_kr_call(:_kernel_store!,env,_kr_targets(targets,env),
         Expr(:tuple,(_kr_member(v,env) for v in values)...),"",_kr_line_words(lhs,rhs,said)...)) : $plain)
@@ -4571,9 +4574,22 @@ function _kr_apart(plain, lhs, rhs, env, caller, said=Expr(:(=),lhs,rhs))
         $(_kr_call(:isnothing,found)) ? $plain : $store
     end)
 end
-Base.@nospecializeinfer function _kernel_holds(s, @nospecialize(values::Tuple), @nospecialize(targets::Tuple))
-    _holds_record(values) && return true
+# Whether the build stores what a line between names gives (`_kernel_store!`), in the place of a rule of the run. `names`
+# has the name of each value as the text writes it, with the names after its dots apart, and `nothing` for a copy.
+Base.@nospecializeinfer function _kernel_holds(s, @nospecialize(values::Tuple), @nospecialize(targets::Tuple),
+        @nospecialize(names::Tuple))
     kept = s.source.build.frame.kept
+    # A state that the syntax pass holds under a name of its own before a later step is that state there too. By its
+    # record alone it could be another one (`_check_one_held`).
+    if !isempty(kept)
+        for i in 1:nfields(values)
+            held, named = getfield(targets, i), getfield(names, i)
+            held isa _Name && held.name in kept && !isnothing(named) || continue
+            value = _kernel_handing(s, getfield(values, i), first(named), last(named))
+            value isa _HandedState && (s.source.build.frame.states[held.name] = value.member)
+        end
+    end
+    _holds_record(values) && return true
     for i in 1:nfields(values)
         value = getfield(values, i)
         value isa _Built && return true
