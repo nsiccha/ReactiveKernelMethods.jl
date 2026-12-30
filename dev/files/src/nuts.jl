@@ -468,7 +468,7 @@ _nuts_constants(rule, metric; record, observe, keep_velocities=_nuts_keeps_veloc
 # other inputs are the method's, the metric and the control; a point does not
 # pass them, and a chain that keeps its metric does not offer it.
 # `energy_error` is the energy of the transition's first state less the energy
-# of this one, and `-Inf` where that difference is NaN (`_nuts_error`). The
+# of this one, and `-Inf` where that difference is NaN. The
 # transition's `acceptance_rate` is the mean of `exp(min(energy_error, 0))` over
 # these states: NUTS accepts no single state.
 const _NUTS_POINTS = (:observe_initial!, :observe_leaf!)

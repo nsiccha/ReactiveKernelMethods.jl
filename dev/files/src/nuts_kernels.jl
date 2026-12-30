@@ -74,10 +74,6 @@ end
 end
 const _STREAM_MOMENTA = (; dense=_stream_dense_momentum, lowrank=_stream_lowrank_momentum)
 
-@kernel _nuts_error(initial, energy) = begin
-    delta = initial - energy
-    error = ifelse(isnan(delta), oftype(delta, -Inf), delta)
-end
 @kernel _nuts_logaddexp(a, b) = begin
     total = LogExpFunctions.logaddexp(a, b)
 end
@@ -114,6 +110,5 @@ function _nuts_kernels(::Type{T}, metric, rule) where {T}
        # a dense M⁻¹, each halved. M⁻¹ is symmetric, so that is M⁻¹ p, the
        # velocity, and one product.
        drift_velocity=rk(velocity, :velocity; metric=K, p=V),
-       energy_error=rk(_nuts_error, :error; initial=T, energy=T),
        logaddexp=rk(_nuts_logaddexp, :total; a=T, b=T), momentum)
 end
