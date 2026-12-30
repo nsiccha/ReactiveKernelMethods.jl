@@ -61,6 +61,8 @@ end
 _OwnedCopy(own::_OwnedCopy, since::Int) = _OwnedCopy(own.method, own.name, own.given, own.how, since)
 struct _SourceLayouts
     values::Dict{Symbol,Any}
+    # Proven shapes of inputs and opaque results, supplied by a method builder.
+    named::Dict{Symbol,Any}
     rules::Vector{_LayoutRule}
     # The example of an input whose name a value of a routine has too, as `result` or `value`, which the lowering gives:
     # the input and its example as given, under the quantity of that value (`_kernel_expanded`). The two have nothing to do with
@@ -86,7 +88,7 @@ struct _SourceLayouts
     # build knows. A write into the copy is refused, and so is a draw from it (`_check_owned_write`).
     owned::Dict{Symbol,_OwnedCopy}
 end
-_SourceLayouts() = _SourceLayouts(Dict{Symbol,Any}(), _LayoutRule[], Dict{Symbol,Pair{Symbol,Any}}(),
+_SourceLayouts() = _SourceLayouts(Dict{Symbol,Any}(), Dict{Symbol,Any}(), _LayoutRule[], Dict{Symbol,Pair{Symbol,Any}}(),
     Dict{Symbol,Pair{Symbol,Any}}(), Dict{Symbol,Any}(), _LayoutRule[], Any[], Tuple{Symbol,Symbol,Symbol,Symbol}[],
     Pair{Symbol,String}[], Dict{Symbol,Symbol}(), Dict{Symbol,_OwnedCopy}())
 
@@ -1155,6 +1157,13 @@ const _Row = Union{LinearAlgebra.Transpose{T,<:AbstractVector{T}},LinearAlgebra.
 _row_example(flipped::Bool, T, n::Int) =
     flipped ? LinearAlgebra.Adjoint(Vector{T}(undef, n)) : LinearAlgebra.Transpose(Vector{T}(undef, n))
 _row_like(@nospecialize(row), T, n::Int) = _row_example(row isa LinearAlgebra.Adjoint, T, n)
+function _row_extent(flipped, T, axis)
+    if axis isa _NamedExtent
+        vector = _shape_array(T, (axis,))
+        return flipped ? LinearAlgebra.Adjoint(vector) : LinearAlgebra.Transpose(vector)
+    end
+    _row_example(flipped, T, length(axis))
+end
 
 function _has_row(@nospecialize(x))
     x isa Union{Tuple,NamedTuple} || return x isa _Row
@@ -1214,6 +1223,7 @@ Base.@nospecializeinfer function _checked_result(name::Symbol, @nospecialize(ker
 end
 
 function _array_example(T, ax, args)
+    any(r -> r isa _NamedExtent, ax) && return _shape_array(T, ax)
     for a in args
         a isa AbstractArray && !(a isa _Row) && eltype(typeof(a)) === T && axes(a) == ax && return a
     end
@@ -1227,8 +1237,8 @@ _layout_eltype(@nospecialize(x)) = x isa AbstractArray ? eltype(typeof(x)) : typ
 function _linear_example(@nospecialize(fn), T, ax, args::Vector{Any})
     at = findfirst(a -> a isa _Row, args)
     if !isnothing(at)
-        R = Base.promote_op(fn, Any[typeof(a) for a in args]...)
-        R !== Union{} && R <: _Row && return _row_like(args[at], T, length(ax[2]))
+        R = Base.promote_op(fn, Any[_storage_type(a) for a in args]...)
+        R !== Union{} && R <: _Row && return _row_extent(args[at] isa LinearAlgebra.Adjoint, T, ax[2])
     end
     _array_example(T, ax, args)
 end
@@ -1237,11 +1247,11 @@ function _product_example(@nospecialize(a), @nospecialize(b))
     a isa AbstractMatrix && b isa Union{AbstractMatrix,AbstractVector} || return _unknown_layout
     axes(a,2) == axes(b,1) || throw(DimensionMismatch("sampler matrix product contracted axes"))
     ax = b isa AbstractVector ? (axes(a,1),) : (axes(a,1), axes(b,2))
-    T = Base.promote_op(*, typeof(a), typeof(b))
+    T = Base.promote_op(*, _storage_type(a), _storage_type(b))
     T === Union{} && return _unknown_layout
     a isa _Row && b isa AbstractVector && return isconcretetype(T) && T <: Number ? zero(T) : _unknown_layout
     T <: AbstractArray && isconcretetype(eltype(T)) || return _unknown_layout
-    T <: _Row && return _row_like(a, eltype(T), length(axes(b, 2)))
+    T <: _Row && return _row_extent(a isa LinearAlgebra.Adjoint, eltype(T), axes(b, 2))
     _array_example(eltype(T),ax,(a,b))
 end
 
@@ -1286,12 +1296,12 @@ function _layout_call(author, @nospecialize(op), args::Vector{Any}, broadcasted)
     if !broadcasted && fn === LinearAlgebra.cholesky && length(args) == 1
         a = only(args)
         mat = a isa LinearAlgebra.Symmetric ? parent(a) : a
-        mat isa Matrix{<:Union{Float32,Float64}} || return _unknown_layout
+        mat isa Union{Matrix,_ShapeArray{<:Any,2}} && _layout_eltype(mat) <: Union{Float32,Float64} || return _unknown_layout
         size(mat,1) == size(mat,2) || throw(DimensionMismatch("Cholesky requires a square matrix"))
         # Only the representation and axes are needed. In particular, never
         # factor an input or inspect its numerical values to build a sampler.
-        return LinearAlgebra.Cholesky(similar(mat), 'U', 0)
-    elseif !broadcasted && fn === LinearAlgebra.Symmetric && length(args) in (1, 2) && first(args) isa Matrix
+        return LinearAlgebra.Cholesky(mat isa _ShapeArray ? mat : similar(mat), 'U', 0)
+    elseif !broadcasted && fn === LinearAlgebra.Symmetric && length(args) in (1, 2) && first(args) isa Union{Matrix,_ShapeArray{<:Any,2}}
         m = first(args)
         size(m,1) == size(m,2) || throw(DimensionMismatch("Symmetric requires a square matrix"))
         return LinearAlgebra.Symmetric(m)
@@ -1299,7 +1309,7 @@ function _layout_call(author, @nospecialize(op), args::Vector{Any}, broadcasted)
             length(args) == 1 && only(args) isa AbstractVecOrMat
         a = only(args)
         a isa AbstractVector && _layout_eltype(a) <: Number &&
-            return _row_example(fn === LinearAlgebra.adjoint, _layout_eltype(a), length(a))
+            return _row_extent(fn === LinearAlgebra.adjoint, _layout_eltype(a), axes(a,1))
         # The transpose of a row is a vector again.
         ax = a isa _Row ? (axes(a, 2),) : a isa AbstractVector ? (Base.OneTo(1), axes(a, 1)) : (axes(a, 2), axes(a, 1))
         return _array_example(eltype(a), ax, ())
@@ -1320,15 +1330,20 @@ function _layout_call(author, @nospecialize(op), args::Vector{Any}, broadcasted)
         return zero(Int)
     elseif !broadcasted && fn === Base.vec && length(args) == 1 && only(args) isa AbstractArray
         a = only(args)
-        return _array_example(eltype(a), (Base.OneTo(length(a)),), (a,))
+        return _array_example(eltype(a), (_flat_extent(a),), (a,))
     elseif !broadcasted && fn === LinearAlgebra.diag && length(args) == 1 && only(args) isa AbstractMatrix
         a = only(args)
-        return _array_example(eltype(a), (Base.OneTo(min(size(a, 1), size(a, 2))),), ())
+        n = min(size(a,1), size(a,2))
+        if a isa _ShapeArray
+            x, y = map(r -> r.origin, axes(a))
+            return _shape_array(eltype(a), (_NamedExtent(n, x === y ? x : _axis_calculation(:min, x, y)),))
+        end
+        return _array_example(eltype(a), (Base.OneTo(n),), ())
     elseif !broadcasted && fn === LinearAlgebra.logdet && length(args) == 1 && only(args) isa LinearAlgebra.Cholesky
         return zero(eltype(only(args)))
     elseif !broadcasted && fn === (\) && length(args) == 2 && first(args) isa LinearAlgebra.Cholesky
         factor, rhs = args
-        rhs isa Union{Vector,Matrix} && eltype(rhs) === eltype(factor) || return _unknown_layout
+        rhs isa Union{Vector,Matrix,_ShapeArray{<:Any,1},_ShapeArray{<:Any,2}} && eltype(rhs) === eltype(factor) || return _unknown_layout
         size(factor,1) == size(rhs,1) || throw(DimensionMismatch("Cholesky solve right-hand side"))
         return rhs
     elseif !broadcasted && fn === LinearAlgebra.dot && length(args) == 2 && all(x -> x isa AbstractArray, args)
@@ -1354,7 +1369,7 @@ function _layout_call(author, @nospecialize(op), args::Vector{Any}, broadcasted)
     isempty(arrays) && return zero(T)
     if broadcasted
         # Every other operand is a number, which has no axes to combine.
-        return _array_example(T, Base.Broadcast.combine_axes(arrays...), args)
+        return _array_example(T, _broadcast_axes(arrays), args)
     elseif fn === (*) && length(arrays) == 2 && length(args) == 2
         return _product_example(args...)
     elseif fn in ((+),(-)) && length(arrays) == length(args)
@@ -1605,11 +1620,11 @@ end
 # no layout here. Beside the transpose itself they have that of `x .* transpose(y)`,
 # which is Julia's `BitMatrix` too.
 function _outer_example(@nospecialize(a), @nospecialize(b))
-    a isa Vector && b isa Union{Matrix,_Row} || return _unknown_layout
+    _storage_type(a) <: Vector && _storage_type(b) <: Union{Matrix,_Row} || return _unknown_layout
     size(b, 1) == 1 || throw(DimensionMismatch(
         "a vector of $(length(a)) entries times a matrix of $(size(b, 1)) rows; the matrix needs one row, as `transpose(y)` has"))
     T = _layout_pure_scalar(*, Any[eltype(typeof(a)), eltype(typeof(b))])
-    product = Base.promote_op(*, typeof(a), typeof(b))
+    product = Base.promote_op(*, _storage_type(a), _storage_type(b))
     !isnothing(T) && (product === Matrix{T} || T === Bool && product === BitMatrix) || return _unknown_layout
     _array_example(T, (axes(a, 1), axes(b, 2)), ())
 end
@@ -1678,7 +1693,7 @@ function _layout_keyword_call(author, @nospecialize(op), args::Vector{Any}, @nos
     all(t -> t <: Number, ts) && (broadcasted || isempty(arrays)) || return _unknown_layout
     T, _ = _pure_scalar(Core.kwcall, Any[typeof(keywords), typeof(fn), ts...])
     !isnothing(T) && isbitstype(T) && T <: Number || return _unknown_layout
-    isempty(arrays) ? zero(T) : _array_example(T, Base.Broadcast.combine_axes(arrays...), args)
+    isempty(arrays) ? zero(T) : _array_example(T, _broadcast_axes(arrays), args)
 end
 
 # What an anonymous function returns for one entry of each array.
@@ -1957,7 +1972,7 @@ function _layout_expr(@nospecialize(x), env::Dict{Symbol,Any}, author::Module)
             for (d, i) in enumerate(idx)
                 at = i === Symbol(":") ? Colon() : _layout_expr(i,env,author)
                 if at isa Colon
-                    push!(kept, length(idx) == 1 ? Base.OneTo(length(a)) : axes(a, d))
+                    push!(kept, length(idx) == 1 ? _flat_extent(a) : axes(a, d))
                 elseif at isa AbstractVector{<:Integer} && !(at isa AbstractVector{Bool})
                     push!(kept, axes(at, 1))
                 elseif !(at isa Integer)
@@ -1966,7 +1981,7 @@ function _layout_expr(@nospecialize(x), env::Dict{Symbol,Any}, author::Module)
             end
             # `r[:, rows]` of a row is a row.
             a isa _Row && length(idx) == 2 && length(kept) == 2 && first(idx) === Symbol(":") &&
-                return _row_like(a, T, length(kept[2]))
+                return _row_extent(a isa LinearAlgebra.Adjoint, T, kept[2])
             return isempty(kept) ? zero(T) : _array_example(T, Tuple(kept), ())
         elseif a isa Number && !isempty(idx) && haskey(env, _SECOND_PASS)
             # A number is read as an array of one entry, as in `_layout_call_more`.
@@ -2052,7 +2067,7 @@ function _layout_expr(@nospecialize(x), env::Dict{Symbol,Any}, author::Module)
         # A row stays one there, and so do several rows of one kind.
         turned = row isa LinearAlgebra.Adjoint
         f === :map && row isa _Row && all(a -> a isa _Row && (a isa LinearAlgebra.Adjoint) === turned && axes(a) == ax, arrays) &&
-            return _row_like(row, typeof(value), length(row))
+            return _row_extent(turned, typeof(value), axes(row,2))
         f === :map && return all(a -> axes(a) == ax, arrays) ? _array_example(typeof(value), ax, arrays) : _unknown_layout
         T = Base.promote_op(getglobal(Base,f), Array{typeof(value),length(ax)})
         return isconcretetype(T) && T <: Number ? zero(T) : _unknown_layout
@@ -2081,7 +2096,7 @@ function _layout_expr(@nospecialize(x), env::Dict{Symbol,Any}, author::Module)
         n = last(operands)
         Meta.isexpr(n, :call, 2) && first(n.args) === :length || return _unknown_layout
         like = _layout_expr(last(n.args),env,author)
-        return like isa AbstractArray ? _array_example(Float64, (Base.OneTo(length(like)),), (like,)) : _unknown_layout
+        return like isa AbstractArray ? _array_example(Float64, (_flat_extent(like),), (like,)) : _unknown_layout
     end
     if startswith(String(f),".")
         f = Symbol(chop(String(f);head=1,tail=0))

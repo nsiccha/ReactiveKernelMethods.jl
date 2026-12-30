@@ -296,6 +296,24 @@ end
 _value_text(@nospecialize(value)) = value isa Union{Number,AbstractString,AbstractChar,Symbol,Nothing} ?
     repr(value) : _expr_text(_text_object(value))
 
+_entry_text(::Nothing) = "unresolved"
+_entry_text(x::_AxisCalculation) = x.op in (:^, :*, :+, :-) ?
+    string("(", _entry_text(x.left), " ", x.op, " ", _entry_text(x.right), ")") :
+    string(x.op, "(", _entry_text(x.left), ", ", _entry_text(x.right), ")")
+function _layout_text(@nospecialize(x))
+    x isa _AxesLayout && return string(Array{typeof(x).parameters...}, "[", join(map(_entry_text, x.axes), ", "), "]")
+    x isa _CholeskyLayout && return string("Cholesky(", _layout_text(x.factors), ", ", x.uplo, ")")
+    x isa NamedTuple && return "(; " * join(("$n = $(_layout_text(v))" for (n,v) in pairs(x)), ", ") * ")"
+    x isa Tuple && return "(" * join(map(_layout_text, x), ", ") * (length(x) == 1 ? ",)" : ")")
+    isnothing(x) ? "undeclared" : string(x)
+end
+function _layout_lines!(lines, graph, names)
+    push!(lines, "", "layouts")
+    for n in _graph_names(graph)
+        push!(lines, string("  ", _printed(names,n), " :: ", _layout_text(get(graph.declared, n, nothing))))
+    end
+end
+
 # The stored quantities by name, then every other quantity with its equation.
 function _quantity_lines!(lines, graph, names)
     quantities = _graph_names(graph)
@@ -355,7 +373,7 @@ function _region_note(region, guard)
 end
 
 # The first line of a step: all of a step without regions, the header of one with.
-Base.@nospecializeinfer function _step_label(graph, names, @nospecialize(step))
+Base.@nospecializeinfer function _step_label(graph, names, @nospecialize(step), layouts=false)
     kind = _step_kind(step)
     if kind === :sequence
         return string("sequence of ", length(_step_steps(step)), " steps")
@@ -372,6 +390,13 @@ Base.@nospecializeinfer function _step_label(graph, names, @nospecialize(step))
     elseif kind === :reserve
         reserve = _step_reserve(step)
         destination = _printed(names, reserve.destination)
+        if layouts && isnothing(reserve.like)
+            isnothing(reserve.layout) || return string("reserve ", destination, " :: ", _layout_text(reserve.layout))
+            layout = get(graph.declared, reserve.destination, nothing)
+            if layout isa Union{_AxesLayout,_CholeskyLayout,Tuple,NamedTuple}
+                return string("reserve ", destination, "  # JAX uses the example shape")
+            end
+        end
         return isnothing(reserve.like) ?
             string("reserve ", destination, "  # the layout of its example value, and no value") :
             string("reserve ", destination, " like ", _printed(names, reserve.like), "  # the layout, and no value")
@@ -381,11 +406,11 @@ Base.@nospecializeinfer function _step_label(graph, names, @nospecialize(step))
     throw(ArgumentError("the printed form has no rule for a step of kind $kind"))
 end
 
-Base.@nospecializeinfer function _step_lines!(lines, graph, names, @nospecialize(step), depth)
+Base.@nospecializeinfer function _step_lines!(lines, graph, names, @nospecialize(step), depth, layouts)
     kind = _step_kind(step)
     pad = "  "^depth
     if kind === :sequence
-        foreach(s -> _step_lines!(lines, graph, names, s, depth), _step_steps(step))
+        foreach(s -> _step_lines!(lines, graph, names, s, depth, layouts), _step_steps(step))
     elseif kind === :compute || kind === :call
         call = _printed(names, _step_call(graph, step))
         _statement_lines!(lines, pad, kind === :compute ? "compute" : "update",
@@ -403,14 +428,14 @@ Base.@nospecializeinfer function _step_lines!(lines, graph, names, @nospecialize
                 push!(lines, head * " (nothing)" * note)
             else
                 push!(lines, head * note)
-                _step_lines!(lines, graph, names, body, depth + 2)
+                _step_lines!(lines, graph, names, body, depth + 2, layouts)
             end
         end
     elseif kind === :copy
         moved = _step_copy(step)
         _copy_lines!(lines, pad, "copy", _printed(names, moved.destinations), _printed(names, moved.sources))
     else
-        push!(lines, pad * _step_label(graph, names, step))
+        push!(lines, pad * _step_label(graph, names, step, layouts))
     end
     lines
 end
@@ -466,7 +491,7 @@ Base.@nospecializeinfer function _method_size(@nospecialize(x))
     throw(ArgumentError("a method holds an instruction of type $(typeof(x)), which the printed form does not know"))
 end
 
-function _program_lines(program; quantities=true, graph_names=false)
+function _program_lines(program; quantities=true, graph_names=false, layouts=false)
     graph = _program_graph(program)
     names = _program_names(program; graph_names)
     flags = _program_flags(program)
@@ -482,9 +507,10 @@ function _program_lines(program; quantities=true, graph_names=false)
         push!(lines, "")
         _quantity_lines!(lines, _program_method_graph(program), names)
     end
+    layouts && _layout_lines!(lines, graph, names)
     push!(lines, "", "program")
     body = _program_body(program)
-    isempty(_step_steps(body)) ? push!(lines, "  (nothing)") : _step_lines!(lines, graph, names, body, 1)
+    isempty(_step_steps(body)) ? push!(lines, "  (nothing)") : _step_lines!(lines, graph, names, body, 1, layouts)
     lines
 end
 
@@ -544,10 +570,11 @@ Base.@nospecializeinfer function _method_lines!(lines, names, @nospecialize(x), 
     lines
 end
 
-function _method_lines(method::MethodSpec; graph_names=false)
+function _method_lines(method::MethodSpec; graph_names=false, layouts=false)
     names = _printed_names(method.graph; graph_names)
     lines = String["method: " * _count_text(_method_size(method.body), "instruction"), ""]
     _quantity_lines!(lines, method.graph, names)
+    layouts && _layout_lines!(lines, method.graph, names)
     push!(lines, "", "body")
     before = length(lines)
     _method_lines!(lines, names, method.body, 1)
@@ -558,8 +585,10 @@ end
 # --- public ------------------------------------------------------------------------
 
 """
-    method_text(method::MethodSpec; graph_names=false) -> String
-    method_text(transition::SamplerTransition; graph_names=false) -> String
+    method_text(method::MethodSpec; graph_names=false, layouts=false) -> String
+    method_text(transition::SamplerTransition; graph_names=false, layouts=false) -> String
+
+With `layouts=true`, include the types and axis origins of the quantities.
 
 The method as text: its quantities with their equations, then its body. The
 first line gives the number of instructions of the body, counted as
@@ -573,11 +602,15 @@ Quantities are named as [`program_text`](@ref) names them.
 
 `show(io, MIME"text/plain"(), method)` prints the same text.
 """
-method_text(method::MethodSpec; graph_names::Bool=false) = join(_method_lines(method; graph_names), '\n')
+method_text(method::MethodSpec; graph_names::Bool=false, layouts::Bool=false) =
+    join(_method_lines(method; graph_names, layouts), '\n')
 
 """
-    program_text(program::ResolvedMethod; quantities=true, graph_names=false) -> String
-    program_text(transition::SamplerTransition; quantities=true, graph_names=false) -> String
+    program_text(program::ResolvedMethod; quantities=true, graph_names=false, layouts=false) -> String
+    program_text(transition::SamplerTransition; quantities=true, graph_names=false, layouts=false) -> String
+
+With `layouts=true`, include the types and axis origins, including cache flags.
+A literal axis stays fixed. An unresolved axis has only an example size.
 
 The scheduled program as text: what it is given and what it returns, the
 quantities with their equations, then every instruction in the order it runs.
@@ -626,13 +659,13 @@ holds. A name that starts with `#` was made by the compiler.
 
 `show(io, MIME"text/plain"(), program)` prints the same text.
 """
-program_text(program::ResolvedMethod; quantities=true, graph_names::Bool=false) =
-    join(_program_lines(program; quantities, graph_names), '\n')
+program_text(program::ResolvedMethod; quantities=true, graph_names::Bool=false, layouts::Bool=false) =
+    join(_program_lines(program; quantities, graph_names, layouts), '\n')
 
-method_text(transition::SamplerTransition; graph_names::Bool=false) =
-    method_text(getfield(transition, :method); graph_names)
-program_text(transition::SamplerTransition; quantities=true, graph_names::Bool=false) =
-    program_text(getfield(transition, :program); quantities, graph_names)
+method_text(transition::SamplerTransition; graph_names::Bool=false, layouts::Bool=false) =
+    method_text(getfield(transition, :method); graph_names, layouts)
+program_text(transition::SamplerTransition; quantities=true, graph_names::Bool=false, layouts::Bool=false) =
+    program_text(getfield(transition, :program); quantities, graph_names, layouts)
 
 Base.show(io::IO, ::MIME"text/plain", method::MethodSpec) = print(io, method_text(method))
 Base.show(io::IO, ::MIME"text/plain", program::ResolvedMethod) = print(io, program_text(program))

@@ -541,6 +541,7 @@ it. All three functions take a sampler transition such as `step` above, or a
 ```julia
 print(method_text(step))    # the quantities, their equations and the authored instructions
 print(program_text(step))   # the scheduled program
+print(program_text(step; layouts=true))  # include the type and size of each quantity
 check_program(step)         # returns `step`, or raises a `ProgramCheckError`
 ```
 
@@ -598,6 +599,33 @@ that starts with `#`, such as `#joint10`, was made by the compiler.
 new value from a kernel, `copy` copies, and `set` gives a literal value. The
 docstring of `program_text` explains every word of the text.
 
+Both printers take `layouts=true`. An axis written as `size(position, 1)`
+follows the input on each call. A number such as `4` is fixed. An
+`unresolved` axis has only an example, for instance from a hint for an
+opaque result. If JAX needs to reserve storage for it, export warns which
+axis and which size the module will keep. Other axes can still vary.
+
+A generated JAX module lists integer inputs needed for reserve sizes in
+`STATIC_INPUTS` and integer fields in `STATIC_FIELDS`, when present. An
+array's shape alone needs neither. For `STATIC_FIELDS = ("info.count",)`,
+pass the count as a static argument and construct the record inside the
+traced wrapper. This lets `x` change independently of the count.
+
+```python
+def call(count, x, *rest):
+    return transition({"count": count, "x": x}, *rest)
+
+step = jax.jit(call, static_argnums=(0,))
+```
+
+In `resolved_procedure`, a reserve can take an array's sizes from its axes
+or from a matching value. A record is reserved as a whole. The
+ReactiveKernels 0.2.461 interpreter accepts a record without sizes.
+For a loop to carry a record with array fields, ReactiveKernelsJAX 0.1.31
+needs an available record of the same layout (`like`). ReactiveKernels
+accepts a Cholesky factor as an input and refuses a reserve for one.
+The direct `jax_source(step)` printer can reserve both using the declared axes.
+
 `check_program` follows every path through the program and runs no kernel. A
 `ProgramCheckError` names the quantity, the place and the instruction of each
 fault, for example `at program[6].body[3]`. The faults are
@@ -607,6 +635,8 @@ fault, for example `at program[6].body[3]`. The faults are
 - a condition or a count tested before it is produced;
 - a name the graph does not have;
 - a `reserve` that takes its layout from a quantity without a value;
+- a missing field or invalid array axis in a layout, a reserve with
+  mismatched layouts, or an incompatible copy, condition or loop count;
 - a cache flag that is true where its quantity is stale.
 
 `check_program(step; readonly=(:control,))` also refuses a write to a listed

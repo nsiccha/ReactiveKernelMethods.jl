@@ -69,6 +69,38 @@ Both runs produced the same final state.
 printed("harmonic_trajectory")
 ```
 
+## Inspect array sizes
+
+Use `method_text(step; layouts=true)` or `program_text(step; layouts=true)`
+to see which input sets each axis. A temporary with two axes such as
+`[4, size(position, 1)]` has four rows at every call and one column per
+coordinate. If an opaque function supplies only an example, an axis can
+read `unresolved`. JAX export warns when a reserve must keep that example
+size and identifies the affected field and axis.
+
+Array shapes are available when JAX traces a call. A reserve that uses an
+integer argument as a size lists its name in `STATIC_INPUTS`. An integer
+inside a record appears in `STATIC_FIELDS` instead. For example, if
+`info.count` gives the exponent in `2^info.count` and `info.x` is an
+array, build the record inside the function that JAX traces.
+
+```python
+def call(count, x, *rest):
+    return transition({"count": count, "x": x}, *rest)
+
+step = jax.jit(call, static_argnums=(0,))
+```
+
+Here `transition` is the exported function, bound to any required callbacks.
+The count is static. The array can change length independently.
+
+The direct JAX printer uses the declared axes for nested records and
+Cholesky factors. With `resolved_procedure`, the ReactiveKernels 0.2.461
+interpreter accepts a record without sizes. To carry a record with array
+fields through a loop, ReactiveKernelsJAX 0.1.31 needs a matching record
+already available. ReactiveKernels accepts a Cholesky input and rejects a
+Cholesky reserve.
+
 ## Samplers
 
 | Method | What to look for |

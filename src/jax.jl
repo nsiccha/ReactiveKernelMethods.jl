@@ -516,7 +516,7 @@ function _without_unread_values(method::MethodSpec, body=method.body; between=no
     foreach(q -> union!(read, q.dependencies), graph.quantities)
     unread(q) = !isnothing(q.kernel) && first(String(q.name)) == '#' && q.name ∉ read
     any(unread, graph.quantities) || return graph
-    MethodGraph(filter(!unread, graph.quantities); graph.implicit, graph.seconds, graph.layouts, graph.conditions,
+    MethodGraph(filter(!unread, graph.quantities); graph.implicit, graph.seconds, graph.layouts, graph.declared, graph.conditions,
         graph.entry_types, graph.entry_axes, graph.entry_held, graph.lengths, graph.unassigned)
 end
 

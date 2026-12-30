@@ -1404,7 +1404,7 @@ function _prepare_julia(program::ResolvedMethod, prototypes::Dict{Symbol,Any}, g
     _check_number_types(program, _Prototypes(prototypes))
     p = _JuliaPlan(_resolved_storage_graph(program),prototypes,gradient)
     program = ResolvedMethod(program.graph, program.inputs, program.outputs,
-        _without_needless_copies(p.graph, program.body, program.outputs, prototypes, data), program.cache_flags)
+        _without_needless_copies(p.graph, program.body, program.outputs, prototypes, data), program.cache_flags, program.guarded)
     union!(p.entry, program.inputs)
     for name in data
         name in p.entry || throw(ArgumentError(

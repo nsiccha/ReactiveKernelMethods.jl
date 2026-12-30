@@ -22,6 +22,30 @@ struct _BankPower
     base::Int
     exponent::Symbol
 end
+
+# Keep the length expression with the rule. The checked entry at the end
+# of a chain of copies is available once the whole method has been built.
+struct _BankLayout <: Function
+    capacity::Union{Integer,Symbol,_BankPower}
+    name::Symbol
+    source::Any
+    field::Symbol
+end
+(rule::_BankLayout)(args) = _bank_shape(rule, args, nothing)
+function _bank_shape(rule::_BankLayout, args, origin)
+    capacity, x = rule.capacity, args[1]
+    n = capacity isa Symbol ? args[2] : capacity isa _BankPower ? capacity.base^args[2] : capacity
+    n isa Integer || throw(ArgumentError("the number of entries of the bank $(rule.name) must be an integer"))
+    n = max(Int(n), 1)
+    x isa AbstractArray || x isa Number && isbits(x) || throw(ArgumentError(
+        "an entry of the bank $(rule.name) must hold numbers and arrays; $(_said_bare(rule.source, rule.field)) is a $(typeof(x))"))
+    T = x isa AbstractArray ? eltype(typeof(x)) : typeof(x)
+    isnothing(origin) && return zeros(T, n, size(x)...)
+    extent = capacity isa Integer ? n : origin()
+    capacity isa _BankPower && (extent = _axis_calculation(:^, capacity.base, extent))
+    count = extent isa Int ? max(1, extent) : _axis_calculation(:max, 1, extent)
+    _shape_array(T, (_NamedExtent(n, count), axes(x)...))
+end
 # The number of entries as a refusal says it.
 _capacity_said(ctx, n::Symbol) = _said_bare(ctx, n)
 _capacity_said(ctx, n::_BankPower) = "$(n.base)^$(_said_bare(ctx, n.exponent))"
@@ -427,15 +451,7 @@ Base.@nospecializeinfer function _kernel_bank!(s, name::Symbol, @nospecialize(li
             T isa Type && isconcretetype(T) && (ctx.types[slot] = T <: AbstractArray ? Array{eltype(T),ndims(T) + 1} : Vector{T})
         else
             sized = capacity isa Symbol ? (field, capacity) : capacity isa _BankPower ? (field, capacity.exponent) : (field,)
-            _layout_rule!(ctx, (slot,), sized) do args
-                n = capacity isa Symbol ? args[2] : capacity isa _BankPower ? capacity.base^args[2] : capacity
-                n isa Integer || throw(ArgumentError("the number of entries of the bank $name must be an integer"))
-                x, n = args[1], max(Int(n), 1)
-                x isa AbstractArray && return zeros(eltype(typeof(x)), n, size(x)...)
-                x isa Number && isbits(x) || throw(ArgumentError(
-                    "an entry of the bank $name must hold numbers and arrays; $(_said_bare(ctx, field)) is a $(typeof(x))"))
-                zeros(typeof(x), n)
-            end
+            _layout_rule!(_BankLayout(capacity, name, ctx, field), ctx, (slot,), sized)
         end
         isnothing(known) || (ctx.build.kept[slot] = known)
         slot

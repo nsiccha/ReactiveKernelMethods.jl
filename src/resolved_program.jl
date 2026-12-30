@@ -34,14 +34,56 @@ end
 
 """
 Reserve an unavailable value's layout for tuple-carry emitters; never evaluate its recipe.
-`like` names an available quantity of the same layout. Without one, the emitter
-takes the layout of the example value.
+`like` names an available quantity of the same layout. Otherwise `layout`
+gives the sizes to read at entry. An opaque value can lack both.
 """
 struct ResolvedPlaceholder <: ResolvedInstruction
     destination::Symbol
     like::Union{Nothing,Symbol}
+    layout::Any
 end
+ResolvedPlaceholder(destination, like) = ResolvedPlaceholder(destination, like, nothing)
 ResolvedPlaceholder(destination) = ResolvedPlaceholder(destination, nothing)
+
+# The same walk for the scheduler, liveness, checker and emitters. A shape
+# read is a use of the entry even when no equation reads its elements.
+function _each_size_input(f, @nospecialize(x))
+    if x isa Union{_EntryPath,_EntrySize}
+        f(x)
+    elseif x isa _AxisCalculation
+        _each_size_input(f, x.left)
+        _each_size_input(f, x.right)
+    elseif x isa _AxesLayout
+        _each_size_input(f, x.axes)
+    elseif x isa _CholeskyLayout
+        _each_size_input(f, x.factors)
+    elseif x isa Union{Tuple,NamedTuple}
+        foreach(v -> _each_size_input(f, v), x)
+    end
+    nothing
+end
+function _axis_inputs(x)
+    names = Symbol[]
+    _each_size_input(x) do axis
+        push!(names, axis isa _EntrySize ? axis.array.name : axis.name)
+    end
+    unique!(names)
+end
+function _static_sizes(body)
+    names = _EntryPath[]
+    _each_instruction(body) do x
+        x isa ResolvedPlaceholder || return
+        _each_size_input(path -> path isa _EntryPath && push!(names, path), x.layout)
+    end
+    unique!(names)
+    (; inputs=Symbol[x.name for x in names if isempty(x.fields)],
+       fields=String[_entry_text(x) for x in names if !isempty(x.fields)])
+end
+_reserve_inputs(x::ResolvedPlaceholder) = isnothing(x.like) ?
+    (isnothing(x.layout) ? () : _axis_inputs(x.layout)) : (x.like,)
+_proven_layout(@nospecialize(x)) = x isa _AxesLayout ? all(!isnothing, x.axes) :
+    x isa _CholeskyLayout ? _proven_layout(x.factors) :
+    x isa Union{Tuple,NamedTuple} ? all(_proven_layout, x) : x isa Type
 
 struct ResolvedIf <: ResolvedInstruction
     condition::Symbol
@@ -95,6 +137,12 @@ struct ResolvedMethod
     outputs::Tuple{Vararg{Symbol}}
     body::ResolvedSequence
     cache_flags::Tuple{Vararg{Symbol}}
+    guarded::Tuple{Vararg{Symbol}}
+end
+# Compatibility for a program assembled by hand with the old constructor.
+function ResolvedMethod(graph, inputs, outputs, body, flags)
+    guarded = Tuple(n for n in (_flag_quantity(graph.quantities, f) for f in flags) if !isnothing(n))
+    ResolvedMethod(graph, inputs, outputs, body, flags, guarded)
 end
 ResolvedMethod(graph, inputs, outputs, body) = ResolvedMethod(graph, inputs, outputs, body, ())
 
@@ -115,8 +163,12 @@ end
 # view. Nothing makes a `MethodSpec` over the view.
 function _resolved_storage_graph(program::ResolvedMethod)
     isempty(program.cache_flags) && return program.graph
+    declared = copy(program.graph.declared)
+    for flag in program.cache_flags
+        declared[flag] = Bool
+    end
     MethodGraph([program.graph.quantities; Quantity.(collect(program.cache_flags))];
-        implicit=program.graph.implicit, lengths=program.graph.lengths)
+        implicit=program.graph.implicit, lengths=program.graph.lengths, declared)
 end
 
 # The call an instruction makes. A `ResolvedCompute` calls its quantity's
@@ -313,7 +365,7 @@ function _run_guarded(program::ResolvedMethod; every::Bool=false)
         i isa ResolvedCompute && _is_guard(i.quantity) && !(i.quantity in tested) ? ResolvedInstruction[] : ResolvedInstruction[i]
     end
     body = _resolve_liveness(graph, body, program.outputs)
-    ResolvedMethod(program.graph, program.inputs, program.outputs, body, program.cache_flags)
+    ResolvedMethod(program.graph, program.inputs, program.outputs, body, program.cache_flags, program.guarded)
 end
 
 # For the interpreter only: one more guard was false.
@@ -396,7 +448,7 @@ function check_only_saves_work(program::ResolvedMethod, args...)
         no = ResolvedSequence(ResolvedInstruction[i.no.instructions; _CountSkipped(skipped)])
         ResolvedInstruction[ResolvedIf(i.condition, i.yes, no, i.merged)]
     end
-    tested = run_resolved(ResolvedMethod(program.graph, program.inputs, program.outputs, counting, program.cache_flags),
+    tested = run_resolved(ResolvedMethod(program.graph, program.inputs, program.outputs, counting, program.cache_flags, program.guarded),
         map(deepcopy, args)...)
     always = run_resolved(_run_guarded(program; every=true), map(deepcopy, args)...)
     differ = Symbol[n for (n, a, b) in zip(program.outputs, tested, always) if !isequal(a, b)]

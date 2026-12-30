@@ -1213,7 +1213,7 @@ function _resolve_cached_invocation(resolution, invocation, facts, supplied)
     end
     flags = sort!(collect(dynamic.cache_flags); by=p -> dynamic.graph.index[first(p)])
     prepend!(schedule.code, [ResolvedConst(flag, name in supplied) for (name, flag) in flags])
-    schedule, Tuple(last.(flags))
+    schedule, Tuple(flags)
 end
 
 # The schedule without run-time flags, or the read that it cannot place.
@@ -1348,9 +1348,10 @@ function _resolve_storage(graph, invocation, facts, valid, outputs, cache_mode, 
 end
 # The same for a schedule in hand and the inputs `valid`. `code` is read and
 # not changed: the body that comes back holds it, or a copy with placeholders.
-function _stored(graph, facts, code, flags, repeated, copies_alone, valid, outputs, arrays)
+function _stored(graph, facts, code, pairs, repeated, copies_alone, valid, outputs, arrays)
+    flags, guarded = map(last, pairs), map(first, pairs)
     body = ResolvedSequence(code)
-    storage = _resolved_storage_graph(ResolvedMethod(graph, valid, outputs, body, flags))
+    storage = _resolved_storage_graph(ResolvedMethod(graph, valid, outputs, body, flags, guarded))
     fixed = Symbol[]
     if !isempty(flags) || !isnothing(facts.cases)
         # The value's cache is stale there, or the method does not return on
@@ -1358,15 +1359,15 @@ function _stored(graph, facts, code, flags, repeated, copies_alone, valid, outpu
         flows = IdDict{ResolvedInstruction,_ValueFlow}()
         flow = _flow!(flows, storage, body)
         carried = _ordered_values(storage, setdiff(_live_in(flow, Set(outputs)), valid))
-        body, fixed = _reserve_layouts(flows, body, carried, valid, isempty(flags) ? arrays : ())
+        body, fixed = _reserve_layouts(flows, body, carried, valid, arrays, graph.declared)
     end
-    (; storage, body, flags, fixed, repeated, copies_alone, code)
+    (; storage, body, flags, guarded, fixed, repeated, copies_alone, code)
 end
 
-# Quantities copied to one another share a layout. A placeholder takes the
-# layout of such a quantity, once that one is set and before its own first use.
-# Also returns the arrays that have none, whose layout is the example's.
-function _reserve_layouts(flows, body, names, valid, arrays)
+# Prefer the same copy as before when its layout agrees. For a graph without
+# declarations, an explicit copy is the only evidence. Equal lengths at one
+# example never justify using an unrelated value as a reserve.
+function _reserve_layouts(flows, body, names, valid, arrays, declared)
     same = Dict{Symbol,Set{Symbol}}()
     group(n) = get!(() -> Set((n,)), same, n)
     _each_instruction(body) do x
@@ -1379,26 +1380,40 @@ function _reserve_layouts(flows, body, names, valid, arrays)
     entry, fixed = ResolvedInstruction[], Symbol[]
     after = [ResolvedInstruction[] for _ in body.instructions]
     for n in names
-        if n ∉ arrays
+        layout = get(declared, n, nothing)
+        described = layout isa Union{_AxesLayout,Tuple,NamedTuple,_CholeskyLayout}
+        if !described && n ∉ arrays
             push!(entry, ResolvedPlaceholder(n))
             continue
         end
-        k = findfirst(in(group(n)), valid)
-        if !isnothing(k)
-            push!(entry, ResolvedPlaceholder(n, valid[k]))
-            continue
+        proven = _proven_layout(layout)
+        matches(m) = isnothing(layout) ? m in group(n) : proven && layout === get(declared, m, nothing)
+        function place(like)
+            k = findfirst(like, valid)
+            if !isnothing(k)
+                push!(entry, ResolvedPlaceholder(n, valid[k]))
+                return true
+            end
+            for (i, node) in pairs(body.instructions)
+                flow = flows[node]
+                (n in flow.uses || n in flow.writes) && break
+                available = filter(like, flow.defines)
+                isempty(available) && continue
+                push!(after[i], ResolvedPlaceholder(n, minimum(available)))
+                return true
+            end
+            false
         end
-        placed = false
-        for (i, node) in pairs(body.instructions)
-            flow = flows[node]
-            (n in flow.uses || n in flow.writes) && break
-            like = intersect(flow.defines, group(n))
-            isempty(like) && continue
-            push!(after[i], ResolvedPlaceholder(n, minimum(like)))
-            placed = true
-            break
+        place(m -> m in group(n) && matches(m)) && continue
+        # A static schedule can often avoid the reserve entirely. Preserve
+        # that opportunity even with a proof (a metric Jacobian is cubic).
+        n in arrays && push!(fixed, n)
+        proven && place(matches) && continue
+        if described && all(in(valid), _axis_inputs(layout))
+            push!(entry, ResolvedPlaceholder(n, nothing, layout))
+        else
+            push!(entry, ResolvedPlaceholder(n))
         end
-        placed || (push!(entry, ResolvedPlaceholder(n)); push!(fixed, n))
     end
     instructions = copy(entry)
     for (node, more) in zip(body.instructions, after)
@@ -1408,9 +1423,8 @@ function _reserve_layouts(flows, body, names, valid, arrays)
     ResolvedSequence(instructions), fixed
 end
 
-# Emitted JAX takes arrays of any size, which a placeholder of the example's
-# layout does not. Read such an array inside the branch that sets it, where
-# that can be scheduled.
+# Try to read an array inside the branch that sets it. This can avoid
+# reserving it at all, including where its axes are unresolved.
 function _nest_reads(attempt, found)
     nested, tried = Set{Symbol}(), Set{Symbol}()
     while true
@@ -1627,7 +1641,7 @@ function _resolve_program(method, valid, outputs, cache_mode, arrays, how=_Sched
         end
         kept = nothing
         body = _resolve_liveness(found.storage, found.body, outputs)
-        program = ResolvedMethod(method.graph, valid, outputs, body, found.flags)
+        program = ResolvedMethod(method.graph, valid, outputs, body, found.flags, found.guarded)
         unneeded = isempty(found.repeated) ? Symbol[] : setdiff!(_unneeded_repeats(program, found.repeated), how.no_repeat)
         isempty(unneeded) && return program
         held = program

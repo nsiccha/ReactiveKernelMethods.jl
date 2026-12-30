@@ -664,7 +664,8 @@ function pathfinder_method(; value_and_gradient=nothing, logdensity=nothing, ad_
             importance_weights=_pathfinder_weights),
         constants=(; diagonal, scalar_path, history_length=Int(history_length),
             chain_start=false, drawn...),
-        hints=(; target=(zero(T), q), importance_weights=(zeros(T, n_draws), zero(T), zero(T))),
+        hints=(; target=_LikeEntry(:position, (zero(T), q)),
+            importance_weights=_LikeEntry(:log_ratios, (zeros(T, n_draws), zero(T), zero(T)))),
         outputs=drawn.random_start ? (outputs..., :tries, :rng) : (outputs..., :rng))
     draws_from(_checks_entry(path, _check_settings; sized=(:position, :draws, :log_ratios, :resampled),
         numbers=(_settings_of(settings, start)..., :n_draws_elbo)), :rng)
@@ -784,7 +785,7 @@ function pathfinder_start_method(; value_and_gradient=nothing, logdensity=nothin
         bindings=(; target=_sampler_binding(:value_and_gradient, joint)),
         constants=(; diagonal, scalar_path, history_length=Int(history_length),
             span_length=Int(history_length) + 1, chain_start=true, random_start=drawn, save_factor),
-        hints=(; target=(zero(T), q)),
+        hints=(; target=_LikeEntry(:position, (zero(T), q))),
         outputs=(:position, :inverse_mass, :usable, :elbo, :batches, :refused, :evaluations, :rng, result...))
     draws_from(_checks_entry(chain, _check_settings; sized=(:position, keys(columns)...), numbers=keys(numbers)), :rng)
 end
@@ -860,7 +861,7 @@ function importance_resampling_method(; log_ratios::AbstractVector{Float64}, rng
     again = compile_state_transition((_importance_resampling,), :resample!,
         (; log_ratios=ratios, rng, resampled=zeros(Int, length(ratios)));
         bindings=(; importance_weights=_importance_weights),
-        hints=(; importance_weights=(zero(ratios), 0.0, 0.0)),
+        hints=(; importance_weights=_LikeEntry(:log_ratios, (zero(ratios), 0.0, 0.0))),
         outputs=(:resampled, :log_weights, :pareto_shape, :effective_size, :rng))
     draws_from(_checks_entry(again; sized=(:log_ratios, :resampled)), :rng)
 end
