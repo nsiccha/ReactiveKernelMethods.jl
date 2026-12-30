@@ -23,13 +23,6 @@ quantities
   #condition2 = isodd(loop_leaf >> height) & !turning
   #condition3 = diverged | turning
   #condition4 = !diverged & !turning
-  #record86 = (; position = left_position, momentum = left_momentum, logdensity = left_logdensity, gradient = left_gradient)
-  #record87 = (; position = right_position, momentum = right_momentum, logdensity = right_logdensity, gradient = right_gradient)
-  #record88 = (; position = proposal_position, momentum = proposal_momentum, logdensity = proposal_logdensity, gradient = proposal_gradient, energy = proposal_energy)
-  #record89 = (; first = tree_first, sum = tree_sum)
-  #record90 = (; position = candidate_position, momentum = candidate_momentum, logdensity = candidate_logdensity, gradient = candidate_gradient, energy = candidate_energy)
-  #record91 = (; position = position, momentum = momentum, inverse_mass = inverse_mass, control = control, logdensity = logdensity, gradient = gradient, velocity = velocity, energy = energy)
-  #record92 = (; first = waiting_first, sum = waiting_sum)
   example values the method supplies: #condition1 = false, #condition2 = false, #condition3 = false,
       #condition4 = false
 
