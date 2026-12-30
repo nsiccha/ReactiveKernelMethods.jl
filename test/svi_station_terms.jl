@@ -44,7 +44,7 @@
 # | 6, centering | the derivative of a method whose loop reads what its earlier passes wrote, as `correlated_cells` does, taken through the one kernel that RKM makes of the method | values by hand | three numbers |
 # | 7, carried prior | the term of a station without centering and with a station density of 0, which is its carried prior at `carried_unit` of `_stations`, with its slopes in the point and the globals | BRM's native `_svi_carried_term`, equal | the toy bucket with a dense coupled prior and a structured uncoupled one |
 # | 8, terms | `station_term`, `station_baseline`, `global_term` and `frozen_global_term` of `_stations` | slopes against central differences to 1e-6 and exactly 0 in a logit that is infinite; the term mapped over the points of a design against one point at a time; the baseline against the slope in the point; BRM's native frozen term; the three targets against each other, equal | the toy bucket |
-# | 6, 7, 8 | the same methods as generated JAX, with the host's part bound | the hand-written `unit_density` with its three slopes, alone and mapped over the design points of a station, `baseline` and the frozen `global_vg` of python/rkm_svi.py, equal | the toy bucket in the layout the Python reads |
+# | 6, 7, 8 | the station methods as generated JAX, with the host's part bound | the hand-written `unit_density` with its three slopes, alone and mapped over the design points of a station, and `baseline` of python/rkm_svi.py, equal | the toy bucket in the layout the Python reads |
 #
 # The term with the mapped values of fields (`with_field_values`, and the
 # derivative that also takes `sections` and `mapped`) is tested where the
@@ -113,9 +113,9 @@ const MEMBER = Float64[e in MODEL.station_entries[:, i] for e in 1:15, i in 1:N]
 ReactiveKernels.@kernel toy_values(joint) = begin
     rho = tanh(joint[15])
     sd1 = [exp(joint[1]), exp(joint[8]) + 0.5]
-    L1 = [1.0 0.0; rho sqrt(1 - rho^2)]
+    L1 = reshape([1.0, rho, 0.0, sqrt(1 - rho^2)], 2, 2)
     s2a = [0.7 + joint[1]^2, 1.3 + joint[8]^2]
-    sd3 = [0.4 0.6; 1.1 1.2] .* exp(joint[15])
+    sd3 = reshape([0.4, 1.1, 0.6, 1.2], 2, 2) .* exp(joint[15])
     mu = [joint[1], joint[8], joint[1] * joint[8]]
     sigma = 0.8 + joint[15]^2
     result = (sd1, L1, s2a, sd3, mu, sigma)     # the values in the order of their names, for a generated module
@@ -216,7 +216,7 @@ const LAW_LOGITS = [0.4 -0.3; -1.2 0.8; 2.0 0.1]
 function hosted(label, values, station, global_density; names)
     value_and_slope(kernel) = ad_value_and_gradient_kernel(kernel, AutoEnzyme(); active=:joint, want=:density)
     read_values = prepare(values; want=NamedTuple{names}(names))
-    pull_values = ad_value_and_pullback_kernel(values, AutoEnzyme(); active=:joint, want=names)
+    pull_values = ad_value_and_pullback_kernel(values, AutoEnzyme(); active=:joint, want=:result)
     open_call(name, f) = BlackBoxKernel(name; native=NativeBinding(f))
     V = Vector{Float64}
     (; label, names, values=read_values,
@@ -277,6 +277,16 @@ plan_constants(plan) = (; plan=(;
 # design.
 RKM.@kernel held_terms(model, plan, prior) = begin
     target = _stations(model, plan, prior)
+    at_globals(globals) = begin
+        term = global_term(target, globals)
+        value, slope = term.value, term.slope
+        return value, slope
+    end
+    at_frozen(globals, frozen) = begin
+        term = frozen_global_term(target, globals, frozen)
+        value, slope = term.value, term.slope
+        return value, slope
+    end
     at_point(globals, point, station, logits) = begin
         term = station_term(target, globals, point, station, logits)
         value, point_slope = term.value, term.slope.point
@@ -320,8 +330,8 @@ function built_terms(host; model, plan, prior, globals, point, station, logits)
         active = isnothing(plan) ? (:point, :globals, :logits) : (:point, :globals, :logits, :values)
         (; without_slope..., station_pull_slope=_station_pull_slope(resolved_kernel(pull); active))
     end
-    build(state, method, inputs, outputs, bindings) =
-        compile_state_transition(state, method, (; tables..., inputs...); bindings, constants, outputs)
+    build(state, method, inputs, outputs, bindings; hints=(;)) =
+        compile_state_transition(state, method, (; tables..., inputs...); bindings, constants, outputs, hints)
     recipes = (;
         term=() -> build(held_terms, :at_point, (; globals, point, station, logits),
             (:value, :point_slope, :global_slope, :logit_slope), with_slope()),
@@ -329,9 +339,10 @@ function built_terms(host; model, plan, prior, globals, point, station, logits)
             (:values, :point_slopes, :global_slopes, :logit_slopes), with_slope()),
         station_baseline=() -> build(_stations, :station_baseline, (; globals, point, station, logits), (:baseline,),
             with_slope()),
-        global_term=() -> build(_stations, :global_term, (; globals), (:value, :slope), without_slope),
-        frozen_global_term=() -> build(_stations, :frozen_global_term, (; globals, frozen=FROZEN), (:value, :slope),
-            without_slope))
+        global_term=() -> build(held_terms, :at_globals, (; globals), (:value, :slope), without_slope;
+            hints=(; global_logdensity_slope=(0.0, model.base))),
+        frozen_global_term=() -> build(held_terms, :at_frozen, (; globals, frozen=FROZEN), (:value, :slope),
+            without_slope; hints=(; factor_precision=globals, streaming_global=(0.0, globals))))
     (; host, tables, method=name -> get!(recipes[name], compiled, name))
 end
 
@@ -616,7 +627,7 @@ end
 end
 
 @testset "the global terms" begin
-    built = terms(TOY; model=MODEL, plan=PLAN, prior=nothing, globals=GLOBALS, point=POINTS[:, 1], station=1,
+    built = terms(TOY; model=MODEL, plan=nothing, prior=nothing, globals=GLOBALS, point=POINTS[:, 1], station=1,
         logits=LOGITS[:, 1])
     deviation = GLOBALS .- FROZEN.mean
     pull = BRM._svi_factor_precision(FROZEN.scale, FROZEN.V, FROZEN.lower, deviation)
@@ -686,7 +697,6 @@ function python_layout()
         controls=isnothing(controls) ? nothing : first_station(controls))
     (; base=MODEL.base, gx=MODEL.global_entries .- 1, ux=from_zero(MODEL.station_entries), owners=MODEL.owners,
        g=GLOBALS, spec, dense=prior(DENSE, SAVED_BY_POSITION), structured=prior(STRUCTURED, nothing),
-       frozen=(; mean=FROZEN.mean, s=FROZEN.scale, V=FROZEN.V, lower=FROZEN.lower, logdet_cov=FROZEN.logdet_cov),
        designs=first_station(DESIGNS),
        # The hand-written baseline takes the slot last, as the text does.
        means=DENSE.mean, finite_logits=FINITE_LOGITS)
@@ -712,7 +722,7 @@ end
                        point_slope=term.point, global_slope=term.globals, logit_slope=term.logits)
                 end
             end
-            # Each station at its design points, its baseline at its mean, and the frozen global term.
+            # Each station at its design points and its baseline at its mean.
             built = terms(TOY; model=MODEL, plan=PLAN, prior=DENSE, globals=GLOBALS, point=DESIGNS[:, 1, 1], station=1,
                 logits=FINITE_LOGITS[:, 1])
             on_jax = on_device(built, dir, "design_terms")
@@ -722,8 +732,6 @@ end
             end
             baselines = stack(on_jax(built.method(:station_baseline); globals=GLOBALS, point=DENSE.mean[:, station],
                 station, logits=FINITE_LOGITS[:, station]).baseline for station in 1:N)
-            frozen = on_device(built, dir, "frozen")(built.method(:frozen_global_term); globals=GLOBALS,
-                frozen=FROZEN)
             toy = (; python_layout()...,
                 terms_centered_carried=term_cases(PLAN, DENSE, "term_centered_carried"),
                 terms_centered=term_cases(PLAN, nothing, "term_centered"),
@@ -731,7 +739,7 @@ end
                 design_values=[t.values for t in at_designs], design_point_slopes=[t.point_slopes for t in at_designs],
                 design_global_slopes=[t.global_slopes for t in at_designs],
                 design_logit_slopes=[t.logit_slopes for t in at_designs],
-                baselines, frozen_value=frozen.value, frozen_slope=frozen.slope)
+                baselines)
             open(joinpath(dir, "toy.py"), "w") do io
                 foreach(((name, value),) -> println(io, name, " = ", to_python(value)), pairs(toy))
             end

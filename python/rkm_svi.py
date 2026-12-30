@@ -234,12 +234,30 @@ def prepare(model, raw, owners):
     return (partition["prepared"] if shared else jax.device_put(prepared)), partition
 
 
+def _global_term(module, model, partition, base, gx, frozen):
+    """Bind the model's joint-point density and slope or the frozen Gaussian tables."""
+    if frozen is None:
+        density = _partial(model.global_log_density, **partition)
+        step = by_name(module, global_logdensity_slope=jax.value_and_grad(density))
+        data = dict(base=base, entries=gx + 1)
+    else:
+        step = by_name(module)
+        data = dict(mean=frozen["mean"], scale=frozen["s"], V=frozen["V"],
+                    lower=frozen["lower"], logdet_cov=frozen["logdet_cov"])
+
+    def evaluate(g):
+        term = step(globals=g, **data)
+        return term["value"], term["slope"]
+    return evaluate
+
+
 def bind(model, method, raw, owners, point, global_indices, unit_indices, metadata,
-         coupling, kernels, structured=False, labels=None, partial=False, *, data=None,
+         coupling, kernels, structured=False, labels=None, partial=False, *, global_step, data=None,
          frozen=None, carried=None, coupling_step=None, newton=None):
     """The compiled block of one station bucket, as a `Block` over its device values.
 
     With `partial`, returns the block's builder and those values for `bind_buckets`.
+    `global_step` is the generated global term shared by the buckets.
     `coupling_step` and `newton` are the generated modules of one station's coupling
     update (`station_coupling_step`) and of a batch's Newton copies (`newton_copies`).
     """
@@ -256,7 +274,7 @@ def bind(model, method, raw, owners, point, global_indices, unit_indices, metada
 
     def build(bound, field=None):
         return _build(model, method, bound, metadata, coupling, kernels, structured, partial, field,
-                      coupling_step, newton)
+                      global_step, coupling_step, newton)
     build.centering = lambda b: _centering(model, b["prepared"], b["base"], b["gx"],
                                             metadata, b["centering"], kernels)
     if partial:
@@ -268,7 +286,7 @@ def bind(model, method, raw, owners, point, global_indices, unit_indices, metada
 
 
 def _build(model, method, bound, metadata, coupling, kernels, structured, partial, field,
-           coupling_step, newton):
+           global_step, coupling_step, newton):
     # Called while a block is traced: `bound` holds that block's arguments, so
     # the densities and updates below read the data as inputs.
     partition, base, gx, ux, labels = (bound[k] for k in ("partition", "base", "gx", "ux", "labels"))
@@ -278,16 +296,8 @@ def _build(model, method, bound, metadata, coupling, kernels, structured, partia
     if coupling is not None:
         rows, columns, trust = bound["rows"], bound["columns"], bound["trust"]
 
-    frozen, carried = bound["frozen"], bound["carried"]
-    if frozen is None:
-        def global_density(g):
-            return model.global_log_density(base.at[gx].set(g), **partition)
-        global_vg = jax.value_and_grad(global_density)
-    else:
-        def global_vg(g):
-            delta = g - frozen["mean"]
-            action = kernels.factor_precision(frozen["s"], frozen["V"], frozen["lower"], delta)
-            return kernels.streaming_global(delta, action, frozen["logdet_cov"])
+    global_vg = _global_term(global_step, model, partition, base, gx, bound["frozen"])
+    carried = bound["carried"]
     if carried is not None:
         previous_density = _carried_density(carried, kernels)
 
