@@ -1387,7 +1387,7 @@ function _reserve_layouts(flows, body, names, valid, arrays, declared)
             continue
         end
         proven = _proven_layout(layout)
-        matches(m) = isnothing(layout) ? m in group(n) : proven && layout === get(declared, m, nothing)
+        matches(m) = proven && layout === get(declared, m, nothing)
         function place(like)
             k = findfirst(like, valid)
             if !isnothing(k)
@@ -1404,10 +1404,20 @@ function _reserve_layouts(flows, body, names, valid, arrays, declared)
             end
             false
         end
-        place(m -> m in group(n) && matches(m)) && continue
-        # A static schedule can often avoid the reserve entirely. Preserve
-        # that opportunity even with a proof (a metric Jacobian is cubic).
-        n in arrays && push!(fixed, n)
+        # A copy available before the first use or write rules out a nesting
+        # trial, even if its axes are unknown. Otherwise a row of solves can
+        # retry the entire schedule for every local copy of the momentum.
+        # Only a matching layout lets the reserve actually use that copy.
+        copies, copied = group(n), Ref(false)
+        function matching_copy(m)
+            m in copies || return false
+            copied[] = true
+            isnothing(layout) || matches(m)
+        end
+        place(matching_copy) && continue
+        # With no copy in reach, try to avoid the reserve even when its
+        # size is known (a metric Jacobian is cubic).
+        n in arrays && !copied[] && push!(fixed, n)
         proven && place(matches) && continue
         if described && all(in(valid), _axis_inputs(layout))
             push!(entry, ResolvedPlaceholder(n, nothing, layout))
