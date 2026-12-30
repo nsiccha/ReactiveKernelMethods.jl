@@ -18064,9 +18064,9 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
     @test [previous_seen(2.0, n, 1).seen for n in 0:3] == [2.0, 2.0, 3.0, 4.0]
     guarded_copies = map(0:3) do n
         data = (; sum_a=0.0, sum_b=0.0, x=2.0, n, out=0.0)
-        p = previous_seen(data.x, n, 1)
-        ("previous_read_$n" => (owned(S.holds_noted, :in_loop!, data, (:out,)), (p.seen,), 0),
-         "previous_return_$n" => (owned(S.holds_noted, :returned!, data, (:out, :b_seen)), (p.total, p.seen), 0),
+        expected_copy = previous_seen(data.x, n, 1)
+        ("previous_read_$n" => (owned(S.holds_noted, :in_loop!, data, (:out,)), (expected_copy.seen,), 0),
+         "previous_return_$n" => (owned(S.holds_noted, :returned!, data, (:out, :b_seen)), (expected_copy.total, expected_copy.seen), 0),
          "previous_late_$n" => (owned(S.holds_noted, :late!, data, (:out,)), (previous_seen(data.x, n, 2).accumulated,), 0))
     end
     earlier_values = (; sum_a=0.0, sum_b=0.0, sum_c=0.0, x=2.0, n=2, out=0.0)
@@ -18629,7 +18629,7 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         s, expected, _ = last(only(filter(pair -> first(pair) == name, cases)))
         @test check_program(s) === s
         text = program_text(s.program)
-        P = ReactiveKernels.Procedures
+        local P = ReactiveKernels.Procedures
         procedure = resolved_procedure(s).procedure
         result = P.interpret(procedure, (s.inputs[n] for n in s.program.inputs)...)
         @test (length(expected) == 1 ? (result,) : Tuple(result)) == expected

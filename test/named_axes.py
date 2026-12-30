@@ -1,12 +1,12 @@
 """Run each emitted module at independent sizes without regenerating it."""
 import sys
+sys.dont_write_bytecode = True
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 
 sys.path.insert(0, sys.argv[1])
-sys.dont_write_bytecode = True
 jax.config.update("jax_enable_x64", True)
 
 import alone, bare, both, chol, mixed, part, record, search, wrapped
