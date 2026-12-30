@@ -118,6 +118,16 @@ function _svi_bind(py, model, raw, owners, problem, run, c, dir)
     frozen = if streaming
         py.jax.device_put(_input(py.np, (; mean=prior.global_factor.μ, prior.geometry...)))
     end
+    globals = zeros(eltype(problem.point), length(problem.globals))
+    term = if streaming
+        h = prior.geometry
+        RKM._svi_frozen_term(problem.kernels; globals, mean=prior.global_factor.μ, scale=h.s,
+            h.V, h.lower, h.logdet_cov)
+    else
+        RKM._svi_model_term(BlackBoxKernel(:global_logdensity_slope; native);
+            base=problem.point, entries=collect(Int, problem.globals), globals)
+    end
+    global_step = load("global_term", jax_source(term))
     buckets = _svi_buckets(problem, run.q)
     # Reader sites need unweighted gradients in original batch order. Fields
     # need one draw of each external reader before any factor is updated.
@@ -160,7 +170,7 @@ function _svi_bind(py, model, raw, owners, problem, run, c, dir)
             py.np.asarray(problem.globals .- 1), py.np.asarray(permutedims(stack(problem.units[ids])) .- 1),
             _input(py.np, metadata), _input(py.np, _svi_coupling_metadata(q, problem, c)), helpers, structured,
             py.np.asarray(ids), partial; data, frozen, carried=_input(py.np, _svi_carried(prior, ids)),
-            coupling_step, newton)
+            global_step, coupling_step, newton)
         partial || return block
         push!(methods, block)
     end

@@ -276,6 +276,32 @@ function station_fixture(; dimensions=[3, 1, 0, 3, 2], unit_dense_limit=2, sites
     (; N, D, t, c, p, ref, run, owner)
 end
 
+@testset "global density and slope" begin
+    # The joint point keeps its station entries. Both writes and slope reads
+    # use the order of the globals, which can differ from their joint order.
+    base, entries, globals = collect(1.0:5.0), [5, 1, 3], [0.3, -0.4, 0.2]
+    density = BlackBoxKernel(:global_logdensity_slope; native=NativeBinding(global_term))
+    model = RKM._svi_model_term(density; base, entries, globals)
+    joint = [-0.4, 2.0, 0.2, 4.0, 0.3]
+    for term in (run!(model), transition!(prepare_julia(model)))
+        @test term.value ≈ -sum(abs2, joint) / 2
+        @test term.slope ≈ -globals
+        @test base == 1:5
+    end
+
+    f = station_fixture(; streaming=true)
+    prior = f.p.prior
+    h = prior.geometry
+    g = [0.3, -0.4]
+    frozen = RKM._svi_frozen_term(f.p.kernels; globals=g, mean=prior.global_factor.μ,
+        scale=h.s, h.V, h.lower, h.logdet_cov)
+    value, slope = BRM._brm_svi_global_term(f.t, g)
+    for term in (run!(frozen), transition!(prepare_julia(frozen)))
+        @test term.value ≈ value rtol=1e-9
+        @test term.slope ≈ slope rtol=1e-9
+    end
+end
+
 # Bind the Gaussian station model of `f` and pass its device program on.
 # With `counted`, the model counts the evaluations of a station's density that
 # the device runs, one per point, and `body` takes a fourth argument that

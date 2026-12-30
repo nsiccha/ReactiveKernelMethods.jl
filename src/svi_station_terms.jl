@@ -89,16 +89,13 @@
 #   branches on a table or loops is a method of `_stations`.
 
 @kernel _stations(model, plan, prior) = begin
+    shared = _svi_globals()
     # The centering of the bucket's stations, or none.
     centering = isnothing(plan) ? nothing : _station_centering(plan)
 
     # The model's joint point at a draw of the globals. The entries of a
     # station keep the base point until the station fills them in.
-    joint_point(globals) = begin
-        joint = copy(model.base)
-        joint[model.global_entries] = globals
-        return joint
-    end
+    joint_point(globals) = at_globals(shared, model.base, model.global_entries, globals)
 
     # The arrays of the carried prior of `station`, as BRM's
     # `carried_density(point, coupled, prior)` takes them. A dense precision
@@ -122,19 +119,19 @@
     # The model's log density of the globals, with its slope in them. The
     # joint point holds the globals as they are, so the chain rule is a read.
     global_term(globals) = begin
-        value, direction = global_logdensity_slope(joint_point(globals))
-        slope = direction[model.global_entries]
-        return (; value, slope)
+        value, slope = global_density(shared, model.base, model.global_entries, globals)
+        term = (; value, slope)
+        return term
     end
 
     # The global term of a window whose globals keep a fixed Gaussian law
     # N(mean, Σ). `frozen` holds BRM's prepared factors of Σ⁻¹ and log det Σ,
     # under the names of BRM's kernels.
     frozen_global_term(globals, frozen) = begin
-        deviation = globals .- frozen.mean
-        pull = factor_precision(frozen.scale, frozen.V, frozen.lower, deviation)
-        value, slope = streaming_global(deviation, pull, frozen.logdet_cov)
-        return (; value, slope)
+        value, slope = frozen_density(shared, globals, frozen.mean, frozen.scale, frozen.V,
+            frozen.lower, frozen.logdet_cov)
+        term = (; value, slope)
+        return term
     end
 
     # ---- The term of one station -------------------------------------------
