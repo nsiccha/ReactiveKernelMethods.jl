@@ -116,6 +116,8 @@ function (m::_MappedLayout)(args; again::Bool=false, arms=nothing)
             push!(counts, size(a, rank))
             last(counts) >= 1 || throw(ArgumentError("the comprehension over $(m.name) needs at least one cell"))
             if a isa _ShapeArray
+                # Any mapped axis gives the result count. MappedKernel and
+                # Procedures.Mapped check the lengths again at the call.
                 extent = axes(a, rank)
                 a = _slice_example(_ReadSlice{rank}(1), a, 1)
             else

@@ -130,9 +130,9 @@ end
 
 function _axis_results(s, lengths, rule, args)
     f = rule.infer
-    # A numerical match where a result is copied into an input cannot
-    # specify the return shape of an opaque callback.
-    f === _layout_back && return ()
+    # Working backwards from a copy or fill can supply an example, but
+    # cannot prove a callback's axes. In w .= u, u may have length one.
+    _goes_back(f) && return ()
     if f isa _BankLayout
         return (_bank_shape(f, args, () -> _count_origin(s, lengths, last(rule.inputs))),)
     end

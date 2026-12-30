@@ -24,6 +24,55 @@ end
     trial = make(info, step)
 end
 
+@kernel fill_from(w, v) = begin
+    supplied!(make) = begin
+        u = make(v)
+        w .= u
+        return u
+    end
+    known!() = begin
+        u = 2 .* v
+        w .= u
+        return u
+    end
+end
+@kernel add_pair(x, y) = begin
+    total = x + y
+end
+@kernel paired(x, y) = begin
+    step!() = begin
+        pairs = [add_pair(x[j], y[j]) for j in axes(x, 1)]
+        sums = [t.total for t in pairs]
+        return sums
+    end
+end
+
+@testset "A fill can broadcast a singleton" begin
+    inputs = (; w=zeros(2), v=ones(2))
+    opaque = compile_state_transition(fill_from, :supplied!, inputs; outputs=(:w,:u),
+        bindings=(; make=v -> 2 .* v), hints=(; u=ones(2)))
+    known = compile_state_transition(fill_from, :known!, inputs; outputs=(:w,:u))
+    @test opaque.program.graph.declared[:u].axes == (nothing,)
+    @test known.program.graph.declared[:u].axes == known.program.graph.declared[:v].axes
+    for s in (opaque, known)
+        @test run!(s; w=zeros(3), v=ones(1)) == (; w=fill(2.,3), u=[2.])
+    end
+end
+
+@testset "Mapped inputs must still agree after the build" begin
+    build(m,n) = compile_state_transition(paired, :step!, (; x=ones(m), y=ones(n)); outputs=(:sums,))
+    @test_throws DimensionMismatch build(2,3)
+    s = build(2,2)
+    p = resolved_procedure(s).procedure
+    layouts = s.program.graph.declared
+    @test layouts[:sums].axes in (layouts[:x].axes, layouts[:y].axes)
+    @test only(run_resolved(s.program, ones(3), ones(3))) == P.interpret(p, ones(3), ones(3)) == fill(2.,3)
+    for (m,n) in ((1,3),(3,1),(3,2))
+        @test_throws DimensionMismatch run_resolved(s.program, ones(m), ones(n))
+        @test_throws DimensionMismatch P.interpret(p, ones(m), ones(n))
+    end
+end
+
 score(x) = sum(abs2,x)
 target = BlackBoxKernel(:score; native=NativeBinding(score))
 entry(info) = (; info, step=1., n=2, i=0, read=true, change=false, depth=ones(2))
@@ -222,6 +271,10 @@ end
         @test P.interpret(proc.procedure,a,1.,2,0,false,false,ones(2); externals=(;make=nested)) == nested(a,1.)
     end
     @test_throws "has no sizes" R.jax_source(proc.procedure)
+    same(i,t) = (; count=i.count, x=t .* i.x)
+    matched = opaque((_,i,n) -> coordinate, same)
+    @test slot(matched).like === :info
+    @test !isempty(R.jax_source(resolved_procedure(matched; hints=true).procedure).text)
     chol = opaque((_,i,n) -> coordinate, factor)
     @test_throws "cannot reserve a value of type" resolved_procedure(chol)
     f = factor(info, 1.)
