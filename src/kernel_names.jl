@@ -1459,6 +1459,14 @@ function _missed_said(w::_NameWalk, x::_Missed, read::Symbol, back::Bool, what::
         startswith(a, "the ") || startswith(a, "a ") || startswith(a, "one ") ? a : "`$a`"
     # The names of the two sides. A side without a name in the text goes by the place alone (`_name_in_text`).
     old, a, b, path = l.old, l.right, l.left, l.path
+    # In `t, y[1] = w, x` the build copies `w` to a temporary and then to `t`.
+    # Both copies have the same written right side. Count the source of
+    # the first copy as a side of the line, keeping a third alias distinct.
+    if !isempty(a) && !l.made && isnothing(l.told)
+        from = findfirst(p -> p.new === l.old && p.old in (x.written, x.name) &&
+            !p.made && p.update === l.update && p.place == l.place && p.right == l.right && p.path == l.path, w.links)
+        isnothing(from) || (old = w.links[from].old)
+    end
     drawn = x.written in w.uses.drawn && endswith(path, ".counter")
     if drawn && isnothing(l.told)
         path = String(chopsuffix(path, ".counter"))

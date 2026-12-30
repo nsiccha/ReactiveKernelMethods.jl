@@ -380,6 +380,9 @@ end
     refused(shows("t", "w", "w") * "`t`", "s, t = 2 * x, w\nw[1] = 9.0\nout = sum(t)")
     refused(second("array", "w", "t", "into `w`", "t"), "t, y[1] = w, x\nw[1] = 9.0\nout = sum(t)")
     refused(second("array", "w", "t", "into `w`", "t"), "y[1], t = x, w\nw[1] = 9.0\nout = sum(t)")
+    refused(second("array", "w", "t", "into `t`", "w"), "t, y[1] = w, x\nt[1] = 9.0\nout = sum(w)")
+    refused("writes into `w`, which is that array too, and reads `t` after that",
+        "other = w\nt, y[1] = other, x\nw[1] = 9.0\nout = sum(t)")
     refused("writes into `w` and reads `t` after that", "s, t = y[1], w\nw[1] = 9.0\nout = sum(t)")
     # The line writes a field of the named tuple to which it gives the second name. Julia assigns from the left.
     @testset "$line" for line in ("t, z.b = z, x", "z.b, t = x, z")
