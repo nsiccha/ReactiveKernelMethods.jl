@@ -581,12 +581,9 @@ function centering_kernels(plan; float_type::Type{T}=Float64) where {T<:Abstract
         # HSGP cells: a cell on its scale floor is scored in the non-centred frame.
         score_spec = @kernel cell_floor_score(acc, position, gradient, control, location, log_scale,
                 indices, candidates, new_group) = begin
-            leaf = _centering_floor_leaf(position, position, gradient, control, location, log_scale,
-                metadata, f_blk, f_lin, f_unit, f_bnd, f_smp, f_mix, f_spec, f_fld)
-            leaf_position = leaf[1]
-            leaf_gradient = leaf[2]
-            leaf_location = leaf[3]
-            leaf_log_scale = leaf[4]
+            leaf_position, leaf_gradient, leaf_location, leaf_log_scale = _centering_floor_leaf(position,
+                position, gradient, control, location, log_scale, metadata, f_blk,
+                f_lin, f_unit, f_bnd, f_smp, f_mix, f_spec, f_fld)
             updated = _score_leaf(acc, leaf_position, leaf_gradient, control, leaf_location,
                 leaf_log_scale, indices, candidates, new_group)
             return updated

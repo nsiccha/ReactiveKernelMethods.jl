@@ -43,13 +43,13 @@ function _svi_sweep_limits(sweep, geometry, buckets, B)
     (; readers, fields, B)
 end
 
-function _svi_sweep_data(sweep, buckets, q, limits)
+function _svi_sweep_data(sweep, buckets, ncells, limits)
     # Index the concatenation of the buckets' logit matrices in unit order.
-    offsets = zeros(Int, length(q.M))
+    offsets = zeros(Int, length(ncells))
     start = 0
     for b in buckets, i in b.ids
         offsets[i] = start
-        start += length(q.centering.x[i])
+        start += ncells[i]
     end
     map(sweep.fields, limits.fields) do field, shape
         layout = _svi_sweep_layout(field, shape.m)
@@ -77,8 +77,9 @@ function _svi_sweep_data(sweep, buckets, q, limits)
     end
 end
 
-function _svi_sweep_inputs(py, sweep, buckets, q, draws, limits)
-    readers = _svi_reader_inputs(buckets, q, draws, limits)
+function _svi_sweep_inputs(py, problem, buckets, q, draws, limits)
+    sweep = problem.field_sweep
+    readers = _svi_reader_inputs(problem, buckets, q, draws, limits)
     visits = _svi_field_stack(map(draws) do d
         _svi_field_stack([sweep.visits(d.field, min(j, length(d.batch.indices)); terms=_SVI_SWEEP_TERMS)
             for j in 1:limits.B])

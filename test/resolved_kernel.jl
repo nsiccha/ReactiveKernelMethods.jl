@@ -688,13 +688,20 @@ end
     check(carried)
 end
 
-@testset "what one copy cannot separate keeps the copy per write" begin
-    # Another name for the array, read after a write.
-    renamed = program((:buf, :other), START, RKM.ResolvedPublish((:other,), (:buf,)), repeat_i(FILL...))
-    @test storage(renamed) == decided(kept=(:buf,))
-    check(renamed)
+@testset "a second name preserves the array it was given" begin
+    # One assignment before the loop saves the old columns once. Each
+    # iteration can then fill its column in place.
+    save = RKM.ResolvedPublish((:other,), (:buf,))
+    renamed = program((:buf, :other), START, save, repeat_i(FILL...))
+    @test storage(renamed) == decided(inplace=(:buf,), copied=(:other,))
+    @test linear(check(renamed))
+    # When the assignment repeats and only one write follows, it is the
+    # write that copies. Copying at every assignment would be quadratic.
+    repeated = program((:buf, :other), START, save, repeat_i(save), write_column(:buf, :n, :col))
+    @test storage(repeated) == decided(kept=(:buf,))
+    @test linear(check(repeated))
     # Read before the next write, the second name changes nothing.
-    passing = program((:buf, :total), START, repeat_i(FILL...), RKM.ResolvedPublish((:other,), (:buf,)),
+    passing = program((:buf, :total), START, repeat_i(FILL...), save,
         call((:total,), TOTAL, (:other,)))
     @test storage(passing).inplace == Set([:buf])
     @test linear(check(passing))

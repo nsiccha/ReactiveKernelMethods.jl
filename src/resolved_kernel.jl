@@ -4,47 +4,16 @@
 # written in place, and owns the lowering, temporaries, error handling and
 # exported ABI. Numerical equations stay in their original child graphs.
 #
-# The steps between a method and its kernel, in the order they apply. Each
-# takes a method or a scheduled program and returns one, so every target that
-# reads the kernel gets all of them.
+# The steps from a method's text to its kernel, their order and the reasons for
+# it are in design/transform-order.md, with those of every other target. A step
+# that takes a method or a scheduled program and returns one belongs before this
+# file, so that every target that reads the kernel gets it.
 #
-#  1. `_before_copies` (kernel_records.jl): a field that a record copy would
-#     leave to be computed later is computed before the copy, where the
-#     original computes it anyway or every path reads one of the two while it
-#     holds. Compiled transitions only (`_sampler_transition`).
-#  2. `_choose_producers` (kernel_records.jl): a field with two producers takes
-#     the second where the joint result would be overwritten unread. Compiled
-#     transitions only.
-#  3. `resolve_method` (resolve_method.jl), from the entry values and the
-#     requested outputs:
-#     a. the schedule: every read placed after a valid producer, with runtime
-#        cache flags under `cache_mode=:auto` where validity depends on the path;
-#     b. storage: a placeholder for each value that a branch or loop carries
-#        before it exists, with the layout of a quantity it is copied to or
-#        from where there is one (`_resolve_storage`, `_reserve_layouts`);
-#     c. a placeholder left with its example's layout is avoided by reading the
-#        value inside the branch that sets it, where that schedules (`_nest_reads`);
-#     d. liveness: dead constants, placeholders, literal computes and
-#        publications are dropped (`_resolve_liveness`).
-#  4. `resolved_procedure` (resolved_procedure.jl):
-#     a. the cache flags join the quantities (`_resolved_storage_graph`);
-#     b. every name takes its name in the procedure (`_procedure_names`);
-#     c. the joint results that are read only through their fields become
-#        those fields (`_split_joints!`);
-#     d. one step for each instruction, by value (`_procedure_steps`). A
-#        kernel is made a callee at its first use and keeps it;
-#     e. ahead of those steps, a check for each comparison of sizes by which
-#        the build of the method decided a branch (`_procedure_conditions`).
-#  5. ReactiveKernels, called from `resolved_kernel` below:
-#     `Procedures.update_in_place` decides which arrays a slice update writes
-#     in place and where a copy keeps a later read from seeing such a write,
-#     and `KernelSpec` makes the steps one kernel.
-#
-# `prepare_julia` does not read the kernel. It takes the program of step 3 and
+# `prepare_julia` does not read the kernel. It takes the scheduled program and
 # removes the copies nothing needs itself (`_without_needless_copies`,
 # forward_copies.jl). The kernel needs no such step: a publication is handed
-# over as an assignment by value, and step 5 copies a value only where a write
-# in place would otherwise reach a later read of it.
+# over as an assignment by value, and ReactiveKernels' `update_in_place` copies
+# a value only where a write in place would otherwise reach a later read of it.
 
 # An input is a port of the kernel under its name in the procedure. These are
 # the names ReactiveKernels gives the kernel, its result and its children. An
@@ -78,10 +47,15 @@ the message "this method was built for ...". A value of another type than its
 example's is refused by ReactiveKernels in its own words: a port of the kernel
 has the type of the example.
 
-The kernel is `ReactiveKernels.KernelSpec` of the method's structured form,
-[`resolved_procedure`](@ref), after `Procedures.update_in_place`: an array the
-method updates slice by slice is written in place wherever that gives the same
-results, and an input array is never written.
+The kernel is `ReactiveKernels.KernelSpec` of the method's structured form
+after `Procedures.update_in_place`. The method writes slice updates in place
+wherever that gives the same results. It never writes an input array.
+
+This route retains eligible `only_saves_work` tests. Native execution, C,
+C++ and WebAssembly can skip the guarded statements. The JAX printer takes
+the first arm for a dynamic condition. Building a kernel from the public
+[`resolved_procedure`](@ref) instead unfolds eligible guards before printing.
+See [`check_only_saves_work`](@ref) for guards that every target tests.
 
 Every black-box operation must be closed over an explicit `PureKernel` in
 `bindings`, keyed by its binding name; a method built from `PureKernel`s

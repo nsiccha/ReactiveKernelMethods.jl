@@ -23,9 +23,9 @@ Pkg.activate("rkm-env")
 Pkg.add([
     PackageSpec(url="https://github.com/nsiccha/LogExpFunctions.jl.git", rev="e6105c2f6238776e6e78883deea2820479eb267b"),
     PackageSpec(url="https://github.com/nsiccha/MutatingFunctions.jl.git", rev="9a8d312faaf6a66f5e3ecb5d1e2d47b053aa12e8"),
-    PackageSpec(url="https://github.com/nsiccha/ReactiveKernels.jl.git", rev="1e8fddda95a21e40c655ac456099fcd2b5198c3a", subdir="packages/ReactiveKernels"),
-    PackageSpec(url="https://github.com/nsiccha/ReactiveKernels.jl.git", rev="1e8fddda95a21e40c655ac456099fcd2b5198c3a", subdir="packages/ReactiveKernelsCpp"),
-    PackageSpec(url="https://github.com/nsiccha/ReactiveKernels.jl.git", rev="1e8fddda95a21e40c655ac456099fcd2b5198c3a", subdir="packages/ReactiveKernelsJAX"),
+    PackageSpec(url="https://github.com/nsiccha/ReactiveKernels.jl.git", rev="34efd4b62b3a4d737a7f282fb195fb2ffb856921", subdir="packages/ReactiveKernels"),
+    PackageSpec(url="https://github.com/nsiccha/ReactiveKernels.jl.git", rev="34efd4b62b3a4d737a7f282fb195fb2ffb856921", subdir="packages/ReactiveKernelsCpp"),
+    PackageSpec(url="https://github.com/nsiccha/ReactiveKernels.jl.git", rev="34efd4b62b3a4d737a7f282fb195fb2ffb856921", subdir="packages/ReactiveKernelsJAX"),
     PackageSpec(url="https://github.com/nsiccha/SpecialFunctions.jl.git", rev="dogfood"),
     PackageSpec(url="https://github.com/nsiccha/Treebars.jl.git", rev="d0d1b3925d5e7a02f37a364b83ba9ec5a33087e4"),
     PackageSpec(url="https://github.com/nsiccha/OutputSignatures.jl.git", rev="3c8788e3aaed0a7b2ad2c73181e5af6bbb4e0b3b"),
@@ -37,9 +37,9 @@ using ReactiveKernelMethods
 This lists the unregistered transitive dependency OutputSignatures explicitly;
 with the Pkg of Julia 1.12 or older, `Pkg.instantiate()` alone does not
 discover its source from ReactiveKernels.
-ReactiveKernelsCpp and ReactiveKernelsJAX supply the C++ and JAX printers.
-Keep both at the same commit as ReactiveKernels. ReactiveKernelMethods loads the
-JAX printer itself. The C++ printer is loaded by whoever asks for C++: write
+Keep both printers at the same commit as ReactiveKernels. This recipe selects
+ReactiveKernels 0.2.461, ReactiveKernelsCpp 0.1.28 and ReactiveKernelsJAX 0.1.31.
+ReactiveKernelMethods loads the JAX printer itself. For C++ exports, write
 `using ReactiveKernelsCpp` before the first call of a function that writes C++
 ([Portable C++ and C](#portable-c-and-c)).
 The resulting Manifest records the resolved versions.
@@ -94,7 +94,7 @@ package paths and keeps it active for later imports in that interpreter.
 
 ## Author a sampler
 
-RKM needs ReactiveKernels 0.2.417 or later in the 0.2 series. The recipe above
+RKM needs ReactiveKernels 0.2.461 or later in the 0.2 series. The recipe above
 names its commit.
 In a pure `@kernel`, define names before use and give each new value its
 own name. When `energy = potential(q)` already defines `energy`, write
@@ -203,6 +203,25 @@ and a method's name says what the method does:
   a free update, as `leapfrog!`.
 - **A method named with a final `!` changes the state.** A name it assigns
   is a field of the state unless it is an argument or a declared local.
+- **A dotted assignment fills its destination.** In `M[:, k] .= next!()`,
+  Julia selects the column before calling `next!()`. Even if the call changes
+  `k`, its result fills the original column. A single number fills every
+  entry and each entry keeps its type. In `M[:, k] = next!()` the call runs
+  first and must supply a replacement column. For a vector, use `w .= 4.0`
+  to fill it. The build refuses `w[:] .= 4.0`. To fill a matrix `M` in
+  column order from a vector `v` with one value per entry, write
+  `M .= reshape(v, size(M))`.
+- **Where you put the index matters.** With ordinary matrices,
+  `(c ? M[:, 1] : w) .= next!()` fills a copy of the column when `c` is
+  true. The call still runs once and the fill leaves `M` alone. When `c`
+  is false the result fills `w`. To change the first column of either `M` or
+  `N`, write `(c ? M : N)[:, 1] .= next!()`.
+- **When an assignment inside an expression is refused**, split the expression
+  into statements in evaluation order. Keep the write inside the same branches
+  and loops. For example, in `x = w[1] + (w .= 4.0; sum(w))`, save
+  `before = w[1]`, then write `w .= 4.0` and `x = before + sum(w)`. If a
+  choice selects the destination, account for both arms. A view or an
+  adjoint can change the original array.
 - **In either kind of method, `local a` gives this call its own `a`.** It
   can have a different shape from the state's `a`. The declaration covers
   its whole scope, even the lines above it. A `begin` or an `if` shares
@@ -301,11 +320,11 @@ and a method's name says what the method does:
   `other.counter + randn(rng)`. A method that reads it under the other name after
   the draw is refused.
 - The build does not see a second name in four places: where a function of Julia
-  gives back the very array that it was given, as `same(y) = y`, where a name
-  lasts from one method of a state to the next, in an entry of a bank or of a
-  tuple of named tuples, as `row = rows[i]`, and in the column or row of a loop,
-  as `q` in `for q in eachcol(A)`. Write `copy` there if one of the two is
-  written.
+  gives back the very array that it was given, as `same(y) = y`, or one of the
+  named tuple that it was given, as `first_field(z) = z.p`, where a name lasts
+  from one method of a state to the next, in an entry of a bank or of a tuple of
+  named tuples, as `row = rows[i]`, and in the column or row of a loop, as `q` in
+  `for q in eachcol(A)`. Write `copy` there if one of the two is written.
 - A named tuple, a random stream or a state that is handed whole to an update is
   no copy. `copy!(r, q)` gives the caller's the whole value, `r.counter = 0`
   writes its field, and a random stream moves with each draw. An assignment to
@@ -315,8 +334,11 @@ and a method's name says what the method does:
   change, and give the new value a name of its own where it is not, as in
   `moved = (; r..., counter=0)`. What the call itself makes, as in
   `act!((; low=x))`, has no caller's value behind it, and there the assignment
-  is built, unless another argument stands for the same value, as `a` does in
-  `act!(p; a=p)`.
+  is built. If the update gives the caller's own name another value, as
+  `d = (; d..., low=1.0)` in an update that is called as `act!(d)`, its argument
+  stays what the call gave, as in Julia. So does `p` in `act!(p; a=p)`, where
+  the call itself made the value and a line assigns `a`. An update that also
+  writes into one of the two is refused there.
 - `copy!(to, from)`, `copy!!(to, from)` and `copyto!(to, from)` between two
   named tuples of values take the same fields: with other fields the copy is
   refused when the method is built. Where one of the two is a state, the copy
@@ -332,7 +354,19 @@ and a method's name says what the method does:
   `y = copy(x)`, is a state of the update's own: a field of it that has an
   equation follows a write to the copy's inputs, and `x` stays as it is. A
   state that stands whole in a named tuple, as in `t = (; part=x)`, is such a
-  copy too. An assignment gives a name the whole of the other value, so
+  copy too, and `y = c ? x : w` between two states of one kind gives a state
+  as well. Each input of the copy is a value of its own, also one that `x` was
+  given from an equation. Where `x` was given one quantity for two inputs, as
+  in `x = state(a, a)`, a read of what its equations make of them is refused
+  after a line has given one of the two another value: the equations do not
+  know which is which. In two places a name gets the values of a state and
+  not its equations: what a function makes of a state is one value, also where
+  it gives the state back, and `y = x` keeps the equations of `y` where `y`
+  held a named tuple or a state of another kind. A read of a field that the
+  equations of `x` compute is refused there after a write to an input, unless
+  a line gives the field its value too. Between states of two kinds
+  `copy!(to, from)` leaves out what an equation of `to` gives.
+  An assignment gives a name the whole of the other value, so
   `to = from` between a state and a value with other fields is refused, in
   words that name the copy. A name that a free update assigns is its own,
   as is one that a method without `!` assigns, and takes another named tuple
@@ -373,8 +407,10 @@ end
 | Target | What it does with the guard |
 | :-- | :-- |
 | Compiled Julia (`prepare_julia`) and the interpreters | Tests the condition and skips the statements. |
+| Native execution, C, C++ and WebAssembly from `resolved_kernel` | Test the condition and skip the statements when it is false. |
 | Emitted JAX (`jax_source`, `jax_nuts_source`) | Runs the statements always. The module has no branch for the guard. |
-| C, C++, WebAssembly and the JAX form of `resolved_kernel` and of `resolved_procedure` | Run the statements always: one method form goes to all of ReactiveKernels' printers, and this package does not hand the mark on to it yet. |
+| JAX from `resolved_kernel` | Takes the first arm for a dynamic condition. A static condition can select its arm when tracing. |
+| `resolved_procedure`, including procedures cut at a model call | Keeps the statements without the test on every target. |
 
 Statements that call a kernel no target sees into (a `BlackBoxKernel`, as a
 rule the model), or that write what its value depends on, are the exception:
@@ -886,7 +922,7 @@ allocations ([its numbers](benchmark/c_emission/README.md)).
 
 ## Many chains on a device
 
-`prepare_device` compiles a resolved method into one kernel of ReactiveKernels'
+`prepare_device` compiles a resolved method into ReactiveKernels'
 device form and runs it for many chains at once, on a graphics card or on the
 CPU. It is used as `prepare_julia` is for one chain, with every value under the
 method's own name:
@@ -922,7 +958,7 @@ its own number of passes and its own branches.
 `transition!` returns a number for each chain, 0 where it succeeded. Look at it
 after every call: use no result of a chain that failed, and the others are not
 touched by it. `device_failure` says what a number means. An error that a target
-throws ends its chain alone on a back end, with the number -9. With ordinary
+throws inside a kernel ends its chain alone on a back end, with the number -9. With ordinary
 arrays and no back end it ends the call for all chains instead, as `log(-1.0)`
 does, and no number says which chain it was; what the chains keep then has to
 be set again. Return `NaN` or `-Inf` where a target has no value: that is a
@@ -936,7 +972,7 @@ there from which alone the method makes its stream. A NUTS method with a stream
 counts a chain's transitions from 1, and a number below 1 is an error that its
 kernel throws.
 
-A target or another black box has to be answered inside the kernel:
+By default the gradient is evaluated inside the kernel.
 `gradient = :eval => kernel` inlines a `PureKernel`, and
 `bindings = (; eval = f)` calls a function that returns the value and the
 gradient. A gradient that ReactiveKernels derives, by
@@ -945,8 +981,76 @@ well. `prepare_device` refuses a method with a black box that nothing answers.
 One call is one launch, and the host waits for it, so resolve the method to a
 whole transition, a segment or a round and not to one leapfrog step.
 
+When a separate library evaluates the gradient, **opt in** to a host call
+between launches. Name the target alone in `gradient`. For a NUTS segment
+whose target `eval(position, control)` returns one pair, the call looks like this
+on ordinary arrays.
+
+```julia
+device = prepare_device(program, prototypes; chains=6, gradient=:eval)
+function supply!(((values, gradients),), (positions, controls), waiting)
+    for s in findall(waiting)
+        values[s], gradients[:, s] = value_and_gradient(positions[:, s], controls[:, s])
+    end
+end
+failures = transition!(device, results, supply!, inputs)
+```
+
+Preparation measures one chain with the target's native function. Choose
+prototypes that reach the target and create all arrays carried between launches.
+Pass the state as inputs and results. A cut method cannot use `keep`.
+The host waits at each batch of requests. The callback reads only the waiting
+chains and must fill all their outputs before it returns. The buffers are
+reused, so an unwritten value can be stale. Neither stale values nor `NaN`
+automatically signal failure. Keep the inputs separate from the results.
+If the callback throws, some results may already have been written. Discard
+all results and failure numbers for that call and retry from the saved inputs.
+See [the segment test](test/device/nuts_advance.jl) for a complete example.
+
 For a graphics card, load its package, pass `to = CuArray` or its like, and give
 arrays of that device. This package depends on no back end.
+
+### A target outside the kernel
+
+A target that cannot run inside the kernel, such as another package's gradient,
+can stay outside it. Cut the method at the call: the kernel then returns where
+the method would call the target, and goes on behind the call when it is entered
+again. The method is written as for one chain. With `graph` and `pull` from
+above:
+
+```julia
+using ReactiveKernels.Procedures: cut_at
+using ReactiveKernels.ProceduresDevice: launch!
+
+centre_of(x) = tanh.(x)
+outside = BlackBoxKernel(:centre_of; native=NativeBinding(centre_of))
+method = MethodSpec(graph, Repeat(:steps, Sequence(
+    Transition(:centre, outside, (:x,)), Transition(:x, pull, (:x, :centre, :rate)))))
+program = resolve_method(method; valid=(:x, :rate, :steps), outputs=(:x,))
+
+form = resolved_procedure(program, (; x=zeros(2), centre=zeros(2), rate=0.1, steps=5))
+device = prepare_device(cut_at(form.procedure, :centre_of), 4, centre_of, zeros(2), 0.1, 5)
+answer!((centres,), (xs,), waiting) = for chain in findall(waiting)
+    centres[:, chain] = centre_of(xs[:, chain])
+end
+moved = zeros(2, 4)
+failures = launch!(device, answer!, zeros(Int, 4), (moved,),
+    ([0.0 1.0 2.0 3.0; 3.0 2.0 1.0 0.0], [0.1, 0.2, 0.3, 0.4], [5, 3, 1, 0]))
+```
+
+`prepare_device` runs one chain to measure its storage, so give it arguments with
+which the method calls the target. `launch!` calls `answer!` between two kernels.
+It fills the results of the chains that `waiting` names, which wait for the call,
+and all arrays have the chains on the last axis. Every chain makes the calls that
+it makes by itself.
+
+All chains stop at every call, and nothing stays on the device from one `launch!`
+to the next, so let the target run inside the kernel where it can. If the method
+writes slices of its arrays, as NUTS does, prepare
+`Cut(cut, update_in_place(cut.procedure))`, both from `ReactiveKernels.Procedures`:
+a slice is then written into its array, and the array is not copied for it.
+`test/device/nuts_advance.jl` runs a segment of NUTS transitions this way, cut at
+its gradient. For one chain, `ReactiveKernels.Procedures.run_cut` is the same loop.
 
 ## Convergence diagnostics and PSIS
 
@@ -1094,11 +1198,8 @@ effective = kish_effective_size(log_weights, n)
   A state of your own holds the kernel under a name in its equations,
   `look = ess_rhat_point(draws, counted, n)`, and reads `look.rhat`. The
   numbers are computed again only after `draws`, `counted` or `n` changed.
-  `compile_state_transition` of that state needs the hint
-  `hints = (; look = (; got = (0.0, 0.0, 0.0, true)))`: `got` is the kernel's
-  field with the four results. A state that calls `worst_ess_rhat` in an
-  equation of its own, `look = worst_ess_rhat(draws, counted, n)`, gives the
-  hint under its own name, `hints = (; look = (0.0, 0.0, 0.0, true))`.
+  It can also call `worst_ess_rhat` in an equation of its own,
+  `look = worst_ess_rhat(draws, counted, n)`, and read `look[1]` to `look[4]`.
 - What the method costs in Julia, timed once with version 0.1.96 on one CPU
   of a busy host, for 100 coordinates and 4 chains of 1,000 draws
   (`benchmark/diagnostics/time.jl`). Building the method took 4.2 s,
@@ -1441,9 +1542,10 @@ random-effect cells.
 
 The kernels follow the model coverage of BRM’s native wrapper.
 
-The optional integration requires BRM 0.3.173 or later in the 0.3 series,
-the first version in which `adaptive_centering_problem` takes `block_means`.
-BRM 0.3.173 requires ReactiveKernels 0.2.235 or later in the 0.2 series.
+The optional integration requires BRM 0.3.196 or later in the 0.3 series.
+This is the first release that guarantees linear allocation when collecting
+reader sites for a sparse SVI fit. BRM 0.3.196 requires ReactiveKernels
+0.2.441 or later and ReactiveKernelsPPL 0.2.170 or later in their 0.2 series.
 
 Rows with an HSGP cell need BRM loaded, also where `centering_kernels(rows)`
 takes rows written by hand: without it the call raises an `ArgumentError` that
@@ -1568,9 +1670,6 @@ export_brm_method("my-fixed-export", rk; kind=:fixed_dense)
 # Float32 for the device, with model quantities a consumer predicts from:
 export_brm_method("my-device-export", rk; kind=:fixed_dense, float_type=Float32, values=(:mu,))
 ```
-
-`examples/brm_export.jl` held the function before. It now loads these packages
-and defines nothing, for a script that still includes it.
 
 Each export contains `model.py`, `method.py`, `export.json` and, for centring,
 `centering.py`. An export of `kind=:warmuphmc` also contains `start.py` and
@@ -1868,6 +1967,8 @@ the fit met its quorum or `quorum_failed` if it fell short. Both statuses
 are terminal on resume. Other fits in the batch finish independently.
 `admitted_draws` and Julia's GPU sampler report a shortfall before returning
 samples. All chain outcomes and traces remain available in the batch.
+`admitted_draws` also returns the fit's report as `diagnostics`. It warns for
+every status of the report but `ok`; the draws stay the same.
 Read `rkm_fits.fit_ledger(output)` after a hard stop or for an older run.
 It reconciles pending, interrupted and sampled attempts and derives missing
 quorum counts from the original outcomes and settings.
@@ -1913,6 +2014,11 @@ that of the log density. A chain with another status has no `result`.
 | `unavailable` | R-hat could not be computed: too few chains, short or unequal lengths, or an undefined value. |
 | `nonfinite` | Some recorded draw of any chain, in any epoch, is not finite. This takes precedence. |
 | `error` | The report itself failed. The entry has the exception. |
+
+In Python, `run_fits` writes the status into its ledger and says nothing.
+`admitted_draws` gives a `UserWarning` for every status but `ok`, with the reason
+and, where they were computed, the largest R-hat and the smallest ESS.
+`warn=False` turns that off.
 
 Julia's GPU sampler (`WarmupHMCGPU`) warns if the status is not `ok`, and names
 the reason. It takes the same `rhat_threshold`; its docstring says when short
@@ -1965,6 +2071,23 @@ followed by `advance!(carry, max_rounds)` pauses without settling the quorum.
 The emitted equivalents are `begin_quorum` and `advance_quorum`. Zero rounds
 is a no-op; finished carries are unchanged. The split `round_quorum` /
 `judge_quorum` operations are each idempotent until their counterpart runs.
+
+In both `jax_source(q)` and `jax_source(q, carried)`, `run(state)` runs one
+chain's round. The batch operation `round_quorum` also checks `between_when`
+on the resulting states, applies `between` to chains that requested it, then
+synchronizes if all chains are ready. If no chain requests the step, the
+batch skips it. Otherwise JAX evaluates it across the batch and keeps the
+previous values for chains that did not request it. `judge_quorum` sees the
+result after synchronization.
+
+In the stateful module from `jax_source(q)`, a negative repeat count in
+`between` fails the round only for a chain that requested the step. The
+general limit on host callbacks under `vmap` applies to this internal map
+too. For checks inside a kernel or a nested branch, use
+`runtime_checks = :checkify` with `rkm_checks.compiled`, subject to the
+mapped loop limits above. A `SetValue` in the step keeps the width of a
+scalar of the same kind, so a literal `0.0` can reset a Float32 value even
+when JAX has 64-bit types enabled.
 
 ### Likelihood replica exchange on lanes
 
@@ -2077,6 +2200,7 @@ julia --startup-file=no --project=test test/brm_centering.jl
 julia --startup-file=no --project=test test/brm_export.jl
 julia --startup-file=no --project=test test/fit_diagnostics.jl
 python3 -B test/left_out_chain.py
+python3 -B test/fit_draws_report.py
 julia --startup-file=no --project=test test/panel_export.jl
 julia --startup-file=no --project=test test/orchestration_export.jl
 python3 -B test/fit_acceptance.py /new/artifacts --kind fixed_dense --dtype Float64 --extended

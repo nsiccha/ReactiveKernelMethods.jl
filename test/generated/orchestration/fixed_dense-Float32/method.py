@@ -3464,20 +3464,55 @@ def bind(**bindings):
                 next_used = tuple_[0]
                 next_count = tuple_[1]
                 next_divergences = tuple_[2]
+                condition = count < limit
                 def then_arm():
                     next_used_2 = used + 1
                     next_count_2 = count + 1
                     next_divergences_2 = divergences + jnp.asarray(divergent, dtype=int)
-                    holds = jnp.logical_or((next_densities.shape[0] == 0 or ((next_used_2 >= 1) & (next_used_2 <= next_densities.shape[0]))), jnp.logical_not(count < limit))
-                    holds_2 = (jnp.logical_not(count < limit)) if not (next_densities.size != 0) else None
+                    holds = jnp.logical_or((next_densities.shape[0] == 0 or ((next_used_2 >= 1) & (next_used_2 <= next_densities.shape[0]))), jnp.logical_not(condition))
+                    holds_2 = (jnp.logical_not(condition)) if not (next_densities.size != 0) else None
                     next_densities_2 = (next_densities.at[next_used_2 - 1].set(density) if next_densities.size != 0 else next_densities)
-                    holds_3 = jnp.logical_or((next_flags.shape[0] == 0 or ((next_used_2 >= 1) & (next_used_2 <= next_flags.shape[0]))), jnp.logical_not(count < limit))
-                    holds_4 = (jnp.logical_not(count < limit)) if not (next_flags.size != 0) else None
+                    holds_3 = jnp.logical_or((next_flags.shape[0] == 0 or ((next_used_2 >= 1) & (next_used_2 <= next_flags.shape[0]))), jnp.logical_not(condition))
+                    holds_4 = (jnp.logical_not(condition)) if not (next_flags.size != 0) else None
                     next_flags_2 = (next_flags.at[next_used_2 - 1].set(divergent) if next_flags.size != 0 else next_flags)
                     _rk_check((holds, holds_2, holds_3, holds_4), ("BoundsError: index outside array axis 1", "BoundsError: attempt to access an empty axis of Vector{Float32}", "BoundsError: index outside array axis 1", "BoundsError: attempt to access an empty axis of Vector{Bool}"))
                     return (None, _rk_key_or_integer(next_count_2), next_densities_2, _rk_key_or_integer(next_divergences_2), next_flags_2, _rk_key_or_integer(next_used_2))
-                branch = jax.lax.cond(count < limit, then_arm, lambda: (None, _rk_key_or_integer(next_count), next_densities, _rk_key_or_integer(next_divergences), next_flags, _rk_key_or_integer(next_used)))
+                branch = jax.lax.cond(condition, then_arm, lambda: (None, _rk_key_or_integer(next_count), next_densities, _rk_key_or_integer(next_divergences), next_flags, _rk_key_or_integer(next_used)))
                 return ((branch[2], branch[4], branch[5], branch[1], branch[3]),)
+
+
+            def _rk_assigned(v, a, at, one_index=False):
+                # `v` in the shape of the entries `a[at]` that Julia's `A[...] = v` writes.
+                import math
+                want, have = jax.eval_shape(lambda a: a[at], a).shape, jnp.shape(v)
+                if have == want:
+                    return v
+                # Julia's comparison of `v` with the lengths of all indices.
+                written = [math.prod(want)] if one_index else [
+                    len(range(n)[k]) if isinstance(k, slice) else math.prod(jnp.shape(k))
+                    for k, n in zip(at, a.shape)]
+                given = list(have)
+                while len(given) > 1 and len(written) > 1:
+                    if given[0] == written[0]:
+                        given, written = given[1:], written[1:]
+                    elif given[0] == 1:
+                        given = given[1:]
+                    elif written[0] == 1:
+                        written = written[1:]
+                    else:
+                        break
+                if (len(given) == 1 or len(written) == 1) and math.prod(given) == math.prod(written):
+                    return jnp.reshape(v, want, order="F")
+                raise ValueError(f"DimensionMismatch: an array of size {have} assigned to entries of size {want}")
+
+
+            def _rk_assigned_if(skip, v, a, at, one_index=False):
+                # `_rk_assigned` for a store that does not run where `skip` holds.
+                try:
+                    return _rk_assigned(v, a, at, one_index)
+                except ValueError as mismatch:
+                    _rk_check(skip, str(mismatch))
+                    return jnp.zeros(jax.eval_shape(lambda a: a[at], a).shape, jnp.result_type(v))
 
 
             def _stream_retained(draws: ArrayLike, densities: ArrayLike, divergent_flags: ArrayLike, used: ArrayLike, count: ArrayLike, limit: ArrayLike, divergences: ArrayLike, column: ArrayLike, density: ArrayLike, divergent: ArrayLike) -> tuple:
@@ -3485,11 +3520,12 @@ def bind(**bindings):
                 stream_counted = _stream_counted(densities, divergent_flags, used, count, limit, divergences, density, divergent)
                 counted = stream_counted[0]
                 next_draws = draws
+                condition = count < limit
                 def then_arm():
-                    _rk_check(jnp.logical_or((next_draws.shape[1] == 0 or ((counted[2] >= 1) & (counted[2] <= next_draws.shape[1]))), jnp.logical_not(count < limit)), "BoundsError: index outside array axis 2")
-                    next_draws_2 = (next_draws.at[:, counted[2] - 1].set(column) if next_draws.shape[1] != 0 else _rk_empty_access(next_draws, jnp.logical_not(count < limit), "BoundsError: attempt to access an empty axis of Matrix{Float32}"))
+                    _rk_check(jnp.logical_or((next_draws.shape[1] == 0 or ((counted[2] >= 1) & (counted[2] <= next_draws.shape[1]))), jnp.logical_not(condition)), "BoundsError: index outside array axis 2")
+                    next_draws_2 = (next_draws.at[:, counted[2] - 1].set(_rk_assigned_if(jnp.logical_or(False, jnp.logical_not(condition)), column, next_draws, jnp.s_[:, counted[2] - 1])) if next_draws.shape[1] != 0 else _rk_empty_access(next_draws, jnp.logical_not(condition), "BoundsError: attempt to access an empty axis of Matrix{Float32}"))
                     return (None, next_draws_2)
-                branch = jax.lax.cond(count < limit, then_arm, lambda: (None, next_draws))
+                branch = jax.lax.cond(condition, then_arm, lambda: (None, next_draws))
                 return ((branch[1], counted[0], counted[1], counted[2], counted[3], counted[4]),)
 
 
@@ -3502,13 +3538,13 @@ def bind(**bindings):
                 logdensity = jnp.asarray(logdensity, dtype=jnp.float32)
                 log_jacobian = jnp.asarray(log_jacobian, dtype=jnp.float32)
                 stream_retained = _stream_retained(draws, densities, flags, used, count, limit, divergences, model_position, logdensity - log_jacobian, divergent)
-                recorded = stream_retained[0]
-                new_draws = recorded[0]
-                new_densities = recorded[1]
-                new_flags = recorded[2]
-                new_used = recorded[3]
-                new_count = recorded[4]
-                new_divergences = recorded[5]
+                outputs = stream_retained[0]
+                new_draws = outputs[0]
+                new_densities = outputs[1]
+                new_flags = outputs[2]
+                new_used = outputs[3]
+                new_count = outputs[4]
+                new_divergences = outputs[5]
                 return (jnp.asarray(new_draws, dtype=jnp.float32), jnp.asarray(new_densities, dtype=jnp.float32), jnp.asarray(new_flags), _rk_key_or_integer(new_used), _rk_key_or_integer(new_count), _rk_key_or_integer(new_divergences))
 
             return kernel
@@ -3729,12 +3765,13 @@ def bind(**bindings):
             def loop_body(c, carry):
                 (active_2, admitted_2, result_2) = carry
                 if not ((1) >= 1 and (1) <= summaries.shape[1]): _rk_check(((1 >= 1) & (1 <= summaries.shape[1])), "BoundsError: index outside array axis 2")
+                condition = summaries[c - 1, 0] == 4
                 def then_arm():
-                    if not (result_2.shape[0] == 0 or ((1) >= 1 and (summaries.shape[0]) <= result_2.shape[0])): _rk_check(jnp.logical_or((result_2.shape[0] == 0 or ((c >= 1) & (c <= result_2.shape[0]))), jnp.logical_not(summaries[c - 1, 0] == 4)), "BoundsError: index outside array axis 1")
-                    result_3 = (result_2.at[c - 1, 0].set(np.float32(np.asarray(2, dtype=np.float32))) if result_2.size != 0 else _rk_empty_access(result_2, jnp.logical_not(summaries[c - 1, 0] == 4), "BoundsError: attempt to access an empty axis of Matrix{Float32}"))
+                    if not (result_2.shape[0] == 0 or ((1) >= 1 and (summaries.shape[0]) <= result_2.shape[0])): _rk_check(jnp.logical_or((result_2.shape[0] == 0 or ((c >= 1) & (c <= result_2.shape[0]))), jnp.logical_not(condition)), "BoundsError: index outside array axis 1")
+                    result_3 = (result_2.at[c - 1, 0].set(np.float32(np.asarray(2, dtype=np.float32))) if result_2.size != 0 else _rk_empty_access(result_2, jnp.logical_not(condition), "BoundsError: attempt to access an empty axis of Matrix{Float32}"))
                     admitted_3 = admitted_2 + 1
                     return (None, jnp.asarray(active_2, dtype=jnp.bool_), _rk_key_or_integer(admitted_3), result_3)
-                branch = jax.lax.cond(summaries[c - 1, 0] == 4, then_arm, lambda: (None, jnp.asarray(True, dtype=jnp.bool_), _rk_key_or_integer(admitted_2), result_2))
+                branch = jax.lax.cond(condition, then_arm, lambda: (None, jnp.asarray(True, dtype=jnp.bool_), _rk_key_or_integer(admitted_2), result_2))
                 return (branch[1], branch[2], branch[3])
             carry_init = (jnp.asarray(active, dtype=jnp.bool_), jnp.asarray(admitted, dtype=int), result)
             loop_carry = jax.lax.fori_loop(1, summaries.shape[0] + 1, loop_body, carry_init) if 1 <= summaries.shape[0] else carry_init
@@ -3747,10 +3784,10 @@ def bind(**bindings):
             verdicts = jnp.asarray(verdicts, dtype=jnp.float32)
             thresholds = jnp.asarray(thresholds, dtype=jnp.float32)
             fixed_verdicts = _fixed_verdicts(summaries, verdicts)
-            judged = fixed_verdicts[0]
-            result = judged[0]
-            admitted = judged[1]
-            active = judged[2]
+            outputs = fixed_verdicts[0]
+            result = outputs[0]
+            admitted = outputs[1]
+            active = outputs[2]
             return (jnp.asarray(result, dtype=jnp.float32), _rk_key_or_integer(admitted), jnp.asarray(active, dtype=jnp.bool_))
 
         return kernel
@@ -3770,6 +3807,96 @@ def bind(**bindings):
         from jax.typing import ArrayLike
 
 
+        from contextvars import ContextVar as _ContextVar
+        from functools import wraps as _rk_wraps
+        from jax.extend.core import get_opaque_trace_state as _rk_trace_state
+
+
+        # A single Boolean on the device says whether all preceding checks passed.
+        # The context connects calls in one trace. Each map or conditional returns
+        # the flag explicitly, so none of its local tracers escape.
+        _RK_PASSED = _ContextVar("rk_passed", default=None)
+
+
+        def _rk_run_checks(f, passed, args, kwargs):
+            token = _RK_PASSED.set((_rk_trace_state(), passed))
+            try:
+                return f(*args, **kwargs), _RK_PASSED.get()[1]
+            finally:
+                _RK_PASSED.reset(token)
+
+
+        def _rk_passed():
+            state = _RK_PASSED.get()
+            return state[1] if state is not None else True
+
+
+        def _rk_record(passed):
+            # Other nested traces, e.g. a scan step, may read the enclosing
+            # guard but cannot write a step's tracer into the enclosing function.
+            state = _RK_PASSED.get()
+            if state is not None and state[0] == _rk_trace_state():
+                _RK_PASSED.set((state[0], passed))
+
+
+        @jax.custom_batching.custom_vmap
+        def _rk_has_lanes(inputs):
+            # Under shard_map the flag must be able to vary on all the axes a
+            # check can read, even in a branch without checks. Only the scalar
+            # takes on the inputs' sharding. No input values are read.
+            def like_input(active, x):
+                return jax.lax.full_like(x, active, dtype=jnp.bool_, shape=())
+            return jax.tree.reduce(like_input, inputs, jnp.bool_(True))
+
+
+        @_rk_has_lanes.def_vmap
+        def _rk_has_lanes_batch(axis_size, in_batched, inputs):
+            return (_rk_has_lanes(inputs) if axis_size else jnp.bool_(False)), False
+
+
+        def _rk_check_order(f):
+            @_rk_wraps(f)
+            def run(*args, **kwargs):
+                # A check of a shape can be constant over an empty caller's vmap.
+                inputs = [x for x in jax.tree.leaves((args, kwargs)) if isinstance(x, jax.core.Tracer)]
+                active = _rk_has_lanes(jax.lax.stop_gradient(inputs)) if inputs else True
+                return _rk_run_checks(f, active, args, kwargs)[0]
+            return run
+
+
+        def _rk_vmap(f, in_axes=0, out_axes=0):
+            def run(*args):
+                def cell(*xs):
+                    return _rk_run_checks(f, _rk_passed(), xs, {})
+                value, passed = jax.vmap(cell, in_axes, (out_axes, None))(*args)
+                _rk_record(passed)
+                return value
+            return run
+
+
+        @jax.custom_batching.custom_vmap
+        def _rk_all_passed(passed):
+            return passed
+
+
+        @_rk_all_passed.def_vmap
+        def _rk_all_passed_batch(axis_size, in_batched, passed):
+            return _rk_all_passed(jnp.all(jax.lax.optimization_barrier(passed))), False
+
+
+        def _rk_cond(predicate, yes, no, *args):
+            # A vmap over an explicitly sharded predicate also batches the closed
+            # operands of both branches. Give the incoming flag the same mesh.
+            prior = jax.lax.full_like(predicate, _rk_passed(), dtype=jnp.bool_)
+            def branch(f):
+                return lambda *xs: _rk_run_checks(f, prior, xs, {})
+            value, passed = jax.lax.cond(predicate, branch(yes), branch(no), *args)
+            # An empty mapped predicate reduces to true. It must not re-enable
+            # a later check on a shared input when the outer map has no lanes.
+            _rk_record(jnp.logical_and(prior, _rk_all_passed(passed)))
+            return value
+
+
         def _rk_check(valid: ArrayLike, message: str) -> None:
             # ReactiveKernels._runtime_check: raises when the program runs on values
             # that fail the check. Tuples hold the checks of one run of code in their
@@ -3784,23 +3911,24 @@ def bind(**bindings):
                 import numpy as np
                 if not np.all(v):
                     raise ValueError(message[int(np.argmin(v))] if several else message)
-            # A plate checks all active lanes together. Re-entering checked
-            # batches outer vmap axes too; an empty axis executes no checks.
             @jax.custom_batching.custom_vmap
-            def checked(v):
-                # Keep a successful check on the device, including inside scans.
-                jax.lax.cond(jnp.all(v), lambda: None, lambda: jax.debug.callback(check, v))
-                return ()
+            def checked(v, prior):
+                # JAX may schedule independent callbacks in either order. Only
+                # the first failing report may call the host.
+                report = jnp.logical_or(jnp.logical_not(prior), v)
+                jax.lax.cond(jnp.all(report), lambda: None, lambda: jax.debug.callback(check, report))
+                return jnp.logical_and(prior, jnp.all(v))
             @checked.def_vmap
-            def checked_batch(axis_size, in_batched, v):
-                if axis_size:
-                    # The lanes' flags are stored first. Without the barrier the GPU
-                    # compiler puts what computes them into the reducing kernel.
-                    checked(jnp.all(jax.lax.optimization_barrier(v), axis=0 if several else None))
-                return (), ()
-            # Indexed reads may batch this call: every lane shares its failure guard.
+            def checked_batch(axis_size, in_batched, v, prior):
+                if in_batched[1]:
+                    prior = jnp.all(jax.lax.optimization_barrier(prior))
+                if not axis_size:
+                    return prior, False
+                if in_batched[0]:
+                    v = jnp.all(jax.lax.optimization_barrier(v), axis=0 if several else None)
+                return checked(v, prior), False
             checked_batch._rk_checks_all_lanes = True
-            checked(valid)
+            _rk_record(checked(valid, _rk_passed()))
 
 
         def _shared_tuning(steps: ArrayLike, metrics: ArrayLike, draws: ArrayLike) -> tuple:
@@ -3847,6 +3975,7 @@ def bind(**bindings):
             return ((shared_steps, loop_carry[0], phases),)
 
 
+        @_rk_check_order
         def kernel(averages: ArrayLike, metrics: ArrayLike, draws: ArrayLike, positions: ArrayLike, densities: ArrayLike, gradients: ArrayLike) -> tuple:
             """Compute `steps`, `masses`, `phases`, `cleared`, `stopped`, `changed`, `positions`, `densities`, `gradients` from the inputs, as a tuple."""
             averages = jnp.asarray(averages, dtype=jnp.float32)
@@ -3856,10 +3985,10 @@ def bind(**bindings):
             densities = jnp.asarray(densities, dtype=jnp.float32)
             gradients = jnp.asarray(gradients, dtype=jnp.float32)
             shared_tuning = _shared_tuning(averages, metrics, draws)
-            tuning = shared_tuning[0]
-            steps = tuning[0]
-            masses = tuning[1]
-            phases = tuning[2]
+            outputs = shared_tuning[0]
+            steps = outputs[0]
+            masses = outputs[1]
+            phases = outputs[2]
             cleared = jnp.full((draws.size,), False, dtype=jnp.bool_)
             stopped = jnp.full((draws.size,), False, dtype=jnp.bool_)
             changed = jnp.full((draws.size,), True, dtype=jnp.bool_)
