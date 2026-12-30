@@ -213,8 +213,8 @@ end
     @test_logs (:warn,r"array trial without sizes") resolved_procedure(undecided; hints=true)
 
     record = opaque((_,i,n) -> coordinate, nested)
-    # RK 0.2.417 keeps a reserved record whole. Its interpreter accepts an
-    # unsized slot, and its JAX printer refuses the loop carry without like.
+    # RK 0.2.461 interprets a whole record without sizes. ReactiveKernelsJAX
+    # 0.1.31 refuses the loop carry without like.
     proc = @test_logs (:warn,r"record trial without sizes") resolved_procedure(record; hints=true)
     @test isnothing(only(x for x in proc.procedure.body if x isa P.Reserve).size)
     for d in (1,3)

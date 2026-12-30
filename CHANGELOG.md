@@ -13,9 +13,11 @@ first. Historical entries also cover the retired nested packages.
 - `method_text` and `program_text` accept `layouts=true` to show types and
   axis origins. `check_program` checks the field paths, axes, copies, loop
   counts, conditions and reserve layouts.
-- `resolved_procedure` passes array sizes to ReactiveKernels. In versions
-  0.2.417 and 0.2.454 a JAX loop carrying a record with arrays needs an
-  available record of the same layout. Both versions refuse Cholesky reserves.
+- `resolved_procedure` passes array sizes to ReactiveKernels. Its 0.2.461
+  interpreter accepts a record without sizes. For a loop to carry a record
+  with array fields, ReactiveKernelsJAX 0.1.31 needs an available record of
+  the same layout. A Cholesky factor can be an input, but the procedure
+  cannot reserve one.
 
 ---
 

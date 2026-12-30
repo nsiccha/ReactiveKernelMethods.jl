@@ -822,10 +822,11 @@ a recipe is not held to an example value, and neither is the index of a loop,
 which is an `Int`.
 
 A reserved array takes its sizes from a value of the same layout or from
-its declared axes. A reserve keeps a record whole. In ReactiveKernels
-0.2.417 and 0.2.454 the interpreter accepts an unsized record, but the JAX printer
-needs a matching value for a record with array fields carried by a loop.
-Both releases accept Cholesky inputs and reject a reserve of a Cholesky factor.
+its declared axes. A reserve keeps a record whole. The ReactiveKernels
+0.2.461 interpreter accepts a record without sizes. ReactiveKernelsJAX
+0.1.31 needs an available matching value (`like`) for a record with array
+fields carried by a loop. ReactiveKernels accepts Cholesky inputs and
+rejects a reserve of a Cholesky factor.
 
 A name has one type in the procedure, and a store writes a value of the type
 of the array's entries. Where the example values of an array and of what is

@@ -612,12 +612,12 @@ step = jax.jit(call, static_argnums=(0,))
 ```
 
 In `resolved_procedure`, a reserve can take an array's sizes from its axes
-or from a matching value. A record is reserved as a whole. ReactiveKernels
-0.2.417 and 0.2.454 can interpret an unsized record. Their JAX printers
-require an available matching record (`like`) for a loop to carry a record
-containing arrays. Both versions can pass a Cholesky factor as an input
-and refuse reserving a new one. The direct
-`jax_source(step)` printer can reserve both using the declared axes.
+or from a matching value. A record is reserved as a whole. The
+ReactiveKernels 0.2.461 interpreter accepts a record without sizes.
+For a loop to carry a record with array fields, ReactiveKernelsJAX 0.1.31
+needs an available record of the same layout (`like`). ReactiveKernels
+accepts a Cholesky factor as an input and refuses a reserve for one.
+The direct `jax_source(step)` printer can reserve both using the declared axes.
 
 `check_program` follows every path through the program and runs no kernel. A
 `ProgramCheckError` names the quantity, the place and the instruction of each
