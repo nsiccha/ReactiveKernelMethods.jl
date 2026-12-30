@@ -638,23 +638,26 @@ function _more_layouts!(s, waiting, missing, ready)
     rules, values = s.layouts.rules, s.layouts.values
     asked = falses(length(rules))
     by_name = Tuple{_LayoutRule,Tuple{Vararg{Symbol}}}[]
+    can_ask(i) = !asked[i] && iszero(missing[i]) && rules[i].infer isa _EquationLayout &&
+        any(n -> !haskey(values, n), rules[i].outputs)
     while true
-        k = findfirst(eachindex(rules)) do i
-            !asked[i] && iszero(missing[i]) && rules[i].infer isa _EquationLayout &&
-                any(n -> !haskey(values, n), rules[i].outputs)
-        end
+        k = findfirst(i -> can_ask(i) && !_last_fill(rules[i]), eachindex(rules))
         if isnothing(k)
             n = _next_spare(s, keys(s.index), values, (rule for (i,rule) in enumerate(rules) if missing[i] > 0))
-            isnothing(n) && break
-            # Where the example is a transposed vector, so is the value, and the lines that read it are asked with Julia's row.
-            # An equation that gives the input itself one, as `result = transpose(x)`, says nothing of the value.
-            input, example = s.layouts.spares[n]
-            # No rule gives the value a layout at another example either: there it takes the input's other one, which is asked
-            # before any rule (`_layouts_at`).
-            push!(s.layouts.handed, n => _InputExample(input))
-            _give_layout!(s, n, example, waiting, missing, ready)
-            _follow_layouts!(s, waiting, missing, ready)
-            continue
+            if isnothing(n)
+                k = findfirst(can_ask, eachindex(rules))
+                isnothing(k) && break
+            else
+                # Where the example is a transposed vector, so is the value, and the lines that read it are asked with Julia's row.
+                # An equation that gives the input itself one, as `result = transpose(x)`, says nothing of the value.
+                input, example = s.layouts.spares[n]
+                # No rule gives the value a layout at another example either: there it takes the input's other one, which is asked
+                # before any rule (`_layouts_at`).
+                push!(s.layouts.handed, n => _InputExample(input))
+                _give_layout!(s, n, example, waiting, missing, ready)
+                _follow_layouts!(s, waiting, missing, ready)
+                continue
+            end
         end
         asked[k] = true
         result = _ask_again(rules[k], _operands(rules[k], values))
@@ -850,7 +853,7 @@ function _check_rows(s)
     end
 end
 _reads_row(layouts::_SourceLayouts, rule::_LayoutRule) =
-    rule.infer !== _layout_back && any(n -> haskey(layouts.rows, n), rule.inputs)
+    !_goes_back(rule.infer) && any(n -> haskey(layouts.rows, n), rule.inputs)
 # The results of a rule that reads a transposed vector, with Julia's own row for it.
 function _row_shapes(s, rule::_LayoutRule)
     values, rows = s.layouts.values, s.layouts.rows
@@ -940,6 +943,33 @@ Base.@nospecializeinfer _gives_same(@nospecialize(infer)) = infer === only || in
 # tuple, and refuse `low, r = n, s` where `low` is a `Float64` and `n` an `Int`, which is built without this rule.
 struct _BesideLayout <: _EquationLayout end
 (::_BesideLayout)(args; again::Bool=false, arms=nothing) = again ? only(args) : _unknown_layout
+# The rule from the array `w` to the name `u` of `w .= u` (`_kr_filled`), in the second pass alone too. Julia fills `w` with an
+# array of its shape or with one number, and the type that it infers for `u` says which of them `u` is. The same rule from an
+# array `u` gives `w` its shape, where `w` is what a function of `bindings` returned and nothing else knows its size.
+struct _FilledLayout <: _EquationLayout
+    source::Any
+    name::Symbol
+    asking::Base.RefValue{Bool}      # `_made_type` asks the lines that give `u` a value, and this one is among them
+    rhs::Union{Nothing,_EquationLayout}
+end
+_FilledLayout(s, name, rhs=nothing) = _FilledLayout(s, name, Ref(false), rhs)
+# In `w .= 2 .* A` the right side can be smaller than `w`. Its shape is a last resort once even the example of
+# the whole value has given the field no shape. It cannot decide how a line is read while the method is built.
+_last_fill(rule::_LayoutRule) = rule.infer isa _FilledLayout && !isnothing(rule.infer.rhs)
+function (r::_FilledLayout)(args; again::Bool=false, arms=nothing)
+    again && !r.asking[] || return _unknown_layout
+    w = isnothing(r.rhs) ? only(args) : r.rhs(args; again, arms)
+    w isa AbstractArray || return _unknown_layout
+    r.asking[] = true
+    T = try _made_type(r.source, r.name) finally r.asking[] = false end
+    T <: Number && return _typed_example(T)
+    # Where Julia infers nothing, `u` is taken for an array, as in `w = u`. One that can be a number too has no shape.
+    T === Any && return w
+    N, E = ndims(w), eltype(T)
+    T <: AbstractArray{<:Any,N} && isconcretetype(E) ? _array_example(E, axes(w), (w,)) : _unknown_layout
+end
+# Whether a rule gives a shape to what a line reads, and so is none of the lines that give that name a value.
+Base.@nospecializeinfer _goes_back(@nospecialize(infer)) = infer === _layout_back || infer isa _FilledLayout
 
 # The layout of `name` as far as the equations written so far give it, or
 # `nothing`. A read `x[i]` asks, before all layouts are resolved, whether `i`
@@ -969,7 +999,7 @@ function _layout_found(s, name::Symbol; again::Bool=false, spare::Bool=true)
         (haskey(layouts.values, n) || n in seen) && continue
         push!(seen, n)
         for rule in layouts.rules
-            n in rule.outputs && !(rule in rules) || continue
+            n in rule.outputs && !_last_fill(rule) && !(rule in rules) || continue
             push!(rules, rule)
             append!(pending, rule.inputs)
         end
@@ -1356,7 +1386,9 @@ function _layout_call_more(author, @nospecialize(op), args::Vector{Any}, broadca
         fn in _NUMBERS_OF_AN_ARRAY && length(args) == 1 && return _number_or_unknown(Base.promote_op(fn, typeof(args[1])))
         fn === Base.size && length(args) == 2 && args[2] isa Integer && return 0
     end
-    fn isa Function ? _joint_example(fn, args) : _unknown_layout
+    fn isa Function || return _unknown_layout
+    joint = _joint_example(fn, args)
+    joint === _unknown_layout ? _traced_example(fn, args) : joint
 end
 _number_or_unknown(@nospecialize(T)) = isconcretetype(T) && T <: Number ? zero(T) : _unknown_layout
 
@@ -1588,15 +1620,52 @@ end
 # or under names, as `(; mu, m) = restart(step_size)`. It may take numbers
 # together too, as `update((; mu, m), rate)`. As for one number, inference
 # reads the function's code and never runs it, and only a pure function has a
-# layout.
+# layout. One number that it makes of such numbers has a layout too, as
+# `mean_of((; mu, m))`. For numbers alone `_layout_call` has said what there is.
 function _joint_example(@nospecialize(fn), args::Vector{Any})
     all(a -> a isa Number || _is_numbers(a), args) || return _unknown_layout
     T, _ = _pure_scalar(fn, Any[typeof(a) for a in args])
-    !isnothing(T) && T <: Union{Tuple,NamedTuple} && isbitstype(T) || return _unknown_layout
+    !isnothing(T) && T <: Number && !any(_is_numbers, args) ? _unknown_layout : _numbers_example(T)
+end
+# The example of a result of the type `T`: one number, or several in a tuple or a
+# named tuple that holds nothing else.
+function _numbers_example(@nospecialize(T))
+    T isa DataType && isbitstype(T) || return _unknown_layout
+    T <: Number && return zero(T)
+    T <: Union{Tuple,NamedTuple} || return _unknown_layout
     parts = Any[fieldtypes(T)...]
     !isempty(parts) && all(t -> t <: Number, parts) || return _unknown_layout
     zeros = Tuple(Any[zero(t) for t in parts])
     T <: NamedTuple ? NamedTuple{fieldnames(T)}(zeros) : zeros
+end
+# An array can be an argument of a recorded method, as in `all_near(before, after, tolerance)`.
+# Registration supplies source for translation. It proves neither purity nor the safety
+# of a write. Ask Julia for the result type without running the function. A transposed
+# vector kept as a matrix of one row could select another method, so has no layout here.
+function _traced_example(@nospecialize(fn), args::Vector{Any})
+    any(a -> a isa _Row, args) && return _unknown_layout
+    types = Any[typeof(a) for a in args]
+    # Even a method with keyword defaults dispatches on the positional arguments
+    # here. The source tables alone can select a broader method, or retain the
+    # source of a method since replaced under the same signature.
+    selected = Base._which(Tuple{typeof(fn), types...}; raise=false)
+    isnothing(selected) && return _unknown_layout
+    for sources in (ReactiveKernels._traceable_source, ReactiveKernels._traceable_keyword_source)
+        # Two recorded signatures can be ambiguous even when a third,
+        # unrecorded one resolves the call. Check before querying the table.
+        signature = Tuple{typeof(sources), Type{typeof(fn)}, (Type{T} for T in types)...}
+        record = Base._which(signature; raise=false)
+        isnothing(record) && return _unknown_layout
+        source = sources(typeof(fn), types...)
+        isnothing(source) && continue
+        selected.method.sig == source[4] || continue
+        selected.method.primary_world <= record.method.primary_world || continue
+        # A wrapper that supplies omitted positional arguments dispatches
+        # again. Its signature says nothing about the method called then.
+        length(source) >= 9 && !isempty(source[9]) && return _unknown_layout
+        return _numbers_example(Base.promote_op(fn, types...))
+    end
+    _unknown_layout
 end
 _is_numbers(@nospecialize(x)) = x isa Union{Tuple,NamedTuple} && nfields(x) > 0 && all(i -> getfield(x, i) isa Number, 1:nfields(x))
 
@@ -1752,8 +1821,6 @@ const _CALLED_LATER = Symbol("#called later")
 # So does this one, where the block around the text binds a name that the equation calls: what stands under it is a
 # dictionary of these names. Such a name goes before one of the module, as in Julia.
 const _OF_THE_BLOCK = Symbol("#of the block")
-# And so does this one, for the question of `_kernel_dotted` alone: whether a value is one number.
-const _ASKED_FOR_A_NUMBER = Symbol("#asked for a number")
 # And so does this one, for `_check_arms` alone: what stands under it is a list, which gets the choices whose arms do not go
 # together, each once and with what its arms are (`_arms_apart`).
 const _ARMS_APART = Symbol("#arms apart")
@@ -1808,7 +1875,6 @@ function _layout_of_form(x::Expr, env::Dict{Symbol,Any}, author::Module)
         return _layout_expr(_do_as_call(x), env, author)
     elseif x.head in (:if, :elseif) && length(x.args) == 3
         a, b = _layout_expr(x.args[2], env, author), _layout_expr(x.args[3], env, author)
-        haskey(env, _ASKED_FOR_A_NUMBER) && a isa Number && b isa Number && return a
         _tell_apart!(env, x, a, b)
         _layout_known(a) && _layout_known(b) && _same_layout(a, b) || return _unknown_layout
         return !_has_one_row(a) || _asks_arms(env) && isnothing(_arms_apart(a, b)) ? a : _unknown_layout

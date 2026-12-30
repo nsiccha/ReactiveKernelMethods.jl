@@ -225,7 +225,7 @@ method = fixed_dense_method(; logdensity=regression, ad_backend=AutoEnzyme(), pr
 
 With `fixed_dense_method(; value_and_gradient, prototype)`, leave out `ad_backend`. Only `warmuphmc_method` can use it beside a supplied gradient to differentiate a centring frame.
 
-The same model kernel works for [fixed-metric NUTS](nuts.md#a-model-kernel-and-its-data) and [fixed-length HMC](hmc.md#letting-the-method-take-the-gradient). Those methods take the data through `control`. A warm-up reserves `control` for centring and takes the model's data through its prototype.
+The same model kernel works for [fixed-metric NUTS](nuts.md#A-model-kernel-and-its-data) and [fixed-length HMC](hmc.md#Letting-the-method-take-the-gradient). Those methods take the data through `control`. A warm-up reserves `control` for centring and takes the model's data through its prototype.
 
 ## The random draws
 
@@ -275,10 +275,16 @@ In the default mode the keys are JAX keys, and transition `t` draws under `jax.r
 
 The builder leaves the step size at the prototype's. Write another one into the state with the module's writer of `step_size`.
 
-The dense warm-up's factor costs more as an equation than as the default mode's function in a JAX batch. Under `jax.vmap` a batch computes both sides of a condition, so it factors every chain's metric at every evaluation. A chain needs a new factor seven times in a fit with 1,000 warm-up transitions: at its first evaluation, after each of its five slow windows and after the freeze. The default mode's Python function tests the batch once and factors only when a metric changed. So with four chains on a CPU an evaluation of the batch took longer than the default mode's, and at dimension 100 far more so than at 20. One chain alone took about the default mode's time.
+From 0.1.101, a JAX batch of `fixed_dense_method` chains in `:stream` mode skips the factorization when every chain can reuse its factor. If any chain needs a new factor, the batch computes the factors together. Only chains whose metrics changed take a new factor. This is also how the default mode handles a batch. Regenerate modules exported with earlier versions to get this change.
+
+Through 0.1.100, `jax.vmap` evaluated both branches of the stream mode's conditional, so the batch factored every metric at every evaluation. With the default schedule for 1,000 warm-up transitions, a chain needs a factor just seven times, at the first evaluation, after each of five slow windows and after the freeze. In the earlier four-chain CPU measurement, the extra work cost more at dimension 100 than at 20. A single chain took about the same time in both modes.
 
 In compiled Julia a round of either warm-up takes about the default mode's time.
 
-With ReactiveKernels 0.2.267 neither round had a C++ source in this mode, and each stopped at one call that had no C++ translation there. `warmuphmc_method` takes the lowest and the highest draw of each block of a chain with a minimum and a maximum over one dimension of a matrix, which ReactiveKernels translates from 0.2.279. `fixed_dense_method` builds an identity matrix for its factor, which it translates from 0.2.268. Whether the rounds have a C++ source with a later version was not tried here. The round of `warmuphmc_method` builds as one kernel (`generated/sampler_forms.md`).
+To generate C++ for a round in `:stream` mode, bind the target as a kernel. From 0.1.99, add ReactiveKernelsCpp to your project and run `using ReactiveKernelsCpp` before calling `cpp_source`. Choose an entry name such as `name=:warmup_round` because the C math library already declares `round`.
+
+With ReactiveKernelMethods 0.1.98 and ReactiveKernels 0.2.417, we generated C++ for one round each of `warmuphmc_method` and `fixed_dense_method` for a three-dimensional chain. We renamed the entry to `warmup_round` and compiled both sources as C++17 with Clang 21 and Eigen's headers. We did not run the compiled rounds or compare their results with Julia's.
+
+The sampler table (`generated/sampler_forms.md`) covers only `warmuphmc_method` of the two warm-ups. It records C++ source generation and construction of a single kernel.
 
 The default, `:native`, draws with Julia functions of the package and their Python counterparts, and `:replay` reads supplied variates. Their numbers are unchanged, and they are not the numbers of `:stream`.

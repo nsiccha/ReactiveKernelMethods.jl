@@ -1,8 +1,8 @@
 module TestPreparedStorage
 
-# What a compiled and a natively prepared transition hold: the entry examples, which are the values of
-# omitted entry inputs, and each array result only in the prepared sampler's
-# two alternating result buffers.
+# A prepared sampler keeps its entry examples for omitted inputs and writes
+# its array results into two alternating buffers. A kernel can also keep
+# working storage for the copies made in its own code.
 using Test, ReactiveKernelMethods
 import Random
 using ReactiveKernelMethods: @kernel
@@ -99,13 +99,24 @@ end
     end
 end
 
-# The step's own functions copy the store, so it allocates by design; the
-# throwing step below checks that computing in the destinations allocates
-# nothing.
+# Both store_push and store_fill start with copy(KS). ReactiveKernels can keep
+# that matrix after the first call. Allow one store only to the extent that
+# the kernels grew. A spare bank or a second copy still fails the size check.
+function check_warm_store(p, args, store, kernels_before, limit)
+    @test prepared_bytes(p, args) == 0
+    growth = Base.summarysize(p.workspace.kernels) - kernels_before
+    @test 0 <= growth < 1.1store
+    @test Base.summarysize(p) < limit + min(growth, store)
+end
+
 @testset "a prepared sampler computes its results in the buffers it returns" begin
     d, S, N = 4, 20_000, 6
     s, entry = store_transition(d, S, N)
     p = prepare_julia(s)
+    # Entry defaults once, two result buffers, `stored_now`: four stores.
+    store = sizeof(entry.KS)
+    kernels_before = Base.summarysize(p.workspace.kernels)
+    @test Base.summarysize(p) < 4.5store
     r1 = transition!(p)
     @test r1 == run!(s)
     expected = run!(s; r1...)
@@ -116,13 +127,11 @@ end
     @test entry.KS == zeros(d, S)
     # The workspace keeps the step's own result (`stored_now`) and two small
     # arrays, but no bank of its own for any output.
-    store = sizeof(entry.KS)
     @test Base.summarysize(p.workspace.banks) < 1.2store
-    # Entry defaults once, two result buffers, `stored_now`: four stores.
-    @test Base.summarysize(p) < 4.5store
     # A destination of another type than the prepared buffers is refused.
     out = (similar(entry.q), view(similar(entry.KS), :, :), nothing, similar(entry.W))
     @test_throws ArgumentError transition!(p.workspace, out, nothing, Tuple(r2)...)
+    check_warm_store(p, Tuple(r2), store, kernels_before, 4.5store)
 end
 
 # PreWarmupHMC 0.1.35's step updates the store from itself
@@ -143,6 +152,10 @@ end
     q, KS, W = collect(1.0:d), zeros(d, S), zeros(d, N)
     s = compile_state_transition(store_state, fill_step!, (; q, KS, slot=1, W); outputs=(:q, :KS, :slot, :W))
     p = prepare_julia(s)
+    # Entry default, two result buffers: three stores.
+    store = sizeof(KS)
+    kernels_before = Base.summarysize(p.workspace.kernels)
+    @test Base.summarysize(p) < 3.5store
     @test !haskey(p.workspace.banks, :KS_spare)
     r1 = transition!(p)
     @test r1 == run!(s)
@@ -151,9 +164,7 @@ end
     @test r2 == run!(s; r1...)
     @test r1.KS === p.current[2] && r2.KS === p.previous[2]
     @test KS == zeros(d, S)
-    # Entry default, two result buffers: three stores.
-    store = sizeof(KS)
-    @test Base.summarysize(p) < 3.5store
+    check_warm_store(p, Tuple(r2), store, kernels_before, 3.5store)
 end
 
 # ReactiveKernels copies an argument that the called function writes into. A

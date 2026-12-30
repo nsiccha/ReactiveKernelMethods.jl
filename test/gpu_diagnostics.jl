@@ -122,6 +122,30 @@ const KEEP_ALL = "- With `min_completed` equal to `chains`, no chain is left out
     @test endswith(judge(pydict(; diagnostics=failed))[2][2], "invalid trace count 9 (chains counted from 0)")
 end
 
+@testset "A fit whose chains disagree gives a Julia user one warning" begin
+    py = EXT._python()
+    EXT._python_path(@__DIR__)
+    unittest, warnings, written = pyimport("unittest"), pyimport("warnings"), pyimport("fit_draws_report")
+    tests = unittest.defaultTestLoader.loadTestsFromModule(written)
+    @test pyconvert(Int, tests.countTestCases()) >= 6
+    @test pyconvert(Bool, unittest.TextTestRunner().run(tests).wasSuccessful())
+    mktempdir() do dir
+        output = joinpath(dir, "fits")
+        written.write_fits(output)
+        ledger = py.fits.finalize_fit_diagnostics(output)
+        # How many warnings of Python's `read` raises.
+        count_warnings(read) = pywith(warnings.catch_warnings(; record=true)) do caught
+            warnings.simplefilter("always")
+            read()
+            pylen(caught)
+        end
+        @test count_warnings(() -> py.fits.admitted_draws(output, "apart")) == 1
+        @test count_warnings(() -> EXT._read_gpu_draws(py, output, "apart", ledger)) == 0
+        report, lines = judge(ledger["attempts"]["apart"])
+        @test report["status"] == "disagree" && lines[1] == first_line("disagree")
+    end
+end
+
 @testset "Julia's GPU sampler names the packages that its Python lacks" begin
     fits = EXT._python().fits
     @test EXT._check_packages(fits) === nothing

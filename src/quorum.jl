@@ -730,10 +730,7 @@ end
 end
 
 @kernel _centering_admit(summaries, verdicts, settle, thresholds) = begin
-    judged = _admit(summaries, verdicts, settle, thresholds)
-    next_verdicts = judged[1]
-    admitted = judged[2]
-    active = judged[3]
+    next_verdicts, admitted, active = _admit(summaries, verdicts, settle, thresholds)
     return next_verdicts, admitted, active
 end
 

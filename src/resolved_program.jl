@@ -402,7 +402,11 @@ of a kernel. In a method:
   `jax.vmap` a branch computes both of its sides where every chain has its own
   condition, so a test would save nothing there. The emitted text is the same
   for one chain and for many.
-- C, C++ and WebAssembly run the statements always as well.
+- A closed `resolved_kernel` keeps the condition. Native execution, C,
+  C++ and WebAssembly test it. The JAX printer takes the first arm for
+  a dynamic condition. A static condition can select its arm when tracing.
+- `resolved_procedure` keeps the statements without the test, including
+  when the procedure is cut at a model call.
 - Statements that call a kernel no target sees into (a `BlackBoxKernel`, as a
   rule the model), or that write what its value depends on, are the
   exception: run always, they would cost a call of that kernel at every pass.

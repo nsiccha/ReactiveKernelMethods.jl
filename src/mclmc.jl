@@ -942,7 +942,7 @@ function mclmc_tuning_method(; value_and_gradient=nothing, logdensity=nothing, a
     tuning = _compile_state_transition(microcanonical_phasepoint, mclmc_tune!, entry; outputs,
         coordinates=(:scale, :gradient),
         bindings=(; target=_sampler_binding(:value_and_gradient, joint)),
-        hints=(; logdensity=0.0, gradient=q, inverse_ess=0.0))
+        hints=(; logdensity=0.0, gradient=q))
     # A call is held to what this constructor asks, its numbers are converted as they are here, and it takes its
     # stream's key from a Julia generator.
     draws_from(_checks_entry(tuning, _mclmc_entry; sized=(:position,), numbers=(:step_size, :decoherence_length,

@@ -567,9 +567,15 @@ function _procedure_step!(out, b::_ProcedureBuilder, node::ResolvedPlaceholder)
     end
     push!(out, Procedures.Reserve(_procedure_name(b, n); like=_procedure_name(b, node.like)))
 end
-_procedure_step!(out, b::_ProcedureBuilder, node::ResolvedIf) = push!(out,
-    Procedures.If(_procedure_name(b, node.condition), _procedure_steps(b, node.yes), _procedure_steps(b, node.no);
-        merged=_procedure_hint(b, node.merged)))
+function _procedure_step!(out, b::_ProcedureBuilder, node::ResolvedIf)
+    # JAX takes the first arm of a marked branch. Classify from the inside
+    # out as in _run_guarded: a nested guard may discard a copy of a model
+    # call in its second arm. Keep both arms here for the other printers.
+    eligible = b.entry === :resolved_kernel && _guards(node) && !_stays_tested(b.graph, node)
+    mark = eligible ? :only_saves_work : nothing
+    push!(out, Procedures.If(_procedure_name(b, node.condition), _procedure_steps(b, node.yes),
+        _procedure_steps(b, node.no); merged=_procedure_hint(b, node.merged), mark))
+end
 # The count of a loop, by the name that the loop reads. ReactiveKernels gives the
 # index of a loop the type of its count. The index is an `Int` in every form of a
 # method, so a count of another integer type is made one first.
@@ -727,20 +733,9 @@ end
 function _resolved_procedure(entry::Symbol, program::ResolvedMethod, prototypes::NamedTuple;
         bindings::NamedTuple, outputs, output_names, name::Symbol, hints::Bool, open::Bool)
     outputs, output_names = _resolved_selection(entry, program, outputs, output_names)
-    # One procedure goes to every printer of ReactiveKernels, JAX among them,
-    # and this package does not hand the mark of a guard on to the method
-    # form yet, so the statements under an `only_saves_work` run always here.
-    # One kind of guard stays a branch that the form tests as an ordinary
-    # `If`: one around a call that no target sees into, as a rule the model
-    # (the docstring of `check_only_saves_work`, `_stays_tested`).
-    # ReactiveKernels' method form has a word for a guard,
-    # `If(condition, yes, no; mark = :only_saves_work)` (its changelog,
-    # 0.2.281): its JAX printer runs the first arm, every other printer
-    # tests. The floor of ReactiveKernels is above that since 0.1.97. What is
-    # left: drop this line and make a guarded `ResolvedIf` that form in
-    # `_procedure_steps`; C, C++ and WebAssembly then test the guard. That
-    # changes emitted code, so it is a change of its own.
-    program = _run_guarded(program)
+    # Keep guards and their conditions in closed kernels. A procedure may be cut
+    # at an open call, which would discard the mark and add branches to JAX.
+    entry === :resolved_kernel || (program = _run_guarded(program))
     graph = _resolved_storage_graph(program)
     # Two merges of two with the first result stated. A merge of three leaves
     # that result untyped inside Base, and the call on it is dropped from the
@@ -782,7 +777,10 @@ fields `output_names`. Its meaning is by value, and it says nothing about
 storage. ReactiveKernels transforms and prints it: `Procedures.cut_at` and
 `Procedures.batched` first, then `Procedures.update_in_place`, then a printer,
 or `ReactiveKernels.KernelSpec(procedure)` for one kernel.
-[`resolved_kernel`](@ref) is that last route for a method without open calls.
+This procedure unfolds eligible `only_saves_work` guards even when every
+call has a binding. A kernel built from it therefore runs those statements
+unconditionally. [`resolved_kernel`](@ref) requires bindings for all open
+calls and keeps the guards so that native and portable code can test them.
 
 `names` maps every name of the program, and every output name, to its name in
 the procedure. A plain identifier keeps its name. Any other name, such as the
