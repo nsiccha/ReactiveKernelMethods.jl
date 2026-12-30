@@ -325,6 +325,10 @@ this file. An entry that breaks something a dependant relies on says
 - **Breaking:** use ReactiveKernels 0.2.454 or later in the 0.2 series,
   ReactiveKernelsJAX 0.1.26 or later in the 0.1 series and, for C++,
   ReactiveKernelsCpp 0.1.25 or later in the 0.1 series.
+- In prepared Julia transitions, ReactiveKernels can now write expressions
+  such as `q + dt * p` and `(q + p - dt * p) / dt` straight into the result
+  in one loop. For dense vectors of the prepared type, the driver borrows
+  both inputs. A view can still need a conversion buffer.
 - **Regenerate JAX modules** that use `end` in a `getindex` or `view` call
   inside another array's brackets. In `w[getindex(q, end - 1)]`, `end` now
   means the last index of `w`, as in Julia. Using the last index of `q` could

@@ -723,7 +723,25 @@ end
     v = M * p
 end
 
-@testset "general pure scalar, tuple projection, undotted broadcast and matmul inlining" begin
+# Whether the one kernel that the driver passes on fills the result's slot itself: ReactiveKernels
+# answers for its writer, the text hands it the slot, and the store is given that slot and no copy.
+function fills_slot(ws)
+    kernel = only(ws.kernels)
+    applicable(writes_directly, kernel) && writes_directly(kernel) || return false
+    stores = Expr[]
+    walk(x) = if x isa Expr
+        Meta.isexpr(x, :call) && first(x.args) === :_julia_store! && push!(stores, x)
+        foreach(walk, x.args)
+    end
+    walk(julia_expr(ws))
+    any(stores) do store
+        slot, value = store.args[2:3]
+        Meta.isexpr(value, :block, 2) && last(value.args) === slot &&
+            Meta.isexpr(first(value.args), :call) && first(value.args).args[2] === slot
+    end
+end
+
+@testset "scalar, tuple and matmul inlining and direct undotted array writes" begin
     single_method(k, ins, outs) = R.ResolvedMethod(
         sources(unique((ins..., outs...))...), ins, outs,
         sequence(R.ResolvedCall(outs, k, ins)))
@@ -750,16 +768,22 @@ end
 
     q, p = [1.0, 2.0, 3.0], [4.0, -1.0, 2.0]
     ws_undot = prepare_julia(single_method(PureKernel(inline_undotted_step; have=(:q,:dt,:p), want=:q2), (:q,:dt,:p), (:q2,)), (q=q,dt=0.25,p=p,q2=q))
-    @test isempty(ws_undot.kernels) && length(ws_undot.banks) == 1
+    @test fills_slot(ws_undot)
     qdest = similar(q)
     @test transition!(ws_undot, (qdest,), nothing, q, 0.25, p) == (q .+ 0.25 .* p,)
     @test warmbytes(ws_undot, (qdest,), nothing, (q, 0.25, p)) == 0
 
     ws_chain = prepare_julia(single_method(PureKernel(inline_undotted_chain; have=(:q,:dt,:p), want=:q2), (:q,:dt,:p), (:q2,)), (q=q,dt=0.25,p=p,q2=q))
-    @test isempty(ws_chain.kernels) && length(ws_chain.banks) == 1
+    @test fills_slot(ws_chain)
     @test transition!(ws_chain, (qdest,), nothing, q, 0.25, p) == ((q + p - 0.25 * p) / 0.25,)
     @test warmbytes(ws_chain, (qdest,), nothing, (q, 0.25, p)) == 0
-    # A buffer read twice, or one that a matrix product fills, stays ReactiveKernels' own.
+    # ReactiveKernels joins each expression into one loop. Only the result
+    # needs storage. The two conversion banks stay empty for dense inputs.
+    for ws in (ws_undot, ws_chain)
+        @test only(b for b in ws.banks if b isa AbstractArray) === ws.banks.q2_buffer
+        @test ws.banks.q_buffer.value === ws.banks.p_buffer.value === nothing
+    end
+    # The driver also leaves a shared intermediate or a matrix product to ReactiveKernels.
     ws_shared = prepare_julia(single_method(PureKernel(inline_undotted_shared; have=(:q,:dt,:p), want=:q2), (:q,:dt,:p), (:q2,)), (q=q,dt=0.25,p=p,q2=q))
     @test length(ws_shared.kernels) == 1
     @test transition!(ws_shared, (qdest,), nothing, q, 0.25, p) == ((q + 0.25 * p) - 0.25 * p / 0.25,)
@@ -800,24 +824,6 @@ end
 end
 @kernel inline_sum_two(a, b) = begin
     both = a .+ b
-end
-
-# Whether the one kernel that the driver passes on fills the result's slot itself: ReactiveKernels
-# answers for its writer, the text hands it the slot, and the store is given that slot and no copy.
-function fills_slot(ws)
-    kernel = only(ws.kernels)
-    applicable(writes_directly, kernel) && writes_directly(kernel) || return false
-    stores = Expr[]
-    walk(x) = if x isa Expr
-        Meta.isexpr(x, :call) && first(x.args) === :_julia_store! && push!(stores, x)
-        foreach(walk, x.args)
-    end
-    walk(julia_expr(ws))
-    any(stores) do store
-        slot, value = store.args[2:3]
-        Meta.isexpr(value, :block, 2) && last(value.args) === slot &&
-            Meta.isexpr(first(value.args), :call) && first(value.args).args[2] === slot
-    end
 end
 
 # `zero(total)` is the author's text for an emptied array. The driver writes it
