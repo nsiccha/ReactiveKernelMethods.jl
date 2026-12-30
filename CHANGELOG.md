@@ -13,6 +13,9 @@ this file. An entry that breaks something a dependant relies on says
 
 ### A name gets another value while a second name stands for the one before
 
+- When checking which arguments keep their old values, the builder collects
+  the routine's writes once for all arguments that need that check. The
+  check no longer compiles a separate function for each routine.
 - **Another value than before, now Julia's:** an argument keeps the named tuple
   that the call gave when the update gives the caller's own name another one. In
   an update that is called as `act!(d)` and has `d` as `p`,

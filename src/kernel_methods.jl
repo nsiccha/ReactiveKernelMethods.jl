@@ -1444,18 +1444,19 @@ end
 Base.@nospecializeinfer function _hold_renewed!(prelude, s, @nospecialize(f), formals::Dict{Symbol,Any},
         handed::Union{Nothing,Dict{Symbol,Any}}, prefix::Symbol, writes::Union{Nothing,_Writes})
     isnothing(s.source.layouts) && return
-    # Whether the update changes any of `given`. How it does so is collected for the arguments that it can be (`_held_renewed!`).
-    function touches(@nospecialize(given))
-        isnothing(writes) && (writes = _Writes(); _formal_writes!(writes, s, f, copy(formals), handed))
-        all, whole = union(writes.slots, writes.open), _wholes(s.source)
-        any(n -> _kernel_affected(s.source, n, all, whole), _record_slots(given))
-    end
     for late in f.read_late
         # `r => (:s, :a)`: `r` is read after a line that gives `s.a` another value or writes into it.
         name = late isa Pair ? first(late) : late::Symbol
         given = get(formals, name, nothing)
         given isa Union{Tuple,NamedTuple} && (!(late isa Pair) || _renews_part(s, formals, last(late), given)) || continue
-        touches(given) || continue
+        # Collect the writes once, on the first possible read. A local function
+        # capturing `f` here would compile separately for every routine.
+        if isnothing(writes)
+            writes = _Writes()
+            _formal_writes!(writes, s, f, copy(formals), handed)
+        end
+        all, whole = union(writes.slots, writes.open), _wholes(s.source)
+        any(n -> _kernel_affected(s.source, n, all, whole), _record_slots(given)) || continue
         if given isa NamedTuple
             formals[name] = _held_renewed!(prelude, s, f, formals, handed, name, given, Symbol(prefix, :arg_, name), String(name))
         elseif given isa Tuple && !isempty(given)
@@ -1477,6 +1478,17 @@ Base.@nospecializeinfer function _renews_part(s, formals::Dict{Symbol,Any}, path
     end
     _has_value(x, given) || given isa Tuple && any(entry -> _has_value(x, entry), given)
 end
+# The arguments in `told` stand for the values at the call. Find which writes
+# still reach the caller's names when those arguments hold their own copies.
+Base.@nospecializeinfer function _writes_with_held(s, @nospecialize(f), formals::Dict{Symbol,Any},
+        handed::Union{Nothing,Dict{Symbol,Any}}, @nospecialize(given), slots::Vector{Symbol}, told)
+    all, writes = copy(formals), _WrittenHow(Set{Symbol}(), Set{Symbol}(), given)
+    for n in told
+        all[n] = _map_record(x -> x in slots ? _Part(_TOLD, something(_whole_type(s.source, x; spare=true), Any)) : x, formals[n])
+    end
+    _formal_writes!(writes, s, f, all, handed)
+    writes
+end
 # What stands for `given` in the update `f`: the argument `name`, or an entry of a tuple that it was told. The words say it as
 # `said`. It is `given` itself or a copy of it, which has the name `saved`.
 Base.@nospecializeinfer function _held_renewed!(prelude, s, @nospecialize(f), formals::Dict{Symbol,Any},
@@ -1485,16 +1497,7 @@ Base.@nospecializeinfer function _held_renewed!(prelude, s, @nospecialize(f), fo
         given isa NamedTuple && isnothing(_kernel_held(s, given)) && !_holds_state(s, given) || return given
     slots = _record_slots(given)
     isempty(slots) && return given
-    # `told`: the arguments that stand for what the call told, and not for the caller's name of it.
-    function written(told)
-        all, writes = copy(formals), _WrittenHow(Set{Symbol}(), Set{Symbol}(), given)
-        for n in told
-            all[n] = _map_record(x -> x in slots ? _Part(_TOLD, something(_whole_type(s.source, x; spare=true), Any)) : x, formals[n])
-        end
-        _formal_writes!(writes, s, f, all, handed)
-        writes
-    end
-    writes = written((name,))
+    writes = _writes_with_held(s, f, formals, handed, given, slots, (name,))
     if given isa Symbol
         # An entry of a tuple: a number or an array of the caller's, or what an equation gives, which follows its inputs.
         given in writes.anew || !_is_root(s.source, given) &&
@@ -1509,7 +1512,10 @@ Base.@nospecializeinfer function _held_renewed!(prelude, s, @nospecialize(f), fo
         # Where a line gives another argument with that value a new one, and none the caller's name, the refusal speaks
         # at that line (`_check_state_argument`): without a copy the two arguments share the value.
         shares = Symbol[n for (n, x) in formals if x isa Union{Tuple,NamedTuple} && !isdisjoint(slots, _record_slots(x))]
-        length(shares) > 1 && isdisjoint(written(shares).anew, slots) && return given
+        if length(shares) > 1
+            shared = _writes_with_held(s, f, formals, handed, given, slots, shares)
+            isdisjoint(shared.anew, slots) && return given
+        end
         throw(ArgumentError(_renewed_said(s, f, said, given, writes)))
     end
     s.source.build.said[saved] = said == String(name) ? _said_argument(f.name, name) : "the entry `$said` of the argument `$name` of `$(f.name)`"

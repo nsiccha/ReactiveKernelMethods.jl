@@ -173,7 +173,7 @@ const ROUTINE, PURE, BLACK_BOX = one_of(R._KernelRoutine), one_of(R.PureKernel),
 #     row of names of one count as well.
 const EACH_KERNEL = (
     ("a routine's type", ROUTINE, (R._kernel_formals, R._kernel_writes!, R._kernel_enter!,
-        R._kernel_expand, R._kernel_expanded, R._kernel_known!)),
+        R._kernel_expand, R._kernel_expanded, R._kernel_known!, R._hold_renewed!, R._held_renewed!, R._writes_with_held)),
     ("the record of one routine's defaults", one_record, (R._kernel_optional,)),
     ("a pure kernel's type", PURE, (R._literal_bool, R.Quantity, R.ResolvedCall)),
     ("a black-box kernel's type", BLACK_BOX, (R.Quantity, R.ResolvedCall)),
@@ -194,6 +194,25 @@ function nuts_program(rule)
     resolve_method(method; valid=nuts_inputs(method), outputs=(:position, :logdensity, :gradient, :n_states, :diverged))
 end
 const nuts_programs = map(nuts_program, (:blackjax, :dynamichmc))
+
+# Exercise both ways an argument can keep a value across a later assignment.
+# A closure collecting the writes for either argument used to capture the routine.
+@kernel kept_arguments(z, w, y, out) = begin
+    alter!(r, pair) = begin
+        z = (; b=7.0)
+        w = 2 .* w
+        a, b = pair
+        out = r.b + sum(a) + 10 * sum(b)
+    end
+    change!() = alter!(z, (w,y))
+end
+@testset "two arguments keep the values at the call" begin
+    s = compile_state_transition(kept_arguments, :change!, (; z=(; b=2.0), w=[3.0,5.0], y=[1.0,2.0], out=0.0);
+        outputs=(:out, :w, :z))
+    expected = (; out=40.0, w=[6.0,10.0], z=(; b=7.0,))
+    @test run!(s) == expected
+    @test transition!(prepare_julia(s)) == expected
+end
 
 # The signatures of the package in which `found` holds, counted by function. A
 # closure, and the method that holds the text of a function with keywords, has
