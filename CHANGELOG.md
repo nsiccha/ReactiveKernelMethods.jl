@@ -9,7 +9,18 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
-## Unreleased
+## 0.1.102
+
+### Supported expressions in states and free updates
+
+- **Breaking:** `@kernel` checks each expression where it occurs. For
+  example, the builder accepts a `let` on the right of an assignment and
+  refuses it in an index. Replace `y = w[let i = n; i end]` with
+  `j = let i = n; i end` followed by `y = w[j]`, using a fresh name.
+  Keep the assignment inside the same branch and preserve the order of
+  reads, writes and draws.
+
+### Printed methods and programs
 
 - An update such as `visits[i] += 1` or `total[:, i] .+= delta` can now
   appear as one `replace_slice` with `add = true` in the printed program.
@@ -31,38 +42,29 @@ this file. An entry that breaks something a dependant relies on says
   recognises a numeric `Vector` or `Matrix` written out with Julia's type
   names, including `Array{Float64, 1}` and `Array{Float64, 2}`.
 
-### Supported expressions in states and free updates
+### Macros inside expressions
 
-- **Breaking:** `@kernel` now refuses syntax in a position where the
-  package has no rule for it. The message identifies the expression and
-  its position. For instance, compute the value of a `let` in a separate
-  assignment before using that value as an index. Keep the same conditions
-  and evaluation order.
-
-### `@view`, `@inbounds` and `@.` inside of an expression
-
-- `y = sum(@view w[2:end])`, `y = (@inbounds w[2]) + 1` and
-  `y = sum(@. 2w + x)` are built, in an update, in an equation and in a
-  function of the state. So are `@fastmath` and `@evalpoly`. Up to now the
-  build stopped with "`input_1` not defined". `@inbounds` leaves the checks of
-  the bounds in.
-- Any other macro in an expression is refused by its name, as `@views` and
-  `raw"..."`.
+- Updates, equations and state functions now accept `y = sum(@view w[2:end])`,
+  `y = (@inbounds w[2]) + 1` and `y = sum(@. 2w + x)`. The builder also
+  accepts `@fastmath` and `@evalpoly`. Previously these expressions could
+  fail with "`input_1` not defined". Bounds checks remain in effect with
+  `@inbounds`.
+- The error for an unsupported macro in an expression now names the macro,
+  for example `@views` or `@raw_str`.
 
 ### `w[end]` in an update
 
-- `end` and `begin` are built in the index of an array, on both sides of a line:
-  `y = w[end]`, `y = sum(w[2:end])`, `w[end] = 9.0`, `M[:, end] .= 0.0`. They stand
-  for `lastindex(w)` and `firstindex(w)`, which have a shape now too. Up to now
-  the build asked for the shape of a name `end`.
+- Array indices now accept `begin` and `end` on either side of an assignment.
+  For example, `y = w[end]` reads the last entry and `M[:, end] .= 0.0`
+  clears the last column. The builder previously asked for the shape of
+  a variable named `end`.
 
 ### `$half(x)` and `r.$FIELD` in an update
 
-- A spliced name is what the module has under it, as in a definition with `@eval`:
-  `$half(x)` calls the module's function `half`, also where the state has a
-  quantity of that name, and `r.$FIELD` is `r.low` for `const FIELD = :low`. Up
-  to now both stopped with an error of Julia's. `$(:x)` names a quantity, as
-  before.
+- The builder resolves a spliced name in the defining module. `$half(x)`
+  calls the module's function `half` even if the state has a quantity with
+  that name. With `const FIELD = :low`, `r.$FIELD` reads `r.low`.
+  `$(:x)` still names a quantity.
 
 ### A tuple of names passed to an update
 
@@ -70,6 +72,8 @@ this file. An entry that breaks something a dependant relies on says
   such as `p[1] + p[2]` or save it with `made = p`. Assigning `a, b = p`
   still gives each name its own entry. If a later write to an array would
   leave a saved tuple with an old value, the build refuses the update.
+
+### Slices, loops and comprehensions
 
 - An update can loop over a row or column directly, as in
   `for x in rows[:, k]` or `for (i, x) in enumerate(rows[k, :])`.
@@ -97,8 +101,9 @@ this file. An entry that breaks something a dependant relies on says
   A named scalar result can be read from each cell. To stack array
   results of a kernel, use slices along one last axis.
 
-- **A guarded copy can take a field from the previous iteration.** In
-  `for i in 1:n`, a `copy!(b, a)` under `if i > 1` can copy a field that
+### Copying a field from the previous iteration
+
+- In `for i in 1:n`, a `copy!(b, a)` under `if i > 1` can copy a field that
   `a` first receives later in the loop. Give the field a value in `b`
   before the loop and in `a` on every iteration. The first iteration
   leaves the field in `b` alone. This applies to individual values when
