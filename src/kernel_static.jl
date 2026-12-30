@@ -969,6 +969,7 @@ function _text_said(@nospecialize(x))
             isnothing(_kernel_equations(y.value)) && !_is_equation(y.value) || return :a_kernel
             return y.value isa Function ? nameof(y.value) : y
         end
+        y isa GlobalRef && return _short_names(y)
         y isa Expr || return y
         Meta.isexpr(y, :do) && (Meta.isexpr(first(y.args), :call) ? (y = _do_as_call(y)) : return y)
         y = Expr(y.head, Any[named(a) for a in y.args]...)

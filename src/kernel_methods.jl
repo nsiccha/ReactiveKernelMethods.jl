@@ -585,6 +585,11 @@ _kernel_field(s, x::Symbol, field::Symbol) = x === :self ? _kernel_own(s, field)
 _kernel_field(s, x::_KernelWhole, field::Symbol) = _kernel_own(x.scope, field)
 # A private local, while collecting what an update can write.
 _kernel_field(s, ::Tuple{}, field::Symbol) = ()
+Base.@nospecializeinfer function _kernel_field(s, @nospecialize(x::Tuple), field::Symbol)
+    name = something(_record_name(s, x), :pair)
+    throw(ArgumentError("the tuple `$name` has no field `$field`. To read a field of an entry, give the entry a name " *
+        "first, as in `entry = $name[1]`, then read `entry.$field`"))
+end
 _kernel_field(s, x::_Built, field::Symbol) = throw(ArgumentError(isnothing(x.value) ?
     "`.$field` is read of a part that is `nothing` here; read it under `if !isnothing(...)`, which the build decides" :
     "`.$field` is read of $(repr(x.value)), a value fixed when the method is built, which has no fields"))
@@ -2756,7 +2761,7 @@ end
 # `own` are the names that belong to the anonymous functions and the generators
 # around `x`. With `target`, `x` is the left side of an assignment: the
 # quantities it writes. `whole` says that `x` is no part of a larger value.
-function _kr_expr(x, env, caller, own=(); target=false, whole=true)
+function _kr_expr(x, env, caller, own=(); target=false, whole=true, single=false)
     x isa Union{Symbol,Expr} && _kr_isfield(x) && _kr_root(x) in own && return x
     # Such a field has a name by now (`_entry_field!`, `_kr_name_entries!`),
     # which it cannot get inside a function, a generator or a loop, or in an arm.
@@ -2770,7 +2775,8 @@ function _kr_expr(x, env, caller, own=(); target=false, whole=true)
         # A name that held a value of the build takes a quantity when it is
         # assigned. A number fixed at build is a quantity where an equation reads it.
         target && x isa Symbol && return _kr_code(_kr_call(:_kernel_target, env, QuoteNode(x)))
-        return _kr_code(target ? _kr_call(:_kernel_slots, _kr_written(x,env)) : _kr_call(:_kernel_slots, env, _kr_member(x,env)))
+        read = single ? :_kernel_single_slot : :_kernel_slots
+        return _kr_code(target ? _kr_call(:_kernel_slots, _kr_written(x,env)) : _kr_call(read, env, _kr_member(x,env)))
     end
     x isa Expr || return x
     if target && x.head === :tuple
@@ -2778,9 +2784,9 @@ function _kr_expr(x, env, caller, own=(); target=false, whole=true)
     elseif target && x.head === :ref
         return Expr(:ref,_kr_expr(first(x.args),env,caller,own; target),(_kr_expr(a,env,caller,own) for a in x.args[2:end])...)
     end
-    # A function takes a record as one named tuple.
+    # A function, or an index into a tuple, takes the whole argument as one value.
     operand(a, own=own) = _kr_isfield(a) && a ∉ _KERNEL_CONSTANTS && _kr_root(a) ∉ own ?
-        _kr_code(_kr_call(:_kernel_operand, env, _kr_member(a,env))) : _kr_expr(a,env,caller,own; whole=false)
+        _kr_code(_kr_call(:_kernel_expression_value, env, _kr_member(a,env))) : _kr_expr(a,env,caller,own; whole=false)
     x.head === :kw && return Expr(:kw,first(x.args),operand(last(x.args)))
     x.head === :... && return Expr(:...,operand(only(x.args)))
     if x.head === :->
@@ -2798,6 +2804,9 @@ function _kr_expr(x, env, caller, own=(); target=false, whole=true)
     end
     # `a < b < c` has its operators at the even places. They are Julia's functions, as the head of a call is.
     x.head === :comparison && return Expr(:comparison,(iseven(i) ? a : operand(a) for (i,a) in enumerate(x.args))...)
+    # Those of Julia's that say an expression in another way are written out already (`_forms_written_out`).
+    x.head === :macrocall && _refuse("`$(_kr_macro_name(first(x.args)))` in an expression", "write out what the macro makes of " *
+        "its text, or call a function of your own that uses it")
     # So does a part of any larger value, as `p` in `x > 0 ? p : q` and in `f((p, q))`. A tuple that is the whole right side
     # stands for the quantities of its names, which go to those of the left side one by one.
     several = whole && x.head === :tuple
@@ -3626,13 +3635,16 @@ end
 # A name that the text declares `local` has another one in the build, and is said as the text has it.
 function _statement_said(@nospecialize(x))
     choices = String[]
-    text = _one_line(_said_choices!(choices,_local_spelled(Base.remove_linenums!(deepcopy(x))),true))
+    text = _one_line(_said_choices!(choices,_local_spelled(_short_names(Base.remove_linenums!(deepcopy(x)))),true))
     # A choice in a part of another was noted before that one, so the last is put back first.
     for i in reverse(eachindex(choices))
         text = replace(text,_one_line(_choice_mark(i)) => choices[i])
     end
     text
 end
+# `view(w, 1:2)` and `half(x)` where the build has put the function of the module itself (`_forms_written_out`).
+_short_names(@nospecialize(x)) = x isa GlobalRef && x.mod ∉ (@__MODULE__,ReactiveKernels) ? x.name : x isa Expr && x.head ∉ (:quote,:inert) ?
+    Expr(x.head,Any[_short_names(a) for a in x.args]...) : x
 # The text of `x` in one line that Julia reads as `x`: `let v = w; v end`.
 function _one_line(@nospecialize(x))
     text = string(x)
@@ -4064,7 +4076,8 @@ function _kr_leaf(lhs,rhs,env,line,caller,derived,said,joint::Int)
     asking(code) = isempty(same) ? code : Expr(:block,same...,code)
     ctx = _kr_scope_field(env,:source)
     l = _kr_expr(lhs,env,caller; target=true)
-    r = _kr_expr(rhs,env,caller)
+    # In `made = p` a tuple handed to the update as `p` is one value. In `a, b = p` its entries go to separate names.
+    r = _kr_expr(rhs,env,caller; single=!Meta.isexpr(lhs, :tuple))
     said = _without_own_values(said)
     # A swap of fixed entries between names is handled by `_kr_names_assignment`. An indexed target still
     # here would reach `_src_name` as a reference to a slot of the build, with the author's names lost.
@@ -6087,7 +6100,10 @@ macro kernel(given)
     # While the definition is read, a refusal can ask how its author wrote a part that the rewrite changed.
     task_local_storage(_AS_WRITTEN,_kr_written!(Dict{Any,Any}(),given,def)) do
         task_local_storage(_LOCAL_SPELLING,Dict{Symbol,Any}()) do
-            _kr_kernel(given,def,__source__,__module__)
+            forms = Pair{Symbol,Any}[]
+            result = _kr_kernel(given,def,__source__,__module__,forms)
+            _check_kernel_forms(forms,__source__)
+            result
         end
     end
 end
@@ -6104,7 +6120,13 @@ function _kr_scoped(text, arguments, outside, used; locals=true)
     _kr_written!(task_local_storage(_AS_WRITTEN),_kr_written(text),scoped)
     scoped, bindings
 end
-function _kr_kernel(given, def, __source__, __module__)
+# The method or equation `def` with some forms written out. A refusal shows them as the author wrote them.
+function _kr_forms_out(def, caller)
+    out = _forms_written_out(def,caller)
+    _kr_written!(task_local_storage(_AS_WRITTEN),def,out)
+    out
+end
+function _kr_kernel(given, def, __source__, __module__, forms)
     pure() = esc(Expr(:macrocall,GlobalRef(ReactiveKernels,Symbol("@kernel")),__source__,given))
     _kr_method(def) || return pure()
     sig,body = def.args
@@ -6114,6 +6136,9 @@ function _kr_kernel(given, def, __source__, __module__)
     name = first(sig.args)
     name isa Symbol || return pure()
     if endswith(String(name),"!")
+        push!(forms, :method => def)
+        def = _kr_forms_out(def,__module__)
+        sig,body = def.args
         # An update that belongs to no state owns the names it assigns, and its loops still have variables of their own.
         given, options, _ = _kr_signature(sig.args[2:end],"kernel argument")
         body, declared = _kr_scoped(body,[given; options],Set{Symbol}(),_syntax_names!(Set{Symbol}(),def); locals=false)
@@ -6153,6 +6178,12 @@ function _kr_kernel(given, def, __source__, __module__)
     _kr_refuse_hidden(name,parts,!isempty(defs))
     # A kernel with methods is a state, also when none of them changes it.
     isempty(defs) && return pure()
+    push!(forms, :signature => sig)
+    for part in parts
+        push!(forms, (_kr_method(part) ? :method : :equation) => part)
+    end
+    parts = Any[_kr_forms_out(x,__module__) for x in parts]
+    defs = filter(_kr_method,parts)
     foreach(_kr_plain_signature,defs)
     nexts = Tuple(first(first(x.args).args) for x in defs
         if first(first(x.args).args) in first.(replaces) && _kr_calls_next(last(x.args)))

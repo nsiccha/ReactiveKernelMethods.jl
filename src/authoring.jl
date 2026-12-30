@@ -202,7 +202,7 @@ function _equation_text(m::_MathLayout, inputs, outputs)
     for x in m.expressions
         x = _with_names(x, names)
         # A name or a number alone has a shape.
-        push!(written, x isa Expr ? string(x) : x isa Symbol ? String(x) : "...")
+        push!(written, x isa Expr ? string(_short_names(x)) : x isa Symbol ? String(x) : "...")
     end
     _equation_text(outputs, join(written, ", "))
 end
@@ -297,7 +297,8 @@ function _src_port_hint(x)
     _src_splice(x) && return _src_port_hint(only(x.args))
     Meta.isexpr(x, :call) || return nothing
     op = first(x.args)
-    op in (_src_ref(:_kernel_slots), _src_ref(:_kernel_operand), _src_ref(:_kernel_target)) && return _src_port_hint(last(x.args))
+    op in (_src_ref(:_kernel_slots), _src_ref(:_kernel_operand), _src_ref(:_kernel_target),
+        _src_ref(:_kernel_single_slot), _src_ref(:_kernel_expression_value)) && return _src_port_hint(last(x.args))
     op in (_src_ref(:_kernel_field), _src_ref(:_kernel_ref)) || return nothing
     _src_port_hint(last(x.args))
 end

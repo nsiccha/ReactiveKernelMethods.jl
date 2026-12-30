@@ -201,6 +201,13 @@ and a method's name says what the method does:
   changes it. A definition without methods is a kernel of ReactiveKernels,
   as `harmonic_phasepoint` above, and a definition named with a final `!` is
   a free update, as `leapfrog!`.
+- **A state or free update checks each expression where it occurs.** For
+  example, a `let` can supply the right side of an assignment. A `let` in
+  an index is refused. For `y = w[let i = n; i end]`, write
+  `j = let i = n; i end` and then `y = w[j]`, with a new name `j`. Keep
+  the calculation inside any branch that guards it and preserve the order
+  of reads, writes and draws. Names, storage and shapes have their own
+  checks. Pure kernels follow ReactiveKernels' syntax rules.
 - **A method named with a final `!` changes the state.** A name it assigns
   is a field of the state unless it is an argument or a declared local.
 - **A dotted assignment fills its destination.** In `M[:, k] .= next!()`,
