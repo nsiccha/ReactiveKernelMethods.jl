@@ -27,9 +27,15 @@ this file. An entry that breaks something a dependant relies on says
   The portable procedure sees the addition directly when the index selects
   one slice and the increment fits it. A vector of indices still reads
   all the old values before writing. At a repeated index the last write wins.
-- The printed NUTS methods and programs omit unused equations that assembled
-  whole records from their fields. A caller that requests a record as an
-  output still receives the whole record, even when a helper uses just one field.
+- Printed methods and programs for NUTS, L-BFGS and Pathfinder omit unused
+  equations that assembled records. This can renumber later records.
+  A caller that requests a record as an output still receives the whole
+  record, even when a helper uses just one field.
+- In `julia_expr`, one kernel call can now pass the same input twice.
+  For instance, L-BFGS computes `dot(drop, scale .* drop)` with a call to
+  `compute_a(drop, scale, drop)`. The builder checks whether the first
+  argument of `dot` selects a state method. The multiplication reads
+  `drop` directly. Each call computes one dot product.
 
 ### Conversions before a write
 
