@@ -4212,6 +4212,13 @@ function _lower_assignment!(s, out, x, chained::Bool=false)
         end
         names = [_fresh!(s, :entry) for _ in lhs.args]
         _lower_assignment!(s, out, Expr(:(=), Expr(:tuple, names...), rhs), true)
+        # In `t, y[1] = w, x` the second name of `w` is `t`. Show the
+        # corresponding right side in a refusal about that name.
+        if Meta.isexpr(rhs, :tuple, length(names)) && !_is_record(rhs) && !any(a -> Meta.isexpr(a, :...), rhs.args)
+            for i in eachindex(names)
+                s.texts[names[i]] = rhs.args[i]
+            end
+        end
         foreach((t, n) -> _assign!(s, out, t, n), lhs.args, names)
     elseif Meta.isexpr(rhs, :kr_map)
         # The mapped kernel takes names: evaluate every other argument first.
