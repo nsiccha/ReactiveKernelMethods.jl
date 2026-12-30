@@ -1219,7 +1219,8 @@ end
             # What an update returns takes the name of the local on the left.
             ("local other\nother = same(rng)\nx = randn(other)\nout = randn(rng)", stream("rng", "other"),
                 "same(r) = begin\nreturn r\nend"),
-            ("local w = copy(y)\nfor (i, v) in zip(w, y)\nout += v\nend", "cannot use the loop `(i, v) in zip(w, y)`", ""),
+            ("local w = copy(y)\nfor (i, v) in zip(w, y)\nout += v\nend",
+                "`zip` needs tuples of parts of known length. Give w as a tuple", ""),
             ("local w = copy(y)\nout = w(2.0)", "`go!` calls `w` in `out = w(2.0)`, and `w` is a `local` of `go!`", ""))
         message = said(updates, body)
         @test occursin(words, message)

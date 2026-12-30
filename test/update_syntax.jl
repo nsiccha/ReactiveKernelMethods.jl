@@ -24680,9 +24680,14 @@ end
         check(line, value)
         check(expanded, value)
     end
+    @testset "a slice of a computed vector: $line" for line in (
+            :(x = sum((2w)[order])),
+            :(y = 2w; x = sum(y[order])),
+            :(y = [2w[j] for j in axes(w, 1)]; x = sum(y[order])))
+        check(line, 8.0)
+    end
     @testset "not built yet: $line" for (line, instead, value) in (
-            (:(x = sum(map(function (v) 2 * v end, w))), :(x = sum(map(v -> 2 * v, w))), 12.0),
-            (:(x = sum((2w)[order])), :(y = 2w; x = sum(y[order])), 8.0))
+            (:(x = sum(map(function (v) 2 * v end, w))), :(x = sum(map(v -> 2 * v, w))), 12.0),)
         @test_broken (defined(line); true)
         check(instead, value)
     end
@@ -25866,8 +25871,17 @@ end
     @test words(() -> made(:go!, [:s, :rng], "for v in ordered(randn(rng))\nx = v\nend")) == "a kernel update cannot use the " *
         "loop `v in ordered(randn(rng))`; loop over `a:b`, `a:step:b`, `eachindex(v)`, `axes(X, d)`, `eachcol(X)`, " *
         "`eachrow(X)`, `enumerate(...)` or a vector"
-    @test words(() -> made(:go!, [:s, :rng], "x = [h.(y[:, j] .+ randn(rng)) for j in axes(y, 2)]")) == "a kernel update " *
-        "cannot use the comprehension `[h.(y[:, j] .+ randn(rng)) for j = axes(y, 2)]`; call one kernel in its cell, with its " *
+    drawn = "x = [h.(y[:, j] .+ randn(rng)) for j in axes(y, 2)]"
+    @test words(() -> made(:go!, [:s, :rng], drawn)) == "a kernel update cannot use the comprehension `x` without a read " *
+        "of its results; read each result by name, as in `[t.value for t in x]` or `stack(t.slope for t in x)`"
+    # Read the results so the syntax pass checks the cell. A draw in the cell has its own refusal.
+    @test words(() -> made(:go!, [:s, :rng], drawn * "\nz = [t.value for t in x]")) == "a kernel update cannot use " *
+        "a method, a draw or the field of an entry inside a generator; write a loop over its range and make each of them " *
+        "a statement there"
+    # A draw in the range still appears in the diagnostic for a cell that is not a single kernel call.
+    over_draw = "x = [h.(y[:, j]) for j in axes(y .+ randn(rng), 2)]"
+    @test words(() -> made(:go!, [:s, :rng], over_draw * "\nz = [t.value for t in x]")) == "a kernel update " *
+        "cannot use the comprehension `[h.(y[:, j]) for j = axes(y .+ randn(rng), 2)]`; call one kernel in its cell, with its " *
         "inputs by position, as in `[cell(A[:, j], b) for j in axes(A, 2)]`"
     # Emitted code does not ask these words. Its names are the build's with the start of a call of an update with `!`
     # taken off, and the build's whole for a method without `!`, as before.
