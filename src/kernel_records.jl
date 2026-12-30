@@ -1562,8 +1562,35 @@ function _whole_type(ctx, x::Symbol; spare::Bool=false)
     isnothing(found) ? nothing : _whole_type(typeof(something(found)))
 end
 _whole_type(@nospecialize(T)) = T <: NamedTuple && isconcretetype(T) ? T : nothing
+# A tuple used by zip has one projection per part. As with named tuples,
+# reads of the whole after a write must see the newly assembled value.
+function _zip_parts!(ctx, x::Symbol)
+    T = _type_so_far(ctx, x; spare=false)
+    T <: Tuple && isconcretetype(T) || throw(ArgumentError(
+        "`zip` needs tuples of parts of known length. Give $(_said_bare(ctx, x)) as a tuple"))
+    get!(ctx.types, x, T)
+    parts = ntuple(fieldcount(T)) do i
+        entry = get!(ctx.projections, x => Symbol(i)) do
+            name = _source_slot(ctx, _free_slot(ctx, Symbol(x, :_, i)))
+            value = Expr(:ref, :x, i)
+            ctx.quantities[ctx.index[name]] = Quantity(name, (x,), _record_equation(ctx, [:x], value, (x,)))
+            ctx.types[name] = fieldtype(T, i)
+            push!(ctx.roots, name)
+            _layout_rule!(_MathLayout([:x], Any[value], @__MODULE__), ctx, (name,), (x,))
+            name
+        end
+        _unpack!(ctx, entry)
+    end
+    ctx.packed[parts] = x
+    parts
+end
+_zip_parts!(ctx, x::Tuple) = x
+_zip_parts!(ctx, x) = throw(ArgumentError("`zip` needs tuples of parts of known length"))
+_zipped(ctx, x) = haskey(ctx.projections, x => Symbol(1)) && get(ctx.types, x, Any) <: Tuple
+
 # `x` as a record of its fields, also where its type is known by an example alone.
 function _parts!(ctx, x::Symbol)
+    _zipped(ctx, x) && return _zip_parts!(ctx, x)
     T = _whole_type(ctx, x)
     isnothing(T) && return x
     get!(ctx.types, x, T)
@@ -2821,6 +2848,7 @@ function _join_parts!(ctx, bodies, outputs::Dict{Symbol,Any})
     # What holds another value comes first: a write into a part of `F.U` is refused as one to a property of `F`.
     depth(n::Symbol) = haskey(whole, n) ? 1 + depth(whole[n]) : 0
     for n in sort!(collect(partly); by=n -> (depth(n), n))
+        _zipped(ctx, n) && continue
         T = _no_parts(ctx, n)
         spare = isnothing(T) && _parts_by_spare(ctx, n)
         isnothing(T) && !spare && continue

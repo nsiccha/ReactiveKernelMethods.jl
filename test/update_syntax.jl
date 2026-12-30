@@ -651,6 +651,157 @@ end
         leapfrog!(bwd; stepsize=-stepsize)
     end
 end
+@kernel slice_iteration(rows, k, total) = begin
+    column!() = begin
+        # Both the index and the source change after the first entry.
+        for x in rows[:, k]
+            total = 10 * total + x
+            rows[:, k] = zero(rows[:, k])
+            k = 3 - k
+        end
+    end
+    row!() = begin
+        for (i, x) in enumerate(rows[k, :])
+            total += i * x
+        end
+    end
+    matrix!() = begin
+        for x in rows[:, :]
+            total = 10 * total + x
+        end
+    end
+end
+@kernel joint_entries(a, b, k) = begin
+    swap!() = begin
+        a[k], a[3 - k] = a[3 - k], a[k]
+    end
+    together!() = begin
+        a[k], b[:, k] = sum(b[:, k]), 2 .* a
+    end
+    turn!() = begin
+        k = 3 - k
+        return sum(a), 2 .* a
+    end
+    through!() = begin
+        a[k], b[:, k] = turn!()
+    end
+    repeated!() = begin
+        a[k], a[k] = 4.0, 9.0
+    end
+    fields!() = begin
+        b.value[k], b.slope[:, k] = sum(a), a
+    end
+end
+@kernel slice_result(a, i, j, total) = begin
+    pick!() = begin
+        total = a[:, i][j]
+    end
+    made!() = begin
+        row = copy(a)[j, :]
+        total = sum(row)
+    end
+    select!() = begin
+        row = a[i, :][j, :]
+        total = sum(row)
+    end
+end
+@kernel zipped_parts(xs, steps, on, total) = begin
+    grow!() = begin
+        for (part, by, moves) in zip(xs, steps, on)
+            moves || continue
+            part[1] += by
+            total += sum(part)
+        end
+    end
+    spread!() = begin
+        for (part, by) in zip(xs, steps)
+            part = part .+ by
+            total += sum(part)
+        end
+    end
+    fields!() = begin
+        for (part, by, moves) in zip(xs, steps, on)
+            part.value += by
+            if moves
+                by = 2 * by
+            end
+            total += by + part.value
+        end
+    end
+end
+@kernel method_cells(x, rate, totals, slopes, total) = begin
+    reading(v) = begin
+        amount = rate * sum(v)
+        return (; amount, slope=(; point=rate .* v))
+    end
+    weighted(v) = rate * v
+    read!() = begin
+        cells = [reading(x[:, j]) for j in axes(x, 2)]
+        totals = [cell.amount for cell in cells]
+        slopes = stack(cell.slope.point for cell in cells)
+    end
+    add!() = begin
+        total = sum(weighted(v) for v in x)
+    end
+    counted!() = begin
+        n = length(x)
+        totals = [weighted(x[k]) for k in 1:n]
+    end
+end
+# Each call owns its intermediate array. The second call takes the first
+# one's result as its input, and both results are still read afterwards.
+@kernel cascade_rule(L) = begin
+    settled(x; scale=1.0) = begin
+        y = zero(x)
+        for j in eachindex(x)
+            row = L[j, :]
+            y[j] = scale * x[j] + dot(row, y)
+        end
+        energy = sum(abs2, y) / 2
+        return y, energy
+    end
+    measured(x) = begin
+        y, energy = settled(x)
+        return (; energy, path=(; point=y))
+    end
+end
+@kernel held_cascade(L, x) = begin
+    rule = cascade_rule(L)
+    twice!() = begin
+        a, first_energy = settled(rule, x; scale=0.5)
+        b, second_energy = settled(rule, a)
+    end
+    columns!() = begin
+        cells = [measured(rule, x[:, j]) for j in axes(x, 2)]
+        energies = [cell.energy for cell in cells]
+        paths = stack(cell.path.point for cell in cells)
+    end
+end
+@kernel price_cell(x, rate) = begin
+    value = x * rate
+end
+@kernel price_parts(x, rate) = begin
+    charge = x * rate
+    change = x - rate
+end
+@kernel chosen_cells(table, ids, raw, rates, grid, values) = begin
+    charge(k) = table[ids[k], k] * rates[k]
+    choose!() = begin
+        values = [ids[k] > 0 ? table[ids[k], k] : raw[k] for k in eachindex(ids)]
+    end
+    choose_charge!() = begin
+        values = [ids[k] > 0 ? charge(k) : raw[k] for k in eachindex(ids)]
+    end
+    price!() = begin
+        grid = [price_cell(table[i, j], rates[i]) for i in axes(table, 1), j in axes(table, 2)]
+    end
+    parts!() = begin
+        prices = [price_parts(table[i, j], rates[i]) for i in axes(table, 1), j in axes(table, 2)]
+        grid = [p.charge for p in prices]
+        lastrow = [price_parts(table[end, j], rates[j]) for j in axes(table, 2)]
+        values = [p.change for p in lastrow]
+    end
+end
 @kernel swapped(a, b) = begin
     swap!() = begin
         a, b = b, a
@@ -8027,6 +8178,18 @@ end
     end
     replace!() = begin
         y += replaced(rng, rng)
+    end
+end
+# This call of named uses the held state's stream, even though the
+# definition in the caller is pure.
+@kernel held_draw_cells(y, rng, x) = begin
+    source = own_draws(y, rng)
+    named() = 0.0
+    read!() = begin
+        y = sum(named(source) + v for v in x)
+    end
+    handed!() = begin
+        y = sum(noise(source, rng) + v for v in x)
     end
 end
 # The same three where an update of the state draws from the stream by its name. The build then holds it as a record,
@@ -16391,6 +16554,7 @@ end
 end
 
 isapprox_record(a::NamedTuple, b::NamedTuple) = keys(a) == keys(b) && all(map(isapprox, values(a), values(b)))
+isapprox_record(a::Tuple, b::Tuple) = length(a) == length(b) && all(map(isapprox_record, a, b))
 isapprox_record(a, b) = isapprox(a, b; atol=1e-14)
 # The values of a case against the values it expects. `map` over two tuples stops at the shorter one,
 # so the two lengths are compared first: a case that expects fewer values than it gets does not pass.
@@ -16404,9 +16568,11 @@ _python(x::AbstractFloat) = "np.float64($(repr(Float64(x))))"
 _python(x::AbstractVector) = "np.array([$(join(map(_python, x), ","))])"
 _python(x::AbstractMatrix) = "np.array([$(join(map(_python, eachrow(x)), ","))])"
 _python(x::NamedTuple) = "($(join(map(_python, values(x)), ","))$(isempty(x) ? "" : ","))"
+_python(x::Tuple) = "($(join(map(_python, x), ","))$(isempty(x) ? "" : ","))"
 _python(::Nothing) = "None"
 # Emitted JAX returns a tuple of outputs, with a record as a dictionary.
 _python_output(x) = _python(x)
+_python_output(x::Tuple) = "($(join(map(_python_output, x), ","))$(isempty(x) ? "" : ","))"
 _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k, v) in pairs(x)), ", "))}"
 
 # ---- An argument of a kernel's call that is no name --------------------------
@@ -17631,6 +17797,54 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         # Also run this through JAX. The integer the step returns fills three entries of the original row.
         "fill_row_from_step" => (owned(S.place_before_step, :fill_row!, (; w=[3.0, 5.0], m=[1.0 2.0 5.0; 3.0 4.0 6.0], k=1),
             (:m, :k)), ([2.0 2.0 2.0; 3.0 4.0 6.0], 2), 0),
+        "slice_column" => (owned(S.slice_iteration, :column!, (; rows=X, k=1, total=0.0), (:rows, :k, :total)),
+            (zeros(2, 2), 1, 13.0), 0),
+        "slice_row" => (owned(S.slice_iteration, :row!, (; rows=X, k=2, total=0.0), (:total,)), (11.0,), 0),
+        "result_pick" => (owned(S.slice_result, :pick!, (; a=X, i=2, j=1, total=0.0), (:total,)), (2.0,), 0),
+        "result_call" => (owned(S.slice_result, :made!, (; a=X, i=1, j=2, total=0.0), (:total,)), (7.0,), 0),
+        "result_nested" => (owned(S.slice_result, :select!, (; a=X, i=[2, 1], j=2, total=0.0), (:total,)), (3.0,), 0),
+        "joint_swap" => (owned(S.joint_entries, :swap!, (; a=[5.0, 7.0], b=X, k=2), (:a,)), ([7.0, 5.0],), 0),
+        "joint_slice" => (owned(S.joint_entries, :together!, (; a=[5.0, 7.0], b=X, k=1), (:a, :b)),
+            ([4.0, 7.0], [10.0 2.0; 14.0 4.0]), 0),
+        "joint_call" => (owned(S.joint_entries, :through!, (; a=[5.0, 7.0], b=X, k=1), (:a, :b, :k)),
+            ([5.0, 12.0], [1.0 10.0; 3.0 14.0], 2), 0),
+        "joint_repeated" => (owned(S.joint_entries, :repeated!, (; a=[5.0, 7.0], b=X, k=2), (:a,)), ([5.0, 9.0],), 0),
+        "joint_fields" => (owned(S.joint_entries, :fields!,
+            (; a=[5.0, 7.0], b=(; value=[0.0, 1.0], slope=X), k=2), (:b,)),
+            ((; value=[0.0, 12.0], slope=[1.0 5.0; 3.0 7.0]),), 0),
+        "slice_matrix" => (owned(S.slice_iteration, :matrix!, (; rows=X, k=1, total=0.0), (:total,)), (1324.0,), 0),
+        "chosen_branch" => (owned(S.chosen_cells, :choose!,
+            (; table=X, ids=[2, 0], raw=[7.0, 9.0], rates=[3.0, -2.0], grid=zeros(2, 2), values=zeros(2)),
+            (:values,)), ([3.0, 9.0],), 0),
+        "chosen_method" => (owned(S.chosen_cells, :choose_charge!,
+            (; table=X, ids=[2, 0], raw=[7.0, 8.0], rates=[3.0, -2.0], grid=zeros(2, 2), values=zeros(2)),
+            (:values,)), ([9.0, 8.0],), 0),
+        "chosen_grid" => (owned(S.chosen_cells, :price!,
+            (; table=X, ids=[2, 0], raw=[7.0, 9.0], rates=[3.0, -2.0], grid=zeros(2, 2), values=zeros(2)),
+            (:grid,)), ([3.0 6.0; -6.0 -8.0],), 0),
+        "chosen_parts" => (owned(S.chosen_cells, :parts!,
+            (; table=X, ids=[2, 0], raw=[7.0, 9.0], rates=[3.0, -2.0], grid=zeros(2, 2), values=zeros(2)),
+            (:grid, :values)), ([3.0 6.0; -6.0 -8.0], [0.0, 6.0]), 0),
+        "method_read" => (owned(S.method_cells, :read!,
+            (; x=[1.0 2.5 4.0; 4.0 3.0 2.0], rate=2.0, totals=zeros(3), slopes=zeros(2, 3), total=0.0),
+            (:totals, :slopes)), ([10.0, 11.0, 12.0], [2.0 5.0 8.0; 8.0 6.0 4.0]), 0),
+        "method_sum" => (owned(S.method_cells, :add!,
+            (; x=[1.0, 2.5, 4.0], rate=2.0, totals=zeros(3), slopes=zeros(2, 3), total=0.0), (:total,)), (15.0,), 0),
+        "method_empty" => (owned(S.method_cells, :read!,
+            (; x=zeros(2, 0), rate=2.0, totals=zeros(0), slopes=zeros(2, 0), total=0.0),
+            (:totals, :slopes)), (Float64[], zeros(2, 0)), 0),
+        "method_counted" => (owned(S.method_cells, :counted!,
+            (; x=[1.0, 2.5, 4.0], rate=2.0, totals=zeros(3), slopes=zeros(2, 3), total=0.0),
+            (:totals,)), ([2.0, 5.0, 8.0],), 0),
+        "zip_grow" => (owned(S.zipped_parts, :grow!,
+            (; xs=([1.0, 2.0], [3.0], [4.0, 5.0, 6.0]), steps=(0.5, 1.0, -1.0), on=(true, false, true), total=0.0),
+            (:xs, :total)), (([1.5, 2.0], [3.0], [3.0, 5.0, 6.0]), 17.5), 0),
+        "zip_spread" => (owned(S.zipped_parts, :spread!,
+            (; xs=([1.0, 2.0], [3.0], [4.0, 5.0, 6.0]), steps=(0.5, 1.0, -1.0), on=(true, false, true), total=0.0),
+            (:xs, :total)), (([1.0, 2.0], [3.0], [4.0, 5.0, 6.0]), 20.0), 0),
+        "zip_fields" => (owned(S.zipped_parts, :fields!,
+            (; xs=((; value=1.0), (; value=3.0)), steps=(1.0, 2.0), on=(false, true), total=0.0),
+            (:xs, :steps, :total)), (((; value=2.0), (; value=5.0)), (1.0, 2.0), 12.0), 0),
         # A loop over three ranges, one whose second range counts up to the index
         # of the first, and one inside a loop that `break` leaves.
         "nest_three_ranges" => (owned(S.nests, :three_ranges!, nested, (:a,)), (26.0,), 0),
@@ -17987,6 +18201,10 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         # A transition that is a method without `!` gives what the method returns, under the name of its `return`.
         "pure_recurrence" => (owned(S.cascade, :settled, (; x=[1.0, 2.0], L=[0.0 0.0; 0.5 0.0]), (:energy,)), (3.625,), 0),
         "pure_with_arguments" => (owned(S.springs, :energy, (; stiffness=2.0, a=[1.0, 2.0], b=[3.0, 5.0]), (:value,)), (13.0,), 0),
+        "held_twice" => (owned(S.held_cascade, :twice!, (; L=[0.0 0.0; 0.5 0.0], x=[2.0, 4.0]),
+            (:a, :first_energy, :b, :second_energy)), ([1.0, 2.5], 3.625, [1.0, 3.0], 5.0), 0),
+        "held_columns" => (owned(S.held_cascade, :columns!, (; L=[0.0 0.0; 0.5 0.0], x=[1.0 2.0; 2.0 3.0]),
+            (:energies, :paths)), ([3.625, 10.0], [1.0 2.0; 2.5 4.0]), 0),
         "mapped_kernel" => (owned(S.descent, :step!, (; columns..., rate=0.5), (:X, :values)), (descended, [4.5, 4.5, 0.5]), 0),
         "mapped_given_kernel" => (compile_state_transition(S.descent, :given!, (; columns..., rate=0.5);
             bindings=(; cell=S.projection), outputs=(:X,)), (descended,), 0),
@@ -21556,6 +21774,20 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
     @test_throws "the state was given no update `measure!` here, so the call returns no value; give it one where the " *
         "state is held" owned(S.gives_no_update, :run!, measured, (:y,))
     expanded(text) = macroexpand(S, Meta.parse(text))
+    for update in (:read!, :handed!)
+        @test_throws "a comprehension must not change the state or draw from a stream" owned(
+            S.held_draw_cells, update, (; y=0.0, rng=random_stream(3, 2), x=ones(2)), (:y,))
+    end
+    @testset "fixed tuples in zip" begin
+        together(xs, steps) = owned(S.zipped_parts, :spread!, (; xs, steps, on=(), total=1.0), (:total,))
+        @test_throws "tuples of the same length" together(([1.0], [2.0]), (1.0,))
+        @test_throws "tuples of parts" together([1.0, 2.0], (1.0, 2.0))
+        @test values(run!(together((), ()))) == (1.0,)
+        for leave in ("break", "return")
+            @test_throws "in a loop over `zip`" expanded(
+                "@kernel skip(xs, ys) = begin\n go!() = begin\n for (x,y) in zip(xs,ys)\n $leave\n end\n end\nend")
+        end
+    end
     # In a state's equations a call under one name makes a phase point or a held state.
     # A name may stand for the input by position or after a keyword.
     @testset "an input to a phase point or a held state needs a name" begin
@@ -21568,12 +21800,12 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
             "the input" equation("path = walk(x, 2; step=x)")
         @test equation("point = measured_point(; measure=cos, q=x)") isa Expr
     end
-    @testset "an indexed assignment that cannot be made together" begin
+    @testset "entries assigned together" begin
         indexed_targets(line) = macroexpand(S.BoundPlaces, Meta.parse(
             "@kernel targets(x, i, a, b) = begin\n run!() = begin\n $line\n end\nend"))
-        @test_throws "`(x[pick(2) + 1], x[1]) = (1.0, 2.0)`. Write each entry on its own line" indexed_targets(
-            "x[pick(2) + 1], x[1] = 1.0, 2.0")
-        @test_throws "Write each entry on its own line" indexed_targets("x[i], x[1] = a, b")
+        @test indexed_targets("x[pick(2) + 1], x[1] = 1.0, 2.0") isa Expr
+        @test indexed_targets("x[i], x[1] = a, b") isa Expr
+        @test_throws "shares the array" indexed_targets("x[i], b[:, i] = a, x")
         @test indexed_targets("x[pick(2) + 1] = 1.0\n x[1] = 2.0") isa Expr
         # A swap between fixed entries already works (case `swap_entries`).
         @test indexed_targets("x[1], x[2] = x[2], x[1]") isa Expr
@@ -21614,10 +21846,10 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         "holder's text sets it to 0 where it starts the sums and adds one to it beside each `add!`" owned(
         S.uncounted_sums, :take!, (; x=[1.0], sums_shift=[0.5], sums_total=[0.0], sums_squares=[0.0]), (:sums_total,))
     @test_throws r"collects one number from every cell.*write `stack\(t\.slope" owned(S.descent, :misread!, columns, (:X,))
-    @test_throws r"more than one axis" macroexpand(S, :(@kernel grid(X, w) = begin
+    @test_throws r"stacked results over these axes" macroexpand(S, :(@kernel grid(X, w) = begin
         step!() = begin
             terms = [projection(X[:, j], w[k]) for j in axes(X, 2), k in eachindex(w)]
-            return [t.value for t in terms]
+            return stack(t.slope for t in terms)
         end
     end))
     # What the build decides: the refusals, each with the form to use instead.
@@ -21761,12 +21993,12 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
                     x = 4 * half(x)
                 end
             end)),
-        # The cell of a comprehension calls one kernel, with its inputs by position.
-        "a cell that calls no kernel" => ("the comprehension `[x[i] ^ 2 for i = eachindex(x)]`; call one kernel in its cell, with its inputs by position, " *
-            "as in `[cell(A[:, j], b) for j in axes(A, 2)]`",
-            :(@kernel squares(x, y) = begin
+        # A method still needs a single range of known length.
+        "a method over a runtime count" => ("call it over an array, `eachindex` or `axes`",
+            :(@kernel squares(x, y, n) = begin
+                square(v) = v^2
                 go!() = begin
-                    y = [x[i]^2 for i in eachindex(x)]
+                    y = [square(x[i]) for i in 1:n]
                 end
             end)),
         "a cell with a keyword" => ("the comprehension `[projection(X[:, j]; w) for j = axes(X, 2)]`; call one kernel in its cell, with its inputs by position",
@@ -21777,21 +22009,17 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
                     return values
                 end
             end)),
-        "a method of the state in a cell" => ("the method half in the cell of a comprehension; call a kernel there, as in `[cell(A[:, j], b) for j in axes(A, 2)]`, " *
-            "and a method in a loop",
-            :(@kernel method_cell(X, w) = begin
-                half(x) = x ./ 2
+        "a draw in a cell" => ("a method, a draw or the field of an entry inside a generator",
+            :(@kernel method_cell(X, rng) = begin
                 go!() = begin
-                    terms = [half(X[:, j]) for j in axes(X, 2)]
-                    X = stack(t.value for t in terms)
+                    X = stack([X[:, j] .+ randn(rng) for j in axes(X, 2)])
                 end
             end)),
-        "the index outside a slice" => ("`X[1, j]` in the cell of a comprehension; give the cell a whole value, or a slice that counts along the last axis, " *
-            "as in `A[:, j]`",
+        "stacking away from the last axis" => ("stacked results over these axes",
             :(@kernel entry_cell(X, w) = begin
                 go!() = begin
                     terms = [projection(X[1, j], w) for j in axes(X, 2)]
-                    values = [t.value for t in terms]
+                    values = stack(t.slope for t in terms)
                     return values
                 end
             end)),

@@ -471,7 +471,7 @@ end
 
 # --- 4. The call of an update in a lowered text ---------------------------------
 
-# The syntax pass writes the call of an update as `Expr(:kr_call, targets, call)`.
+# The syntax pass writes the call of an update as `Expr(:kr_call, targets, call, cell, lookup)`.
 # Where names stand before a step in one expression, and the pass cannot say from
 # the texts whether the step changes what they hold, the statement of the step
 # goes to the build inside `Expr(:kr_beside, statement, asked, said)`. A place that
@@ -481,7 +481,7 @@ end
 # Before you add one, read what it does with the question.
 const NAMES_LOWERED = (
     # `:none` is the constant `_WITHOUT_VALUE`, the forms of a statement that has no value.
-    kr_call=(:_step_statement, [:_assignment_within, :_assignments!, :_is_value_part, :_kernel_locals!, :_kr_beside,
+    kr_call=(:_step_statement, [:_assignment_within, :_assignments!, :_collect_cells!, :_is_value_part, :_kernel_locals!,
         :_kr_block, :_kr_effects, :_kr_own_expr!, :_kr_written_arguments!, :_own_statements, :_read_names!,
         :_step_statement, :_values_said!, :_written_records!, :none]),
     kr_beside=(:_ask_beside, [:_ask_beside, :_assignment_within, :_kr_block, :_kr_effects, :_read_names!]))

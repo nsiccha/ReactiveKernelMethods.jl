@@ -2770,7 +2770,7 @@ function _kr_expr(x, env, caller, own=(); target=false, whole=true, single=false
     x isa QuoteNode && return x
     # The author's own `$name`: a quantity by its name, which no lookup sees (`_kernel_spliced`).
     Meta.isexpr(x, :$, 1) && return Expr(:$, _kr_call(:_kernel_spliced, env, only(x.args)))
-    x isa Symbol && x in (:Inf,:NaN,:π,:nothing,:missing,Symbol(":")) && return x
+    x isa Symbol && _kernel_literal(x) && return x
     if _kr_isfield(x)
         # A name that held a value of the build takes a quantity when it is
         # assigned. A number fixed at build is a quantity where an equation reads it.
@@ -2785,7 +2785,7 @@ function _kr_expr(x, env, caller, own=(); target=false, whole=true, single=false
         return Expr(:ref,_kr_expr(first(x.args),env,caller,own; target),(_kr_expr(a,env,caller,own) for a in x.args[2:end])...)
     end
     # A function, or an index into a tuple, takes the whole argument as one value.
-    operand(a, own=own) = _kr_isfield(a) && a ∉ _KERNEL_CONSTANTS && _kr_root(a) ∉ own ?
+    operand(a, own=own) = _kr_isfield(a) && !_kernel_literal(a) && _kr_root(a) ∉ own ?
         _kr_code(_kr_call(:_kernel_expression_value, env, _kr_member(a,env))) : _kr_expr(a,env,caller,own; whole=false)
     x.head === :kw && return Expr(:kw,first(x.args),operand(last(x.args)))
     x.head === :... && return Expr(:...,operand(only(x.args)))
@@ -2803,6 +2803,17 @@ function _kr_expr(x, env, caller, own=(); target=false, whole=true, single=false
             isnothing(T) || return Expr(:call, f, QuoteNode(T), operand(last(args)))
         end
         ys = Any[operand(a) for a in args]
+        # A module function stays in its equation, even inside another call.
+        # When its first argument is a state, check for a method of the same name.
+        if x.head === :call && f isa Symbol && Base.isidentifier(f) && isdefined(caller, f) && f ∉ own
+            i = _first_positional(args)
+            if !isnothing(i) && _is_dotted_name(args[i]) && !_kernel_literal(args[i]) && _kr_root(args[i]) ∉ own
+                receiver = args[i]
+                root, path = _default_path(receiver)
+                ys[i] = _kr_code(_kr_call(:_kernel_operand, env, caller, QuoteNode(f), QuoteNode(root), QuoteNode(path),
+                    _kr_member(receiver, env)))
+            end
+        end
         at = _reduced_function(f,args,caller)
         isnothing(at) || (ys[at] = args[at])
         return Expr(x.head,f,ys...)
@@ -3166,6 +3177,43 @@ Base.@nospecializeinfer function _kernel_map(s, @nospecialize(dest), name::Symbo
         _whole_identities!(ctx,name,kernel,args; ranks)
     end
     _source_recipe(ctx,false,dest,MappedKernel(kernel; mapped),args)
+end
+
+# A result of a counted comprehension has the shape of one cell followed
+# by the length of the range. Allocate the slot from layouts, so that no
+# iteration has to run to discover the shape, even for an empty range.
+function _kernel_collect(s, target, value, index, source, axis, number)
+    ctx = s.source
+    value isa Symbol || throw(ArgumentError("read a field of the result of the cell by name"))
+    slot = _source_slot(ctx, target)
+    T = _type_so_far(ctx, value; spare=false)
+    if !number && T === Any && !isnothing(ctx.layouts)
+        # _source_index records this rule after building the loop. At
+        # the end of the body we already need the rank of the slice.
+        _layout_rule!(ctx, (index,), ()) do _
+            1
+        end
+        example = _layout_so_far(ctx, value)
+        isnothing(example) || (T = typeof(example))
+    end
+    rank = number || T <: Number ? 1 : T <: AbstractArray && isconcretetype(T) ? ndims(T) + 1 :
+        throw(ArgumentError("the shape of the result to stack must be known when the method is built"))
+    if isnothing(ctx.layouts)
+        isconcretetype(T) && (ctx.types[slot] = Array{T <: AbstractArray ? eltype(T) : T,rank})
+    else
+        _layout_rule!(ctx, (slot,), (value, source)) do args
+            x, range = args
+            axis < 0 && !(range isa AbstractVector) && throw(ArgumentError(
+                "a method in a comprehension takes a vector or an axis. Use `eachindex` to count all entries"))
+            n = axis <= 0 ? length(range) : size(range, axis)
+            x isa Number && return zeros(typeof(x), n)
+            x isa AbstractArray && !number || throw(ArgumentError(
+                "a comprehension collects one number per cell. Use `stack` for arrays"))
+            zeros(eltype(x), size(x)..., n)
+        end
+    end
+    push!(ctx.build.own_banks, _KernelBank(slot, value, source))
+    _source_recipe(ctx, false, slot, _ReplaceSlice{rank}(1), (slot, index, value))
 end
 
 # The lowering of an equation of a state gives some quantities of its own a
@@ -3759,9 +3807,9 @@ end
     throw(ArgumentError(string(isnothing(update) ? "an equation" : "`$(update.name)`",
         " calls `$name` in ", _said_where(said,_said_holds_call(_said_arm(said),name)), ", and nothing in its reach defines `$name`",
         _place_said(line), "\n",
-        _undefined_advice(s,caller,name,update,_call_arguments(_said_written(last(_said_built(said).args),said),name)))))
+        _undefined_advice(s,caller,name,update))))
 end
-function _undefined_advice(s, caller::Module, @nospecialize(name), @nospecialize(update), arguments::Vector{Any})
+function _undefined_advice(s, caller::Module, @nospecialize(name), @nospecialize(update))
     if !(name isa Symbol)
         within, f = _kr_module(first(name.args),caller), name.args[2].value
         return string("Define `$f` in `$within` before the method is built, or correct the name.",
@@ -3770,15 +3818,6 @@ function _undefined_advice(s, caller::Module, @nospecialize(name), @nospecialize
     passed = isnothing(update) ? Symbol[] : Symbol[update.positional...,update.keywords...]
     name in passed && return "`$name` is an argument of `$(update.name)`, and what the call gave it is no function of " *
         "`bindings`. Give the update a function that `bindings` names, or call a function by its own name."
-    receiver = isempty(arguments) ? nothing : first(arguments)
-    held = receiver isa Symbol ? _kernel_member(s,receiver) : nothing
-    if !isnothing(held) && isdefined(getfield(held.state,:methods),name)
-        fields = first(Symbol[_julia_names(held.state.inputs); _julia_names(held.state.fields)],2)
-        operands = join(Any[("$receiver.$n" for n in fields)...;arguments[2:end]],", ")
-        return "`$name` is a function of the state `$receiver`, and the call hands it that state as its first argument. " *
-            "A call of a function without `!` of a state that a method holds is not built in this version. Until it is, " *
-            "make it a function of the module that takes the values it reads, as in `$name($operands)`, and call that from both."
-    end
     owner = _kernel_owner(s,name)
     if !isnothing(owner)
         # The updates of a state call its functions, each call a statement of its own (`_lift!`).
@@ -3803,19 +3842,6 @@ end
         "The build knows the fields of the state's quantities alone, so this would be the field of a `$name` of the state. ",
         isnothing(update) ? "Write" : "Give the value a name that the state does not have, in a line of its own before, or write",
         " the work as a function of the module, and call that.")))
-end
-# The arguments by position of the first call of `f` in `x`.
-function _call_arguments(x, @nospecialize(f))
-    x isa Expr || return Any[]
-    if (x.head === :call || (x.head === :. && Meta.isexpr(last(x.args),:tuple))) && first(x.args) == f
-        given = x.head === :call ? x.args[2:end] : last(x.args).args
-        return Any[a for a in given if !Meta.isexpr(a,(:parameters,:kw))]
-    end
-    for a in x.args
-        found = _call_arguments(a,f)
-        isempty(found) || return found
-    end
-    Any[]
 end
 # The state whose text defines the function `name`: one that the method is built from, or one that such a state holds.
 function _kernel_owner(s, name::Symbol)
@@ -4238,8 +4264,35 @@ function _kr_handing(x,env,caller; peek=false)
     root, path = _default_path(x)
     _kr_call(:_kernel_handing,env,value,QuoteNode(root),QuoteNode(path))
 end
+# The same choice for the build and for the pass that asks what a call can write.
+# Looking up the path by name does not materialize a field of an ordinary value.
+function _kr_member_call(call, env, caller)
+    root, path = _default_path(_call_receiver(call))
+    _kr_call(:_kernel_member_call, env, caller, QuoteNode(first(call.args)), QuoteNode(root), QuoteNode(path))
+end
+Base.@nospecializeinfer function _kernel_member_call(s, caller::Module, name::Symbol, root::Symbol, @nospecialize(path::Tuple))
+    member = _kernel_state_named(s, root, path)
+    isnothing(member) && return false
+    isdefined(getfield(member.state, :methods), name) || return false
+    isdefined(caller, name) && throw(ArgumentError(
+        "`$name` is also a function of the module `$caller`. Give the method of `$(join((root, path...), "."))` " *
+        "another name to call it from outside its state"))
+    true
+end
+Base.@nospecializeinfer function _kernel_operand(s, caller::Module, name::Symbol, root::Symbol, @nospecialize(path::Tuple),
+        @nospecialize(value))
+    value isa NamedTuple && _kernel_member_call(s, caller, name, root, path)
+    _kernel_operand(s, value)
+end
+function _kernel_cell_values(s, targets, f, args, kws)
+    _asked_twice(() -> _kernel_call_values(s, targets, f, args, kws),
+            writes -> _kernel_writes!(writes, s, f, args, kws)) do writes
+        isempty(writes.slots) || throw(ArgumentError(
+            "a comprehension must not change the state or draw from a stream. Call `$(_kernel_routine(f).name)` in a loop"))
+    end
+end
 # `line` is that of the statement, for a call that stands alone.
-function _kr_invoke(x,env,caller; writes=nothing, targets=nothing, line=nothing)
+function _kr_invoke(x,env,caller; writes=nothing, targets=nothing, line=nothing, cell=false)
     name = first(x.args)
     if name in _COPIES && length(x.args) == 3
         isnothing(writes) || return _kr_call(:_kernel_copied!,writes,env,_kr_member(x.args[2],env))
@@ -4265,8 +4318,7 @@ function _kr_invoke(x,env,caller; writes=nothing, targets=nothing, line=nothing)
             push!(args,argument(a))
         end
     end
-    receiver = findfirst(a -> !Meta.isexpr(a,:parameters),x.args[2:end])
-    receiver = isnothing(receiver) ? nothing : x.args[1+receiver]
+    receiver = _call_receiver(x)
     # The state that the call is made on: a name, or a state named through the one that holds it, as in
     # `add!(m.inner)`, which is what the first argument stands for (`_kernel_receiver`).
     on = receiver isa Symbol ? QuoteNode(receiver) :
@@ -4276,7 +4328,7 @@ function _kr_invoke(x,env,caller; writes=nothing, targets=nothing, line=nothing)
         _kr_call(:_kernel_callee,env,QuoteNode(name),_kr_outer(name,caller),on)
     actuals = (callee, Expr(:tuple,args...), Expr(:tuple,Expr(:parameters,kws...)))
     isnothing(writes) || return _kr_call(:_kernel_writes!,writes,env,actuals...)
-    isnothing(targets) || return _kr_call(:_kernel_call_values,env,_kr_targets(targets,env),actuals...)
+    isnothing(targets) || return _kr_call(cell ? :_kernel_cell_values : :_kernel_call_values,env,_kr_targets(targets,env),actuals...)
     endswith(String(name),"!") ? _kr_call(:_kernel_invoke,env,actuals...) :
         _kr_call(:_kernel_alone,env,QuoteNode(name),_kr_place(line),actuals...)
 end
@@ -4767,6 +4819,30 @@ _kr_no_step(what, step, would="this would be built and never run") = throw(Argum
     "$what among the equations of a state, where nothing runs: " *
     "an equation gives a name its value, and $would. Write the $step inside an update of the state"))
 
+# Build each pass with the corresponding part under each name of the loop.
+function _kernel_zip(f, s, names, lists, assigned)
+    parts = map(x -> _zip_parts!(s.source, x), lists)
+    n = length(first(parts))
+    all(xs -> length(xs) == n, parts) || throw(ArgumentError(
+        "`zip` needs tuples of the same length, got $(join(length.(parts), ", "))"))
+    # Quantities first assigned within a pass can have a different size
+    # for the next part. Keep only the surrounding names between passes.
+    locals = filter(assigned) do name
+        name in names && return false
+        value = _kernel_refers(s, name)
+        value isa Symbol && !_declared(s.source, value)
+    end
+    steps = MethodInstruction[]
+    for entries in zip(parts...)
+        args = merge(s.arguments, _kernel_arguments(names, entries))
+        for name in locals
+            args[name] = _source_slot(s.source, _free_slot(s.source, Symbol("#part_", name)))
+        end
+        push!(steps, f(_kernel_subscope(s, args, s.handed)))
+    end
+    Sequence(steps...)
+end
+
 # `of` says what the author wrote, where `x` is a statement of the syntax pass (`_Authored`).
 function _kr_block(x, env, line, caller, derived, of=nothing)
     ctx = _kr_scope_field(env,:source)
@@ -4791,6 +4867,11 @@ function _kr_block(x, env, line, caller, derived, of=nothing)
         return length(items) == 1 ? only(items) : _kr_call(:Sequence,items...)
     elseif x.head === :(=) || x.head === :(.=)
         Meta.isexpr(last(x.args),:kr_map) && return _kr_map(x.args...,env,caller)
+        if Meta.isexpr(last(x.args),:kr_collect)
+            field, index, source, axis, number = last(x.args).args
+            return _kr_call(:_kernel_collect, env, _kr_member(first(x.args),env),
+                _kr_member(field,env), _kr_member(index,env), _kr_member(source,env), axis, number)
+        end
         fields = derived && x.head === :(=) ? _kr_field_equations(x.args...) : nothing
         isnothing(fields) || return Expr(:block,_kr_call(:_kernel_scratch!,env,QuoteNode(first(fields))),
             _kr_block(last(fields),env,line,caller,true))
@@ -4895,8 +4976,12 @@ function _kr_block(x, env, line, caller, derived, of=nothing)
                 Expr(:->,writes,_kr_effects(steps,outside,writes,caller)),env,QuoteNode(names),QuoteNode(heads)))
         end)
     elseif x.head === :kr_call
-        targets, call = x.args
-        return _kr_only_read(Expr(:tuple,targets...),env,_kr_invoke(call,env,caller; targets))
+        targets, call, cell, lookup = x.args
+        invoked = _kr_only_read(Expr(:tuple,targets...),env,_kr_invoke(call,env,caller; targets, cell))
+        lookup || return invoked
+        lhs = length(targets) == 1 ? only(targets) : Expr(:tuple, targets...)
+        plain = _kr_block(Expr(:(=), lhs, call), env, line, caller, false, of)
+        return Expr(:if, _kr_member_call(call, env, caller), invoked, plain)
     elseif x.head === :kr_beside
         statement, asked, said = x.args
         return _kr_beside(statement,asked,said,_kr_block(statement,env,line,caller,derived),env,caller)
@@ -4942,6 +5027,14 @@ function _kr_block(x, env, line, caller, derived, of=nothing)
     elseif x.head === :for
         derived && _kr_no_step("a `for` loop stands", "loop")
         (i, range), body = x.args[1].args,x.args[2]
+        if Meta.isexpr(range,:call) && first(range.args) === :zip
+            lists = Expr(:tuple, (_kr_member(a, env) for a in range.args[2:end])...)
+            scope = gensym(:part)
+            assigned = Symbol[]
+            _kernel_locals!(assigned, body)
+            return _kr_call(:_kernel_zip, Expr(:->, scope, _kr_block(body,scope,line,caller,false)), env,
+                QuoteNode(Tuple(i.args)), lists, QuoteNode(Tuple(unique(assigned))))
+        end
         Meta.isexpr(range,:call,3) && range.args[1] === :(:) && range.args[2] === 1 ||
             throw(ArgumentError("expected a counted 1:n kernel loop"))
         # A count fixed at build is a quantity where the loop reads it.
@@ -4968,12 +5061,12 @@ function _kr_beside(step, asked, said, made, env, caller)
     # What the call itself writes, without the names that take its results, for the questions on one that is taken for a
     # call that changes nothing (`_late_beside`).
     is_late(a) = a.held in (:late,:moved)
-    call = Meta.isexpr(step,:kr_call) ? last(step.args) : step
-    apart = any(is_late,asked) ? :($called = $(_kr_call(:_no_writes)); $(_kr_effects(call,env,called,caller))) : nothing
+    effects(w) = _kr_effects(step,env,w,caller; call_only=true)
+    apart = any(is_late,asked) ? :($called = $(_kr_call(:_no_writes)); $(effects(called))) : nothing
     # The layers that the call reaches, for the questions on a name that the step gives another value (`_layer_left_out`).
     is_anew(a) = _is_held_anew(a.held)
     under = gensym(:under)
-    layers = any(is_anew,asked) ? :($under = $(_kr_call(:_UnderLayers)); $(_kr_effects(call,env,under,caller))) : nothing
+    layers = any(is_anew,asked) ? :($under = $(_kr_call(:_UnderLayers)); $(effects(under))) : nothing
     before, questions = Any[], Any[]
     named(x) = _kr_call(:_kernel_other,env,QuoteNode.(_name_parts(x))...)
     for a in asked
@@ -5065,7 +5158,7 @@ end
 # Capture the fields an update may write. Looking through helper calls and
 # construction-time policy branches keeps an invariant argument a direct
 # read. A run-time branch conservatively includes both arms.
-function _kr_effects(x, env, writes, caller)
+function _kr_effects(x, env, writes, caller; call_only=false)
     x isa Expr || return nothing
     if x.head === :block
         return Expr(:block, (_kr_effects(a,env,writes,caller) for a in x.args if a isa Expr)...)
@@ -5102,8 +5195,11 @@ function _kr_effects(x, env, writes, caller)
     elseif x.head === :kr_unheld
         return _kr_effects(first(x.args),env,writes,caller)
     elseif x.head === :kr_call
-        targets, call = x.args
-        return Expr(:block,_kr_effects(call,env,writes,caller),
+        targets, call, _, lookup = x.args
+        effects = _kr_effects(call,env,writes,caller)
+        lookup && (effects = Expr(:if, _kr_member_call(call, env, caller), effects))
+        call_only && return effects
+        return Expr(:block,effects,
             (_kr_call(t isa Symbol ? :_kernel_assign! : Meta.isexpr(t,:.) ? :_kernel_renew! : :_kernel_write!,writes,
                 _kr_member(t,env; field=:_kernel_aim))
                 for t in targets)...)
@@ -5924,7 +6020,9 @@ function _kr_own_expr!(found::_OwnReads, reached::_OwnReached, x::Expr)
         for h in (Meta.isexpr(args[1], :block) ? args[1].args : (args[1],))
             Meta.isexpr(h, :(=), 2) || continue
             _kr_own_reads!(found, _inside_value(inner), h.args[2])
-            h.args[1] isa Symbol ? _reach!(inner, h.args[1]) : _kr_own_reads!(found, inner, h.args[1])
+            for name in _left_places(h.args[1])
+                name isa Symbol ? _reach!(inner, name) : _kr_own_reads!(found, inner, name)
+            end
         end
         _kr_own_reads!(found, inner, args[2])
         union!(reached.some, reached.within ? setdiff(inner.some, last(last(_named_parts(x)))) : inner.some)
