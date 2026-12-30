@@ -4980,7 +4980,7 @@ function julia_dotted_steps(update, w, v, x)
     w, x
 end
 # A step or a draw on the right of `.=`, and there or in the method that the line calls a `let`, a `do` block or a `local` that
-# binds a new name. 0.1.97 to 0.1.99 refused these.
+# binds a new name. 0.1.97 through 0.1.100 refused these.
 const STEP_AND_LET = (; step_in_let=:(let e = step!(); e end), draw_in_let=:(let e = randn(rng); e end),
     draw_and_do=:(randn(rng) .* sum(v) do e; e + x end), let_in_method=:(of_let(x)),
     let_in_second_method=:(calls_it(x) .+ 1), draw_and_local=:(randn(rng) .* let; local e = v; e end))
@@ -25355,7 +25355,7 @@ end
         @test out.scale isa AbstractFloat && out.steps isa Integer
     end
     # The build knows the shape of one number that a function makes of a named tuple, as `width`. An example of it, as
-    # versions up to 0.1.99 need for `take_more!`, changes nothing.
+    # versions through 0.1.100 need for `take_more!`, changes nothing.
     equation(name, state=UpdateSyntax.record_equation; kw...) =
         compile_state_transition(state, name, (; low=1.0, high=3.5, scale=2.0); outputs=(:scale,), kw...)
     for (s, expected) in ((equation(:take!), 5.0), (equation(:take!, UpdateSyntax.record_equation_plain), 5.0),

@@ -22,7 +22,7 @@ this file. An entry that breaks something a dependant relies on says
   `d = (; low=5.0, high=4.0); seen = p.low` gave 5.0 and gives the value of
   `d.low` from before. The same where the new value comes in a loop, under an
   `if` or in another update, and where the update is called with a second name
-  that an equation gives, as `act!(t)` with `t = d`. 0.1.99 refuses a new value
+  that an equation gives, as `act!(t)` with `t = d`. 0.1.100 refuses a new value
   for one of two arguments that stand for what the call made, as
   `a = (; low=5.0, high=4.0)` in `act!(p; a=p)`. It is built again, and `p`
   keeps what the call gave.

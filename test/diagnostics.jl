@@ -555,7 +555,7 @@ end
     target = 40.0
     inputs = (; draws=saved.draws, counted=saved.counted, n=50, target)
     outputs = (:n, :reached, :bulk, :tail, :rhat, :finite)
-    # Versions up to 0.1.99 need an example of what the held kernel's `got` holds. A call that gives it is built too.
+    # Versions through 0.1.100 need an example of what the held kernel's `got` holds. A call that gives it is built too.
     stream = compile_state_transition(Holder.stream, :extend!, inputs; outputs)
     told = compile_state_transition(Holder.stream, :extend!, inputs; outputs, hints=(; look=(; got=(0.0, 0.0, 0.0, true))))
     @test isequal(run!(told), run!(stream))

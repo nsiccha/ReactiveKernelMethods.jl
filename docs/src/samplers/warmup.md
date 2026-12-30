@@ -277,7 +277,7 @@ The builder leaves the step size at the prototype's. Write another one into the 
 
 From 0.1.101, a JAX batch of `fixed_dense_method` chains in `:stream` mode skips the factorization when every chain can reuse its factor. If any chain needs a new factor, the batch computes the factors together. Only chains whose metrics changed take a new factor. This is also how the default mode handles a batch. Regenerate modules exported with earlier versions to get this change.
 
-Through 0.1.99, `jax.vmap` evaluated both branches of the stream mode's conditional, so the batch factored every metric at every evaluation. With the default schedule for 1,000 warm-up transitions, a chain needs a factor just seven times, at the first evaluation, after each of five slow windows and after the freeze. In the earlier four-chain CPU measurement, the extra work cost more at dimension 100 than at 20. A single chain took about the same time in both modes.
+Through 0.1.100, `jax.vmap` evaluated both branches of the stream mode's conditional, so the batch factored every metric at every evaluation. With the default schedule for 1,000 warm-up transitions, a chain needs a factor just seven times, at the first evaluation, after each of five slow windows and after the freeze. In the earlier four-chain CPU measurement, the extra work cost more at dimension 100 than at 20. A single chain took about the same time in both modes.
 
 In compiled Julia a round of either warm-up takes about the default mode's time.
 
