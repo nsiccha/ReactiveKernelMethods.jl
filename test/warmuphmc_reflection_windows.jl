@@ -105,6 +105,28 @@ end
     end
 end
 
+@testset "the search after a restart draws momentum in the new frame" begin
+    # At zero on a standard Gaussian one leapfrog step increases the energy
+    # by z²(24h)⁴/8 for noise (z, 0). The first passing h from 0.1 is
+    # 0.025 for z = 1. Drawing with the plain scale 6 instead of 24 would
+    # quadruple the momentum, which the second case reproduces explicitly.
+    for (z, trials, step) in ((1.0, 2, 0.025), (4.0, 3, 0.0125))
+        tape = warmuphmc_replay_tapes(Xoshiro(17), Float64, 2, 2; max_tree_depth=1)
+        tape[1][2, :] .= (z, 0.0) # first restart, no previous transitions
+        p = warmuphmc_prototype(Float64, 2; key=RKM._whmc_replay_key(tape, 0), chain_key=tape,
+            inverse_mass=[36., 16.], max_reflections=1, n_draws=8, recording_target=5,
+            n_evaluations=8, segment_evaluations=1, max_tree_depth=1, stepsize_adaptation_limit=0)
+        q = warmuphmc_method(; prototype=p, value_and_gradient=gaussian_target(ScaledGaussian(ones(2))),
+            randomness=warmuphmc_randomness(:replay))
+        s = RKM._whmc_start(q, merge(RKM._whmc_workspace(q), p, (; phase=2, restarts=1,
+            reflection_active=true, reflections=reshape(normalize([1., 1.]), 2, 1),
+            reflection_count=1, reflection_variance=[576., 1.])))
+        run!(s, q.method)
+        @test read!(s, :search_iterations) == trials
+        @test read!(s, :initial_step) == read!(s, :window_step) == step
+    end
+end
+
 # Two noncommuting Householders. Replay one forward step per transition
 # and always take the new half. All expected quantities use dense matrices
 # and the analytic gradient, independent of the method's product bindings.

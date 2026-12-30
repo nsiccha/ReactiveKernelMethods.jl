@@ -160,6 +160,11 @@ def check_first_draw(batch, seed, x, width):
     mass = np.array([width**2, 1.])
     np.testing.assert_allclose(batch["reflection_variance"][0], mass, rtol=1e-12)
     # The restart's search takes key 1. The first draw takes key 2.
+    # With key 1, the acceptance probabilities at 0.05 and 0.025 are
+    # 0.700 and 1. Drawing momentum from the plain diagonal would give
+    # only 0.701 at 0.025 and require a third halving.
+    assert batch["search_iterations"][0] == 2
+    assert batch["window_step"][0] == batch["step_size"][0] == 0.025
     key = jax.random.fold_in(jax.random.key(seed), 2)
     refresh, tree = jax.random.split(key)
     direction, _, choice = jax.random.split(jax.random.fold_in(tree, 0), 3)
