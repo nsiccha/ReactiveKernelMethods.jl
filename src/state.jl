@@ -195,6 +195,26 @@ struct _KeptLength
     way::Vector{Pair{Symbol,Vector{Any}}}
 end
 
+# A physical layout is a scalar type, a tuple (possibly named) of layouts,
+# a factor with its triangle, or an array with one expression per axis.
+# An integer is literal. An entry path is an integer input, an entry size
+# reads an array, and a calculation combines sizes. An axis without a proof
+# is `nothing` and cannot justify reusing another value's layout.
+struct _AxesLayout{T,N}
+    axes::NTuple{N,Any}
+end
+struct _CholeskyLayout{F}
+    factors::F
+    uplo::Char
+    info::LinearAlgebra.BlasInt
+end
+struct _AxisCalculation
+    op::Symbol
+    left::Any
+    right::Any
+end
+_axis_calculation(op, x, y) = isnothing(x) || isnothing(y) ? nothing : _AxisCalculation(op, x, y)
+
 struct MethodGraph
     quantities::Vector{Quantity}
     index::Dict{Symbol, Int}
@@ -205,6 +225,8 @@ struct MethodGraph
     # The layout of each value that is not an entry, at the example a source
     # with example inputs was built at (`method_layouts`).
     layouts::Union{Nothing,Dict{Symbol,Any}}
+    # Includes the entries. No example value is needed to read a declaration.
+    declared::Dict{Symbol,Any}
     # What the sizes of the entries have to satisfy, for the branches that the
     # build decided by a size.
     conditions::Vector{_EntryCondition}
@@ -225,8 +247,14 @@ struct MethodGraph
     unassigned::Dict{Symbol,String}
 end
 
+# A graph assembled with the old positional constructor has no declarations.
+MethodGraph(qs, index, dependents, order, implicit, seconds, layouts, conditions, entry_types,
+        entry_axes, entry_held, lengths, unassigned) =
+    MethodGraph(qs, index, dependents, order, implicit, seconds, layouts, Dict{Symbol,Any}(),
+        conditions, entry_types, entry_axes, entry_held, lengths, unassigned)
+
 function MethodGraph(quantities::AbstractVector{Quantity}; implicit=Dict{Symbol,Any}(), seconds=Dict{Symbol,Symbol}(),
-        layouts=nothing, conditions=_EntryCondition[], entry_types=nothing, entry_axes=Dict{Symbol,Tuple}(),
+        layouts=nothing, declared=Dict{Symbol,Any}(), conditions=_EntryCondition[], entry_types=nothing, entry_axes=Dict{Symbol,Tuple}(),
         entry_held=_HeldSize[], lengths=_KeptLength[], unassigned=Dict{Symbol,String}())
     qs = copy(quantities)
     index = Dict(q.name => i for (i, q) in enumerate(qs))
@@ -252,7 +280,7 @@ function MethodGraph(quantities::AbstractVector{Quantity}; implicit=Dict{Symbol,
         cursor += 1
     end
     length(order) == length(qs) || throw(ArgumentError("method dependencies contain a cycle"))
-    MethodGraph(qs, index, dependents, order, implicit, seconds, layouts, conditions, entry_types, entry_axes,
+    MethodGraph(qs, index, dependents, order, implicit, seconds, layouts, declared, conditions, entry_types, entry_axes,
         entry_held, lengths, unassigned)
 end
 

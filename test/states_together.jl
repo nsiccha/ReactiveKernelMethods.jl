@@ -198,6 +198,30 @@ end
     end
 end
 halved(x) = x / 2
+@kernel halves(offset) = begin
+    halved(x) = (x + offset) / 2
+    own(x) = halved(x)
+end
+@kernel calls_halves(offset, x) = begin
+    part = halves(offset)
+    ordinary!() = begin
+        y = halved(x)
+        z = own(part, x)
+    end
+    ambiguous!() = begin
+        y = halved(part, x)
+    end
+    within!() = begin
+        y = 2 * halved(part, x)
+    end
+end
+@kernel holds_halves(offset, x) = begin
+    held = calls_halves(offset, x)
+    read!() = begin
+        y = own(held.part, x)
+        z = weighted(held.part.offset)
+    end
+end
 module Shelf
 taken(x) = 2x
 end
@@ -538,16 +562,6 @@ end
             "defines is a name of that text alone.", text)
     end
 
-    @testset "a function of a state that the method holds, called with that state" begin
-        text = something(refused(() -> compile_state_transition(keeper, :keep!, (; newest=2, history=5, rank=3);
-            outputs=(:at,))), "")
-        @test first_line(text) == said("keep!", "place", "at = place(held, rank)")
-        @test occursin("`place` is a function of the state `held`, and the call hands it that state as its first " *
-            "argument. A call of a function without `!` of a state that a method holds is not built in this version. " *
-            "Until it is, make it a function of the module that takes the values it reads, as in " *
-            "`place(held.newest, held.history, rank)`, and call that from both.", text)
-    end
-
     inputs = (; x=1.0, xs=[1.0, 2.0], y=0.0, ys=[0.0, 0.0])
     asked(update, outputs=(:y,)) = something(refused(() -> compile_state_transition(asks, update, inputs; outputs)), "")
     @testset "a misspelt name, with the nearest" begin
@@ -677,6 +691,21 @@ end
 end
 
 @testset "a name that is defined when the method is built is not refused" begin
+    @testset "a method of a held state takes that state first" begin
+        run = compile_state_transition(keeper, :keep!, (; newest=2, history=5, rank=3); outputs=(:at,))
+        @test both(run) == ((5,), (5,))
+        # A module function and a state's own method can have the same name.
+        inputs = (; offset=2.0, x=4.0)
+        run = compile_state_transition(calls_halves, :ordinary!, inputs; outputs=(:y, :z))
+        @test both(run) == ((2.0, 3.0), (2.0, 3.0))
+        for update in (:ambiguous!, :within!)
+            @test_throws "`halved` is also a function of the module" compile_state_transition(
+                calls_halves, update, inputs; outputs=(:y,))
+        end
+        # A dotted name can lead to a state or to a value for a function of bindings.
+        run = compile_state_transition(holds_halves, :read!, inputs; bindings=(; weighted=v -> 3v), outputs=(:y, :z))
+        @test both(run) == ((3.0, 6.0), (3.0, 6.0))
+    end
     @testset "a function defined below the text and above the build" begin
         run = compile_state_transition(forward, :lift!, (; x=2.0); outputs=(:y,))
         @test both(run) == ((7.0,), (7.0,))

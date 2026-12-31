@@ -313,11 +313,12 @@ mutable struct _BuildFrame
     written::Dict{Symbol,Any}        # a name that the lowering of a text with `===` made => what the author wrote there (`_with_texts`)
     made::Vector{Any}                # the names in which the syntax pass holds what an argument of a call made itself, with the scope's names (`_kernel_made!`)
     callers::Dict{Symbol,Symbol}     # an argument of an update => the caller's quantity that the call gave for it as one value, or that its default names (`_check_told_unknown`, `_check_handed_whole`, `_check_given_beside`)
+    states::Dict{Symbol,_KernelMember}   # those of `kept` that hold a state => that state (`_kernel_holds`)
     ofcall::Dict{Symbol,Any}         # an argument whose value the call itself made => `nothing`, or the refusal that waits where nothing reads the name after (`_made_anew`)
 end
 _BuildFrame(floor::Int=0) = _BuildFrame(Dict{Symbol,Any}(), Set{Symbol}(), Dict{Symbol,Any}(), floor, Dict{Symbol,Symbol}(),
     Set{Symbol}(), Dict{Symbol,Bool}(), Set{Symbol}(), Dict{Symbol,Symbol}(), Dict{Symbol,Any}(), Any[], Dict{Symbol,Symbol}(),
-    Dict{Symbol,Any}())
+    Dict{Symbol,_KernelMember}(), Dict{Symbol,Any}())
 # What the build of one method has decided so far.
 mutable struct _BuildFacts
     frame::_BuildFrame               # of the update being built
@@ -365,13 +366,14 @@ mutable struct _BuildFacts
     given_twice::Vector{Any}         # the copies of a state that was given one quantity for two inputs (`_GivenTwice`)
     states_of::Vector{Any}           # the phase points, the copies of states, and the states that an expression takes whole (`_StateRecord`)
     given_states::Vector{Any}        # what held a named tuple or a state of another kind and is given a state (`_note_given_state!`)
+    stored_outside::Tuple            # a branch of the method can defer the replacement of one of these arrays
 end
 _BuildFacts() = _BuildFacts(_BuildFrame(), Dict{Any,Symbol}(), Any[], Any[], :static, 0, Set{Symbol}(), identity, Set{Symbol}(), Symbol[],
     Dict{Symbol,Vector{Symbol}}(), _BankLength[], Any[], IdDict{Any,Any}(), Dict{Symbol,Any}(), Dict{Symbol,Any}(), Dict{Symbol,Any}(), Any[],
     Pair{Symbol,Symbol}[], Dict{Symbol,Int}(),
     Any[], (), nothing, Dict{Symbol,Any}(), Set{Any}(), Dict{Any,Any}(), Dict{Symbol,String}(), Dict{Symbol,Union{Symbol,String}}(),
     Set{Symbol}(), Set{Symbol}(), Any[], Dict{Symbol,Pair{Symbol,Symbol}}(), Any[], Pair{String,Symbol}[], Any[], Any[], Any[], Any[], nothing,
-    IdDict{Any,Vector{Any}}(), Set{Symbol}(), Any[], Any[], Any[])
+    IdDict{Any,Vector{Any}}(), Set{Symbol}(), Any[], Any[], Any[], ())
 
 # The arguments are a dictionary, since each call and each lifted operand adds
 # names: a `NamedTuple` of them would be a new type, and new code, every time.
@@ -504,11 +506,12 @@ end
 # The state that the argument `name`, which holds `actual`, was handed by its call (`_kernel_formals`), or `nothing`.
 # A name can come to stand for another record while its update is built, as where the update gives it a record with
 # other fields fixed (`_kernel_store!`). So it is that state for as long as it holds that state's record
-# (`_reads_member`).
+# (`_reads_member`). The same for a name in which the syntax pass holds a state before a later step of the line, as
+# `twice` in `step!(twice, free!())` (`_kernel_holds`).
 Base.@nospecializeinfer function _handed_state(s, name::Symbol, @nospecialize(actual))
     handed = s.handed
-    isnothing(handed) && return nothing
-    member = get(handed, name, nothing)
+    member = isnothing(handed) ? nothing : get(handed, name, nothing)
+    isnothing(member) && (member = get(s.source.build.frame.states, name, nothing))
     isnothing(member) || !(actual isa NamedTuple) || !_reads_member(member, actual) ? nothing : member
 end
 # The state that `name` is in this text, where the text says which: one that the text's own state holds under the
@@ -585,6 +588,11 @@ _kernel_field(s, x::Symbol, field::Symbol) = x === :self ? _kernel_own(s, field)
 _kernel_field(s, x::_KernelWhole, field::Symbol) = _kernel_own(x.scope, field)
 # A private local, while collecting what an update can write.
 _kernel_field(s, ::Tuple{}, field::Symbol) = ()
+Base.@nospecializeinfer function _kernel_field(s, @nospecialize(x::Tuple), field::Symbol)
+    name = something(_record_name(s, x), :pair)
+    throw(ArgumentError("the tuple `$name` has no field `$field`. To read a field of an entry, give the entry a name " *
+        "first, as in `entry = $name[1]`, then read `entry.$field`"))
+end
 _kernel_field(s, x::_Built, field::Symbol) = throw(ArgumentError(isnothing(x.value) ?
     "`.$field` is read of a part that is `nothing` here; read it under `if !isnothing(...)`, which the build decides" :
     "`.$field` is read of $(repr(x.value)), a value fixed when the method is built, which has no fields"))
@@ -2340,6 +2348,7 @@ end
 Base.@nospecializeinfer function _kernel_bodies(ctx, @nospecialize(states::Tuple), @nospecialize(entries::Tuple),
         @nospecialize(bindings::NamedTuple), @nospecialize(constants::NamedTuple), @nospecialize(groups::NamedTuple);
         @nospecialize(phases::NamedTuple=(;)), pieces=nothing, @nospecialize(stored_outside::Tuple=()))
+    ctx.build.stored_outside = stored_outside
     members = (;)
     for i in 1:nfields(states)
         spec = getfield(states, i)
@@ -2429,15 +2438,24 @@ Base.@nospecializeinfer function _kernel_bodies(ctx, @nospecialize(states::Tuple
     isnothing(pieces) || _check_guarded(env, pieces, bodies)
     isempty(env.prologue) || map!(body -> Sequence(env.prologue..., body), bodies, bodies)
     bodies = _check_returned(ctx, bodies)
-    # A record of the state is returned as one named tuple, and a record of a
-    # state inside it under the name it is carried as (`path_right`). A name that
-    # holds `nothing`, and a table of `constants` alone, is no value of the run.
-    outputs = Dict{Symbol,Any}(n => _runs(record) ? _pack!(ctx, record) : record
-        for (n, record) in env.records if !(record isa Union{_KernelBank,_NamedQuantities}))
-    _member_outputs!(outputs, ctx, env)
-    # A name that an entry returns is the entry's, also where a record of the state has that name.
-    for (n, value) in returned
-        outputs[n] = _runs(value) ? _pack!(ctx, value) : value
+    # Only compile_state_transition takes the record outputs. kernel_method
+    # returns the graph with its individual fields. Packing every record here
+    # would add an anonymous equation even for a helper that reads only fields.
+    outputs = Dict{Symbol,Any}()
+    selected = ctx.build.given_back
+    if !isnothing(selected)
+        # An entry's return takes precedence over a record of the same name.
+        for n in selected
+            if haskey(returned, n)
+                value = returned[n]
+            elseif haskey(env.records, n) && !(env.records[n] isa Union{_KernelBank,_NamedQuantities})
+                value = env.records[n]
+            else
+                continue
+            end
+            outputs[n] = _runs(value) ? _pack!(ctx, value) : value
+        end
+        _member_outputs!(outputs, ctx, env)
     end
     bodies = _join_parts!(ctx, _ask_names!(ctx, _check_left_out!(ctx, bodies, outputs), outputs), outputs)
     # The checks above read the bodies as the texts wrote them, and a named tuple that is written in parts
@@ -2457,7 +2475,8 @@ function _member_outputs!(outputs, ctx, s)
             # the state was set up with. The one that its holder reads has the record itself in that place, where
             # an equation of the state made it (`_kernel_outward`).
             slot = _record_get(member.scope.groups, n, nothing)
-            slot isa Symbol && record isa NamedTuple && !haskey(outputs, slot) && (outputs[slot] = _pack!(ctx, record))
+            slot isa Symbol && slot in ctx.build.given_back && record isa NamedTuple && !haskey(outputs, slot) &&
+                (outputs[slot] = _pack!(ctx, record))
         end
         _member_outputs!(outputs, ctx, member.scope)
     end
@@ -2756,7 +2775,7 @@ end
 # `own` are the names that belong to the anonymous functions and the generators
 # around `x`. With `target`, `x` is the left side of an assignment: the
 # quantities it writes. `whole` says that `x` is no part of a larger value.
-function _kr_expr(x, env, caller, own=(); target=false, whole=true)
+function _kr_expr(x, env, caller, own=(); target=false, whole=true, single=false)
     x isa Union{Symbol,Expr} && _kr_isfield(x) && _kr_root(x) in own && return x
     # Such a field has a name by now (`_entry_field!`, `_kr_name_entries!`),
     # which it cannot get inside a function, a generator or a loop, or in an arm.
@@ -2765,12 +2784,13 @@ function _kr_expr(x, env, caller, own=(); target=false, whole=true)
     x isa QuoteNode && return x
     # The author's own `$name`: a quantity by its name, which no lookup sees (`_kernel_spliced`).
     Meta.isexpr(x, :$, 1) && return Expr(:$, _kr_call(:_kernel_spliced, env, only(x.args)))
-    x isa Symbol && x in (:Inf,:NaN,:π,:nothing,:missing,Symbol(":")) && return x
+    x isa Symbol && _kernel_literal(x) && return x
     if _kr_isfield(x)
         # A name that held a value of the build takes a quantity when it is
         # assigned. A number fixed at build is a quantity where an equation reads it.
         target && x isa Symbol && return _kr_code(_kr_call(:_kernel_target, env, QuoteNode(x)))
-        return _kr_code(target ? _kr_call(:_kernel_slots, _kr_written(x,env)) : _kr_call(:_kernel_slots, env, _kr_member(x,env)))
+        read = single ? :_kernel_single_slot : :_kernel_slots
+        return _kr_code(target ? _kr_call(:_kernel_slots, _kr_written(x,env)) : _kr_call(read, env, _kr_member(x,env)))
     end
     x isa Expr || return x
     if target && x.head === :tuple
@@ -2778,9 +2798,9 @@ function _kr_expr(x, env, caller, own=(); target=false, whole=true)
     elseif target && x.head === :ref
         return Expr(:ref,_kr_expr(first(x.args),env,caller,own; target),(_kr_expr(a,env,caller,own) for a in x.args[2:end])...)
     end
-    # A function takes a record as one named tuple.
-    operand(a, own=own) = _kr_isfield(a) && a ∉ _KERNEL_CONSTANTS && _kr_root(a) ∉ own ?
-        _kr_code(_kr_call(:_kernel_operand, env, _kr_member(a,env))) : _kr_expr(a,env,caller,own; whole=false)
+    # A function, or an index into a tuple, takes the whole argument as one value.
+    operand(a, own=own) = _kr_isfield(a) && !_kernel_literal(a) && _kr_root(a) ∉ own ?
+        _kr_code(_kr_call(:_kernel_expression_value, env, _kr_member(a,env))) : _kr_expr(a,env,caller,own; whole=false)
     x.head === :kw && return Expr(:kw,first(x.args),operand(last(x.args)))
     x.head === :... && return Expr(:...,operand(only(x.args)))
     if x.head === :->
@@ -2791,13 +2811,32 @@ function _kr_expr(x, env, caller, own=(); target=false, whole=true)
     _binds_names(x) && return _walk_names((part,names) -> operand(part,(own...,names...)),x)
     if x.head === :call || (x.head === :. && Meta.isexpr(last(x.args), :tuple))
         f, args... = x.args
+        # A literal conversion type is part of the call, including in the suggested copy(convert(T, x)).
+        if length(args) == 2 && Meta.isexpr(first(args), :curly) && _julias_name(f, caller) === :convert
+            T = _conversion_type(first(args), caller)
+            isnothing(T) || return Expr(:call, f, QuoteNode(T), operand(last(args)))
+        end
         ys = Any[operand(a) for a in args]
+        # A module function stays in its equation, even inside another call.
+        # When its first argument is a state, check for a method of the same name.
+        if x.head === :call && f isa Symbol && Base.isidentifier(f) && isdefined(caller, f) && f ∉ own
+            i = _first_positional(args)
+            if !isnothing(i) && _is_dotted_name(args[i]) && !_kernel_literal(args[i]) && _kr_root(args[i]) ∉ own
+                receiver = args[i]
+                root, path = _default_path(receiver)
+                ys[i] = _kr_code(_kr_call(:_kernel_operand, env, caller, QuoteNode(f), QuoteNode(root), QuoteNode(path),
+                    _kr_member(receiver, env)))
+            end
+        end
         at = _reduced_function(f,args,caller)
         isnothing(at) || (ys[at] = args[at])
         return Expr(x.head,f,ys...)
     end
     # `a < b < c` has its operators at the even places. They are Julia's functions, as the head of a call is.
     x.head === :comparison && return Expr(:comparison,(iseven(i) ? a : operand(a) for (i,a) in enumerate(x.args))...)
+    # Those of Julia's that say an expression in another way are written out already (`_forms_written_out`).
+    x.head === :macrocall && _refuse("`$(_kr_macro_name(first(x.args)))` in an expression", "write out what the macro makes of " *
+        "its text, or call a function of your own that uses it")
     # So does a part of any larger value, as `p` in `x > 0 ? p : q` and in `f((p, q))`. A tuple that is the whole right side
     # stands for the quantities of its names, which go to those of the left side one by one.
     several = whole && x.head === :tuple
@@ -3154,6 +3193,43 @@ Base.@nospecializeinfer function _kernel_map(s, @nospecialize(dest), name::Symbo
     _source_recipe(ctx,false,dest,MappedKernel(kernel; mapped),args)
 end
 
+# A result of a counted comprehension has the shape of one cell followed
+# by the length of the range. Allocate the slot from layouts, so that no
+# iteration has to run to discover the shape, even for an empty range.
+function _kernel_collect(s, target, value, index, source, axis, number)
+    ctx = s.source
+    value isa Symbol || throw(ArgumentError("read a field of the result of the cell by name"))
+    slot = _source_slot(ctx, target)
+    T = _type_so_far(ctx, value; spare=false)
+    if !number && T === Any && !isnothing(ctx.layouts)
+        # _source_index records this rule after building the loop. At
+        # the end of the body we already need the rank of the slice.
+        _layout_rule!(ctx, (index,), ()) do _
+            1
+        end
+        example = _layout_so_far(ctx, value)
+        isnothing(example) || (T = typeof(example))
+    end
+    rank = number || T <: Number ? 1 : T <: AbstractArray && isconcretetype(T) ? ndims(T) + 1 :
+        throw(ArgumentError("the shape of the result to stack must be known when the method is built"))
+    if isnothing(ctx.layouts)
+        isconcretetype(T) && (ctx.types[slot] = Array{T <: AbstractArray ? eltype(T) : T,rank})
+    else
+        _layout_rule!(ctx, (slot,), (value, source)) do args
+            x, range = args
+            axis < 0 && !(range isa AbstractVector) && throw(ArgumentError(
+                "a method in a comprehension takes a vector or an axis. Use `eachindex` to count all entries"))
+            n = axis <= 0 ? length(range) : size(range, axis)
+            x isa Number && return zeros(typeof(x), n)
+            x isa AbstractArray && !number || throw(ArgumentError(
+                "a comprehension collects one number per cell. Use `stack` for arrays"))
+            zeros(eltype(x), size(x)..., n)
+        end
+    end
+    push!(ctx.build.own_banks, _KernelBank(slot, value, source))
+    _source_recipe(ctx, false, slot, _ReplaceSlice{rank}(1), (slot, index, value))
+end
+
 # The lowering of an equation of a state gives some quantities of its own a
 # scratch name: the joint result of `(a, b) = f(x)`, and an entry and its index
 # that are read inside a larger expression (`_kr_name_entries!`). They are
@@ -3345,6 +3421,79 @@ function _refuse_full_fill(lhs, said)
         "For a matrix `M` and a vector `v` of length `length(M)`, write `M .= reshape(v, size(M))`" :
         "With one colon for each dimension, write `$whole`"
     throw(ArgumentError("`$(_statement_said(line))` writes every entry at once. $advice"))
+end
+
+# A single index and a value already at hand, as in `visits[i] += 1` or
+# `a[:, i] .+= delta`. Keep the full expression where a call can change the
+# place, or where the build cannot prove this is a single, matching slice.
+function _kr_add_slice(lhs, rhs, env, fallback)
+    selection = _src_selection(lhs)
+    isnothing(selection) && return fallback
+    d, origin, array, index = selection
+    array isa Symbol && index isa Symbol || return fallback
+    other = Meta.isexpr(lhs, :ref, 2) && Meta.isexpr(rhs, :ref, 2) &&
+        first(rhs.args) === array && last(rhs.args) isa Symbol
+    other || rhs isa Union{Symbol,Int,Float64} || return fallback
+    step = gensym(:step)
+    add = _kr_call(:_kernel_add_slice, env, QuoteNode(array), QuoteNode(index), QuoteNode(rhs),
+        d, origin, length(lhs.args) - 1)
+    :(let $step = $add
+        $step === nothing ? $fallback : $step
+    end)
+end
+function _one_slice_index(ctx, n)
+    n isa Symbol || return false
+    # A local can share its spelling with an unrelated scalar input. Until
+    # the equations or a hint establish its layout, keep the ordinary write
+    # and its check of any example it uses. This applies to both indices.
+    at = _layout_found(ctx, n; again=true, spare=false, rounds=true)
+    !isnothing(at) && something(at) isa Integer && !(something(at) isa Bool)
+end
+function _kernel_add_slice(s, name, i, rhs, d, origin, rank)
+    ctx = s.source
+    isnothing(ctx.layouts) && return nothing
+    array, index = _kernel_refers(s, name), _kernel_refers(s, i)
+    array isa Symbol && index isa Symbol || return nothing
+    # A deferred write can replace the original slice with itself on the
+    # path without a write. Adding it there would double its value.
+    array in ctx.build.stored_outside && return nothing
+    # A vector of indices reads all the old entries first. Repeated indices
+    # then keep the last replacement, even for an updating assignment.
+    _one_slice_index(ctx, index) || return nothing
+    a = _layout_so_far(ctx, array)
+    a isa AbstractArray && ndims(a) == rank || return nothing
+    T = eltype(typeof(a))
+    T in (Int, Float32, Float64) || return nothing
+    if rhs isa Expr
+        # x[i] += x[j] reads the *current* x[j], even when i == j.
+        j = _kernel_refers(s, last(rhs.args))
+        _one_slice_index(ctx, j) || return nothing
+    else
+        value = rhs isa Symbol ? _kernel_refers(s, rhs) : rhs
+        v = value isa Symbol ? _layout_so_far(ctx, value) : value
+        # The portable store converts before adding. Julia usually converts
+        # afterwards. Keep mixed arithmetic and broadcasting in the expression.
+        if rank == 1
+            typeof(v) === T || (rhs isa Int && T <: AbstractFloat) || return nothing
+        else
+            v isa AbstractArray && eltype(typeof(v)) === T &&
+                axes(v) == Tuple(axes(a, k) for k in 1:rank if k != d) || return nothing
+        end
+    end
+    _kernel_ref(s, name)
+    _kernel_ref(s, i)
+    if rhs isa Symbol
+        slot = _kernel_ref(s, rhs)
+        before = nothing
+    else
+        slot = _free_slot(ctx, Symbol("#increment", length(ctx.index) + 1))
+        before = rhs isa Expr ?
+            _source_recipe(ctx, false, slot, _ReadSlice{1}(1), (array, _kernel_ref(s, last(rhs.args)))) :
+            _source_literal(ctx, slot, rhs)
+    end
+    target = _kernel_target(s, name)
+    write = _source_recipe(ctx, false, target, _ReplaceSlice{d}(origin, true), (array, index, slot))
+    isnothing(before) ? write : Sequence(before, write)
 end
 
 # The storage behind `v[i] = x` takes the index and the value from quantities.
@@ -3626,13 +3775,16 @@ end
 # A name that the text declares `local` has another one in the build, and is said as the text has it.
 function _statement_said(@nospecialize(x))
     choices = String[]
-    text = _one_line(_said_choices!(choices,_local_spelled(Base.remove_linenums!(deepcopy(x))),true))
+    text = _one_line(_said_choices!(choices,_local_spelled(_short_names(Base.remove_linenums!(deepcopy(x)))),true))
     # A choice in a part of another was noted before that one, so the last is put back first.
     for i in reverse(eachindex(choices))
         text = replace(text,_one_line(_choice_mark(i)) => choices[i])
     end
     text
 end
+# `view(w, 1:2)` and `half(x)` where the build has put the function of the module itself (`_forms_written_out`).
+_short_names(@nospecialize(x)) = x isa GlobalRef && x.mod ∉ (@__MODULE__,ReactiveKernels) ? x.name : x isa Expr && x.head ∉ (:quote,:inert) ?
+    Expr(x.head,Any[_short_names(a) for a in x.args]...) : x
 # The text of `x` in one line that Julia reads as `x`: `let v = w; v end`.
 function _one_line(@nospecialize(x))
     text = string(x)
@@ -3742,9 +3894,9 @@ end
     throw(ArgumentError(string(isnothing(update) ? "an equation" : "`$(update.name)`",
         " calls `$name` in ", _said_where(said,_said_holds_call(_said_arm(said),name)), ", and nothing in its reach defines `$name`",
         _place_said(line), "\n",
-        _undefined_advice(s,caller,name,update,_call_arguments(_said_written(last(_said_built(said).args),said),name)))))
+        _undefined_advice(s,caller,name,update))))
 end
-function _undefined_advice(s, caller::Module, @nospecialize(name), @nospecialize(update), arguments::Vector{Any})
+function _undefined_advice(s, caller::Module, @nospecialize(name), @nospecialize(update))
     if !(name isa Symbol)
         within, f = _kr_module(first(name.args),caller), name.args[2].value
         return string("Define `$f` in `$within` before the method is built, or correct the name.",
@@ -3753,15 +3905,6 @@ function _undefined_advice(s, caller::Module, @nospecialize(name), @nospecialize
     passed = isnothing(update) ? Symbol[] : Symbol[update.positional...,update.keywords...]
     name in passed && return "`$name` is an argument of `$(update.name)`, and what the call gave it is no function of " *
         "`bindings`. Give the update a function that `bindings` names, or call a function by its own name."
-    receiver = isempty(arguments) ? nothing : first(arguments)
-    held = receiver isa Symbol ? _kernel_member(s,receiver) : nothing
-    if !isnothing(held) && isdefined(getfield(held.state,:methods),name)
-        fields = first(Symbol[_julia_names(held.state.inputs); _julia_names(held.state.fields)],2)
-        operands = join(Any[("$receiver.$n" for n in fields)...;arguments[2:end]],", ")
-        return "`$name` is a function of the state `$receiver`, and the call hands it that state as its first argument. " *
-            "A call of a function without `!` of a state that a method holds is not built in this version. Until it is, " *
-            "make it a function of the module that takes the values it reads, as in `$name($operands)`, and call that from both."
-    end
     owner = _kernel_owner(s,name)
     if !isnothing(owner)
         # The updates of a state call its functions, each call a statement of its own (`_lift!`).
@@ -3786,19 +3929,6 @@ end
         "The build knows the fields of the state's quantities alone, so this would be the field of a `$name` of the state. ",
         isnothing(update) ? "Write" : "Give the value a name that the state does not have, in a line of its own before, or write",
         " the work as a function of the module, and call that.")))
-end
-# The arguments by position of the first call of `f` in `x`.
-function _call_arguments(x, @nospecialize(f))
-    x isa Expr || return Any[]
-    if (x.head === :call || (x.head === :. && Meta.isexpr(last(x.args),:tuple))) && first(x.args) == f
-        given = x.head === :call ? x.args[2:end] : last(x.args).args
-        return Any[a for a in given if !Meta.isexpr(a,(:parameters,:kw))]
-    end
-    for a in x.args
-        found = _call_arguments(a,f)
-        isempty(found) || return found
-    end
-    Any[]
 end
 # The state whose text defines the function `name`: one that the method is built from, or one that such a state holds.
 function _kernel_owner(s, name::Symbol)
@@ -4064,7 +4194,8 @@ function _kr_leaf(lhs,rhs,env,line,caller,derived,said,joint::Int)
     asking(code) = isempty(same) ? code : Expr(:block,same...,code)
     ctx = _kr_scope_field(env,:source)
     l = _kr_expr(lhs,env,caller; target=true)
-    r = _kr_expr(rhs,env,caller)
+    # In `made = p` a tuple handed to the update as `p` is one value. In `a, b = p` its entries go to separate names.
+    r = _kr_expr(rhs,env,caller; single=!Meta.isexpr(lhs, :tuple))
     said = _without_own_values(said)
     # A swap of fixed entries between names is handled by `_kr_names_assignment`. An indexed target still
     # here would reach `_src_name` as a reference to a slot of the build, with the author's names lost.
@@ -4167,10 +4298,34 @@ end
 # nothing where the text calls none. `text` names it for the refusal, `parts` is what it is made of, and `own` are the names
 # of its arguments and methods.
 # `map(copy, (a, b))` calls `copy` too.
-function _kr_reads_julia(text::String, parts, own, env, caller)
+function _kr_reads_julia(text::String, parts, own, env, caller, fields=())
     called = Set{Symbol}()
     foreach(x -> (_src_called!(called,x); _src_called!(called,_expand_maps(x))),parts)
-    names = sort!(Symbol[f for f in called if f ∉ own && _is_read_by_name(caller,f)])
+    names = Symbol[f for f in called if f ∉ own && _is_read_by_name(caller,f)]
+    # A local type could turn a conversion that makes a new array into one that hands on its argument.
+    for x in parts
+        _kr_each_call(x) do call
+            length(call.args) == 3 || return
+            f, to = call.args
+            Meta.isexpr(to,:curly) || f in _HANDS_ON_LAST || return
+            name = _julias_name(f,caller)
+            name in _HANDS_ON_LAST || return
+            typed = name === :convert && !isnothing(_conversion_type(to,caller))
+            typed || _has_write(x) || return
+            bound = _names_bound_in!(Set{Symbol}(),x)
+            if f isa Symbol && (f in own || f in fields || f in bound)
+                throw(ArgumentError("$text uses `$f` for a conversion and gives it another meaning. Give that one another name"))
+            end
+            typed || return
+            for n in to.args[1:2]
+                if n in own || n in fields || n in bound
+                    throw(ArgumentError("$text uses `$n` in the type `$to` and gives it a value. Give the value another name"))
+                end
+                push!(names,n)
+            end
+        end
+    end
+    sort!(unique!(names))
     isempty(names) && return nothing
     theirs = (isdefined(caller,f) ? GlobalRef(caller,f) : isdefined(Base,f) ? GlobalRef(Base,f) : nothing for f in names)
     _kr_call(:_kernel_reads_julia,env,text,QuoteNode(Tuple(names)),Expr(:tuple,theirs...),_src_place_of(names,caller))
@@ -4196,8 +4351,35 @@ function _kr_handing(x,env,caller; peek=false)
     root, path = _default_path(x)
     _kr_call(:_kernel_handing,env,value,QuoteNode(root),QuoteNode(path))
 end
+# The same choice for the build and for the pass that asks what a call can write.
+# Looking up the path by name does not materialize a field of an ordinary value.
+function _kr_member_call(call, env, caller)
+    root, path = _default_path(_call_receiver(call))
+    _kr_call(:_kernel_member_call, env, caller, QuoteNode(first(call.args)), QuoteNode(root), QuoteNode(path))
+end
+Base.@nospecializeinfer function _kernel_member_call(s, caller::Module, name::Symbol, root::Symbol, @nospecialize(path::Tuple))
+    member = _kernel_state_named(s, root, path)
+    isnothing(member) && return false
+    isdefined(getfield(member.state, :methods), name) || return false
+    isdefined(caller, name) && throw(ArgumentError(
+        "`$name` is also a function of the module `$caller`. Give the method of `$(join((root, path...), "."))` " *
+        "another name to call it from outside its state"))
+    true
+end
+Base.@nospecializeinfer function _kernel_operand(s, caller::Module, name::Symbol, root::Symbol, @nospecialize(path::Tuple),
+        @nospecialize(value))
+    value isa NamedTuple && _kernel_member_call(s, caller, name, root, path)
+    _kernel_expression_value(s, value)
+end
+function _kernel_cell_values(s, targets, f, args, kws)
+    _asked_twice(() -> _kernel_call_values(s, targets, f, args, kws),
+            writes -> _kernel_writes!(writes, s, f, args, kws)) do writes
+        isempty(writes.slots) || throw(ArgumentError(
+            "a comprehension must not change the state or draw from a stream. Call `$(_kernel_routine(f).name)` in a loop"))
+    end
+end
 # `line` is that of the statement, for a call that stands alone.
-function _kr_invoke(x,env,caller; writes=nothing, targets=nothing, line=nothing)
+function _kr_invoke(x,env,caller; writes=nothing, targets=nothing, line=nothing, cell=false)
     name = first(x.args)
     if name in _COPIES && length(x.args) == 3
         isnothing(writes) || return _kr_call(:_kernel_copied!,writes,env,_kr_member(x.args[2],env))
@@ -4223,8 +4405,7 @@ function _kr_invoke(x,env,caller; writes=nothing, targets=nothing, line=nothing)
             push!(args,argument(a))
         end
     end
-    receiver = findfirst(a -> !Meta.isexpr(a,:parameters),x.args[2:end])
-    receiver = isnothing(receiver) ? nothing : x.args[1+receiver]
+    receiver = _call_receiver(x)
     # The state that the call is made on: a name, or a state named through the one that holds it, as in
     # `add!(m.inner)`, which is what the first argument stands for (`_kernel_receiver`).
     on = receiver isa Symbol ? QuoteNode(receiver) :
@@ -4234,7 +4415,7 @@ function _kr_invoke(x,env,caller; writes=nothing, targets=nothing, line=nothing)
         _kr_call(:_kernel_callee,env,QuoteNode(name),_kr_outer(name,caller),on)
     actuals = (callee, Expr(:tuple,args...), Expr(:tuple,Expr(:parameters,kws...)))
     isnothing(writes) || return _kr_call(:_kernel_writes!,writes,env,actuals...)
-    isnothing(targets) || return _kr_call(:_kernel_call_values,env,_kr_targets(targets,env),actuals...)
+    isnothing(targets) || return _kr_call(cell ? :_kernel_cell_values : :_kernel_call_values,env,_kr_targets(targets,env),actuals...)
     endswith(String(name),"!") ? _kr_call(:_kernel_invoke,env,actuals...) :
         _kr_call(:_kernel_alone,env,QuoteNode(name),_kr_place(line),actuals...)
 end
@@ -4314,7 +4495,8 @@ function _kr_names_assignment(lhs, rhs, env, line, caller, derived, said=Expr(:(
     items = filter(v -> Meta.isexpr(v,:ref),[targets; values])
     # `x[1]` can be an entry of an array or of a tuple of records.
     records = isempty(items) ?
-        _kr_call(:_kernel_holds,env,Expr(:tuple,(_kr_member(v,env) for v in values)...),_kr_targets(targets,env)) :
+        _kr_call(:_kernel_holds,env,Expr(:tuple,(_kr_member(v,env) for v in values)...),_kr_targets(targets,env),
+            QuoteNode(Tuple(Any[_is_dotted_name(v) ? _default_path(v) : nothing for v in given]))) :
         Expr(:&&,(_kr_call(:_kernel_is_tuple,_kr_member(first(v.args),env)) for v in items)...)
     built = :($records ? $(_kr_call(:_kernel_store!,env,_kr_targets(targets,env),
         Expr(:tuple,(_kr_member(v,env) for v in values)...),"",_kr_line_words(lhs,rhs,said)...)) : $plain)
@@ -4392,9 +4574,22 @@ function _kr_apart(plain, lhs, rhs, env, caller, said=Expr(:(=),lhs,rhs))
         $(_kr_call(:isnothing,found)) ? $plain : $store
     end)
 end
-Base.@nospecializeinfer function _kernel_holds(s, @nospecialize(values::Tuple), @nospecialize(targets::Tuple))
-    _holds_record(values) && return true
+# Whether the build stores what a line between names gives (`_kernel_store!`), in the place of a rule of the run. `names`
+# has the name of each value as the text writes it, with the names after its dots apart, and `nothing` for a copy.
+Base.@nospecializeinfer function _kernel_holds(s, @nospecialize(values::Tuple), @nospecialize(targets::Tuple),
+        @nospecialize(names::Tuple))
     kept = s.source.build.frame.kept
+    # A state that the syntax pass holds under a name of its own before a later step is that state there too. By its
+    # record alone it could be another one (`_check_one_held`).
+    if !isempty(kept)
+        for i in 1:nfields(values)
+            held, named = getfield(targets, i), getfield(names, i)
+            held isa _Name && held.name in kept && !isnothing(named) || continue
+            value = _kernel_handing(s, getfield(values, i), first(named), last(named))
+            value isa _HandedState && (s.source.build.frame.states[held.name] = value.member)
+        end
+    end
+    _holds_record(values) && return true
     for i in 1:nfields(values)
         value = getfield(values, i)
         value isa _Built && return true
@@ -4584,7 +4779,7 @@ end
 
 # `x` with `value` in the place of `node`. `made` gets what each expression of `x`
 # has become, and an expression that stands in `x` twice becomes one again.
-function _kr_replaced!(made::IdDict{Any,Any}, x, node, value)
+function _kr_replaced!(made::IdDict{Any,Any}, x, node=nothing, value=nothing)
     x === node && return value
     x isa Expr || return x
     haskey(made,x) && return made[x]
@@ -4725,6 +4920,30 @@ _kr_no_step(what, step, would="this would be built and never run") = throw(Argum
     "$what among the equations of a state, where nothing runs: " *
     "an equation gives a name its value, and $would. Write the $step inside an update of the state"))
 
+# Build each pass with the corresponding part under each name of the loop.
+function _kernel_zip(f, s, names, lists, assigned)
+    parts = map(x -> _zip_parts!(s.source, x), lists)
+    n = length(first(parts))
+    all(xs -> length(xs) == n, parts) || throw(ArgumentError(
+        "`zip` needs tuples of the same length, got $(join(length.(parts), ", "))"))
+    # Quantities first assigned within a pass can have a different size
+    # for the next part. Keep only the surrounding names between passes.
+    locals = filter(assigned) do name
+        name in names && return false
+        value = _kernel_refers(s, name)
+        value isa Symbol && !_declared(s.source, value)
+    end
+    steps = MethodInstruction[]
+    for entries in zip(parts...)
+        args = merge(s.arguments, _kernel_arguments(names, entries))
+        for name in locals
+            args[name] = _source_slot(s.source, _free_slot(s.source, Symbol("#part_", name)))
+        end
+        push!(steps, f(_kernel_subscope(s, args, s.handed)))
+    end
+    Sequence(steps...)
+end
+
 # `of` says what the author wrote, where `x` is a statement of the syntax pass (`_Authored`).
 function _kr_block(x, env, line, caller, derived, of=nothing)
     ctx = _kr_scope_field(env,:source)
@@ -4749,6 +4968,11 @@ function _kr_block(x, env, line, caller, derived, of=nothing)
         return length(items) == 1 ? only(items) : _kr_call(:Sequence,items...)
     elseif x.head === :(=) || x.head === :(.=)
         Meta.isexpr(last(x.args),:kr_map) && return _kr_map(x.args...,env,caller)
+        if Meta.isexpr(last(x.args),:kr_collect)
+            field, index, source, axis, number = last(x.args).args
+            return _kr_call(:_kernel_collect, env, _kr_member(first(x.args),env),
+                _kr_member(field,env), _kr_member(index,env), _kr_member(source,env), axis, number)
+        end
         fields = derived && x.head === :(=) ? _kr_field_equations(x.args...) : nothing
         isnothing(fields) || return Expr(:block,_kr_call(:_kernel_scratch!,env,QuoteNode(first(fields))),
             _kr_block(last(fields),env,line,caller,true))
@@ -4853,8 +5077,12 @@ function _kr_block(x, env, line, caller, derived, of=nothing)
                 Expr(:->,writes,_kr_effects(steps,outside,writes,caller)),env,QuoteNode(names),QuoteNode(heads)))
         end)
     elseif x.head === :kr_call
-        targets, call = x.args
-        return _kr_only_read(Expr(:tuple,targets...),env,_kr_invoke(call,env,caller; targets))
+        targets, call, cell, lookup = x.args
+        invoked = _kr_only_read(Expr(:tuple,targets...),env,_kr_invoke(call,env,caller; targets, cell))
+        lookup || return invoked
+        lhs = length(targets) == 1 ? only(targets) : Expr(:tuple, targets...)
+        plain = _kr_block(Expr(:(=), lhs, call), env, line, caller, false, of)
+        return Expr(:if, _kr_member_call(call, env, caller), invoked, plain)
     elseif x.head === :kr_beside
         statement, asked, said = x.args
         return _kr_beside(statement,asked,said,_kr_block(statement,env,line,caller,derived),env,caller)
@@ -4870,6 +5098,9 @@ function _kr_block(x, env, line, caller, derived, of=nothing)
             isnothing(refused) || return refused
             lhs, rhs = x.args
             code = _kr_assign(lhs,Expr(:call,_kr_updates[x.head],lhs,rhs),env,line,caller,derived,_kr_said(x,of))
+            if x.head in (:(+=), :(.+=)) && isdefined(caller, :+) && getglobal(caller, :+) === (+)
+                code = _kr_add_slice(lhs, rhs, env, code)
+            end
             startswith(String(x.head),'.') ? _kr_call(:_kernel_into!,env,code,_kr_place(line)) : _kr_only_read(lhs,env,code)
         end
     elseif x.head === :macrocall && first(x.args) === Symbol("@__dot__")
@@ -4900,6 +5131,14 @@ function _kr_block(x, env, line, caller, derived, of=nothing)
     elseif x.head === :for
         derived && _kr_no_step("a `for` loop stands", "loop")
         (i, range), body = x.args[1].args,x.args[2]
+        if Meta.isexpr(range,:call) && first(range.args) === :zip
+            lists = Expr(:tuple, (_kr_member(a, env) for a in range.args[2:end])...)
+            scope = gensym(:part)
+            assigned = Symbol[]
+            _kernel_locals!(assigned, body)
+            return _kr_call(:_kernel_zip, Expr(:->, scope, _kr_block(body,scope,line,caller,false)), env,
+                QuoteNode(Tuple(i.args)), lists, QuoteNode(Tuple(unique(assigned))))
+        end
         Meta.isexpr(range,:call,3) && range.args[1] === :(:) && range.args[2] === 1 ||
             throw(ArgumentError("expected a counted 1:n kernel loop"))
         # A count fixed at build is a quantity where the loop reads it.
@@ -4926,12 +5165,12 @@ function _kr_beside(step, asked, said, made, env, caller)
     # What the call itself writes, without the names that take its results, for the questions on one that is taken for a
     # call that changes nothing (`_late_beside`).
     is_late(a) = a.held in (:late,:moved)
-    call = Meta.isexpr(step,:kr_call) ? last(step.args) : step
-    apart = any(is_late,asked) ? :($called = $(_kr_call(:_no_writes)); $(_kr_effects(call,env,called,caller))) : nothing
+    effects(w) = _kr_effects(step,env,w,caller; call_only=true)
+    apart = any(is_late,asked) ? :($called = $(_kr_call(:_no_writes)); $(effects(called))) : nothing
     # The layers that the call reaches, for the questions on a name that the step gives another value (`_layer_left_out`).
     is_anew(a) = _is_held_anew(a.held)
     under = gensym(:under)
-    layers = any(is_anew,asked) ? :($under = $(_kr_call(:_UnderLayers)); $(_kr_effects(call,env,under,caller))) : nothing
+    layers = any(is_anew,asked) ? :($under = $(_kr_call(:_UnderLayers)); $(effects(under))) : nothing
     before, questions = Any[], Any[]
     named(x) = _kr_call(:_kernel_other,env,QuoteNode.(_name_parts(x))...)
     for a in asked
@@ -5023,7 +5262,7 @@ end
 # Capture the fields an update may write. Looking through helper calls and
 # construction-time policy branches keeps an invariant argument a direct
 # read. A run-time branch conservatively includes both arms.
-function _kr_effects(x, env, writes, caller)
+function _kr_effects(x, env, writes, caller; call_only=false)
     x isa Expr || return nothing
     if x.head === :block
         return Expr(:block, (_kr_effects(a,env,writes,caller) for a in x.args if a isa Expr)...)
@@ -5060,8 +5299,11 @@ function _kr_effects(x, env, writes, caller)
     elseif x.head === :kr_unheld
         return _kr_effects(first(x.args),env,writes,caller)
     elseif x.head === :kr_call
-        targets, call = x.args
-        return Expr(:block,_kr_effects(call,env,writes,caller),
+        targets, call, _, lookup = x.args
+        effects = _kr_effects(call,env,writes,caller)
+        lookup && (effects = Expr(:if, _kr_member_call(call, env, caller), effects))
+        call_only && return effects
+        return Expr(:block,effects,
             (_kr_call(t isa Symbol ? :_kernel_assign! : Meta.isexpr(t,:.) ? :_kernel_renew! : :_kernel_write!,writes,
                 _kr_member(t,env; field=:_kernel_aim))
                 for t in targets)...)
@@ -5882,7 +6124,9 @@ function _kr_own_expr!(found::_OwnReads, reached::_OwnReached, x::Expr)
         for h in (Meta.isexpr(args[1], :block) ? args[1].args : (args[1],))
             Meta.isexpr(h, :(=), 2) || continue
             _kr_own_reads!(found, _inside_value(inner), h.args[2])
-            h.args[1] isa Symbol ? _reach!(inner, h.args[1]) : _kr_own_reads!(found, inner, h.args[1])
+            for name in _left_places(h.args[1])
+                name isa Symbol ? _reach!(inner, name) : _kr_own_reads!(found, inner, name)
+            end
         end
         _kr_own_reads!(found, inner, args[2])
         union!(reached.some, reached.within ? setdiff(inner.some, last(last(_named_parts(x)))) : inner.some)
@@ -5994,7 +6238,7 @@ function _kr_routine(def, line, caller; free=false, own=false, methods=Set{Symbo
     # The defaults for a text that asks what the update returns.
     followed = isempty(values) ? Pair{Symbol,Any}[] :
         Pair{Symbol,Any}[n => _as_followed(_value_in!(_TextValues(caller,_ -> true,_choices(x)),x)) for (n,x) in stated]
-    built = Expr(:block,_kr_reads_julia("`$name`",Any[authored;last.(stated)],(pos...,kw...,methods...),env,caller),built)
+    built = Expr(:block,_kr_reads_julia("`$name`",Any[authored;last.(stated)],(pos...,kw...,methods...),env,caller,fields),built)
     with_name(n,build) = haskey(named,n) ? _kr_call(:_NamedDefault,QuoteNode.(named[n])...,build) : build
     _kr_call(:_KernelRoutine,QuoteNode(name),QuoteNode(Tuple(pos)),QuoteNode(Tuple(kw)),QuoteNode(Tuple(unique(locals))),
         QuoteNode(returns),
@@ -6087,7 +6331,10 @@ macro kernel(given)
     # While the definition is read, a refusal can ask how its author wrote a part that the rewrite changed.
     task_local_storage(_AS_WRITTEN,_kr_written!(Dict{Any,Any}(),given,def)) do
         task_local_storage(_LOCAL_SPELLING,Dict{Symbol,Any}()) do
-            _kr_kernel(given,def,__source__,__module__)
+            forms = Pair{Symbol,Any}[]
+            result = _kr_kernel(given,def,__source__,__module__,forms)
+            _check_kernel_forms(forms,__source__)
+            result
         end
     end
 end
@@ -6104,7 +6351,13 @@ function _kr_scoped(text, arguments, outside, used; locals=true)
     _kr_written!(task_local_storage(_AS_WRITTEN),_kr_written(text),scoped)
     scoped, bindings
 end
-function _kr_kernel(given, def, __source__, __module__)
+# The method or equation `def` with some forms written out. A refusal shows them as the author wrote them.
+function _kr_forms_out(def, caller)
+    out = _forms_written_out(def,caller)
+    _kr_written!(task_local_storage(_AS_WRITTEN),def,out)
+    out
+end
+function _kr_kernel(given, def, __source__, __module__, forms)
     pure() = esc(Expr(:macrocall,GlobalRef(ReactiveKernels,Symbol("@kernel")),__source__,given))
     _kr_method(def) || return pure()
     sig,body = def.args
@@ -6114,6 +6367,9 @@ function _kr_kernel(given, def, __source__, __module__)
     name = first(sig.args)
     name isa Symbol || return pure()
     if endswith(String(name),"!")
+        push!(forms, :method => def)
+        def = _kr_forms_out(def,__module__)
+        sig,body = def.args
         # An update that belongs to no state owns the names it assigns, and its loops still have variables of their own.
         given, options, _ = _kr_signature(sig.args[2:end],"kernel argument")
         body, declared = _kr_scoped(body,[given; options],Set{Symbol}(),_syntax_names!(Set{Symbol}(),def); locals=false)
@@ -6153,6 +6409,12 @@ function _kr_kernel(given, def, __source__, __module__)
     _kr_refuse_hidden(name,parts,!isempty(defs))
     # A kernel with methods is a state, also when none of them changes it.
     isempty(defs) && return pure()
+    push!(forms, :signature => sig)
+    for part in parts
+        push!(forms, (_kr_method(part) ? :method : :equation) => part)
+    end
+    parts = Any[_kr_forms_out(x,__module__) for x in parts]
+    defs = filter(_kr_method,parts)
     foreach(_kr_plain_signature,defs)
     nexts = Tuple(first(first(x.args).args) for x in defs
         if first(first(x.args).args) in first.(replaces) && _kr_calls_next(last(x.args)))

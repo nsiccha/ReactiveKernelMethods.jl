@@ -402,7 +402,7 @@ function lbfgs_method(; value_and_gradient=nothing, logdensity=nothing, ad_backe
         bindings=(; target=_sampler_binding(:value_and_gradient, joint)),
         constants=(; diagonal, scalar_path=false, chain_start=false,
             history_length=Int(history_length), drawn...),
-        hints=(; target=(zero(T), q)),
+        hints=(; target=_LikeEntry(:position, (zero(T), q))),
         outputs=drawn.random_start ? (_LBFGS_OUTPUTS..., :tries, :rng) : _LBFGS_OUTPUTS)
     # A call is held to what this constructor asks of its settings. A path whose start is drawn takes its stream's
     # key from a Julia generator at the call.
@@ -443,6 +443,6 @@ function finite_start_method(; value_and_gradient=nothing, logdensity=nothing, a
     start, starts, _ = _lbfgs_start(q, rng, init_radius, max_tries)
     drawn = compile_state_transition(starts, :finite_start!, (; position=q, control, start...);
         bindings=(; target=_sampler_binding(:value_and_gradient, joint)),
-        hints=(; target=(0.0, q)), outputs=(:position, :logdensity, :gradient, :finite, :tries, :rng))
+        hints=(; target=_LikeEntry(:position, (0.0, q))), outputs=(:position, :logdensity, :gradient, :finite, :tries, :rng))
     draws_from(_checks_entry(drawn, _check_settings; sized=(:position,), numbers=_settings_of(start)), :rng)
 end

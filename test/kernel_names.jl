@@ -379,6 +379,10 @@ end
     refused(shows("t", "w", "w") * "`t`", "t, s = w, 1.0\nw[1] = 9.0\nout = sum(t)")
     refused(shows("t", "w", "w") * "`t`", "s, t = 2 * x, w\nw[1] = 9.0\nout = sum(t)")
     refused(second("array", "w", "t", "into `w`", "t"), "t, y[1] = w, x\nw[1] = 9.0\nout = sum(t)")
+    refused(second("array", "w", "t", "into `w`", "t"), "y[1], t = x, w\nw[1] = 9.0\nout = sum(t)")
+    refused(second("array", "w", "t", "into `t`", "w"), "t, y[1] = w, x\nt[1] = 9.0\nout = sum(w)")
+    refused("writes into `w`, which is that array too, and reads `t` after that",
+        "other = w\nt, y[1] = other, x\nw[1] = 9.0\nout = sum(t)")
     refused("writes into `w` and reads `t` after that", "s, t = y[1], w\nw[1] = 9.0\nout = sum(t)")
     # The line writes a field of the named tuple to which it gives the second name. Julia assigns from the left.
     @testset "$line" for line in ("t, z.b = z, x", "z.b, t = x, z")
@@ -1215,7 +1219,8 @@ end
             # What an update returns takes the name of the local on the left.
             ("local other\nother = same(rng)\nx = randn(other)\nout = randn(rng)", stream("rng", "other"),
                 "same(r) = begin\nreturn r\nend"),
-            ("local w = copy(y)\nfor (i, v) in zip(w, y)\nout += v\nend", "cannot use the loop `(i, v) in zip(w, y)`", ""),
+            ("local w = copy(y)\nfor (i, v) in zip(w, y)\nout += v\nend",
+                "`zip` needs tuples of parts of known length. Give w as a tuple", ""),
             ("local w = copy(y)\nout = w(2.0)", "`go!` calls `w` in `out = w(2.0)`, and `w` is a `local` of `go!`", ""))
         message = said(updates, body)
         @test occursin(words, message)

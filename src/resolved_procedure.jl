@@ -70,6 +70,12 @@ const _ENTRY_COMPARISONS = Dict{Symbol,Symbol}(:(==) => :sizes_equal, :(!=) => :
 # The field `n` of a record (`:field`), the length of an array (`:length`), its
 # size along the axis `n` (`:size`), and the comparison `n` of two sizes (`:compared`).
 function _entry_callee(kind::Symbol, @nospecialize(n))
+    if kind === :extent
+        expr = n === :compatible ? :((a == b) | (a == 1) | (b == 1)) :
+            n === :broadcast ? :(ifelse(a == 1, b, a)) : Expr(:call, n, :a, :b)
+        return ReactiveKernels.KernelCallee(_entry_kernel(Symbol[:a, :b], expr);
+            have=(:a, :b), want=(:result,), name=:extent_at_entry)
+    end
     kind === :compared && return ReactiveKernels.KernelCallee(_entry_kernel(Symbol[:a, :b], Expr(:call, n, :a, :b));
         have=(:a, :b), want=(:result,), name=_ENTRY_COMPARISONS[n::Symbol])
     value, name = kind === :field ? (Expr(:., :x, QuoteNode(n)), :field_at_entry) :
@@ -450,7 +456,7 @@ function _procedure_call!(out, b::_ProcedureBuilder, k::_ReplaceSlice{D}, inputs
     array, index, value = inputs
     stored = _procedure_entry!(out, b, array, value)
     push!(out, Procedures.ReplaceSlice(only(_procedure_name(b, outputs)), b.names[array], b.names[index], stored;
-        dimension=D, origin=k.origin))
+        dimension=D, origin=k.origin, add=k.add))
 end
 # The value a store writes. Julia converts what is stored in an array of
 # another number type, entry by entry, and so did the kernel text this package
@@ -515,14 +521,49 @@ function _procedure_step!(out, b::_ProcedureBuilder, node::ResolvedConst)
         _procedure_declare!(b, n, typeof(b.prototypes[n]))
     push!(out, Procedures.Literal(_procedure_name(b, n), node.value))
 end
-# A slot that is not available at entry is written before any read. It takes
-# the layout of `like`, or the type of its example value; no size is fixed.
+# Reuse the entry projection and size kernels. Reserve accepts literal sizes,
+# integer names and array => axis directly. Only an operand of a calculation
+# needs a separate step to put its number under a name.
+_reserve_size!(out, b, n::Int) = n
+_reserve_size!(out, b, path::_EntryPath) = first(_procedure_field!(out, b, path))
+function _reserve_size!(out, b, x::_EntrySize)
+    name, T = _procedure_field!(out, b, x.array)
+    x.axis == 0 ? _procedure_axis!(out, b, name, T, 0) : name => x.axis
+end
+function _reserve_number!(out, b, x)
+    x isa _EntrySize && return _procedure_axis!(out, b, _procedure_field!(out, b, x.array)..., x.axis)
+    x isa Int ? _procedure_size!(out, b, nothing, nothing, x) : _reserve_size!(out, b, x)
+end
+function _reserve_size!(out, b, x::_AxisCalculation)
+    args = Symbol[_reserve_number!(out, b, x.left), _reserve_number!(out, b, x.right)]
+    if x.op === :broadcast
+        ok = _procedure_fresh!(b, :broadcastable)
+        push!(out, Procedures.Call(ok, _own_callee(:extent, :compatible), args))
+        push!(out, Procedures.Check(ok, Procedures.ErrorSite(:dimension,
+            "incompatible broadcast sizes $(_entry_text(x.left)) and $(_entry_text(x.right))")))
+    end
+    name = _procedure_fresh!(b, :extent)
+    push!(out, Procedures.Call(name, _own_callee(:extent, x.op), args))
+    name
+end
 function _procedure_step!(out, b::_ProcedureBuilder, node::ResolvedPlaceholder)
     n = node.destination
     if node.like === nothing
         haskey(b.prototypes, n) || throw(ArgumentError(
             "runtime cache storage for $n needs a prototype; no recipe is evaluated to infer it"))
         _procedure_declare!(b, n, typeof(b.prototypes[n]))
+        if node.layout isa _AxesLayout && _proven_layout(node.layout)
+            sizes = map(x -> _reserve_size!(out, b, x), node.layout.axes)
+            return push!(out, Procedures.Reserve(_procedure_name(b, n); size=sizes))
+        end
+        # A reserved record stays whole in _split_joints!. Reserve(size=...)
+        # accepts only arrays. The interpreter needs no size, but a printer
+        # requiring fixed shapes refuses such a carry in the absence of like.
+        if node.layout isa Union{Tuple,NamedTuple} && _needs_axes(b.prototypes[n])
+            @warn "Procedures reserves record $n without sizes. A fixed-shape loop carry needs a record of the same layout available for like."
+        elseif b.prototypes[n] isa AbstractArray
+            @warn "Procedures reserves array $n without sizes. A fixed-shape loop carry needs all its axes declared or an available value for like."
+        end
     end
     push!(out, Procedures.Reserve(_procedure_name(b, n); like=_procedure_name(b, node.like)))
 end
@@ -605,6 +646,9 @@ function _procedure_entry_value!(out, b::_ProcedureBuilder, program::ResolvedMet
     _entry_index(program, a.name)
     value = _entry_value(a, n -> b.prototypes[n])
     fits(typeof(value)) || throw(_entry_error(c)(_entry_message(c)))
+    _procedure_field!(out, b, a)
+end
+function _procedure_field!(out, b::_ProcedureBuilder, a::_EntryPath)
     name, held = b.names[a.name], b.prototypes[a.name]
     for (f, place) in zip(a.fields, a.places)
         field = _procedure_fresh!(b, Symbol(name, :_, replace(string(f), r"[^A-Za-z0-9_]" => "_")))
@@ -612,7 +656,7 @@ function _procedure_entry_value!(out, b::_ProcedureBuilder, program::ResolvedMet
         push!(out, Procedures.Call(field, callee, Symbol[name]))
         name, held = field, getfield(held, f)
     end
-    name, typeof(value)
+    name, typeof(held)
 end
 # `length(array)` for the axis 0 and `size(array, axis)` for any other, under a new name.
 function _procedure_axis!(out, b::_ProcedureBuilder, array::Symbol, T::Type, axis::Int)
@@ -622,7 +666,7 @@ function _procedure_axis!(out, b::_ProcedureBuilder, array::Symbol, T::Type, axi
 end
 # A side of a comparison under a name of the procedure: an integer is a
 # literal, and a size is read from its array.
-function _procedure_size!(out, b::_ProcedureBuilder, program::ResolvedMethod, c, x::Int)
+function _procedure_size!(out, b::_ProcedureBuilder, program, c, x::Int)
     name = _procedure_fresh!(b, :size_at_entry)
     push!(out, Procedures.Literal(name, x))
     name
@@ -776,6 +820,13 @@ holds the source to that type as it holds an input: ReactiveKernels refuses a
 step that assigns it a value of another type (`is declared`). A quantity with
 a recipe is not held to an example value, and neither is the index of a loop,
 which is an `Int`.
+
+A reserved array takes its sizes from a value of the same layout or from
+its declared axes. A reserve keeps a record whole. The ReactiveKernels
+0.2.461 interpreter accepts a record without sizes. ReactiveKernelsJAX
+0.1.31 needs an available matching value (`like`) for a record with array
+fields carried by a loop. ReactiveKernels accepts Cholesky inputs and
+rejects a reserve of a Cholesky factor.
 
 A name has one type in the procedure, and a store writes a value of the type
 of the array's entries. Where the example values of an array and of what is

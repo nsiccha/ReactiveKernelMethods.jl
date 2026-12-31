@@ -284,7 +284,8 @@ function _emit_kernel(out, op::_IndexedStorage{D}, id; rk_options...) where D
     if writing
         println(out, "    if jnp.shape(rhs) != shape:")
         println(out, "        raise ValueError('replacement slice shape')")
-        println(out, "    return array.at[selection].set(rhs) if n else array")
+        update = op.add ? "add" : "set"
+        println(out, "    return array.at[selection].$(update)(rhs) if n else array")
     else
         println(out, "    return array[selection] if n else jnp.zeros(shape, dtype=array.dtype)")
     end
@@ -501,9 +502,10 @@ const _JAX_QUORUM_PREAMBLE = "QuorumCarry = namedtuple('QuorumCarry', 'states ad
 const _JAX_QUORUM_OPERATIONS = ("run_quorum", "begin_quorum", "advance_quorum", "round_quorum", "judge_quorum")
 
 # The graph without the derived values that have no name in the text and that
-# nothing reads. A record given to a helper is packed as one value, but the
-# helper mostly takes its fields, and the type of the whole record need not be
-# known. A named value stays: a caller may read it.
+# nothing reads. A selected record output of compile_state_transition can
+# have an anonymous equation that only the caller's output list reads.
+# This module has the method body alone and emits a kernel for every
+# remaining equation. A named value stays: a caller may read it.
 function _without_unread_values(method::MethodSpec, body=method.body; between=nothing)
     graph = method.graph
     read = Set{Symbol}(Iterators.flatten((keys(graph.implicit), keys(graph.seconds), values(graph.seconds))))
@@ -514,7 +516,7 @@ function _without_unread_values(method::MethodSpec, body=method.body; between=no
     foreach(q -> union!(read, q.dependencies), graph.quantities)
     unread(q) = !isnothing(q.kernel) && first(String(q.name)) == '#' && q.name ∉ read
     any(unread, graph.quantities) || return graph
-    MethodGraph(filter(!unread, graph.quantities); graph.implicit, graph.seconds, graph.layouts, graph.conditions,
+    MethodGraph(filter(!unread, graph.quantities); graph.implicit, graph.seconds, graph.layouts, graph.declared, graph.conditions,
         graph.entry_types, graph.entry_axes, graph.entry_held, graph.lengths, graph.unassigned)
 end
 

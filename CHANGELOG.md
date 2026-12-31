@@ -9,6 +9,142 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.102
+
+### Supported expressions in states and free updates
+
+- **Breaking:** `@kernel` checks each expression where it occurs. For
+  example, the builder accepts a `let` on the right of an assignment and
+  refuses it in an index. Replace `y = w[let i = n; i end]` with
+  `j = let i = n; i end` followed by `y = w[j]`, using a fresh name.
+  Keep the assignment inside the same branch and preserve the order of
+  reads, writes and draws.
+
+### Printed methods and programs
+
+- An update such as `visits[i] += 1` or `total[:, i] .+= delta` can now
+  appear as one `replace_slice` with `add = true` in the printed program.
+  The portable procedure sees the addition directly when the index selects
+  one slice and the increment fits it. A vector of indices still reads
+  all the old values before writing. At a repeated index the last write wins.
+- Printed methods and programs for NUTS, L-BFGS and Pathfinder omit unused
+  equations that assembled records. This can renumber later records.
+  A caller that requests a record as an output still receives the whole
+  record, even when a helper uses just one field.
+- In `julia_expr`, one kernel call can now pass the same input twice.
+  For instance, L-BFGS computes `dot(drop, scale .* drop)` with a call to
+  `compute_a(drop, scale, drop)`. The builder checks whether the first
+  argument of `dot` selects a state method. The multiplication reads
+  `drop` directly. Each call computes one dot product.
+
+### Conversions before a write
+
+- The build checks input and result types at `sort!(oftype(w, k))` and
+  `sort!(convert(Vector{Float64}, k))`. With a vector of whole numbers for
+  `k` and one of double precision for `w`, Julia sorts a new vector and
+  leaves `k` alone. If `k` already has that type, write
+  `sort!(copy(convert(Vector{Float64}, k)))`. The build also refuses the
+  write when it cannot tell the types apart. For `convert`, the check
+  recognises a numeric `Vector` or `Matrix` written out with Julia's type
+  names, including `Array{Float64, 1}` and `Array{Float64, 2}`.
+
+### Macros inside expressions
+
+- Updates, equations and state functions now accept `y = sum(@view w[2:end])`,
+  `y = (@inbounds w[2]) + 1` and `y = sum(@. 2w + x)`. The builder also
+  accepts `@fastmath` and `@evalpoly`. Previously these expressions could
+  fail with "`input_1` not defined". Bounds checks remain in effect with
+  `@inbounds`.
+- The error for an unsupported macro in an expression now names the macro,
+  for example `@views` or `@raw_str`.
+
+### `w[end]` in an update
+
+- Array indices now accept `begin` and `end` on either side of an assignment.
+  For example, `y = w[end]` reads the last entry and `M[:, end] .= 0.0`
+  clears the last column. The builder previously asked for the shape of
+  a variable named `end`.
+- A bank still needs the index of one entry. Use `row = rows[i]` or
+  `row = rows[order[end]]` when an array supplies the index. The builder
+  explains why `rows[end]`, `rows[begin]` and `rows[:]` are invalid for a bank.
+
+### `$half(x)` and `r.$FIELD` in an update
+
+- The builder resolves a spliced name in the defining module. `$half(x)`
+  calls the module's function `half` even if the state has a quantity with
+  that name. With `const FIELD = :low`, `r.$FIELD` reads `r.low`.
+  `$(:x)` still names a quantity.
+
+### A tuple of names passed to an update
+
+- In `take!((x, y))`, the update can read its argument `p` in an expression
+  such as `p[1] + p[2]` or save it with `made = p`. Assigning `a, b = p`
+  still gives each name its own entry. If a later write to an array would
+  leave a saved tuple with an old value, the build refuses the update.
+
+### Slices, loops and comprehensions
+
+- An update can loop over a row or column directly, as in
+  `for x in rows[:, k]` or `for (i, x) in enumerate(rows[k, :])`.
+  The loop takes the slice once, before the first iteration.
+- One assignment can write several entries, as in
+  `value[k], slope[:, k] = a, b`. The update takes the results first and
+  writes entries from left to right. When two writes select the same entry,
+  the last one stands.
+- An update can take an entry or a slice directly from the result of an
+  index or a call, as in `A[:, i][j]` and `copy(A)[j, :]`.
+- An update can loop over tuples of parts with `for (x, y) in zip(xs, ys)`.
+  The build checks that the tuples have equal lengths and builds the body
+  for each pair. A write to `x[1]` or `x.value` changes the part. Assigning
+  `x` itself changes only the local binding. Use `continue` to skip a part.
+  The loop cannot contain a `break` or `return` that leaves it.
+- A comprehension or a generator in `sum` or `stack` can call a method that
+  changes nothing. For example, after `cells = [reading(v) for v in x]`,
+  read `[c.value for c in cells]` and `stack(c.slope.point for c in cells)`.
+  One call per entry supplies both results. The loop can be empty when
+  the build knows the shape of an entry.
+- A numerical comprehension can select a matrix entry, choose between
+  expressions or call a kernel over several axes. For example, write
+  `[id[k] > 0 ? A[id[k], k] : raw[k] for k in eachindex(id)]` or
+  `[cost(A[i,j], rate[i]) for i in axes(A,1), j in axes(A,2)]`.
+  A named scalar result can be read from each cell. To stack array
+  results of a kernel, use slices along one last axis.
+
+### Copying a field from the previous iteration
+
+- In `for i in 1:n`, a `copy!(b, a)` under `if i > 1` can copy a field that
+  `a` first receives later in the loop. Give the field a value in `b`
+  before the loop and in `a` on every iteration. The first iteration
+  leaves the field in `b` alone. This applies to individual values when
+  the loop index is compared with an integer literal. The build still
+  refuses a read of a missing field if the copy could run on the first
+  iteration, an earlier iteration could skip the assignment, or another
+  copy could already have changed the source in the current iteration.
+
+### Calling a named state with a step or a draw in a later argument
+
+- When two states share one record, the name in `step!(twice, free!())`
+  identifies which state to update. This also works for a nested update,
+  a draw, a state named through a field and a state passed to an argument.
+  Earlier workarounds for 0.1.97 still work. If the receiver has no name
+  and the build cannot distinguish the states, the call still fails.
+
+### Named axes and reserve sizes
+
+- Sampler programs can reserve arrays using entry shapes and integer sizes.
+  The same generated JAX module can run at different dimensions. A reserve
+  that still needs an example size warns which field and axis stays fixed.
+  `STATIC_INPUTS` names integer size arguments and `STATIC_FIELDS` identifies
+  integer fields to pass separately to a JIT wrapper.
+- `method_text` and `program_text` accept `layouts=true` to show types and
+  axis origins. `check_program` checks the field paths, axes, copies, loop
+  counts, conditions and reserve layouts.
+- `resolved_procedure` passes array sizes to ReactiveKernels. Its 0.2.461
+  interpreter accepts a record without sizes. For a loop to carry a record
+  with array fields, ReactiveKernelsJAX 0.1.31 needs an available record of
+  the same layout. A Cholesky factor can be an input, but the procedure
+  cannot reserve one.
+
 ## 0.1.101
 
 ### A name gets another value while a second name stands for the one before

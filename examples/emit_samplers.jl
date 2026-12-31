@@ -40,6 +40,7 @@ end
 # build includes this file beside its own `printed`, hence the longer name.
 printed_forms(transition) = printed_forms(transition.method, transition.program)
 printed_forms(method, program) = (; method=method_text(method) * "\n",
+    unread=setdiff(keys(method.graph.index), keys(ReactiveKernelMethods._without_unread_values(method).index)),
     program=program_text(check_program(program)) * "\n", repeats=repeated_computations(program),
     test_calls=count(site -> any(region -> first(region) === :while_test, site.regions), resolved_kernel_sites(program)))
 
@@ -64,9 +65,10 @@ end
 
 Compile every documented example and return, for each, its `name`, the emitted
 `julia` driver and `jax` module as text, the `result` of one native
-transition, and its `method` and scheduled `program` as printed text. The last
-entry is the NUTS leaf step, which is printed only: its `julia`, `jax` and
-`result` are `nothing`.
+transition, and its `method` and scheduled `program` as printed text.
+`unread` lists the anonymous equations that the method never reads.
+The last entry is the NUTS leaf step. Only its printed forms are available,
+so its `julia`, `jax` and `result` are `nothing`.
 """
 function sampler_programs()
     trajectory = sampler_example(joinpath(@__DIR__, "authored_leapfrog.jl"))

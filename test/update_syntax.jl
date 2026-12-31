@@ -651,6 +651,157 @@ end
         leapfrog!(bwd; stepsize=-stepsize)
     end
 end
+@kernel slice_iteration(rows, k, total) = begin
+    column!() = begin
+        # Both the index and the source change after the first entry.
+        for x in rows[:, k]
+            total = 10 * total + x
+            rows[:, k] = zero(rows[:, k])
+            k = 3 - k
+        end
+    end
+    row!() = begin
+        for (i, x) in enumerate(rows[k, :])
+            total += i * x
+        end
+    end
+    matrix!() = begin
+        for x in rows[:, :]
+            total = 10 * total + x
+        end
+    end
+end
+@kernel joint_entries(a, b, k) = begin
+    swap!() = begin
+        a[k], a[3 - k] = a[3 - k], a[k]
+    end
+    together!() = begin
+        a[k], b[:, k] = sum(b[:, k]), 2 .* a
+    end
+    turn!() = begin
+        k = 3 - k
+        return sum(a), 2 .* a
+    end
+    through!() = begin
+        a[k], b[:, k] = turn!()
+    end
+    repeated!() = begin
+        a[k], a[k] = 4.0, 9.0
+    end
+    fields!() = begin
+        b.value[k], b.slope[:, k] = sum(a), a
+    end
+end
+@kernel slice_result(a, i, j, total) = begin
+    pick!() = begin
+        total = a[:, i][j]
+    end
+    made!() = begin
+        row = copy(a)[j, :]
+        total = sum(row)
+    end
+    select!() = begin
+        row = a[i, :][j, :]
+        total = sum(row)
+    end
+end
+@kernel zipped_parts(xs, steps, on, total) = begin
+    grow!() = begin
+        for (part, by, moves) in zip(xs, steps, on)
+            moves || continue
+            part[1] += by
+            total += sum(part)
+        end
+    end
+    spread!() = begin
+        for (part, by) in zip(xs, steps)
+            part = part .+ by
+            total += sum(part)
+        end
+    end
+    fields!() = begin
+        for (part, by, moves) in zip(xs, steps, on)
+            part.value += by
+            if moves
+                by = 2 * by
+            end
+            total += by + part.value
+        end
+    end
+end
+@kernel method_cells(x, rate, totals, slopes, total) = begin
+    reading(v) = begin
+        amount = rate * sum(v)
+        return (; amount, slope=(; point=rate .* v))
+    end
+    weighted(v) = rate * v
+    read!() = begin
+        cells = [reading(x[:, j]) for j in axes(x, 2)]
+        totals = [cell.amount for cell in cells]
+        slopes = stack(cell.slope.point for cell in cells)
+    end
+    add!() = begin
+        total = sum(weighted(v) for v in x)
+    end
+    counted!() = begin
+        n = length(x)
+        totals = [weighted(x[k]) for k in 1:n]
+    end
+end
+# Each call owns its intermediate array. The second call takes the first
+# one's result as its input, and both results are still read afterwards.
+@kernel cascade_rule(L) = begin
+    settled(x; scale=1.0) = begin
+        y = zero(x)
+        for j in eachindex(x)
+            row = L[j, :]
+            y[j] = scale * x[j] + dot(row, y)
+        end
+        energy = sum(abs2, y) / 2
+        return y, energy
+    end
+    measured(x) = begin
+        y, energy = settled(x)
+        return (; energy, path=(; point=y))
+    end
+end
+@kernel held_cascade(L, x) = begin
+    rule = cascade_rule(L)
+    twice!() = begin
+        a, first_energy = settled(rule, x; scale=0.5)
+        b, second_energy = settled(rule, a)
+    end
+    columns!() = begin
+        cells = [measured(rule, x[:, j]) for j in axes(x, 2)]
+        energies = [cell.energy for cell in cells]
+        paths = stack(cell.path.point for cell in cells)
+    end
+end
+@kernel price_cell(x, rate) = begin
+    value = x * rate
+end
+@kernel price_parts(x, rate) = begin
+    charge = x * rate
+    change = x - rate
+end
+@kernel chosen_cells(table, ids, raw, rates, grid, values) = begin
+    charge(k) = table[ids[k], k] * rates[k]
+    choose!() = begin
+        values = [ids[k] > 0 ? table[ids[k], k] : raw[k] for k in eachindex(ids)]
+    end
+    choose_charge!() = begin
+        values = [ids[k] > 0 ? charge(k) : raw[k] for k in eachindex(ids)]
+    end
+    price!() = begin
+        grid = [price_cell(table[i, j], rates[i]) for i in axes(table, 1), j in axes(table, 2)]
+    end
+    parts!() = begin
+        prices = [price_parts(table[i, j], rates[i]) for i in axes(table, 1), j in axes(table, 2)]
+        grid = [p.charge for p in prices]
+        lastrow = [price_parts(table[end, j], rates[j]) for j in axes(table, 2)]
+        values = [p.change for p in lastrow]
+    end
+end
 @kernel swapped(a, b) = begin
     swap!() = begin
         a, b = b, a
@@ -693,6 +844,47 @@ end
         a = (; n, mu=a.mu + d / n, var=a.var + (d * d - a.var) / n)
     end
 end
+@kernel visit_counts(visits) = begin
+    go!() = begin
+        for i in eachindex(visits)
+            visits[i] += 1
+        end
+    end
+end
+@kernel add_columns(total, delta) = begin
+    go!() = begin
+        for i in axes(total, 2)
+            total[:, i] .+= delta
+        end
+    end
+end
+@kernel add_entries(total, i, delta) = begin
+    go!() = begin
+        total[i] += delta
+    end
+end
+@kernel add_from_self(x, j) = begin
+    go!() = begin
+        for i in eachindex(x)
+            x[i] += x[j]
+        end
+    end
+end
+@kernel deferred_sum(total, i, delta, take) = begin
+    go!() = begin
+        if take
+            total[i] += delta
+        end
+    end
+end
+# A small equation for the shipped reader loop. Two stations update one coordinate.
+ReactiveKernels.@kernel site_step(p, q, seen, mu, log_scale, draw, epsilon, gradient, step, scale) = begin
+    next_precision = p + step
+    next_pull = q + gradient
+    precision_step = step
+    pull_step = gradient
+end
+
 # One column of totals per bin. Each column of a batch goes to the bin it
 # names, in order, and several columns can name the same bin.
 @kernel binned(total, bin, value) = begin
@@ -1288,6 +1480,18 @@ end
         rows = Vector{typeof(v)}(undef, heights)
         rows[begin] = v
     end
+    before_last!() = begin
+        rows = Vector{typeof(v)}(undef, heights)
+        rows[depth] = v
+        v = @inbounds rows[end - 1]
+    end
+    by_order!() = begin
+        rows = Vector{typeof(v)}(undef, heights)
+        for i in 1:heights
+            rows[i] = i .* v
+        end
+        v = rows[x[end]]
+    end
     every!() = begin
         rows = Vector{typeof(v)}(undef, heights)
         rows[depth] = v
@@ -1456,6 +1660,40 @@ end
 @kernel late_rows(at, rows, v, x) = begin
     go!() = begin
         pick_late!(__self__, v)
+    end
+end
+# The input `at` belongs to the state. Only the copy into `rows` establishes
+# the layout of the free update's variable with the same spelling.
+@kernel double_late!(t, v) = begin
+    at = opaque(v)
+    u = copy(v)
+    u[at] += u[at]
+    t.result = u
+    t.rows = at
+end
+@kernel double_known!(t, v) = begin
+    at = opaque(v)
+    t.rows = at
+    u = copy(v)
+    u[at] += u[at]
+    t.result = u
+end
+@kernel add_late_rhs!(t, v, i) = begin
+    at = opaque(v)
+    u = copy(v)
+    u[i] += u[at]
+    t.result = u
+    t.rows = at
+end
+@kernel indexed_sum(at, rows, result, v, i) = begin
+    late!() = begin
+        double_late!(__self__, v)
+    end
+    known!() = begin
+        double_known!(__self__, v)
+    end
+    rhs!() = begin
+        add_late_rhs!(__self__, v, i)
     end
 end
 # The same, handed to an update that only reads it: no line is read by the example of the input `at`.
@@ -8029,6 +8267,18 @@ end
         y += replaced(rng, rng)
     end
 end
+# This call of named uses the held state's stream, even though the
+# definition in the caller is pure.
+@kernel held_draw_cells(y, rng, x) = begin
+    source = own_draws(y, rng)
+    named() = 0.0
+    read!() = begin
+        y = sum(named(source) + v for v in x)
+    end
+    handed!() = begin
+        y = sum(noise(source, rng) + v for v in x)
+    end
+end
 # The same three where an update of the state draws from the stream by its name. The build then holds it as a record,
 # and as one value above, and a text means the same in both.
 @kernel own_draws_record(y, rng) = begin
@@ -10225,7 +10475,7 @@ end
 @kernel holds_noted(sum_a, sum_b, x, n, out) = begin
     a = noted(sum_a)
     b = noted(sum_b)
-    # From the second round on, `a.seen` has the value of the round before, and `b` does not get it.
+    # From the second round on, `a.seen` has the value of the round before.
     in_loop!() = begin
         note!(b, x)
         for i in 1:n
@@ -10246,6 +10496,47 @@ end
             note!(a, x + i)
         end
         out = b.total
+    end
+    unguarded!() = begin
+        note!(b, x)
+        for i in 1:n
+            copy!(b, a)
+            note!(a, x + i)
+        end
+        out = b.seen
+    end
+    # This guard can be omitted on targets that always do the work.
+    work_guard!() = begin
+        note!(b, x)
+        for i in 1:n
+            if only_saves_work(i > 1)
+                copy!(b, a)
+            end
+            note!(a, x + i)
+        end
+        out = b.seen
+    end
+    skipped!() = begin
+        note!(b, x)
+        for i in 1:n
+            if i > 1
+                copy!(b, a)
+            end
+            if x > 0
+                note!(a, x + i)
+            end
+        end
+        out = b.seen
+    end
+    late!() = begin
+        note!(b, x)
+        for i in 1:n
+            if i > 2
+                copy!(b, a)
+            end
+            note!(a, x + i)
+            out += b.seen
+        end
     end
     # Without a loop: `snap` is made before `a.seen` has its first value.
     under_new_name!() = begin
@@ -10284,6 +10575,89 @@ end
                 copy!(b, a)
             end
             note!(a, x + i)
+        end
+        out = b.seen
+    end
+end
+# A copy can give a.seen a new value before the copy to b, even though
+# neither copy had a quantity for a.seen when the loop was built.
+@kernel earlier_copy(sum_a, sum_b, sum_c, x, n, out) = begin
+    a = noted(sum_a)
+    b = noted(sum_b)
+    c = noted(sum_c)
+    from_c!() = begin
+        note!(b, x)
+        note!(c, 10 * x)
+        for i in 1:n
+            if i > 1
+                copy!(a, c)
+                copy!(b, a)
+            end
+            note!(a, x + i)
+        end
+        out = b.seen
+    end
+    from_b!() = begin
+        note!(b, x)
+        for i in 1:n
+            if i > 1
+                copy!(a, b)
+                copy!(b, a)
+            end
+            note!(a, x + i)
+        end
+        out = b.total
+    end
+    conditional!() = begin
+        note!(b, x)
+        note!(c, 10 * x)
+        for i in 1:n
+            if i > 1
+                if x > 0
+                    copy!(a, c)
+                end
+                copy!(b, a)
+            end
+            note!(a, x + i)
+        end
+        out = b.seen
+    end
+    both_late!() = begin
+        note!(b, x)
+        for i in 1:n
+            if i > 1
+                copy!(a, c)
+                copy!(b, a)
+            end
+            note!(a, x + i)
+            note!(c, 10 * x + i)
+        end
+        out = b.seen
+    end
+    other_arm!() = begin
+        note!(b, x)
+        note!(c, 10 * x)
+        for i in 1:n
+            if i > 1
+                if x < 0
+                    copy!(a, c)
+                else
+                    copy!(b, a)
+                end
+            end
+            note!(a, x + i)
+        end
+        out = b.seen
+    end
+    at_end!() = begin
+        note!(b, x)
+        note!(c, 10 * x)
+        for i in 1:n
+            if i > 1
+                copy!(b, a)
+            end
+            note!(a, x + i)
+            copy!(a, c)
         end
         out = b.seen
     end
@@ -15775,9 +16149,18 @@ end
         return t
     end
 end
-@kernel steps_beside(n, t) = begin
+@kernel holds_both_steps(t) = begin
     up = adds_by(t)
     twice = doubles_by(t)
+    step_both!() = begin
+        step!(up)
+        step!(twice)
+    end
+end
+@kernel steps_beside(x, n, t) = begin
+    up = adds_by(t)
+    twice = doubles_by(t)
+    both = holds_both_steps(t)
     free!() = begin
         n = n + 1
         return n
@@ -15788,6 +16171,104 @@ end
     steps_with_a_value!() = begin
         v = free!()
         step!(twice, v)
+    end
+    value_of_the_other!() = begin
+        v = step!(up)
+        step!(twice, v)
+    end
+    twice_with_up!() = begin
+        step!(twice, step!(up))
+    end
+    up_with_twice!() = begin
+        step!(up, step!(twice))
+    end
+    up_with_up!() = begin
+        step!(up, step!(up))
+    end
+    more_than_a_step!() = begin
+        step!(twice, free!() + 1)
+    end
+    twice_a_step!() = begin
+        step!(twice, 2 * step!(up))
+    end
+    with_a_name!() = begin
+        x = step!(twice, step!(up))
+    end
+    inside_a_sum!() = begin
+        x = step!(twice, step!(up)) + n
+    end
+    in_a_loop!() = begin
+        for i in 1:2
+            step!(twice, free!())
+        end
+    end
+    in_a_branch!() = begin
+        if n > 1
+            step!(twice, free!())
+        else
+            step!(up, free!())
+        end
+    end
+    one_after_another!() = begin
+        step!(twice, free!())
+        step!(up, free!())
+        step!(twice, step!(up))
+    end
+    three_deep!() = begin
+        x = step!(up, step!(twice, step!(up, free!())))
+    end
+    # The state that holds the two holds them with a dot, and an argument is handed one of them.
+    by_a_dot!() = begin
+        step!(both.twice, free!())
+    end
+    by_two_dots!() = begin
+        step!(both.twice, step!(both.up))
+    end
+    by_their_holder!() = begin
+        step_both!(both)
+    end
+    step_it!(p) = begin
+        step!(p, free!())
+    end
+    handed_twice!() = begin
+        step_it!(twice)
+    end
+    handed_both!() = begin
+        step_it!(up)
+        step_it!(twice)
+    end
+end
+# One held state that keeps nothing of its own, and two of one text that were given different quantities.
+@kernel steps_alone(x, n, t) = begin
+    up = adds_by(t)
+    free!() = begin
+        n = n + 1
+        return n
+    end
+    with_itself!() = begin
+        step!(up, step!(up))
+    end
+    with_a_step!() = begin
+        step!(up, free!())
+    end
+end
+@kernel steps_of_two(x, n, t) = begin
+    up = adds_by(t)
+    more = adds_by(n)
+    one_with_the_other!() = begin
+        step!(more, step!(up))
+        x = n
+    end
+end
+# The same two states, and a draw in the place of the step.
+@kernel draws_beside(x, t, rng) = begin
+    up = adds_by(t)
+    twice = doubles_by(t)
+    with_a_draw!() = begin
+        step!(twice, rand(rng))
+    end
+    with_a_step_that_draws!() = begin
+        step!(up, step!(twice, rand(rng)))
     end
 end
 # A state with an update of the name that the state which its other update is handed has too.
@@ -16391,6 +16872,7 @@ end
 end
 
 isapprox_record(a::NamedTuple, b::NamedTuple) = keys(a) == keys(b) && all(map(isapprox, values(a), values(b)))
+isapprox_record(a::Tuple, b::Tuple) = length(a) == length(b) && all(map(isapprox_record, a, b))
 isapprox_record(a, b) = isapprox(a, b; atol=1e-14)
 # The values of a case against the values it expects. `map` over two tuples stops at the shorter one,
 # so the two lengths are compared first: a case that expects fewer values than it gets does not pass.
@@ -16404,9 +16886,11 @@ _python(x::AbstractFloat) = "np.float64($(repr(Float64(x))))"
 _python(x::AbstractVector) = "np.array([$(join(map(_python, x), ","))])"
 _python(x::AbstractMatrix) = "np.array([$(join(map(_python, eachrow(x)), ","))])"
 _python(x::NamedTuple) = "($(join(map(_python, values(x)), ","))$(isempty(x) ? "" : ","))"
+_python(x::Tuple) = "($(join(map(_python, x), ","))$(isempty(x) ? "" : ","))"
 _python(::Nothing) = "None"
 # Emitted JAX returns a tuple of outputs, with a record as a dictionary.
 _python_output(x) = _python(x)
+_python_output(x::Tuple) = "($(join(map(_python_output, x), ","))$(isempty(x) ? "" : ","))"
 _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k, v) in pairs(x)), ", "))}"
 
 # ---- An argument of a kernel's call that is no name --------------------------
@@ -17573,6 +18057,32 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         ("build_type_number", merge(typed.inputs, (; mean=[1.0, 2.0])), "built for mean isa Number"),
         ("build_equation_value", merge(there.inputs, (; prior=nothing)), "built for !isnothing(prior)"),
     ]
+    # The first copy can run only after a complete iteration. The first
+    # two trip counts leave the destination at its initial value.
+    function previous_seen(x, n, threshold)
+        seen, total, accumulated = x, x, zero(x)
+        source_total = zero(x)
+        local previous
+        for i in 1:n
+            if i > threshold
+                seen, total = previous, source_total
+            end
+            previous = x + i
+            source_total += previous
+            accumulated += seen
+        end
+        (; seen, total, accumulated)
+    end
+    @test [previous_seen(2.0, n, 1).seen for n in 0:3] == [2.0, 2.0, 3.0, 4.0]
+    guarded_copies = map(0:3) do n
+        data = (; sum_a=0.0, sum_b=0.0, x=2.0, n, out=0.0)
+        expected_copy = previous_seen(data.x, n, 1)
+        ("previous_read_$n" => (owned(S.holds_noted, :in_loop!, data, (:out,)), (expected_copy.seen,), 0),
+         "previous_return_$n" => (owned(S.holds_noted, :returned!, data, (:out, :b_seen)), (expected_copy.total, expected_copy.seen), 0),
+         "previous_late_$n" => (owned(S.holds_noted, :late!, data, (:out,)), (previous_seen(data.x, n, 2).accumulated,), 0))
+    end
+    earlier_values = (; sum_a=0.0, sum_b=0.0, sum_c=0.0, x=2.0, n=2, out=0.0)
+    earlier_case(update) = owned(S.earlier_copy, update, earlier_values, (:out,))
     nested = (; a=0.0, go=true, n=3, v=[1.0, -1.0, 2.0])
     flagged = (; flags=[true, true, false], v=[1.0, -1.0, 2.0], n=3)
     rounds = (; count=[7, 8], index=[9, 9, 9], x=[1.0, 2.0, 3.0], X=[1.0 2.0; 3.0 4.0], a=0.0)
@@ -17621,6 +18131,10 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
     @test occursin("band_sum", cpp_source(band; name=:band_sum))
     cases = [
         decided...,
+        Iterators.flatten(guarded_copies)...,
+        "previous_at_end" => (earlier_case(:at_end!), (20.0,), 0),
+        "previous_other_arm" => (earlier_case(:other_arm!), (3.0,), 0),
+        "previous_unread" => (earlier_case(:from_b!), (2.0,), 0),
         counted_narrow...,
         "nested_indices" => (indexed, (0.5, 0.1), 0),
         "dotted_comparisons" => (band, (1.5,), 0),
@@ -17631,6 +18145,54 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         # Also run this through JAX. The integer the step returns fills three entries of the original row.
         "fill_row_from_step" => (owned(S.place_before_step, :fill_row!, (; w=[3.0, 5.0], m=[1.0 2.0 5.0; 3.0 4.0 6.0], k=1),
             (:m, :k)), ([2.0 2.0 2.0; 3.0 4.0 6.0], 2), 0),
+        "slice_column" => (owned(S.slice_iteration, :column!, (; rows=X, k=1, total=0.0), (:rows, :k, :total)),
+            (zeros(2, 2), 1, 13.0), 0),
+        "slice_row" => (owned(S.slice_iteration, :row!, (; rows=X, k=2, total=0.0), (:total,)), (11.0,), 0),
+        "result_pick" => (owned(S.slice_result, :pick!, (; a=X, i=2, j=1, total=0.0), (:total,)), (2.0,), 0),
+        "result_call" => (owned(S.slice_result, :made!, (; a=X, i=1, j=2, total=0.0), (:total,)), (7.0,), 0),
+        "result_nested" => (owned(S.slice_result, :select!, (; a=X, i=[2, 1], j=2, total=0.0), (:total,)), (3.0,), 0),
+        "joint_swap" => (owned(S.joint_entries, :swap!, (; a=[5.0, 7.0], b=X, k=2), (:a,)), ([7.0, 5.0],), 0),
+        "joint_slice" => (owned(S.joint_entries, :together!, (; a=[5.0, 7.0], b=X, k=1), (:a, :b)),
+            ([4.0, 7.0], [10.0 2.0; 14.0 4.0]), 0),
+        "joint_call" => (owned(S.joint_entries, :through!, (; a=[5.0, 7.0], b=X, k=1), (:a, :b, :k)),
+            ([5.0, 12.0], [1.0 10.0; 3.0 14.0], 2), 0),
+        "joint_repeated" => (owned(S.joint_entries, :repeated!, (; a=[5.0, 7.0], b=X, k=2), (:a,)), ([5.0, 9.0],), 0),
+        "joint_fields" => (owned(S.joint_entries, :fields!,
+            (; a=[5.0, 7.0], b=(; value=[0.0, 1.0], slope=X), k=2), (:b,)),
+            ((; value=[0.0, 12.0], slope=[1.0 5.0; 3.0 7.0]),), 0),
+        "slice_matrix" => (owned(S.slice_iteration, :matrix!, (; rows=X, k=1, total=0.0), (:total,)), (1324.0,), 0),
+        "chosen_branch" => (owned(S.chosen_cells, :choose!,
+            (; table=X, ids=[2, 0], raw=[7.0, 9.0], rates=[3.0, -2.0], grid=zeros(2, 2), values=zeros(2)),
+            (:values,)), ([3.0, 9.0],), 0),
+        "chosen_method" => (owned(S.chosen_cells, :choose_charge!,
+            (; table=X, ids=[2, 0], raw=[7.0, 8.0], rates=[3.0, -2.0], grid=zeros(2, 2), values=zeros(2)),
+            (:values,)), ([9.0, 8.0],), 0),
+        "chosen_grid" => (owned(S.chosen_cells, :price!,
+            (; table=X, ids=[2, 0], raw=[7.0, 9.0], rates=[3.0, -2.0], grid=zeros(2, 2), values=zeros(2)),
+            (:grid,)), ([3.0 6.0; -6.0 -8.0],), 0),
+        "chosen_parts" => (owned(S.chosen_cells, :parts!,
+            (; table=X, ids=[2, 0], raw=[7.0, 9.0], rates=[3.0, -2.0], grid=zeros(2, 2), values=zeros(2)),
+            (:grid, :values)), ([3.0 6.0; -6.0 -8.0], [0.0, 6.0]), 0),
+        "method_read" => (owned(S.method_cells, :read!,
+            (; x=[1.0 2.5 4.0; 4.0 3.0 2.0], rate=2.0, totals=zeros(3), slopes=zeros(2, 3), total=0.0),
+            (:totals, :slopes)), ([10.0, 11.0, 12.0], [2.0 5.0 8.0; 8.0 6.0 4.0]), 0),
+        "method_sum" => (owned(S.method_cells, :add!,
+            (; x=[1.0, 2.5, 4.0], rate=2.0, totals=zeros(3), slopes=zeros(2, 3), total=0.0), (:total,)), (15.0,), 0),
+        "method_empty" => (owned(S.method_cells, :read!,
+            (; x=zeros(2, 0), rate=2.0, totals=zeros(0), slopes=zeros(2, 0), total=0.0),
+            (:totals, :slopes)), (Float64[], zeros(2, 0)), 0),
+        "method_counted" => (owned(S.method_cells, :counted!,
+            (; x=[1.0, 2.5, 4.0], rate=2.0, totals=zeros(3), slopes=zeros(2, 3), total=0.0),
+            (:totals,)), ([2.0, 5.0, 8.0],), 0),
+        "zip_grow" => (owned(S.zipped_parts, :grow!,
+            (; xs=([1.0, 2.0], [3.0], [4.0, 5.0, 6.0]), steps=(0.5, 1.0, -1.0), on=(true, false, true), total=0.0),
+            (:xs, :total)), (([1.5, 2.0], [3.0], [3.0, 5.0, 6.0]), 17.5), 0),
+        "zip_spread" => (owned(S.zipped_parts, :spread!,
+            (; xs=([1.0, 2.0], [3.0], [4.0, 5.0, 6.0]), steps=(0.5, 1.0, -1.0), on=(true, false, true), total=0.0),
+            (:xs, :total)), (([1.0, 2.0], [3.0], [4.0, 5.0, 6.0]), 20.0), 0),
+        "zip_fields" => (owned(S.zipped_parts, :fields!,
+            (; xs=((; value=1.0), (; value=3.0)), steps=(1.0, 2.0), on=(false, true), total=0.0),
+            (:xs, :steps, :total)), (((; value=2.0), (; value=5.0)), (1.0, 2.0), 12.0), 0),
         # A loop over three ranges, one whose second range counts up to the index
         # of the first, and one inside a loop that `break` leaves.
         "nest_three_ranges" => (owned(S.nests, :three_ranges!, nested, (:a,)), (26.0,), 0),
@@ -17766,6 +18328,17 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         "write_columns" => (owned(S.grid, :columns!, (; A=reshape(collect(1.0:12.0), 3, 4), picked=[4, 2],
             V=[-1.0 -4.0; -2.0 -5.0; -3.0 -6.0]), (:A,)),
             ([1.0 -4.0 7.0 -1.0; 2.0 -5.0 8.0 -2.0; 3.0 -6.0 9.0 -3.0],), 0),
+        "add_visit" => (owned(S.visit_counts, :go!, (; visits=[3, 0, 7]), (:visits,)), ([4, 1, 8],), 0),
+        "add_from_self" => (owned(S.add_from_self, :go!, (; x=[2.0, 4.0, 8.0], j=2), (:x,)), ([6.0, 8.0, 16.0],), 0),
+        "add_column" => (owned(S.add_columns, :go!, (; total=[1.0 2.0; 3.0 4.0], delta=[0.5, -1.0]), (:total,)),
+            ([1.5 2.5; 2.0 3.0],), 0),
+        "add_repeated" => (owned(S.add_entries, :go!, (; total=[3.0, 2.0], i=[2, 2], delta=[5.0, 7.0]), (:total,)),
+            ([3.0, 9.0],), 0),
+        "add_sites" => (ReactiveKernelMethods.reader_site_visits((; site_visit=S.site_step);
+            precision=[1.0, 2.0], pull=[3.0, 5.0], seen=[false, false], precision_sum=[3.0], pull_sum=[8.0],
+            offsets=[0, 1, 2], coordinate=[1, 1], position=[1], batch=[1, 2], mean=[0.0], log_scale=[0.0],
+            draw=[0.0], epsilon=[0.0], gradient=[2.0 3.0], step=0.5, scale=1.0),
+            ([1.5, 2.5], [5.0, 8.0], [true, true], [4.0], [13.0]), 0),
         "column_sum" => (owned(S.binned, :add_columns!, binned, (:total,)), ([3.0 1.0 5.0; 5.0 0.0 3.0],), 0),
         "column_from_itself" => (owned(S.binned, :reflect_columns!, binned, (:total,)), ([6.0 2.0 10.0; 10.0 0.0 6.0],), 0),
         # Slot 3 reads the column that slot 1 moved: dot([3, 7], [3.5, 8.5]) = 70.
@@ -17963,6 +18536,11 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
             (20.0, 2.0), 0),
         # The receiver and the name alone give the same count.
         "member_receiver_and_name" => (owned(S.holds_sightings, :mixed!, (; seen=10.0, inner_seen=0.0), (:inner_seen,)), (3.0,), 0),
+        # The call of an update on one of two held states with the same values, with a step in its other argument.
+        "member_held_beside_a_step" => (owned(S.steps_beside, :steps_with_a_step!, (; x=1.0, n=2.0, t=3.0), (:n, :t)),
+            (3.0, 18.0), 0),
+        "member_held_beside_a_held_step" => (owned(S.steps_beside, :one_after_another!, (; x=1.0, n=2.0, t=3.0), (:n, :t)),
+            (4.0, 1058.0), 0),
         "member_name_alone" => (owned(S.holds_sightings, :names!, (; seen=10.0, inner_seen=0.0), (:inner_seen,)), (3.0,), 0),
         # The held state's `level` is the holder's `mode`, and the held state fixed a `mode` of its own:
         # the write to `level` was refused up to 0.1.94.
@@ -17987,6 +18565,10 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         # A transition that is a method without `!` gives what the method returns, under the name of its `return`.
         "pure_recurrence" => (owned(S.cascade, :settled, (; x=[1.0, 2.0], L=[0.0 0.0; 0.5 0.0]), (:energy,)), (3.625,), 0),
         "pure_with_arguments" => (owned(S.springs, :energy, (; stiffness=2.0, a=[1.0, 2.0], b=[3.0, 5.0]), (:value,)), (13.0,), 0),
+        "held_twice" => (owned(S.held_cascade, :twice!, (; L=[0.0 0.0; 0.5 0.0], x=[2.0, 4.0]),
+            (:a, :first_energy, :b, :second_energy)), ([1.0, 2.5], 3.625, [1.0, 3.0], 5.0), 0),
+        "held_columns" => (owned(S.held_cascade, :columns!, (; L=[0.0 0.0; 0.5 0.0], x=[1.0 2.0; 2.0 3.0]),
+            (:energies, :paths)), ([3.625, 10.0], [1.0 2.0; 2.5 4.0]), 0),
         "mapped_kernel" => (owned(S.descent, :step!, (; columns..., rate=0.5), (:X, :values)), (descended, [4.5, 4.5, 0.5]), 0),
         "mapped_given_kernel" => (compile_state_transition(S.descent, :given!, (; columns..., rate=0.5);
             bindings=(; cell=S.projection), outputs=(:X,)), (descended,), 0),
@@ -18054,6 +18636,30 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         @test calls[] == n
         @test isapprox_values(values(transition!(native)), expected)
         @test calls[] == 2n
+    end
+    @testset "slice addition in $name" for name in ("add_visit", "add_column", "add_from_self", "add_repeated", "add_sites")
+        s, expected, _ = last(only(filter(pair -> first(pair) == name, cases)))
+        @test check_program(s) === s
+        text = program_text(s.program)
+        local P = ReactiveKernels.Procedures
+        procedure = resolved_procedure(s).procedure
+        result = P.interpret(procedure, (s.inputs[n] for n in s.program.inputs)...)
+        @test (length(expected) == 1 ? (result,) : Tuple(result)) == expected
+        if name == "add_repeated"
+            # Julia reads both old entries before replacing either. The last write wins.
+            @test !occursin("add = true", text)
+        elseif name == "add_sites"
+            @test count("add = true", text) == 2
+            additions(block) = sum(step -> step isa P.ReplaceSlice ? Int(step.add) :
+                sum(additions, P.blocks(step); init=0), block; init=0)
+            @test additions(procedure.body) == 2
+        else
+            @test count("replace_slice(", text) == count("add = true", text) == 1
+            @test count("read_slice(", text) == (name == "add_from_self" ? 1 : 0)
+            loop = only(filter(x -> x isa P.Repeat, procedure.body))
+            @test only(filter(x -> x isa P.ReplaceSlice, loop.body)).add
+            @test count(x -> x isa P.ReadSlice, loop.body) == (name == "add_from_self" ? 1 : 0)
+        end
     end
     # A default sees the arguments declared before it and no later one, also where the call gives the later one
     # (0.1.97). Each is built by itself and held to the same text in plain Julia, which gives these values from 1.10.12
@@ -19316,11 +19922,17 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         @test isapprox_values(values(run!(s)), expected)
         @test isapprox_values(values(transition!(native)), expected)
     end
-    # Built without a word, `in_loop!` would give `out = 2.0`, what `b.seen` was before the loop, and `returned!` would
-    # give it as `b_seen`, where the value of the last copy is 4.0. The words name the field, also for a copy under a
-    # new name.
+    # Plain Julia gives b.seen the values 20, 2, 20 and 21 respectively.
+    # Taking a.seen from the previous round instead would give 3 in all four.
+    @testset "another copy may already have set the source: $update" for (update, outputs) in (
+            (:from_c!, (:out,)), (:from_b!, (:out, :b_seen)), (:conditional!, (:out,)), (:both_late!, (:out,)))
+        @test_throws "a copy leaves out the field `b_seen`" owned(S.earlier_copy, update, earlier_values, outputs)
+    end
+    # A copy cannot take the field on the first round, or after a round
+    # that could have skipped the assignment, even for a positive example x.
     @testset "a field that a copy leaves out is not read: $update" for (update, outputs, field) in (
-            (:in_loop!, (:out,), "b_seen"), (:returned!, (:out, :b_seen), "b_seen"), (:under_new_name!, (:out,), "snap_seen"))
+            (:unguarded!, (:out,), "b_seen"), (:work_guard!, (:out,), "b_seen"),
+            (:skipped!, (:out,), "b_seen"), (:under_new_name!, (:out,), "snap_seen"))
         @test_throws "a copy leaves out the field `$field`, which is read or returned after it" left_out(update; outputs)
     end
     # The same for a field that is a named tuple. By reading its source, 0.1.96 refused these texts without `hints` for the two
@@ -21419,10 +22031,11 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         values=[10.0, 20.0, 30.0], shift=[1.0, 0.5]), (:point,)))
     # Each way to read several results, of a function of `bindings` and of a
     # kernel of the module, with and without a function among its arguments,
-    # gives a program in which every value is there where it is read.
+    # gives a program in which every value is there where it is read. So
+    # does a guarded copy from a previous round, even when n is zero.
     @testset "$name is a sound program" for (name, (s, _, _)) in cases
         occursin("results_", name) || startswith(name, "kernel_") || startswith(name, "function_") ||
-            startswith(name, "own_names_") || startswith(name, "own_draws_") || continue
+            startswith(name, "own_names_") || startswith(name, "own_draws_") || startswith(name, "previous_") || continue
         @test check_program(s) === s
     end
     # A condition on the size of what a round reads is the run's to decide, so the method takes a matrix of another size.
@@ -21514,9 +22127,14 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         @test all(n -> ReactiveKernelMethods._kernel_is_scratch(scope, n), scratch)
         @test !ReactiveKernelMethods._kernel_is_scratch(scope, :joined)
     end
-    @testset "rows[$index] is refused" for (update, index) in ((:last!, "end"), (:first!, "begin"), (:every!, ":"))
+    @testset "rows[$index] is refused" for (update, index) in (
+            (:last!, "end"), (:first!, "begin"), (:before_last!, "end - 1"), (:every!, ":"))
         @test_throws "rows[$index]: a bank has no `end`, `begin` or `:`" owned(S.banked, update, bank, (:v,))
     end
+    # The last index of the vector x is valid even when it selects a bank entry.
+    by_order = owned(S.banked, :by_order!, (; bank..., x=[4, 1, 3]), (:v,))
+    @test only(values(run!(by_order))) == 3 .* bank.v
+    @test only(values(transition!(prepare_julia(by_order)))) == 3 .* bank.v
     @test_throws "writes every entry at once" ReactiveKernelMethods._kr_entry_write(:(rows[:]), :v, :env, LineNumberNode(1), S,
         :(rows[:] = v))
     @test_throws r"missing phase-point input p" free(S.hmc!, (; q, uniform=0.5, stepsize=h, n=3), (:q,))
@@ -21556,6 +22174,20 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
     @test_throws "the state was given no update `measure!` here, so the call returns no value; give it one where the " *
         "state is held" owned(S.gives_no_update, :run!, measured, (:y,))
     expanded(text) = macroexpand(S, Meta.parse(text))
+    for update in (:read!, :handed!)
+        @test_throws "a comprehension must not change the state or draw from a stream" owned(
+            S.held_draw_cells, update, (; y=0.0, rng=random_stream(3, 2), x=ones(2)), (:y,))
+    end
+    @testset "fixed tuples in zip" begin
+        together(xs, steps) = owned(S.zipped_parts, :spread!, (; xs, steps, on=(), total=1.0), (:total,))
+        @test_throws "tuples of the same length" together(([1.0], [2.0]), (1.0,))
+        @test_throws "tuples of parts" together([1.0, 2.0], (1.0, 2.0))
+        @test values(run!(together((), ()))) == (1.0,)
+        for leave in ("break", "return")
+            @test_throws "in a loop over `zip`" expanded(
+                "@kernel skip(xs, ys) = begin\n go!() = begin\n for (x,y) in zip(xs,ys)\n $leave\n end\n end\nend")
+        end
+    end
     # In a state's equations a call under one name makes a phase point or a held state.
     # A name may stand for the input by position or after a keyword.
     @testset "an input to a phase point or a held state needs a name" begin
@@ -21568,12 +22200,12 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
             "the input" equation("path = walk(x, 2; step=x)")
         @test equation("point = measured_point(; measure=cos, q=x)") isa Expr
     end
-    @testset "an indexed assignment that cannot be made together" begin
+    @testset "entries assigned together" begin
         indexed_targets(line) = macroexpand(S.BoundPlaces, Meta.parse(
             "@kernel targets(x, i, a, b) = begin\n run!() = begin\n $line\n end\nend"))
-        @test_throws "`(x[pick(2) + 1], x[1]) = (1.0, 2.0)`. Write each entry on its own line" indexed_targets(
-            "x[pick(2) + 1], x[1] = 1.0, 2.0")
-        @test_throws "Write each entry on its own line" indexed_targets("x[i], x[1] = a, b")
+        @test indexed_targets("x[pick(2) + 1], x[1] = 1.0, 2.0") isa Expr
+        @test indexed_targets("x[i], x[1] = a, b") isa Expr
+        @test_throws "shares the array" indexed_targets("x[i], b[:, i] = a, x")
         @test indexed_targets("x[pick(2) + 1] = 1.0\n x[1] = 2.0") isa Expr
         # A swap between fixed entries already works (case `swap_entries`).
         @test indexed_targets("x[1], x[2] = x[2], x[1]") isa Expr
@@ -21614,10 +22246,10 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         "holder's text sets it to 0 where it starts the sums and adds one to it beside each `add!`" owned(
         S.uncounted_sums, :take!, (; x=[1.0], sums_shift=[0.5], sums_total=[0.0], sums_squares=[0.0]), (:sums_total,))
     @test_throws r"collects one number from every cell.*write `stack\(t\.slope" owned(S.descent, :misread!, columns, (:X,))
-    @test_throws r"more than one axis" macroexpand(S, :(@kernel grid(X, w) = begin
+    @test_throws r"stacked results over these axes" macroexpand(S, :(@kernel grid(X, w) = begin
         step!() = begin
             terms = [projection(X[:, j], w[k]) for j in axes(X, 2), k in eachindex(w)]
-            return [t.value for t in terms]
+            return stack(t.slope for t in terms)
         end
     end))
     # What the build decides: the refusals, each with the form to use instead.
@@ -21761,12 +22393,12 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
                     x = 4 * half(x)
                 end
             end)),
-        # The cell of a comprehension calls one kernel, with its inputs by position.
-        "a cell that calls no kernel" => ("the comprehension `[x[i] ^ 2 for i = eachindex(x)]`; call one kernel in its cell, with its inputs by position, " *
-            "as in `[cell(A[:, j], b) for j in axes(A, 2)]`",
-            :(@kernel squares(x, y) = begin
+        # A method still needs a single range of known length.
+        "a method over a runtime count" => ("call it over an array, `eachindex` or `axes`",
+            :(@kernel squares(x, y, n) = begin
+                square(v) = v^2
                 go!() = begin
-                    y = [x[i]^2 for i in eachindex(x)]
+                    y = [square(x[i]) for i in 1:n]
                 end
             end)),
         "a cell with a keyword" => ("the comprehension `[projection(X[:, j]; w) for j = axes(X, 2)]`; call one kernel in its cell, with its inputs by position",
@@ -21777,21 +22409,17 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
                     return values
                 end
             end)),
-        "a method of the state in a cell" => ("the method half in the cell of a comprehension; call a kernel there, as in `[cell(A[:, j], b) for j in axes(A, 2)]`, " *
-            "and a method in a loop",
-            :(@kernel method_cell(X, w) = begin
-                half(x) = x ./ 2
+        "a draw in a cell" => ("a method, a draw or the field of an entry inside a generator",
+            :(@kernel method_cell(X, rng) = begin
                 go!() = begin
-                    terms = [half(X[:, j]) for j in axes(X, 2)]
-                    X = stack(t.value for t in terms)
+                    X = stack([X[:, j] .+ randn(rng) for j in axes(X, 2)])
                 end
             end)),
-        "the index outside a slice" => ("`X[1, j]` in the cell of a comprehension; give the cell a whole value, or a slice that counts along the last axis, " *
-            "as in `A[:, j]`",
+        "stacking away from the last axis" => ("stacked results over these axes",
             :(@kernel entry_cell(X, w) = begin
                 go!() = begin
                     terms = [projection(X[1, j], w) for j in axes(X, 2)]
-                    values = [t.value for t in terms]
+                    values = stack(t.slope for t in terms)
                     return values
                 end
             end)),
@@ -22827,24 +23455,39 @@ end
     end
 end
 
-# The calls below take one to three vectors and give one vector or one number. With one such result the C++
-# entry takes pointers and lengths. Its header checks the call, and the host prints the length it got.
+# Vectors and numbers use pointers and lengths. A matrix uses the record interface.
 module ArgumentCpp
 using ReactiveKernelMethods: cpp_source, cpp_header
 include("portable_c_host.jl")
+function check(s, name, expected::AbstractMatrix)
+    decl, body = String[], IOBuffer()
+    println(body, "static void check(void) {\n  $(name)_inputs in = {0};\n  $(name)_outputs out = {0};")
+    assign!(body, decl, "in", s.inputs)
+    buffers!(body, decl, "out.rk_result", expected)
+    println(body, "  int status = $name(&in, &out);\n  printf(\"case 1 status %d\\n\", status);")
+    emit_print(body, "1 total", "out.rk_result", expected)
+    println(body, "}")
+    host = host_program(decl, String(take!(body)), ["check"])
+    lines = output_lines(compile_and_run(cpp_source(s; name), cpp_header(s; name), host))
+    lines[("case", "1")] == "status 0" && parity(lines, 1, "total", expected; exact=true)
+end
 function check(s, name, expected)
     decl, args = String[], String[]
     for n in s.program.inputs
         v = s.inputs[n]
-        push!(decl, "static double $n[] = {$(join(cvalue.(v), ", "))};")
-        push!(args, "$n, $(length(v))")
+        if v isa AbstractVector
+            push!(decl, "static $(ctype(eltype(v))) $n[] = {$(join(cvalue.(v), ", "))};")
+            push!(args, "$n, $(length(v))")
+        else
+            push!(args, cvalue(v))
+        end
     end
     if expected isa AbstractVector
-        out = "double result[$(length(expected))] = {0}; int64_t length = -1;"
+        out = "$(ctype(eltype(expected))) result[$(length(expected))] = {0}; int64_t length = -1;"
         push!(args, "result, $(length(expected)), &length")
         print_result = """
             printf(" %lld", (long long)length);
-            if (length == $(length(expected))) for (int64_t i = 0; i < length; ++i) print_double(result[i]);
+            if (length == $(length(expected))) for (int64_t i = 0; i < length; ++i) $(printer(eltype(expected)))(result[i]);
         """
     else
         out = "double result = 0;"
@@ -22863,6 +23506,48 @@ function check(s, name, expected)
     lines = output_lines(compile_and_run(cpp_source(s; name), cpp_header(s; name), host_program(decl, body, ["check"])))
     lines[("case", "1")] == "status 0" && parity(lines, 1, "total", expected; exact=true)
 end
+end
+
+@testset "an unrelated input cannot establish either index of a slice addition" begin
+    build(step, at, rows=[1, 1], i=1) = compile_state_transition(UpdateSyntax.indexed_sum, step,
+        (; at, rows, result=zeros(3), v=[1.0, 3.0, 5.0], i); outputs=(:result, :rows),
+        bindings=(; opaque=v -> rows isa Int ? Base.inferencebarrier(2) : [2, 2]))
+    @test_throws "a line of the text was read by the example of the input `at`, `Int64`" build(:late!, 1)
+    for (step, at) in ((:late!, [1, 1]), (:known!, 1), (:known!, [1, 1]))
+        s = build(step, at)
+        @test occursin("_replace_entries", program_text(s.program))
+        @test values(run!(s)) == ([1.0, 6.0, 5.0], [2, 2])
+    end
+    # A known scalar destination alone cannot justify a scalar read of u[at].
+    # Hide the type of the scalar result from inference. The later copy
+    # agrees with the input but cannot justify a scalar read at this line.
+    s = build(:rhs!, 1, 1)
+    @test !occursin("add = true", program_text(s.program))
+    @test values(run!(s)) == ([4.0, 3.0, 5.0], 2)
+    s = build(:rhs!, 1, [1, 1], [1, 1])
+    @test occursin("_replace_entries", program_text(s.program))
+    @test values(run!(s)) == ([4.0, 3.0, 5.0], [2, 2])
+end
+
+@testset "deferring a write leaves the slice alone on the other path" begin
+    s = compile_state_transition(UpdateSyntax.deferred_sum, :go!, (; total=[3.0, 2.0], i=2, delta=7.0, take=false);
+        outputs=(:total,), stored_outside=(:total,))
+    @test check_program(s) === s
+    @test !occursin("add = true", program_text(s.program))
+    @test run!(s).total == [3.0, 2.0]
+    @test run!(s; take=true).total == [3.0, 9.0]
+end
+
+@testset "an emitted C++ entry adds to a slice" begin
+    U = UpdateSyntax
+    for (name, state, inputs, output, expected) in (
+            (:add_visit, U.visit_counts, (; visits=[3, 0, 7]), :visits, [4, 1, 8]),
+            (:add_from_self, U.add_from_self, (; x=[2.0, 4.0, 8.0], j=2), :x, [6.0, 8.0, 16.0]),
+            (:add_repeated, U.add_entries, (; total=[3.0, 2.0], i=[2, 2], delta=[5.0, 7.0]), :total, [3.0, 9.0]),
+            (:add_column, U.add_columns, (; total=[1.0 2.0; 3.0 4.0], delta=[0.5, -1.0]), :total, [1.5 2.5; 2.0 3.0]))
+        s = compile_state_transition(state, :go!, inputs; outputs=(output,))
+        @test ArgumentCpp.check(s, name, expected)
+    end
 end
 
 @testset "an argument of a kernel's call that is no name is computed once, in the equation of the call" begin
@@ -23525,14 +24210,15 @@ end
         @test julia_within(guarded) == (5.0, 3.0, [1.0, 2.0])
         @test occursin(order, refused_within(guarded))
     end
-    @testset "into an expression: $line" for (line, root, instead) in ((:(w'[1] = 4.0), "w'", :(w[1] = 4.0)),
-            (:(identity.(w)[1] = 4.0), "identity.(w)", nothing))
+    # The adjoint shares storage with w. The broadcast writes a fresh array, so it leaves no write to w.
+    @testset "into an expression: $line" for (line, root, instead) in ((:(w'[1] = 4.0), "w'", (:(w[1] = 4.0),)),
+            (:(identity.(w)[1] = 4.0), "identity.(w)", ()))
         @test refused_within((:(go!() = (x = ($line; sum(w)))),)) == "a kernel update cannot use the assignment " *
             "`$(line)` inside an expression; $order. Check whether `$root` shares storage. For a view, write through " *
             "the original array at the corresponding indices"
         @test refused_within((:(go!() = ($line; x = sum(w))),)) isa String
         in_julia = julia_within((:(go!() = (x = ($line; sum(w)))),))
-        @test run_within((:(go!() = ($instead; x = sum(w))),)) == (in_julia[1:2], in_julia[1:2])
+        @test run_within((:(go!() = ($(instead...); x = sum(w))),); outputs=(:x, :n, :w)) == (in_julia, in_julia)
     end
     # Where the expression can be an array of the state itself, the words name that array.
     @testset "into an expression that can be an array of the state" begin
@@ -23993,22 +24679,35 @@ end
     @test isnothing(ReactiveKernelMethods._build_choice(x))
     @test isnothing(ReactiveKernelMethods._kr_find_choice(x, :env, ()))
 end
-# Julia that stops where the text is defined: a function in its long form as an argument, a macro inside an expression, and
-# the entries of a computed value at indices that have a name.
-@testset "not built yet: $line" for (line, instead, value) in (
-        (:(x = sum(map(function (v) 2 * v end, w))), :(x = sum(map(v -> 2 * v, w))), 12.0),
-        (:(x = sum((@. 2 * w))), :(x = sum(2 .* w)), 12.0), (:(x = sum(@view w[1:2])), :(x = sum(view(w, 1:2))), 3.0),
-        (:(x = sum((2w)[order])), :(y = 2w; x = sum(y[order])), 8.0))
+@testset "equivalent expressions in an update" begin
     defined(text) = Core.eval(UpdateSyntax, :(@kernel long_or_short(w, order, x) = begin
         go!() = begin
             $text
         end
     end))
-    @test_broken (defined(line); true)
-    s = Base.invokelatest(compile_state_transition, defined(instead), :go!, (; w=[1.0, 2.0, 3.0], order=[3, 1], x=0.0);
-        outputs=(:x,))
-    @test only(values(Base.invokelatest(run!, s))) == value
-    @test only(values(Base.invokelatest(transition!, Base.invokelatest(prepare_julia, s)))) == value
+    function check(text, value)
+        s = Base.invokelatest(compile_state_transition, defined(text), :go!, (; w=[1.0, 2.0, 3.0], order=[3, 1], x=0.0);
+            outputs=(:x,))
+        @test only(values(Base.invokelatest(run!, s))) == value
+        @test only(values(Base.invokelatest(transition!, Base.invokelatest(prepare_julia, s)))) == value
+    end
+    @testset "macro in $line" for (line, expanded, value) in (
+            (:(x = sum((@. 2 * w))), :(x = sum(2 .* w)), 12.0),
+            (:(x = sum(@view w[1:2])), :(x = sum(view(w, 1:2))), 3.0))
+        check(line, value)
+        check(expanded, value)
+    end
+    @testset "a slice of a computed vector: $line" for line in (
+            :(x = sum((2w)[order])),
+            :(y = 2w; x = sum(y[order])),
+            :(y = zero(w); y = [2w[j] for j in axes(w, 1)]; x = sum(y[order])))
+        check(line, 8.0)
+    end
+    @testset "not built yet: $line" for (line, instead, value) in (
+            (:(x = sum(map(function (v) 2 * v end, w))), :(x = sum(map(v -> 2 * v, w))), 12.0),)
+        @test_broken (defined(line); true)
+        check(instead, value)
+    end
 end
 
 # In Julia `catch n` gives the exception to an `n` that has a value around the `try`. The equation gives a value to its
@@ -24668,13 +25367,42 @@ end
         "tell which of these it is: `up`, a state `adds_one`; `mine`, a state `doubles`.")
     @test occursin("by the state's name there, as in `step!(up)` or `step!(mine)`; or give one of the definitions another " *
         "input name or a field of its own.", text)
-    # Refused as well: a step in a later argument of the call. The statement then holds the state under a name of its
-    # own, and the build knows it by the values alone, which are those of `up` too. The step in a line before is built.
-    beside(name) = compile_state_transition(UpdateSyntax.steps_beside, name, (; n=2.0, t=3.0); outputs=(:n, :t))
-    @test_throws "and the build cannot tell which of these it is: `up`, a state `adds_by`; `twice`, a state `doubles_by`." beside(:steps_with_a_step!)
-    before = beside(:steps_with_a_value!)
-    @test Tuple(values(run!(before))) == (3.0, 18.0)
-    @test Tuple(values(transition!(prepare_julia(before)))) == (3.0, 18.0)
+    # A step in a later argument of the call. The statement then holds the state under a name of its own, and that name
+    # is the state too: by its values alone it could be `up`, and 0.1.97 refused it for that. The values are those of the
+    # same updates in plain Julia.
+    @testset "`$name` of `$(state.name)` runs the update of the state that it names" for (state, name, expected) in (
+            ((UpdateSyntax.steps_beside, name, expected) for (name, expected) in (
+                (:steps_with_a_step!, (1.0, 3.0, 18.0)), (:steps_with_a_value!, (1.0, 3.0, 18.0)),
+                (:value_of_the_other!, (1.0, 2.0, 32.0)), (:twice_with_up!, (1.0, 2.0, 32.0)), (:up_with_twice!, (1.0, 2.0, 12.0)),
+                (:up_with_up!, (1.0, 2.0, 8.0)), (:more_than_a_step!, (1.0, 3.0, 24.0)), (:twice_a_step!, (1.0, 2.0, 64.0)),
+                (:with_a_name!, (32.0, 2.0, 32.0)), (:inside_a_sum!, (34.0, 2.0, 32.0)), (:in_a_loop!, (1.0, 4.0, 144.0)),
+                (:in_a_branch!, (1.0, 3.0, 18.0)), (:one_after_another!, (1.0, 4.0, 1058.0)), (:three_deep!, (144.0, 3.0, 144.0)),
+                (:by_a_dot!, (1.0, 3.0, 18.0)), (:by_two_dots!, (1.0, 2.0, 32.0)), (:by_their_holder!, (1.0, 2.0, 8.0)),
+                (:handed_twice!, (1.0, 3.0, 18.0)), (:handed_both!, (1.0, 4.0, 48.0))))...,
+            (UpdateSyntax.steps_alone, :with_itself!, (1.0, 2.0, 8.0)), (UpdateSyntax.steps_alone, :with_a_step!, (1.0, 3.0, 6.0)),
+            (UpdateSyntax.steps_of_two, :one_with_the_other!, (6.0, 6.0, 4.0)))
+        s = compile_state_transition(state, name, (; x=1.0, n=2.0, t=3.0); outputs=(:x, :n, :t))
+        @test Tuple(values(run!(s))) == expected
+        @test Tuple(values(transition!(prepare_julia(s)))) == expected
+    end
+    # A draw in the place of the step, which moves the stream once: `t` is 3.0, and `u` the number that the stream gives.
+    u = ReactiveKernels.random_uniform(Int64(3), Int64(2))
+    @testset "`$name` draws once and runs the update of the state that it names" for (name, expected) in (
+            (:with_a_draw!, 6u), (:with_a_step_that_draws!, 12u))
+        s = compile_state_transition(UpdateSyntax.draws_beside, name, (; x=1.0, t=3.0, rng=random_stream(3, 2)); outputs=(:x, :t, :rng))
+        for out in (run!(s), transition!(prepare_julia(s)))
+            @test out.x == 1.0 && out.t ≈ expected && out.rng == random_stream(3, 3)
+        end
+    end
+    # Such a name is the state for as long as it has that state's values.
+    ctx = ReactiveKernelMethods.MethodSource(; inputs=(; x=1.0, n=2.0, t=3.0))
+    ReactiveKernelMethods.kernel_method(ctx, UpdateSyntax.steps_alone, :with_a_step!)
+    up = last(only(ctx.build.held_states))
+    ctx.build.frame.states[:held] = up
+    scope = ReactiveKernelMethods._KernelScope(ctx, (;), (;), (;), (;), Dict{Symbol,Any}())
+    @test ReactiveKernelMethods._handed_state(scope, :held, up.record) === up
+    @test isnothing(ReactiveKernelMethods._handed_state(scope, :held, merge(up.record, (; t=:n))))
+    @test isnothing(ReactiveKernelMethods._handed_state(scope, :other, up.record))
 end
 
 # Up to 0.1.96 a state had no field for a name that its text assigns by `(; a, b) = pair`, in a tuple inside a tuple or
@@ -25160,8 +25888,17 @@ end
     @test words(() -> made(:go!, [:s, :rng], "for v in ordered(randn(rng))\nx = v\nend")) == "a kernel update cannot use the " *
         "loop `v in ordered(randn(rng))`; loop over `a:b`, `a:step:b`, `eachindex(v)`, `axes(X, d)`, `eachcol(X)`, " *
         "`eachrow(X)`, `enumerate(...)` or a vector"
-    @test words(() -> made(:go!, [:s, :rng], "x = [h.(y[:, j] .+ randn(rng)) for j in axes(y, 2)]")) == "a kernel update " *
-        "cannot use the comprehension `[h.(y[:, j] .+ randn(rng)) for j = axes(y, 2)]`; call one kernel in its cell, with its " *
+    drawn = "x = [h.(y[:, j] .+ randn(rng)) for j in axes(y, 2)]"
+    @test words(() -> made(:go!, [:s, :rng], drawn)) == "a kernel update cannot use the comprehension `x` without a read " *
+        "of its results; read each result by name, as in `[t.value for t in x]` or `stack(t.slope for t in x)`"
+    # Read the results so the syntax pass checks the cell. A draw in the cell has its own refusal.
+    @test words(() -> made(:go!, [:s, :rng], drawn * "\nz = [t.value for t in x]")) == "a kernel update cannot use " *
+        "a method, a draw or the field of an entry inside a generator; write a loop over its range and make each of them " *
+        "a statement there"
+    # A draw in the range still appears in the diagnostic for a cell that is not a single kernel call.
+    over_draw = "x = [h.(y[:, j]) for j in axes(y .+ randn(rng), 2)]"
+    @test words(() -> made(:go!, [:s, :rng], over_draw * "\nz = [t.value for t in x]")) == "a kernel update " *
+        "cannot use the comprehension `[h.(y[:, j]) for j = axes(y .+ randn(rng), 2)]`; call one kernel in its cell, with its " *
         "inputs by position, as in `[cell(A[:, j], b) for j in axes(A, 2)]`"
     # Emitted code does not ask these words. Its names are the build's with the start of a call of an update with `!`
     # taken off, and the build's whole for a method without `!`, as before.
@@ -25977,15 +26714,15 @@ end
         end
     end))
     shown(text) = string(Meta.parse(text))
-    refusal(who, line, part, places; is="can be", copied="copy") = string(who, " writes into ", join(("`$p`" for p in places),
+    refusal(who, line, part, places; is="can be", copied="copy", itself=true) = string(who, " writes into ", join(("`$p`" for p in places),
         " or "), " in `", shown(line), "`, where `", shown(part), "` ", is, " ", length(places) == 1 ?
-        "`$(only(places))` itself" : "one of them itself", ". A value is computed once and shared, so what reads `",
+        "`$(only(places))`" : "one of them", itself ? " itself" : "", ". A value is computed once and shared, so what reads `",
         first(places), "` could find it as it was before the write or after it. Write into a copy, `", copied, "(",
         shown(part), ")`, and assign `", first(places), "` its new value where it has to change.")
-    @testset "refused: $part" for (part, places) in (("ifelse(flag, x, w)", ["x", "w"]), ("oftype(w, x)", ["x"]),
+    @testset "refused: $part" for (part, places) in (("ifelse(flag, x, w)", ["x", "w"]),
             ("(x, w)[1]", ["x"]), ("[x, w][2]", ["w"]), ("Any[x, w][2]", ["w"]),
-            ("first(Vector{Float64}[x, w])", ["x", "w"]), ("(; a=x, b=w).b", ["w"]), ("convert(Vector{Float64}, x)", ["x"]),
-            ("Base.oftype(w, x)", ["x"]), ("values(x)", ["x"]), ("something(w, x)", ["w", "x"]),
+            ("first(Vector{Float64}[x, w])", ["x", "w"]), ("(; a=x, b=w).b", ["w"]), ("convert(T, x)", ["x"]),
+            ("values(x)", ["x"]), ("something(w, x)", ["w", "x"]),
             ("coalesce(w, x)", ["w", "x"]), ("max(x, w)", ["x", "w"]), ("first((x, w))", ["x", "w"]), ("last(w)", ["w"]),
             ("repeat(x)", ["x"]),
             # Several entries of a tuple are the same arrays.
@@ -26259,6 +26996,52 @@ end
     # `float`, `real` and `conj` hand on an array that has the type already, and `permutedims` a vector. Of another one they
     # make a new array. The build knows the type.
     kinds = (; k=[3, 1, 2], z=[3.0 + 1im, 1.0 - 2im, 2.0 + 0im], M=[3.0 1.0; 2.0 4.0], c=true)
+    # A conversion can give the same array back. Check the whole message and run the suggested copy.
+    conversion(line; more...) = first(split(refused_alone(line; w=copy(x), more...), '\n'))
+    for source in ("x", "k"), call in ("convert(Vector{Float64}, ", "oftype(w, ")
+        part = call * "Base.inferencebarrier($source))"
+        line = "y = sort!($part)"
+        @test startswith(conversion(Meta.parse(line); kinds...),
+            "`go!` writes into `$source` in `$(shown(line))`, where `$(shown(part))` has an unknown input or result type")
+    end
+    @test occursin("uses `Float64` in the type `Vector{Float64}`", conversion(:(y = sort!(convert(Vector{Float64}, k)));
+        k=kinds.k, Float64=1))
+    local_type = Core.eval(S, :(let Float64 = Int
+        @kernel local_conversion(k, y) = begin
+            go!() = begin
+                y = sort!(convert(Vector{Float64}, k))
+            end
+        end
+    end))
+    @test occursin("uses Julia's type `Float64`", Base.invokelatest(built, local_type, :go!, (; k=copy(kinds.k), y=zeros(3));
+        outputs=(:y,)))
+    @testset "conversion: $part" for part in ("oftype(w, x)", "Base.oftype(w, x)", "convert(Vector{Float64}, x)",
+            "Base.convert(Array{Float64, 1}, x)")
+        for line in ("y = sort!($part)", "y = mul!($part, A, randn(rng, length(x)))", "y .+= sort!($part)")
+            @test conversion(Meta.parse(line); A, rng=random_stream(7)) == refusal("`go!`", line, part, ["x"])
+        end
+        line = "y = sort!($part)"
+        state = Core.eval(S, :(@kernel through_conversion(x, w) = begin
+            $(Meta.parse(line))
+            go!() = begin
+                x = x .+ y
+            end
+        end))
+        @test Base.invokelatest(built, state, :go!, (; x, w=copy(x)); outputs=(:x,)) == refusal("an equation", line, part, ["x"])
+        for source in ("copy($part)", replace(part, ", x)" => ", k)"))
+            state = Core.eval(S, :(@kernel sorted_conversion(x, w, k, y) = begin
+                go!() = begin
+                    y = sort!($(Meta.parse(source)))
+                end
+            end))
+            inputs = (; x=copy(x), w=copy(x), k=copy(kinds.k), y=zeros(3))
+            s = Base.invokelatest(compile_state_transition, state, :go!, inputs; outputs=(:y, :x, :w, :k))
+            for result in (run!(s), transition!(prepare_julia(s)))
+                @test values(result) == (sort(x), x, x, kinds.k)
+                @test result.y isa Vector{Float64}
+            end
+        end
+    end
     @testset "refused by the type: $line" for (line, part, place) in (("t = sum(sort!(float(x)))", "float(x)", "x"),
             ("y .= sort!(Base.float(x))", "Base.float(x)", "x"), ("t = sum(sort!(real(x)))", "real(x)", "x"),
             ("t = sum(sort!(conj(x)))", "conj(x)", "x"), ("t = sum(sort!(float(float(x))))", "float(float(x))", "x"),
@@ -26270,12 +27053,18 @@ end
         @test occursin("`, where `$part` can be `$place` itself. ", said)
         @test occursin("Write into a copy, `copy($part)`, and assign `$place` its new value", said)
     end
-    @test occursin("where `permutedims(x)` can share memory with `x`. ", refused_alone(:(t = sum(lmul!(2.0, permutedims(x))))))
+    @test conversion(:(t = sum(sort!(float(x))))) ==
+        refusal("`go!`", "t = sum(sort!(float(x)))", "float(x)", ["x"])
+    @test conversion(:(t = sum(lmul!(2.0, permutedims(x))))) ==
+        refusal("`go!`", "t = sum(lmul!(2.0, permutedims(x)))", "permutedims(x)", ["x"]; is="can share memory with", itself=false)
     # The new matrix has the same arrays for its entries.
     @test startswith(refused_alone(:(t = sum(sort!(permutedims(reshape([x, y], 1, 2))[1])))), "`go!` writes into `x` or `y` in `")
     @test startswith(refused_alone(:(if sum(sort!(float(x))) > 0; t = 1.0; end)),
         refusal("`go!`", "sum(sort!(float(x))) > 0", "float(x)", ["x"]))
     @testset "built by the type: $line" for (line, value) in (("t = sum(sort!(float(k)))", 6.0), ("t = sort!(float(k))[1]", 1.0),
+            ("t = sort!(convert(Vector{Float64}, view(x, 1:3)))[1]", 1.0),
+            ("t = sum(map(v -> sort!(convert(Vector{Float64}, v))[1], (k, k)))", 2.0),
+            ("t = sort!(c ? oftype(x, k) : copy(x))[1]", 1.0),
             ("t = sum(sort!(real(z)))", 6.0), ("t = real(sum(lmul!(2.0, conj(z))))", 12.0), ("t = sum(lmul!(2.0, permutedims(M)))", 20.0),
             ("t = sort!(float(float(k)))[1]", 1.0), ("t = sort!(c ? float(k) : copy(x))[1]", 1.0),
             ("t = sort!(float(view(k, 1:2)))[1]", 1.0), ("t = sort!(vec(float(k)))[1]", 1.0),
@@ -26367,7 +27156,7 @@ end
     @test isapprox_values(values(transition!(prepare_julia(s))), (2 .* x, x))
     @test in_update(:(y = lmul!(2.0, Bidiagonal(x, w, :U)))) ==
         refusal("`go!`", "y = lmul!(2.0, Bidiagonal(x, w, :U))", "Bidiagonal(x, w, :U)", ["x", "w"])
-    @test in_update(:(if sum(sort!(oftype(w, x))) > 0; t = 1.0; end)) ==
+    @test conversion(:(if sum(sort!(oftype(w, x))) > 0; t = 1.0; end)) ==
         refusal("`go!`", "sum(sort!(oftype(w, x))) > 0", "oftype(w, x)", ["x"])
     # A `copy` of a list of arrays has the same arrays, and it is into these that the function writes.
     @testset "copied with its arrays: $line" for line in ("y = map(sort!, [f][1])[1]", "y = map(v -> sort!(v), [f][1])[1]",
@@ -26393,19 +27182,16 @@ end
         @test occursin("Write into a copy, `copy($(shown("[$name][1]")))`, and assign `$name`", said)
     end
     # The write is made, also where the line reads the other entry.
-    @test in_update(:(t = (sum(sort!(oftype(w, x))), 1.0)[2])) ==
+    @test conversion(:(t = (sum(sort!(oftype(w, x))), 1.0)[2])) ==
         refusal("`go!`", "t = (sum(sort!(oftype(w, x))), 1.0)[2]", "oftype(w, x)", ["x"])
     # The part to copy is named, also beside another one that Julia can hand on.
-    @test in_update(:(y = lmul!(maximum(x), oftype(w, x)))) ==
+    @test conversion(:(y = lmul!(maximum(x), oftype(w, x)))) ==
         refusal("`go!`", "y = lmul!(maximum(x), oftype(w, x))", "oftype(w, x)", ["x"])
     @test in_update(:(y = sort!(ifelse(flag, sort!(ifelse(flag, x, w)), w)))) == refusal("`go!`",
         "y = sort!(ifelse(flag, sort!(ifelse(flag, x, w)), w))", "ifelse(flag, x, w)", ["x", "w"])
     # A field is one also where Base has a function of its name.
-    @test said_of(:(@kernel writes(position, y) = begin
-        go!() = begin
-            y = sort!(oftype(y, position))
-        end
-    end)) == refusal("`go!`", "y = sort!(oftype(y, position))", "oftype(y, position)", ["position"])
+    @test conversion(:(y = sort!(oftype(y, position))); position=copy(x)) ==
+        refusal("`go!`", "y = sort!(oftype(y, position))", "oftype(y, position)", ["position"])
     @test in_update(:(y = x |> sort!)) == "`go!` writes into `x` in `y = x |> sort!`. A value is computed once and shared, so " *
         "what reads `x` could find it as it was before the write or after it. Write into a copy, `copy(x)`, and assign `x` its " *
         "new value where it has to change."

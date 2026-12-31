@@ -18,7 +18,7 @@ _live_in(flow, live_out) = union(flow.uses, setdiff(live_out, flow.defines))
 _value_flow(g, x::_ResolvedCalling, _) = (call = _resolved_call(g, x); _ValueFlow(call.inputs, call.outputs))
 _value_flow(g, x::ResolvedPublish, _) = _ValueFlow(x.sources, x.destinations)
 _value_flow(g, x::ResolvedConst, _) = _ValueFlow((), (x.destination,))
-_value_flow(g, x::ResolvedPlaceholder, _) = _ValueFlow(isnothing(x.like) ? () : (x.like,), (x.destination,))
+_value_flow(g, x::ResolvedPlaceholder, _) = _ValueFlow(_reserve_inputs(x), (x.destination,))
 
 function _append_flow!(flow, part)
     union!(flow.uses, setdiff(part.uses, flow.defines))

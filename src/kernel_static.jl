@@ -969,6 +969,7 @@ function _text_said(@nospecialize(x))
             isnothing(_kernel_equations(y.value)) && !_is_equation(y.value) || return :a_kernel
             return y.value isa Function ? nameof(y.value) : y
         end
+        y isa GlobalRef && return _short_names(y)
         y isa Expr || return y
         Meta.isexpr(y, :do) && (Meta.isexpr(first(y.args), :call) ? (y = _do_as_call(y)) : return y)
         y = Expr(y.head, Any[named(a) for a in y.args]...)
@@ -1707,7 +1708,11 @@ Base.@nospecializeinfer function _kernel_reads_julia(s, text::String, @nospecial
         name = getfield(names, i)::Symbol
         bound = _kernel_has_binding(s, name)
         given = bound ? getfield(s.bindings, _kernel_called(s, name)::Symbol) : get(place.held, name, _not_built)
-        given === _not_built || given === getfield(theirs, i) || throw(ArgumentError(
+        (given === _not_built || given === getfield(theirs, i)) && continue
+        getfield(theirs, i) isa Type && throw(ArgumentError(
+            "$text uses Julia's type `$name`, but " * (bound ? "`bindings` gives" : "the block around the text gives") *
+            " that name another value. Give that one another name"))
+        throw(ArgumentError(
             "$text calls `$name`, and this package reads that call as one of the function that Julia has under the name: when " *
             "the call runs and what it hands on follow from what that function does. Here " *
             (bound ? "`bindings` gives" : "the block around the text gives") * " the name `$name` another value. Give that " *
