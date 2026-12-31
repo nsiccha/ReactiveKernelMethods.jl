@@ -121,6 +121,17 @@ const Z = (; position=[1.0, 2.0])
     for states in ((holds, assigns(:inner_total)), (assigns(:inner_total), holds))
         @test_throws ["`inner_total` is also the build's name for `inner.total`", held] compiled(states, (; n=1); outputs=(:again,))
     end
+    # An update can give a name `nothing`, which the build alone knows. The name is refused all the same.
+    absent = :(@kernel t(n) = begin
+        inner = part(n)
+        step!() = begin
+            OWN = nothing
+            add!(inner)
+            again = isnothing(OWN) ? inner.total : 0
+        end
+    end)
+    gives(absent, (; n=1), (; again=4))
+    refused(absent, :inner_total, (; n=1), (:again,), "Write `inner.total = ...` to change what `inner` holds")
 end
 
 @testset "a state that is held by a state that is held" begin
@@ -446,6 +457,20 @@ end
     for name in (:unrelated, :outer_inner)
         gives(around, (; n=1), (; again=6, total=6, OWN=5); name)
     end
+    # The text's own value can have a field that is spelt as one of the held state.
+    around_fields = :(@kernel t(n) = begin
+        outer = middle(n)
+        step!() = begin
+            OWN = (; total=70, other=1)
+            go!(outer)
+            again = outer.kept
+            total = outer.inner.total
+            own = OWN.total
+        end
+    end)
+    for name in (:unrelated, :outer_inner)
+        gives(around_fields, (; n=1), (; again=4, total=4, own=70); name)
+    end
     # An equation of the text can stand before the line that holds the state or after it.
     for lines in ((:(OWN = 5 * n), :(outer = middle(n))), (:(outer = middle(n)), :(OWN = 5 * n)))
         equation = :(@kernel t(n) = begin
@@ -505,6 +530,22 @@ end
     end
     for (name, field) in (:p_half => "`p.half`", :p_r => "`p.r`")
         refused(within, name, (; q=[1.0, 2.0]), (:again,), field; layered)
+    end
+    # Two calls of one kernel give two values each of these names.
+    twice = @eval @kernel twice(position) = begin
+        half = sum(two(position).slope) + 10 * sum(two(3 .* position).slope)
+    end
+    within_twice = :(@kernel t(q) = begin
+        p = twice(q)
+        step!() = begin
+            before = p.half
+            OWN = 100 .* q
+            q = 2 .* q
+            again = p.half
+        end
+    end)
+    for name in (:unrelated, :p_slope, :p_slope_, :p_rise)
+        gives(within_twice, (; q=[1.0, 2.0]), (; before=186.0, again=372.0, OWN=[100.0, 200.0]); name, twice)
     end
     # A `local` name and the variable of a loop are no values of the state.
     private = :(@kernel t(n) = begin

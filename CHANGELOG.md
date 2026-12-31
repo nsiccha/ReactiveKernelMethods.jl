@@ -41,11 +41,20 @@ this file. An entry that breaks something a dependant relies on says
 - A name that no held value has is the text's own. Where `outer.inner` is a
   state, a phase point or a named tuple that the state's equations make, the
   method keeps `outer_inner_total` and nothing under `outer_inner`, so a text
-  can assign `outer_inner`.
+  can assign `outer_inner`. Earlier versions were wrong in two such texts:
+  - With `outer_inner = (; total=70)` in an update, `outer_inner.total` read 4,
+    the value of `outer.inner.total`, and not 70.
+  - With `outer_p = 7.0` in an update, where `outer` holds a phase point `p`,
+    the output `outer_p` was that point and not 7.0.
+
+  Rerun a method that has such a name.
 - The kernel of a phase point can read one result of a kernel that gives
   several, as `half = sum(two(position).slope) / 2` does. Earlier versions
   stopped with "cannot infer sampler layout". `slope` is no field of the
   point `p` there, so a text can assign `p_slope`.
+- The kernel of a phase point can call one such kernel twice, as
+  `sum(two(position).slope) + sum(two(3 .* position).slope)` does. Earlier
+  versions stopped with "duplicate recipe for p_slope".
 - Some texts that gave right numbers are refused with the others: one whose
   `inner_total` is itself a state, a phase point or a named tuple, and one
   that assigns `inner_made` where an update of `inner` makes the named tuple
