@@ -1007,14 +1007,16 @@ nuts_inputs(method::MethodSpec; cached=true, outputs=nuts_outputs(method)) =
 
 _nuts_end(side) = map(n -> Symbol(side, :_, n), (:position, :momentum, :logdensity, :gradient))
 
+# What every transition returns.
+const _NUTS_RETURNS = (:position, :logdensity, :gradient, :energy, :momentum0, :n_states, :depth,
+    :num_doublings, :diverged, :turning, :acceptance_rate, _nuts_end(:left)..., _nuts_end(:right)...)
+
 """
 Selected chain state, transition diagnostics, endpoints, and optional leaf tape. A method with a stream has
 `transition` last, the number of the chain's next transition.
 """
 function nuts_outputs(method::MethodSpec)
-    common = (:position, :logdensity, :gradient, :energy, :momentum0, :n_states, :depth,
-        :num_doublings, :diverged, :turning, :acceptance_rate, _nuts_end(:left)..., _nuts_end(:right)...)
-    recorded = haskey(method.graph.index, :leaf_weights) ? (common..., _NUTS_TAPES...) : common
+    recorded = haskey(method.graph.index, :leaf_weights) ? (_NUTS_RETURNS..., _NUTS_TAPES...) : _NUTS_RETURNS
     _nuts_from_stream(method.graph) ? (recorded..., :transition) : recorded
 end
 
@@ -1109,7 +1111,7 @@ function reactive_nuts_prototypes(method::MethodSpec; key=_NotGiven(), chain_key
     values = _nuts_workspace(graph, d, depth; inputs)
     value = logdensity === nothing ? zero(T) : T(logdensity)
     grad = gradient === nothing ? values[:gradient] : convert(Vector{T}, gradient)
-    injected = key isa Tuple{AbstractVector, AbstractVector{Bool}, AbstractVector, AbstractVector}
+    injected = key isa _NUTSTape
     if injected
         size(key[1]) == (d,) && length(key[2]) >= depth && length(key[3]) >= (1 << depth) - 1 &&
             length(key[4]) >= depth || throw(DimensionMismatch("injected NUTS tape is too short"))
@@ -1117,8 +1119,9 @@ function reactive_nuts_prototypes(method::MethodSpec; key=_NotGiven(), chain_key
             throw(ArgumentError("injected uniforms must be in [0, 1)"))
         eltype(key[1]) === T || throw(ArgumentError("injected momentum must have element type $T"))
     end
-    sub = subtree_key === nothing ? (injected ? (key[3], 1) : key) : subtree_key
-    choice = choice_key === nothing ? (injected ? zero(eltype(key[4])) : key) : choice_key
+    made = _nuts_keys(key)
+    sub = subtree_key === nothing ? made.subtree_key : subtree_key
+    choice = choice_key === nothing ? made.choice_key : choice_key
     haskey(graph.index, :leaf_weights) && merge!(values, pairs(_nuts_tape(T, 1 << depth, d)))
     merge!(values, graph.implicit, pairs((; key, draws..., tree_key, subtree_key=sub, choice_key=choice,
         position=convert(Vector{T}, position), control, step_size=dt, inverse_mass=mass,

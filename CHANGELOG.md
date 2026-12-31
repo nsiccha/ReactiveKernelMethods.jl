@@ -9,6 +9,98 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.104
+
+### A name that a held value already has
+
+- **Breaking:** A text that gives `inner_total` a value of its own, and holds
+  a state as `inner` that keeps a value `total`, is refused when the method
+  is built. The method keeps `inner.total` under the name `inner_total`, so
+  the two were one value, and earlier versions gave a wrong number without an
+  error. With `inner_total = 10 * inner.total` in an update, `inner.total` was
+  40 after it, where the state had made it 4. With the equation
+  `inner_total = 100 * n` the text read 4 for its own value of 200.
+  To change what `inner` holds, write `inner.total = ...`. Otherwise give the
+  value of the text another name. Rerun a method that has such a name.
+- The same holds for `z_position` beside a phase point or a named tuple `z`
+  with the field `position`, for the fields of a copy (`y = copy(z)`), of a
+  named tuple that an update makes and of the results of a kernel, for the
+  parts of a `zip` and for the entries of an array of named tuples.
+- A line that only repeats the value, as `z_position = z.position`, is refused
+  too. It was right as long as nothing wrote either of them. Read
+  `z.position`, or use another name.
+- Two observers keep such names apart. Where one holds `held = copy(z)` and
+  the next one assigns `held_position`, the second one's value started from
+  the first one's copy and was wrong.
+- These names stay as they are. `outputs` can ask for `inner_total`, and an
+  input of that name carries the held value, as long as no update assigns it.
+  A name of `constants` is the text's own. An input `n` that the line of the
+  held state does not give is the text's `inner_n`, which the text may assign.
+- A text that gives `z_position` its own value before it first reads
+  `z.position` is built as before: the two were apart there.
+- A name that no held value has is the text's own. Where `outer.inner` is a
+  state, a phase point or a named tuple that the state's equations make, the
+  method keeps `outer_inner_total` and nothing under `outer_inner`, so a text
+  can assign `outer_inner`. Earlier versions were wrong in two such texts:
+  - With `outer_inner = (; total=70)` in an update, `outer_inner.total` read 4,
+    the value of `outer.inner.total`, and not 70.
+  - With `outer_p = 7.0` in an update, where `outer` holds a phase point `p`,
+    the output `outer_p` was that point and not 7.0.
+
+  Rerun a method that has such a name.
+- The kernel of a phase point can read one result of a kernel that gives
+  several, as `half = sum(two(position).slope) / 2` does. Earlier versions
+  stopped with "cannot infer sampler layout". `slope` is no field of the
+  point `p` there, so a text can assign `p_slope`.
+- The kernel of a phase point can call one such kernel twice, as
+  `sum(two(position).slope) + sum(two(3 .* position).slope)` does. Earlier
+  versions stopped with "duplicate recipe for p_slope".
+- Some texts that gave right numbers are refused with the others: one whose
+  `inner_total` is itself a state, a phase point or a named tuple, and one
+  that assigns `inner_made` where an update of `inner` makes the named tuple
+  `made`. Give such a name another spelling.
+
+### Hold the NUTS tree in a state of your own
+
+- `nuts_tree(; value_and_gradient, rule, metric)` returns the NUTS tree for a
+  sampler of your own. Give it in `bindings` of `compile_state_transition` and
+  hold it in a state, as in `tree = nuts(z; step_size, max_depth, key)`. A
+  call of `step!(tree)` makes one transition, with the draws of
+  `reactive_nuts_method` for the same key.
+- Your state can change what the next transition uses, for example with
+  `z.inverse_mass = scales .* scales` after a window of transitions. It can
+  listen at each leaf with `observe_leaf! = see!`, where `see!` is an update of
+  your state, and it reads the values named by `nuts_outputs` as `tree.n_states`.
+- The tree brings its kernels, draws and array shapes. `divergence_threshold`
+  is 1000 where it is left out. The manual page "Adding code to a sampler" says
+  when to hold the tree and when to give an observer.
+
+### Give a name `nothing` in an update
+
+- **An update can give a name `nothing`, or a `Symbol` of `constants`.** This
+  lifts the 0.1.94 refusal ("`nothing` in an update", and the refusal of four
+  unloaded GPU SVI texts where an update gives a name `nothing`).
+  `frame = nothing`, then `frame = (; shift=prior.shift)` under
+  `if !isnothing(prior)`, then `isnothing(frame) ? a : a + frame.shift` builds
+  and gives what Julia gives. The value can also be an argument of a call, a
+  field of a named tuple that a line writes, or what an update returns.
+  An argument that holds one can take a value of the run in the update, as in
+  `how = 2p.y`. 0.1.103 refused that.
+- The build follows such a name through the text, since the run has no value
+  for it. It refuses the text where runs of the method can differ in what the
+  name holds, and the words name the cause:
+  - a line under a condition of the run, in a loop or after a `return` or a
+    `continue` that the run can take gives the name the other kind of value;
+  - a line after the loop reads a name that only the loop gives such a value;
+  - one update leaves a field of the state with a value of the run and another
+    leaves it with `nothing`. The words quote both calls.
+- A literal `true` or `false` in a call, as in `add(x; whole=true)`, decides
+  `if whole` when the method is built, if the update does not assign `whole`
+  (lifting the 0.1.94 rule that took no knowledge from a literal flag in a
+  call). The arm that is not taken is not in the printed program, and it can
+  now read what that call has no value for.
+- The refusal of `add!(x; by=a > 0 ? nothing : y)` names the argument `by`.
+
 ## 0.1.103
 
 ### Loops over `zip` gave wrong numbers
