@@ -187,14 +187,19 @@ Base.@nospecializeinfer function _leave_known!(s, name::Symbol, @nospecialize(he
 end
 
 # The test of a `while` runs before every round, and the build has one answer for all of them.
-function _kernel_asks_rounds(s, names::Tuple, test::String)
+function _kernel_asks_rounds(s, names::Tuple, written::Tuple, test::String)
     for name in _julia_names(names)
         haskey(s.arguments, name) || _is_bound(s, name) || continue
         held = _kernel_there(s, name)
         held isa _Built && !(held.value isa Union{Bool,Integer}) || continue
-        throw(ArgumentError("the loop `while $test` asks about `$name` before every round, and `$name` is " *
-            "$(repr(held.value)) there, which is fixed when the method is built. So no line in the loop can give `$name` a value " *
-            "of the run. Keep the answer in a name of its own, as `found = false` before the loop and `found = true` in it"))
+        if name in written
+            throw(ArgumentError("the loop `while $test` asks about `$name` before every round, and `$name` is " *
+                "$(repr(held.value)) there, which is fixed when the method is built. So no line in the loop can give `$name` a value " *
+                "of the run. Keep the answer in a name of its own, as `found = false` before the loop and `found = true` in it"))
+        end
+        advice = isnothing(held.value) ? "if isnothing($name)" : "if $name === $(repr(held.value))"
+        throw(ArgumentError("the loop `while $test` asks about `$name`, and `$name` is $(repr(held.value)) there, " *
+            "which is fixed when the method is built. Write `$advice` around two loops, or decide the test before the loop"))
     end
 end
 # What the test `x` of a `while` asks of a name that can hold a value of the build.

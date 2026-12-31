@@ -11,8 +11,10 @@ this file. An entry that breaks something a dependant relies on says
 
 ## After 0.1.103
 
-- **An update can give a name `nothing`, or a `Symbol` of `constants`.** Both
-  were refused. `frame = nothing`, then `frame = (; shift=prior.shift)` under
+- **An update can give a name `nothing`, or a `Symbol` of `constants`.** This
+  lifts the 0.1.94 refusal ("`nothing` in an update", and the refusal of four
+  unloaded GPU SVI texts where an update gives a name `nothing`).
+  `frame = nothing`, then `frame = (; shift=prior.shift)` under
   `if !isnothing(prior)`, then `isnothing(frame) ? a : a + frame.shift` builds
   and gives what Julia gives. The value can also be an argument of a call, a
   field of a named tuple that a line writes, or what an update returns.
@@ -25,9 +27,10 @@ this file. An entry that breaks something a dependant relies on says
   - one update leaves a field of the state with a value of the run and another
     leaves it with `nothing`. The words quote both calls.
 - A literal `true` or `false` in a call, as in `add(x; whole=true)`, decides
-  `if whole` when the method is built, if the update does not assign `whole`.
-  The arm that is not taken is not in the printed program, and it can now read
-  what that call has no value for.
+  `if whole` when the method is built, if the update does not assign `whole`
+  (lifting the 0.1.94 rule that took no knowledge from a literal flag in a
+  call). The arm that is not taken is not in the printed program, and it can
+  now read what that call has no value for.
 - The refusal of `add!(x; by=a > 0 ? nothing : y)` names the argument `by`.
 
 ## 0.1.103

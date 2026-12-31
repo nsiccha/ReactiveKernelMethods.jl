@@ -22,8 +22,9 @@ struct _KernelRoutine{F,W}
     # Names with a read that an assignment may not have reached, including explicit locals in either kind of method
     # (`_kr_check_own`). The scheduler decides, and refuses in these words (`_unassigned_own`).
     open::Vector{Pair{Symbol,String}}
-    # For such a method, the names of its arguments that its text assigns, as in `x = 2x` (`_check_own_argument`).
-    # Empty for every other routine.
+    # The names of its arguments that its text assigns, as in `x = 2x`: checked against a method without `!`
+    # (`_check_own_argument`), and used so a literal `true` or `false` handed to a method with `!` starts as a
+    # quantity of that call (`_kernel_expanded`).
     assigned::Tuple
     # For such a method, the names of its arguments into which its text writes, as in `x.a = 1` and `copy!(x, y)`
     # (`_check_given_argument`). Empty for every other routine.
@@ -1372,13 +1373,14 @@ Base.@nospecializeinfer function _kernel_expand(s, @nospecialize(f::_KernelRouti
     for name in _julia_names(fieldnames(typeof(f.defaults)))
         haskey(formals, name) && continue
         value = _unknown_default(s, f, formals, name, false)
-        asked = name in f.assigned ? told : formals
+        own_assigned = !isnothing(f.own) && name in f.assigned
+        asked = own_assigned ? told : formals
         named = _named_default(s, f, asked, name, true)
         hands = isnothing(named) && !isnothing(value) && _hands_unknown!(s, f, formals, handed, name, value)
         # Another value with fields, as a Cholesky factor, is handed over where the routine writes a field of it.
         other = isnothing(named) && isnothing(value) ? _fielded_default(s, f, formals, name, false) : nothing
         isnothing(value) || (unknown[name] = value)
-        isnothing(named) || !(name in f.assigned || _writes_told(s, f, formals, handed, name, named)) ||
+        isnothing(named) || !(own_assigned || _writes_told(s, f, formals, handed, name, named)) ||
             (formals[name] = _named_default(s, f, asked, name, false))
         haskey(formals, name) || !hands || (formals[name] = value)
         haskey(formals, name) || isnothing(other) || _writes_unknown(s, f, formals, handed, name) !== :field ||
@@ -2016,8 +2018,10 @@ Base.@nospecializeinfer function _kernel_expanded(s, @nospecialize(f::_KernelRou
     # Free Julia methods own their temporaries. Inlining two independent
     # invocations must never let a saved local clobber an enclosing method.
     scope = _kernel_subscope(s, copy(formals), handed)
-    for name in _julia_names(f.assigned)
-        haskey(formals, name) && _check_own_argument(s, f, name, formals[name])
+    if !isnothing(f.own)
+        for name in _julia_names(f.assigned)
+            haskey(formals, name) && _check_own_argument(s, f, name, formals[name])
+        end
     end
     for name in _julia_names(f.written)
         haskey(formals, name) && _check_given_argument(s, f, name, formals[name])
@@ -2067,6 +2071,16 @@ Base.@nospecializeinfer function _kernel_expanded(s, @nospecialize(f::_KernelRou
             end
         end
         name in f.positional || name in f.keywords || (frame.own[name] = slot)
+    end
+    # A literal `true` or `false` handed to a parameter of a method with `!` that its body assigns
+    # starts as a quantity of this call, as in Julia, and is not fixed when the method is built.
+    for name in _julia_names(f.assigned)
+        given = get(scope.arguments, name, nothing)
+        given isa _Built && given.literal || continue
+        slot = scope.arguments[name] = Symbol(prefix, :arg_, name)
+        s.source.build.said[slot] = _said_argument(f.name, name)
+        push!(prelude, _source_literal(s.source, slot, given.value))
+        push!(frame.set, name)
     end
     for (name, places) in f.open
         original = _said_local(f.name, f.made, name)
@@ -2939,7 +2953,7 @@ _kr_guarded(x) = Meta.isexpr(x,:call,2) && _guard_name(x.args[1])
 function _kr_test(x, env, line, caller, guard=false, of=nothing)
     x = _kr_condition(x)
     ctx = _kr_scope_field(env,:source)
-    !guard && _kr_isfield(x) && return _kr_call(:_source_slot,ctx,_kr_member(x,env))
+    !guard && _kr_isfield(x) && return _kr_call(:_source_slot,ctx,_kr_call(:_kernel_slots,env,_kr_member(x,env)))
     name,scope = gensym(:predicate),gensym(:scope)
     equation = _kr_assign(name,x,scope,line,caller,true,_kr_said(Expr(:(=),name,x),of))
     _kr_call(:_kernel_predicate,Expr(:->,scope,equation),env,QuoteNode(name),guard)
@@ -5246,9 +5260,14 @@ function _kr_block(x, env, line, caller, derived, of=nothing)
     elseif x.head === :while
         derived && _kr_no_step("a `while` loop stands", "loop")
         asked = _kr_asked_names!(Symbol[],x.args[1])
-        isempty(asked) || return Expr(:block,
-            _kr_call(:_kernel_asks_rounds,env,QuoteNode(Tuple(asked)),_statement_said(_kr_written(x.args[1]))),
-            _kr_call(:While,_kr_test(x.args[1],env,line,caller),_kr_looped(_kr_block(x.args[2],env,line,caller,derived),env)))
+        if !isempty(asked)
+            assigned = Symbol[]
+            _kernel_locals!(assigned, x.args[2])
+            written = Tuple(n for n in asked if n in assigned)
+            return Expr(:block,
+                _kr_call(:_kernel_asks_rounds,env,QuoteNode(Tuple(asked)),QuoteNode(written),_statement_said(_kr_written(x.args[1]))),
+                _kr_call(:While,_kr_test(x.args[1],env,line,caller),_kr_looped(_kr_block(x.args[2],env,line,caller,derived),env)))
+        end
         return _kr_call(:While,_kr_test(x.args[1],env,line,caller),_kr_looped(_kr_block(x.args[2],env,line,caller,derived),env))
     elseif x.head === :for
         derived && _kr_no_step("a `for` loop stands", "loop")
@@ -6291,8 +6310,9 @@ function _kr_routine(def, line, caller; free=false, own=false, methods=Set{Symbo
     owned = own ? Tuple(setdiff(locals, added)) : nothing
     # A read before the assignment has its own words, so it is asked first.
     own && _kr_check_carried(name, authored, carried, owned, [pos;kw], line)
-    # It changes nothing that it is given, and that is asked of the arguments it assigns or writes into.
-    own_arguments = own ? Tuple(n for n in unique(locals) if n in pos || n in kw) : ()
+    # The names of its arguments that its text assigns: checked for methods without `!` (`_check_own_argument`)
+    # and used so a literal `true` or `false` handed to a method with `!` starts as a quantity (`_kernel_expanded`).
+    own_arguments = Tuple(n for n in unique(locals) if n in pos || n in kw)
     # What a text writes through a name that it holds is a write into what the name holds.
     named_again = _named_again(body,kept)
     written = own ? Tuple(_kr_written_arguments!(Symbol[],named_again,[pos;kw])) : ()

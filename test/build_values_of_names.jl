@@ -200,6 +200,102 @@ const BUILT = [
         go!() = begin
             a += add(x; whole=true)
         end""") => [(;) => 4.0],
+    "a literal flag that its update assigns, true" => text("""
+        f!(; open) = begin
+            a += open ? 1.0 : 10.0
+            open = a > 5
+            a += open ? 100.0 : 1000.0
+        end
+        go!() = begin
+            f!(; open=true)
+        end""") => [(;) => 1002.0, (; a=9.0) => 110.0],
+    "a literal flag that its update assigns, false" => text("""
+        f!(; open) = begin
+            a += open ? 1.0 : 10.0
+            open = a > 5
+            a += open ? 100.0 : 1000.0
+        end
+        go!() = begin
+            f!(; open=false)
+        end""") => [(;) => 111.0, (; a=-20.0) => 990.0],
+    "a literal flag updated with |=" => text("""
+        f!(; open) = begin
+            open |= a > 5
+            a += open ? 100.0 : 1000.0
+        end
+        go!() = begin
+            f!(; open=false)
+        end""") => [(;) => 1001.0, (; a=9.0) => 109.0],
+    "a literal flag assigned in a loop" => text("""
+        f!(; open=true) = begin
+            for i in 1:n
+                a += open ? 1.0 : 10.0
+                open = false
+            end
+        end
+        go!() = begin
+            f!(; open=true)
+            f!(; open=false)
+        end""") => [(;) => 32.0, (; n=0) => 1.0, (; n=3) => 52.0],
+    "a literal flag assigned under a condition" => text("""
+        f!(; open) = begin
+            if stop
+                open = false
+            end
+            a += open ? 1.0 : 10.0
+        end
+        go!() = begin
+            f!(; open=true)
+        end""") => [(;) => 2.0, (; stop=true) => 11.0],
+    "a literal flag handed on to another update that assigns it" => text("""
+        inner!(; open) = begin
+            a += open ? 1.0 : 10.0
+            open = a > 5
+            a += open ? 100.0 : 1000.0
+        end
+        outer!(; open) = begin
+            inner!(; open=open)
+            a += open ? 10000.0 : 20000.0
+        end
+        go!() = begin
+            outer!(; open=true)
+            outer!(; open=false)
+        end""") => [(;) => 31112.0, (; a=9.0) => 30220.0],
+    "a while on a literal flag that the loop assigns" => text("""
+        f!(; open) = begin
+            k = 0
+            while open
+                k += 1
+                a += 1.0
+                open = k < n
+            end
+        end
+        go!() = begin
+            f!(; open=true)
+            f!(; open=false)
+        end""") => [(;) => 3.0, (; n=3) => 4.0, (; n=0) => 2.0],
+    "a while on a literal flag that no line assigns" => text("""
+        f!(; open) = begin
+            while open
+                a += 1.0
+                a > 3 && break
+            end
+            a += 0.5
+        end
+        go!() = begin
+            f!(; open=false)
+            f!(; open=true)
+        end""") => [(;) => 4.0],
+    "a while on a literal false that no line assigns, without break" => text("""
+        f!(; open) = begin
+            while open
+                a += 1.0
+            end
+            a += 0.5
+        end
+        go!() = begin
+            f!(; open=false)
+        end""") => [(;) => 1.5],
     # A method without `!` has names of its own in each call.
     "the names of two calls" => text("""
         twice(v; by=nothing) = begin
@@ -420,6 +516,17 @@ const REFUSED = [
             end
             a += found
         end""") => (;) => ("`found`", "loop"),
+    "a while that asks nothing without assigning it" => text("""
+        f!(; limit=nothing) = begin
+            k = 0
+            while k < n && (isnothing(limit) || k < limit)
+                k += 1
+                a += 1.0
+            end
+        end
+        go!() = begin
+            f!()
+        end""") => (;) => ("`limit`", "if isnothing(limit)"),
     # The run chooses what the argument is.
     "an argument that the run chooses" => text("""
         add!(v; by=nothing) = begin
@@ -595,6 +702,34 @@ end
     @test occursin("`found`", said) && occursin("watches_found", said)
 end
 # A state that another one holds: its update leaves a field without a value of the run, and the holder reaches the field.
+@kernel flagged_held(a) = begin
+    own!(; open) = begin
+        a += open ? 1.0 : 10.0
+        open = a > 5
+        a += open ? 100.0 : 1000.0
+    end
+end
+@testset "a literal flag given to a held state's update" begin
+    @kernel outer_flagged(a) = begin
+        z = flagged_held(a)
+        go_true!() = begin
+            own!(z; open=true)
+            a = z.a
+        end
+        go_false!() = begin
+            own!(z; open=false)
+            a = z.a
+        end
+    end
+    for (entry, cases) in (:go_true! => ((1.0, 1002.0), (9.0, 110.0)), :go_false! => ((1.0, 111.0), (-20.0, 990.0)))
+        s = compile_state_transition(outer_flagged, entry, (; a=1.0); outputs=(:a,))
+        p = prepare_julia(s)
+        for (a, expected) in cases
+            @test only(run!(s; a)) == expected
+            @test only(transition!(p; a)) == expected
+        end
+    end
+end
 @kernel gated(x) = begin
     keep!(v) = begin
         last = v
