@@ -113,7 +113,7 @@ end
         scale = args[4]
         control = args[5]
         logdensity = args[6]
-        start = _from_usable_start(logdensity, logdensity)
+        start = _julia_store!(nothing, _from_usable_start(logdensity, logdensity))
         y_position = (y_position_buffer .= position .+ scale .* noise)
         log_hastings = zero(scale)
         accepted = false
@@ -162,7 +162,7 @@ def bind(**bindings):
     def transition(position, noise, uniform, scale, control, logdensity):
         if jnp.ndim(position) != 1 or jnp.shape(noise) != jnp.shape(position):
             raise ValueError(&#39;noise must be a vector matching position&#39;)
-        start = _kernel_start(logdensity)
+        start = _kernel_start(logdensity, logdensity)
         position_array = jnp.asarray(position)
         noise_array = jnp.asarray(noise)
         y_position = position_array + scale * noise_array
@@ -293,9 +293,9 @@ def bind(**bindings):
             return value
 
 
-        def kernel(logdensity: ArrayLike) -&gt; jax.Array:
+        def kernel(logdensity: ArrayLike, input_logdensity: ArrayLike) -&gt; jax.Array:
             &quot;&quot;&quot;Compute \`start\` from the inputs.&quot;&quot;&quot;
-            from_usable_start = _from_usable_start(logdensity, logdensity)
+            from_usable_start = _from_usable_start(logdensity, input_logdensity)
             start = from_usable_start
             return jnp.asarray(start, dtype=jnp.float64)
 

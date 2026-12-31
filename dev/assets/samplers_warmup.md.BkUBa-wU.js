@@ -1529,6 +1529,41 @@ _warmuphmc_settings(prototype::NamedTuple) = (; (n =&gt; getproperty(prototype, 
 _whmc_key_hints(key::Union{UInt64,Int64}) = (; tree_key=key, subtree_key=key, choice_key=key)
 _whmc_key_hints(key::Tuple) = (; tree_key=key, subtree_key=(key[3], 0), choice_key=zero(eltype(key[4])))
 
+# Every transition takes a row of each replay tape. The tree keeps the
+# whole key, and a subtree keeps the third field with a scalar offset.
+function _whmc_key_axes!(ctx, key)
+    key isa Tuple || return
+    _declare_axes!(ctx, :tree_key) do path, i, n
+        _EntrySize(_EntryPath(:key, path.fields, path.places), i, n)
+    end
+    _declare_axes!(ctx, :subtree_key) do path, i, n
+        _EntrySize(_EntryPath(:key, (3,), (3,)), i, n)
+    end
+end
+
+function _whmc_axes!(ctx, prototype, hints, groups)
+    _whmc_key_axes!(ctx, prototype.key)
+    # Phase vectors, halo changes and the model frame all have one value per
+    # coordinate. The mass report and chain summary have fixed field counts.
+    other = (:mass, :summary, :refit_control, :trial_control, :leaf_location, :leaf_log_scale)
+    _coordinate_axes!(ctx, filter(n -&gt; hints[n] isa AbstractVector &amp;&amp; n ∉ other, keys(hints)))
+    _declare_axes!((_,i,n) -&gt; 3, ctx, :mass)
+    _declare_axes!((_,i,n) -&gt; 9, ctx, :summary)
+    haskey(hints, :leaf_location) || return
+    cells = _EntrySize(_root_path(:control), 1, length(prototype.control))
+    for field in (:leaf_location, :leaf_log_scale)
+        _declare_axes!((_,i,n) -&gt; iszero(groups) ? cells : _axis_calculation(:-, cells, groups), ctx, field)
+    end
+    haskey(hints, :trial_terms) || return
+    _coordinate_axes!(ctx, (:refit_control, :trial_control), :control)
+    # The number of groups belongs to the centring map of this method.
+    d = _EntrySize(_root_path(:position), 1, length(prototype.position))
+    for (field, axes) in pairs((; chain_regression=(groups, 8), chain_scores=(11groups, 8),
+                                 trial_terms=(d, 4), trial_moments=(d, 5)))
+        _declare_axes!((_,i,n) -&gt; axes[i], ctx, field)
+    end
+end
+
 # The random bindings of a warm-up, each draw of a stream typed for the chain.
 # A stream&#39;s key is an \`Int64\`, and no other mode reads one.
 function _whmc_randomness(randomness::NamedTuple, prototype::NamedTuple)
@@ -1901,6 +1936,7 @@ function warmuphmc_method(; value_and_gradient::Union{Nothing,BlackBoxKernel,Pur
             current_model=zeros(T, d), current_jacobian=z, moved_point=zeros(T, d),
             point_value=z, point_gradient=zeros(T, d), point_finite=false) : (;))...)
     ctx = MethodSource(; inputs=prototype, hints)
+    _whmc_axes!(ctx, prototype, hints, ns)
     # An input that an extension adds is given by its example, as in
     # \`inputs=(; limit=0.5)\`, and comes behind the fields of the prototype
     # (kernel_extensions.jl).

@@ -9,12 +9,12 @@
     
     <link rel="preload stylesheet" href="/ReactiveKernelMethods.jl/dev/assets/style.BGtX7Ia_.css" as="style">
     <link rel="preload stylesheet" href="/ReactiveKernelMethods.jl/dev/assets/vp-icons.139f4833.css" as="style">
-    <script type="module" src="/ReactiveKernelMethods.jl/dev/assets/chunks/metadata.e3d9ea56.js"></script>
-    <script type="module" src="/ReactiveKernelMethods.jl/dev/assets/app.CWJyjoGX.js"></script>
+    <script type="module" src="/ReactiveKernelMethods.jl/dev/assets/chunks/metadata.eae79364.js"></script>
+    <script type="module" src="/ReactiveKernelMethods.jl/dev/assets/app.BZWth8hL.js"></script>
     <link rel="preload" href="/ReactiveKernelMethods.jl/dev/assets/inter-roman-latin.BGqfVNJZ.woff2" as="font" type="font/woff2" crossorigin="">
     <link rel="modulepreload" href="/ReactiveKernelMethods.jl/dev/assets/chunks/framework.Dv6LW42v.js">
-    <link rel="modulepreload" href="/ReactiveKernelMethods.jl/dev/assets/chunks/theme.CYJUDLHC.js">
-    <link rel="modulepreload" href="/ReactiveKernelMethods.jl/dev/assets/samplers_metropolis.md.CdJ1oN92.lean.js">
+    <link rel="modulepreload" href="/ReactiveKernelMethods.jl/dev/assets/chunks/theme.DYnxL1rf.js">
+    <link rel="modulepreload" href="/ReactiveKernelMethods.jl/dev/assets/samplers_metropolis.md.FmtRlJdw.lean.js">
     <meta name="robots" content="noindex, nofollow">
     <script src="/ReactiveKernelMethods.jl/versions.js"></script>
     <script src="/ReactiveKernelMethods.jl/dev/siteinfo.js"></script>
@@ -137,7 +137,7 @@ end
         scale = args[4]
         control = args[5]
         logdensity = args[6]
-        start = _from_usable_start(logdensity, logdensity)
+        start = _julia_store!(nothing, _from_usable_start(logdensity, logdensity))
         y_position = (y_position_buffer .= position .+ scale .* noise)
         log_hastings = zero(scale)
         accepted = false
@@ -186,7 +186,7 @@ def bind(**bindings):
     def transition(position, noise, uniform, scale, control, logdensity):
         if jnp.ndim(position) != 1 or jnp.shape(noise) != jnp.shape(position):
             raise ValueError(&#39;noise must be a vector matching position&#39;)
-        start = _kernel_start(logdensity)
+        start = _kernel_start(logdensity, logdensity)
         position_array = jnp.asarray(position)
         noise_array = jnp.asarray(noise)
         y_position = position_array + scale * noise_array
@@ -317,9 +317,9 @@ def bind(**bindings):
             return value
 
 
-        def kernel(logdensity: ArrayLike) -&gt; jax.Array:
+        def kernel(logdensity: ArrayLike, input_logdensity: ArrayLike) -&gt; jax.Array:
             &quot;&quot;&quot;Compute `start` from the inputs.&quot;&quot;&quot;
-            from_usable_start = _from_usable_start(logdensity, logdensity)
+            from_usable_start = _from_usable_start(logdensity, input_logdensity)
             start = from_usable_start
             return jnp.asarray(start, dtype=jnp.float64)
 
