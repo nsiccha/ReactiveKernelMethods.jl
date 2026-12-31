@@ -29,6 +29,29 @@ this file. An entry that breaks something a dependant relies on says
 - **Breaking, with `prepare_device`:** if a branch or a loop has to copy an
   array whose type the kernel inspects, the build or the first `launch!`
   stops and names the input. Give the reassigned array a name of its own.
+- **Breaking, if your own `value_and_gradient` runs Enzyme on a kernel prepared
+  with `bound` data:** a gradient that worked can now stop with an error. The
+  same holds if such a kernel is a step of another kernel.
+  - The kernel returns an array that may be one stored at binding:
+    `repeat(w)`, an array inside a list or a `Ref`, a result of a function
+    outside Julia such as `logistic.(w)`, or a result of an input without a
+    concrete declared type. Declare the type of the result and return a copy:
+    `x::Vector{Float64} = logistic.(w)`, then `copy(x)`.
+  - The kernel has a call with an empty list of keywords, as in `*(A, q;)`.
+    Leave out the `;`.
+  - The kernel returns a matrix together with a column or the `vec` of it.
+    Registered Enzyme 0.13.242 refuses this, and Enzyme's `dogfood` line
+    differentiates it since `fe200e1fb`.
+  - Enzyme raises `EnzymeRuntimeActivityError`, also for a kernel that returns
+    a number. This can happen for a loop inside a dotted call, as in
+    `2.0 .* [w[i] * q[i] for i in 1:n]`. `prepare_ad` on its sum and
+    `prepare_ad_pullback` on its vector work on the `dogfood` line, and raise
+    the same error on 0.13.242. On 0.13.242 it can also happen for a `plate`
+    whose bound data choose between branches. Use `prepare_ad_pullback` there.
+
+  A target given as `logdensity` with `ad_backend` binds no data: the data are
+  an input, and the result is a number. These limits can reach it only if the
+  model itself calls a kernel prepared with `bound` data.
 - **Recompute results** of a model or kernel of yours in these cases.
   Earlier versions could give a wrong number without an error.
   - A `let` binds a name to a value computed from the same name, as in
@@ -39,6 +62,9 @@ this file. An entry that breaks something a dependant relies on says
     returned. Later calls returned what you had written.
   - A function that the kernel calls asks for the type of an array it is
     given. A view could pass as an `Array`.
+  - You used `prepare_ad` on a non-allocating kernel that gives a comparison
+    such as `w .> 0` to a function with a method for `BitVector`. The function
+    could get a `Vector{Bool}`, and the value and the gradient could be wrong.
 - **Regenerate JAX modules** in these cases.
   - They call `cld`, or `div` and `rem` with `RoundUp` or `RoundNearest`, on
     floats. `cld(3, 0.3)` gave 10 in place of 11.
