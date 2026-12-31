@@ -683,25 +683,25 @@ def _check_common(*agrees):
         raise ValueError('the chains of a batch must hold the same ' + ', '.join(differing))
 """)
 end
-# How the batch's round maps one chain's `step`: with the common quantities of
-# the batch as values that are not mapped, so that a loop counting to one of
-# them has one count under `vmap`. `plain` is the text of a method without a
-# common quantity, which stays as it was.
-function _quorum_batch_map(vmap, step, plain, common::Bool)
-    common || return plain
-    "    common = _common(states)\n    states = $vmap(lambda s: $(step("_with_common(s, common)")))(states)"
-end
 
-# A mapped cond computes both arms, so skip the entire map if no chain asks
-# for the step. The stateful flag may be stale after run. The resolved module
-# carries it as a value that is always current.
-function _emit_quorum_batch(out, vmap, common; between, reader=nothing)
-    println(out, "def _run_batch(states):\n",
-        _quorum_batch_map(vmap, chain -> "run($chain)", "    states = $vmap(run)(states)", common))
+# Both quorum modules map a round here. Keep common quantities outside the
+# map so a loop over one of them has a single count for the whole batch.
+function _emit_quorum_batch(out, vmap, common; between, reader=nothing, carried=false)
+    println(out, "def _run_batch(states):")
+    common && println(out, "    common = _common(states)")
+    lane = common ? "_with_common(s, common)" : "s"
+    if carried && !between
+        # Preserve the exported text in which _after_round is the identity.
+        println(out, "    states = $vmap(lambda s: _after_round(run($lane)))(states)\n")
+        return
+    end
+    run = common ? "lambda s: run($lane)" : "run"
+    println(out, "    states = $vmap($run)(states)")
     between || return
+    # A mapped cond computes both arms. Skip the map when nobody needs it.
+    # Only the stateful module can have a stale flag after the round.
     isnothing(reader) || println(out, "    states, _ = $vmap($reader)(states)")
-    # The step gets the same unmapped common quantities as the round.
-    step = common ? "$vmap(lambda s: _after_round(_with_common(s, common)))" : "$vmap(_after_round)"
+    step = common ? "$vmap(lambda s: _after_round($lane))" : "$vmap(_after_round)"
     println(out, "    states = jax.lax.cond(jnp.any(states[0][BETWEEN_WHEN]), $step, lambda s: s, states)")
 end
 

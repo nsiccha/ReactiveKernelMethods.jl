@@ -183,12 +183,7 @@ def _after_round(state):
 """)
     common = !isempty(q.common)
     _emit_quorum_common(out, q.common, [findfirst(==(n), carried) - 1 for n in q.common])
-    if isnothing(q.between)
-        println(out, "def _run_batch(states):\n", _quorum_batch_map(vmap, chain -> "_after_round(run($chain))",
-            "    states = $vmap(lambda s: _after_round(run(s)))(states)", common), "\n")
-    else
-        _emit_quorum_batch(out, vmap, common; between=true)
-    end
+    _emit_quorum_batch(out, vmap, common; between=!isnothing(q.between), carried=true)
     println(out, sync === nothing ? "    return states" :
         "    return jax.lax.cond(jnp.all(states[0][SYNC_WHEN]), synchronize, lambda s: s, states)")
     println(out, _JAX_CHECK_COUNT)
