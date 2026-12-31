@@ -267,6 +267,14 @@ and a method's name says what the method does:
 - A method without `!` can be the entry of `compile_state_transition`. Its
   outputs are what it returns and the values that the state has. A name that
   it assigns and does not return is no output.
+- What a name holds has names of its own in the method. `inner_total` is
+  `total` of the state held as `inner`, and `z_position` is `position` of the
+  phase point or named tuple `z`. Use such a name in `outputs`, and in the
+  inputs to carry the value. A text that assigns `inner_total` as a value of
+  its own is refused, because the two would be one. Write
+  `inner.total = ...` to change what `inner` holds, or use another name. An
+  input `n` that the line of the held state does not give is the text's own
+  `inner_n`, which the text may assign.
 - A method is written `name(args) = ...` or `function name(args) ... end`. A
   return type or a `where` in its signature is refused with the reason: a
   result has the type its equations give it for the example the method is

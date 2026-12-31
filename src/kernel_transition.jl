@@ -235,7 +235,12 @@ function _attach_kernel!(ctx, @nospecialize(spec::ReactiveKernels.KernelSpec), @
     want = [ports[n] for n in order if n in requested]
     plan = ReactiveKernels.plan(graph; have, want)
     id(v) = ReactiveKernels.canon_id(graph, v.id)
-    field(v) = get(names, id(v), isnothing(prefix) ? v.name : Symbol(prefix, :_, v.name))
+    # A value inside the kernel of a phase point that is no field of it. The plan can name it twice, once where it is made
+    # and once where it is read, so it has one name here for its id. A text can assign the name that is spelt so, and has
+    # no way to say this value. So the value takes another name then (`_field_slot`).
+    inside = Dict{ReactiveKernels.ValueId,Symbol}()
+    field(v) = haskey(names, id(v)) ? names[id(v)] : isnothing(prefix) ? v.name :
+        get!(() -> _field_slot(ctx, Symbol(prefix, :_, v.name), v.name; refuse=false), inside, id(v))
     for recipe in plan.recipes
         inputs = map(field, recipe.inputs)
         outputs = map(field, recipe.outputs)
@@ -426,13 +431,18 @@ does not know that a side is a number, give it a name in a line before.
 `if`, `c ? a : b` and `c && return x` mean the same. The arms can then differ in
 shape and read a part that the other does not have. A part that is not there
 is `nothing`: an input, a name that an equation of the state gives `nothing`,
-or a parameter with the default `nothing` that the call leaves out. The build
-takes no knowledge from an assignment. A name that an update assigns is a
+a parameter with the default `nothing` that the call leaves out, or a name to
+which an update gives `nothing`. The run has no value for such a name, nor
+for one that takes a `Symbol` of `constants`, so the build follows it: a line
+of the update can read it where every way of the run has passed the
+assignment. Under a condition of the run, in a loop and after a `return` that
+the run can take, a name keeps to one kind of value, and a field of the state
+keeps to one kind in all updates. Anything else is refused where the method is
+built. A literal `true` or `false` handed to a method that does not assign the
+parameter decides a branch there. Any other name that an update assigns is a
 value of the run, also where it is assigned from a size or from one of these
-conditions, and so is a literal `true` or `false` handed to a method: a branch
-on it has both arms. An update gives no name `nothing`. What the build knows,
-no update writes: one that assigns a name of `constants`, or a name that an
-equation of the state fixed, is refused where the method is built. When a
+conditions: a branch on it has both arms. An update that assigns a name of
+`constants`, or a name that an equation of the state fixed, is refused. When a
 size or type decides a branch at build time, it comes from the example. The
 method holds for the inputs that decide each such branch the same way, and
 every way of running it refuses the others at entry, with a

@@ -103,7 +103,7 @@ function cpp_header(s::SamplerTransition; kwargs...)
     cpp_header(s.program, s.prototypes; _sampler_emission(s; kwargs...)...)
 end
 
-_sampler_binding(name, @nospecialize(f::Union{_MethodKernel,_KernelRoutine,_KernelLayer})) = f
+_sampler_binding(name, @nospecialize(f::Union{_MethodKernel,_KernelRoutine,_KernelLayer,_ConfiguredState})) = f
 function _sampler_binding(name, spec::ReactiveKernels.KernelSpec)
     outputs = Tuple(getfield(spec, :want_names))
     want = length(outputs) == 1 ? only(outputs) : outputs

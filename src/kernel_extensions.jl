@@ -290,9 +290,11 @@ _listens(pieces::_KernelPieces) =
     any(state -> any(in(pieces.points), _extension_names(state)), pieces.extensions)
 
 # One listener at a point. `reader` is that of the extension that brings it; a
-# state of the method that listens has none.
+# state of the method that listens has none, and neither has a state that holds
+# the text with the point. That one gives an update of its own, which runs on
+# the holder's fields (`_configured_scope`).
 struct _KernelListener
-    routine::_KernelRoutine
+    routine::Union{_KernelRoutine,_GivenMethod}
     reader::Union{Nothing,_KernelReader}
 end
 
@@ -398,10 +400,11 @@ end
 # What the point passes to one listener: the leading positional values and the
 # keywords that the listener names.
 Base.@nospecializeinfer function _listener_arguments(p::_KernelPoint, l::_KernelListener, @nospecialize(args), @nospecialize(kws))
-    routine = l.routine
+    routine = _kernel_routine(l.routine)
     passed = _julia_names(fieldnames(typeof(kws)))
     taken = Symbol[n for n in _julia_names(routine.keywords) if n in passed || !isdefined(routine.defaults, n)]
-    who = isnothing(l.reader) ? "a listener" : "the $(_extension_kind(l.reader.owner)) `$(l.reader.owner.name)`"
+    who = l.routine isa _GivenMethod ? "`$(routine.name)`" : isnothing(l.reader) ? "a listener" :
+        "the $(_extension_kind(l.reader.owner)) `$(l.reader.owner.name)`"
     length(routine.positional) <= nfields(args) && issubset(taken, passed) || throw(ArgumentError(
         "the point `$(p.name)` passes $(nfields(args)) positional value$(nfields(args) == 1 ? "" : "s") and the keywords " *
         "$(Tuple(passed)); $who takes the leading positional values and any of the keywords, " *
@@ -1571,7 +1574,10 @@ Base.@nospecializeinfer function _kernel_invoke(s, p::_KernelPoint, @nospecializ
         actuals = _listener_arguments(p, listener, args, kws)
         scope = _kernel_reading(s, listener.reader)
         build() = _kernel_invoke(scope, listener.routine, actuals...)
-        push!(parts, isnothing(listener.reader) ? build() : _asked_twice(writes -> _check_listener(scope, p, listener, writes.slots),
+        given = listener.routine isa _GivenMethod
+        push!(parts, isnothing(listener.reader) && !given ? build() : _asked_twice(
+            writes -> given ? _check_holders_listener(scope, p, listener, writes.slots) :
+                _check_listener(scope, p, listener, writes.slots),
             build, writes -> _kernel_writes!(writes, scope, listener.routine, actuals...)))
     end
     length(parts) == 1 ? only(parts) : Sequence(parts...)
