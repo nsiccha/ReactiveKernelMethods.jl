@@ -8,7 +8,7 @@ import{at as e,it as t,n,yt as r}from"./chunks/framework.Dv6LW42v.js";var i=JSON
 <span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">        worst </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;"> max</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(worst, </span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;">abs</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(energy_error))</span></span>
 <span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">        energies[index </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">+</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;"> 1</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">] </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;"> z</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">.</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">energy</span></span>
 <span class="line"><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">    end</span></span>
-<span class="line"><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">end</span></span></code></pre></div><p>Every builder of a NUTS method takes observers by keyword: <code>reactive_nuts_method</code>, <code>nuts_advance_method</code>, <code>nuts_segment_method</code>, <code>warmuphmc_method</code> and <code>fixed_dense_method</code>.</p><div class="language-julia" dir="ltr"><button title="Copy code" data-copied="Copied" class="copy"></button><span class="lang">julia</span><pre class="shiki shiki-themes github-light github-dark" style="--shiki-light:#24292e;--shiki-dark:#e1e4e8;--shiki-light-bg:#fff;--shiki-dark-bg:#24292e;" tabindex="0" dir="ltr"><code><span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">forward </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;"> method_text</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;">reactive_nuts_method</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(; value_and_gradient</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">target, observers</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(energy_watch, leaf_count)))</span></span></code></pre></div><p>Observers run in the order given, which the test reads off the method&#39;s text. A point without a listener leaves no instruction in the program, and the statements of a listener stand in the method&#39;s text in the place of the point.</p><h2 id="What-an-observer-reads-and-writes" tabindex="-1">What an observer reads and writes <a class="header-anchor" href="#What-an-observer-reads-and-writes" aria-label="Permalink to “What an observer reads and writes”">​</a></h2><p>An observer <strong>reads</strong> the values that a point passes, its own fields, and the names in its header. It <strong>writes</strong> its own fields. An assignment to a name declared with <code>local</code> stays inside the call. For instance, <code>local count = 0</code> in one method gives it a private counter. Another method and an output named <code>count</code> still see the observer&#39;s field. It writes nothing else: no quantity of the method, no field of another observer, no name of its header, and nothing through a value that a point passes. The method therefore computes with an observer what it computes without one, and the draws are the same.</p><p>A header names what the observer depends on besides the points:</p><table tabindex="0"><thead><tr><th style="text-align:left;">A name in the header</th><th style="text-align:left;">Example</th><th style="text-align:left;">Where</th></tr></thead><tbody><tr><td style="text-align:left;">an input of the method</td><td style="text-align:left;"><code>max_depth</code></td><td style="text-align:left;">every builder</td></tr><tr><td style="text-align:left;">the number of doublings done, 0 while the first tree is built</td><td style="text-align:left;"><code>num_doublings</code></td><td style="text-align:left;">every builder</td></tr><tr><td style="text-align:left;">the step size and the depth limit of the transition under way</td><td style="text-align:left;"><code>step_size</code>, <code>max_depth</code></td><td style="text-align:left;">the two chains, which keep them in their state</td></tr><tr><td style="text-align:left;">the transitions since the last restart, and the number of restarts</td><td style="text-align:left;"><code>epoch_transitions</code>, <code>restarts</code></td><td style="text-align:left;"><code>warmuphmc_method</code></td></tr><tr><td style="text-align:left;">a setting of a chain&#39;s prototype</td><td style="text-align:left;"><code>n_draws</code></td><td style="text-align:left;">the two chains</td></tr><tr><td style="text-align:left;">an input of the observer&#39;s own</td><td style="text-align:left;"><code>limit</code></td><td style="text-align:left;">every builder, with <code>inputs</code></td></tr></tbody></table><p>A setting is a keyword of the prototype&#39;s builder, <code>warmuphmc_prototype</code> or <code>fixed_dense_prototype</code>. Any other name of the method is refused when the method is built, and the refusal says what the name is and how to take it.</p><p>An emitted entry returns a field of an observer when <code>outputs</code> names it, as in <code>jax_nuts_source(method; outputs=(nuts_outputs(method)..., :worst))</code>. A function of Julia that the observer calls is written into a JAX module where ReactiveKernels has a translation of it, or can write the function&#39;s own code, as it does for <code>divrem</code>. Where it can do neither, writing the module stops with an error that shows the call.</p><p>A caller that resolves the method itself names the field as one more output, and takes the entry for those outputs from the function that gives the method&#39;s own, with the keyword <code>outputs</code>: <code>nuts_inputs(method; outputs)</code>, <code>nuts_segment_inputs(method; outputs)</code> or <code>nuts_advance_inputs(method; outputs)</code>. The test resolves and runs a method with this helper:</p><div class="language-julia" dir="ltr"><button title="Copy code" data-copied="Copied" class="copy"></button><span class="lang">julia</span><pre class="shiki shiki-themes github-light github-dark" style="--shiki-light:#24292e;--shiki-dark:#e1e4e8;--shiki-light-bg:#fff;--shiki-dark-bg:#24292e;" tabindex="0" dir="ltr"><code><span class="line"><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0;">run_program</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(method, prototypes, valid, outputs) </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;"> begin</span></span>
+<span class="line"><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">end</span></span></code></pre></div><p>Every builder of a NUTS method takes observers by keyword: <code>reactive_nuts_method</code>, <code>nuts_advance_method</code>, <code>nuts_segment_method</code>, <code>warmuphmc_method</code> and <code>fixed_dense_method</code>.</p><div class="language-julia" dir="ltr"><button title="Copy code" data-copied="Copied" class="copy"></button><span class="lang">julia</span><pre class="shiki shiki-themes github-light github-dark" style="--shiki-light:#24292e;--shiki-dark:#e1e4e8;--shiki-light-bg:#fff;--shiki-dark-bg:#24292e;" tabindex="0" dir="ltr"><code><span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">forward </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;"> method_text</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;">reactive_nuts_method</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(; value_and_gradient</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">target, observers</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(energy_watch, leaf_count)))</span></span></code></pre></div><p>Observers run in the order given, which the test reads off the method&#39;s text. A point without a listener leaves no instruction in the program, and the statements of a listener stand in the method&#39;s text in the place of the point.</p><h2 id="What-an-observer-reads-and-writes" tabindex="-1">What an observer reads and writes <a class="header-anchor" href="#What-an-observer-reads-and-writes" aria-label="Permalink to “What an observer reads and writes”">​</a></h2><p>An observer <strong>reads</strong> the values that a point passes, its own fields, and the names in its header. It <strong>writes</strong> its own fields. An assignment to a name declared with <code>local</code> stays inside the call. For instance, <code>local count = 0</code> in one method gives it a private counter. Another method and an output named <code>count</code> still see the observer&#39;s field. It writes nothing else: no quantity of the method, no field of another observer, no name of its header, and nothing through a value that a point passes. The method therefore computes with an observer what it computes without one, and the draws are the same.</p><p>A header names what the observer depends on besides the points:</p><table tabindex="0"><thead><tr><th style="text-align:left;">A name in the header</th><th style="text-align:left;">Example</th><th style="text-align:left;">Where</th></tr></thead><tbody><tr><td style="text-align:left;">an input of the method</td><td style="text-align:left;"><code>max_depth</code></td><td style="text-align:left;">every builder</td></tr><tr><td style="text-align:left;">the number of doublings done, 0 while the first tree is built</td><td style="text-align:left;"><code>num_doublings</code></td><td style="text-align:left;">every builder</td></tr><tr><td style="text-align:left;">the step size and the depth limit of the transition under way</td><td style="text-align:left;"><code>step_size</code>, <code>max_depth</code></td><td style="text-align:left;">the two chains, which keep them in their state</td></tr><tr><td style="text-align:left;">the transitions since the last restart, and the number of restarts</td><td style="text-align:left;"><code>epoch_transitions</code>, <code>restarts</code></td><td style="text-align:left;"><code>warmuphmc_method</code></td></tr><tr><td style="text-align:left;">a setting of a chain&#39;s prototype</td><td style="text-align:left;"><code>n_draws</code></td><td style="text-align:left;">the two chains</td></tr><tr><td style="text-align:left;">an input of the observer&#39;s own</td><td style="text-align:left;"><code>limit</code></td><td style="text-align:left;">every builder, with <code>inputs</code></td></tr></tbody></table><p>A setting is a keyword of the prototype&#39;s builder, <code>warmuphmc_prototype</code> or <code>fixed_dense_prototype</code>. Any other name of the method is refused when the method is built, and the refusal says what the name is and how to take it.</p><p>Load the JAX printer with <code>using ReactiveKernelsJAX</code> before emitting code. An emitted entry returns a field of an observer when <code>outputs</code> names it, as in <code>jax_nuts_source(method; outputs=(nuts_outputs(method)..., :worst))</code>. A function of Julia that the observer calls is written into a JAX module where ReactiveKernels has a translation of it, or can write the function&#39;s own code, as it does for <code>divrem</code>. Where it can do neither, writing the module stops with an error that shows the call.</p><p>A caller that resolves the method itself names the field as one more output, and takes the entry for those outputs from the function that gives the method&#39;s own, with the keyword <code>outputs</code>: <code>nuts_inputs(method; outputs)</code>, <code>nuts_segment_inputs(method; outputs)</code> or <code>nuts_advance_inputs(method; outputs)</code>. The test resolves and runs a method with this helper:</p><div class="language-julia" dir="ltr"><button title="Copy code" data-copied="Copied" class="copy"></button><span class="lang">julia</span><pre class="shiki shiki-themes github-light github-dark" style="--shiki-light:#24292e;--shiki-dark:#e1e4e8;--shiki-light-bg:#fff;--shiki-dark-bg:#24292e;" tabindex="0" dir="ltr"><code><span class="line"><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0;">run_program</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(method, prototypes, valid, outputs) </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;"> begin</span></span>
 <span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">    program </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;"> resolve_method</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(method; valid, outputs)</span></span>
 <span class="line"><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;">    NamedTuple{outputs}</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;">run_resolved</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(program, </span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;">map</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(name </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">-&gt;</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;"> prototypes[name], program</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">.</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">inputs)</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">...</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">))</span></span>
 <span class="line"><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">end</span></span></code></pre></div><p>On the leaf step it asks for the count of <code>leaf_count</code> beside the step&#39;s own outputs, twice:</p><div class="language-julia" dir="ltr"><button title="Copy code" data-copied="Copied" class="copy"></button><span class="lang">julia</span><pre class="shiki shiki-themes github-light github-dark" style="--shiki-light:#24292e;--shiki-dark:#e1e4e8;--shiki-light-bg:#fff;--shiki-dark-bg:#24292e;" tabindex="0" dir="ltr"><code><span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">outputs </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;"> (</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;">nuts_advance_outputs</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(leaf)</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">...</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">, </span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;">:visited</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">)</span></span>
@@ -78,7 +78,7 @@ import{at as e,it as t,n,yt as r}from"./chunks/framework.Dv6LW42v.js";var i=JSON
 <span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">    half </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;"> step_size </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">/</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;"> 2</span></span>
 <span class="line"><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">    return</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;"> next</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(z; step_size</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">half, max_iterations, tolerance)</span></span>
 <span class="line"><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">end</span></span></code></pre></div><div class="language-julia" dir="ltr"><button title="Copy code" data-copied="Copied" class="copy"></button><span class="lang">julia</span><pre class="shiki shiki-themes github-light github-dark" style="--shiki-light:#24292e;--shiki-dark:#e1e4e8;--shiki-light-bg:#fff;--shiki-dark-bg:#24292e;" tabindex="0" dir="ltr"><code><span class="line"><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0;">build</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(step_size, n_steps; kwargs</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">...</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">) </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;"> riemannian_hmc</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(rm_joint, rm_geometry; start</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">...</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">, step_size, n_steps,</span></span>
-<span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">    cached</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;">rm_joint</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(start</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">.</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">position, ()), kwargs</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">...</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">)</span></span></code></pre></div><p>The test builds the method with <code>build(0.125, 3; bindings=(; generalized_leapfrog! = half_step!))</code>, and its result is that of the standard method at half the step size.</p><p>In a routine that is bound so, <code>next</code> is the routine it replaces, whatever else has that name where the routine was written. The routine therefore means the same in every module. In every other text <code>next</code> is a name like any other. The routine reads its arguments and what they hold, and writes of the phase point what the standard step writes. An assignment to the name of an argument, as <code>step_size = step_size / 2</code>, changes the routine&#39;s own copy, so a routine that then reads the name nowhere is refused when the method is built.</p><h2 id="Another-step-size-rule-for-the-warm-up" tabindex="-1">Another step-size rule for the warm-up <a class="header-anchor" href="#Another-step-size-rule-for-the-warm-up" aria-label="Permalink to “Another step-size rule for the warm-up”">​</a></h2><p>The chain of <code>warmuphmc_method</code> holds its step-size rule as a state. <code>step_size_rule</code> has another state held in its place. The chain uses this much of a rule, and a rule gives all of it:</p><table tabindex="0"><thead><tr><th style="text-align:left;">What the chain uses</th><th style="text-align:left;"></th></tr></thead><tbody><tr><td style="text-align:left;">the input <code>target</code></td><td style="text-align:left;">the target acceptance rate</td></tr><tr><td style="text-align:left;">the update <code>restart!(step_size)</code></td><td style="text-align:left;">starts the rule again from a step size</td></tr><tr><td style="text-align:left;">the update <code>fit!(acceptance)</code></td><td style="text-align:left;">tells the rule the acceptance rate of one transition</td></tr><tr><td style="text-align:left;">the values <code>step</code> and <code>average</code></td><td style="text-align:left;">the step size of the next transition, and the one to keep</td></tr></tbody></table><div class="language-julia" dir="ltr"><button title="Copy code" data-copied="Copied" class="copy"></button><span class="lang">julia</span><pre class="shiki shiki-themes github-light github-dark" style="--shiki-light:#24292e;--shiki-dark:#e1e4e8;--shiki-light-bg:#fff;--shiki-dark-bg:#24292e;" tabindex="0" dir="ltr"><code><span class="line"><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;">@kernel</span><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0;"> kept_step</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(log_step, told; target) </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;"> begin</span></span>
+<span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">    cached</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;">rm_joint</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(start</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">.</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">position, ()), kwargs</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">...</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">)</span></span></code></pre></div><p>The test builds the method with <code>build(0.125, 3; bindings=(; generalized_leapfrog! = half_step!))</code>, and its result is that of the standard method at half the step size.</p><p>In a routine that is bound so, <code>next</code> is the routine it replaces, whatever else has that name where the routine was written. The routine therefore means the same in every module. In every other text <code>next</code> is a name like any other. The routine reads its arguments and what they hold, and writes of the phase point what the standard step writes. An assignment to the name of an argument, as <code>step_size = step_size / 2</code>, changes the routine&#39;s own copy, so a routine that then reads the name nowhere is refused when the method is built.</p><h2 id="Another-step-size-rule-for-the-warm-up" tabindex="-1">Another step-size rule for the warm-up <a class="header-anchor" href="#Another-step-size-rule-for-the-warm-up" aria-label="Permalink to “Another step-size rule for the warm-up”">​</a></h2><p>The chain of <code>warmuphmc_method</code> holds its step-size rule as a state. <code>step_size_rule</code> has another state held in its place. The chain uses this much of a rule, and a rule gives all of it:</p><table tabindex="0"><thead><tr><th style="text-align:left;">What the chain uses</th><th style="text-align:left;"></th></tr></thead><tbody><tr><td style="text-align:left;">the input <code>target</code></td><td style="text-align:left;">the target acceptance rate</td></tr><tr><td style="text-align:left;">the update <code>restart!(step_size)</code></td><td style="text-align:left;">resets the rule. After a search or an adapting restart, the chain uses this exact step first</td></tr><tr><td style="text-align:left;">the update <code>fit!(acceptance)</code></td><td style="text-align:left;">updates the rule with one transition&#39;s acceptance rate</td></tr><tr><td style="text-align:left;">the value <code>step</code></td><td style="text-align:left;">the proposal after a fit, used for the next transition unless the chain restarts</td></tr><tr><td style="text-align:left;">the value <code>average</code></td><td style="text-align:left;">the step to keep when adaptation ends or an adapting epoch restarts</td></tr></tbody></table><div class="language-julia" dir="ltr"><button title="Copy code" data-copied="Copied" class="copy"></button><span class="lang">julia</span><pre class="shiki shiki-themes github-light github-dark" style="--shiki-light:#24292e;--shiki-dark:#e1e4e8;--shiki-light-bg:#fff;--shiki-dark-bg:#24292e;" tabindex="0" dir="ltr"><code><span class="line"><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;">@kernel</span><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0;"> kept_step</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(log_step, told; target) </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;"> begin</span></span>
 <span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">    step </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;"> exp</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(log_step)</span></span>
 <span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">    average </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;"> exp</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(log_step)</span></span>
 <span class="line"><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0;">    restart!</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(step_size) </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;"> begin</span></span>
@@ -87,12 +87,12 @@ import{at as e,it as t,n,yt as r}from"./chunks/framework.Dv6LW42v.js";var i=JSON
 <span class="line"><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0;">    fit!</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(acceptance) </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;"> begin</span></span>
 <span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">        told </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">+=</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;"> 1</span></span>
 <span class="line"><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">    end</span></span>
-<span class="line"><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">end</span></span></code></pre></div><p>The rule&#39;s other inputs are its own. The prototype carries them as <code>da_&lt;name&gt;</code>, so the prototype is built with the same rule and with their start:</p><div class="language-julia" dir="ltr"><button title="Copy code" data-copied="Copied" class="copy"></button><span class="lang">julia</span><pre class="shiki shiki-themes github-light github-dark" style="--shiki-light:#24292e;--shiki-dark:#e1e4e8;--shiki-light-bg:#fff;--shiki-dark-bg:#24292e;" tabindex="0" dir="ltr"><code><span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">kept_prototype </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;"> warmuphmc_prototype</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(Float64, </span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;">2</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">; small</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">...</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">, step_size_rule</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">kept_step,</span></span>
+<span class="line"><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">end</span></span></code></pre></div><p>The first transition after a search or an adapting restart uses the exact step passed to <code>restart!</code>. A custom rule that changes <code>step</code> during <code>restart!</code> can no longer override that first step. The chain takes the rule&#39;s proposal after <code>fit!</code>.</p><p>With an adaptation limit of <code>L &gt; 1</code>, the chain calls <code>fit!</code> after transitions 1 through <code>L - 1</code> of each epoch. It takes <code>average</code> after transition <code>L</code> or when restarting, even if the restart comes earlier. With a limit of 0 or 1, the chain skips <code>fit!</code> and searches again after a restart. In either case <code>average</code> must be safe to evaluate before a fit because <code>ifelse</code> can evaluate both arms.</p><p>The rule&#39;s other inputs are its own. The prototype carries them as <code>da_&lt;name&gt;</code>, so the prototype is built with the same rule and with their start:</p><div class="language-julia" dir="ltr"><button title="Copy code" data-copied="Copied" class="copy"></button><span class="lang">julia</span><pre class="shiki shiki-themes github-light github-dark" style="--shiki-light:#24292e;--shiki-dark:#e1e4e8;--shiki-light-bg:#fff;--shiki-dark-bg:#24292e;" tabindex="0" dir="ltr"><code><span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">kept_prototype </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;"> warmuphmc_prototype</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(Float64, </span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;">2</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">; small</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">...</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">, step_size_rule</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">kept_step,</span></span>
 <span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">    step_size_start</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(; log_step</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;">0.0</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">, told</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;">0</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">))</span></span>
 <span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">kept </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;"> rounds</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(kept_prototype, </span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;">60</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">; step_size_rule</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">kept_step)</span></span></code></pre></div><p>A rule may hold a state in its own text, and that state may be the package&#39;s dual averaging (<code>using ReactiveKernelMethods: dual_averaging</code>). The rule gives it the rule&#39;s own values to keep and calls its updates from its own. The rule below adds nothing to dual averaging: its prototype carries the five values that the standard one carries, and a chain with it takes the step sizes of the standard chain. A rule that differs from dual averaging in one place starts from this text:</p><div class="language-julia" dir="ltr"><button title="Copy code" data-copied="Copied" class="copy"></button><span class="lang">julia</span><pre class="shiki shiki-themes github-light github-dark" style="--shiki-light:#24292e;--shiki-dark:#e1e4e8;--shiki-light-bg:#fff;--shiki-dark-bg:#24292e;" tabindex="0" dir="ltr"><code><span class="line"><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;">@kernel</span><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0;"> holds_averaging</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(mu, m, hbar, log_step, log_step_bar; target) </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;"> begin</span></span>
 <span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">    inner </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;"> dual_averaging</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(mu, m, hbar, log_step, log_step_bar; target)</span></span>
 <span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">    step </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;"> exp</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(log_step)</span></span>
-<span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">    average </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;"> exp</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(log_step_bar)</span></span>
+<span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">    average </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;"> exp</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;">ifelse</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(m </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">==</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;"> 0</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">, log_step, log_step_bar))</span></span>
 <span class="line"><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0;">    restart!</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(step_size) </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;"> begin</span></span>
 <span class="line"><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;">        restart!</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(inner, step_size)</span></span>
 <span class="line"><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">    end</span></span>
@@ -105,7 +105,7 @@ import{at as e,it as t,n,yt as r}from"./chunks/framework.Dv6LW42v.js";var i=JSON
 # another, a state held in place of another. Nothing it uses is exported. It
 # runs in the suite (runtests.jl) and alone:
 #
-#     julia --project test/extensions.jl
+#     julia --project=test test/extensions.jl
 #
 # With RK_JAX_PYTHON set to a Python that has JAX, the emitted modules with an
 # observer and with a layer are also run there. One emitted C++ source is
@@ -118,6 +118,7 @@ import JSON
 # The backend that a warm-up which adapts its centring names (\`ad_backend\`).
 import DifferentiationInterface, Enzyme
 using ReactiveKernelMethods
+import ReactiveKernelsJAX
 using ReactiveKernelsCpp
 using ReactiveKernelMethods: @kernel, only_saves_work
 using ReactiveKernels: @traceable
@@ -5061,11 +5062,12 @@ end
 @kernel renamed_averaging(centre, count, error, log_now, log_kept; target,
         gamma=oftype(target, 0.05), t0=10, kappa=oftype(target, 0.75)) = begin
     step = exp(log_now)
-    average = exp(log_kept)
+    average = exp(ifelse(count == 0, log_now, log_kept))
     restart!(step_size) = begin
         centre = log(oftype(step_size, 10)) + log(step_size)
-        count = 1
+        count = 0
         error = zero(step_size)
+        t = oftype(error, count)
         log_now = log(step_size)
         log_kept = zero(step_size)
     end
@@ -5097,7 +5099,7 @@ end
 @kernel holds_averaging(mu, m, hbar, log_step, log_step_bar; target) = begin
     inner = dual_averaging(mu, m, hbar, log_step, log_step_bar; target)
     step = exp(log_step)
-    average = exp(log_step_bar)
+    average = exp(ifelse(m == 0, log_step, log_step_bar))
     restart!(step_size) = begin
         restart!(inner, step_size)
     end
@@ -5123,7 +5125,7 @@ end
     inner = dual_averaging(mu, m, hbar, log_step, log_step_bar; target)
     again = dual_averaging(mu, m, hbar, log_step, log_step_bar; target)
     step = exp(log_step)
-    average = exp(log_step_bar)
+    average = exp(ifelse(m == 0, log_step, log_step_bar))
     restart!(step_size) = begin
         restart!(inner, step_size)
     end
@@ -5177,7 +5179,7 @@ end
     inner = dual_averaging(mu, m, hbar, log_step, log_step_bar; target)
     other = resets(inner.t)
     step = exp(log_step)
-    average = exp(log_step_bar)
+    average = exp(ifelse(m == 0, log_step, log_step_bar))
     restart!(step_size) = begin
         restart!(inner, step_size)
     end
@@ -5199,7 +5201,7 @@ end
     inner = dual_averaging(mu, m, hbar, log_step, log_step_bar; target)
     cleaner = clears_told()
     step = exp(log_step)
-    average = exp(log_step_bar)
+    average = exp(ifelse(m == 0, log_step, log_step_bar))
     restart!(step_size) = begin
         restart!(inner, step_size)
     end
@@ -5258,9 +5260,10 @@ end
 @kernel averaging_copy(mu, m, hbar, log_step, log_step_bar; target,
         gamma=oftype(target, 0.05), t0=10, kappa=oftype(target, 0.75)) = begin
     step = exp(log_step)
-    average = exp(log_step_bar)
+    average = exp(ifelse(m == 0, log_step, log_step_bar))
     restart!(step_size) = begin
         (; mu, m, hbar, log_step, log_step_bar) = dual_averaging_restart(step_size)
+        t = oftype(hbar, m)
     end
     fit!(acceptance) = begin
         (; m, hbar, log_step, log_step_bar) = dual_averaging_update(
@@ -5269,10 +5272,10 @@ end
         t = oftype(hbar, m)
     end
     fit_used!(acceptance) = begin
-        t = oftype(hbar, m)
         (; m, hbar, log_step, log_step_bar) = dual_averaging_update_used(
             (; mu = mu, m = m, hbar = hbar, log_step = log_step, log_step_bar = log_step_bar),
             acceptance, target, gamma, t0, kappa)
+        t = oftype(hbar, m)
     end
 end
 
@@ -5385,7 +5388,7 @@ end
     end
     # The slots follow the rule: its own names, and no written list.
     standard = warmuphmc_prototype(Float64, 2; small...)
-    renamed_start = (; gamma=0.05, kappa=0.75, t0=10, centre=0.0, count=1, error=0.0, log_now=0.0, log_kept=0.0)
+    renamed_start = (; gamma=0.05, kappa=0.75, t0=10, centre=0.0, count=0, error=0.0, log_now=0.0, log_kept=0.0)
     renamed = warmuphmc_prototype(Float64, 2; small..., step_size_rule=renamed_averaging, step_size_start=renamed_start)
     @test filter(startswith(&quot;da_&quot;) ∘ String, keys(standard)) ==
         (:da_gamma, :da_kappa, :da_t0, :da_mu, :da_m, :da_hbar, :da_log_step, :da_log_step_bar)
@@ -5395,14 +5398,13 @@ end
     @test isequal(Base.structdiff(standard, NamedTuple{filter(startswith(&quot;da_&quot;) ∘ String, keys(standard))}),
         Base.structdiff(renamed, NamedTuple{filter(startswith(&quot;da_&quot;) ∘ String, keys(renamed))}))
 
-    # The standard prototypes carry for the rule what they carried before the
-    # rule could be another one: these names, in this order, with these values.
+    # Both prototypes start with zero completed updates and keep the field order.
     @test NamedTuple{filter(startswith(&quot;da_&quot;) ∘ String, keys(standard))}(standard) ===
-        (; da_gamma=0.05, da_kappa=0.75, da_t0=10, da_mu=0.0, da_m=1, da_hbar=0.0, da_log_step=0.0, da_log_step_bar=0.0)
+        (; da_gamma=0.05, da_kappa=0.75, da_t0=10, da_mu=0.0, da_m=0, da_hbar=0.0, da_log_step=0.0, da_log_step_bar=0.0)
     @test keys(standard)[findfirst(==(:target_acceptance), keys(standard)) + 1] === :da_gamma
     dense = fixed_dense_prototype(Float64, 2)
     @test NamedTuple{filter(startswith(&quot;da_&quot;) ∘ String, keys(dense))}(dense) ===
-        (; da_mu=0.0, da_m=1, da_hbar=0.0, da_log_step=0.0, da_log_step_bar=0.0)
+        (; da_mu=0.0, da_m=0, da_hbar=0.0, da_log_step=0.0, da_log_step_bar=0.0)
     # A start given for the standard rule changes values and no name.
     shifted = warmuphmc_prototype(Float64, 2; small..., step_size_start=(; log_step=0.5))
     @test keys(shifted) == keys(standard) &amp;&amp; shifted.da_log_step == 0.5 &amp;&amp; shifted.da_gamma === standard.da_gamma
@@ -5438,7 +5440,7 @@ end
     kept_prototype = warmuphmc_prototype(Float64, 2; small..., step_size_rule=kept_step,
         step_size_start=(; log_step=0.0, told=0))
     kept = rounds(kept_prototype, 60; step_size_rule=kept_step)
-    @test read!(kept.state, :da_told) == read!(plain.state, :da_m) - 1
+    @test read!(kept.state, :da_told) == read!(plain.state, :da_m)
     @test kept.steps != plain.steps
 
     # A rule may hold a state in its own text, also the package&#39;s \`dual_averaging\`, and give it the rule&#39;s own
@@ -5446,7 +5448,7 @@ end
     # \`dual_averaging\` only: in the rule&#39;s text the name is the package&#39;s state. So this rule is dual averaging
     # with the same arithmetic in the same order, and gives the standard&#39;s step sizes round by round.
     holding = warmuphmc_prototype(Float64, 2; small..., step_size_rule=holds_averaging,
-        step_size_start=(; mu=0.0, m=1, hbar=0.0, log_step=0.0, log_step_bar=0.0))
+        step_size_start=(; mu=0.0, m=0, hbar=0.0, log_step=0.0, log_step_bar=0.0))
     @test Set(filter(startswith(&quot;da_&quot;) ∘ String, keys(holding))) == Set((:da_mu, :da_m, :da_hbar, :da_log_step, :da_log_step_bar))
     held = rounds(holding, 60; step_size_rule=holds_averaging)
     @test held.steps == plain.steps
@@ -5468,7 +5470,7 @@ end
     # The standard rule&#39;s own text, bound through the door, is the standard
     # method: the same prototype and the same text, character for character.
     copied = warmuphmc_prototype(Float64, 2; small..., step_size_rule=averaging_copy,
-        step_size_start=(; gamma=0.05, kappa=0.75, t0=10, mu=0.0, m=1, hbar=0.0, log_step=0.0, log_step_bar=0.0))
+        step_size_start=(; gamma=0.05, kappa=0.75, t0=10, mu=0.0, m=0, hbar=0.0, log_step=0.0, log_step_bar=0.0))
     @test isequal(copied, standard) &amp;&amp; keys(copied) == keys(standard)
     @test method_text(warmuphmc_method(; value_and_gradient=unit, prototype=copied, step_size_rule=averaging_copy).method) ==
         method_text(plain.method.method)
@@ -5556,6 +5558,56 @@ end
     @test occursin(&quot;the prototype has \`da_told\`, which the step-size rule \`dual_averaging\` does not carry: &quot; *
         &quot;it was built for another step-size rule&quot;,
         refusal(() -&gt; warmuphmc_method(; value_and_gradient=unit, prototype=merge(standard, (; da_told=0)))))
+end
+
+# Deliberately disagree with the step given to restart! and keep the two
+# fitted values distinct. A log round trip also changes 0.001 in Float64.
+@kernel restart_proposal(supplied, fits; target) = begin
+    step = ifelse(fits == 0, 2 * supplied, 0.125)
+    average = ifelse(fits == 0, supplied, 0.001)
+    restart!(step_size) = begin
+        supplied = step_size
+        fits = 0
+    end
+    fit!(acceptance) = begin
+        fits += 1
+    end
+end
+
+@testset &quot;the first step of an adapting epoch belongs to the chain&quot; begin
+    unit = BlackBoxKernel(:value_and_gradient; native=NativeBinding(ext_gaussian))
+    prototype = warmuphmc_prototype(Float64, 2; n_draws=8, recording_target=8,
+        max_tree_depth=1, segment_evaluations=1, segment_length=1,
+        n_evaluations=2, variance_cond_target=1.0, stepsize_adaptation_limit=3,
+        step_size_rule=restart_proposal, step_size_start=(; supplied=0.0, fits=0))
+    method = warmuphmc_method(; value_and_gradient=unit, prototype,
+        step_size_rule=restart_proposal, observers=(step_watch,))
+    state = warmuphmc_state(method, prototype; key=UInt64(11), position=[0.3, -0.2], inverse_mass=ones(2))
+    advance!() = R._run!(state, method.method.body)
+
+    # Each round completes one transition. The first budget forces a
+    # restart after two fits, before the adaptation limit.
+    advance!()
+    advance!()
+    supplied = read!(state, :da_supplied)
+    @test read!(state, :step_size) === supplied
+    @test supplied === 0.001
+    @test read!(state, :restarts) == 1
+    @test read!(state, :epoch_transitions) == read!(state, :da_fits) == 0
+
+    # At depth one step_watch records the step taken at the only leaf.
+    advance!()
+    @test read!(state, :reach) === supplied
+    @test read!(state, :epoch_transitions) == read!(state, :da_fits) == 1
+    @test read!(state, :step_size) === 0.125
+
+    # The next budget is four. Transition three freezes the fitted average.
+    advance!()
+    advance!()
+    @test read!(state, :restarts) == 1
+    @test read!(state, :epoch_transitions) == 3
+    @test read!(state, :da_fits) == 2
+    @test read!(state, :step_size) === 0.001
 end
 
 # ---- An input of an extension&#39;s own for a state that it holds ----------------
@@ -7209,7 +7261,7 @@ end
     @test n &gt; 2
     # Dual averaging as the package&#39;s text has it, over the leaves in the order they were made.
     step = EXT_ARGS.step_size
-    mu, m, hbar, log_step, log_bar = log(10.0) + log(step), 1, 0.0, log(step), 0.0
+    mu, m, hbar, log_step, log_bar = log(10.0) + log(step), 0, 0.0, log(step), 0.0
     for e in read!(state, :energy_errors)[2:n + 1]
         m += 1
         t = Float64(m)
@@ -7217,7 +7269,7 @@ end
         log_step = mu - sqrt(t) / 0.05 * hbar
         log_bar += t^(-0.75) * (log_step - log_bar)
     end
-    @test read!(state, :pace_m) == m == n + 1
+    @test read!(state, :pace_m) == m == n
     @test read!(state, :pace_mu) ≈ mu
     @test read!(state, :pace_hbar) ≈ hbar
     @test read!(state, :pace_log) ≈ log_step
@@ -7513,8 +7565,7 @@ end
     foreach(_ -&gt; R._run!(paced, pacing.method.body), 1:60)
     @test read!(paced, :da_last_told) == read!(paced, :da_told) &gt; 0
     @test 0 &lt; read!(paced, :da_last_acceptance) &lt;= 1
-    # The accumulator counts from one at the start of a tree and is told every leaf. A round that ends inside a
-    # tree shows it, which the first such round does.
+    # The count starts at zero and advances with each leaf. Read it partway through a tree.
     function counted_inside(built, count)
         local state = warmuphmc_state(built, kept; key=UInt64(11), position=[0.3, -0.2], inverse_mass=ones(2))
         for _ in 1:60
@@ -7524,7 +7575,7 @@ end
         error(&quot;no round ended inside a tree&quot;)
     end
     told, leaves = counted_inside(ruled, :pace_m)
-    @test told == leaves + 1 &gt; 1
+    @test told == leaves &gt; 0
     # The same one level down. The state that the observer holds has \`dual_averaging\` in its own text, and
     # that is the package&#39;s too: \`kept_step\`, which the builder bound under the name, takes two values, and
     # the five that the state gives would not fit it.
@@ -7785,4 +7836,4 @@ end
 end
 
 end # module KernelExtensions
-</code></pre></details>`,79)]])}]]);export{i as __pageData,a as default};
+</code></pre></details>`,81)]])}]]);export{i as __pageData,a as default};

@@ -27,6 +27,7 @@ function harmonic_trajectory(q, p, dt, steps)
 end
 
 if abspath(PROGRAM_FILE) == @__FILE__
+    import ReactiveKernelsJAX
     sampler = harmonic_trajectory([0.25, -0.5], [1.0, 0.0], 0.1, 4)
     native = prepare_julia(sampler)
     @show transition!(native)
