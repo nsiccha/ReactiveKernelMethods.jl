@@ -72,6 +72,7 @@ end
 @kernel name_field!(p, scores, how) = begin
     p.x = scores[how]
 end
+# `how` takes a value of the run in place of what it is given.
 @kernel assign!(p, how) = begin
     how = 2p.y
     p.x = how
@@ -140,6 +141,9 @@ end
     writes_y!() = begin
         write_one!(__self__, y, family)
     end
+    assigns!() = begin
+        assign!(__self__, family)
+    end
     # Refused below.
     takes!() = begin
         take!(__self__, family)
@@ -152,9 +156,6 @@ end
     end
     names_field!() = begin
         name_field!(__self__, scores, family)
-    end
-    assigns!() = begin
-        assign!(__self__, family)
     end
     own_text!() = begin
         x = family
@@ -203,6 +204,9 @@ end
     @test both_values(:adds_part!; prior=4.0) == ((5.0,), (5.0,))
     @test both_values(:adds_part!; prior=4) == ((5.0,), (5.0,))
     @test both_values(:fills_part!) == ((5.0,), (5.0,))
+    for hints in ((;), (; family=1.0)), family in (:normal, :other)
+        @test both_values(:assigns!; hints, family) == ((4.0,), (4.0,))
+    end
     # An example under the name of a number does not stand in for the number.
     for hints in ((;), (; number=1))
         @test both_values(:own_text_adds_number!; outputs=(:x, :y), hints) == ((5.0, 6.0), (5.0, 6.0))
@@ -222,25 +226,32 @@ end
             err isa ArgumentError ? err.msg : rethrow()
         end
         # A name that stands alone names no field, so nothing advises to write one.
-        @testset "$update" for update in (:adds!, :names_field!, :own_text!, :own_text_adds!)
+        @testset "$update" for update in (:adds!, :names_field!, :own_text_adds!)
             message = said(update)
             @test occursin(":normal is fixed when the method is built and is no value of the run; it decides a branch", message)
             @test !occursin("names a field", message)
         end
-        @test occursin("a part that is `nothing` here is read as a value; read it under `if !isnothing(...)`", said(:own_text_nothing!))
+        # `x` is an input of the method, so no line can give it a value that the run does not hold.
+        for (update, value, hints) in ((:own_text!, ":normal", (;)), (:own_text!, ":normal", (; family=1.0)),
+                (:own_text_nothing!, "nothing", (;)), (:own_text_nothing!, "nothing", (; prior=1.0)))
+            message = said(update; hints)
+            @test occursin("`x` takes $value, which is fixed when the method is built, and `x` is an input of the method", message)
+            @test occursin("Give the value a name of its own", message)
+            @test !occursin("names a field", message)
+        end
         # An example of the name gives it no value.
-        for update in (:adds!, :own_text!, :own_text_adds!)
+        for update in (:adds!, :own_text_adds!)
             @test occursin(":normal is fixed when the method is built and is no value of the run", said(update; hints=(; family=1.0)))
         end
-        for update in (:own_text_nothing!, :own_text_adds_nothing!), hints in ((;), (; prior=1.0))
-            @test occursin("a part that is `nothing` here is read as a value; read it under `if !isnothing(...)`", said(update; hints))
+        for hints in ((;), (; prior=1.0))
+            @test occursin("a part that is `nothing` here is read as a value; read it under `if !isnothing(...)`",
+                said(:own_text_adds_nothing!; hints))
         end
         # A field that is given it, as it is where a table gives it.
         @test occursin("a field cannot take :normal, fixed when the method is built, here", said(:takes!))
         @test occursin("a field cannot take nothing, fixed when the method is built, here", said(:takes_nothing!))
         # The field of a table names a field in turn, and the words for it say so.
         @test occursin("it decides a branch, or names a field as in `values[family.scale]`", said(:adds_of_table!))
-        @test occursin("`how` is :normal, fixed when the method is built, and takes a value of the run here", said(:assigns!))
         # A number that the build sets is one of three types. Every other value is refused with its name.
         for value in (1.5f0, Int32(2), 3//2, "normal")
             message = said(:adds_part!; prior=value)
