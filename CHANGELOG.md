@@ -9,6 +9,200 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.105
+
+### ReactiveKernels 0.2.496
+
+- **Breaking:** use ReactiveKernels 0.2.496 or later in the 0.2 series,
+  ReactiveKernelsJAX 0.1.58 or later in the 0.1 series and, for C++,
+  ReactiveKernelsCpp 0.1.32 or later in the 0.1 series. ReactiveKernels
+  now also needs MutatingFunctions 0.1.16 and EnzymeCore 0.8.13 or later.
+  Take the commits from [Install](README.md#install).
+- **Breaking:** a kernel that calls another kernel checks more of the types
+  that the called one declares. An argument of another type can now raise a
+  `MethodError` where it went through before, also in a kernel passed as an
+  input and in a `plate` over bound rows. Supply the declared type or widen
+  the declaration.
+- **Breaking:** a kernel that only wraps a typed result of another one keeps
+  that type. Giving it the result through `have` as a value of another type
+  can raise a `MethodError`. Give `4.0`, not `4`, for a `Float64`.
+- **Breaking, with `prepare_device`:** if a branch or a loop has to copy an
+  array whose type the kernel inspects, the build or the first `launch!`
+  stops and names the input. Give the reassigned array a name of its own.
+- **Breaking, if your own `value_and_gradient` runs Enzyme on a kernel prepared
+  with `bound` data:** a gradient that worked can now stop with an error. The
+  same holds if such a kernel is a step of another kernel.
+  - The kernel returns an array that may be one stored at binding:
+    `repeat(w)`, an array inside a list or a `Ref`, a result of a function
+    outside Julia such as `logistic.(w)`, or a result of an input without a
+    concrete declared type. Declare the type of the result and return a copy:
+    `x::Vector{Float64} = logistic.(w)`, then `copy(x)`.
+  - The kernel has a call with an empty list of keywords, as in `*(A, q;)`.
+    Leave out the `;`.
+  - The kernel returns a matrix together with a column or the `vec` of it.
+    Registered Enzyme 0.13.242 refuses this, and Enzyme's `dogfood` line
+    differentiates it since `fe200e1fb`.
+  - Enzyme raises `EnzymeRuntimeActivityError`, also for a kernel that returns
+    a number. This can happen for a loop inside a dotted call, as in
+    `2.0 .* [w[i] * q[i] for i in 1:n]`. `prepare_ad` on its sum and
+    `prepare_ad_pullback` on its vector work on the `dogfood` line, and raise
+    the same error on 0.13.242. On 0.13.242 it can also happen for a `plate`
+    whose bound data choose between branches. Use `prepare_ad_pullback` there.
+
+  A target given as `logdensity` with `ad_backend` binds no data: the data are
+  an input, and the result is a number. These limits can reach it only if the
+  model itself calls a kernel prepared with `bound` data.
+- **Recompute results** of a model or kernel of yours in these cases.
+  Earlier versions could give a wrong number without an error.
+  - A `let` binds a name to a value computed from the same name, as in
+    `let a = exp(a); log(a); end`. Export such a kernel again too.
+  - Two kernels in different modules have the same text and call functions
+    or read data of the same name. The second could use those of the first.
+  - You prepared a kernel with `bound` data and wrote into an array that it
+    returned. Later calls returned what you had written.
+  - A function that the kernel calls asks for the type of an array it is
+    given. A view could pass as an `Array`.
+  - You used `prepare_ad` on a non-allocating kernel that gives a comparison
+    such as `w .> 0` to a function with a method for `BitVector`. The function
+    could get a `Vector{Bool}`, and the value and the gradient could be wrong.
+- **Regenerate JAX modules** in these cases.
+  - They call `cld`, or `div` and `rem` with `RoundUp` or `RoundNearest`, on
+    floats. `cld(3, 0.3)` gave 10 in place of 11.
+  - They put a type into a tuple, or read a name after `let a` or `local a`
+    before it has a value. The second kind now stops at export, also for a
+    name that only a loop assigns if that loop may take no step. Give the
+    name a value before the loop.
+  - They pass an array inside a tuple or a record to a function that has a
+    separate method for `Vector`. Export now stops where the module cannot
+    tell a view from a `Vector`. Declare the input's type.
+  - Under `jax.jit` their gradient failed with `UnexpectedTracerError`.
+  - You put a module function in a branch of your own `jax.lax.cond`, and an
+    array that it reads can be empty. JAX stopped there while tracing, also
+    where the branch is not taken.
+- C++ printed for the exception runtime from `vec` of a computed matrix, or
+  from `permutedims` of a vector, works with clang. Print it again.
+- The stored modules in `generated/centering_kernels.py`,
+  `generated/samplers/jax/riemannian.py`, `test/generated/synchronized.py`
+  and the dense bundles of the tests have new text for the reads, the writes
+  and the `min` and `max` of an array that can be empty. For arrays with
+  entries JAX traces the same operations as before, and the results are equal
+  bit for bit.
+- `test/requirements-jax.txt` names the commit of the JAX fork that
+  `jax_requirements` of this ReactiveKernels selects. It can differentiate a
+  scan with a runtime check inside `jax.checkpoint`.
+
+### Chains share the target's data in a mapped JAX module
+
+- A resolved module written with `runtime_checks = :checkify` no longer copies
+  data that chains share once per chain where a branch evaluates the target.
+  Under `jax.vmap`, `jax.lax.cond` copies all that its arms read when chains
+  differ in the condition. Such a branch is now
+  `rkm_checks.guarded(condition, yes, no)`, which keeps one copy.
+- In one round of 64 chains on a 1003 by 100 matrix, a copy for each chain was
+  an array of 51 MB. On the CPU the temporary memory of the compiled round
+  falls from 71 to 20 MB in the dense warm-up and from 53 to 14 MB in the
+  adaptive one.
+- Each chain uses its random keys as before. A density or a gradient can
+  differ in its last digits, since one matrix for all chains may be summed in
+  another order than a copy for each. A long run with the same seed can then
+  follow another path, as after any change in rounding.
+- **Breaking:** a module written by this version needs the `rkm_checks.py` of
+  this version. Take both from one release. Existing modules run with the new
+  `rkm_checks.py`. Modules of the default `runtime_checks = :raise` still
+  write `jax.lax.cond`.
+
+## 0.1.104
+
+### A name that a held value already has
+
+- **Breaking:** A text that gives `inner_total` a value of its own, and holds
+  a state as `inner` that keeps a value `total`, is refused when the method
+  is built. The method keeps `inner.total` under the name `inner_total`, so
+  the two were one value, and earlier versions gave a wrong number without an
+  error. With `inner_total = 10 * inner.total` in an update, `inner.total` was
+  40 after it, where the state had made it 4. With the equation
+  `inner_total = 100 * n` the text read 4 for its own value of 200.
+  To change what `inner` holds, write `inner.total = ...`. Otherwise give the
+  value of the text another name. Rerun a method that has such a name.
+- The same holds for `z_position` beside a phase point or a named tuple `z`
+  with the field `position`, for the fields of a copy (`y = copy(z)`), of a
+  named tuple that an update makes and of the results of a kernel, for the
+  parts of a `zip` and for the entries of an array of named tuples.
+- A line that only repeats the value, as `z_position = z.position`, is refused
+  too. It was right as long as nothing wrote either of them. Read
+  `z.position`, or use another name.
+- Two observers keep such names apart. Where one holds `held = copy(z)` and
+  the next one assigns `held_position`, the second one's value started from
+  the first one's copy and was wrong.
+- These names stay as they are. `outputs` can ask for `inner_total`, and an
+  input of that name carries the held value, as long as no update assigns it.
+  A name of `constants` is the text's own. An input `n` that the line of the
+  held state does not give is the text's `inner_n`, which the text may assign.
+- A text that gives `z_position` its own value before it first reads
+  `z.position` is built as before: the two were apart there.
+- A name that no held value has is the text's own. Where `outer.inner` is a
+  state, a phase point or a named tuple that the state's equations make, the
+  method keeps `outer_inner_total` and nothing under `outer_inner`, so a text
+  can assign `outer_inner`. Earlier versions were wrong in two such texts:
+  - With `outer_inner = (; total=70)` in an update, `outer_inner.total` read 4,
+    the value of `outer.inner.total`, and not 70.
+  - With `outer_p = 7.0` in an update, where `outer` holds a phase point `p`,
+    the output `outer_p` was that point and not 7.0.
+
+  Rerun a method that has such a name.
+- The kernel of a phase point can read one result of a kernel that gives
+  several, as `half = sum(two(position).slope) / 2` does. Earlier versions
+  stopped with "cannot infer sampler layout". `slope` is no field of the
+  point `p` there, so a text can assign `p_slope`.
+- The kernel of a phase point can call one such kernel twice, as
+  `sum(two(position).slope) + sum(two(3 .* position).slope)` does. Earlier
+  versions stopped with "duplicate recipe for p_slope".
+- Some texts that gave right numbers are refused with the others: one whose
+  `inner_total` is itself a state, a phase point or a named tuple, and one
+  that assigns `inner_made` where an update of `inner` makes the named tuple
+  `made`. Give such a name another spelling.
+
+### Hold the NUTS tree in a state of your own
+
+- `nuts_tree(; value_and_gradient, rule, metric)` returns the NUTS tree for a
+  sampler of your own. Give it in `bindings` of `compile_state_transition` and
+  hold it in a state, as in `tree = nuts(z; step_size, max_depth, key)`. A
+  call of `step!(tree)` makes one transition, with the draws of
+  `reactive_nuts_method` for the same key.
+- Your state can change what the next transition uses, for example with
+  `z.inverse_mass = scales .* scales` after a window of transitions. It can
+  listen at each leaf with `observe_leaf! = see!`, where `see!` is an update of
+  your state, and it reads the values named by `nuts_outputs` as `tree.n_states`.
+- The tree brings its kernels, draws and array shapes. `divergence_threshold`
+  is 1000 where it is left out. The manual page "Adding code to a sampler" says
+  when to hold the tree and when to give an observer.
+
+### Give a name `nothing` in an update
+
+- **An update can give a name `nothing`, or a `Symbol` of `constants`.** This
+  lifts the 0.1.94 refusal ("`nothing` in an update", and the refusal of four
+  unloaded GPU SVI texts where an update gives a name `nothing`).
+  `frame = nothing`, then `frame = (; shift=prior.shift)` under
+  `if !isnothing(prior)`, then `isnothing(frame) ? a : a + frame.shift` builds
+  and gives what Julia gives. The value can also be an argument of a call, a
+  field of a named tuple that a line writes, or what an update returns.
+  An argument that holds one can take a value of the run in the update, as in
+  `how = 2p.y`. 0.1.103 refused that.
+- The build follows such a name through the text, since the run has no value
+  for it. It refuses the text where runs of the method can differ in what the
+  name holds, and the words name the cause:
+  - a line under a condition of the run, in a loop or after a `return` or a
+    `continue` that the run can take gives the name the other kind of value;
+  - a line after the loop reads a name that only the loop gives such a value;
+  - one update leaves a field of the state with a value of the run and another
+    leaves it with `nothing`. The words quote both calls.
+- A literal `true` or `false` in a call, as in `add(x; whole=true)`, decides
+  `if whole` when the method is built, if the update does not assign `whole`
+  (lifting the 0.1.94 rule that took no knowledge from a literal flag in a
+  call). The arm that is not taken is not in the printed program, and it can
+  now read what that call has no value for.
+- The refusal of `add!(x; by=a > 0 ? nothing : y)` names the argument `by`.
+
 ## 0.1.103
 
 ### Loops over `zip` gave wrong numbers

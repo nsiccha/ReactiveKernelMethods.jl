@@ -2352,7 +2352,7 @@ def bind(**bindings):
                 result = counts
                 holds = (((depth + 1) >= 1) & ((depth + 1) <= counts.shape[0]))
                 holds_2 = (((depth + 1) >= 1) & ((depth + 1) <= result.shape[0]))
-                result_2 = result.at[depth + 1 - 1].set(counts[depth + 1 - 1] + 1)
+                result_2 = (result.at[depth + 1 - 1].set((counts[depth + 1 - 1] if len(counts) != 0 else jnp.zeros((), dtype=counts.dtype)) + 1) if result.size != 0 else result)
                 _rk_check((holds, holds_2), ("BoundsError: index outside array axis 1", "BoundsError: index outside array axis 1"))
                 return result_2
 
@@ -3730,7 +3730,7 @@ def bind(**bindings):
                 holds_2 = (((2 >= 1) & (2 <= estimate.shape[0]))) if not ((2) >= 1 and (2) <= estimate.shape[0]) else None
                 holds_3 = (((3 >= 1) & (3 <= estimate.shape[0]))) if not ((3) >= 1 and (3) <= estimate.shape[0]) else None
                 _rk_check((holds, holds_2, holds_3), ("BoundsError: index outside array axis 1", "BoundsError: index outside array axis 1", "BoundsError: index outside array axis 1"))
-                return jnp.stack([jnp.asarray(phase, dtype=jnp.float32), step_size, fraction, estimate[0], estimate[1], keeps, estimate[2], window_step, previous_window_step])
+                return jnp.stack([jnp.asarray(phase, dtype=jnp.float32), step_size, fraction, (estimate[0] if len(estimate) != 0 else jnp.zeros((), dtype=estimate.dtype)), (estimate[1] if len(estimate) != 0 else jnp.zeros((), dtype=estimate.dtype)), keeps, (estimate[2] if len(estimate) != 0 else jnp.zeros((), dtype=estimate.dtype)), window_step, previous_window_step])
 
 
             def kernel(phase: ArrayLike, step_size: ArrayLike, divergences: ArrayLike, count: ArrayLike, model_position: ArrayLike) -> jax.Array:
@@ -3818,7 +3818,7 @@ def bind(**bindings):
             def loop_body(c, carry):
                 (active_2, admitted_2, result_2) = carry
                 if not ((1) >= 1 and (1) <= summaries.shape[1]): _rk_check(((1 >= 1) & (1 <= summaries.shape[1])), "BoundsError: index outside array axis 2")
-                condition = summaries[c - 1, 0] == 4
+                condition = (summaries[c - 1, 0] if summaries.size != 0 else jnp.zeros((), dtype=summaries.dtype)) == 4
                 def then_arm():
                     if not (result_2.shape[0] == 0 or ((1) >= 1 and (summaries.shape[0]) <= result_2.shape[0])): _rk_check(jnp.logical_or((result_2.shape[0] == 0 or ((c >= 1) & (c <= result_2.shape[0]))), jnp.logical_not(condition)), "BoundsError: index outside array axis 1")
                     result_3 = (result_2.at[c - 1, 0].set(np.float32(np.asarray(2, dtype=np.float32))) if result_2.size != 0 else _rk_empty_access(result_2, jnp.logical_not(condition), "BoundsError: attempt to access an empty axis of Matrix{Float32}"))
@@ -3858,6 +3858,14 @@ def bind(**bindings):
         import jax.scipy.linalg
         import jax.scipy.special as jsp
         from jax.typing import ArrayLike
+
+
+        def _rk_empty_reduction(value: Any, valid: ArrayLike, message: str) -> Any:
+            # A reduction of an array without entries, which JAX cannot trace: `value`
+            # stands in for it, and the module raises `message` wherever the
+            # reduction runs (`valid` is false).
+            _rk_check(valid, message)
+            return value
 
 
         from contextvars import ContextVar as _ContextVar
@@ -3986,7 +3994,8 @@ def bind(**bindings):
 
         def _shared_tuning(steps: ArrayLike, metrics: ArrayLike, draws: ArrayLike) -> tuple:
             """Compute `_shared_tuning` from its authored source."""
-            shared_steps = jnp.full((steps.size,), jnp.min(steps), dtype=jnp.float32)
+            holds = (False) if not (steps.size != 0) else None
+            shared_steps = jnp.full((steps.size,), (jnp.min(steps) if steps.size != 0 else jnp.zeros((), dtype=steps.dtype)), dtype=jnp.float32)
             shared_metrics = metrics
             def loop_body(i, carry):
                 (shared_metrics_2, failed) = carry
@@ -3995,7 +4004,7 @@ def bind(**bindings):
                     total = 0.0
                     def loop_body_3(c, carry_3):
                         (total_2,) = carry_3
-                        total_3 = total_2 + metrics[c - 1, i - 1, j - 1]
+                        total_3 = total_2 + (metrics[c - 1, i - 1, j - 1] if metrics.size != 0 else jnp.zeros((), dtype=metrics.dtype))
                         return (total_3,)
                     carry_init = (jnp.asarray(total, dtype=jnp.float32),)
                     loop_carry = jax.lax.fori_loop(1, metrics.shape[0] + 1, loop_body_3, carry_init) if 1 <= metrics.shape[0] else carry_init
@@ -4004,7 +4013,7 @@ def bind(**bindings):
                         if not ((1) >= 1 and (metrics.shape[0]) <= shared_metrics_4.shape[0]): failed = jnp.where((failed == 0) & jnp.logical_not(jnp.all(((c_2 >= 1) & (c_2 <= shared_metrics_4.shape[0])))), 1, failed)
                         if not ((1) >= 1 and (metrics.shape[1]) <= shared_metrics_4.shape[1]): failed = jnp.where((failed == 0) & jnp.logical_not(jnp.all(((i >= 1) & (i <= shared_metrics_4.shape[1])))), 2, failed)
                         if not ((1) >= 1 and (metrics.shape[2]) <= shared_metrics_4.shape[2]): failed = jnp.where((failed == 0) & jnp.logical_not(jnp.all(((j >= 1) & (j <= shared_metrics_4.shape[2])))), 3, failed)
-                        shared_metrics_5 = shared_metrics_4.at[c_2 - 1, i - 1, j - 1].set(loop_carry[0] / metrics.shape[0])
+                        shared_metrics_5 = (shared_metrics_4.at[c_2 - 1, i - 1, j - 1].set(loop_carry[0] / metrics.shape[0]) if shared_metrics_4.size != 0 else shared_metrics_4)
                         return (shared_metrics_5, failed)
                     carry_init_2 = (shared_metrics_3, jnp.int32(0))
                     loop_carry_2 = jax.lax.fori_loop(1, metrics.shape[0] + 1, loop_body_4, carry_init_2) if 1 <= metrics.shape[0] else carry_init_2
@@ -4020,11 +4029,11 @@ def bind(**bindings):
                 return (loop_carry[0], failed)
             carry_init = (shared_metrics, jnp.int32(0))
             loop_carry = jax.lax.fori_loop(1, metrics.shape[1] + 1, loop_body, carry_init) if 1 <= metrics.shape[1] else carry_init
-            holds = loop_carry[-1] != 1
-            holds_2 = loop_carry[-1] != 2
-            holds_3 = loop_carry[-1] != 3
+            holds_2 = loop_carry[-1] != 1
+            holds_3 = loop_carry[-1] != 2
+            holds_4 = loop_carry[-1] != 3
             phases = jax.vmap(lambda draws_c: jnp.where(draws_c > 0, jnp.asarray(3, dtype=int), jnp.asarray(4, dtype=int)))(draws) if 1 <= draws.shape[0] else jnp.zeros((0,), dtype=int)
-            _rk_check((holds, holds_2, holds_3), ("BoundsError: index outside array axis 1", "BoundsError: index outside array axis 2", "BoundsError: index outside array axis 3"))
+            _rk_check((holds, holds_2, holds_3, holds_4), ("reducing over an empty collection is not allowed", "BoundsError: index outside array axis 1", "BoundsError: index outside array axis 2", "BoundsError: index outside array axis 3"))
             return ((shared_steps, loop_carry[0], phases),)
 
 

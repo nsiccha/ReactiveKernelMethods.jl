@@ -22,11 +22,11 @@ using Pkg
 Pkg.activate("rkm-env")
 Pkg.add([
     PackageSpec(url="https://github.com/nsiccha/LogExpFunctions.jl.git", rev="e6105c2f6238776e6e78883deea2820479eb267b"),
-    PackageSpec(url="https://github.com/nsiccha/MutatingFunctions.jl.git", rev="9a8d312faaf6a66f5e3ecb5d1e2d47b053aa12e8"),
-    PackageSpec(url="https://github.com/nsiccha/ReactiveKernels.jl.git", rev="34efd4b62b3a4d737a7f282fb195fb2ffb856921", subdir="packages/ReactiveKernels"),
+    PackageSpec(url="https://github.com/nsiccha/MutatingFunctions.jl.git", rev="5f87cfd65561ce9bfdd771f8b9dd75f82fd31457"),
+    PackageSpec(url="https://github.com/nsiccha/ReactiveKernels.jl.git", rev="511b578a7d5bd234346c0530d1517007f0faf2b6", subdir="packages/ReactiveKernels"),
     # For native Julia alone, omit both printer packages below.
-    PackageSpec(url="https://github.com/nsiccha/ReactiveKernels.jl.git", rev="34efd4b62b3a4d737a7f282fb195fb2ffb856921", subdir="packages/ReactiveKernelsCpp"),
-    PackageSpec(url="https://github.com/nsiccha/ReactiveKernels.jl.git", rev="34efd4b62b3a4d737a7f282fb195fb2ffb856921", subdir="packages/ReactiveKernelsJAX"),
+    PackageSpec(url="https://github.com/nsiccha/ReactiveKernels.jl.git", rev="511b578a7d5bd234346c0530d1517007f0faf2b6", subdir="packages/ReactiveKernelsCpp"),
+    PackageSpec(url="https://github.com/nsiccha/ReactiveKernels.jl.git", rev="511b578a7d5bd234346c0530d1517007f0faf2b6", subdir="packages/ReactiveKernelsJAX"),
     PackageSpec(url="https://github.com/nsiccha/SpecialFunctions.jl.git", rev="dogfood"),
     PackageSpec(url="https://github.com/nsiccha/Treebars.jl.git", rev="d0d1b3925d5e7a02f37a364b83ba9ec5a33087e4"),
     PackageSpec(url="https://github.com/nsiccha/OutputSignatures.jl.git", rev="3c8788e3aaed0a7b2ad2c73181e5af6bbb4e0b3b"),
@@ -39,7 +39,7 @@ This lists the unregistered transitive dependency OutputSignatures explicitly;
 with the Pkg of Julia 1.12 or older, `Pkg.instantiate()` alone does not
 discover its source from ReactiveKernels.
 Keep both printers at the same commit as ReactiveKernels. This recipe selects
-ReactiveKernels 0.2.461, ReactiveKernelsCpp 0.1.28 and ReactiveKernelsJAX 0.1.31.
+ReactiveKernels 0.2.496, ReactiveKernelsCpp 0.1.32 and ReactiveKernelsJAX 0.1.58.
 Load the printer for the language you want. From 0.1.103, add
 `using ReactiveKernelsJAX` before the first JAX export, including BRM exports
 and GPU fits that generate code. The printer can load before or after
@@ -98,7 +98,7 @@ package paths and keeps it active for later imports in that interpreter.
 
 ## Author a sampler
 
-RKM needs ReactiveKernels 0.2.461 or later in the 0.2 series. The recipe above
+RKM needs ReactiveKernels 0.2.496 or later in the 0.2 series. The recipe above
 names its commit.
 In a pure `@kernel`, define names before use and give each new value its
 own name. When `energy = potential(q)` already defines `energy`, write
@@ -192,6 +192,13 @@ a check is refused by JAX with `Cannot abstractly evaluate a checkify.check`;
 a function that runs none compiles as before. `jax_source`, `jax_kernels` and
 `jax_nuts_source` take the keyword; the default is `:raise`.
 
+Where chains differ in the condition of a `jax.lax.cond`, `jax.vmap` first
+copies everything that an arm reads once per chain, also the data of a target
+that all chains share. A resolved module of `:checkify` therefore writes a
+branch that evaluates the target as `rkm_checks.guarded(condition, yes, no)`.
+It gives the same results up to rounding and keeps one copy of what the chains
+share. A module of the default `:raise` keeps `jax.lax.cond`, and so copies.
+
 For a state that owns its update methods, define those methods inside its
 `@kernel` and select the entry by name, for example
 `compile_state_transition(state, :step!, inputs; outputs)`. Update methods
@@ -267,6 +274,14 @@ and a method's name says what the method does:
 - A method without `!` can be the entry of `compile_state_transition`. Its
   outputs are what it returns and the values that the state has. A name that
   it assigns and does not return is no output.
+- What a name holds has names of its own in the method. `inner_total` is
+  `total` of the state held as `inner`, and `z_position` is `position` of the
+  phase point or named tuple `z`. Use such a name in `outputs`, and in the
+  inputs to carry the value. A text that assigns `inner_total` as a value of
+  its own is refused, because the two would be one. Write
+  `inner.total = ...` to change what `inner` holds, or use another name. An
+  input `n` that the line of the held state does not give is the text's own
+  `inner_n`, which the text may assign.
 - A method is written `name(args) = ...` or `function name(args) ... end`. A
   return type or a `where` in its signature is refused with the reason: a
   result has the type its equations give it for the example the method is
@@ -516,7 +531,7 @@ Julia rejects invalid entry arguments before drawing, so you can correct
 the inputs and retry with the same RNG. A target or proposal that fails
 after the draw can still advance the RNG.
 
-Prepared ReactiveKernels calls use MutatingFunctions 0.1.10 or later for dense-array
+Prepared ReactiveKernels calls use MutatingFunctions 0.1.16 or later for dense-array
 addition and subtraction. Each workspace owns its kernel caches and retains
 borrowed results in fixed-shape state buffers.
 Caller inputs remain unchanged, and low-level `transition!` fills the
@@ -625,8 +640,8 @@ step = jax.jit(call, static_argnums=(0,))
 
 In `resolved_procedure`, a reserve can take an array's sizes from its axes
 or from a matching value. A record is reserved as a whole. The
-ReactiveKernels 0.2.461 interpreter accepts a record without sizes.
-For a loop to carry a record with array fields, ReactiveKernelsJAX 0.1.31
+ReactiveKernels 0.2.496 interpreter accepts a record without sizes.
+For a loop to carry a record with array fields, ReactiveKernelsJAX 0.1.58
 needs an available record of the same layout (`like`). ReactiveKernels
 accepts a Cholesky factor as an input and refuses a reserve for one.
 The direct `jax_source(step)` printer can reserve both using the declared axes.

@@ -54,8 +54,12 @@ const PYTHON_NUMERICS = Dict(
             "own points with zeros",
         names=["jax.value_and_grad", "jnp.zeros"]),
     "rkm_checks.py" => (computes="reduces the runtime checks an emitted program returns to one flag, failed in " *
-            "any lane or not, for the host to raise on; it computes nothing of a method",
-        names=["jnp.any", "jnp.logical_or"]),
+            "any lane or not, for the host to raise on, and runs the two arms of a branch around the target, " *
+            "selecting each lane's results and tangents; it computes nothing of a method",
+        names=["jax.core.Tracer", "jax.core.eval_jaxpr", "jax.custom_batching.custom_vmap",
+            "jax.custom_derivatives.SymbolicZero", "jax.custom_derivatives.zero_from_primal", "jax.custom_jvp",
+            "jax.jvp", "jax.lax.cond", "jax.make_jaxpr", "jnp.any", "jnp.inexact", "jnp.issubdtype",
+            "jnp.logical_or", "jnp.where", "jnp.zeros", "jnp.zeros_like"]),
     "rkm_fits.py" => (computes="derives each chain's key by folding the seed, fit, chain and purpose into one key",
         names=["jax.random.fold_in"]),
     "rkm_lanes.py" => (computes="schedules chains on lanes: evaluates a refilled lane's start density and " *
@@ -202,6 +206,9 @@ const RK_FIELD_READS = Dict(
     "src/kernel_bank.jl" => [:graph => 1, :ports => 1],
     # `_followed_kernel`, which follows the results of a kernel through its equations.
     "src/kernel_given.jl" => [:ports => 1],
+    # `_held_phase!`, which puts the equations of a held state's phase point on the values of its holder, and gives the
+    # inputs that the holder leaves out a value of their own.
+    "src/kernel_configured.jl" => [:have_names => 1, :port_order => 1],
     # `_kr_several`, which asks for the names of a kernel's results, and `_kr_results_call`, which asks how many inputs it
     # has; and the reads of a kernel that a text calls: in a phase point (`_renamed_ports`), in the cell of a comprehension
     # (`_kernel_map`), by name (`_kernel_calls_named`, `_kernel_named_call`) and with a function of `bindings` among its

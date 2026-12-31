@@ -50,9 +50,9 @@ OffsetArrays = "1.18.0"
 OutputSignatures = "0.1.7, 0.2"
 Pathfinder = "0.10.9"
 PythonCall = "0.9.37"
-ReactiveKernels = "0.2.461"
-ReactiveKernelsCpp = "0.1.28"
-ReactiveKernelsJAX = "0.1.31"
+ReactiveKernels = "0.2.496"
+ReactiveKernelsCpp = "0.1.32"
+ReactiveKernelsJAX = "0.1.58"
 ReactiveKernelsPPL = "0.2.135"
 ReactiveKernelsDistributionKernels = "0.1.30"
 ReparametrizableDistributions = "0.3.1, 0.4"
@@ -65,7 +65,7 @@ SpecialFunctions = "2.9.2"
 StatsFuns = "2.3.1"
 CompilerCaching = "0.6.1"
 EnzymeCore = "0.8.29"
-MutatingFunctions = "0.1.15"
+MutatingFunctions = "0.1.16"
 PowerScaling = "0.1.4"
 
 # WarmupHMC's bounded-memory initialization is not in the registered release.
@@ -108,12 +108,12 @@ rev = "12e056b8a3c84f77bd773361f986d5dad3dcc1ab"
 
 [sources.ReactiveKernels]
 url = "https://github.com/nsiccha/ReactiveKernels.jl.git"
-rev = "34efd4b62b3a4d737a7f282fb195fb2ffb856921"
+rev = "511b578a7d5bd234346c0530d1517007f0faf2b6"
 subdir = "packages/ReactiveKernels"
 
 [sources.ReactiveKernelsJAX]
 url = "https://github.com/nsiccha/ReactiveKernels.jl.git"
-rev = "34efd4b62b3a4d737a7f282fb195fb2ffb856921"
+rev = "511b578a7d5bd234346c0530d1517007f0faf2b6"
 subdir = "packages/ReactiveKernelsJAX"
 
 [sources.BayesianRegressionModels]
@@ -126,7 +126,7 @@ rev = "b54f3fa8b8a285dbbda60019a0b682349863f236"
 
 [sources.ReactiveKernelsDistributionKernels]
 url = "https://github.com/nsiccha/ReactiveKernels.jl.git"
-rev = "34efd4b62b3a4d737a7f282fb195fb2ffb856921"
+rev = "511b578a7d5bd234346c0530d1517007f0faf2b6"
 subdir = "packages/ReactiveKernelsDistributionKernels"
 
 # The four packages below are at their published heads. Without a pin here, the
@@ -134,7 +134,7 @@ subdir = "packages/ReactiveKernelsDistributionKernels"
 # package's tables, and our own hosts took the heads.
 [sources.MutatingFunctions]
 url = "https://github.com/nsiccha/MutatingFunctions.jl.git"
-rev = "9a8d312faaf6a66f5e3ecb5d1e2d47b053aa12e8"
+rev = "5f87cfd65561ce9bfdd771f8b9dd75f82fd31457"
 
 [sources.WarmupHMC]
 url = "https://github.com/nsiccha/WarmupHMC.jl.git"

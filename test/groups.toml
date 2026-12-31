@@ -52,8 +52,9 @@ warmup = [
 # taken: five small modules, and one Python process that runs them. Without
 # heads_of_calls.jl too, which takes 44 s in a process of its own.
 authoring = [
-    "sampler_authoring.jl", "update_syntax.jl", "loop_variables.jl", "states_together.jl", "bound_call_arguments.jl",
-    "heads_of_calls.jl", "number_types.jl",
+    "sampler_authoring.jl", "update_syntax.jl", "loop_variables.jl", "build_values_of_names.jl",
+    "states_together.jl", "bound_call_arguments.jl",
+    "heads_of_calls.jl", "number_types.jl", "shared_names.jl",
     "jax_static_sizes.jl", "jax_mixed_ranges.jl", "jax_prepared_metadata.jl", "jax_declared_data.jl",
 ]
 
@@ -89,10 +90,11 @@ programs = [
 # nuts_stream.jl has no seconds yet, and skips one test without RK_JAX_PYTHON
 # and none with it. The two sets of nuts_cpp.jl that draw from a stream were
 # added after its seconds were taken. dhmc_transitions.jl has no seconds yet and
-# skips nothing.
+# skips nothing. nuts_tree.jl has no seconds yet, and skips one test without
+# RK_JAX_PYTHON and none with it.
 nuts = [
     "reactive_nuts.jl", "nuts_reference.jl", "nuts_stream.jl", "dhmc_transitions.jl", "nuts_cpp.jl",
-    "nuts_advance.jl", "extensions.jl",
+    "nuts_advance.jl", "nuts_tree.jl", "extensions.jl",
 ]
 
 # 983 s on 24 December, in a process with other files before it. Of these at

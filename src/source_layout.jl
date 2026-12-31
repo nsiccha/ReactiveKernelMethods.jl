@@ -484,7 +484,7 @@ function _refuse_absent(s, rules, missing::Vector{Int}, absent::Vector{Symbol})
         text isa String || continue
         name, shown = rule.outputs[at], "the result of `$text`"
         reason, elsewhere = _kernel_call_said(s, rule)
-        isempty(reason) && (reason = _choice_said(s, rule))
+        isempty(reason) && ((reason, elsewhere) = _choice_said(s, rule))
         break
     end
     what = isempty(listed) ? "a value that has no name in the text" : join(listed, ", ")
@@ -1798,18 +1798,27 @@ function _kernel_call_said(s, rule::_LayoutRule)
     "", false
 end
 
-# Why the choice in the equation of `rule` has no layout, as a sentence of the refusal, where each arm has one.
+# Why the choice in the equation of `rule` has no layout, as a sentence of the refusal, where each arm has one, and whether
+# that sentence has the way out.
 function _choice_said(s, rule::_LayoutRule)
     math = rule.infer
-    math isa _MathLayout && length(math.expressions) == 1 || return ""
+    math isa _MathLayout && length(math.expressions) == 1 || return "", false
     x = _strip_block(only(math.expressions))
-    Meta.isexpr(x, (:if, :elseif), 3) || return ""
+    Meta.isexpr(x, (:if, :elseif), 3) || return "", false
     env = _math_values(math, _operands(rule, s.layouts.values), true)
     a, b = _layout_expr(x.args[2], env, math.author), _layout_expr(x.args[3], env, math.author)
-    _layout_known(a) && _layout_known(b) || return ""
+    if isnothing(a) != isnothing(b)
+        taken = get(s.build.handed_as, first(rule.outputs), nothing)
+        what = isnothing(taken) ? "The value" : "`$(first(taken))`, the argument of `$(last(taken))`,"
+        advice = isnothing(taken) ? "write what follows for each arm under an `if` of its own" :
+            "write a call of `$(last(taken))` for each arm, under an `if`"
+        return "$what would be `nothing` or not as the run decides, and whether a value is `nothing` is fixed when the method is " *
+            "built. Instead, $advice. ", true
+    end
+    _layout_known(a) && _layout_known(b) || return "", false
     _same_layout(a, b) && return "An arm of this choice is or holds a matrix of one row or a transposed vector. Julia can " *
-        "calculate in different ways with the two, so the build gives such a choice no shape. "
-    "The arms of this choice, $(typeof(a)) and $(typeof(b)), must agree in type and array axes. "
+        "calculate in different ways with the two, so the build gives such a choice no shape. ", false
+    "The arms of this choice, $(typeof(a)) and $(typeof(b)), must agree in type and array axes. ", false
 end
 
 # A vector times a matrix of one row, as `x * transpose(y)`. A name that is given

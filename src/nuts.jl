@@ -18,7 +18,8 @@
 # What the two rules below have in common: the loop over doublings, the choice
 # of the draw and the tape. A rule adds what it keeps of a trajectory and when
 # that turns: `seed_tree!`, `extend!`, `finish_doubling!` and `end_transition!`.
-@kernel nuts_trajectory(z, step_size, max_depth, divergence_threshold) = begin
+# A builder gives all four at entry. A state that holds the tree may leave the threshold out (`nuts_tree`).
+@kernel nuts_trajectory(z, step_size, max_depth, divergence_threshold = oftype(step_size, 1000)) = begin
     expanding = (num_doublings < max_depth) & !diverged & !turning
 
     step!() = begin
