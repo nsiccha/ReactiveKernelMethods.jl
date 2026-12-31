@@ -9,12 +9,12 @@
     
     <link rel="preload stylesheet" href="/ReactiveKernelMethods.jl/dev/assets/style.BGtX7Ia_.css" as="style">
     <link rel="preload stylesheet" href="/ReactiveKernelMethods.jl/dev/assets/vp-icons.139f4833.css" as="style">
-    <script type="module" src="/ReactiveKernelMethods.jl/dev/assets/chunks/metadata.6868d740.js"></script>
-    <script type="module" src="/ReactiveKernelMethods.jl/dev/assets/app.D2gfrYam.js"></script>
+    <script type="module" src="/ReactiveKernelMethods.jl/dev/assets/chunks/metadata.5481c557.js"></script>
+    <script type="module" src="/ReactiveKernelMethods.jl/dev/assets/app.ddd0VaF8.js"></script>
     <link rel="preload" href="/ReactiveKernelMethods.jl/dev/assets/inter-roman-latin.BGqfVNJZ.woff2" as="font" type="font/woff2" crossorigin="">
     <link rel="modulepreload" href="/ReactiveKernelMethods.jl/dev/assets/chunks/framework.Dv6LW42v.js">
-    <link rel="modulepreload" href="/ReactiveKernelMethods.jl/dev/assets/chunks/theme.B-AUzW_5.js">
-    <link rel="modulepreload" href="/ReactiveKernelMethods.jl/dev/assets/samplers_nuts.md.Dd6SQMb4.lean.js">
+    <link rel="modulepreload" href="/ReactiveKernelMethods.jl/dev/assets/chunks/theme.nzIdw9ji.js">
+    <link rel="modulepreload" href="/ReactiveKernelMethods.jl/dev/assets/samplers_nuts.md.DU_bji0v.lean.js">
     <meta name="robots" content="noindex, nofollow">
     <script src="/ReactiveKernelMethods.jl/versions.js"></script>
     <script src="/ReactiveKernelMethods.jl/dev/siteinfo.js"></script>
@@ -195,7 +195,8 @@ end
 # What the two rules below have in common: the loop over doublings, the choice
 # of the draw and the tape. A rule adds what it keeps of a trajectory and when
 # that turns: `seed_tree!`, `extend!`, `finish_doubling!` and `end_transition!`.
-@kernel nuts_trajectory(z, step_size, max_depth, divergence_threshold) = begin
+# A builder gives all four at entry. A state that holds the tree may leave the threshold out (`nuts_tree`).
+@kernel nuts_trajectory(z, step_size, max_depth, divergence_threshold = oftype(step_size, 1000)) = begin
     expanding = (num_doublings &lt; max_depth) &amp; !diverged &amp; !turning
 
     step!() = begin

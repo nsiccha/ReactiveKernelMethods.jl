@@ -1,4 +1,4 @@
-import{at as e,it as t,n,yt as r}from"./chunks/framework.Dv6LW42v.js";var i=JSON.parse(`{"title":"Adding code to a sampler","description":"","frontmatter":{},"headers":[],"relativePath":"extending.md","filePath":"extending.md","lastUpdated":0}`),a=n({name:`extending.md`},[[`render`,function(n,i,a,o,s,c){return r(),t(`div`,null,[...i[0]||=[e(`<h1 id="Adding-code-to-a-sampler" tabindex="-1">Adding code to a sampler <a class="header-anchor" href="#Adding-code-to-a-sampler" aria-label="Permalink to “Adding code to a sampler”">​</a></h1><p>The samplers of this package are methods built from texts. Another package adds code to one without copying those texts, in four ways:</p><ul><li><p>it listens at a point that the method names;</p></li><li><p>it keeps a running statistic there with one of the package&#39;s accumulators;</p></li><li><p>it puts a routine or a rule of its own in place of a part that the method opens;</p></li><li><p>it chooses the texts of a NUTS method by a type of its own.</p></li></ul><p>What added code reads and writes is checked when the method is built. A method without added code is the program it was before.</p><p>Every text on this page is one that <code>test/extensions.jl</code> builds and runs.</p><h2 id="Listen-at-a-point" tabindex="-1">Listen at a point <a class="header-anchor" href="#Listen-at-a-point" aria-label="Permalink to “Listen at a point”">​</a></h2><p>A NUTS transition names two points, and a chain names a third. A point is a routine that the method calls and that does nothing by itself.</p><table tabindex="0"><thead><tr><th style="text-align:left;">Point</th><th style="text-align:left;">Where the method calls it</th><th style="text-align:left;">What it passes</th></tr></thead><tbody><tr><td style="text-align:left;"><code>observe_initial!</code></td><td style="text-align:left;">at the first state of a transition</td><td style="text-align:left;"><code>z</code></td></tr><tr><td style="text-align:left;"><code>observe_leaf!</code></td><td style="text-align:left;">at every state that a leapfrog step adds, with that state&#39;s energy error</td><td style="text-align:left;"><code>z</code>, <code>energy_error</code>, <code>index</code></td></tr><tr><td style="text-align:left;"><code>observe_chain_start!</code></td><td style="text-align:left;">once in a chain of <code>warmuphmc_method</code> or <code>fixed_dense_method</code>, before its first transition</td><td style="text-align:left;"><code>position</code></td></tr></tbody></table><ul><li><p><code>z</code> is the phase point: <code>z.position</code>, <code>z.momentum</code>, <code>z.logdensity</code>, <code>z.gradient</code>, <code>z.velocity</code> and <code>z.energy</code>.</p></li><li><p><code>energy_error</code> is the energy of the transition&#39;s first state less the energy of this one. Under <code>:dynamichmc</code> and <code>:stan</code> it is <code>-Inf</code> for every state whose log density is not finite. Under <code>:blackjax</code>, which is also the rule of <code>fixed_dense_method</code>, it is <code>-Inf</code> where that difference is NaN, and <code>+Inf</code> for a state whose log density is <code>+Inf</code>. The transition&#39;s output <code>acceptance_rate</code> is the mean of <code>exp(min(energy_error, 0))</code> over these states, so under <code>:blackjax</code> such a state counts there as accepted.</p></li><li><p><code>index</code> is the number of the state in the order of integration, counted from 1. The first state of the transition is number 0.</p></li><li><p><code>position</code> is where the chain starts, in the coordinates of <code>z.position</code>. No momentum is drawn there yet, so this point passes no phase point.</p></li></ul><p>An observer is a state that defines a routine under the name of a point, and no routine under another name: a helper is a routine of the module, as the test&#39;s <code>call_through!</code>, or an update of a state that the observer holds, as <code>call!</code> of the test&#39;s <code>counts_calls</code>. The routine at a point takes those of the point&#39;s values that it names:</p><div class="language-julia" dir="ltr"><button title="Copy code" data-copied="Copied" class="copy"></button><span class="lang">julia</span><pre class="shiki shiki-themes github-light github-dark" style="--shiki-light:#24292e;--shiki-dark:#e1e4e8;--shiki-light-bg:#fff;--shiki-dark-bg:#24292e;" tabindex="0" dir="ltr"><code><span class="line"><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;">@kernel</span><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0;"> energy_watch</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(max_depth) </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;"> begin</span></span>
+import{at as e,it as t,n,yt as r}from"./chunks/framework.Dv6LW42v.js";var i=JSON.parse(`{"title":"Adding code to a sampler","description":"","frontmatter":{},"headers":[],"relativePath":"extending.md","filePath":"extending.md","lastUpdated":0}`),a=n({name:`extending.md`},[[`render`,function(n,i,a,o,s,c){return r(),t(`div`,null,[...i[0]||=[e(`<h1 id="Adding-code-to-a-sampler" tabindex="-1">Adding code to a sampler <a class="header-anchor" href="#Adding-code-to-a-sampler" aria-label="Permalink to “Adding code to a sampler”">​</a></h1><p>The samplers of this package are methods built from texts. Another package adds code to one without copying those texts, in five ways:</p><ul><li><p>it listens at a point that the method names;</p></li><li><p>it keeps a running statistic there with one of the package&#39;s accumulators;</p></li><li><p>it holds the NUTS tree in a state of its own, which owns the step;</p></li><li><p>it puts a routine or a rule of its own in place of a part that the method opens;</p></li><li><p>it chooses the texts of a NUTS method by a type of its own.</p></li></ul><p>What added code reads and writes is checked when the method is built. A method without added code is the program it was before.</p><p>Every text on this page is one that <code>test/extensions.jl</code> or <code>test/nuts_tree.jl</code> builds and runs.</p><h2 id="Listen-at-a-point" tabindex="-1">Listen at a point <a class="header-anchor" href="#Listen-at-a-point" aria-label="Permalink to “Listen at a point”">​</a></h2><p>A NUTS transition names two points, and a chain names a third. A point is a routine that the method calls and that does nothing by itself.</p><table tabindex="0"><thead><tr><th style="text-align:left;">Point</th><th style="text-align:left;">Where the method calls it</th><th style="text-align:left;">What it passes</th></tr></thead><tbody><tr><td style="text-align:left;"><code>observe_initial!</code></td><td style="text-align:left;">at the first state of a transition</td><td style="text-align:left;"><code>z</code></td></tr><tr><td style="text-align:left;"><code>observe_leaf!</code></td><td style="text-align:left;">at every state that a leapfrog step adds, with that state&#39;s energy error</td><td style="text-align:left;"><code>z</code>, <code>energy_error</code>, <code>index</code></td></tr><tr><td style="text-align:left;"><code>observe_chain_start!</code></td><td style="text-align:left;">once in a chain of <code>warmuphmc_method</code> or <code>fixed_dense_method</code>, before its first transition</td><td style="text-align:left;"><code>position</code></td></tr></tbody></table><ul><li><p><code>z</code> is the phase point: <code>z.position</code>, <code>z.momentum</code>, <code>z.logdensity</code>, <code>z.gradient</code>, <code>z.velocity</code> and <code>z.energy</code>.</p></li><li><p><code>energy_error</code> is the energy of the transition&#39;s first state less the energy of this one. Under <code>:dynamichmc</code> and <code>:stan</code> it is <code>-Inf</code> for every state whose log density is not finite. Under <code>:blackjax</code>, which is also the rule of <code>fixed_dense_method</code>, it is <code>-Inf</code> where that difference is NaN, and <code>+Inf</code> for a state whose log density is <code>+Inf</code>. The transition&#39;s output <code>acceptance_rate</code> is the mean of <code>exp(min(energy_error, 0))</code> over these states, so under <code>:blackjax</code> such a state counts there as accepted.</p></li><li><p><code>index</code> is the number of the state in the order of integration, counted from 1. The first state of the transition is number 0.</p></li><li><p><code>position</code> is where the chain starts, in the coordinates of <code>z.position</code>. No momentum is drawn there yet, so this point passes no phase point.</p></li></ul><p>An observer is a state that defines a routine under the name of a point, and no routine under another name: a helper is a routine of the module, as the test&#39;s <code>call_through!</code>, or an update of a state that the observer holds, as <code>call!</code> of the test&#39;s <code>counts_calls</code>. The routine at a point takes those of the point&#39;s values that it names:</p><div class="language-julia" dir="ltr"><button title="Copy code" data-copied="Copied" class="copy"></button><span class="lang">julia</span><pre class="shiki shiki-themes github-light github-dark" style="--shiki-light:#24292e;--shiki-dark:#e1e4e8;--shiki-light-bg:#fff;--shiki-dark-bg:#24292e;" tabindex="0" dir="ltr"><code><span class="line"><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;">@kernel</span><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0;"> energy_watch</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(max_depth) </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;"> begin</span></span>
 <span class="line"><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0;">    observe_initial!</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(; z) </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;"> begin</span></span>
 <span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">        worst </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;"> zero</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(z</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">.</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">energy)</span></span>
 <span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">        energies </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;"> Vector{typeof(worst)}</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(undef, </span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;">2</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">^</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">max_depth)</span></span>
@@ -37,7 +37,7 @@ import{at as e,it as t,n,yt as r}from"./chunks/framework.Dv6LW42v.js";var i=JSON
 <span class="line"><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;">        add!</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(sums, z</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">.</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">position)</span></span>
 <span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">        sum_count </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">+=</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;"> 1</span></span>
 <span class="line"><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">    end</span></span>
-<span class="line"><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">end</span></span></code></pre></div><ul><li><p><strong>The accumulator keeps its values in fields of the observer.</strong> The observer&#39;s own text assigns each of them, and that assignment is the field&#39;s start and its shape. An update of the accumulator writes those fields and nothing else of the method.</p></li><li><p><strong>A value that the accumulator only reads is an input in the observer&#39;s header,</strong> given where the accumulator is held, as <code>aim</code> is in <code>leaf_averaging</code> below.</p></li><li><p><strong><code>shifted_sums</code> reads how many values its sums hold, as <code>count</code>.</strong> Whoever holds the sums counts them, so the observer keeps the count in a field of its own: 0 where it starts the sums, and one more with each value it adds. Without <code>count=</code> the state is refused where it is held (&quot;has no value for its input count&quot;). With the count the sums give <code>sums.mean</code> and <code>sums.sd</code>, the mean and the corrected standard deviation of each coordinate; <code>sd</code> is NaN below two values.</p></li><li><p><strong>Each accumulator keeps its values in fields of its own.</strong> Two accumulators of one observer that are given the same field, and whose updates both write it, are refused when the method is built: the second would be the first, written once more. Two may read the same value. Nor does an accumulator write a value which another one keeps as its own, as <code>sums.delta</code> is: an update that assigns it is refused, whether the accumulator was given the value where it is held (<code>other = resets(sums.delta)</code>), or its update is told the value or handed the other accumulator at the call. It may read such a value.</p></li><li><p><strong>The arguments of an update are values.</strong> What an update is told where it is called, as <code>z.position</code> in <code>add!(sums, z.position)</code>, it reads. Where the call gives a plain value, a number or an array, an assignment to the name of the argument changes the update&#39;s copy of what it was told, and not the caller&#39;s value. So an update that assigns the name and then neither reads it for anything else nor returns it is refused when the method is built. The same holds for <code>x[i] = v</code> and <code>copy!(x, v)</code>. In Julia such a write into an array reaches the caller&#39;s array too. So where the update reads <code>x</code> after the write, the method is refused if a later line reads the caller&#39;s array or the caller gets it back. Return the new array, as in <code>x = add!(x, y)</code>, or hand over <code>copy(x)</code> where the caller&#39;s is to stay. A named tuple, a random stream or a state that is handed whole to an update is no copy: <code>copy!(r, q)</code> gives the caller&#39;s the whole value, <code>r.counter = 0</code> writes its field, and a random stream moves with each draw. An assignment to the name of such an argument, as <code>r = (; r..., counter=0)</code> or <code>r = q</code>, is refused when the method is built: in Julia the caller&#39;s value stays as it is there. Write <code>copy!(r, q)</code> or assign the fields where the caller&#39;s value is to change, and give the new value a name of its own where it is not. If the update gives the caller&#39;s own name another value, as <code>d = (; d..., low=1.0)</code> in an update that is called as <code>act!(d)</code>, its argument stays what the call gave, as in Julia. An update that also writes into one of the two is refused there. An accumulator writes a field of the observer only where it was given that field where it is held.</p></li><li><p><strong>What is handed whole is no copy.</strong> An update that is handed the phase point <code>z</code> or another accumulator whole, and assigns a field of it, writes that field itself. The text is refused where the field is the method&#39;s, as every field of <code>z</code> is, and where the other accumulator keeps the field as its own. Where the field is one of the observer&#39;s own, the text is built and the write arrives. A second name for a record, as an equation <code>again = kept</code> gives one, is the same record and no copy, so a write through one name shows through the other.</p></li><li><p><strong><code>held = copy(z)</code> is a copy of the phase point.</strong> Its fields are fields of the observer, as <code>held_position</code> and <code>held_logdensity</code>, and <code>outputs</code> can name one. The <code>inverse_mass</code> of a low-rank metric is no such record but one value with the metric&#39;s three parts, and an observer that copies it is refused when the method is built.</p></li></ul><p>A value that an accumulator computes is read with a dot, as a method of the package reads it. It is a quantity of the method under the accumulator&#39;s name: <code>averaging.step</code> is <code>averaging_step</code>. This observer tells <code>dual_averaging</code> the acceptance probability of each state of a transition, <code>exp(min(energy_error, 0))</code>:</p><div class="language-julia" dir="ltr"><button title="Copy code" data-copied="Copied" class="copy"></button><span class="lang">julia</span><pre class="shiki shiki-themes github-light github-dark" style="--shiki-light:#24292e;--shiki-dark:#e1e4e8;--shiki-light-bg:#fff;--shiki-dark-bg:#24292e;" tabindex="0" dir="ltr"><code><span class="line"><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;">@kernel</span><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0;"> leaf_averaging</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(aim, step_size) </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;"> begin</span></span>
+<span class="line"><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">end</span></span></code></pre></div><ul><li><p><strong>The accumulator keeps its values in fields of the observer.</strong> The observer&#39;s own text assigns each of them, and that assignment is the field&#39;s start and its shape. An update of the accumulator writes those fields and nothing else of the method.</p></li><li><p><strong>A value that the accumulator only reads is an input in the observer&#39;s header,</strong> given where the accumulator is held, as <code>aim</code> is in <code>leaf_averaging</code> below.</p></li><li><p><strong><code>shifted_sums</code> reads how many values its sums hold, as <code>count</code>.</strong> Whoever holds the sums counts them, so the observer keeps the count in a field of its own: 0 where it starts the sums, and one more with each value it adds. Without <code>count=</code> the state is refused where it is held (&quot;has no value for its input count&quot;). With the count the sums give <code>sums.mean</code> and <code>sums.sd</code>, the mean and the corrected standard deviation of each coordinate; <code>sd</code> is NaN below two values.</p></li><li><p><strong>Each accumulator keeps its values in fields of its own.</strong> Two accumulators of one observer that are given the same field, and whose updates both write it, are refused when the method is built: the second would be the first, written once more. Two may read the same value. Nor does an accumulator write a value which another one keeps as its own, as <code>sums.delta</code> is: an update that assigns it is refused, whether the accumulator was given the value where it is held (<code>other = resets(sums.delta)</code>), or its update is told the value or handed the other accumulator at the call. It may read such a value.</p></li><li><p><strong>The arguments of an update are values.</strong> What an update is told where it is called, as <code>z.position</code> in <code>add!(sums, z.position)</code>, it reads. Where the call gives a plain value, a number or an array, an assignment to the name of the argument changes the update&#39;s copy of what it was told, and not the caller&#39;s value. So an update that assigns the name and then neither reads it for anything else nor returns it is refused when the method is built. The same holds for <code>x[i] = v</code> and <code>copy!(x, v)</code>. In Julia such a write into an array reaches the caller&#39;s array too. So where the update reads <code>x</code> after the write, the method is refused if a later line reads the caller&#39;s array or the caller gets it back. Return the new array, as in <code>x = add!(x, y)</code>, or hand over <code>copy(x)</code> where the caller&#39;s is to stay. A named tuple, a random stream or a state that is handed whole to an update is no copy: <code>copy!(r, q)</code> gives the caller&#39;s the whole value, <code>r.counter = 0</code> writes its field, and a random stream moves with each draw. An assignment to the name of such an argument, as <code>r = (; r..., counter=0)</code> or <code>r = q</code>, is refused when the method is built: in Julia the caller&#39;s value stays as it is there. Write <code>copy!(r, q)</code> or assign the fields where the caller&#39;s value is to change, and give the new value a name of its own where it is not. If the update gives the caller&#39;s own name another value, as <code>d = (; d..., low=1.0)</code> in an update that is called as <code>act!(d)</code>, its argument stays what the call gave, as in Julia. An update that also writes into one of the two is refused there. An accumulator writes a field of the observer only where it was given that field where it is held.</p></li><li><p><strong>What is handed whole is no copy.</strong> An update that is handed the phase point <code>z</code> or another accumulator whole, and assigns a field of it, writes that field itself. The text is refused where the field is the method&#39;s, as every field of <code>z</code> is, and where the other accumulator keeps the field as its own. Where the field is one of the observer&#39;s own, the text is built and the write arrives. A second name for a record, as an equation <code>again = kept</code> gives one, is the same record and no copy, so a write through one name shows through the other.</p></li><li><p><strong><code>held = copy(z)</code> is a copy of the phase point.</strong> Its fields are fields of the observer, as <code>held_position</code> and <code>held_logdensity</code>, and <code>outputs</code> can name one. An observer that gives such a name a value of its own, as in <code>held_position = 2 .* z.position</code>, is refused: the two would be one value. The <code>inverse_mass</code> of a low-rank metric is no such record but one value with the metric&#39;s three parts, and an observer that copies it is refused when the method is built.</p></li></ul><p>A value that an accumulator computes is read with a dot, as a method of the package reads it. It is a quantity of the method under the accumulator&#39;s name: <code>averaging.step</code> is <code>averaging_step</code>. This observer tells <code>dual_averaging</code> the acceptance probability of each state of a transition, <code>exp(min(energy_error, 0))</code>:</p><div class="language-julia" dir="ltr"><button title="Copy code" data-copied="Copied" class="copy"></button><span class="lang">julia</span><pre class="shiki shiki-themes github-light github-dark" style="--shiki-light:#24292e;--shiki-dark:#e1e4e8;--shiki-light-bg:#fff;--shiki-dark-bg:#24292e;" tabindex="0" dir="ltr"><code><span class="line"><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;">@kernel</span><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0;"> leaf_averaging</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(aim, step_size) </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;"> begin</span></span>
 <span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">    averaging </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;"> dual_averaging</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(pace_mu, pace_m, pace_hbar, pace_log, pace_log_bar; target</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">aim)</span></span>
 <span class="line"><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0;">    observe_initial!</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">() </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;"> begin</span></span>
 <span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">        pace_mu </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;"> zero</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(aim)</span></span>
@@ -74,7 +74,24 @@ import{at as e,it as t,n,yt as r}from"./chunks/framework.Dv6LW42v.js";var i=JSON
 <span class="line"><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0;">    observe_leaf!</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(; z) </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;"> begin</span></span>
 <span class="line"><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;">        fit!</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(moments, z</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">.</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">position)</span></span>
 <span class="line"><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">    end</span></span>
-<span class="line"><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">end</span></span></code></pre></div><ul><li><p>The call stands in the chain&#39;s first round. The fields of a state that is read before that round are zero, whatever the observer starts them with.</p></li><li><p>A chain that goes on from the values another one carries has begun. It is not called again, and its fields are what they were.</p></li><li><p>The warm-up does not call the point when it restarts. An observer that begins again there names <code>restarts</code> in its header and compares it with the number it saw last.</p></li><li><p>A builder that takes examples refuses an observer that defines this point.</p></li></ul><p>The JAX module of <code>jax_source(method, warmuphmc_carried(method))</code> keeps each field that a routine writes, also one that no text reads, if it is a real number or an array of them. A name that an equation of the observer gives, as <code>doubled = 2 * limit</code>, is no value of the module: Julia computes it when it is read.</p><p><code>welford</code> reads <code>eye</code> beside its matrix, so <code>chain_scatter</code> takes its shape from <code>eye</code>, an array that the caller adds as <code>inputs=(; eye)</code>. A chain is built at its prototype, so the field has the array&#39;s own size there. A state of a method built by <code>reactive_nuts_method</code> gives it the size of the array that the state is given, as said above.</p><h2 id="Another-implicit-step-for-Riemannian-HMC" tabindex="-1">Another implicit step for Riemannian HMC <a class="header-anchor" href="#Another-implicit-step-for-Riemannian-HMC" aria-label="Permalink to “Another implicit step for Riemannian HMC”">​</a></h2><p><code>riemannian_hmc</code> opens its implicit step, <code>generalized_leapfrog!</code>. A routine bound under that name stands in its place. It takes what the step takes, and calls the step it replaces as <code>next</code>:</p><div class="language-julia" dir="ltr"><button title="Copy code" data-copied="Copied" class="copy"></button><span class="lang">julia</span><pre class="shiki shiki-themes github-light github-dark" style="--shiki-light:#24292e;--shiki-dark:#e1e4e8;--shiki-light-bg:#fff;--shiki-dark-bg:#24292e;" tabindex="0" dir="ltr"><code><span class="line"><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;">@kernel</span><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0;"> half_step!</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(z; step_size, max_iterations, tolerance) </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;"> begin</span></span>
+<span class="line"><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">end</span></span></code></pre></div><ul><li><p>The call stands in the chain&#39;s first round. The fields of a state that is read before that round are zero, whatever the observer starts them with.</p></li><li><p>A chain that goes on from the values another one carries has begun. It is not called again, and its fields are what they were.</p></li><li><p>The warm-up does not call the point when it restarts. An observer that begins again there names <code>restarts</code> in its header and compares it with the number it saw last.</p></li><li><p>A builder that takes examples refuses an observer that defines this point.</p></li></ul><p>The JAX module of <code>jax_source(method, warmuphmc_carried(method))</code> keeps each field that a routine writes, also one that no text reads, if it is a real number or an array of them. A name that an equation of the observer gives, as <code>doubled = 2 * limit</code>, is no value of the module: Julia computes it when it is read.</p><p><code>welford</code> reads <code>eye</code> beside its matrix, so <code>chain_scatter</code> takes its shape from <code>eye</code>, an array that the caller adds as <code>inputs=(; eye)</code>. A chain is built at its prototype, so the field has the array&#39;s own size there. A state of a method built by <code>reactive_nuts_method</code> gives it the size of the array that the state is given, as said above.</p><h2 id="Hold-the-tree-in-a-state-of-your-own" tabindex="-1">Hold the tree in a state of your own <a class="header-anchor" href="#Hold-the-tree-in-a-state-of-your-own" aria-label="Permalink to “Hold the tree in a state of your own”">​</a></h2><p>An observer reads a transition and changes nothing of it. A sampler that changes the metric, the step size or anything else between two transitions owns the step. Its state holds the NUTS tree and calls it:</p><div class="language-julia" dir="ltr"><button title="Copy code" data-copied="Copied" class="copy"></button><span class="lang">julia</span><pre class="shiki shiki-themes github-light github-dark" style="--shiki-light:#24292e;--shiki-dark:#e1e4e8;--shiki-light-bg:#fff;--shiki-dark-bg:#24292e;" tabindex="0" dir="ltr"><code><span class="line"><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;">@kernel</span><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0;"> scaled_nuts</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(z, scales, trajectories, visited; step_size, max_depth, key, window) </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;"> begin</span></span>
+<span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">    tree </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;"> nuts</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(z; step_size, max_depth, key, observe_leaf! </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;"> see!)</span></span>
+<span class="line"><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0;">    see!</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(; z, energy_error) </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;"> begin</span></span>
+<span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">        visited </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">+=</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;"> 1</span></span>
+<span class="line"><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">    end</span></span>
+<span class="line"><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0;">    step!</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">() </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;"> begin</span></span>
+<span class="line"><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;">        step!</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(tree)</span></span>
+<span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">        states </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;"> tree</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">.</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">n_states</span></span>
+<span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">        trajectories </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">+=</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;"> 1</span></span>
+<span class="line"><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">        if</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;"> trajectories </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">==</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;"> window</span></span>
+<span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">            z</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">.</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">inverse_mass </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;"> scales </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">.*</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;"> scales</span></span>
+<span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">            trajectories </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;"> 0</span></span>
+<span class="line"><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">        end</span></span>
+<span class="line"><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">    end</span></span>
+<span class="line"><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">end</span></span></code></pre></div><p><code>nuts_tree</code> makes the tree for a target, a rule and a metric. <code>bindings</code> gives it the name that the text calls:</p><div class="language-julia" dir="ltr"><button title="Copy code" data-copied="Copied" class="copy"></button><span class="lang">julia</span><pre class="shiki shiki-themes github-light github-dark" style="--shiki-light:#24292e;--shiki-dark:#e1e4e8;--shiki-light-bg:#fff;--shiki-dark-bg:#24292e;" tabindex="0" dir="ltr"><code><span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">inputs </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;"> (; z, scales, trajectories</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;">0</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">, visited</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;">0</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">, step_size, max_depth, key, window)</span></span>
+<span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">nuts </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;"> nuts_tree</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(; value_and_gradient, rule</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;">:stan</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">, metric</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;">:diagonal</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">)</span></span>
+<span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">method </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;"> compile_state_transition</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(scaled_nuts, </span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;">:step!</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">, inputs;</span></span>
+<span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">    bindings</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(; nuts), outputs</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;">:z</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">, </span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;">:trajectories</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">, </span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;">:visited</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">, </span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;">:states</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">))</span></span></code></pre></div><p><strong>Which of the two to take.</strong> Give an observer where you want to know something of a transition, such as a count, a largest value or a mean over its states. It works on every builder of a NUTS method, the chains among them. Hold the tree where your method does something with the result: here it sets a new metric after every <code>window</code> transitions.</p><p>The example assumes a target <code>value_and_gradient(position, control)</code> that fits the position. Its author supplies these values:</p><table tabindex="0"><thead><tr><th style="text-align:left;">Input</th><th style="text-align:left;">What it is</th><th style="text-align:left;">At the next call</th></tr></thead><tbody><tr><td style="text-align:left;"><code>z</code></td><td style="text-align:left;">the phase point, <code>(; position, inverse_mass)</code>, and <code>control</code> where the target reads it</td><td style="text-align:left;">the <code>z</code> that the method returned</td></tr><tr><td style="text-align:left;"><code>scales</code></td><td style="text-align:left;">one positive scale for each coordinate</td><td style="text-align:left;">the same</td></tr><tr><td style="text-align:left;"><code>trajectories</code>, <code>visited</code></td><td style="text-align:left;">the two counters, 0 at the first call</td><td style="text-align:left;">the values that the method returned</td></tr><tr><td style="text-align:left;"><code>step_size</code>, <code>max_depth</code></td><td style="text-align:left;">a positive step size and a depth limit from 1</td><td style="text-align:left;">the same</td></tr><tr><td style="text-align:left;"><code>key</code></td><td style="text-align:left;">what names the draws of the transition</td><td style="text-align:left;">a fresh key</td></tr><tr><td style="text-align:left;"><code>window</code></td><td style="text-align:left;">the number of transitions between two changes of the metric, from 1</td><td style="text-align:left;">the same</td></tr></tbody></table><ul><li><p><strong><code>step!(tree)</code> makes one transition of <code>z</code>.</strong> With the same key it gives the draw of <code>reactive_nuts_method</code>. An update that calls <code>step!(tree)</code> twice gives <code>key</code> a new value between the two calls. Otherwise both use the same draws.</p></li><li><p><strong>The metric is <code>z.inverse_mass</code>.</strong> It is a vector for <code>metric=:diagonal</code> and a matrix for <code>metric=:dense</code>. Assign it after <code>step!(tree)</code>, for the next transition. A listener runs inside a transition. One that writes <code>z</code>, what the tree was given, or a value from which an equation computes either is refused when the method is built.</p></li><li><p><strong><code>z</code> comes back with the fields that it was given.</strong> Give it <code>logdensity</code> and <code>gradient</code> too, the values at <code>position</code>, and they come back with the new position. A transition then does not evaluate the target at its first state.</p></li><li><p><strong><code>observe_leaf!</code> and <code>observe_initial!</code> take an update of your state.</strong> The points are those of an observer, and pass the same values: <code>z</code>, <code>energy_error</code> and <code>index</code> at a leaf. The update names those that it takes, and writes values of your state. A tree that is given no listener leaves no instruction for one in the program.</p></li><li><p><strong><code>visited</code> counts the leaves of all transitions, and <code>tree.n_states</code> those of the last one.</strong> Both count a leaf that diverged.</p></li><li><p><strong><code>tree.name</code> reads what the last transition returned,</strong> for the names of <code>nuts_outputs(method)</code>. Any other value of the tree is refused by name, since its text may change from one version to the next.</p></li><li><p><strong><code>divergence_threshold</code> is 1000</strong> where the line that holds the tree leaves it out.</p></li></ul><p>A state can hold several trees. Each has its own rule, metric, draws and limits. Trees that move the same <code>z</code> are made from the same target, metric and float type.</p><h2 id="Another-implicit-step-for-Riemannian-HMC" tabindex="-1">Another implicit step for Riemannian HMC <a class="header-anchor" href="#Another-implicit-step-for-Riemannian-HMC" aria-label="Permalink to “Another implicit step for Riemannian HMC”">​</a></h2><p><code>riemannian_hmc</code> opens its implicit step, <code>generalized_leapfrog!</code>. A routine bound under that name stands in its place. It takes what the step takes, and calls the step it replaces as <code>next</code>:</p><div class="language-julia" dir="ltr"><button title="Copy code" data-copied="Copied" class="copy"></button><span class="lang">julia</span><pre class="shiki shiki-themes github-light github-dark" style="--shiki-light:#24292e;--shiki-dark:#e1e4e8;--shiki-light-bg:#fff;--shiki-dark-bg:#24292e;" tabindex="0" dir="ltr"><code><span class="line"><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;">@kernel</span><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0;"> half_step!</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(z; step_size, max_iterations, tolerance) </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;"> begin</span></span>
 <span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">    half </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;"> step_size </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">/</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;"> 2</span></span>
 <span class="line"><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">    return</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;"> next</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(z; step_size</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">half, max_iterations, tolerance)</span></span>
 <span class="line"><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">end</span></span></code></pre></div><div class="language-julia" dir="ltr"><button title="Copy code" data-copied="Copied" class="copy"></button><span class="lang">julia</span><pre class="shiki shiki-themes github-light github-dark" style="--shiki-light:#24292e;--shiki-dark:#e1e4e8;--shiki-light-bg:#fff;--shiki-dark-bg:#24292e;" tabindex="0" dir="ltr"><code><span class="line"><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0;">build</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(step_size, n_steps; kwargs</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">...</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">) </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;"> riemannian_hmc</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(rm_joint, rm_geometry; start</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">...</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">, step_size, n_steps,</span></span>
@@ -7836,4 +7853,547 @@ end
 end
 
 end # module KernelExtensions
-</code></pre></details>`,81)]])}]]);export{i as __pageData,a as default};
+</code></pre></details><details class="kernel-full-source"><summary>The state that holds the NUTS tree, with its tests</summary><a href="/ReactiveKernelMethods.jl/dev/files/test/nuts_tree.jl" download="nuts_tree.jl">Download nuts_tree.jl</a><pre tabindex="0" aria-label="nuts_tree.jl"><code># The NUTS tree that a state of an author&#39;s own holds (src/nuts_tree.jl,
+# src/kernel_configured.jl). Runs in the suite (runtests.jl) and alone:
+#
+#     julia --project test/nuts_tree.jl
+#
+# With RK_JAX_PYTHON set to a Python that has JAX, the emitted modules are also
+# run there.
+module HeldNUTSTree
+using LinearAlgebra: Diagonal, Symmetric, dot
+using Random: Xoshiro
+using Test
+using ReactiveKernelMethods, ReactiveKernelsJAX
+using ReactiveKernelMethods: @kernel, compile_state_transition, nuts_tree
+include(&quot;portable_gaussian.jl&quot;)
+
+# The text of the manual page &quot;Adding code to a sampler&quot;.
+@kernel scaled_nuts(z, scales, trajectories, visited; step_size, max_depth, key, window) = begin
+    tree = nuts(z; step_size, max_depth, key, observe_leaf! = see!)
+    see!(; z, energy_error) = begin
+        visited += 1
+    end
+    step!() = begin
+        step!(tree)
+        states = tree.n_states
+        trajectories += 1
+        if trajectories == window
+            z.inverse_mass = scales .* scales
+            trajectories = 0
+        end
+    end
+end
+
+# The tree alone, and every value that it gives to its holder.
+@kernel returns_all(z; step_size, max_depth, key) = begin
+    tree = nuts(z; step_size, max_depth, key)
+    step!() = begin
+        step!(tree)
+        position, logdensity, gradient, energy = tree.position, tree.logdensity, tree.gradient, tree.energy
+        momentum0, n_states, depth = tree.momentum0, tree.n_states, tree.depth
+        num_doublings, diverged, turning = tree.num_doublings, tree.diverged, tree.turning
+        acceptance_rate = tree.acceptance_rate
+        left_position, left_momentum = tree.left_position, tree.left_momentum
+        left_logdensity, left_gradient = tree.left_logdensity, tree.left_gradient
+        right_position, right_momentum = tree.right_position, tree.right_momentum
+        right_logdensity, right_gradient = tree.right_logdensity, tree.right_gradient
+    end
+end
+
+const RULES, METRICS = (:dynamichmc, :stan, :blackjax), (:diagonal, :dense)
+const POSITION, PRECISION = [0.3, -0.2, 0.5], [1.0, 0.25, 4.0]
+mass(metric, scales=ones(3)) = metric === :dense ? Matrix(Diagonal(scales)) + 0.1 * [i != j for i in 1:3, j in 1:3] : scales
+gaussian_unit(q, control) = (-dot(q, q) / 2, -q)      # a target that reads no control
+phase(metric; more...) = (; position=POSITION, inverse_mass=mass(metric), control=PRECISION, more...)
+tree(rule, metric; more...) = nuts_tree(; value_and_gradient=TARGET, rule, metric, more...)
+given(out, names) = NamedTuple{names}(map(n -&gt; getproperty(out, n), names))
+
+# The same transition by the package&#39;s own method.
+function by_itself(method, z, key; step_size, max_depth, threshold=1000)
+    state = reactive_nuts_state(method; key, z.position, z.control, step_size, z.inverse_mass, max_depth,
+        divergence_threshold=threshold)
+    run!(state, method)
+    NamedTuple{nuts_outputs(method)}(map(n -&gt; copy(read!(state, n)), nuts_outputs(method)))
+end
+
+@testset &quot;a held tree makes the transition of reactive_nuts_method&quot; begin
+    @testset &quot;$rule with a $metric metric&quot; for rule in RULES, metric in METRICS
+        plain = reactive_nuts_method(; value_and_gradient=TARGET, rule, metric)
+        names = nuts_outputs(plain)
+        settings = (; step_size=0.3, max_depth=5)
+        z = phase(metric)
+        method = compile_state_transition(returns_all, :step!, (; z, settings..., key=UInt64(1));
+            bindings=(; nuts=tree(rule, metric)), outputs=(:z, names...))
+        compiled = prepare_julia(method)
+        # Ordinary trees, one that reaches the depth limit and one that diverges.
+        for (key, step_size) in ((1, 0.3), (2, 0.9), (3, 0.01), (4, 60.0))
+            wanted = by_itself(plain, z, UInt64(key); step_size, max_depth=5)
+            seen = run!(method; key=UInt64(key), step_size)
+            @test given(seen, names) == wanted
+            @test seen.z == (; wanted.position, z.inverse_mass, z.control)
+            @test given(transition!(compiled; key=UInt64(key), step_size), names) == wanted
+        end
+        @test by_itself(plain, z, UInt64(4); step_size=60.0, max_depth=5).diverged
+    end
+end
+
+@testset &quot;a held tree computes in its float type ($rule)&quot; for rule in RULES
+    T = Float32
+    z, scales = (; position=T.(POSITION), inverse_mass=ones(T, 3)), T[1.5, 0.7, 0.4]
+    settings = (; step_size=T(0.3), max_depth=5)
+    method = compile_state_transition(scaled_nuts, :step!,
+        (; z, scales, trajectories=0, visited=0, settings..., key=UInt64(1), window=1);
+        bindings=(; nuts=nuts_tree(; value_and_gradient=gaussian_unit, rule, float_type=T)), outputs=(:z, :states))
+    wanted = by_itself(reactive_nuts_method(; value_and_gradient=gaussian_unit, rule, float_type=T),
+        (; z..., control=nothing), UInt64(1); settings..., threshold=T(1000))
+    # \`===\` on the elements holds the type as well as the value.
+    out = transition!(prepare_julia(method))
+    @test all(map(===, out.z.position, wanted.position)) &amp;&amp; all(map(===, out.z.inverse_mass, scales .* scales))
+    @test out == run!(method) &amp;&amp; out.states == wanted.n_states
+end
+
+# \`visited\` counts over all transitions, \`states\` those of the last one.
+@testset &quot;a metric assigned after a window serves the next transition&quot; begin
+    @testset &quot;$rule with a $metric metric&quot; for rule in RULES, metric in METRICS
+        plain = reactive_nuts_method(; value_and_gradient=TARGET, rule, metric)
+        scales = sqrt.(mass(metric, [1.5, 0.7, 0.4]))
+        settings = (; step_size=0.4, max_depth=5)
+        # With the density and the gradient that belong to the position, and without them.
+        logdensity, gradient = gaussian(POSITION, PRECISION)
+        @testset &quot;$(keys(z))&quot; for z in (phase(metric), phase(metric; logdensity, gradient))
+            method = compile_state_transition(scaled_nuts, :step!,
+                (; z, scales, trajectories=0, visited=0, settings..., key=UInt64(1), window=2);
+                bindings=(; nuts=tree(rule, metric)), outputs=(:z, :trajectories, :visited, :states))
+            compiled = prepare_julia(method)
+            for step in (values -&gt; run!(method; values...), values -&gt; transition!(compiled; values...))
+                carried, alone = (; z, trajectories=0, visited=0), phase(metric)
+                leaves = 0
+                for i in 1:5
+                    key = UInt64(40 + i)
+                    out = step((; carried..., key))
+                    wanted = by_itself(plain, alone, key; settings...)
+                    leaves += wanted.n_states
+                    alone = merge(alone, (; position=wanted.position,
+                        inverse_mass=iseven(i) ? scales .* scales : alone.inverse_mass))
+                    @test (out.z.position, out.z.inverse_mass) == (alone.position, alone.inverse_mass)
+                    @test keys(out.z) == keys(z)
+                    haskey(z, :gradient) &amp;&amp;
+                        @test (out.z.logdensity, out.z.gradient) == (wanted.logdensity, wanted.gradient)
+                    @test (out.trajectories, out.visited, out.states) == (i % 2, leaves, wanted.n_states)
+                    carried = deepcopy((; out.z, out.trajectories, out.visited))
+                end
+            end
+        end
+    end
+end
+
+@testset &quot;a transition from a known density does not ask for it again&quot; begin
+    calls = Ref(0)
+    counted(q, control) = (calls[] += 1; gaussian(q, control))
+    logdensity, gradient = gaussian(POSITION, PRECISION)
+    for (more, first_state) in (((;), 1), ((; logdensity, gradient), 0))
+        method = compile_state_transition(returns_all, :step!,
+            (; z=phase(:diagonal; more...), step_size=0.3, max_depth=5, key=UInt64(1));
+            bindings=(; nuts=nuts_tree(; value_and_gradient=counted)), outputs=(:n_states,))
+        compiled = prepare_julia(method)
+        for step in (() -&gt; run!(method), () -&gt; transition!(compiled))
+            calls[] = 0
+            out = step()
+            @test calls[] == out.n_states + first_state
+        end
+    end
+end
+
+# A listener takes what an observer takes. Both keep the same three values.
+@kernel leaf_facts() = begin
+    observe_initial!(; z) = begin
+        first_energy, worst, last_index, density = z.energy, zero(z.energy), 0, zero(z.energy)
+    end
+    observe_leaf!(; z, energy_error, index) = begin
+        worst = min(worst, energy_error)
+        last_index = index
+        density += z.logdensity
+    end
+end
+@kernel tells_facts(z; step_size, max_depth, key) = begin
+    tree = nuts(z; step_size, max_depth, key, observe_initial! = start!, observe_leaf! = see!)
+    start!(; z) = begin
+        first_energy, worst, last_index, density = z.energy, zero(z.energy), 0, zero(z.energy)
+    end
+    see!(; z, energy_error, index) = begin
+        worst = min(worst, energy_error)
+        last_index = index
+        density += z.logdensity
+    end
+    step!() = begin
+        step!(tree)
+    end
+end
+@testset &quot;a holder&#39;s listener hears what an observer hears ($rule)&quot; for rule in RULES
+    facts = (:first_energy, :worst, :last_index, :density)
+    watched = reactive_nuts_method(; value_and_gradient=TARGET, rule, observers=(leaf_facts,))
+    z = phase(:diagonal)
+    method = compile_state_transition(tells_facts, :step!, (; z, step_size=0.5, max_depth=5, key=UInt64(1));
+        bindings=(; nuts=tree(rule, :diagonal)), outputs=facts)
+    for (key, step_size) in ((8, 0.5), (9, 60.0))
+        state = reactive_nuts_state(watched; key=UInt64(key), z.position, z.control, step_size, z.inverse_mass, max_depth=5)
+        run!(state, watched)
+        @test values(given(run!(method; key=UInt64(key), step_size), facts)) == map(n -&gt; read!(state, n), facts)
+    end
+end
+
+# Two trees of one state, each with its own rule, metric, limits and threshold. One has no listener.
+@kernel two_trees(a, b, seen; step_size, max_depth, key, small_step, few, threshold, second_key) = begin
+    here = stan(a; step_size, max_depth, key, observe_leaf! = see!)
+    there = jax(b; step_size=small_step, max_depth=few, key=second_key, divergence_threshold=threshold)
+    see!(; energy_error) = begin
+        seen += 1
+    end
+    step!() = begin
+        step!(here)
+        step!(there)
+        states, others, stopped = here.n_states, there.n_states, there.diverged
+    end
+end
+# Two trees that move one phase point in turn.
+@kernel in_turn(z; step_size, max_depth, key, small_step, second_key) = begin
+    coarse = stan(z; step_size, max_depth, key)
+    fine = jax(z; step_size=small_step, max_depth, key=second_key)
+    step!() = begin
+        step!(coarse)
+        middle = coarse.position
+        step!(fine)
+    end
+end
+@testset &quot;two trees keep their settings apart&quot; begin
+    stan, jax = tree(:stan, :diagonal), tree(:blackjax, :dense)
+    first_alone = reactive_nuts_method(; value_and_gradient=TARGET, rule=:stan)
+    second_alone = reactive_nuts_method(; value_and_gradient=TARGET, rule=:blackjax, metric=:dense)
+    a, b = phase(:diagonal), (; position=[0.1, 0.4], inverse_mass=[1.0 0.2; 0.2 0.5], control=[1.0, 3.0])
+    method = compile_state_transition(two_trees, :step!, (; a, b, seen=0, step_size=0.3, max_depth=5, key=UInt64(1),
+            small_step=0.2, few=2, threshold=1000.0, second_key=UInt64(2));
+        bindings=(; stan, jax), outputs=(:a, :b, :seen, :states, :others, :stopped))
+    for threshold in (1000.0, 1e-6)
+        out = run!(method; threshold)
+        one = by_itself(first_alone, a, UInt64(1); step_size=0.3, max_depth=5)
+        two = by_itself(second_alone, b, UInt64(2); step_size=0.2, max_depth=2, threshold)
+        @test (out.a.position, out.b.position) == (one.position, two.position)
+        @test (out.seen, out.states, out.others, out.stopped) == (one.n_states, one.n_states, two.n_states, two.diverged)
+    end
+    z = phase(:diagonal)
+    both = compile_state_transition(in_turn, :step!, (; z, step_size=0.3, max_depth=5, key=UInt64(1), small_step=0.2,
+        second_key=UInt64(2)); bindings=(; stan, jax=tree(:blackjax, :diagonal)), outputs=(:z, :middle))
+    out = run!(both)
+    one = by_itself(first_alone, z, UInt64(1); step_size=0.3, max_depth=5)
+    two = by_itself(reactive_nuts_method(; value_and_gradient=TARGET, rule=:blackjax), merge(z, (; one.position)),
+        UInt64(2); step_size=0.2, max_depth=5)
+    @test (out.middle, out.z.position) == (one.position, two.position)
+    # One phase point has one target.
+    @test_throws &quot;were made with other targets, metrics or float types&quot; compile_state_transition(in_turn, :step!,
+        (; z, step_size=0.3, max_depth=5, key=UInt64(1), small_step=0.2, second_key=UInt64(2));
+        bindings=(; stan, jax=nuts_tree(; value_and_gradient=gaussian)), outputs=(:z,))
+end
+
+# A phase point that the holder joins from its own inputs, and a holder that another state holds.
+@kernel joins_a_point(position, scales; step_size, max_depth, key) = begin
+    point = (; position, inverse_mass=scales)
+    tree = nuts(point; step_size, max_depth, key)
+    step!() = begin
+        step!(tree)
+        scales = 2 .* scales
+    end
+end
+@kernel counts_states(z; step_size, max_depth, key) = begin
+    tree = nuts(z; step_size, max_depth, key)
+    count!() = begin
+        step!(tree)
+        states = tree.n_states
+    end
+end
+@kernel holds_the_holder(z; step_size, max_depth, key) = begin
+    part = counts_states(z; step_size, max_depth, key)
+    step!() = begin
+        count!(part)
+        states = part.states
+    end
+end
+@testset &quot;a joined phase point, and a holder that is held&quot; begin
+    settings = (; step_size=0.3, max_depth=5, key=UInt64(1))
+    nuts = nuts_tree(; value_and_gradient=gaussian_unit)
+    z = (; position=POSITION, inverse_mass=ones(3))
+    wanted = by_itself(reactive_nuts_method(; value_and_gradient=gaussian_unit), (; z..., control=nothing), UInt64(1);
+        step_size=0.3, max_depth=5)
+    joined = compile_state_transition(joins_a_point, :step!, (; position=POSITION, scales=ones(3), settings...);
+        bindings=(; nuts), outputs=(:position, :scales))
+    @test run!(joined) == transition!(prepare_julia(joined)) == (; wanted.position, scales=2 * ones(3))
+    held = compile_state_transition(holds_the_holder, :step!, (; z, settings...); bindings=(; nuts), outputs=(:z, :states))
+    @test run!(held) == transition!(prepare_julia(held)) ==
+        (; z=(; wanted.position, z.inverse_mass), states=wanted.n_states)
+end
+
+@kernel reads_inside(z; step_size, max_depth, key) = begin
+    tree = nuts(z; step_size, max_depth, key)
+    step!() = begin
+        step!(tree)
+        waiting = tree.pending
+    end
+end
+@kernel assigns_inside(z; step_size, max_depth, key) = begin
+    tree = nuts(z; step_size, max_depth, key)
+    step!() = begin
+        step!(tree)
+        tree.n_states = 0
+    end
+end
+@kernel calls_inside(z; step_size, max_depth, key) = begin
+    tree = nuts(z; step_size, max_depth, key)
+    step!() = begin
+        begin_transition!(tree)
+    end
+end
+@kernel moves_the_metric(z; step_size, max_depth, key) = begin
+    tree = nuts(z; step_size, max_depth, key, observe_leaf! = see!)
+    see!(; energy_error) = begin
+        z.inverse_mass = 2 .* z.inverse_mass
+    end
+    step!() = begin
+        step!(tree)
+    end
+end
+# A listener that writes no value of the transition itself, but one from which an equation computes such a value.
+@kernel moves_the_step(z, log_step; max_depth, key) = begin
+    step_size = exp(log_step)
+    tree = nuts(z; step_size, max_depth, key, observe_leaf! = see!)
+    see!(; energy_error) = begin
+        log_step -= 0.1
+    end
+    step!() = begin
+        step!(tree)
+    end
+end
+@kernel moves_the_scales(position, scales; step_size, max_depth, key) = begin
+    variances = scales .* scales
+    inverse_mass = 2 .* variances
+    point = (; position, inverse_mass)
+    tree = nuts(point; step_size, max_depth, key, observe_leaf! = see!)
+    see!(; energy_error) = begin
+        scales = 1.1 .* scales
+    end
+    step!() = begin
+        step!(tree)
+    end
+end
+# The same equation, a listener that counts, and a new step size after the transition.
+@kernel counts_beside(z, log_step, seen; max_depth, key) = begin
+    step_size = exp(log_step)
+    tree = nuts(z; step_size, max_depth, key, observe_leaf! = see!)
+    see!(; energy_error) = begin
+        seen += 1
+    end
+    step!() = begin
+        step!(tree)
+        log_step -= 0.1
+    end
+end
+@kernel holds_a_counter(n) = begin
+    count!() = begin
+        n += 1
+    end
+end
+@testset &quot;a listener reaches the transition through no equation&quot; begin
+    settings = (; max_depth=5, key=UInt64(1))
+    build(text, inputs, outputs) = compile_state_transition(text, :step!, (; inputs..., settings...);
+        bindings=(; nuts=nuts_tree(; value_and_gradient=gaussian_unit)), outputs)
+    z = (; position=POSITION, inverse_mass=ones(3))
+    # The refusal names what the listener writes, and what the transition reads of it.
+    @test_throws(&quot;writes \`log_step\`, from which an equation computes \`step_size\`&quot;,
+        build(moves_the_step, (; z, log_step=-1.0), (:z,)))
+    @test_throws(&quot;writes \`scales\`, from which an equation computes \`inverse_mass\`&quot;,
+        build(moves_the_scales, (; position=POSITION, scales=ones(3), step_size=0.3), (:position,)))
+    beside = build(counts_beside, (; z, log_step=log(0.3), seen=0), (:z, :log_step, :seen))
+    wanted = by_itself(reactive_nuts_method(; value_and_gradient=gaussian_unit), (; z..., control=nothing), UInt64(1);
+        step_size=exp(log(0.3)), max_depth=5)
+    @test run!(beside) == (; z=(; wanted.position, z.inverse_mass), log_step=log(0.3) - 0.1, seen=wanted.n_states)
+end
+
+# A depth limit that the holder&#39;s text names, one from \`constants\`, and one that an equation computes.
+@kernel names_the_depth(z; step_size, key) = begin
+    deep = 3
+    tree = nuts(z; step_size, max_depth=deep, key)
+    step!() = begin
+        step!(tree)
+        states = tree.n_states
+    end
+end
+@kernel names_no_depth(z; step_size, key) = begin
+    deep = 0
+    tree = nuts(z; step_size, max_depth=deep, key)
+    step!() = begin
+        step!(tree)
+        states = tree.n_states
+    end
+end
+@kernel takes_the_depth(z; step_size, key) = begin
+    tree = nuts(z; step_size, max_depth, key)
+    step!() = begin
+        step!(tree)
+        states = tree.n_states
+    end
+end
+@kernel computes_the_depth(z, half; step_size, key) = begin
+    deep = 2 * half
+    tree = nuts(z; step_size, max_depth=deep, key)
+    step!() = begin
+        step!(tree)
+        states = tree.n_states
+    end
+end
+@testset &quot;a depth limit that is known when the method is built&quot; begin
+    z = (; position=POSITION, inverse_mass=ones(3))
+    build(text; more...) = compile_state_transition(text, :step!, (; z, step_size=0.01, key=UInt64(1));
+        bindings=(; nuts=nuts_tree(; value_and_gradient=gaussian_unit)), outputs=(:z, :states), more...)
+    # So small a step reaches the limit.
+    wanted = by_itself(reactive_nuts_method(; value_and_gradient=gaussian_unit), (; z..., control=nothing), UInt64(1);
+        step_size=0.01, max_depth=3)
+    @test wanted.n_states == 7
+    for method in (build(names_the_depth), build(takes_the_depth; constants=(; max_depth=3)))
+        @test run!(method) == transition!(prepare_julia(method)) == (; z=(; wanted.position, z.inverse_mass), states=7)
+    end
+    @test_throws &quot;\`tree.max_depth\` must be in 1:62, and the text gives it 0&quot; build(names_no_depth)
+    @test_throws &quot;\`tree.max_depth\` must be in 1:62, and \`constants\` gives it 0&quot; build(takes_the_depth;
+        constants=(; max_depth=0))
+    # Each rule keeps an array with an entry for each depth, whose length the build has to know.
+    for rule in RULES
+        @test_throws &quot;the build has no number of entries for this array&quot; compile_state_transition(computes_the_depth,
+            :step!, (; z, half=1, step_size=0.01, key=UInt64(1)); outputs=(:states,),
+            bindings=(; nuts=nuts_tree(; value_and_gradient=gaussian_unit, rule)))
+    end
+end
+
+# Values of the holder under names that the build could give to a function of the tree or to a value of its phase point.
+@kernel takes_a_target(z, tree_target; step_size, max_depth, key) = begin
+    tree = nuts(z; step_size, max_depth, key)
+    step!() = begin
+        step!(tree)
+        off = tree.acceptance_rate - tree_target
+    end
+end
+@kernel keeps_a_target(z; step_size, max_depth, key) = begin
+    tree = nuts(z; step_size, max_depth, key)
+    step!() = begin
+        step!(tree)
+        tree_target = tree.acceptance_rate
+        z_velocity = 2 * tree_target
+        tree_depth = 10 * tree.depth
+        tree_left_position = 10 .* tree.left_position
+        depth, left = tree.depth, tree.left_position
+    end
+end
+@kernel holds_the_target(z; step_size, max_depth, key) = begin
+    part = keeps_a_target(z; step_size, max_depth, key)
+    step!() = begin
+        step!(part)
+        rate = part.tree_target
+    end
+end
+@testset &quot;the holder&#39;s names stay its own&quot; begin
+    z, settings = (; position=POSITION, inverse_mass=ones(3)), (; step_size=0.9, max_depth=5, key=UInt64(1))
+    build(text, more, outputs) = compile_state_transition(text, :step!, (; z, more..., settings...);
+        bindings=(; nuts=nuts_tree(; value_and_gradient=gaussian_unit)), outputs)
+    wanted = by_itself(reactive_nuts_method(; value_and_gradient=gaussian_unit), (; z..., control=nothing), UInt64(1);
+        step_size=0.9, max_depth=5)
+    rate, moved = wanted.acceptance_rate, (; wanted.position, z.inverse_mass)
+    for (method, out) in (
+            build(takes_a_target, (; tree_target=0.8), (:z, :off, :tree_target)) =&gt;
+                (; z=moved, off=rate - 0.8, tree_target=0.8),
+            build(keeps_a_target, (;), (:z, :tree_target, :z_velocity, :tree_depth, :tree_left_position, :depth, :left)) =&gt;
+                (; z=moved, tree_target=rate, z_velocity=2 * rate, tree_depth=10 * wanted.depth,
+                    tree_left_position=10 .* wanted.left_position, wanted.depth, left=wanted.left_position),
+            build(holds_the_target, (;), (:z, :rate)) =&gt; (; z=moved, rate))
+        @test run!(method) == transition!(prepare_julia(method)) == out
+    end
+    # A field that the phase point does not know comes back as it was.
+    weighed = compile_state_transition(returns_all, :step!, (; z=(; z..., weight=2.5), settings...);
+        bindings=(; nuts=nuts_tree(; value_and_gradient=gaussian_unit)), outputs=(:z,))
+    @test run!(weighed).z == (; moved..., weight=2.5)
+    # One that follows from the momentum has no value to come in with.
+    for more in ((; energy=1.0), (; velocity=ones(3)))
+        @test_throws &quot;\`$(only(keys(more)))\` of the phase point follows from the momentum&quot; compile_state_transition(
+            returns_all, :step!, (; z=(; z..., more...), settings...);
+            bindings=(; nuts=nuts_tree(; value_and_gradient=gaussian_unit)), outputs=(:z,))
+    end
+end
+
+struct AnotherRule &lt;: NUTSRule end
+@testset &quot;what a held tree refuses&quot; begin
+    settings = (; step_size=0.3, max_depth=5, key=UInt64(1))
+    build(text, z=phase(:diagonal); nuts=tree(:stan, :diagonal), outputs=(:z,), more...) =
+        compile_state_transition(text, :step!, (; z, settings..., more...); bindings=(; nuts), outputs)
+    @test_throws &quot;\`tree.pending\` is no value that \`nuts_tree(...)\` gives&quot; build(reads_inside)
+    @test_throws &quot;\`tree.n_states\` is a value that \`nuts_tree(...)\` gives to read&quot; build(assigns_inside)
+    @test_throws &quot;has no update \`begin_transition!\`&quot; build(calls_inside)
+    @test_throws &quot;listens at the point \`observe_leaf!\`, inside a transition, and writes&quot; build(moves_the_metric)
+    # A state by itself is no binding, as before.
+    @test_throws &quot;\`bindings\` gives \`nuts\` a state&quot; build(returns_all; nuts=holds_a_counter)
+    @test_throws &quot;has no \`inverse_mass\`&quot; build(returns_all, (; position=POSITION))
+    @test_throws &quot;made for a matrix of Float64&quot; build(returns_all; nuts=tree(:stan, :dense))
+    @test_throws &quot;made for a vector of Float32&quot; build(returns_all; nuts=tree(:stan, :diagonal; float_type=Float32))
+    @test_throws DimensionMismatch build(returns_all, (; position=POSITION, inverse_mass=ones(2)))
+    @test_throws &quot;is a rule type of another package&quot; tree(AnotherRule(), :diagonal)
+    @test_throws &quot;takes a key for each transition&quot; tree(:stan, :diagonal; randomness=nuts_randomness(:stream))
+    @test_throws &quot;does not take \`metric=:lowrank\` yet&quot; tree(:stan, :lowrank)
+    @test_throws &quot;unknown metric&quot; tree(:stan, :round)
+    method = build(returns_all)
+    @test_throws &quot;max_depth must be in&quot; run!(method; max_depth=0)
+end
+
+# The variates of a transition as its key, so that JAX and Julia compute from the same numbers.
+function variates(seed, depth)
+    rng = Xoshiro(seed)
+    (randn(rng, 3), rand(rng, Bool, depth), rand(rng, 2^depth - 1), rand(rng, depth))
+end
+literal(x::Bool) = x ? &quot;True&quot; : &quot;False&quot;
+literal(x::Integer) = &quot;np.int64($x)&quot;
+literal(x::AbstractFloat) = &quot;np.float64($(repr(Float64(x))))&quot;
+literal(x::AbstractVector) = &quot;np.array([$(join(map(literal, x), &quot;, &quot;))])&quot;
+literal(x::AbstractMatrix) = &quot;np.array([$(join(map(literal, eachrow(x)), &quot;, &quot;))])&quot;
+literal(x::Union{Tuple,NamedTuple}) = &quot;($(join(map(literal, values(x)), &quot;, &quot;)),)&quot;
+returned(x) = literal(x)
+returned(x::NamedTuple) = &quot;{$(join((&quot;\\&quot;$k\\&quot;: $(returned(v))&quot; for (k, v) in pairs(x)), &quot;, &quot;))}&quot;
+@testset &quot;the emitted JAX module of a holder gives its values&quot; begin
+    depth, cases = 4, Any[]
+    for rule in RULES, metric in METRICS
+        z = phase(metric)
+        inputs = (; z, scales=sqrt.(mass(metric, [1.5, 0.7, 0.4])), trajectories=0, visited=0, step_size=0.4,
+            max_depth=depth, key=variates(1, depth), window=1)
+        method = compile_state_transition(scaled_nuts, :step!, inputs; outputs=(:z, :trajectories, :visited, :states),
+            bindings=(; nuts=tree(rule, metric; randomness=nuts_randomness(:injected_graph))))
+        push!(cases, (&quot;$(rule)_$metric&quot;, method, deepcopy(run!(method))))
+        # The default draws are functions of a JAX module of the package.
+        native = compile_state_transition(scaled_nuts, :step!, merge(inputs, (; key=UInt64(1)));
+            outputs=(:z, :states), bindings=(; nuts=tree(rule, metric)))
+        @test occursin(&quot;def &quot;, jax_source(native))
+    end
+    python = get(ENV, &quot;RK_JAX_PYTHON&quot;, &quot;&quot;)
+    if isempty(python)
+        @test_skip &quot;set RK_JAX_PYTHON to run the emitted modules&quot;
+    else
+        mktempdir() do dir
+            open(joinpath(dir, &quot;cases.py&quot;), &quot;w&quot;) do io
+                println(io, &quot;import numpy as np\\nCASES = [&quot;)
+                for (name, method, out) in cases
+                    write(joinpath(dir, &quot;case_$name.py&quot;), jax_source(method))
+                    results = join(map(returned, values(out)), &quot;, &quot;)
+                    println(io, &quot;    (\\&quot;$name\\&quot;, &quot;, literal(method.inputs), &quot;, (&quot;, results, &quot;), ()),&quot;)
+                end
+                println(io, &quot;]&quot;)
+            end
+            # The runner of update_syntax.jl: each module under jit, against the values given here.
+            @test success(pipeline(\`$python $(joinpath(@__DIR__, &quot;update_syntax.py&quot;)) $dir\`; stdout, stderr))
+        end
+    end
+end
+
+end
+</code></pre></details>`,92)]])}]]);export{i as __pageData,a as default};
