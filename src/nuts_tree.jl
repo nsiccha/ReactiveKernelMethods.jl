@@ -17,8 +17,8 @@ const _NUTS_TREE_LAYOUTS = Any[
     :tree_key => ((:key,), args -> _nuts_keys(only(args)).tree_key),
     :subtree_key => ((:key,), args -> _nuts_keys(only(args)).subtree_key),
     :choice_key => ((:key,), args -> _nuts_keys(only(args)).choice_key),
-    :forward => ((:step_size,), Returns(false)),
-    :take => ((:step_size,), Returns(false))]
+    :forward => ((:z, :position), Returns(false)),
+    :take => ((:z, :position), Returns(false))]
 
 """
     nuts_tree(; value_and_gradient, rule=:dynamichmc, metric=:diagonal, float_type=Float64,
@@ -51,7 +51,8 @@ under the name that it has there:
   `gradient`, those at `position`, a transition does not evaluate the target at its first state. The method returns
   `z` with the fields that it was given.
 - **The inputs** besides `z` are `step_size`, `max_depth`, `key` and `divergence_threshold`, which is 1000 where it is
-  left out. Give a fresh `key` for each transition.
+  left out. Give a fresh `key` for each transition. Two calls of `step!(tree)` in one update use the same draws unless
+  the update gives `key` a new value between them.
 - **`observe_initial!` and `observe_leaf!`** take an update of the state that holds the tree. It is called where an
   observer is, and takes by keyword those of the point's values that it names (manual: "Adding code to a sampler").
   It writes values of its own state, and nothing that the transition computes with.
@@ -75,7 +76,10 @@ Base.@nospecializeinfer function _nuts_tree(::Type{T}, @nospecialize(target), @n
     isnothing(named) && throw(ArgumentError("`nuts_tree` takes the rules `:dynamichmc`, `:stan` and `:blackjax`, and " *
         "`$(repr(rule))` is a rule type of another package. Give its observers' work to an update of your own state, " *
         "as in `observe_leaf! = see!` where the state holds the tree"))
-    metric in (:diagonal, :dense) || throw(ArgumentError("unknown metric $metric"))
+    metric === :lowrank && throw(ArgumentError("`nuts_tree` does not take `metric=:lowrank` yet. It takes `:diagonal` " *
+        "and `:dense`. `nuts_advance_method` and `nuts_segment_method` build a tree with a low-rank metric"))
+    metric in (:diagonal, :dense) ||
+        throw(ArgumentError("unknown metric $metric; `nuts_tree` takes `:diagonal` and `:dense`"))
     _draws_from_stream(randomness) && throw(ArgumentError("`nuts_tree` takes a key for each transition, and " *
         "`nuts_randomness(:stream)` makes the keys of a chain itself. Leave `randomness` out, or build the chain with " *
         "`reactive_nuts_method`"))

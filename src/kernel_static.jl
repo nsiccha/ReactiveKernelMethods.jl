@@ -472,9 +472,33 @@ function _entry_conditions(s, bodies)
             end
         end
     end
-    for (name, range) in s.build.ranges
-        found = place(name, ())
-        isnothing(found) || keep!(_EntryRange(first(found), range))
+    isempty(s.build.ranges) || foreach(keep!, _range_conditions(s, bodies, entries))
+    out
+end
+
+# The conditions on the integers that a held state needs in a range. As the length of an array does (`_LengthTrace`), such
+# an integer comes over copies and equations from a number of the text, which is tested here, or from an entry value that
+# nothing writes. One that the run computes could leave the range where nothing tests it, and is refused.
+function _range_conditions(s, bodies, entries::Set{Symbol})
+    writes, out = Dict{Symbol,Vector{Any}}(), _EntryRange[]
+    foreach(body -> _number_writes!(writes, body), bodies)
+    trace = _LengthTrace(s, entries, writes)
+    for (name, range, said) in s.build.ranges
+        found = _length_end(trace, s.build.renamed(name), ())
+        found isa Tuple || throw(ArgumentError("`$said` must be in $range. That is tested when the method is built or at " *
+            "entry, and here an equation or an update computes the value. Give the state a number, or an input that no " *
+            "line assigns"))
+        root, places = first(found), Int[Base.tail(found)...]
+        if root isa Symbol
+            value, fields = s.layouts.values[root], Any[]
+            for k in places
+                push!(fields, value isa NamedTuple ? fieldname(typeof(value), k) : k)
+                value = getfield(value, k)
+            end
+            push!(out, _EntryRange(_EntryPath(root, Tuple(fields), Tuple(places)), range))
+        else
+            root in range || throw(ArgumentError("`$said` must be in $range, and the text gives it $root"))
+        end
     end
     out
 end

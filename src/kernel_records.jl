@@ -1877,7 +1877,9 @@ Base.@nospecializeinfer function _hold_state!(s, name::Symbol, @nospecialize(sta
     for n in inputs
         haskey(actual, n) && (actual[n] = _given_value(s, name, n, actual[n]))
     end
-    isnothing(held) || _held_phase!(s, held, name, actual)
+    # The values of a state that came with what it needs have names of the build's own, whatever the holder calls its.
+    start = isnothing(held) ? stem : _own_stem(s, stem)
+    isnothing(held) || _held_phase!(s, held, name, start, actual)
     # A field that the holder offers to a state held in place of this one is given under its own name.
     # The inputs are the values by now: an update is given by its holder alone.
     isnothing(reader) || foreach(n -> n in reader.offered && !haskey(actual, n) && (actual[n] = _kernel_ref(s, n)), inputs)
@@ -1886,12 +1888,13 @@ Base.@nospecializeinfer function _hold_state!(s, name::Symbol, @nospecialize(sta
     # input that the line does not give, where the stem is the name: the state takes what the method has under that
     # name (below). Of the names that the state itself assigns not each is such a quantity: the name of a state or a
     # phase point that it holds is the stem of its slots, and a slot whose name `constants` has is renamed.
-    _check_read_above(s, name, stem, true, inline, stem === name ? Symbol[n for n in inputs if !haskey(actual, n)] : Symbol[])
+    _check_read_above(s, name, stem, true, inline, stem === name && isnothing(held) ?
+        Symbol[n for n in inputs if !haskey(actual, n)] : Symbol[])
     # The slots of the instance's own values. An input that is not given takes what the method has under the name of
     # its slot, a name of `constants` among it (below). A value that the state assigns is its own whatever `constants`
     # has under that spelling, so it is held under another name there: `steps` of the state held as `warm` is not the
     # number of `constants=(; warm_steps=100)`. An extension that holds such a state is refused (`_check_slots`).
-    slots = Symbol[Symbol(stem, :_, n) for n in names]
+    slots = Symbol[Symbol(start, :_, n) for n in names]
     for (i, n) in enumerate(names)
         isnothing(s.reader) && n ∉ inputs && haskey(ctx.build.constants, slots[i]) || continue
         while haskey(ctx.build.constants, slots[i]) || _declared(ctx, slots[i]) || count(==(slots[i]), slots) > 1
@@ -1905,19 +1908,20 @@ Base.@nospecializeinfer function _hold_state!(s, name::Symbol, @nospecialize(sta
     isnothing(reader) || _note_keeps!(reader, s, record, actual, names)
     scope = isnothing(held) ? _KernelScope(ctx, s.bindings, s.constants, record, methods, Dict{Symbol,Any}(), nothing,
         Dict{Symbol,Any}(), Dict{Symbol,Any}(), s.prologue, s.active, reader) :
-        _configured_scope(s, held, stem, record, methods)
+        _configured_scope(s, held, start, record, methods)
     ctx.build.texts[scope.records] = state
     for n in inputs
         haskey(actual, n) && continue
         slot = getfield(record, n)::Symbol
         (_declared(ctx, slot) || isdefined(s.bindings, slot) || isdefined(s.constants, slot)) && continue
         isdefined(state.defaults, n) || throw(ArgumentError(!isnothing(s.reader) ? _held_lacks(s, said, state, n) :
+            !isnothing(held) ? "$said is given no `$n`. Give it one in the line that makes it, as in `$n=value`" :
             "$said has no value for its input $n; pass it, give it a default, or " * (_kernel_is_scratch(s, name) ?
                 "name the state, as in `part = $(state.name)(...)`, and carry it as `part_$n`" : "carry it as `$slot`") *
             ". A carried value that no update writes stays what it was at entry. $_CHANGING_INPUT"))
         getfield(state.defaults, n)(scope)
     end
-    isnothing(held) || _held_layouts!(ctx, held, scope)
+    isnothing(held) || _held_layouts!(ctx, held, scope, name)
     getfield(state, :equations)(scope)
     # What an equation of the state fixed stays with the state's scope, and the name that its record has for the field
     # has no quantity. A copy that meets the name in another text asks for it here (`_known_name`).

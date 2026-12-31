@@ -352,7 +352,8 @@ if VERSION < v"1.11-"
     # The probe sees the target's type in the method that sorts the keywords.
     @test !isempty(made_for(pieces(nuts_tree).sorters, typeof(held_joint)))
     for f in (R._nuts_tree, R._hold_state!, R._held_phase!, R._held_point!, R._check_phase_example, R._phase_axes!,
-            R._entry_starts!, R._configured_scope, R._holders_view, R._held_layouts!, R._attach_kernel!)
+            R._entry_starts!, R._configured_scope, R._own_stem, R._own_slot, R._holders_view, R._held_layouts!,
+            R._range_conditions, R._attach_kernel!)
         p = pieces(f)
         ran = any(mi isa Core.MethodInstance for ms in p for m in ms for mi in Base.specializations(m))
         @test (nameof(f), ran) == (nameof(f), true)

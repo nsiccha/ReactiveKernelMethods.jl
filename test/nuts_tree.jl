@@ -306,11 +306,170 @@ end
         step!(tree)
     end
 end
+# A listener that writes no value of the transition itself, but one from which an equation computes such a value.
+@kernel moves_the_step(z, log_step; max_depth, key) = begin
+    step_size = exp(log_step)
+    tree = nuts(z; step_size, max_depth, key, observe_leaf! = see!)
+    see!(; energy_error) = begin
+        log_step -= 0.1
+    end
+    step!() = begin
+        step!(tree)
+    end
+end
+@kernel moves_the_scales(position, scales; step_size, max_depth, key) = begin
+    variances = scales .* scales
+    inverse_mass = 2 .* variances
+    point = (; position, inverse_mass)
+    tree = nuts(point; step_size, max_depth, key, observe_leaf! = see!)
+    see!(; energy_error) = begin
+        scales = 1.1 .* scales
+    end
+    step!() = begin
+        step!(tree)
+    end
+end
+# The same equation, a listener that counts, and a new step size after the transition.
+@kernel counts_beside(z, log_step, seen; max_depth, key) = begin
+    step_size = exp(log_step)
+    tree = nuts(z; step_size, max_depth, key, observe_leaf! = see!)
+    see!(; energy_error) = begin
+        seen += 1
+    end
+    step!() = begin
+        step!(tree)
+        log_step -= 0.1
+    end
+end
 @kernel holds_a_counter(n) = begin
     count!() = begin
         n += 1
     end
 end
+@testset "a listener reaches the transition through no equation" begin
+    settings = (; max_depth=5, key=UInt64(1))
+    build(text, inputs, outputs) = compile_state_transition(text, :step!, (; inputs..., settings...);
+        bindings=(; nuts=nuts_tree(; value_and_gradient=gaussian_unit)), outputs)
+    z = (; position=POSITION, inverse_mass=ones(3))
+    # The refusal names what the listener writes, and what the transition reads of it.
+    @test_throws("writes `log_step`, from which an equation computes `step_size`",
+        build(moves_the_step, (; z, log_step=-1.0), (:z,)))
+    @test_throws("writes `scales`, from which an equation computes `inverse_mass`",
+        build(moves_the_scales, (; position=POSITION, scales=ones(3), step_size=0.3), (:position,)))
+    beside = build(counts_beside, (; z, log_step=log(0.3), seen=0), (:z, :log_step, :seen))
+    wanted = by_itself(reactive_nuts_method(; value_and_gradient=gaussian_unit), (; z..., control=nothing), UInt64(1);
+        step_size=exp(log(0.3)), max_depth=5)
+    @test run!(beside) == (; z=(; wanted.position, z.inverse_mass), log_step=log(0.3) - 0.1, seen=wanted.n_states)
+end
+
+# A depth limit that the holder's text names, one from `constants`, and one that an equation computes.
+@kernel names_the_depth(z; step_size, key) = begin
+    deep = 3
+    tree = nuts(z; step_size, max_depth=deep, key)
+    step!() = begin
+        step!(tree)
+        states = tree.n_states
+    end
+end
+@kernel names_no_depth(z; step_size, key) = begin
+    deep = 0
+    tree = nuts(z; step_size, max_depth=deep, key)
+    step!() = begin
+        step!(tree)
+        states = tree.n_states
+    end
+end
+@kernel takes_the_depth(z; step_size, key) = begin
+    tree = nuts(z; step_size, max_depth, key)
+    step!() = begin
+        step!(tree)
+        states = tree.n_states
+    end
+end
+@kernel computes_the_depth(z, half; step_size, key) = begin
+    deep = 2 * half
+    tree = nuts(z; step_size, max_depth=deep, key)
+    step!() = begin
+        step!(tree)
+        states = tree.n_states
+    end
+end
+@testset "a depth limit that is known when the method is built" begin
+    z = (; position=POSITION, inverse_mass=ones(3))
+    build(text; more...) = compile_state_transition(text, :step!, (; z, step_size=0.01, key=UInt64(1));
+        bindings=(; nuts=nuts_tree(; value_and_gradient=gaussian_unit)), outputs=(:z, :states), more...)
+    # So small a step reaches the limit.
+    wanted = by_itself(reactive_nuts_method(; value_and_gradient=gaussian_unit), (; z..., control=nothing), UInt64(1);
+        step_size=0.01, max_depth=3)
+    @test wanted.n_states == 7
+    for method in (build(names_the_depth), build(takes_the_depth; constants=(; max_depth=3)))
+        @test run!(method) == transition!(prepare_julia(method)) == (; z=(; wanted.position, z.inverse_mass), states=7)
+    end
+    @test_throws "`tree.max_depth` must be in 1:62, and the text gives it 0" build(names_no_depth)
+    @test_throws "`tree.max_depth` must be in 1:62, and `constants` gives it 0" build(takes_the_depth;
+        constants=(; max_depth=0))
+    # Each rule keeps an array with an entry for each depth, whose length the build has to know.
+    for rule in RULES
+        @test_throws "the build has no number of entries for this array" compile_state_transition(computes_the_depth,
+            :step!, (; z, half=1, step_size=0.01, key=UInt64(1)); outputs=(:states,),
+            bindings=(; nuts=nuts_tree(; value_and_gradient=gaussian_unit, rule)))
+    end
+end
+
+# Values of the holder under names that the build could give to a function of the tree or to a value of its phase point.
+@kernel takes_a_target(z, tree_target; step_size, max_depth, key) = begin
+    tree = nuts(z; step_size, max_depth, key)
+    step!() = begin
+        step!(tree)
+        off = tree.acceptance_rate - tree_target
+    end
+end
+@kernel keeps_a_target(z; step_size, max_depth, key) = begin
+    tree = nuts(z; step_size, max_depth, key)
+    step!() = begin
+        step!(tree)
+        tree_target = tree.acceptance_rate
+        z_velocity = 2 * tree_target
+        tree_depth = 10 * tree.depth
+        tree_left_position = 10 .* tree.left_position
+        depth, left = tree.depth, tree.left_position
+    end
+end
+@kernel holds_the_target(z; step_size, max_depth, key) = begin
+    part = keeps_a_target(z; step_size, max_depth, key)
+    step!() = begin
+        step!(part)
+        rate = part.tree_target
+    end
+end
+@testset "the holder's names stay its own" begin
+    z, settings = (; position=POSITION, inverse_mass=ones(3)), (; step_size=0.9, max_depth=5, key=UInt64(1))
+    build(text, more, outputs) = compile_state_transition(text, :step!, (; z, more..., settings...);
+        bindings=(; nuts=nuts_tree(; value_and_gradient=gaussian_unit)), outputs)
+    wanted = by_itself(reactive_nuts_method(; value_and_gradient=gaussian_unit), (; z..., control=nothing), UInt64(1);
+        step_size=0.9, max_depth=5)
+    rate, moved = wanted.acceptance_rate, (; wanted.position, z.inverse_mass)
+    for (method, out) in (
+            build(takes_a_target, (; tree_target=0.8), (:z, :off, :tree_target)) =>
+                (; z=moved, off=rate - 0.8, tree_target=0.8),
+            build(keeps_a_target, (;), (:z, :tree_target, :z_velocity, :tree_depth, :tree_left_position, :depth, :left)) =>
+                (; z=moved, tree_target=rate, z_velocity=2 * rate, tree_depth=10 * wanted.depth,
+                    tree_left_position=10 .* wanted.left_position, wanted.depth, left=wanted.left_position),
+            build(holds_the_target, (;), (:z, :rate)) => (; z=moved, rate))
+        @test run!(method) == transition!(prepare_julia(method)) == out
+    end
+    # A field that the phase point does not know comes back as it was.
+    weighed = compile_state_transition(returns_all, :step!, (; z=(; z..., weight=2.5), settings...);
+        bindings=(; nuts=nuts_tree(; value_and_gradient=gaussian_unit)), outputs=(:z,))
+    @test run!(weighed).z == (; moved..., weight=2.5)
+    # One that follows from the momentum has no value to come in with.
+    for more in ((; energy=1.0), (; velocity=ones(3)))
+        @test_throws "`$(only(keys(more)))` of the phase point follows from the momentum" compile_state_transition(
+            returns_all, :step!, (; z=(; z..., more...), settings...);
+            bindings=(; nuts=nuts_tree(; value_and_gradient=gaussian_unit)), outputs=(:z,))
+    end
+end
+
 struct AnotherRule <: NUTSRule end
 @testset "what a held tree refuses" begin
     settings = (; step_size=0.3, max_depth=5, key=UInt64(1))
@@ -328,7 +487,8 @@ struct AnotherRule <: NUTSRule end
     @test_throws DimensionMismatch build(returns_all, (; position=POSITION, inverse_mass=ones(2)))
     @test_throws "is a rule type of another package" tree(AnotherRule(), :diagonal)
     @test_throws "takes a key for each transition" tree(:stan, :diagonal; randomness=nuts_randomness(:stream))
-    @test_throws "unknown metric" tree(:stan, :lowrank)
+    @test_throws "does not take `metric=:lowrank` yet" tree(:stan, :lowrank)
+    @test_throws "unknown metric" tree(:stan, :round)
     method = build(returns_all)
     @test_throws "max_depth must be in" run!(method; max_depth=0)
 end

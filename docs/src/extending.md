@@ -226,8 +226,8 @@ The example assumes a target `value_and_gradient(position, control)` that fits t
 | `key` | what names the draws of the transition | a fresh key |
 | `window` | the number of transitions between two changes of the metric, from 1 | the same |
 
-- **`step!(tree)` makes one transition of `z`.** With the same key it gives the draw of `reactive_nuts_method`.
-- **The metric is `z.inverse_mass`.** It is a vector for `metric=:diagonal` and a matrix for `metric=:dense`. Assign it after `step!(tree)`, for the next transition. A listener runs inside a transition, and one that writes `z`, or what the tree was given, is refused when the method is built.
+- **`step!(tree)` makes one transition of `z`.** With the same key it gives the draw of `reactive_nuts_method`. An update that calls `step!(tree)` twice gives `key` a new value between the two calls. Otherwise both use the same draws.
+- **The metric is `z.inverse_mass`.** It is a vector for `metric=:diagonal` and a matrix for `metric=:dense`. Assign it after `step!(tree)`, for the next transition. A listener runs inside a transition. One that writes `z`, what the tree was given, or a value from which an equation computes either is refused when the method is built.
 - **`z` comes back with the fields that it was given.** Give it `logdensity` and `gradient` too, the values at `position`, and they come back with the new position. A transition then does not evaluate the target at its first state.
 - **`observe_leaf!` and `observe_initial!` take an update of your state.** The points are those of an observer, and pass the same values: `z`, `energy_error` and `index` at a leaf. The update names those that it takes, and writes values of your state. A tree that is given no listener leaves no instruction for one in the program.
 - **`visited` counts the leaves of all transitions, and `tree.n_states` those of the last one.** Both count a leaf that diverged.

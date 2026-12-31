@@ -391,15 +391,15 @@ mutable struct _BuildFacts
     states_of::Vector{Any}           # the phase points, the copies of states, and the states that an expression takes whole (`_StateRecord`)
     given_states::Vector{Any}        # what held a named tuple or a state of another kind and is given a state (`_note_given_state!`)
     stored_outside::Tuple            # a branch of the method can defer the replacement of one of these arrays
-    # A quantity => the range in which a held state needs its entry value (`_entry_conditions`).
-    ranges::Vector{Pair{Symbol,UnitRange{Int}}}
+    # A quantity, the range in which a held state needs it, and what that state calls it (`_entry_conditions`).
+    ranges::Vector{Tuple{Symbol,UnitRange{Int},Symbol}}
 end
 _BuildFacts() = _BuildFacts(_BuildFrame(), Dict{Any,Symbol}(), Any[], Any[], :static, 0, Set{Symbol}(), identity, Set{Symbol}(), Symbol[],
     Dict{Symbol,Vector{Symbol}}(), _BankLength[], Any[], IdDict{Any,Any}(), Dict{Symbol,Any}(), Dict{Symbol,Any}(), Dict{Symbol,Any}(), Any[],
     Pair{Symbol,Symbol}[], Dict{Symbol,Int}(),
     Any[], (), nothing, Dict{Symbol,Any}(), Set{Any}(), Dict{Any,Any}(), Dict{Symbol,String}(), Dict{Symbol,Union{Symbol,String}}(),
     Set{Symbol}(), Set{Symbol}(), Any[], Dict{Symbol,Pair{Symbol,Symbol}}(), Any[], Pair{String,Symbol}[], Any[], Any[], Any[], Any[], nothing,
-    IdDict{Any,Vector{Any}}(), Set{Symbol}(), Any[], Any[], Any[], (), Pair{Symbol,UnitRange{Int}}[])
+    IdDict{Any,Vector{Any}}(), Set{Symbol}(), Any[], Any[], Any[], (), Tuple{Symbol,UnitRange{Int},Symbol}[])
 
 # The arguments are a dictionary, since each call and each lifted operand adds
 # names: a `NamedTuple` of them would be a new type, and new code, every time.
