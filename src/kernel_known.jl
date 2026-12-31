@@ -86,7 +86,7 @@ function _bind_known!(s, name::Symbol, new::_Built, line::String="")
     end
     facts.depth > depth && _built_refusal(s, name, held.value, "takes $(repr(new.value))", line)
     own || _note_left!(s, name, :build)
-    _set_known!(facts, table, homes, name, new, _BoundName(home, facts.depth))
+    _set_known!(facts, table, homes, name, new, _BoundName(home, facts.depth, line))
     Sequence()
 end
 
@@ -158,9 +158,10 @@ end
 
 """
 A line gives `name`, which stands for `held`, a value of the run. Gives what stands for the name from here on: where the
-build knew the name, what it was before that. With `part` the line writes a part of what the name holds.
+build knew the name, what it was before that. With `part` the line writes a part of what the name holds, and with `record`
+the value is a named tuple.
 """
-Base.@nospecializeinfer function _leave_known!(s, name::Symbol, @nospecialize(held); part::Bool=false)
+Base.@nospecializeinfer function _leave_known!(s, name::Symbol, @nospecialize(held); part::Bool=false, record::Bool=false)
     facts = s.source.build
     frame, table = facts.frame, _known_table(s, name)
     if table === s.records
@@ -174,7 +175,7 @@ Base.@nospecializeinfer function _leave_known!(s, name::Symbol, @nospecialize(he
     part && throw(ArgumentError(held isa _Unlike ? held.words :
         "a line writes a part of `$name`, which is $(repr(held.value)) here"))
     facts.depth > bound.depth &&
-        _built_refusal(s, name, held isa _Built ? held.value : nothing, "takes a value of the run")
+        _built_refusal(s, name, held isa _Built ? held.value : nothing, record ? "takes a record with other fields" : "takes a value of the run")
     _set_known!(facts, table, homes, name, isnothing(bound.home) ? _not_built : bound.home, nothing)
     now = _kernel_refers(s, name)
     if now isa Symbol && !_declared(s.source, now)
@@ -221,7 +222,11 @@ Base.@nospecializeinfer function _holders_said(s, @nospecialize(value))
         held = get(table, name, nothing)
         held isa _Built && held.value === value && name ∉ names && !_is_made_name(s, name) && push!(names, name)
     end
-    isempty(names) ? "" : ". Here $(join(("`$n`" for n in sort!(names)), ", ", " and ")) $(length(names) == 1 ? "holds" : "hold") it"
+    # A line that gives a name its first value of the run still reads what the name held (`_until_given`).
+    until = sort!([_said_name(s.source, now) for (now, held) in s.source.build.frame.before
+        if held isa _Built && held.value === value && !_declared(s.source, now)])
+    (isempty(until) ? "" : ". $(uppercasefirst(first(until))) holds it until this line gives it its first value of the run") *
+        (isempty(names) ? "" : ". Here $(join(("`$n`" for n in sort!(names)), ", ", " and ")) $(length(names) == 1 ? "holds" : "hold") it")
 end
 
 # ---- Where ways of the run part and meet --------------------------------------
@@ -255,18 +260,20 @@ function _join_known!(s, one::Dict, other::Dict, place::String)
         # The names of a call that has ended are nobody's.
         !field || any(homes -> homes === x.homes, values(facts.bound)) || continue
         v, w = isnothing(a) ? x.value : a.value, isnothing(b) ? x.value : b.value
-        home = something(a, b).bound.home
+        home, line = something(a, b).bound.home, something(a, b).bound.line
         if v !== w
             known = v isa Union{_Built,_Unlike} ? v : w
+            arm = known === v ? a : b
+            isnothing(arm) || (line = arm.bound.line)
             # The other arm gives the name a value of the run.
             given = field ? !isempty(facts.given_by[x.table][x.name].run) : x.name in facts.frame.set
             (isnothing(a) || isnothing(b)) && given && known isa _Built &&
-                _built_refusal(s, x.name, known.value, "takes $(repr(known.value))")
-            v = known isa _Unlike ? known : _Unlike("$(_said_taker(s, x.name)) is read after $place gives it " *
+                _built_refusal(s, x.name, known.value, "takes $(repr(known.value))", line)
+            v = known isa _Unlike ? known : _Unlike("$(_said_taker(s, x.name, line)) is read after $place gives it " *
                 "$(repr(known.value)). That is fixed when the method is built, and the run can leave the line out, so what the " *
                 "name holds at the read is not known then. Give it a value before $place, or read it there")
         end
-        _set_known!(facts, x.table, x.homes, x.name, v, _BoundName(home, facts.depth))
+        _set_known!(facts, x.table, x.homes, x.name, v, _BoundName(home, facts.depth, line))
     end
 end
 const _BY_CONDITION, _BY_LOOP = "a line under a condition of the run", "a line in a loop of the run"

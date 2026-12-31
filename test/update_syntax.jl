@@ -17956,8 +17956,11 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         "own_parameter_given_a_constant" => (by_own, (11.0,), 0),
         "assigned_after_a_constant" => (part(:fixed_assigned!), (2.0,), 0),
     ]
-    # `sized_late` has two branches of the run, each of the others one.
-    @test all(branches(s.method.body) == (name == "assigned_under_a_condition" ? 2 : 1) for (name, (s, _, _)) in left)
+    # `sized_late` has two branches of the run. `fixed_assigned!` ends with a choice of two numbers, which stands in the
+    # equation of `a`, as it does where no line gave `flag` a value of `constants`. Each of the others has one branch.
+    counts = Dict("assigned_under_a_condition" => 2, "assigned_after_a_constant" => 0)
+    @test all(branches(s.method.body) == get(counts, name, 1) for (name, (s, _, _)) in left)
+    @test only(values(run!(part(:fixed_assigned!); a=-1.0))) == 9.0
     # The other arm, of the same method.
     @test only(values(run!(by_name; x=[1.0, 2.0, 3.0]))) == 11.0
     @test all(only(values(run!(s; xs=[1.0, 2.0]))) == 1.0 for s in (beside, holding, through, stepped))
@@ -23354,24 +23357,26 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
             "give the value of the update another name" fixes(:state_nothing!)
         @test_throws "a name or a field that is fixed when the method is built stands where a quantity of the run is written; " *
             "give the value of the run another name" fixes(:fixed_field!)
-        @test_throws "The argument `frame` of `own_first!` is read in the assignment that gives it its first value of the run; " *
-            "until then it is `nothing`, which is no value of the run" fixes(:own_first_value!)
+        @test_throws "a part that is `nothing` here is read as a value; read it under `if !isnothing(...)`, which the build " *
+            "decides. The argument `frame` of `own_first!` holds it until this line gives it its first value of the run" fixes(
+            :own_first_value!)
         @test_throws "`.shift` is read of a part that is `nothing` here; read it under `if !isnothing(...)`, which the build decides" fixes(
             :field_of_local_nothing!)
         @test_throws "`.count` is read of 3, a value fixed when the method is built, which has no fields" fixes(:field_of_fixed!)
         @test_throws "a field cannot take nothing, fixed when the method is built, here; write the record anew, " *
             "as in `r = (; r..., field=value)`" fixes(:field_takes_nothing!)
-        @test_throws "a field cannot take 3, fixed when the method is built, here" fixes(:field_takes_fixed!)
+        # A field takes a number of `constants` as it takes one of the text, and keeps its type.
+        @test_throws "Int64 and Float64 must agree in type" fixes(:field_takes_fixed!)
         @test_throws "`frame` takes a record with other fields under a condition or in a loop that the run decides, and whether " *
             "`frame` is nothing is decided when the method is built; assign it before the condition or the loop, or give " *
             "the two cases two names" fixes(:record_under_condition!)
-        @test_throws "`bucket` holds a record with fields fixed when the method is built, and takes one here that fixes others; " *
-            "give that record another name" fixes(:table_field_anew!)
+        @test_throws "`bucket` holds a record with fields fixed when the method is built, and takes one here that fixes others: " *
+            "`rounds` is 3 there and a value of the run here. Give that record another name" fixes(:table_field_anew!)
         # A named tuple with other fields than the table's, which gives a value of the run to a field that `constants`
         # fixes, is refused for the fixed field, by the table's name and with a dot. The words of a value that would be
         # written in part advise to assign the field alone, as in `bucket.rounds = n`, and that line is refused as well.
-        @test_throws "`bucket` holds a record with fields fixed when the method is built, and takes one here that fixes others; " *
-            "give that record another name" fixes(:table_other_fields!)
+        @test_throws "`bucket` holds a record with fields fixed when the method is built, and takes one here that fixes others: " *
+            "`rounds` is 3 there and a value of the run here. Give that record another name" fixes(:table_other_fields!)
         @test_throws "a record with 3, fixed when the method is built, cannot take a value of the run in the same field: " *
             "what a field is when the method is built does not change while it runs" fixes(:whole_table_alike!)
         # With other fields the line is refused for those, and the words advise no field that is fixed.

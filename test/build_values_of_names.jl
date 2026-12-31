@@ -253,6 +253,48 @@ const BUILT = [
             a += (isnothing(q.last) ? 1 : 100) + r.last
         end""") => [(;) => 22.0],
 
+    # A `true` or `false` that a text writes into a field is a value of the run, which later lines change.
+    "a flag in a field that a round renews" => text("""
+        go!() = begin
+            rule = (; on=false, by=1.0)
+            for k in eachindex(x)
+                rule = (; on=!rule.on, by=rule.by + x[k])
+            end
+            a = rule.on ? rule.by : -rule.by
+        end""") => [(;) => -4.0, (; x=[1.0, 2.0, 3.0]) => 7.0],
+    "a flag in a field under a condition" => text("""
+        go!() = begin
+            rule = (; on=false, by=1.0)
+            if stop
+                rule = (; on=true, by=2.0)
+            end
+            a = rule.on ? 10 + rule.by : rule.by
+        end""") => [(;) => 1.0, (; stop=true) => 12.0],
+    "a flag that a call was given, in a field" => text("""
+        hold!(; flag) = begin
+            rule = (; on=flag)
+            a += rule.on ? 1.0 : 10.0
+            rule = (; on=a > 5)
+            a += rule.on ? 100.0 : 1000.0
+        end
+        go!() = begin
+            hold!(; flag=true)
+            hold!(; flag=false)
+        end""") => [(;) => 1112.0],
+    "a flag in a field, and the same one in a later line" => text("""
+        flip!(r) = begin
+            a += r.on ? 1.0 : 10.0
+            r = (; on=!r.on)
+            a += r.on ? 100.0 : 1000.0
+        end
+        go!() = begin
+            for i in 1:n
+                flip!((; on=false))
+            end
+            q = (; on=false)
+            a += q.on ? 1e4 : 1e5
+        end""") => [(;) => 100221.0],
+
     # A field that lasts: every way to the read leaves the same value there.
     "a field that every call leaves absent" => text("""
         mark!() = begin
@@ -579,6 +621,20 @@ end
             err isa ArgumentError ? err.msg : rethrow()
         end
         @test all(w -> occursin(w, said), words)
+    end
+end
+# Julia has no such line for a named tuple, so the values are written down here alone.
+@testset "a line that writes a field which held a flag, and one that gives a field a number of `constants`" begin
+    s = build(text("""
+        go!() = begin
+            rule = (; on=false, left=n)
+            rule.on = stop
+            rule.left = limits.rounds
+            a = rule.on ? 10.0 * rule.left : rule.left + 0.5
+        end"""; constants=(; limits=(; rounds=3))))
+    for (stop, value) in ((false, 3.5), (true, 30.0))
+        @test only(Base.invokelatest(run!, s; stop)) == value
+        @test only(Base.invokelatest(transition!, Base.invokelatest(prepare_julia, s); stop)) == value
     end
 end
 @testset "refused: an output that ends as $word" for (word, value) in (("nothing", "nothing"), (":wide", "kind"))

@@ -286,9 +286,13 @@ _KernelReader(owner, theirs, held=nothing) = _KernelReader(owner, theirs, held, 
 # A value that is fixed when the method is built (kernel_static.jl): a field
 # given in `constants`, or `nothing`. It stands where the name of a quantity
 # would stand, as what a name means or as a field of a record. No quantity
-# holds it, unless an equation reads it as a number.
+# holds it, unless an equation reads it as a number. `literal` marks a `true` or
+# `false` that the text hands to a call (`_kernel_noted`): it decides a branch
+# under the name of the argument, and a field that takes it holds a value of the run.
 struct _Built
     value::Any
+    literal::Bool
+    _Built(@nospecialize(value), literal::Bool=false) = new(value, literal)
 end
 # What the build does not know: a value of the run.
 struct _NotBuilt end
@@ -303,12 +307,15 @@ const _HELD_BESIDE = @NamedTuple{mod::Module,update::Symbol,held::Int,kept::Int}
 struct _Unlike
     words::String
 end
-# What stood for a name before a line gave it a value of the build, or `nothing` where its table did not have it, and the
-# conditions and loops of the run that were open at that line.
+# What stood for a name before a line gave it a value of the build, or `nothing` where its table did not have it, the
+# conditions and loops of the run that were open at that line, and the author's line where the name is one that the syntax
+# pass gave (`_said_taker`).
 struct _BoundName
     home::Any
     depth::Int
+    line::String
 end
+_BoundName(@nospecialize(home), depth::Int) = _BoundName(home, depth, "")
 # One change of a table: what stood there before it. `_KnownArm` is what an arm made of a name since its first `change`.
 struct _KnownChange
     table::Dict{Symbol,Any}

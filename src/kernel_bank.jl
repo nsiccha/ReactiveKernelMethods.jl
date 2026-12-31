@@ -532,7 +532,7 @@ Base.@nospecializeinfer function _kernel_bank_load!(s, target::Symbol, name::Sym
     dest = _kernel_there(s, target)
     # A name that held a value of the build takes a quantity again (kernel_known.jl).
     dest = !(dest isa Union{_Built,_Unlike}) ? _kernel_ref(s, target) :
-        _holds_record(bank.like) ? _leave_known!(s, target, dest) : _kernel_target(s, target)
+        _holds_record(bank.like) ? _leave_known!(s, target, dest; record=true) : _kernel_target(s, target)
     # The entry would go into the fields of what the caller holds. Any other argument is asked by `_kernel_store!`.
     dest isa NamedTuple && _check_state_argument(s, target, dest)
     if _holds_record(bank.like) && (!_entry_fits(bank.slots, dest) || _moves_index(s.source, dest, level))

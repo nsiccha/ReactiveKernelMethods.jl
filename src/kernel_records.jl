@@ -1354,7 +1354,7 @@ Base.@nospecializeinfer function _kernel_store!(s, @nospecialize(targets::Tuple)
         value isa _Built && value.value isa Union{Bool,Integer} && (value = _built_quantity(s, value.value))
         dest = target isa _Name ? _kernel_there(s, target.name) : target
         # A name that held a value of the build takes its quantity again (kernel_known.jl).
-        target isa _Name && !(value isa _Built) && (dest = _leave_known!(s, target.name, dest))
+        target isa _Name && !(value isa _Built) && (dest = _leave_known!(s, target.name, dest; record=_holds_record(value)))
         _check_only_read(s, dest)
         target isa _Name && _check_state_argument(s, target.name, dest, value)
         target isa _Name && value !== dest && _check_second_name(s, target.name, dest)
@@ -1512,6 +1512,8 @@ Base.@nospecializeinfer function _kernel_literal!(s, target, @nospecialize(entri
         name, value = first(entry), last(entry)
         # `(; at=kind)` in an update, where `constants` gives `kind` a `Symbol` or `nothing`: the field holds that.
         isnothing(name) || isnothing(_kernel_update(s)) || !_is_fixed_name(s, value) || (value = _Built(_constant_value(s, value)))
+        # `(; on=false)`, and `(; on=flag)` where a call gave `flag` a literal: a later line can give the field another value.
+        value isa _Built && value.literal && (value = _built_quantity(s, value.value))
         if isnothing(name)
             value = _kernel_unpack(s, value)
             for j in 1:nfields(value)

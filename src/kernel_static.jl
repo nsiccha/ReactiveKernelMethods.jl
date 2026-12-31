@@ -1544,7 +1544,7 @@ its update assigns again.
 Base.@nospecializeinfer function _kernel_noted(s, name::Symbol, @nospecialize(value), @nospecialize(written))
     value isa Bool || return written()
     # The name of an argument, which one call reads. The value that a method returns goes to a name of the author's.
-    haskey(s.arguments, name) && name ∉ _kernel_update(s).returns && return _bind_known!(s, name, _Built(value))
+    haskey(s.arguments, name) && name ∉ _kernel_update(s).returns && return _bind_known!(s, name, _Built(value, true))
     slot = _kernel_target(s, name)
     slot isa Symbol ? _source_literal(s.source, slot, value) : written()
 end
