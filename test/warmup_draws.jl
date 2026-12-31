@@ -256,6 +256,28 @@ end
     end
 end
 
+# As in Python's loader, replace only the step, leaving a different average.
+# One evaluation stops inside the first tree, before any fit can set the average.
+const PARTIAL_STEP = 0.001 / 2
+@testset "a partial first dense tree keeps the supplied step" begin
+    function partial_start()
+        state = DENSE.fresh()
+        assign!(state, :segment_evaluations, 1)
+        assign!(state, :step_size, PARTIAL_STEP)
+        @test read!(state, :average_step) != PARTIAL_STEP
+        state
+    end
+    case = merge(DENSE, (; fresh=partial_start))
+    @testset "$label" for (label, run_round) in (("interpreter", interpreted), ("compiled Julia", compiled))
+        after = only(run_round(case, 1))
+        @test after.max_depth > 1
+        @test after.evaluations == 1 && after.in_transition
+        @test after.transitions == after.warmup_index == after.da_m == 0
+        @test after.step_size === PARTIAL_STEP
+        @test after.average_step === PARTIAL_STEP
+    end
+end
+
 # Before a call for which the package does not answer, a driver asks of a name that may hold an array which
 # the caller lent whether it does (`_julia_own!`, src/julia.jl). A pass over the finished driver leaves the
 # question only where the name may hold one (src/julia_lent.jl). The momentum's draw of a stream is such a
@@ -376,6 +398,7 @@ const FOLDS = [(17, 0), (17, 1), (17, 40), (random_fold(17, 0), 1), (-5, 3), (17
     (random_fold(-5, 3), random_fold(17, 2)), (random_fold(17, 2), random_fold(-5, 3))]
 dense_loader(case) = merge(loader(case), Dict{String,Any}("sampling_key" => random_fold(17, 0),
     "inverse_mass" => [METRIC[i, :] for i in axes(METRIC, 1)], "step_size" => 0.4,
+    "partial_step" => PARTIAL_STEP,
     "folds" => [Dict{String,Any}("key" => string(key), "data" => string(data), "bits" => key % Int64,
                     "fold" => random_fold(key, data)) for (key, data) in FOLDS]))
 

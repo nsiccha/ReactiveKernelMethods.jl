@@ -1418,19 +1418,26 @@ loop carries, at each of its steps, by whether the chain still runs.
 
 ## WarmupHMC warm-up
 
-`warmuphmc_method` writes the diagonal warm-up of WarmupHMC 0.3.14 as one reactive
-method with the reactive NUTS, for batched GPU fits: budgeted windows,
-DynamicHMC's step-size search and dual averaging, the halo, the restart test,
-the diagonal refit and the divergence gate, with fixed or adaptive centring
-controls. It has no reflection or low-rank metric. Of the rules that WarmupHMC
-changed or added after 0.3.14 it has five: the whole-chain check of level walks
+`warmuphmc_method` combines reactive NUTS with the diagonal warm-up of
+WarmupHMC 0.3.14 for batched GPU fits. It uses budgeted windows, a step-size
+search, dual averaging, the halo, the restart test, the diagonal refit and the
+divergence gate, with fixed or adaptive centring controls. It has no reflection
+or low-rank metric.
+
+For a fresh history, the default rule shares its dual averaging code with
+WarmupHMC 0.3.65. The first update gives the proposed log step weight one.
+Start a fresh history when upgrading to RKM 0.1.103. Older histories count
+one extra update and use different weights. At adaptation limits of 0 and 1 the
+chain skips fitting and uses the search rule from WarmupHMC 0.3.61.
+
+Other changes since WarmupHMC 0.3.14 include the whole-chain check of level walks
 (0.3.46), the one-sided limit of the diagonal scale (0.3.20), the rising
 log-density gate (0.3.31, `max_log_density_rise`), the round-trip check of a
 centring update (0.3.19) and the centring part of the restart test (0.3.44 as
-0.3.54 runs it, `centering_restart_gap`). It has no other, so its draws are not
-those of a current WarmupHMC. Each
-chain steps one gradient evaluation at a time on its own tree, so a round is a
-number of gradient evaluations per lane. `design/warmuphmc-jax.md` maps it to
+0.3.54 runs it, `centering_restart_gap`). Draws can still differ from
+WarmupHMC's. Each chain steps one gradient evaluation at a time on its own
+tree. Each lane has a budget of gradient evaluations per round.
+`design/warmuphmc-jax.md` maps the method to
 WarmupHMC's and DynamicHMC's code. `export_brm_method(...; kind=:warmuphmc)`
 exports BRM models with or without centring cells, and `run_fits` runs a
 `WarmupHMCBundle`'s chains on refilled lanes (`python/rkm_lanes.py`).
@@ -2277,9 +2284,9 @@ after imports and include a control that demonstrates bytecode writes;
 `test/python_imports.jl` also starts `test/python_imports.py`. The flag also
 includes the SVI row of `test/sampler_forms.jl`, which BRM builds.
 
-`test/warmuphmc_rules.jl` (in `runtests.jl`) checks the rules of WarmupHMC
-0.3.14 against WarmupHMC's own code: it drives its window code with the method's
-NUTS transitions and compares every step size, window, budget, halo, restart,
+`test/warmuphmc_rules.jl` (in `runtests.jl`) replays the method's NUTS
+transitions through WarmupHMC's window code with a fresh step-size history.
+It compares every step size, window, budget, halo, restart,
 metric and draw, and it compares outcomes over seeds with native WarmupHMC.
 WarmupHMC runs from a diagonal start and without reflections there, on targets
 where its later rules do not act, so a pass does not show agreement with those.
@@ -2290,7 +2297,7 @@ limit, the gate and the centring part are also compared with WarmupHMC's
 window code in runs where the rule acts. The round-trip check has no such
 run: its test shows an update refused with an inverse that is made wrong for
 the test. The whole-chain check of level walks is tested with the level
-frames, not in this file. The tests need WarmupHMC 0.3.53 or later.
+frames. The replay tests require WarmupHMC 0.3.65 or later.
 `test/warmuphmc_transport.jl` checks the centring transport by itself: the
 moved gradients against WarmupHMC's `_jointly_transport_halo!` and against the
 target evaluated again in the new frame, in a frame of two coupled cells

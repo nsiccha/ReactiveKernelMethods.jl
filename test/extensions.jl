@@ -4959,11 +4959,12 @@ end
 @kernel renamed_averaging(centre, count, error, log_now, log_kept; target,
         gamma=oftype(target, 0.05), t0=10, kappa=oftype(target, 0.75)) = begin
     step = exp(log_now)
-    average = exp(log_kept)
+    average = exp(ifelse(count == 0, log_now, log_kept))
     restart!(step_size) = begin
         centre = log(oftype(step_size, 10)) + log(step_size)
-        count = 1
+        count = 0
         error = zero(step_size)
+        t = oftype(error, count)
         log_now = log(step_size)
         log_kept = zero(step_size)
     end
@@ -4995,7 +4996,7 @@ end
 @kernel holds_averaging(mu, m, hbar, log_step, log_step_bar; target) = begin
     inner = dual_averaging(mu, m, hbar, log_step, log_step_bar; target)
     step = exp(log_step)
-    average = exp(log_step_bar)
+    average = exp(ifelse(m == 0, log_step, log_step_bar))
     restart!(step_size) = begin
         restart!(inner, step_size)
     end
@@ -5021,7 +5022,7 @@ end
     inner = dual_averaging(mu, m, hbar, log_step, log_step_bar; target)
     again = dual_averaging(mu, m, hbar, log_step, log_step_bar; target)
     step = exp(log_step)
-    average = exp(log_step_bar)
+    average = exp(ifelse(m == 0, log_step, log_step_bar))
     restart!(step_size) = begin
         restart!(inner, step_size)
     end
@@ -5075,7 +5076,7 @@ end
     inner = dual_averaging(mu, m, hbar, log_step, log_step_bar; target)
     other = resets(inner.t)
     step = exp(log_step)
-    average = exp(log_step_bar)
+    average = exp(ifelse(m == 0, log_step, log_step_bar))
     restart!(step_size) = begin
         restart!(inner, step_size)
     end
@@ -5097,7 +5098,7 @@ end
     inner = dual_averaging(mu, m, hbar, log_step, log_step_bar; target)
     cleaner = clears_told()
     step = exp(log_step)
-    average = exp(log_step_bar)
+    average = exp(ifelse(m == 0, log_step, log_step_bar))
     restart!(step_size) = begin
         restart!(inner, step_size)
     end
@@ -5156,9 +5157,10 @@ end
 @kernel averaging_copy(mu, m, hbar, log_step, log_step_bar; target,
         gamma=oftype(target, 0.05), t0=10, kappa=oftype(target, 0.75)) = begin
     step = exp(log_step)
-    average = exp(log_step_bar)
+    average = exp(ifelse(m == 0, log_step, log_step_bar))
     restart!(step_size) = begin
         (; mu, m, hbar, log_step, log_step_bar) = dual_averaging_restart(step_size)
+        t = oftype(hbar, m)
     end
     fit!(acceptance) = begin
         (; m, hbar, log_step, log_step_bar) = dual_averaging_update(
@@ -5167,10 +5169,10 @@ end
         t = oftype(hbar, m)
     end
     fit_used!(acceptance) = begin
-        t = oftype(hbar, m)
         (; m, hbar, log_step, log_step_bar) = dual_averaging_update_used(
             (; mu = mu, m = m, hbar = hbar, log_step = log_step, log_step_bar = log_step_bar),
             acceptance, target, gamma, t0, kappa)
+        t = oftype(hbar, m)
     end
 end
 
@@ -5283,7 +5285,7 @@ end
     end
     # The slots follow the rule: its own names, and no written list.
     standard = warmuphmc_prototype(Float64, 2; small...)
-    renamed_start = (; gamma=0.05, kappa=0.75, t0=10, centre=0.0, count=1, error=0.0, log_now=0.0, log_kept=0.0)
+    renamed_start = (; gamma=0.05, kappa=0.75, t0=10, centre=0.0, count=0, error=0.0, log_now=0.0, log_kept=0.0)
     renamed = warmuphmc_prototype(Float64, 2; small..., step_size_rule=renamed_averaging, step_size_start=renamed_start)
     @test filter(startswith("da_") ∘ String, keys(standard)) ==
         (:da_gamma, :da_kappa, :da_t0, :da_mu, :da_m, :da_hbar, :da_log_step, :da_log_step_bar)
@@ -5293,14 +5295,13 @@ end
     @test isequal(Base.structdiff(standard, NamedTuple{filter(startswith("da_") ∘ String, keys(standard))}),
         Base.structdiff(renamed, NamedTuple{filter(startswith("da_") ∘ String, keys(renamed))}))
 
-    # The standard prototypes carry for the rule what they carried before the
-    # rule could be another one: these names, in this order, with these values.
+    # Both prototypes start with zero completed updates and keep the field order.
     @test NamedTuple{filter(startswith("da_") ∘ String, keys(standard))}(standard) ===
-        (; da_gamma=0.05, da_kappa=0.75, da_t0=10, da_mu=0.0, da_m=1, da_hbar=0.0, da_log_step=0.0, da_log_step_bar=0.0)
+        (; da_gamma=0.05, da_kappa=0.75, da_t0=10, da_mu=0.0, da_m=0, da_hbar=0.0, da_log_step=0.0, da_log_step_bar=0.0)
     @test keys(standard)[findfirst(==(:target_acceptance), keys(standard)) + 1] === :da_gamma
     dense = fixed_dense_prototype(Float64, 2)
     @test NamedTuple{filter(startswith("da_") ∘ String, keys(dense))}(dense) ===
-        (; da_mu=0.0, da_m=1, da_hbar=0.0, da_log_step=0.0, da_log_step_bar=0.0)
+        (; da_mu=0.0, da_m=0, da_hbar=0.0, da_log_step=0.0, da_log_step_bar=0.0)
     # A start given for the standard rule changes values and no name.
     shifted = warmuphmc_prototype(Float64, 2; small..., step_size_start=(; log_step=0.5))
     @test keys(shifted) == keys(standard) && shifted.da_log_step == 0.5 && shifted.da_gamma === standard.da_gamma
@@ -5336,7 +5337,7 @@ end
     kept_prototype = warmuphmc_prototype(Float64, 2; small..., step_size_rule=kept_step,
         step_size_start=(; log_step=0.0, told=0))
     kept = rounds(kept_prototype, 60; step_size_rule=kept_step)
-    @test read!(kept.state, :da_told) == read!(plain.state, :da_m) - 1
+    @test read!(kept.state, :da_told) == read!(plain.state, :da_m)
     @test kept.steps != plain.steps
 
     # A rule may hold a state in its own text, also the package's `dual_averaging`, and give it the rule's own
@@ -5344,7 +5345,7 @@ end
     # `dual_averaging` only: in the rule's text the name is the package's state. So this rule is dual averaging
     # with the same arithmetic in the same order, and gives the standard's step sizes round by round.
     holding = warmuphmc_prototype(Float64, 2; small..., step_size_rule=holds_averaging,
-        step_size_start=(; mu=0.0, m=1, hbar=0.0, log_step=0.0, log_step_bar=0.0))
+        step_size_start=(; mu=0.0, m=0, hbar=0.0, log_step=0.0, log_step_bar=0.0))
     @test Set(filter(startswith("da_") ∘ String, keys(holding))) == Set((:da_mu, :da_m, :da_hbar, :da_log_step, :da_log_step_bar))
     held = rounds(holding, 60; step_size_rule=holds_averaging)
     @test held.steps == plain.steps
@@ -5366,7 +5367,7 @@ end
     # The standard rule's own text, bound through the door, is the standard
     # method: the same prototype and the same text, character for character.
     copied = warmuphmc_prototype(Float64, 2; small..., step_size_rule=averaging_copy,
-        step_size_start=(; gamma=0.05, kappa=0.75, t0=10, mu=0.0, m=1, hbar=0.0, log_step=0.0, log_step_bar=0.0))
+        step_size_start=(; gamma=0.05, kappa=0.75, t0=10, mu=0.0, m=0, hbar=0.0, log_step=0.0, log_step_bar=0.0))
     @test isequal(copied, standard) && keys(copied) == keys(standard)
     @test method_text(warmuphmc_method(; value_and_gradient=unit, prototype=copied, step_size_rule=averaging_copy).method) ==
         method_text(plain.method.method)
@@ -5454,6 +5455,56 @@ end
     @test occursin("the prototype has `da_told`, which the step-size rule `dual_averaging` does not carry: " *
         "it was built for another step-size rule",
         refusal(() -> warmuphmc_method(; value_and_gradient=unit, prototype=merge(standard, (; da_told=0)))))
+end
+
+# Deliberately disagree with the step given to restart! and keep the two
+# fitted values distinct. A log round trip also changes 0.001 in Float64.
+@kernel restart_proposal(supplied, fits; target) = begin
+    step = ifelse(fits == 0, 2 * supplied, 0.125)
+    average = ifelse(fits == 0, supplied, 0.001)
+    restart!(step_size) = begin
+        supplied = step_size
+        fits = 0
+    end
+    fit!(acceptance) = begin
+        fits += 1
+    end
+end
+
+@testset "the first step of an adapting epoch belongs to the chain" begin
+    unit = BlackBoxKernel(:value_and_gradient; native=NativeBinding(ext_gaussian))
+    prototype = warmuphmc_prototype(Float64, 2; n_draws=8, recording_target=8,
+        max_tree_depth=1, segment_evaluations=1, segment_length=1,
+        n_evaluations=2, variance_cond_target=1.0, stepsize_adaptation_limit=3,
+        step_size_rule=restart_proposal, step_size_start=(; supplied=0.0, fits=0))
+    method = warmuphmc_method(; value_and_gradient=unit, prototype,
+        step_size_rule=restart_proposal, observers=(step_watch,))
+    state = warmuphmc_state(method, prototype; key=UInt64(11), position=[0.3, -0.2], inverse_mass=ones(2))
+    advance!() = R._run!(state, method.method.body)
+
+    # Each round completes one transition. The first budget forces a
+    # restart after two fits, before the adaptation limit.
+    advance!()
+    advance!()
+    supplied = read!(state, :da_supplied)
+    @test read!(state, :step_size) === supplied
+    @test supplied === 0.001
+    @test read!(state, :restarts) == 1
+    @test read!(state, :epoch_transitions) == read!(state, :da_fits) == 0
+
+    # At depth one step_watch records the step taken at the only leaf.
+    advance!()
+    @test read!(state, :reach) === supplied
+    @test read!(state, :epoch_transitions) == read!(state, :da_fits) == 1
+    @test read!(state, :step_size) === 0.125
+
+    # The next budget is four. Transition three freezes the fitted average.
+    advance!()
+    advance!()
+    @test read!(state, :restarts) == 1
+    @test read!(state, :epoch_transitions) == 3
+    @test read!(state, :da_fits) == 2
+    @test read!(state, :step_size) === 0.001
 end
 
 # ---- An input of an extension's own for a state that it holds ----------------
@@ -7107,7 +7158,7 @@ end
     @test n > 2
     # Dual averaging as the package's text has it, over the leaves in the order they were made.
     step = EXT_ARGS.step_size
-    mu, m, hbar, log_step, log_bar = log(10.0) + log(step), 1, 0.0, log(step), 0.0
+    mu, m, hbar, log_step, log_bar = log(10.0) + log(step), 0, 0.0, log(step), 0.0
     for e in read!(state, :energy_errors)[2:n + 1]
         m += 1
         t = Float64(m)
@@ -7115,7 +7166,7 @@ end
         log_step = mu - sqrt(t) / 0.05 * hbar
         log_bar += t^(-0.75) * (log_step - log_bar)
     end
-    @test read!(state, :pace_m) == m == n + 1
+    @test read!(state, :pace_m) == m == n
     @test read!(state, :pace_mu) ≈ mu
     @test read!(state, :pace_hbar) ≈ hbar
     @test read!(state, :pace_log) ≈ log_step
@@ -7411,8 +7462,7 @@ end
     foreach(_ -> R._run!(paced, pacing.method.body), 1:60)
     @test read!(paced, :da_last_told) == read!(paced, :da_told) > 0
     @test 0 < read!(paced, :da_last_acceptance) <= 1
-    # The accumulator counts from one at the start of a tree and is told every leaf. A round that ends inside a
-    # tree shows it, which the first such round does.
+    # The count starts at zero and advances with each leaf. Read it partway through a tree.
     function counted_inside(built, count)
         local state = warmuphmc_state(built, kept; key=UInt64(11), position=[0.3, -0.2], inverse_mass=ones(2))
         for _ in 1:60
@@ -7422,7 +7472,7 @@ end
         error("no round ended inside a tree")
     end
     told, leaves = counted_inside(ruled, :pace_m)
-    @test told == leaves + 1 > 1
+    @test told == leaves > 0
     # The same one level down. The state that the observer holds has `dual_averaging` in its own text, and
     # that is the package's too: `kept_step`, which the builder bound under the name, takes two values, and
     # the five that the state gives would not fit it.

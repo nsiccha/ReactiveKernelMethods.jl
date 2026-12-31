@@ -21,7 +21,9 @@ single(rule) = reactive_nuts_method(; value_and_gradient=TARGET, rule,
 # WarmupHMC's dual averaging (`warmuphmc_method`'s `transition_end!`), in Julia,
 # while the state adapts; a state that does not adapt keeps the step size.
 function dual_averaging(a, step_size, acceptance)
-    a.adapting || return step_size, a
+    if !a.adapting
+        return step_size, a.m == 0 ? merge(a, (; averaged_step_size=step_size)) : a
+    end
     m = a.m + 1
     hbar = a.hbar + (a.target_acceptance - acceptance - a.hbar) / (m + a.t0)
     log_step = a.mu - sqrt(Float64(m)) / a.gamma * hbar
@@ -108,6 +110,33 @@ end
     for f in failures(all_cases[end], native(m, all_cases[end]))
         f.exception === nothing || @test_throws f.exception entry(map(n -> f.args[n], ENTRY)...)
     end
+end
+
+@testset "a segment can freeze before the first update or across a split" begin
+    method = segment(:dynamichmc)
+    args = case(Xoshiro(42), 2, 2, 2)
+    first, rest = halves(args)
+    @test args.adaptation.m === 0
+    @test args.adaptation.averaged_step_size === args.step_size
+
+    # A caller halved the step after finding it, without fitting the rule.
+    half = args.step_size / 2
+    start = merge(args.adaptation, (; adapting=false))
+    fixed = native(method, merge(args, (; step_size=half, adaptation=start)))
+    @test fixed.step_size === half
+    @test fixed.adaptation === merge(start, (; averaged_step_size=half))
+
+    # One fit puts all the weight on its proposal. The next call can
+    # either continue the count or keep exactly that proposal.
+    one_fit = native(method, first)
+    @test one_fit.adaptation.m === 1
+    @test one_fit.step_size === one_fit.adaptation.averaged_step_size
+    tail = rest(one_fit)
+    @test native(method, tail).adaptation.m === 2
+    frozen = merge(one_fit.adaptation, (; adapting=false))
+    kept = native(method, merge(tail, (; adaptation=frozen)))
+    @test kept.step_size === one_fit.step_size
+    @test kept.adaptation === frozen
 end
 
 @testset "Student-t position roundoff near zero" begin

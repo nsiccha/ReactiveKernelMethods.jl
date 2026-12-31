@@ -14,9 +14,13 @@ A rule is a state with its own updates. Dual averaging moves the logarithm of th
 code("src/adaptation.jl"; from=r"^@kernel dual_averaging", to=r"^end$", limit=40)
 ```
 
-It has two updates because the shipped warm-ups differ in their arithmetic. `fit!` is the update as DynamicHMC and WarmupHMC run it: the restart is iteration one, so the first update is iteration two (in Stan it is iteration one), and the average takes the step the update proposes, as in Stan. `fit_used!` is BlackJAX's: its first update is iteration one, and its average takes the step the transition used.
+Both updates start from zero completed updates (`m = 0`). The first fit sets `m = 1` and gives one log step the full weight. In `warmuphmc_method`, `fit!` averages the proposed step. In `fixed_dense_method`, `fit_used!` averages the step just used. For example, start at 0.001 and let the first acceptance equal the target. The proposal is 0.01. The two averages then give 0.01 and 0.001 respectively.
 
-Each update calls a function over the record of the state. The arithmetic stands once, in `src/dual_averaging.jl`: plain Julia without a macro of this package, which a package can take as it is. This is `fit!`'s:
+Before the first fit, keep the actual step. For a record `state`, call `dual_averaging_averaged_step_size(state, step_size)` with the current step, including any halving. The restart's `log_step_bar = 0` represents an empty history. A held rule's log fields alone cannot reproduce a change made by the caller.
+
+This changes the meaning of `m` and `da_m` in saved RKM states. Start a fresh history when moving from the old convention. Changing just the count cannot recover a running average made with different weights. The new proposal can change the second transition and later seeded draws and restarts.
+
+Each update calls a plain Julia function in `src/dual_averaging.jl`. The proposed-step update uses this function.
 
 ```@eval kernels
 code("src/dual_averaging.jl"; from=r"^function dual_averaging_update\(", to=r"^end$", limit=8)

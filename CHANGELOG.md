@@ -9,6 +9,29 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.103
+
+### Dual averaging counts completed updates
+
+- **Breaking:** `m` in a dual-averaging record and `da_m` in a chain now
+  start at 0 on restart and reach 1 after the first fit. Start a fresh
+  history when upgrading. A saved state from the old convention counts
+  one extra update. Changing the count alone cannot recover the average
+  of proposals made with the new weights. Before the first fit, use
+  `dual_averaging_averaged_step_size(state, actual_step)` to keep the
+  exact current step, including any halving.
+- The first proposed step now has weight one. With the same seed,
+  an adapting chain in `warmuphmc_method` can change from its second
+  transition onward, including later restarts and draws. The dense rule that
+  averages the steps already taken keeps its numerical sequence.
+- With `stepsize_adaptation_limit=2`, the chain fits once and freezes
+  that first proposal. It can be too large and make every draw divergent.
+  The default limit of 50 allows 49 fits. Limits of 0 and 1 skip fitting.
+- **Breaking:** after an adapting restart, the first transition takes
+  the exact step passed to a custom rule's `restart!`, as after a search.
+  A rule that changes `step` in `restart!` can no longer override it.
+  Supply the next proposal through `fit!`.
+
 ## 0.1.102
 
 ### Supported expressions in states and free updates

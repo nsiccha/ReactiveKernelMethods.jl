@@ -27,16 +27,16 @@
 
 [groups]
 
-# 562 s without standin_runs.jl, which was added after the seconds were taken:
-# one Julia process of 23 s, on a busy machine (25 December, one thread).
+# 562 s before standin_runs.jl (23 s alone on 25 December, one thread)
+# and dual_averaging_wrapped.jl were added.
 core = [
     "state.jl", "program.jl", "julia.jl", "julia_data.jl", "wide_records.jl",
     "builder_specializations.jl", "dense_arithmetic.jl", "resolved_program.jl",
     "program_text.jl", "program_check.jl", "standin_runs.jl", "resolved_entry.jl", "resolve_method.jl",
     "runtime_cache.jl", "resolver_methods.jl", "centering.jl", "quorum.jl",
     "streaming.jl", "streaming_host_isolated.jl", "reader.jl", "fixed.jl",
-    "fixed_dense.jl", "resolved_jax.jl", "jax_names.jl", "mapped_kernel.jl",
-    "jax_checks.jl",
+    "fixed_dense.jl", "dual_averaging_wrapped.jl", "resolved_jax.jl", "jax_names.jl",
+    "mapped_kernel.jl", "jax_checks.jl",
 ]
 
 # 475 s without warmup_draws.jl, which was added after the seconds were taken

@@ -50,8 +50,8 @@ end
 # point, and `plan.score`, BRM's `_score_candidate`, which returns a candidate's
 # change in log-Jacobian, coordinate and gradient. This package's leaf score
 # puts the same three numbers into an empty accumulator as that row's means.
-# The comparison is written against BayesianRegressionModels 0.3.124, the
-# version the test environment's `[compat]` names, and WarmupHMC 0.3.53.
+# This comparison was written against BayesianRegressionModels 0.3.124
+# and WarmupHMC 0.3.53. The current test bounds are in test/Project.toml.
 # `_score_candidate` and the frames are internals of BRM's WarmupHMC
 # extension and `_indexed_map` is WarmupHMC's, so a later version may move them.
 # Both scores are functions of the leaf alone, so any gradient compares them.

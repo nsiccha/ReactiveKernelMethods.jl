@@ -56,7 +56,8 @@ ReactiveKernelsDistributionKernels = "0.1.30"
 ReparametrizableDistributions = "0.3.1, 0.4"
 SelectedInversion = "0.2.2"
 Treebars = "0.1.14"
-WarmupHMC = "0.3.53"
+# The replay checks fresh step-size histories with WarmupHMC's shared rule.
+WarmupHMC = "0.3.65"
 
 SpecialFunctions = "2.9.2"
 StatsFuns = "2.3.1"
@@ -130,7 +131,7 @@ rev = "9a8d312faaf6a66f5e3ecb5d1e2d47b053aa12e8"
 
 [sources.WarmupHMC]
 url = "https://github.com/nsiccha/WarmupHMC.jl.git"
-rev = "7037e752717ea09d9b535b484bbd173a8aae6fbe"
+rev = "dd4b75bfb7ad8cb5d906236d698e07a53be96d6c"
 
 [sources.PowerScaling]
 url = "https://github.com/nsiccha/PowerScaling.jl"

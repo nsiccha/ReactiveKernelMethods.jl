@@ -218,13 +218,18 @@ The chain of `warmuphmc_method` holds its step-size rule as a state. `step_size_
 | What the chain uses | |
 | :-- | :-- |
 | the input `target` | the target acceptance rate |
-| the update `restart!(step_size)` | starts the rule again from a step size |
-| the update `fit!(acceptance)` | tells the rule the acceptance rate of one transition |
-| the values `step` and `average` | the step size of the next transition, and the one to keep |
+| the update `restart!(step_size)` | resets the rule. After a search or an adapting restart, the chain uses this exact step first |
+| the update `fit!(acceptance)` | updates the rule with one transition's acceptance rate |
+| the value `step` | the proposal after a fit, used for the next transition unless the chain restarts |
+| the value `average` | the step to keep when adaptation ends or an adapting epoch restarts |
 
 ```@eval kernels
 code("test/extensions.jl"; from=r"^@kernel kept_step\(", to=r"^end$", limit=12)
 ```
+
+The first transition after a search or an adapting restart uses the exact step passed to `restart!`. A custom rule that changes `step` during `restart!` can no longer override that first step. The chain takes the rule's proposal after `fit!`.
+
+With an adaptation limit of `L > 1`, the chain calls `fit!` after transitions 1 through `L - 1` of each epoch. It takes `average` after transition `L` or when restarting, even if the restart comes earlier. With a limit of 0 or 1, the chain skips `fit!` and searches again after a restart. In either case `average` must be safe to evaluate before a fit because `ifelse` can evaluate both arms.
 
 The rule's other inputs are its own. The prototype carries them as `da_<name>`, so the prototype is built with the same rule and with their start:
 
