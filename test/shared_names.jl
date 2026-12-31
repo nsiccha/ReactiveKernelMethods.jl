@@ -33,14 +33,15 @@ const HELD = (; part, middle, point, two)
 compiled(states, inputs; options...) = Base.invokelatest(compile_state_transition, states, :step!, inputs; options...)
 spelt(x, name) = x === :OWN ? name : x isa Expr ? Expr(x.head, Any[spelt(a, name) for a in x.args]...) : x
 # The text in a module of its own, where the states above have their names, compiled for its update `step!`.
-function built(text::Expr, name::Symbol, inputs::NamedTuple, outputs::Tuple; options...)
+# Further states come by keyword, under their names in the text.
+function built(text::Expr, name::Symbol, inputs::NamedTuple, outputs::Tuple; constants=(;), states...)
     home = Module(:Text)
     Core.eval(home, :(using ReactiveKernelMethods: @kernel))
-    foreach(n -> Core.eval(home, :(const $n = $(HELD[n]))), keys(HELD))
+    foreach(((n, state),) -> Core.eval(home, :(const $n = $state)), pairs((; HELD..., states...)))
     # One definition after the other: `@kernel` looks for what it calls among those before it.
     foreach(x -> Core.eval(home, spelt(x, name)), Meta.isexpr(text, :block) ? text.args : (text,))
     given = NamedTuple{map(k -> spelt(k, name), keys(inputs))}(values(inputs))
-    compiled(Base.invokelatest(getglobal, home, :t), given; outputs=map(n -> spelt(n, name), outputs), options...)
+    compiled(Base.invokelatest(getglobal, home, :t), given; outputs=map(n -> spelt(n, name), outputs), constants)
 end
 function results(method)
     interpreted = Base.invokelatest(run!, method)
@@ -48,11 +49,11 @@ function results(method)
     interpreted
 end
 # With a name that is no value of what the text holds, the text gives `expected`.
-gives(text, inputs, expected; name=:unrelated, options...) =
-    @test Tuple(results(built(text, name, inputs, keys(expected); options...))) == Tuple(expected)
+gives(text, inputs, expected; name=:unrelated, states...) =
+    @test Tuple(results(built(text, name, inputs, keys(expected); states...))) == Tuple(expected)
 # With the name `name` it is refused in words that have both names and what to write.
-refused(text, name, inputs, outputs, words...) = @test_throws ["`$name = ...` would also change", words...] built(
-    text, name, inputs, outputs)
+refused(text, name, inputs, outputs, words...; states...) =
+    @test_throws ["`$name` is also the build's name for", words...] built(text, name, inputs, outputs; states...)
 
 const Z = (; position=[1.0, 2.0])
 
@@ -118,7 +119,7 @@ const Z = (; position=[1.0, 2.0])
     end
     @test results(compiled((holds, assigns(:unrelated)), (; n=1); outputs=(:again, :unrelated))) == (; again=4, unrelated=7)
     for states in ((holds, assigns(:inner_total)), (assigns(:inner_total), holds))
-        @test_throws ["`inner_total = ...` would also change `inner.total`", held] compiled(states, (; n=1); outputs=(:again,))
+        @test_throws ["`inner_total` is also the build's name for `inner.total`", held] compiled(states, (; n=1); outputs=(:again,))
     end
 end
 
@@ -411,6 +412,100 @@ end
     for name in (:unrelated, :y_a_d)
         gives(deep, (; z=(; a=(; b=1.0, d=2.0))), (; again=3.0, OWN=10.0); name)
     end
+    # `outer.inner` is a state and `outer.p` a point: no value has the name `outer_inner` or `outer_p`, which is only how
+    # the names of their values begin. `outer_kept` and `outer_inner_total` are values, and refused beside them. The point
+    # stands in another text than the name `outer_p_half`, so its value takes another one.
+    pointed = @eval @kernel pointed(q) = begin
+        p = point(q)
+        pack = (; a=q, b=p.half)
+        go!() = begin
+            q = 2 .* q
+            kept = p.half + pack.b
+        end
+    end
+    around = :(@kernel t(n) = begin
+        outer = middle(n)
+        step!() = begin
+            go!(outer)
+            OWN = 5
+            go!(outer)
+            again = outer.kept
+            total = outer.inner.total
+        end
+    end)
+    around_point = :(@kernel t(q) = begin
+        outer = pointed(q)
+        step!() = begin
+            go!(outer)
+            OWN = 5.0
+            go!(outer)
+            again = outer.kept
+            half = outer.p.half
+        end
+    end)
+    for name in (:unrelated, :outer_inner)
+        gives(around, (; n=1), (; again=6, total=6, OWN=5); name)
+    end
+    # An equation of the text can stand before the line that holds the state or after it.
+    for lines in ((:(OWN = 5 * n), :(outer = middle(n))), (:(outer = middle(n)), :(OWN = 5 * n)))
+        equation = :(@kernel t(n) = begin
+            $(lines...)
+            step!() = begin
+                go!(outer)
+                again = outer.kept
+                total = outer.inner.total
+                own = OWN
+            end
+        end)
+        for name in (:unrelated, :outer_inner)
+            gives(equation, (; n=1), (; again=4, total=4, own=10); name)
+        end
+        refused(equation, :outer_kept, (; n=1), (:again,), "`outer.kept`")
+        refused(equation, :outer_inner_total, (; n=1), (:again,), "`outer.inner.total`")
+    end
+    refused(around, :outer_kept, (; n=1), (:again,), "`outer.kept`")
+    refused(around, :outer_inner_total, (; n=1), (:again,), "`outer.inner.total`")
+    for name in (:unrelated, :outer_p, :outer_pack, :outer_p_half)
+        gives(around_point, (; q=[1.0, 2.0]), (; again=12.0, half=6.0, OWN=5.0); name, pointed)
+    end
+    refused(around_point, :outer_kept, (; q=[1.0, 2.0]), (:again,); pointed)
+    # `outputs` can ask for the point by that name where the text has no value of it.
+    held_point = built(around_point, :unrelated, (; q=[1.0, 2.0]), (:outer_p,); pointed)
+    @test results(held_point) == (; outer_p=(; position=[4.0, 8.0], half=6.0))
+    # A named tuple in a named tuple is a value of the method, with a name of its own as its fields have.
+    nested = :(@kernel t(z) = begin
+        step!() = begin
+            y = copy(z)
+            before = y.a.b
+            OWN = (; b=7.0, c=8.0)
+            again = y.a.b + OWN.b
+        end
+    end)
+    z = (; a=(; b=1.0, c=2.0), d=3.0)
+    gives(nested, (; z), (; before=1.0, again=8.0))
+    refused(nested, :y_a, (; z), (:again,), "Write `y.a = ...` to change what `y` holds")
+    # The kernel of a point can compute values that are no field of the point, as `slope` and `rise` are here. The plan of
+    # the kernel has another name for such a value where `r` reads it, so the build has to go by the value. The text cannot
+    # say it, and a name that is spelt so is the text's own. `r` and `half` are fields.
+    layered = @eval @kernel layered(position) = begin
+        r = two(position)
+        half = sum(r.slope) / 2
+    end
+    within = :(@kernel t(q) = begin
+        p = layered(q)
+        step!() = begin
+            before = p.half
+            OWN = 100 .* q
+            q = 2 .* q
+            again = p.half
+        end
+    end)
+    for name in (:unrelated, :p_slope, :p_rise)
+        gives(within, (; q=[1.0, 2.0]), (; before=3.0, again=6.0, OWN=[100.0, 200.0]); name, layered)
+    end
+    for (name, field) in (:p_half => "`p.half`", :p_r => "`p.r`")
+        refused(within, name, (; q=[1.0, 2.0]), (:again,), field; layered)
+    end
     # A `local` name and the variable of a loop are no values of the state.
     private = :(@kernel t(n) = begin
         inner = part(n)
@@ -479,7 +574,7 @@ end
     end
     target(q, _) = (-sum(abs2, q) / 2, -q)
     watched(observers...) = Base.invokelatest(reactive_nuts_method; value_and_gradient=target, observers)
-    @test_throws ["`held_position = ...` would also change `held.position`", "Write `held.position = ...`"] watched(
+    @test_throws ["`held_position` is also the build's name for `held.position`", "Write `held.position = ...`"] watched(
         holds_and_names(:held_position))
     values(method, asked) = Base.invokelatest() do
         state = reactive_nuts_state(method; position=[0.3, -0.4], control=(), inverse_mass=ones(2), step_size=0.25,

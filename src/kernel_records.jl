@@ -201,18 +201,18 @@ function _holder_beside(own::_TextName)
 end
 function _shared_said(own::_TextName, field::Union{Symbol,Int}, entry::Bool=false)
     holder = _holder_beside(own)::Symbol
-    also = "`$(own.name) = ...` would also change"
+    also = "`$(own.name)` is also the build's name for"
+    both = "so the method could not tell the two apart"
     ends = "give the value of the text another name"
-    kept = "The build keeps that value under the name `$(own.name)`, so the two would be one"
     # What stands between the two holds the value in turn, as `inner` in `outer.inner.total`. With an underscore in it the
     # name does not say where the dots are: `y_a_b_c` is `y.a.b.c` or `y.a_b.c`.
     rest, last = chopprefix(String(own.name), string(holder, '_')), string('_', field)
     between = endswith(rest, last) ? string(chopsuffix(rest, last)) : ""
     what = field isa Int ? "part $field of `$holder`" : entry ? "the `$field` of the entries of `$holder`" :
         occursin('_', between) ? "the `$field` that `$holder` holds" : nothing
-    isnothing(what) || return "$also $what. $kept. $(uppercasefirst(ends))"
+    isnothing(what) || return "$also $what, $both. $(uppercasefirst(ends))"
     way = isempty(between) ? "$holder.$field" : "$holder.$between.$field"
-    "$also `$way`. $kept. Write `$way = ...` to change what `$holder` holds, or $ends"
+    "$also `$way`, $both. Write `$way = ...` to change what `$holder` holds, or $ends"
 end
 # The quantity `name` with the type and the layout of `like`, from which a copy gives it a value.
 function _slot_like!(ctx, name::Symbol, like::Symbol)
@@ -1955,10 +1955,12 @@ Base.@nospecializeinfer function _kernel_instance!(s, name::Symbol, @nospecializ
             slots[i] = Symbol(slots[i], :_)
         end
     end
-    # A text around this state that assigns the name of such a slot would write the state's value (`_field_slot`).
+    # A text around this state that assigns the name of such a slot would write the state's value (`_field_slot`). The
+    # state's equations say whether the name is one of a value (below).
+    shared = Pair{Symbol,_TextName}[]
     for (n, slot) in zip(names, slots)
         own = n in inputs ? nothing : get(ctx.build.text_names, slot, nothing)
-        isnothing(own) || isnothing(_holder_beside(own)) || throw(ArgumentError(_shared_said(own, n)))
+        isnothing(own) || isnothing(_holder_beside(own)) || push!(shared, n => own)
     end
     record = NamedTuple{Tuple(names)}(Tuple(Any[get(actual, n, slot) for (n, slot) in zip(names, slots)]))
     # What the line gives for an input is a value of the text around the state, under a name of that text.
@@ -1981,6 +1983,11 @@ Base.@nospecializeinfer function _kernel_instance!(s, name::Symbol, @nospecializ
         getfield(state.defaults, n)(scope)
     end
     getfield(state, :equations)(scope)
+    # What the state holds in turn under a name, a state, a phase point or a named tuple, is no quantity: the name is the
+    # beginning of those of its values, `outer_inner` of `outer_inner_total`.
+    for (n, own) in shared
+        _holds_record(_kernel_named(scope, n)) || throw(ArgumentError(_shared_said(own, n)))
+    end
     # What an equation of the state fixed stays with the state's scope, and the name that its record has for the field
     # has no quantity. A copy that meets the name in another text asks for it here (`_known_name`).
     for n in names

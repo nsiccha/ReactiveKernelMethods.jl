@@ -2491,8 +2491,11 @@ function _member_outputs!(outputs, ctx, s)
             # the state was set up with. The one that its holder reads has the record itself in that place, where
             # an equation of the state made it (`_kernel_outward`).
             slot = _record_get(member.scope.groups, n, nothing)
-            slot isa Symbol && slot in ctx.build.given_back && record isa NamedTuple && !haskey(outputs, slot) &&
-                (outputs[slot] = _pack!(ctx, record))
+            slot isa Symbol && slot in ctx.build.given_back && record isa NamedTuple && !haskey(outputs, slot) || continue
+            # A text can assign the name itself, `outer_p` beside a point `p` of the state `outer`: that is what it gives.
+            own = get(ctx.build.text_names, slot, nothing)
+            !isnothing(own) && own.name === slot && _declared(ctx, slot) && continue
+            outputs[slot] = _pack!(ctx, record)
         end
         _member_outputs!(outputs, ctx, member.scope)
     end

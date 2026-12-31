@@ -38,6 +38,18 @@ this file. An entry that breaks something a dependant relies on says
   held state does not give is the text's `inner_n`, which the text may assign.
 - A text that gives `z_position` its own value before it first reads
   `z.position` is built as before: the two were apart there.
+- A name that no held value has is the text's own. Where `outer.inner` is a
+  state, a phase point or a named tuple that the state's equations make, the
+  method keeps `outer_inner_total` and nothing under `outer_inner`, so a text
+  can assign `outer_inner`.
+- The kernel of a phase point can read one result of a kernel that gives
+  several, as `half = sum(two(position).slope) / 2` does. Earlier versions
+  stopped with "cannot infer sampler layout". `slope` is no field of the
+  point `p` there, so a text can assign `p_slope`.
+- Some texts that gave right numbers are refused with the others: one whose
+  `inner_total` is itself a state, a phase point or a named tuple, and one
+  that assigns `inner_made` where an update of `inner` makes the named tuple
+  `made`. Give such a name another spelling.
 
 ## 0.1.103
 
