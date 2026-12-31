@@ -202,6 +202,9 @@ const RK_FIELD_READS = Dict(
     "src/kernel_bank.jl" => [:graph => 1, :ports => 1],
     # `_followed_kernel`, which follows the results of a kernel through its equations.
     "src/kernel_given.jl" => [:ports => 1],
+    # `_held_phase!`, which puts the equations of a held state's phase point on the values of its holder, and gives the
+    # inputs that the holder leaves out a value of their own.
+    "src/kernel_configured.jl" => [:have_names => 1, :port_order => 1],
     # `_kr_several`, which asks for the names of a kernel's results, and `_kr_results_call`, which asks how many inputs it
     # has; and the reads of a kernel that a text calls: in a phase point (`_renamed_ports`), in the cell of a comprehension
     # (`_kernel_map`), by name (`_kernel_calls_named`, `_kernel_named_call`) and with a function of `bindings` among its
