@@ -145,6 +145,10 @@ def _opened(arm):
     refuses a mapped value that a function closes over, so every traced value is
     handed over. ``jax.closure_convert`` would leave the integers, flags and
     keys behind.
+
+    Only this function uses ``jax.core.eval_jaxpr``. JAX calls ``jax.core`` a
+    legacy module that exposes private functions, and can remove one after a
+    short notice. Replace it here if it goes.
     """
     program, shapes = jax.make_jaxpr(_functionalized(arm), return_shape=True)()
     traced = [i for i, value in enumerate(program.consts) if isinstance(value, jax.core.Tracer)]

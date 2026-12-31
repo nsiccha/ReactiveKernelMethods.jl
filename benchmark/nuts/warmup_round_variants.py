@@ -136,6 +136,10 @@ def rewrite(text, variant, count):
     lets each chain run its own count again), nochecks (no runtime check), checkbarrier (each runtime check
     reads its flags as an array of their own), checkfused (each runtime check reduces its flags where they
     are computed)."""
+    if "rkm_checks.guarded(" in text:
+        raise SystemExit("MODULES_DIR/warmup.py writes its branches around the target as `rkm_checks.guarded(...)`, "
+                         "which no variant rewrites, so the counts would leave them out. Give a module written with "
+                         "the default `runtime_checks = :raise`, and one of `:checkify` with --checkify DIR.")
     features = set(variant.split("+"))
     counts = collections.Counter()
 
