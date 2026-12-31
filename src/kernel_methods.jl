@@ -1198,11 +1198,11 @@ end
 # A member's update runs in the member's scope, on the arguments after the member.
 Base.@nospecializeinfer function _kernel_expand(s, @nospecialize(f::_MemberMethod), @nospecialize(args), @nospecialize(kws))
     given, named = _kernel_handed(s, Base.tail(args)), _kernel_handed(s, kws)
-    build() = _kernel_expand(f.scope, f.routine, given, named)
+    # Said without a closure: Julia compiles one that holds the routine again for each routine.
+    isnothing(f.scope.reader) && return _kernel_expand(f.scope, f.routine, given, named)
     # A state whose text is read as an extension's writes its own in an update (kernel_extensions.jl).
-    isnothing(f.scope.reader) ? build() :
-        _asked_twice(writes -> _check_update(s, f, writes.slots), build,
-            writes -> _kernel_writes!(writes, f.scope, f.routine, given, named))
+    _asked_twice(writes -> _check_update(s, f, writes.slots), () -> _kernel_expand(f.scope, f.routine, given, named),
+        writes -> _kernel_writes!(writes, f.scope, f.routine, given, named))
 end
 Base.@nospecializeinfer _kernel_writes!(writes, s, @nospecialize(f::_MemberMethod), @nospecialize(args), @nospecialize(kws)) =
     _kernel_writes!(writes, f.scope, f.routine, _kernel_handed(s, Base.tail(args)), _kernel_handed(s, kws))
