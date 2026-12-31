@@ -1239,6 +1239,8 @@ end
 """
     jax_source(program::ResolvedMethod; float_type=Float64, prototypes=(;), data=(), runtime_checks=:raise)
 
+Load the printer first (`using ReactiveKernelsJAX`).
+
 Emit an executable Python module whose transition inputs and returned tuple
 follow the ordered public names in `INPUTS` and `OUTPUTS`. Local assignments
 retain the original quantity names, with distinct locals for overlapping scopes. Bind
@@ -1309,8 +1311,10 @@ plain `jax.jit` refuses it. A failed check then raises checkify's
 `JaxRuntimeError`, a `ValueError`, also where a direct call of a `:raise`
 module raises `IndexError`.
 """
-jax_source(program::ResolvedMethod; float_type=Float64, prototypes=(;), data=(), runtime_checks=:raise) =
+function jax_source(program::ResolvedMethod; float_type=Float64, prototypes=(;), data=(), runtime_checks=:raise)
+    _need_back_end(:jax, :jax_source)
     _resolved_jax_module(program; float_type, prototypes, data, runtime_checks)
+end
 
 function _resolved_jax_module(program::ResolvedMethod; data=(), runtime_checks=:raise, kwargs...)
     data = _jax_data_inputs(program, data)

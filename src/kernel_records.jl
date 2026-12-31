@@ -1039,7 +1039,8 @@ end
 # that the line itself wrote the named tuple, which is then of values.
 Base.@nospecializeinfer function _own_anew(s, name::Symbol, @nospecialize(dest), @nospecialize(value), made::Bool)
     dest isa NamedTuple && value isa NamedTuple || return false
-    _own_name(s, name) || return false
+    anew = _starts_anew(s, name)
+    anew || _own_name(s, name) || return false
     facts = s.source.build
     facts.depth > facts.frame.floor && return false
     # A state of another kind has other equations.
@@ -1047,7 +1048,7 @@ Base.@nospecializeinfer function _own_anew(s, name::Symbol, @nospecialize(dest),
     isnothing(own) || isnothing(given) || return !_is_one_kind(own.kind, given.kind)
     _holds_state(s, dest) && return false
     made || !_holds_state(s, value) || return false
-    !isnothing(_fields_apart(s.source, dest, value))
+    anew || !isnothing(_fields_apart(s.source, dest, value))
 end
 # `x.field` is read of the record `x`, which has no such field. Where `x` is what a name of the update's own came to
 # stand for (`_own_anew`) and the record before had the field, the words name the field and the line.
@@ -1362,7 +1363,8 @@ Base.@nospecializeinfer function _kernel_store!(s, @nospecialize(targets::Tuple)
         had = target isa _Name && _had_value(s, target.name, dest)
         target isa _Name && push!(s.source.build.frame.set, target.name)
         # A name that held `nothing` takes a quantity of its own.
-        dest isa _Built && target isa _Name && !_holds_record(value) && (dest = _kernel_target(s, target.name))
+        target isa _Name && !_holds_record(value) && (dest isa _Built || dest isa Symbol && _starts_anew(s, target.name)) &&
+            (dest = _kernel_target(s, target.name))
         # `rec = p`, where the quantity `p` holds a named tuple as one value.
         dest isa NamedTuple && value isa Symbol && (value = _kernel_paired(s, value, dest))
         if _holds_record(value)

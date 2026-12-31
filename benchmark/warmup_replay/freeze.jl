@@ -6,6 +6,11 @@
 # same at other dimensions and in Float32. `replay.sh` runs this and the JAX
 # side; `compare.py` compares two versions' outputs.
 using ReactiveKernelMethods, JSON, Random
+# Before 0.1.103 the package loads the JAX printer itself, and an environment of
+# such a version need not name it.
+if pkgversion(ReactiveKernelMethods) >= v"0.1.103"
+    import ReactiveKernelsJAX
+end
 import ReactiveKernelMethods as RKM
 
 const CHECKOUT, OUT = realpath(ARGS[1]), ARGS[2]

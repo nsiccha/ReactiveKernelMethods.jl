@@ -3,6 +3,7 @@ module NamedAxesTests
 using Test, LinearAlgebra, Random, ReactiveKernelMethods
 using ReactiveKernelMethods: @kernel
 import ReactiveKernels
+import ReactiveKernelsJAX
 const R = ReactiveKernelMethods
 const P = ReactiveKernels.Procedures
 

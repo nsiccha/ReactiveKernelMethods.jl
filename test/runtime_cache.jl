@@ -1,6 +1,7 @@
 module RuntimeCacheTests
 
 using Test, Random, ReactiveKernelMethods
+import ReactiveKernelsJAX
 using ReactiveKernelMethods: @kernel
 const R = ReactiveKernelMethods
 

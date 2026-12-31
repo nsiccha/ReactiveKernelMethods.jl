@@ -4,6 +4,7 @@ module WarmupKernelTarget
 # interpreter, compiled Julia, one kernel for a whole round, and an emitted JAX module, which says that it has
 # nothing to bind. The chain is that of a black box of the same function.
 using Test, LinearAlgebra, ReactiveKernelMethods
+import ReactiveKernelsJAX
 using ReactiveKernels: @kernel, @traceable, KernelSpec, random_fold
 import JSON
 

@@ -8,6 +8,7 @@ module TestNUTSReference
 using Test
 using LinearAlgebra: dot
 using ReactiveKernelMethods
+import ReactiveKernelsJAX
 import ReactiveKernelMethods as RKM
 using ReactiveKernelMethods.LogExpFunctions: logaddexp
 

@@ -1,6 +1,7 @@
 module TestSamplerEntry
 
 using Test, LinearAlgebra, Random, ReactiveKernelMethods
+import ReactiveKernelsJAX
 using ReactiveKernelMethods: @kernel
 
 density(q, _) = -dot(q, q) / 2

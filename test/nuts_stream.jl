@@ -11,6 +11,7 @@ module NUTSStream
 # for bit.
 include("nuts_stream_cases.jl")
 using ReactiveKernelMethods: _cross_threshold!
+import ReactiveKernelsJAX
 
 transition_method(mode; more...) =
     reactive_nuts_method(; value_and_gradient=TARGET, randomness=nuts_randomness(mode), more...)

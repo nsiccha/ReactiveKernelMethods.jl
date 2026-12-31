@@ -61,7 +61,7 @@ A header names what the observer depends on besides the points:
 
 A setting is a keyword of the prototype's builder, `warmuphmc_prototype` or `fixed_dense_prototype`. Any other name of the method is refused when the method is built, and the refusal says what the name is and how to take it.
 
-An emitted entry returns a field of an observer when `outputs` names it, as in `jax_nuts_source(method; outputs=(nuts_outputs(method)..., :worst))`. A function of Julia that the observer calls is written into a JAX module where ReactiveKernels has a translation of it, or can write the function's own code, as it does for `divrem`. Where it can do neither, writing the module stops with an error that shows the call.
+Load the JAX printer with `using ReactiveKernelsJAX` before emitting code. An emitted entry returns a field of an observer when `outputs` names it, as in `jax_nuts_source(method; outputs=(nuts_outputs(method)..., :worst))`. A function of Julia that the observer calls is written into a JAX module where ReactiveKernels has a translation of it, or can write the function's own code, as it does for `divrem`. Where it can do neither, writing the module stops with an error that shows the call.
 
 A caller that resolves the method itself names the field as one more output, and takes the entry for those outputs from the function that gives the method's own, with the keyword `outputs`: `nuts_inputs(method; outputs)`, `nuts_segment_inputs(method; outputs)` or `nuts_advance_inputs(method; outputs)`. The test resolves and runs a method with this helper:
 
@@ -218,13 +218,18 @@ The chain of `warmuphmc_method` holds its step-size rule as a state. `step_size_
 | What the chain uses | |
 | :-- | :-- |
 | the input `target` | the target acceptance rate |
-| the update `restart!(step_size)` | starts the rule again from a step size |
-| the update `fit!(acceptance)` | tells the rule the acceptance rate of one transition |
-| the values `step` and `average` | the step size of the next transition, and the one to keep |
+| the update `restart!(step_size)` | resets the rule. After a search or an adapting restart, the chain uses this exact step first |
+| the update `fit!(acceptance)` | updates the rule with one transition's acceptance rate |
+| the value `step` | the proposal after a fit, used for the next transition unless the chain restarts |
+| the value `average` | the step to keep when adaptation ends or an adapting epoch restarts |
 
 ```@eval kernels
 code("test/extensions.jl"; from=r"^@kernel kept_step\(", to=r"^end$", limit=12)
 ```
+
+The first transition after a search or an adapting restart uses the exact step passed to `restart!`. A custom rule that changes `step` during `restart!` can no longer override that first step. The chain takes the rule's proposal after `fit!`.
+
+With an adaptation limit of `L > 1`, the chain calls `fit!` after transitions 1 through `L - 1` of each epoch. It takes `average` after transition `L` or when restarting, even if the restart comes earlier. With a limit of 0 or 1, the chain skips `fit!` and searches again after a restart. In either case `average` must be safe to evaluate before a fit because `ifelse` can evaluate both arms.
 
 The rule's other inputs are its own. The prototype carries them as `da_<name>`, so the prototype is built with the same rule and with their start:
 

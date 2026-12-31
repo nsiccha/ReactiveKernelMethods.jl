@@ -281,6 +281,19 @@ def check_batch(case, directory):
     print(f"dense, two chains in a batch: factorizations in each round {counts}")
 
 
+def check_partial_dense(method, state, step):
+    """The first round must set the average before the first fit can run."""
+    index = method.QUANTITIES.index
+    state = method.WRITERS[index("segment_evaluations")](state, jnp.int64(1))
+    assert float(state[0][index("average_step")]) != step
+    after = advance(method, state, 1)[0]
+    assert int(after[index("max_depth")]) > 1
+    expected = {"evaluations": 1, "in_transition": True, "transitions": 0, "warmup_index": 0,
+                "da_m": 0, "step_size": step, "average_step": step}
+    for name, want in expected.items():
+        np.testing.assert_array_equal(np.asarray(after[index(name)]), want, err_msg=name)
+
+
 def check(case, directory):
     name = case["name"]
     method = bound(case, directory)
@@ -302,8 +315,10 @@ def check(case, directory):
         check_keys(case, method, built, build)
         if "step_size" in case:
             # Julia's `fixed_dense_state` takes the step size; the builder leaves the prototype's.
-            index = method.QUANTITIES.index("step_size")
-            built = method.WRITERS[index](built, jnp.asarray(case["step_size"], dtype=jnp.float64))
+            write_step = method.WRITERS[method.QUANTITIES.index("step_size")]
+            step = case["partial_step"]
+            check_partial_dense(method, write_step(built, jnp.float64(step)), step)
+            built = write_step(built, jnp.float64(case["step_size"]))
         for entry in case["spec"]:
             index = method.QUANTITIES.index(entry["name"])
             if entry["kind"] == "stream_key":

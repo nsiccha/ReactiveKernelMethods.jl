@@ -1,6 +1,7 @@
 using Test
 using Libdl
 using ReactiveKernelMethods
+import ReactiveKernelsJAX
 using ReactiveKernelsCpp
 using ReactiveKernels: @kernel, prepare
 

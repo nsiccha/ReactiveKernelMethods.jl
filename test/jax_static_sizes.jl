@@ -4,6 +4,7 @@
 import ReactiveKernels
 module JAXStaticSizes
 using ReactiveKernelMethods: @kernel
+import ReactiveKernelsJAX
 using ReactiveKernels: @traceable
 import ReactiveKernels
 

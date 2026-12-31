@@ -793,6 +793,8 @@ end
 """
     write_pathfinder_starts(directory, prototype; runtime_checks = :checkify)
 
+Load the printer first (`using ReactiveKernelsJAX`).
+
 Write the starts from Pathfinder of a `WarmupHMCBundle` beside its `method.py`, for the position and the control of
 `prototype` ([`warmuphmc_prototype`](@ref)). `start.py` is [`pathfinder_start_method`](@ref) from points that it
 draws, and `start_at_point.py` the one from a point that is given, each with its default settings. The runner binds
@@ -807,6 +809,7 @@ module, but for `position`, `control` and `rng`, which the runner gives. An inpu
 `method.py` must be.
 """
 function write_pathfinder_starts(directory, prototype::NamedTuple; runtime_checks=:checkify)
+    _need_back_end(:jax, :write_pathfinder_starts)
     mkpath(directory)
     target = BlackBoxKernel(:value_and_gradient;
         native=NativeBinding((q, control) -> throw(ArgumentError("bind the model to value_and_gradient"))))

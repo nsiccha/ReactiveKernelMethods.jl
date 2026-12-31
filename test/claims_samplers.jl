@@ -45,11 +45,16 @@ module ClaimsSamplers
 # transition.
 using Test
 import ReactiveKernelMethods as RKM
+import ReactiveKernelsJAX
 include("claims_fixtures.jl")
 
 const DIMENSIONS = (2, 5)
 
 # Bytes per warm call on Julia 1.10.12 with ReactiveKernels 0.2.396.
+# The four rows with adaptive centring are of Julia 1.10.14 and ReactiveKernels
+# 0.2.461, since dual averaging counts completed updates: the first fit gives
+# another step, which leads the chain through other rounds, and a label names
+# their number.
 # A case without an entry must allocate nothing. This includes the leaf score
 # alone at two cells and eleven candidates (336 bytes on 0.2.267 for the
 # unit weights and a permutedims), and rounds with draws at fixed centring.
@@ -69,10 +74,10 @@ const KNOWN_ALLOCATIONS = Dict{String,Int}(
     "riemannian hmc, d=5, accepting step" => 13376,
     "riemannian hmc, d=5, rejecting step" => 640,
     "riemannian hmc, d=5, step with fresh draws" => 17824,
-    "warmuphmc window, adaptive centring, d=2, 7 rounds" => 26320,
-    "warmuphmc window, adaptive centring, d=5, 7 rounds" => 31616,
-    "warmuphmc rounds with draws, adaptive centring, d=2, 2 rounds" => 3600,
-    "warmuphmc rounds with draws, adaptive centring, d=5, 3 rounds" => 4096,
+    "warmuphmc window, adaptive centring, d=2, 6 rounds" => 25760,
+    "warmuphmc window, adaptive centring, d=5, 7 rounds" => 29792,
+    "warmuphmc rounds with draws, adaptive centring, d=2, 5 rounds" => 5760,
+    "warmuphmc rounds with draws, adaptive centring, d=5, 4 rounds" => 6144,
 )
 
 # Cases `prepare_julia` cannot compile today, or whose prepared method throws.

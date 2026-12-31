@@ -5,6 +5,7 @@
 # `export_brm_method` is the package's function. Its methods are there once
 # BayesianRegressionModels, ReactiveKernelsPPL, WarmupHMC, Enzyme and
 # LogDensityProblems are loaded.
+# If including this file, load ReactiveKernelsJAX before calling export_panel with emit=true.
 using BayesianRegressionModels, ReactiveKernelsPPL, ReactiveKernels
 using ReactiveKernelMethods, WarmupHMC, LogDensityProblems, Random, Enzyme
 using DifferentiationInterface: AutoEnzyme
@@ -87,6 +88,9 @@ end
 
 if abspath(PROGRAM_FILE) == @__FILE__
     native_only = !isempty(ARGS) && first(ARGS) == "--native-only"
+    if !native_only
+        import ReactiveKernelsJAX
+    end
     arguments = native_only ? ARGS[2:end] : ARGS
     length(arguments) == 1 || error("usage: panel_export.jl [--native-only] <new-output-dir>")
     export_panel(abspath(only(arguments)); emit=!native_only)

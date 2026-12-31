@@ -184,9 +184,13 @@ intervals across seeds. Ratios are paired by seed.
 
 ## Reproduce the JAX panel comparison
 
+Use the [checkout environment](../../README.md#install) with ReactiveKernelsJAX.
+The timing script `emit_jax.jl` also imports JSON. Use an environment with
+both, such as the resolved test project, for that script.
+
 ```bash
 modules=$(mktemp -d)
-julia --project=. examples/emit_nuts.jl "$modules"
+julia --project=.local-env examples/emit_nuts.jl "$modules"
 export PYTHONPATH="$PWD/python:$PWD/test:$modules"
 python3 test/blackjax_oracle.py --backend cpu --candidate reactive_nuts_candidate:kernel
 python3 benchmark/nuts/panel_jax.py blackjax-panel.json
@@ -295,7 +299,7 @@ julia -t1 --project=<env> benchmark/nuts/time_builders.jl
 # `rkm` is `round_quorum` of the module, the round as the module's own operations run it;
 # `rkm-lanes` is the round as a fit pays for it, the chain's `run` of the module written
 # with `runtime_checks = :checkify`, mapped and compiled as `python/rkm_lanes.py` does.
-julia --project=. benchmark/nuts/emit_jax.jl "$modules"
+julia --project=test benchmark/nuts/emit_jax.jl "$modules"
 python3 benchmark/nuts/batched_jax.py batched.json --metric dense \
     --factory blackjax:nuts --factory reactive_nuts_candidate:nuts
 python3 benchmark/nuts/warmup_round_jax.py warmup_rkm.json --arm rkm --modules "$modules"

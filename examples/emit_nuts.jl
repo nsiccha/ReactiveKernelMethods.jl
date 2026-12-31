@@ -1,4 +1,5 @@
 using ReactiveKernelMethods
+import ReactiveKernelsJAX
 
 function emit_nuts(directory; rule=:blackjax, metric=:diagonal, float_type=Float64,
                    randomness=:native, record_leaves=false)
@@ -15,7 +16,7 @@ function emit_nuts(directory; rule=:blackjax, metric=:diagonal, float_type=Float
 end
 
 if abspath(PROGRAM_FILE) == @__FILE__
-    length(ARGS) == 1 || error("usage: julia --project examples/emit_nuts.jl OUTPUT_DIRECTORY")
+    length(ARGS) == 1 || error("usage: julia --project=.local-env examples/emit_nuts.jl OUTPUT_DIRECTORY")
     for T in (Float32, Float64), metric in (:diagonal, :dense)
         println(emit_nuts(only(ARGS); metric, float_type=T))
     end

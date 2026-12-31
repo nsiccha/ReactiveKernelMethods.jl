@@ -8,6 +8,7 @@
 module TestMCLMC
 
 using Test, Random, LinearAlgebra, ReactiveKernelMethods
+import ReactiveKernelsJAX
 using ReactiveKernelsCpp
 using ReactiveKernelMethods: @kernel
 using ReactiveKernels: random_normals

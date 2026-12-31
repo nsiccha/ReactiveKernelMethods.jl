@@ -52,6 +52,7 @@ def bind(**bindings):
             condition1 = jnp.asarray(evaluations == 0, dtype=jnp.bool_)
             def when_condition1():
                 initial_step_2 = step_size
+                average_step_2 = step_size
                 record = _kernel_record(step_size)
                 record_mu = _kernel_record_mu(
                     _record_input(record, (("mu", None), ("m", None), ("hbar", None), ("log_step", None), ("log_step_bar", None))),
@@ -69,10 +70,14 @@ def bind(**bindings):
                     _record_input(record, (("mu", None), ("m", None), ("hbar", None), ("log_step", None), ("log_step_bar", None))),
                 )
                 (da_mu_2, da_m_2, da_hbar_2, da_log_step_2, da_log_step_bar_2) = (record_mu, record_m, record_hbar, record_log_step, record_log_step_bar)
-                return (initial_step_2, da_mu_2, da_m_2, da_hbar_2, da_log_step_2, da_log_step_bar_2)
+                da_t = _kernel_da_t(da_hbar_2, da_m_2)
+                return (
+                    initial_step_2, average_step_2, da_mu_2, da_m_2, da_hbar_2, da_log_step_2,
+                    da_log_step_bar_2,
+                )
             def unless_condition1():
-                return (initial_step, da_mu, da_m, da_hbar, da_log_step, da_log_step_bar)
-            (initial_step, da_mu, da_m, da_hbar, da_log_step, da_log_step_bar) = jax.lax.cond(_boolean(condition1), when_condition1, unless_condition1)
+                return (initial_step, average_step, da_mu, da_m, da_hbar, da_log_step, da_log_step_bar)
+            (initial_step, average_step, da_mu, da_m, da_hbar, da_log_step, da_log_step_bar) = jax.lax.cond(_boolean(condition1), when_condition1, unless_condition1)
             count_segment_evaluations = _repeat_count(segment_evaluations)
             def repeat_segment_evaluations(iteration, carry):
                 (
@@ -111,12 +116,12 @@ def bind(**bindings):
                     def unless_in_transition():
                         condition2 = jnp.asarray(phase == 1, dtype=jnp.bool_)
                         def when_condition2():
-                            call_89_1 = _kernel__call_89_1(warmup_index)
-                            key_2 = _returned(callbacks.transition_key(chain_key, call_89_1), "transition_key", ("key", jnp.uint64))
+                            call_90_1 = _kernel__call_90_1(warmup_index)
+                            key_2 = _returned(callbacks.transition_key(chain_key, call_90_1), "transition_key", ("key", jnp.uint64))
                             return (key_2,)
                         def unless_condition2():
-                            call_90_1 = _kernel__call_90_1(draw_index)
-                            key_3 = _returned(callbacks.transition_key(sampling_key, call_90_1), "transition_key", ("key", jnp.uint64))
+                            call_91_1 = _kernel__call_91_1(draw_index)
+                            key_3 = _returned(callbacks.transition_key(sampling_key, call_91_1), "transition_key", ("key", jnp.uint64))
                             return (key_3,)
                         (key_4,) = jax.lax.cond(_boolean(condition2), when_condition2, unless_condition2)
                         (noise, tree_key_2) = _returned(_outputs(callbacks.momentum_and_tree(key_4, position, unit_mass), 2), "momentum_and_tree", [(0, None), (1, ("tree_key", jnp.uint64))])
@@ -257,10 +262,10 @@ def bind(**bindings):
                         waiting_first = _kernel_load_axis_1(pending_first, height)
                         waiting_sum = _kernel_load_axis_1(pending_sum, height)
                         rho = _kernel_rho(half_sum_3, waiting_sum, waiting_first)
-                        turns_141_inner = _kernel__turns_141_inner(rho, waiting_first, momentum_5)
-                        turns_141_v_a = _kernel_momentum0(inverse_mass, waiting_first)
-                        turns_141_result = _kernel__turns_141_result(turns_141_v_a, turns_141_inner, velocity)
-                        turning = turns_141_result
+                        turns_142_inner = _kernel__turns_142_inner(rho, waiting_first, momentum_5)
+                        turns_142_v_a = _kernel_momentum0(inverse_mass, waiting_first)
+                        turns_142_result = _kernel__turns_142_result(turns_142_v_a, turns_142_inner, velocity)
+                        turning = turns_142_result
                         (tree_first, tree_sum) = (waiting_first, waiting_sum)
                         height = _kernel_height(height)
                         return test_condition4((turning, tree_first, tree_sum, height))
@@ -314,10 +319,10 @@ def bind(**bindings):
                         ) = jax.lax.cond(_boolean(condition6), when_condition6, unless_condition6)
                         total_4 = _kernel_total(total_3, half_sum_3)
                         def when_forward_2():
-                            turns_147_inner = _kernel__turns_147_inner(total_4, left_momentum_3, momentum_5)
-                            turns_147_v_a = _kernel_momentum0(inverse_mass, left_momentum_3)
-                            turns_147_result = _kernel__turns_147_result(turns_147_v_a, turns_147_inner, velocity)
-                            far_turn = turns_147_result
+                            turns_148_inner = _kernel__turns_148_inner(total_4, left_momentum_3, momentum_5)
+                            turns_148_v_a = _kernel_momentum0(inverse_mass, left_momentum_3)
+                            turns_148_result = _kernel__turns_148_result(turns_148_v_a, turns_148_inner, velocity)
+                            far_turn = turns_148_result
                             (
                                 right_position_4, right_momentum_4, right_logdensity_4,
                                 right_gradient_4,
@@ -328,10 +333,10 @@ def bind(**bindings):
                                 right_logdensity_4, right_gradient_4, far_turn,
                             )
                         def unless_forward_2():
-                            turns_151_inner = _kernel__turns_151_inner(total_4, right_momentum_3, momentum_5)
-                            turns_151_v_a = _kernel_momentum0(inverse_mass, right_momentum_3)
-                            turns_151_result = _kernel__turns_151_result(turns_151_v_a, turns_151_inner, velocity)
-                            far_turn = turns_151_result
+                            turns_152_inner = _kernel__turns_152_inner(total_4, right_momentum_3, momentum_5)
+                            turns_152_v_a = _kernel_momentum0(inverse_mass, right_momentum_3)
+                            turns_152_result = _kernel__turns_152_result(turns_152_v_a, turns_152_inner, velocity)
+                            far_turn = turns_152_result
                             (left_position_4, left_momentum_4, left_logdensity_4, left_gradient_4) = (position_5, momentum_5, logdensity_2, gradient_5)
                             return (
                                 left_position_4, left_momentum_4, left_logdensity_4,
@@ -440,7 +445,6 @@ def bind(**bindings):
                             def unless_diverged():
                                 return (warmup_divergences,)
                             (warmup_divergences_3,) = jax.lax.cond(_boolean(diverged), when_diverged, unless_diverged)
-                            da_t = _kernel_da_t(da_hbar, da_m)
                             da_gamma = _kernel_da_gamma(target_acceptance)
                             da_t0 = _kernel_da_t0()
                             da_kappa = _kernel_da_kappa(target_acceptance)
@@ -461,10 +465,11 @@ def bind(**bindings):
                                 _record_input(record_2, (("mu", None), ("m", None), ("hbar", None), ("log_step", None), ("log_step_bar", None))),
                             )
                             (da_m_3, da_hbar_3, da_log_step_3, da_log_step_bar_3) = (record_m_2, record_hbar_2, record_log_step_2, record_log_step_bar_2)
+                            da_t = _kernel_da_t_2(da_hbar_3, da_m_3)
                             da_step = _kernel_da_step(da_log_step_3)
                             step_size_2 = da_step
-                            da_average = _kernel_da_average(da_log_step_bar_3)
-                            average_step_2 = da_average
+                            da_average = _kernel_da_average(da_m_3, da_log_step_3, da_log_step_bar_3)
+                            average_step_3 = da_average
                             schedule_initial = _kernel_schedule_initial(warmup)
                             schedule_terminal = _kernel_schedule_terminal(warmup, warmup)
                             schedule_slow = jnp.asarray((warmup >= 20) & (warmup_index_2 > schedule_initial) & (warmup_index_2 <= schedule_terminal), dtype=jnp.bool_)
@@ -485,7 +490,7 @@ def bind(**bindings):
                                     samples_3 = _scalar_like(0, samples_2)
                                     center_3 = _kernel_center_2(center_2)
                                     m2_3 = _kernel_m2_2(m2_2)
-                                    step_size_3 = average_step_2
+                                    step_size_3 = average_step_3
                                     record_3 = _kernel_record_3(step_size_3)
                                     record_mu_2 = _kernel_record_mu_2(
                                         _record_input(record_3, (("mu", None), ("m", None), ("hbar", None), ("log_step", None), ("log_step_bar", None))),
@@ -506,6 +511,7 @@ def bind(**bindings):
                                         record_mu_2, record_m_3, record_hbar_3, record_log_step_3,
                                         record_log_step_bar_3,
                                     )
+                                    da_t_2 = _kernel_da_t_3(da_hbar_4, da_m_4)
                                     return (
                                         step_size_3, inverse_mass_2, metric_changed_2,
                                         window_stop_2, samples_3, center_3, m2_3, da_mu_3, da_m_4,
@@ -557,7 +563,7 @@ def bind(**bindings):
                                 window_index_3,
                             ) = jax.lax.cond(_boolean(condition8), when_condition8, unless_condition8)
                             return (
-                                step_size_2, average_step_2, inverse_mass_4, metric_changed_4,
+                                step_size_2, average_step_3, inverse_mass_4, metric_changed_4,
                                 model_position_3, model_density_3, model_gradient_3, phase,
                                 ready_3, warmup_index_2, window_index_3, window_stop_4, samples_4,
                                 center_4, m2_4, da_mu_5, da_m_3, da_hbar_3, da_log_step_3,
@@ -592,7 +598,7 @@ def bind(**bindings):
                                 trace_count_2,
                             )
                         (
-                            step_size_5, average_step_3, inverse_mass_5, metric_changed_5,
+                            step_size_5, average_step_4, inverse_mass_5, metric_changed_5,
                             model_position_4, model_density_4, model_gradient_4, phase_4, ready_4,
                             warmup_index_3, window_index_4, window_stop_5, samples_5, center_5,
                             m2_5, da_mu_6, da_m_6, da_hbar_6, da_log_step_6, da_log_step_bar_6,
@@ -601,7 +607,7 @@ def bind(**bindings):
                             trace_divergent_3, trace_count_3,
                         ) = jax.lax.cond(_boolean(condition7), when_condition7, unless_condition7)
                         return (
-                            step_size_5, average_step_3, inverse_mass_5, metric_changed_5,
+                            step_size_5, average_step_4, inverse_mass_5, metric_changed_5,
                             model_position_4, model_density_4, model_gradient_4, phase_4, ready_4,
                             warmup_index_3, window_index_4, window_stop_5, samples_5, center_5,
                             m2_5, da_mu_6, da_m_6, da_hbar_6, da_log_step_6, da_log_step_bar_6,
@@ -610,7 +616,7 @@ def bind(**bindings):
                             trace_divergent_3, trace_count_3, transitions_2,
                         )
                     (
-                        step_size_6, average_step_4, inverse_mass_6, metric_changed_6,
+                        step_size_6, average_step_5, inverse_mass_6, metric_changed_6,
                         model_position_5, model_density_5, model_gradient_5, phase_5, ready_5,
                         warmup_index_4, window_index_5, window_stop_6, samples_6, center_6, m2_6,
                         da_mu_7, da_m_7, da_hbar_7, da_log_step_7, da_log_step_bar_7,
@@ -619,7 +625,7 @@ def bind(**bindings):
                         trace_divergent_4, trace_count_4, transitions_3,
                     ) = jax.lax.cond(_boolean(in_transition_3), when_in_transition_2, unless_in_transition_2)
                     return (
-                        key_5, position_5, step_size_6, average_step_4, inverse_mass_6,
+                        key_5, position_5, step_size_6, average_step_5, inverse_mass_6,
                         metric_changed_6, model_position_5, model_density_5, model_gradient_5,
                         phase_5, ready_5, in_transition_3, warmup_index_4, window_index_5,
                         window_stop_6, samples_6, center_6, m2_6, da_mu_7, da_m_7, da_hbar_7,
@@ -850,19 +856,18 @@ def bind(**bindings):
             def dual_averaging_restart(step_size: ArrayLike) -> tuple:
                 """    dual_averaging_restart(step_size)
 
-                The state of dual averaging that starts at `step_size`, as the record
-                `(; mu, m, hbar, log_step, log_step_bar)`: the iterates shrink to ten times
-                `step_size`, the restart is iteration one, and the next transition takes
-                `exp(state.log_step) == step_size`. No update has averaged a step yet, so
-                `log_step_bar` is zero until [`dual_averaging_update`](@ref) or
-                [`dual_averaging_update_used`](@ref) has run once.
+                Start a fresh history at `step_size`. The record holds the log anchor
+                `mu` for ten times that step, the number of completed updates `m`, the
+                smoothed acceptance error `hbar`, the next log step `log_step` and the
+                weighted average `log_step_bar`. A restart has zero updates. The average
+                has no observations yet, so keep the actual step until the first update.
                 """
                 if not np.all(np.logical_not(np.float32(np.asarray(10, dtype=np.float32)) < 0)):
                     raise ValueError("DomainError: log of a negative real value")
-                holds = jnp.all(jnp.logical_not(step_size < 0))
                 holds_2 = jnp.all(jnp.logical_not(step_size < 0))
-                _rk_check((holds, holds_2), ("DomainError: log of a negative real value", "DomainError: log of a negative real value"))
-                return ((np.float32(np.log(np.float32(np.asarray(10, dtype=np.float32)))) + jnp.log(step_size), 1, jnp.zeros_like(step_size), jnp.log(step_size), jnp.zeros_like(step_size)),)
+                holds_3 = jnp.all(jnp.logical_not(step_size < 0))
+                _rk_check((holds_2, holds_3), ("DomainError: log of a negative real value", "DomainError: log of a negative real value"))
+                return ((np.float32(np.log(np.float32(np.asarray(10, dtype=np.float32)))) + jnp.log(step_size), 0, jnp.zeros_like(step_size), jnp.log(step_size), jnp.zeros_like(step_size)),)
 
 
             def kernel(step_size: ArrayLike) -> dict:
@@ -1088,10 +1093,31 @@ def bind(**bindings):
 
         _kernel_record_log_step_bar = _build_kernel_record_log_step_bar()
 
+        def _build_kernel_da_t():
+            """Generated by ReactiveKernels.jax_source; do not edit."""
+            from typing import Any
+
+            import jax
+            import jax.numpy as jnp
+            import jax.scipy.linalg
+            import jax.scipy.special as jsp
+            from jax.typing import ArrayLike
+
+
+            def kernel(hbar: ArrayLike, m: ArrayLike) -> jax.Array:
+                """Compute `t` from the inputs."""
+                hbar = jnp.asarray(hbar, dtype=jnp.float32)
+                t = jnp.asarray(m, dtype=jnp.float32)
+                return jnp.asarray(t, dtype=jnp.float32)
+
+            return kernel
+
+        _kernel_da_t = _build_kernel_da_t()
+
         from rkm_nuts_random import refresh_factor as default_refresh_factor
         callbacks.refresh_factor = bindings.get("refresh_factor", default_refresh_factor)
 
-        def _build_kernel__call_89_1():
+        def _build_kernel__call_90_1():
             """Generated by ReactiveKernels.jax_source; do not edit."""
             from typing import Any
 
@@ -1116,12 +1142,12 @@ def bind(**bindings):
 
             return kernel
 
-        _kernel__call_89_1 = _build_kernel__call_89_1()
+        _kernel__call_90_1 = _build_kernel__call_90_1()
 
         from rkm_warmuphmc import transition_key as default_transition_key
         callbacks.transition_key = bindings.get("transition_key", default_transition_key)
 
-        def _build_kernel__call_90_1():
+        def _build_kernel__call_91_1():
             """Generated by ReactiveKernels.jax_source; do not edit."""
             from typing import Any
 
@@ -1146,7 +1172,7 @@ def bind(**bindings):
 
             return kernel
 
-        _kernel__call_90_1 = _build_kernel__call_90_1()
+        _kernel__call_91_1 = _build_kernel__call_91_1()
 
         from rkm_nuts_random import momentum_and_tree as default_momentum_and_tree
         callbacks.momentum_and_tree = bindings.get("momentum_and_tree", default_momentum_and_tree)
@@ -1787,7 +1813,7 @@ def bind(**bindings):
 
         _kernel_rho = _build_kernel_rho()
 
-        def _build_kernel__turns_141_inner():
+        def _build_kernel__turns_142_inner():
             """Generated by ReactiveKernels.jax_source; do not edit."""
             from typing import Any
 
@@ -1808,9 +1834,9 @@ def bind(**bindings):
 
             return kernel
 
-        _kernel__turns_141_inner = _build_kernel__turns_141_inner()
+        _kernel__turns_142_inner = _build_kernel__turns_142_inner()
 
-        def _build_kernel__turns_141_result():
+        def _build_kernel__turns_142_result():
             """Generated by ReactiveKernels.jax_source; do not edit."""
             from typing import Any
 
@@ -1831,7 +1857,7 @@ def bind(**bindings):
 
             return kernel
 
-        _kernel__turns_141_result = _build_kernel__turns_141_result()
+        _kernel__turns_142_result = _build_kernel__turns_142_result()
 
         def _build_kernel_height():
             """Generated by ReactiveKernels.jax_source; do not edit."""
@@ -1977,7 +2003,7 @@ def bind(**bindings):
 
         _kernel_total = _build_kernel_total()
 
-        def _build_kernel__turns_147_inner():
+        def _build_kernel__turns_148_inner():
             """Generated by ReactiveKernels.jax_source; do not edit."""
             from typing import Any
 
@@ -1998,9 +2024,9 @@ def bind(**bindings):
 
             return kernel
 
-        _kernel__turns_147_inner = _build_kernel__turns_147_inner()
+        _kernel__turns_148_inner = _build_kernel__turns_148_inner()
 
-        def _build_kernel__turns_147_result():
+        def _build_kernel__turns_148_result():
             """Generated by ReactiveKernels.jax_source; do not edit."""
             from typing import Any
 
@@ -2021,9 +2047,9 @@ def bind(**bindings):
 
             return kernel
 
-        _kernel__turns_147_result = _build_kernel__turns_147_result()
+        _kernel__turns_148_result = _build_kernel__turns_148_result()
 
-        def _build_kernel__turns_151_inner():
+        def _build_kernel__turns_152_inner():
             """Generated by ReactiveKernels.jax_source; do not edit."""
             from typing import Any
 
@@ -2044,9 +2070,9 @@ def bind(**bindings):
 
             return kernel
 
-        _kernel__turns_151_inner = _build_kernel__turns_151_inner()
+        _kernel__turns_152_inner = _build_kernel__turns_152_inner()
 
-        def _build_kernel__turns_151_result():
+        def _build_kernel__turns_152_result():
             """Generated by ReactiveKernels.jax_source; do not edit."""
             from typing import Any
 
@@ -2067,7 +2093,7 @@ def bind(**bindings):
 
             return kernel
 
-        _kernel__turns_151_result = _build_kernel__turns_151_result()
+        _kernel__turns_152_result = _build_kernel__turns_152_result()
 
         def _build_kernel_num_doublings():
             """Generated by ReactiveKernels.jax_source; do not edit."""
@@ -2369,27 +2395,6 @@ def bind(**bindings):
 
         _kernel_warmup_divergences = _build_kernel_warmup_divergences()
 
-        def _build_kernel_da_t():
-            """Generated by ReactiveKernels.jax_source; do not edit."""
-            from typing import Any
-
-            import jax
-            import jax.numpy as jnp
-            import jax.scipy.linalg
-            import jax.scipy.special as jsp
-            from jax.typing import ArrayLike
-
-
-            def kernel(hbar: ArrayLike, m: ArrayLike) -> jax.Array:
-                """Compute `t` from the inputs."""
-                hbar = jnp.asarray(hbar, dtype=jnp.float32)
-                t = jnp.asarray(m, dtype=jnp.float32)
-                return jnp.asarray(t, dtype=jnp.float32)
-
-            return kernel
-
-        _kernel_da_t = _build_kernel_da_t()
-
         def _build_kernel_da_gamma():
             """Generated by ReactiveKernels.jax_source; do not edit."""
             import numpy as np
@@ -2523,19 +2528,19 @@ def bind(**bindings):
                 def dual_averaging_update_used() -> tuple:
                     """    dual_averaging_update_used(state, acceptance_rate, target, gamma, t0, kappa)
 
-                The same update as BlackJAX runs it. It differs from
-                [`dual_averaging_update`](@ref) in two places: the first update is iteration
-                one, and the average takes the step that the transition used, before this
-                update moves it.
+                Average the log step used by the transition, as in BlackJAX, then
+                propose the next step. The first update puts weight one on the log
+                step from the restart.
                 """
-                    t = jnp.asarray(da_m, dtype=jnp.float32)
+                    m = da_m + 1
+                    t = jnp.asarray(m, dtype=jnp.float32)
                     hbar = da_hbar + (target_acceptance - acceptance_rate - da_hbar) / (t + da_t0)
                     holds = jnp.all(jnp.logical_not((t < 0) & (jnp.isfinite((-da_kappa)) & (jnp.trunc((-da_kappa)) != (-da_kappa)))))
                     log_step_bar = da_log_step_bar + t ** (-da_kappa) * (da_log_step - da_log_step_bar)
                     holds_2 = jnp.all(jnp.logical_not(t < 0))
                     log_step = da_mu - jnp.sqrt(t) / da_gamma * hbar
                     _rk_check((holds, holds_2), ("DomainError: negative base with a fractional power", "DomainError: sqrt of a negative real value"))
-                    return ((da_mu, da_m + 1, hbar, log_step, log_step_bar),)
+                    return ((da_mu, m, hbar, log_step, log_step_bar),)
                 dual_averaging_update_used_2 = dual_averaging_update_used()
                 fused_result_1 = dual_averaging_update_used_2[0]
                 return {"mu": jnp.asarray(fused_result_1[0], dtype=jnp.float32), "m": _rk_key_or_integer(fused_result_1[1]), "hbar": jnp.asarray(fused_result_1[2], dtype=jnp.float32), "log_step": jnp.asarray(fused_result_1[3], dtype=jnp.float32), "log_step_bar": jnp.asarray(fused_result_1[4], dtype=jnp.float32)}
@@ -2715,6 +2720,27 @@ def bind(**bindings):
 
         _kernel_record_log_step_bar_2 = _build_kernel_record_log_step_bar_2()
 
+        def _build_kernel_da_t_2():
+            """Generated by ReactiveKernels.jax_source; do not edit."""
+            from typing import Any
+
+            import jax
+            import jax.numpy as jnp
+            import jax.scipy.linalg
+            import jax.scipy.special as jsp
+            from jax.typing import ArrayLike
+
+
+            def kernel(hbar: ArrayLike, m: ArrayLike) -> jax.Array:
+                """Compute `t` from the inputs."""
+                hbar = jnp.asarray(hbar, dtype=jnp.float32)
+                t = jnp.asarray(m, dtype=jnp.float32)
+                return jnp.asarray(t, dtype=jnp.float32)
+
+            return kernel
+
+        _kernel_da_t_2 = _build_kernel_da_t_2()
+
         def _build_kernel_da_step():
             """Generated by ReactiveKernels.jax_source; do not edit."""
             from typing import Any
@@ -2747,10 +2773,11 @@ def bind(**bindings):
             from jax.typing import ArrayLike
 
 
-            def kernel(log_step_bar: ArrayLike) -> jax.Array:
+            def kernel(m: ArrayLike, log_step: ArrayLike, log_step_bar: ArrayLike) -> jax.Array:
                 """Compute `average` from the inputs."""
+                log_step = jnp.asarray(log_step, dtype=jnp.float32)
                 log_step_bar = jnp.asarray(log_step_bar, dtype=jnp.float32)
-                average = jnp.exp(log_step_bar)
+                average = jnp.exp(jnp.where(m == 0, log_step, log_step_bar))
                 return jnp.asarray(average, dtype=jnp.float32)
 
             return kernel
@@ -3163,19 +3190,18 @@ def bind(**bindings):
             def dual_averaging_restart(step_size: ArrayLike) -> tuple:
                 """    dual_averaging_restart(step_size)
 
-                The state of dual averaging that starts at `step_size`, as the record
-                `(; mu, m, hbar, log_step, log_step_bar)`: the iterates shrink to ten times
-                `step_size`, the restart is iteration one, and the next transition takes
-                `exp(state.log_step) == step_size`. No update has averaged a step yet, so
-                `log_step_bar` is zero until [`dual_averaging_update`](@ref) or
-                [`dual_averaging_update_used`](@ref) has run once.
+                Start a fresh history at `step_size`. The record holds the log anchor
+                `mu` for ten times that step, the number of completed updates `m`, the
+                smoothed acceptance error `hbar`, the next log step `log_step` and the
+                weighted average `log_step_bar`. A restart has zero updates. The average
+                has no observations yet, so keep the actual step until the first update.
                 """
                 if not np.all(np.logical_not(np.float32(np.asarray(10, dtype=np.float32)) < 0)):
                     raise ValueError("DomainError: log of a negative real value")
-                holds = jnp.all(jnp.logical_not(step_size < 0))
                 holds_2 = jnp.all(jnp.logical_not(step_size < 0))
-                _rk_check((holds, holds_2), ("DomainError: log of a negative real value", "DomainError: log of a negative real value"))
-                return ((np.float32(np.log(np.float32(np.asarray(10, dtype=np.float32)))) + jnp.log(step_size), 1, jnp.zeros_like(step_size), jnp.log(step_size), jnp.zeros_like(step_size)),)
+                holds_3 = jnp.all(jnp.logical_not(step_size < 0))
+                _rk_check((holds_2, holds_3), ("DomainError: log of a negative real value", "DomainError: log of a negative real value"))
+                return ((np.float32(np.log(np.float32(np.asarray(10, dtype=np.float32)))) + jnp.log(step_size), 0, jnp.zeros_like(step_size), jnp.log(step_size), jnp.zeros_like(step_size)),)
 
 
             def kernel(step_size: ArrayLike) -> dict:
@@ -3400,6 +3426,27 @@ def bind(**bindings):
             return kernel
 
         _kernel_record_log_step_bar_3 = _build_kernel_record_log_step_bar_3()
+
+        def _build_kernel_da_t_3():
+            """Generated by ReactiveKernels.jax_source; do not edit."""
+            from typing import Any
+
+            import jax
+            import jax.numpy as jnp
+            import jax.scipy.linalg
+            import jax.scipy.special as jsp
+            from jax.typing import ArrayLike
+
+
+            def kernel(hbar: ArrayLike, m: ArrayLike) -> jax.Array:
+                """Compute `t` from the inputs."""
+                hbar = jnp.asarray(hbar, dtype=jnp.float32)
+                t = jnp.asarray(m, dtype=jnp.float32)
+                return jnp.asarray(t, dtype=jnp.float32)
+
+            return kernel
+
+        _kernel_da_t_3 = _build_kernel_da_t_3()
 
         def _build_kernel_draws():
             """Generated by ReactiveKernels.jax_source; do not edit."""

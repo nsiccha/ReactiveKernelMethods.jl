@@ -5,6 +5,7 @@
 #
 #   julia --project=<env> benchmark/single_route/emit.jl <output directory> [dimensions...]
 include(joinpath(@__DIR__, "cases.jl"))
+import ReactiveKernelsJAX
 
 # Run one emission into `out`. A failure is printed in full and recorded, so
 # one refused source does not hide the others.
