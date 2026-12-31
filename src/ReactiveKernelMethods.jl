@@ -44,6 +44,7 @@ export nuts_transition_kernel, nuts_segment_kernel, nuts_step_size_search_kernel
 export reactive_nuts_method, reactive_nuts_state, reactive_nuts_prototypes,
        nuts_inputs, nuts_outputs, nuts_randomness, jax_nuts_source, nuts_cpp_source, nuts_cpp_header
 export NUTSRule, DynamicHMCRule, StanRule, BlackJAXRule, nuts_pieces
+export nuts_tree
 export nuts_advance_kernel, nuts_advance_state, nuts_advance_method, nuts_advance_inputs, nuts_advance_outputs,
     nuts_advance_prototypes, nuts_advance_result
 export nuts_variates_kernel
@@ -91,6 +92,7 @@ include("source_layout.jl")
 include("named_axes.jl")
 include("authoring.jl")
 include("kernel_records.jl")
+include("kernel_configured.jl")
 include("kernel_names.jl")
 include("stored_outside.jl")
 include("resolved_program.jl")
@@ -128,6 +130,7 @@ include("nuts_kernels.jl")
 include("leapfrog.jl")
 include("nuts.jl")
 include("nuts_state.jl")
+include("nuts_tree.jl")
 include("nuts_jax.jl")
 include("nuts_cpp.jl")
 include("nuts_segment.jl")

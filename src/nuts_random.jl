@@ -53,6 +53,12 @@ end
 _nuts_injected_leaf(key, leaf, probability) = key[1][key[2] + leaf] < probability
 _nuts_injected_choice(uniform, probability) = uniform < probability
 
+# The variates of one transition as its key: momentum, directions, leaf uniforms and doubling uniforms.
+const _NUTSTape = Tuple{AbstractVector, AbstractVector{Bool}, AbstractVector, AbstractVector}
+# Examples of the keys that a transition makes of its own `key`.
+_nuts_keys(key) = (; tree_key=key, subtree_key=key, choice_key=key)
+_nuts_keys(key::_NUTSTape) = (; tree_key=key, subtree_key=(key[3], 1), choice_key=zero(eltype(key[4])))
+
 # The injected contract as RK graphs. Each reads the supplied variates exactly
 # as its native counterpart above; nothing is drawn.
 @kernel _nuts_graph_momentum(key, position, inverse_mass) = begin

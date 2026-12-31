@@ -9,6 +9,23 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.104
+
+### Hold the NUTS tree in a state of your own
+
+- `nuts_tree(; value_and_gradient, rule, metric)` returns the NUTS tree for a
+  sampler of your own. Give it in `bindings` of `compile_state_transition` and
+  hold it in a state, as in `tree = nuts(z; step_size, max_depth, key)`. A
+  call of `step!(tree)` makes one transition, with the draws of
+  `reactive_nuts_method` for the same key.
+- Your state can change what the next transition uses, for example with
+  `z.inverse_mass = scales .* scales` after a window of transitions. It can
+  listen at each leaf with `observe_leaf! = see!`, where `see!` is an update of
+  your state, and it reads the values named by `nuts_outputs` as `tree.n_states`.
+- The tree brings its kernels, draws and array shapes. `divergence_threshold`
+  is 1000 where it is left out. The manual page "Adding code to a sampler" says
+  when to hold the tree and when to give an observer.
+
 ## 0.1.102
 
 ### Supported expressions in states and free updates

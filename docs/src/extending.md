@@ -4,16 +4,17 @@
 using Main.KernelPages: code, files
 ```
 
-The samplers of this package are methods built from texts. Another package adds code to one without copying those texts, in four ways:
+The samplers of this package are methods built from texts. Another package adds code to one without copying those texts, in five ways:
 
 - it listens at a point that the method names;
 - it keeps a running statistic there with one of the package's accumulators;
+- it holds the NUTS tree in a state of its own, which owns the step;
 - it puts a routine or a rule of its own in place of a part that the method opens;
 - it chooses the texts of a NUTS method by a type of its own.
 
 What added code reads and writes is checked when the method is built. A method without added code is the program it was before.
 
-Every text on this page is one that `test/extensions.jl` builds and runs.
+Every text on this page is one that `test/extensions.jl` or `test/nuts_tree.jl` builds and runs.
 
 ## Listen at a point
 
@@ -195,6 +196,46 @@ The JAX module of `jax_source(method, warmuphmc_carried(method))` keeps each fie
 
 `welford` reads `eye` beside its matrix, so `chain_scatter` takes its shape from `eye`, an array that the caller adds as `inputs=(; eye)`. A chain is built at its prototype, so the field has the array's own size there. A state of a method built by `reactive_nuts_method` gives it the size of the array that the state is given, as said above.
 
+## Hold the tree in a state of your own
+
+An observer reads a transition and changes nothing of it. A sampler that changes the metric, the step size or anything else between two transitions owns the step. Its state holds the NUTS tree and calls it:
+
+```@eval kernels
+code("test/nuts_tree.jl"; from=r"^@kernel scaled_nuts", to=r"^end$", limit=20)
+```
+
+`nuts_tree` makes the tree for a target, a rule and a metric. `bindings` gives it the name that the text calls:
+
+```julia
+inputs = (; z, scales, trajectories=0, visited=0, step_size, max_depth, key, window)
+nuts = nuts_tree(; value_and_gradient, rule=:stan, metric=:diagonal)
+method = compile_state_transition(scaled_nuts, :step!, inputs;
+    bindings=(; nuts), outputs=(:z, :trajectories, :visited, :states))
+```
+
+**Which of the two to take.** Give an observer where you want to know something of a transition, such as a count, a largest value or a mean over its states. It works on every builder of a NUTS method, the chains among them. Hold the tree where your method does something with the result: here it sets a new metric after every `window` transitions.
+
+The example assumes a target `value_and_gradient(position, control)` that fits the position. Its author supplies these values:
+
+| Input | What it is | At the next call |
+| :-- | :-- | :-- |
+| `z` | the phase point, `(; position, inverse_mass)`, and `control` where the target reads it | the `z` that the method returned |
+| `scales` | one positive scale for each coordinate | the same |
+| `trajectories`, `visited` | the two counters, 0 at the first call | the values that the method returned |
+| `step_size`, `max_depth` | a positive step size and a depth limit from 1 | the same |
+| `key` | what names the draws of the transition | a fresh key |
+| `window` | the number of transitions between two changes of the metric, from 1 | the same |
+
+- **`step!(tree)` makes one transition of `z`.** With the same key it gives the draw of `reactive_nuts_method`.
+- **The metric is `z.inverse_mass`.** It is a vector for `metric=:diagonal` and a matrix for `metric=:dense`. Assign it after `step!(tree)`, for the next transition. A listener runs inside a transition, and one that writes `z`, or what the tree was given, is refused when the method is built.
+- **`z` comes back with the fields that it was given.** Give it `logdensity` and `gradient` too, the values at `position`, and they come back with the new position. A transition then does not evaluate the target at its first state.
+- **`observe_leaf!` and `observe_initial!` take an update of your state.** The points are those of an observer, and pass the same values: `z`, `energy_error` and `index` at a leaf. The update names those that it takes, and writes values of your state. A tree that is given no listener leaves no instruction for one in the program.
+- **`visited` counts the leaves of all transitions, and `tree.n_states` those of the last one.** Both count a leaf that diverged.
+- **`tree.name` reads what the last transition returned,** for the names of `nuts_outputs(method)`. Any other value of the tree is refused by name, since its text may change from one version to the next.
+- **`divergence_threshold` is 1000** where the line that holds the tree leaves it out.
+
+A state can hold several trees. Each has its own rule, metric, draws and limits. Trees that move the same `z` are made from the same target, metric and float type.
+
 ## Another implicit step for Riemannian HMC
 
 `riemannian_hmc` opens its implicit step, `generalized_leapfrog!`. A routine bound under that name stands in its place. It takes what the step takes, and calls the step it replaces as `next`:
@@ -262,5 +303,6 @@ After `using ReactiveKernelMethods` a package writes the five exported names alo
 A rule type of another package takes DynamicHMC's kernels in this version, whatever its pieces are built on. So its pieces are built on `DynamicHMCRule()`, as those of `CountedRule` are, or on `StanRule()`, whose texts are DynamicHMC's with another test of a turn. Pieces built on `BlackJAXRule()` are refused under such a type where the method is built. A method of BlackJAX's rule takes an observer by the keyword, as in `reactive_nuts_method(; value_and_gradient, rule=:blackjax, observers=(leaf_count,))`.
 
 ```@eval kernels
-files("Every text of this page, with its tests" => "test/extensions.jl")
+files("Every text of this page, with its tests" => "test/extensions.jl",
+    "The state that holds the NUTS tree, with its tests" => "test/nuts_tree.jl")
 ```

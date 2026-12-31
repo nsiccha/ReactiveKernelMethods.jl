@@ -89,10 +89,11 @@ programs = [
 # nuts_stream.jl has no seconds yet, and skips one test without RK_JAX_PYTHON
 # and none with it. The two sets of nuts_cpp.jl that draw from a stream were
 # added after its seconds were taken. dhmc_transitions.jl has no seconds yet and
-# skips nothing.
+# skips nothing. nuts_tree.jl has no seconds yet, and skips one test without
+# RK_JAX_PYTHON and none with it.
 nuts = [
     "reactive_nuts.jl", "nuts_reference.jl", "nuts_stream.jl", "dhmc_transitions.jl", "nuts_cpp.jl",
-    "nuts_advance.jl", "extensions.jl",
+    "nuts_advance.jl", "nuts_tree.jl", "extensions.jl",
 ]
 
 # 983 s on 24 December, in a process with other files before it. Of these at

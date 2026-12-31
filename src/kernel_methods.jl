@@ -161,6 +161,29 @@ function _joined_state(states::_KernelState...)
         Tuple(replaces), Tuple(nexts))
 end
 
+# A state that comes with what its text needs, as `nuts_tree` returns one. An
+# author gives it in `bindings` and holds it under the name that it has there,
+# as `nuts` in `tree = nuts(z; step_size, max_depth, key)`. A plain state is
+# held with the functions and the constants of its holder. This one has its
+# own, and its holder writes none of them. They belong to the state that is
+# held, so two that a text holds do not mix (`_hold_state!`).
+struct _ConfiguredState
+    state::_KernelState       # the text
+    maker::String             # the call that made it, for messages
+    updates::NamedTuple       # the updates that a holder calls => their names in the text
+    bindings::NamedTuple      # the functions that the text calls
+    fixed::NamedTuple         # what the text takes as fixed when the method is built
+    points::Tuple             # the points at which a holder may listen
+    observed::Symbol          # the fixed name that says whether the holder listens at one of them
+    phase::NamedTuple         # what the text's phase point is made of (`_held_phase!`)
+    same::Tuple               # what the makers of two states that move one phase point were given alike, the target first.
+                              # `phase` holds no function of a caller, so its type is the same for every target
+    reads::NamedTuple         # what a holder reads with a dot => where the text has it, as `(:left, :position)`
+    layouts::Vector{Any}      # `name => (where, rule)`: a value whose layout no equation gives has the one that the
+                              # rule makes of that of another value of the text
+    ranges::NamedTuple        # the range of integers in which an input has to be at entry
+end
+
 # A state inside another one (`da = dual_averaging(...)` in the state's
 # equations). `record` names the slot or record behind each of its inputs and
 # fields; `scope` resolves them while its equations and updates are built.
@@ -169,6 +192,7 @@ struct _KernelMember{S}
     state::_KernelState
     record::NamedTuple
     own::Vector{Symbol}     # the slots that no input given by name stands for
+    held::Union{Nothing,_ConfiguredState}   # what the state came with, where a builder made it
 end
 # Quantities under one name, as `leaf = (; position = z.position, error)` in a
 # state's equations. It is a way to read them, not a value of the state: a
@@ -367,13 +391,15 @@ mutable struct _BuildFacts
     states_of::Vector{Any}           # the phase points, the copies of states, and the states that an expression takes whole (`_StateRecord`)
     given_states::Vector{Any}        # what held a named tuple or a state of another kind and is given a state (`_note_given_state!`)
     stored_outside::Tuple            # a branch of the method can defer the replacement of one of these arrays
+    # A quantity => the range in which a held state needs its entry value (`_entry_conditions`).
+    ranges::Vector{Pair{Symbol,UnitRange{Int}}}
 end
 _BuildFacts() = _BuildFacts(_BuildFrame(), Dict{Any,Symbol}(), Any[], Any[], :static, 0, Set{Symbol}(), identity, Set{Symbol}(), Symbol[],
     Dict{Symbol,Vector{Symbol}}(), _BankLength[], Any[], IdDict{Any,Any}(), Dict{Symbol,Any}(), Dict{Symbol,Any}(), Dict{Symbol,Any}(), Any[],
     Pair{Symbol,Symbol}[], Dict{Symbol,Int}(),
     Any[], (), nothing, Dict{Symbol,Any}(), Set{Any}(), Dict{Any,Any}(), Dict{Symbol,String}(), Dict{Symbol,Union{Symbol,String}}(),
     Set{Symbol}(), Set{Symbol}(), Any[], Dict{Symbol,Pair{Symbol,Symbol}}(), Any[], Pair{String,Symbol}[], Any[], Any[], Any[], Any[], nothing,
-    IdDict{Any,Vector{Any}}(), Set{Symbol}(), Any[], Any[], Any[], ())
+    IdDict{Any,Vector{Any}}(), Set{Symbol}(), Any[], Any[], Any[], (), Pair{Symbol,UnitRange{Int}}[])
 
 # The arguments are a dictionary, since each call and each lifted operand adds
 # names: a `NamedTuple` of them would be a new type, and new code, every time.
@@ -463,6 +489,7 @@ end
 # records that its equations and its updates have made so far, as in
 # `path.right.position` after an update of `path` assigned `right`.
 function _member_record(m::_KernelMember)
+    isnothing(m.held) || return _told_record(m)
     record = m.record
     for n in keys(m.scope.records)
         made = _made_record(m, n)
@@ -475,6 +502,39 @@ function _member_record(m::_KernelMember)
     end
     record
 end
+# What a holder reads of a state that came with what it needs: the values that its maker names, and no other. A value of a
+# record that the state's updates make has its slot from the first of them on, and a name for it before.
+function _told_record(m::_KernelMember)
+    names = _julia_names(fieldnames(typeof(m.held.reads)))
+    NamedTuple{Tuple(names)}(Tuple(Any[_told_value(m, getfield(m.held.reads, n)) for n in names]))
+end
+function _told_value(m::_KernelMember, path::Tuple)
+    x = _kernel_named(m.scope, first(path))
+    for n in Base.tail(path)
+        x = x isa NamedTuple ? getfield(x, n) : Symbol(x, :_, n)
+    end
+    x
+end
+_told_name(m::_KernelMember, path::Tuple) =
+    foldl((x, n) -> x isa NamedTuple ? getfield(x, n) : Symbol(x, :_, n), Base.tail(path);
+        init=getfield(m.scope.groups, first(path)))
+# The refusal of a field that such a state does not name for its holder.
+Base.@nospecializeinfer function _check_told_field(s, @nospecialize(x::NamedTuple), field::Symbol)
+    for (name, member) in s.source.build.held_states
+        isnothing(member.held) && continue
+        _reads_member(member, x) || continue
+        throw(ArgumentError("`$name.$field` is no value that `$(member.held.maker)` gives to the state that holds it. " *
+            "Of `$name` a text reads $(join(("`$n`" for n in keys(member.held.reads)), ", "))"))
+    end
+end
+
+# Nor does a holder assign one that it names: they are read.
+function _check_told_write(name::Symbol, m::_KernelMember, field::Symbol)
+    isnothing(m.held) && return
+    throw(ArgumentError("`$name.$field` is a value that `$(m.held.maker)` gives to read. The state that holds `$name` " *
+        "assigns none of them. It changes what `$name` works on, as in `$(m.held.phase.input).$(m.held.phase.metric) = ...`"))
+end
+
 # The record that the state has made under its name `n` so far, or `nothing`.
 function _made_record(m::_KernelMember, n::Symbol)
     made = get(m.scope.records, n, nothing)
@@ -561,6 +621,12 @@ end
 # the state made a record, has the one or the other for each name. A second state
 # of the same text has quantities of its own, and so do the records it makes.
 Base.@nospecializeinfer function _reads_member(member::_KernelMember, @nospecialize(actual::NamedTuple))
+    held = member.held
+    if !isnothing(held)
+        fieldnames(typeof(held.reads)) === fieldnames(typeof(actual)) || return false
+        return all(i -> getfield(actual, i) === _told_value(member, getfield(held.reads, i)) ||
+            getfield(actual, i) === _told_name(member, getfield(held.reads, i)), 1:nfields(actual))
+    end
     record = member.record
     fieldnames(typeof(record)) === fieldnames(typeof(actual)) || return false
     for i in 1:nfields(record)
@@ -574,6 +640,7 @@ Base.@nospecializeinfer function _reads_member(member::_KernelMember, @nospecial
     true
 end
 Base.@nospecializeinfer function _kernel_field(s, @nospecialize(x::NamedTuple), field::Symbol)
+    isdefined(x,field) || _check_told_field(s, x, field)
     isdefined(x,field) || _check_dropped_field(s, x, field)
     isdefined(x,field) || isnothing(s.reader) || _kernel_no_field(s, x, field)
     isdefined(x,field) || throw(ArgumentError(
@@ -4626,15 +4693,27 @@ function _kr_instance(otherwise, lhs, rhs, env, line, caller)
     end
     # No block gives a state the name of one of Julia's functions, as `+`.
     isnothing(_julias_name(f, caller)) || return otherwise()
+    # What the block binds under the name, or `nothing`.
+    here = Expr(:if,Expr(:&&,Expr(:islocal,f),Expr(:isdefined,f)),f,nothing)
     made = try
-        _kr_make_instance(lhs,rhs,env,caller,f)
+        _kr_make_instance(lhs,rhs,env,caller,_kr_call(:_state_named,env,QuoteNode(f),here))
     catch err
         err isa ArgumentError || rethrow()
         _kr_call(:throw,err)
     end
-    Expr(:if,Expr(:&&,Expr(:islocal,f),Expr(:isdefined,f),_kr_call(:_makes_state,f)),made,otherwise())
+    Expr(:if,_kr_call(:_names_state,env,QuoteNode(f),here),made,otherwise())
 end
 _makes_state(@nospecialize(x)) = x isa Union{ReactiveKernels.KernelSpec,_KernelState}
+# The state that a line `name = f(...)` makes for a name `f` that is none of the module: the one that the block around the
+# text binds, or else one that `bindings` gives with all that it needs. A state given there alone is refused
+# (`_sampler_binding`), and the text of an extension has nothing of `bindings`.
+Base.@nospecializeinfer _state_named(s, f::Symbol, @nospecialize(here)) = _makes_state(here) ? here : _bound_state(s, f)
+Base.@nospecializeinfer _names_state(s, f::Symbol, @nospecialize(here)) = !isnothing(_state_named(s, f, here))
+function _bound_state(s, f::Symbol)
+    isnothing(s.reader) && !haskey(s.arguments, f) && isdefined(s.bindings, f) || return nothing
+    bound = getfield(s.bindings, f)
+    bound isa _ConfiguredState ? bound : nothing
+end
 # What makes the state or the phase point of an equation that was read so for what the module has under the name `f`.
 Base.@nospecializeinfer function _kernel_maker(f::Symbol, @nospecialize(held), @nospecialize(of_module))
     held === _not_built && return of_module

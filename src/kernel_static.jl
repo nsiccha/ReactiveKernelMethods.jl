@@ -358,7 +358,7 @@ made from a number of an entry, as `zeros(n)`. The build refuses a branch on it.
 function _entry_conditions(s, bodies)
     out = _EntryCondition[]
     tests = s.build.sizes
-    isempty(tests) && return out
+    isempty(tests) && isempty(s.build.ranges) && return out
     renamed = s.build.renamed
     writes = Dict{Symbol,Vector{Symbol}}()
     foreach(body -> _shape_writes!(writes, body), bodies)
@@ -471,6 +471,10 @@ function _entry_conditions(s, bodies)
                 keep!(_EntryShape(a, size(_entry_value(a, example)), root))
             end
         end
+    end
+    for (name, range) in s.build.ranges
+        found = place(name, ())
+        isnothing(found) || keep!(_EntryRange(first(found), range))
     end
     out
 end
@@ -2063,6 +2067,7 @@ Base.@nospecializeinfer function _kernel_whole(s, @nospecialize(base), field::Sy
         held = isdefined(base, field) ? _kernel_held(s, base) : nothing
         if !isnothing(held)
             name, member = held
+            _check_told_write(name, member, field)
             fixed = get(member.scope.records, field, nothing)
             _kernel_unfixed(member.scope, Symbol(name, :., field), fixed isa _Built ? fixed : getfield(base, field))
         end
@@ -2142,6 +2147,7 @@ Base.@nospecializeinfer function _kernel_fields_asked(s, @nospecialize(dest), @n
         # A field that the record itself holds as fixed is refused where the fields are paired.
         if !isnothing(held) && !(mine isa _Built)
             name, member = held
+            _check_told_write(name, member, field)
             said = Symbol(name, :., field)
             fixed = get(member.scope.records, field, nothing)
             known = fixed isa _Built ? fixed : mine isa Symbol ? _known_name(s.source, mine) : nothing

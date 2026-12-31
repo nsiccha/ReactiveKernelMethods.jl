@@ -1816,6 +1816,16 @@ value of the name.
 """
 Base.@nospecializeinfer function _kernel_instance!(s, name::Symbol, @nospecialize(state::_KernelState), ::_TextPlace,
         @nospecialize(args::Tuple), @nospecialize(kws::NamedTuple), @nospecialize(inline::Tuple=()))
+    # What `bindings` gives under the state's name with all that it needs is held in its place.
+    bound = _bound_state(s, state.name)
+    _hold_state!(s, name, isnothing(bound) ? state : bound.state, bound, args, kws, inline)
+end
+Base.@nospecializeinfer _kernel_instance!(s, name::Symbol, held::_ConfiguredState, ::_TextPlace, @nospecialize(args::Tuple),
+    @nospecialize(kws::NamedTuple), @nospecialize(inline::Tuple=())) =
+    _hold_state!(s, name, held.state, held, args, kws, inline)
+Base.@nospecializeinfer function _hold_state!(s, name::Symbol, @nospecialize(state::_KernelState),
+        held::Union{Nothing,_ConfiguredState}, @nospecialize(args::Tuple), @nospecialize(kws::NamedTuple),
+        @nospecialize(inline::Tuple))
     ctx = s.source
     stem, said = _kernel_ref(s, name), _said_holder(name)
     stem isa Symbol && !haskey(s.arguments, name) ||
@@ -1823,12 +1833,15 @@ Base.@nospecializeinfer function _kernel_instance!(s, name::Symbol, @nospecializ
     # A state bound under the name of this one is held in its place. Its text
     # names only what it takes, and so does that of a state which a text holds
     # that is itself read so (kernel_extensions.jl).
-    reader = _held_reader(s, state)
+    reader = isnothing(held) ? _held_reader(s, state) : nothing
     isnothing(reader) || (state = reader.owner)
     inputs = _julia_names(state.inputs)
+    # A listener at a point is given as an update among the inputs is.
+    points = isnothing(held) ? Symbol[] : _julia_names(held.points)
     given = _julia_names(fieldnames(typeof(kws)))
-    nfields(args) <= length(inputs) && issubset(given, inputs) && isdisjoint(given, inputs[1:nfields(args)]) ||
-        throw(ArgumentError("$said takes the inputs $(state.inputs) of its state, each at most once"))
+    nfields(args) <= length(inputs) && issubset(given, union(inputs, points)) &&
+        isdisjoint(given, inputs[1:nfields(args)]) ||
+        throw(ArgumentError("$said takes the inputs $((state.inputs..., points...)) of its state, each at most once"))
     # The holder itself, given whole as an input, is the holder in the held state's text, as where it hands
     # itself to an update (`_kernel_handed`). It stands in the state's record as the value that carries the
     # holder's scope, and not as the marker `:self`. The record is read in other scopes too, by an update of
@@ -1840,17 +1853,18 @@ Base.@nospecializeinfer function _kernel_instance!(s, name::Symbol, @nospecializ
     # The updates among the inputs join the instance's own updates. For a state
     # held in place of another they are those of the state that is held.
     methods = getfield(state, :methods)
-    for n in filter(_names_update, inputs)
+    for n in [filter(_names_update, inputs); points]
+        optional = n in points || isdefined(state.defaults, n)
         update = if haskey(actual, n)
             given = pop!(actual, n)
             # `observe! = nothing` where the state is held: the holder repeats the default of the state's header,
             # or names `nothing` where an update is required. `nothing` comes here as a plain name.
-            given === :nothing && throw(ArgumentError(isdefined(state.defaults, n) ?
+            given === :nothing && throw(ArgumentError(optional ?
                 "the input $n of $said is an update, and `nothing` is none: $said is given no update by leaving " *
                 "`$n` out" :
                 "$said has no update for its input $n, and `nothing` is none; give it one, as in `$n = see!`"))
             _given_update(s, given)
-        elseif isdefined(state.defaults, n)
+        elseif optional
             _NoUpdate(n, true)
         else
             throw(ArgumentError("$said has no update for its input $n; give it one, as in `$n = see!`"))
@@ -1863,6 +1877,7 @@ Base.@nospecializeinfer function _kernel_instance!(s, name::Symbol, @nospecializ
     for n in inputs
         haskey(actual, n) && (actual[n] = _given_value(s, name, n, actual[n]))
     end
+    isnothing(held) || _held_phase!(s, held, name, actual)
     # A field that the holder offers to a state held in place of this one is given under its own name.
     # The inputs are the values by now: an update is given by its holder alone.
     isnothing(reader) || foreach(n -> n in reader.offered && !haskey(actual, n) && (actual[n] = _kernel_ref(s, n)), inputs)
@@ -1888,8 +1903,9 @@ Base.@nospecializeinfer function _kernel_instance!(s, name::Symbol, @nospecializ
     isnothing(s.reader) || _check_slots(s, name, state, record, actual)
     # What the state keeps values in, for a state that it holds in turn.
     isnothing(reader) || _note_keeps!(reader, s, record, actual, names)
-    scope = _KernelScope(ctx, s.bindings, s.constants, record, methods, Dict{Symbol,Any}(), nothing,
-        Dict{Symbol,Any}(), Dict{Symbol,Any}(), s.prologue, s.active, reader)
+    scope = isnothing(held) ? _KernelScope(ctx, s.bindings, s.constants, record, methods, Dict{Symbol,Any}(), nothing,
+        Dict{Symbol,Any}(), Dict{Symbol,Any}(), s.prologue, s.active, reader) :
+        _configured_scope(s, held, stem, record, methods)
     ctx.build.texts[scope.records] = state
     for n in inputs
         haskey(actual, n) && continue
@@ -1901,6 +1917,7 @@ Base.@nospecializeinfer function _kernel_instance!(s, name::Symbol, @nospecializ
             ". A carried value that no update writes stays what it was at entry. $_CHANGING_INPUT"))
         getfield(state.defaults, n)(scope)
     end
+    isnothing(held) || _held_layouts!(ctx, held, scope)
     getfield(state, :equations)(scope)
     # What an equation of the state fixed stays with the state's scope, and the name that its record has for the field
     # has no quantity. A copy that meets the name in another text asks for it here (`_known_name`).
@@ -1929,7 +1946,7 @@ Base.@nospecializeinfer function _kernel_instance!(s, name::Symbol, @nospecializ
     # The state's own scope keeps the record it was set up with: there the inner state is found first.
     outward = isempty(scope.members) && isempty(scope.records) ? record : NamedTuple{Tuple(names)}(Tuple(Any[
         _kernel_outward(scope, actual, n, getfield(record, n)) for n in names]))
-    s.members[name] = _KernelMember(scope, state, outward, own)
+    s.members[name] = _KernelMember(scope, isnothing(held) ? state : _holders_view(held), outward, own, held)
     # A text that is handed the record finds the state by it, and asks that state's own scope what the
     # build knows of a field (`_kernel_held`).
     push!(ctx.build.held_states, name => s.members[name])
@@ -1986,7 +2003,10 @@ end
 # A record that an update of the state makes later is not known where the state is set up.
 Base.@nospecializeinfer function _kernel_outward(scope, actual::Dict{Symbol,Any}, n::Symbol, @nospecialize(slot))
     slot isa Symbol || return slot
-    haskey(scope.members, n) && return scope.members[n].record
+    if haskey(scope.members, n)
+        member = scope.members[n]
+        return isnothing(member.held) ? member.record : _member_record(member)
+    end
     haskey(actual, n) && return slot
     made = get(scope.records, n, nothing)
     made isa NamedTuple ? made : slot
