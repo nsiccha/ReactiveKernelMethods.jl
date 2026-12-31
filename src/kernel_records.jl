@@ -785,6 +785,10 @@ Base.@nospecializeinfer function _kernel_taking(s, @nospecialize(target), dest::
     # What the build fixed of a field is no value that a quantity takes.
     isempty(_fixed_apart(record, value)) ? record : dest
 end
+_fixed_said(@nospecialize(x)) = x isa _Built ? repr(x.value) : "a value of the run"
+_other_built_said(@nospecialize(a), @nospecialize(b)) = a isa NamedTuple && b isa NamedTuple ?
+    join(("`$n` is $(_fixed_said(getfield(a, n))) there and $(_fixed_said(getfield(b, n))) here" for n in _fixed_apart(a, b)), ", ") :
+    "$(_fixed_said(a)) there and $(_fixed_said(b)) here"
 # The fields in which the records `a` and `b` differ in what the build fixed (`_differs_built`).
 Base.@nospecializeinfer function _fixed_apart(@nospecialize(a), @nospecialize(b))
     found = Symbol[]
@@ -1197,7 +1201,7 @@ Base.@nospecializeinfer function _kernel_apart(s, places::_Places, @nospecialize
     _beside!(targets, values, places, value, nothing)
     records = any(_holds_record, values)
     for t in targets
-        records |= _holds_record(t isa _Name ? _kernel_refers(s, t.name) : t)
+        records |= _holds_record(t isa _Name ? _kernel_there(s, t.name) : t)
     end
     records || return nothing
     empty!(targets)
@@ -1282,7 +1286,7 @@ end
 Base.@nospecializeinfer function _check_one_value(s, @nospecialize(targets::Tuple), @nospecialize(line::Tuple))
     for i in 1:nfields(targets)
         target = getfield(targets, i)
-        held = target isa _Name ? _kernel_refers(s, target.name) : target
+        held = target isa _Name ? _kernel_there(s, target.name) : target
         held isa NamedTuple || continue
         _check_only_read(s, held)
         # The words below propose a named tuple for the name, which an argument does not take.
@@ -1339,12 +1343,18 @@ Base.@nospecializeinfer function _kernel_store!(s, @nospecialize(targets::Tuple)
         # A name in which the syntax pass holds a name before a later step, at a place that keeps a name
         # (`_hold_name!`), stands for the record, the stream, the state or the function itself (`_kernel_keeps`).
         if target isa _Name && target.name in s.source.build.frame.kept && haskey(s.arguments, target.name) &&
-                _kernel_keeps(s, value)
+                !(value isa _Built) && _kernel_keeps(s, value)
             s.arguments[target.name] = value
             records = true
             continue
         end
-        dest = target isa _Name ? _kernel_refers(s, target.name) : target
+        # `x = kind`, where `constants` gives `kind` a `Symbol` or `nothing`.
+        target isa _Name && _is_fixed_name(s, value) && (value = _Built(_constant_value(s, value)))
+        # `x = flag`, where the build fixed `flag` as a number or a `Bool`: a name of the update holds that for the run.
+        value isa _Built && value.value isa Union{Bool,Integer} && (value = _built_quantity(s, value.value))
+        dest = target isa _Name ? _kernel_there(s, target.name) : target
+        # A name that held a value of the build takes its quantity again (kernel_known.jl).
+        target isa _Name && !(value isa _Built) && (dest = _leave_known!(s, target.name, dest; record=_holds_record(value)))
         _check_only_read(s, dest)
         target isa _Name && _check_state_argument(s, target.name, dest, value)
         target isa _Name && value !== dest && _check_second_name(s, target.name, dest)
@@ -1353,7 +1363,7 @@ Base.@nospecializeinfer function _kernel_store!(s, @nospecialize(targets::Tuple)
         target isa _Name && _note_first_given!(s, dest)
         dest isa Symbol && (target isa _Name ? _own_assigned!(s, target.name, dest) : _check_owned_write(s.source, dest))
         if value isa _Built
-            # `b = a`, where the build fixed `a`: an update gives no name such a value (`_kernel_bind!`).
+            # `b = a`, where the build fixed `a` as a `Symbol` or `nothing`.
             target isa _Name || throw(ArgumentError("a field cannot take $(_built_text(value)) here; " *
                 "write the record anew, as in `r = (; r..., field=value)`"))
             _kernel_bind!(s, target.name, value.value, false, line)
@@ -1361,8 +1371,10 @@ Base.@nospecializeinfer function _kernel_store!(s, @nospecialize(targets::Tuple)
             continue
         end
         had = target isa _Name && _had_value(s, target.name, dest)
-        target isa _Name && push!(s.source.build.frame.set, target.name)
-        # A name that held `nothing` takes a quantity of its own.
+        # Asked before the line counts as one that gives the name a value.
+        other_built = target isa _Name && !haskey(s.arguments, target.name) && _takes_other_built(s, target.name)
+        target isa _Name && _note_set!(s, target.name)
+        # A name for which a call gave a value of the build, or that starts anew, takes a quantity of its own.
         target isa _Name && !_holds_record(value) && (dest isa _Built || dest isa Symbol && _starts_anew(s, target.name)) &&
             (dest = _kernel_target(s, target.name))
         # `rec = p`, where the quantity `p` holds a named tuple as one value.
@@ -1385,9 +1397,9 @@ Base.@nospecializeinfer function _kernel_store!(s, @nospecialize(targets::Tuple)
                 # The name held `nothing`, or a record with other fields fixed
                 # at build: it stands for another record from here on.
                 facts = s.source.build
-                haskey(s.arguments, target.name) || throw(ArgumentError(
+                haskey(s.arguments, target.name) || other_built || throw(ArgumentError(
                     "`$(target.name)` holds a record with fields fixed when the method is built, and takes one here that " *
-                    "fixes others; give that record another name"))
+                    "fixes others: $(_other_built_said(dest, value)). Give that record another name"))
                 facts.depth > facts.frame.floor &&
                     _built_refusal(s, target.name, nothing, "takes a record with other fields", line)
                 # The words that wait for an argument which the call itself made, where nothing reads the name after
@@ -1498,6 +1510,10 @@ Base.@nospecializeinfer function _kernel_literal!(s, target, @nospecialize(entri
     for i in 1:nfields(entries)
         entry, text = getfield(entries, i), getfield(given, i)
         name, value = first(entry), last(entry)
+        # `(; at=kind)` in an update, where `constants` gives `kind` a `Symbol` or `nothing`: the field holds that.
+        isnothing(name) || isnothing(_kernel_update(s)) || !_is_fixed_name(s, value) || (value = _Built(_constant_value(s, value)))
+        # `(; on=false)`, and `(; on=flag)` where a call gave `flag` a literal: a later line can give the field another value.
+        value isa _Built && value.literal && (value = _built_quantity(s, value.value))
         if isnothing(name)
             value = _kernel_unpack(s, value)
             for j in 1:nfields(value)
