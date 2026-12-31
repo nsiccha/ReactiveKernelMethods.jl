@@ -12,14 +12,10 @@
 using PrecompileTools: @setup_workload, @compile_workload
 using Preferences: @load_preference
 
-# A first NUTS in a fresh process. The builders of the NUTS method, of its
-# resolved program, of its compiled driver and of its JAX text are the same
-# code for every target, so the package image can hold them compiled. This
-# block goes through a first use on a small closed target with a fixed key:
-# the method, its program, its driver and one transition under both stopping
-# rules, the JAX text with a diagonal and a dense metric, an adapting segment
-# as a prepared method and the warm-up method with its JAX text. It needs no
-# Python and writes no file. It comes before the workload below, and it
+# Precompile a first Julia transition under both stopping rules and a
+# prepared adapting segment. The optional JAX workload uses the same
+# target in ReactiveKernelMethodsJAXExt. Neither workload runs Python or
+# writes files. This block comes before the small driver below and
 # empties the two tables it fills: the prepared kernel of `nuts_variates`, and
 # the lists of inputs that `nuts_inputs` and its like keep, each with a
 # schedule (`_NUTS_ENTRIES`, nuts_state.jl). A list is found again by the
@@ -34,8 +30,6 @@ using Preferences: @load_preference
 
 """Whether this image ran the Julia sampler workload."""
 const _NUTS_WORKLOAD = Ref(false)
-"""Whether the sampler workload also generated JAX code."""
-const _NUTS_JAX_WORKLOAD = Ref(false)
 
 """The package's preference `nuts_workload`, or `nothing` where no environment sets it."""
 _nuts_preference() = @load_preference("nuts_workload", nothing)
@@ -70,11 +64,12 @@ _precompile_destination(x::AbstractArray) = similar(x)
 _precompile_destination(x::Union{Tuple,NamedTuple}) = map(_precompile_destination, x)
 _precompile_destination(x) = nothing
 
-@setup_workload let workload = _precompile_nuts(_nuts_preference(), dirname(@__DIR__))
-    if workload !== :none
-        let q = [-0.4, 0.1, 0.3], d = length(q), value = -sum(abs2, q) / 2,
-                black_box = BlackBoxKernel(:eval; native=NativeBinding((q, control) -> (-sum(abs2, q) / 2, -q)),
-                    jax=JAXBinding("rkm_nuts", "value_gradient"))
+_precompile_target() = BlackBoxKernel(:eval; native=NativeBinding((q, control) -> (-sum(abs2, q) / 2, -q)),
+    jax=JAXBinding("rkm_nuts", "value_gradient"))
+
+@setup_workload begin
+    if _precompile_nuts(_nuts_preference(), dirname(@__DIR__)) !== :none
+        let q = [-0.4, 0.1, 0.3], d = length(q), value = -sum(abs2, q) / 2, black_box = _precompile_target()
             @compile_workload begin
                 # The call that `examples/samplers/nuts.jl` shows, statement for statement and
                 # with its keywords in its order, under both stopping rules. An image holds
@@ -115,11 +110,6 @@ _precompile_destination(x) = nothing
                     transition!(workspace, destinations, bound; inputs=resolved_inputs(template,
                         (; key=UInt64(98), position=q, logdensity=value, gradient=-q)))
                 end
-                if workload === :full
-                    for metric in (:diagonal, :dense)
-                        jax_nuts_source(reactive_nuts_method(; value_and_gradient=black_box, rule=:blackjax, metric))
-                    end
-                end
                 let target = PureKernel(_precompile_gaussian; have=(:position, :control),
                         want=(:logdensity, :gradient))
                     method = nuts_segment_method(; value_and_gradient=target, rule=:dynamichmc)
@@ -133,21 +123,12 @@ _precompile_destination(x) = nothing
                     transition!(workspace, map(n -> _precompile_destination(prototypes[n]), results), nothing;
                         inputs=map(n -> prototypes[n], inputs))
                 end
-                if workload === :full
-                    prototype = warmuphmc_prototype(Float64, d; n_draws=1000, segment_evaluations=256,
-                        segment_length=64, max_tree_depth=8)
-                    warmup = warmuphmc_method(; prototype, value_and_gradient=BlackBoxKernel(:value_and_gradient;
-                        native=NativeBinding((q, control) -> (-sum(abs2, q) / 2, -q))))
-                    jax_source(warmup, warmuphmc_carried(warmup))
-                    _NUTS_JAX_WORKLOAD[] = true
-                end
             end
         end
         # `nuts_variates` keeps its prepared kernel: a session makes it again at
         # its first call.
         _NUTS_VARIATES[] = nothing
-        # Drop the schedules of the two transitions, the segment and any JAX
-        # texts. No method of a session is one of theirs.
+        # No method of a session uses the schedules of the two transitions or segment.
         lock(() -> empty!(_NUTS_ENTRIES), _NUTS_ENTRIES_LOCK)
         _NUTS_WORKLOAD[] = true
     end

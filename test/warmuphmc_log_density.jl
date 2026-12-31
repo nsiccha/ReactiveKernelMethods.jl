@@ -5,6 +5,7 @@ module WarmupLogDensity
 # density inside, and the data are given to each of them apart from the method, so that one method, one compiled round
 # and one module serve every dataset of the model.
 using Test, Random, ReactiveKernelMethods
+import ReactiveKernelsJAX
 using ReactiveKernels: @kernel, @traceable, KernelSpec, random_fold
 import ReactiveKernelMethods as RKM
 import DifferentiationInterface as DI

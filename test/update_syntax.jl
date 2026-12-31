@@ -1,6 +1,7 @@
 # Ordinary Julia in updates, and records in states. Every case states its
 # expected value, and runs on the interpreter, as native Julia and under JAX.
 using Test, ReactiveKernelMethods, LinearAlgebra
+import ReactiveKernelsJAX
 using ReactiveKernelsCpp
 import ReactiveKernels
 

@@ -2,6 +2,7 @@
 # later. The tests of warm-ups with a log density include this file in their own modules, after
 # test/warmuphmc_rounds.jl, and test/warmuphmc_log_density.py runs the emitted modules and compares.
 using Test, ReactiveKernelMethods
+import ReactiveKernelsJAX
 import JSON
 
 # What a chain carries, in the form of `warmuphmc_state_spec`: a module in JAX starts from one of these and ends at

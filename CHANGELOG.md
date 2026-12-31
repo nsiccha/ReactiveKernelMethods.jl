@@ -9,6 +9,45 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.103
+
+### Load the JAX printer explicitly
+
+- **Breaking:** Add `ReactiveKernelsJAX` to the project that writes JAX code.
+  Use the same ReactiveKernels repository revision as the core and the
+  `packages/ReactiveKernelsJAX` subdirectory (see [Install](README.md#install)).
+  Run `using ReactiveKernelsJAX` before calling `jax_source`, `jax_kernels`,
+  `jax_nuts_source`, `write_pathfinder_starts`, `write_replica_exchange` or
+  `export_brm_method` with its default `emit=true`. This includes the BRM
+  panel export, `WarmupHMCGPU` and GPU SVI fits that generate JAX code.
+  The two packages can load in either order. The export names are unchanged.
+- Native Julia sampling, BRM checkpoints with `emit=false` and running a
+  previously generated Python module need no printer. With
+  `nuts_workload = true` the optional JAX extension precompiles diagonal
+  and dense NUTS and warm-up code generation. The main package can
+  precompile without either printer.
+
+### Dual averaging counts completed updates
+
+- **Breaking:** `m` in a dual-averaging record and `da_m` in a chain now
+  start at 0 on restart and reach 1 after the first fit. Start a fresh
+  history when upgrading. A saved state from the old convention counts
+  one extra update. Changing the count alone cannot recover the average
+  of proposals made with the new weights. Before the first fit, use
+  `dual_averaging_averaged_step_size(state, actual_step)` to keep the
+  exact current step, including any halving.
+- The first proposed step now has weight one. With the same seed,
+  an adapting chain in `warmuphmc_method` can change from its second
+  transition onward, including later restarts and draws. The dense rule that
+  averages the steps already taken keeps its numerical sequence.
+- With `stepsize_adaptation_limit=2`, the chain fits once and freezes
+  that first proposal. It can be too large and make every draw divergent.
+  The default limit of 50 allows 49 fits. Limits of 0 and 1 skip fitting.
+- **Breaking:** after an adapting restart, the first transition takes
+  the exact step passed to a custom rule's `restart!`, as after a search.
+  A rule that changes `step` in `restart!` can no longer override it.
+  Supply the next proposal through `fit!`.
+
 ## 0.1.102
 
 ### Supported expressions in states and free updates

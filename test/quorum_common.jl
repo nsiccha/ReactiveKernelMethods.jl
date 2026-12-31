@@ -1,3 +1,5 @@
+import ReactiveKernelsJAX
+
 # A quorum method names the source quantities that every chain of a batch holds
 # with the same value (`common`); here it is the number of steps in a round.
 # The native quorum and the emitted JAX drivers refuse a batch that differs in

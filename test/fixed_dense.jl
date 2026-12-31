@@ -6,11 +6,12 @@ import ReactiveKernelMethods as RKM
 # warm-ups hold them.
 module DenseWindowPieces
 using ReactiveKernelMethods: @kernel, dual_averaging, stan_windows, welford
-@kernel step_size_rule(acceptance, target, gamma, t0, kappa) = begin
+@kernel step_size_rule(acceptance, target, gamma, t0, kappa, actual_step) = begin
     da = dual_averaging(; target, gamma, t0, kappa)
     step_size = da.step
     again!() = begin
-        restart!(da, da.average)
+        kept = ifelse(da.m == 0, actual_step, da.average)
+        restart!(da, kept)
     end
     adapt!() = begin
         fit!(da, acceptance)
@@ -47,24 +48,22 @@ end
         fields = (:mu, :m, :hbar, :log_step, :log_step_bar)
         state = map(n -> Symbol(:da_, n), fields)
         held(record) = NamedTuple{state}(values(record))
-        # The text is the three functions of `src/dual_averaging.jl` over the record of the state. The
-        # state's updates call them and take the fields of what they return, and so does the rule of the
-        # NUTS segment. The arithmetic is written out here once more, as the updates had it before the
-        # functions were their text, so the numbers of a warm-up are held and not only the two routes.
+        # Drive the held rule and the shared functions from the same
+        # start. Compute the reference separately from the equations.
         start = dual_averaging_restart(T(0.3))
         @test keys(start) == fields
-        @test values(start) === (log(T(10)) + log(T(0.3)), 1, zero(T), log(T(0.3)), zero(T))
+        @test values(start) === (log(T(10)) + log(T(0.3)), 0, zero(T), log(T(0.3)), zero(T))
         build(update) = compile_state_transition(DenseWindowPieces.step_size_rule, update,
-            (; acceptance=T(0.5), settings..., held(start)...); outputs=(state..., :step_size))
+            (; acceptance=T(0.5), actual_step=T(0.3), settings..., held(start)...);
+            outputs=(state..., update === :again! ? :kept : :step_size))
         again, adapt, adapt_used = build(:again!), build(:adapt!), build(:adapt_used!)
-        restarted = run!(again; held(start)..., da_log_step_bar=log(T(0.7)))
+        restarted = run!(again; held(start)..., da_m=1, da_log_step_bar=log(T(0.7)))
         @test values(restarted)[1:5] === values(dual_averaging_restart(exp(log(T(0.7)))))
-        # A state that no update has moved since its restart has averaged no step. Its `log_step_bar` is the
-        # zero of the restart, so it keeps the step size 1, whatever step size it was restarted from.
-        unmoved = run!(again; held(start)...)
-        @test values(unmoved)[1:5] === values(dual_averaging_restart(one(T)))
-        # The update as DynamicHMC and WarmupHMC run it: the first one is iteration two, and the
-        # average takes the step this update proposes.
+        half = T(0.3) / 2
+        unmoved = run!(again; held(start)..., actual_step=half)
+        @test unmoved.kept === half
+        @test values(unmoved)[1:5] === values(dual_averaging_restart(half))
+        # The proposal average starts with the first update.
         ours, theirs = held(start), start
         mu, m, hbar, log_step, log_step_bar = values(start)
         for acceptance in T[0.95, 0.2, 0.81, 1.0, 0.0, 0.6]
@@ -85,11 +84,11 @@ end
         ours, theirs = held(start), start
         mu, m, hbar, log_step, log_step_bar = values(start)
         for acceptance in T[0.95, 0.2, 0.81, 1.0, 0.0, 0.6]
+            m += 1
             t = T(m)
             hbar += (settings.target - acceptance - hbar) / (t + 10)
             log_step_bar += t^T(-0.75) * (log_step - log_step_bar)
             log_step = mu - sqrt(t) / T(0.05) * hbar
-            m += 1
             theirs = dual_averaging_update_used(theirs, acceptance, values(settings)...)
             @test values(theirs) === (mu, m, hbar, log_step, log_step_bar)
             ours = NamedTuple{state}(values(run!(adapt_used; ours..., acceptance))[1:5])
@@ -137,6 +136,19 @@ end
     end
 end
 
+@testset "a partial first dense tree keeps the actual step" begin
+    target = BlackBoxKernel(:value_and_gradient; native=NativeBinding((q, c) -> (-sum(abs2, q)/2, -q)))
+    p = fixed_dense_prototype(Float64, 2; segment_evaluations=1, warmup=20, max_tree_depth=3)
+    method = fixed_dense_method(; value_and_gradient=target, prototype=p)
+    step = nextfloat(0.001) / 2
+    state = fixed_dense_state(method, p; key=UInt64(2), sampling_key=UInt64(3), step_size=step)
+    @test read!(state, :average_step) === step
+    run!(state, method.method)
+    @test read!(state, :in_transition)
+    @test (read!(state, :da_m), read!(state, :da_t)) === (0, 0.0)
+    @test read!(state, :average_step) === read!(state, :step_size) === step
+end
+
 @testset "dense warm-up against one leapfrog step per transition" begin
     # At depth one the tree proposes its only leaf with the Metropolis
     # probability. Replay the chain with the same noise, a triangular solve
@@ -148,6 +160,8 @@ end
     metric = [1.0 0.3; 0.3 1.5]
     state = fixed_dense_state(method, proto; key, sampling_key=UInt64(3), position=q,
         step_size=step, inverse_mass=metric)
+    @test read!(state, :average_step) === step
+    @test read!(state, :da_m) === 0
     da = dual_averaging_restart(step)
     window = zeros(2, 15)
     for i in 1:20
@@ -179,6 +193,11 @@ end
 
         run!(state, method.method)
         @test read!(state, :warmup_index) == i
+        @test read!(state, :da_m) == da.m == (i < 18 ? i : i - 18)
+        @test read!(state, :da_t) === Float64(da.m)
+        if i == 18
+            @test read!(state, :step_size) === read!(state, :average_step)
+        end
         @test read!(state, :position) ≈ q
         @test read!(state, :step_size) ≈ step
         @test read!(state, :average_step) ≈ average

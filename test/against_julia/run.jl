@@ -27,6 +27,9 @@ const TABLE = ARGS[1]
 option(name, default) = (i = findfirst(startswith(name * "="), ARGS); isnothing(i) ? default : split(ARGS[i], '='; limit=2)[2])
 const ONLY_USED, ONE_EACH, BESIDE = "used" in ARGS, "first" in ARGS, parse(Int, option("beside", "0"))
 const CHOSEN = Tuple(Symbol.(split(option("routes", "interpreter,julia,jax"), ',')))
+if :jax in CHOSEN
+    import ReactiveKernelsJAX
+end
 
 function chosen()
     forms = sort!(filter(form -> !ONLY_USED || form in Texts.USED, Texts.forms()); by=!in(Texts.USED))

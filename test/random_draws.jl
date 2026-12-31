@@ -3,6 +3,7 @@
 module TestRandomDraws
 
 using Test, Random, LinearAlgebra, ReactiveKernelMethods
+import ReactiveKernelsJAX
 using ReactiveKernelsCpp
 using ReactiveKernelMethods: @kernel
 using ReactiveKernels: @traceable, prepare, random_normals, random_uniforms, random_normal, random_uniform, random_bool, random_fold,

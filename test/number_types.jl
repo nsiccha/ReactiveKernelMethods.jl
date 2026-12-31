@@ -6,6 +6,7 @@ module TestNumberTypes
 # `Float64`: the interpreter and compiled Julia went on with the `Int`, C++ and JAX converted some of them.
 
 using Test, ReactiveKernelMethods
+import ReactiveKernelsJAX
 import ReactiveKernelMethods as R
 using ReactiveKernelMethods: @kernel
 

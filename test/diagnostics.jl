@@ -20,6 +20,7 @@
 module DiagnosticsTests
 using Test
 using ReactiveKernelMethods
+import ReactiveKernelsJAX
 # The parts and the kernel are not exported.
 using ReactiveKernelMethods: prefix_sortperm, average_ranks, rank_normal_scores, normal_quantile, linear_quantile,
     values_change, chain_halves, chain_variances, chain_autocovariance, chain_autocovariances, psis_tail_length,

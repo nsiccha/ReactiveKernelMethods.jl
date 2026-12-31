@@ -381,12 +381,15 @@ end
 """
     jax_kernels(kernels::NamedTuple; float_type, runtime_checks = :raise)
 
+Load the printer first (`using ReactiveKernelsJAX`).
+
 Emit a named collection of RK kernels as one standalone Python module. With
 `runtime_checks = :checkify` a failed runtime check is a
 `jax.experimental.checkify` check, which each kernel collects
 (see `jax_source(::ResolvedMethod)`).
 """
 function jax_kernels(kernels::NamedTuple; float_type=_kernels_precision(values(kernels)), runtime_checks=:raise)
+    _need_back_end(:jax, :jax_kernels)
     checkify = _jax_checkify(runtime_checks)
     all(k -> k isa PureKernel, kernels) || throw(ArgumentError("jax_kernels expects pure RK kernels"))
     names = Set(String.(keys(kernels)))
@@ -415,6 +418,8 @@ end
 """
     jax_source(method; float_type, runtime_checks = :raise)
 
+Load the printer first (`using ReactiveKernelsJAX`).
+
 Emit a standalone Python module. Pure kernels are emitted by ReactiveKernels;
 black-box kernels keep their target imports. `initialize(**values)` takes every
 source value and optional shape/dtype prototypes for invalid caches. Missing
@@ -427,8 +432,10 @@ types declare (`Float64` if none does). `runtime_checks` is `:raise` or
 JAX leaves low-rank NUTS directions unchecked, so with `D = I` a single
 column `U = [1,1]` and `S = [1/4]` can keep `q₁ + q₂` fixed forever.
 """
-jax_source(method::MethodSpec; float_type=nothing, runtime_checks=:raise) =
+function jax_source(method::MethodSpec; float_type=nothing, runtime_checks=:raise)
+    _need_back_end(:jax, :jax_source)
     _jax_module(method, nothing; float_type, runtime_checks)
+end
 
 function _quorum_precision(q::QuorumMethod)
     q.prototypes !== nothing && return _sampler_precision(q.prototypes)
@@ -437,6 +444,8 @@ end
 
 """
     jax_source(method::QuorumMethod; float_type, runtime_checks = :raise)
+
+Load the printer first (`using ReactiveKernelsJAX`).
 
 Emit the per-chain module of `jax_source(method.method)` plus
 `run_quorum(states, min_completed, thresholds)`. `states` is a batch of chain
@@ -468,6 +477,7 @@ operations that run rounds. A method with `data` is refused here: the module
 of `jax_source(::QuorumMethod, ::Tuple)` takes them once.
 """
 function jax_source(method::QuorumMethod; float_type=_quorum_precision(method), runtime_checks=:raise)
+    _need_back_end(:jax, :jax_source)
     isempty(method.data) || throw(ArgumentError(
         "this module keeps every source quantity in a chain's state, and the method has data that stay the same for a " *
         "run ($(join(method.data, ", "))): use `jax_source(method, carried)`, whose module takes them once"))
@@ -673,25 +683,25 @@ def _check_common(*agrees):
         raise ValueError('the chains of a batch must hold the same ' + ', '.join(differing))
 """)
 end
-# How the batch's round maps one chain's `step`: with the common quantities of
-# the batch as values that are not mapped, so that a loop counting to one of
-# them has one count under `vmap`. `plain` is the text of a method without a
-# common quantity, which stays as it was.
-function _quorum_batch_map(vmap, step, plain, common::Bool)
-    common || return plain
-    "    common = _common(states)\n    states = $vmap(lambda s: $(step("_with_common(s, common)")))(states)"
-end
 
-# A mapped cond computes both arms, so skip the entire map if no chain asks
-# for the step. The stateful flag may be stale after run. The resolved module
-# carries it as a value that is always current.
-function _emit_quorum_batch(out, vmap, common; between, reader=nothing)
-    println(out, "def _run_batch(states):\n",
-        _quorum_batch_map(vmap, chain -> "run($chain)", "    states = $vmap(run)(states)", common))
+# Both quorum modules map a round here. Keep common quantities outside the
+# map so a loop over one of them has a single count for the whole batch.
+function _emit_quorum_batch(out, vmap, common; between, reader=nothing, carried=false)
+    println(out, "def _run_batch(states):")
+    common && println(out, "    common = _common(states)")
+    lane = common ? "_with_common(s, common)" : "s"
+    if carried && !between
+        # Preserve the exported text in which _after_round is the identity.
+        println(out, "    states = $vmap(lambda s: _after_round(run($lane)))(states)\n")
+        return
+    end
+    run = common ? "lambda s: run($lane)" : "run"
+    println(out, "    states = $vmap($run)(states)")
     between || return
+    # A mapped cond computes both arms. Skip the map when nobody needs it.
+    # Only the stateful module can have a stale flag after the round.
     isnothing(reader) || println(out, "    states, _ = $vmap($reader)(states)")
-    # The step gets the same unmapped common quantities as the round.
-    step = common ? "$vmap(lambda s: _after_round(_with_common(s, common)))" : "$vmap(_after_round)"
+    step = common ? "$vmap(lambda s: _after_round($lane))" : "$vmap(_after_round)"
     println(out, "    states = jax.lax.cond(jnp.any(states[0][BETWEEN_WHEN]), $step, lambda s: s, states)")
 end
 

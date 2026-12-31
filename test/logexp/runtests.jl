@@ -1,4 +1,5 @@
 using Test, TOML, Enzyme, ReactiveKernelMethods
+import ReactiveKernelsJAX
 using ReactiveKernelMethods: @kernel
 const RKM = ReactiveKernelMethods
 const LEF = RKM.LogExpFunctions

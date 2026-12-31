@@ -3,3 +3,6 @@ benchmark/nutpie_diag_oracle.rs text eol=lf
 benchmark/nutpie_diag_oracle.toml text eol=lf
 benchmark/pathfinder_oracle/pathfinder_oracle.py text eol=lf
 benchmark/pathfinder_oracle/pathfinder_oracle.toml text eol=lf
+
+# The shared dual averaging source and its body are verified byte for byte.
+src/dual_averaging.jl text eol=lf

@@ -30,6 +30,7 @@
 
 using Test
 using ReactiveKernelMethods
+import ReactiveKernelsJAX
 # The scale of an HSGP cell is BayesianRegressionModels' function. ReactiveKernels
 # reads that function's source from the package's ReactiveKernels extension,
 # which loads with ReactiveKernelsPPL, when it emits a frame's score.

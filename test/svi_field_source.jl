@@ -71,6 +71,7 @@
 module SVIFieldSourceTests
 using Test, Random, LinearAlgebra
 using ReactiveKernelMethods, PythonCall
+import ReactiveKernelsJAX
 import ReactiveKernels
 import ReactiveKernels: ad_value_and_jacobian_kernel, ad_value_and_pushforward_kernel
 import DifferentiationInterface: AutoEnzyme

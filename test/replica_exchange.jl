@@ -1,4 +1,5 @@
 using Test, Random, ReactiveKernelMethods
+import ReactiveKernelsJAX
 
 @testset "likelihood exchange in two different sampler frames" begin
     # The even quartic likelihood gives two wells in a standard normal prior.

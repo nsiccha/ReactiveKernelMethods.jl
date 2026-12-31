@@ -35,7 +35,7 @@ function prepare!()
     stale = stale_sampler_programs(programs)
     isempty(stale) || error("""
         generated/samplers differs from what the compiler emits: $(join(stale, ", ")).
-        Refresh it with `julia --project examples/emit_samplers.jl`.""")
+        Refresh it with `julia --project=.local-env examples/emit_samplers.jl`.""")
     empty!(RESULTS)
     empty!(JAX_RESULTS)
     for program in programs

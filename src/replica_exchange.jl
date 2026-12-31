@@ -66,6 +66,8 @@ end
 """
     write_replica_exchange(directory, T=Float64; runtime_checks = :checkify)
 
+Load the printer first (`using ReactiveKernelsJAX`).
+
 Emit the local HMC, pair exchange and quorum kernels for `ReplicaExchangeBundle`
 in the model export's precision. These modules can be shared by exports of the
 same precision. Bind model evaluations and centring maps at run time.
@@ -75,6 +77,7 @@ they are written with `runtime_checks = :checkify` (see
 `jax_source(::ResolvedMethod)`), as the bundle they run with must be.
 """
 function write_replica_exchange(directory, ::Type{T}=Float64; runtime_checks=:checkify) where {T<:Union{Float32,Float64}}
+    _need_back_end(:jax, :write_replica_exchange)
     mkpath(directory)
     z, q = zero(T), zeros(T, 1)
     foreign(name) = BlackBoxKernel(name; native=NativeBinding((args...) -> error("bind the model to $name")))

@@ -1,6 +1,7 @@
 # Inputs shared by the stream tests. To prepare just the Float32 comparison
 # for another device, include this file and call write_float32_cases(directory).
 using Test, LinearAlgebra, ReactiveKernelMethods
+import ReactiveKernelsJAX
 # `leapfrog!` for the search that is written out below.
 using ReactiveKernelMethods: @kernel, leapfrog!
 using ReactiveKernels: random_fold, random_uniform, random_bool, random_normals, rk_cholesky_lower

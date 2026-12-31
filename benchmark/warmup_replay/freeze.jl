@@ -6,6 +6,7 @@
 # same at other dimensions and in Float32. `replay.sh` runs this and the JAX
 # side; `compare.py` compares two versions' outputs.
 using ReactiveKernelMethods, JSON, Random
+import ReactiveKernelsJAX
 import ReactiveKernelMethods as RKM
 
 const CHECKOUT, OUT = realpath(ARGS[1]), ARGS[2]

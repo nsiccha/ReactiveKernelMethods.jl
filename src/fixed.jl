@@ -161,6 +161,8 @@ end
         trace_transition_start = transitions
         if evaluations == 0
             initial_step = step_size
+            # A round can end before the first completed tree and fit.
+            average_step = step_size
             restart!(da, step_size)
             # Once in a chain, in its first round: every round of an active chain evaluates the model.
             observe_chain_start!(; position)
@@ -307,5 +309,6 @@ function fixed_dense_state(method, prototype; key, sampling_key, position=protot
     _whmc_check_inputs(method, prototype)
     _whmc_start(method, merge(_whmc_workspace(method), _whmc_added(method, prototype),
         (; chain_key=_whmc_root_key(prototype.chain_key, key),
-            sampling_key=_whmc_root_key(prototype.sampling_key, sampling_key), position, step_size, inverse_mass)))
+            sampling_key=_whmc_root_key(prototype.sampling_key, sampling_key), position, step_size,
+            average_step=step_size, inverse_mass)))
 end

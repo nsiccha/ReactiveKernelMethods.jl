@@ -225,10 +225,8 @@ end
         density_max, draw_index, n_draws, mass_min_blocks, mass_block_ratio, mass_growth_cap)
     summary = summarize(phase, step_size, sampling_divergences, draw_index, mass, window_step,
         previous_window_step)
-    # Dual averaging of the step size with the count of DynamicHMC and WarmupHMC
-    # (`fit!`): a restart is iteration one, where Stan's first update is, and the
-    # average takes the step each update proposes, as Stan's does. BlackJAX's
-    # warm-up in `fixed.jl` differs in both (`fit_used!`).
+    # Each fit averages its proposal. The dense chain in fixed.jl averages
+    # the step used by the transition. Both count completed updates.
     da = dual_averaging(; target=target_acceptance)
     # The halo: the leaves the metric is fitted to.
     halo = leaf_recorder(; point, rows=ring, thin, capacity=recording_target, pick=pick_halo_leaf,
@@ -348,14 +346,9 @@ end
     # from the halo and empty the halo. The dropped draws leave the chain's
     # blocks at the end of the round (`join_blocks!`).
     #
-    # The average is read after an update alone (WarmupHMC's
-    # `_settled_stepsize`). Where transitions adapt, one has updated it in
-    # every epoch that a restart ends: the transition that ends a window is at
-    # least the epoch's first, and the first adapts. Where none adapts, dual
-    # averaging has averaged no step and its average is 1, whatever the step
-    # size. The chain then keeps its step size and is left to search again
-    # (`phase = 2`), which it does at the start of its next round, when the
-    # metric of this restart is in place (`_restart_unadapted_stepsize!`).
+    # A window ends after at least one transition. Its first transition
+    # fits exactly when the limit exceeds one. Otherwise keep the actual
+    # step until the next round searches under the newly installed metric.
     restart_epoch!() = begin
         restarts += 1
         draw_index = 0
@@ -365,7 +358,8 @@ end
         phase = ifelse(stepsize_adaptation_limit > 1, 1, 2)
         final_step = ifelse(stepsize_adaptation_limit > 1, da.average, step_size)
         restart!(da, final_step)
-        step_size = ifelse(stepsize_adaptation_limit > 1, da.step, final_step)
+        # As at the initial search, keep the exact value given to restart!.
+        step_size = final_step
         epoch_transitions = 0
         if adapt_centering
             select_centering!()
@@ -667,8 +661,8 @@ end
             fit!(da, acceptance_rate)
             step_size = da.step
         elseif epoch_transitions == stepsize_adaptation_limit
-            # With a limit of 1 no update has run before this transition, so
-            # there is no average to read and the step size of the search stays.
+            # With a limit of 1 there was no fit. Keep the search step even
+            # though ifelse can evaluate the rule's average.
             step_size = ifelse(stepsize_adaptation_limit > 1, da.average, step_size)
         else
             record_draw!()
@@ -1061,17 +1055,15 @@ more or fewer than `recording_target`. The default is `:online`. A positive
 
 `stepsize_adaptation_limit` (50) is the number of the transition, counted from
 each restart, at whose end the chain fixes its step size. The transitions
-before it adapt, so a limit of `L` gives `L - 1` updates of dual averaging.
-With few updates the step size kept is nearer to 1 than the adapted steps,
-because the average of DynamicHMC's count still has weight on its start: where
-the adapted steps are 0.01, a limit of 2 keeps 0.065, a limit of 5 keeps 0.016
-and the default keeps 0.0100 ([`dual_averaging_update`](@ref) has the weights).
+before it adapt, so a limit of `L` gives `max(L - 1, 0)` updates in an epoch
+that reaches the limit. The first update has weight one. With a limit of 2
+the chain keeps that first proposal. With the default limit it averages
+49 proposals on the log scale (see [`dual_averaging_update`](@ref)).
 
 A limit of 0 or 1 adapts no step size, and the chain samples with one that
 passed the test of its search, which is WarmupHMC's rule from 0.3.61. Where the
 search halved, that is its result. Where it doubled, its result is the first
-step size to fail, and the chain takes half of it. Give 2 or more to adapt:
-for those limits nothing differs from earlier versions.
+step size to fail, and the chain takes half of it.
 
 Such a chain searches again after each restart, at the point where it is and
 under the metric of the restart, because the step size of a window belongs to
@@ -1548,13 +1540,20 @@ cells without the rule. In single precision the rule needs
 `c * |log scale|` below 88.7 (a control below 0.6 at -150, below 0.9 at -110);
 past that the cell has no finite loss and keeps its control.
 
+For fresh histories the default rule shares its dual averaging code with
+WarmupHMC 0.3.65. The first update gives the proposed log step weight one.
+Start a fresh history when upgrading to RKM 0.1.103. At adaptation limits of
+0 and 1 the chain skips fitting and uses a step that passed the search, as
+in WarmupHMC 0.3.61. See [`warmuphmc_prototype`](@ref) for the restart rule.
+
 A positive `max_reflections` on the prototype adds the adaptive frame of
 WarmupHMC 0.3.64. The chain sets `window_pending` at a window boundary and
 completes that window in its own step between rounds. This includes any
 centring transport. Individual callers of a round must also run the step
 when the flag is true. Other chains can continue their own trees.
 
-The following later rules also apply to the default diagonal method.
+The method also adopts the following changes to WarmupHMC since 0.3.14, with
+and without reflections.
 
 - the whole-chain check of level walks (WarmupHMC 0.3.46);
 - the one-sided limit of the diagonal scale (0.3.20): where the recorded
@@ -1604,10 +1603,15 @@ it tests a turn by the rule that its pieces are of, which is DynamicHMC's or Sta
 
 `step_size_rule` has another state held in place of the chain's dual averaging (manual: "Adding code to
 a sampler"). A rule gives the input `target`, the updates `restart!(step_size)` and `fit!(acceptance)`,
-and the values `step` and `average`; its header may also name `epoch_transitions` and `restarts`. The
+and the values `step` and `average`. Its header may also name `epoch_transitions` and `restarts`. The
 prototype is built with the same rule, which carries the rule's other inputs as `da_<name>`
 ([`warmuphmc_prototype`](@ref)). A rule may hold a state in its own text, also the package's
 `dual_averaging`: it gives that state the rule's own values to keep and calls its updates.
+
+The first transition after a search or an adapting restart uses the exact argument to `restart!`.
+Changing `step` inside a custom `restart!` no longer changes that transition. The chain takes `step`
+after each `fit!`. It selects `average` at the adaptation limit or on an adapting restart, only if
+the epoch has had a fit. Define `average` even before the first fit because `ifelse` can evaluate both arms.
 """
 function warmuphmc_method(; value_and_gradient::Union{Nothing,BlackBoxKernel,PureKernel,ReactiveKernels.KernelSpec}=nothing,
         logdensity=nothing, prototype::NamedTuple,

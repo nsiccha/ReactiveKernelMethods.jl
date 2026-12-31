@@ -1,6 +1,7 @@
 module TestJAXPreparedMetadata
 using Test
 using ReactiveKernelMethods
+import ReactiveKernelsJAX
 using ReactiveKernelMethods: @kernel
 using ReactiveKernels: @traceable
 

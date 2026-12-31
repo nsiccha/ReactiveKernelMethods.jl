@@ -45,6 +45,7 @@ module ClaimsSamplers
 # transition.
 using Test
 import ReactiveKernelMethods as RKM
+import ReactiveKernelsJAX
 include("claims_fixtures.jl")
 
 const DIMENSIONS = (2, 5)

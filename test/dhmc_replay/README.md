@@ -82,10 +82,11 @@ probabilities (`test/dhmc_transitions.jl`). To run that check alone, call
 The oracle records calls to the actual target and checks their order.
 
 For both stopping policies, including the complete endpoint and proposal states,
-run the following from the repository root with JAX installed in Python.
+run the following from the repository root with JAX in Python and
+ReactiveKernelsJAX in the [checkout environment](../../README.md#install).
 
 ```sh
 directory=$(mktemp -d)
-julia --project=. test/dhmc_replay/cross_target.jl "$directory"
+julia --project=.local-env test/dhmc_replay/cross_target.jl "$directory"
 PYTHONPATH=python python test/dhmc_replay/cross_target.py "$directory"
 ```

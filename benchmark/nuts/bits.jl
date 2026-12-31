@@ -29,6 +29,9 @@ const ALL = ["single-Float64-dynamichmc", "single-Float64-blackjax", "single-Flo
 const PARTS = let chosen = filter(a -> a != "small", ARGS[3:end])
     isempty(chosen) ? (SMALL ? ["single-Float64-dynamichmc", "single-Float64-blackjax", "segment", "advance", "search", "jax"] : ALL) : chosen
 end
+if "jax" in PARTS || "time" in PARTS
+    import ReactiveKernelsJAX
+end
 const OUT = open(RESULT, "w")
 println(OUT, "# ReactiveKernelMethods ", pkgversion(ReactiveKernelMethods), " at ", PACKAGE, SMALL ? " (small)" : "")
 

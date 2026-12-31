@@ -403,6 +403,7 @@ end
 module WarmupHMCVerdicts
 using Test, Random
 import ReactiveKernelMethods as RKM
+import ReactiveKernelsJAX
 import WarmupHMC as WH
 
 const CODES = Dict(:divergence => 3, :stepsize => 4, :low_mass => 5)

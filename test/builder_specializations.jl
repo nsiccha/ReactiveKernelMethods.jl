@@ -6,6 +6,7 @@ module TestBuilderSpecializations
 # One compiled copy now serves every kernel,
 # so the package image holds it.
 using Test, ReactiveKernelMethods, LinearAlgebra
+import ReactiveKernelsJAX
 using ReactiveKernelMethods: @kernel
 import ReactiveKernels
 import ReactiveKernelMethods as R

@@ -26,7 +26,7 @@ single precision, and `n` has to be a 64-bit integer.
     run!(look; n = 100).rhat                                  # interpreted
     prepared = prepare_julia(look)
     transition!(prepared; draws = later, n = 250).ess_bulk    # compiled Julia
-    jax_source(look)                                          # the same method as a JAX module
+    jax_source(look)                                          # after `using ReactiveKernelsJAX`
     cpp_source(look)                                          # and as portable C++, after `using ReactiveKernelsCpp`
 
 A look changes nothing: the method's update is empty and every output is a field of the state, computed from the
