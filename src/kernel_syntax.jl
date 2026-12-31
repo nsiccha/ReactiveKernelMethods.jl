@@ -4,7 +4,10 @@
 # body that already uses those statements comes back as it was written.
 #
 # The private forms carry what Julia's syntax has no head for:
-#   Expr(:kr_call, targets, call)       assign the values a method returns
+#   Expr(:kr_call, targets, call, cell, lookup)  assign the values a method returns. A cell checks for writes.
+#                                       With lookup, the first argument decides between a method and a function.
+#   Expr(:kr_cells, generator, paths, numbers)  compute the requested fields together
+#   Expr(:kr_collect, value, index, range, axis, number)  store one result of this round
 #   Expr(:kr_beside, statement, asked, said)
 #                                       the statement of a step, with what the build is
 #                                       asked of the names that stand before the step in
@@ -88,6 +91,8 @@ end
 _refuse(what, instead) = throw(ArgumentError(_local_words("a kernel update cannot use $what; $instead")))
 
 const _KERNEL_CONSTANTS = (:Inf, :NaN, :π, :nothing, :missing, Symbol(":"))
+# In a subscript Julia binds `begin` and `end` to the indexed dimension.
+_kernel_literal(x) = x in _KERNEL_CONSTANTS || x in (:begin, :end)
 _is_dotted_name(x) = (x isa Symbol && x ∉ _KERNEL_CONSTANTS) || (Meta.isexpr(x, :., 2) && x.args[2] isa QuoteNode && _is_dotted_name(x.args[1]))
 _strip_block(x) = Meta.isexpr(x, :block) && count(a -> !(a isa LineNumberNode), x.args) == 1 ?
     _strip_block(only(filter(a -> !(a isa LineNumberNode), x.args))) : x
@@ -295,7 +300,25 @@ function _is_method(s::_SyntaxScope, name, formals=s.formals)
     isdefined(s.caller, name) && name ∉ formals && return getglobal(s.caller, name) isa _KernelRoutine
     _names_update(name)
 end
-_is_method_call(s, x) = Meta.isexpr(x, :call) && _is_method(s, first(x.args))
+# A state can hold another state without declaring any of its methods itself.
+# Its equation can also make an ordinary value. Only the build knows which.
+# A function of the module keeps its ordinary lowering. The build checks
+# for a collision there too (`_kernel_operand`).
+function _may_call_member(s, x)
+    isempty(s.state.held) && return false
+    name = first(x.args)
+    name isa Symbol && name ∉ s.formals && !isdefined(s.caller, name) && Base.isidentifier(name) || return false
+    receiver = _call_receiver(x)
+    _is_dotted_name(receiver) || return false
+    root = _kr_root(receiver)
+    root in s.state.held && root ∉ s.formals || return false
+    # A phase point has fields but no methods. In particular a binding
+    # applied to `p.position` stays in the expression that called it.
+    eq = s.state.computed[root]
+    !(Meta.isexpr(eq, :call) && first(eq.args) isa Symbol &&
+        _named_there(s.caller, first(eq.args)) isa ReactiveKernels.KernelSpec)
+end
+_is_method_call(s, x) = Meta.isexpr(x, :call) && (_is_method(s, first(x.args)) || _may_call_member(s, x))
 _broadcasts_method(s, x) = Meta.isexpr(x, :., 2) && Meta.isexpr(last(x.args), :tuple) && _is_method(s, first(x.args))
 # `rows[i].moment`: a field of one entry of a bank, or of a record of arrays.
 _is_entry_field(x) = Meta.isexpr(x, :., 2) && x.args[2] isa QuoteNode && Meta.isexpr(x.args[1], :ref, 2)
@@ -326,13 +349,17 @@ _can_run_held(s, x, formals=s.formals) = first(x.args) in s.pure &&
     (first(x.args) in s.state.on_held || _can_be_on_held(x, formals, s.state.held))
 _holds_held_call(s, x) = x isa Expr && x.head !== :-> &&
     (_is_method_call(s, x) && _can_run_held(s, x) || any(a -> _holds_held_call(s, a), x.args))
+# The first positional argument, also when the call has keywords.
+_first_positional(args, start=1) = findnext(a -> !Meta.isexpr(a, (:parameters, :kw)), args, start)
+function _call_receiver(x)
+    i = _first_positional(x.args, 2)
+    isnothing(i) ? nothing : x.args[i]
+end
 # Can the first argument of the call `x` be a state that this one holds? So it is with a name that an equation gives a
 # state (`held`), with an argument of the method, and with a field, as in `peek(m.inner)`. An input of the state is none
 # by its own name, and neither is a value that the method computes.
 function _can_be_on_held(x, formals, held)
-    at = findfirst(a -> !Meta.isexpr(a, (:parameters, :kw)), x.args[2:end])
-    isnothing(at) && return false
-    a = x.args[1 + at]
+    a = _call_receiver(x)
     a isa Symbol ? a in formals || a in held : _is_dotted_name(a)
 end
 
@@ -615,7 +642,7 @@ end
 function _own_statements(x, made, chosen, told, shown, caller)
     x isa Expr || return x
     if x.head in (:call, :kr_call)
-        call = x.head === :call ? x : last(x.args)
+        call = x.head === :call ? x : x.args[2]
         # A method without `!` writes nothing that it is given (`_check_given_argument`). A draw does, and `next` can.
         called = first(call.args)
         called isa Symbol && !endswith(String(called), "!") && called !== :next && called ∉ values(_DRAW_METHODS) && return x
@@ -704,10 +731,9 @@ end
 #
 # The refusal where a text is defined goes by the call. `_HANDS_ON_BY_TYPE` are those that hand on the array or make a new
 # one by its type, as `float(x)` of whole numbers and `permutedims(A)` of a matrix do. The build knows the type and answers
-# for them (`_makes_by_type`). `oftype` and `convert` ReactiveKernels refuses by the call too, with no word on what to copy.
-const _LEFT_TO_BUILD = (:float, :real, :conj, :permutedims)
-const _HANDS_ON_BY_TYPE = (_LEFT_TO_BUILD..., :oftype, :convert)
+# for them (`_makes_by_type`).
 const _HANDS_ON_LAST = (:oftype, :convert)
+const _HANDS_ON_BY_TYPE = (:float, :real, :conj, :permutedims, _HANDS_ON_LAST...)
 const _HANDS_ON_ONLY = (:float, :real, :conj, :values, :dropdims, :permutedims, :UpperHessenberg, :htol, :ltoh)
 const _HANDS_ON_ANY = (:something, :coalesce, :Bidiagonal, :Tridiagonal, :SymTridiagonal)
 # Those of numbers, and of an array of numbers. They hand on an array only where a function of Julia's writes into it: a
@@ -727,7 +753,8 @@ function _julias_name(f, caller)
     home in (:Base, :Core, :LinearAlgebra, :Random, :Statistics) ? nameof(found) : nothing
 end
 # `x` with every such call spelled out. `julias`: a function of Julia's own writes into the value. The calls
-# of `left` stay as they are.
+# of `left` stay as they are. For a write, ask about the conversion as a whole. If ReactiveKernels sees the plain
+# call in this check it also counts a write into its argument, even when the conversion makes a new array.
 function _spelled_out(x, caller, julias=false, left=())
     x isa Expr && x.head ∉ (:quote, :inert) || return x
     if x.head === :macrocall
@@ -744,7 +771,17 @@ function _spelled_out(x, caller, julias=false, left=())
     entry(all, at, whole) = _entry_spelled_out(all, at, whole, caller === Base)
     x.head === :ref && return entry(listed(first(parts)), parts[2:end], whole)
     x.head === :. && last(parts) isa QuoteNode && return entry(first(parts), parts[2:end], whole)
-    (isnothing(called) || called in left) && return whole
+    isnothing(called) && return whole
+    if left === :writes
+        if called in _HANDS_ON_LAST
+            checked = _checked_conversion(whole, caller)
+            isnothing(checked) || return checked
+        elseif called in _HANDS_ON_BY_TYPE
+            return whole
+        end
+    elseif called in left
+        return whole
+    end
     given = Any[a for a in parts[2:end] if !Meta.isexpr(a, (:parameters, :kw))]
     n = length(given)
     any(a -> Meta.isexpr(a, :...), given) || n == 0 ? whole :
@@ -833,7 +870,7 @@ end
 _written_names(x, caller, names, counting=()) = ReactiveKernels._written_values(x, caller, names, counting)
 function _check_write(updates, caller, update, known, x, said, line)
     plain = _without_updates(updates, x)
-    spelled = _spelled_out(plain, caller, false, _LEFT_TO_BUILD)
+    spelled = _spelled_out(plain, caller, false, :writes)
     spelled == plain && return
     quantities = filter!(_syntax_names!(Set{Symbol}(), spelled)) do n
         n in known || !(n in _KERNEL_CONSTANTS || (isdefined(caller, n) && getglobal(caller, n) isa Union{Function,Type,Module}))
@@ -844,7 +881,7 @@ function _check_write(updates, caller, update, known, x, said, line)
     # on, so what it sees in the plain text does not tell the two apart.
     function behind(e)
         e = _without_updates(updates, e)
-        setdiff(written(_spelled_out(e, caller, false, _LEFT_TO_BUILD)), written(_with_copies(e, _handing_on!(Any[], e, caller))))
+        setdiff(written(_spelled_out(e, caller, false, :writes)), written(_with_copies(e, _handing_on!(Any[], e, caller))))
     end
     names = behind(x)
     isempty(names) && return
@@ -2961,7 +2998,10 @@ function _ask_beside(s, statement, x)
 end
 # The statement that calls a method and gives `targets` its values, as written `x` and lowered `call`. This is the one
 # place that makes it. `targets` is `nothing` for a call that stands as a statement, which stays a call.
-_step_statement(s, targets, call, x) = _ask_beside(s, isnothing(targets) ? call : Expr(:kr_call, targets, call), x)
+function _step_statement(s, targets, call, x)
+    step = isnothing(targets) ? call : Expr(:kr_call, targets, call, false, !_is_method(s, first(call.args)))
+    _ask_beside(s, step, x)
+end
 # The left side of the assignment `x`, with what Julia (1.10 to 1.13) reads of it before a step on the right and the step can
 # change in names of their own:
 # - with `.=` and `.+=` every index, as in `m[:, k] .= step!()`;
@@ -3042,6 +3082,18 @@ _is_joined(x) = _is_dotted_call(x) || Meta.isexpr(x, :call) && _is_dotted_operat
 # order of evaluation. `joined` says that the operands of `x` are those of such an expression.
 function _lift!(s, out, x, joined::Bool=_is_joined(x))
     _holds_step(s, x) || return x
+    if Meta.isexpr(x, :comprehension, 1)
+        return only(_collect_cells!(s, out, only(x.args), (nothing,), (true,)))
+    elseif Meta.isexpr(x, :call, 2) && first(x.args) === :stack ||
+            Meta.isexpr(x, :call) && first(x.args) === :sum
+        term = last(x.args)
+        generator = Meta.isexpr(term, :comprehension, 1) ? only(term.args) : term
+        if Meta.isexpr(generator, :generator) && _holds_step(s, generator)
+            stack = first(x.args) === :stack
+            collected = only(_collect_cells!(s, out, generator, (nothing,), (!stack,)))
+            return stack ? collected : Expr(:call, x.args[1:end-1]..., collected)
+        end
+    end
     if _binds_within(x) && x.head !== :generator
         opened = _open_let!(s, out, x)
         isnothing(opened) || return opened
@@ -3488,13 +3540,14 @@ end
 # Each part gets a name before it is asked about: `Meta.isexpr` tells Julia the
 # type of a name, not of `x.args[2]`, and `all` over a value of unknown type is
 # a call that another package's method takes out of the package image.
-function _is_slice_map(x)
+function _is_slice_map(s, x)
     Meta.isexpr(x, :(=), 2) && x.args[1] isa Symbol || return false
     made = x.args[2]
     Meta.isexpr(made, :comprehension, 1) || return false
     generator = only(made.args)
     Meta.isexpr(generator, :generator) || return false
-    all(r -> !isnothing(_slice_range(r)), generator.args[2:end])
+    all(r -> !isnothing(_slice_range(r)), generator.args[2:end]) ||
+        length(generator.args) == 2 && _holds_call(s, first(generator.args))
 end
 _mentions(x, name) = x === name || (x isa Expr && any(a -> _mentions(a, name), x.args))
 
@@ -3507,15 +3560,105 @@ function _slice_read(x)
     Meta.isexpr(generator, :generator, 2) || return nothing
     cell, range = generator.args
     Meta.isexpr(range, :(=), 2) && range.args[1] isa Symbol && range.args[2] isa Symbol || return nothing
-    Meta.isexpr(cell, :., 2) && cell.args[1] === range.args[1] && cell.args[2] isa QuoteNode || return nothing
-    range.args[2], cell.args[2].value, number
+    Meta.isexpr(cell, :., 2) && _is_dotted_name(cell) || return nothing
+    path = _name_parts(cell)
+    first(path) === range.args[1] || return nothing
+    range.args[2], length(path) == 2 ? path[2] : Tuple(path[2:end]), number
+end
+
+# For `n = length(v)` followed by `1:n`, the result has the length of v.
+# A scalar layout for n alone cannot tell us how many elements to store.
+function _cell_counted_range(s, out, var, upper)
+    if upper isa Symbol && upper ∉ s.state.around && upper ∉ s.formals
+        for line in Iterators.reverse(out)
+            if Meta.isexpr(line, :(=)) && first(line.args) === upper
+                upper = last(line.args)
+                break
+            end
+            assigned = Symbol[]
+            _kernel_locals!(assigned, line)
+            (upper in assigned || _calls_writer(s, line)) && return nothing
+        end
+    end
+    Meta.isexpr(upper, :call, 2) && first(upper.args) === :length && _is_dotted_name(last(upper.args)) ||
+        return nothing
+    var, last(upper.args), 0
+end
+
+# Read all requested fields in the same round. The record returned by
+# the call has one cell's lifetime, even when several fields are kept.
+function _collect_cells!(s, out, generator, paths, numbers)
+    Meta.isexpr(generator, :generator, 2) && Meta.isexpr(last(generator.args), :(=), 2) ||
+        _refuse("a method in this generator", "call it over one array or axis")
+    cell, (var, range) = first(generator.args), last(generator.args).args
+    draws(x) = x isa Expr && (x.head === :call && first(x.args) in values(_DRAW_METHODS) || any(draws, x.args))
+    if draws(cell) || _kr_calls_update(cell, false)
+        _refuse("a method, a draw or the field of an entry inside a generator",
+            "write a loop over its range and make each of them a statement there")
+    end
+    slice = _slice_range(last(generator.args))
+    counted = Meta.isexpr(range, :call, 3) && first(range.args) === :(:) && range.args[2] == 1
+    counted && (slice = _cell_counted_range(s, out, var, last(range.args)))
+    var isa Symbol && (!isnothing(slice) || _is_dotted_name(range)) ||
+        _refuse("a method in `$generator`", "call it over an array, `eachindex` or `axes`")
+    source = isnothing(slice) ? range : slice[2]
+    axis = isnothing(slice) ? -1 : first(range.args) === :eachindex ? 0 : slice[3]
+    _is_dotted_name(source) || (source = _save!(s, out, _lift!(s, out, source), :collection))
+    i, v = _fresh!(s, :index), _fresh!(s, :element)
+    count = axis <= 0 ? Expr(:call, :length, source) : Expr(:call, :size, source, axis)
+    n = _save!(s, out, count, :count; text=_NO_TEXT)
+    body = Any[]
+    isnothing(slice) && _assign!(s, body, v, Expr(:ref, source, i))
+    cell = _put_names(cell, Dict(var => (isnothing(slice) ? v : i)))
+    term = _fresh!(s, :cell)
+    _lower_assignment!(s, body, Expr(:(=), term, cell))
+    # The receiver of a call may be a held state. Only the build knows
+    # which method it calls and whether that method advances a stream.
+    function check_call!(x)
+        x isa Expr || return
+        if x.head === :kr_call
+            x.args[3] = true
+        elseif x.head !== :quote
+            foreach(check_call!, x.args)
+        end
+    end
+    foreach(check_call!, body)
+    results = map(paths, numbers) do path, number
+        field = isnothing(path) ? term : foldl((x, key) -> Expr(:., x, QuoteNode(key)),
+            path isa Symbol ? (path,) : path; init=term)
+        target = _fresh!(s, :collected)
+        push!(body, Expr(:(=), target, Expr(:kr_collect, field, i, source, axis, number)))
+        target
+    end
+    push!(out, Expr(:for, Expr(:(=), i, Expr(:call, :(:), 1, n)), _block(body)))
+    results
 end
 
 function _slice_map(s, x, results)
     name, generator = x.args[1], only(x.args[2].args)
+    # A numerical comprehension is one equation. It can index any
+    # dimension and have more than one axis or a choice in the cell.
+    isempty(results) && return x
+    if _holds_call(s, first(generator.args)) || any(r -> r[1] isa Tuple, results)
+        return Expr(:(=), Expr(:tuple, (r[2] for r in results)...),
+            Expr(:kr_cells, generator, Tuple(r[1] for r in results), Tuple(r[3] for r in results)))
+    end
+    # Fold reads of individual numbers into the cell expression before
+    # handing the comprehension to ReactiveKernels. No array of records
+    # crosses an equation boundary.
+    function projected()
+        all(last, results) || _refuse("stacked results over these axes",
+            "stack slices along one last axis, or use a loop")
+        statements = Any[]
+        for (field, target, _) in results
+            term = Expr(:., first(generator.args), QuoteNode(field))
+            terms = Expr(:comprehension, Expr(:generator, term, generator.args[2:end]...))
+            push!(statements, Expr(:(=), target, terms))
+        end
+        _block(statements)
+    end
     supported = "`[cell(A[:, j], b) for j in axes(A, 2)]`"
-    length(generator.args) == 2 || _refuse("a comprehension over more than one axis",
-        "count the cells along one last axis, as in $supported")
+    length(generator.args) == 2 || return projected()
     cell, (j, array, axis) = generator.args[1], _slice_range(generator.args[2])
     Meta.isexpr(cell, :call) && cell.args[1] isa Symbol && !Base.isoperator(cell.args[1]) &&
         !any(a -> Meta.isexpr(a, :parameters) || Meta.isexpr(a, :kw) || Meta.isexpr(a, :...), cell.args[2:end]) ||
@@ -3526,16 +3669,13 @@ function _slice_map(s, x, results)
     for a in cell.args[2:end]
         sliced = Meta.isexpr(a, :ref) && length(a.args) >= 2 && a.args[end] === j && all(==(:(:)), a.args[2:end-1])
         whole = sliced ? a.args[1] : a
-        _mentions(whole, j) && _refuse("`$(_as_written(s, a))` in the cell of a comprehension",
-            "give the cell a whole value, or a slice that counts along the last axis, as in `A[:, $j]`")
+        _mentions(whole, j) && return projected()
         push!(arguments, whole)
         push!(ranks, sliced ? length(a.args) - 1 : 0)
     end
     any(i -> arguments[i] == array && ranks[i] == axis, eachindex(ranks)) ||
         _refuse("`for $j in $(_as_written(s, generator.args[2].args[2]))` without a slice of that axis in the cell",
             "slice the array it counts, as in $supported")
-    isempty(results) && _refuse("the comprehension `$name` without a read of its results",
-        "read each result by name, as in `[t.value for t in $name]` or `stack(t.slope for t in $name)`")
     targets = [r[2] for r in results]
     Expr(:(=), length(targets) == 1 ? only(targets) : Expr(:tuple, targets...),
         Expr(:kr_map, cell.args[1], Expr(:tuple, arguments...), Tuple(ranks),
@@ -3544,13 +3684,19 @@ end
 
 function _lower_comprehensions(s, body)
     names = Symbol[]
-    find(x) = x isa Expr && (_is_slice_map(x) && push!(names, x.args[1]); foreach(find, x.args))
+    find(x) = x isa Expr && (_is_slice_map(s, x) && push!(names, x.args[1]); foreach(find, x.args))
     find(body)
     isempty(names) && return body
     allunique(names) || _refuse("two comprehensions with one name", "give each a name of its own")
+    read_here = _read_names!(Set{Symbol}(), body)
+    for name in names
+        name in read_here || name in s.state.around || name in s.formals ||
+            _refuse("the comprehension `$name` without a read of its results",
+                "read each result by name, as in `[t.value for t in $name]` or `stack(t.slope for t in $name)`")
+    end
     # For every comprehension, the results that are read: the result, the name
     # it gets here, and whether every cell gives one number.
-    reads = Dict(n => Tuple{Symbol,Symbol,Bool}[] for n in names)
+    reads = Dict(n => Tuple{Union{Symbol,Tuple},Symbol,Bool}[] for n in names)
     function read(x)
         x isa Expr || return x
         found = _slice_read(x)
@@ -3559,16 +3705,18 @@ function _lower_comprehensions(s, body)
         name, result, number = found
         i = findfirst(r -> r[1] === result, reads[name])
         if isnothing(i)
-            push!(reads[name], (result, _fresh!(s, Symbol(name, :_, result)), number))
+            label = result isa Symbol ? result : join(result, "_")
+            push!(reads[name], (result, _fresh!(s, Symbol(name, :_, label)), number))
             s.texts[reads[name][end][2]] = x
             return reads[name][end][2]
         end
         reads[name][i] = (result, reads[name][i][2], number || reads[name][i][3])
         reads[name][i][2]
     end
-    define(x) = x isa Expr ? (_is_slice_map(x) ? _slice_map(s, x, reads[x.args[1]]) : Expr(x.head, (define(a) for a in x.args)...)) : x
+    define(x) = x isa Expr ? (_is_slice_map(s, x) ? _slice_map(s, x, reads[x.args[1]]) : Expr(x.head, (define(a) for a in x.args)...)) : x
     body = define(read(body))
     for n in names
+        isempty(reads[n]) && continue
         _mentions(body, n) && _refuse("`$n` as one value",
             "read each result of its cells by name, as in `[t.value for t in $n]` or `stack(t.slope for t in $n)`")
     end
@@ -4014,6 +4162,11 @@ function _flat_sides(lhs, rhs)
 end
 function _lower_assignment!(s, out, x, chained::Bool=false)
     lhs, rhs = x.args[1], _expand_maps(x.args[2])
+    if Meta.isexpr(rhs, :kr_cells)
+        collected = _collect_cells!(s, out, rhs.args...)
+        foreach((t, v) -> _assign!(s, out, t, v), lhs.args, collected)
+        return
+    end
     if Meta.isexpr(rhs, :(=))       # a = b = value
         _lower_asked!(s, out, rhs, true)
         rhs = first(rhs.args)
@@ -4043,6 +4196,30 @@ function _lower_assignment!(s, out, x, chained::Bool=false)
         # The words go by the names of the text on the left, and never by that of the value with these fields.
         _tell_written!(s, out, built; names=nothing)
         push!(out, built)
+    elseif Meta.isexpr(lhs, :tuple) && any(t -> Meta.isexpr(t, :ref), lhs.args)
+        # A step on the right can change an index. Take all its results before
+        # finding the destinations, then write them in order (also for a swap).
+        for (i, t) in enumerate(lhs.args)
+            Meta.isexpr(t, :ref) || continue
+            _holds_step(s, t) && _refuse("a step in the index of `$lhs`",
+                "take the results in names first and write each entry on its own line")
+            # A bare array on the right would still see a preceding write to
+            # that array in Julia. A temporary in an update holds a copy.
+            if Meta.isexpr(rhs, :tuple) && any(j -> rhs.args[j] == first(t.args), i+1:length(rhs.args))
+                _refuse("a later result that shares the array of `$t` in `$lhs = $rhs`",
+                    "read the array after the write on its own line, or use `copy` for its earlier value")
+            end
+        end
+        names = [_fresh!(s, :entry) for _ in lhs.args]
+        _lower_assignment!(s, out, Expr(:(=), Expr(:tuple, names...), rhs), true)
+        # In `t, y[1] = w, x` the second name of `w` is `t`. Show the
+        # corresponding right side in a refusal about that name.
+        if Meta.isexpr(rhs, :tuple, length(names)) && !_is_record(rhs) && !any(a -> Meta.isexpr(a, :...), rhs.args)
+            for i in eachindex(names)
+                s.texts[names[i]] = rhs.args[i]
+            end
+        end
+        foreach((t, n) -> _assign!(s, out, t, n), lhs.args, names)
     elseif Meta.isexpr(rhs, :kr_map)
         # The mapped kernel takes names: evaluate every other argument first.
         arguments = Any[]
@@ -4212,6 +4389,11 @@ function _iteration!(s, out, target, range, k)
         return n, Any[Expr(:(=), target, slice)]
     elseif Meta.isexpr(range, :call, 3) && range.args[1] === :axes
         return Expr(:call, :size, named(range.args[2], :collection), range.args[3]), Any[Expr(:(=), target, k)]
+    elseif Meta.isexpr(range, :ref) && any(==(:(:)), range.args[2:end])
+        # Take the slice once, even if the body changes the array or its index.
+        # Julia visits its entries in column order, including for a plane of a tensor.
+        xs = named(range, :collection)
+        return _iteration!(s, out, target, _save!(s, out, Expr(:call, :vec, xs), :entries), k)
     elseif _is_dotted_name(range)
         return Expr(:call, :length, range), Any[Expr(:(=), target, Expr(:ref, range, k))]
     end
@@ -4232,6 +4414,32 @@ function _round_name(target, range)
     end
     counts = f in (:eachindex, :axes) || (f === :(:) && length(range.args) == 3 && range.args[2] === 1)
     counts && target isa Symbol ? target : nothing
+end
+
+# The name of a part stands for the part itself until the body gives the
+# name a new value. The latter is local to this pass through the loop.
+function _zip_rebindings!(s, statements, parts)
+    names = Dict{Symbol,Symbol}()
+    rename(x) = isempty(names) ? x :
+        _local_scope(x, names, s.used, Dict{Symbol,Symbol}(), Symbol[], Set{Symbol}(); locals=false)
+    for (i, statement) in pairs(statements)
+        line = rename(statement)
+        if Meta.isexpr(line, :(=)) && first(line.args) in parts && first(line.args) !== :_
+            n = first(line.args)
+            names[n] = _fresh!(s, n)
+            line = Expr(:(=), names[n], last(line.args))
+        end
+        assigned = Symbol[]
+        _kernel_locals!(assigned, line)
+        # A conditional rebind needs the old value on the untaken path.
+        before = Any[]
+        for n in intersect(assigned, parts)
+            names[n] = _fresh!(s, n)
+            push!(before, Expr(:(=), names[n], n))
+        end
+        isempty(before) || (line = _block(Any[before; rename(line)]))
+        statements[i] = line
+    end
 end
 
 function _lower_loop!(s, out, x, outer)
@@ -4259,6 +4467,16 @@ function _lower_loop!(s, out, x, outer)
     s.said[] = _said_alone(_strip_block(x.head === :for ? last(head.args) : head))
     if x.head === :for
         target, range = head.args
+        if Meta.isexpr(range, :call) && first(range.args) === :zip
+            lists = range.args[2:end]
+            Meta.isexpr(target, :tuple, length(lists)) && !isempty(lists) &&
+                all(t -> t isa Symbol, target.args) && all(_is_dotted_name, lists) ||
+                _refuse("`$target in $range`", "give one loop name per tuple, as in `(x, y) in zip(xs, ys)`")
+            leaves && _refuse("`break` or `return` in a loop over `zip`", "skip a part with `continue`")
+            _zip_rebindings!(s, statements, target.args)
+            push!(out, Expr(:for, head, body_block()))
+            return _FALLS
+        end
         # A loop that the text can leave counts by itself, in a name of its own: the author's may be assigned in a round.
         own = leaves ? nothing : _round_name(target, range)
         k = isnothing(own) ? _fresh!(s, :index) : own

@@ -109,6 +109,10 @@ end
 Base.@nospecializeinfer function _kernel_second!(s, @nospecialize(targets::Tuple), values::Vector{Any}, left::Vector{String},
         right::Vector{String}, line::MethodInstruction, place::String=""; fields::Vector{Symbol}=Symbol[])
     isnothing(s.source.layouts) && return line
+    # In `made = p` the source of the assignment is the quantity that holds the tuple argument.
+    if length(values) == 1 && only(values) isa Tuple && line isa Assign
+        values = Any[line.source]
+    end
     isempty(fields) && (values = Any[_made_copy(s, t) ? _CopyOf(x) : x for (t, x) in zip(targets, values)])
     hands(x) = x isa Union{Symbol,NamedTuple} && x !== :self && !_holds_state(s, x)
     kept = [i for i in eachindex(values) if hands(values[i]) || values[i] isa _CopyOf && hands(values[i].value)]
@@ -1030,7 +1034,7 @@ function _names_after!(w::_NameWalk, at::_Known, x::Union{Assign,CopyFields,Publ
 end
 function _names_after!(w::_NameWalk, at::_Known, x::Transition)
     if x.kernel isa _ReplaceSlice && x.outputs == (first(x.inputs),)
-        _asks!(w, at, Base.tail(x.inputs))
+        _asks!(w, at, x.kernel.add ? x.inputs : Base.tail(x.inputs))
         _writes_into!(w, at, only(x.outputs); entry=true)
         return at
     end
@@ -1455,6 +1459,14 @@ function _missed_said(w::_NameWalk, x::_Missed, read::Symbol, back::Bool, what::
         startswith(a, "the ") || startswith(a, "a ") || startswith(a, "one ") ? a : "`$a`"
     # The names of the two sides. A side without a name in the text goes by the place alone (`_name_in_text`).
     old, a, b, path = l.old, l.right, l.left, l.path
+    # In `t, y[1] = w, x` the build copies `w` to a temporary and then to `t`.
+    # Both copies have the same written right side. Count the source of
+    # the first copy as a side of the line, keeping a third alias distinct.
+    if !isempty(a) && !l.made && isnothing(l.told)
+        from = findfirst(p -> p.new === l.old && p.old in (x.written, x.name) &&
+            !p.made && p.update === l.update && p.place == l.place && p.right == l.right && p.path == l.path, w.links)
+        isnothing(from) || (old = w.links[from].old)
+    end
     drawn = x.written in w.uses.drawn && endswith(path, ".counter")
     if drawn && isnothing(l.told)
         path = String(chopsuffix(path, ".counter"))

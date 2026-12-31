@@ -55,10 +55,6 @@ struct _OtherAxis
     second::Int
     name::Union{Nothing,Symbol}
 end
-# The layout of an array with what each axis follows, in place of its size at the example.
-struct _AxesLayout{T,N}
-    axes::NTuple{N,Any}
-end
 
 # A kept layout with what its axes follow. `read` tells it from the numbers of
 # one axis at the two examples, which `a` and `b` are the layouts of.
@@ -194,6 +190,12 @@ Base.@nospecializeinfer function _first_built(b::_NUTSBuild, @nospecialize(added
     for words in (tied == declared ? (declared,) : (declared, tied))
         here = _first_example(added, words)
         source = b.source(_NUTS_EXAMPLE, here)::MethodSource
+        for (name, axes) in pairs(declared)
+            _declare_axes!(source, name) do path, i, n
+                axes[i] === :own && return _EntrySize(path, i, n)
+                axes[i] === :dimension ? _EntrySize(_root_path(:position), 1, n) : _root_path(:max_depth)
+            end
+        end
         try
             return source, _nuts_built(b, source), here, words
         catch err
@@ -361,6 +363,12 @@ function _nuts_source(::Type{T}, metric, record; example=_NUTS_EXAMPLE, chain=(;
         choice_key=key, forward=false, take=false)
     source = _phase_source(T, metric; example, before=(; key, chain...), inputs=merge(entry, inputs),
         hints=merge(results, hints))
+    _coordinate_axes!(source, (:kinetic_velocity, :drift_velocity, :momentum0))
+    for name in keys(tape)
+        _declare_axes!(source, name) do path, i, n
+            i == 1 ? _axis_calculation(:^, 2, _root_path(:max_depth)) : _EntrySize(_root_path(:position), 1, d)
+        end
+    end
     for name in _NUTS_OPAQUE
         (isempty(chain) || name === :control) && (source.types[name] = Any)
     end
@@ -392,8 +400,12 @@ function _phase_source(::Type{T}, metric; example=_NUTS_EXAMPLE, before=(;), inp
     maps = metric === :lowrank ? (; pulled_gradient=q, pushed_velocity=q) : (;)
     results = (; momentum=q, logdensity=zero(T), gradient=q, velocity=q, maps...)
     source = MethodSource(; inputs=merge(before, entry, inputs), hints=merge(results, hints))
+    _coordinate_axes!(source, (:inverse_mass, :momentum, :gradient, :velocity, keys(maps)...))
     source.types[:control] = Any
     if metric === :lowrank
+        _declare_axes!(source, :metric_directions) do path, i, n
+            i == 1 ? _EntrySize(_root_path(:position), 1, d) : _EntrySize(_root_path(:metric_variances), 1, k)
+        end
         parts = _nuts_metric_entry(metric)
         _source_recipe(source, true, _LOWRANK_METRIC, PureKernel(_nuts_lowrank_metric; have=parts, want=:metric), parts)
         _layout_rule!(_layout_tuple, source, (_LOWRANK_METRIC,), parts)

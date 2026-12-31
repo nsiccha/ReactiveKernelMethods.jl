@@ -50,9 +50,8 @@ end
 _step_copy(x::ResolvedPublish) = (; destinations=_julia_names(x.destinations), sources=_julia_names(x.sources))
 # :set. A literal value.
 _step_set(x::ResolvedConst) = (; destination=x.destination, value=x.value)
-# :reserve. The layout of a value that does not exist yet, taken from `like`,
-# or from the example value when `like` is `nothing`. It holds no value.
-_step_reserve(x::ResolvedPlaceholder) = (; destination=x.destination, like=x.like)
+# :reserve. The layout of a value that does not exist yet.
+_step_reserve(x::ResolvedPlaceholder) = (; destination=x.destination, like=x.like, layout=x.layout)
 
 # The regions of a control-flow step in program order as places of the text, and
 # the quantity that chooses between them or counts them: `_text_regions` and
@@ -87,17 +86,11 @@ _program_body(p::ResolvedMethod) = p.body
 _program_method_graph(p::ResolvedMethod) = p.graph
 
 # Each cache flag with the quantity it guards: the flag is true while that
-# quantity is current. The scheduled program records the flags by name only,
-# and the name holds the quantity (`_cache_flag!` in resolve_method.jl), so
-# this reads it back from there, and raises when a name does not say.
+# quantity is current. The scheduler records both names together.
 function _program_flags(p::ResolvedMethod)
-    guards = Pair{Symbol,Symbol}[]
-    for flag in p.cache_flags
-        guarded = _flag_quantity(p.graph.quantities, flag)
-        isnothing(guarded) && throw(ArgumentError("cache flag $flag does not name the quantity it guards"))
-        push!(guards, flag => guarded)
-    end
-    guards
+    length(p.cache_flags) == length(p.guarded) ||
+        throw(ArgumentError("a cache flag does not name the quantity it guards"))
+    Pair{Symbol,Symbol}[flag => n for (flag,n) in zip(p.cache_flags, p.guarded)]
 end
 # The quantity that the name of a cache flag holds, or `nothing` for any other name.
 function _flag_quantity(quantities, flag::Symbol)

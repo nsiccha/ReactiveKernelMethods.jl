@@ -42,11 +42,6 @@ end
 struct _ArrayLayout{T,N}
     dims::NTuple{N,Int}
 end
-struct _CholeskyLayout{F}
-    factors::F
-    uplo::Char
-    info::LinearAlgebra.BlasInt
-end
 
 _compact_exemplar(x, shared) = x
 _compact_exemplar(x::Array{T,N}, shared) where {T,N} =
@@ -261,7 +256,10 @@ _noise_draw(::Type{T}) where T = (rng, entry) ->
 Base.@nospecializeinfer function _standard_transition(phasepoint, update!, entry, outputs,
         @nospecialize(bindings::NamedTuple), @nospecialize(target);
         hints, random_inputs, draw=_noise_draw(eltype(entry.position)))
-    method, prototypes, slots = _update_method(phasepoint, update!, entry, outputs, bindings; hints)
+    # The proposal, target and metric results of these three builders have
+    # one entry per coordinate on every axis. Model data are independent.
+    coordinates = (:noise, :momentum, :inverse_mass, keys(hints)...)
+    method, prototypes, slots = _update_method(phasepoint, update!, entry, outputs, bindings; hints, coordinates)
     gradient = target isa BlackBoxKernel ? target.name : nothing
     _sampler_transition(method, prototypes, keys(entry), slots; names=outputs, gradient, draw, random_inputs)
 end

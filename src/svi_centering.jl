@@ -128,7 +128,8 @@ end
         # The factors of the families that a station of this block can belong to.
         choices = stack(frame.factors[family] for family in block.families)
         if block.correlated
-            return correlated_cells(x, control, population, choices[:, :, block.choice[station]]; to_model)
+            moved, change = correlated_cells(x, control, population, choices[:, :, block.choice[station]]; to_model)
+            return moved, change
         end
         scales = choices[:, block.choice[station]]
         (; value, log_jacobian) = moved_cells(x, control, 0, population, log.(scales); to_model)

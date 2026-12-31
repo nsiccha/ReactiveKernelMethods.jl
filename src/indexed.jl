@@ -6,7 +6,9 @@ struct _ReadSlice{D} <: _IndexedStorage{D}
 end
 struct _ReplaceSlice{D} <: _IndexedStorage{D}
     origin::Int
+    add::Bool
 end
+_ReplaceSlice{D}(origin) where D = _ReplaceSlice{D}(origin, false)
 
 @inline function _slice_index(k::_IndexedStorage{D}, a, i::Integer) where D
     i isa Bool && throw(ArgumentError("slice index must be a scalar integer"))
@@ -30,12 +32,16 @@ end
     if ndims(a) == 1
         rhs isa AbstractArray && throw(DimensionMismatch("a vector entry takes a scalar value"))
         dst === a || copyto!(dst, a)
-        @inbounds dst[j] = rhs
+        @inbounds dst[j] = k.add ? dst[j] + rhs : rhs
     else
         row = _indexed_slice(dst, Val(D), j)
         axes(row) == axes(rhs) || throw(DimensionMismatch("replacement slice axes"))
         dst === a || copyto!(dst, a)
-        copy_slice!(row, rhs)
+        if k.add
+            row .+= rhs
+        else
+            copy_slice!(row, rhs)
+        end
     end
     dst
 end

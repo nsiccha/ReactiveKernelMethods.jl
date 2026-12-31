@@ -869,6 +869,8 @@ function _parts_there(x, caller)
     head === :. && !Meta.isexpr(last(args), :tuple) && return args[1:1]
     head === :macrocall && _called_name(first(args)) ∉ (Symbol("@."), Symbol("@__dot__")) && return args[end:end]
     head === :call && _julias_name(first(args), caller) in _HOLDS_ALL && return args[2:end]
+    # The result type is hidden from inference, but Julia returns the argument itself.
+    head === :call && length(args) == 2 && _julias_name(first(args), caller) === :inferencebarrier && return args[2:end]
     Any[]
 end
 # `f(part, spelled)` for each of these parts. `spelled` says that `_spelled_out` changes nothing in it. Where it changes nothing
@@ -970,6 +972,38 @@ end
 
 # ---- The questions of a text ----------------------------------------------
 
+# ReactiveKernels sees a write into the argument of either conversion, before the types are known. Only a conversion
+# asked about at this write can go through one of these functions. The question keeps the call that the author wrote.
+@traceable _converted(T, x) = convert(T, x)
+@traceable _converted_like(w, x) = oftype(w, x)
+
+# A type written out as Vector{Float64}, Matrix{Int} or Array{Float32, 2}. Reading an arbitrary type expression here
+# would run the author's code. Only names of Julia's own constants are read, and the block is checked by _kr_reads_julia.
+function _conversion_type(x, caller)
+    Meta.isexpr(x, :curly) && length(x.args) in (2, 3) || return nothing
+    a, b = x.args
+    a in (:Vector, :Matrix, :Array) && b isa Symbol || return nothing
+    all(n -> isdefined(Base, n) && isconst(Base, n) && isdefined(caller, n) && isconst(caller, n) &&
+        getglobal(Base, n) === getglobal(caller, n), (a, b)) || return nothing
+    T = getglobal(Base, b)
+    T isa DataType && T <: Number && isconcretetype(T) || return nothing
+    if length(x.args) == 2
+        return a === :Vector ? Vector{T} : a === :Matrix ? Matrix{T} : nothing
+    end
+    n = last(x.args)
+    a === :Array && n isa Int && n in (1, 2) ? Array{T,n} : nothing
+end
+
+function _checked_conversion(part, caller)
+    Meta.isexpr(part, :call, 3) || return nothing
+    f, to, from = part.args
+    name = _julias_name(f, caller)
+    name in _HANDS_ON_LAST && !any(a -> _is_keyword(a) || Meta.isexpr(a, :...), (to, from)) || return nothing
+    name === :oftype && return _src_call(:_converted_like, to, from)
+    T = _conversion_type(to, caller)
+    isnothing(T) ? nothing : _src_call(:_converted, QuoteNode(T), from)
+end
+
 # `x` with a question in front of each statement that writes into the value of a call which the build has to ask about:
 #   Expr(:kr_given, value, part, said)   `said` writes into its part `part`, which has the value `value`
 # where `part` is nothing if the author has not written it, as in `sum(sort!, (v, w))`.
@@ -978,7 +1012,8 @@ end
 function _ask_given(updates, caller, counting, x)
     x isa Expr || return x
     again(a) = _ask_given(updates, caller, counting, a)
-    questions(value, said) = _given_questions(updates, caller, counting, value, said)
+    conversions = IdDict{Any,Any}()
+    questions(value, said, choices=_choices) = _given_questions(updates, caller, counting, value, said, choices, conversions)
     head, args = x.head, x.args
     if head === :block
         statements = Any[]
@@ -995,14 +1030,15 @@ function _ask_given(updates, caller, counting, x)
         Any[q for a in args for q in questions(Meta.isexpr(a, :(=)) ? last(a.args) : a, a)]
     elseif head in (:if, :elseif, :while, :for)
         c = _strip_block(first(args))
-        _given_questions(updates, caller, counting, first(args), c, a -> _choices(_strip_block(a), head in (:if, :elseif)))
+        questions(first(args), c, a -> _choices(_strip_block(a), head in (:if, :elseif)))
     elseif head in (:&&, :||)
-        _given_questions(updates, caller, counting, x, x, a -> nothing)
+        questions(x, x, a -> nothing)
     else
         questions(head in (:(=), :.=) || haskey(_kr_updates, head) ? last(args) : x, x)
     end
     statement = head in (:if, :elseif, :while, :for) ? Expr(head, first(args), Any[again(a) for a in args[2:end]]...) : x
     isempty(asked) && return statement
+    isempty(conversions) || (statement = _kr_replaced!(conversions, statement))
     head === :elseif && (statement = Expr(:if, statement.args...))
     Expr(:block, asked..., statement)
 end
@@ -1045,7 +1081,7 @@ function _names_bound_in!(names, x)
 end
 # `choices(x)` has the choices of `x` that the build can decide, or nothing where `x` is a statement, as
 # `flag && sort!(mine(x))`.
-function _given_questions(updates, caller, counting, x, said, choices=_choices)
+function _given_questions(updates, caller, counting, x, said, choices=_choices, conversions=nothing)
     x isa Expr && (_has_write(x) || any(_is_writing_name, _syntax_names!(Set{Symbol}(), x))) || return Any[]
     made = IdDict{Any,Any}()
     x = _functions_written_out(x, caller, made)
@@ -1069,6 +1105,15 @@ function _given_questions(updates, caller, counting, x, said, choices=_choices)
         value = _as_followed(value)
         any(((n, p, v),) -> n === node && p === part && v == value, done) && return
         push!(done, (node, part, value))
+        if !isnothing(conversions) && node === part && Meta.isexpr(value, :call, 3)
+            checked = _checked_conversion(part, caller)
+            if !isnothing(checked)
+                conversions[part] = checked
+                if first(checked.args) === _src_ref(:_converted)
+                    value = Expr(:call, first(value.args), checked.args[2], last(value.args))
+                end
+            end
+        end
         reached = something(_where_reached(text, own, x, node, value))
         # The author has not written an argument that is `made`. A question that can show its part comes first.
         part = _in_authors_words(part, made)
@@ -1089,7 +1134,7 @@ function _given_questions(updates, caller, counting, x, said, choices=_choices)
             functions = apart ? Tuple(_is_written(a) for a in entries) : ()
             whole, places = get!(written, (call, r.name, functions)) do
                 each = isempty(functions) ? Any[r.name] : Any[f ? :(() -> nothing) : gensym(:given) for f in functions]
-                reads = _spelled_out(_without_updates(updates, _splats_as_arguments(body, r.name, each)), caller, false, _HANDS_ON_BY_TYPE)
+                reads = _spelled_out(_without_updates(updates, _splats_as_arguments(body, r.name, each)), caller, false, :writes)
                 into = _written_names(reads, caller, union(bound, (r.name,), Iterators.filter(n -> n isa Symbol, each)), counting)
                 r.name in into, findall(in(into), each)
             end
@@ -1128,7 +1173,7 @@ function _given_questions(updates, caller, counting, x, said, choices=_choices)
             line = named ? Expr(:(=), r.name.name, r.name.in_turn ? Expr(:tuple, entry) : entry) : entry
             reads = named ? _kr_replaced!(copy(separate), x, part, line) : _replace_node(x, part, line)
             reads = _without_updates(updates, _splats_as_arguments(reads))
-            reads = _spelled_out(reads, caller, false, _HANDS_ON_BY_TYPE)
+            reads = _spelled_out(reads, caller, false, :writes)
             # The whole text does not show a write in a function that another one returns, as in `a -> (b -> sort!(f(b)))`,
             # and none in what is called, as in `pick(sort!(f(x)))(y)`.
             names = union(bound, (entry,))
@@ -1755,8 +1800,12 @@ Base.@nospecializeinfer function _kernel_asks_given(s, text::_TextPlace, @nospec
         # One column of a matrix is not the matrix, and an array of a named tuple is not the named tuple.
         whole = all(p -> (other = _place_type(ctx, p.of); T === Any || other === Any || other <: T), places)
         # `copy` takes an array of numbers. A tuple or an array of arrays has the same arrays after it.
+        relation = several ? "can hold" : whole ? "can be" : "can share memory with"
+        if _goes_by_type(x) && (T === Any || _type_held(ctx, last(x.args)) === Any)
+            relation = "has an unknown input or result type and " * relation
+        end
         _refuse_write(isnothing(f) ? nothing : f.name, Any[p.said for p in places], said, part, line;
-            is=several ? "can hold" : whole ? "can be" : "can share memory with", copied=several ? :deepcopy : :copy)
+            is=relation, copied=several ? :deepcopy : :copy)
     end
 end
 # The update `called` writes `part`, which it is told as the value `given` of its own: a copy of one of `places`, or with

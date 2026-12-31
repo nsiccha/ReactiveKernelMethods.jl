@@ -3,6 +3,29 @@ using ReactiveKernelMethods
 
 include(joinpath(@__DIR__, "..", "examples", "emit_samplers.jl"))
 
+ReactiveKernelMethods.@kernel selected_record(low, high, seen) = begin
+    take!(pair) = begin
+        seen = pair.low
+    end
+    go!() = begin
+        # A tuple in the state equations would only name a group of fields.
+        # The update makes a record that the caller can request as a value.
+        bounds = (; low, high)
+        take!(bounds)
+    end
+end
+
+@testset "a helper reads one field and the caller can still ask for the whole record" begin
+    build(outputs) = compile_state_transition(selected_record, :go!, (; low=2.0, high=7.0, seen=0.0); outputs)
+    field, both = build((:seen,)), build((:bounds, :seen))
+    packed(t) = count(q -> startswith(String(q.name), "#record"), t.method.graph.quantities)
+    @test packed(field) == 0
+    @test packed(both) == 1
+    @test run!(field) == (; seen=2.0)
+    expected = (; bounds=(; low=2.0, high=7.0), seen=2.0)
+    @test run!(both) == transition!(prepare_julia(both)) == expected
+end
+
 # The documentation displays `generated/samplers`. These checks keep those files
 # equal to what the compiler emits and the recorded JAX outputs equal to a run.
 @testset "documented sampler programs match the compiler" begin
@@ -10,6 +33,10 @@ include(joinpath(@__DIR__, "..", "examples", "emit_samplers.jl"))
     stale = stale_sampler_programs(programs)
     isempty(stale) || @info "Refresh with `julia --project examples/emit_samplers.jl`" stale
     @test isempty(stale)
+    # Check the method graph before direct JAX can omit anonymous equations.
+    # A field copied by the method counts as read even when the schedule
+    # proves that its cached value is never needed.
+    @test isempty([p.name => p.unread for p in programs if !isempty(p.unread)])
 
     # A repeated computation computes a quantity where some path arrives with it
     # current. The scheduler makes one on purpose: of a pure field, after a
