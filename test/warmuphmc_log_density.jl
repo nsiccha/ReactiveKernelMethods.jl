@@ -394,7 +394,9 @@ end
     # The round after the move, in the new frame: as compiled Julia, and with the move in JAX.
     method, moved = chain(data; logdensity=one_cell_density)
     foreach((name, value) -> assign!(moved, name, deepcopy(value)), names, chosen)
-    assign!(moved, :segment_evaluations, 64)
+    # The restart before the move keeps a small step, so the first trajectory in the new frame has 127 states. It is counted
+    # when it ends. The round goes on after it, with the step of the first fit.
+    assign!(moved, :segment_evaluations, 160)
     before = snapshot(moved, method)
     RKM._between!(moved, method)
     @test !iszero(read!(moved, :control))

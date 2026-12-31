@@ -446,14 +446,15 @@ function _kernel_reads(s, n::Symbol)
         "is a routine of the method: an extension calls the routine it replaces as `next`, and no other"
     elseif haskey(reader.theirs, n)
         "belongs to `$(reader.theirs[n])`"
+    elseif !isnothing(_slot_holder(s, n))
+        # Asked before the values of the method: one that only an update of the
+        # held state assigns is among those as soon as that update was read, and
+        # the words do not depend on which text was read first.
+        "is a value that `$(_slot_holder(s, n))` keeps, a state that the method holds"
     elseif haskey(s.records, n) || haskey(s.members, n) || isdefined(s.groups, n) || _declared(s.source, n)
         "is a value of the method"
     elseif isdefined(s.constants, n) || isdefined(s.bindings, n)
         "is bound when the method is built"
-    elseif !isnothing(_slot_holder(s, n))
-        # A value that only an update of a held state assigns has no quantity
-        # yet when this text is read, and no text of a state names it.
-        "is a value that `$(_slot_holder(s, n))` keeps, a state that the method holds"
     else
         return _note_named!(reader, n)
     end
