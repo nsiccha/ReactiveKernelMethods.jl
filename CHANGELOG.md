@@ -11,6 +11,46 @@ this file. An entry that breaks something a dependant relies on says
 
 ## 0.1.104
 
+### A name that a held value already has
+
+- **Breaking:** A text that gives `inner_total` a value of its own, and holds
+  a state as `inner` that keeps a value `total`, is refused when the method
+  is built. The method keeps `inner.total` under the name `inner_total`, so
+  the two were one value, and earlier versions gave a wrong number without an
+  error. With `inner_total = 10 * inner.total` in an update, `inner.total` was
+  40 after it, where the state had made it 4. With the equation
+  `inner_total = 100 * n` the text read 4 for its own value of 200.
+  To change what `inner` holds, write `inner.total = ...`. Otherwise give the
+  value of the text another name. Rerun a method that has such a name.
+- The same holds for `z_position` beside a phase point or a named tuple `z`
+  with the field `position`, for the fields of a copy (`y = copy(z)`), of a
+  named tuple that an update makes and of the results of a kernel, for the
+  parts of a `zip` and for the entries of an array of named tuples.
+- A line that only repeats the value, as `z_position = z.position`, is refused
+  too. It was right as long as nothing wrote either of them. Read
+  `z.position`, or use another name.
+- Two observers keep such names apart. Where one holds `held = copy(z)` and
+  the next one assigns `held_position`, the second one's value started from
+  the first one's copy and was wrong.
+- These names stay as they are. `outputs` can ask for `inner_total`, and an
+  input of that name carries the held value, as long as no update assigns it.
+  A name of `constants` is the text's own. An input `n` that the line of the
+  held state does not give is the text's `inner_n`, which the text may assign.
+- A text that gives `z_position` its own value before it first reads
+  `z.position` is built as before: the two were apart there.
+- A name that no held value has is the text's own. Where `outer.inner` is a
+  state, a phase point or a named tuple that the state's equations make, the
+  method keeps `outer_inner_total` and nothing under `outer_inner`, so a text
+  can assign `outer_inner`.
+- The kernel of a phase point can read one result of a kernel that gives
+  several, as `half = sum(two(position).slope) / 2` does. Earlier versions
+  stopped with "cannot infer sampler layout". `slope` is no field of the
+  point `p` there, so a text can assign `p_slope`.
+- Some texts that gave right numbers are refused with the others: one whose
+  `inner_total` is itself a state, a phase point or a named tuple, and one
+  that assigns `inner_made` where an update of `inner` makes the named tuple
+  `made`. Give such a name another spelling.
+
 ### Hold the NUTS tree in a state of your own
 
 - `nuts_tree(; value_and_gradient, rule, metric)` returns the NUTS tree for a

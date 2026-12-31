@@ -235,7 +235,12 @@ function _attach_kernel!(ctx, @nospecialize(spec::ReactiveKernels.KernelSpec), @
     want = [ports[n] for n in order if n in requested]
     plan = ReactiveKernels.plan(graph; have, want)
     id(v) = ReactiveKernels.canon_id(graph, v.id)
-    field(v) = get(names, id(v), isnothing(prefix) ? v.name : Symbol(prefix, :_, v.name))
+    # A value inside the kernel of a phase point that is no field of it. The plan can name it twice, once where it is made
+    # and once where it is read, so it has one name here for its id. A text can assign the name that is spelt so, and has
+    # no way to say this value. So the value takes another name then (`_field_slot`).
+    inside = Dict{ReactiveKernels.ValueId,Symbol}()
+    field(v) = haskey(names, id(v)) ? names[id(v)] : isnothing(prefix) ? v.name :
+        get!(() -> _field_slot(ctx, Symbol(prefix, :_, v.name), v.name; refuse=false), inside, id(v))
     for recipe in plan.recipes
         inputs = map(field, recipe.inputs)
         outputs = map(field, recipe.outputs)

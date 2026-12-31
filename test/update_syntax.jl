@@ -25915,7 +25915,7 @@ end
         "gives an empty named tuple with no values to take")
     # Where a state of the build has one of these names, a method without `!` that assigns it is refused where the
     # state is defined. The words then name the one form that is built there.
-    carries(inputs, fields) = R._KernelState(inputs, nothing, (;), (;), (), fields, :carries, (), ())
+    carries(inputs, fields) = R._KernelState(inputs, nothing, (;), (;), (), fields, (), :carries, (), ())
     for state in (carries((:low, :scale), ()), carries((:scale,), (:high,)))
         facts.states = (state,)
         @test endswith(words(() -> R._refuse_by_place(ctx, rule(slot(:kept), slot(:dropped)), (:low, :high),

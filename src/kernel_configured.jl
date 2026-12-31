@@ -69,7 +69,7 @@ end
 function _holders_view(held::_ConfiguredState)
     state = held.state
     updates = map(n -> getfield(state.methods, n), held.updates)
-    _KernelState(state.inputs, state.equations, updates, state.defaults, state.unpacked, state.fields,
+    _KernelState(state.inputs, state.equations, updates, state.defaults, state.unpacked, state.fields, state.carried,
         Symbol(held.maker), (), ())
 end
 
