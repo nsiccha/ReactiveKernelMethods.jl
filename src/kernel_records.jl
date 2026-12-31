@@ -156,6 +156,64 @@ function _free_slot(ctx, name::Symbol)
     end
     name
 end
+# The names that `states` have: their inputs, and what they assign.
+function _text_names(@nospecialize(states::Tuple))
+    names = Symbol[]
+    for i in 1:nfields(states)
+        state = getfield(states, i)
+        state isa _KernelState && append!(names, _julia_names(state.inputs), _julia_names(state.fields))
+    end
+    Tuple(names)
+end
+_assigned_names(state::_KernelState) = Symbol[state.fields..., state.carried...]
+# The `names` that a text assigns, each by the quantity that it is in the method. `beside` are all the names of the scope
+# that the text is written in.
+Base.@nospecializeinfer function _note_text_names!(ctx, names::Vector{Symbol}, @nospecialize(slots::NamedTuple),
+        beside::Tuple{Vararg{Symbol}})
+    for n in names
+        slot = _record_get(slots, n, n)
+        slot isa Symbol && get!(ctx.build.text_names, slot, _TextName(n, beside))
+    end
+end
+# A name for the quantity of a value that another one holds: `z_position` for `z.position`. A text can assign a name that
+# is spelt so and is a value of its own. The two would be one quantity, and a write of one would change the other without
+# a word. So the build refuses that name (`_shared_said`), wherever its line stands. Where the text gave its own value
+# first, that is a quantity already, and the field takes a free name. `field` is the name of the value in its holder, or
+# its place in a tuple. With `entry` the holder is an array, whose entries have the field. Without `refuse` the spelling
+# is a chance one, of a name in a text that does not hold the value: the field takes another name.
+function _field_slot(ctx, name::Symbol, field::Union{Symbol,Int}; entry::Bool=false, refuse::Bool=true)
+    name = _free_slot(ctx, name)
+    while haskey(ctx.build.text_names, name)
+        own = ctx.build.text_names[name]
+        refuse && !isnothing(_holder_beside(own)) && throw(ArgumentError(_shared_said(own, field, entry)))
+        name = _free_slot(ctx, Symbol(name, :_))
+    end
+    name
+end
+# The name in the same text with which the name begins, `inner` for `inner_total`: the longest one, or `nothing`.
+function _holder_beside(own::_TextName)
+    found = nothing
+    for n in own.beside
+        startswith(String(own.name), string(n, '_')) && (isnothing(found) || ncodeunits(String(n)) > ncodeunits(String(found))) &&
+            (found = n)
+    end
+    found
+end
+function _shared_said(own::_TextName, field::Union{Symbol,Int}, entry::Bool=false)
+    holder = _holder_beside(own)::Symbol
+    also = "`$(own.name) = ...` would also change"
+    ends = "give the value of the text another name"
+    kept = "The build keeps that value under the name `$(own.name)`, so the two would be one"
+    # What stands between the two holds the value in turn, as `inner` in `outer.inner.total`. With an underscore in it the
+    # name does not say where the dots are: `y_a_b_c` is `y.a.b.c` or `y.a_b.c`.
+    rest, last = chopprefix(String(own.name), string(holder, '_')), string('_', field)
+    between = endswith(rest, last) ? string(chopsuffix(rest, last)) : ""
+    what = field isa Int ? "part $field of `$holder`" : entry ? "the `$field` of the entries of `$holder`" :
+        occursin('_', between) ? "the `$field` that `$holder` holds" : nothing
+    isnothing(what) || return "$also $what. $kept. $(uppercasefirst(ends))"
+    way = isempty(between) ? "$holder.$field" : "$holder.$between.$field"
+    "$also `$way`. $kept. Write `$way = ...` to change what `$holder` holds, or $ends"
+end
 # The quantity `name` with the type and the layout of `like`, from which a copy gives it a value.
 function _slot_like!(ctx, name::Symbol, like::Symbol)
     _source_slot(ctx, name)
@@ -179,8 +237,11 @@ With `values`, no equation goes with the copy: every field is a source that take
 of. That is a named tuple which an update writes with `(; ...)`. A copy of a state, as `y = copy(x)` or `y = x` in an
 update, keeps every equation, and so does a state that stands in such a named tuple, as `x` in `(; a=x, b=2.0)`: it is
 copied as a state (`_is_state_record`), over sources of its own, and the fields around it are values.
+
+`refuse` is `_field_slot`'s.
 """
-Base.@nospecializeinfer function _clone_record!(s, stem::Symbol, @nospecialize(record), values::Bool=false)
+Base.@nospecializeinfer function _clone_record!(s, stem::Symbol, @nospecialize(record), values::Bool=false,
+        refuse::Bool=true)
     ctx = s.source
     # A name of `constants` that a text reads as a value has a quantity (`_read_quantity`). Where the name gives a
     # `Symbol` or `nothing`, nothing sets it, and no copy takes it from there.
@@ -204,11 +265,20 @@ Base.@nospecializeinfer function _clone_record!(s, stem::Symbol, @nospecialize(r
         inside[n] = n in within || (!_is_root(ctx, n) && any(reaches, _quantity(ctx, n).dependencies))
     end
     copies, names = Dict{Symbol,Symbol}(), Dict{Symbol,Symbol}()
+    # Each path below `stem` => the field at its end.
+    ends = Dict{Symbol,Union{Symbol,Int}}()
+    function below(path, x, i)
+        field = x isa NamedTuple ? fieldname(typeof(x), i) : i
+        name = Symbol(path, :_, field)
+        ends[name] = field
+        name
+    end
+    slot_at(path) = haskey(ends, path) ? _field_slot(ctx, path, ends[path]; refuse) : _free_slot(ctx, path)
     function label!(x, path)
         x isa Symbol && return get!(names, x, path)
         x isa Union{_Built,_KernelWhole} && return
         for i in 1:nfields(x)
-            label!(getfield(x, i), Symbol(path, :_, x isa NamedTuple ? fieldname(typeof(x), i) : i))
+            label!(getfield(x, i), below(path, x, i))
         end
     end
     label!(around, stem)
@@ -216,7 +286,7 @@ Base.@nospecializeinfer function _clone_record!(s, stem::Symbol, @nospecialize(r
     function copy!(n)
         haskey(copies, n) && return copies[n]
         q = _quantity(ctx, n)
-        to = copies[n] = _free_slot(ctx, get(names, n, Symbol(stem, :_, n)))
+        to = copies[n] = haskey(names, n) ? slot_at(names[n]) : _field_slot(ctx, Symbol(stem, :_, n), n; refuse=false)
         _source_slot(ctx, to)
         _same_type!(ctx, to, n)
         _layout_rule!(only, ctx, (to,), (n,))
@@ -247,25 +317,25 @@ Base.@nospecializeinfer function _clone_record!(s, stem::Symbol, @nospecialize(r
                 push!(placed, x)
                 copies[x]
             elseif haskey(copies, x)
-                _slot_like!(ctx, _free_slot(ctx, path), x)
+                _slot_like!(ctx, slot_at(path), x)
             elseif isnothing(known)
-                get!(() -> _free_slot(ctx, path), unset, x)
+                get!(() -> slot_at(path), unset, x)
             else
                 value = _known_value(ctx, known)
-                value isa Union{Bool,Integer} ? _slot_like!(ctx, _free_slot(ctx, path), _built_quantity(s, value)) :
-                    _free_slot(ctx, path)
+                value isa Union{Bool,Integer} ? _slot_like!(ctx, slot_at(path), _built_quantity(s, value)) :
+                    slot_at(path)
             end
             isnothing(known) || (ctx.build.kept[to] = known)
             return to
         end
         x isa Union{_Built,_KernelWhole} && return x
-        values && x !== record && _is_state_record(s, x) && return _clone_record!(s, path, x)
+        values && x !== record && _is_state_record(s, x) && return _clone_record!(s, path, x, false, refuse)
         named = state ? _only_read(ctx, x) : nothing
         state = !isnothing(named) || !values && _names_inside(ctx, x)
         inner = values || !(x isa NamedTuple) ? nothing : _state_behind(s, x)
         # A phase point has a quantity of its own for each input, wherever it stands.
         taken = isnothing(inner) || x === record || !(inner.kind isa _KernelState) ? Symbol[] : inner.inputs
-        fields = Tuple(Any[place(getfield(x, i), Symbol(path, :_, x isa NamedTuple ? fieldname(typeof(x), i) : i), state,
+        fields = Tuple(Any[place(getfield(x, i), below(path, x, i), state,
                 given || x isa NamedTuple && fieldname(typeof(x), i) in taken) for i in 1:nfields(x)])
         isnothing(named) || return _note_only_read!(ctx, named[1], NamedTuple{fieldnames(typeof(x))}(fields), named[3])
         x isa NamedTuple || return fields
@@ -1542,7 +1612,7 @@ function _project!(ctx, x::Symbol, field::Symbol)
         isconcretetype(T) && !(T <: NamedTuple) && !_factor_field(T, field) &&
             throw(ArgumentError("no reactive fields declared for $(_said_bare(ctx, x)) (accessed .$field)"))
         _source_slot(ctx, x)
-        name = _source_slot(ctx, _free_slot(ctx, Symbol(x, :_, field)))
+        name = _source_slot(ctx, _field_slot(ctx, Symbol(x, :_, field), field))
         _say_fields!(ctx, NamedTuple{(field,)}((name,)), _field_words(ctx, x))
         value = Expr(:., :x, QuoteNode(field))
         ctx.quantities[ctx.index[name]] = Quantity(name, (x,), _record_equation(ctx, [:x], value, (x,)))
@@ -1574,7 +1644,7 @@ function _zip_parts!(ctx, x::Symbol)
     items = Any[]
     for i in 1:fieldcount(T)
         entry = get!(ctx.projections, x => Symbol(i)) do
-            name = _source_slot(ctx, _free_slot(ctx, Symbol(x, :_, i)))
+            name = _source_slot(ctx, _field_slot(ctx, Symbol(x, :_, i), i))
             value = Expr(:ref, :x, i)
             ctx.quantities[ctx.index[name]] = Quantity(name, (x,), _record_equation(ctx, [:x], value, (x,)))
             ctx.types[name] = fieldtype(T, i)
@@ -1745,7 +1815,7 @@ Base.@nospecializeinfer function _kernel_instance!(s, name::Symbol, @nospecializ
     record = if isnothing(template)
         ids = Dict{ReactiveKernels.ValueId,Symbol}()
         for (id, port) in _phase_names(spec)
-            ids[id] = _free_slot(ctx, Symbol(name, :_, port))
+            ids[id] = _field_slot(ctx, Symbol(name, :_, port), port; refuse=stem === name)
         end
         for port in sources
             _source_slot(ctx, ids[_field_id(spec, getfield(spec, :ports)[port])])
@@ -1754,7 +1824,7 @@ Base.@nospecializeinfer function _kernel_instance!(s, name::Symbol, @nospecializ
         _attach_kernel!(ctx, spec, (; (slot(port) => f for (port, f) in bindings)...); names=ids, prefix=name)
         ctx.instances[key] = _phase_record(spec, ids, first.(bindings))
     else
-        _clone_record!(s, name, template)
+        _clone_record!(s, name, template, false, stem === name)
     end
     # `hints=(; init=(; gradient=q))` gives examples for the fields of `init`.
     example = isnothing(ctx.layouts) || !haskey(ctx.layouts.values, name) ? nothing : _given_example(ctx.layouts, name)
@@ -1885,7 +1955,14 @@ Base.@nospecializeinfer function _kernel_instance!(s, name::Symbol, @nospecializ
             slots[i] = Symbol(slots[i], :_)
         end
     end
+    # A text around this state that assigns the name of such a slot would write the state's value (`_field_slot`).
+    for (n, slot) in zip(names, slots)
+        own = n in inputs ? nothing : get(ctx.build.text_names, slot, nothing)
+        isnothing(own) || isnothing(_holder_beside(own)) || throw(ArgumentError(_shared_said(own, n)))
+    end
     record = NamedTuple{Tuple(names)}(Tuple(Any[get(actual, n, slot) for (n, slot) in zip(names, slots)]))
+    # What the line gives for an input is a value of the text around the state, under a name of that text.
+    _note_text_names!(ctx, filter!(n -> !haskey(actual, n), _assigned_names(state)), record, _text_names((state,)))
     # Nor does it reach a quantity of the method through the name of a slot.
     isnothing(s.reader) || _check_slots(s, name, state, record, actual)
     # What the state keeps values in, for a state that it holds in turn.

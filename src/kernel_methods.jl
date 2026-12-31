@@ -82,6 +82,7 @@ struct _KernelState{F,M}
     defaults::NamedTuple
     unpacked::Tuple
     fields::Tuple             # the names its equations and methods assign, besides the inputs
+    carried::Tuple            # the inputs that its methods assign
     name::Symbol              # the name it was defined under, for messages
     replaces::Tuple           # routine => state, for every `state.routine(...) = ...` in its text
     nexts::Tuple              # those of the routines it replaces whose text calls `next`
@@ -141,7 +142,7 @@ function _joined_state(states::_KernelState...)
     unpacked, fields = Symbol[], Symbol[]
     for state in states
         union!(unpacked, _julia_names(state.unpacked))
-        union!(fields, _julia_names(state.fields))
+        union!(fields, _julia_names(state.fields), _julia_names(state.carried))
     end
     equations = scope -> begin
         result = Sequence()
@@ -157,8 +158,8 @@ function _joined_state(states::_KernelState...)
         append!(replaces, state.replaces)
         append!(nexts, state.nexts)
     end
-    _KernelState(Tuple(inputs), equations, methods, defaults, Tuple(unpacked), Tuple(setdiff(fields, inputs)), name,
-        Tuple(replaces), Tuple(nexts))
+    _KernelState(Tuple(inputs), equations, methods, defaults, Tuple(unpacked), Tuple(setdiff(fields, inputs)),
+        Tuple(intersect(inputs, fields)), name, Tuple(replaces), Tuple(nexts))
 end
 
 # A state inside another one (`da = dual_averaging(...)` in the state's
@@ -321,6 +322,11 @@ end
 _BuildFrame(floor::Int=0) = _BuildFrame(Dict{Symbol,Any}(), Set{Symbol}(), Dict{Symbol,Any}(), floor, Dict{Symbol,Symbol}(),
     Set{Symbol}(), Dict{Symbol,Bool}(), Set{Symbol}(), Dict{Symbol,Symbol}(), Dict{Symbol,Any}(), Any[], Dict{Symbol,Symbol}(),
     Dict{Symbol,_KernelMember}(), Dict{Symbol,Any}(), Set{Symbol}(), Dict{Symbol,Symbol}())
+# A name that a text assigns, and the names that this text has: those of its states, or of the update.
+struct _TextName
+    name::Symbol
+    beside::Tuple{Vararg{Symbol}}
+end
 # What the build of one method has decided so far.
 mutable struct _BuildFacts
     frame::_BuildFrame               # of the update being built
@@ -369,13 +375,14 @@ mutable struct _BuildFacts
     states_of::Vector{Any}           # the phase points, the copies of states, and the states that an expression takes whole (`_StateRecord`)
     given_states::Vector{Any}        # what held a named tuple or a state of another kind and is given a state (`_note_given_state!`)
     stored_outside::Tuple            # a branch of the method can defer the replacement of one of these arrays
+    text_names::Dict{Symbol,_TextName} # the quantity of each name that a text assigns => the name (`_field_slot`)
 end
 _BuildFacts() = _BuildFacts(_BuildFrame(), Dict{Any,Symbol}(), Any[], Any[], :static, 0, Set{Symbol}(), identity, Set{Symbol}(), Symbol[],
     Dict{Symbol,Vector{Symbol}}(), _BankLength[], Any[], IdDict{Any,Any}(), Dict{Symbol,Any}(), Dict{Symbol,Any}(), Dict{Symbol,Any}(), Any[],
     Pair{Symbol,Symbol}[], Dict{Symbol,Int}(),
     Any[], (), nothing, Dict{Symbol,Any}(), Set{Any}(), Dict{Any,Any}(), Dict{Symbol,String}(), Dict{Symbol,Union{Symbol,String}}(),
     Set{Symbol}(), Set{Symbol}(), Any[], Dict{Symbol,Pair{Symbol,Symbol}}(), Any[], Pair{String,Symbol}[], Any[], Any[], Any[], Any[], nothing,
-    IdDict{Any,Vector{Any}}(), Set{Symbol}(), Any[], Any[], Any[], ())
+    IdDict{Any,Vector{Any}}(), Set{Symbol}(), Any[], Any[], Any[], (), Dict{Symbol,_TextName}())
 
 # The arguments are a dictionary, since each call and each lifted operand adds
 # names: a `NamedTuple` of them would be a new type, and new code, every time.
@@ -1964,6 +1971,7 @@ Base.@nospecializeinfer function _kernel_expanded(s, @nospecialize(f::_KernelRou
         haskey(formals, name) && formals[name] isa NamedTuple && continue
         slot = scope.arguments[name] = Symbol(prefix, name)
         said = s.source.build.said[slot] = _said_local(f.name, f.made, name)
+        said === name && (s.source.build.text_names[slot] = _TextName(name, (f.locals..., f.positional..., f.keywords...)))
         # An explicit local takes a hint under its written name. A field it hides supplies no example,
         # even as a spare. A dropped result or another temporary keeps the name the lowering gave it.
         hint = said isa Symbol && said !== :_ ? said : name
@@ -2352,11 +2360,14 @@ Base.@nospecializeinfer function _kernel_bodies(ctx, @nospecialize(states::Tuple
         @nospecialize(phases::NamedTuple=(;)), pieces=nothing, @nospecialize(stored_outside::Tuple=()))
     ctx.build.stored_outside = stored_outside
     members = (;)
+    # The states are one scope: a text of one of them can assign a name beside what another one holds.
+    beside = _text_names(states)
     for i in 1:nfields(states)
         spec = getfield(states, i)
         spec isa _KernelState || continue
         # A name that a state's text assigns is a value in each of its calls, in whatever order they are built.
         union!(ctx.build.assigned, _julia_names(spec.fields))
+        _note_text_names!(ctx, _assigned_names(spec), groups, beside)
         added = getfield(spec, :methods)
         overlap = intersect(_julia_names(fieldnames(typeof(members))), _julia_names(fieldnames(typeof(added))))
         isempty(overlap) || throw(ArgumentError("duplicate reactive methods $(Tuple(overlap))"))
@@ -2366,7 +2377,10 @@ Base.@nospecializeinfer function _kernel_bodies(ctx, @nospecialize(states::Tuple
     readers = nothing
     isnothing(pieces) || ((members, states, readers) = _extend_table(members, states, pieces))
     # What the text of an extension assigns is a value in each of its calls too.
-    isnothing(pieces) || foreach(state -> union!(ctx.build.assigned, _julia_names(state.fields)), pieces.extensions)
+    isnothing(pieces) || foreach(pieces.extensions) do state
+        union!(ctx.build.assigned, _julia_names(state.fields))
+        _note_text_names!(ctx, _assigned_names(state), groups, _text_names((state,)))
+    end
     ctx.build.states = states
     # An update among a state's inputs is an update of the states compiled
     # here, a bound one, or nothing where the state says `= nothing`. The table
@@ -2988,7 +3002,7 @@ Base.@nospecializeinfer function _kernel_bound_equation(s, dest::Symbol, name, a
         _bound_layout!(ctx,name,joint,args,flat,named)
         _source_recipe(ctx,true,joint,flat,args)
     end
-    slots = Symbol[_free_slot(ctx,Symbol(dest,:_,n)) for n in fields]
+    slots = Symbol[_field_slot(ctx,Symbol(dest,:_,n),n) for n in fields]
     foreach((slot,n) -> ctx.projections[dest => n] = slot,slots,fields)
     if isnothing(joint)
         _bound_layout!(ctx,name,only(slots),args,flat,named)
@@ -3022,7 +3036,7 @@ Base.@nospecializeinfer function _kernel_result_slots(s, home, @nospecialize(des
             throw(ArgumentError("$name returns the record $described, which a record with the fields $(keys(held)) cannot take"))
         return _result_slots!(s,target,held,fields)
     elseif target isa _Name && held isa Symbol && held !== :self && !_declared(ctx,held)
-        record = NamedTuple{Tuple(fields)}(Tuple(Symbol[_free_slot(ctx,Symbol(held,:_,n)) for n in fields]))
+        record = NamedTuple{Tuple(fields)}(Tuple(Symbol[_field_slot(ctx,Symbol(held,:_,n),n) for n in fields]))
         for scope in (home,s)
             (haskey(scope.arguments,target.name) ? scope.arguments : scope.records)[target.name] = record
         end
@@ -6320,6 +6334,11 @@ Capture a state and its methods, a free update, or a kernel of ReactiveKernels.
     A loop body has its own scope. An `if` or a `begin` shares the surrounding
     scope. Every path to a read must assign `a` first. Other methods and an
     output named `a` still see the state's value.
+  - What a name holds has names of its own in the method: `inner_total` is
+    `total` of the state held as `inner`, and `z_position` is `position` of
+    the phase point or named tuple `z`. `outputs` can ask for such a name. A
+    text that assigns it as a value of its own is refused, because the two
+    would be one.
   - A method without `!` returns its value and changes nothing but a stream
     that it draws from, as `rand(rng)` does. The names it assigns are its own
     for the whole body, one set for each call. Assigning the name of an input
@@ -6524,9 +6543,10 @@ function _kr_kernel(given, def, __source__, __module__, forms)
     # A method without `!` writes no input, and a name it assigns is no input, also where it has the name of one.
     unpacked = _state_records(__module__,[last(d.args) for d in defs if !_kr_owns(d,layered)],inputs)
     fields = _state_fields(equations,defs,inputs,layered,private)
+    carried = Tuple(intersect(inputs,_state_fields(equations,defs,(),layered,private)))
     esc(Expr(:(=),name,_kr_call(:_KernelState,QuoteNode(inputs),setup,table,
-        _kr_defaults(asking,defaults,env,__source__,__module__,true),QuoteNode(unpacked),QuoteNode(fields),QuoteNode(name),
-        QuoteNode(Tuple(replaces)),QuoteNode(nexts))))
+        _kr_defaults(asking,defaults,env,__source__,__module__,true),QuoteNode(unpacked),QuoteNode(fields),QuoteNode(carried),
+        QuoteNode(name),QuoteNode(Tuple(replaces)),QuoteNode(nexts))))
 end
 
 # `(r=1, b=2)` as `(; r=1, b=2)`, which is the same named tuple in Julia. Without the `;` its parts have the form of

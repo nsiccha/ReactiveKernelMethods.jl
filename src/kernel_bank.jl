@@ -435,7 +435,7 @@ Base.@nospecializeinfer function _kernel_bank!(s, name::Symbol, @nospecialize(li
         throw(ArgumentError("$name already names a record, so it cannot also be a bank"))
     counted = capacity isa _BankPower ? capacity.exponent : capacity
     counted isa Symbol && push!(ctx.build.lengths, _BankLength(name, counted, written))
-    function declare(field::Symbol, slot::Symbol)
+    function declare(field::Symbol, slot::Symbol, at::Union{Nothing,Symbol,Int})
         # A field that the build knows, as one that stands for a name of `constants`: its number is stored.
         known = _known_origin(ctx, field)
         field = _known_quantity(s, field)
@@ -445,7 +445,7 @@ Base.@nospecializeinfer function _kernel_bank!(s, name::Symbol, @nospecialize(li
         _declared(ctx, field) && _is_root(ctx, field) || throw(ArgumentError(
             "an entry of the bank $name must hold values; $(_said_bare(ctx, field)) is computed from other fields, " *
             "so store a named tuple of the values to keep, such as `(; z.position, z.momentum)`"))
-        slot = _source_slot(ctx, _free_slot(ctx, slot))
+        slot = _source_slot(ctx, isnothing(at) ? _free_slot(ctx, slot) : _field_slot(ctx, slot, at; entry=true))
         if isnothing(ctx.layouts)
             T = get(ctx.types, field, Any)
             T isa Type && isconcretetype(T) && (ctx.types[slot] = T <: AbstractArray ? Array{eltype(T),ndims(T) + 1} : Vector{T})
@@ -459,8 +459,8 @@ Base.@nospecializeinfer function _kernel_bank!(s, name::Symbol, @nospecialize(li
     # Each field has an array of its own, but for a quantity of a state (`state`) that has a name for reading in it: that
     # name names the entry's own quantities, as in a copy of the state (`_clone_record!`).
     arrays, read = Dict{Symbol,Symbol}(), _read_in_copy(ctx, like)
-    function slots(@nospecialize(x), path::Symbol, state::Bool=false)
-        x isa Symbol && return state && x in read ? get!(() -> declare(x, path), arrays, x) : declare(x, path)
+    function slots(@nospecialize(x), path::Symbol, state::Bool=false, at::Union{Nothing,Symbol,Int}=nothing)
+        x isa Symbol && return state && x in read ? get!(() -> declare(x, path, at), arrays, x) : declare(x, path, at)
         # A value fixed when the method is built is the same in every entry (`_kernel_bank_transfers!`).
         x isa _Built && return x
         for i in 1:nfields(x)
@@ -470,8 +470,8 @@ Base.@nospecializeinfer function _kernel_bank!(s, name::Symbol, @nospecialize(li
                 "as `(; z.position, z.momentum)`"))
         end
         state = _names_inside(ctx, x) || state && !isnothing(_only_read(ctx, x))
-        values = Tuple(Any[slots(getfield(x, i), Symbol(path, :_, x isa NamedTuple ? fieldname(typeof(x), i) : i), state)
-            for i in 1:nfields(x)])
+        field(i) = x isa NamedTuple ? fieldname(typeof(x), i) : i
+        values = Tuple(Any[slots(getfield(x, i), Symbol(path, :_, field(i)), state, field(i)) for i in 1:nfields(x)])
         x isa NamedTuple ? NamedTuple{fieldnames(typeof(x))}(values) : values
     end
     bank = _KernelBank(slots(like, stem), like, capacity)
