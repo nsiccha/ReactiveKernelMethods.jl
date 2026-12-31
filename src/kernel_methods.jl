@@ -315,10 +315,12 @@ mutable struct _BuildFrame
     callers::Dict{Symbol,Symbol}     # an argument of an update => the caller's quantity that the call gave for it as one value, or that its default names (`_check_told_unknown`, `_check_handed_whole`, `_check_given_beside`)
     states::Dict{Symbol,_KernelMember}   # those of `kept` that hold a state => that state (`_kernel_holds`)
     ofcall::Dict{Symbol,Any}         # an argument whose value the call itself made => `nothing`, or the refusal that waits where nothing reads the name after (`_made_anew`)
+    anew::Set{Symbol}                # the names that get a quantity of their own from each assignment, in a part of a loop over `zip` (`_kernel_zip`)
+    before::Dict{Symbol,Symbol}      # such a quantity => the one that the name had, which the line that gives the new one still reads
 end
 _BuildFrame(floor::Int=0) = _BuildFrame(Dict{Symbol,Any}(), Set{Symbol}(), Dict{Symbol,Any}(), floor, Dict{Symbol,Symbol}(),
     Set{Symbol}(), Dict{Symbol,Bool}(), Set{Symbol}(), Dict{Symbol,Symbol}(), Dict{Symbol,Any}(), Any[], Dict{Symbol,Symbol}(),
-    Dict{Symbol,_KernelMember}(), Dict{Symbol,Any}())
+    Dict{Symbol,_KernelMember}(), Dict{Symbol,Any}(), Set{Symbol}(), Dict{Symbol,Symbol}())
 # What the build of one method has decided so far.
 mutable struct _BuildFacts
     frame::_BuildFrame               # of the update being built
@@ -430,7 +432,7 @@ function _kernel_refers(s, n::Symbol)
     if haskey(s.arguments, n)
         # An argument that is a held state is read as that state is by its name (`_member_record`): the state that the
         # call handed it (`_handed_state`), or else a state held here whose record it is.
-        actual = s.arguments[n]
+        actual = _until_given(s, s.arguments[n])
         member = _handed_state(s, n, actual)
         isnothing(member) && (member = _member_of(s, actual))
         return isnothing(member) ? actual : _member_record(member)
@@ -2774,8 +2776,9 @@ end
 
 # `own` are the names that belong to the anonymous functions and the generators
 # around `x`. With `target`, `x` is the left side of an assignment: the
-# quantities it writes. `whole` says that `x` is no part of a larger value.
-function _kr_expr(x, env, caller, own=(); target=false, whole=true, single=false)
+# quantities it writes, and with `part` one entry or slice of the quantity is written. `whole` says that `x` is no part of
+# a larger value.
+function _kr_expr(x, env, caller, own=(); target=false, part=false, whole=true, single=false)
     x isa Union{Symbol,Expr} && _kr_isfield(x) && _kr_root(x) in own && return x
     # Such a field has a name by now (`_entry_field!`, `_kr_name_entries!`),
     # which it cannot get inside a function, a generator or a loop, or in an arm.
@@ -2788,7 +2791,7 @@ function _kr_expr(x, env, caller, own=(); target=false, whole=true, single=false
     if _kr_isfield(x)
         # A name that held a value of the build takes a quantity when it is
         # assigned. A number fixed at build is a quantity where an equation reads it.
-        target && x isa Symbol && return _kr_code(_kr_call(:_kernel_target, env, QuoteNode(x)))
+        target && x isa Symbol && return _kr_code(_kr_call(part ? :_kernel_part_target : :_kernel_target, env, QuoteNode(x)))
         read = single ? :_kernel_single_slot : :_kernel_slots
         return _kr_code(target ? _kr_call(:_kernel_slots, _kr_written(x,env)) : _kr_call(read, env, _kr_member(x,env)))
     end
@@ -2796,7 +2799,8 @@ function _kr_expr(x, env, caller, own=(); target=false, whole=true, single=false
     if target && x.head === :tuple
         return Expr(:tuple,(_kr_expr(a,env,caller,own; target) for a in x.args)...)
     elseif target && x.head === :ref
-        return Expr(:ref,_kr_expr(first(x.args),env,caller,own; target),(_kr_expr(a,env,caller,own) for a in x.args[2:end])...)
+        return Expr(:ref,_kr_expr(first(x.args),env,caller,own; target,part=true),
+            (_kr_expr(a,env,caller,own) for a in x.args[2:end])...)
     end
     # A function, or an index into a tuple, takes the whole argument as one value.
     operand(a, own=own) = _kr_isfield(a) && !_kernel_literal(a) && _kr_root(a) ∉ own ?
@@ -3497,7 +3501,7 @@ function _kernel_add_slice(s, name, i, rhs, d, origin, rank)
             _source_recipe(ctx, false, slot, _ReadSlice{1}(1), (array, _kernel_ref(s, last(rhs.args)))) :
             _source_literal(ctx, slot, rhs)
     end
-    target = _kernel_target(s, name)
+    target = _kernel_part_target(s, name)
     write = _source_recipe(ctx, false, target, _ReplaceSlice{d}(origin, true), (array, index, slot))
     isnothing(before) ? write : Sequence(before, write)
 end
@@ -4926,6 +4930,16 @@ _kr_no_step(what, step, would="this would be built and never run") = throw(Argum
     "$what among the equations of a state, where nothing runs: " *
     "an equation gives a name its value, and $would. Write the $step inside an update of the state"))
 
+# The slot of `name` in one part of a loop over `zip`, a name that the part gives its first value. No quantity stands for
+# it before that: the value can be a named tuple, and a name of a loop inside has one of its own.
+function _part_slot(s, name::Symbol)
+    slot = _free_slot(s.source, Symbol("#part_", name))
+    while any(x -> x === slot, values(s.arguments))
+        slot = _free_slot(s.source, Symbol(slot, :_))
+    end
+    _said_anew!(s, slot, name)
+end
+
 # Build each pass with the corresponding part under each name of the loop.
 function _kernel_zip(f, s, names, lists, assigned)
     parts = map(x -> _zip_parts!(s.source, x), lists)
@@ -4939,12 +4953,15 @@ function _kernel_zip(f, s, names, lists, assigned)
         value = _kernel_refers(s, name)
         value isa Symbol && !_declared(s.source, value)
     end
+    # A name that is `nothing` before the loop can take a value of another size from each part.
+    absent = filter(name -> name ∉ names && _kernel_refers(s, name) === _Built(nothing), assigned)
     frame = s.source.build.frame
+    outer = copy(frame.anew)
     steps = MethodInstruction[]
     for entries in zip(parts...)
         args = merge(s.arguments, _kernel_arguments(names, entries))
         for name in locals
-            args[name] = _source_slot(s.source, _free_slot(s.source, Symbol("#part_", name)))
+            args[name] = _part_slot(s, name)
         end
         push!(steps, f(_kernel_subscope(s, args, s.handed)))
         # The next part, and the lines after the loop, go on from what this one made of the names around the loop.
@@ -4954,7 +4971,9 @@ function _kernel_zip(f, s, names, lists, assigned)
             delete!(frame.set, name)
             delete!(frame.homes, name)
         end
+        union!(frame.anew, absent)
     end
+    frame.anew = outer
     Sequence(steps...)
 end
 
