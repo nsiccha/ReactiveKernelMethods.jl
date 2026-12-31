@@ -9,6 +9,32 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## Unreleased
+
+### Householder reflections in the batched warm-up
+
+- `warmuphmc_prototype(T, d; max_reflections=16)` adds the `:adaptive` frame
+  of WarmupHMC 0.3.64 to `warmuphmc_method`, in Julia and in JAX. At the end of
+  a window each chain can replace its diagonal metric by up to 16 Householder
+  reflections with a diagonal of their own. This helps where a narrow direction
+  runs across several coordinates whose separate scales look right. Any cap
+  from 1 to 16 is accepted.
+- With `metric=:pathfinder` each restart chooses among the diagonal,
+  Pathfinder's factor and the reflections.
+- The default stays `max_reflections=0`, the diagonal metric. It emits the same
+  JAX module and runs the same program in Julia as before.
+- The option selects `halo=:ring`, so a chain stores its window: 1.5 MiB at
+  d = 100 and 15 MiB at d = 1000 in Float64. It also makes a leaf slower, and
+  fits on a GPU are slow: 14 s for 256 chains at d = 100, where a round of 256
+  leaves takes 0.07 s. The [README](README.md#warmuphmc-warm-up) has the
+  measured times.
+- A few narrow directions among many coordinates can go unnoticed, because the
+  restart test uses the mean over all coordinates, as WarmupHMC does. In a
+  window of 1,000 coordinates that already had the right separate scales, two
+  narrow directions did not make the chain leave its diagonal.
+- A caller that runs single rounds must run the method's `between` step
+  when `window_pending` is set. `run_fits` and the quorum driver do so.
+
 ## 0.1.104
 
 ### A name that a held value already has

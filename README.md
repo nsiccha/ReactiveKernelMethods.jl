@@ -1508,6 +1508,24 @@ vectors for the two eigenvalue estimates. WarmupHMC 0.3.64 uses a
 truncated SVD in parts of its search. Ties and nearly singular directions
 can therefore give different frames.
 
+The fits can take most of a warm-up when the target is cheap. Median times
+for windows of 1,000 rows in Float64, on one core of a busy Ryzen 9 9950X and
+on an RTX 5060 Ti:
+
+| d | reflections fitted | one fit, CPU | fits of 256 chains, GPU | round of 256 leaves for 256 chains, GPU |
+| --- | --- | --- | --- | --- |
+| 10 | 2 | 3 ms | 3.2 s | 0.17 s |
+| 100 | 2 | 27 ms | 14 s | 0.07 s |
+| 100 | 16 | 150 ms | not run, about 125 s from 56 chains | 0.15 s |
+
+A fit happens at most once per window and chain. The GPU times are those of
+`run_fits`, which fits the waiting chains in groups of eight. The quorum driver
+fits all chains as soon as one waits, so there one waiting chain costs as much
+as 256. The option also makes a leaf slower before any reflection is in use,
+because every chain keeps its window: on the CPU from 2.2 to 3.4 microseconds
+at d = 100, and from 16 to 46 at d = 1000, for a target whose gradient takes
+0.02 and 0.08.
+
 With adaptive centring, ordinary pairs collect evidence from every good NUTS
 leaf. At a restart the method selects controls and moves the retained halo and
 current point to the selected frame between rounds. The move costs one target
