@@ -3265,14 +3265,20 @@ Base.@nospecializeinfer function _kernel_temps(@nospecialize(f),s,@nospecialize(
     own = _julia_names(names)
     inner = merge(s.arguments,_kernel_arguments(names,slots))
     step = f(_kernel_subscope(s,inner,s.handed))
-    # A name that took or lost a value of the build in the statement (kernel_static.jl) keeps that after it.
+    _keep_names!(s,inner,own)
+    step
+end
+# `inner` has the names of `s` and those of `own`, for a part of the text that was built with it. A name that came to
+# stand for something else there, as one that took or lost a value of the build (kernel_static.jl) or took a named tuple
+# with other fields (`_own_anew`), stands for that after the part too. The names of `own` end with it.
+function _keep_names!(s, inner::Dict{Symbol,Any}, own)
     for (n,v) in inner
         n in own || (haskey(s.arguments,n) && s.arguments[n] === v) || (s.arguments[n] = v)
     end
     for n in collect(keys(s.arguments))
-        haskey(inner,n) || delete!(s.arguments,n)
+        n in own || haskey(inner,n) || delete!(s.arguments,n)
     end
-    step
+    nothing
 end
 
 # A binding inside a larger arithmetic expression must not resolve to a
@@ -4940,6 +4946,8 @@ function _kernel_zip(f, s, names, lists, assigned)
             args[name] = _source_slot(s.source, _free_slot(s.source, Symbol("#part_", name)))
         end
         push!(steps, f(_kernel_subscope(s, args, s.handed)))
+        # The next part, and the lines after the loop, go on from what this one made of the names around the loop.
+        _keep_names!(s, args, (names..., locals...))
     end
     Sequence(steps...)
 end

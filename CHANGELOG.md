@@ -9,6 +9,14 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## After 0.1.102
+
+- **A loop over `zip` keeps what a part gives a name from around the loop.**
+  In 0.1.102 the next part and the lines after the loop could go on with
+  what the name was before the loop, without an error. This applied to a
+  parameter with the default `nothing` that a part assigns, and to a name
+  that takes a named tuple with other fields in a part.
+
 ## 0.1.102
 
 ### Supported expressions in states and free updates
