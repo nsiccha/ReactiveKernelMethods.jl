@@ -6,7 +6,7 @@
 # JAX is one commit of the fork https://github.com/nsiccha/jax, and jaxlib that
 # fork's release wheel: it carries a repair of the zeta decomposition that
 # jax.scipy.special.polygamma and zeta rely on. The wheel's hash is checked.
-jax @ git+https://github.com/nsiccha/jax@d9060efacb6acdeebb650b6a57f6eb9b34c3f1e4
+jax @ git+https://github.com/nsiccha/jax@25d5e1f6bcac5be69a49c5928c5b4e9958435177
 jaxlib @ https://github.com/nsiccha/jax/releases/download/jaxlib-v0.12.2-nsiccha.zeta2/jaxlib-0.12.2%2Bnsiccha.zeta2-cp314-cp314-manylinux_2_27_x86_64.whl#sha256=1ca082007767dc0759af4297edf0a59422709f35f86614ea6b6fd7fd8c1c2ccb
 ml_dtypes==0.7.0
 numpy==2.5.5

@@ -106,6 +106,14 @@ def _build_kernel_4():
     jax.config.update("jax_enable_x64", True)
 
 
+    def _rk_empty_reduction(value: Any, valid: ArrayLike, message: str) -> Any:
+        # A reduction of an array without entries, which JAX cannot trace: `value`
+        # stands in for it, and the module raises `message` wherever the
+        # reduction runs (`valid` is false).
+        _rk_check(valid, message)
+        return value
+
+
     def _rk_check(valid: ArrayLike, message: str) -> None:
         # ReactiveKernels._runtime_check: raises when the program runs on values
         # that fail the check. Tuples hold the checks of one run of code in their
@@ -150,15 +158,15 @@ def _build_kernel_4():
         holds_7 = (((7 >= 1) & (7 <= acc.shape[1]))) if not ((7) >= 1 and (7) <= acc.shape[1]) else None
         holds_8 = (((8 >= 1) & (8 <= acc.shape[1]))) if not ((8) >= 1 and (8) <= acc.shape[1]) else None
         _rk_check((holds, holds_2, holds_3, holds_4, holds_5, holds_6, holds_7, holds_8), ("BoundsError: index outside array axis 2", "BoundsError: index outside array axis 2", "BoundsError: index outside array axis 2", "BoundsError: index outside array axis 2", "BoundsError: index outside array axis 2", "BoundsError: index outside array axis 2", "BoundsError: index outside array axis 2", "BoundsError: index outside array axis 2"))
-        return ((acc[:, 0], acc[:, 1], acc[:, 2], acc[:, 3], acc[:, 4], acc[:, 5], acc[:, 6], acc[:, 7]),)
+        return (((acc[:, 0] if acc.shape[1] != 0 else jnp.zeros((acc.shape[0], 1,), dtype=acc.dtype)[:, 0]), (acc[:, 1] if acc.shape[1] != 0 else jnp.zeros((acc.shape[0], 1,), dtype=acc.dtype)[:, 0]), (acc[:, 2] if acc.shape[1] != 0 else jnp.zeros((acc.shape[0], 1,), dtype=acc.dtype)[:, 0]), (acc[:, 3] if acc.shape[1] != 0 else jnp.zeros((acc.shape[0], 1,), dtype=acc.dtype)[:, 0]), (acc[:, 4] if acc.shape[1] != 0 else jnp.zeros((acc.shape[0], 1,), dtype=acc.dtype)[:, 0]), (acc[:, 5] if acc.shape[1] != 0 else jnp.zeros((acc.shape[0], 1,), dtype=acc.dtype)[:, 0]), (acc[:, 6] if acc.shape[1] != 0 else jnp.zeros((acc.shape[0], 1,), dtype=acc.dtype)[:, 0]), (acc[:, 7] if acc.shape[1] != 0 else jnp.zeros((acc.shape[0], 1,), dtype=acc.dtype)[:, 0])),)
 
 
     def _moment_update(acc: ArrayLike, positions: ArrayLike, gradients: ArrayLike, log_jacobians: ArrayLike, weights: ArrayLike, new_group: ArrayLike) -> jax.Array:
         """Compute `_moment_update` from its authored source."""
         def then_arm():
-            _rk_check(jnp.logical_not(jnp.min(weights) < 0), "observation weights must be nonnegative")
+            _rk_check(jnp.logical_not((jnp.min(weights) if weights.size != 0 else _rk_empty_reduction(jnp.zeros((), dtype=weights.dtype), False, "reducing over an empty collection is not allowed")) < 0), "observation weights must be nonnegative")
             return None
-        branch = jax.lax.cond(jnp.min(weights) < 0, then_arm, lambda: None)
+        branch = jax.lax.cond((jnp.min(weights) if weights.size != 0 else _rk_empty_reduction(jnp.zeros((), dtype=weights.dtype), False, "reducing over an empty collection is not allowed")) < 0, then_arm, lambda: None)
         candidate_moments = _candidate_moments(acc)
         m = candidate_moments[0]
         observed = weights > 0
@@ -252,7 +260,7 @@ def _build_kernel_5():
         holds_7 = (((7 >= 1) & (7 <= acc.shape[1]))) if not ((7) >= 1 and (7) <= acc.shape[1]) else None
         holds_8 = (((8 >= 1) & (8 <= acc.shape[1]))) if not ((8) >= 1 and (8) <= acc.shape[1]) else None
         _rk_check((holds, holds_2, holds_3, holds_4, holds_5, holds_6, holds_7, holds_8), ("BoundsError: index outside array axis 2", "BoundsError: index outside array axis 2", "BoundsError: index outside array axis 2", "BoundsError: index outside array axis 2", "BoundsError: index outside array axis 2", "BoundsError: index outside array axis 2", "BoundsError: index outside array axis 2", "BoundsError: index outside array axis 2"))
-        return ((acc[:, 0], acc[:, 1], acc[:, 2], acc[:, 3], acc[:, 4], acc[:, 5], acc[:, 6], acc[:, 7]),)
+        return (((acc[:, 0] if acc.shape[1] != 0 else jnp.zeros((acc.shape[0], 1,), dtype=acc.dtype)[:, 0]), (acc[:, 1] if acc.shape[1] != 0 else jnp.zeros((acc.shape[0], 1,), dtype=acc.dtype)[:, 0]), (acc[:, 2] if acc.shape[1] != 0 else jnp.zeros((acc.shape[0], 1,), dtype=acc.dtype)[:, 0]), (acc[:, 3] if acc.shape[1] != 0 else jnp.zeros((acc.shape[0], 1,), dtype=acc.dtype)[:, 0]), (acc[:, 4] if acc.shape[1] != 0 else jnp.zeros((acc.shape[0], 1,), dtype=acc.dtype)[:, 0]), (acc[:, 5] if acc.shape[1] != 0 else jnp.zeros((acc.shape[0], 1,), dtype=acc.dtype)[:, 0]), (acc[:, 6] if acc.shape[1] != 0 else jnp.zeros((acc.shape[0], 1,), dtype=acc.dtype)[:, 0]), (acc[:, 7] if acc.shape[1] != 0 else jnp.zeros((acc.shape[0], 1,), dtype=acc.dtype)[:, 0])),)
 
 
     def _moment_merge(left: ArrayLike, right: ArrayLike) -> jax.Array:
@@ -349,7 +357,7 @@ def _build_kernel_6():
         holds_7 = (((7 >= 1) & (7 <= acc.shape[1]))) if not ((7) >= 1 and (7) <= acc.shape[1]) else None
         holds_8 = (((8 >= 1) & (8 <= acc.shape[1]))) if not ((8) >= 1 and (8) <= acc.shape[1]) else None
         _rk_check((holds, holds_2, holds_3, holds_4, holds_5, holds_6, holds_7, holds_8), ("BoundsError: index outside array axis 2", "BoundsError: index outside array axis 2", "BoundsError: index outside array axis 2", "BoundsError: index outside array axis 2", "BoundsError: index outside array axis 2", "BoundsError: index outside array axis 2", "BoundsError: index outside array axis 2", "BoundsError: index outside array axis 2"))
-        return ((acc[:, 0], acc[:, 1], acc[:, 2], acc[:, 3], acc[:, 4], acc[:, 5], acc[:, 6], acc[:, 7]),)
+        return (((acc[:, 0] if acc.shape[1] != 0 else jnp.zeros((acc.shape[0], 1,), dtype=acc.dtype)[:, 0]), (acc[:, 1] if acc.shape[1] != 0 else jnp.zeros((acc.shape[0], 1,), dtype=acc.dtype)[:, 0]), (acc[:, 2] if acc.shape[1] != 0 else jnp.zeros((acc.shape[0], 1,), dtype=acc.dtype)[:, 0]), (acc[:, 3] if acc.shape[1] != 0 else jnp.zeros((acc.shape[0], 1,), dtype=acc.dtype)[:, 0]), (acc[:, 4] if acc.shape[1] != 0 else jnp.zeros((acc.shape[0], 1,), dtype=acc.dtype)[:, 0]), (acc[:, 5] if acc.shape[1] != 0 else jnp.zeros((acc.shape[0], 1,), dtype=acc.dtype)[:, 0]), (acc[:, 6] if acc.shape[1] != 0 else jnp.zeros((acc.shape[0], 1,), dtype=acc.dtype)[:, 0]), (acc[:, 7] if acc.shape[1] != 0 else jnp.zeros((acc.shape[0], 1,), dtype=acc.dtype)[:, 0])),)
 
 
     def _candidate_losses(acc: ArrayLike, variance_weight: ArrayLike) -> jax.Array:
@@ -428,10 +436,10 @@ def _build_kernel_7():
         def loop_body(k, carry):
             (best_2, selected_2, failed) = carry
             if not ((1) >= 1 and (candidates.shape[0]) <= losses.shape[1]): failed = jnp.where((failed == 0) & jnp.logical_not(jnp.all(((k >= 1) & (k <= losses.shape[1])))), 1, failed)
-            loss = losses[:, k - 1]
+            loss = (losses[:, k - 1] if losses.shape[1] != 0 else jnp.zeros((losses.shape[0], 1,), dtype=losses.dtype)[:, 0])
             better = jnp.isfinite(loss) & (loss < best_2)
             best_3 = jnp.where(better, loss, best_2)
-            selected_3 = jnp.where(better, candidates[k - 1], selected_2)
+            selected_3 = jnp.where(better, (candidates[k - 1] if len(candidates) != 0 else jnp.zeros((), dtype=candidates.dtype)), selected_2)
             return (best_3, selected_3, failed)
         carry_init = (best, selected, jnp.int32(0))
         loop_carry = jax.lax.fori_loop(1, candidates.shape[0] + 1, loop_body, carry_init) if 1 <= candidates.shape[0] else carry_init

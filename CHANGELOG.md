@@ -9,6 +9,62 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.105
+
+### ReactiveKernels 0.2.496
+
+- **Breaking:** use ReactiveKernels 0.2.496 or later in the 0.2 series,
+  ReactiveKernelsJAX 0.1.58 or later in the 0.1 series and, for C++,
+  ReactiveKernelsCpp 0.1.32 or later in the 0.1 series. ReactiveKernels
+  now also needs MutatingFunctions 0.1.16 and EnzymeCore 0.8.13 or later.
+  Take the commits from [Install](README.md#install).
+- **Breaking:** a kernel that calls another kernel checks more of the types
+  that the called one declares. An argument of another type can now raise a
+  `MethodError` where it went through before, also in a kernel passed as an
+  input and in a `plate` over bound rows. Supply the declared type or widen
+  the declaration.
+- **Breaking:** a kernel that only wraps a typed result of another one keeps
+  that type. Giving it the result through `have` as a value of another type
+  can raise a `MethodError`. Give `4.0`, not `4`, for a `Float64`.
+- **Breaking, with `prepare_device`:** if a branch or a loop has to copy an
+  array whose type the kernel inspects, the build or the first `launch!`
+  stops and names the input. Give the reassigned array a name of its own.
+- **Recompute results** of a model or kernel of yours in these cases.
+  Earlier versions could give a wrong number without an error.
+  - A `let` binds a name to a value computed from the same name, as in
+    `let a = exp(a); log(a); end`. Export such a kernel again too.
+  - Two kernels in different modules have the same text and call functions
+    or read data of the same name. The second could use those of the first.
+  - You prepared a kernel with `bound` data and wrote into an array that it
+    returned. Later calls returned what you had written.
+  - A function that the kernel calls asks for the type of an array it is
+    given. A view could pass as an `Array`.
+- **Regenerate JAX modules** in these cases.
+  - They call `cld`, or `div` and `rem` with `RoundUp` or `RoundNearest`, on
+    floats. `cld(3, 0.3)` gave 10 in place of 11.
+  - They put a type into a tuple, or read a name after `let a` or `local a`
+    before it has a value. The second kind now stops at export, also for a
+    name that only a loop assigns if that loop may take no step. Give the
+    name a value before the loop.
+  - They pass an array inside a tuple or a record to a function that has a
+    separate method for `Vector`. Export now stops where the module cannot
+    tell a view from a `Vector`. Declare the input's type.
+  - Under `jax.jit` their gradient failed with `UnexpectedTracerError`.
+  - You put a module function in a branch of your own `jax.lax.cond`, and an
+    array that it reads can be empty. JAX stopped there while tracing, also
+    where the branch is not taken.
+- C++ printed for the exception runtime from `vec` of a computed matrix, or
+  from `permutedims` of a vector, works with clang. Print it again.
+- The stored modules in `generated/centering_kernels.py`,
+  `generated/samplers/jax/riemannian.py`, `test/generated/synchronized.py`
+  and the dense bundles of the tests have new text for the reads, the writes
+  and the `min` and `max` of an array that can be empty. For arrays with
+  entries JAX traces the same operations as before, and the results are equal
+  bit for bit.
+- `test/requirements-jax.txt` names the commit of the JAX fork that
+  `jax_requirements` of this ReactiveKernels selects. It can differentiate a
+  scan with a runtime check inside `jax.checkpoint`.
+
 ## 0.1.103
 
 ### Loops over `zip` gave wrong numbers
