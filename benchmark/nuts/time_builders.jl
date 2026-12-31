@@ -4,7 +4,11 @@
 #
 #   julia --startup-file=no -t1 --project=<env> benchmark/nuts/time_builders.jl
 using ReactiveKernelMethods
-import ReactiveKernelsJAX
+# Before 0.1.103 the package loads the JAX printer itself, and an environment of
+# such a version need not name it.
+if pkgversion(ReactiveKernelMethods) >= v"0.1.103"
+    import ReactiveKernelsJAX
+end
 
 gaussian(q, control) = (-sum(abs2, q) / 2, -q)
 const TARGET = BlackBoxKernel(:eval; native=NativeBinding(gaussian), jax=JAXBinding("rkm_nuts", "value_gradient"))
