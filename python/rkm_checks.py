@@ -1,4 +1,4 @@
-"""Runtime checks of emitted JAX programs: the one map over chains and the one host raise.
+"""Runtime checks of emitted JAX programs: the one map over chains, its branches around the target, and the one host raise.
 
 An export written with ``runtime_checks = :checkify`` reports a failed runtime
 check as a ``jax.experimental.checkify`` check of the program that calls it. One
@@ -23,6 +23,9 @@ differs between lanes, so a map's checks leave it as a value and no
   checks, those in its own branches and loops too, fail as one.
 - ``unchecked(one, ...)`` is ``jax.vmap(one, ...)`` for a function that runs
   no check.
+- ``guarded(pred, yes, no)`` is ``jax.lax.cond(pred, yes, no)`` that does not
+  copy the data that chains share. An emitted module writes it for a branch that
+  evaluates the target.
 
 A check that fails inside ``lanes`` or ``collected`` goes to the ``compiled``
 program that runs them at its top level. Inside another ``lanes`` or
@@ -100,6 +103,141 @@ def lanes(one, in_axes=0, out_axes=0):
         _report(error)
         return result
     return mapped
+
+
+def guarded(pred, yes, no):
+    """``jax.lax.cond(pred, yes, no)`` that keeps one copy of what the lanes of a map share.
+
+    Where ``pred`` differs between lanes, the rule of ``jax.lax.cond`` first
+    copies every value that an arm reads once per lane, also the data of a
+    target that all lanes share. This one maps each arm over the values that
+    differ between lanes, and then selects. Where all lanes share ``pred`` it
+    stays a branch, of which one arm runs.
+
+    The arms take no argument. They may read any value around them, traced or
+    not: a point, a counter, a flag, a key, or an array that a target closes
+    over. A derivative runs both arms, and each gets the tangents of the lanes
+    that take it. An arm's checks fail only for the lanes that take it.
+    """
+    (on, read_on, checks_on), (off, read_off, checks_off) = _opened(yes), _opened(no)
+    passed = functools.partial(jax.tree.map, lambda x: jnp.zeros(x.shape, x.dtype))
+
+    # Both arms return the checks of both, so that their results are of one structure.
+    def take_on(read):
+        error, result = on(read[0])
+        return error, passed(checks_off), result
+
+    def take_off(read):
+        error, result = off(read[1])
+        return passed(checks_on), error, result
+
+    error_on, error_off, result = _guard(take_on, take_off, jnp.asarray(pred), (read_on, read_off))
+    _report(error_on)
+    _report(error_off)
+    return result
+
+
+def _opened(arm):
+    """``arm`` as a function of the traced values it reads, those values, and the shapes of its checks.
+
+    The function returns its checks and its result. ``custom_vmap`` has no rule
+    in ``checkify``, so the checks are values before it sees them. It also
+    refuses a mapped value that a function closes over, so every traced value is
+    handed over. ``jax.closure_convert`` would leave the integers, flags and
+    keys behind.
+    """
+    program, shapes = jax.make_jaxpr(_functionalized(arm), return_shape=True)()
+    traced = [i for i, value in enumerate(program.consts) if isinstance(value, jax.core.Tracer)]
+
+    def opened(read):
+        values = list(program.consts)
+        for i, value in zip(traced, read):
+            values[i] = value
+        return jax.tree.unflatten(jax.tree.structure(shapes), jax.core.eval_jaxpr(program.jaxpr, values))
+    return opened, tuple(program.consts[i] for i in traced), shapes[0]
+
+
+def _guard(on, off, pred, read):
+    """``jax.lax.cond(pred, on, off, read)`` with the rules of ``guarded``. The arms close over no traced value."""
+    @jax.custom_batching.custom_vmap
+    def call(pred, read):
+        return jax.lax.cond(pred, on, off, read)
+
+    @call.def_vmap
+    def mapped(size, in_mapped, pred, read):
+        pred_mapped, read_mapped = in_mapped
+        axes = _axes(read_mapped)
+        if pred_mapped:
+            on_lanes, off_lanes = (jax.vmap(arm, in_axes=(axes,), axis_size=size)(read) for arm in (on, off))
+            out = jax.tree.map(functools.partial(_pick, pred), on_lanes, off_lanes)
+            return out, jax.tree.map(lambda _: True, out)
+        # A result that no lane changes stays one value: a later loop may count to it. An outer map can still map
+        # `pred`, so the mapped arms are guarded again.
+        out_mapped = jax.tree.map(lambda a, b: a or b, *(_results_mapped(arm, axes, size, read) for arm in (on, off)))
+        on_lanes, off_lanes = (jax.vmap(arm, in_axes=(axes,), out_axes=_axes(out_mapped), axis_size=size)
+                               for arm in (on, off))
+        return _guard(on_lanes, off_lanes, pred, read), out_mapped
+
+    @jax.custom_jvp
+    def guard(pred, read):
+        return call(pred, read)
+
+    # `jax.lax.cond` masks the values that an arm reads. Here the tangents are masked: a lane's cotangent of zero times
+    # the invalid derivative of the arm that it does not take would be NaN. The mask gives the tangent of a shared
+    # value an axis for the lanes, so a program that is differentiated in such a value pays for the copies.
+    @functools.partial(guard.defjvp, symbolic_zeros=True)
+    def _(primals, tangents):
+        (pred, read), (_, moved) = primals, tangents
+        leaves, tree = jax.tree.flatten(read)
+        moved = jax.tree.leaves(moved)
+        at = [i for i, tangent in enumerate(moved)
+              if _moves(leaves[i]) and not isinstance(tangent, jax.custom_derivatives.SymbolicZero)]
+
+        def derived(arm, taken):
+            def run(values):
+                full = list(leaves)
+                for i, value in zip(at, values):
+                    full[i] = value
+                return arm(jax.tree.unflatten(tree, full))
+            masked = [_pick(taken, moved[i], jnp.zeros_like(moved[i])) for i in at]
+            return jax.jvp(run, ([leaves[i] for i in at],), (masked,))
+
+        (value_on, d_on), (value_off, d_off) = derived(on, pred), derived(off, ~pred)
+        out = jax.tree.map(functools.partial(_pick, pred), value_on, value_off)
+        return out, jax.tree.map(
+            lambda x, a, b: _pick(pred, a, b) if _moves(x)
+            else jax.custom_derivatives.zero_from_primal(x, symbolic_zeros=True), out, d_on, d_off)
+
+    return guard(pred, read)
+
+
+def _axes(mapped):
+    return jax.tree.map(lambda m: 0 if m else None, mapped)
+
+
+def _results_mapped(arm, axes, size, read):
+    """Which results of ``arm`` differ between the lanes of a map of ``read`` over ``axes``."""
+    found = []
+
+    @jax.custom_batching.custom_vmap
+    def probe(result):
+        return result
+
+    @probe.def_vmap
+    def _(size, in_mapped, result):
+        found.append(in_mapped[0])
+        return result, in_mapped[0]
+
+    shapes = jax.eval_shape(jax.vmap(lambda read: probe(arm(read)), in_axes=(axes,), axis_size=size), read)
+    return found[0] if found else jax.tree.map(lambda _: False, shapes)
+
+
+def _moves(x):
+    return jnp.issubdtype(x.dtype, jnp.inexact)
+
+
+def _pick(pred, on, off):
+    return jnp.where(pred.reshape(pred.shape + (1,) * (on.ndim - pred.ndim)), on, off)
 
 
 def _raise_failed(failed, errors, result):

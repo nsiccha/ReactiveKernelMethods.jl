@@ -54,8 +54,12 @@ const PYTHON_NUMERICS = Dict(
             "own points with zeros",
         names=["jax.value_and_grad", "jnp.zeros"]),
     "rkm_checks.py" => (computes="reduces the runtime checks an emitted program returns to one flag, failed in " *
-            "any lane or not, for the host to raise on; it computes nothing of a method",
-        names=["jnp.any", "jnp.logical_or"]),
+            "any lane or not, for the host to raise on, and runs the two arms of a branch around the target, " *
+            "selecting each lane's results and tangents; it computes nothing of a method",
+        names=["jax.core.Tracer", "jax.core.eval_jaxpr", "jax.custom_batching.custom_vmap",
+            "jax.custom_derivatives.SymbolicZero", "jax.custom_derivatives.zero_from_primal", "jax.custom_jvp",
+            "jax.jvp", "jax.lax.cond", "jax.make_jaxpr", "jnp.any", "jnp.inexact", "jnp.issubdtype",
+            "jnp.logical_or", "jnp.where", "jnp.zeros", "jnp.zeros_like"]),
     "rkm_fits.py" => (computes="derives each chain's key by folding the seed, fit, chain and purpose into one key",
         names=["jax.random.fold_in"]),
     "rkm_lanes.py" => (computes="schedules chains on lanes: evaluates a refilled lane's start density and " *

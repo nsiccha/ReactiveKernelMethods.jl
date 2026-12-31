@@ -192,6 +192,13 @@ a check is refused by JAX with `Cannot abstractly evaluate a checkify.check`;
 a function that runs none compiles as before. `jax_source`, `jax_kernels` and
 `jax_nuts_source` take the keyword; the default is `:raise`.
 
+Where chains differ in the condition of a `jax.lax.cond`, `jax.vmap` first
+copies everything that an arm reads once per chain, also the data of a target
+that all chains share. A resolved module of `:checkify` therefore writes a
+branch that evaluates the target as `rkm_checks.guarded(condition, yes, no)`.
+It gives the same results up to rounding and keeps one copy of what the chains
+share. A module of the default `:raise` keeps `jax.lax.cond`, and so copies.
+
 For a state that owns its update methods, define those methods inside its
 `@kernel` and select the entry by name, for example
 `compile_state_transition(state, :step!, inputs; outputs)`. Update methods

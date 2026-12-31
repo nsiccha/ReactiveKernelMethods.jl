@@ -91,6 +91,23 @@ this file. An entry that breaks something a dependant relies on says
   `jax_requirements` of this ReactiveKernels selects. It can differentiate a
   scan with a runtime check inside `jax.checkpoint`.
 
+### Chains share the target's data in a mapped JAX module
+
+- A resolved module written with `runtime_checks = :checkify` no longer copies
+  data that chains share once per chain where a branch evaluates the target.
+  Under `jax.vmap`, `jax.lax.cond` copies all that its arms read when chains
+  differ in the condition. In a warm-up of 64 chains on a 1003 by 100 matrix
+  that was an array of 51 MB. Such a branch is now
+  `rkm_checks.guarded(condition, yes, no)`, which keeps one copy.
+- Each chain uses its random keys as before. A density or a gradient can
+  differ in its last digits, since one matrix for all chains may be summed in
+  another order than a copy for each. A long run with the same seed can then
+  follow another path, as after any change in rounding.
+- **Breaking:** a module written by this version needs the `rkm_checks.py` of
+  this version. Take both from one release. Existing modules run with the new
+  `rkm_checks.py`. Modules of the default `runtime_checks = :raise` still
+  write `jax.lax.cond`.
+
 ## 0.1.103
 
 ### Loops over `zip` gave wrong numbers

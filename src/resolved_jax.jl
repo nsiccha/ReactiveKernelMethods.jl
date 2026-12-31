@@ -1061,8 +1061,24 @@ function _jax_arm!(body, e, out, indent, env, merged, label)
     println(out, inner,"return ", _jax_return(branch, merged, inner))
     f
 end
-function _jax_cond!(e, out, indent, env, condition, yes, no, merged)
-    _jax_assign!(e, out, indent, env, merged,"jax.lax.cond($condition, $yes, $no)";destructure=true)
+# `x` is the branch that is printed. Under `jax.vmap` with a condition that
+# differs between chains, `jax.lax.cond` copies all that an arm reads once per
+# chain. The caller's target closes over its data, which chains share, so a
+# branch that calls it is `rkm_checks.guarded`, which copies no shared value.
+# A module of `runtime_checks=:raise` does not import that helper.
+function _jax_cond!(e, out, indent, env, x, condition, yes, no, merged)
+    branch = _jax_checkify(e.runtime_checks) && _jax_calls_target(e, x) ? "rkm_checks.guarded" : "jax.lax.cond"
+    _jax_assign!(e, out, indent, env, merged,"$branch($condition, $yes, $no)";destructure=true)
+end
+# Whether `x` calls the kernel that gives a chain its log density and gradient, at any depth.
+function _jax_calls_target(e, x)
+    target = _quorum_target(e.graph)
+    isnothing(target) && return false
+    found = false
+    _each_instruction(x) do i
+        i isa _ResolvedCalling && (found |= _resolved_call(e.graph, i).kernel === target)
+    end
+    found
 end
 
 # Let RK decide whether two producers compute the same function of their
@@ -1156,7 +1172,7 @@ function _resolved_jax!(e, out, indent, env, x::ResolvedIf)
         println(out, indent, "    return ", _jax_return(arm.branch, results, indent * "    "))
     end
     merged = (x.merged..., (first(extra) for extra in extras)...)
-    _jax_cond!(e, out, indent, env, "_boolean($(_jax_read(env, x.condition)))", arms[1].name, arms[2].name, merged)
+    _jax_cond!(e, out, indent, env, x, "_boolean($(_jax_read(env, x.condition)))", arms[1].name, arms[2].name, merged)
     for (q, key) in joined
         e.mixed[_jax_snapshot!(e, env, q)] = e.mixed[key]
     end
@@ -1211,7 +1227,7 @@ function _resolved_jax!(e, out, indent, env, x::ResolvedPeelRepeat)
     empty = _jax_arm!(e, out, indent, env, x.merged,"without_"*e.names[x.count]) do inner, branch
         _resolved_jax!(e, out, inner, branch, x.empty)
     end
-    _jax_cond!(e, out, indent, env,"$count > 0", positive, empty, x.merged)
+    _jax_cond!(e, out, indent, env, x,"$count > 0", positive, empty, x.merged)
 end
 function _resolved_jax!(e, out, indent, env, x::ResolvedWhile)
     slots = Tuple(unique((x.condition, x.carried...)))
