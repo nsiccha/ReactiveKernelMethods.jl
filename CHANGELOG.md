@@ -111,6 +111,52 @@ this file. An entry that breaks something a dependant relies on says
   `rkm_checks.py`. Modules of the default `runtime_checks = :raise` still
   write `jax.lax.cond`.
 
+### Transposed vectors that the build missed
+
+A name keeps a transposed vector as a matrix of one row, so the build refuses a
+line that treats the two differently. It missed the cases below. Compiled Julia
+or a JAX module then gave another value than plain Julia, without a message.
+
+- **Breaking:** a comparison is refused where the shape of an operand depends
+  on this. After `r = transpose(w)`, the line `x = r * w == 5.0 ? 1.0 : 2.0`
+  gave 2.0 in compiled Julia for `w = [1.0, 2.0]`, where Julia gives 1.0. Write
+  `dot(w, w) == 5.0`.
+  - The same holds for each part of a chain, as in `u < 3.0 < r * w`, for
+    `r * w in (5.0, 6.0)`, `cmp(r * w, 5.0)` and `allequal((r * w, 5.0))`.
+  - `r * w == r * v` and `5.0 in r * w` are built as before.
+  - The build does not see a comparison inside a function, as before. With
+    `seen(v) = v == 5.0`, the calls `seen(r * w)` and `any(seen, (r * w, u))`
+    are built, and compiled Julia can give another value than Julia, without an
+    error. The same holds for `any(v -> v == 5.0, (r * w, u))`. Give such a
+    function `dot(w, w)` in place of `r * w`, and `w` in place of `r`.
+- **Breaking:** the build finds a transposed vector by the type of a result, as
+  in `r = transpose(f(w))` with a function `f` of your own. Before, `r` could
+  take its shape from `hints` or from an earlier `r = zero(A)`. A later
+  `p = r * w` is now refused. `sum(r)` and `r .* A` are built as before.
+- **Breaking:** the arms of a choice are compared by their types too, where the
+  build knows no shape: `u > 0 ? A : transpose(f(w))` is refused, and so is
+  `u > 0 ? w : g(w)` where Julia infers that `g` returns a matrix. The entry of
+  0.1.99 named this gap. For the second one the interpreter was wrong as well,
+  where a line asked for `size(r, 1)`.
+- **Breaking:** `jax_source` refuses a line whose result has another number of
+  axes than its example, or can have. This matters where Julia infers no type,
+  as for `g(w) = transpose(scale .* w)` with a global `scale` that is not
+  `const`.
+  - After `r = u > 0 ? w : g(w)`, the module gave 10.0 for `sum(r .* w)` with
+    `w = [1.0, 2.0]`, `scale = 2.0` and `u = -1.0`, where Julia gives 18.0.
+    Write `vec(g(w))`.
+  - The same holds for an array in a record or a tuple, and for each name of
+    `r, q = f(w)`. A choice between two such records is also refused where only
+    their numbers differ in type, since their arrays cannot be compared then.
+  - Some lines that gave the right value are refused with these, such as
+    `sum(r)` after the `r` above.
+  - Such a method is still built for Julia. Compiled Julia stops with a
+    `DimensionMismatch` when the arm of the other shape runs, as before.
+- Where the type leaves open whether a name holds a transposed vector or a
+  matrix, only a line that treats the two differently is refused. Write
+  `r = vec(f(w))` and then `transpose(r) * w` for a vector, or `r = zero(A)` and
+  then `r .= f(w)` for a matrix.
+
 ## 0.1.104
 
 ### A name that a held value already has
