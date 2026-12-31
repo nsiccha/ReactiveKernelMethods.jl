@@ -222,10 +222,28 @@ const BUILT = [
             return r
         end
         go!() = begin
-            v = [cell(k) for k in 1:2]
+            v = [cell(k) for k in eachindex(x)]
             a += v[1] + 10 * v[2]
         end""") => [(;) => 33.0],
 
+    # The field of a named tuple that a line writes, and one named tuple after another in one call.
+    "a symbol in a field" => text("""
+        go!() = begin
+            r = (; at=kind, by=x[1])
+            a += r.at === :wide ? r.by : 10.0
+            r = (; at=nothing, by=x[2])
+            a += isnothing(r.at) ? r.by : 10.0
+        end"""; constants=(; kind=:wide)) => [(;) => 4.0],
+    "a value that an update returns" => text("""
+        absent!(v) = begin
+            a += v
+            r = nothing
+            return r
+        end
+        go!() = begin
+            u = absent!(x[1])
+            a += isnothing(u) ? 1.0 : 10.0
+        end""") => [(;) => 3.0],
     # A copy holds what the record held, whatever the name holds after it.
     "a copy of a record" => text("""
         go!() = begin
@@ -397,6 +415,27 @@ const REFUSED = [
             a += 1
         end""") => (;) => ("`last`", "`hold!(x[1])`", "`hold!(nothing)`") for calls in
         (("hold!(x[1])", "hold!(nothing)"), ("hold!(nothing)", "hold!(x[1])"), ("hold!(x[1])", "hold!(nothing)", "hold!(x[1])")))...,
+    # The next round reads what the last one left. The caller gives the name its value here, or its default does.
+    "an argument that a round gives nothing" => text("""
+        add!(v) = begin
+            for i in 1:n
+                a += isnothing(v) ? 1.0 : 10.0
+                v = nothing
+            end
+        end
+        go!() = begin
+            add!(x[1])
+        end""") => (;) => ("`v`", "loop"),
+    "a parameter left out that a round gives a symbol" => text("""
+        add!(v; by=nothing) = begin
+            for i in 1:n
+                a += isnothing(by) ? v : v * 10.0
+                by = kind
+            end
+        end
+        go!() = begin
+            add!(x[1])
+        end"""; constants=(; kind=:wide)) => (;) => ("`by`", ":wide", "loop"),
     # Neither value is in the run, and they are not the same.
     "a field that two calls leave with two values of the build" => text("""
         mark!(v) = begin
@@ -445,7 +484,7 @@ const REFUSED = [
             found = nothing
             find!()
             a += isnothing(found) ? 1 : 10
-        end"""; fields=(:found,)) => (;) => ("`found`", "`find!`"),
+        end"""; fields=(:found,)) => (;) => ("`found`", "`find!()`"),
     "an input has the name" => text("""
         go!() = begin
             prior = nothing
@@ -512,6 +551,35 @@ end
         err isa ArgumentError ? err.msg : rethrow()
     end
     @test occursin("`found`", said) && occursin("watches_found", said)
+end
+# A state that another one holds: its update leaves a field without a value of the run, and the holder reaches the field.
+@kernel gated(x) = begin
+    keep!(v) = begin
+        last = v
+    end
+    ask!() = begin
+        r = isnothing(last) ? 1.0 : 2.0
+        return r
+    end
+end
+@testset "a field of a held state" begin
+    holder(lines) = Core.eval(@__MODULE__, Meta.parse("@kernel held_$(STATES[] += 1)(a, x) = begin\n" *
+        "gate = gated(x)\nspare = gated(x)\ngo!() = begin\n$lines\nend\nend"))
+    made(lines) = Base.invokelatest(compile_state_transition, holder(lines), :go!, (; a=1.0, x=[1.0, 2.0]); outputs=(:a,))
+    s = made("keep!(gate, nothing)\nkeep!(spare, x[2])\na += ask!(gate) + 10 * ask!(spare)")
+    @test only(Base.invokelatest(run!, s)) == 22.0
+    for (lines, words) in ("keep!(gate, nothing)\ngate.last = x[1]\na += ask!(gate)" => ("`last`", "`keep!(gate, nothing)`"),
+            "gate.last = x[1]\nkeep!(gate, nothing)\na += ask!(gate)" => ("`last`", "`keep!(gate, nothing)`"),
+            "keep!(gate, nothing)\nsnap = copy(gate)\na += snap.last" => ("`last`", "copies a whole state"),
+            "keep!(gate, nothing)\na += gate.last" => ("`nothing`",))
+        said = try
+            made(lines)
+            ""
+        catch err
+            err isa ArgumentError ? err.msg : rethrow()
+        end
+        @test all(w -> occursin(w, said), words)
+    end
 end
 @testset "refused: an output that ends as $word" for (word, value) in (("nothing", "nothing"), (":wide", "kind"))
     t = text("""

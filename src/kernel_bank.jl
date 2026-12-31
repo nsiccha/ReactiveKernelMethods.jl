@@ -529,7 +529,10 @@ end
 # whose fields the index is computed: the entry is read by a step for each field, and each reads the index.
 Base.@nospecializeinfer function _kernel_bank_load!(s, target::Symbol, name::Symbol, level::Symbol, origin::Int)
     bank = _kernel_bank_of(s, name)
-    dest = _kernel_ref(s, target)
+    dest = _kernel_there(s, target)
+    # A name that held a value of the build takes a quantity again (kernel_known.jl).
+    dest = !(dest isa Union{_Built,_Unlike}) ? _kernel_ref(s, target) :
+        _holds_record(bank.like) ? _leave_known!(s, target, dest) : _kernel_target(s, target)
     # The entry would go into the fields of what the caller holds. Any other argument is asked by `_kernel_store!`.
     dest isa NamedTuple && _check_state_argument(s, target, dest)
     if _holds_record(bank.like) && (!_entry_fits(bank.slots, dest) || _moves_index(s.source, dest, level))
@@ -543,7 +546,7 @@ Base.@nospecializeinfer function _kernel_bank_load!(s, target::Symbol, name::Sym
         _bind_name!(s, target, dest)
     end
     dest isa Symbol && _own_assigned!(s, target, dest)
-    push!(s.source.build.frame.set, target)
+    _note_set!(s, target)
     _kernel_bank_read(s, target, name, bank, dest, level, origin)
 end
 # Whether a line gives `target`, which stands for `dest`, the first value that it has, and nobody else holds or reads one

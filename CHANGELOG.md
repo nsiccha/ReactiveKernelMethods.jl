@@ -9,6 +9,27 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## After 0.1.103
+
+- **An update can give a name `nothing`, or a `Symbol` of `constants`.** Both
+  were refused. `frame = nothing`, then `frame = (; shift=prior.shift)` under
+  `if !isnothing(prior)`, then `isnothing(frame) ? a : a + frame.shift` builds
+  and gives what Julia gives. The value can also be an argument of a call, a
+  field of a named tuple that a line writes, or what an update returns.
+- The build follows such a name through the text, since the run has no value
+  for it. It refuses the text where runs of the method can differ in what the
+  name holds, and the words name the cause:
+  - a line under a condition of the run, in a loop or after a `return` or a
+    `continue` that the run can take gives the name the other kind of value;
+  - a line after the loop reads a name that only the loop gives such a value;
+  - one update leaves a field of the state with a value of the run and another
+    leaves it with `nothing`. The words quote both calls.
+- A literal `true` or `false` in a call, as in `add(x; whole=true)`, decides
+  `if whole` when the method is built, if the update does not assign `whole`.
+  The arm that is not taken is not in the printed program, and it can now read
+  what that call has no value for.
+- The refusal of `add!(x; by=a > 0 ? nothing : y)` names the argument `by`.
+
 ## 0.1.103
 
 ### Loops over `zip` gave wrong numbers

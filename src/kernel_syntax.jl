@@ -2999,6 +2999,7 @@ end
 # The statement that calls a method and gives `targets` its values, as written `x` and lowered `call`. This is the one
 # place that makes it. `targets` is `nothing` for a call that stands as a statement, which stays a call.
 function _step_statement(s, targets, call, x)
+    _note_call_written!(call, x)
     step = isnothing(targets) ? call : Expr(:kr_call, targets, call, false, !_is_method(s, first(call.args)))
     _ask_beside(s, step, x)
 end

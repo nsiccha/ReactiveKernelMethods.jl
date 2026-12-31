@@ -5869,7 +5869,7 @@ end
         a += 10
     end
     # A name that an update assigns is a value of the run, also where it is assigned from a size: the
-    # build takes no knowledge from an assignment, and the branch on the name has both arms.
+    # build takes no knowledge of a number from an assignment, and the branch on the name has both arms.
     named!() = begin
         d = size(x, 1)
         if d == 2
@@ -6792,7 +6792,7 @@ end
 end
 
 # ---- a name that an update assigns is a value of the run -------------------
-# The build takes no knowledge from an assignment. In each text below a name is assigned from a size,
+# The build takes no knowledge of a number from an assignment. In each text below a name is assigned from a size,
 # and is written again before the branch reads it, or its assignment does not run. While the build
 # knew such a name it built the first arm alone. The branch is the run's: the method has both arms,
 # and takes the one that Julia takes.
@@ -22475,11 +22475,11 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
     # and not where another update writes the name. The other causes are in test/build_values_of_names.jl.
     @test_throws r"`late_frame`.*under a condition"s part(:late!)
     @test_throws r"`changed_frame`.*loop"s part(:changed!)
-    @test_throws r"`found`.*`find!`"s compile_state_transition(
+    @test_throws r"`found`.*`find!\(\)`"s compile_state_transition(
         S.writers, :found_later!, (; a=1.0, x=[1.0, 2.0], n=2); outputs=(:a,))
     @test_throws r"a part that is `nothing` here is read as a value; read it under `if !isnothing" part(:read_nothing!)
     @test_throws r"`\.shift` is read of `prior`, which is `nothing` here; read it under `if !isnothing\(prior\)`" part(:field_of_nothing!)
-    @test_throws "`r.weight = nothing`: an update gives no field `nothing`" macroexpand(S, :(@kernel holder(r) = begin
+    @test_throws "`r.weight = nothing`: the run holds no `nothing` in a field" macroexpand(S, :(@kernel holder(r) = begin
         drop!() = begin
             r.weight = nothing
         end
