@@ -11,6 +11,26 @@ this file. An entry that breaks something a dependant relies on says
 
 ## 0.1.103
 
+### Loops over `zip` gave wrong numbers
+
+- **A loop over `zip` keeps what a part gives a name from around the loop.**
+  0.1.102 could give a wrong number without an error. The next part and
+  the lines after the loop went on with what the name was before the loop.
+  This applied to a parameter with the default `nothing` that a part
+  assigns, and to a name that takes a named tuple with other fields in a
+  part. With `last=nothing`, a loop that adds
+  `isnothing(last) ? 1.0 : last` and then sets `last = x * by` gave 2 for
+  `xs = (2.0, 3.0)` and `steps = (10.0, 20.0)`, where Julia gives 21.
+  Rerun a method that has such a loop. A loop was right where each part
+  assigns the name before it reads it and nothing reads it after the loop,
+  as with a scratch value `tmp = x .* by`.
+- Each part of such a loop can give the name a value of another size.
+- A loop over `zip` inside another one can use names of its own, and a name
+  can take its first named tuple in a part. Both were refused.
+- A question about the type of a value made from a part, as in
+  `isnothing(y)` or `y isa Number`, no longer stops the build with
+  "type Tuple has no field 1".
+
 ### Load the JAX printer explicitly
 
 - **Breaking:** Add `ReactiveKernelsJAX` to the project that writes JAX code.

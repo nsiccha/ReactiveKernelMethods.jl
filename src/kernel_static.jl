@@ -366,8 +366,10 @@ function _entry_conditions(s, bodies)
     quantity(n) = s.quantities[s.index[n]]
     example(n) = s.layouts.values[n]
     # A field of a record: its quantity => the record and the field.
-    parent = Dict{Symbol,Pair{Symbol,Symbol}}()
+    parent = Dict{Symbol,Pair{Symbol,Union{Symbol,Int}}}()
     for ((x, field), name) in s.projections
+        # A part of a tuple has its place there (`_zip_parts!`).
+        _zipped(s, x) && (field = parse(Int, String(field)))
         x, name = renamed(x), renamed(name)
         haskey(s.index, name) && quantity(name).dependencies == (x,) && (parent[name] = x => field)
     end
@@ -2222,8 +2224,10 @@ function _known_again!(ctx, n::Symbol, @nospecialize(known), said::Symbol)
 end
 
 # The quantity that an assignment to `name` writes. A name that held `nothing`
-# stands for a quantity again from here on.
-function _kernel_target(s, name::Symbol)
+# stands for a quantity again from here on. With `part`, the line writes one
+# entry or slice of what the name holds.
+_kernel_part_target(s, name::Symbol) = _kernel_target(s, name; part=true)
+function _kernel_target(s, name::Symbol; part::Bool=false)
     held = _kernel_refers(s, name)
     _check_only_read(s, held)
     _check_state_argument(s, name, held)
@@ -2232,7 +2236,10 @@ function _kernel_target(s, name::Symbol)
     push!(frame.set, name)
     _note_first_given!(s, held)
     held isa Symbol && _own_assigned!(s, name, held)
-    held isa _Built || return _kernel_slots(_kernel_unfixed(s, name, held))
+    if !(held isa _Built)
+        slots = _kernel_unfixed(s, name, held)
+        return _kernel_slots(!part && slots isa Symbol && _starts_anew(s, name) ? _start_anew!(s, name, slots) : slots)
+    end
     isnothing(held.value) || throw(ArgumentError(
         "`$name` is $(repr(held.value)), fixed when the method is built, and takes a value of the run here; " *
         "give the value of the run another name"))
@@ -2252,6 +2259,26 @@ function _kernel_target(s, name::Symbol)
     slots = _kernel_slots(_kernel_refers(s, name))
     slots isa Symbol && push!(facts.rebound, slots)
     slots
+end
+
+# Whether an assignment gives `name` a quantity of its own: in a part of a loop over `zip`, a name that was `nothing`
+# before the loop, as each part can give it a value of another size. Under a condition of the run the name keeps the
+# quantity that it has, as the run can leave the old value there.
+function _starts_anew(s, name::Symbol)
+    facts = s.source.build
+    name in facts.frame.anew && facts.depth == facts.frame.floor
+end
+# The left side is built before the right side, which reads what the name held: `last = last + x`.
+function _start_anew!(s, name::Symbol, held::Symbol)
+    slot = _said_anew!(s, _free_slot(s.source, _anew_name(s, name)), name)
+    s.source.build.frame.before[slot] = held
+    s.arguments[name] = slot
+end
+# What a name stands for that has such a quantity: the one before it, until the line has given the new one its value.
+_until_given(s, @nospecialize(x)) = x
+function _until_given(s, x::Symbol)
+    before = s.source.build.frame.before
+    isempty(before) || !haskey(before, x) || _declared(s.source, x) ? x : before[x]
 end
 
 # What a `Symbol` or `nothing` that the build knows is refused with where it is read as a value. With `alone` it stands

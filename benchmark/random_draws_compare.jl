@@ -30,7 +30,11 @@
 # With RK_JAX_PYTHON set it also times the emitted JAX modules on the CPU
 # (`time jax ...` lines, written by benchmark/random_draws.py).
 using Random, LinearAlgebra, SHA, Printf, ReactiveKernelMethods
-import ReactiveKernelsJAX
+# Before 0.1.103 the package loads the JAX printer itself, and an environment of
+# such a version need not name it.
+if pkgversion(ReactiveKernelMethods) >= v"0.1.103"
+    import ReactiveKernelsJAX
+end
 
 const RK = ReactiveKernelMethods.ReactiveKernels
 const PACKAGE = realpath(ARGS[1])
