@@ -729,6 +729,83 @@ end
         end
     end
 end
+# A name from around the loop goes on from part to part, and on to the lines after the loop. `last` is `nothing` until a
+# part gives it a value, and `r` takes a named tuple with other fields.
+@kernel zipped_names(xs, steps, total) = begin
+    next_part(xs, steps; last=nothing) = begin
+        out = 0.0
+        for (x, by) in zip(xs, steps)
+            out += isnothing(last) ? 1.0 : last
+            last = x * by
+        end
+        return out
+    end
+    after_loop(xs, steps; last=nothing) = begin
+        out = 0.0
+        for (x, by) in zip(xs, steps)
+            last = x * by
+            out += last
+        end
+        if isnothing(last)
+            out += 100.0
+        else
+            out += 200.0
+        end
+        return out
+    end
+    nested_parts(xs, steps; last=nothing) = begin
+        out = 0.0
+        for (x, by) in zip(xs, steps)
+            for (y, to) in zip(xs, steps)
+                out += isnothing(last) ? 1.0 : last
+                last = x * to
+            end
+        end
+        return out
+    end
+    other_fields(xs, steps) = begin
+        r = (; low=1.0)
+        for (x, by) in zip(xs, steps)
+            r = (; low=r.low + x, high=by)
+        end
+        return r.low
+    end
+    skipped(xs, steps; last=nothing) = begin
+        out = 0.0
+        for (x, by) in zip(xs, steps)
+            by > 15.0 || continue
+            last = x * by
+            out += last
+        end
+        return out
+    end
+    next_part!() = begin
+        total = next_part(xs, steps)
+    end
+    after_loop!() = begin
+        total = after_loop(xs, steps)
+    end
+    nested_parts!() = begin
+        total = nested_parts(xs, steps)
+    end
+    other_fields!() = begin
+        total = other_fields(xs, steps)
+    end
+    skipped!() = begin
+        total = skipped(xs, steps)
+    end
+end
+@kernel follow_parts!(z, xs, steps; last=nothing) = begin
+    for (x, by) in zip(xs, steps)
+        z.total += isnothing(last) ? 1.0 : last
+        last = x * by
+    end
+end
+@kernel followed_parts(xs, steps, total) = begin
+    follow!() = begin
+        follow_parts!(__self__, xs, steps)
+    end
+end
 @kernel method_cells(x, rate, totals, slopes, total) = begin
     reading(v) = begin
         amount = rate * sum(v)
@@ -18193,6 +18270,13 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         "zip_fields" => (owned(S.zipped_parts, :fields!,
             (; xs=((; value=1.0), (; value=3.0)), steps=(1.0, 2.0), on=(false, true), total=0.0),
             (:xs, :steps, :total)), (((; value=2.0), (; value=5.0)), (1.0, 2.0), 12.0), 0),
+        # In Julia the parts give `last` 20.0 and then 60.0, and `r.low` 3.0 and then 6.0.
+        ("zip_$update" => (owned(S.zipped_names, Symbol(update, :!), (; xs=(2.0, 3.0), steps=(10.0, 20.0), total=0.0), (:total,)),
+            (expected,), 0) for (update, expected) in
+            ((:next_part, 21.0), (:after_loop, 280.0), (:nested_parts, 91.0), (:other_fields, 6.0)))...,
+        "zip_after_no_part" => (owned(S.zipped_names, :after_loop!, (; xs=(), steps=(), total=0.0), (:total,)), (100.0,), 0),
+        "zip_free_update" => (owned(S.followed_parts, :follow!, (; xs=(2.0, 3.0), steps=(10.0, 20.0), total=0.0), (:total,)),
+            (21.0,), 0),
         # A loop over three ranges, one whose second range counts up to the index
         # of the first, and one inside a loop that `break` leaves.
         "nest_three_ranges" => (owned(S.nests, :three_ranges!, nested, (:a,)), (26.0,), 0),
@@ -22183,6 +22267,9 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         @test_throws "tuples of the same length" together(([1.0], [2.0]), (1.0,))
         @test_throws "tuples of parts" together([1.0, 2.0], (1.0, 2.0))
         @test values(run!(together((), ()))) == (1.0,)
+        # Whether a part under a condition of the run gave `last` a value is not known when the method is built.
+        @test_throws "takes a value of the run under a condition" owned(
+            S.zipped_names, :skipped!, (; xs=(2.0, 3.0), steps=(10.0, 20.0), total=0.0), (:total,))
         for leave in ("break", "return")
             @test_throws "in a loop over `zip`" expanded(
                 "@kernel skip(xs, ys) = begin\n go!() = begin\n for (x,y) in zip(xs,ys)\n $leave\n end\n end\nend")
