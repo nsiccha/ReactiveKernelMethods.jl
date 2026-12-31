@@ -1,6 +1,9 @@
 """Check directional estimates and the restart bound in one JAX batch."""
 import sys
 
+# Imports may read installed Julia package trees; never add bytecode there.
+sys.dont_write_bytecode = True
+
 import jax
 import numpy as np
 
