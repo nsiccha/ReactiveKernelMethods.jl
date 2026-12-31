@@ -1,10 +1,14 @@
 # A name of an update that holds what the build alone knows: `nothing`, or a `Symbol` of `constants`. The run has no
 # quantity for it, so the build follows the name through the text, and only where that is what every run does:
 #
-# - every way of the run to a read has passed the assignment, with no other write of the name in between;
-# - no other text of the build names it;
-# - a field that lasts from one call to the next is left by all calls with a value of the run, or by all with the same
-#   value of the build, wherever a call reads it before it writes it.
+# - Every way of the run to a read has passed the assignment, with no other write of the name in between. A loop can run no
+#   round, so an assignment in its body serves the reads that it reaches in the same round, and none after the loop.
+# - A name that holds a value of the run takes none of the build in the same call. The other way round is taken.
+# - Another update writes the name only if it leaves the same value of the build. An input, an observer and an update that is
+#   handed the state whole are texts of which the build does not know that, so a name that one of them has is refused.
+# - A field lasts from one call to the next. That one call leaves it with a value of the run and another with one of the
+#   build is refused always. That two calls leave it with two values of the build is refused where a call reads it before
+#   it writes it.
 #
 # Each text of `BUILT` runs in plain Julia, by the interpreter and as compiled Julia, and its values were written down by
 # hand. Each text of `REFUSED` is one that the build would get wrong, and is refused in words that name the cause.
@@ -40,6 +44,10 @@ function refusal(t, given=(;); kw...)
         build(t, given; kw...)
         ""
     catch err
+        # What `@kernel` refuses while it is expanded arrives in a `LoadError`.
+        while err isa LoadError
+            err = err.error
+        end
         err isa ArgumentError || rethrow()
         sprint(showerror, err)
     end
@@ -335,6 +343,40 @@ const REFUSED = [
                 last = x[i]
             end
         end""") => (;) => ("`last`", "loop"),
+    # The loop can run no round, and then nothing has written the name.
+    "a read after the loop that assigns it" => text("""
+        go!() = begin
+            for i in 1:n
+                part = nothing
+            end
+            a += isnothing(part) ? 1 : 10
+        end""") => (;) => ("`part`", "loop"),
+    # The test of a `while` is read again after each round. Decided once, it would never leave the loop.
+    "the test of a while" => text("""
+        go!() = begin
+            found = nothing
+            while isnothing(found)
+                found = x[1]
+            end
+            a += found
+        end""") => (;) => ("`found`", "loop"),
+    # The run chooses what the argument is.
+    "an argument that the run chooses" => text("""
+        add!(v; by=nothing) = begin
+            a += isnothing(by) ? v : v * by
+        end
+        go!() = begin
+            add!(x[1]; by=a > 0 ? nothing : x[2])
+        end""") => (;) => ("`by`", "a > 0"),
+    "a continue past the value of a name from outside" => text("""
+        go!() = begin
+            last = nothing
+            for (part, by, moves) in zip(xs, bys, on)
+                moves || continue
+                last = sum(part)
+            end
+            a += isnothing(last) ? 1 : last
+        end"""; PARTS...) => (;) => ("`last`",),
     "a continue between the assignments" => text("""
         go!() = begin
             for (part, by, moves) in zip(xs, bys, on)
@@ -447,6 +489,8 @@ end
 @testset "refused: $name" for (name, (t, (given, words))) in REFUSED
     said = refusal(t, given)
     @test !isempty(said)
+    # The words that 0.1.102 had for every such name.
+    @test !occursin("that is not taken yet", said)
     @testset "$word" for word in words
         @test occursin(word, said)
     end
@@ -477,6 +521,7 @@ end
         end"""; constants=(; kind=:wide))
     said = refusal(t; outputs=(:a, :found))
     @test occursin("`found`", said) && occursin(word, said)
+    @test !occursin("that is not taken yet", said)
 end
 # A pair with such a name in it goes to a function as one value: right, or refused in words that name it.
 @testset "a tuple with the name in it" begin

@@ -5916,8 +5916,8 @@ end
             a += y[2]
         end
     end
-    # A literal `true` or `false` that a call gives is a value of the run in the update, which keeps
-    # the branch on it.
+    # A literal `true` or `false` that a call gives a parameter, which the update does not assign, decides the
+    # branch on it when the method is built.
     add(v; whole) = begin
         r = a + v[1]
         if whole
@@ -17922,6 +17922,8 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         "build_forwarded_value" => (part(:forwarded!, with), (7.0,), 0),
         "build_forwarded_nothing" => (part(:forwarded!), (3.0,), 0),
         "build_given_nothing" => (build(:given_nothing!), (3.0,), 0),
+        "build_literal" => (build(:literal!), (4.0,), 0),
+        "build_literal_other" => (build(:literal_other!), (2.0,), 0),
         "build_names" => (part(:names!), (2.0,), 0),
         "build_names_value" => (part(:names!, with), (10.0,), 0),
         "build_record" => (part(:record!), (5.0,), 0),
@@ -17930,9 +17932,10 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
             for (name, update, given, absent, value) in identical_texts)...,
     ]
     @test all(branches(s.method.body) == 0 for (_, (s, _, _)) in decided)
-    # The build takes no knowledge from an assignment, nor from a literal `true` or `false` that a call
-    # gives: the branch on such a name is left for the run. Each of the `assigned_` texts was built with
-    # its first arm alone while the build knew the name. The run takes the arm that Julia takes.
+    # The build takes no knowledge of a number or of `true` and `false` from an assignment, nor of a parameter
+    # that the update assigns again: the branch on such a name is left for the run. Each of the `assigned_`
+    # texts was built with its first arm alone while the build knew the name. The run takes the arm that Julia
+    # takes.
     three = (; a=0.0, xs=[1.0, 2.0, 3.0], n=0)
     writer(update) = compile_state_transition(S.writers, update, (; a=1.0, x=[1.0, 2.0], n=2); outputs=(:a,), constants=(; fast=true))
     by_name, by_own = build(:named!), writer(:own!)
@@ -17942,8 +17945,6 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
     stepped = owned(S.sized_stepped, :go!, (; a=0.0, xs=[1.0, 2.0, 3.0]), (:a,))
     left = [
         "build_named" => (by_name, (3.0,), 0),
-        "build_literal" => (build(:literal!), (4.0,), 0),
-        "build_literal_other" => (build(:literal_other!), (2.0,), 0),
         "assigned_by_another_state" => (beside, (10.0,), 0),
         "assigned_by_a_held_state" => (holding, (10.0,), 0),
         "assigned_through_the_state" => (through, (10.0,), 0),
