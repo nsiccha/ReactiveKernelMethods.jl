@@ -106,9 +106,8 @@ append!(_READS_ONLY, (_segment_key, _segment_momentum, _segment_lowrank_momentum
 #
 # The segment's rule: while the state's `adapting` flag holds, every transition
 # adapts and the next one takes `exp(log_step)`; the averaged step size is kept
-# in the state. Nothing counts transitions: the caller ends adaptation on its
-# own evidence by copying `averaged_step_size` into the step size and clearing
-# the flag, after which the step size stays fixed.
+# in the state. The caller ends adaptation by taking the settled step and
+# clearing the flag, after which the step size stays fixed.
 #
 # `averaged_step_size`, `adapting` and the settings are fields of the record
 # that the segment runs on. Dual averaging's own state has none of them.
@@ -122,7 +121,9 @@ append!(_READS_ONLY, (_segment_key, _segment_momentum, _segment_lowrank_momentum
     hbar = ifelse(adapting, updated.hbar, adaptation.hbar)
     log_step = ifelse(adapting, updated.log_step, adaptation.log_step)
     log_step_bar = ifelse(adapting, updated.log_step_bar, adaptation.log_step_bar)
-    averaged_step_size = ifelse(adapting, exp(log_step_bar), adaptation.averaged_step_size)
+    # The caller may have halved the step and frozen before the first fit.
+    averaged_step_size = ifelse(adapting, exp(log_step_bar),
+        ifelse(m == 0, step_size, adaptation.averaged_step_size))
     next_step = ifelse(adapting, exp(log_step), step_size)
     next_adaptation = (; mu=adaptation.mu, m, hbar, log_step, log_step_bar, averaged_step_size, adapting,
         target_acceptance=adaptation.target_acceptance, gamma=adaptation.gamma, t0=adaptation.t0,
@@ -165,7 +166,7 @@ end
 
 The state [`dual_averaging_rule`](@ref) starts from after a step-size search
 found `step_size`, as `warmuphmc_method` restarts it: `mu = log(10 step_size)`,
-`m = 1`, adapting, with `averaged_step_size = step_size` until a transition has
+`m = 0`, adapting, with `averaged_step_size = step_size` until a transition has
 adapted. Every setting is a runtime field of the state (see
 [`dual_averaging_settings`](@ref)).
 """
@@ -196,10 +197,11 @@ transition of a segment; `transition` counts from 1 within the call and
 `types.adaptation` names its state's type. This one ignores the call's
 boundaries, so splitting a run into calls does not change it.
 
-It counts no transitions and has no preset end. While `adaptation.adapting`
-holds, every transition adapts. To end adaptation, on whatever evidence it
-uses, the caller copies `adaptation.averaged_step_size` into the step size and
-sets `adapting` to false; later transitions then keep that step size.
+The count `adaptation.m` advances once per completed adapting transition.
+To freeze, set the step to
+`dual_averaging_averaged_step_size(adaptation, step_size)` and set `adapting`
+to false. Before the first update this keeps the actual step exactly, even
+if the caller halved it after the search. Later transitions keep that step.
 """
 function dual_averaging_rule(::Type{T}=Float64) where {T<:AbstractFloat}
     A = typeof(dual_averaging_state(one(T)))

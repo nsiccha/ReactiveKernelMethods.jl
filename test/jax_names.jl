@@ -1,6 +1,7 @@
 module JAXNameTests
 using Test
 using ReactiveKernelMethods
+import ReactiveKernelsJAX
 using ReactiveKernels: @kernel
 
 @kernel name_increment(x::Float64) = begin

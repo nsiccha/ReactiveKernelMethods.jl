@@ -230,6 +230,7 @@ function _sample(s::WarmupHMCGPU, problem, rng, dir, output)
 end
 
 function BRM.brm_fixed_hyper_sample(::Val{:gpu}, s::WarmupHMCGPU, problem, rng)
+    RKM._need_back_end(:jax, :WarmupHMCGPU)
     mktempdir() do dir
         s.output === nothing && return _sample(s, problem, rng, dir, joinpath(dir, "fit"))
         mkpath(s.output)

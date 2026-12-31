@@ -4,7 +4,7 @@ import Random, LinearAlgebra
 
 `run!(sampler; inputs...)` interprets one step. For repeated native steps,
 call `p = prepare_julia(sampler)`, then `transition!(p; inputs...)`.
-`jax_source(sampler)` emits a module with the same positional `INPUTS` and
+After `using ReactiveKernelsJAX`, `jax_source(sampler)` emits a module with the same positional `INPUTS` and
 `OUTPUTS`; `jax_source(sampler; data = (...))` takes the entry inputs it names,
 which stay the same for every call of a run, through the module's
 `prepare_data` instead (see `jax_source(::ResolvedMethod)`), and
@@ -473,6 +473,7 @@ end
 
 function jax_source(s::SamplerTransition{Names}; float_type=_sampler_precision(s.inputs), data=(),
         runtime_checks=:raise) where Names
+    _need_back_end(:jax, :jax_source)
     _resolved_jax_module(s.program; float_type, output_names=Names, prototypes=s.prototypes, data,
         position_vectors=_sampler_vectors(s), runtime_checks)
 end

@@ -10,6 +10,11 @@
 using ReactiveKernelMethods, Random
 using ReactiveKernels: @kernel
 import DifferentiationInterface, Enzyme, JSON
+# Before 0.1.103 the package loads the JAX printer itself, and the environments of
+# those checkouts do not name it.
+if pkgversion(ReactiveKernelMethods) >= v"0.1.103"
+    import ReactiveKernelsJAX
+end
 
 @kernel effects_density(x, observed) = begin
     fitted = x[1] .+ exp(x[2]) .* x[3:end]

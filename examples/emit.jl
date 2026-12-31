@@ -1,4 +1,5 @@
 using ReactiveKernelMethods
+import ReactiveKernelsJAX
 
 directory = joinpath(@__DIR__, "..", "generated")
 mkpath(directory)

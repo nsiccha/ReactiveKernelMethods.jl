@@ -13,6 +13,7 @@
 module WarmupHMCTransport
 using Test, Random, LinearAlgebra
 using ReactiveKernelMethods
+import ReactiveKernelsJAX
 import ReactiveKernelMethods as RKM
 import WarmupHMC as WH
 import LogDensityProblems as LDP

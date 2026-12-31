@@ -4,6 +4,7 @@ using Test, Random, Distributions
 using DifferentiationInterface: AutoEnzyme
 import Enzyme
 using BayesianRegressionModels, ReactiveKernelMethods, ReactiveKernelsPPL, ReactiveKernelsDistributionKernels, PythonCall
+import ReactiveKernelsJAX
 const BRM = BayesianRegressionModels
 
 # Recurse through checkpoints, including the compact low-rank operators, whose

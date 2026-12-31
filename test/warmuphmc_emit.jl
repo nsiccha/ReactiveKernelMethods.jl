@@ -2,6 +2,7 @@
 # it natively, and write the module, its initial and final states and the
 # Gaussian's scales to a caller-owned directory for test/warmuphmc_jax.py.
 using ReactiveKernelMethods, JSON, Random
+import ReactiveKernelsJAX
 import ReactiveKernelMethods as RKM
 import LogDensityProblems as LDP
 # A warm-up that adapts its centring is built with the backend that

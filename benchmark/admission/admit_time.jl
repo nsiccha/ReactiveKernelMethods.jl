@@ -7,6 +7,7 @@
 # into a temporary directory and runs `admit_time.py` on it, which says what it
 # times and prints one JSON line per device and number of chains.
 using ReactiveKernelMethods
+import ReactiveKernelsJAX
 
 python = get(ENV, "RK_JAX_PYTHON", "")
 isempty(python) && error("set RK_JAX_PYTHON to a Python with jax")

@@ -2,6 +2,7 @@
 module BRMSVIIterationTests
 using Test, Random, LinearAlgebra
 using ReactiveKernelMethods, ReactiveKernelsPPL, ReactiveKernelsDistributionKernels, PythonCall
+import ReactiveKernelsJAX
 import ReactiveKernels
 import BayesianRegressionModels as BRM
 const RKM = ReactiveKernelMethods

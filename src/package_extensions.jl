@@ -48,8 +48,10 @@ individual fields to override their defaults. The native and emitted JSON
 record the effective settings and the measured slopes under `check`. A failed
 check reports both slopes of every direction and, for each, the difference at
 steps from 1e-2 to 1e-7, which is what a step and tolerances are chosen from.
-The checkpoint is written to `native-check.json` before anything is emitted,
-and `emit=false` stops there: it writes no module and no `export.json`.
+With `emit=true` (the default), load `ReactiveKernelsJAX` first. The export
+checks for the printer before creating the directory, then writes
+`native-check.json` before emitting code. With `emit=false` it needs no
+printer and writes only the native checkpoint.
 `values` names model quantities the module's `constrain` also returns, for a
 consumer's predictions; they are listed in `export.json["values"]`.
 `runtime_checks = :checkify` writes the modules for the fit drivers,

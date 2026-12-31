@@ -1,5 +1,6 @@
 module TestStandardMHandHMC
 using Test, Random, LinearAlgebra, ReactiveKernelMethods
+import ReactiveKernelsJAX
 using ReactiveKernels: @kernel
 
 @kernel gaussian_target(x::Vector{Float64}, control) = begin

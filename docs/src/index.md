@@ -10,6 +10,11 @@ A unit-mass particle in a standard normal potential has position `q`, momentum `
 provenance()
 ```
 
+To regenerate the JAX modules shown here, add `ReactiveKernelsJAX` to
+your environment and run `using ReactiveKernelsJAX`. You can load it before
+or after `ReactiveKernelMethods`. Native Julia transitions need neither the
+printer nor Python.
+
 ## Leapfrog integration
 
 Each iteration applies a half kick to momentum, moves the position, and applies the second half kick at that new position. Only the final position and momentum enter the returned energy.
@@ -47,10 +52,11 @@ code("examples/authored_leapfrog.jl"; from=r"^function harmonic_trajectory", to=
 code("examples/authored_leapfrog.jl"; from=r"^\s*sampler = harmonic_trajectory", to=r"@show transition!")
 ```
 
-The script also writes both compiler outputs to the directory you name. From the package checkout, run
+The script writes both compiler outputs to the directory you name. From a
+checkout with the README's `.local-env` and ReactiveKernelsJAX installed, run
 
 ```sh
-julia --project=. examples/authored_leapfrog.jl /tmp/rkm-trajectory
+julia --project=.local-env examples/authored_leapfrog.jl /tmp/rkm-trajectory
 ```
 
 The same inputs can be passed directly to the emitted JAX module.

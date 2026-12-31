@@ -17,6 +17,7 @@
 # Those compiled ahead of time stop at the call, where the compiled program
 # expects more inputs than the arguments it was compiled from.
 using Test, JSON, ReactiveKernelMethods, ReactiveKernels
+import ReactiveKernelsJAX
 
 @kernel prepared_read_target(position, shift, scale) = begin
     logprior = -sum(position .^ 2) / 2

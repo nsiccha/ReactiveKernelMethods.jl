@@ -1,5 +1,6 @@
 using Test
 using ReactiveKernelMethods
+import ReactiveKernelsJAX
 
 include(joinpath(@__DIR__, "..", "examples", "emit_samplers.jl"))
 
@@ -31,7 +32,7 @@ end
 @testset "documented sampler programs match the compiler" begin
     programs = sampler_programs()
     stale = stale_sampler_programs(programs)
-    isempty(stale) || @info "Refresh with `julia --project examples/emit_samplers.jl`" stale
+    isempty(stale) || @info "Refresh with `julia --project=.local-env examples/emit_samplers.jl`" stale
     @test isempty(stale)
     # Check the method graph before direct JAX can omit anonymous equations.
     # A field copied by the method counts as read even when the schedule
@@ -106,6 +107,6 @@ end
 @testset "the stored centring module matches the compiler" begin
     stored = read(joinpath(@__DIR__, "..", "generated", "centering_kernels.py"), String)
     fresh = jax_kernels(centering_primitives())
-    fresh == stored || @info "Refresh with `julia --project examples/emit.jl`"
+    fresh == stored || @info "Refresh with `julia --project=.local-env examples/emit.jl`"
     @test fresh == stored
 end

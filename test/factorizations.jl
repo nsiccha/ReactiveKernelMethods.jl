@@ -1,5 +1,6 @@
 module FactorizationTests
 using Test, LinearAlgebra, ReactiveKernelMethods
+import ReactiveKernelsJAX
 using ReactiveKernelMethods: @kernel
 
 @kernel metric_point(mass, momentum, directions) = begin

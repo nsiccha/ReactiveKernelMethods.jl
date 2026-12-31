@@ -17,6 +17,8 @@ struct Recorded
     acceptance_rate::Float64
     divergent::Bool
     step_size_after::Float64
+    epoch_after::Int
+    updates_after::Int
 end
 
 record_value(state, name) = copy(read!(state, name))
@@ -47,11 +49,13 @@ function recorded_run(method, state; max_rounds, stop=state -> false)
                 Matrix(read!(state, :leaf_gradients)[rows, :]'), read!(state, :energy_errors)[rows],
                 record_value(state, :position), read!(state, :logdensity), record_value(state, :gradient),
                 n, read!(state, :num_joined), read!(state, :acceptance_rate), read!(state, :diverged),
-                read!(state, :step_size)))
+                read!(state, :step_size), read!(state, :epoch_transitions), read!(state, :da_m)))
         end
         RKM._between!(state, method)
     end
     @test all(r -> r.acceptance_rate <= 1, rounds)
+    limit = read!(state, :stepsize_adaptation_limit)
+    @test all(r -> r.updates_after == min(r.epoch_after, max(0, limit - 1)), rounds)
     (; initial, rounds)
 end
 
@@ -117,17 +121,38 @@ function oracle_state(target, position, squared_scale, initial_step, replay; n_d
     state = WH.AWMState(fields...)
     # The method's searched step size, which the search test checks against DynamicHMC.
     state.stepsize = initial_step
-    state.stepsize_state = DH.initial_adaptation_state(state.stepsize_adaptation, initial_step)
+    state.stepsize_state = WH._initial_stepsize_state(initial_step)
+    @test !state.legacy_stepsize && state.stepsize_state.m === 1
+    @test WH._settled_stepsize(state) === initial_step
     state
 end
 
-# WarmupHMC's windows over the replayed transitions until it returns `n_draws`
-# draws; the number of windows it ran.
-function oracle_windows!(oracle, n_draws)
+# Fresh WarmupHMC histories store one plus the update count. Compare at
+# every boundary, including the ones that keep adapting across a budget
+# and the ones that discard draws and restart from the settled step.
+function oracle_windows!(oracle, run, state; rtol=1e-12, first_window=false)
+    replay = oracle.algorithm
     windows = 0
-    while size(oracle.recording_lpdf.posterior_position, 2) < n_draws
+    while size(oracle.recording_lpdf.posterior_position, 2) < oracle.n_draws
         WH.run_outer_iteration!(oracle)
         windows += 1
+        boundary = run.rounds[replay.next - 1]
+        @test !oracle.legacy_stepsize
+        @test oracle.current_transition_counter == boundary.epoch_after
+        @test oracle.stepsize_state.m == boundary.updates_after + 1
+        @test oracle.stepsize ≈ boundary.step_size_after rtol=rtol
+        first_window && break
     end
+    @test replay.next - 1 == length(run.rounds)
+    steps = [run.initial; [r.step_size_after for r in run.rounds[1:end-1]]]
+    @test all(isapprox.(replay.seen_steps, steps; rtol))
+    @test oracle.stepsize ≈ read!(state, :step_size) rtol=rtol
+    a = oracle.stepsize_state
+    @test a.m == read!(state, :da_m) + 1
+    @test read!(state, :da_t) === Float64(a.m - 1)
+    @test a.μ ≈ read!(state, :da_mu) rtol=rtol atol=1e-12
+    @test a.H̄ ≈ read!(state, :da_hbar) rtol=rtol atol=1e-12
+    @test a.logϵ ≈ read!(state, :da_log_step) rtol=rtol atol=1e-12
+    @test a.logϵ̄ ≈ read!(state, :da_log_step_bar) rtol=rtol atol=1e-12
     windows
 end

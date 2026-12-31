@@ -4,6 +4,7 @@
 module ChainScoreTests
 using Test, Random
 using ReactiveKernelMethods
+import ReactiveKernelsJAX
 import ReactiveKernelMethods as RKM
 import WarmupHMC as WH
 

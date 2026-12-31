@@ -4,6 +4,7 @@
 # claims that the package's own texts make are checked in `claims_samplers.jl`.
 using Test
 using ReactiveKernelMethods
+import ReactiveKernelsJAX
 import ReactiveKernels
 
 module OnlySavesWork

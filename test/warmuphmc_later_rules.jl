@@ -3,18 +3,8 @@
 # WarmupHMC's own window code (`test/warmuphmc_oracle.jl`) where a run shows the
 # rule acting.
 #
-# The line numbers this file and the comments in `src` name are those of
-# WarmupHMC 0.3.54. The tests need WarmupHMC 0.3.53 or later, the floor of
-# `test/Project.toml`, and run against the version that environment resolves.
-# Between the two versions the code that these rules read differs in one
-# place, the guard of `_centering_restart`: 0.3.53 leaves the centring part out
-# for every model that brings a scoring or selection plan, 0.3.54 for a
-# selection plan only. The frames of these tests bring no plan, so the tests
-# hold at both. The rest of the difference is comments, which move three of the
-# named lines: `_centering_restart`, `_centering_loss_gap` and the call of
-# `_select_transformation!` are two lines earlier in 0.3.53. `update_loss!` is
-# one line earlier in the first of the two source trees that carry the number
-# 0.3.53.
+# Historical line references are to WarmupHMC 0.3.54. The replay now
+# requires the adapter for fresh, zero-update dual-averaging histories.
 module WarmupHMCLaterRules
 using Test, Random, LinearAlgebra
 using ReactiveKernelMethods
@@ -166,8 +156,8 @@ end
             recorder -> (halo[] = (Matrix(recorder.halo_position), Matrix(recorder.halo_gradient)); nothing))
         oracle = oracle_state(g, q0, ones(d), run.initial, replay; n_draws=100, n_evaluations=16)
         # WarmupHMC's first window, with its restart and refit.
-        WH.run_outer_iteration!(oracle)
-        @test replay.next - 1 == length(run.rounds)
+        @test oracle_windows!(oracle, run, state; first_window=true) == 1
+        @test read!(state, :da_m) == 0
         # Coordinate by coordinate: `≈` on the vectors compares norms, which the
         # widest coordinates dominate, and the limit acts on single coordinates.
         @test all(isapprox.(diag(oracle.scale_options.diagonal) .^ 2, read!(state, :inverse_mass); rtol=1e-10))
@@ -225,8 +215,7 @@ end
         @test read!(state, :phase) == 4
         replay = ReplayNUTS(run.rounds, 1, Float64[], Vector{Float64}[])
         oracle = oracle_state(g, q0, ones(5), run.initial, replay; n_draws=100, max_log_density_rise=threshold)
-        windows = oracle_windows!(oracle, 100)
-        @test replay.next - 1 == length(run.rounds)
+        windows = oracle_windows!(oracle, run, state)
         @test windows == read!(state, :window_index) + 1
         @test oracle.total_evaluation_counter == read!(state, :evaluations)
         @test oracle.rising_gate_restarts == read!(state, :rising_restarts)
@@ -235,7 +224,6 @@ end
         rise = WH._log_density_rise(oracle.posterior_log_density, 5)
         @test read!(state, :log_density_rise) ≈ rise atol=1e-11
         @test read!(state, :still_rising) == (rise > threshold)
-        @test oracle.stepsize ≈ read!(state, :step_size) rtol=1e-12
         @test diag(oracle.scale_options.diagonal) .^ 2 ≈ read!(state, :inverse_mass) rtol=1e-10
         restarts += read!(state, :rising_restarts)
         exhausted += read!(state, :still_rising)
@@ -416,12 +404,10 @@ end
         replay = ReplayNUTS(run.rounds, 1, Float64[], Vector{Float64}[])
         oracle = oracle_state(rp, q0, ones(3), run.initial, replay; n_draws=300, nonlinear_adapt=true,
             nonlinear_evidence=:all_good_leaves, centering_restart_gap=gap)
-        windows = oracle_windows!(oracle, 300)
-        @test replay.next - 1 == length(run.rounds)
+        windows = oracle_windows!(oracle, run, state; rtol=1e-8)
         @test [getfield(last(only(WH.reparam_sources(rp))), 1)] ≈ read!(state, :control) atol=1e-12
         @test windows == read!(state, :window_index) + 1
         @test oracle.total_evaluation_counter == read!(state, :evaluations)
-        @test oracle.stepsize ≈ read!(state, :step_size) rtol=1e-8
         @test diag(oracle.scale_options.diagonal) .^ 2 ≈ read!(state, :inverse_mass) rtol=1e-8
         @test size(oracle.recording_lpdf.posterior_position, 2) == read!(state, :draw_index)
         @test all(i -> isapprox(replay.seen_positions[i], run.rounds[i].leaves_q[:, 1]; rtol=1e-10, atol=1e-12),

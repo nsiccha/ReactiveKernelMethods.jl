@@ -121,7 +121,7 @@ The method's `logdensity` is the kernel. A state's `logdensity` is the cached nu
 
 `nuts_segment_method`, `nuts_step_size_search_method` and `nuts_advance_method` take the same two target keywords. Pass `control=data` to their prototype builders. For a portable leaf, pass the built method to `nuts_advance_kernel(method; logdensity=value, gradient, ...)`. The keyword there is the cached number.
 
-`jax_nuts_source(method)` emits the model with the transition. It reads the declared type of the data because it has no example of them. In Python call `step = bind_nuts(module, max_depth=3)` and pass the observations as `control` to `step`. The module differentiates with `jax.value_and_grad`. With a black box, supply the function to `bind_nuts` as `logdensity` or `value_and_gradient`.
+After `using ReactiveKernelsJAX`, `jax_nuts_source(method)` emits the model with the transition. It reads the declared type of the data because it has no example of them. In Python call `step = bind_nuts(module, max_depth=3)` and pass the observations as `control` to `step`. The module differentiates with `jax.value_and_grad`. With a black box, supply the function to `bind_nuts` as `logdensity` or `value_and_gradient`.
 
 ## One stochastic transition
 

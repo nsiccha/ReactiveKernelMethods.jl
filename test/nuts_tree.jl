@@ -9,7 +9,7 @@ module HeldNUTSTree
 using LinearAlgebra: Diagonal, Symmetric, dot
 using Random: Xoshiro
 using Test
-using ReactiveKernelMethods
+using ReactiveKernelMethods, ReactiveKernelsJAX
 using ReactiveKernelMethods: @kernel, compile_state_transition, nuts_tree
 include("portable_gaussian.jl")
 

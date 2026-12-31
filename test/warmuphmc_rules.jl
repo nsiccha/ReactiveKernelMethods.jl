@@ -1,11 +1,9 @@
-# The rules of WarmupHMC 0.3.14 in the emitted warm-up, against WarmupHMC's own
-# code. WarmupHMC starts from a diagonal metric and runs without reflections
-# (`max_reflections = 0`), on targets where the rules it gained after 0.3.14 do
-# not act. A pass says nothing about those rules: `warmuphmc_later_rules.jl`
-# has the tests of the ones the warm-up has.
+# Compare the diagonal warm-up with WarmupHMC using fresh histories for
+# the shared dual-averaging rule. Later window rules have additional tests
+# in warmuphmc_later_rules.jl.
 #
 # The oracle drives WarmupHMC's own window code (`run_outer_iteration!` and
-# `_finish_outer_iteration!`, WarmupHMC 0.3.14) with this method's NUTS
+# `_finish_outer_iteration!`) with this method's NUTS
 # transitions: a replay algorithm hands WarmupHMC each recorded transition and
 # feeds its leaves to WarmupHMC's halo recorder, with the method's reservoir
 # uniforms. Windows, step sizes, the halo, restarts, the refitted metric and the
@@ -85,7 +83,7 @@ end
     end
 end
 
-# The one known difference from WarmupHMC 0.3.14 (`warmuphmc_method`'s
+# One difference from WarmupHMC 0.3.14 (`warmuphmc_method`'s
 # documentation). A halo of fewer than two leaves has no spread: the method's
 # condition is Inf and its window restarts. WarmupHMC's condition is 1, because
 # OnlineStats' `Variance` reports 1 below two observations, and its window does
@@ -132,6 +130,42 @@ end
     @test_throws ArgumentError warmuphmc_prototype(Float64, 3; adapt..., halo=:online)
 end
 
+@testset "freeze at the limit, including an epoch spanning several budgets" begin
+    g, q0 = ScaledGaussian(ones(2)), [0.2, -0.3]
+    # At depth one each transition costs one evaluation. On this standard
+    # Gaussian every recorded gradient is the negative of its position.
+    # Both coordinate scales are one, so two budgets can close mid-fit.
+    settings = (; n_draws=4, max_tree_depth=1, recording_target=1000,
+        max_divergent_fraction=1.0, max_log_density_rise=Inf)
+    prototype(limit, budget) = warmuphmc_prototype(Float64, 2; settings...,
+        segment_evaluations=1, record_leaves=true, halo=:ring,
+        stepsize_adaptation_limit=limit, n_evaluations=budget)
+    method = warmuphmc_method(; value_and_gradient=gaussian_target(g), prototype=prototype(0, 1000))
+    for (limit, fits) in ((0, 0), (1, 0), (2, 1), (5, 4), (50, 49))
+        budget = limit == 50 ? 16 : 1000
+        state = warmuphmc_state(method, prototype(limit, budget); key=UInt64(11), position=q0,
+            inverse_mass=ones(2))
+        run = recorded_run(method, state; max_rounds=60)
+        @test read!(state, :phase) == 4 && read!(state, :restarts) == 0
+        @test length(run.rounds) == limit + settings.n_draws
+        @test [r.updates_after for r in run.rounds] == min.(eachindex(run.rounds), fits)
+        @test read!(state, :da_m) == fits
+        step = fits == 0 ? run.initial : exp(read!(state, :da_log_step_bar))
+        @test all(r -> r.step_size_after === step, run.rounds[max(1, limit):end])
+        replay = ReplayNUTS(run.rounds, 1, Float64[], Vector{Float64}[])
+        oracle = oracle_state(g, q0, ones(2), run.initial, replay; settings...,
+            stepsize_adaptation_limit=limit, n_evaluations=budget)
+        windows = oracle_windows!(oracle, run, state)
+        @test windows == read!(state, :window_index) + 1 == (limit == 50 ? 3 : 1)
+        if fits == 0
+            @test oracle.stepsize === run.initial
+            # A subsequent halving changes only the step held by the caller.
+            oracle.stepsize /= 2
+            @test WH._settled_stepsize(oracle) === run.initial / 2
+        end
+    end
+end
+
 @testset "windows, step sizes, halo and restarts match WarmupHMC's own code" begin
     for (seed, scales) in ((11, exp.(range(-2, 2; length=5))), (12, exp.(range(-3, 1; length=8))))
         g = ScaledGaussian(scales)
@@ -146,16 +180,7 @@ end
         @test read!(state, :phase) == 4
         replay = ReplayNUTS(run.rounds, 1, Float64[], Vector{Float64}[])
         oracle = oracle_state(g, q0, ones(d), run.initial, replay; n_draws=300)
-        windows = 0
-        while size(oracle.recording_lpdf.posterior_position, 2) < 300
-            WH.run_outer_iteration!(oracle)
-            windows += 1
-        end
-        @test replay.next - 1 == length(run.rounds)
-        # The step size each transition ran with, and the chain it started from.
-        steps = [run.initial; [r.step_size_after for r in run.rounds[1:end-1]]]
-        @test replay.seen_steps ≈ steps rtol=1e-12
-        @test oracle.stepsize ≈ read!(state, :step_size) rtol=1e-12
+        windows = oracle_windows!(oracle, run, state)
         @test windows == read!(state, :window_index) + 1
         @test oracle.n_evaluations == read!(state, :window_budget)
         @test oracle.total_evaluation_counter == read!(state, :evaluations)
@@ -234,16 +259,10 @@ end
         replay = ReplayNUTS(run.rounds, 1, Float64[], Vector{Float64}[])
         oracle = oracle_state(rp, q0, ones(3), run.initial, replay; n_draws=300, nonlinear_adapt=true,
             nonlinear_evidence=:all_good_leaves)
-        windows = 0
-        while size(oracle.recording_lpdf.posterior_position, 2) < 300
-            WH.run_outer_iteration!(oracle)
-            windows += 1
-        end
-        @test replay.next - 1 == length(run.rounds)
+        windows = oracle_windows!(oracle, run, state; rtol=1e-8)
         @test [getfield(last(only(WH.reparam_sources(rp))), 1)] ≈ read!(state, :control) atol=1e-12
         @test windows == read!(state, :window_index) + 1
         @test oracle.total_evaluation_counter == read!(state, :evaluations)
-        @test oracle.stepsize ≈ read!(state, :step_size) rtol=1e-8
         @test diag(oracle.scale_options.diagonal) .^ 2 ≈ read!(state, :inverse_mass) rtol=1e-8
         @test size(oracle.recording_lpdf.posterior_position, 2) == read!(state, :draw_index)
         # Each transition started where WarmupHMC's chain was, moved points included.

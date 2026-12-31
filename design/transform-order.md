@@ -160,16 +160,24 @@ that guard, only the copy in the first arm counts for the outer test.
 4. Checks at the entry, then the body. ReactiveKernels prints each kernel.
 5. `prepare_data` (`_jax_prepare_data!`), which the body's reads decide.
 
-**A quorum method with `carried`** (`src/resolved_quorum.jl`) schedules two or three
-programs, one round, the summary and the step between rounds. It prints each as
-above and puts one driver around them, which maps the chains.
+**A quorum method with `carried`** (`src/resolved_quorum.jl`) schedules a round,
+a summary and, when present, a step between rounds. It prints each as above.
+**An unscheduled method** (`_jax_module`, `src/jax.jl`) skips sections 2 and 3.
+It keeps a validity flag for each quantity at run time.
 
-**An unscheduled method** (`_jax_module`, `src/jax.jl`) skips sections 2 and 3. It
-keeps a validity flag for each quantity at run time. Its quorum form has a
-driver of its own.
+Both quorum modules use `_emit_quorum_batch` and `_emit_quorum_driver` in
+`src/jax.jl`. Each chain runs a round with the same values of the quantities
+declared common. The unscheduled module refreshes the flag for the step between
+rounds. If any chain requests the step, the batch maps it and selects the
+requested results. Synchronization needs every chain ready. Admission sees
+the synchronized summaries.
 
-No other emitted module maps chains: a transition is one chain's, and its caller
-maps it (`python/rkm_lanes.py` for the fits).
+The warm-up counts evaluations in a round. A chain can begin its next tree
+while another still follows its first one (`src/warmuphmc.jl`, `evaluation!`).
+The fit driver in `python/rkm_lanes.py` maps the single-chain round itself,
+then collects the lanes that need transport. Both drivers wait at round
+boundaries. Mapping a complete NUTS transition on its own has no such
+evaluation budget.
 
 ## 6. ReactiveKernels' structured form
 

@@ -1,3 +1,5 @@
+import ReactiveKernelsJAX
+
 @testset "one method definition" begin
     @kernel add(x::Float64, increment::Float64) = begin
         y = x + increment

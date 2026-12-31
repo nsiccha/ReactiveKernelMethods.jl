@@ -1,6 +1,7 @@
 module DirectJAX
 
 using Test, Random, LinearAlgebra, ReactiveKernelMethods
+import ReactiveKernelsJAX
 using ReactiveKernels: @kernel
 
 @kernel direct_target(position::Vector{Float64}, control::Vector{Float64}) = begin

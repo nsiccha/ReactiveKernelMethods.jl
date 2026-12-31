@@ -1,5 +1,6 @@
 using Test
 using ReactiveKernelMethods
+import ReactiveKernelsJAX
 using ReactiveKernels: @kernel
 import SpecialFunctions
 import ReactiveKernelMethods as RKM

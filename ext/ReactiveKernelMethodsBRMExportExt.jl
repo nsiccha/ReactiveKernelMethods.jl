@@ -297,6 +297,7 @@ function ReactiveKernelMethods.export_brm_method(dir, rk; start=brm_start(rk, (;
         float_type=Float64, values=(), hsgp=true, hsgp_levels=false, fields=false,
         block_means=true, cdar_coordinates=nothing, warmuphmc=(;), checkpoint=(;), runtime_checks=:checkify)
     brm_method_kind(kind)
+    emit && ReactiveKernelMethods._need_back_end(:jax, :export_brm_method)
     mkpath(dir)
     snapshot = nothing
     try

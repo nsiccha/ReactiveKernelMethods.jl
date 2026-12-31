@@ -1,6 +1,7 @@
 # Ordinary Julia in updates, and records in states. Every case states its
 # expected value, and runs on the interpreter, as native Julia and under JAX.
 using Test, ReactiveKernelMethods, LinearAlgebra
+import ReactiveKernelsJAX
 using ReactiveKernelsCpp
 import ReactiveKernels
 
@@ -727,6 +728,195 @@ end
             end
             total += by + part.value
         end
+    end
+end
+# A name from around the loop goes on from part to part, and on to the lines after the loop. `last` is `nothing` until a
+# part gives it a value, and `r` takes a named tuple with other fields. A name that a part gives its first value, as `r` in
+# `own_tuple`, starts anew in each part.
+@kernel zipped_names(xs, steps, total) = begin
+    next_part(xs, steps; last=nothing) = begin
+        out = 0.0
+        for (x, by) in zip(xs, steps)
+            out += isnothing(last) ? 1.0 : last
+            last = x * by
+        end
+        return out
+    end
+    after_loop(xs, steps; last=nothing) = begin
+        out = 0.0
+        for (x, by) in zip(xs, steps)
+            last = x * by
+            out += last
+        end
+        if isnothing(last)
+            out += 100.0
+        else
+            out += 200.0
+        end
+        return out
+    end
+    nested_parts(xs, steps; last=nothing) = begin
+        out = 0.0
+        for (x, by) in zip(xs, steps)
+            for (y, to) in zip(xs, steps)
+                out += isnothing(last) ? 1.0 : last
+                last = x * to
+            end
+        end
+        return out
+    end
+    other_fields(xs, steps) = begin
+        r = (; low=1.0)
+        for (x, by) in zip(xs, steps)
+            r = (; low=r.low + x, high=by)
+        end
+        return r.low
+    end
+    own_tuple(xs, steps) = begin
+        out = 0.0
+        for (x, by) in zip(xs, steps)
+            if by > 5.0
+                r = (; low=x)
+                out += r.low
+            end
+        end
+        return out
+    end
+    skipped(xs, steps; last=nothing) = begin
+        out = 0.0
+        for (x, by) in zip(xs, steps)
+            by > 15.0 || continue
+            last = x * by
+            out += last
+        end
+        return out
+    end
+    next_part!() = begin
+        total = next_part(xs, steps)
+    end
+    after_loop!() = begin
+        total = after_loop(xs, steps)
+    end
+    nested_parts!() = begin
+        total = nested_parts(xs, steps)
+    end
+    other_fields!() = begin
+        total = other_fields(xs, steps)
+    end
+    own_tuple!() = begin
+        total = own_tuple(xs, steps)
+    end
+    skipped!() = begin
+        total = skipped(xs, steps)
+    end
+end
+# Parts of different sizes, and lines that read the name they assign, write one entry of it, or ask what it is.
+@kernel zipped_sizes(xs, steps, total) = begin
+    kept(xs, steps; last=nothing) = begin
+        out = 0.0
+        for (x, by) in zip(xs, steps)
+            out += isnothing(last) ? 1.0 : sum(last)
+            last = x .* by
+        end
+        return out + sum(last)
+    end
+    scratch(xs, steps; tmp=nothing) = begin
+        out = 0.0
+        for (x, by) in zip(xs, steps)
+            tmp = x .* by
+            tmp = tmp .+ 1.0
+            tmp[1] = 0.0
+            out += sum(tmp)
+        end
+        return out
+    end
+    entry_first(xs, steps; last=nothing) = begin
+        out = 0.0
+        for (x, by) in zip(xs, steps)
+            if !isnothing(last)
+                last[1] = 0.5
+                out += sum(last)
+            end
+            last = x .* by
+        end
+        return out
+    end
+    in_record(xs, steps; r=nothing) = begin
+        out = 0.0
+        for (x, by) in zip(xs, steps)
+            out += isnothing(r) ? 1.0 : sum(r.v)
+            r = (; v=x .* by, by)
+        end
+        return out + r.by
+    end
+    kept!() = begin
+        total = kept(xs, steps)
+    end
+    scratch!() = begin
+        total = scratch(xs, steps)
+    end
+    entry_first!() = begin
+        total = entry_first(xs, steps)
+    end
+    in_record!() = begin
+        total = in_record(xs, steps)
+    end
+end
+@kernel zipped_reads(xs, steps, total) = begin
+    itself(xs, steps; last=nothing) = begin
+        for (x, by) in zip(xs, steps)
+            last = isnothing(last) ? x : last * by + x
+        end
+        return last
+    end
+    under_condition(xs, steps; last=nothing) = begin
+        for (x, by) in zip(xs, steps)
+            if isnothing(last)
+                last = x * by
+            elseif by > 15.0
+                last = last + x * by
+            end
+        end
+        return last
+    end
+    asks_type(xs, steps) = begin
+        out = 0.0
+        for (x, by) in zip(xs, steps)
+            y = x * by
+            out += isnothing(y) ? 1000.0 : y isa Number ? y : 100.0
+        end
+        return out
+    end
+    first_tuple(xs, steps) = begin
+        out = 0.0
+        for (x, by) in zip(xs, steps)
+            r = (; low=x, high=by)
+            out += r.low * r.high
+        end
+        return out
+    end
+    itself!() = begin
+        total = itself(xs, steps)
+    end
+    under_condition!() = begin
+        total = under_condition(xs, steps)
+    end
+    asks_type!() = begin
+        total = asks_type(xs, steps)
+    end
+    first_tuple!() = begin
+        total = first_tuple(xs, steps)
+    end
+end
+@kernel follow_parts!(z, xs, steps; last=nothing) = begin
+    for (x, by) in zip(xs, steps)
+        z.total += isnothing(last) ? 1.0 : last
+        last = x * by
+    end
+end
+@kernel followed_parts(xs, steps, total) = begin
+    follow!() = begin
+        follow_parts!(__self__, xs, steps)
     end
 end
 @kernel method_cells(x, rate, totals, slopes, total) = begin
@@ -18193,6 +18383,23 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         "zip_fields" => (owned(S.zipped_parts, :fields!,
             (; xs=((; value=1.0), (; value=3.0)), steps=(1.0, 2.0), on=(false, true), total=0.0),
             (:xs, :steps, :total)), (((; value=2.0), (; value=5.0)), (1.0, 2.0), 12.0), 0),
+        # In Julia the parts give `last` 20.0 and then 60.0, and `r.low` 3.0 and then 6.0.
+        ("zip_$update" => (owned(S.zipped_names, Symbol(update, :!), (; xs=(2.0, 3.0), steps=(10.0, 20.0), total=0.0), (:total,)),
+            (expected,), 0) for (update, expected) in
+            ((:next_part, 21.0), (:after_loop, 280.0), (:nested_parts, 91.0), (:other_fields, 6.0),
+            (:own_tuple, 5.0)))...,
+        ("zip_sizes_$update" => (owned(S.zipped_sizes, Symbol(update, :!),
+            (; xs=([1.0, 2.0], [3.0], [10.0, 20.0, 31.0]), steps=(10.0, 20.0, 1.0), total=0.0), (:total,)),
+            (expected,), 0) for (update, expected) in
+            ((:kept, 152.0), (:scratch, 74.0), (:entry_first, 21.0), (:in_record, 92.0)))...,
+        ("zip_reads_$update" => (owned(S.zipped_reads, Symbol(update, :!), (; xs=(2.0, 3.0), steps=(10.0, 20.0), total=0.0),
+            (:total,)), (expected,), 0) for (update, expected) in
+            ((:itself, 43.0), (:under_condition, 80.0), (:asks_type, 80.0), (:first_tuple, 80.0)))...,
+        "zip_reads_condition_false" => (owned(S.zipped_reads, :under_condition!, (; xs=(2.0, 3.0), steps=(10.0, 12.0), total=0.0),
+            (:total,)), (20.0,), 0),
+        "zip_after_no_part" => (owned(S.zipped_names, :after_loop!, (; xs=(), steps=(), total=0.0), (:total,)), (100.0,), 0),
+        "zip_free_update" => (owned(S.followed_parts, :follow!, (; xs=(2.0, 3.0), steps=(10.0, 20.0), total=0.0), (:total,)),
+            (21.0,), 0),
         # A loop over three ranges, one whose second range counts up to the index
         # of the first, and one inside a loop that `break` leaves.
         "nest_three_ranges" => (owned(S.nests, :three_ranges!, nested, (:a,)), (26.0,), 0),
@@ -22183,6 +22390,9 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         @test_throws "tuples of the same length" together(([1.0], [2.0]), (1.0,))
         @test_throws "tuples of parts" together([1.0, 2.0], (1.0, 2.0))
         @test values(run!(together((), ()))) == (1.0,)
+        # Whether a part under a condition of the run gave `last` a value is not known when the method is built.
+        @test_throws "takes a value of the run under a condition" owned(
+            S.zipped_names, :skipped!, (; xs=(2.0, 3.0), steps=(10.0, 20.0), total=0.0), (:total,))
         for leave in ("break", "return")
             @test_throws "in a loop over `zip`" expanded(
                 "@kernel skip(xs, ys) = begin\n go!() = begin\n for (x,y) in zip(xs,ys)\n $leave\n end\n end\nend")

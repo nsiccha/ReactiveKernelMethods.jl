@@ -2,6 +2,7 @@ module TestJAXMixedRanges
 
 using Test
 using ReactiveKernelMethods
+import ReactiveKernelsJAX
 using ReactiveKernelMethods: @kernel
 using ReactiveKernels: @traceable
 import ReactiveKernels as RK
