@@ -527,6 +527,19 @@ const REFUSED = [
         go!() = begin
             f!()
         end""") => (;) => ("`limit`", "if isnothing(limit)"),
+    "a while that calls an update assigning the tested name" => text("""
+        mark!() = begin
+            last = x[1]
+        end
+        go!() = begin
+            k = 0
+            last = nothing
+            while k < n && isnothing(last)
+                k += 1
+                mark!()
+            end
+            a += k
+        end""") => (;) => ("`last`", "found = false"),
     # The run chooses what the argument is.
     "an argument that the run chooses" => text("""
         add!(v; by=nothing) = begin

@@ -5263,7 +5263,7 @@ function _kr_block(x, env, line, caller, derived, of=nothing)
         if !isempty(asked)
             assigned = Symbol[]
             _kernel_locals!(assigned, x.args[2])
-            written = Tuple(n for n in asked if n in assigned)
+            written = _kr_calls_update(x.args[2]) ? Tuple(asked) : Tuple(n for n in asked if n in assigned)
             return Expr(:block,
                 _kr_call(:_kernel_asks_rounds,env,QuoteNode(Tuple(asked)),QuoteNode(written),_statement_said(_kr_written(x.args[1]))),
                 _kr_call(:While,_kr_test(x.args[1],env,line,caller),_kr_looped(_kr_block(x.args[2],env,line,caller,derived),env)))
@@ -6712,3 +6712,8 @@ function _kr_replacing!(replaces, x)
 end
 _kr_calls_next(x) = x isa Expr && x.head !== :-> &&
     ((x.head === :call && first(x.args) === :next) || any(_kr_calls_next,x.args))
+# Whether a loop body calls an update that can assign fields of the state (`!` or `next`).
+_kr_calls_update(x) = x isa Expr && x.head ∉ (:->, :generator, :quote) &&
+    ((x.head === :call && first(x.args) isa Symbol &&
+        (first(x.args) === :next || (first(x.args) !== :! && endswith(String(first(x.args)), "!")))) ||
+        any(_kr_calls_update, x.args))
