@@ -1,6 +1,7 @@
 # Probe both estimates before combining them with the loss improvement.
 # The production window supplies the start and tolerance itself.
 import ReactiveKernels as RK
+import ReactiveKernelsJAX
 @RK.kernel probe_shape(a::Vector{Float64}, b::Vector{Float64}, H::Matrix{Float64},
         start::Vector{Float64}, rtol::Float64) = begin
     A = RKM._metric_frame(1, H, 0, a, a, a)

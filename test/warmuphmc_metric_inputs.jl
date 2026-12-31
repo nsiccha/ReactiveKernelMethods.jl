@@ -1,5 +1,6 @@
 # Included by warmuphmc_reflections.jl. Fixed dense and WarmupHMC share
 # state validation. An observer can add an input or keep its own counter.
+import ReactiveKernelsJAX
 @RKM.kernel dense_limit(pf_active) = begin
     observe_initial!() = begin
         exceeded = 0

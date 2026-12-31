@@ -1,5 +1,6 @@
 module WarmupHMCReflections
 using ReactiveKernelMethods, Test, LinearAlgebra, Random
+import ReactiveKernelsJAX
 import ReactiveKernelMethods as RKM
 import WarmupHMC as WH
 const DH = WH.DynamicHMC
@@ -95,8 +96,11 @@ end
 @testset "window and second restart on the same transitions" begin
     scales = [0.75, 1.25, 2.0]
     g = ScaledGaussian(scales)
+    # The first two windows hold 48 and 96 evaluations, and a transition takes at
+    # least one. No chain has 100 draws by then, whatever its step sizes, so both
+    # windows end by their budget and restart.
     p = warmuphmc_prototype(Float64, 3; settings..., segment_evaluations=1, record_leaves=true,
-        max_reflections=3, variance_cond_target=1.0)
+        max_reflections=3, variance_cond_target=1.0, n_draws=100)
     q = warmuphmc_method(; prototype=p, value_and_gradient=gaussian_target(g))
     s = warmuphmc_state(q, p; initial...)
     run = recorded_run(q, s; max_rounds=500, stop=s -> read!(s, :restarts) == 2)
@@ -195,7 +199,8 @@ end
             options = (; settings..., max_reflections=3, metric=:pathfinder, starts=true,
                 variance_cond_target=1.0)
             write_gaussian_bundle(joinpath(directory, "fixed"); options..., dimension=3)
-            write_one_cell_bundle(joinpath(directory, "adapt"); options...)
+            # As above, the first two windows restart before the chain has its draws.
+            write_one_cell_bundle(joinpath(directory, "adapt"); options..., n_draws=100)
             write_gaussian_bundle(joinpath(directory, "windows"); dimension=2, max_reflections=2,
                 n_draws=8, n_evaluations=8, recording_target=5, segment_evaluations=1,
                 max_tree_depth=1, segment_length=8, stepsize_adaptation_limit=0, variance_cond_target=2.0)

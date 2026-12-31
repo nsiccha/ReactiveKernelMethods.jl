@@ -2,6 +2,7 @@
 # jax_source(q), whose initializer needs *all* source quantities of q.
 module WarmupHMCReflectionQuorum
 using ReactiveKernelMethods, JSON, Test
+import ReactiveKernelsJAX
 import ReactiveKernelMethods as RKM
 include("warmuphmc_targets.jl")
 
