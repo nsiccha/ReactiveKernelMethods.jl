@@ -84,6 +84,8 @@ this file. An entry that breaks something a dependant relies on says
   `if !isnothing(prior)`, then `isnothing(frame) ? a : a + frame.shift` builds
   and gives what Julia gives. The value can also be an argument of a call, a
   field of a named tuple that a line writes, or what an update returns.
+  An argument that holds one can take a value of the run in the update, as in
+  `how = 2p.y`. 0.1.103 refused that.
 - The build follows such a name through the text, since the run has no value
   for it. It refuses the text where runs of the method can differ in what the
   name holds, and the words name the cause:
