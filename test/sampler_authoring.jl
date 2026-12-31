@@ -1,4 +1,5 @@
 using Test, ReactiveKernelMethods, LinearAlgebra
+import ReactiveKernelsJAX
 module HarmonicExample
 include(joinpath(@__DIR__, "..", "examples", "authored_leapfrog.jl"))
 

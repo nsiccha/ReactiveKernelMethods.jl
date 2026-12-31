@@ -11,6 +11,22 @@ this file. An entry that breaks something a dependant relies on says
 
 ## 0.1.103
 
+### Load the JAX printer explicitly
+
+- **Breaking:** Add `ReactiveKernelsJAX` to the project that writes JAX code.
+  Use the same ReactiveKernels repository revision as the core and the
+  `packages/ReactiveKernelsJAX` subdirectory (see [Install](README.md#install)).
+  Run `using ReactiveKernelsJAX` before calling `jax_source`, `jax_kernels`,
+  `jax_nuts_source`, `write_pathfinder_starts`, `write_replica_exchange` or
+  `export_brm_method` with its default `emit=true`. This includes the BRM
+  panel export, `WarmupHMCGPU` and GPU SVI fits that generate JAX code.
+  The two packages can load in either order. The export names are unchanged.
+- Native Julia sampling, BRM checkpoints with `emit=false` and running a
+  previously generated Python module need no printer. With
+  `nuts_workload = true` the optional JAX extension precompiles diagonal
+  and dense NUTS and warm-up code generation. The main package can
+  precompile without either printer.
+
 ### Dual averaging counts completed updates
 
 - **Breaking:** `m` in a dual-averaging record and `da_m` in a chain now

@@ -27,6 +27,8 @@ if get(ENV, "RKM_EMIT_JSON_FIRST", "0") == "1"
     import JSON
 end
 stage("load_package")
+import ReactiveKernelsJAX
+stage("load_printer")
 include(joinpath(@__DIR__, "..", "..", "examples", "emit_nuts.jl"))
 const OUT = mkpath(ARGS[1])
 

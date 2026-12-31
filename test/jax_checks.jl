@@ -1,5 +1,6 @@
 using Test
 using ReactiveKernelMethods
+import ReactiveKernelsJAX
 using ReactiveKernels: @kernel
 
 # ReactiveKernels checks the index when the program runs.

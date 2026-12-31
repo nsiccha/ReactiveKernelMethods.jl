@@ -4,6 +4,7 @@
 # The model module is ReactiveKernelsPPL's own emission, as `export_brm_method`
 # writes it; nothing here solves the ODE natively, so no solver package loads.
 using ReactiveKernels, ReactiveKernelsPPL, ReactiveKernelMethods, JSON
+import ReactiveKernelsJAX
 
 # First-order decay from y0, read at the last time of ts.
 _ode_decay(t, y, k) = -k .* y

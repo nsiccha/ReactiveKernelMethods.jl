@@ -381,12 +381,15 @@ end
 """
     jax_kernels(kernels::NamedTuple; float_type, runtime_checks = :raise)
 
+Load the printer first (`using ReactiveKernelsJAX`).
+
 Emit a named collection of RK kernels as one standalone Python module. With
 `runtime_checks = :checkify` a failed runtime check is a
 `jax.experimental.checkify` check, which each kernel collects
 (see `jax_source(::ResolvedMethod)`).
 """
 function jax_kernels(kernels::NamedTuple; float_type=_kernels_precision(values(kernels)), runtime_checks=:raise)
+    _need_back_end(:jax, :jax_kernels)
     checkify = _jax_checkify(runtime_checks)
     all(k -> k isa PureKernel, kernels) || throw(ArgumentError("jax_kernels expects pure RK kernels"))
     names = Set(String.(keys(kernels)))
@@ -415,6 +418,8 @@ end
 """
     jax_source(method; float_type, runtime_checks = :raise)
 
+Load the printer first (`using ReactiveKernelsJAX`).
+
 Emit a standalone Python module. Pure kernels are emitted by ReactiveKernels;
 black-box kernels keep their target imports. `initialize(**values)` takes every
 source value and optional shape/dtype prototypes for invalid caches. Missing
@@ -427,8 +432,10 @@ types declare (`Float64` if none does). `runtime_checks` is `:raise` or
 JAX leaves low-rank NUTS directions unchecked, so with `D = I` a single
 column `U = [1,1]` and `S = [1/4]` can keep `q₁ + q₂` fixed forever.
 """
-jax_source(method::MethodSpec; float_type=nothing, runtime_checks=:raise) =
+function jax_source(method::MethodSpec; float_type=nothing, runtime_checks=:raise)
+    _need_back_end(:jax, :jax_source)
     _jax_module(method, nothing; float_type, runtime_checks)
+end
 
 function _quorum_precision(q::QuorumMethod)
     q.prototypes !== nothing && return _sampler_precision(q.prototypes)
@@ -437,6 +444,8 @@ end
 
 """
     jax_source(method::QuorumMethod; float_type, runtime_checks = :raise)
+
+Load the printer first (`using ReactiveKernelsJAX`).
 
 Emit the per-chain module of `jax_source(method.method)` plus
 `run_quorum(states, min_completed, thresholds)`. `states` is a batch of chain
@@ -468,6 +477,7 @@ operations that run rounds. A method with `data` is refused here: the module
 of `jax_source(::QuorumMethod, ::Tuple)` takes them once.
 """
 function jax_source(method::QuorumMethod; float_type=_quorum_precision(method), runtime_checks=:raise)
+    _need_back_end(:jax, :jax_source)
     isempty(method.data) || throw(ArgumentError(
         "this module keeps every source quantity in a chain's state, and the method has data that stay the same for a " *
         "run ($(join(method.data, ", "))): use `jax_source(method, carried)`, whose module takes them once"))

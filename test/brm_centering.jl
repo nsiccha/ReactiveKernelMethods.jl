@@ -2,6 +2,7 @@
 using Test, Random, BayesianRegressionModels, Distributions, CategoricalArrays
 using ReactiveKernels, ReactiveKernelsPPL, ReactiveKernelsDistributionKernels
 using ReactiveKernelMethods, WarmupHMC, LogDensityProblems, Enzyme
+import ReactiveKernelsJAX
 using DifferentiationInterface: AutoEnzyme
 # BRM builds a `car` term through SelectedInversion, a weak dependency of it
 # since BRM 0.2.355.

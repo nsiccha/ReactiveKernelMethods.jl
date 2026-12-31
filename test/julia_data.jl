@@ -6,6 +6,7 @@ module TestJuliaData
 
 using Test
 using ReactiveKernelMethods
+import ReactiveKernelsJAX
 import ReactiveKernels
 using ReactiveKernels: @kernel, @traceable
 using LinearAlgebra: dot

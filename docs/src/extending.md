@@ -61,7 +61,7 @@ A header names what the observer depends on besides the points:
 
 A setting is a keyword of the prototype's builder, `warmuphmc_prototype` or `fixed_dense_prototype`. Any other name of the method is refused when the method is built, and the refusal says what the name is and how to take it.
 
-An emitted entry returns a field of an observer when `outputs` names it, as in `jax_nuts_source(method; outputs=(nuts_outputs(method)..., :worst))`. A function of Julia that the observer calls is written into a JAX module where ReactiveKernels has a translation of it, or can write the function's own code, as it does for `divrem`. Where it can do neither, writing the module stops with an error that shows the call.
+Load the JAX printer with `using ReactiveKernelsJAX` before emitting code. An emitted entry returns a field of an observer when `outputs` names it, as in `jax_nuts_source(method; outputs=(nuts_outputs(method)..., :worst))`. A function of Julia that the observer calls is written into a JAX module where ReactiveKernels has a translation of it, or can write the function's own code, as it does for `divrem`. Where it can do neither, writing the module stops with an error that shows the call.
 
 A caller that resolves the method itself names the field as one more output, and takes the entry for those outputs from the function that gives the method's own, with the keyword `outputs`: `nuts_inputs(method; outputs)`, `nuts_segment_inputs(method; outputs)` or `nuts_advance_inputs(method; outputs)`. The test resolves and runs a method with this helper:
 

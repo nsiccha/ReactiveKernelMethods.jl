@@ -4,10 +4,6 @@ import DifferentiationInterface
 import LinearAlgebra
 import LogExpFunctions
 import ReactiveKernels
-# Register the JAX printer before defining translations or running the workload.
-# Callers of JAX text need only load ReactiveKernelMethods. Whoever asks for C++
-# loads ReactiveKernelsCpp (`back_ends.jl`).
-import ReactiveKernelsJAX
 import MutatingFunctions
 import TOML
 import Treebars

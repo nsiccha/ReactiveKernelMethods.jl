@@ -477,6 +477,7 @@ function _svi_advance(advance, block, py, source, run, c)
 end
 
 function _svi_fit(advance, problem, run, c)
+    RKM._need_back_end(:jax, :brm_svi_device_runner)
     py = _jax_runtime()
     execution = _accelerator(py)
     mktempdir() do dir

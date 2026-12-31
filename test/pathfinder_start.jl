@@ -4,6 +4,7 @@ module TestPathfinderStart
 # a closed form or a property of the target. How its starts are distributed beside those of WarmupHMC is no matter of
 # this file.
 using Test, LinearAlgebra, Random, ReactiveKernelMethods
+import ReactiveKernelsJAX
 import ReactiveKernels
 using ReactiveKernels: @kernel
 

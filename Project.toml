@@ -13,7 +13,6 @@ PrecompileTools = "aea7be01-6a6a-4083-8856-8a6e6704d82a"
 Preferences = "21216c6a-2e73-6563-6e65-726566657250"
 Random = "9a3f8284-a2c9-5f02-9a11-845980a1fd5c"
 ReactiveKernels = "78e9f072-d36b-4c73-b7a3-751b0eb26cf9"
-ReactiveKernelsJAX = "fa048812-0f9d-4efb-96ab-a06c7e29b4a8"
 RuntimeGeneratedFunctions = "7e49a35a-f44a-4d26-94aa-eba1b4ca6b47"
 SpecialFunctions = "276daf66-3868-5448-9aa4-cd146d93841b"
 TOML = "fa267f1f-6049-4f14-aa54-33bafae1ed76"
@@ -22,8 +21,7 @@ Treebars = "e1e568c4-3a56-40a4-95fa-9b9c6c16fccb"
 [sources]
 LogExpFunctions = {url = "https://github.com/nsiccha/LogExpFunctions.jl.git", rev = "e6105c2f6238776e6e78883deea2820479eb267b"}
 MutatingFunctions = {url = "https://github.com/nsiccha/MutatingFunctions.jl.git", rev = "9a8d312faaf6a66f5e3ecb5d1e2d47b053aa12e8"}
-# Both printers use the same revision as the core. ReactiveKernelsCpp is a weak
-# dependency: this entry and its bound below say which one fits.
+# The optional printers use the same revision as the core.
 ReactiveKernels = {url = "https://github.com/nsiccha/ReactiveKernels.jl.git", rev = "34efd4b62b3a4d737a7f282fb195fb2ffb856921", subdir = "packages/ReactiveKernels"}
 ReactiveKernelsCpp = {url = "https://github.com/nsiccha/ReactiveKernels.jl.git", rev = "34efd4b62b3a4d737a7f282fb195fb2ffb856921", subdir = "packages/ReactiveKernelsCpp"}
 ReactiveKernelsJAX = {url = "https://github.com/nsiccha/ReactiveKernels.jl.git", rev = "34efd4b62b3a4d737a7f282fb195fb2ffb856921", subdir = "packages/ReactiveKernelsJAX"}
@@ -94,6 +92,7 @@ Enzyme = "7da242da-08ed-463a-9acd-ee780be4f1d9"
 LogDensityProblems = "6fdf6af0-433a-55f7-b3ed-c6c6e0b8df7c"
 PythonCall = "6099a3de-0909-46bc-b1f4-468b9a2dfc0d"
 ReactiveKernelsCpp = "7aed6336-22ab-4d7f-8166-6ae0ccaa516a"
+ReactiveKernelsJAX = "fa048812-0f9d-4efb-96ab-a06c7e29b4a8"
 ReactiveKernelsPPL = "e266ea2a-6817-46cd-8bec-6238f0035f44"
 WarmupHMC = "60658175-6863-4866-a322-ab51a11c0cfe"
 
@@ -103,10 +102,12 @@ WarmupHMC = "60658175-6863-4866-a322-ab51a11c0cfe"
 ReactiveKernelMethodsBRMExportExt = ["BayesianRegressionModels", "ReactiveKernelsPPL", "WarmupHMC", "Enzyme", "LogDensityProblems"]
 ReactiveKernelMethodsBRMExt = "BayesianRegressionModels"
 ReactiveKernelMethodsBRMPythonCallExt = ["BayesianRegressionModels", "PythonCall"]
+ReactiveKernelMethodsJAXExt = "ReactiveKernelsJAX"
 
 [extras]
 # From Julia 1.11 on, Pkg takes a source only for a name in `[deps]` or here.
 ReactiveKernelsCpp = "7aed6336-22ab-4d7f-8166-6ae0ccaa516a"
+ReactiveKernelsJAX = "fa048812-0f9d-4efb-96ab-a06c7e29b4a8"
 Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
 
 [targets]

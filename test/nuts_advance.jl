@@ -1,6 +1,7 @@
 module NUTSAdvance
 using Test, Random, LinearAlgebra
 using ReactiveKernelMethods
+import ReactiveKernelsJAX
 using ReactiveKernelsCpp
 using ReactiveKernels: @kernel
 import JSON

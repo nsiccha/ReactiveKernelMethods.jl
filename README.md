@@ -24,6 +24,7 @@ Pkg.add([
     PackageSpec(url="https://github.com/nsiccha/LogExpFunctions.jl.git", rev="e6105c2f6238776e6e78883deea2820479eb267b"),
     PackageSpec(url="https://github.com/nsiccha/MutatingFunctions.jl.git", rev="9a8d312faaf6a66f5e3ecb5d1e2d47b053aa12e8"),
     PackageSpec(url="https://github.com/nsiccha/ReactiveKernels.jl.git", rev="34efd4b62b3a4d737a7f282fb195fb2ffb856921", subdir="packages/ReactiveKernels"),
+    # For native Julia alone, omit both printer packages below.
     PackageSpec(url="https://github.com/nsiccha/ReactiveKernels.jl.git", rev="34efd4b62b3a4d737a7f282fb195fb2ffb856921", subdir="packages/ReactiveKernelsCpp"),
     PackageSpec(url="https://github.com/nsiccha/ReactiveKernels.jl.git", rev="34efd4b62b3a4d737a7f282fb195fb2ffb856921", subdir="packages/ReactiveKernelsJAX"),
     PackageSpec(url="https://github.com/nsiccha/SpecialFunctions.jl.git", rev="dogfood"),
@@ -39,8 +40,11 @@ with the Pkg of Julia 1.12 or older, `Pkg.instantiate()` alone does not
 discover its source from ReactiveKernels.
 Keep both printers at the same commit as ReactiveKernels. This recipe selects
 ReactiveKernels 0.2.461, ReactiveKernelsCpp 0.1.28 and ReactiveKernelsJAX 0.1.31.
-ReactiveKernelMethods loads the JAX printer itself. For C++ exports, write
-`using ReactiveKernelsCpp` before the first call of a function that writes C++
+Load the printer for the language you want. From 0.1.103, add
+`using ReactiveKernelsJAX` before the first JAX export, including BRM exports
+and GPU fits that generate code. The printer can load before or after
+ReactiveKernelMethods. Native sampling and running existing Python modules
+need neither printer. For C++ exports, write `using ReactiveKernelsCpp`
 ([Portable C++ and C](#portable-c-and-c)).
 The resulting Manifest records the resolved versions.
 
@@ -49,7 +53,8 @@ From 0.1.97, `Pkg.add` precompiles Julia sampling with the No-U-Turn Sampler
 minutes. In a test with 100 coordinates, loading the package, preparing the
 warm-up and generating its JAX code took about four minutes in total.
 
-To precompile **both Julia sampling and JAX generation**, add these lines to
+To precompile **both Julia sampling and JAX generation**, install
+ReactiveKernelsJAX as above and add these lines to
 the active project that names ReactiveKernelMethods (`rkm-env/Project.toml`
 above) and start a fresh Julia session.
 
@@ -58,11 +63,10 @@ above) and start a fresh Julia session.
 nuts_workload = true
 ```
 
-This trades a larger build for faster first use of JAX. It helps most with the
-JAX code of NUTS and of the warm-up. A bundle's two Pathfinder start files are
-other code, and writing them for the first time in a session still takes about
-143 s of CPU time, in place of 202 s (100 coordinates, one CPU). See
-[Development](#development) for memory costs and the other settings.
+Julia precompiles the printer workload in an extension. In a fresh
+session, load both packages to use that image. It covers NUTS and warm-up
+code generation. Generating Pathfinder start files still takes time on
+first use. See [Development](#development) for memory costs and the other settings.
 
 **To work on the package,** clone it and give the same commands in the clone,
 with `Pkg.activate(".local-env")` and, in place of the last `Pkg.add`,
@@ -138,6 +142,7 @@ end
 sampler = harmonic_trajectory([0.25, -0.5], [1.0, 0.0], 0.1, 4)
 prepared = prepare_julia(sampler)
 draw = transition!(prepared)
+using ReactiveKernelsJAX
 write("harmonic_trajectory.py", jax_source(sampler))
 ```
 
@@ -761,6 +766,7 @@ method = MethodSpec(graph, Repeat(:iterations, Assign(:x, :next)))
 state = MethodState(graph; x=1.0, control=0.5, iterations=4)
 run!(state, method)
 read!(state, :x) # 3.0
+using ReactiveKernelsJAX
 write("method.py", jax_source(method))
 ```
 
@@ -873,7 +879,7 @@ methods. The second prepares a workspace and runs the transition with a
 stand-in target. Load the dependencies used in deployment before training,
 and check the first call in a fresh process with the actual model stack.
 From the repository root, run `julia --project=/path/to/resolved/env test/precompile_consumer/runtests.jl`
-with an environment that includes this RKM checkout. The [held-out model benchmark](benchmark/precompile/heldout/README.md)
+with an environment that includes this RKM checkout and ReactiveKernelsJAX. The [held-out model benchmark](benchmark/precompile/heldout/README.md)
 measures model setup and the first transition separately for a Gaussian and a BRM panel.
 
 Generate the BlackJAX-rule JAX modules in a directory of your choice with
@@ -1204,6 +1210,8 @@ effective = kish_effective_size(log_weights, n)
   ```julia
   using ReactiveKernels: @kernel
 
+  using ReactiveKernelsJAX
+
   @kernel smoothed(lr, n) = begin
       log_weights, shape = psis_log_weights(lr, n)
   end
@@ -1227,6 +1235,7 @@ effective = kish_effective_size(log_weights, n)
   run!(look; n=100).rhat                                  # interpreted
   prepared = prepare_julia(look)
   transition!(prepared; draws=later, n=250).ess_bulk      # compiled Julia
+  using ReactiveKernelsJAX                                # the JAX printer
   jax_source(look)                                        # as a JAX module
   using ReactiveKernelsCpp                                # the C++ printer
   cpp_source(look; name=:ess_rhat)                        # as portable C++
@@ -1624,6 +1633,7 @@ the per-level frame. Keep the original bundle for an exact resume.
 k = brm_centering_kernels(rk; fields=true)
 point = invoke_kernel(k.from_model, start, k.initial_control)
 model_point, logjac = invoke_kernel(k.map, point, k.initial_control)
+using ReactiveKernelsJAX
 export_brm_method(dir, rk; kind=:warmuphmc, fields=true,
                   warmuphmc=(; centering=:adapt))
 ```
@@ -1696,14 +1706,15 @@ Export a BRM model with bounded output using `export_brm_method`. It is a
 function of this package, and its methods are in an extension that Julia loads
 once BayesianRegressionModels, ReactiveKernelsPPL, WarmupHMC, Enzyme and
 LogDensityProblems are loaded. BayesianRegressionModels loads
-LogDensityProblems, so a script need not name it. A session that holds an
-`RKBRMI` model lacks only WarmupHMC and Enzyme. Before the extension is
-loaded, the error of a call names the packages that are missing. Choose
-`kind`; there is no default:
+LogDensityProblems, so a script need not name it. If the extension has yet to load,
+the error of a call names the missing packages. For the default
+`emit=true`, load ReactiveKernelsJAX too. A native checkpoint
+(`emit=false` or `examples/panel_export.jl --native-only`) needs no printer.
+Choose `kind` explicitly. There is no default.
 
 ```julia
 using ReactiveKernelMethods, BayesianRegressionModels, ReactiveKernelsPPL
-using WarmupHMC, Enzyme
+using WarmupHMC, Enzyme, ReactiveKernelsJAX
 # WarmupHMC's warm-up, run by a `WarmupHMCBundle`:
 export_brm_method("my-export", rk; kind=:warmuphmc)
 # Adaptive centring, also run by WarmupHMCBundle
@@ -2202,13 +2213,14 @@ shared inputs as `shared_prepared_bytes`.
 The Julia sampler workload builds the NUTS method, resolves it, prepares
 its driver, runs a transition under each stopping rule and prepares and runs
 an adapting segment. The optional JAX work generates code for diagonal and
-dense NUTS and for the warm-up. It needs no Python. All these operations
-remain available at runtime with any setting.
+dense NUTS and for the warm-up. It runs only in the extension that Julia
+builds when ReactiveKernelsJAX is installed. It needs no Python. The setting
+controls precompilation alone. Load the printer for JAX exports with any setting.
 
 | Preference in `[preferences.ReactiveKernelMethods]` | Installed by `Pkg.add` | Checkout or unpacked path |
 | :-- | :-- | :-- |
 | Unset | Small driver and Julia sampler | Small driver |
-| `nuts_workload = true` | Driver, Julia sampler and JAX | Driver, Julia sampler and JAX |
+| `nuts_workload = true` | Driver, Julia sampler and JAX if installed | Driver, Julia sampler and JAX if installed |
 | `nuts_workload = false` | Small driver | Small driver |
 | `precompile_workload = false` | No workloads | No workloads |
 
@@ -2229,7 +2241,7 @@ image, so run `Base.compilecache(Base.identify_package("ReactiveKernelMethods"))
 in a fresh session of that project before importing the package to force a
 new build.
 
-`test/precompile_consumer/runtests.jl` checks the full image and the active
+`test/precompile_consumer/runtests.jl` checks the core and JAX images and the active
 project's settings. The root, test and documentation projects of this
 repository set `nuts_workload = false`.
 

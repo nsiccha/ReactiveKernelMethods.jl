@@ -1,3 +1,5 @@
+import ReactiveKernelsJAX
+
 @testset "centering primitives" begin
     p = centering_primitives()
     v = [2.0, -4.0, 1.2]

@@ -3,7 +3,7 @@
 # another, a state held in place of another. Nothing it uses is exported. It
 # runs in the suite (runtests.jl) and alone:
 #
-#     julia --project test/extensions.jl
+#     julia --project=test test/extensions.jl
 #
 # With RK_JAX_PYTHON set to a Python that has JAX, the emitted modules with an
 # observer and with a layer are also run there. One emitted C++ source is
@@ -16,6 +16,7 @@ import JSON
 # The backend that a warm-up which adapts its centring names (`ad_backend`).
 import DifferentiationInterface, Enzyme
 using ReactiveKernelMethods
+import ReactiveKernelsJAX
 using ReactiveKernelsCpp
 using ReactiveKernelMethods: @kernel, only_saves_work
 using ReactiveKernels: @traceable

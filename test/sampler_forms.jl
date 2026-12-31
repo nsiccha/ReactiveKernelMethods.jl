@@ -22,6 +22,7 @@ using Test
 using LinearAlgebra: Cholesky, dot
 using Random: Xoshiro
 using ReactiveKernelMethods
+import ReactiveKernelsJAX
 using ReactiveKernelsCpp
 using ReactiveKernels: @kernel
 import JSON

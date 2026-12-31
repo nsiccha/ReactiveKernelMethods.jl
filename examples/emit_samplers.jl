@@ -1,7 +1,7 @@
 # Emit the Julia driver and the JAX module of every documented sampler example,
 # and print its method and its scheduled program as text.
 #
-#     julia --project examples/emit_samplers.jl [OUTPUT_DIRECTORY]
+#     julia --project=.local-env examples/emit_samplers.jl [OUTPUT_DIRECTORY]
 #
 # The default output directory is `generated/samplers`, whose tracked files the
 # documentation displays. With `RK_JAX_PYTHON` set to a Python that has JAX, the
@@ -11,6 +11,7 @@
 # `test/sampler_programs.jl` fails when a tracked program differs from what the
 # compiler emits now, and the documentation build performs the same comparison.
 using ReactiveKernelMethods
+import ReactiveKernelsJAX
 
 const SAMPLER_EXAMPLES = joinpath(@__DIR__, "samplers")
 const SAMPLER_PROGRAMS = normpath(joinpath(@__DIR__, "..", "generated", "samplers"))

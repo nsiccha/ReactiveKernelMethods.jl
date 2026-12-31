@@ -1,4 +1,5 @@
 using Test, ReactiveKernelMethods
+import ReactiveKernelsJAX
 
 module BoundCallArguments
 using ReactiveKernelMethods: @kernel

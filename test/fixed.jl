@@ -1,3 +1,5 @@
+import ReactiveKernelsJAX
+
 @kernel sync_cached(x) = begin
     y = 2 .* x
     next_x = x .+ 1

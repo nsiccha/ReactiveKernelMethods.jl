@@ -1,6 +1,7 @@
 module WarmupHMCFactor
 
 using Test, LinearAlgebra, ReactiveKernelMethods
+import ReactiveKernelsJAX
 import ReactiveKernelMethods as RKM
 import WarmupHMC as WH
 include("warmuphmc_bundle.jl")

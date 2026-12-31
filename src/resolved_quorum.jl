@@ -6,6 +6,8 @@
 """
     jax_source(method::QuorumMethod, carried::Tuple{Vararg{Symbol}}; float_type, runtime_checks = :raise)
 
+Load the printer first (`using ReactiveKernelsJAX`).
+
 Emit `method`'s quorum module with its round resolved for the entry
 `carried`: the source quantities a chain keeps between rounds, all valid at
 entry, and returned by the round in the same order. Every other source must
@@ -64,6 +66,7 @@ unmapped itself, as `python/rkm_lanes.py` does.
 """
 function jax_source(q::QuorumMethod, carried::Tuple{Vararg{Symbol}}; float_type=_quorum_precision(q),
         runtime_checks=:raise)
+    _need_back_end(:jax, :jax_source)
     vmap = _jax_map(runtime_checks)
     graph = q.method.graph
     sync = q.synchronize

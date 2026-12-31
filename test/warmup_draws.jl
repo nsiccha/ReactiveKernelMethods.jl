@@ -8,6 +8,7 @@ module WarmupDraws
 # equal, and the floating-point values agree to a stated tolerance, because two
 # compilers may round the arithmetic between the draws differently.
 using Test, Random, LinearAlgebra, ReactiveKernelMethods
+import ReactiveKernelsJAX
 using ReactiveKernels: random_fold, random_uniform, random_bool, random_normals
 import ReactiveKernelMethods as RKM
 import JSON

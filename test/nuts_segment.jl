@@ -6,6 +6,7 @@ module PortableNUTSSegment
 using Test, Random
 using LinearAlgebra: dot, norm, qr, Diagonal, I
 using ReactiveKernelMethods
+import ReactiveKernelsJAX
 using ReactiveKernelsCpp
 using ReactiveKernels: prepare, random_fold, random_normal, random_uniform, random_bool
 import JSON

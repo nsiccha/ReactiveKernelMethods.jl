@@ -30,6 +30,7 @@
 # With RK_JAX_PYTHON set it also times the emitted JAX modules on the CPU
 # (`time jax ...` lines, written by benchmark/random_draws.py).
 using Random, LinearAlgebra, SHA, Printf, ReactiveKernelMethods
+import ReactiveKernelsJAX
 
 const RK = ReactiveKernelMethods.ReactiveKernels
 const PACKAGE = realpath(ARGS[1])

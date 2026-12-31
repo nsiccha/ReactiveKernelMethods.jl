@@ -1,5 +1,6 @@
 module TestRiemannianHMC
 using Test, LinearAlgebra, Random, ReactiveKernelMethods
+import ReactiveKernelsJAX
 
 density(q, c) = (-dot(q,q)/2, -q)
 

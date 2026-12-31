@@ -4,6 +4,7 @@
 #
 #   julia --startup-file=no -t1 --project=<env> benchmark/nuts/time_builders.jl
 using ReactiveKernelMethods
+import ReactiveKernelsJAX
 
 gaussian(q, control) = (-sum(abs2, q) / 2, -q)
 const TARGET = BlackBoxKernel(:eval; native=NativeBinding(gaussian), jax=JAXBinding("rkm_nuts", "value_gradient"))

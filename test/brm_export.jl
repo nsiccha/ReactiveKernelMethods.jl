@@ -4,6 +4,7 @@ import TOML
 # extension that Julia loads once these five packages are loaded.
 using BayesianRegressionModels, ReactiveKernelsPPL, WarmupHMC, Enzyme, LogDensityProblems
 using ReactiveKernelMethods
+import ReactiveKernelsJAX
 # The draws of an export held in distribution: references and statistics.
 include(joinpath(@__DIR__, "brm_draws.jl"))
 

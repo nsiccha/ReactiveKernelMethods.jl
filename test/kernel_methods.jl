@@ -1,6 +1,7 @@
 module CapturedFieldMethods
 using Test
 import ReactiveKernelMethods as RKM
+import ReactiveKernelsJAX
 using ReactiveKernelMethods: @kernel
 
 # Each inlined call owns its Julia locals, even when its caller also uses the
