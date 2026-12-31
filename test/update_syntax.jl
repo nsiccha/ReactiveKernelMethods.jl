@@ -730,7 +730,8 @@ end
     end
 end
 # A name from around the loop goes on from part to part, and on to the lines after the loop. `last` is `nothing` until a
-# part gives it a value, and `r` takes a named tuple with other fields.
+# part gives it a value, and `r` takes a named tuple with other fields. A name that a part gives its first value, as `r` in
+# `own_tuple`, starts anew in each part.
 @kernel zipped_names(xs, steps, total) = begin
     next_part(xs, steps; last=nothing) = begin
         out = 0.0
@@ -770,6 +771,16 @@ end
         end
         return r.low
     end
+    own_tuple(xs, steps) = begin
+        out = 0.0
+        for (x, by) in zip(xs, steps)
+            if by > 5.0
+                r = (; low=x)
+                out += r.low
+            end
+        end
+        return out
+    end
     skipped(xs, steps; last=nothing) = begin
         out = 0.0
         for (x, by) in zip(xs, steps)
@@ -790,6 +801,9 @@ end
     end
     other_fields!() = begin
         total = other_fields(xs, steps)
+    end
+    own_tuple!() = begin
+        total = own_tuple(xs, steps)
     end
     skipped!() = begin
         total = skipped(xs, steps)
@@ -18273,7 +18287,8 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         # In Julia the parts give `last` 20.0 and then 60.0, and `r.low` 3.0 and then 6.0.
         ("zip_$update" => (owned(S.zipped_names, Symbol(update, :!), (; xs=(2.0, 3.0), steps=(10.0, 20.0), total=0.0), (:total,)),
             (expected,), 0) for (update, expected) in
-            ((:next_part, 21.0), (:after_loop, 280.0), (:nested_parts, 91.0), (:other_fields, 6.0)))...,
+            ((:next_part, 21.0), (:after_loop, 280.0), (:nested_parts, 91.0), (:other_fields, 6.0),
+            (:own_tuple, 5.0)))...,
         "zip_after_no_part" => (owned(S.zipped_names, :after_loop!, (; xs=(), steps=(), total=0.0), (:total,)), (100.0,), 0),
         "zip_free_update" => (owned(S.followed_parts, :follow!, (; xs=(2.0, 3.0), steps=(10.0, 20.0), total=0.0), (:total,)),
             (21.0,), 0),

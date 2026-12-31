@@ -4939,6 +4939,7 @@ function _kernel_zip(f, s, names, lists, assigned)
         value = _kernel_refers(s, name)
         value isa Symbol && !_declared(s.source, value)
     end
+    frame = s.source.build.frame
     steps = MethodInstruction[]
     for entries in zip(parts...)
         args = merge(s.arguments, _kernel_arguments(names, entries))
@@ -4948,6 +4949,11 @@ function _kernel_zip(f, s, names, lists, assigned)
         push!(steps, f(_kernel_subscope(s, args, s.handed)))
         # The next part, and the lines after the loop, go on from what this one made of the names around the loop.
         _keep_names!(s, args, (names..., locals...))
+        # A name that a part gives its first value has none in the next (`_had_value`, `_kernel_bind!`).
+        for name in locals
+            delete!(frame.set, name)
+            delete!(frame.homes, name)
+        end
     end
     Sequence(steps...)
 end

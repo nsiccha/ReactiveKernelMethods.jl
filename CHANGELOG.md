@@ -16,6 +16,8 @@ this file. An entry that breaks something a dependant relies on says
   what the name was before the loop, without an error. This applied to a
   parameter with the default `nothing` that a part assigns, and to a name
   that takes a named tuple with other fields in a part.
+  A name that a part gives its first value starts anew in the next part, so
+  a named tuple under a condition of the run is no longer refused there.
 
 ## 0.1.102
 
