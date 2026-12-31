@@ -787,9 +787,9 @@ function _with_kernel_types(@nospecialize(x))
 end
 # The type of what the kernel `spec` gives for arguments of these types, through its equations in their order.
 function _kernel_type(@nospecialize(spec::ReactiveKernels.KernelSpec), types::Vector{Any})
-    have, want = getfield(spec, :have_names), getfield(spec, :want_names)
+    (; graph, ports, have, want) = _kernel_parts(spec)
     length(types) == length(have) || return Any
-    graph, plan = getfield(spec, :graph), ReactiveKernels.plan(spec; have=Tuple(have), want=Tuple(want))
+    plan = ReactiveKernels.plan(spec; have=Tuple(have), want=Tuple(want))
     id(v) = ReactiveKernels.canon_id(graph, v.id)
     found = Dict{ReactiveKernels.ValueId,Any}(id(v) => T for (v, T) in zip(plan.have, types))
     for r in plan.recipes
@@ -799,7 +799,7 @@ function _kernel_type(@nospecialize(spec::ReactiveKernels.KernelSpec), types::Ve
             get(plan.producer, id(v), nothing) === r && (found[id(v)] = part)
         end
     end
-    results = Any[get(found, id(getfield(spec, :ports)[n]), Any) for n in want]
+    results = Any[get(found, id(ports[n]), Any) for n in want]
     length(results) == 1 ? only(results) : Tuple{results...}
 end
 
@@ -1581,13 +1581,16 @@ _number_or_unknown(@nospecialize(T)) = isconcretetype(T) && T <: Number ? zero(T
 # in which one can lack a layout. An update gives each of them a quantity of its
 # own (`_kernel_calls_named`, `_ResultsLayout`).
 Base.@nospecializeinfer function _kernel_example(@nospecialize(spec::ReactiveKernels.KernelSpec), args::Vector{Any}, arms=nothing)
-    have, want = getfield(spec, :have_names), getfield(spec, :want_names)
+    (; graph, ports, have, want) = _kernel_parts(spec)
     length(have) == length(args) && !isempty(want) && allunique(want) || return _unknown_layout
     plan = ReactiveKernels.plan(spec; have, want)
     length(plan.have) == length(args) || return _unknown_layout
-    results = _CutLayout(getfield(spec, :graph), getfield(spec, :ports), plan, copy(want), length(want) == 1)(args; again=true, arms)
+    results = _CutLayout(graph, ports, plan, copy(want), length(want) == 1)(args; again=true, arms)
     length(want) == 1 ? results : NamedTuple{Tuple(want)}(results)
 end
+# The equations of the kernel `spec`, its ports, and the names of its inputs and of its results.
+Base.@nospecializeinfer _kernel_parts(@nospecialize(spec::ReactiveKernels.KernelSpec)) = (; graph=getfield(spec, :graph),
+    ports=getfield(spec, :ports), have=getfield(spec, :have_names), want=getfield(spec, :want_names))
 
 # The examples of the inputs of the kernel `spec` in the call `f(operands...)`, in
 # their order, and the first input that the call leaves out and that has no example,

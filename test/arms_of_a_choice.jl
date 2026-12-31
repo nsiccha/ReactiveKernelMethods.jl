@@ -1,4 +1,5 @@
 using Test, ReactiveKernelMethods
+import ReactiveKernelsJAX
 
 # A matrix of one row and a transposed vector have the same type of entries and the same axes. Julia calculates in different
 # ways with the two: with `A = [1.0 2.0]` and `w = [1.0, 2.0]`, `A * w` is `[5.0]` and `transpose(w) * w` is `5.0`. A method

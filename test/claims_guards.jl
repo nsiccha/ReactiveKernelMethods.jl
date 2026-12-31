@@ -217,7 +217,7 @@ const RK_FIELD_READS = Dict(
     "src/kernel_transition.jl" => [:graph => 4, :have_names => 5, :port_order => 4, :ports => 5, :want_names => 1],
     # `_is_dead_literal_compute`, which asks whether a kernel is one literal.
     "src/resolve_liveness.jl" => [:graph => 1],
-    # `_maker_said`, which reads the line of a kernel of one equation for the words of a refusal.
+    # `_kernel_line`, which reads the line of a kernel of one equation for the words of a refusal.
     "src/number_types.jl" => [:graph => 1],
     # `_jax_same_static_kernel` and `_jax_static_kernel`, which ask for the values behind a kernel's ports.
     "src/resolved_jax.jl" => [:ports => 3],
@@ -227,7 +227,7 @@ const RK_FIELD_READS = Dict(
     "src/resolve_method.jl" => [:graph => 2, :ports => 1],
     # `_sampler_binding`, which makes a kernel of the module a kernel of a method, with its inputs and results.
     "src/sampler_transition.jl" => [:have_names => 1, :want_names => 1],
-    # `_kernel_example`, which asks a kernel for the layouts of its results; `_default_wanted`, which names an argument
+    # `_kernel_parts`, for the layouts and the types of a kernel's results; `_default_wanted`, which names an argument
     # that a call leaves out; `_without_names`, which asks whether a kernel has several results; and `_kernel_inputs`,
     # which reads the default of an argument that a call leaves out. `_has_choice`, which asks whether a kernel's
     # equations hold a choice.

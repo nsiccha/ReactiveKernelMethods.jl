@@ -350,11 +350,10 @@ function _refuse_jax_axes(x::ResolvedCall, place::String, held::Int, given::Unio
 end
 # The right side of the author's line, with the names of the call for the ports of its kernel.
 function _call_said(x::ResolvedCall)
-    spec = x.kernel isa PureKernel ? getfield(x.kernel, :spec) : nothing
-    recipes = spec isa ReactiveKernels.KernelSpec ? getfield(spec, :graph).recipes : ()
-    length(recipes) == 1 && only(recipes).source isa Expr || return "the line that computes it"
+    line = _kernel_line(x.kernel)
+    isnothing(line) && return "the line that computes it"
     said = Dict{Symbol,Any}(p => n for (p, n) in zip(_taken_ports(x.kernel), x.inputs) if _plain_name(n))
-    text = _said_text(_said_replaced(Base.remove_linenums!(deepcopy(only(recipes).source)), said))
+    text = _said_text(_said_replaced(line, said))
     length(text) <= 100 && !occursin('\n', text) ? "`$text`" : "the line that computes it"
 end
 

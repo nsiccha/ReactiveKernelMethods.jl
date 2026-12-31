@@ -103,15 +103,19 @@ end
 # one equation by the author's line.
 function _maker_said(@nospecialize(kernel), outputs, place)
     kernel isa BlackBoxKernel && return "`$(kernel.name)`", "$(kernel.name)(...)"
-    if kernel isa PureKernel && getfield(kernel, :spec) isa ReactiveKernels.KernelSpec
-        recipes = getfield(getfield(kernel, :spec), :graph).recipes
-        if length(recipes) == 1 && only(recipes).source isa Expr
-            line = string(Base.remove_linenums!(deepcopy(only(recipes).source)))
-            names = join(map(_value_said, collect(outputs)), ", ")
-            length(line) <= 100 && !occursin('\n', line) && return "The right side of `$names = $line`", line
-        end
+    text = _kernel_line(kernel)
+    if !isnothing(text)
+        line, names = string(text), join(map(_value_said, collect(outputs)), ", ")
+        length(line) <= 100 && !occursin('\n', line) && return "The right side of `$names = $line`", line
     end
     "The kernel that computes `$place`", "value"
+end
+# The right side of the author's line, with the ports of the kernel for its names, where `kernel` is one equation, and
+# `nothing` for any other.
+function _kernel_line(@nospecialize(kernel))
+    kernel isa PureKernel && getfield(kernel, :spec) isa ReactiveKernels.KernelSpec || return nothing
+    recipes = getfield(getfield(kernel, :spec), :graph).recipes
+    length(recipes) == 1 && only(recipes).source isa Expr ? Base.remove_linenums!(deepcopy(only(recipes).source)) : nothing
 end
 function _refuse_result(@nospecialize(kernel), outputs, other, verb)
     place = _number_place(outputs, other.way)

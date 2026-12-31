@@ -1,7 +1,11 @@
 """Compare the modules of test/arms_of_a_choice.jl with the values of plain Julia."""
+import sys
+
+# Imports may read installed Julia package trees; never add bytecode there.
+sys.dont_write_bytecode = True
+
 import importlib.util
 import pathlib
-import sys
 
 import jax
 
