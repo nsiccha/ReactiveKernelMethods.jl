@@ -129,15 +129,27 @@ const UNSIZED = (
     a_function_with_two = ("r = either(u, w, A); x = r * w == 5.0 ? 1.0 : 2.0", A_ROW, "`r` can be given a transposed vector or a matrix"),
     beside_a_part_without_a_shape = ("r = (doubled(w), transpose(w)); p = last(r) * w; x = p == 5.0 ? 1.0 : 2.0",
         (; r=([1.0, 2.0], [1.0 2.0]), p=5.0), "`r` is given a transposed vector. "),
-    without_a_type = ("r = opaque(w); x = r * w == 5.0 ? 1.0 : 2.0", A_ROW, "`r` can be given a transposed vector or a matrix"))
+    without_a_type = ("r = opaque(w); x = r * w == 5.0 ? 1.0 : 2.0", A_ROW, "`r` can be given a transposed vector or a matrix"),
+    # The line reads a transposed vector first, for which it is the same.
+    beside_a_known_one = ("t = transpose(w); r = opaque(w); x = sum(t * w) + (r * w == 5.0 ? 1.0 : 2.0)", A_ROW,
+        "`r` can be given a transposed vector or a matrix"))
 # Lines that read the transposed vector `r = transpose(w)` and have one shape for it and for a matrix of one row, while their
 # answer depends on the kind, and words of the refusal. Up to 0.1.102 the first gave another value in compiled Julia.
 const COMPARED = (
     a_number = ("x = r * w == 5.0 ? 1.0 : 2.0", "so `r * w == 5.0` can have another answer"),
     two_vectors = ("x = isequal(transpose(r), w) ? 1.0 : 2.0", "so `isequal(transpose(r), w)` can have another answer"),
     a_chain = ("x = 3.0 < r * w < 7.0 ? 1.0 : 2.0", "so `3.0 < r * w < 7.0` can have another answer"),
+    # Only the second pair of the chain sees the shape.
+    late_in_a_chain = ("x = u + 4.0 == 5.0 == r * w ? 1.0 : 2.0", "so `u + 4.0 == 5.0 == r * w` can have another answer"),
+    late_in_an_ordered_chain = ("x = u < 3.0 < r * w ? 1.0 : 2.0", "so `u < 3.0 < r * w` can have another answer"),
+    among_numbers = ("x = r * w in (5.0, 6.0) ? 1.0 : 2.0", "so `r * w in (5.0, 6.0)` can have another answer"),
+    among_the_entries_of_a_vector = ("x = r * w in w ? 1.0 : 2.0", "so `r * w in w` can have another answer"),
+    before_a_number = ("x = cmp(r * w, 5.0) == 0 ? 1.0 : 2.0", "so `cmp(r * w, 5.0)` can have another answer"),
+    entries_with_each_other = ("x = allequal((r * w, 5.0)) ? 1.0 : 2.0", "so `allequal((r * w, 5.0))` can have another answer"),
+    one_of_the_entries = ("x = 5.0 in (r * w, u) ? 1.0 : 2.0", "Julia gives `(r * w, u)` another shape"),
     in_a_let = ("x = let q = r * w; q == 5.0 ? 1.0 : 2.0 end", "Julia gives `q` another shape"),
     in_a_kernel = ("x = comparing_kernel(r, w)", "so `q == 5.0` can have another answer"),
+    in_the_second_call_of_a_kernel = ("x = comparing_kernel(A, w) + comparing_kernel(r, w)", "so `q == 5.0` can have another answer"),
     in_an_if = ("if r * w == 5.0; x = 1.0; else; x = 2.0; end", "`r` is given a transposed vector. "))
 @kernel comparing_kernel(r, w) = begin
     q = r * w
@@ -147,6 +159,12 @@ const COMPARED_ALIKE = (
     two_products = "x = r * w == r * (2 .* w) ? 1.0 : 2.0",
     in_order = "x = r * w < r * (2 .* w) ? 1.0 : 2.0",
     a_matrix = "x = r == A ? 1.0 : 2.0",
+    # The pairs of a chain have operands of other kinds.
+    a_chain = "x = u == r == A ? 1.0 : 2.0",
+    a_number_among_the_entries = "x = 5.0 in r * w ? 1.0 : 2.0",
+    numbers_among_the_entries = "x = any(in(r * w), (5.0, 6.0)) ? 1.0 : 2.0",
+    a_set_of_the_entries = "x = issubset(r * w, (5.0, 6.0)) ? 1.0 : 2.0",
+    among_matrices = "x = r in (B, A) ? 1.0 : 2.0",
     a_sum = "x = sum(r * w) == 5.0 ? 1.0 : 2.0",
     a_length = "x = 1.0 * length(r * w)",
     an_outer_product = "x = sum(transpose(r) * r)",

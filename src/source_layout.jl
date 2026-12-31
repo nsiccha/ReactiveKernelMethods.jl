@@ -403,7 +403,7 @@ function _resolve_layouts!(s, needed::Union{Nothing,Set{Symbol}}=nothing)
         # Only the check has these names, and those that they give their value, as ones that hold a transposed vector.
         known = copy(layouts.rows)
         merge!(layouts.rows, open)
-        _check_rows(s; open=true)
+        _check_rows(s, known)
         merge!(empty!(layouts.rows), known)
     end
     append!(layouts.asked, layouts.rules)
@@ -947,8 +947,8 @@ end
 # where one of its comparisons reads such a part (`_compared_apart`), and
 # so is one that has a shape for one of the two alone, or for neither: its result
 # has an example from elsewhere, and nothing says that the targets agree on it.
-# With `open` the names of `rows` can hold either of the two (`_find_rows!`).
-function _check_rows(s; open::Bool=false)
+# With `sure`, the names of `rows` that it does not have can hold either of the two (`_find_rows!`).
+function _check_rows(s, sure::Union{Nothing,Dict{Symbol,Any}}=nothing)
     layouts = s.layouts::_SourceLayouts
     rules, values, rows = layouts.rules, layouts.values, layouts.rows
     asked = falses(length(rules))
@@ -956,7 +956,7 @@ function _check_rows(s; open::Bool=false)
         k = findfirst(i -> !asked[i] && _reads_row(layouts, rules[i]) && all(n -> haskey(values, n), rules[i].inputs), eachindex(rules))
         isnothing(k) && return
         asked[k] = true
-        for (n, value) in zip(rules[k].outputs, _row_shapes(s, rules[k], open))
+        for (n, value) in zip(rules[k].outputs, _row_shapes(s, rules[k], sure))
             _has_row(value) && !haskey(rows, n) || continue
             rows[n] = _row_sized(value, values[n])
             # What reads this name too is asked with both.
@@ -967,7 +967,7 @@ end
 _reads_row(layouts::_SourceLayouts, rule::_LayoutRule) =
     !_goes_back(rule.infer) && any(n -> haskey(layouts.rows, n), rule.inputs)
 # The results of a rule that reads a transposed vector, with Julia's own row for it.
-function _row_shapes(s, rule::_LayoutRule, open::Bool=false)
+function _row_shapes(s, rule::_LayoutRule, sure=nothing)
     values, rows = s.layouts.values, s.layouts.rows
     flat = _shapes_asked(rule, Any[_kept_example(values[n]) for n in rule.inputs])
     row = try
@@ -979,44 +979,68 @@ function _row_shapes(s, rule::_LayoutRule, open::Bool=false)
     for (value, other) in zip(row::Tuple, flat::Tuple)
         # Where one of the two has no shape, nothing says that Julia gives them another.
         known = _layout_known(value) && _layout_known(other)
-        known && _same_layout(_kept_example(value), _kept_example(other)) || _refuse_row(s, rule, rows, known, open)
+        known && _same_layout(_kept_example(value), _kept_example(other)) || _refuse_row(s, rule, rows, known, sure)
     end
     found = _compared_apart(rule, Any[get(rows, n, values[n]) for n in rule.inputs], Any[_kept_example(values[n]) for n in rule.inputs])
-    isnothing(found) || _refuse_row(s, rule, rows, true, open, found)
+    isnothing(found) || _refuse_row(s, rule, rows, true, sure, found)
     row
 end
 # An equation can have one shape for both and yet another value: `r * w == 5.0` is `true` or `false`, and compares a number for
 # the row and a vector of one entry for the matrix. So the comparisons in the text of the rule are asked for the shapes of
 # their operands with both. Returned are the first whose answer can depend on that and the operand that has two shapes.
+# A comparison inside a function, also one that the text hands to `any`, is not seen.
 struct _Comparisons
-    found::Vector{Any}    # `(x, operands, layouts)`, in the order of the text
+    found::Vector{Any}    # `(x, f, operands, layouts)`, in the order of the text
 end
-const _COMPARING = (==, !=, isequal, isapprox, <, <=, >, >=, isless)
-_asks_shape(@nospecialize(f)) = f === (===) || f === (!==) || f === ndims || f === length || any(g -> f === g, _COMPARING)
+const _COMPARING = (===, !==, ==, !=, isequal, isapprox, <, <=, >, >=, isless, cmp, in, ∉)
+# These compare the entries of what they are given with each other.
+const _COMPARING_ENTRIES = (allequal, allunique, issubset, issetequal, isdisjoint)
+_asks_shape(@nospecialize(f)) = f === ndims || f === length || any(g -> f === g, _COMPARING) || any(g -> f === g, _COMPARING_ENTRIES)
 function _compared_apart(rule::_LayoutRule, row::Vector{Any}, flat::Vector{Any})
     asked = map((row, flat)) do args
         comparisons = _Comparisons(Any[])
         _asked_for_arms(rule.infer, args, comparisons)
         comparisons.found
     end
-    for (x, f, operands, one) in first(asked)
-        k = findfirst(c -> first(c) == x, last(asked))
-        isnothing(k) && continue
-        other = last(last(asked)[k])
-        i = findfirst(i -> _layout_known(one[i]) && _layout_known(other[i]) &&
-            !_same_layout(_kept_example(one[i]), _kept_example(other[i])), eachindex(one))
-        isnothing(i) || !_answers_apart(f, one, other, i) || return x, operands[i]
+    # One text can stand for several: a chain is one text for all its pairs, and two blocks or two calls of one kernel can
+    # hold the same. Both lists have them in one order. Where a call is not asked with one of the two, as an argument has no
+    # shape there, that list is shorter, and each is held against all with its operands.
+    for x in unique(Any[first(c) for c in first(asked)])
+        these, those = map(found -> filter(c -> first(c) == x, found), asked)
+        pairs = length(these) == length(those) ? collect(zip(these, those)) : [(a, b) for a in these for b in those if a[3] == b[3]]
+        for ((_, f, operands, one), (_, _, _, other)) in pairs
+            i = findfirst(i -> _shapes_differ(one[i], other[i]), eachindex(one))
+            isnothing(i) || !_answers_apart(f, one, other, i) || return x, operands[i]
+        end
     end
     nothing
+end
+# Whether two layouts of one operand have another shape in a part that both know.
+function _shapes_differ(@nospecialize(a), @nospecialize(b))
+    a isa Union{Tuple,NamedTuple} && b isa Union{Tuple,NamedTuple} && nfields(a) == nfields(b) &&
+        return any(i -> _shapes_differ(getfield(a, i), getfield(b, i)), 1:nfields(a))
+    _layout_known(a) && _layout_known(b) && !_same_layout(_kept_example(a), _kept_example(b))
 end
 # Whether `f` can give the operands `one` and `other` two answers, of which the entry `i` has two shapes. An array has one
 # length in both. Two arrays or numbers that change together compare as before, as in `r * w == r * v`.
 function _answers_apart(@nospecialize(f), one, other, i::Int)
     f === length && return one[i] isa Tuple
-    f === (===) || f === (!==) || length(one) != 2 && return true
-    all(a -> a isa Union{Number,AbstractArray}, (one..., other...)) || return true
-    (ndims(one[1]) == ndims(one[2])) != (ndims(other[1]) == ndims(other[2]))
+    any(g -> f === g, _COMPARING_ENTRIES) && return any(((a, b),) -> _entries_differ(_entries(a), _entries(b)), zip(one, other))
+    f === (===) || f === (!==) || length(one) > 2 && return true
+    (f === in || f === (∉)) || return length(one) == 1 || _pairs_apart(one, other)
+    # The value is compared with each entry, and a number has the entry that a vector of it has. In `any(in(r * w), v)` the
+    # value comes later.
+    these, those = _entries(last(one)), _entries(last(other))
+    length(one) == 1 && return _entries_differ(these, those)
+    length(these) != length(those) || any(((a, b),) -> _pairs_apart((one[1], a), (other[1], b)), zip(these, those))
 end
+_pairs_apart(one, other) = !all(a -> a isa Union{Number,AbstractArray}, (one..., other...)) ||
+    (ndims(one[1]) == ndims(one[2])) != (ndims(other[1]) == ndims(other[2]))
+_entries_differ(these, those) = length(these) != length(those) ||
+    any(((a, b),) -> _shapes_differ(a, b) || !(_layout_known(a) && _layout_known(b)), zip(these, those))
+# One layout for each kind of entry that `in` finds in `x`.
+_entries(@nospecialize(x)) = x isa Union{Tuple,NamedTuple} ? Any[x...] :
+    x isa Union{Number,AbstractArray} && eltype(x) <: Number ? Any[zero(eltype(x))] : Any[_unknown_layout]
 # Puts the comparisons that `x` itself makes on the list of `env`, each with the layouts of its operands.
 function _note_comparisons!(x::Expr, env::Dict{Symbol,Any}, author::Module)
     calls = x.head === :call ? Any[x.args] :
@@ -1073,8 +1097,11 @@ function _shapes_asked(rule::_LayoutRule, args::Vector{Any})
 end
 # With `known`, Julia gives the two another shape. Without it the build does not know both shapes.
 # `compared` are a comparison in the text of the rule and its operand that has two shapes (`_compared_apart`).
-function _refuse_row(s, rule::_LayoutRule, rows, known::Bool, open::Bool, compared=nothing)
-    name = rule.inputs[findfirst(n -> haskey(rows, n), rule.inputs)]
+# With `sure` the equation agrees for the names in it (`_check_rows`), so another one is what the words are about.
+function _refuse_row(s, rule::_LayoutRule, rows, known::Bool, sure, compared=nothing)
+    either = isnothing(sure) ? nothing : findfirst(n -> haskey(rows, n) && !haskey(sure, n), rule.inputs)
+    open = !isnothing(either)
+    name = rule.inputs[open ? either : findfirst(n -> haskey(rows, n), rule.inputs)]
     text = _equation_text(rule.infer, rule.inputs, map(n -> _text_name(s, n), rule.outputs))
     said = text isa String ? "`$text`" : "an equation that reads it"
     why = known ? "Julia gives $said another shape for the transposed vector than for that matrix, so the targets of this " *
