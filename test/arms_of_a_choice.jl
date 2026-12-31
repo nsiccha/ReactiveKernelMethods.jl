@@ -89,6 +89,79 @@ const BUILT = (
     a_vector_of_a_transposed_one = :(w = u > 0 ? vec(transpose(w)) : 2 .* w; x = sum(w)),
     sums_in_the_arms = :(x = u > 0 ? sum(A) : sum(w)),
     products_in_the_arms = :(p = u > 0 ? sum(A * w) : dot(w, w); x = p == 5.0 ? 1.0 : 2.0))
+# Functions of an author, for whose results the build has no shape. Julia infers one type for the results of the first three.
+doubled(w) = 2 .* w
+turned(w) = transpose(w)
+row_of(w) = reshape(w, 1, :)
+either(u, w, A) = u > 0 ? transpose(w) : A
+opaque(w) = Base.inferencebarrier(transpose(w))
+opaque_row(w) = Base.inferencebarrier(reshape(copy(w), 1, :))
+@kernel row_kernel(w) = begin
+    t = sort(w)
+    r = reshape(t, 1, :)
+end
+@kernel turned_kernel(w) = begin
+    t = sort(w)
+    r = transpose(t)
+end
+const A_ROW, A_VECTOR = (; r=[1.0 2.0]), (; r=[1.0, 2.0])
+# The lines, what gives `r` a shape beside them, and words of the refusal. Up to 0.1.102 each of these was built. Compiled Julia
+# then read a matrix where Julia has the transposed vector. With a vector in the other arm `size(r, 1)` was that of the vector.
+const UNSIZED = (
+    a_choice = ("r = u > 0 ? A : transpose(doubled(w)); x = r * w == 10.0 ? 1.0 : 2.0", A_ROW,
+        "One arm of `u > 0 ? A : transpose(doubled(w))` is a matrix and the other a transposed vector"),
+    the_other_order = ("r = ifelse(u > 0, transpose(doubled(w)), A); x = r * w == 10.0 ? 1.0 : 2.0", A_ROW,
+        "One arm of `ifelse(u > 0, transpose(doubled(w)), A)` is a matrix and the other a transposed vector"),
+    turned_by_a_function = ("r = u > 0 ? A : turned(w); x = r * w == 5.0 ? 1.0 : 2.0", A_ROW, "One arm of `u > 0 ? A : turned(w)`"),
+    after_a_line = ("r = zero(A); r = u > 0 ? A : transpose(sort(w)); x = r * w == 5.0 ? 1.0 : 2.0", (;),
+        "One arm of `u > 0 ? A : transpose(sort(w))`"),
+    beside_a_vector = ("r = u > 0 ? w : transpose(doubled(w)); x = size(r, 1) == 1 ? 1.0 : 2.0", A_VECTOR,
+        "One arm of `u > 0 ? w : transpose(doubled(w))` is a vector and the other a transposed vector"),
+    a_row_beside_a_vector = ("r = u > 0 ? w : row_of(w); x = size(r, 1) == 1 ? 1.0 : 2.0", A_VECTOR,
+        "One arm of `u > 0 ? w : row_of(w)` is a vector and the other a matrix"),
+    no_choice = ("r = zero(A); r = transpose(doubled(w)); x = r * w == 10.0 ? 1.0 : 2.0", (;), "`r` is given a transposed vector. "),
+    in_an_if = ("r = zero(A); if u > 0; r = A; else; r = turned(w); end; x = r * w == 5.0 ? 1.0 : 2.0", (;),
+        "`r` is given a transposed vector. "),
+    from_a_kernel = ("r = turned_kernel(w); x = r * w == 5.0 ? 1.0 : 2.0", A_ROW, "`r` is given a transposed vector. "),
+    below_a_name = ("r = let t = doubled(w); u > 0 ? A : transpose(t) end; x = r * w == 10.0 ? 1.0 : 2.0", A_ROW,
+        "`r` can be given a transposed vector or a matrix of one row, and the types do not tell which. "),
+    a_function_with_two = ("r = either(u, w, A); x = r * w == 5.0 ? 1.0 : 2.0", A_ROW, "`r` can be given a transposed vector or a matrix"),
+    beside_a_part_without_a_shape = ("r = (doubled(w), transpose(w)); p = last(r) * w; x = p == 5.0 ? 1.0 : 2.0",
+        (; r=([1.0, 2.0], [1.0 2.0]), p=5.0), "`r` is given a transposed vector. "),
+    without_a_type = ("r = opaque(w); x = r * w == 5.0 ? 1.0 : 2.0", A_ROW, "`r` can be given a transposed vector or a matrix"))
+# Lines that read the transposed vector `r = transpose(w)` and have one shape for it and for a matrix of one row, while their
+# answer depends on the kind, and words of the refusal. Up to 0.1.102 the first gave another value in compiled Julia.
+const COMPARED = (
+    a_number = ("x = r * w == 5.0 ? 1.0 : 2.0", "so `r * w == 5.0` can have another answer"),
+    two_vectors = ("x = isequal(transpose(r), w) ? 1.0 : 2.0", "so `isequal(transpose(r), w)` can have another answer"),
+    a_chain = ("x = 3.0 < r * w < 7.0 ? 1.0 : 2.0", "so `3.0 < r * w < 7.0` can have another answer"),
+    in_a_let = ("x = let q = r * w; q == 5.0 ? 1.0 : 2.0 end", "Julia gives `q` another shape"),
+    in_a_kernel = ("x = comparing_kernel(r, w)", "so `q == 5.0` can have another answer"),
+    in_an_if = ("if r * w == 5.0; x = 1.0; else; x = 2.0; end", "`r` is given a transposed vector. "))
+@kernel comparing_kernel(r, w) = begin
+    q = r * w
+    y = q == 5.0 ? 1.0 : 2.0
+end
+const COMPARED_ALIKE = (
+    two_products = "x = r * w == r * (2 .* w) ? 1.0 : 2.0",
+    in_order = "x = r * w < r * (2 .* w) ? 1.0 : 2.0",
+    a_matrix = "x = r == A ? 1.0 : 2.0",
+    a_sum = "x = sum(r * w) == 5.0 ? 1.0 : 2.0",
+    a_length = "x = 1.0 * length(r * w)",
+    an_outer_product = "x = sum(transpose(r) * r)",
+    entries = "x = all((r .* A) .> 0.0) ? 1.0 : 2.0")
+# Texts of the same functions that agree with Julia, among them those that the refusals name.
+const BUILT_UNSIZED = (
+    two_vectors = ("r = u > 0 ? w : doubled(w); x = sum(r)", A_VECTOR),
+    two_matrices = ("r = u > 0 ? A : row_of(w); x = sum(r * w)", A_ROW),
+    a_kernel_with_a_matrix = ("r = u > 0 ? A : row_kernel(w); x = sum(r * w)", A_ROW),
+    a_vector_of_a_transposed_one = ("r = u > 0 ? w : vec(transpose(doubled(w))); x = sum(r)", A_VECTOR),
+    read_alike = ("r = zero(A); r = transpose(doubled(w)); x = sum(r .* A)", (;)),
+    read_alike_without_a_type = ("r = opaque(w); x = sum(r)", A_ROW),
+    in_the_line_that_reads_it = ("x = opaque(w) * w", (;)),
+    a_vector_transposed_later = ("r = vec(opaque(w)); x = transpose(r) * w", A_VECTOR),
+    a_filled_matrix = ("r = zero(A); r .= opaque(w); x = sum(r * w)", (;)),
+    a_matrix_filled_with_one = ("r = zero(A); r .= opaque_row(w); x = sum(r * w)", (;)))
 state(name, lines) = Core.eval(@__MODULE__, :(@kernel $name(x, u, w, A, B) = begin
     go!() = $lines
 end))
@@ -181,6 +254,28 @@ end
     @testset "built: $name, u = $u" for (name, lines) in pairs(C.BUILT), u in (1.0, -1.0)
         value = Base.invokelatest(C.in_julia(lines), inputs(u)...)
         s = build(C.state(:built, lines), inputs(u))
+        @test (only(values(run!(s))), only(values(transition!(prepare_julia(s))))) == (value, value)
+    end
+    @testset "an arm or a line without a shape: $name" for (name, (text, hints, told)) in pairs(C.UNSIZED)
+        lines = Meta.parse("begin; $text; end")
+        @test all(u -> Base.invokelatest(C.in_julia(lines), inputs(u)...) isa Float64, (1.0, -1.0))
+        @test_throws told build(C.state(:refused, lines), inputs(1.0); hints)
+    end
+    @testset "a comparison that sees the shape: $name" for (name, (text, told)) in pairs(C.COMPARED)
+        lines = Meta.parse("begin; r = transpose(w); $text; end")
+        @test Base.invokelatest(C.in_julia(lines), inputs(1.0)...) isa Float64
+        @test_throws told build(C.state(:refused, lines), inputs(1.0))
+    end
+    @testset "a comparison that does not: $name" for (name, text) in pairs(C.COMPARED_ALIKE)
+        lines = Meta.parse("begin; r = transpose(w); $text; end")
+        value = Base.invokelatest(C.in_julia(lines), inputs(1.0)...)
+        s = build(C.state(:built, lines), inputs(1.0))
+        @test (only(values(run!(s))), only(values(transition!(prepare_julia(s))))) == (value, value)
+    end
+    @testset "built without a shape: $name, u = $u" for (name, (text, hints)) in pairs(C.BUILT_UNSIZED), u in (1.0, -1.0)
+        lines = Meta.parse("begin; $text; end")
+        value = Base.invokelatest(C.in_julia(lines), inputs(u)...)
+        s = build(C.state(:built, lines), inputs(u); hints)
         @test (only(values(run!(s))), only(values(transition!(prepare_julia(s))))) == (value, value)
     end
     # The build decides this choice, so only one arm is there.

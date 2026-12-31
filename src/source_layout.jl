@@ -391,13 +391,20 @@ function _resolve_layouts!(s, needed::Union{Nothing,Set{Symbol}}=nothing)
     # A name that only stands for another value has no quantity by now (`_merge_copies!`), so no line reads it, and
     # nothing asked for its shape.
     filter!(rule -> !(rule.infer isa _BesideLayout) || haskey(layouts.values, only(rule.outputs)), layouts.rules)
-    _find_rows!(s)
+    open = _find_rows!(s)
     choosing = filter(rule -> _may_choose(rule.infer), layouts.rules)
     _check_arms(s, choosing)
     if !isempty(layouts.rows)
         _check_rows(s)
         # A line can have given a name a transposed vector that an arm reads.
         _check_arms(s, filter(rule -> _reads_row(layouts, rule), choosing))
+    end
+    if !isempty(open)
+        # Only the check has these names, and those that they give their value, as ones that hold a transposed vector.
+        known = copy(layouts.rows)
+        merge!(layouts.rows, open)
+        _check_rows(s; open=true)
+        merge!(empty!(layouts.rows), known)
     end
     append!(layouts.asked, layouts.rules)
     empty!(layouts.rules)
@@ -725,16 +732,75 @@ end
 # example is a matrix of one row, the equation may give the name a transposed
 # vector all the same, as `r = x'` does after `r = zero(M)`. No other
 # example goes with one: compiled Julia stops at a result of another shape.
+# Where the equation has no shape, as `r = transpose(f(x))` with a function `f` of the
+# author's, the type that Julia infers for it says whether it gives a transposed vector.
+# Returned are the names that can be given one or a matrix, as the type leaves it open.
+# A function of `bindings` is none of these: its first call tells (`_MatrixResult`).
 function _find_rows!(s)
     layouts = s.layouts::_SourceLayouts
     values, rows = layouts.values, layouts.rows
+    open = Dict{Symbol,Any}()
     for rule in layouts.rules
         rule.infer isa _EquationLayout && all(n -> haskey(values, n), rule.inputs) &&
             any(n -> _has_flat(values[n]) && !haskey(rows, n), rule.outputs) || continue
         for (n, value) in zip(rule.outputs, _shapes_asked(rule, _operands(rule, values)))
+            if !_layout_known(value) && _has_flat(values[n])
+                T = _result_type(s, rule, n)
+                value = _with_typed(value, _typed_example(T))
+                value === _unknown_layout && values[n] isa Matrix && rule.infer isa _MathLayout && !_only_fills(rule.infer) &&
+                    typeintersect(T, _Row) !== Union{} && (open[n] = _row_example(false, eltype(values[n]), size(values[n], 2)))
+            end
             _has_row(value) && get!(rows, n, _row_sized(value, values[n]))
         end
     end
+    filter!(p -> !haskey(rows, first(p)), open)
+end
+# The layout `x`, with that of the type for a part of which nothing is known.
+Base.@nospecializeinfer function _with_typed(@nospecialize(x), @nospecialize(typed))
+    x === _unknown_layout && return typed
+    x isa Union{Tuple,NamedTuple} && typed isa Union{Tuple,NamedTuple} && nfields(x) == nfields(typed) || return x
+    fields = Tuple(Any[_with_typed(getfield(x, i), getfield(typed, i)) for i in 1:nfields(x)])
+    x isa NamedTuple ? NamedTuple{fieldnames(typeof(x))}(fields) : fields
+end
+# Whether the equation is `w .= y`, after which `w` is the array that it was.
+_only_fills(m) = length(m.expressions) == 1 && !isnothing(first(_filled(only(m.expressions))))
+# The type that Julia infers for what `rule` gives the name `n`, with Julia's own row for a name that holds one.
+function _result_type(s, rule::_LayoutRule, n::Symbol)
+    types, infer = Any[_layout_type(_given_example(s.layouts, m)) for m in rule.inputs], rule.infer
+    T = _type_given(s, rule, n, types)
+    T === Any && infer isa _MathLayout && length(infer.expressions) == length(rule.outputs) || return T
+    x = infer.expressions[findfirst(==(n), rule.outputs)]
+    _text_type(x, Dict{Symbol,Any}(zip(infer.ports, types)), infer.author)
+end
+# The type of the expression `x` from those of its names, through the kernels that it calls. Only the check of transposed
+# vectors asks here: the lines that hand an array on are read by `_type_held`, for which a kernel's result can be anything.
+_text_type(@nospecialize(x), types::Dict{Symbol,Any}, author::Module) =
+    _type_held(nothing, _with_kernel_types(_typed_text(x, types, author)))
+function _with_kernel_types(@nospecialize(x))
+    x isa Expr && x.head ∉ (:kr_new, :quote, :inert) || return x
+    x = Expr(x.head, Any[_with_kernel_types(a) for a in x.args]...)
+    f = x.head === :call ? first(x.args) : nothing
+    f isa GlobalRef && isdefined(f.mod, f.name) || return x
+    spec = getglobal(f.mod, f.name)
+    spec isa ReactiveKernels.KernelSpec && !any(a -> Meta.isexpr(a, (:kw, :parameters, :...)), x.args) || return x
+    Expr(:kr_new, _kernel_type(spec, Any[_type_held(nothing, a) for a in x.args[2:end]]))
+end
+# The type of what the kernel `spec` gives for arguments of these types, through its equations in their order.
+function _kernel_type(@nospecialize(spec::ReactiveKernels.KernelSpec), types::Vector{Any})
+    have, want = getfield(spec, :have_names), getfield(spec, :want_names)
+    length(types) == length(have) || return Any
+    graph, plan = getfield(spec, :graph), ReactiveKernels.plan(spec; have=Tuple(have), want=Tuple(want))
+    id(v) = ReactiveKernels.canon_id(graph, v.id)
+    found = Dict{ReactiveKernels.ValueId,Any}(id(v) => T for (v, T) in zip(plan.have, types))
+    for r in plan.recipes
+        T = _inferred(r.op, Any[get(found, id(v), Any) for v in r.inputs])
+        parts = length(r.outputs) == 1 ? (T,) : T <: Tuple && isconcretetype(T) ? fieldtypes(T) : ()
+        for (v, part) in zip(r.outputs, parts)
+            get(plan.producer, id(v), nothing) === r && (found[id(v)] = part)
+        end
+    end
+    results = Any[get(found, id(getfield(spec, :ports)[n]), Any) for n in want]
+    length(results) == 1 ? only(results) : Tuple{results...}
 end
 
 # A choice whose arms are two of a vector, a matrix and a transposed vector is refused, whatever reads
@@ -742,8 +808,9 @@ end
 # Julia gives `A * w` and `transpose(w) * w` other shapes, and a method has one. So
 # the text of every equation that can hold a choice is read once more, by the rules of
 # both passes and with Julia's own row for a name that holds one. `arms` gets the
-# choices whose arms do not go together (`_find_apart!`). An arm without a layout says
-# nothing. What the text refuses beside that is no matter here, since the values have
+# choices whose arms do not go together (`_find_apart!`). An arm without a layout is
+# asked for the type that Julia infers for it, and says nothing where Julia infers
+# none. What the text refuses beside that is no matter here, since the values have
 # their examples. A name that such an equation gives a transposed vector by each arm
 # holds one, as in `_find_rows!`.
 function _check_arms(s, rules)
@@ -755,10 +822,27 @@ function _check_arms(s, rules)
         result = _asked_for_arms(rule.infer, given, arms)
         isempty(arms) || throw(ArgumentError(_arms_said(first(arms)...)))
         results = length(rule.outputs) == 1 ? (result,) : result isa Tuple ? result : ()
+        for n in rule.outputs
+            get(values, n, nothing) isa AbstractArray && !_layout_known(result) && _check_one_kind(s, rule, n)
+        end
         for (n, value) in zip(rule.outputs, results)
             _has_row(value) && _has_flat(get(values, n, nothing)) && get!(rows, n, _row_sized(value, values[n]))
         end
     end
+end
+# A choice can stand where its arms are not asked, as below a name that a `let` gives a value without a layout. The type
+# that Julia infers for the whole then has a vector and an array of another kind. A matrix and a transposed vector together
+# are left to `_check_rows`, which asks what reads the name.
+function _check_one_kind(s, rule::_LayoutRule, n::Symbol)
+    T = _result_type(s, rule, n)
+    kinds = sort!(unique!(filter!(!iszero, Any[_kind_of_type(A) for A in Base.uniontypes(T)])))
+    length(kinds) > 1 && first(kinds) == 1 || return nothing
+    m = rule.infer
+    text = m isa _MathLayout && length(m.expressions) == 1 ?
+        "`$(_said_text(_said_replaced(only(m.expressions), Dict{Symbol,Any}(m.spelling))))`" : "the line that gives $(_said_name(s, n)) its value"
+    throw(ArgumentError("$text can give " *
+        "$(_ARRAY_KINDS[1]) or $(_ARRAY_KINDS[kinds[2]]). A method has one shape for a value. Give both one shape, as " *
+        "`vec(transpose(v))` is a vector, or put what reads the value into the arms of the choice"))
 end
 # `one` and `other` are what the arms of the choice `x` are.
 function _arms_said(x, (one, other))
@@ -770,7 +854,7 @@ function _arms_said(x, (one, other))
     begins * "A method has one shape for a value. Give both arms one shape, as `c ? w : vec(transpose(v))`, or put what reads the " *
         "choice into its arms, as `c ? sum(w) : sum(A)` for `sum(c ? w : A)`"
 end
-function _asked_for_arms(@nospecialize(infer), args::Vector{Any}, arms::Vector{Any})
+function _asked_for_arms(@nospecialize(infer), args::Vector{Any}, arms)
     # A call whose results have examples has the kernel in the place of its rule (`_CallLayout`).
     own = infer isa _CallLayout && !(infer.own isa _EquationLayout) ? _own_layout(infer.own) : infer
     own isa _EquationLayout ? _unless_refused(() -> own(args; again=true, arms)) : _unknown_layout
@@ -799,7 +883,12 @@ _has_choice(@nospecialize(x), held::Dict{Symbol,Any}, author::Module) =
 function _is_choosing(x::Expr, held::Dict{Symbol,Any}, author::Module)
     x.head in (:if, :elseif) && return length(x.args) == 3
     x.head === :call || return false
-    scope, f = author, first(x.args)
+    f = _callee(first(x.args), held, author)
+    _chooses(f) || f isa ReactiveKernels.KernelSpec && _has_choice(f)
+end
+# The function or the kernel that a call names by `f`, or `nothing`.
+function _callee(@nospecialize(f), held::Dict{Symbol,Any}, author::Module)
+    scope = author
     if f isa GlobalRef
         scope, f = f.mod, f.name
     elseif Meta.isexpr(f, :., 2) && last(f.args) isa QuoteNode
@@ -807,8 +896,7 @@ function _is_choosing(x::Expr, held::Dict{Symbol,Any}, author::Module)
     elseif f isa Symbol && haskey(held, f)
         f = held[f]
     end
-    f isa Symbol && (f = scope isa Module && isdefined(scope, f) ? getglobal(scope, f) : nothing)
-    _chooses(f) || f isa ReactiveKernels.KernelSpec && _has_choice(f)
+    f isa Symbol ? (scope isa Module && isdefined(scope, f) ? getglobal(scope, f) : nothing) : f
 end
 _chooses(@nospecialize(f)) = f === Base.ifelse || f === Core.ifelse
 # What the arms `a` and `b` of a choice are where they are arrays of two kinds, also inside a tuple or a named tuple, and
@@ -828,15 +916,39 @@ Base.@nospecializeinfer function _arms_apart(@nospecialize(a), @nospecialize(b))
 end
 const _ARRAY_KINDS = ("a vector", "a matrix", "a transposed vector")
 Base.@nospecializeinfer _array_kind(@nospecialize(x)) = x isa _Row ? 3 : x isa AbstractVector ? 1 : 2
+# The same of two types, where an arm has no layout.
+Base.@nospecializeinfer function _types_apart(@nospecialize(A), @nospecialize(B))::Union{Nothing,Tuple{String,String}}
+    i, j = minmax(_kind_of_type(A), _kind_of_type(B))
+    iszero(i) || return i == j ? nothing : (_ARRAY_KINDS[i], _ARRAY_KINDS[j])
+    A isa DataType && B isa DataType && (A <: Tuple && B <: Tuple || A <: NamedTuple && B <: NamedTuple) &&
+        isconcretetype(A) && isconcretetype(B) && fieldcount(A) == fieldcount(B) || return nothing
+    for k in 1:fieldcount(A)
+        found = _types_apart(fieldtype(A, k), fieldtype(B, k))
+        isnothing(found) || return found
+    end
+    nothing
+end
+# The kind of every array of the type `T`, and 0 where `T` is no array or can be of two kinds, as `AbstractMatrix` can.
+Base.@nospecializeinfer _kind_of_type(@nospecialize(T)) = T === Union{} ? 0 : T <: _Row ? 3 : T <: AbstractVector ? 1 :
+    T <: AbstractMatrix && typeintersect(T, _Row) === Union{} ? 2 : 0
+# The type of an example, with `Any` for a part of which nothing is known.
+Base.@nospecializeinfer function _layout_type(@nospecialize(x))
+    x === _unknown_layout && return Any
+    _layout_known(x) && return typeof(x)
+    types = Tuple{Any[_layout_type(getfield(x, i)) for i in 1:nfields(x)]...}
+    x isa NamedTuple ? NamedTuple{fieldnames(typeof(x)),types} : types
+end
 
 # A name keeps a transposed vector as a matrix of one row: that is what compiled
 # Julia stores, while the interpreter holds Julia's own row. The two agree where
 # Julia gives an equation the same shape for both. It does for `r .* c` and for
 # `r * A`. It does not for `r * y`, a number for the row and a vector of one
-# entry for the matrix, nor for `transpose(r)`. Such an equation is refused, and
+# entry for the matrix, nor for `transpose(r)`. Such an equation is refused, also
+# where one of its comparisons reads such a part (`_compared_apart`), and
 # so is one that has a shape for one of the two alone, or for neither: its result
 # has an example from elsewhere, and nothing says that the targets agree on it.
-function _check_rows(s)
+# With `open` the names of `rows` can hold either of the two (`_find_rows!`).
+function _check_rows(s; open::Bool=false)
     layouts = s.layouts::_SourceLayouts
     rules, values, rows = layouts.rules, layouts.values, layouts.rows
     asked = falses(length(rules))
@@ -844,7 +956,7 @@ function _check_rows(s)
         k = findfirst(i -> !asked[i] && _reads_row(layouts, rules[i]) && all(n -> haskey(values, n), rules[i].inputs), eachindex(rules))
         isnothing(k) && return
         asked[k] = true
-        for (n, value) in zip(rules[k].outputs, _row_shapes(s, rules[k]))
+        for (n, value) in zip(rules[k].outputs, _row_shapes(s, rules[k], open))
             _has_row(value) && !haskey(rows, n) || continue
             rows[n] = _row_sized(value, values[n])
             # What reads this name too is asked with both.
@@ -855,7 +967,7 @@ end
 _reads_row(layouts::_SourceLayouts, rule::_LayoutRule) =
     !_goes_back(rule.infer) && any(n -> haskey(layouts.rows, n), rule.inputs)
 # The results of a rule that reads a transposed vector, with Julia's own row for it.
-function _row_shapes(s, rule::_LayoutRule)
+function _row_shapes(s, rule::_LayoutRule, open::Bool=false)
     values, rows = s.layouts.values, s.layouts.rows
     flat = _shapes_asked(rule, Any[_kept_example(values[n]) for n in rule.inputs])
     row = try
@@ -867,9 +979,56 @@ function _row_shapes(s, rule::_LayoutRule)
     for (value, other) in zip(row::Tuple, flat::Tuple)
         # Where one of the two has no shape, nothing says that Julia gives them another.
         known = _layout_known(value) && _layout_known(other)
-        known && _same_layout(_kept_example(value), _kept_example(other)) || _refuse_row(s, rule, rows, known)
+        known && _same_layout(_kept_example(value), _kept_example(other)) || _refuse_row(s, rule, rows, known, open)
     end
+    found = _compared_apart(rule, Any[get(rows, n, values[n]) for n in rule.inputs], Any[_kept_example(values[n]) for n in rule.inputs])
+    isnothing(found) || _refuse_row(s, rule, rows, true, open, found)
     row
+end
+# An equation can have one shape for both and yet another value: `r * w == 5.0` is `true` or `false`, and compares a number for
+# the row and a vector of one entry for the matrix. So the comparisons in the text of the rule are asked for the shapes of
+# their operands with both. Returned are the first whose answer can depend on that and the operand that has two shapes.
+struct _Comparisons
+    found::Vector{Any}    # `(x, operands, layouts)`, in the order of the text
+end
+const _COMPARING = (==, !=, isequal, isapprox, <, <=, >, >=, isless)
+_asks_shape(@nospecialize(f)) = f === (===) || f === (!==) || f === ndims || f === length || any(g -> f === g, _COMPARING)
+function _compared_apart(rule::_LayoutRule, row::Vector{Any}, flat::Vector{Any})
+    asked = map((row, flat)) do args
+        comparisons = _Comparisons(Any[])
+        _asked_for_arms(rule.infer, args, comparisons)
+        comparisons.found
+    end
+    for (x, f, operands, one) in first(asked)
+        k = findfirst(c -> first(c) == x, last(asked))
+        isnothing(k) && continue
+        other = last(last(asked)[k])
+        i = findfirst(i -> _layout_known(one[i]) && _layout_known(other[i]) &&
+            !_same_layout(_kept_example(one[i]), _kept_example(other[i])), eachindex(one))
+        isnothing(i) || !_answers_apart(f, one, other, i) || return x, operands[i]
+    end
+    nothing
+end
+# Whether `f` can give the operands `one` and `other` two answers, of which the entry `i` has two shapes. An array has one
+# length in both. Two arrays or numbers that change together compare as before, as in `r * w == r * v`.
+function _answers_apart(@nospecialize(f), one, other, i::Int)
+    f === length && return one[i] isa Tuple
+    f === (===) || f === (!==) || length(one) != 2 && return true
+    all(a -> a isa Union{Number,AbstractArray}, (one..., other...)) || return true
+    (ndims(one[1]) == ndims(one[2])) != (ndims(other[1]) == ndims(other[2]))
+end
+# Puts the comparisons that `x` itself makes on the list of `env`, each with the layouts of its operands.
+function _note_comparisons!(x::Expr, env::Dict{Symbol,Any}, author::Module)
+    calls = x.head === :call ? Any[x.args] :
+        x.head === :comparison ? Any[Any[x.args[i], x.args[i-1], x.args[i+1]] for i in 2:2:length(x.args)-1] : ()
+    for args in calls
+        f = _callee(first(args), get(Dict{Symbol,Any}, env, _OF_THE_BLOCK), author)
+        _asks_shape(f) || continue
+        operands = Any[a for a in args[2:end] if !Meta.isexpr(a, (:parameters, :kw))]
+        layouts = Any[_unless_refused(() -> _layout_expr(a, env, author)) for a in operands]
+        said = haskey(env, _ARM_NAMES) ? Dict{Symbol,Any}(env[_ARM_NAMES]) : Dict{Symbol,Any}()
+        push!(env[_ARMS_APART].found, (_said_replaced(x, said), f, Any[_said_replaced(a, said) for a in operands], layouts))
+    end
 end
 # The transposed vectors of `x` with the length that the example has. A part beside one, of which the type of a
 # function's result says no size, is the example's.
@@ -913,18 +1072,28 @@ function _shapes_asked(rule::_LayoutRule, args::Vector{Any})
     length(rule.outputs) == 1 ? (result,) : result isa Tuple ? result : map(_ -> _unknown_layout, rule.outputs)
 end
 # With `known`, Julia gives the two another shape. Without it the build does not know both shapes.
-function _refuse_row(s, rule::_LayoutRule, rows, known::Bool)
+# `compared` are a comparison in the text of the rule and its operand that has two shapes (`_compared_apart`).
+function _refuse_row(s, rule::_LayoutRule, rows, known::Bool, open::Bool, compared=nothing)
     name = rule.inputs[findfirst(n -> haskey(rows, n), rule.inputs)]
     text = _equation_text(rule.infer, rule.inputs, map(n -> _text_name(s, n), rule.outputs))
     said = text isa String ? "`$text`" : "an equation that reads it"
     why = known ? "Julia gives $said another shape for the transposed vector than for that matrix, so the targets of this " *
         "method would disagree" : "the build knows no shape for $said, so it cannot tell whether the targets of this method agree there"
+    if !isnothing(compared)
+        x, operand = map(_said_text, compared)
+        why = "Julia gives `$operand` another shape for the transposed vector than for that matrix, so `$x` can have another " *
+            "answer on another target of this method"
+    end
     called = rule.infer isa _CallLayout ? rule.infer.name : nothing
     instead = called isa Symbol ? "Give `$called` the vector itself, and transpose it in that function" :
         "Write the product of two vectors as `dot(x, y)`, or write `transpose(x)` in the equation that uses it, as in `transpose(x) * y`"
     # A value that the build made for itself has neither a name in the text nor words.
     given = get(s.build.said, name, nothing) isa String || _plain_name(_text_name(s, name)) ? _said_name(s, name) :
         "a value of this method"
+    open && throw(ArgumentError("$given can be given a transposed vector or a matrix of one row, and the types do not " *
+        "tell which. A name keeps either as a matrix, and $why. For a vector, give the name `vec(...)` of it, and " *
+        "write `transpose(x)` in the equation that uses it. For a matrix, fill an array of its size, as in `r = zero(A)` and " *
+        "then `r .= f(x)`"))
     throw(ArgumentError("$given is given a transposed vector. A name keeps " *
         "one as a matrix of one row, and $why. $instead"))
 end
@@ -1840,8 +2009,13 @@ const _ARMS_APART = Symbol("#arms apart")
 const _ARM_NAMES = Symbol("#arm names")
 _asks_arms(env::Dict{Symbol,Any}) = haskey(env, _ARMS_APART)
 _arms_of(env::Dict{Symbol,Any}) = get(env, _ARMS_APART, nothing)
-function _tell_apart!(env::Dict{Symbol,Any}, x::Expr, @nospecialize(a), @nospecialize(b))
-    kinds = _asks_arms(env) ? _arms_apart(a, b) : nothing
+function _tell_apart!(env::Dict{Symbol,Any}, x::Expr, @nospecialize(a), @nospecialize(b), author::Module)
+    _arms_of(env) isa Vector || return nothing
+    kinds = _arms_apart(a, b)
+    if isnothing(kinds) && !(_layout_known(a) && _layout_known(b))
+        # The last two parts of `c ? a : b` and of `ifelse(c, a, b)` are the arms.
+        kinds = _types_apart(_arm_type(a, x.args[end-1], env, author), _arm_type(b, x.args[end], env, author))
+    end
     isnothing(kinds) && return nothing
     # An `elseif` is said as the choice that it is.
     x.head === :elseif && (x = Expr(:if, Any[_strip_block(part) for part in x.args]...))
@@ -1849,6 +2023,14 @@ function _tell_apart!(env::Dict{Symbol,Any}, x::Expr, @nospecialize(a), @nospeci
     arms = env[_ARMS_APART]::Vector{Any}
     any(y -> first(y) == x, arms) || push!(arms, x => kinds)
     nothing
+end
+# The type of the arm `x` with the layout `a`: that of its example, or the one that Julia infers from the examples of the
+# names in it. A name that has none, and one that the block around the text or a `let` binds, can be anything.
+function _arm_type(@nospecialize(a), @nospecialize(x), env::Dict{Symbol,Any}, author::Module)
+    _layout_known(a) && return typeof(a)
+    types = Dict{Symbol,Any}(n => Any for n in keys(get(Dict{Symbol,Any}, env, _OF_THE_BLOCK)::Dict{Symbol,Any}))
+    foreach(((n, value),) -> types[n] = _layout_type(value), env)
+    _text_type(x, types, author)
 end
 # The layout of `x`, the right side of an equation. `_check_arms` has every choice in it asked first, each in its own
 # place: a shape needs only some parts of a text, and stops at one that has none or that is refused.
@@ -1873,7 +2055,14 @@ function _find_apart!(@nospecialize(x), env::Dict{Symbol,Any}, author::Module)
         _find_apart!(part, inner, author)
     end
     held = get(Dict{Symbol,Any}, env, _OF_THE_BLOCK)::Dict{Symbol,Any}
-    _is_choosing(x, held, author) && _unless_refused(() -> _layout_expr(x, env, author))
+    if _arms_of(env) isa _Comparisons
+        _note_comparisons!(x, env, author)
+        # A called kernel has its own.
+        x.head === :call && _callee(first(x.args), held, author) isa ReactiveKernels.KernelSpec || return nothing
+    elseif !_is_choosing(x, held, author)
+        return nothing
+    end
+    _unless_refused(() -> _layout_expr(x, env, author))
     nothing
 end
 # The layout of a `let`, a block, a `do` block, a choice, `a && b` and `a || b`, and `nothing` for any other expression. Only
@@ -1890,7 +2079,7 @@ function _layout_of_form(x::Expr, env::Dict{Symbol,Any}, author::Module)
         return _layout_expr(_do_as_call(x), env, author)
     elseif x.head in (:if, :elseif) && length(x.args) == 3
         a, b = _layout_expr(x.args[2], env, author), _layout_expr(x.args[3], env, author)
-        _tell_apart!(env, x, a, b)
+        _tell_apart!(env, x, a, b, author)
         _layout_known(a) && _layout_known(b) && _same_layout(a, b) || return _unknown_layout
         return !_has_one_row(a) || _asks_arms(env) && isnothing(_arms_apart(a, b)) ? a : _unknown_layout
     elseif x.head in (:&&, :||)
@@ -2127,7 +2316,7 @@ function _layout_plain_call(scope::Module, @nospecialize(f), operands, env::Dict
     args = Any[_layout_expr(a,env,author) for a in operands if !Meta.isexpr(a,(:parameters,:kw))]
     if _asks_arms(env) && !dotted
         called = _layout_callee(scope, f)
-        _chooses(called) && length(args) == 3 && _tell_apart!(env, Expr(:call, said, operands...), args[2], args[3])
+        _chooses(called) && length(args) == 3 && _tell_apart!(env, Expr(:call, said, operands...), args[2], args[3], author)
         # `identity(w)` gives no name a shape, since what it hands on is `w` itself. Here nothing gets a name.
         called === Base.identity && length(args) == 1 && isempty(named) && return only(args)
     end
