@@ -156,6 +156,71 @@ end
     end
 end
 
+# A list that a text is given as an argument. The call of a method without `!` on one of its entries runs the method of that
+# entry's state, as a statement and inside an expression. `scale` above has a method `scaled` too.
+@kernel sample(x) = begin
+    scaled(; by) = begin
+        return (; value=by .* x, ok=by > 0)
+    end
+    move!(; by) = begin
+        x = x .+ by
+        return sum(x)
+    end
+end
+@kernel in_a_loop!(parts; steps) = begin
+    sums = 0.0
+    for (part, step) in zip(parts, steps)
+        at = scaled(part; by=step)
+        sums += at.ok ? sum(at.value) : 100.0
+    end
+    return sums
+end
+@kernel in_an_expression!(parts; steps) = begin
+    sums = 0.0
+    for (part, step) in zip(parts, steps)
+        sums += sum(scaled(part; by=step).value) + part.x[1]
+    end
+    return sums
+end
+@kernel in_a_map!(parts; steps) = begin
+    made = map((part, step) -> scaled(part; by=step), parts, steps)
+    sums = 0.0
+    for (m, part, step) in zip(made, parts, steps)
+        sums += move!(part; by=step) + 10 * sum(m.value)
+    end
+    return sums
+end
+# The entries are arrays, and `bindings` has a function of that name.
+@kernel of_arrays!(xs; steps) = begin
+    sums = 0.0
+    for (x, step) in zip(xs, steps)
+        z = scaled(x, step)
+        sums += sum(z)
+    end
+    return sums
+end
+@kernel samples(xs, total) = begin
+    parts = map(sample, xs)
+    # The state's own method is handed the list.
+    each!(list; steps) = begin
+        for (part, step) in zip(list, steps)
+            total += sum(scaled(part; by=step).value)
+            total += move!(part; by=step)
+        end
+    end
+    set_in_a_loop!(; steps) = (total = in_a_loop!(parts; steps))
+    set_in_an_expression!(; steps) = (total = in_an_expression!(parts; steps))
+    set_in_a_map!(; steps) = (total = in_a_map!(parts; steps))
+    set_in_a_method!(; steps) = each!(parts; steps)
+    set_of_arrays!(; steps) = (total = of_arrays!(xs; steps))
+end
+module Bound
+using ReactiveKernelMethods: @kernel
+@kernel scaled_and_raised(x, by) = begin
+    y = by .* x .+ 1
+end
+end
+
 const XS = ([1.0, 2.0], [3.0], [4.0, 5.0, 6.0])
 const TABLES = ((; wide=true, rate=2.0), (; wide=false, rate=0.5))
 build(method, inputs; outputs=(:xs, :total)) = compile_state_transition(ensemble, method, (; xs=XS, total=0.0, inputs...); outputs)
@@ -171,6 +236,19 @@ const CASES = (
     (:rounds!, (; n=2), ([3.0, 4.0], [5.0], [6.0, 7.0, 8.0]), 93.0))
 @testset "$method" for (method, inputs, xs, total) in CASES
     @test both(build(method, inputs)) == ((xs, total), (xs, total))
+end
+
+given(method) = compile_state_transition(samples, method, (; xs=XS, total=0.0, steps=STEPS); outputs=(:xs, :total),
+    bindings=(; scaled=Bound.scaled_and_raised))
+const MOVED = ([1.5, 2.5], [4.0], [3.0, 4.0, 5.0])
+const GIVEN = (
+    (:set_in_a_loop!, (XS, 104.5)),          # 0.5 * 3 + 1 * 3 + 100
+    (:set_in_an_expression!, (XS, -2.5)),    # 1.5 + 3 - 15 + (1 + 3 + 4)
+    (:set_in_a_map!, (MOVED, -85.0)),        # (4 + 4 + 12) + 10 * (1.5 + 3 - 15)
+    (:set_in_a_method!, (MOVED, 9.5)),       # (1.5 + 3 - 15) + (4 + 4 + 12)
+    (:set_of_arrays!, (XS, -4.5)))           # 1.5 + 3 - 15 + 6
+@testset "a list as an argument: $method" for (method, expected) in GIVEN
+    @test both(given(method)) == (expected, expected)
 end
 
 several() = compile_state_transition(network, :sweep!, (; tables=TABLES, xs=XS[1:2], scale=10.0, total=0.0, seen=1.0);
@@ -200,7 +278,8 @@ end
 @testset "JAX" begin
     test_jax((string("ensemble_", chop(string(m))) => (build(m, inputs), (xs, total)) for (m, inputs, xs, total) in CASES)...,
         "several" => (several(), SEVERAL), "street" => (streets(), STREET),
-        (string("store_", chop(string(m))) => (stores(m), expected) for (m, expected) in STORES)...)
+        (string("store_", chop(string(m))) => (stores(m), expected) for (m, expected) in STORES)...,
+        (string("given_", chop(string(m))) => (given(m), expected) for (m, expected) in GIVEN)...)
 end
 
 # A part is called by a name that stands for it. What else a text may write in its place is refused, with the ways there are.
