@@ -83,6 +83,7 @@ end
     end
 end
 whole(t) = t.enabled ? 10.0 : 20.0
+tabled(t) = t.cfg.mode === :plain ? 10.0 : 20.0
 
 # The state `t` of the lines `equations` and of an update `step!` of the lines `update`.
 const TEXTS = Ref(0)
@@ -181,6 +182,15 @@ end
             gives(state, merge(inputs, more), (; n=2.0, r); constants=(; rule=(; on=true)))
         end
     end
+end
+
+@testset "a table with a `Symbol` in a value of the run" for (mode, r) in ((:plain, 10.0), (:other, 20.0))
+    cfg, inputs = (; mode, on=true), (; n=1.0, r=0.0)
+    constants = (; rule=cfg)
+    gives(text("n, r", "inner = moded(; n, cfg=rule)", "r = tabled(inner)"), inputs, (; r); constants)
+    # As an output, in a named tuple of the run and by itself in one.
+    gives(text("n, r", "", "rec = (; n, cfg=rule)\nn += 1"), inputs, (; n=2.0, rec=(; n=1.0, cfg)); constants)
+    gives(text("n, r", "", "rec = (; n, at=rule.mode)\nn += 1"), inputs, (; n=2.0, rec=(; n=1.0, at=mode)); constants)
 end
 
 @testset "an input of the held state that is left out" begin

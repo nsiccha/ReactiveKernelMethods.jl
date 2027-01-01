@@ -36,6 +36,11 @@ this file. An entry that breaks something a dependant relies on says
   `snap = inner`, and of `(; inner..., extra)`. Read `inner.centering`. A
   function that is given the whole state does not get a field that is `nothing`
   or a `Symbol`, and fails when it reads it.
+- Compiled Julia runs a function that is given a record with a `Symbol` in
+  it, as `f(inner)` where `inner` was given the table `cfg = (; mode=:plain)`
+  of `constants`, and gives such a record back as an output. The method was
+  built, and the run stopped with "Julia scalar result does not match its
+  prototype" or "unsupported Julia quantity Symbol".
 - Where a held state holds another one as `inner` and the call gives a value
   `outer_inner`, the refusal "names two things here" says `outer_inner`, and
   not `inner`.
