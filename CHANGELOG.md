@@ -32,6 +32,12 @@ this file. An entry that breaks something a dependant relies on says
   - A line gives the name of an argument that holds a state another value.
   - A line gives the name of an argument a named tuple, and the build does not know
     the fields of what the call gave. Name them with `hints`.
+- **Still another value than in Julia,** without an error, as in earlier versions.
+  Read the field in a line before the write:
+  - An update that is called as `act!(inner)` and assigns `inner = other`, both of
+    them states, reads from its argument what `other` has.
+  - An update that is told a named tuple with a field that an equation computes,
+    and writes what the equation reads, reads the new value of the field.
 
 ## 0.1.106
 
