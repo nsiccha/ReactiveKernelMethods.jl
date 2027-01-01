@@ -27591,3 +27591,20 @@ end
         @test Tuple(values(transition!(prepare_julia(s)))) == expected
     end
 end
+
+# The write is one into the method's own `xs`. The array that a caller in Julia passes as `xs` stays as it was, as it does
+# where the text writes `xs[1] = 10a`, whether the caller asks for `xs` or not.
+@testset "an update that writes into its argument leaves the arrays that a run is given: $name, outputs $outputs" for
+        (name, expected) in ((:marks!, (1.0, [10.0, 2.0])), (:sums_up!, (1.0, [1.0, 3.0])), (:copies!, (1.0, [3.0, 4.0])),
+            (:marks_the_callers!, (12.0, [10.0, 2.0]))), outputs in ((:a, :xs), (:a,))
+    given() = (; a=1.0, xs=[1.0, 2.0], ys=[3.0, 4.0])
+    s = compile_state_transition(UpdateSyntax.told_parts, name, given(); outputs)
+    mine, prepared = given(), prepare_julia(s)
+    # Twice, so that a write into the caller's array would also show in the second result.
+    for _ in 1:2
+        @test Tuple(values(run!(s; mine...))) == expected[1:length(outputs)]
+        @test Tuple(values(transition!(prepared; mine...))) == expected[1:length(outputs)]
+        @test run_resolved(s.program, map(n -> mine[n], s.program.inputs)...) == expected[1:length(outputs)]
+        @test mine == given()
+    end
+end
