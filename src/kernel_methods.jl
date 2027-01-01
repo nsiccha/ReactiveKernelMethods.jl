@@ -2582,9 +2582,10 @@ Base.@nospecializeinfer function _kernel_bodies(ctx, @nospecialize(states::Tuple
         isdefined(members,name) && getfield(members,name) isa _KernelRoutine ||
             throw(ArgumentError("unknown reactive method $name"))
         method = getfield(members,name)
-        positional = Any[_kernel_ref(env,n) for n in _julia_names(method.positional)]
-        keywords = Any[_kernel_ref(env,n) for n in _julia_names(method.keywords)]
-        actuals = (Tuple(positional), NamedTuple{method.keywords}(Tuple(keywords)))
+        names, kws = _entry_arguments(env, method)
+        positional = Any[_kernel_ref(env,n) for n in names]
+        keywords = Any[_kernel_ref(env,n) for n in kws]
+        actuals = (Tuple(positional), NamedTuple{Tuple(kws)}(Tuple(keywords)))
         if method isa _KernelRoutine && !isnothing(method.own)
             body, results = _kernel_expand(env, method, actuals...)
             for n in _julia_names(method.own)
@@ -2635,6 +2636,23 @@ Base.@nospecializeinfer function _kernel_bodies(ctx, @nospecialize(states::Tuple
     ctx.build.renamed = rename
     _extension_fields!(ctx, env, pieces)
     bodies, Dict{Symbol,Any}(n => slot isa Symbol ? rename(slot) : slot for (n, slot) in outputs), _kernel_storage(env, rename)
+end
+# The arguments of the method `f` that the build has something for. One with a default that it has nothing for is left out, as
+# a call in a text leaves it out, and has its default: the loop behind `isnothing(mapped) ||` is then not built where
+# `mapped` is `nothing`. Without examples of the inputs the build does not know which of them there are, and takes each.
+Base.@nospecializeinfer function _entry_arguments(s, @nospecialize(f))
+    names, kws = _julia_names(f.positional), _julia_names(f.keywords)
+    isnothing(s.source.layouts) && return names, kws
+    given = Symbol[n for n in Symbol[names; kws] if !isdefined(f.defaults, n) || _entry_has(s, n)]
+    # Julia leaves out positional arguments from the last one on.
+    names[1:something(findlast(in(given), names), 0)], filter(in(given), kws)
+end
+# A name that some text assigns is no value yet, so it does not count here (`_kernel_known_outside` counts it).
+function _entry_has(s, k::Symbol)
+    ctx = s.source
+    haskey(s.records, k) || haskey(s.members, k) || isdefined(s.groups, k) || isdefined(s.methods, k) ||
+        isdefined(s.constants, k) || isdefined(s.bindings, k) || k in ctx.entries || _declared(ctx, k) ||
+        haskey(ctx.types, k) || haskey(ctx.layouts.values, k)
 end
 function _member_outputs!(outputs, ctx, s)
     for member in values(s.members)
