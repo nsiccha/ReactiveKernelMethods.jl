@@ -385,6 +385,24 @@ function batched(t, lanes, rule)
     end
 end
 
+@testset "a log-weight near zero agrees to the rounding of its energies, and no further" begin
+    same(got, want, label) = agrees(split(string(got)), want, false, energy_atol(label))
+    # What C and native Julia gave for leaves 8 and 16 of `bound leaf` on a Xeon 8573C, two steps of 2^-53 apart.
+    for (c, native) in ((7.464958657887877e-7, 7.464958660108323e-7), (6.148414444240302e-9, 6.148414222195697e-9))
+        @test same(c, native, "out.half_weight")
+        @test !same(c, native, "out.half_position")
+        @test !same(c * (1 + 1e-4), native, "out.half_weight")
+        @test !same(-c, native, "out.half_weight") && !same(0.0, native, "out.half_weight")
+    end
+    # Away from zero the relative allowance is the larger one, as for every field.
+    @test same(2.0 + 1e-12, 2.0, "out.weight") && !same(2.0 + 1e-11, 2.0, "out.weight")
+    # An array of probabilities: one entry off by a step, and by more than rounding gives.
+    probabilities = [0.0, 8.390250562773257e-5, 0.12]
+    printed(change) = split(string("3 ", join(probabilities .+ [0.0, change, 0.0], ' ')))
+    @test agrees(printed(2.0^-53), probabilities, false, energy_atol("leaf_weights"))
+    @test !agrees(printed(1e-13), probabilities, false, energy_atol("leaf_weights"))
+end
+
 @testset "bound leaf, $rule" for rule in (:dynamichmc, :blackjax)
     slow, fast = example(0.01), example(1.1)
     k = nuts_advance_kernel(; value_and_gradient=TARGET, metric=:lowrank, rule, slow...)

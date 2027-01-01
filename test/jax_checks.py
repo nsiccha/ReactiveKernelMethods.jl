@@ -1,4 +1,4 @@
-"""Runtime checks under a map over chains: the helper, the modules of jax_checks.jl and the drivers' sites.
+"""Runtime checks and branches under a map over chains: the helper, the modules of jax_checks.jl and the drivers' sites.
 
 Usage: python test/jax_checks.py [directory written by test/jax_checks.jl]
 """
@@ -9,7 +9,9 @@ sys.dont_write_bytecode = True
 
 import ast
 from collections import Counter
+from functools import partial
 import importlib
+from itertools import permutations
 from pathlib import Path
 
 import jax
@@ -21,7 +23,7 @@ import numpy as np
 
 PYTHON = Path(__file__).resolve().parents[1] / "python"
 sys.path.insert(0, str(PYTHON))
-from rkm_checks import Checks, collected, compiled, lanes
+from rkm_checks import Checks, collected, compiled, guarded, lanes
 
 BOUNDS = "BoundsError: index outside array axis 1"
 
@@ -160,6 +162,154 @@ def test_helper():
     print("rkm_checks: a failed check raises under the map; a branch a chain never took does not")
 
 
+def names_array(program, shape, *args):
+    """Whether the traced ``program`` names an array of ``shape``, with its axes in any order."""
+    text = str(jax.make_jaxpr(program)(*args))
+    return any("f64[" + ",".join(map(str, axes)) + "]" in text for axes in permutations(shape))
+
+
+def same_bits(actual, expected):
+    for a, b in zip(jax.tree.leaves(actual), jax.tree.leaves(expected), strict=True):
+        if jax.dtypes.issubdtype(a.dtype, jax.dtypes.prng_key):
+            a, b = jax.random.key_data(a), jax.random.key_data(b)
+        a, b = np.asarray(a), np.asarray(b)
+        assert a.dtype == b.dtype and a.shape == b.shape and a.tobytes() == b.tobytes(), (a, b)
+
+
+close = partial(np.testing.assert_allclose, rtol=1e-12, atol=1e-12)
+# A target's data, shared by the chains. The products with `HALVES` are exact, whatever the order of a sum. Those with
+# `TENTHS` are not, and one matrix for all chains may be summed in another order than a copy for each.
+HALVES = jnp.asarray(np.tile(np.eye(4) / 2, (4, 1)))
+TENTHS = jnp.asarray((1 + np.arange(28).reshape(7, 4) % 7) / 10)
+POINTS = jnp.asarray(np.arange(1., 13).reshape(3, 4) / 8)
+MIXED = jnp.array([True, False, True])
+
+
+def chain_of(branch, W, active, inner, x, key, group, rounds=3):
+    """One chain: a loop whose branch, with another in it, evaluates a target that closes over ``W`` and ``group``."""
+    def target(x):
+        checkify.check(jnp.all(jnp.isfinite(x)), "the point is not finite")
+        gradient = -(W.T @ (W @ x)) + x[group]
+        return jnp.vdot(x, gradient) / 2, gradient
+
+    def round(_, state):
+        x, density, count, seen, key = state
+
+        def step():
+            # The keys are split inside the branch, as a transition splits its own.
+            following, draw = jax.random.split(key)
+            moved = x + jax.random.randint(draw, x.shape, 0, 8) / 8
+            density_there, gradient = target(moved)
+            return moved + gradient / 8, density_there, count + 1, ~seen, following
+        keep = lambda: (x, density, count, seen, key)
+        return branch(active, lambda: branch(inner, step, keep), keep)
+    return jax.lax.fori_loop(0, rounds, round, (x, jnp.zeros(()), jnp.asarray(0), jnp.asarray(False), key))
+
+
+def plain(x):
+    x = jax.random.key_data(x) if jax.dtypes.issubdtype(x.dtype, jax.dtypes.prng_key) else x
+    return np.asarray(x, dtype=int) if x.dtype == bool else np.asarray(x)
+
+
+def all_close(actual, expected):
+    jax.tree.map(lambda a, b: close(plain(a), plain(b)), actual, expected)
+
+
+def test_guarded():
+    C = len(POINTS)
+    keys = jax.random.split(jax.random.key(5), C)
+    inner, groups = jnp.array([True, True, False]), jnp.array([[0, 1, 2, 3], [3, 3, 0, 0], [1, 0, 3, 2]])
+
+    # Each kind of value that differs between chains, read by an arm that was not given it. `custom_vmap` refuses one
+    # that a function closes over, so the helper has to find them all. This part comes first: a helper that leaves one
+    # behind stops every later part too, with less clear words.
+    reads = {
+        "a point": (POINTS[:, 0], lambda v: v + 1),
+        "a counter": (jnp.arange(C), lambda v: v + 1),
+        "a flag": (~MIXED, lambda v: ~v),
+        "a key": (keys, lambda v: jax.random.split(v)[0]),
+        "a key's words": (jax.random.key_data(keys), lambda v: v[::-1]),
+        "a stream's key": (jnp.arange(C, dtype=jnp.uint64) + np.uint64(2**63), lambda v: v ^ 1),
+        "the rows of a chain's data": (groups, lambda v: v[::-1]),
+    }
+    for kind, (values, change) in reads.items():
+        one = lambda branch: jax.vmap(lambda on, v: branch(on, lambda: change(v), lambda: v))
+        try:
+            result = one(guarded)(MIXED, values)
+        except Exception as refused:
+            raise AssertionError(f"rkm_checks.guarded does not hand {kind} that differs between chains to its arms: "
+                                 "`_opened` has to return every traced value that an arm reads") from refused
+        same_bits(result, one(jax.lax.cond)(MIXED, values))
+    # Arms that read nothing of a chain, and a condition that is one value.
+    equal(jax.vmap(lambda on: guarded(on, lambda: TENTHS[0, 0], lambda: jnp.zeros(())))(MIXED), [.1, 0., .1])
+    equal(guarded(True, lambda: jnp.asarray(1), lambda: jnp.asarray(2)), 1)
+    raises(lambda: guarded(True, lambda: jnp.asarray(1), lambda: jnp.asarray(2.)), TypeError, "")
+
+    # Data that all chains share stay one array, and so do those of each of two fits. JAX's own branch copies them.
+    for W, agree in ((HALVES, same_bits), (TENTHS, all_close)):
+        chains = lambda branch: lanes(partial(chain_of, branch), in_axes=(None, 0, 0, 0, 0, 0))
+        args = (W, MIXED, inner, POINTS, keys, groups)
+        today, proposed = compiled(chains(jax.lax.cond)), compiled(chains(guarded))
+        assert names_array(today.executable, (C, *W.shape), *args), "jax.lax.cond copies nothing: is the guard needed?"
+        assert not names_array(proposed.executable, (C, *W.shape), *args)
+        expected, result = today(*args), proposed(*args)
+        agree(result, expected)
+        same_bits(result[2:], expected[2:])    # counters, flags and keys
+        equal(result[2], [3, 0, 0])
+        moved = np.any(plain(result[4]) != plain(keys), axis=1)
+        equal(moved, [True, False, False])
+
+        both = (jnp.stack([W, 2 * W]), *(jnp.stack([a, a[::-1]]) for a in args[1:]))
+        fits = compiled(lanes(chains(guarded)))
+        assert not names_array(fits.executable, (2, C, *W.shape), *both)
+        agree(jax.tree.map(lambda a: a[0], fits(*both)), result)
+
+    # One condition for all chains stays a branch, and what no chain changes stays one value: `out_axes` refuses others.
+    def shared(on, x, n):
+        return guarded(on, lambda: (x - TENTHS.T @ (TENTHS @ x), n + 1), lambda: (x, n))
+    together = jax.vmap(shared, in_axes=(None, 0, None), out_axes=(0, None))
+    assert "cond[" in str(jax.make_jaxpr(together)(jnp.asarray(True), POINTS, jnp.asarray(4)))
+    assert not names_array(together, (C, *TENTHS.shape), jnp.asarray(True), POINTS, jnp.asarray(4))
+    for on, count in ((True, 5), (False, 4)):
+        points, n = together(jnp.asarray(on), POINTS, jnp.asarray(4))
+        equal(n, count)
+        close(points, POINTS - POINTS @ TENTHS.T @ TENTHS if on else POINTS)
+
+    # A check fails for the chains that take its arm, and for no other.
+    check = compiled(lanes(partial(chain_of, guarded, rounds=1), in_axes=(None, 0, 0, 0, 0, 0)))
+    broken = POINTS.at[1].set(jnp.nan)
+    equal(check(TENTHS, MIXED, inner, broken, keys, groups)[2], [1, 0, 0])
+    raises(lambda: check(TENTHS, ~MIXED, inner, broken, keys, groups), checkify.JaxRuntimeError, "not finite")
+    other = compiled(lanes(lambda on, x, i: guarded(on, lambda: x[0], lambda: kernel(x, i))))
+    equal(other(MIXED, POINTS, jnp.array([9, 1, 9])), [POINTS[0, 0], POINTS[1, 1], POINTS[2, 0]])
+    raises(lambda: other(MIXED, POINTS, jnp.array([0, 9, 0])), checkify.JaxRuntimeError, BOUNDS)
+
+    # Derivatives. The second chain's square root is invalid, in the arm that it does not take. By hand, with the root
+    # in either arm.
+    x, w = jnp.array([3., -2., 8.]), jnp.asarray(1.)
+    root, product = lambda x, w: jnp.sqrt(x + w), lambda x, w: x * w
+    for on, first, second in ((MIXED, root, product), (~MIXED, product, root)):
+        one = lambda on, x, w: guarded(on, lambda: first(x, w), lambda: second(x, w))
+        whole = lambda x, w: jnp.sum(jax.vmap(one, in_axes=(0, 0, None))(on, x, w))
+        by_chain = jax.vmap(jax.grad(one, argnums=(1, 2)), in_axes=(0, 0, None))(on, x, w)
+        for in_x, in_w in (jax.grad(whole, argnums=(0, 1))(x, w), (by_chain[0], jnp.sum(by_chain[1]))):
+            close(in_x, [1 / 4, 1, 1 / 6])
+            close(in_w, -19 / 12)
+        close(jax.jvp(lambda w: whole(x, w), (w,), (w,))[1], -19 / 12)
+
+    def total(branch, W, points):
+        run = lanes(partial(chain_of, branch), in_axes=(None, 0, 0, 0, 0, 0))
+        error, state = checkify.checkify(run)(W, MIXED, inner, points, keys, groups)
+        return jnp.sum(state[0]) + jnp.sum(state[1]), (error, state[2])
+    (expected, _), (actual, (error, count)) = (
+        jax.grad(partial(total, branch), argnums=(0, 1), has_aux=True)(TENTHS, POINTS) for branch in (jax.lax.cond, guarded))
+    error.throw()
+    equal(count, [3, 0, 0])
+    assert np.any(np.asarray(expected[0]))
+    all_close(actual, expected)
+    print("guarded: a branch around the target copies nothing that chains share, and gives what jax.lax.cond gives")
+
+
 def test_emitted(directory):
     sys.path.insert(0, directory)
     raising, checked = importlib.import_module("raising"), importlib.import_module("checked")
@@ -222,6 +372,48 @@ def test_emitted(directory):
     print("emitted modules: :checkify raises only for the branch a chain took; :raise is the module of before")
 
 
+def test_emitted_branch(directory):
+    """The module of `guarded_steps` in jax_checks.jl, beside the same text with JAX's branch in the place of the helper's."""
+    text = Path(directory, "guarded_steps.py").read_text()
+    Path(directory, "copying_steps.py").write_text(text.replace("rkm_checks.guarded(", "jax.lax.cond("))
+    sys.path.insert(0, directory)
+    module, copying = importlib.import_module("guarded_steps"), importlib.import_module("copying_steps")
+    C = len(POINTS)
+    keys = jax.random.split(jax.random.key(11), C)
+
+    def draw(key, q):
+        following, now = jax.random.split(key)
+        return following, jax.random.randint(now, q.shape, 0, 8) / 8
+
+    def chains(module, W):
+        def target(q):
+            gradient = -(W.T @ (W @ q))
+            return jnp.vdot(q, gradient) / 2, gradient
+
+        def one(q, key, active, late):
+            density, gradient = target(q)
+            values = dict(q=q, logdensity=density, gradient=gradient, key=key, evaluations=jnp.asarray(0),
+                          rounds=jnp.asarray(0), active=active, late=late, steps=jnp.asarray(3))
+            bound = module.bind(value_and_gradient=target, draw=draw)
+            return dict(zip(bound.OUTPUTS, bound.transition(*(values[name] for name in bound.INPUTS)), strict=True))
+        return lanes(one)
+
+    for W, agree in ((HALVES, same_bits), (TENTHS, all_close)):
+        args = (W, POINTS, keys, MIXED, ~MIXED)
+        run = lambda module: compiled(lambda W, *chain: chains(module, W)(*chain))
+        assert names_array(run(copying).executable, (C, *W.shape), *args)
+        assert not names_array(run(module).executable, (C, *W.shape), *args)
+        result, expected = run(module)(*args), run(copying)(*args)
+        agree(result, expected)
+        same_bits({n: result[n] for n in ("key", "evaluations", "rounds")},
+                  {n: expected[n] for n in ("key", "evaluations", "rounds")})
+        equal(result["evaluations"], [3, 0, 3])
+        equal(result["rounds"], [0, 3, 0])
+        equal(np.any(plain(result["key"]) != plain(keys), axis=1), MIXED)
+        equal(result["q"][1], POINTS[1])
+    print("an emitted branch around the target copies nothing that chains share, and draws with each chain's key")
+
+
 # The drivers that name jax.vmap or jax.jit themselves, and why they may.
 # Every other map of a driver is `lanes`, or `unchecked` for a function that
 # runs no check, and every other compilation is `compiled`.
@@ -253,6 +445,8 @@ def test_sites():
 
 if __name__ == "__main__":
     test_helper()
+    test_guarded()
     test_sites()
     if len(sys.argv) > 1:
         test_emitted(sys.argv[1])
+        test_emitted_branch(sys.argv[1])

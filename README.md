@@ -22,11 +22,11 @@ using Pkg
 Pkg.activate("rkm-env")
 Pkg.add([
     PackageSpec(url="https://github.com/nsiccha/LogExpFunctions.jl.git", rev="e6105c2f6238776e6e78883deea2820479eb267b"),
-    PackageSpec(url="https://github.com/nsiccha/MutatingFunctions.jl.git", rev="9a8d312faaf6a66f5e3ecb5d1e2d47b053aa12e8"),
-    PackageSpec(url="https://github.com/nsiccha/ReactiveKernels.jl.git", rev="34efd4b62b3a4d737a7f282fb195fb2ffb856921", subdir="packages/ReactiveKernels"),
+    PackageSpec(url="https://github.com/nsiccha/MutatingFunctions.jl.git", rev="5f87cfd65561ce9bfdd771f8b9dd75f82fd31457"),
+    PackageSpec(url="https://github.com/nsiccha/ReactiveKernels.jl.git", rev="511b578a7d5bd234346c0530d1517007f0faf2b6", subdir="packages/ReactiveKernels"),
     # For native Julia alone, omit both printer packages below.
-    PackageSpec(url="https://github.com/nsiccha/ReactiveKernels.jl.git", rev="34efd4b62b3a4d737a7f282fb195fb2ffb856921", subdir="packages/ReactiveKernelsCpp"),
-    PackageSpec(url="https://github.com/nsiccha/ReactiveKernels.jl.git", rev="34efd4b62b3a4d737a7f282fb195fb2ffb856921", subdir="packages/ReactiveKernelsJAX"),
+    PackageSpec(url="https://github.com/nsiccha/ReactiveKernels.jl.git", rev="511b578a7d5bd234346c0530d1517007f0faf2b6", subdir="packages/ReactiveKernelsCpp"),
+    PackageSpec(url="https://github.com/nsiccha/ReactiveKernels.jl.git", rev="511b578a7d5bd234346c0530d1517007f0faf2b6", subdir="packages/ReactiveKernelsJAX"),
     PackageSpec(url="https://github.com/nsiccha/SpecialFunctions.jl.git", rev="dogfood"),
     PackageSpec(url="https://github.com/nsiccha/Treebars.jl.git", rev="d0d1b3925d5e7a02f37a364b83ba9ec5a33087e4"),
     PackageSpec(url="https://github.com/nsiccha/OutputSignatures.jl.git", rev="3c8788e3aaed0a7b2ad2c73181e5af6bbb4e0b3b"),
@@ -39,7 +39,7 @@ This lists the unregistered transitive dependency OutputSignatures explicitly;
 with the Pkg of Julia 1.12 or older, `Pkg.instantiate()` alone does not
 discover its source from ReactiveKernels.
 Keep both printers at the same commit as ReactiveKernels. This recipe selects
-ReactiveKernels 0.2.461, ReactiveKernelsCpp 0.1.28 and ReactiveKernelsJAX 0.1.31.
+ReactiveKernels 0.2.496, ReactiveKernelsCpp 0.1.32 and ReactiveKernelsJAX 0.1.58.
 Load the printer for the language you want. From 0.1.103, add
 `using ReactiveKernelsJAX` before the first JAX export, including BRM exports
 and GPU fits that generate code. The printer can load before or after
@@ -98,7 +98,7 @@ package paths and keeps it active for later imports in that interpreter.
 
 ## Author a sampler
 
-RKM needs ReactiveKernels 0.2.461 or later in the 0.2 series. The recipe above
+RKM needs ReactiveKernels 0.2.496 or later in the 0.2 series. The recipe above
 names its commit.
 In a pure `@kernel`, define names before use and give each new value its
 own name. When `energy = potential(q)` already defines `energy`, write
@@ -191,6 +191,13 @@ default module raises `IndexError`. Plain `jax.jit` of a function that runs
 a check is refused by JAX with `Cannot abstractly evaluate a checkify.check`;
 a function that runs none compiles as before. `jax_source`, `jax_kernels` and
 `jax_nuts_source` take the keyword; the default is `:raise`.
+
+Where chains differ in the condition of a `jax.lax.cond`, `jax.vmap` first
+copies everything that an arm reads once per chain, also the data of a target
+that all chains share. A resolved module of `:checkify` therefore writes a
+branch that evaluates the target as `rkm_checks.guarded(condition, yes, no)`.
+It gives the same results up to rounding and keeps one copy of what the chains
+share. A module of the default `:raise` keeps `jax.lax.cond`, and so copies.
 
 For a state that owns its update methods, define those methods inside its
 `@kernel` and select the entry by name, for example
@@ -524,7 +531,7 @@ Julia rejects invalid entry arguments before drawing, so you can correct
 the inputs and retry with the same RNG. A target or proposal that fails
 after the draw can still advance the RNG.
 
-Prepared ReactiveKernels calls use MutatingFunctions 0.1.10 or later for dense-array
+Prepared ReactiveKernels calls use MutatingFunctions 0.1.16 or later for dense-array
 addition and subtraction. Each workspace owns its kernel caches and retains
 borrowed results in fixed-shape state buffers.
 Caller inputs remain unchanged, and low-level `transition!` fills the
@@ -633,8 +640,8 @@ step = jax.jit(call, static_argnums=(0,))
 
 In `resolved_procedure`, a reserve can take an array's sizes from its axes
 or from a matching value. A record is reserved as a whole. The
-ReactiveKernels 0.2.461 interpreter accepts a record without sizes.
-For a loop to carry a record with array fields, ReactiveKernelsJAX 0.1.31
+ReactiveKernels 0.2.496 interpreter accepts a record without sizes.
+For a loop to carry a record with array fields, ReactiveKernelsJAX 0.1.58
 needs an available record of the same layout (`like`). ReactiveKernels
 accepts a Cholesky factor as an input and refuses a reserve for one.
 The direct `jax_source(step)` printer can reserve both using the declared axes.
@@ -1438,8 +1445,9 @@ loop carries, at each of its steps, by whether the chain still runs.
 `warmuphmc_method` combines reactive NUTS with the diagonal warm-up of
 WarmupHMC 0.3.14 for batched GPU fits. It uses budgeted windows, a step-size
 search, dual averaging, the halo, the restart test, the diagonal refit and the
-divergence gate, with fixed or adaptive centring controls. It has no reflection
-or low-rank metric.
+divergence gate, with fixed or adaptive centring controls. The default metric is
+diagonal. Householder reflections and Pathfinder's factor are options, described
+below.
 
 For a fresh history, the default rule shares its dual averaging code with
 WarmupHMC 0.3.65. The first update gives the proposed log step weight one.
@@ -1467,8 +1475,63 @@ window, restarted at every window end, which picks the same leaves and differs
 from WarmupHMC only when a window picks more or fewer than `recording_target`
 of them. A chain's state then stays O(d), so the card's memory does not set a
 batch's lane count.
-`halo=:ring` keeps WarmupHMC's ring, which `centering=:adapt` needs and
-selects by default.
+`halo=:ring` keeps WarmupHMC's ring. Adaptive centring and reflection fitting
+both select it automatically and share the same rows.
+
+To fit Householder reflections, set `max_reflections` on the prototype.
+The default of zero leaves the current metric rules in place.
+
+```julia
+p = warmuphmc_prototype(Float64, d; max_reflections=16)
+q = warmuphmc_method(; prototype=p, value_and_gradient)
+```
+
+Each chain can select either the diagonal or the refitted reflection frame
+at restart. To include Pathfinder's factor, also pass `metric=:pathfinder` to
+the prototype and to `pathfinder_start_method`. Use the complete start.
+The lowest mean product of position and gradient standard deviations wins.
+The fit uses the chain's own window between rounds. A caller that runs
+individual rounds must run the `between` step when `window_pending` is set.
+The quorum driver does this automatically.
+
+With reflections enabled, a window can restart even when the marginal
+scales fit. For example, a narrow ridge can run diagonally across two axes
+whose individual scales look right. The winning frame must improve the
+score and change the shape by at least `variance_cond_target` each. For a
+reflection fit that improves the mean by a factor above 1.1, the reduction
+in the worst coordinate's score can also meet the score threshold.
+
+The shape check **estimates** the condition number of the change of scale.
+Julia uses Lanczos and JAX uses LOBPCG. They act on vectors in the two
+frames, with the same fixed starting vector as WarmupHMC 0.3.64. Either
+solver can miss a leading direction even with a small residual. If either
+estimate fails its residual check the chain gets no evidence for a shape
+restart. Other restart tests still apply.
+
+For a cap k from 1 to 16 the fitted directions take k × d numbers per
+chain, plus d variances and the ring above. Fitting also uses temporary
+copies of the window, a thin library SVD and a bounded number of length-d
+vectors for the two eigenvalue estimates. WarmupHMC 0.3.64 uses a
+truncated SVD in parts of its search. Ties and nearly singular directions
+can therefore give different frames.
+
+The fits can take most of a warm-up when the target is cheap. Median times
+for windows of 1,000 rows in Float64, on one core of a busy Ryzen 9 9950X and
+on an RTX 5060 Ti:
+
+| d | reflections fitted | one fit, CPU | fits of 256 chains, GPU | round of 256 leaves for 256 chains, GPU |
+| --- | --- | --- | --- | --- |
+| 10 | 2 | 3 ms | 3.2 s | 0.17 s |
+| 100 | 2 | 27 ms | 14 s | 0.07 s |
+| 100 | 16 | 150 ms | not run, about 125 s from 56 chains | 0.15 s |
+
+A fit happens at most once per window and chain. The GPU times are those of
+`run_fits`, which fits the waiting chains in groups of eight. The quorum driver
+fits all chains as soon as one waits, so there one waiting chain costs as much
+as 256. The option also makes a leaf slower before any reflection is in use,
+because every chain keeps its window: on the CPU from 2.2 to 3.4 microseconds
+at d = 100, and from 16 to 46 at d = 1000, for a target whose gradient takes
+0.02 and 0.08.
 
 With adaptive centring, ordinary pairs collect evidence from every good NUTS
 leaf. At a restart the method selects controls and moves the retained halo and
@@ -2220,7 +2283,9 @@ shared inputs as `shared_prepared_bytes`.
 
 The Julia sampler workload builds the NUTS method, resolves it, prepares
 its driver, runs a transition under each stopping rule and prepares and runs
-an adapting segment. The optional JAX work generates code for diagonal and
+an adapting segment. It also prepares one transition for a target kernel as a
+procedure that allocates nothing (`resolved_procedure`, then ReactiveKernels'
+`prepare_nonallocating`). The optional JAX work generates code for diagonal and
 dense NUTS and for the warm-up. It runs only in the extension that Julia
 builds when ReactiveKernelsJAX is installed. It needs no Python. The setting
 controls precompilation alone. Load the printer for JAX exports with any setting.

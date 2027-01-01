@@ -9,6 +9,8 @@ The files of the directory say what is checked:
   both start from the state that ``rkm_warmuphmc.warmuphmc_state`` builds and run three rounds.
 - ``interpreted.py`` against the values of Julia's interpreter, for each dataset in turn: a density in a centring frame,
   or the dense warm-up, by its rounds and by a whole fit.
+- ``shared_diagonal.py`` and ``shared_dense.py``, written with ``:checkify``: under a map over chains that share the data,
+  no array has an axis for the chains beside those of the data.
 - ``counts.py``, which refuses data of another kind than its own.
 - ``running.py``, whose ``prepare_data`` computes integers from the data.
 - ``grouped.py``, a quorum method that was built without an example of its data, which two of its programs read.
@@ -26,7 +28,7 @@ sys.dont_write_bytecode = True
 import json
 from collections import namedtuple
 from decimal import Decimal
-from itertools import groupby
+from itertools import groupby, permutations
 from pathlib import Path
 
 import jax
@@ -207,6 +209,28 @@ def narrow(prepare, x, counts):
             refused("Without its 64-bit mode (`jax_enable_x64`)", prepare, given)
     finally:
         jax.config.update("jax_enable_x64", True)
+
+
+def shared(directory):
+    """The rows of the data stay one array for all chains. With ``jax.lax.cond`` in the same text each chain gets a copy."""
+    chains, data = 5, json.loads((directory / "shared.json").read_text())
+    position = jnp.array([0.3, -0.4, 0.2])
+    copy = ["f64[" + ",".join(map(str, axes)) + "]" for axes in permutations((chains, *np.shape(data["x"])))]
+    for label in ("diagonal", "dense"):
+        text = (directory / f"shared_{label}.py").read_text()
+        (directory / f"copying_{label}.py").write_text(text.replace("rkm_checks.guarded(", "jax.lax.cond("))
+        spec = json.loads((directory / f"shared_{label}.json").read_text())
+        for name, copies in ((f"shared_{label}", False), (f"copying_{label}", True)):
+            module = load_module(directory / f"{name}.py")
+            dense = "sampling_key" in module.QUANTITIES
+            more = dict(sampling_key=18, logdensity=0.0, gradient=jnp.zeros(3)) if dense else {}
+            state = warmuphmc_state(module, spec, key=17, position=position,
+                                    inverse_mass=jnp.eye(3) if dense else jnp.ones(3), dtype=jnp.float64, **more)
+            states = jax.tree.map(lambda leaf: jnp.stack([leaf] * chains), state)
+            run = rkm_checks.compiled(lambda data, states: rkm_checks.lanes(module.bind(data=data).run)(states))
+            program = str(jax.make_jaxpr(run.executable)(module.prepare_data(data), states))
+            assert any(array in program for array in copy) == copies, (name, copies)
+    print("the chains of a warm-up with a log density inside share the data")
 
 
 def other_data(directory):
@@ -457,8 +481,8 @@ def two_fits(directory):
 
 def main(directory):
     directory = Path(directory)
-    checks = {"density.py": two_fits, "interpreted.py": interpreted, "counts.py": other_data, "running.py": computed,
-              "grouped.py": grouped, "check.py": check_alone, "centring_raise.py": centring}
+    checks = {"density.py": two_fits, "interpreted.py": interpreted, "shared.json": shared, "counts.py": other_data,
+              "running.py": computed, "grouped.py": grouped, "check.py": check_alone, "centring_raise.py": centring}
     present = [check for name, check in checks.items() if (directory / name).exists()]
     assert present, f"{directory} holds no module"
     for check in present:

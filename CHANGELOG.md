@@ -9,6 +9,189 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.105
+
+### ReactiveKernels 0.2.496
+
+- **Breaking:** use ReactiveKernels 0.2.496 or later in the 0.2 series,
+  ReactiveKernelsJAX 0.1.58 or later in the 0.1 series and, for C++,
+  ReactiveKernelsCpp 0.1.32 or later in the 0.1 series. ReactiveKernels
+  now also needs MutatingFunctions 0.1.16 and EnzymeCore 0.8.13 or later.
+  Take the commits from [Install](README.md#install).
+- **Breaking:** a kernel that calls another kernel checks more of the types
+  that the called one declares. An argument of another type can now raise a
+  `MethodError` where it went through before, also in a kernel passed as an
+  input and in a `plate` over bound rows. Supply the declared type or widen
+  the declaration.
+- **Breaking:** a kernel that only wraps a typed result of another one keeps
+  that type. Giving it the result through `have` as a value of another type
+  can raise a `MethodError`. Give `4.0`, not `4`, for a `Float64`.
+- **Breaking, with `prepare_device`:** if a branch or a loop has to copy an
+  array whose type the kernel inspects, the build or the first `launch!`
+  stops and names the input. Give the reassigned array a name of its own.
+- **Breaking, if your own `value_and_gradient` runs Enzyme on a kernel prepared
+  with `bound` data:** a gradient that worked can now stop with an error. The
+  same holds if such a kernel is a step of another kernel.
+  - The kernel returns an array that may be one stored at binding:
+    `repeat(w)`, an array inside a list or a `Ref`, a result of a function
+    outside Julia such as `logistic.(w)`, or a result of an input without a
+    concrete declared type. Declare the type of the result and return a copy:
+    `x::Vector{Float64} = logistic.(w)`, then `copy(x)`.
+  - The kernel has a call with an empty list of keywords, as in `*(A, q;)`.
+    Leave out the `;`.
+  - The kernel returns a matrix together with a column or the `vec` of it.
+    Registered Enzyme 0.13.242 refuses this, and Enzyme's `dogfood` line
+    differentiates it since `fe200e1fb`.
+  - Enzyme raises `EnzymeRuntimeActivityError`, also for a kernel that returns
+    a number. This can happen for a loop inside a dotted call, as in
+    `2.0 .* [w[i] * q[i] for i in 1:n]`. `prepare_ad` on its sum and
+    `prepare_ad_pullback` on its vector work on the `dogfood` line, and raise
+    the same error on 0.13.242. On 0.13.242 it can also happen for a `plate`
+    whose bound data choose between branches. Use `prepare_ad_pullback` there.
+
+  A target given as `logdensity` with `ad_backend` binds no data: the data are
+  an input, and the result is a number. These limits can reach it only if the
+  model itself calls a kernel prepared with `bound` data.
+- **Recompute results** of a model or kernel of yours in these cases.
+  Earlier versions could give a wrong number without an error.
+  - A `let` binds a name to a value computed from the same name, as in
+    `let a = exp(a); log(a); end`. Export such a kernel again too.
+  - Two kernels in different modules have the same text and call functions
+    or read data of the same name. The second could use those of the first.
+  - You prepared a kernel with `bound` data and wrote into an array that it
+    returned. Later calls returned what you had written.
+  - A function that the kernel calls asks for the type of an array it is
+    given. A view could pass as an `Array`.
+  - You used `prepare_ad` on a non-allocating kernel that gives a comparison
+    such as `w .> 0` to a function with a method for `BitVector`. The function
+    could get a `Vector{Bool}`, and the value and the gradient could be wrong.
+- **Regenerate JAX modules** in these cases.
+  - They call `cld`, or `div` and `rem` with `RoundUp` or `RoundNearest`, on
+    floats. `cld(3, 0.3)` gave 10 in place of 11.
+  - They put a type into a tuple, or read a name after `let a` or `local a`
+    before it has a value. The second kind now stops at export, also for a
+    name that only a loop assigns if that loop may take no step. Give the
+    name a value before the loop.
+  - They pass an array inside a tuple or a record to a function that has a
+    separate method for `Vector`. Export now stops where the module cannot
+    tell a view from a `Vector`. Declare the input's type.
+  - Under `jax.jit` their gradient failed with `UnexpectedTracerError`.
+  - You put a module function in a branch of your own `jax.lax.cond`, and an
+    array that it reads can be empty. JAX stopped there while tracing, also
+    where the branch is not taken.
+- C++ printed for the exception runtime from `vec` of a computed matrix, or
+  from `permutedims` of a vector, works with clang. Print it again.
+- The stored modules in `generated/centering_kernels.py`,
+  `generated/samplers/jax/riemannian.py`, `test/generated/synchronized.py`
+  and the dense bundles of the tests have new text for the reads, the writes
+  and the `min` and `max` of an array that can be empty. For arrays with
+  entries JAX traces the same operations as before, and the results are equal
+  bit for bit.
+- `test/requirements-jax.txt` names the commit of the JAX fork that
+  `jax_requirements` of this ReactiveKernels selects. It can differentiate a
+  scan with a runtime check inside `jax.checkpoint`.
+
+### Chains share the target's data in a mapped JAX module
+
+- A resolved module written with `runtime_checks = :checkify` no longer copies
+  data that chains share once per chain where a branch evaluates the target.
+  Under `jax.vmap`, `jax.lax.cond` copies all that its arms read when chains
+  differ in the condition. Such a branch is now
+  `rkm_checks.guarded(condition, yes, no)`, which keeps one copy.
+- In one round of 64 chains on a 1003 by 100 matrix, a copy for each chain was
+  an array of 51 MB. On the CPU the temporary memory of the compiled round
+  falls from 71 to 20 MB in the dense warm-up and from 53 to 14 MB in the
+  adaptive one.
+- Each chain uses its random keys as before. A density or a gradient can
+  differ in its last digits, since one matrix for all chains may be summed in
+  another order than a copy for each. A long run with the same seed can then
+  follow another path, as after any change in rounding.
+- **Breaking:** a module written by this version needs the `rkm_checks.py` of
+  this version. Take both from one release. Existing modules run with the new
+  `rkm_checks.py`. Modules of the default `runtime_checks = :raise` still
+  write `jax.lax.cond`.
+
+### Transposed vectors that the build missed
+
+A name keeps a transposed vector as a matrix of one row, so the build refuses a
+line that treats the two differently. It missed the cases below. Compiled Julia
+or a JAX module then gave another value than plain Julia, without a message.
+
+- **Breaking:** a comparison is refused where the shape of an operand depends
+  on this. After `r = transpose(w)`, the line `x = r * w == 5.0 ? 1.0 : 2.0`
+  gave 2.0 in compiled Julia for `w = [1.0, 2.0]`, where Julia gives 1.0. Write
+  `dot(w, w) == 5.0`.
+  - The same holds for each part of a chain, as in `u < 3.0 < r * w`, for
+    `r * w in (5.0, 6.0)`, `cmp(r * w, 5.0)` and `allequal((r * w, 5.0))`.
+  - `r * w == r * v` and `5.0 in r * w` are built as before.
+  - The build does not see a comparison inside a function, as before. With
+    `seen(v) = v == 5.0`, the calls `seen(r * w)` and `any(seen, (r * w, u))`
+    are built, and compiled Julia can give another value than Julia, without an
+    error. The same holds for `any(v -> v == 5.0, (r * w, u))` and for the
+    generator in `any(v == 5.0 for v in (r * w, u))`. Write `dot(w, w)` there in
+    place of `r * w`, and give a function `w` in place of `r`.
+- **Breaking:** the build finds a transposed vector by the type of a result, as
+  in `r = transpose(f(w))` with a function `f` of your own. Before, `r` could
+  take its shape from `hints` or from an earlier `r = zero(A)`. A later
+  `p = r * w` is now refused. `sum(r)` and `r .* A` are built as before.
+- **Breaking:** the arms of a choice are compared by their types too, where the
+  build knows no shape: `u > 0 ? A : transpose(f(w))` is refused, and so is
+  `u > 0 ? w : g(w)` where Julia infers that `g` returns a matrix. The entry of
+  0.1.99 named this gap. For the second one the interpreter was wrong as well,
+  where a line asked for `size(r, 1)`.
+- **Breaking:** `jax_source` refuses a line whose result has another number of
+  axes than its example, or can have. This matters where Julia infers no type,
+  as for `g(w) = transpose(scale .* w)` with a global `scale` that is not
+  `const`.
+  - After `r = u > 0 ? w : g(w)`, the module gave 10.0 for `sum(r .* w)` with
+    `w = [1.0, 2.0]`, `scale = 2.0` and `u = -1.0`, where Julia gives 18.0.
+    Write `vec(g(w))`.
+  - The same holds for an array in a record or a tuple, and for each name of
+    `r, q = f(w)`. A choice between two such records is also refused where only
+    their numbers differ in type, since their arrays cannot be compared then.
+  - Some lines that gave the right value are refused with these, such as
+    `sum(r)` after the `r` above.
+  - Such a method is still built for Julia. Compiled Julia stops with a
+    `DimensionMismatch` when the arm of the other shape runs, as before.
+- Where the type leaves open whether a name holds a transposed vector or a
+  matrix, only a line that treats the two differently is refused. Write
+  `r = vec(f(w))` and then `transpose(r) * w` for a vector, or `r = zero(A)` and
+  then `r .= f(w)` for a matrix.
+
+### Householder reflections in the batched warm-up
+
+- `warmuphmc_prototype(T, d; max_reflections=16)` adds the `:adaptive` frame
+  of WarmupHMC 0.3.64 to `warmuphmc_method`, in Julia and in JAX. At the end of
+  a window each chain can replace its diagonal metric by up to 16 Householder
+  reflections with a diagonal of their own. This helps where a narrow direction
+  runs across several coordinates whose separate scales look right. Any cap
+  from 1 to 16 is accepted.
+- With `metric=:pathfinder` each restart chooses among the diagonal,
+  Pathfinder's factor and the reflections.
+- The default stays `max_reflections=0`, the diagonal metric. It emits the same
+  JAX module and runs the same program in Julia as before.
+- The option selects `halo=:ring`, so a chain stores its window: 1.5 MiB at
+  d = 100 and 15 MiB at d = 1000 in Float64. It also makes a leaf slower, and
+  fits on a GPU are slow: 14 s for 256 chains at d = 100, where a round of 256
+  leaves takes 0.07 s. The [README](README.md#warmuphmc-warm-up) has the
+  measured times.
+- A few narrow directions among many coordinates can go unnoticed, because the
+  restart test uses the mean over all coordinates, as WarmupHMC does. In a
+  window of 1,000 coordinates that already had the right separate scales, two
+  narrow directions did not make the chain leave its diagonal.
+- A caller that runs single rounds must run the method's `between` step
+  when `window_pending` is set. `run_fits` and the quorum driver do so.
+
+### Faster first use of NUTS as a procedure
+
+- An installed copy also precompiles a NUTS transition that is prepared as
+  one procedure without allocations (`resolved_procedure`, then
+  ReactiveKernels' `prepare_nonallocating`). On 0.1.103 with one CPU, preparing
+  one and calling it once in a new session took 6 to 8 seconds with this step,
+  and 44 without it. Building the package took 47 seconds of CPU time more, and
+  its image 21 MiB more. Checkouts, and copies with `nuts_workload = false`,
+  are built as before.
+
 ## 0.1.104
 
 ### A name that a held value already has
