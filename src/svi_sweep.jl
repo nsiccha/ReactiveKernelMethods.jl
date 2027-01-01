@@ -189,11 +189,15 @@ _field_factor_tangent(field_lkj) = _derivative_call(
     # The field values y of the section's coordinates, with the raw coordinates
     # of station `focus` read from its `point`. `location` is what a coordinate
     # reads of its parents. The shared coordinates have focus 0 and an empty
-    # point.
+    # point. An index into an empty array is refused by JAX even where nothing
+    # reads it, so this method and `pull_back!` ask for the length first.
     field_values(; focus, point) = begin
         parent, used = section.plan.parent, section.plan.parent_mask
-        raw = [focus > 0 && section.owner[k] == focus ? point[section.slot[k]] : section.raw[k]
-               for k in eachindex(section.raw)]
+        raw = section.raw
+        if length(point) > 0
+            raw = [focus > 0 && section.owner[k] == focus ? point[section.slot[k]] : section.raw[k]
+                   for k in eachindex(section.raw)]
+        end
         from_parents = [sweep_location(section.w[a, k], section.D[parent[a, k]], raw[parent[a, k]], used[a, k])
                         for a in axes(parent, 1), k in eachindex(raw)]
         location = vec(sum(from_parents; dims=1))
@@ -300,11 +304,13 @@ _field_factor_tangent(field_lkj) = _derivative_call(
         counted = [float(mine[k] && field.authored && share) for k in eachindex(raw)]
         back = map_pullback(; y_gradient, raw, location, counted)
         # Each loop below only adds, so its passes may run together once adding at repeated indices is one operation.
-        for k in eachindex(raw)
-            mine[k] || continue
-            gradient.point[section.slot[k]] += back.raw[k]
+        if length(gradient.point) > 0
+            for k in eachindex(raw)
+                mine[k] || continue
+                gradient.point[section.slot[k]] += back.raw[k]
+            end
         end
-        if field.authored
+        if field.authored && length(gradient.logits) > 0
             for k in eachindex(raw)
                 mine[k] && back.has_map[k] || continue
                 gradient.logits[section.cell[k]] += back.control[k] * section.c[k] * (1 - section.c[k])
