@@ -21,6 +21,9 @@ this file. An entry that breaks something a dependant relies on says
   which is not available on every path" where the flag is written again before
   a branch tests it. It now accepts both. An instruction or an output that
   reads a stale field is refused as before.
+- In return, `check_program` no longer reports a cache flag that is wrongly true
+  where nothing reads its field any more. Such a program reads no stale value,
+  but it can leave out an evaluation that the method asks for.
 
 ## 0.1.105
 

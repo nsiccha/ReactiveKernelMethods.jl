@@ -891,6 +891,9 @@ stale, and computing a quantity from its equation makes it current. It checks th
   `if` it guards, so that a target may run that branch always;
 - a `reserve` does not replace a current value, and a cache flag that is tested
   is not true where the quantity it guards is stale and can still be read.
+  Where nothing reads the quantity any more, a flag that is wrongly true is not
+  reported. The program then reads no stale value, but it can leave out an
+  evaluation that the method asks for.
 
 A path is followed with the values it fixes for Booleans (`set`, a `copy` of a
 fixed one, an equation that is `true` or `false`, and the test just taken), so
