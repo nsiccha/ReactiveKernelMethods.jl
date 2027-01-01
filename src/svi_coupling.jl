@@ -7,14 +7,19 @@
 # coupled row, one column per entry of ζ. Each coupled row also keeps the
 # running mean square of its steps in conditional standard deviations
 # (`noise`, over `updates` visits), which scales its later steps.
+#
+# Three flags that `constants` fixes say which station it is: whether its
+# factor is `structured`, whether the rows are `scaled` by their earlier steps,
+# and whether `rows` is a `subset` of the station's coordinates.
 using ReactiveKernels: rk_cholesky_lower
 
-@kernel _station_coupling(loading, noise, updates, rows) = begin
+@kernel _station_coupling(loading, noise, updates, rows, structured, scaled, subset) = begin
     # One natural-gradient step of V. `gradient` is the gradient of the
     # station's term in its coordinates, averaged over the visit's draws at ζ,
     # and `factor` is the station's factor from before the visit's own step:
     # `(; root, precision)` if dense, `(; log_scale, low_rank)` if structured.
     step!(; gradient, zeta, factor, rate, trust) = begin
+        length(loading) > 0 || return
         rate > 0 || return
         any(zeta .!= 0) || return
         g = gradient[rows]

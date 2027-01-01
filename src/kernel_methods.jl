@@ -3575,12 +3575,12 @@ end
 
 # What an argument of a call stands for that the build makes itself: a quantity, or `nothing`. No value of the run is
 # `nothing`, so it stays what the build knows. The text writes it out, or reads it by a name that is known to be it or
-# that `constants` gives.
+# that `constants` gives. A tuple of parts, as `map` makes one, is one argument and becomes one quantity.
 Base.@nospecializeinfer function _kernel_argument(s, @nospecialize(x))
     absent = x isa Symbol ? x === :nothing ||
         isdefined(s.constants,x) && x ∉ s.source.entries && isnothing(getfield(s.constants,x)) :
         x isa _Built && isnothing(x.value)
-    absent ? _Built(nothing) : _kernel_operand(s,x)
+    absent ? _Built(nothing) : _kernel_expression_value(s,x)
 end
 
 # The kernel and the arguments of a call that hands `kernel` a `nothing` among `args`: a kernel of one equation that
@@ -5134,7 +5134,8 @@ end
 # the names of `(; a, b) = r`, an entry that takes one of several results.
 function _kr_line_words(lhs, rhs, said)
     one(x) = Meta.isexpr(x,:tuple,1) && !_is_record(x) ? only(x.args) : x
-    line = _said_where(_kr_written(said))
+    said = _kr_written(said)
+    line = _said_where(said)
     left, right = string(one(lhs)), _statement_said(_said_written(one(rhs),said))
     line == "`$left = $right`" ? (left,right) : (left,right,line)
 end

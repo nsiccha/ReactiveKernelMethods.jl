@@ -87,6 +87,15 @@ function _known_example(s, x::Symbol)
     _Example(something(found), root, fields, lender)
 end
 
+# The same where a condition asks for a size. An array that is made from sizes, as `zeros(0)` is, has its example in the
+# second pass alone. No other example of that pass decides a condition: a length can follow from values there.
+function _sized_example(s, x::Symbol)
+    known = _known_example(s, x)
+    known === _not_built && _all_from_sizes(s.source, x) || return known
+    found = _layout_found(s.source, x; again=true, spare=false)
+    isnothing(found) ? known : _Example(something(found), x, (), nothing)
+end
+
 # What `x.field` stands for. This declares nothing: a condition that the build
 # decides leaves no quantity behind.
 Base.@nospecializeinfer function _kernel_known_field(s, @nospecialize(x), field::Symbol, reads::Bool=true)
@@ -235,6 +244,14 @@ Base.@nospecializeinfer function _static_isa(s, @nospecialize(x), @nospecialize(
     example isa _Example ? _example_isa(s, example, T) : _not_built
 end
 
+# Whether each of `xs` is a tuple whose entries the build knows, for the front end's own question about a `map` (`_maps_names`).
+Base.@nospecializeinfer _static_lists(s, @nospecialize(xs::Tuple)) = all(xs) do x
+    x isa _Example && return x.value isa Tuple
+    x isa Symbol || return x isa Tuple
+    T = _type_so_far(s.source, x; spare=false)
+    T <: Tuple && isconcretetype(T)
+end
+
 # `size(x, axis)`, and `length(x)` as axis 0, of an array of the run, at the
 # example: of the quantity `root`, or of the field `fields` of the named tuple
 # it holds. The number goes nowhere into the program: a name assigned from a
@@ -257,7 +274,7 @@ const _SIZE_OPPOSITES = Dict(:(==) => :(!=), :(!=) => :(==), :< => :(>=), :(>=) 
 _size_number(@nospecialize(x)) = x isa _BuiltSize ? x.n : x
 
 Base.@nospecializeinfer function _static_size(s, @nospecialize(x), axis::Int)
-    x isa Symbol && (x = _known_example(s, x))
+    x isa Symbol && (x = _sized_example(s, x))
     x isa _Example && !isnothing(x.lent) &&
         return _LentTest(x, "for a size of ", "", axis > 1 ? "zeros($(join(2:axis+1, ", ")))" : "zeros(3)")
     x isa _Example && x.value isa AbstractArray && 0 <= axis <= ndims(x.value) || return _not_built
@@ -558,7 +575,9 @@ function _kr_static(x, env)
     x isa Expr || return unknown
     if x.head === :call
         f, args = x.args[1], x.args[2:end]
-        if f === :! && length(args) == 1
+        if f === _ALL_LISTS
+            return _kr_call(:_static_lists, env, Expr(:tuple, (_kr_known(a, env) for a in args)...))
+        elseif f === :! && length(args) == 1
             inner = _kr_static(args[1], env)
             return _is_not_built(inner) ? unknown : _kr_call(:_static_not, inner)
         elseif f === :isnothing && length(args) == 1 && _is_dotted_name(args[1])

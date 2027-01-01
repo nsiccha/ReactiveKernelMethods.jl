@@ -185,11 +185,52 @@ function _tell_written!(s, out, built, computed=built, made...; names=computed)
     isnothing(arm) && written == built && return
     push!(out, _Authored(Expr(:kr_arm, written, _as_written(s, arm), _names_made!(Any[], s, names)..., made...)))
 end
-function _assign!(s, out, lhs, rhs, made...)
+_assign!(s, out, lhs, rhs, made...) = _by_maps!(s, out, rhs) do out, rhs
     built = Expr(:(=), lhs, rhs)
     _tell_written!(s, out, built, rhs, made...)
     push!(out, built)
 end
+# Make the statement `f(out, rhs)`, with the calls of `map` in `rhs` over tuples written out (`_maps_names`). `kept` are those
+# that stay as they are: a list, since a tuple would be of another type in each call of this method by itself.
+function _by_maps!(f, s, out, rhs, kept::Vector{Any}=Any[])
+    mapped = _maps_names(s, rhs, kept)
+    isnothing(mapped) && return f(out, rhs)
+    each, whole = Any[], Any[]
+    cells = _map_list!(s, each, _with_header(s, mapped))
+    _by_maps!(f, s, each, _replace_node(rhs, mapped, cells), kept)
+    _by_maps!(f, s, whole, rhs, Any[kept..., mapped])
+    push!(out, Expr(:if, Expr(:call, _ALL_LISTS, mapped.args[3:end]...), _block(each), _block(whole)))
+end
+
+# The first call in `x` such as `map(at -> at.y, points)` or `map(zero, xs)`, whose function calls no method, over names and
+# outside of what binds names or may not run. Where each list is a tuple of known length, the build writes the call out for
+# each entry (`_map_list!`), and so knows the parts of the result. Over an array it stays a part of its equation. Which of
+# the two it is, the text does not say: the build chooses (`_static_lists`).
+function _maps_names(s, @nospecialize(x), kept::Vector{Any})
+    x isa Expr && x.head in _ALWAYS_COMPUTED && !any(k -> k === x, kept) || return nothing
+    if x.head === :call && first(x.args) === :map && length(x.args) >= 3 && all(_is_dotted_name, x.args[3:end])
+        f, n = x.args[2], length(x.args) - 2
+        _is_dotted_name(f) && return x
+        if Meta.isexpr(f, :->, 2)
+            header, cell = first(f.args), _strip_block(last(f.args))
+            names = Meta.isexpr(header, :tuple) ? header.args : Any[header]
+            length(names) == n && all(a -> a isa Symbol, names) && !Meta.isexpr(cell, :block) && isnothing(_assignment_in(cell)) &&
+                return x
+        end
+        return nothing
+    end
+    _first_found(a -> _maps_names(s, a, kept), x.args)
+end
+const _ALWAYS_COMPUTED = (:call, :tuple, :parameters, :kw, :..., :ref, :., :vect, :vcat, :hcat, :row)
+# `map(f, xs)` with a name `f`, as `map(x -> f(x), xs)`.
+function _with_header(s, x)
+    f = x.args[2]
+    Meta.isexpr(f, :->) && return x
+    names = Symbol[_fresh!(s, :part) for _ in x.args[3:end]]
+    Expr(:call, :map, Expr(:->, Expr(:tuple, names...), Expr(:call, f, names...)), x.args[3:end]...)
+end
+_all_lists(xs...) = all(x -> x isa Tuple, xs)
+const _ALL_LISTS = GlobalRef(@__MODULE__, :_all_lists)
 function _branch!(s, out, condition, arms...)
     condition isa Symbol || _tell_written!(s, out, _condition_said(condition), condition)
     push!(out, Expr(:if, condition, arms...))
@@ -1083,6 +1124,7 @@ function _is_build_condition(c)
     if c.head === :call
         f, args = c.args[1], c.args[2:end]
         f === :! && length(args) == 1 && return _is_build_condition(args[1])
+        f === _ALL_LISTS && return true
         f === :isnothing && length(args) == 1 && return _is_dotted_name(args[1])
         # `x === nothing` and `x !== nothing`, with `nothing` on either side.
         f in _IDENTITY_COMPARISONS && length(args) == 2 && :nothing in args &&
@@ -4077,7 +4119,7 @@ function _lower_authored!(s, out, x, loop)
             _lower_place!(s, out, lhs, Expr(:call, _kr_updates[x.head], lhs, rhs), x)
             resize!(s.beside, pending)
         else
-            push!(out, x)
+            _update_by_maps!(s, out, x)
         end
         _ask_assignment!(s, out, from, x)
         return _FALLS
@@ -4091,9 +4133,16 @@ function _lower_authored!(s, out, x, loop)
         what = x.head === :macrocall ? "$(first(x.args))" : "`$(x.head)`"
         _refuse(what, "write the update with assignments, `if`, `for`, `while` and method calls")
     end
-    push!(out, _lift!(s, out, x))
-    _is_assigning(x) && _ask_assignment!(s, out, length(out) - 1, x)
+    lifted = _lift!(s, out, x)
+    from = length(out)
+    Meta.isexpr(lifted, :.=, 2) ? _update_by_maps!(s, out, lifted) : push!(out, lifted)
+    _is_assigning(x) && _ask_assignment!(s, out, from, x)
     _FALLS
+end
+# The assignment `x`, as `a += sum(map(f, xs))` or `a .= map(f, xs)`, whose sides hold no step.
+function _update_by_maps!(s, out, x)
+    lhs, rhs = x.args
+    _by_maps!((out, v) -> push!(out, v === rhs ? x : Expr(x.head, lhs, v)), s, out, rhs)
 end
 
 # An argument that names an update, as in `step!(f, z) = f(z)`, is known only

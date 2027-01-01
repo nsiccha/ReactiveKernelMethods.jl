@@ -1779,8 +1779,8 @@ Base.@nospecializeinfer function _output_fields(ctx, @nospecialize(record))
     values = Tuple(given[kept])
     record isa Tuple ? values : NamedTuple{Tuple(Symbol[fieldname(typeof(record), i) for i in kept])}(values)
 end
-# An argument such as `(x, y)` names two quantities. An equation that reads the argument needs one port.
-# A call to a bound function or a comprehension cell still checks the group itself (`_kernel_operand`).
+# An argument such as `(x, y)` names two quantities. An equation that reads the argument needs one port, and so does a call
+# of a bound function (`_kernel_argument`). A comprehension cell still checks the group itself (`_kernel_operand`).
 Base.@nospecializeinfer function _kernel_tuple_value(s, @nospecialize(x::Tuple))
     for i in 1:nfields(x)
         entry = getfield(x, i)
