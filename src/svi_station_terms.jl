@@ -105,15 +105,14 @@ using ReactiveKernels: ad_value_and_gradient_kernel
     # fills `precision` and `root`, a structured one `log_scale` and `loading`;
     # the other two are `nothing`, and so is `coupling` without coupled globals.
     carried_unit(station) = begin
-        dense = isnothing(prior.log_scale)
         coupling = isnothing(prior.coupling) ? nothing :
             (; rows=prior.coupling.rows[:, station], weights=prior.coupling.weights[:, :, station],
                center=prior.coupling.center[:, station])
         unit = (; mean=prior.mean[:, station], coupling,
-            precision=dense ? prior.precision[:, :, station] : nothing,
-            root=dense ? prior.root[:, :, station] : nothing,
-            log_scale=dense ? nothing : prior.log_scale[:, station],
-            loading=dense ? nothing : prior.loading[:, :, station])
+            precision=isnothing(prior.log_scale) ? prior.precision[:, :, station] : nothing,
+            root=isnothing(prior.log_scale) ? prior.root[:, :, station] : nothing,
+            log_scale=isnothing(prior.log_scale) ? nothing : prior.log_scale[:, station],
+            loading=isnothing(prior.log_scale) ? nothing : prior.loading[:, :, station])
         return unit
     end
 
@@ -158,12 +157,14 @@ using ReactiveKernels: ad_value_and_gradient_kernel
     # learned point, and what the term adds to the model's density there: the
     # log Jacobians of centering and the carried prior. `values` are the
     # model's values at the globals, and `nothing` for a bucket without
-    # centering.
-    station_point(globals, point, station, logits, values; sections=nothing, mapped=nothing) = begin
+    # centering. `unit` is `carried_unit(station)`, and `nothing` without a
+    # carried prior. It is an input because BRM's rule for `carried_density`
+    # takes it as data: a derivative must see that it depends on no slope.
+    station_point(globals, point, station, logits, values, unit; sections=nothing, mapped=nothing) = begin
         joint = joint_point(globals)
         if isnothing(plan)
             packed = point
-            added = zero(eltype(point))
+            added = 0.0
         else
             frame = centering_frame(centering, globals, values)
             controls = centering_control(logits)
@@ -182,14 +183,14 @@ using ReactiveKernels: ad_value_and_gradient_kernel
             added += return_jacobian
         end
         coupled = isnothing(prior.coupling) ? nothing : globals[prior.coupling.columns[:, station]]
-        added += carried_density(previous, coupled, carried_unit(station))
+        added += carried_density(previous, coupled, unit)
         return (; joint, added)
     end
 
     # Step 3, as the kernel that is differentiated. `direction` is the slope
     # of the model's density in its joint point and is held fixed.
-    station_pull(globals, point, station, logits, values, direction; sections=nothing, mapped=nothing) = begin
-        (; joint, added) = station_point(globals, point, station, logits, values; sections, mapped)
+    station_pull(globals, point, station, logits, values, unit, direction; sections=nothing, mapped=nothing) = begin
+        (; joint, added) = station_point(globals, point, station, logits, values, unit; sections, mapped)
         pulled = dot(joint, direction) + added
         return pulled
     end
@@ -201,8 +202,9 @@ using ReactiveKernels: ad_value_and_gradient_kernel
     station_term(globals, point, station, logits; sections=nothing, mapped=nothing) = begin
         base = joint_point(globals)
         values = isnothing(plan) ? nothing : model_values(base)
+        unit = isnothing(prior) ? nothing : carried_unit(station)
         # 1. The point the model is asked at, and what the text adds to its density.
-        (; joint, added) = station_point(globals, point, station, logits, values; sections, mapped)
+        (; joint, added) = station_point(globals, point, station, logits, values, unit; sections, mapped)
         # 2. The model.
         density, direction = station_logdensity_slope(joint, model.owners[station])
         # 3. The chain rule. With the mapped values of fields it is the second
@@ -210,10 +212,10 @@ using ReactiveKernels: ad_value_and_gradient_kernel
         # gives a slope in them.
         if !isnothing(mapped)
             pulled, pull_slope = swept_pull_slope(model, plan, prior, globals, point, station, logits, values,
-                direction, sections, mapped)
+                unit, direction, sections, mapped)
         else
             pulled, pull_slope = station_pull_slope(model, plan, prior, globals, point, station, logits, values,
-                direction)
+                unit, direction)
         end
         value = density + added
         global_slope = pull_slope.globals

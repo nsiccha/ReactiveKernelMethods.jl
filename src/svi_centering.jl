@@ -21,11 +21,16 @@
 # build, and the build gives it under `constants`:
 #
 #     plan.families[f]:  scale, correlation    the name of a value of the model, or `nothing`
-#                        margin_scales         such a name or `nothing` for each margin, or `nothing`
+#                        margins[k].scale      such a name for each margin whose scale is a value of its own
 #                        spectral              whether the scales are those of a Gaussian process
-#     plan.blocks[b]:    families              which of `plan.families` a station of the block can belong to
+#     plan.blocks[b]:    places                for each of `plan.families` its place among those that a station of the
+#                                              block can belong to, or `nothing`; `choice` has a station's place
 #                        correlated            whether its margins are correlated
 #     plan.laws[l]:      mean, scale           the names of two values of the model
+#
+# `plan.families[f].margins` is `nothing` where one value of the model holds the
+# scales of all margins. Otherwise it lists the margins that the model has a
+# value for, `place` says which each is, and the others keep `known_scales`.
 #
 # Every other entry of the plan is a table that the method reads when it
 # runs. What else the build decides: whether an entry is `nothing` (a name
@@ -36,7 +41,7 @@
 # A kernel outside a state holds equations only. What branches on the plan or
 # loops over one of its lists is a method of the state that holds the plan.
 
-using LinearAlgebra: tril
+using LinearAlgebra: tril      # src/svi_fields.jl calls it
 
 # One cell, or a vector of cells that do not read each other, moved from
 # centering `from` to centering `to`.
@@ -60,12 +65,14 @@ end
     # them in one value, by stratum for a stratified family, or in one value
     # per margin. A margin without a model value has a known scale.
     family_scales(values, family) = begin
-        scales = if isnothing(family.margin_scales)
-            isnothing(family.stratum) ? values[family.scale] : values[family.scale][family.stratum, :]
+        if isnothing(family.margins)
+            scales = isnothing(family.stratum) ? values[family.scale] : values[family.scale][family.stratum, :]
         else
-            [isnothing(name) ? known :
-             isnothing(family.stratum) ? values[name] : values[name][family.stratum]
-             for (name, known) in zip(family.margin_scales, family.known_scales)]
+            scales = copy(family.known_scales)
+            for (margin,) in zip(family.margins)
+                scales[margin.place] = isnothing(family.stratum) ? values[margin.scale] :
+                    values[margin.scale][family.stratum]
+            end
         end
         return scales
     end
@@ -109,29 +116,41 @@ end
     # and it is scaled by A[j, j].
     correlated_cells(x, controls, population, factor; to_model) = begin
         moved = zero(x)
-        log_jacobian = zero(eltype(x))
-        below = tril(factor, -1)
+        log_jacobian = 0.0
+        # What the margins so far explain of each margin: at margin j, the sum over k < j.
+        explained = zero(x)
         for j in eachindex(x)
-            location = population[j] + dot(below[j, :], to_model ? moved : x)
-            cell = moved_cells(x[j], controls[j], 0, location, log(factor[j, j]); to_model)
+            cell = moved_cells(x[j], controls[j], 0, population[j] + explained[j], log(factor[j, j]); to_model)
             moved[j] = cell.value
             log_jacobian += cell.log_jacobian
+            explained += factor[:, j] .* (to_model ? cell.value : x[j])
         end
         return moved, log_jacobian
+    end
+
+    # The factor of the family that `station` belongs to, of those that a
+    # station of the block can. With one such family there is nothing to choose.
+    station_factor(frame, block, station) = begin
+        factor = nothing
+        for (candidate, place) in zip(frame.factors, block.places)
+            if !isnothing(place)
+                factor = isnothing(factor) ? candidate :
+                    ifelse.(block.choice[station] .== place, candidate, factor)
+            end
+        end
+        return factor
     end
 
     # The margins of one block of random effects of `station`.
     block_cells(point, controls, frame, block; station, to_model) = begin
         x, control = point[block.positions[:, station]], controls[block.cells[:, station]]
         population = block.constant[:, station] .+ block.location[:, :, station] * frame.globals
-        # The factors of the families that a station of this block can belong to.
-        choices = stack(frame.factors[family] for family in block.families)
+        factor = station_factor(frame, block, station)
         if block.correlated
-            moved, change = correlated_cells(x, control, population, choices[:, :, block.choice[station]]; to_model)
+            moved, change = correlated_cells(x, control, population, factor; to_model)
             return moved, change
         end
-        scales = choices[:, block.choice[station]]
-        (; value, log_jacobian) = moved_cells(x, control, 0, population, log.(scales); to_model)
+        (; value, log_jacobian) = moved_cells(x, control, 0, population, log.(factor); to_model)
         return value, sum(log_jacobian)
     end
 
@@ -151,7 +170,7 @@ end
     # move. `controls` holds the control of each cell on the learned side.
     recentered(point, controls, frame; station, to_model) = begin
         moved = copy(point)
-        log_jacobian = zero(eltype(point))
+        log_jacobian = 0.0
         for (block,) in zip(plan.blocks)
             moved[block.positions[:, station]], change = block_cells(point, controls, frame, block; station, to_model)
             log_jacobian += change

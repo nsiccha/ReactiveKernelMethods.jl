@@ -134,16 +134,16 @@ ReactiveKernels.@kernel no_station(joint, owner) = begin
 end
 
 const FAMILIES = (
-    (; spectral=false, stratum=nothing, scale=:sd1, margin_scales=nothing, known_scales=[1.0, 1.0],
+    (; spectral=false, stratum=nothing, scale=:sd1, margins=nothing, known_scales=[1.0, 1.0],
        correlation=:L1, known_correlation=nothing),
-    (; spectral=true, stratum=2, scale=nothing, margin_scales=(:s2a, nothing), known_scales=[1.0, 0.9],
+    (; spectral=true, stratum=2, scale=nothing, margins=((; scale=:s2a, place=1),), known_scales=[1.0, 0.9],
        correlation=nothing, known_correlation=nothing),
-    (; spectral=false, stratum=1, scale=:sd3, margin_scales=nothing, known_scales=[1.0, 1.0],
+    (; spectral=false, stratum=1, scale=:sd3, margins=nothing, known_scales=[1.0, 1.0],
        correlation=nothing, known_correlation=nothing))
 const BLOCKS = (
-    (; positions=[1 2; 2 1], cells=[1 1; 2 2], families=(1,), choice=[1, 1], correlated=true,
+    (; positions=[1 2; 2 1], cells=[1 1; 2 2], places=(1, nothing, nothing), choice=[1, 1], correlated=true,
        location=randn(RNG, 2, D, N), constant=randn(RNG, 2, N)),
-    (; positions=[3 4; 4 5], cells=[3 3; 4 4], families=(2, 3), choice=[1, 2], correlated=false,
+    (; positions=[3 4; 4 5], cells=[3 3; 4 4], places=(nothing, 1, 2), choice=[1, 2], correlated=false,
        location=randn(RNG, 2, D, N), constant=randn(RNG, 2, N)))
 const LAWS = ((; positions=[5 3], cells=[5 5], mean=:mu, scale=:sigma, elements=[3 1]),)
 const PLAN = (; families=FAMILIES, blocks=BLOCKS, laws=LAWS, scale_floor=0.01, exact_scale=1.5)
@@ -265,8 +265,9 @@ const TABLES = (:model, :plan, :prior)
 # the model are `constants` alone: an input holds no `Symbol`.
 plan_tables(::Nothing) = nothing
 plan_tables(plan) = (;
-    families=map(f -> (; f.stratum, f.known_scales, f.known_correlation), plan.families),
-    blocks=plan.blocks,
+    families=map(f -> (; f.stratum, f.known_scales, f.known_correlation,
+        margins=isnothing(f.margins) ? nothing : map(m -> (; m.place), f.margins)), plan.families),
+    blocks=map(b -> (; b.positions, b.cells, b.choice, b.location, b.constant), plan.blocks),
     laws=map(l -> (; l.positions, l.cells, l.elements), plan.laws),
     plan.scale_floor, plan.exact_scale)
 
@@ -275,8 +276,9 @@ joint_at(model, globals) = setindex!(copy(model.base), globals, model.global_ent
 # The constants of a plan. The head of src/svi_centering.jl lists them.
 plan_constants(::Nothing) = (;)
 plan_constants(plan) = (; plan=(;
-    families=map(f -> (; f.scale, f.correlation, f.margin_scales, f.spectral), plan.families),
-    blocks=map(b -> (; b.families, b.correlated), plan.blocks),
+    families=map(f -> (; f.scale, f.correlation, f.spectral,
+        margins=isnothing(f.margins) ? nothing : map(m -> (; m.scale), f.margins)), plan.families),
+    blocks=map(b -> (; b.places, b.correlated), plan.blocks),
     laws=map(l -> (; l.mean, l.scale), plan.laws)))
 
 # A kernel that holds the stations of a bucket as the fit holds them
@@ -339,12 +341,15 @@ function built_terms(host; model, plan, prior, globals, point, station, logits)
     values = isnothing(plan) ? nothing : host.values(joint_at(model, globals))
     of_plan = isnothing(plan) ? (;) : (; centering_control=logits)
     slopes = isnothing(plan) ? (; point, globals, logits) : (; point, globals, logits, values)
-    of_term = (; station_logdensity_slope=(0.0, model.base), station_pull_slope=(0.0, slopes), of_plan...,
+    # The kernel chooses by what is `nothing`, and such a choice has no shape of its own.
+    of_prior = isnothing(prior) ? (;) : (; carried_density=0.0)
+    of_term = (; station_logdensity_slope=(0.0, model.base), station_pull_slope=(0.0, slopes), of_plan..., of_prior...,
         (isnothing(plan) ? (;) : (; model_values=values, model_values_slope=model.base))...)
     with_slope() = get!(compiled, :bindings) do
         pull = compile_state_transition(_stations, :station_pull,
-            (; tables..., globals, point, station, logits, values, direction=zero(model.base));
-            bindings=(; BRM_KERNELS.centering_control, carried_density), constants, hints=of_plan, outputs=(:pulled,))
+            (; tables..., globals, point, station, logits, values, unit=isnothing(prior) ? nothing : carried_unit(prior, station),
+               direction=zero(model.base));
+            bindings=(; BRM_KERNELS.centering_control, carried_density), constants, hints=(; of_plan..., of_prior...), outputs=(:pulled,))
         active = isnothing(plan) ? (:point, :globals, :logits) : (:point, :globals, :logits, :values)
         (; without_slope..., station_pull_slope=_station_pull_slope(resolved_kernel(pull); active))
     end
@@ -694,14 +699,15 @@ from_zero(x) = first_station(x) .- 1
 function python_layout()
     names = [:sd1, :L1, :s2a, :sd3, :mu, :sigma]
     port(name) = isnothing(name) ? nothing : findfirst(==(name), names) - 1
+    margin_name(f, j) = (k = findfirst(m -> m.place == j, f.margins); isnothing(k) ? nothing : f.margins[k].scale)
     spec = (; paths=[[n] for n in names],
         families=[(; stratum=isnothing(f.stratum) ? nothing : f.stratum - 1, scale=port(f.scale),
-                     scales=isnothing(f.margin_scales) ? nothing : [port(k) for k in f.margin_scales],
+                     scales=isnothing(f.margins) ? nothing : [port(margin_name(f, j)) for j in eachindex(f.known_scales)],
                      spectral=f.spectral, L=port(f.correlation),
-                     known=isnothing(f.margin_scales) ? nothing : f.known_scales, cor=f.known_correlation)
+                     known=isnothing(f.margins) ? nothing : f.known_scales, cor=f.known_correlation)
                   for f in FAMILIES],
         instances=[
-            [(; families=collect(b.families .- 1), positions=from_zero(b.positions), cells=from_zero(b.cells),
+            [(; families=[findfirst(==(k), b.places) - 1 for k in 1:count(!isnothing, b.places)], positions=from_zero(b.positions), cells=from_zero(b.cells),
                 constant=first_station(b.constant), location=first_station(b.location), family_index=b.choice .- 1)
              for b in BLOCKS]...,
             [(; mean=port(l.mean), scale=port(l.scale), positions=from_zero(l.positions), cells=from_zero(l.cells),
