@@ -7015,7 +7015,7 @@ function _kr_kernel(given, def, __source__, __module__, forms)
     counts = _assignments!(Dict{Symbol,Int}(),equations)
     foreach(d -> _assignments!(counts,last(d.args)),defs)
     # A state that an update makes has its name to itself: once in an update, and no value under it anywhere else.
-    made = [_made_here!(Symbol[],last(d.args),__module__) for d in defs]
+    made = [_made_here!(Symbol[],last(d.args),__module__,methods) for d in defs]
     given_names = foldl((names,d) -> _names_given!(names,last(d.args)),defs; init=Symbol[])
     for (d,names) in zip(defs,made), n in names
         method = first(first(d.args).args)
