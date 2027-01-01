@@ -1756,6 +1756,42 @@ function _layout_range_entry(@nospecialize(range), env::Dict{Symbol,Any}, author
     T <: Number && isbitstype(T) ? zero(T) : _unknown_layout
 end
 
+# The axis that a comprehension gets from one of its ranges, and `nothing` where the build cannot know it: `1:n` has the
+# length that the run gives `n`.
+function _layout_range_axis(@nospecialize(range), env::Dict{Symbol,Any}, author::Module)
+    if Meta.isexpr(range, :call) && range.args[1] isa Symbol && _layout_names_base(range.args[1], env, author)
+        f, operands = range.args[1], range.args[2:end]
+        f === :(:) && return nothing
+        if f === :eachindex && length(operands) == 1
+            over = _layout_expr(only(operands), env, author)
+            return over isa Array ? _flat_extent(over) : nothing
+        elseif f === :axes && length(operands) == 2 && operands[2] isa Integer
+            over = _layout_expr(first(operands), env, author)
+            return over isa Array && operands[2] >= 1 ? axes(over, operands[2]) : nothing
+        end
+    end
+    over = _layout_expr(range, env, author)
+    over isa Vector ? axes(over, 1) : nothing
+end
+# `[cell for i in eachindex(v), j in axes(A, 2)]`: an array with an axis for each range, of numbers of the type that the
+# cell has at one element of every range. Only the second pass asks, as for a choice.
+function _layout_comprehension(x::Expr, env::Dict{Symbol,Any}, author::Module)
+    generator = only(x.args)
+    Meta.isexpr(generator, :generator) || return _unknown_layout
+    cell, condition, variables, ranges = _generator_parts(generator)
+    isnothing(condition) || return _unknown_layout
+    inner, extents = copy(env), Any[]
+    for i in eachindex(variables)
+        variable, entry = variables[i], _layout_range_entry(ranges[i], env, author)
+        extent = _layout_range_axis(ranges[i], env, author)
+        variable isa Symbol && entry isa Number && !isnothing(extent) || return _unknown_layout
+        inner[variable] = entry
+        push!(extents, extent)
+    end
+    value = _layout_expr(cell, inner, author)
+    value isa Number && isbitstype(typeof(value)) ? _array_example(typeof(value), Tuple(extents), ()) : _unknown_layout
+end
+
 # What `sum(y -> ..., range)` runs over. `1:n` and `eachindex(x)` have no shape: an array of one entry of their type
 # stands for them.
 function _layout_run_over(@nospecialize(range), env::Dict{Symbol,Any}, author::Module)
@@ -1769,15 +1805,17 @@ end
 # `eltype(x)` is no number.
 function _layout_start(@nospecialize(x), env::Dict{Symbol,Any}, author::Module)
     value = _layout_expr(x, env, author)
-    value === _unknown_layout && x isa Expr && x.head === :call && length(x.args) == 2 || return value
+    value === _unknown_layout ? _layout_typed_number(x, env, author) : value
+end
+function _layout_typed_number(@nospecialize(x), env::Dict{Symbol,Any}, author::Module)
+    Meta.isexpr(x, :call, 2) || return _unknown_layout
     f, inner = x.args[1], x.args[2]
-    f isa Symbol && (f === :zero || f === :one) && _layout_names_base(f, env, author) || return value
-    inner isa Expr && inner.head === :call && length(inner.args) == 2 && inner.args[1] === :eltype &&
-        _layout_names_base(:eltype, env, author) || return value
+    f isa Symbol && (f === :zero || f === :one) && _layout_names_base(f, env, author) || return _unknown_layout
+    Meta.isexpr(inner, :call, 2) && inner.args[1] === :eltype && _layout_names_base(:eltype, env, author) || return _unknown_layout
     of = _layout_expr(inner.args[2], env, author)
-    of === _unknown_layout && return value
+    of === _unknown_layout && return _unknown_layout
     T = _layout_eltype(of)
-    T <: Number && isbitstype(T) ? zero(T) : value
+    T <: Number && isbitstype(T) ? zero(T) : _unknown_layout
 end
 
 # `sum(term for k in range; init=v)`: a number of the type that Julia's sum has
@@ -2020,6 +2058,11 @@ function _layout_expr(@nospecialize(x), env::Dict{Symbol,Any}, author::Module)
         # `x'` is Base's `adjoint(x)`, whatever the module calls by that name.
         turned = _layout_expr(only(x.args),env,author)
         return _layout_known(turned) ? _layout_call(LinearAlgebra,:adjoint,Any[turned],false) : _unknown_layout
+    end
+    if haskey(env, _SECOND_PASS)
+        Meta.isexpr(x, :comprehension, 1) && return _layout_comprehension(x, env, author)
+        number = _layout_typed_number(x, env, author)
+        number === _unknown_layout || return number
     end
     dotted = x.head === :. && Meta.isexpr(last(x.args),:tuple)
     (x.head === :call || dotted) || return _unknown_layout
