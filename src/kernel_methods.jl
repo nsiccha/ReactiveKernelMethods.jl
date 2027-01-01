@@ -441,6 +441,7 @@ mutable struct _BuildFacts
     stored_outside::Tuple            # a branch of the method can defer the replacement of one of these arrays
     # A quantity, the range in which a held state needs it, and what that state calls it (`_entry_conditions`).
     ranges::Vector{Tuple{Symbol,UnitRange{Int},Symbol}}
+    tables::Vector{Pair{Symbol,Any}} # an input of which a table of `constants` fixes some fields => that table (`_entry_conditions`)
     # The names that hold a value of the build (kernel_known.jl).
     bound::IdDict{Dict{Symbol,Any},Dict{Symbol,_BoundName}} # the records of a state => its fields that hold one, as `homes` of a frame
     given_by::IdDict{Dict{Symbol,Any},Dict{Symbol,_GivenBy}} # the records of a state => its fields, and the calls that gave them a value
@@ -457,7 +458,7 @@ _BuildFacts() = _BuildFacts(_BuildFrame(), Dict{Any,Symbol}(), Any[], Any[], :st
     Pair{Symbol,Symbol}[], Dict{Symbol,Int}(),
     Any[], (), nothing, Dict{Symbol,Any}(), Set{Any}(), Dict{Any,Any}(), Dict{Symbol,String}(), Dict{Symbol,Union{Symbol,String}}(),
     Set{Symbol}(), Set{Symbol}(), Any[], Dict{Symbol,Pair{Symbol,Symbol}}(), Any[], Pair{String,Symbol}[], Any[], Any[], Any[], Any[], nothing,
-    IdDict{Any,Vector{Any}}(), Set{Symbol}(), Any[], Any[], Any[], (), Tuple{Symbol,UnitRange{Int},Symbol}[],
+    IdDict{Any,Vector{Any}}(), Set{Symbol}(), Any[], Any[], Any[], (), Tuple{Symbol,UnitRange{Int},Symbol}[], Pair{Symbol,Any}[],
     IdDict{Dict{Symbol,Any},Dict{Symbol,_BoundName}}(), IdDict{Dict{Symbol,Any},Dict{Symbol,_GivenBy}}(), _KnownChange[], Int[],
     Dict{Symbol,Any}(), Dict{Symbol,Tuple{Symbol,Symbol}}(), 0, "", Dict{Symbol,_TextName}())
 

@@ -625,7 +625,9 @@ _procedure_step!(out, b::_ProcedureBuilder, node::ResolvedWhile) = push!(out,
 #     arrays of the entries (`_EntryShape`). No size of `prototypes` goes into
 #     the procedure: they supply types here as everywhere;
 #   - a number that has a range (`_EntryRange`): two comparisons, and a failed
-#     one is an `ArgumentError`.
+#     one is an `ArgumentError`;
+#   - a field that `constants` fixed (`_EntryFixed`): one comparison of a
+#     number, and a failed one is an `ArgumentError`.
 # A condition names an entry, and the conditions are those of everything the
 # method was built from. A program that does not take that entry as an input
 # cannot test it and is refused (`_entry_index`), also where this method reads
@@ -710,6 +712,18 @@ function _procedure_condition!(out, b::_ProcedureBuilder, program::ResolvedMetho
     _entry_index(program, c.value.name)
     _entry_holds(c, n -> b.prototypes[n]) || throw(_entry_error(c)(_entry_message(c)))
     out
+end
+# A number that `constants` fixed is compared. A `Symbol` and `nothing` are in the example values, as a type is.
+function _procedure_condition!(out, b::_ProcedureBuilder, program::ResolvedMethod, c::_EntryFixed)
+    _entry_index(program, c.value.name)
+    given = _entry_value(c.value, n -> b.prototypes[n])
+    given isa _EntryMissing && return out
+    isequal(given, c.fixed) || _refuse_fixed(c, given)
+    c.fixed isa Integer || return out
+    field, _ = _procedure_field!(out, b, c.value)
+    fixed = _procedure_fresh!(b, :fixed_at_entry)
+    push!(out, Procedures.Literal(fixed, c.fixed))
+    _procedure_check!(out, b, c, :(==), field, fixed)
 end
 function _procedure_conditions(b::_ProcedureBuilder, program::ResolvedMethod)
     out = Procedures.Step[]
