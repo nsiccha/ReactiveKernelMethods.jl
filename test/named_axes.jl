@@ -122,6 +122,8 @@ end
 matrix(i,t) = repeat(reshape(t .* i.x,1,:), 2^i.count)
 nested(i,t) = (; first=t, rest=(; v=t .* i.x))
 partial(i,t) = (; v=t .* i.x, rest=(; unknown=ones(1)))
+# A part that is `nothing` in every run, as the plans of a group of stations without fields: JAX has `None` there.
+absent(i,t) = (; v=t .* i.x, rest=(; n=i.count, plan=nothing))
 factor(i,t) = cholesky(Matrix{Float64}(I,length(i.x),length(i.x)))
 coordinate = R._EntrySize(R._EntryPath(:info, (:x,), (2,)),1,2)
 
@@ -286,13 +288,15 @@ end
     @test_logs (:warn,r"record trial without sizes") resolved_procedure(part; hints=true)
     text = @test_logs (:warn,r"size\(trial.rest.unknown, 1\) = 1") jax_source(part)
     @test occursin("jnp.shape(",text)
+    without = opaque((path,i,n) -> path.fields == (:v,) ? coordinate : nothing, absent)
+    @test occursin("\"rest\": {\"n\": jnp.zeros((), dtype=jnp.int64), \"plan\": None}", jax_source(without))
 
     python = get(ENV, "RK_JAX_PYTHON", "")
     if isempty(python)
         @test_skip "set RK_JAX_PYTHON for the reserve checks"
     else
         mktempdir() do dir
-            for (file, t) in pairs((; search=s, both, mixed, record, chol))
+            for (file, t) in pairs((; search=s, both, mixed, record, chol, without))
                 write(joinpath(dir, "$file.py"), jax_source(t))
             end
             write(joinpath(dir, "part.py"), text)

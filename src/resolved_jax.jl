@@ -1004,6 +1004,8 @@ function _jax_placeholder(e, value, layout, read, path, fixed)
         return _jax_pack(map(i -> _jax_placeholder(e, value[i], part(i), read, "$path[$i]", fixed), eachindex(value)))
     elseif value isa LinearAlgebra.Cholesky
         return _jax_placeholder(e, value.factors, isnothing(layout) ? nothing : layout.factors, read, path, fixed)
+    elseif isnothing(value)
+        return "None"
     end
     dtype = _jax_dtype(e, value isa AbstractArray ? eltype(value) : typeof(value))
     shape = "()"
