@@ -2645,7 +2645,7 @@ Base.@nospecializeinfer function _kernel_bodies(ctx, @nospecialize(states::Tuple
             else
                 continue
             end
-            outputs[n] = _runs(value) ? _pack!(ctx, value) : value
+            outputs[n] = _runs(value) ? _pack!(ctx, _output_fields(ctx, value)) : value
         end
         _member_outputs!(outputs, ctx, env)
     end
@@ -2671,7 +2671,7 @@ function _member_outputs!(outputs, ctx, s)
             # A text can assign the name itself, `outer_p` beside a point `p` of the state `outer`: that is what it gives.
             own = get(ctx.build.text_names, slot, nothing)
             !isnothing(own) && own.name === slot && _declared(ctx, slot) && continue
-            outputs[slot] = _pack!(ctx, record)
+            outputs[slot] = _pack!(ctx, _output_fields(ctx, record))
         end
         _member_outputs!(outputs, ctx, member.scope)
     end
@@ -2748,7 +2748,7 @@ Base.@nospecializeinfer function _kernel_entry(ctx, f::_KernelRoutine, @nospecia
     for (n, record) in env.records
         record isa Union{_KernelBank,_NamedQuantities} || get!(results, n, record)
     end
-    results = Dict{Symbol,Any}(n => _runs(x) ? _pack!(ctx, x) : x for (n, x) in results)
+    results = Dict{Symbol,Any}(n => _runs(x) ? _pack!(ctx, _output_fields(ctx, x)) : x for (n, x) in results)
     bodies = _join_parts!(ctx, _ask_names!(ctx, _check_left_out!(ctx, MethodInstruction[body], results), results), results)
     (body,), rename = _merge_copies!(ctx, bodies)
     ctx.build.renamed = rename

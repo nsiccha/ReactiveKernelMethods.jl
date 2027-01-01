@@ -33,9 +33,14 @@ this file. An entry that breaks something a dependant relies on says
 - A field of this kind among the `outputs` is refused in words that say why.
   For a state that nobody holds, the call ended in a `TypeError`.
 - Still refused: such a field of a copy, `snap.centering` after
-  `snap = inner`, and of `(; inner..., extra)`. Read `inner.centering`. A
-  function that is given the whole state does not get a field that is `nothing`
-  or a `Symbol`, and fails when it reads it.
+  `snap = inner`, and of `(; inner..., extra)`. Read `inner.centering`.
+- A function of Julia that is given the whole state, as in `f(inner)`, gets
+  such a field too, `nothing` or a `Symbol`. The field was left out of the
+  named tuple that the function got: a function that read it stopped the run
+  with "type NamedTuple has no field centering", and one that only counted the
+  fields or asked `hasproperty` gave a wrong result without an error. Rerun a
+  method with such a function. A named tuple among the `outputs` has the same
+  fields as before, without this one.
 - Compiled Julia runs a function that is given a record with a `Symbol` in
   it, as `f(inner)` where `inner` was given the table `cfg = (; mode=:plain)`
   of `constants`, and gives such a record back as an output. The method was

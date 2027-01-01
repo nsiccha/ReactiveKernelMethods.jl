@@ -1719,20 +1719,23 @@ Base.@nospecializeinfer function _pack!(ctx, @nospecialize(record))
         slots = filter(n -> _declared(ctx, n), _record_slots(record))
         ports = Symbol[Symbol(:field_, i) for i in eachindex(slots)]
         port = Dict(zip(slots, ports))
-        # A name of `constants` with a number has that value in the named tuple, whether or not an equation reads it too.
-        function number(x)
-            known = x isa Symbol && !haskey(port, x) ? _known_name(ctx, x) : nothing
-            value = isnothing(known) ? nothing : _known_value(ctx, known)
-            value isa Union{Bool,Integer} ? value : nothing
+        # What the build knows of a name without a quantity has its place in the named tuple: a number that `constants`
+        # gives, whether or not an equation reads it too, and what an equation of a held state fixed, `nothing` and a
+        # `Symbol` among it. `nothing` here stands for a name that no text has given a value.
+        function fixed(x)
+            x isa Symbol && !haskey(port, x) || return nothing
+            known = _known_name(ctx, x)
+            value = isnothing(known) ? _not_built : _known_value(ctx, known)
+            value isa Union{Bool,Integer,Symbol,Nothing} ? _Built(value) : nothing
         end
         function build(x)
-            x isa Symbol && return haskey(port, x) ? port[x] : number(x)
+            x isa Symbol && return haskey(port, x) ? port[x] : build(fixed(x))
             # A field fixed at build has that value in the named tuple.
             x isa _Built && return isnothing(x.value) ? :nothing : x.value isa Symbol ? QuoteNode(x.value) : x.value
             fields = Any[(x isa NamedTuple ? fieldname(typeof(x), i) : i) => getfield(x, i) for i in 1:nfields(x)]
             # The holder that a held state was given whole is no value that a function takes.
             filter!(f -> !(last(f) isa _KernelWhole) &&
-                (!(last(f) isa Symbol) || haskey(port, last(f)) || !isnothing(number(last(f)))), fields)
+                (!(last(f) isa Symbol) || haskey(port, last(f)) || !isnothing(fixed(last(f)))), fields)
             x isa NamedTuple ? Expr(:tuple, Expr(:parameters, (Expr(:kw, k, build(v)) for (k, v) in fields)...)) :
                 Expr(:tuple, (build(v) for (_, v) in fields)...)
         end
@@ -1748,6 +1751,23 @@ Base.@nospecializeinfer function _pack!(ctx, @nospecialize(record))
         end
         name
     end
+end
+# The record of an output without the fields that are `nothing` or a `Symbol` of the build, unless an equation reads them
+# as a quantity. An output has no such field, as JAX cannot give a `Symbol` back from a compiled method.
+Base.@nospecializeinfer function _output_fields(ctx, @nospecialize(record))
+    record isa Union{NamedTuple,Tuple} || return record
+    function left_out(x)
+        x isa Symbol && !_declared(ctx, x) || return false
+        known = _known_origin(ctx, x)
+        !isnothing(known) && _known_value(ctx, known) isa Union{Symbol,Nothing}
+    end
+    fields = Any[getfield(record, i) for i in 1:nfields(record)]
+    given = Any[_output_fields(ctx, x) for x in fields]
+    kept = findall(!left_out, given)
+    # The record itself where it has no such field: a function that takes it reads the same quantity.
+    length(kept) == length(fields) && all(i -> given[i] === fields[i], kept) && return record
+    values = Tuple(given[kept])
+    record isa Tuple ? values : NamedTuple{Tuple(Symbol[fieldname(typeof(record), i) for i in kept])}(values)
 end
 # An argument such as `(x, y)` names two quantities. An equation that reads the argument needs one port.
 # A call to a bound function or a comprehension cell still checks the group itself (`_kernel_operand`).

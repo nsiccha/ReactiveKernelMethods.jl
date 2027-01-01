@@ -83,6 +83,9 @@ end
     end
 end
 whole(t) = t.enabled ? 10.0 : 20.0
+asked(t) = isnothing(t.centering) ? 10.0 : 20.0 + t.centering
+fields(t) = Float64(length(t))
+mode_of(t) = t.mode === :plain ? 10.0 : 20.0
 tabled(t) = t.cfg.mode === :plain ? 10.0 : 20.0
 
 # The state `t` of the lines `equations` and of an update `step!` of the lines `update`.
@@ -182,6 +185,24 @@ end
             gives(state, merge(inputs, more), (; n=2.0, r); constants=(; rule=(; on=true)))
         end
     end
+end
+
+@testset "a function that is given the whole state" begin
+    state = text("n, prior, r", PART, "add!(inner)\nr = asked(inner)")
+    gives(state, NONE, (; n=2.0, r=10.0))
+    gives(state, merge(NONE, (; inner_centering=7.0)), (; n=2.0, r=10.0))
+    gives(state, SOME, (; n=1.5, r=20.5))
+    # It gets every field: `n`, `prior` and `centering`.
+    state = text("n, prior, r", PART, "r = fields(inner)")
+    gives(state, NONE, (; r=3.0))
+    gives(state, SOME, (; r=3.0))
+    state = text("n, r", "inner = moded(; n, cfg=rule)", "r = mode_of(inner)")
+    gives(state, (; n=1.0, r=0.0), (; r=10.0); constants=(; rule=(; mode=:plain, on=true)))
+    gives(state, (; n=1.0, r=0.0), (; r=20.0); constants=(; rule=(; mode=:other, on=true)))
+    # A record among the outputs has such a field only where the run has a value for it.
+    state = text("n, prior, r", PART, "snap = inner\nr = asked(inner)")
+    gives(state, NONE, (; r=10.0, snap=(; n=1.0, prior=nothing)))
+    gives(state, SOME, (; r=20.5, snap=(; n=1.0, prior=(; shift=0.5), centering=0.5)))
 end
 
 @testset "a table with a `Symbol` in a value of the run" for (mode, r) in ((:plain, 10.0), (:other, 20.0))
