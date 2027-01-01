@@ -18,6 +18,29 @@ this file. An entry that breaks something a dependant relies on says
   the method then gave `rows` back as it came in. There was no error. Versions
   up to 0.1.105 do this. A loop over `zip(rows)` itself was right.
 
+### A call with another value than `constants` fixed took the wrong branch
+
+- **Check calls of a method that was built with
+  `constants=(; bucket=(; fast=true))` and the input `bucket`.** A call with
+  `fast=false` in `bucket` ran the branch for `true`, without an error.
+  Versions since 0.1.94 do this. The call is now refused, and the error names
+  the field and both values.
+- The interpreter, compiled Julia and a resolved program check each field. C++,
+  C and wasm check flags and integers, and name only the fixed value.
+- JAX checks a value that it can read while it traces. **It cannot see one that
+  `jax.jit` traces.** Leave such a field out of the traced record, or mark it
+  static. A `Symbol` is not checked there.
+
+### A slice that the interpreter returned changed with its array
+
+- **Rerun code that keeps a slice from `run!` and then writes into the array
+  that the slice came from.** For `y = a[:, k]`, `run!` returned a view of
+  `a`. A later write into `a`, by the caller or by a later run, changed the `y`
+  that was kept. There was no error. 0.1.105 does this. The slice is now a copy,
+  as in Julia. Compiled Julia was right.
+- A kernel of `bindings` that declares the types of its inputs takes such a slice
+  in the interpreter too. It was refused.
+
 ### Lists of parts, and states that an update makes
 
 - `made = map(part -> scaled(part.x, part), parts)` calls a method for each
