@@ -500,6 +500,7 @@ function _svi_fit(advance, problem, run, c)
 end
 
 include("brm_svi_buckets.jl")
+include("brm_svi_station_tables.jl")
 include("brm_svi_fields.jl")
 include("brm_svi_sweep.jl")
 

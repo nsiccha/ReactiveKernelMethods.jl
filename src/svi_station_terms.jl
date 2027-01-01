@@ -157,9 +157,9 @@ using ReactiveKernels: ad_value_and_gradient_kernel
     end
 
     # BRM's control of each logit of a station. This is a loop because it
-    # stands inside `station_pull`: the JAX backend of ReactiveKernels 0.2.461
-    # does not differentiate a comprehension whose cells call a kernel with a
-    # derivative of its own.
+    # stands inside `station_pull`, which its derivative takes as one recipe.
+    # There the JAX backend of ReactiveKernels 0.2.461 refuses a comprehension
+    # over an array, and one over its indices that calls this kernel.
     controls_of(logits) = begin
         controls = zero(logits)
         for j in eachindex(logits)

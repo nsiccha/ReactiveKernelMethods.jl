@@ -174,4 +174,5 @@ svi-iteration = ["brm_svi_iteration.jl"]
 # files have not run as a whole on any machine.
 "svi_field_source.jl" = "the package loads the text, and its methods do not all build yet"
 "svi_iteration_cases.jl" = "the package loads the text, and its methods do not all build yet"
-"svi_station_terms.jl" = "the package loads the text, and its methods do not all build yet"
+"svi_station_terms.jl" = "about 25 minutes with a Python that has JAX, and no fit calls the text yet"
+"brm_svi_station_tables.jl" = "no fit reads the tables yet; it needs PythonCall"
