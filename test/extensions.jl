@@ -558,8 +558,8 @@ const WATCHED = (:worst, :visited, :energies)
         states = R.kernel_method(R._nuts_source(Float64, :diagonal, record), R._nuts_states(rule), :step!;
             bindings=R._nuts_bindings(Float64, rule, :diagonal, nuts.target, nuts_randomness()),
             constants=standard_constants(rule; record), phases=(; z=R.euclidean_phasepoint))
-        # The public NUTS builder adds this entry condition after assembling the states.
-        push!(states.graph.conditions, R._EntryRange(R._EntryPath(:max_depth, (), ()), R._NUTS_DEPTHS))
+        # The public NUTS builder puts this entry condition ahead of those that the states bring with them.
+        pushfirst!(states.graph.conditions, R._EntryRange(R._EntryPath(:max_depth, (), ()), R._NUTS_DEPTHS))
         text(m) = program_text(resolve_method(m; valid=nuts_inputs(m), outputs=nuts_outputs(m)))
         @test method_text(method) == method_text(states)
         @test text(method) == text(states)
