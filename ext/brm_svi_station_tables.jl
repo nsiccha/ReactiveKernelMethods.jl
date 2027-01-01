@@ -135,3 +135,27 @@ function _svi_logits_by_cell(instances, ncells, saved)
     end
     logits
 end
+
+# ---- The generated term of a bucket's stations ---------------------------------
+
+# The JAX module of one station's term, and the data that it reads: its tables
+# and the arrays in which its comprehensions collect their cells.
+function _svi_station_step(problem, ids)
+    native = NativeBinding(_svi_device_only)
+    called(names...) = NamedTuple{names}(map(name -> BlackBoxKernel(name; native), names))
+    tables = (; model=_svi_station_model(problem, ids), plan=_svi_centering_plan(problem, ids), prior=_svi_station_prior(problem, ids))
+    centered = !isnothing(tables.plan)
+    globals, point = problem.point[problem.globals], problem.point[problem.units[first(ids)]]
+    logits = zeros(centered ? problem.centering.ncells[first(ids)] : 0)
+    term = RKM._svi_station_method(problem.kernels,
+        centered ? called(:station_logdensity_slope, :model_values, :model_values_slope) : called(:station_logdensity_slope);
+        tables, names=_svi_centering_names(problem, ids), values=_svi_model_values(problem.centering, problem.point),
+        globals, point, logits)
+    # The module takes the tables and those arrays as inputs, which a block holds on the device.
+    (; source=jax_source(term), data=Base.structdiff(term.inputs, (; globals, point, station=1, logits)))
+end
+
+# The values of the model that centering reads, by name, at a joint point.
+_svi_model_values(::Nothing, point) = nothing
+_svi_model_values(centering, point) = isempty(centering.ports) ? (;) :
+    NamedTuple{Tuple(centering.ports)}(Tuple(centering.read(point)))

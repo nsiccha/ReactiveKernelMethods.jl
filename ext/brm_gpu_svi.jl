@@ -104,7 +104,9 @@ function _svi_compile(py, problem, run, c, dir)
     _svi_bind(py, py.modules.load_module(path), raw, _py(density.partition_data), problem, run, c, dir)
 end
 
-function _svi_bind(py, model, raw, owners, problem, run, c, dir)
+# `generated_terms=false` keeps the hand-written station term of python/rkm_svi.py,
+# for the comparison of the two. The term of a learned field sweep is still that one.
+function _svi_bind(py, model, raw, owners, problem, run, c, dir; generated_terms=isnothing(get(problem, :field_sweep, nothing)))
     function load(name, source)
         path = joinpath(dir, name * ".py")
         write(path, source)
@@ -170,11 +172,14 @@ function _svi_bind(py, model, raw, owners, problem, run, c, dir)
             load("coupling_$i", jax_source(_svi_coupling_step(unit, problem, first(ids))))
         newton = copies ? load("newton_$i", jax_source(_svi_newton_copies(unit, problem, c; sweep=!isnothing(sweep)))) : nothing
         metadata = _svi_centering_metadata(problem, ids)
+        station = generated_terms ? _svi_station_step(problem, ids) : nothing
+        station_step = isnothing(station) ? nothing : load("station_$i", station.source)
         block = runtime.bind(model, step, raw, owners, py.np.asarray(problem.point),
             py.np.asarray(problem.globals .- 1), py.np.asarray(permutedims(stack(problem.units[ids])) .- 1),
             _input(py.np, metadata), _input(py.np, _svi_coupling_metadata(unit, problem, c, ids)), helpers, structured,
             py.np.asarray(ids), partial; data, frozen, carried=_input(py.np, _svi_carried(prior, ids)),
-            global_step, coupling_step, newton)
+            global_step, coupling_step, newton, station_step,
+            station_data=isnothing(station) ? nothing : _input(py.np, station.data))
         partial || return block
         push!(methods, block)
     end

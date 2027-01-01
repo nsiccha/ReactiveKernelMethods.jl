@@ -251,21 +251,51 @@ def _global_term(module, model, partition, base, gx, frozen):
     return evaluate
 
 
+def _station_term(module, model, partition, prepared, paths, data):
+    """One station's term and its slopes from the generated text (src/svi_station_terms.jl).
+
+    `data` holds, by name, the tables of the bucket and the arrays that the
+    module collects its cells in. `paths` say where the model's output holds
+    the values that centering reads, in their order.
+    """
+    density = jax.value_and_grad(lambda joint, owner: model.unit_log_density(joint, owner, **partition))
+    calls = dict(station_logdensity_slope=density)
+    if paths is not None:
+        def values(joint):
+            out = model.constrain(joint, **prepared)
+            return tuple(_port(out, path) for path in paths)
+
+        def values_slope(joint, weights):
+            weights = weights.values() if isinstance(weights, dict) else weights
+            return jax.vjp(values, joint)[1](tuple(weights))[0]
+        calls.update(model_values=values, model_values_slope=values_slope)
+    step = by_name(module, **calls)
+
+    def evaluate(g, z, label, logits):
+        term = step(globals=g, point=z, station=label, logits=logits, **data)
+        return term["value"], (term["point_slope"], term["global_slope"], term["logit_slope"])
+    return evaluate
+
+
 def bind(model, method, raw, owners, point, global_indices, unit_indices, metadata,
          coupling, kernels, structured=False, labels=None, partial=False, *, global_step, data=None,
-         frozen=None, carried=None, coupling_step=None, newton=None):
+         frozen=None, carried=None, coupling_step=None, newton=None, station_step=None,
+         station_data=None):
     """The compiled block of one station bucket, as a `Block` over its device values.
 
     With `partial`, returns the block's builder and those values for `bind_buckets`.
     `global_step` is the generated global term shared by the buckets.
     `coupling_step` and `newton` are the generated modules of one station's coupling
     update (`station_coupling_step`) and of a batch's Newton copies (`newton_copies`).
+    `station_step` is the generated term of one station, and `station_data` the
+    tables it reads. Without it the block differentiates the hand-written term.
     """
     prepared, partition = prepare(model, raw, owners) if data is None else data
     bound = dict(partition=partition, frozen=frozen, carried=jax.device_put(carried),
                  base=jnp.asarray(point), gx=jnp.asarray(global_indices),
                  ux=jnp.asarray(unit_indices),
-                 labels=jnp.arange(1, len(unit_indices) + 1) if labels is None else jnp.asarray(labels))
+                 labels=jnp.arange(1, len(unit_indices) + 1) if labels is None else jnp.asarray(labels),
+                 station_data=jax.device_put(station_data))
     if metadata is not None:
         bound.update(prepared=prepared, centering=_centering_values(metadata))
     if coupling is not None:
@@ -274,7 +304,7 @@ def bind(model, method, raw, owners, point, global_indices, unit_indices, metada
 
     def build(bound, field=None):
         return _build(model, method, bound, metadata, coupling, kernels, structured, partial, field,
-                      global_step, coupling_step, newton)
+                      global_step, coupling_step, newton, station_step)
     build.centering = lambda b: _centering(model, b["prepared"], b["base"], b["gx"],
                                             metadata, b["centering"], kernels)
     if partial:
@@ -286,7 +316,7 @@ def bind(model, method, raw, owners, point, global_indices, unit_indices, metada
 
 
 def _build(model, method, bound, metadata, coupling, kernels, structured, partial, field,
-           global_step, coupling_step, newton):
+           global_step, coupling_step, newton, station_step):
     # Called while a block is traced: `bound` holds that block's arguments, so
     # the densities and updates below read the data as inputs.
     partition, base, gx, ux, labels = (bound[k] for k in ("partition", "base", "gx", "ux", "labels"))
@@ -316,7 +346,11 @@ def _build(model, method, bound, metadata, coupling, kernels, structured, partia
             value += previous_density(i, g, old)
         return value
 
-    per_draw = jax.value_and_grad(unit_density, argnums=(1, 0, 3))
+    if station_step is None:
+        per_draw = jax.value_and_grad(unit_density, argnums=(1, 0, 3))
+    else:
+        per_draw = _station_term(station_step, model, partition, bound.get("prepared"),
+                                 None if metadata is None else metadata["paths"], bound["station_data"])
 
     sweep = field is not None and "sweep" in field
     if sweep:

@@ -282,3 +282,43 @@ function _station_pull_slope(station_pull; active=(:point, :globals, :logits, :v
     PureKernel(ReactiveKernels.KernelSpec(definition; mod=@__MODULE__, bindings=(; differentiated));
         have=inputs, want=(:value, :slope))
 end
+
+# ---- The term as a method of its own ------------------------------------------
+
+# One bucket's stations, held by a kernel whose one method is the term of one
+# station. The hand-written block (python/rkm_svi.py) calls the term this way
+# until the iteration is generated. The iteration holds `_stations` itself.
+@kernel _station_terms(model, plan, prior, names) = begin
+    target = _stations(model, plan, prior, names)
+    term_slopes(globals, point, station, logits) = begin
+        term = station_term(target, globals, point, station, logits)
+        value, point_slope = term.value, term.slope.point
+        global_slope, logit_slope = term.slope.globals, term.slope.logits
+        return value, point_slope, global_slope, logit_slope
+    end
+end
+
+# That method for one bucket. `tables` are `model`, `plan` and `prior`, and
+# `names` is what the build decides by. `target` binds the model's three names
+# (`station_logdensity_slope`, `model_values`, `model_values_slope`). `values`
+# is an example of the model's values, and `nothing` without centering.
+# `globals`, `point` and `logits` are examples of one station's inputs.
+function _svi_station_method(kernels, target; tables, names, values, globals, point, logits)
+    (; model, plan, prior) = tables
+    station, constants = 1, (; names)
+    brm = (; kernels.centering_control, kernels.carried_density)
+    # A kernel that chooses by what is `nothing` has no shape of its own.
+    of_prior = isnothing(prior) ? (;) : (; carried_density=0.0)
+    unit = isnothing(prior) ? nothing :
+        run!(compile_state_transition(_stations, :carried_unit, (; tables..., station); constants, outputs=(:unit,))).unit
+    pull = compile_state_transition(_stations, :station_pull,
+        (; tables..., globals, point, station, logits, values, unit, direction=zero(model.base));
+        bindings=brm, constants, hints=of_prior, outputs=(:pulled,))
+    slopes = isnothing(plan) ? (; point, globals, logits) : (; point, globals, logits, values)
+    station_pull_slope = _station_pull_slope(resolved_kernel(pull); active=keys(slopes))
+    of_values = isnothing(plan) ? (;) : (; model_values=values, model_values_slope=model.base)
+    compile_state_transition(_station_terms, :term_slopes, (; tables..., globals, point, station, logits);
+        bindings=(; brm..., target..., station_pull_slope), constants,
+        hints=(; station_logdensity_slope=(0.0, model.base), station_pull_slope=(0.0, slopes), of_prior..., of_values...),
+        outputs=(:value, :point_slope, :global_slope, :logit_slope))
+end
