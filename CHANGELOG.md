@@ -234,6 +234,8 @@ this file. An entry that breaks something a dependant relies on says
   the interpreter, in compiled Julia and in JAX.
 - `r` is now the tuple. An equation of a state, a tuple with two or more parts and a
   named tuple were right.
+- An update that is written outside a state now also takes `r = (w, v)` and
+  `a, b = r`. Both stopped with "method tuple assignment".
 
 ### Lists of parts, and states that an update makes
 

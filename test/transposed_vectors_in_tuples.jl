@@ -153,6 +153,36 @@ of_held(name) = compile_state_transition(OnePart.held, name, (; x=0.0, u=1.0, w=
 end
 Main.JAXOfCases.test_jax((Symbol(chop(string(name))) => (of_held(name), (value,)) for (name, value) in pairs(RETURNED))...)
 
+# The same in an update that is written outside the state, which the build reads once with the types of its inputs alone.
+module Outside
+using ReactiveKernelMethods: @kernel
+@kernel place(x, w) = begin
+    total = sum(w)
+end
+mutable struct Place
+    x::Float64
+    w::Vector{Float64}
+end
+update(lines) = Core.eval(@__MODULE__, :(@kernel outside!(t, v) = begin
+    w = t.w
+    $lines
+end))
+in_julia(lines) = Core.eval(@__MODULE__, :((t, v) -> (w = t.w; $lines; t.x)))
+end
+const OUTSIDE = (one_part="r = (w,); t.x = sum(r[1]) + 10 * length(r)", beside="r, q = (w,), v; t.x = sum(r[1] .* q)",
+    behind="r, q = v, (w,); t.x = sum(q[1] .* r)", computed="r = (2 .* w,); t.x = sum(r[1])", of_the_state="r = (t.w,); t.x = sum(r[1])",
+    inside="r = ((w,), v); t.x = sum(r[1][1] .* r[2])", copied="r = (w,); q = r; t.x = sum(q[1])", given_again="r = (w,); r = (v,); t.x = sum(r[1])",
+    two_parts="r = (w, v); t.x = sum(r[1] .* r[2])", taken_apart="r = (w, v); a, b = r; t.x = sum(a .* b)",
+    swapped="a, b = w, v; a, b = b, a; t.x = a[1] + 10 * b[1]")
+outside(text) = Base.invokelatest(compile_state_transition, Outside.place, Base.invokelatest(Outside.update, lines(text)),
+    (; x=0.0, w=[1.0, 2.0], v=[3.0, 4.0]); outputs=(:x,))
+outside_in_julia(text) = Base.invokelatest(Outside.in_julia(lines(text)), Outside.Place(0.0, [1.0, 2.0]), [3.0, 4.0])
+@testset "outside a state: $name" for (name, text) in pairs(OUTSIDE)
+    value = outside_in_julia(text)
+    @test in_both(outside(text)) == (value, value)
+end
+Main.JAXOfCases.test_jax((name => (outside(text), (outside_in_julia(text),)) for (name, text) in pairs(OUTSIDE))...)
+
 Main.JAXOfCases.test_jax((Symbol(start, :_, name, u > 0 ? :_first : :_second) =>
     (build("$first_line; $text", u), (in_julia("$first_line; $text", u),))
     for (start, first_line) in pairs(STARTS) for (name, text) in pairs(READ) for u in (1.0, -1.0))...)

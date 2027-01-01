@@ -284,9 +284,7 @@ Base.@nospecializeinfer function _source_copy(s,@nospecialize(dest),@nospecializ
     lhs,rhs = _source_names(s,dest),_source_names(s,src)
     # `r = (w,)` and `r, q = (w,), v` have as many names on the left as on the right, and are no copies.
     if length(lhs) != length(rhs) || !isnothing(tuple_expression) && _packs_or_unpacks(s,dest,src)
-        if !isnothing(s.layouts) && !isnothing(tuple_expression)
-            return tuple_expression()
-        end
+        isnothing(tuple_expression) || return tuple_expression()
         throw(DimensionMismatch("method tuple assignment"))
     end
     if !isnothing(s.layouts)
