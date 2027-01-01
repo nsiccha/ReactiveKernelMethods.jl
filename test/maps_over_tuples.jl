@@ -21,7 +21,7 @@ end
     return total
 end
 
-@kernel mapped(records, arrays, lists, weights, v, a, ys, out) = begin
+@kernel mapped(records, arrays, lists, single, weights, v, a, ys, out) = begin
     members = map(member, ys, weights)
     frame(k) = (; k, made=map(r -> k .* r.x, records))
     fields!() = begin
@@ -38,6 +38,11 @@ end
         end
     end
     joined!() = (out = vcat(map(r -> vec(r.x), records)...))
+    # A tuple with one part is no second name of the part.
+    one_part!() = begin
+        made = map(x -> 2 .* x, single)
+        a += sum(made[1]) + 10 * length(made)
+    end
     two!() = begin
         made = map((x, w) -> w .* x, arrays, weights)
         for (m,) in zip(made)
@@ -77,11 +82,12 @@ end
 end
 
 const INPUTS = (; records=((; x=[1.0, 2.0], k=2.0), (; x=[5.0, 7.0, 8.0], k=3.0)), arrays=([1.0, 2.0], [5.0, 7.0, 8.0]),
-    lists=(([1.0], [2.0, 0.0]), ([3.0],)), weights=(2.0, 10.0), v=[1.0, 2.0, 3.0], a=1.0, ys=([1.0, 2.0], [4.0]), out=ones(5))
+    lists=(([1.0], [2.0, 0.0]), ([3.0],)), single=([1.0, 2.0],), weights=(2.0, 10.0), v=[1.0, 2.0, 3.0], a=1.0, ys=([1.0, 2.0], [4.0]), out=ones(5))
 const CASES = (
     (:fields!, 24.0),                            # 1 + 3 + 20
     (:named!, 18.0),                             # 1 + 2 * 1 + 3 * 5
     (:joined!, [1.0, 2.0, 5.0, 7.0, 8.0]),
+    (:one_part!, 17.0),                          # 1 + 2 * 3 + 10 * 1
     (:two!, 207.0),                              # 1 + 2 * 3 + 10 * 20
     (:returned!, 93.0),                          # 1 + 2 * 2 * 23
     (:inside!, 7.0),                             # 1 + 2 * 3
