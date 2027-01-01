@@ -293,6 +293,19 @@ this file. An entry that breaks something a dependant relies on says
   reads and writes at all these indices. The method was built and stopped with a
   `MethodError` when it ran.
 
+### A variable reassigned around a kernel in an argument of a bound call
+
+- **Breaking:** an argument of a call to a function of `bindings` inside a pure
+  `@kernel` that reads a local variable assigned more than once around the
+  kernel is now refused when the method is built, as in
+  `value = told(c > 0 ? s : -s, s)` with `c` reassigned in the enclosing
+  function. Up to 0.1.105, cases whose shape was known from the other operands
+  built and read the variable's value when the method ran; keeping that route on
+  `call_arguments` would silently keep the value from the build instead. Give
+  the value a name of its own before the kernel, as in `c_now = c`. A plain
+  equation without a bound call, such as `value = 2 * c + s` with `hints`, still
+  builds and reads the variable at the run.
+
 ## 0.1.105
 
 ### ReactiveKernels 0.2.496
