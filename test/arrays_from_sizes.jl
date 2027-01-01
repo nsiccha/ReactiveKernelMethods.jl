@@ -81,6 +81,13 @@ end
     handed!() = begin
         out = vcat(zeros(wide), counted!(part; slots, n=length(slots)))
     end
+    # One size for two axes.
+    square!() = begin
+        d, B = size(M, 1), length(slots)
+        both = zeros(d, d, B)
+        both[:, :, 1] = M
+        out = [sum(both), sum(ones(d, d)), sum(fill(0.5, 2 * d, d))]
+    end
     # Each way through the branch leaves an array of the one shape.
     branched!() = begin
         B = length(slots)
@@ -126,6 +133,7 @@ const CASES = (
     # 2 * 1 + 1 + 3 and 2 * 5 + 2 + 6.
     (:rounds!, [24.0]),
     (:handed!, [0.0, 0.0, 0.0, 9.0, 3.0, 6.0]),
+    (:square!, [10.0, 4.0, 4.0]),
     (:branched!, [2.0, 2.0, 2.0]),
 )
 
