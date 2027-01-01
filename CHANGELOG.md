@@ -26,7 +26,8 @@ this file. An entry that breaks something a dependant relies on says
   Versions since 0.1.94 do this. The call is now refused, and the error names
   the field and both values.
 - The interpreter, compiled Julia and a resolved program check each field. C++,
-  C and wasm check flags and integers, and name only the fixed value.
+  C and wasm check flags and integers. A refused call returns the status 1 there,
+  without a message, and writes no output.
 - JAX checks a value that it can read while it traces. **It cannot see one that
   `jax.jit` traces or that `jax.vmap` maps.** Leave such a field out of the
   traced or mapped record, or mark it static. A `Symbol` is not checked there.
