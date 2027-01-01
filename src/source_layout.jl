@@ -61,6 +61,8 @@ end
 _OwnedCopy(own::_OwnedCopy, since::Int) = _OwnedCopy(own.method, own.name, own.given, own.how, since)
 struct _SourceLayouts
     values::Dict{Symbol,Any}
+    # Proven shapes of inputs and opaque results, supplied by a method builder.
+    named::Dict{Symbol,Any}
     rules::Vector{_LayoutRule}
     # The example of an input whose name a value of a routine has too, as `result` or `value`, which the lowering gives:
     # the input and its example as given, under the quantity of that value (`_kernel_expanded`). The two have nothing to do with
@@ -86,7 +88,7 @@ struct _SourceLayouts
     # build knows. A write into the copy is refused, and so is a draw from it (`_check_owned_write`).
     owned::Dict{Symbol,_OwnedCopy}
 end
-_SourceLayouts() = _SourceLayouts(Dict{Symbol,Any}(), _LayoutRule[], Dict{Symbol,Pair{Symbol,Any}}(),
+_SourceLayouts() = _SourceLayouts(Dict{Symbol,Any}(), Dict{Symbol,Any}(), _LayoutRule[], Dict{Symbol,Pair{Symbol,Any}}(),
     Dict{Symbol,Pair{Symbol,Any}}(), Dict{Symbol,Any}(), _LayoutRule[], Any[], Tuple{Symbol,Symbol,Symbol,Symbol}[],
     Pair{Symbol,String}[], Dict{Symbol,Symbol}(), Dict{Symbol,_OwnedCopy}())
 
@@ -475,7 +477,7 @@ function _refuse_absent(s, rules, missing::Vector{Int}, absent::Vector{Symbol})
         text isa String || continue
         name, shown = rule.outputs[at], "the result of `$text`"
         reason, elsewhere = _kernel_call_said(s, rule)
-        isempty(reason) && (reason = _choice_said(s, rule))
+        isempty(reason) && ((reason, elsewhere) = _choice_said(s, rule))
         break
     end
     what = isempty(listed) ? "a value that has no name in the text" : join(listed, ", ")
@@ -636,23 +638,26 @@ function _more_layouts!(s, waiting, missing, ready)
     rules, values = s.layouts.rules, s.layouts.values
     asked = falses(length(rules))
     by_name = Tuple{_LayoutRule,Tuple{Vararg{Symbol}}}[]
+    can_ask(i) = !asked[i] && iszero(missing[i]) && rules[i].infer isa _EquationLayout &&
+        any(n -> !haskey(values, n), rules[i].outputs)
     while true
-        k = findfirst(eachindex(rules)) do i
-            !asked[i] && iszero(missing[i]) && rules[i].infer isa _EquationLayout &&
-                any(n -> !haskey(values, n), rules[i].outputs)
-        end
+        k = findfirst(i -> can_ask(i) && !_last_fill(rules[i]), eachindex(rules))
         if isnothing(k)
             n = _next_spare(s, keys(s.index), values, (rule for (i,rule) in enumerate(rules) if missing[i] > 0))
-            isnothing(n) && break
-            # Where the example is a transposed vector, so is the value, and the lines that read it are asked with Julia's row.
-            # An equation that gives the input itself one, as `result = transpose(x)`, says nothing of the value.
-            input, example = s.layouts.spares[n]
-            # No rule gives the value a layout at another example either: there it takes the input's other one, which is asked
-            # before any rule (`_layouts_at`).
-            push!(s.layouts.handed, n => _InputExample(input))
-            _give_layout!(s, n, example, waiting, missing, ready)
-            _follow_layouts!(s, waiting, missing, ready)
-            continue
+            if isnothing(n)
+                k = findfirst(can_ask, eachindex(rules))
+                isnothing(k) && break
+            else
+                # Where the example is a transposed vector, so is the value, and the lines that read it are asked with Julia's row.
+                # An equation that gives the input itself one, as `result = transpose(x)`, says nothing of the value.
+                input, example = s.layouts.spares[n]
+                # No rule gives the value a layout at another example either: there it takes the input's other one, which is asked
+                # before any rule (`_layouts_at`).
+                push!(s.layouts.handed, n => _InputExample(input))
+                _give_layout!(s, n, example, waiting, missing, ready)
+                _follow_layouts!(s, waiting, missing, ready)
+                continue
+            end
         end
         asked[k] = true
         result = _ask_again(rules[k], _operands(rules[k], values))
@@ -848,7 +853,7 @@ function _check_rows(s)
     end
 end
 _reads_row(layouts::_SourceLayouts, rule::_LayoutRule) =
-    rule.infer !== _layout_back && any(n -> haskey(layouts.rows, n), rule.inputs)
+    !_goes_back(rule.infer) && any(n -> haskey(layouts.rows, n), rule.inputs)
 # The results of a rule that reads a transposed vector, with Julia's own row for it.
 function _row_shapes(s, rule::_LayoutRule)
     values, rows = s.layouts.values, s.layouts.rows
@@ -938,6 +943,33 @@ Base.@nospecializeinfer _gives_same(@nospecialize(infer)) = infer === only || in
 # tuple, and refuse `low, r = n, s` where `low` is a `Float64` and `n` an `Int`, which is built without this rule.
 struct _BesideLayout <: _EquationLayout end
 (::_BesideLayout)(args; again::Bool=false, arms=nothing) = again ? only(args) : _unknown_layout
+# The rule from the array `w` to the name `u` of `w .= u` (`_kr_filled`), in the second pass alone too. Julia fills `w` with an
+# array of its shape or with one number, and the type that it infers for `u` says which of them `u` is. The same rule from an
+# array `u` gives `w` its shape, where `w` is what a function of `bindings` returned and nothing else knows its size.
+struct _FilledLayout <: _EquationLayout
+    source::Any
+    name::Symbol
+    asking::Base.RefValue{Bool}      # `_made_type` asks the lines that give `u` a value, and this one is among them
+    rhs::Union{Nothing,_EquationLayout}
+end
+_FilledLayout(s, name, rhs=nothing) = _FilledLayout(s, name, Ref(false), rhs)
+# In `w .= 2 .* A` the right side can be smaller than `w`. Its shape is a last resort once even the example of
+# the whole value has given the field no shape. It cannot decide how a line is read while the method is built.
+_last_fill(rule::_LayoutRule) = rule.infer isa _FilledLayout && !isnothing(rule.infer.rhs)
+function (r::_FilledLayout)(args; again::Bool=false, arms=nothing)
+    again && !r.asking[] || return _unknown_layout
+    w = isnothing(r.rhs) ? only(args) : r.rhs(args; again, arms)
+    w isa AbstractArray || return _unknown_layout
+    r.asking[] = true
+    T = try _made_type(r.source, r.name) finally r.asking[] = false end
+    T <: Number && return _typed_example(T)
+    # Where Julia infers nothing, `u` is taken for an array, as in `w = u`. One that can be a number too has no shape.
+    T === Any && return w
+    N, E = ndims(w), eltype(T)
+    T <: AbstractArray{<:Any,N} && isconcretetype(E) ? _array_example(E, axes(w), (w,)) : _unknown_layout
+end
+# Whether a rule gives a shape to what a line reads, and so is none of the lines that give that name a value.
+Base.@nospecializeinfer _goes_back(@nospecialize(infer)) = infer === _layout_back || infer isa _FilledLayout
 
 # The layout of `name` as far as the equations written so far give it, or
 # `nothing`. A read `x[i]` asks, before all layouts are resolved, whether `i`
@@ -956,7 +988,7 @@ end
 # (`_more_layouts!`): what a line is read by has to be true there (`_check_told`).
 # With `spare=false` the example of an input is not taken, and only what the
 # equations and `hints` say is an answer (`_spare_hinted`).
-function _layout_found(s, name::Symbol; again::Bool=false, spare::Bool=true)
+function _layout_found(s, name::Symbol; again::Bool=false, spare::Bool=true, rounds::Bool=false)
     layouts = s.layouts
     isnothing(layouts) && return nothing
     haskey(layouts.values, name) && return Some(layouts.values[name])
@@ -967,13 +999,22 @@ function _layout_found(s, name::Symbol; again::Bool=false, spare::Bool=true)
         (haskey(layouts.values, n) || n in seen) && continue
         push!(seen, n)
         for rule in layouts.rules
-            n in rule.outputs && !(rule in rules) || continue
+            n in rule.outputs && !_last_fill(rule) && !(rule in rules) || continue
             push!(rules, rule)
             append!(pending, rule.inputs)
         end
     end
     among = Symbol[n for n in seen if haskey(layouts.spares, n) && (spare || _spare_hinted(s, n))]
     found, unanswered, input = copy(layouts.values), _LayoutRule[], nothing
+    # A slice update asks only for the type of the index, which may come
+    # from a table indexed by a round number. The round has type Int even
+    # before its loop has a body. Keep that example local to this query
+    # so it cannot decide a later branch by the size of the table.
+    if rounds
+        for n in seen
+            n in s.build.rounds && get!(found, n, 1)
+        end
+    end
     while !haskey(found, name)
         k = findfirst(rule -> all(n -> haskey(found, n), rule.inputs), rules)
         if !isnothing(k)
@@ -1116,6 +1157,13 @@ const _Row = Union{LinearAlgebra.Transpose{T,<:AbstractVector{T}},LinearAlgebra.
 _row_example(flipped::Bool, T, n::Int) =
     flipped ? LinearAlgebra.Adjoint(Vector{T}(undef, n)) : LinearAlgebra.Transpose(Vector{T}(undef, n))
 _row_like(@nospecialize(row), T, n::Int) = _row_example(row isa LinearAlgebra.Adjoint, T, n)
+function _row_extent(flipped, T, axis)
+    if axis isa _NamedExtent
+        vector = _shape_array(T, (axis,))
+        return flipped ? LinearAlgebra.Adjoint(vector) : LinearAlgebra.Transpose(vector)
+    end
+    _row_example(flipped, T, length(axis))
+end
 
 function _has_row(@nospecialize(x))
     x isa Union{Tuple,NamedTuple} || return x isa _Row
@@ -1175,6 +1223,7 @@ Base.@nospecializeinfer function _checked_result(name::Symbol, @nospecialize(ker
 end
 
 function _array_example(T, ax, args)
+    any(r -> r isa _NamedExtent, ax) && return _shape_array(T, ax)
     for a in args
         a isa AbstractArray && !(a isa _Row) && eltype(typeof(a)) === T && axes(a) == ax && return a
     end
@@ -1188,8 +1237,8 @@ _layout_eltype(@nospecialize(x)) = x isa AbstractArray ? eltype(typeof(x)) : typ
 function _linear_example(@nospecialize(fn), T, ax, args::Vector{Any})
     at = findfirst(a -> a isa _Row, args)
     if !isnothing(at)
-        R = Base.promote_op(fn, Any[typeof(a) for a in args]...)
-        R !== Union{} && R <: _Row && return _row_like(args[at], T, length(ax[2]))
+        R = Base.promote_op(fn, Any[_storage_type(a) for a in args]...)
+        R !== Union{} && R <: _Row && return _row_extent(args[at] isa LinearAlgebra.Adjoint, T, ax[2])
     end
     _array_example(T, ax, args)
 end
@@ -1198,11 +1247,11 @@ function _product_example(@nospecialize(a), @nospecialize(b))
     a isa AbstractMatrix && b isa Union{AbstractMatrix,AbstractVector} || return _unknown_layout
     axes(a,2) == axes(b,1) || throw(DimensionMismatch("sampler matrix product contracted axes"))
     ax = b isa AbstractVector ? (axes(a,1),) : (axes(a,1), axes(b,2))
-    T = Base.promote_op(*, typeof(a), typeof(b))
+    T = Base.promote_op(*, _storage_type(a), _storage_type(b))
     T === Union{} && return _unknown_layout
     a isa _Row && b isa AbstractVector && return isconcretetype(T) && T <: Number ? zero(T) : _unknown_layout
     T <: AbstractArray && isconcretetype(eltype(T)) || return _unknown_layout
-    T <: _Row && return _row_like(a, eltype(T), length(axes(b, 2)))
+    T <: _Row && return _row_extent(a isa LinearAlgebra.Adjoint, eltype(T), axes(b, 2))
     _array_example(eltype(T),ax,(a,b))
 end
 
@@ -1230,7 +1279,8 @@ function _layout_callee(author, @nospecialize(op))
 end
 
 # The functions that give one number for an array.
-const _NUMBERS_OF_AN_ARRAY = (Base.sum, Base.prod, Base.maximum, Base.minimum, Base.all, Base.any, Base.length, LinearAlgebra.norm)
+const _NUMBERS_OF_AN_ARRAY = (Base.sum, Base.prod, Base.maximum, Base.minimum, Base.all, Base.any, Base.length, Base.firstindex,
+    Base.lastindex, LinearAlgebra.norm)
 
 function _layout_call(author, @nospecialize(op), args::Vector{Any}, broadcasted)
     fn = _layout_callee(author, op)
@@ -1246,12 +1296,12 @@ function _layout_call(author, @nospecialize(op), args::Vector{Any}, broadcasted)
     if !broadcasted && fn === LinearAlgebra.cholesky && length(args) == 1
         a = only(args)
         mat = a isa LinearAlgebra.Symmetric ? parent(a) : a
-        mat isa Matrix{<:Union{Float32,Float64}} || return _unknown_layout
+        mat isa Union{Matrix,_ShapeArray{<:Any,2}} && _layout_eltype(mat) <: Union{Float32,Float64} || return _unknown_layout
         size(mat,1) == size(mat,2) || throw(DimensionMismatch("Cholesky requires a square matrix"))
         # Only the representation and axes are needed. In particular, never
         # factor an input or inspect its numerical values to build a sampler.
-        return LinearAlgebra.Cholesky(similar(mat), 'U', 0)
-    elseif !broadcasted && fn === LinearAlgebra.Symmetric && length(args) in (1, 2) && first(args) isa Matrix
+        return LinearAlgebra.Cholesky(mat isa _ShapeArray ? mat : similar(mat), 'U', 0)
+    elseif !broadcasted && fn === LinearAlgebra.Symmetric && length(args) in (1, 2) && first(args) isa Union{Matrix,_ShapeArray{<:Any,2}}
         m = first(args)
         size(m,1) == size(m,2) || throw(DimensionMismatch("Symmetric requires a square matrix"))
         return LinearAlgebra.Symmetric(m)
@@ -1259,7 +1309,7 @@ function _layout_call(author, @nospecialize(op), args::Vector{Any}, broadcasted)
             length(args) == 1 && only(args) isa AbstractVecOrMat
         a = only(args)
         a isa AbstractVector && _layout_eltype(a) <: Number &&
-            return _row_example(fn === LinearAlgebra.adjoint, _layout_eltype(a), length(a))
+            return _row_extent(fn === LinearAlgebra.adjoint, _layout_eltype(a), axes(a,1))
         # The transpose of a row is a vector again.
         ax = a isa _Row ? (axes(a, 2),) : a isa AbstractVector ? (Base.OneTo(1), axes(a, 1)) : (axes(a, 2), axes(a, 1))
         return _array_example(eltype(a), ax, ())
@@ -1275,17 +1325,25 @@ function _layout_call(author, @nospecialize(op), args::Vector{Any}, broadcasted)
         # An array's size is an Int, or a tuple of them; like `length` below,
         # its layout is only its type. JAX emission keeps the value static.
         return length(args) == 1 ? map(zero, size(first(args))) : zero(Int)
+    elseif !broadcasted && fn in (Base.firstindex, Base.lastindex) && length(args) == 2 &&
+            first(args) isa AbstractArray && last(args) isa Integer
+        return zero(Int)
     elseif !broadcasted && fn === Base.vec && length(args) == 1 && only(args) isa AbstractArray
         a = only(args)
-        return _array_example(eltype(a), (Base.OneTo(length(a)),), (a,))
+        return _array_example(eltype(a), (_flat_extent(a),), (a,))
     elseif !broadcasted && fn === LinearAlgebra.diag && length(args) == 1 && only(args) isa AbstractMatrix
         a = only(args)
-        return _array_example(eltype(a), (Base.OneTo(min(size(a, 1), size(a, 2))),), ())
+        n = min(size(a,1), size(a,2))
+        if a isa _ShapeArray
+            x, y = map(r -> r.origin, axes(a))
+            return _shape_array(eltype(a), (_NamedExtent(n, x === y ? x : _axis_calculation(:min, x, y)),))
+        end
+        return _array_example(eltype(a), (Base.OneTo(n),), ())
     elseif !broadcasted && fn === LinearAlgebra.logdet && length(args) == 1 && only(args) isa LinearAlgebra.Cholesky
         return zero(eltype(only(args)))
     elseif !broadcasted && fn === (\) && length(args) == 2 && first(args) isa LinearAlgebra.Cholesky
         factor, rhs = args
-        rhs isa Union{Vector,Matrix} && eltype(rhs) === eltype(factor) || return _unknown_layout
+        rhs isa Union{Vector,Matrix,_ShapeArray{<:Any,1},_ShapeArray{<:Any,2}} && eltype(rhs) === eltype(factor) || return _unknown_layout
         size(factor,1) == size(rhs,1) || throw(DimensionMismatch("Cholesky solve right-hand side"))
         return rhs
     elseif !broadcasted && fn === LinearAlgebra.dot && length(args) == 2 && all(x -> x isa AbstractArray, args)
@@ -1311,7 +1369,7 @@ function _layout_call(author, @nospecialize(op), args::Vector{Any}, broadcasted)
     isempty(arrays) && return zero(T)
     if broadcasted
         # Every other operand is a number, which has no axes to combine.
-        return _array_example(T, Base.Broadcast.combine_axes(arrays...), args)
+        return _array_example(T, _broadcast_axes(arrays), args)
     elseif fn === (*) && length(arrays) == 2 && length(args) == 2
         return _product_example(args...)
     elseif fn in ((+),(-)) && length(arrays) == length(args)
@@ -1339,9 +1397,11 @@ function _layout_call_more(author, @nospecialize(op), args::Vector{Any}, broadca
     if !isempty(args) && args[1] isa Number
         # A number is read as an array of one entry: `sum(transpose(x) * y)`.
         fn in _NUMBERS_OF_AN_ARRAY && length(args) == 1 && return _number_or_unknown(Base.promote_op(fn, typeof(args[1])))
-        fn === Base.size && length(args) == 2 && args[2] isa Integer && return 0
+        fn in (Base.size, Base.firstindex, Base.lastindex) && length(args) == 2 && args[2] isa Integer && return 0
     end
-    fn isa Function ? _joint_example(fn, args) : _unknown_layout
+    fn isa Function || return _unknown_layout
+    joint = _joint_example(fn, args)
+    joint === _unknown_layout ? _traced_example(fn, args) : joint
 end
 _number_or_unknown(@nospecialize(T)) = isconcretetype(T) && T <: Number ? zero(T) : _unknown_layout
 
@@ -1539,18 +1599,27 @@ function _kernel_call_said(s, rule::_LayoutRule)
     "", false
 end
 
-# Why the choice in the equation of `rule` has no layout, as a sentence of the refusal, where each arm has one.
+# Why the choice in the equation of `rule` has no layout, as a sentence of the refusal, where each arm has one, and whether
+# that sentence has the way out.
 function _choice_said(s, rule::_LayoutRule)
     math = rule.infer
-    math isa _MathLayout && length(math.expressions) == 1 || return ""
+    math isa _MathLayout && length(math.expressions) == 1 || return "", false
     x = _strip_block(only(math.expressions))
-    Meta.isexpr(x, (:if, :elseif), 3) || return ""
+    Meta.isexpr(x, (:if, :elseif), 3) || return "", false
     env = _math_values(math, _operands(rule, s.layouts.values), true)
     a, b = _layout_expr(x.args[2], env, math.author), _layout_expr(x.args[3], env, math.author)
-    _layout_known(a) && _layout_known(b) || return ""
+    if isnothing(a) != isnothing(b)
+        taken = get(s.build.handed_as, first(rule.outputs), nothing)
+        what = isnothing(taken) ? "The value" : "`$(first(taken))`, the argument of `$(last(taken))`,"
+        advice = isnothing(taken) ? "write what follows for each arm under an `if` of its own" :
+            "write a call of `$(last(taken))` for each arm, under an `if`"
+        return "$what would be `nothing` or not as the run decides, and whether a value is `nothing` is fixed when the method is " *
+            "built. Instead, $advice. ", true
+    end
+    _layout_known(a) && _layout_known(b) || return "", false
     _same_layout(a, b) && return "An arm of this choice is or holds a matrix of one row or a transposed vector. Julia can " *
-        "calculate in different ways with the two, so the build gives such a choice no shape. "
-    "The arms of this choice, $(typeof(a)) and $(typeof(b)), must agree in type and array axes. "
+        "calculate in different ways with the two, so the build gives such a choice no shape. ", false
+    "The arms of this choice, $(typeof(a)) and $(typeof(b)), must agree in type and array axes. ", false
 end
 
 # A vector times a matrix of one row, as `x * transpose(y)`. A name that is given
@@ -1560,11 +1629,11 @@ end
 # no layout here. Beside the transpose itself they have that of `x .* transpose(y)`,
 # which is Julia's `BitMatrix` too.
 function _outer_example(@nospecialize(a), @nospecialize(b))
-    a isa Vector && b isa Union{Matrix,_Row} || return _unknown_layout
+    _storage_type(a) <: Vector && _storage_type(b) <: Union{Matrix,_Row} || return _unknown_layout
     size(b, 1) == 1 || throw(DimensionMismatch(
         "a vector of $(length(a)) entries times a matrix of $(size(b, 1)) rows; the matrix needs one row, as `transpose(y)` has"))
     T = _layout_pure_scalar(*, Any[eltype(typeof(a)), eltype(typeof(b))])
-    product = Base.promote_op(*, typeof(a), typeof(b))
+    product = Base.promote_op(*, _storage_type(a), _storage_type(b))
     !isnothing(T) && (product === Matrix{T} || T === Bool && product === BitMatrix) || return _unknown_layout
     _array_example(T, (axes(a, 1), axes(b, 2)), ())
 end
@@ -1573,15 +1642,52 @@ end
 # or under names, as `(; mu, m) = restart(step_size)`. It may take numbers
 # together too, as `update((; mu, m), rate)`. As for one number, inference
 # reads the function's code and never runs it, and only a pure function has a
-# layout.
+# layout. One number that it makes of such numbers has a layout too, as
+# `mean_of((; mu, m))`. For numbers alone `_layout_call` has said what there is.
 function _joint_example(@nospecialize(fn), args::Vector{Any})
     all(a -> a isa Number || _is_numbers(a), args) || return _unknown_layout
     T, _ = _pure_scalar(fn, Any[typeof(a) for a in args])
-    !isnothing(T) && T <: Union{Tuple,NamedTuple} && isbitstype(T) || return _unknown_layout
+    !isnothing(T) && T <: Number && !any(_is_numbers, args) ? _unknown_layout : _numbers_example(T)
+end
+# The example of a result of the type `T`: one number, or several in a tuple or a
+# named tuple that holds nothing else.
+function _numbers_example(@nospecialize(T))
+    T isa DataType && isbitstype(T) || return _unknown_layout
+    T <: Number && return zero(T)
+    T <: Union{Tuple,NamedTuple} || return _unknown_layout
     parts = Any[fieldtypes(T)...]
     !isempty(parts) && all(t -> t <: Number, parts) || return _unknown_layout
     zeros = Tuple(Any[zero(t) for t in parts])
     T <: NamedTuple ? NamedTuple{fieldnames(T)}(zeros) : zeros
+end
+# An array can be an argument of a recorded method, as in `all_near(before, after, tolerance)`.
+# Registration supplies source for translation. It proves neither purity nor the safety
+# of a write. Ask Julia for the result type without running the function. A transposed
+# vector kept as a matrix of one row could select another method, so has no layout here.
+function _traced_example(@nospecialize(fn), args::Vector{Any})
+    any(a -> a isa _Row, args) && return _unknown_layout
+    types = Any[typeof(a) for a in args]
+    # Even a method with keyword defaults dispatches on the positional arguments
+    # here. The source tables alone can select a broader method, or retain the
+    # source of a method since replaced under the same signature.
+    selected = Base._which(Tuple{typeof(fn), types...}; raise=false)
+    isnothing(selected) && return _unknown_layout
+    for sources in (ReactiveKernels._traceable_source, ReactiveKernels._traceable_keyword_source)
+        # Two recorded signatures can be ambiguous even when a third,
+        # unrecorded one resolves the call. Check before querying the table.
+        signature = Tuple{typeof(sources), Type{typeof(fn)}, (Type{T} for T in types)...}
+        record = Base._which(signature; raise=false)
+        isnothing(record) && return _unknown_layout
+        source = sources(typeof(fn), types...)
+        isnothing(source) && continue
+        selected.method.sig == source[4] || continue
+        selected.method.primary_world <= record.method.primary_world || continue
+        # A wrapper that supplies omitted positional arguments dispatches
+        # again. Its signature says nothing about the method called then.
+        length(source) >= 9 && !isempty(source[9]) && return _unknown_layout
+        return _numbers_example(Base.promote_op(fn, types...))
+    end
+    _unknown_layout
 end
 _is_numbers(@nospecialize(x)) = x isa Union{Tuple,NamedTuple} && nfields(x) > 0 && all(i -> getfield(x, i) isa Number, 1:nfields(x))
 
@@ -1596,7 +1702,7 @@ function _layout_keyword_call(author, @nospecialize(op), args::Vector{Any}, @nos
     all(t -> t <: Number, ts) && (broadcasted || isempty(arrays)) || return _unknown_layout
     T, _ = _pure_scalar(Core.kwcall, Any[typeof(keywords), typeof(fn), ts...])
     !isnothing(T) && isbitstype(T) && T <: Number || return _unknown_layout
-    isempty(arrays) ? zero(T) : _array_example(T, Base.Broadcast.combine_axes(arrays...), args)
+    isempty(arrays) ? zero(T) : _array_example(T, _broadcast_axes(arrays), args)
 end
 
 # What an anonymous function returns for one entry of each array.
@@ -1737,11 +1843,10 @@ const _CALLED_LATER = Symbol("#called later")
 # So does this one, where the block around the text binds a name that the equation calls: what stands under it is a
 # dictionary of these names. Such a name goes before one of the module, as in Julia.
 const _OF_THE_BLOCK = Symbol("#of the block")
-# And so does this one, for the question of `_kernel_dotted` alone: whether a value is one number.
-const _ASKED_FOR_A_NUMBER = Symbol("#asked for a number")
 # And so does this one, for `_check_arms` alone: what stands under it is a list, which gets the choices whose arms do not go
 # together, each once and with what its arms are (`_arms_apart`).
 const _ARMS_APART = Symbol("#arms apart")
+const _ARM_NAMES = Symbol("#arm names")
 _asks_arms(env::Dict{Symbol,Any}) = haskey(env, _ARMS_APART)
 _arms_of(env::Dict{Symbol,Any}) = get(env, _ARMS_APART, nothing)
 function _tell_apart!(env::Dict{Symbol,Any}, x::Expr, @nospecialize(a), @nospecialize(b))
@@ -1749,6 +1854,7 @@ function _tell_apart!(env::Dict{Symbol,Any}, x::Expr, @nospecialize(a), @nospeci
     isnothing(kinds) && return nothing
     # An `elseif` is said as the choice that it is.
     x.head === :elseif && (x = Expr(:if, Any[_strip_block(part) for part in x.args]...))
+    haskey(env, _ARM_NAMES) && (x = _said_replaced(x, Dict{Symbol,Any}(env[_ARM_NAMES])))
     arms = env[_ARMS_APART]::Vector{Any}
     any(y -> first(y) == x, arms) || push!(arms, x => kinds)
     nothing
@@ -1793,7 +1899,6 @@ function _layout_of_form(x::Expr, env::Dict{Symbol,Any}, author::Module)
         return _layout_expr(_do_as_call(x), env, author)
     elseif x.head in (:if, :elseif) && length(x.args) == 3
         a, b = _layout_expr(x.args[2], env, author), _layout_expr(x.args[3], env, author)
-        haskey(env, _ASKED_FOR_A_NUMBER) && a isa Number && b isa Number && return a
         _tell_apart!(env, x, a, b)
         _layout_known(a) && _layout_known(b) && _same_layout(a, b) || return _unknown_layout
         return !_has_one_row(a) || _asks_arms(env) && isnothing(_arms_apart(a, b)) ? a : _unknown_layout
@@ -1878,7 +1983,7 @@ function _layout_expr(@nospecialize(x), env::Dict{Symbol,Any}, author::Module)
             for (d, i) in enumerate(idx)
                 at = i === Symbol(":") ? Colon() : _layout_expr(i,env,author)
                 if at isa Colon
-                    push!(kept, length(idx) == 1 ? Base.OneTo(length(a)) : axes(a, d))
+                    push!(kept, length(idx) == 1 ? _flat_extent(a) : axes(a, d))
                 elseif at isa AbstractVector{<:Integer} && !(at isa AbstractVector{Bool})
                     push!(kept, axes(at, 1))
                 elseif !(at isa Integer)
@@ -1887,7 +1992,7 @@ function _layout_expr(@nospecialize(x), env::Dict{Symbol,Any}, author::Module)
             end
             # `r[:, rows]` of a row is a row.
             a isa _Row && length(idx) == 2 && length(kept) == 2 && first(idx) === Symbol(":") &&
-                return _row_like(a, T, length(kept[2]))
+                return _row_extent(a isa LinearAlgebra.Adjoint, T, kept[2])
             return isempty(kept) ? zero(T) : _array_example(T, Tuple(kept), ())
         elseif a isa Number && !isempty(idx) && haskey(env, _SECOND_PASS)
             # A number is read as an array of one entry, as in `_layout_call_more`.
@@ -1973,7 +2078,7 @@ function _layout_expr(@nospecialize(x), env::Dict{Symbol,Any}, author::Module)
         # A row stays one there, and so do several rows of one kind.
         turned = row isa LinearAlgebra.Adjoint
         f === :map && row isa _Row && all(a -> a isa _Row && (a isa LinearAlgebra.Adjoint) === turned && axes(a) == ax, arrays) &&
-            return _row_like(row, typeof(value), length(row))
+            return _row_extent(turned, typeof(value), axes(row,2))
         f === :map && return all(a -> axes(a) == ax, arrays) ? _array_example(typeof(value), ax, arrays) : _unknown_layout
         T = Base.promote_op(getglobal(Base,f), Array{typeof(value),length(ax)})
         return isconcretetype(T) && T <: Number ? zero(T) : _unknown_layout
@@ -2002,7 +2107,7 @@ function _layout_expr(@nospecialize(x), env::Dict{Symbol,Any}, author::Module)
         n = last(operands)
         Meta.isexpr(n, :call, 2) && first(n.args) === :length || return _unknown_layout
         like = _layout_expr(last(n.args),env,author)
-        return like isa AbstractArray ? _array_example(Float64, (Base.OneTo(length(like)),), (like,)) : _unknown_layout
+        return like isa AbstractArray ? _array_example(Float64, (_flat_extent(like),), (like,)) : _unknown_layout
     end
     if startswith(String(f),".")
         f = Symbol(chop(String(f);head=1,tail=0))

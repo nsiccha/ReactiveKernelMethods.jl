@@ -4,10 +4,6 @@ import DifferentiationInterface
 import LinearAlgebra
 import LogExpFunctions
 import ReactiveKernels
-# Register the JAX printer before defining translations or running the workload.
-# Callers of JAX text need only load ReactiveKernelMethods. Whoever asks for C++
-# loads ReactiveKernelsCpp (`back_ends.jl`).
-import ReactiveKernelsJAX
 import MutatingFunctions
 import TOML
 import Treebars
@@ -44,13 +40,14 @@ export nuts_transition_kernel, nuts_segment_kernel, nuts_step_size_search_kernel
 export reactive_nuts_method, reactive_nuts_state, reactive_nuts_prototypes,
        nuts_inputs, nuts_outputs, nuts_randomness, jax_nuts_source, nuts_cpp_source, nuts_cpp_header
 export NUTSRule, DynamicHMCRule, StanRule, BlackJAXRule, nuts_pieces
+export nuts_tree
 export nuts_advance_kernel, nuts_advance_state, nuts_advance_method, nuts_advance_inputs, nuts_advance_outputs,
     nuts_advance_prototypes, nuts_advance_result
 export nuts_variates_kernel
 export nuts_segment_method, nuts_segment_inputs, nuts_segment_outputs, nuts_segment_prototypes,
        nuts_segment_cpp_source, nuts_segment_cpp_header, dual_averaging_rule, dual_averaging_state,
     dual_averaging_settings, dual_averaging_start, dual_averaging_restart, dual_averaging_update,
-    dual_averaging_update_used, nuts_step_size_search_method,
+    dual_averaging_update_used, dual_averaging_averaged_step_size, nuts_step_size_search_method,
     nuts_step_size_search_inputs, nuts_step_size_search_locals, nuts_step_size_search_outputs,
     nuts_step_size_search_prototypes, nuts_step_size_search_cpp_source, nuts_step_size_search_cpp_header,
     nuts_variates, nuts_variates_cpp_source, nuts_variates_cpp_header,
@@ -71,9 +68,11 @@ include("bindings.jl")
 include("indexed.jl")
 include("state.jl")
 include("kernel_syntax.jl")
+include("kernel_forms.jl")
 include("kernel_bank.jl")
 include("kernel_methods.jl")
 include("kernel_static.jl")
+include("kernel_known.jl")
 include("kernel_given.jl")
 include("kernel_extensions.jl")
 include("diagnostics.jl")
@@ -87,8 +86,10 @@ include("cdar.jl")
 include("program.jl")
 include("kernel_extension_bodies.jl")
 include("source_layout.jl")
+include("named_axes.jl")
 include("authoring.jl")
 include("kernel_records.jl")
+include("kernel_configured.jl")
 include("kernel_names.jl")
 include("stored_outside.jl")
 include("resolved_program.jl")
@@ -126,6 +127,7 @@ include("nuts_kernels.jl")
 include("leapfrog.jl")
 include("nuts.jl")
 include("nuts_state.jl")
+include("nuts_tree.jl")
 include("nuts_jax.jl")
 include("nuts_cpp.jl")
 include("nuts_segment.jl")

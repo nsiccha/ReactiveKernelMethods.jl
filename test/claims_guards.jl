@@ -14,8 +14,8 @@ module ClaimsGuards
 #    names, except for the recorded private names and field reads. A name
 #    that only a later ReactiveKernels has is recorded as well, and is taken
 #    under a static test of that name.
-# 3. Only the recorded imports and the NUTS translation need back ends in
-#    the main module. An extension may name a back end only if it loads with it.
+# 3. The main module names no printer in code. An extension may name a
+#    printer only if it loads with it.
 # 4. The form that calls an update in a lowered text is made by one function,
 #    and every function that takes one apart is on the list.
 using Test, TOML
@@ -163,6 +163,9 @@ const RK_PRIVATE = Dict(
     # `_julia_math_step`, which writes a copy that ReactiveKernels put in straight into the result.
     :_owned_copy => 1,
     :_recipe_source_names => 4, :_record_struct => 3, :_source_captures => 2, :_source_record => 2,
+    # `_traced_example` checks whether a positional or keyword method has a
+    # recorded @traceable body before inferring its result on array inputs.
+    :_traceable_source => 1, :_traceable_keyword_source => 1,
     # `_written_names`, which asks the check of writes about a text in the author's words.
     :_written_values => 1,
     :_stable_generated_name => 1, :kernel_sourceop_form => 2,
@@ -199,6 +202,9 @@ const RK_FIELD_READS = Dict(
     "src/kernel_bank.jl" => [:graph => 1, :ports => 1],
     # `_followed_kernel`, which follows the results of a kernel through its equations.
     "src/kernel_given.jl" => [:ports => 1],
+    # `_held_phase!`, which puts the equations of a held state's phase point on the values of its holder, and gives the
+    # inputs that the holder leaves out a value of their own.
+    "src/kernel_configured.jl" => [:have_names => 1, :port_order => 1],
     # `_kr_several`, which asks for the names of a kernel's results, and `_kr_results_call`, which asks how many inputs it
     # has; and the reads of a kernel that a text calls: in a phase point (`_renamed_ports`), in the cell of a comprehension
     # (`_kernel_map`), by name (`_kernel_calls_named`, `_kernel_named_call`) and with a function of `bindings` among its
@@ -391,20 +397,13 @@ end
 # loads none of them: a back end stands in `[weakdeps]`, never in `[deps]`, and
 # the code that needs one is in an extension that loads with it.
 #
-# C++ stands in `[weakdeps]` without an extension: this package's functions ask
-# whether the printer is loaded and name it when it is not (`src/back_ends.jl`;
-# `test/back_ends.jl` holds that). The main module still loads JAX for callers,
-# so a change to that printer rebuilds this package. Remove the exception when
-# JAX moves to a weak dependency too.
+# Only JAX has an extension for the optional precompile workload. Both
+# printers register themselves and both have a missing-printer check.
 #
 # Not caught here: a back end that another package in `[deps]` loads, which
 # `Project.toml` does not show, and a package loaded by a name that is put
 # together or held in a string (`Symbol("...")`, `Base.require` with a name).
 const RK_BACKENDS = (:ReactiveKernelsCpp, :ReactiveKernelsJAX, :ReactiveKernelsJS, :ReactiveKernelsFlatPPL)
-# The exception: the back ends in `[deps]`, and for a file of `src` the names
-# it spells, one for each place.
-const RK_BACKENDS_IN_DEPS = [:ReactiveKernelsJAX]
-const RK_BACKENDS_IN_SRC = Dict("src/ReactiveKernelMethods.jl" => RK_BACKENDS_IN_DEPS)
 
 @testset "back ends of ReactiveKernels in the main module and extensions" begin
     # The scan sees a name in code, quoted or not, and ignores strings and comments.
@@ -433,17 +432,15 @@ const RK_BACKENDS_IN_SRC = Dict("src/ReactiveKernelMethods.jl" => RK_BACKENDS_IN
     end
 
     project = TOML.parsefile(joinpath(ROOT, "Project.toml"))
-    @test [name for name in RK_BACKENDS if haskey(project["deps"], String(name))] == RK_BACKENDS_IN_DEPS
+    @test isempty(intersect(string.(RK_BACKENDS), keys(project["deps"])))
     # From Julia 1.11 on, Pkg does not read a project file with a source for a
     # package that stands in neither table, and a weak dependency alone does not
     # count. Julia 1.10, on which these tests run, takes such a file.
     @test setdiff(keys(project["sources"]), keys(project["deps"]), keys(project["extras"])) == Set{String}()
     sources = julia_sources(ROOT, ("src",))
-    # An entry for a file that is gone would hold nothing.
-    @test setdiff(collect(keys(RK_BACKENDS_IN_SRC)), sources) == String[]
     for file in sources
         tree = parse_julia(joinpath(ROOT, file))
-        @test (file, spelled_symbols(tree, RK_BACKENDS)) == (file, get(RK_BACKENDS_IN_SRC, file, Symbol[]))
+        @test (file, spelled_symbols(tree, RK_BACKENDS)) == (file, Symbol[])
     end
     # In `ext/` a file may name the back ends that every extension it is loaded
     # with has among its triggers. A file no extension reaches may name none.

@@ -1,3 +1,5 @@
+import ReactiveKernelsJAX
+
 @kernel sync_cached(x) = begin
     y = 2 .* x
     next_x = x .+ 1
@@ -21,5 +23,9 @@ end
     @test all(s -> isvalid(s, :y), states)
     @test read!.(states, :x) == [2., 3.]
     @test read!.(states, :y) == [2., 4.]
-    write(joinpath(@__DIR__, "generated", "synchronized.py"), jax_source(method))
+    source = jax_source(method)
+    # jax_parity.py can run on a fresh checkout. Check its input before replacing it.
+    fixture = joinpath(@__DIR__, "generated", "synchronized.py")
+    @test isfile(fixture) && read(fixture, String) == source
+    write(fixture, source)
 end

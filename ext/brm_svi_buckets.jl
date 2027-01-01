@@ -1,3 +1,11 @@
+# What the port asks of a unit's factor (`brm_svi_unit_factor`): the rank of a
+# structured one, whether it is dense with coordinates, and how many normals one
+# draw of the unit takes.
+_svi_rank(factor) = factor.structured ? size(factor.loading, 2) : nothing
+_svi_dense(factor) = !factor.structured && !isempty(factor.root)
+_svi_noise_length(problem, q, i) =
+    length(problem.units[i]) + something(_svi_rank(BRM.brm_svi_unit_factor(q, i)), 0)
+
 # Factor dimensions, row shapes and centering cell layouts are static within a
 # bucket. Station labels in a model's density always refer to the original fit.
 function _svi_buckets(problem, q)
@@ -6,10 +14,9 @@ function _svi_buckets(problem, q)
     packed = isnothing(get(problem, :field_sweep, nothing)) ? get(problem, :fields, nothing) : nothing
     groups = Vector{Vector{Int}}()
     lookup = Dict()
-    for i in eachindex(q.M)
-        factor = q.Λ[i]
-        rank = factor isa BRM._BRMSVIUnitPrecision ? size(factor.factor.Β, 2) : nothing
-        coupling = hasproperty(q, :coupling) ? size(q.coupling.V[i]) : ()
+    for i in eachindex(problem.units)
+        h = problem.coupling
+        coupling = isnothing(h) ? () : (length(h.rows[i]), length(h.columns[i]))
         cells = if problem.centering === nothing
             ()
         else
@@ -22,8 +29,9 @@ function _svi_buckets(problem, q)
                 end
             end)
         end
-        width = hasproperty(q, :centering) ? length(q.centering.x[i]) : 0
-        key = (length(q.M[i]), rank, coupling, width, cells, _svi_carried_shape(problem.prior, i),
+        width = isnothing(problem.centering) ? 0 : problem.centering.ncells[i]
+        key = (length(problem.units[i]), _svi_rank(BRM.brm_svi_unit_factor(q, i)), coupling, width, cells,
+               _svi_carried_shape(problem.prior, i),
                _svi_field_shapes(packed, i))
         group = get!(lookup, key) do
             push!(groups, Int[])
@@ -32,7 +40,7 @@ function _svi_buckets(problem, q)
         push!(groups[group], i)
     end
     map(groups) do ids
-        local_ids = zeros(Int, length(q.M))
+        local_ids = zeros(Int, length(problem.units))
         local_ids[ids] .= eachindex(ids)
         (; ids, local_ids)
     end
@@ -40,9 +48,9 @@ end
 
 function _svi_carried_shape(prior, i)
     (isnothing(prior) || !prior.carried[i]) && return nothing
-    c, f = prior.coupling[i], prior.units.Λ[i]
+    c = prior.coupling[i]
     (isnothing(c) ? nothing : size(c.W), !isnothing(prior.controls[i]),
-        f isa BRM._BRMSVIUnitPrecision ? size(f.factor.Β, 2) : nothing)
+        _svi_rank(BRM.brm_svi_unit_factor(prior.units, i)))
 end
 
 # The previous window stays frozen over the fit, including a checkpoint resume.
@@ -51,10 +59,11 @@ function _svi_carried(prior, ids)
     isnothing(_svi_carried_shape(prior, first(ids))) && return nothing
     u = prior.units
     rows(fn) = stack(fn, ids; dims=1)
-    factors = if u.Λ[first(ids)] isa BRM._BRMSVIUnitPrecision
-        (; log_scale=rows(i -> u.Λ[i].factor.ρ), loading=rows(i -> u.Λ[i].factor.Β))
+    factor(i) = BRM.brm_svi_unit_factor(u, i)
+    factors = if factor(first(ids)).structured
+        (; log_scale=rows(i -> factor(i).log_scale), loading=rows(i -> factor(i).loading))
     else
-        (; precision=rows(i -> u.Λ[i]), root=rows(i -> u.U[i]))
+        (; precision=rows(i -> factor(i).precision), root=rows(i -> factor(i).root))
     end
     c = prior.coupling
     coupling = if !isnothing(c[first(ids)])
@@ -63,39 +72,6 @@ function _svi_carried(prior, ids)
     end
     controls = isnothing(prior.controls[first(ids)]) ? nothing : rows(i -> prior.controls[i])
     (; mean=rows(i -> u.M[i]), factors..., coupling, controls)
-end
-
-function _svi_bucket_q(q, ids)
-    group = merge(q, (; M=view(q.M, ids), U=view(q.U, ids), Λ=view(q.Λ, ids), unit_opt=view(q.unit_opt, ids)))
-    if hasproperty(q, :centering)
-        h = q.centering
-        group = merge(group, (; centering=merge(h, (; x=view(h.x, ids), opt=view(h.opt, ids)))))
-    end
-    if hasproperty(q, :coupling)
-        h = q.coupling
-        rows = (; V=view(h.V, ids), rows=view(h.rows, ids), columns=view(h.columns, ids))
-        if hasproperty(h, :noise)
-            rows = merge(rows, (; noise=view(h.noise, ids), updates=view(h.updates, ids)))
-        end
-        group = merge(group, (; coupling=merge(h, rows)))
-    end
-    group
-end
-
-mutable struct _SVIBucketState{Q,A,E,P,V}
-    q::Q
-    adam::A
-    unit_entropy::E
-    entropy_sum::Float64
-    average::P
-    averaged_through::V
-end
-
-function _svi_bucket_run(run, ids)
-    entropy = view(run.unit_entropy, ids)
-    average = isnothing(run.average) ? nothing : _svi_bucket_q(run.average, ids)
-    _SVIBucketState(_svi_bucket_q(run.q, ids), run.adam, entropy, sum(entropy), average,
-        view(run.averaged_through, ids))
 end
 
 # Reader sites belong to the original units, independent of the grouping by
@@ -111,38 +87,23 @@ end
 
 # The visit of a batch of `B` slots to its reader sites, from RKM's source.
 # Only the shapes and types of these examples matter.
-function _svi_site_visits(problem, q, B)
+function _svi_site_visits(problem, B)
     layout = _svi_site_layout(problem)
-    T, D = eltype(q.μ), length(q.μ)
-    entries, coordinates = length(layout.coordinate), length(layout.position)
-    RKM.reader_site_visits(problem.kernels; precision=zeros(T, entries), pull=zeros(T, entries),
-        seen=fill(false, length(layout.offsets) - 1), precision_sum=zeros(T, coordinates),
-        pull_sum=zeros(T, coordinates), layout.offsets, layout.coordinate, layout.position, batch=zeros(Int, B),
-        mean=q.μ, log_scale=q.ρ, draw=q.μ, epsilon=q.μ, gradient=zeros(T, D, B), step=zero(T), scale=zero(T))
+    D, entries, coordinates = length(problem.globals), length(layout.coordinate), length(layout.position)
+    RKM.reader_site_visits(problem.kernels; precision=zeros(entries), pull=zeros(entries),
+        seen=fill(false, length(layout.offsets) - 1), precision_sum=zeros(coordinates),
+        pull_sum=zeros(coordinates), layout.offsets, layout.coordinate, layout.position, batch=zeros(Int, B),
+        mean=zeros(D), log_scale=zeros(D), draw=zeros(D), epsilon=zeros(D), gradient=zeros(D, B), step=0.0, scale=0.0)
 end
 
-function _svi_upload_sites(py, sites)
-    put(x) = _svi_put(py, x)
-    own(x) = _svi_put_own(py, x)
-    pytuple((put(reduce(vcat, sites.precision)), put(reduce(vcat, sites.pull)),
-        put(collect(sites.seen)), own(sites.precision_sum), own(sites.pull_sum)))
-end
+# The five buffers of `brm_svi_state`'s `sites`. The incremental sums cross as
+# they are, with their rounding, so that a checkpoint keeps it.
+_svi_upload_sites(py, sites) =
+    _svi_put(py, (sites.precision, sites.pull, sites.seen, sites.precision_sum, sites.pull_sum))
 
-function _svi_download_sites!(py, sites, state)
-    precision, pull, seen, precision_sum, pull_sum = py.jax.device_get(state)
-    host(x) = pyconvert(Array, py.np.asarray(x))
-    for (rows, src) in ((sites.precision, precision), (sites.pull, pull))
-        flat = host(src)
-        start = 1
-        for row in rows
-            copyto!(row, 1, flat, start, length(row))
-            start += length(row)
-        end
-    end
-    # Keep the incremental sums, including their rounding across checkpoints.
-    copyto!(sites.seen, host(seen))
-    copyto!(sites.precision_sum, host(precision_sum))
-    copyto!(sites.pull_sum, host(pull_sum))
+function _svi_download_sites(py, state)
+    precision, pull, seen, precision_sum, pull_sum = (_svi_host(py, x) for x in py.jax.device_get(state))
+    (; precision, pull, seen, precision_sum, pull_sum)
 end
 
 function _svi_site_inputs(py, draws, opts, B)
@@ -154,7 +115,7 @@ function _svi_site_inputs(py, draws, opts, B)
     pytuple(map(py.np.asarray, (batch, getproperty.(opts, :site_step), getproperty.(opts, :site_scale))))
 end
 
-function _svi_bucket_draw(row, q, bucket, B, orthogonal, reoptimize=0)
+function _svi_bucket_draw(row, problem, q, bucket, B, orthogonal, reoptimize=0)
     indices = row.batch.indices
     slots = min.(1:B, length(indices))
     mask = collect(1:B .<= length(indices))
@@ -170,10 +131,8 @@ function _svi_bucket_draw(row, q, bucket, B, orthogonal, reoptimize=0)
             # No random values are consumed for padding. The bucket has no
             # visits this iteration and retains its complete device state.
             i = first(bucket.ids)
-            d = length(q.M[i])
-            f = q.Λ[i]
-            zero_draw = f isa BRM._BRMSVIUnitPrecision ? zeros(d + size(f.factor.Β, 2)) :
-                orthogonal && d > 0 ? zeros(d, d) : zeros(d)
+            n = _svi_noise_length(problem, q, i)
+            zero_draw = orthogonal && _svi_dense(BRM.brm_svi_unit_factor(q, i)) ? zeros(n, n) : zeros(n)
             draws = fill(zero_draw, B)
             selected = ones(Int, B)
         else
@@ -183,11 +142,12 @@ function _svi_bucket_draw(row, q, bucket, B, orthogonal, reoptimize=0)
         end
     end
     i = bucket === nothing ? first(indices) : first(bucket.ids)
-    normals = q.Λ[i] isa BRM._BRMSVIUnitPrecision ? stack(draws) :
+    factor = BRM.brm_svi_unit_factor(q, i)
+    normals = factor.structured ? stack(draws) :
         stack(u isa AbstractVector ? reshape(u, length(u), 1) : u for u in draws)
-    extra = if reoptimize > 0 && orthogonal && BRM._brm_svi_dense_unit(q, i)
+    extra = if reoptimize > 0 && orthogonal && _svi_dense(factor)
         # A skipped bucket draws nothing. Reuse an occupied slot for padding.
-        d = length(q.M[i])
+        d = length(problem.units[i])
         extra_normals = any(mask) ? stack(k -> stack(row.reoptimization[k]; dims=1), src; dims=1) :
             zeros(B, reoptimize, d, d)
         (; extra_normals)

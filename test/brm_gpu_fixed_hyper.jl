@@ -4,6 +4,7 @@
 # (JULIA_CONDAPKG_BACKEND=Null, JULIA_PYTHONCALL_EXE), under a GPU slot.
 using Test, Distributions, CategoricalArrays, LogDensityProblems, Random
 using BayesianRegressionModels, ReactiveKernelMethods, ReactiveKernelsPPL, ReactiveKernelsDistributionKernels
+import ReactiveKernelsJAX
 using DifferentiationInterface: AutoEnzyme
 import Enzyme
 

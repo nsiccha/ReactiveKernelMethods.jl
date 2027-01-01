@@ -301,7 +301,8 @@ end
             kept = read!(state, :draw_index)
             @test kept == 0 || read!(state, :stepsize_adaptation_limit) == 0
             @test read!(state, :phase) == (kept == 0 ? 1 : 3)
-            @test read!(state, :initial_step) == step
+            @test read!(state, :initial_step) === step
+            @test (read!(state, :da_m), read!(state, :da_t)) === (0, 0.0)
             @test step != 1
             @test trial_ratio(g, q, p, inverse_mass, step) >= threshold
             @test trial_ratio(g, q, p, inverse_mass, 2 * step) <= threshold
@@ -329,7 +330,7 @@ end
                 # transition of the epoch reads the step size to keep, and no update has run before it.
                 reached, steady = advance!(state -> read!(state, :restarts) == restart, state, step)
                 @test reached && steady
-                @test read!(state, :da_m) == 1
+                @test (read!(state, :da_m), read!(state, :da_t)) === (0, 0.0)
                 # The restart leaves the chain to search again at the start of its next round, and the
                 # chain starts no transition before.
                 @test read!(state, :phase) == 2

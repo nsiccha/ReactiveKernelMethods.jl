@@ -20,6 +20,7 @@
 module DiagnosticsTests
 using Test
 using ReactiveKernelMethods
+import ReactiveKernelsJAX
 # The parts and the kernel are not exported.
 using ReactiveKernelMethods: prefix_sortperm, average_ranks, rank_normal_scores, normal_quantile, linear_quantile,
     values_change, chain_halves, chain_variances, chain_autocovariance, chain_autocovariances, psis_tail_length,
@@ -555,11 +556,10 @@ end
     target = 40.0
     inputs = (; draws=saved.draws, counted=saved.counted, n=50, target)
     outputs = (:n, :reached, :bulk, :tail, :rhat, :finite)
-    # The hint is an example of what the held kernel's `got` holds, as `ess_rhat_method` gives one for its own.
-    # Without it the method is not built today: the layout of the look's fields is not inferred, and the error
-    # asks for the hint.
-    hint = (; look=(; got=(0.0, 0.0, 0.0, true)))
-    stream = compile_state_transition(Holder.stream, :extend!, inputs; outputs, hints=hint)
+    # Versions through 0.1.100 need an example of what the held kernel's `got` holds. A call that gives it is built too.
+    stream = compile_state_transition(Holder.stream, :extend!, inputs; outputs)
+    told = compile_state_transition(Holder.stream, :extend!, inputs; outputs, hints=(; look=(; got=(0.0, 0.0, 0.0, true))))
+    @test isequal(run!(told), run!(stream))
     prepared = prepare_julia(stream)
     # The update lets 50 more draws count, and the look's numbers are those of the draws that count after it.
     for before in (50, 100)

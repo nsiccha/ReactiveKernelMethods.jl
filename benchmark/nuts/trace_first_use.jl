@@ -28,6 +28,9 @@ const LOADED_AFTER = ARGS[3:end]
 
 using LinearAlgebra
 import ReactiveKernelMethods as RKM
+if CASE in ("jax_nuts", "warmup_text")
+    import ReactiveKernelsJAX
+end
 
 function jax_nuts()
     target = RKM.BlackBoxKernel(:eval; native=RKM.NativeBinding((q, c) -> error("supply a model target")),

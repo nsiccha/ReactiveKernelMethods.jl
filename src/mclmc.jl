@@ -698,7 +698,8 @@ function mclmc_method(; value_and_gradient=nothing, logdensity=nothing, ad_backe
     entry = (; position=q, direction=Vector{Float64}(direction), chain.scale, control, chain.rng,
         chain.step_size, chain.decoherence_length, row.kicks, row.drifts, start...)
     outputs = (:position, :direction, :logdensity, :gradient, :energy_error, :rng)
-    step = compile_state_transition(microcanonical_phasepoint, mclmc_step!, entry; outputs,
+    step = _compile_state_transition(microcanonical_phasepoint, mclmc_step!, entry; outputs,
+        coordinates=(:direction, :scale, :gradient),
         bindings=(; target=_sampler_binding(:value_and_gradient, joint)),
         hints=(; logdensity=0.0, gradient=q))
     # A call is held to what this constructor asks, its numbers are converted as they are here, and it takes its
@@ -938,9 +939,10 @@ function mclmc_tuning_method(; value_and_gradient=nothing, logdensity=nothing, a
         n_length=Int(n_length), trace=zeros(length(q), Int(capacity)))
     outputs = (:step_size, :decoherence_length, :scale, :position, :direction, :logdensity, :gradient, :rng,
         :n_step_size_failed, :n_scale_failed, :n_length_failed)
-    tuning = compile_state_transition(microcanonical_phasepoint, mclmc_tune!, entry; outputs,
+    tuning = _compile_state_transition(microcanonical_phasepoint, mclmc_tune!, entry; outputs,
+        coordinates=(:scale, :gradient),
         bindings=(; target=_sampler_binding(:value_and_gradient, joint)),
-        hints=(; logdensity=0.0, gradient=q, inverse_ess=0.0))
+        hints=(; logdensity=0.0, gradient=q))
     # A call is held to what this constructor asks, its numbers are converted as they are here, and it takes its
     # stream's key from a Julia generator.
     draws_from(_checks_entry(tuning, _mclmc_entry; sized=(:position,), numbers=(:step_size, :decoherence_length,

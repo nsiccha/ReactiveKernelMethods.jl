@@ -4,6 +4,7 @@
 import ReactiveKernels
 module JAXStaticSizes
 using ReactiveKernelMethods: @kernel
+import ReactiveKernelsJAX
 using ReactiveKernels: @traceable
 import ReactiveKernels
 
@@ -92,13 +93,11 @@ end
     return value
 end
 
-# The call alone is refused for its size, which composing the record's
-# producer cures; the composed call then stops at a construct RK does not
-# translate, the keyword `init` to `maximum` of PreWarmupHMC's online refit.
-# The refusal names that construct first.
+# Composing the record's producer makes the length static. The printer still
+# cannot distinguish a dense vector from a view by its element type and rank.
 @traceable function framed_peak(fc)
     v = fill(fc.control, fc.cfg.n)
-    maximum(v; init = 0.0)
+    typeof(v) === Vector{Float64} ? maximum(v) : -maximum(v)
 end
 @kernel mixed_blocked!(s, cfg, scale) = begin
     control = scale + 1.0
@@ -356,7 +355,7 @@ _variates_py(M::AbstractMatrix) = "[" * join(("[" * join((_variates_py(M[i, j]) 
     @test blocked isa ReactiveKernels.JAXEmissionError
     # The composed call's refusal leads; the call alone's follows it, after
     # the input whose producing call was composed in.
-    @test startswith(blocked.message, "keyword arguments init to `maximum` have no JAX translation")
+    @test occursin("only the element type and the number of dimensions are known", blocked.message)
     @test occursin(r"once the calls that produce its input `[^`]*fc` are composed into it", blocked.message)
     @test occursin("The call alone fails with: an array whose length depends on data", blocked.message)
     @test occursin(r"in the transition's call that computes \([^)]*A\) from \([^)]*fc\)", blocked.message)

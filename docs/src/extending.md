@@ -4,16 +4,17 @@
 using Main.KernelPages: code, files
 ```
 
-The samplers of this package are methods built from texts. Another package adds code to one without copying those texts, in four ways:
+The samplers of this package are methods built from texts. Another package adds code to one without copying those texts, in five ways:
 
 - it listens at a point that the method names;
 - it keeps a running statistic there with one of the package's accumulators;
+- it holds the NUTS tree in a state of its own, which owns the step;
 - it puts a routine or a rule of its own in place of a part that the method opens;
 - it chooses the texts of a NUTS method by a type of its own.
 
 What added code reads and writes is checked when the method is built. A method without added code is the program it was before.
 
-Every text on this page is one that `test/extensions.jl` builds and runs.
+Every text on this page is one that `test/extensions.jl` or `test/nuts_tree.jl` builds and runs.
 
 ## Listen at a point
 
@@ -61,7 +62,7 @@ A header names what the observer depends on besides the points:
 
 A setting is a keyword of the prototype's builder, `warmuphmc_prototype` or `fixed_dense_prototype`. Any other name of the method is refused when the method is built, and the refusal says what the name is and how to take it.
 
-An emitted entry returns a field of an observer when `outputs` names it, as in `jax_nuts_source(method; outputs=(nuts_outputs(method)..., :worst))`. A function of Julia that the observer calls is written into a JAX module where ReactiveKernels has a translation of it, or can write the function's own code, as it does for `divrem`. Where it can do neither, writing the module stops with an error that shows the call.
+Load the JAX printer with `using ReactiveKernelsJAX` before emitting code. An emitted entry returns a field of an observer when `outputs` names it, as in `jax_nuts_source(method; outputs=(nuts_outputs(method)..., :worst))`. A function of Julia that the observer calls is written into a JAX module where ReactiveKernels has a translation of it, or can write the function's own code, as it does for `divrem`. Where it can do neither, writing the module stops with an error that shows the call.
 
 A caller that resolves the method itself names the field as one more output, and takes the entry for those outputs from the function that gives the method's own, with the keyword `outputs`: `nuts_inputs(method; outputs)`, `nuts_segment_inputs(method; outputs)` or `nuts_advance_inputs(method; outputs)`. The test resolves and runs a method with this helper:
 
@@ -127,9 +128,9 @@ code("test/extensions.jl"; from=r"^@kernel leaf_sums\(", to=r"^end$", limit=14)
 - **A value that the accumulator only reads is an input in the observer's header,** given where the accumulator is held, as `aim` is in `leaf_averaging` below.
 - **`shifted_sums` reads how many values its sums hold, as `count`.** Whoever holds the sums counts them, so the observer keeps the count in a field of its own: 0 where it starts the sums, and one more with each value it adds. Without `count=` the state is refused where it is held ("has no value for its input count"). With the count the sums give `sums.mean` and `sums.sd`, the mean and the corrected standard deviation of each coordinate; `sd` is NaN below two values.
 - **Each accumulator keeps its values in fields of its own.** Two accumulators of one observer that are given the same field, and whose updates both write it, are refused when the method is built: the second would be the first, written once more. Two may read the same value. Nor does an accumulator write a value which another one keeps as its own, as `sums.delta` is: an update that assigns it is refused, whether the accumulator was given the value where it is held (`other = resets(sums.delta)`), or its update is told the value or handed the other accumulator at the call. It may read such a value.
-- **The arguments of an update are values.** What an update is told where it is called, as `z.position` in `add!(sums, z.position)`, it reads. Where the call gives a plain value, a number or an array, an assignment to the name of the argument changes the update's copy of what it was told, and not the caller's value. So an update that assigns the name and then neither reads it for anything else nor returns it is refused when the method is built. The same holds for `x[i] = v` and `copy!(x, v)`. In Julia such a write into an array reaches the caller's array too. So where the update reads `x` after the write, the method is refused if a later line reads the caller's array or the caller gets it back. Return the new array, as in `x = add!(x, y)`, or hand over `copy(x)` where the caller's is to stay. A named tuple, a random stream or a state that is handed whole to an update is no copy: `copy!(r, q)` gives the caller's the whole value, `r.counter = 0` writes its field, and a random stream moves with each draw. An assignment to the name of such an argument, as `r = (; r..., counter=0)` or `r = q`, is refused when the method is built: in Julia the caller's value stays as it is there. Write `copy!(r, q)` or assign the fields where the caller's value is to change, and give the new value a name of its own where it is not. An accumulator writes a field of the observer only where it was given that field where it is held.
+- **The arguments of an update are values.** What an update is told where it is called, as `z.position` in `add!(sums, z.position)`, it reads. Where the call gives a plain value, a number or an array, an assignment to the name of the argument changes the update's copy of what it was told, and not the caller's value. So an update that assigns the name and then neither reads it for anything else nor returns it is refused when the method is built. The same holds for `x[i] = v` and `copy!(x, v)`. In Julia such a write into an array reaches the caller's array too. So where the update reads `x` after the write, the method is refused if a later line reads the caller's array or the caller gets it back. Return the new array, as in `x = add!(x, y)`, or hand over `copy(x)` where the caller's is to stay. A named tuple, a random stream or a state that is handed whole to an update is no copy: `copy!(r, q)` gives the caller's the whole value, `r.counter = 0` writes its field, and a random stream moves with each draw. An assignment to the name of such an argument, as `r = (; r..., counter=0)` or `r = q`, is refused when the method is built: in Julia the caller's value stays as it is there. Write `copy!(r, q)` or assign the fields where the caller's value is to change, and give the new value a name of its own where it is not. If the update gives the caller's own name another value, as `d = (; d..., low=1.0)` in an update that is called as `act!(d)`, its argument stays what the call gave, as in Julia. An update that also writes into one of the two is refused there. An accumulator writes a field of the observer only where it was given that field where it is held.
 - **What is handed whole is no copy.** An update that is handed the phase point `z` or another accumulator whole, and assigns a field of it, writes that field itself. The text is refused where the field is the method's, as every field of `z` is, and where the other accumulator keeps the field as its own. Where the field is one of the observer's own, the text is built and the write arrives. A second name for a record, as an equation `again = kept` gives one, is the same record and no copy, so a write through one name shows through the other.
-- **`held = copy(z)` is a copy of the phase point.** Its fields are fields of the observer, as `held_position` and `held_logdensity`, and `outputs` can name one. The `inverse_mass` of a low-rank metric is no such record but one value with the metric's three parts, and an observer that copies it is refused when the method is built.
+- **`held = copy(z)` is a copy of the phase point.** Its fields are fields of the observer, as `held_position` and `held_logdensity`, and `outputs` can name one. An observer that gives such a name a value of its own, as in `held_position = 2 .* z.position`, is refused: the two would be one value. The `inverse_mass` of a low-rank metric is no such record but one value with the metric's three parts, and an observer that copies it is refused when the method is built.
 
 A value that an accumulator computes is read with a dot, as a method of the package reads it. It is a quantity of the method under the accumulator's name: `averaging.step` is `averaging_step`. This observer tells `dual_averaging` the acceptance probability of each state of a transition, `exp(min(energy_error, 0))`:
 
@@ -139,7 +140,32 @@ code("test/extensions.jl"; from=r"^@kernel leaf_averaging", to=r"^end$", limit=2
 
 `observe_initial!` assigns the five fields, and `restart!` on the next line assigns them again. The first assignments are needed: a name given to an accumulator is a field of the observer only where the observer's own text assigns it, and that assignment is its type and its shape. A field that the text only updates, as `visited += 1` with no `visited = 0`, has neither: `reactive_nuts_method`, `nuts_segment_method` and `nuts_advance_method` refuse such an observer, with `cannot infer sampler layout for visited`.
 
-**The build has to know the shape of the right side of that assignment.** It knows that of dotted calls, of sums and of matrix products, also of a vector times a matrix of one row (`x * transpose(x)` or `x * x'`), and `transpose(x) * y` of two vectors is a number, as in Julia; of several numbers that a pure function of Julia returns together (`half, rest = divrem(k, 2)`); and of a kernel of the module (`y = mine(x)`, with `mine` a `@kernel` of the same module; for one with several results, `r = mine(x)` and then `r.low`). An argument of such a call may be an expression, as in `y = mine(2 .* x)`, and the call may stand inside one, as in `y = z .+ mine(2 .* x) ./ 2`. On the interpreter and as compiled Julia the argument is computed once, before the kernel's equations, also where they read it twice. The tests compare the values in JAX and compiled C++ too. They count calls of the argument only in Julia. Such a call can give a keyword, leave out an argument that has a default, and have a splat, as a call of a Julia function can: `y = mine(x; rate=0.25)`, `y = mine(x)` and `y = mine(both...)`. Where a default is left out, the build runs nothing to find its shape: it knows that of a number, as `rate=0.5` and `last=length(x)` give one, and not that of an array, for which the refusal says to hand the argument over. A call that the kernel cannot take is refused where the text is defined, wherever it stands in the statement, in the words of ReactiveKernels and with the call as you wrote it: "`mine(v = x)` gives the keyword `v`, but the kernel `mine` takes `v` by position: write `mine(x)`". A call of a kernel that is defined below the text is asked where the method is built. A function that a value of the method holds is not called: for `y = model.scale(x)` with an input `model`, give the function itself in `bindings=(; scale=...)` and write `y = scale(x)`, or call a function of the module. Among the equations of a state, `p = mine(x, y)` alone makes a phase point, which takes the name of a quantity for every input; there such a call stands inside a larger right side, or gives several results by their place, as in `low, high = mine(x; rate=0.25)`. `(; low, high) = mine(x, y)` makes a phase point there too. For its shape the kernel's equations are asked with the argument as it is written: with a transposed vector for `mine(transpose(x), y)`, as an equation that has `transpose(x)` in it is. After `r = transpose(x)`, the product `r * y` is refused, since a name keeps a transposed vector as a matrix of one row: write `dot(x, y)`, or `transpose(x) * y` in one equation. It is refused too where `r` started from a matrix of one row, and where an example in `hints` or an input is a transposed vector. So is an equation that reads `r` and has no shape that the build knows, also where its result has an example, and a function of `bindings` that is given `r`, unless the build knows one shape of its result for both. Where the build knows no shape, the method is refused with `cannot infer sampler layout for <field>`. The refusal shows the equation and names two ways out. In an observer the first one works: a line before that one starts the field from a value whose shape the build knows, as `zero(z.position)` does. The second one, `hints`, is for `compile_state_transition`; no builder that takes observers has that keyword.
+**The build has to know the shape of the right side of that assignment.** It knows that of dotted calls, of sums and of matrix products, also of a vector times a matrix of one row (`x * transpose(x)` or `x * x'`), and `transpose(x) * y` of two vectors is a number, as in Julia; of several numbers that a pure function of Julia returns together (`half, rest = divrem(k, 2)`), of one number that such a function makes of a named tuple or a tuple of numbers (`width = gap_of((; low, high))`); of a number, or of several together, that a function marked `@traceable` makes of arrays (`near = all_near(before, after, 1e-9)`); and of a kernel of the module (`y = mine(x)`, with `mine` a `@kernel` of the same module; for one with several results, `r = mine(x)` and then `r.low`). An argument of such a call may be an expression, as in `y = mine(2 .* x)`, and the call may stand inside one, as in `y = z .+ mine(2 .* x) ./ 2`. On the interpreter and as compiled Julia the argument is computed once, before the kernel's equations, also where they read it twice. The tests compare the values in JAX and compiled C++ too. They count calls of the argument only in Julia. Such a call can give a keyword, leave out an argument that has a default, and have a splat, as a call of a Julia function can: `y = mine(x; rate=0.25)`, `y = mine(x)` and `y = mine(both...)`. Where a default is left out, the build runs nothing to find its shape: it knows that of a number, as `rate=0.5` and `last=length(x)` give one, and not that of an array, for which the refusal says to hand the argument over. A call that the kernel cannot take is refused where the text is defined, wherever it stands in the statement, in the words of ReactiveKernels and with the call as you wrote it: "`mine(v = x)` gives the keyword `v`, but the kernel `mine` takes `v` by position: write `mine(x)`". A call of a kernel that is defined below the text is asked where the method is built. A function that a value of the method holds is not called: for `y = model.scale(x)` with an input `model`, give the function itself in `bindings=(; scale=...)` and write `y = scale(x)`, or call a function of the module. Among the equations of a state, `p = mine(x, y)` alone makes a phase point, which takes the name of a quantity for every input; there such a call stands inside a larger right side, or gives several results by their place, as in `low, high = mine(x; rate=0.25)`. `(; low, high) = mine(x, y)` makes a phase point there too. For its shape the kernel's equations are asked with the argument as it is written: with a transposed vector for `mine(transpose(x), y)`, as an equation that has `transpose(x)` in it is. After `r = transpose(x)`, the product `r * y` is refused, since a name keeps a transposed vector as a matrix of one row: write `dot(x, y)`, or `transpose(x) * y` in one equation. It is refused too where `r` started from a matrix of one row, and where an example in `hints` or an input is a transposed vector. So is an equation that reads `r` and has no shape that the build knows, also where its result has an example, and a function of `bindings` that is given `r`, unless the build knows one shape of its result for both. Where the build knows no shape, the method is refused with `cannot infer sampler layout for <field>`. The refusal shows the equation and names two ways out. In an observer the first one works: a line before that one starts the field from a value whose shape the build knows, as `zero(z.position)` does. The second one, `hints`, is for `compile_state_transition`; no builder that takes observers has that keyword.
+
+For a call such as `near = all_near(before, after, 1e-9)`, put `@traceable` on
+the method Julia selects for those arguments. To infer the result from a
+recorded method, the builder checks that the method matches the call. You can
+omit keyword arguments that have defaults. Give positional arguments explicitly
+when filling in their defaults would select a method again. The mark records
+source for translation. It does not prove purity or make writes to inputs safe.
+
+A copy such as `out = result` can give `result` the layout of `out`.
+A hint can also supply the layout. Neither determines which Julia method runs.
+For example, if `probe(v) = v[1]` is marked and an unmarked
+`probe(v::Vector{Float64}) = v[1] + 10` is more specific, `probe([2.0])`
+must give `12.0`. ReactiveKernelsJAX 0.1.23 could emit the broader method and
+give `2.0`. Version 0.1.24 corrected the selection. Version 0.1.25 could
+refuse this export when `v` had no annotation, even when the caller supplied
+`types=(; v=Vector{Float64})`. Version 0.1.26 uses the supplied type in that case.
+An explicit `v::AbstractVector` still allows views, so export can stop when
+the choice of method depends on whether `v` is a view.
+
+ReactiveKernelsJAX 0.1.29 also accepts an explicit conversion to `Float32`
+after a choice between `Float64` and `Float32`, as in the HSGP scale.
+This works even when a helper returns the choice.
+
+Regenerate affected modules with ReactiveKernelsJAX 0.1.31 or later.
+If the module uses prepared data, run `prepare_data` again.
 
 The method is built and run as any other, here with both observers and an example of `aim`. `ext_target()` is the test's target, and `EXT_ARGS` holds its key, position, step size, inverse mass and depth limit:
 
@@ -170,6 +196,46 @@ The JAX module of `jax_source(method, warmuphmc_carried(method))` keeps each fie
 
 `welford` reads `eye` beside its matrix, so `chain_scatter` takes its shape from `eye`, an array that the caller adds as `inputs=(; eye)`. A chain is built at its prototype, so the field has the array's own size there. A state of a method built by `reactive_nuts_method` gives it the size of the array that the state is given, as said above.
 
+## Hold the tree in a state of your own
+
+An observer reads a transition and changes nothing of it. A sampler that changes the metric, the step size or anything else between two transitions owns the step. Its state holds the NUTS tree and calls it:
+
+```@eval kernels
+code("test/nuts_tree.jl"; from=r"^@kernel scaled_nuts", to=r"^end$", limit=20)
+```
+
+`nuts_tree` makes the tree for a target, a rule and a metric. `bindings` gives it the name that the text calls:
+
+```julia
+inputs = (; z, scales, trajectories=0, visited=0, step_size, max_depth, key, window)
+nuts = nuts_tree(; value_and_gradient, rule=:stan, metric=:diagonal)
+method = compile_state_transition(scaled_nuts, :step!, inputs;
+    bindings=(; nuts), outputs=(:z, :trajectories, :visited, :states))
+```
+
+**Which of the two to take.** Give an observer where you want to know something of a transition, such as a count, a largest value or a mean over its states. It works on every builder of a NUTS method, the chains among them. Hold the tree where your method does something with the result: here it sets a new metric after every `window` transitions.
+
+The example assumes a target `value_and_gradient(position, control)` that fits the position. Its author supplies these values:
+
+| Input | What it is | At the next call |
+| :-- | :-- | :-- |
+| `z` | the phase point, `(; position, inverse_mass)`, and `control` where the target reads it | the `z` that the method returned |
+| `scales` | one positive scale for each coordinate | the same |
+| `trajectories`, `visited` | the two counters, 0 at the first call | the values that the method returned |
+| `step_size`, `max_depth` | a positive step size and a depth limit from 1 | the same |
+| `key` | what names the draws of the transition | a fresh key |
+| `window` | the number of transitions between two changes of the metric, from 1 | the same |
+
+- **`step!(tree)` makes one transition of `z`.** With the same key it gives the draw of `reactive_nuts_method`. An update that calls `step!(tree)` twice gives `key` a new value between the two calls. Otherwise both use the same draws.
+- **The metric is `z.inverse_mass`.** It is a vector for `metric=:diagonal` and a matrix for `metric=:dense`. Assign it after `step!(tree)`, for the next transition. A listener runs inside a transition. One that writes `z`, what the tree was given, or a value from which an equation computes either is refused when the method is built.
+- **`z` comes back with the fields that it was given.** Give it `logdensity` and `gradient` too, the values at `position`, and they come back with the new position. A transition then does not evaluate the target at its first state.
+- **`observe_leaf!` and `observe_initial!` take an update of your state.** The points are those of an observer, and pass the same values: `z`, `energy_error` and `index` at a leaf. The update names those that it takes, and writes values of your state. A tree that is given no listener leaves no instruction for one in the program.
+- **`visited` counts the leaves of all transitions, and `tree.n_states` those of the last one.** Both count a leaf that diverged.
+- **`tree.name` reads what the last transition returned,** for the names of `nuts_outputs(method)`. Any other value of the tree is refused by name, since its text may change from one version to the next.
+- **`divergence_threshold` is 1000** where the line that holds the tree leaves it out.
+
+A state can hold several trees. Each has its own rule, metric, draws and limits. Trees that move the same `z` are made from the same target, metric and float type.
+
 ## Another implicit step for Riemannian HMC
 
 `riemannian_hmc` opens its implicit step, `generalized_leapfrog!`. A routine bound under that name stands in its place. It takes what the step takes, and calls the step it replaces as `next`:
@@ -193,13 +259,18 @@ The chain of `warmuphmc_method` holds its step-size rule as a state. `step_size_
 | What the chain uses | |
 | :-- | :-- |
 | the input `target` | the target acceptance rate |
-| the update `restart!(step_size)` | starts the rule again from a step size |
-| the update `fit!(acceptance)` | tells the rule the acceptance rate of one transition |
-| the values `step` and `average` | the step size of the next transition, and the one to keep |
+| the update `restart!(step_size)` | resets the rule. After a search or an adapting restart, the chain uses this exact step first |
+| the update `fit!(acceptance)` | updates the rule with one transition's acceptance rate |
+| the value `step` | the proposal after a fit, used for the next transition unless the chain restarts |
+| the value `average` | the step to keep when adaptation ends or an adapting epoch restarts |
 
 ```@eval kernels
 code("test/extensions.jl"; from=r"^@kernel kept_step\(", to=r"^end$", limit=12)
 ```
+
+The first transition after a search or an adapting restart uses the exact step passed to `restart!`. A custom rule that changes `step` during `restart!` can no longer override that first step. The chain takes the rule's proposal after `fit!`.
+
+With an adaptation limit of `L > 1`, the chain calls `fit!` after transitions 1 through `L - 1` of each epoch. It takes `average` after transition `L` or when restarting, even if the restart comes earlier. With a limit of 0 or 1, the chain skips `fit!` and searches again after a restart. In either case `average` must be safe to evaluate before a fit because `ifelse` can evaluate both arms.
 
 The rule's other inputs are its own. The prototype carries them as `da_<name>`, so the prototype is built with the same rule and with their start:
 
@@ -237,5 +308,6 @@ After `using ReactiveKernelMethods` a package writes the five exported names alo
 A rule type of another package takes DynamicHMC's kernels in this version, whatever its pieces are built on. So its pieces are built on `DynamicHMCRule()`, as those of `CountedRule` are, or on `StanRule()`, whose texts are DynamicHMC's with another test of a turn. Pieces built on `BlackJAXRule()` are refused under such a type where the method is built. A method of BlackJAX's rule takes an observer by the keyword, as in `reactive_nuts_method(; value_and_gradient, rule=:blackjax, observers=(leaf_count,))`.
 
 ```@eval kernels
-files("Every text of this page, with its tests" => "test/extensions.jl")
+files("Every text of this page, with its tests" => "test/extensions.jl",
+    "The state that holds the NUTS tree, with its tests" => "test/nuts_tree.jl")
 ```

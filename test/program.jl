@@ -1,3 +1,5 @@
+import ReactiveKernelsJAX
+
 @testset "one method definition" begin
     @kernel add(x::Float64, increment::Float64) = begin
         y = x + increment
@@ -23,7 +25,10 @@
     @test occursin("state, count = _read_count(state)", source)
     @test !occursin("_instruction_", source)
     mkpath(joinpath(@__DIR__, "generated"))
-    write(joinpath(@__DIR__, "generated", "method_fixture.py"), source)
+    # jax_parity.py can run on a fresh checkout. Check its input before replacing it.
+    fixture = joinpath(@__DIR__, "generated", "method_fixture.py")
+    @test isfile(fixture) && read(fixture, String) == source
+    write(fixture, source)
 end
 
 @testset "while reads the condition through the reactive state" begin

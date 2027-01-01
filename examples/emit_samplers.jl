@@ -1,7 +1,7 @@
 # Emit the Julia driver and the JAX module of every documented sampler example,
 # and print its method and its scheduled program as text.
 #
-#     julia --project examples/emit_samplers.jl [OUTPUT_DIRECTORY]
+#     julia --project=.local-env examples/emit_samplers.jl [OUTPUT_DIRECTORY]
 #
 # The default output directory is `generated/samplers`, whose tracked files the
 # documentation displays. With `RK_JAX_PYTHON` set to a Python that has JAX, the
@@ -11,6 +11,7 @@
 # `test/sampler_programs.jl` fails when a tracked program differs from what the
 # compiler emits now, and the documentation build performs the same comparison.
 using ReactiveKernelMethods
+import ReactiveKernelsJAX
 
 const SAMPLER_EXAMPLES = joinpath(@__DIR__, "samplers")
 const SAMPLER_PROGRAMS = normpath(joinpath(@__DIR__, "..", "generated", "samplers"))
@@ -40,6 +41,7 @@ end
 # build includes this file beside its own `printed`, hence the longer name.
 printed_forms(transition) = printed_forms(transition.method, transition.program)
 printed_forms(method, program) = (; method=method_text(method) * "\n",
+    unread=setdiff(keys(method.graph.index), keys(ReactiveKernelMethods._without_unread_values(method).index)),
     program=program_text(check_program(program)) * "\n", repeats=repeated_computations(program),
     test_calls=count(site -> any(region -> first(region) === :while_test, site.regions), resolved_kernel_sites(program)))
 
@@ -64,9 +66,10 @@ end
 
 Compile every documented example and return, for each, its `name`, the emitted
 `julia` driver and `jax` module as text, the `result` of one native
-transition, and its `method` and scheduled `program` as printed text. The last
-entry is the NUTS leaf step, which is printed only: its `julia`, `jax` and
-`result` are `nothing`.
+transition, and its `method` and scheduled `program` as printed text.
+`unread` lists the anonymous equations that the method never reads.
+The last entry is the NUTS leaf step. Only its printed forms are available,
+so its `julia`, `jax` and `result` are `nothing`.
 """
 function sampler_programs()
     trajectory = sampler_example(joinpath(@__DIR__, "authored_leapfrog.jl"))

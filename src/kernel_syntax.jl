@@ -334,18 +334,6 @@ end
 # an expression is refused.
 _holds_assigning_choice(x) = x isa Expr && !_binds_within(x) && x.head ∉ _KEEPS_CHOICES &&
     (_is_build_choice(x) && any(arm -> !isnothing(_assignment_in(arm)), x.args[2:3]) || any(_holds_assigning_choice, x.args))
-# Whether `x`, or the text of a method that it calls, has a form that is new in 0.1.97 (`_has_new_form`). `outside` are the
-# names that the text of `x` knows (`_names_outside`), and `asked` the methods on the way.
-_reaches_new_form(s, x, outside, asked=Symbol[]) = _has_new_form(in(outside), x) || _calls_new_form(s, x, asked)
-function _calls_new_form(s, x, asked)
-    x isa Expr || return false
-    if _is_method_call(s, x) && haskey(s.state.methods, first(x.args)) && first(x.args) ∉ asked
-        push!(asked, first(x.args))
-        m = s.state.methods[first(x.args)]
-        _reaches_new_form(s, m.body, _names_outside(s.state.names, [m.positional; m.keywords], m.body), asked) && return true
-    end
-    any(a -> _calls_new_form(s, a, asked), x.args)
-end
 # The names that a text knows outside of a `let` and a `do` block: those of its state, its arguments, what it assigns there
 # and the variables of its loops.
 _names_outside(fields, formals, body) =
@@ -438,12 +426,30 @@ _is_write(x) = x.head in (:call, :.) ? _is_writing_name(first(x.args)) :
         (startswith(String(x.head), ".") || any(a -> Meta.isexpr(a, (:ref, :.)), _targets(first(x.args))))
 # What `a = ...` and `(a, b[1]) = ...` write to.
 _targets(x) = Meta.isexpr(x, :tuple) ? x.args : Any[x]
+# `x` where whatever it writes into one of the names `made` goes into a value of its own by the function `own`. First what
+# its calls `f!` are given (`_own_given`). A name of `made` that is written into after that has another name in `x`, as
+# `made_1` in `let a = made_1; a[1] = 0.0; sum(a) end`, or stands in the argument of a function that `x` defines. It stands
+# where the author wrote what makes the value, so each such place gives a value of its own (`_own_places`). An array of the
+# state that `made_1` can be, as for `identity(y)`, has been asked for by then (`_ask_given`).
+function _own_writes(x, made, caller, own=_OWN_VALUE)
+    given = _own_given(x, made, caller, own)
+    _has_write(given) || return given
+    written = _written_names(given, caller, made)
+    isempty(written) ? given : _own_places(given, written, own)
+end
+# `x` with `own(n)` for each name `n` of `written`, or `own(n.a)` for a field of one, but not where the text writes
+# `n[1] = b` itself.
+function _own_places(x, written, own)
+    _is_dotted_name(x) && return _kr_root(x) in written ? Expr(:call, own, x) : x
+    x isa Expr && x.head ∉ (:quote, :inert) && !_is_own_value(x) || return x
+    Expr(x.head, Any[i == 1 && _writes_left(x) ? a : _own_places(a, written, own) for (i, a) in enumerate(x.args)]...)
+end
 # `x` with its calls that write into an argument, where each argument that is one of the names `made`, or is read from
 # one, is a value of its own by the function `own`. Every argument is asked: `map!(f, a, b)` writes into its second. An
 # anonymous function and a generator run more than once and hold no such name.
-function _own_writes(x, made, caller, own=_OWN_VALUE)
+function _own_given(x, made, caller, own)
     x isa Expr && x.head ∉ (:quote, :inert, :macrocall, :->, :generator) || return x
-    args = Any[_own_writes(a, made, caller, own) for a in x.args]
+    args = Any[_own_given(a, made, caller, own) for a in x.args]
     owned(given) = Any[_own_argument(a, made, caller, own) for a in given]
     if x.head === :do
         f, given... = first(args).args
@@ -512,8 +518,10 @@ _is_read_from_name(x, caller) = x isa Symbol || (Meta.isexpr(x, (:., :ref, :kr_a
     !_is_typed_list(x, caller) && _is_read_from_name(first(x.args), caller))
 _is_own_value(x) = Meta.isexpr(x, :call, 2) && first(x.args) in (_OWN_VALUE, _OWN_QUANTITY)
 _own_argument(a, made, caller, own) = _change_parts(x -> _kr_root(x) in made ? Expr(:call, own, x) : x, a, caller)
-# The argument as it was before, for a function of `bindings`, which is called and not written into an equation.
-_given_argument(a, caller) = _change_parts(x -> _is_own_value(x) ? last(x.args) : x, a, caller)
+# The argument as it was before, for a function of `bindings`, which is called and not written into an equation. An argument
+# that is more than a name gets an equation of its own, so one that writes keeps the values that it writes into, as `v` in
+# `f(let v = copy(w); v[1] = 0.0; sum(v) end)`.
+_given_argument(a, caller) = _has_write(a) ? a : _change_parts(x -> _is_own_value(x) ? last(x.args) : x, a, caller)
 _without_own_values(x) = !(x isa Expr) ? x : _is_own_value(x) ?
     _without_own_values(last(x.args)) : Expr(x.head, Any[_without_own_values(a) for a in x.args]...)
 
@@ -721,9 +729,11 @@ end
 # (`_VIEWS`), and those that hand on an entry of a tuple or of an array of arrays, or the value of a function that they are
 # given, which the build answers by the types (`_can_hold_entries`).
 #
-# The refusal goes by the call, not by the types: `float(x)` of whole numbers and `permutedims(A)` of a matrix are arrays
-# of their own in Julia, and are refused with the others.
+# The refusal where a text is defined goes by the call. `_HANDS_ON_BY_TYPE` are those that hand on the array or make a new
+# one by its type, as `float(x)` of whole numbers and `permutedims(A)` of a matrix do. The build knows the type and answers
+# for them (`_makes_by_type`).
 const _HANDS_ON_LAST = (:oftype, :convert)
+const _HANDS_ON_BY_TYPE = (:float, :real, :conj, :permutedims, _HANDS_ON_LAST...)
 const _HANDS_ON_ONLY = (:float, :real, :conj, :values, :dropdims, :permutedims, :UpperHessenberg, :htol, :ltoh)
 const _HANDS_ON_ANY = (:something, :coalesce, :Bidiagonal, :Tridiagonal, :SymTridiagonal)
 # Those of numbers, and of an array of numbers. They hand on an array only where a function of Julia's writes into it: a
@@ -742,17 +752,19 @@ function _julias_name(f, caller)
     home = nameof(Base.moduleroot(parentmodule(found)))
     home in (:Base, :Core, :LinearAlgebra, :Random, :Statistics) ? nameof(found) : nothing
 end
-# `x` with every such call spelled out. `julias`: a function of Julia's own writes into the value.
-function _spelled_out(x, caller, julias=false)
+# `x` with every such call spelled out. `julias`: a function of Julia's own writes into the value. The calls
+# of `left` stay as they are. For a write, ask about the conversion as a whole. If ReactiveKernels sees the plain
+# call in this check it also counts a write into its argument, even when the conversion makes a new array.
+function _spelled_out(x, caller, julias=false, left=())
     x isa Expr && x.head ∉ (:quote, :inert) || return x
     if x.head === :macrocall
         Meta.isexpr(last(x.args), :ref) && _called_name(first(x.args)) === Symbol("@view") || return x
-        return Expr(:call, GlobalRef(Base, :view), Any[_spelled_out(a, caller, julias) for a in last(x.args).args]...)
+        return Expr(:call, GlobalRef(Base, :view), Any[_spelled_out(a, caller, julias, left) for a in last(x.args).args]...)
     end
     called = x.head === :call ? _julias_name(first(x.args), caller) : nothing
-    called === :|> && length(x.args) == 3 && return _spelled_out(Expr(:call, x.args[3], x.args[2]), caller, julias)
+    called === :|> && length(x.args) == 3 && return _spelled_out(Expr(:call, x.args[3], x.args[2]), caller, julias, left)
     x.head in (:call, :.) && _is_writing_name(first(x.args)) && (julias = !isnothing(_julias_name(first(x.args), caller)))
-    parts = Any[_spelled_out(a, caller, julias) for a in x.args]
+    parts = Any[_spelled_out(a, caller, julias, left) for a in x.args]
     whole = Expr(x.head, parts...)
     listed(a) = _is_typed_list(a, caller) ? Expr(:vect, a.args[2:end]...) : a
     # The names of a value that the build follows are not those of a text, so it is read in `Base` (`_given_places!`).
@@ -760,6 +772,16 @@ function _spelled_out(x, caller, julias=false)
     x.head === :ref && return entry(listed(first(parts)), parts[2:end], whole)
     x.head === :. && last(parts) isa QuoteNode && return entry(first(parts), parts[2:end], whole)
     isnothing(called) && return whole
+    if left === :writes
+        if called in _HANDS_ON_LAST
+            checked = _checked_conversion(whole, caller)
+            isnothing(checked) || return checked
+        elseif called in _HANDS_ON_BY_TYPE
+            return whole
+        end
+    elseif called in left
+        return whole
+    end
     given = Any[a for a in parts[2:end] if !Meta.isexpr(a, (:parameters, :kw))]
     n = length(given)
     any(a -> Meta.isexpr(a, :...), given) || n == 0 ? whole :
@@ -848,7 +870,7 @@ end
 _written_names(x, caller, names, counting=()) = ReactiveKernels._written_values(x, caller, names, counting)
 function _check_write(updates, caller, update, known, x, said, line)
     plain = _without_updates(updates, x)
-    spelled = _spelled_out(plain, caller)
+    spelled = _spelled_out(plain, caller, false, :writes)
     spelled == plain && return
     quantities = filter!(_syntax_names!(Set{Symbol}(), spelled)) do n
         n in known || !(n in _KERNEL_CONSTANTS || (isdefined(caller, n) && getglobal(caller, n) isa Union{Function,Type,Module}))
@@ -859,7 +881,7 @@ function _check_write(updates, caller, update, known, x, said, line)
     # on, so what it sees in the plain text does not tell the two apart.
     function behind(e)
         e = _without_updates(updates, e)
-        setdiff(written(_spelled_out(e, caller)), written(_with_copies(e, _handing_on!(Any[], e, caller))))
+        setdiff(written(_spelled_out(e, caller, false, :writes)), written(_with_copies(e, _handing_on!(Any[], e, caller))))
     end
     names = behind(x)
     isempty(names) && return
@@ -1526,12 +1548,12 @@ function _reads_quantity(s, x, passed)
 end
 # The same of a part `x` of an argument.
 # - The argument runs a function that is written in it, as `sum(y -> y * n, 1:3)` does, so what the function reads is
-#   read here. `own` are the names that such a function or a generator binds.
+#   read here. `own` are the names that such a function, a generator, a loop or a `let` binds (`_parts_with_names`).
 # - A larger head of a call, as in `steps[n](2.0)`, stays as it is written (`_src_operands`), so a name there that the
 #   text does not give a value and the module does is the module's.
 # - Elsewhere the name of a function counts, since it can be a quantity of another state of the build. The `f` of
 #   `sum(f, x)` is the module's function.
-function _reads_inside(s, x, passed, own=Set{Symbol}(), head=false)
+function _reads_inside(s, x, passed, own=Symbol[], head=false)
     if x isa Symbol
         (x in own || x in _KERNEL_CONSTANTS) && return false
         reads = x in s.given || !isdefined(s.caller, x) || !head && !(getglobal(s.caller, x) isa Type)
@@ -1539,15 +1561,8 @@ function _reads_inside(s, x, passed, own=Set{Symbol}(), head=false)
         return reads
     end
     x isa Expr || return false
-    x.head === :-> && return _reads_inside(s, last(x.args), passed, _syntax_names!(copy(own), first(x.args)), head)
     x.head === :kw && return _reads_inside(s, last(x.args), passed, own, head)
-    if x.head === :generator
-        # Its variables are its own in its term and its condition, and not in its ranges.
-        term, condition, _, ranges = _generator_parts(x)
-        bound = union(own, _generator_names(x))
-        return any(a -> _reads_inside(s, a, passed, own, head), ranges) ||
-            any(a -> _reads_inside(s, a, passed, bound, head), (term, condition))
-    end
+    _binds_within(x) && return any(((part, names),) -> _reads_inside(s, part, passed, names, head), _parts_with_names(x, own))
     parts = x.args
     if x.head === :call || (x.head === :. && Meta.isexpr(last(x.args), :tuple))
         f, parts = first(x.args), x.args[2:end]
@@ -2984,6 +2999,7 @@ end
 # The statement that calls a method and gives `targets` its values, as written `x` and lowered `call`. This is the one
 # place that makes it. `targets` is `nothing` for a call that stands as a statement, which stays a call.
 function _step_statement(s, targets, call, x)
+    _note_call_written!(call, x)
     step = isnothing(targets) ? call : Expr(:kr_call, targets, call, false, !_is_method(s, first(call.args)))
     _ask_beside(s, step, x)
 end
@@ -3029,12 +3045,12 @@ function _lower_asked!(s, out, x, chained::Bool=false)
     resize!(s.beside, pending)
     _ask_assignment!(s, out, from, x)
 end
-# The line `x`, whose right side `rhs` holds a step, as `place = rhs`. `v .= step!()` and `v .+= step!()` write into the array
-# that `v` holds, so the statement that gives `v` its value has `.=` again. What a step returns has a name of its own first: `v`
-# is no second name of it.
+# Lower the step on the right before the write. Keep `.=` for a slice too, so that the result fills the selected
+# shape and converts to its entry type. `place` already holds the array and indices that Julia selects before the step.
+# A dotted update of a name such as `v .+= step!()` likewise writes into the array that `v` holds.
 function _lower_place!(s, out::Vector{Any}, place, rhs, x, chained::Bool=false)
-    startswith(String(x.head), '.') && _is_dotted_name(place) ||
-        return _lower_assignment!(s, out, Expr(:(=), place, rhs), chained)
+    fills = (x.head === :.= && Meta.isexpr(place, :ref)) || (startswith(String(x.head), '.') && _is_dotted_name(place))
+    fills || return _lower_assignment!(s, out, Expr(:(=), place, rhs), chained)
     from = length(out)
     if _is_method_call(s, rhs)
         name = _fresh!(s, :value)
@@ -3828,6 +3844,50 @@ function _returned!(s)
     s.returned[]
 end
 
+# A write into one of two places, as in `copy!(c ? w : v, y)`, `(c ? w : v) .= y` and `(c ? p : q).x[1] += 2`, is that write
+# in each arm of an `if`. Julia takes the condition first and the right side after it, in both texts. Only `place[i] = y`
+# takes the right side first, so a call there that can write is refused.
+function _write_in_arms(s, x)
+    at = x.head === :call ? (length(x.args) == 3 && first(x.args) in _COPIES ? 2 : 0) : Int(_is_assigning(x))
+    choice = iszero(at) ? nothing : _chosen_place(x.args[at])
+    isnothing(choice) && return x
+    if x.head === :(=) && Meta.isexpr(x.args[1], :ref) && any(a -> _holds_step(s, a), x.args)
+        order = "for indexed `=`, Julia evaluates the whole right side first, then selects the array and evaluates the indices in order. "
+        advice = if _holds_step(s, x.args[1])
+            "Keep steps in the choice or indices at those points, under their original conditions"
+        else
+            "Save the whole right side in a fresh local name, keeping earlier reads and guards in place. Assign that value " *
+                "to the original target. If the right side chooses between different types, compute and write each value inside its arm"
+        end
+        _refuse("`$(_text_said(x))`, which combines a step with an indexed write to a choice of arrays", order * advice)
+    end
+    function arm(place)
+        value = _strip_block(place)
+        y = copy(x)
+        # In `(c ? m[:, i] : w) .= step!()` Julia takes the value of the slice, a copy. Substitution would
+        # turn it into a view. Give the copy a name in its arm before running the right side, even when the
+        # result is discarded. In `(c ? m : n)[:, i] .= step!()` the indexing belongs to the write itself.
+        if x.args[at] === choice && startswith(String(x.head), '.')
+            if _chosen_slice(value)
+                name = _fresh!(s, :slice)
+                y.args[at] = name
+                return _block((Expr(:(=), name, value), y))
+            elseif Meta.isexpr(value, :ref) || !(_written_root(value) isa Symbol || Meta.isexpr(value, (:if, :elseif), 3))
+                _refuse("`$(_text_said(value))` as a choice of where to write in `$(_text_said(x))`",
+                    "the build cannot tell which array would change. Keep the choice before the right side. " *
+                    "For a view, write through the original array at the corresponding indices in that arm")
+            end
+        end
+        y.args[at] = _replace_node(x.args[at], choice, value)
+        _block((y,))
+    end
+    Expr(:if, choice.args[1], arm(choice.args[2]), arm(choice.args[3]))
+end
+_chosen_slice(x) = Meta.isexpr(x, :ref) && _is_dotted_name(first(x.args)) && :(:) in x.args[2:end]
+# The choice that `place` starts from: `c ? w : v` itself, and that of `(c ? p : q).x` and of `(c ? w : v)[i]`.
+_chosen_place(x) = Meta.isexpr(x, (:if, :elseif), 3) ? (any(a -> Meta.isexpr(_strip_block(a), :block), x.args[2:3]) ? nothing : x) :
+    Meta.isexpr(x, (:., :ref)) ? _chosen_place(first(x.args)) : nothing
+
 # `a && statement` and `a || statement` are the short forms of `if`.
 function _statement_form(s, x)
     x isa Expr || return x
@@ -3839,7 +3899,7 @@ function _statement_form(s, x)
     elseif x.head === :macrocall && first(x.args) === Symbol("@__dot__")
         return macroexpand(s.caller, x)
     end
-    x
+    _write_in_arms(s, x)
 end
 
 function _lower_block(s, xs, loop)
@@ -3881,10 +3941,6 @@ function _lower_authored!(s, out, x, loop)
         push!(out, _step_statement(s, nothing, _method_call!(s, out, x), x))
         return _FALLS
     elseif x.head === :(=) || (x.head === :.= && _holds_step(s, x))
-        x.head === :.= && _reaches_new_form(s, last(x.args), s.outside) && _refuse("`$(_text_said(x))`, which calls a method " *
-            "or draws on the right of `.=` and has, there or in the text of the method, a `let`, a `do` block, a `local` or a " *
-            "function that is defined in an expression", "give the result of the call a name in a statement before the line, as " *
-            "in `before = step!()`, and write `before` in its place")
         _lower_asked!(s, out, x)
         return _FALLS
     elseif haskey(_kr_updates, x.head)
@@ -4134,8 +4190,9 @@ function _lower_assignment!(s, out, x, chained::Bool=false)
         # (; a, b) = record
         names = only(lhs.args).args
         all(n -> n isa Symbol, names) || _refuse("`$lhs` on the left of an assignment", "name each field")
-        record = _lift!(s, out, rhs)
-        _is_dotted_name(record) || (record = _save!(s, out, record, :record))
+        # A named tuple that the text writes gets a name as in `r = (; a=x, b=y)`: a state in it keeps its equations.
+        record = _is_record(rhs) ? rhs : _lift!(s, out, rhs)
+        _is_dotted_name(record) || (record = _save_whole!(s, out, record, :record))
         built = _field_assignment(names, names, record)
         # The words go by the names of the text on the left, and never by that of the value with these fields.
         _tell_written!(s, out, built; names=nothing)
@@ -4156,6 +4213,13 @@ function _lower_assignment!(s, out, x, chained::Bool=false)
         end
         names = [_fresh!(s, :entry) for _ in lhs.args]
         _lower_assignment!(s, out, Expr(:(=), Expr(:tuple, names...), rhs), true)
+        # In `t, y[1] = w, x` the second name of `w` is `t`. Show the
+        # corresponding right side in a refusal about that name.
+        if Meta.isexpr(rhs, :tuple, length(names)) && !_is_record(rhs) && !any(a -> Meta.isexpr(a, :...), rhs.args)
+            for i in eachindex(names)
+                s.texts[names[i]] = rhs.args[i]
+            end
+        end
         foreach((t, n) -> _assign!(s, out, t, n), lhs.args, names)
     elseif Meta.isexpr(rhs, :kr_map)
         # The mapped kernel takes names: evaluate every other argument first.
@@ -4578,7 +4642,55 @@ function _assigns_own(target, own)
     target.head in (:tuple, :parameters) && return all(a -> _assigns_own(a, own), target.args)
     target.head in (:., :ref, :(::), :...) && _assigns_own(first(target.args), own)
 end
+# The first `global` of the text `x`, or `nothing`.
+_global_in(x) = !(x isa Expr) || x.head === :quote ? nothing : x.head === :global ? x : _first_found(_global_in, x.args)
+# The words for it. A line has the module's value of a name as an input of the kernel.
+function _global_said(x)
+    name, said = first(x.args), "`$(_text_said(x))`; "
+    name isa Symbol || return said * "a kernel gives a value to its own names, and to none of the module"
+    said * "where a line needs the module's `$name`, give it to the kernel as an input, under a name that no other quantity has"
+end
 const _ASSIGN_BEFORE = "write it before the line that uses the value"
+
+# The assignment alone does not say what Julia reads first or whether it runs at all. Describe the write at its
+# original point in the expression. A choice has an example only when we can show the write in every arm.
+function _assign_before(x)
+    root = _written_root(first(x.args))
+    order = "split the expression into statements in evaluation order. Keep the write under the same conditions and " *
+        "in the same loop. Save earlier reads before the write"
+    root isa Expr && root.head ∉ (:tuple, :parameters) && !startswith(String(root.head), "kr_") || return order
+    unnamed = Any[]
+    text = _choice_written(x, root, unnamed)
+    if isnothing(text)
+        part = _text_said(first(unnamed))
+        arms = Meta.isexpr(root, :if, 3) ? "Keep both arms of the choice. " : ""
+        if _chosen_slice(first(unnamed))
+            return "$order. $(arms)Take `$part` as a value in its arm. For an ordinary array this is a copy. " *
+                "Give the copy a local name for the write and run the right side even if the copy is discarded"
+        end
+        return "$order. $(arms)Check whether `$part` shares storage. For a view, write through the original array " *
+            "at the corresponding indices"
+    end
+    "$order. If the condition can run before the right side, write `$text`"
+end
+# What the left side `target` writes into: `a` for `a[1]`, `a.b` and `a.b[1].c`.
+_written_root(target) = Meta.isexpr(target, (:ref, :(::))) || Meta.isexpr(target, :., 2) && target.args[2] isa QuoteNode ?
+    _written_root(first(target.args)) : target
+_with_root(target, old, new) = target === old ? new : Expr(target.head, _with_root(first(target.args), old, new), target.args[2:end]...)
+# The assignment `x` with `arm` in the place of `root`, as an `if` for a choice. Nothing for an arm that is no name, which
+# goes to `unnamed`.
+function _choice_written(x, root, unnamed, arm=root)
+    if _is_dotted_name(arm)
+        target, value = _with_root(first(x.args), root, arm), last(x.args)
+        # Keep the operator. With `.=` the chosen array itself takes the write.
+        return _text_said(Expr(x.head, target, value))
+    end
+    Meta.isexpr(arm, :if, 3) || (push!(unnamed, arm); return nothing)
+    condition = _text_said(first(arm.args))
+    yes, no = (_choice_written(x, root, unnamed, a) for a in arm.args[2:3])
+    (isnothing(yes) || isnothing(no)) && return nothing
+    "if $condition; $yes; else; $no; end"
+end
 
 # In Julia `catch r` gives the exception to an `r` that has a value around the `try`, as an assignment does. The name behind
 # the first such `catch` in `x`, of the names `given`, which have a value there, or nothing. `own` are as above.
@@ -4717,6 +4829,8 @@ function _lower_method(caller, name, formals, body; methods=Set{Symbol}(), pure=
     updates(f) = _is_method(s, f)
     _check_writes(updates, caller, name, known, body)
     written = body
+    outside = _global_in(body)
+    isnothing(outside) || throw(ArgumentError("a kernel update cannot use " * _global_said(outside)))
     body = _mark_draws(s, _ask_given(updates, caller, counting, body))
     named_update = endswith(String(name), "!")
     statements = _implicit_return(s, _statements(_lower_comprehensions(s, body)), named_update)
@@ -4755,8 +4869,10 @@ function _lower_method(caller, name, formals, body; methods=Set{Symbol}(), pure=
     caught = _caught_name(written, given)
     isnothing(caught) || throw(ArgumentError("a kernel update cannot use " * _caught_said(caught, given)))
     inner = _assignment_within(lowered)
-    isnothing(inner) || _refuse("the assignment `$(_text_said(_as_written(s, inner)))` inside an expression",
-        "$_ASSIGN_BEFORE, as a statement of its own. One in an arm of `c ? a : b` goes into an arm of `if c ... else ... end`")
+    if !isnothing(inner)
+        inner = _as_written(s, inner)
+        _refuse("the assignment `$(_text_said(inner))` inside an expression", _assign_before(inner))
+    end
     lowered, Tuple(s.results), Tuple(s.fresh), Tuple(s.early), Tuple(Any[n => _made_text(s, n) for n in s.fresh]), Tuple(s.made),
         Tuple(s.kept), Pair{Symbol,Any}[n => _as_written(s, n) for n in (identity ? s.fresh : ()) if haskey(s.texts, n)],
         isempty(s.results) ? Any[] : _returned_values(caller, formals, own, _as_drawn(_block(statements)), length(s.results))

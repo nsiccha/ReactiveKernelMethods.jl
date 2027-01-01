@@ -22,6 +22,7 @@ using Test
 using LinearAlgebra: Cholesky, dot
 using Random: Xoshiro
 using ReactiveKernelMethods
+import ReactiveKernelsJAX
 using ReactiveKernelsCpp
 using ReactiveKernels: @kernel
 import JSON
@@ -444,7 +445,7 @@ function quorum_cells(method::QuorumMethod, fresh; carried=nothing, gradient=not
         carried, reference)
     cells[:jax] = also(tried(() -> jax_source(method); built="generated"), "resolved round",
         tried(() -> jax_source(method, carried); built="generated"))
-    cells[:cpp] = tried(() -> cpp_source(round(), prototypes; name=:round, bindings); built="generated")
+    cells[:cpp] = tried(() -> cpp_source(round(), prototypes; name=:warmup_round, bindings); built="generated")
     cells[:kernel] = tried(() -> resolved_kernel(round(), prototypes; bindings))
 
     alone = fresh()

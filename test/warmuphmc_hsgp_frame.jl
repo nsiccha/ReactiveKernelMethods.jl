@@ -22,6 +22,7 @@ module WarmupHSGPFrame
 
 using Test
 using ReactiveKernelMethods
+import ReactiveKernelsJAX
 using ReactiveKernels: @kernel
 # ReactiveKernels reads the source of the scale from BayesianRegressionModels' ReactiveKernels extension, which loads
 # with ReactiveKernelsPPL.

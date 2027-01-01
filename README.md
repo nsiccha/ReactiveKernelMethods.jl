@@ -23,9 +23,10 @@ Pkg.activate("rkm-env")
 Pkg.add([
     PackageSpec(url="https://github.com/nsiccha/LogExpFunctions.jl.git", rev="e6105c2f6238776e6e78883deea2820479eb267b"),
     PackageSpec(url="https://github.com/nsiccha/MutatingFunctions.jl.git", rev="9a8d312faaf6a66f5e3ecb5d1e2d47b053aa12e8"),
-    PackageSpec(url="https://github.com/nsiccha/ReactiveKernels.jl.git", rev="1e8fddda95a21e40c655ac456099fcd2b5198c3a", subdir="packages/ReactiveKernels"),
-    PackageSpec(url="https://github.com/nsiccha/ReactiveKernels.jl.git", rev="1e8fddda95a21e40c655ac456099fcd2b5198c3a", subdir="packages/ReactiveKernelsCpp"),
-    PackageSpec(url="https://github.com/nsiccha/ReactiveKernels.jl.git", rev="1e8fddda95a21e40c655ac456099fcd2b5198c3a", subdir="packages/ReactiveKernelsJAX"),
+    PackageSpec(url="https://github.com/nsiccha/ReactiveKernels.jl.git", rev="34efd4b62b3a4d737a7f282fb195fb2ffb856921", subdir="packages/ReactiveKernels"),
+    # For native Julia alone, omit both printer packages below.
+    PackageSpec(url="https://github.com/nsiccha/ReactiveKernels.jl.git", rev="34efd4b62b3a4d737a7f282fb195fb2ffb856921", subdir="packages/ReactiveKernelsCpp"),
+    PackageSpec(url="https://github.com/nsiccha/ReactiveKernels.jl.git", rev="34efd4b62b3a4d737a7f282fb195fb2ffb856921", subdir="packages/ReactiveKernelsJAX"),
     PackageSpec(url="https://github.com/nsiccha/SpecialFunctions.jl.git", rev="dogfood"),
     PackageSpec(url="https://github.com/nsiccha/Treebars.jl.git", rev="d0d1b3925d5e7a02f37a364b83ba9ec5a33087e4"),
     PackageSpec(url="https://github.com/nsiccha/OutputSignatures.jl.git", rev="3c8788e3aaed0a7b2ad2c73181e5af6bbb4e0b3b"),
@@ -37,10 +38,13 @@ using ReactiveKernelMethods
 This lists the unregistered transitive dependency OutputSignatures explicitly;
 with the Pkg of Julia 1.12 or older, `Pkg.instantiate()` alone does not
 discover its source from ReactiveKernels.
-ReactiveKernelsCpp and ReactiveKernelsJAX supply the C++ and JAX printers.
-Keep both at the same commit as ReactiveKernels. ReactiveKernelMethods loads the
-JAX printer itself. The C++ printer is loaded by whoever asks for C++: write
-`using ReactiveKernelsCpp` before the first call of a function that writes C++
+Keep both printers at the same commit as ReactiveKernels. This recipe selects
+ReactiveKernels 0.2.461, ReactiveKernelsCpp 0.1.28 and ReactiveKernelsJAX 0.1.31.
+Load the printer for the language you want. From 0.1.103, add
+`using ReactiveKernelsJAX` before the first JAX export, including BRM exports
+and GPU fits that generate code. The printer can load before or after
+ReactiveKernelMethods. Native sampling and running existing Python modules
+need neither printer. For C++ exports, write `using ReactiveKernelsCpp`
 ([Portable C++ and C](#portable-c-and-c)).
 The resulting Manifest records the resolved versions.
 
@@ -49,7 +53,8 @@ From 0.1.97, `Pkg.add` precompiles Julia sampling with the No-U-Turn Sampler
 minutes. In a test with 100 coordinates, loading the package, preparing the
 warm-up and generating its JAX code took about four minutes in total.
 
-To precompile **both Julia sampling and JAX generation**, add these lines to
+To precompile **both Julia sampling and JAX generation**, install
+ReactiveKernelsJAX as above and add these lines to
 the active project that names ReactiveKernelMethods (`rkm-env/Project.toml`
 above) and start a fresh Julia session.
 
@@ -58,11 +63,10 @@ above) and start a fresh Julia session.
 nuts_workload = true
 ```
 
-This trades a larger build for faster first use of JAX. It helps most with the
-JAX code of NUTS and of the warm-up. A bundle's two Pathfinder start files are
-other code, and writing them for the first time in a session still takes about
-143 s of CPU time, in place of 202 s (100 coordinates, one CPU). See
-[Development](#development) for memory costs and the other settings.
+Julia precompiles the printer workload in an extension. In a fresh
+session, load both packages to use that image. It covers NUTS and warm-up
+code generation. Generating Pathfinder start files still takes time on
+first use. See [Development](#development) for memory costs and the other settings.
 
 **To work on the package,** clone it and give the same commands in the clone,
 with `Pkg.activate(".local-env")` and, in place of the last `Pkg.add`,
@@ -94,7 +98,7 @@ package paths and keeps it active for later imports in that interpreter.
 
 ## Author a sampler
 
-RKM needs ReactiveKernels 0.2.417 or later in the 0.2 series. The recipe above
+RKM needs ReactiveKernels 0.2.461 or later in the 0.2 series. The recipe above
 names its commit.
 In a pure `@kernel`, define names before use and give each new value its
 own name. When `energy = potential(q)` already defines `energy`, write
@@ -138,6 +142,7 @@ end
 sampler = harmonic_trajectory([0.25, -0.5], [1.0, 0.0], 0.1, 4)
 prepared = prepare_julia(sampler)
 draw = transition!(prepared)
+using ReactiveKernelsJAX
 write("harmonic_trajectory.py", jax_source(sampler))
 ```
 
@@ -201,8 +206,34 @@ and a method's name says what the method does:
   changes it. A definition without methods is a kernel of ReactiveKernels,
   as `harmonic_phasepoint` above, and a definition named with a final `!` is
   a free update, as `leapfrog!`.
+- **A state or free update checks each expression where it occurs.** For
+  example, a `let` can supply the right side of an assignment. A `let` in
+  an index is refused. For `y = w[let i = n; i end]`, write
+  `j = let i = n; i end` and then `y = w[j]`, with a new name `j`. Keep
+  the calculation inside any branch that guards it and preserve the order
+  of reads, writes and draws. Names, storage and shapes have their own
+  checks. Pure kernels follow ReactiveKernels' syntax rules.
 - **A method named with a final `!` changes the state.** A name it assigns
   is a field of the state unless it is an argument or a declared local.
+- **A dotted assignment fills its destination.** In `M[:, k] .= next!()`,
+  Julia selects the column before calling `next!()`. Even if the call changes
+  `k`, its result fills the original column. A single number fills every
+  entry and each entry keeps its type. In `M[:, k] = next!()` the call runs
+  first and must supply a replacement column. For a vector, use `w .= 4.0`
+  to fill it. The build refuses `w[:] .= 4.0`. To fill a matrix `M` in
+  column order from a vector `v` with one value per entry, write
+  `M .= reshape(v, size(M))`.
+- **Where you put the index matters.** With ordinary matrices,
+  `(c ? M[:, 1] : w) .= next!()` fills a copy of the column when `c` is
+  true. The call still runs once and the fill leaves `M` alone. When `c`
+  is false the result fills `w`. To change the first column of either `M` or
+  `N`, write `(c ? M : N)[:, 1] .= next!()`.
+- **When an assignment inside an expression is refused**, split the expression
+  into statements in evaluation order. Keep the write inside the same branches
+  and loops. For example, in `x = w[1] + (w .= 4.0; sum(w))`, save
+  `before = w[1]`, then write `w .= 4.0` and `x = before + sum(w)`. If a
+  choice selects the destination, account for both arms. A view or an
+  adjoint can change the original array.
 - **In either kind of method, `local a` gives this call its own `a`.** It
   can have a different shape from the state's `a`. The declaration covers
   its whole scope, even the lines above it. A `begin` or an `if` shares
@@ -236,6 +267,14 @@ and a method's name says what the method does:
 - A method without `!` can be the entry of `compile_state_transition`. Its
   outputs are what it returns and the values that the state has. A name that
   it assigns and does not return is no output.
+- What a name holds has names of its own in the method. `inner_total` is
+  `total` of the state held as `inner`, and `z_position` is `position` of the
+  phase point or named tuple `z`. Use such a name in `outputs`, and in the
+  inputs to carry the value. A text that assigns `inner_total` as a value of
+  its own is refused, because the two would be one. Write
+  `inner.total = ...` to change what `inner` holds, or use another name. An
+  input `n` that the line of the held state does not give is the text's own
+  `inner_n`, which the text may assign.
 - A method is written `name(args) = ...` or `function name(args) ... end`. A
   return type or a `where` in its signature is refused with the reason: a
   result has the type its equations give it for the example the method is
@@ -301,11 +340,11 @@ and a method's name says what the method does:
   `other.counter + randn(rng)`. A method that reads it under the other name after
   the draw is refused.
 - The build does not see a second name in four places: where a function of Julia
-  gives back the very array that it was given, as `same(y) = y`, where a name
-  lasts from one method of a state to the next, in an entry of a bank or of a
-  tuple of named tuples, as `row = rows[i]`, and in the column or row of a loop,
-  as `q` in `for q in eachcol(A)`. Write `copy` there if one of the two is
-  written.
+  gives back the very array that it was given, as `same(y) = y`, or one of the
+  named tuple that it was given, as `first_field(z) = z.p`, where a name lasts
+  from one method of a state to the next, in an entry of a bank or of a tuple of
+  named tuples, as `row = rows[i]`, and in the column or row of a loop, as `q` in
+  `for q in eachcol(A)`. Write `copy` there if one of the two is written.
 - A named tuple, a random stream or a state that is handed whole to an update is
   no copy. `copy!(r, q)` gives the caller's the whole value, `r.counter = 0`
   writes its field, and a random stream moves with each draw. An assignment to
@@ -315,8 +354,11 @@ and a method's name says what the method does:
   change, and give the new value a name of its own where it is not, as in
   `moved = (; r..., counter=0)`. What the call itself makes, as in
   `act!((; low=x))`, has no caller's value behind it, and there the assignment
-  is built, unless another argument stands for the same value, as `a` does in
-  `act!(p; a=p)`.
+  is built. If the update gives the caller's own name another value, as
+  `d = (; d..., low=1.0)` in an update that is called as `act!(d)`, its argument
+  stays what the call gave, as in Julia. So does `p` in `act!(p; a=p)`, where
+  the call itself made the value and a line assigns `a`. An update that also
+  writes into one of the two is refused there.
 - `copy!(to, from)`, `copy!!(to, from)` and `copyto!(to, from)` between two
   named tuples of values take the same fields: with other fields the copy is
   refused when the method is built. Where one of the two is a state, the copy
@@ -332,7 +374,19 @@ and a method's name says what the method does:
   `y = copy(x)`, is a state of the update's own: a field of it that has an
   equation follows a write to the copy's inputs, and `x` stays as it is. A
   state that stands whole in a named tuple, as in `t = (; part=x)`, is such a
-  copy too. An assignment gives a name the whole of the other value, so
+  copy too, and `y = c ? x : w` between two states of one kind gives a state
+  as well. Each input of the copy is a value of its own, also one that `x` was
+  given from an equation. Where `x` was given one quantity for two inputs, as
+  in `x = state(a, a)`, a read of what its equations make of them is refused
+  after a line has given one of the two another value: the equations do not
+  know which is which. In two places a name gets the values of a state and
+  not its equations: what a function makes of a state is one value, also where
+  it gives the state back, and `y = x` keeps the equations of `y` where `y`
+  held a named tuple or a state of another kind. A read of a field that the
+  equations of `x` compute is refused there after a write to an input, unless
+  a line gives the field its value too. Between states of two kinds
+  `copy!(to, from)` leaves out what an equation of `to` gives.
+  An assignment gives a name the whole of the other value, so
   `to = from` between a state and a value with other fields is refused, in
   words that name the copy. A name that a free update assigns is its own,
   as is one that a method without `!` assigns, and takes another named tuple
@@ -373,8 +427,10 @@ end
 | Target | What it does with the guard |
 | :-- | :-- |
 | Compiled Julia (`prepare_julia`) and the interpreters | Tests the condition and skips the statements. |
+| Native execution, C, C++ and WebAssembly from `resolved_kernel` | Test the condition and skip the statements when it is false. |
 | Emitted JAX (`jax_source`, `jax_nuts_source`) | Runs the statements always. The module has no branch for the guard. |
-| C, C++, WebAssembly and the JAX form of `resolved_kernel` and of `resolved_procedure` | Run the statements always: one method form goes to all of ReactiveKernels' printers, and this package does not hand the mark on to it yet. |
+| JAX from `resolved_kernel` | Takes the first arm for a dynamic condition. A static condition can select its arm when tracing. |
+| `resolved_procedure`, including procedures cut at a model call | Keeps the statements without the test on every target. |
 
 Statements that call a kernel no target sees into (a `BlackBoxKernel`, as a
 rule the model), or that write what its value depends on, are the exception:
@@ -498,6 +554,7 @@ it. All three functions take a sampler transition such as `step` above, or a
 ```julia
 print(method_text(step))    # the quantities, their equations and the authored instructions
 print(program_text(step))   # the scheduled program
+print(program_text(step; layouts=true))  # include the type and size of each quantity
 check_program(step)         # returns `step`, or raises a `ProgramCheckError`
 ```
 
@@ -555,6 +612,33 @@ that starts with `#`, such as `#joint10`, was made by the compiler.
 new value from a kernel, `copy` copies, and `set` gives a literal value. The
 docstring of `program_text` explains every word of the text.
 
+Both printers take `layouts=true`. An axis written as `size(position, 1)`
+follows the input on each call. A number such as `4` is fixed. An
+`unresolved` axis has only an example, for instance from a hint for an
+opaque result. If JAX needs to reserve storage for it, export warns which
+axis and which size the module will keep. Other axes can still vary.
+
+A generated JAX module lists integer inputs needed for reserve sizes in
+`STATIC_INPUTS` and integer fields in `STATIC_FIELDS`, when present. An
+array's shape alone needs neither. For `STATIC_FIELDS = ("info.count",)`,
+pass the count as a static argument and construct the record inside the
+traced wrapper. This lets `x` change independently of the count.
+
+```python
+def call(count, x, *rest):
+    return transition({"count": count, "x": x}, *rest)
+
+step = jax.jit(call, static_argnums=(0,))
+```
+
+In `resolved_procedure`, a reserve can take an array's sizes from its axes
+or from a matching value. A record is reserved as a whole. The
+ReactiveKernels 0.2.461 interpreter accepts a record without sizes.
+For a loop to carry a record with array fields, ReactiveKernelsJAX 0.1.31
+needs an available record of the same layout (`like`). ReactiveKernels
+accepts a Cholesky factor as an input and refuses a reserve for one.
+The direct `jax_source(step)` printer can reserve both using the declared axes.
+
 `check_program` follows every path through the program and runs no kernel. A
 `ProgramCheckError` names the quantity, the place and the instruction of each
 fault, for example `at program[6].body[3]`. The faults are
@@ -564,6 +648,8 @@ fault, for example `at program[6].body[3]`. The faults are
 - a condition or a count tested before it is produced;
 - a name the graph does not have;
 - a `reserve` that takes its layout from a quantity without a value;
+- a missing field or invalid array axis in a layout, a reserve with
+  mismatched layouts, or an incompatible copy, condition or loop count;
 - a cache flag that is true where its quantity is stale.
 
 `check_program(step; readonly=(:control,))` also refuses a write to a listed
@@ -688,6 +774,7 @@ method = MethodSpec(graph, Repeat(:iterations, Assign(:x, :next)))
 state = MethodState(graph; x=1.0, control=0.5, iterations=4)
 run!(state, method)
 read!(state, :x) # 3.0
+using ReactiveKernelsJAX
 write("method.py", jax_source(method))
 ```
 
@@ -800,7 +887,7 @@ methods. The second prepares a workspace and runs the transition with a
 stand-in target. Load the dependencies used in deployment before training,
 and check the first call in a fresh process with the actual model stack.
 From the repository root, run `julia --project=/path/to/resolved/env test/precompile_consumer/runtests.jl`
-with an environment that includes this RKM checkout. The [held-out model benchmark](benchmark/precompile/heldout/README.md)
+with an environment that includes this RKM checkout and ReactiveKernelsJAX. The [held-out model benchmark](benchmark/precompile/heldout/README.md)
 measures model setup and the first transition separately for a Gaussian and a BRM panel.
 
 Generate the BlackJAX-rule JAX modules in a directory of your choice with
@@ -886,7 +973,7 @@ allocations ([its numbers](benchmark/c_emission/README.md)).
 
 ## Many chains on a device
 
-`prepare_device` compiles a resolved method into one kernel of ReactiveKernels'
+`prepare_device` compiles a resolved method into ReactiveKernels'
 device form and runs it for many chains at once, on a graphics card or on the
 CPU. It is used as `prepare_julia` is for one chain, with every value under the
 method's own name:
@@ -922,7 +1009,7 @@ its own number of passes and its own branches.
 `transition!` returns a number for each chain, 0 where it succeeded. Look at it
 after every call: use no result of a chain that failed, and the others are not
 touched by it. `device_failure` says what a number means. An error that a target
-throws ends its chain alone on a back end, with the number -9. With ordinary
+throws inside a kernel ends its chain alone on a back end, with the number -9. With ordinary
 arrays and no back end it ends the call for all chains instead, as `log(-1.0)`
 does, and no number says which chain it was; what the chains keep then has to
 be set again. Return `NaN` or `-Inf` where a target has no value: that is a
@@ -936,7 +1023,7 @@ there from which alone the method makes its stream. A NUTS method with a stream
 counts a chain's transitions from 1, and a number below 1 is an error that its
 kernel throws.
 
-A target or another black box has to be answered inside the kernel:
+By default the gradient is evaluated inside the kernel.
 `gradient = :eval => kernel` inlines a `PureKernel`, and
 `bindings = (; eval = f)` calls a function that returns the value and the
 gradient. A gradient that ReactiveKernels derives, by
@@ -945,8 +1032,76 @@ well. `prepare_device` refuses a method with a black box that nothing answers.
 One call is one launch, and the host waits for it, so resolve the method to a
 whole transition, a segment or a round and not to one leapfrog step.
 
+When a separate library evaluates the gradient, **opt in** to a host call
+between launches. Name the target alone in `gradient`. For a NUTS segment
+whose target `eval(position, control)` returns one pair, the call looks like this
+on ordinary arrays.
+
+```julia
+device = prepare_device(program, prototypes; chains=6, gradient=:eval)
+function supply!(((values, gradients),), (positions, controls), waiting)
+    for s in findall(waiting)
+        values[s], gradients[:, s] = value_and_gradient(positions[:, s], controls[:, s])
+    end
+end
+failures = transition!(device, results, supply!, inputs)
+```
+
+Preparation measures one chain with the target's native function. Choose
+prototypes that reach the target and create all arrays carried between launches.
+Pass the state as inputs and results. A cut method cannot use `keep`.
+The host waits at each batch of requests. The callback reads only the waiting
+chains and must fill all their outputs before it returns. The buffers are
+reused, so an unwritten value can be stale. Neither stale values nor `NaN`
+automatically signal failure. Keep the inputs separate from the results.
+If the callback throws, some results may already have been written. Discard
+all results and failure numbers for that call and retry from the saved inputs.
+See [the segment test](test/device/nuts_advance.jl) for a complete example.
+
 For a graphics card, load its package, pass `to = CuArray` or its like, and give
 arrays of that device. This package depends on no back end.
+
+### A target outside the kernel
+
+A target that cannot run inside the kernel, such as another package's gradient,
+can stay outside it. Cut the method at the call: the kernel then returns where
+the method would call the target, and goes on behind the call when it is entered
+again. The method is written as for one chain. With `graph` and `pull` from
+above:
+
+```julia
+using ReactiveKernels.Procedures: cut_at
+using ReactiveKernels.ProceduresDevice: launch!
+
+centre_of(x) = tanh.(x)
+outside = BlackBoxKernel(:centre_of; native=NativeBinding(centre_of))
+method = MethodSpec(graph, Repeat(:steps, Sequence(
+    Transition(:centre, outside, (:x,)), Transition(:x, pull, (:x, :centre, :rate)))))
+program = resolve_method(method; valid=(:x, :rate, :steps), outputs=(:x,))
+
+form = resolved_procedure(program, (; x=zeros(2), centre=zeros(2), rate=0.1, steps=5))
+device = prepare_device(cut_at(form.procedure, :centre_of), 4, centre_of, zeros(2), 0.1, 5)
+answer!((centres,), (xs,), waiting) = for chain in findall(waiting)
+    centres[:, chain] = centre_of(xs[:, chain])
+end
+moved = zeros(2, 4)
+failures = launch!(device, answer!, zeros(Int, 4), (moved,),
+    ([0.0 1.0 2.0 3.0; 3.0 2.0 1.0 0.0], [0.1, 0.2, 0.3, 0.4], [5, 3, 1, 0]))
+```
+
+`prepare_device` runs one chain to measure its storage, so give it arguments with
+which the method calls the target. `launch!` calls `answer!` between two kernels.
+It fills the results of the chains that `waiting` names, which wait for the call,
+and all arrays have the chains on the last axis. Every chain makes the calls that
+it makes by itself.
+
+All chains stop at every call, and nothing stays on the device from one `launch!`
+to the next, so let the target run inside the kernel where it can. If the method
+writes slices of its arrays, as NUTS does, prepare
+`Cut(cut, update_in_place(cut.procedure))`, both from `ReactiveKernels.Procedures`:
+a slice is then written into its array, and the array is not copied for it.
+`test/device/nuts_advance.jl` runs a segment of NUTS transitions this way, cut at
+its gradient. For one chain, `ReactiveKernels.Procedures.run_cut` is the same loop.
 
 ## Convergence diagnostics and PSIS
 
@@ -1063,6 +1218,8 @@ effective = kish_effective_size(log_weights, n)
   ```julia
   using ReactiveKernels: @kernel
 
+  using ReactiveKernelsJAX
+
   @kernel smoothed(lr, n) = begin
       log_weights, shape = psis_log_weights(lr, n)
   end
@@ -1086,6 +1243,7 @@ effective = kish_effective_size(log_weights, n)
   run!(look; n=100).rhat                                  # interpreted
   prepared = prepare_julia(look)
   transition!(prepared; draws=later, n=250).ess_bulk      # compiled Julia
+  using ReactiveKernelsJAX                                # the JAX printer
   jax_source(look)                                        # as a JAX module
   using ReactiveKernelsCpp                                # the C++ printer
   cpp_source(look; name=:ess_rhat)                        # as portable C++
@@ -1094,11 +1252,8 @@ effective = kish_effective_size(log_weights, n)
   A state of your own holds the kernel under a name in its equations,
   `look = ess_rhat_point(draws, counted, n)`, and reads `look.rhat`. The
   numbers are computed again only after `draws`, `counted` or `n` changed.
-  `compile_state_transition` of that state needs the hint
-  `hints = (; look = (; got = (0.0, 0.0, 0.0, true)))`: `got` is the kernel's
-  field with the four results. A state that calls `worst_ess_rhat` in an
-  equation of its own, `look = worst_ess_rhat(draws, counted, n)`, gives the
-  hint under its own name, `hints = (; look = (0.0, 0.0, 0.0, true))`.
+  It can also call `worst_ess_rhat` in an equation of its own,
+  `look = worst_ess_rhat(draws, counted, n)`, and read `look[1]` to `look[4]`.
 - What the method costs in Julia, timed once with version 0.1.96 on one CPU
   of a busy host, for 100 coordinates and 4 chains of 1,000 draws
   (`benchmark/diagnostics/time.jl`). Building the method took 4.2 s,
@@ -1280,19 +1435,26 @@ loop carries, at each of its steps, by whether the chain still runs.
 
 ## WarmupHMC warm-up
 
-`warmuphmc_method` writes the diagonal warm-up of WarmupHMC 0.3.14 as one reactive
-method with the reactive NUTS, for batched GPU fits: budgeted windows,
-DynamicHMC's step-size search and dual averaging, the halo, the restart test,
-the diagonal refit and the divergence gate, with fixed or adaptive centring
-controls. It has no reflection or low-rank metric. Of the rules that WarmupHMC
-changed or added after 0.3.14 it has five: the whole-chain check of level walks
+`warmuphmc_method` combines reactive NUTS with the diagonal warm-up of
+WarmupHMC 0.3.14 for batched GPU fits. It uses budgeted windows, a step-size
+search, dual averaging, the halo, the restart test, the diagonal refit and the
+divergence gate, with fixed or adaptive centring controls. It has no reflection
+or low-rank metric.
+
+For a fresh history, the default rule shares its dual averaging code with
+WarmupHMC 0.3.65. The first update gives the proposed log step weight one.
+Start a fresh history when upgrading to RKM 0.1.103. Older histories count
+one extra update and use different weights. At adaptation limits of 0 and 1 the
+chain skips fitting and uses the search rule from WarmupHMC 0.3.61.
+
+Other changes since WarmupHMC 0.3.14 include the whole-chain check of level walks
 (0.3.46), the one-sided limit of the diagonal scale (0.3.20), the rising
 log-density gate (0.3.31, `max_log_density_rise`), the round-trip check of a
 centring update (0.3.19) and the centring part of the restart test (0.3.44 as
-0.3.54 runs it, `centering_restart_gap`). It has no other, so its draws are not
-those of a current WarmupHMC. Each
-chain steps one gradient evaluation at a time on its own tree, so a round is a
-number of gradient evaluations per lane. `design/warmuphmc-jax.md` maps it to
+0.3.54 runs it, `centering_restart_gap`). Draws can still differ from
+WarmupHMC's. Each chain steps one gradient evaluation at a time on its own
+tree. Each lane has a budget of gradient evaluations per round.
+`design/warmuphmc-jax.md` maps the method to
 WarmupHMC's and DynamicHMC's code. `export_brm_method(...; kind=:warmuphmc)`
 exports BRM models with or without centring cells, and `run_fits` runs a
 `WarmupHMCBundle`'s chains on refilled lanes (`python/rkm_lanes.py`).
@@ -1441,9 +1603,10 @@ random-effect cells.
 
 The kernels follow the model coverage of BRM’s native wrapper.
 
-The optional integration requires BRM 0.3.173 or later in the 0.3 series,
-the first version in which `adaptive_centering_problem` takes `block_means`.
-BRM 0.3.173 requires ReactiveKernels 0.2.235 or later in the 0.2 series.
+The optional integration requires BRM 0.3.196 or later in the 0.3 series.
+This is the first release that guarantees linear allocation when collecting
+reader sites for a sparse SVI fit. BRM 0.3.196 requires ReactiveKernels
+0.2.441 or later and ReactiveKernelsPPL 0.2.170 or later in their 0.2 series.
 
 Rows with an HSGP cell need BRM loaded, also where `centering_kernels(rows)`
 takes rows written by hand: without it the call raises an `ArgumentError` that
@@ -1478,6 +1641,7 @@ the per-level frame. Keep the original bundle for an exact resume.
 k = brm_centering_kernels(rk; fields=true)
 point = invoke_kernel(k.from_model, start, k.initial_control)
 model_point, logjac = invoke_kernel(k.map, point, k.initial_control)
+using ReactiveKernelsJAX
 export_brm_method(dir, rk; kind=:warmuphmc, fields=true,
                   warmuphmc=(; centering=:adapt))
 ```
@@ -1550,14 +1714,15 @@ Export a BRM model with bounded output using `export_brm_method`. It is a
 function of this package, and its methods are in an extension that Julia loads
 once BayesianRegressionModels, ReactiveKernelsPPL, WarmupHMC, Enzyme and
 LogDensityProblems are loaded. BayesianRegressionModels loads
-LogDensityProblems, so a script need not name it. A session that holds an
-`RKBRMI` model lacks only WarmupHMC and Enzyme. Before the extension is
-loaded, the error of a call names the packages that are missing. Choose
-`kind`; there is no default:
+LogDensityProblems, so a script need not name it. If the extension has yet to load,
+the error of a call names the missing packages. For the default
+`emit=true`, load ReactiveKernelsJAX too. A native checkpoint
+(`emit=false` or `examples/panel_export.jl --native-only`) needs no printer.
+Choose `kind` explicitly. There is no default.
 
 ```julia
 using ReactiveKernelMethods, BayesianRegressionModels, ReactiveKernelsPPL
-using WarmupHMC, Enzyme
+using WarmupHMC, Enzyme, ReactiveKernelsJAX
 # WarmupHMC's warm-up, run by a `WarmupHMCBundle`:
 export_brm_method("my-export", rk; kind=:warmuphmc)
 # Adaptive centring, also run by WarmupHMCBundle
@@ -1568,9 +1733,6 @@ export_brm_method("my-fixed-export", rk; kind=:fixed_dense)
 # Float32 for the device, with model quantities a consumer predicts from:
 export_brm_method("my-device-export", rk; kind=:fixed_dense, float_type=Float32, values=(:mu,))
 ```
-
-`examples/brm_export.jl` held the function before. It now loads these packages
-and defines nothing, for a script that still includes it.
 
 Each export contains `model.py`, `method.py`, `export.json` and, for centring,
 `centering.py`. An export of `kind=:warmuphmc` also contains `start.py` and
@@ -1868,6 +2030,8 @@ the fit met its quorum or `quorum_failed` if it fell short. Both statuses
 are terminal on resume. Other fits in the batch finish independently.
 `admitted_draws` and Julia's GPU sampler report a shortfall before returning
 samples. All chain outcomes and traces remain available in the batch.
+`admitted_draws` also returns the fit's report as `diagnostics`. It warns for
+every status of the report but `ok`; the draws stay the same.
 Read `rkm_fits.fit_ledger(output)` after a hard stop or for an older run.
 It reconciles pending, interrupted and sampled attempts and derives missing
 quorum counts from the original outcomes and settings.
@@ -1913,6 +2077,11 @@ that of the log density. A chain with another status has no `result`.
 | `unavailable` | R-hat could not be computed: too few chains, short or unequal lengths, or an undefined value. |
 | `nonfinite` | Some recorded draw of any chain, in any epoch, is not finite. This takes precedence. |
 | `error` | The report itself failed. The entry has the exception. |
+
+In Python, `run_fits` writes the status into its ledger and says nothing.
+`admitted_draws` gives a `UserWarning` for every status but `ok`, with the reason
+and, where they were computed, the largest R-hat and the smallest ESS.
+`warn=False` turns that off.
 
 Julia's GPU sampler (`WarmupHMCGPU`) warns if the status is not `ok`, and names
 the reason. It takes the same `rhat_threshold`; its docstring says when short
@@ -1965,6 +2134,23 @@ followed by `advance!(carry, max_rounds)` pauses without settling the quorum.
 The emitted equivalents are `begin_quorum` and `advance_quorum`. Zero rounds
 is a no-op; finished carries are unchanged. The split `round_quorum` /
 `judge_quorum` operations are each idempotent until their counterpart runs.
+
+In both `jax_source(q)` and `jax_source(q, carried)`, `run(state)` runs one
+chain's round. The batch operation `round_quorum` also checks `between_when`
+on the resulting states, applies `between` to chains that requested it, then
+synchronizes if all chains are ready. If no chain requests the step, the
+batch skips it. Otherwise JAX evaluates it across the batch and keeps the
+previous values for chains that did not request it. `judge_quorum` sees the
+result after synchronization.
+
+In the stateful module from `jax_source(q)`, a negative repeat count in
+`between` fails the round only for a chain that requested the step. The
+general limit on host callbacks under `vmap` applies to this internal map
+too. For checks inside a kernel or a nested branch, use
+`runtime_checks = :checkify` with `rkm_checks.compiled`, subject to the
+mapped loop limits above. A `SetValue` in the step keeps the width of a
+scalar of the same kind, so a literal `0.0` can reset a Float32 value even
+when JAX has 64-bit types enabled.
 
 ### Likelihood replica exchange on lanes
 
@@ -2035,13 +2221,14 @@ shared inputs as `shared_prepared_bytes`.
 The Julia sampler workload builds the NUTS method, resolves it, prepares
 its driver, runs a transition under each stopping rule and prepares and runs
 an adapting segment. The optional JAX work generates code for diagonal and
-dense NUTS and for the warm-up. It needs no Python. All these operations
-remain available at runtime with any setting.
+dense NUTS and for the warm-up. It runs only in the extension that Julia
+builds when ReactiveKernelsJAX is installed. It needs no Python. The setting
+controls precompilation alone. Load the printer for JAX exports with any setting.
 
 | Preference in `[preferences.ReactiveKernelMethods]` | Installed by `Pkg.add` | Checkout or unpacked path |
 | :-- | :-- | :-- |
 | Unset | Small driver and Julia sampler | Small driver |
-| `nuts_workload = true` | Driver, Julia sampler and JAX | Driver, Julia sampler and JAX |
+| `nuts_workload = true` | Driver, Julia sampler and JAX if installed | Driver, Julia sampler and JAX if installed |
 | `nuts_workload = false` | Small driver | Small driver |
 | `precompile_workload = false` | No workloads | No workloads |
 
@@ -2062,7 +2249,7 @@ image, so run `Base.compilecache(Base.identify_package("ReactiveKernelMethods"))
 in a fresh session of that project before importing the package to force a
 new build.
 
-`test/precompile_consumer/runtests.jl` checks the full image and the active
+`test/precompile_consumer/runtests.jl` checks the core and JAX images and the active
 project's settings. The root, test and documentation projects of this
 repository set `nuts_workload = false`.
 
@@ -2077,6 +2264,7 @@ julia --startup-file=no --project=test test/brm_centering.jl
 julia --startup-file=no --project=test test/brm_export.jl
 julia --startup-file=no --project=test test/fit_diagnostics.jl
 python3 -B test/left_out_chain.py
+python3 -B test/fit_draws_report.py
 julia --startup-file=no --project=test test/panel_export.jl
 julia --startup-file=no --project=test test/orchestration_export.jl
 python3 -B test/fit_acceptance.py /new/artifacts --kind fixed_dense --dtype Float64 --extended
@@ -2116,9 +2304,9 @@ after imports and include a control that demonstrates bytecode writes;
 `test/python_imports.jl` also starts `test/python_imports.py`. The flag also
 includes the SVI row of `test/sampler_forms.jl`, which BRM builds.
 
-`test/warmuphmc_rules.jl` (in `runtests.jl`) checks the rules of WarmupHMC
-0.3.14 against WarmupHMC's own code: it drives its window code with the method's
-NUTS transitions and compares every step size, window, budget, halo, restart,
+`test/warmuphmc_rules.jl` (in `runtests.jl`) replays the method's NUTS
+transitions through WarmupHMC's window code with a fresh step-size history.
+It compares every step size, window, budget, halo, restart,
 metric and draw, and it compares outcomes over seeds with native WarmupHMC.
 WarmupHMC runs from a diagonal start and without reflections there, on targets
 where its later rules do not act, so a pass does not show agreement with those.
@@ -2129,7 +2317,7 @@ limit, the gate and the centring part are also compared with WarmupHMC's
 window code in runs where the rule acts. The round-trip check has no such
 run: its test shows an update refused with an inverse that is made wrong for
 the test. The whole-chain check of level walks is tested with the level
-frames, not in this file. The tests need WarmupHMC 0.3.53 or later.
+frames. The replay tests require WarmupHMC 0.3.65 or later.
 `test/warmuphmc_transport.jl` checks the centring transport by itself: the
 moved gradients against WarmupHMC's `_jointly_transport_halo!` and against the
 target evaluated again in the new frame, in a frame of two coupled cells

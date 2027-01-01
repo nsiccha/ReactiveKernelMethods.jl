@@ -6,6 +6,8 @@
 """
     jax_source(method::QuorumMethod, carried::Tuple{Vararg{Symbol}}; float_type, runtime_checks = :raise)
 
+Load the printer first (`using ReactiveKernelsJAX`).
+
 Emit `method`'s quorum module with its round resolved for the entry
 `carried`: the source quantities a chain keeps between rounds, all valid at
 entry, and returned by the round in the same order. Every other source must
@@ -64,6 +66,7 @@ unmapped itself, as `python/rkm_lanes.py` does.
 """
 function jax_source(q::QuorumMethod, carried::Tuple{Vararg{Symbol}}; float_type=_quorum_precision(q),
         runtime_checks=:raise)
+    _need_back_end(:jax, :jax_source)
     vmap = _jax_map(runtime_checks)
     graph = q.method.graph
     sync = q.synchronize
@@ -180,18 +183,7 @@ def _after_round(state):
 """)
     common = !isempty(q.common)
     _emit_quorum_common(out, q.common, [findfirst(==(n), carried) - 1 for n in q.common])
-    if isnothing(q.between)
-        println(out, "def _run_batch(states):\n", _quorum_batch_map(vmap, chain -> "_after_round(run($chain))",
-            "    states = $vmap(lambda s: _after_round(run(s)))(states)", common), "\n")
-    else
-        # Under `vmap` a chain's own `cond` computes the step between rounds in every chain and selects, also after
-        # a round in which no chain asks for it. So the batch asks first whether any does. The step takes the common
-        # quantities as the round does, so that a loop counting to one of them has one count: no text writes them.
-        println(out, "def _run_batch(states):\n",
-            _quorum_batch_map(vmap, chain -> "run($chain)", "    states = $vmap(run)(states)", common))
-        step = common ? "$vmap(lambda s: _after_round(_with_common(s, common)))" : "$vmap(_after_round)"
-        println(out, "    states = jax.lax.cond(jnp.any(states[0][BETWEEN_WHEN]), $step, lambda s: s, states)")
-    end
+    _emit_quorum_batch(out, vmap, common; between=!isnothing(q.between), carried=true)
     println(out, sync === nothing ? "    return states" :
         "    return jax.lax.cond(jnp.all(states[0][SYNC_WHEN]), synchronize, lambda s: s, states)")
     println(out, _JAX_CHECK_COUNT)

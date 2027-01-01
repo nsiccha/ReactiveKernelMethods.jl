@@ -5,6 +5,7 @@ module ReactiveKernelMethodsBRMPythonCallExt
 # packed layout and the returned fit; this extension owns the device run.
 
 using ReactiveKernelMethods, BayesianRegressionModels, PythonCall
+using LinearAlgebra: Symmetric, cholesky
 import ReactiveKernels
 const BRM = BayesianRegressionModels
 const RKM = ReactiveKernelMethods
@@ -179,7 +180,8 @@ function _read_gpu_draws(py, output, fit_id, ledger)
             pyconvert(Int, quorum["admitted"]), " of ", pyconvert(Int, quorum["required"]), " required")
     end
     status == "complete" || error("the GPU warm-up did not complete: ", pyconvert(String, py.json.dumps(attempt)))
-    py.fits.admitted_draws(output, fit_id)
+    # `_diagnostics` warns, for every status but `ok` and with the chains counted from 1.
+    py.fits.admitted_draws(output, fit_id; warn=false)
 end
 
 # A Python value read from JSON, as Julia's own.
@@ -228,6 +230,7 @@ function _sample(s::WarmupHMCGPU, problem, rng, dir, output)
 end
 
 function BRM.brm_fixed_hyper_sample(::Val{:gpu}, s::WarmupHMCGPU, problem, rng)
+    RKM._need_back_end(:jax, :WarmupHMCGPU)
     mktempdir() do dir
         s.output === nothing && return _sample(s, problem, rng, dir, joinpath(dir, "fit"))
         mkpath(s.output)

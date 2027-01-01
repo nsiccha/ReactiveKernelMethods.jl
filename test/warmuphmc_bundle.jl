@@ -3,6 +3,7 @@
 # The fit drivers map these bundles over chains, so their emitted modules are
 # written with `runtime_checks = :checkify`, as `export_brm_method` writes them.
 using ReactiveKernelMethods, JSON
+import ReactiveKernelsJAX
 # A warm-up that adapts its centring is built with the backend that
 # differentiates its frame's maps, also where only its JAX is written.
 import DifferentiationInterface as DI

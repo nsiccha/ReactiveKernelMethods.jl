@@ -9,7 +9,231 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
-## After 0.1.99
+## 0.1.104
+
+### A name that a held value already has
+
+- **Breaking:** A text that gives `inner_total` a value of its own, and holds
+  a state as `inner` that keeps a value `total`, is refused when the method
+  is built. The method keeps `inner.total` under the name `inner_total`, so
+  the two were one value, and earlier versions gave a wrong number without an
+  error. With `inner_total = 10 * inner.total` in an update, `inner.total` was
+  40 after it, where the state had made it 4. With the equation
+  `inner_total = 100 * n` the text read 4 for its own value of 200.
+  To change what `inner` holds, write `inner.total = ...`. Otherwise give the
+  value of the text another name. Rerun a method that has such a name.
+- The same holds for `z_position` beside a phase point or a named tuple `z`
+  with the field `position`, for the fields of a copy (`y = copy(z)`), of a
+  named tuple that an update makes and of the results of a kernel, for the
+  parts of a `zip` and for the entries of an array of named tuples.
+- A line that only repeats the value, as `z_position = z.position`, is refused
+  too. It was right as long as nothing wrote either of them. Read
+  `z.position`, or use another name.
+- Two observers keep such names apart. Where one holds `held = copy(z)` and
+  the next one assigns `held_position`, the second one's value started from
+  the first one's copy and was wrong.
+- These names stay as they are. `outputs` can ask for `inner_total`, and an
+  input of that name carries the held value, as long as no update assigns it.
+  A name of `constants` is the text's own. An input `n` that the line of the
+  held state does not give is the text's `inner_n`, which the text may assign.
+- A text that gives `z_position` its own value before it first reads
+  `z.position` is built as before: the two were apart there.
+- A name that no held value has is the text's own. Where `outer.inner` is a
+  state, a phase point or a named tuple that the state's equations make, the
+  method keeps `outer_inner_total` and nothing under `outer_inner`, so a text
+  can assign `outer_inner`. Earlier versions were wrong in two such texts:
+  - With `outer_inner = (; total=70)` in an update, `outer_inner.total` read 4,
+    the value of `outer.inner.total`, and not 70.
+  - With `outer_p = 7.0` in an update, where `outer` holds a phase point `p`,
+    the output `outer_p` was that point and not 7.0.
+
+  Rerun a method that has such a name.
+- The kernel of a phase point can read one result of a kernel that gives
+  several, as `half = sum(two(position).slope) / 2` does. Earlier versions
+  stopped with "cannot infer sampler layout". `slope` is no field of the
+  point `p` there, so a text can assign `p_slope`.
+- The kernel of a phase point can call one such kernel twice, as
+  `sum(two(position).slope) + sum(two(3 .* position).slope)` does. Earlier
+  versions stopped with "duplicate recipe for p_slope".
+- Some texts that gave right numbers are refused with the others: one whose
+  `inner_total` is itself a state, a phase point or a named tuple, and one
+  that assigns `inner_made` where an update of `inner` makes the named tuple
+  `made`. Give such a name another spelling.
+
+### Hold the NUTS tree in a state of your own
+
+- `nuts_tree(; value_and_gradient, rule, metric)` returns the NUTS tree for a
+  sampler of your own. Give it in `bindings` of `compile_state_transition` and
+  hold it in a state, as in `tree = nuts(z; step_size, max_depth, key)`. A
+  call of `step!(tree)` makes one transition, with the draws of
+  `reactive_nuts_method` for the same key.
+- Your state can change what the next transition uses, for example with
+  `z.inverse_mass = scales .* scales` after a window of transitions. It can
+  listen at each leaf with `observe_leaf! = see!`, where `see!` is an update of
+  your state, and it reads the values named by `nuts_outputs` as `tree.n_states`.
+- The tree brings its kernels, draws and array shapes. `divergence_threshold`
+  is 1000 where it is left out. The manual page "Adding code to a sampler" says
+  when to hold the tree and when to give an observer.
+
+### Give a name `nothing` in an update
+
+- **An update can give a name `nothing`, or a `Symbol` of `constants`.** This
+  lifts the 0.1.94 refusal ("`nothing` in an update", and the refusal of four
+  unloaded GPU SVI texts where an update gives a name `nothing`).
+  `frame = nothing`, then `frame = (; shift=prior.shift)` under
+  `if !isnothing(prior)`, then `isnothing(frame) ? a : a + frame.shift` builds
+  and gives what Julia gives. The value can also be an argument of a call, a
+  field of a named tuple that a line writes, or what an update returns.
+  An argument that holds one can take a value of the run in the update, as in
+  `how = 2p.y`. 0.1.103 refused that.
+- The build follows such a name through the text, since the run has no value
+  for it. It refuses the text where runs of the method can differ in what the
+  name holds, and the words name the cause:
+  - a line under a condition of the run, in a loop or after a `return` or a
+    `continue` that the run can take gives the name the other kind of value;
+  - a line after the loop reads a name that only the loop gives such a value;
+  - one update leaves a field of the state with a value of the run and another
+    leaves it with `nothing`. The words quote both calls.
+- A literal `true` or `false` in a call, as in `add(x; whole=true)`, decides
+  `if whole` when the method is built, if the update does not assign `whole`
+  (lifting the 0.1.94 rule that took no knowledge from a literal flag in a
+  call). The arm that is not taken is not in the printed program, and it can
+  now read what that call has no value for.
+- The refusal of `add!(x; by=a > 0 ? nothing : y)` names the argument `by`.
+
+## 0.1.103
+
+### Loops over `zip` gave wrong numbers
+
+- **A loop over `zip` keeps what a part gives a name from around the loop.**
+  0.1.102 could give a wrong number without an error. The next part and
+  the lines after the loop went on with what the name was before the loop.
+  This applied to a parameter with the default `nothing` that a part
+  assigns, and to a name that takes a named tuple with other fields in a
+  part. With `last=nothing`, a loop that adds
+  `isnothing(last) ? 1.0 : last` and then sets `last = x * by` gave 2 for
+  `xs = (2.0, 3.0)` and `steps = (10.0, 20.0)`, where Julia gives 21.
+  Rerun a method that has such a loop. A loop was right where each part
+  assigns the name before it reads it and nothing reads it after the loop,
+  as with a scratch value `tmp = x .* by`.
+- Each part of such a loop can give the name a value of another size.
+- A loop over `zip` inside another one can use names of its own, and a name
+  can take its first named tuple in a part. Both were refused.
+- A question about the type of a value made from a part, as in
+  `isnothing(y)` or `y isa Number`, no longer stops the build with
+  "type Tuple has no field 1".
+
+### Load the JAX printer explicitly
+
+- **Breaking:** Add `ReactiveKernelsJAX` to the project that writes JAX code.
+  Use the same ReactiveKernels repository revision as the core and the
+  `packages/ReactiveKernelsJAX` subdirectory (see [Install](README.md#install)).
+  Run `using ReactiveKernelsJAX` before calling `jax_source`, `jax_kernels`,
+  `jax_nuts_source`, `write_pathfinder_starts`, `write_replica_exchange` or
+  `export_brm_method` with its default `emit=true`. This includes the BRM
+  panel export, `WarmupHMCGPU` and GPU SVI fits that generate JAX code.
+  The two packages can load in either order. The export names are unchanged.
+- Native Julia sampling, BRM checkpoints with `emit=false` and running a
+  previously generated Python module need no printer. With
+  `nuts_workload = true` the optional JAX extension precompiles diagonal
+  and dense NUTS and warm-up code generation. The main package can
+  precompile without either printer.
+
+### Dual averaging counts completed updates
+
+- **Breaking:** `m` in a dual-averaging record and `da_m` in a chain now
+  start at 0 on restart and reach 1 after the first fit. Start a fresh
+  history when upgrading. A saved state from the old convention counts
+  one extra update. Changing the count alone cannot recover the average
+  of proposals made with the new weights. Before the first fit, use
+  `dual_averaging_averaged_step_size(state, actual_step)` to keep the
+  exact current step, including any halving.
+- The first proposed step now has weight one. With the same seed,
+  an adapting chain in `warmuphmc_method` can change from its second
+  transition onward, including later restarts and draws. The dense rule that
+  averages the steps already taken keeps its numerical sequence.
+- With `stepsize_adaptation_limit=2`, the chain fits once and freezes
+  that first proposal. It can be too large and make every draw divergent.
+  The default limit of 50 allows 49 fits. Limits of 0 and 1 skip fitting.
+- **Breaking:** after an adapting restart, the first transition takes
+  the exact step passed to a custom rule's `restart!`, as after a search.
+  A rule that changes `step` in `restart!` can no longer override it.
+  Supply the next proposal through `fit!`.
+
+## 0.1.102
+
+### Supported expressions in states and free updates
+
+- **Breaking:** `@kernel` checks each expression where it occurs. For
+  example, the builder accepts a `let` on the right of an assignment and
+  refuses it in an index. Replace `y = w[let i = n; i end]` with
+  `j = let i = n; i end` followed by `y = w[j]`, using a fresh name.
+  Keep the assignment inside the same branch and preserve the order of
+  reads, writes and draws.
+
+### Printed methods and programs
+
+- An update such as `visits[i] += 1` or `total[:, i] .+= delta` can now
+  appear as one `replace_slice` with `add = true` in the printed program.
+  The portable procedure sees the addition directly when the index selects
+  one slice and the increment fits it. A vector of indices still reads
+  all the old values before writing. At a repeated index the last write wins.
+- Printed methods and programs for NUTS, L-BFGS and Pathfinder omit unused
+  equations that assembled records. This can renumber later records.
+  A caller that requests a record as an output still receives the whole
+  record, even when a helper uses just one field.
+- In `julia_expr`, one kernel call can now pass the same input twice.
+  For instance, L-BFGS computes `dot(drop, scale .* drop)` with a call to
+  `compute_a(drop, scale, drop)`. The builder checks whether the first
+  argument of `dot` selects a state method. The multiplication reads
+  `drop` directly. Each call computes one dot product.
+
+### Conversions before a write
+
+- The build checks input and result types at `sort!(oftype(w, k))` and
+  `sort!(convert(Vector{Float64}, k))`. With a vector of whole numbers for
+  `k` and one of double precision for `w`, Julia sorts a new vector and
+  leaves `k` alone. If `k` already has that type, write
+  `sort!(copy(convert(Vector{Float64}, k)))`. The build also refuses the
+  write when it cannot tell the types apart. For `convert`, the check
+  recognises a numeric `Vector` or `Matrix` written out with Julia's type
+  names, including `Array{Float64, 1}` and `Array{Float64, 2}`.
+
+### Macros inside expressions
+
+- Updates, equations and state functions now accept `y = sum(@view w[2:end])`,
+  `y = (@inbounds w[2]) + 1` and `y = sum(@. 2w + x)`. The builder also
+  accepts `@fastmath` and `@evalpoly`. Previously these expressions could
+  fail with "`input_1` not defined". Bounds checks remain in effect with
+  `@inbounds`.
+- The error for an unsupported macro in an expression now names the macro,
+  for example `@views` or `@raw_str`.
+
+### `w[end]` in an update
+
+- Array indices now accept `begin` and `end` on either side of an assignment.
+  For example, `y = w[end]` reads the last entry and `M[:, end] .= 0.0`
+  clears the last column. The builder previously asked for the shape of
+  a variable named `end`.
+- A bank still needs the index of one entry. Use `row = rows[i]` or
+  `row = rows[order[end]]` when an array supplies the index. The builder
+  explains why `rows[end]`, `rows[begin]` and `rows[:]` are invalid for a bank.
+
+### `$half(x)` and `r.$FIELD` in an update
+
+- The builder resolves a spliced name in the defining module. `$half(x)`
+  calls the module's function `half` even if the state has a quantity with
+  that name. With `const FIELD = :low`, `r.$FIELD` reads `r.low`.
+  `$(:x)` still names a quantity.
+
+### A tuple of names passed to an update
+
+- In `take!((x, y))`, the update can read its argument `p` in an expression
+  such as `p[1] + p[2]` or save it with `made = p`. Assigning `a, b = p`
+  still gives each name its own entry. If a later write to an array would
+  leave a saved tuple with an old value, the build refuses the update.
+
+### Slices, loops and comprehensions
 
 - An update can loop over a row or column directly, as in
   `for x in rows[:, k]` or `for (i, x) in enumerate(rows[k, :])`.
@@ -36,6 +260,459 @@ this file. An entry that breaks something a dependant relies on says
   `[cost(A[i,j], rate[i]) for i in axes(A,1), j in axes(A,2)]`.
   A named scalar result can be read from each cell. To stack array
   results of a kernel, use slices along one last axis.
+
+### Copying a field from the previous iteration
+
+- In `for i in 1:n`, a `copy!(b, a)` under `if i > 1` can copy a field that
+  `a` first receives later in the loop. Give the field a value in `b`
+  before the loop and in `a` on every iteration. The first iteration
+  leaves the field in `b` alone. This applies to individual values when
+  the loop index is compared with an integer literal. The build still
+  refuses a read of a missing field if the copy could run on the first
+  iteration, an earlier iteration could skip the assignment, or another
+  copy could already have changed the source in the current iteration.
+
+### Calling a named state with a step or a draw in a later argument
+
+- When two states share one record, the name in `step!(twice, free!())`
+  identifies which state to update. This also works for a nested update,
+  a draw, a state named through a field and a state passed to an argument.
+  Earlier workarounds for 0.1.97 still work. If the receiver has no name
+  and the build cannot distinguish the states, the call still fails.
+
+### Named axes and reserve sizes
+
+- Sampler programs can reserve arrays using entry shapes and integer sizes.
+  The same generated JAX module can run at different dimensions. A reserve
+  that still needs an example size warns which field and axis stays fixed.
+  `STATIC_INPUTS` names integer size arguments and `STATIC_FIELDS` identifies
+  integer fields to pass separately to a JIT wrapper.
+- `method_text` and `program_text` accept `layouts=true` to show types and
+  axis origins. `check_program` checks the field paths, axes, copies, loop
+  counts, conditions and reserve layouts.
+- `resolved_procedure` passes array sizes to ReactiveKernels. Its 0.2.461
+  interpreter accepts a record without sizes. For a loop to carry a record
+  with array fields, ReactiveKernelsJAX 0.1.31 needs an available record of
+  the same layout. A Cholesky factor can be an input, but the procedure
+  cannot reserve one.
+
+## 0.1.101
+
+### A name gets another value while a second name stands for the one before
+
+- When checking which arguments keep their old values, the builder collects
+  the routine's writes once for all arguments that need that check. The
+  check no longer compiles a separate function for each routine.
+- **Another value than before, now Julia's:** an argument keeps the named tuple
+  that the call gave when the update gives the caller's own name another one. In
+  an update that is called as `act!(d)` and has `d` as `p`,
+  `d = (; low=5.0, high=4.0); seen = p.low` gave 5.0 and gives the value of
+  `d.low` from before. The same where the new value comes in a loop, under an
+  `if` or in another update, and where the update is called with a second name
+  that an equation gives, as `act!(t)` with `t = d`. 0.1.100 refuses a new value
+  for one of two arguments that stand for what the call made, as
+  `a = (; low=5.0, high=4.0)` in `act!(p; a=p)`. It is built again, and `p`
+  keeps what the call gave.
+  - The caller's name can have a dot: after `act!(k.a)` the argument keeps its
+    value when a line does `k.a = (; low=5.0, high=4.0)`. The same goes for
+    `s.d = (; low=5.0, high=4.0)` in an update outside of the state that is told
+    the state as `s`, as in `act!(__self__, d)`.
+  - The new value can come from an update that is called within a `return`, in
+    the head of a `for` or in a `copy!`, as in `return renew!() + p.low`.
+  - An argument that was told a tuple of names keeps each entry. In an update
+    that is called as `act!((w, y))` and has the tuple as `r`,
+    `w = 2 .* w; a, b = r` gave `a` the new `w`. The same goes for an entry
+    that an equation computes: with `total = sum(w)`, `act!((total, y))` and
+    `w[1] = 9.0; seen = r[1]`, `seen` is the sum at the call.
+- **Breaking:** such an update is refused where it also writes into one of the
+  two, as in `p.low = 1.0; d = (; low=5.0, high=4.0); seen = p.low`. The build
+  does not keep the written value under the second name, and gave the new one.
+  Read what you need before the line, as in `before = p.low`, or give the new
+  value a name of its own. The build does not ask which field is read, so this
+  holds also where only a field is read that no line writes.
+- **Still another value than in Julia:**
+  - An argument that stands for a state. After `inner = other` in an update that
+    is called as `act!(inner)` and has `inner` as `q`, `q.u` is that of `other`.
+    Read `q.u` before the line.
+  - An argument that stands for a named tuple with a field that an equation
+    computes, as `e = (; a=total, x)` with `total = sum(w)`. After `w[1] = 9.0`
+    in an update that is called as `act!(e)` and has `e` as `r`, `r.a` is the new
+    sum. Read `r.a` before the line. For `act!((; a=total, x))` it is the sum at
+    the call, as in Julia.
+- **Breaking:** an array that a line takes out of a named tuple `z` in any way
+  is the array of `z`, as in Julia: `first(z)`, `last(z)`, `values(z)[1]`,
+  `get(z, :p, w)`. After `t = first(z)` with an earlier value of `t`, a write
+  into `z.p` did not reach `t`, and nothing was said. Such an update is refused
+  now where the other name is read after the write. Where the build cannot tell
+  which array a call gives, as for `get(z, name, w)`, it takes any of them.
+  Write `z.p`, or `copy(first(z))`. What a function of your own gives back is
+  not asked, as before: `t = f(z)` and `t = f(values(z))` are built, also where
+  `f` gives `z.p` itself.
+
+### A write into one of two arrays
+
+- **Another value than before, now Julia's:** `copy!(c ? w : v, y)` in an update
+  writes into the array that the choice gives. It wrote into a value of its
+  own, and `w` and `v` stayed as they were, without an error. The same goes for
+  `copyto!` and `copy!!`, and for a choice among fields, as `c ? z.p : w` and
+  `(c ? z : s).p`.
+- **Built now:** `(c ? w : v) .= y`, `(c ? w : v)[1] = 9.0`,
+  `(c ? w : v)[1] += 1.0` and `(c ? z : s).q = 2.0`. They stopped with
+  "expected a reactive field or method argument".
+- In `(c ? M[:, 1] : w) .= next!()`, selecting the column runs `next!()`
+  once and fills a copy of the column. The same holds for
+  a row and for `.+=`. Indexing after the choice, as in
+  `(c ? M : N)[:, 1] .= next!()`, changes the selected matrix. A choice
+  with a view or adjoint as a destination is refused.
+- **Refused:** `(c ? w : v)[1] = step!()`, where the right side calls a method.
+  Julia runs it before it takes the array, which `step!` can change. Give the
+  result a name in a line before.
+
+### A copy of a state is a state of its own
+
+- **Another value than before, now Julia's:** after `e = copy(inner)`, or
+  `e = inner` for a new name, each input of `e` has a value of its own. For a
+  state with updates this held only for an input that is a quantity of the state
+  around it. It holds now for one that an equation computes too: with
+  `double = 2x` and `inner = state(x, double)`, `e.u = 5.0` for the first input
+  used to change `e.t`, the second one, as well. A state inside of `e` follows
+  the inputs of `e`: `e.u = 50.0` reaches `e.part.u`.
+- **Another value than before, now Julia's:** `e = c ? one : other` between two
+  states of one kind gives a state, as `if c; e = one; else; e = other; end`
+  does. It gave one value, whose computed fields did not follow a write to an
+  input.
+- **Another value than before, now Julia's:** a state in a named tuple keeps its
+  equations in `(; e, k) = (; e=inner, k=1.0)`, and in `r = c ? z : y` for two
+  named tuples with states of one kind. After `e.u = 50.0`, `e.total` was the
+  value from before.
+- **Breaking:** where an expression makes the named tuple, as in
+  `r = c ? (; in=one, k=1.0) : (; in=other, k=2.0)`, `r.in` has the values of the
+  state and not its equations. A read of a field that they compute is refused
+  after a write to an input, as `r.in.u = 50.0; out = r.in.total`. It gave the
+  value from before the write. Write `if c; r = (; in=one, k=1.0); else; ...`.
+- **Breaking:** a copy of a state that was given one quantity for two inputs, as
+  `inner = state(x, x)`, is refused where a line gives one of the two another
+  value and what the equations make of them is read after that. The equations do
+  not know which input is which, and gave the value for the first one. Give the
+  state a quantity for each: `again = copy(x)` and `inner = state(x, again)`.
+- **Breaking:** in two places a name gets the values of a state and not its
+  equations: from a function that gives the state back, as
+  `e = identity(inner)`, and in `e = other` where `e` held a named tuple or a
+  state of another kind. There a read of a field that the equations compute is
+  refused after a write to an input. It gave the value from before the write.
+  Write `e = copy(inner)`, or take the other state under a new name, as in
+  `mine = copy(other)`.
+
+### A batch of dense chains factors a metric only where one is new
+
+- **Less work in a batch in JAX of dense chains that draw from a stream**
+  (`fixed_dense_method` with `warmuphmc_randomness(:stream)`). Under `jax.vmap`
+  the momentum's factor was computed for every chain at every evaluation of the
+  model, although a chain has a new metric a few times in its life. The
+  factorization now runs only at an evaluation where some chain of the batch has
+  one, as with the other draws. The numbers are the same, and so is a single
+  chain's work. An exported module has to be written again to have it.
+
+### Skipping work in a closed kernel
+
+- C, C++ and WebAssembly generated from `resolved_kernel` now test
+  `only_saves_work` conditions. For example, NUTS skips two turn tests when
+  joining two single states. Regenerate existing code to get
+  the change. The separate `resolved_procedure` path used by
+  `prepare_device` still unfolds eligible guards.
+
+### Supplying gradients between device launches
+
+- `prepare_device(program, prototypes; chains, gradient=:eval)` cuts a
+  method at the named target. `transition!(device, results, supply!, inputs)`
+  takes the gradient between launches for all waiting chains. This requires
+  an explicit name and cannot use `keep`. The default still runs one kernel
+  with the gradient inside, including `gradient=:eval => kernel`.
+
+- "A target outside the kernel", under "Many chains on a device", shows how a
+  method is cut at a call that stays outside the kernel, and how many chains then
+  run with that call made for all of them at once. `design/transform-order.md` has
+  the order of the transforms, from a method's text to the code of each target.
+
+### BRM's minibatch SVI on a GPU
+
+- **`brm_svi_fit(...; device=:gpu)` reads BRM's state by BRM's public names.**
+  The extension read private types and fields of BayesianRegressionModels, so a
+  change of one there could break a fit here. It now takes the state from
+  `brm_svi_state` and gives it back to `brm_svi_set_state!`.
+- **Breaking:** To use the optional integration, update BayesianRegressionModels
+  to 0.3.196 or later in the 0.3 series. Earlier versions can copy every growing
+  prefix when collecting reader sites for a sparse fit. From 0.3.196, the
+  allocation grows linearly with the number of sites. The test and held-out
+  panel projects use BRM 0.3.196 and ReactiveKernelsPPL 0.2.185.
+
+### `examples/brm_export.jl` is gone
+
+- **Breaking: the file `examples/brm_export.jl` is removed.** Since 0.1.96 it
+  defined nothing and only loaded packages, for a script that still included it.
+  Such a script now stops at the include with a `SystemError` that names the file.
+  - **What to change:** delete the include and write `using` for the packages that
+    the script calls. For `export_brm_method` alone that is
+    `using ReactiveKernelMethods, BayesianRegressionModels, ReactiveKernelsPPL` and
+    `using WarmupHMC, Enzyme`.
+  - The include also loaded LogDensityProblems, ReactiveKernels, Random and JSON,
+    `AutoEnzyme` of DifferentiationInterface, and `with_progress` and
+    `snapshot_progress` of Treebars. A script that uses a name of these needs its
+    own `using` line for it.
+  - The function itself and what it writes are the same.
+
+### Python says it when a fit's report does not read `ok`
+
+- **New warning:** `rkm_fits.admitted_draws` gives a `UserWarning` for every
+  status of the fit's report but `ok`, as Julia's `WarmupHMCGPU` does. It gives the
+  reason and, where they were computed, the largest R-hat and the smallest bulk
+  and tail ESS. A chain that was left out and lies elsewhere is named. Until now
+  only the ledger said so, and the fit's status is `complete` in any case. The
+  draws are the same as before. A program that turns warnings into errors stops
+  there: `warn=False` leaves the check to the caller. A short trial run, whose
+  R-hat could not be computed, warns too.
+- **New key:** the result has the fit's stored report as `diagnostics`.
+- A fit of `sample_fits` without a report is refused as before, and the message
+  now names the call that makes the report, `finalize_fit_diagnostics(output)`.
+- Julia's `WarmupHMCGPU` warns as before, once.
+
+### A loop over several entries that writes into them
+
+- **Breaking:** a loop or a comprehension inside of an expression that writes into
+  the arrays of `v[1:2]` is refused where these are quantities of the state, as
+  `t = sum(map(v -> (for u in v[1:2]; sort!(u); end; 0.0), ((x, w), (x, w))))`.
+  `x` and `w` kept their values, and Julia sorts both. The message names the part
+  to copy: `deepcopy(v[1:2])`. The same loop over `v` was refused already.
+  - The same goes for a loop over a name for such entries, as after
+    `r = v[1:2]`, for a loop over a choice between two ranges or over a name
+    for a list `[x, w]`, and for a tuple on the left, as in
+    `local (a, b) = v[1:2]; sort!(b)`.
+  - In `local (a, b..., u) = r`, Julia takes `u` from the end of `r`. The
+    check follows that entry even when the tuples in a loop differ in length.
+    After a change to a list, such as `pop!(r)` or `push!(r, x)`, it allows
+    for any of the arrays the list can hold. This can also refuse a write
+    into a copy when the same list holds an array of the state.
+
+### A write into what `float(x)` gives
+
+- `sort!(float(k))` is built where `k` holds whole numbers: Julia makes a new
+  array there. Up to now such a line was refused by the call, whatever `k` was.
+  The build goes by the type now, for `float`, `real`, `conj` and
+  `permutedims`. For an `x` that has the type already, `float(x)` is `x`
+  itself, and the line is refused as before, when the method is built. So is
+  one with `permutedims` of a matrix whose entries are arrays: the new matrix
+  has the same ones. For `oftype(w, x)` and `convert(T, x)` the refusal still
+  goes by the call.
+
+### `w .= y` fills the array `w`
+
+- **Another value than before, now Julia's:** `w .= y` was built as `w = y`. A
+  `y` of one number or of fewer entries than `w` took the place of the array
+  where the build could not tell, as in `w .= last(v)`, `w .= [x]` and
+  `M .= [x, y]`. The line fills the array now, as in Julia, and each entry keeps
+  its type: `w .= k` with whole numbers in `k` gives an array of `Float64` where
+  `w` is one.
+- **Built now:** `w .= 4.0`, `w .= x`, `w .= sum(w)`, `M[:, 1] .= x` and
+  `r.p .= x`, which stopped with "inconsistent sampler layout", and each line
+  that stopped with "has one number on the right", "cannot tell whether" or
+  "which calls a method or draws on the right of `.=`".
+- `M[:, k] .= next!()` and `M[k, :] .= next!()` now fill the selected column
+  or row when the call returns a number or a vector of length one. They used
+  to stop at the slice size check. The call runs once, after the selection.
+  A plain `=` still takes a replacement of the required size. A step
+  returning a 2×1 matrix for a length-two column still stops at the
+  slice size check, even though Julia allows the trailing singleton axis.
+- The refusal of `w[:] .= 4.0` now suggests `w .= 4.0` for a vector. A single
+  colon on a matrix selects its entries in column order.
+- **Still refused:** `u = let e = x; c && (e = v); e end; w .= u` for one number
+  `x` and an array `v`. A name of its own needs a shape, and `u` can be either.
+  Write the `let` on the right of `.=`, which is built.
+- **Refused now, as in Julia:** `w .= v[1:2]` for an array `w` with three
+  entries. It gave `w` two entries.
+- A second name of `w` is asked as before: after `t = w`, a line `w .= y` and
+  then a read of `t` is refused.
+
+### Inferred results and kernel expressions
+
+- **Built now, without an example in `hints`: one number that a pure function
+  makes of a named tuple or a tuple of numbers,** as `b = mean_of(a)` after
+  `a = moments_of(x)`, in an equation of a state and in an update. The build
+  stopped with "cannot infer sampler layout for b" until the call gave
+  `hints=(; b=0.0)`. A call that still gives the example is built as before.
+- **A method marked `@traceable` can take arrays** and return a number or several
+  numbers in a tuple or a named tuple, as in `near = all_near(before, after, 1e-9)`.
+  To infer the layout from a recorded method, the build checks that Julia
+  selects it, including when a call omits keywords. A copy or a hint can
+  supply the layout independently.
+  Supply positional arguments explicitly when a default would make Julia
+  select a method a second time.
+  The mark records source for translation. It does not establish purity or allow
+  a function to write into a kernel input.
+  - A state that holds `ess_rhat_point`, or calls `worst_ess_rhat`, needs no
+    `hints` for it any more.
+- The build still asks for an example where the function returns an array or a
+  named tuple inside another one, where Julia cannot tell the type of the number
+  before the call, as for `s.mu > 0 ? s.mu : 0`, where an argument is a transposed
+  vector, and where a function without the mark is not pure, as one that reads a
+  `Ref`.
+- **The refusal of an assignment inside an expression explains how to keep
+  the order of reads and writes.** For `(u > 0 ? x : y) .= 4.0` the example
+  uses `x .= 4.0` and `y .= 4.0` in the two arms. Save earlier reads and keep
+  the write under the same conditions. When an arm is an expression such as
+  `x'`, check which array the expression writes into.
+- **Built now: an expression that writes into an array which it makes itself, under a
+  name of its own,** as `t = let a = copy(y); a[1] = 0.0; sum(a) end`, in an update
+  and in an equation of a state. The name can be that of a `let`, of a loop, of a
+  `local` in one of these, or the argument of a function that the expression defines.
+  The build stopped with "writes into `input_1`, an input of the kernel".
+  - A name for an array of the state is that array, as in `let a = y; sort!(a) end`.
+    A write into it stays refused, also where a function can hand on what it is given.
+- **`global` in a kernel is refused where the text is defined, with what to write in
+  its place:** the module's value goes to the kernel as an input. A `let` with it in
+  an equation or an update stopped at the build before, with Julia's "new globals
+  cannot be created in a generated function". In a function or a generator, as in
+  `sum(a -> (global k; k * a), x)`, the build found no shape for `k`, unless the
+  state had a quantity of that name too. Only then it gave the module's value.
+- An argument before a later step of the same call is kept only where it reads a
+  quantity. A name that a `local`, a `let`, a loop or a function of the argument
+  gives a value counted as one. No value changes.
+- **`@kernel` writes less for a line with several choices by one condition,** as
+  `y = (flag ? a : b) + (flag ? c : d)`. It writes such a line once for each answer
+  that the build may know, and asked the condition anew each time it stood in the
+  line: this one was written for nine cases, and is for three now. With four such
+  choices the code of the line is about 30 times shorter. Different conditions still
+  multiply: give each choice a name in a line of its own before. A named tuple with
+  a choice in each field is written field by field, as before.
+
+### JAX steps between rounds
+
+- **JAX quorum rounds.** For a method without `data`, `jax_source(q)` now
+  applies `between` where `between_when` holds after the round, before
+  synchronization and admission. The step keeps the caches it writes and
+  the width of scalar values it resets. A negative repeat count in a chain
+  that skips the step does not stop the other chains. Earlier modules
+  silently skipped the step and could omit a binding used only there.
+  Regenerate those modules.
+  `jax_source(q, carried)` already ran the step.
+
+### Step-size searches
+
+- **A stopped chain no longer prolongs the search of a batch.** Each warm-up
+  search, including one after a restart, tries the initial step once, then
+  makes up to `max_search_iterations` further trials (400 by default).
+- **The `:prewarmuphmc` search works with the defaults in `Float32`.** Both
+  `min_step_size` and `step_size_floor` default to `floatmin(Float32)` in
+  that precision. If every trial from `0.1f0` fails, the search stops at
+  the 123rd halving and returns that positive floor. Use `Float64` to keep
+  PreWarmupHMC's bounds of `1e-250` and `1e-290`.
+- **Breaking:** `nuts_step_size_search_prototypes` now refuses settings and
+  starting steps for `:prewarmuphmc` that become invalid on conversion, as
+  the portable entry already did. For example, an explicit `min_step_size=1e-250`
+  rounds to zero in `Float32`. Omit it or give a representable positive minimum.
+
+### Exporting methods with ReactiveKernels 0.2.461
+
+- **Breaking:** use ReactiveKernels 0.2.461 or later in the 0.2 series,
+  ReactiveKernelsJAX 0.1.31 or later in the 0.1 series and, for C++,
+  ReactiveKernelsCpp 0.1.28 or later in the 0.1 series.
+- Portable C++ export of a NUTS transition or segment with
+  `nuts_randomness(:stream)` now keeps the check that transition numbers
+  start at 1. Earlier printers could stop while looking for array fields
+  in the result of a helper that always throws. Checks that return
+  `nothing` no longer produce an empty C++ initializer.
+- **Regenerate C++ and JAX exports** if a keyword argument or a reduction's
+  `init` reassigns a name read by the same call. Earlier exports could use
+  the wrong value. Recheck JAX modules that assign an array to a slice.
+  A length mismatch could silently repeat a row or column and now raises
+  `DimensionMismatch`.
+- With released Enzyme, a gradient can now raise `EnzymeRuntimeActivityError`
+  when a model joins columns, one constant and one differentiated, then
+  picks a column at run time. See the ReactiveKernels 0.2.461 release notes.
+- In prepared Julia transitions, ReactiveKernels can now write expressions
+  such as `q + dt * p` and `(q + p - dt * p) / dt` straight into the result
+  in one loop. For dense vectors of the prepared type, the driver borrows
+  both inputs. A view can still need a conversion buffer.
+- A prepared Julia kernel that copies a matrix and updates a column can
+  now keep one working matrix after the first call. For a store of draws
+  this costs one extra store per preparation and saves allocating it at
+  each step. The sampler still alternates between two result buffers.
+- When a method saves an array under a second name before a loop fills
+  its columns, the compiled procedure can copy the saved value once and
+  write each column in place. Earlier versions copied the entire array
+  on every write.
+- **Regenerate JAX modules** that use `end` in a `getindex` or `view` call
+  inside another array's brackets. In `w[getindex(q, end - 1)]`, `end` now
+  means the last index of `w`, as in Julia. Using the last index of `q` could
+  silently select another entry. In `w[q[end - 1]]` it still belongs to `q`.
+  This applies to exported helpers. If an ordered update refuses `end`
+  on one-based vectors, write `w[getindex(q, length(w) - 1)]` for the first
+  expression and `w[q[length(q) - 1]]` for the second.
+- Recheck model results if a function returns a logical mask to a
+  `plate_cell` that indexes an array the kernel makes. ReactiveKernels
+  could read `true` as row 1 and give a wrong value or gradient. RKM's
+  own samplers do not call `plate_cell`.
+- **Regenerate JAX modules** that mix narrow or unsigned integers with other
+  integer types. With `n = UInt8(200)`, `1 - n` gave 57 in place of `-199`.
+  The descending loop `for i in n:-1:1` from the 0.1.98 warning now runs
+  all 200 rounds. A traced function can count down from an unsigned integer
+  of up to 32 bits. The JAX printer refuses a `UInt64` endpoint there.
+- JAX now takes `maximum(abs, v; init=x)` and `minimum(abs, v; init=x)`
+  over an array, and C++ takes `sum` and `prod` with `init`. This lifts the
+  restriction in 0.1.98. An empty array gives `x`.
+- JAX and C++ now take a dotted chain such as `sum(w .* (0.0 .< w .< 2.0))`.
+  The two separate comparisons suggested in 0.1.99 are optional here.
+- JAX now takes `div(7.0, 2)` and compares known types in
+  `typeof(x) === typeof(y)`. Where the printer cannot tell whether an
+  array is a view, it refuses a comparison that needs that information.
+  Earlier modules could contain invalid Python.
+- **Regenerate affected JAX modules.** If the module uses prepared
+  data, rerun `prepare_data`. Check these cases for earlier silent errors.
+  - From ReactiveKernelsJAX 0.1.24, a call without explicit keywords
+    respects the more specific method Julia selects even when only a
+    broader method has `@traceable`. This includes calls that use keyword
+    defaults. The old module could also give a wrong gradient.
+  - From 0.1.25, type tests follow the branch taken and the type of the
+    loop index. For example, after `x = c > 0 ? 1 : 2.0`, `typeof(x) <: Integer`
+    follows `c > 0`. If different user methods apply depending on the
+    run-time type, export names the call and stops.
+  - Version 0.1.26 fixes a refusal introduced in 0.1.25. For an array
+    input without an annotation, the exporter again uses the concrete
+    Julia type supplied in `types` to choose a method.
+  - From 0.1.27, with `runtime_checks=:raise`, a compiled function and its
+    gradient report the first failed check across a map. A bounds error in
+    a comprehension could hide an earlier domain error.
+- ReactiveKernelsJAX 0.1.29 can export the HSGP scale when an explicit
+  conversion to `Float32` follows a choice between `Float64` and `Float32`.
+  Earlier versions could refuse the conversion, including when a helper
+  returned the choice.
+- **Breaking:** `cpp_source(...; name=:gamma)` and `name=:round` now fail
+  at export because the C library declares those names. Choose a distinct
+  entry name such as `name=:warmup_round`.
+- **Breaking:** a kernel that reads several results of another kernel now
+  checks its declared input types. Passing a view to `y::Vector{Float64}`
+  can raise a `MethodError`. Pass `collect(y)` or declare
+  `y::AbstractVector{Float64}` if the kernel accepts views.
+- **Printer timing on the intermediate revision `c7d229835`.** Writing
+  the first JAX module for a 100-dimensional WarmupHMC warm-up took 194 s
+  with ReactiveKernels 0.2.417 and ReactiveKernelsJAX 0.1.11, and 96 s
+  with 0.2.453 and 0.1.23. Host load went from 7.1 to 8.6 and from 8.0
+  to 7.0, respectively. Both runs used fresh Julia 1.10.12 processes on
+  one CPU of the same host, the same RKM code and no optional
+  NUTS precompilation. Allocations fell from 21.75 to 11.47 GB, also when
+  run in reverse order. The generated modules were byte-identical.
+  These times exclude building the method and running the sampler.
+
+## 0.1.100
+
+**Breaking:** `compile_state_transition` now compares two sizes at run time
+by default, for both free updates and state methods. For example, an update
+with `if length(x) == size(y, 1)` can take either branch on successive calls.
+Both branches must build. If one branch reads a field the example lacks,
+pass `size_comparisons=:static` to keep the previous behavior. The compiler
+then builds only the selected branch and checks its assumptions at entry.
+
+Comparisons with fixed integers still use the example. For prepared Julia
+calls, declare variable-length inputs with `prepare_julia(s; data=(:x, :y))`.
 
 ## 0.1.99
 
@@ -2623,8 +3300,9 @@ each with what to write. No default of a keyword changes.
 - **What a result says at these limits.** `initial_step`, the runner's
   `initial_step_size`, is the step size that the latest search gave. The
   trials of a search are no evaluations of the chain's count, after a restart
-  as for a new chain. A search that does not cross the threshold within
-  `max_search_iterations` trials ends the chain as `"exhausted"`.
+  as for a new chain. A search that does not cross the threshold after the
+  initial trial and `max_search_iterations` further trials ends the chain as
+  `"exhausted"`.
 - **The random numbers at these limits.** Each search draws one momentum under
   a number of its own, between those of the transitions: a transition or a
   search takes the number `transitions + restarts`. So a chain draws other

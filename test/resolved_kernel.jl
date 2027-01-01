@@ -1,6 +1,7 @@
 using Test
 using Libdl
 using ReactiveKernelMethods
+import ReactiveKernelsJAX
 using ReactiveKernelsCpp
 using ReactiveKernels: @kernel, prepare
 
@@ -27,11 +28,11 @@ function native_closed(p, proto, args...; kwargs...)
     prepare(k; want=:result)(args...)
 end
 
-function compiled(f, p, proto; kwargs...)
+function compiled(f, args...; kwargs...)
     compiler = Sys.which("clang++-21")
     isnothing(compiler) && (compiler = Sys.which("c++"))
     isnothing(compiler) && error("portable emission acceptance needs a C++17 compiler")
-    source = cpp_source(p, proto; name=:rkm_fixture, kwargs...)
+    source = cpp_source(args...; name=:rkm_fixture, kwargs...)
     mktempdir() do dir
         file = joinpath(dir,"method.cpp")
         lib = joinpath(dir,"method." * Libdl.dlext)
@@ -292,6 +293,7 @@ using Test
 using ReactiveKernelMethods
 using ReactiveKernelMethods: @kernel
 using ReactiveKernels: prepare
+import ..compiled
 
 @kernel accumulator(x, increment, count) = begin
     doubled = 2x
@@ -308,6 +310,67 @@ end
     spec = resolved_kernel(s)
     @test prepare(spec;want=:result)(1.0,0.25,4) == 4.0
     @test cpp_source(s;name=:authored_accumulator) isa String
+end
+
+@kernel samples(x) = begin
+    total = sum(x)
+end
+@kernel copied!(s, y) = begin
+    values = s.x
+    if length(values) == length(y)
+        result = values[length(y)]
+    else
+        result = -1.0
+    end
+    return result
+end
+@kernel direct!(s, y) = begin
+    if size(s.x, 1) != length(y)
+        result = -1.0
+    else
+        result = s.x[length(y)]
+    end
+    return result
+end
+
+@testset "one entry for equal and unequal lengths, $name" for (name, update) in ((:copied, copied!), (:direct, direct!))
+    inputs(m, n) = (; x=collect(1.0:m), y=zeros(n))
+    build(m, n; kw...) = compile_state_transition(samples, update, inputs(m, n); outputs=(:result,), kw...)
+    s = build(2, 2)
+    @test s.program.inputs == (:x, :y)
+    ordinary = prepare_julia(s)
+    data = prepare_julia(s; data=(:x, :y))
+    fixed = build(2, 2; size_comparisons=:static)
+    @test only(run!(fixed)) == 2.0
+    @test_throws DimensionMismatch run!(fixed; y=zeros(3))
+    @test_throws "size_comparisons" build(2, 2; size_comparisons="runtime")
+    compiled(s) do f, source
+        for (m, n) in ((3, 3), (2, 3))
+            other = build(m, n; size_comparisons=:runtime)
+            @test cpp_source(other; name=:rkm_fixture) == source
+            ws = prepare_julia(other)
+            @test julia_expr(ws) == julia_expr(ordinary)
+            @test typeof(ws.workspace.driver) === typeof(ordinary.workspace.driver)
+            @test typeof(ws.workspace.validate) === typeof(ordinary.workspace.validate)
+            @test typeof(ws.workspace) === typeof(ordinary.workspace)
+        end
+        for (m, n) in ((2, 2), (3, 3), (2, 3), (3, 2), (0, 3))
+            args = inputs(m, n)
+            expected = m == n ? Float64(n) : -1.0
+            @test only(run!(s; args...)) == expected
+            @test only(run_resolved(s.program, args.x, args.y)) == expected
+            @test only(transition!(data; args...)) == expected
+            if (m, n) == (2, 2)
+                @test only(transition!(ordinary; args...)) == expected
+            else
+                @test_throws DimensionMismatch transition!(ordinary; args...)
+            end
+            out = Ref(-999.0)
+            @test ccall(f, Cint, (Ptr{Cdouble}, Int64, Ptr{Cdouble}, Int64, Ref{Cdouble}),
+                args.x, m, args.y, n, out) == 0
+            @test out[] == expected
+        end
+    end
 end
 end
 
@@ -626,13 +689,20 @@ end
     check(carried)
 end
 
-@testset "what one copy cannot separate keeps the copy per write" begin
-    # Another name for the array, read after a write.
-    renamed = program((:buf, :other), START, RKM.ResolvedPublish((:other,), (:buf,)), repeat_i(FILL...))
-    @test storage(renamed) == decided(kept=(:buf,))
-    check(renamed)
+@testset "a second name preserves the array it was given" begin
+    # One assignment before the loop saves the old columns once. Each
+    # iteration can then fill its column in place.
+    save = RKM.ResolvedPublish((:other,), (:buf,))
+    renamed = program((:buf, :other), START, save, repeat_i(FILL...))
+    @test storage(renamed) == decided(inplace=(:buf,), copied=(:other,))
+    @test linear(check(renamed))
+    # When the assignment repeats and only one write follows, it is the
+    # write that copies. Copying at every assignment would be quadratic.
+    repeated = program((:buf, :other), START, save, repeat_i(save), write_column(:buf, :n, :col))
+    @test storage(repeated) == decided(kept=(:buf,))
+    @test linear(check(repeated))
     # Read before the next write, the second name changes nothing.
-    passing = program((:buf, :total), START, repeat_i(FILL...), RKM.ResolvedPublish((:other,), (:buf,)),
+    passing = program((:buf, :total), START, repeat_i(FILL...), save,
         call((:total,), TOTAL, (:other,)))
     @test storage(passing).inplace == Set([:buf])
     @test linear(check(passing))

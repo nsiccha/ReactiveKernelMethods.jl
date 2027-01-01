@@ -96,6 +96,8 @@ const _JAX_NUTS_CHAIN = """
 """
     jax_nuts_source(method; runtime_checks = :raise, outputs = nuts_outputs(method))
 
+Load the printer first (`using ReactiveKernelsJAX`).
+
 Emit a cached NUTS transition and a Python `pack_inputs` function for it.
 A method built with a `logdensity` kernel emits its own target, differentiated
 by JAX. Declare the type of the model's data in the kernel. Call
@@ -118,6 +120,7 @@ of the kind of the builder's example for it, a real number, an integer or a
 flag, in an array of as many dimensions, and refuses another.
 """
 function jax_nuts_source(method::MethodSpec; runtime_checks=:raise, outputs=nuts_outputs(method))
+    _need_back_end(:jax, :jax_nuts_source)
     graph = method.graph
     valid = _nuts_entry(method, outputs, true)   # for these outputs, as in `_nuts_cpp_spec`
     program = resolve_method(method; valid, outputs)

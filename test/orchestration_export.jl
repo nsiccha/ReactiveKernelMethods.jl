@@ -1,5 +1,6 @@
 # Standalone synthetic bundles for the public runner; no study model or data.
 using ReactiveKernelMethods, ReactiveKernels, JSON
+import ReactiveKernelsJAX
 @kernel orchestration_gaussian(position, shift, scale) = begin
     logdensity = -sum((position .- shift).^2 ./ scale) / 2
 end

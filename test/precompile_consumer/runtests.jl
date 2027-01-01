@@ -1,4 +1,4 @@
-# Run with julia --startup-file=no --project=<resolved RKM environment> test/precompile_consumer/runtests.jl
+# Run with julia --startup-file=no --project=<RKM and ReactiveKernelsJAX> test/precompile_consumer/runtests.jl
 #
 # The full workload includes JAX. Its checks put an environment setting
 # `nuts_workload = true` first on the load path. Building that image takes
@@ -30,7 +30,8 @@ end
 const IMAGE_SAYS = raw"""
 import ReactiveKernelMethods as RKM
 println("WORKLOAD\t", RKM._NUTS_WORKLOAD[])
-println("JAX\t", RKM._NUTS_JAX_WORKLOAD[])
+import ReactiveKernelsJAX
+println("JAX\t", Base.get_extension(RKM, :ReactiveKernelMethodsJAXExt)._NUTS_JAX_WORKLOAD[])
 println("KEPT_LISTS\t", length(RKM._NUTS_ENTRIES))
 println("KEPT_VARIATES\t", RKM._NUTS_VARIATES[] !== nothing)
 println("PREFERENCE\t", something(RKM._nuts_preference(), "unset"))

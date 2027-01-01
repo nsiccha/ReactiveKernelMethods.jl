@@ -4,7 +4,7 @@ import Random, LinearAlgebra
 
 `run!(sampler; inputs...)` interprets one step. For repeated native steps,
 call `p = prepare_julia(sampler)`, then `transition!(p; inputs...)`.
-`jax_source(sampler)` emits a module with the same positional `INPUTS` and
+After `using ReactiveKernelsJAX`, `jax_source(sampler)` emits a module with the same positional `INPUTS` and
 `OUTPUTS`; `jax_source(sampler; data = (...))` takes the entry inputs it names,
 which stay the same for every call of a run, through the module's
 `prepare_data` instead (see `jax_source(::ResolvedMethod)`), and
@@ -41,11 +41,6 @@ end
 # it computes. Leaves shared with the entry stay shared.
 struct _ArrayLayout{T,N}
     dims::NTuple{N,Int}
-end
-struct _CholeskyLayout{F}
-    factors::F
-    uplo::Char
-    info::LinearAlgebra.BlasInt
 end
 
 _compact_exemplar(x, shared) = x
@@ -108,7 +103,7 @@ function cpp_header(s::SamplerTransition; kwargs...)
     cpp_header(s.program, s.prototypes; _sampler_emission(s; kwargs...)...)
 end
 
-_sampler_binding(name, @nospecialize(f::Union{_MethodKernel,_KernelRoutine,_KernelLayer})) = f
+_sampler_binding(name, @nospecialize(f::Union{_MethodKernel,_KernelRoutine,_KernelLayer,_ConfiguredState})) = f
 function _sampler_binding(name, spec::ReactiveKernels.KernelSpec)
     outputs = Tuple(getfield(spec, :want_names))
     want = length(outputs) == 1 ? only(outputs) : outputs
@@ -261,7 +256,10 @@ _noise_draw(::Type{T}) where T = (rng, entry) ->
 Base.@nospecializeinfer function _standard_transition(phasepoint, update!, entry, outputs,
         @nospecialize(bindings::NamedTuple), @nospecialize(target);
         hints, random_inputs, draw=_noise_draw(eltype(entry.position)))
-    method, prototypes, slots = _update_method(phasepoint, update!, entry, outputs, bindings; hints)
+    # The proposal, target and metric results of these three builders have
+    # one entry per coordinate on every axis. Model data are independent.
+    coordinates = (:noise, :momentum, :inverse_mass, keys(hints)...)
+    method, prototypes, slots = _update_method(phasepoint, update!, entry, outputs, bindings; hints, coordinates)
     gradient = target isa BlackBoxKernel ? target.name : nothing
     _sampler_transition(method, prototypes, keys(entry), slots; names=outputs, gradient, draw, random_inputs)
 end
@@ -475,6 +473,7 @@ end
 
 function jax_source(s::SamplerTransition{Names}; float_type=_sampler_precision(s.inputs), data=(),
         runtime_checks=:raise) where Names
+    _need_back_end(:jax, :jax_source)
     _resolved_jax_module(s.program; float_type, output_names=Names, prototypes=s.prototypes, data,
         position_vectors=_sampler_vectors(s), runtime_checks)
 end

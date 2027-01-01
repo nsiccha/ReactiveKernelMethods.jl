@@ -173,7 +173,7 @@ const ROUTINE, PURE, BLACK_BOX = one_of(R._KernelRoutine), one_of(R.PureKernel),
 #     row of names of one count as well.
 const EACH_KERNEL = (
     ("a routine's type", ROUTINE, (R._kernel_formals, R._kernel_writes!, R._kernel_enter!,
-        R._kernel_expand, R._kernel_expanded, R._kernel_known!)),
+        R._kernel_expand, R._kernel_expanded, R._kernel_known!, R._hold_renewed!, R._held_renewed!, R._writes_with_held)),
     ("the record of one routine's defaults", one_record, (R._kernel_optional,)),
     ("a pure kernel's type", PURE, (R._literal_bool, R.Quantity, R.ResolvedCall)),
     ("a black-box kernel's type", BLACK_BOX, (R.Quantity, R.ResolvedCall)),
@@ -194,6 +194,25 @@ function nuts_program(rule)
     resolve_method(method; valid=nuts_inputs(method), outputs=(:position, :logdensity, :gradient, :n_states, :diverged))
 end
 const nuts_programs = map(nuts_program, (:blackjax, :dynamichmc))
+
+# Exercise both ways an argument can keep a value across a later assignment.
+# A closure collecting the writes for either argument used to capture the routine.
+@kernel kept_arguments(z, w, y, out) = begin
+    alter!(r, pair) = begin
+        z = (; b=7.0)
+        w = 2 .* w
+        a, b = pair
+        out = r.b + sum(a) + 10 * sum(b)
+    end
+    change!() = alter!(z, (w,y))
+end
+@testset "two arguments keep the values at the call" begin
+    s = compile_state_transition(kept_arguments, :change!, (; z=(; b=2.0), w=[3.0,5.0], y=[1.0,2.0], out=0.0);
+        outputs=(:out, :w, :z))
+    expected = (; out=40.0, w=[6.0,10.0], z=(; b=7.0,))
+    @test run!(s) == expected
+    @test transition!(prepare_julia(s)) == expected
+end
 
 # The signatures of the package in which `found` holds, counted by function. A
 # closure, and the method that holds the text of a function with keywords, has
@@ -308,6 +327,42 @@ else
 # Julia 1.11 and later keep these records in another form, which this file does not read. The
 # set says so there and holds nothing: whether the same is true on those versions is not known.
 @testset "a NUTS method for a new target compiles no builder again" begin
+    @test_skip VERSION < v"1.11-"
+end
+end
+
+# --- A state that holds the NUTS tree, for a new target -----------------------------
+#
+# `nuts_tree` takes the target by keyword too. What it returns has one type for every
+# target (`_ConfiguredState`), so a state that holds the tree is built by code that
+# names no target.
+held_joint(q, _) = (-dot(q, q) / 8, -q / 4)
+@kernel holds_a_tree(z; step_size, max_depth, key) = begin
+    tree = nuts(z; step_size, max_depth, key)
+    step!() = begin
+        step!(tree)
+    end
+end
+const held_method = compile_state_transition(holds_a_tree, :step!,
+    (; z=(; position=q0, inverse_mass=[1.0, 1.0]), step_size=0.1, max_depth=3, key=UInt64(1));
+    bindings=(; nuts=nuts_tree(; value_and_gradient=held_joint)), outputs=(:z,))
+if VERSION < v"1.11-"
+@testset "a state that holds a NUTS tree for a new target compiles no builder again" begin
+    @test held_method isa SamplerTransition
+    # The probe sees the target's type in the method that sorts the keywords.
+    @test !isempty(made_for(pieces(nuts_tree).sorters, typeof(held_joint)))
+    for f in (R._nuts_tree, R._hold_state!, R._held_phase!, R._held_point!, R._check_phase_example, R._phase_axes!,
+            R._entry_starts!, R._configured_scope, R._own_stem, R._own_slot, R._holders_view, R._held_layouts!,
+            R._range_conditions, R._attach_kernel!)
+        p = pieces(f)
+        ran = any(mi isa Core.MethodInstance for ms in p for m in ms for mi in Base.specializations(m))
+        @test (nameof(f), ran) == (nameof(f), true)
+        @test [(nameof(f), kind) for kind in keys(p) if !isempty(made_for(p[kind], typeof(held_joint)))] == []
+    end
+    report("a state that holds nuts_tree", typeof(held_joint))
+end
+else
+@testset "a state that holds a NUTS tree for a new target compiles no builder again" begin
     @test_skip VERSION < v"1.11-"
 end
 end

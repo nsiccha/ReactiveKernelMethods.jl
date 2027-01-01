@@ -22,6 +22,30 @@ struct _BankPower
     base::Int
     exponent::Symbol
 end
+
+# Keep the length expression with the rule. The checked entry at the end
+# of a chain of copies is available once the whole method has been built.
+struct _BankLayout <: Function
+    capacity::Union{Integer,Symbol,_BankPower}
+    name::Symbol
+    source::Any
+    field::Symbol
+end
+(rule::_BankLayout)(args) = _bank_shape(rule, args, nothing)
+function _bank_shape(rule::_BankLayout, args, origin)
+    capacity, x = rule.capacity, args[1]
+    n = capacity isa Symbol ? args[2] : capacity isa _BankPower ? capacity.base^args[2] : capacity
+    n isa Integer || throw(ArgumentError("the number of entries of the bank $(rule.name) must be an integer"))
+    n = max(Int(n), 1)
+    x isa AbstractArray || x isa Number && isbits(x) || throw(ArgumentError(
+        "an entry of the bank $(rule.name) must hold numbers and arrays; $(_said_bare(rule.source, rule.field)) is a $(typeof(x))"))
+    T = x isa AbstractArray ? eltype(typeof(x)) : typeof(x)
+    isnothing(origin) && return zeros(T, n, size(x)...)
+    extent = capacity isa Integer ? n : origin()
+    capacity isa _BankPower && (extent = _axis_calculation(:^, capacity.base, extent))
+    count = extent isa Int ? max(1, extent) : _axis_calculation(:max, 1, extent)
+    _shape_array(T, (_NamedExtent(n, count), axes(x)...))
+end
 # The number of entries as a refusal says it.
 _capacity_said(ctx, n::Symbol) = _said_bare(ctx, n)
 _capacity_said(ctx, n::_BankPower) = "$(n.base)^$(_said_bare(ctx, n.exponent))"
@@ -411,7 +435,7 @@ Base.@nospecializeinfer function _kernel_bank!(s, name::Symbol, @nospecialize(li
         throw(ArgumentError("$name already names a record, so it cannot also be a bank"))
     counted = capacity isa _BankPower ? capacity.exponent : capacity
     counted isa Symbol && push!(ctx.build.lengths, _BankLength(name, counted, written))
-    function declare(field::Symbol, slot::Symbol)
+    function declare(field::Symbol, slot::Symbol, at::Union{Nothing,Symbol,Int})
         # A field that the build knows, as one that stands for a name of `constants`: its number is stored.
         known = _known_origin(ctx, field)
         field = _known_quantity(s, field)
@@ -421,21 +445,13 @@ Base.@nospecializeinfer function _kernel_bank!(s, name::Symbol, @nospecialize(li
         _declared(ctx, field) && _is_root(ctx, field) || throw(ArgumentError(
             "an entry of the bank $name must hold values; $(_said_bare(ctx, field)) is computed from other fields, " *
             "so store a named tuple of the values to keep, such as `(; z.position, z.momentum)`"))
-        slot = _source_slot(ctx, _free_slot(ctx, slot))
+        slot = _source_slot(ctx, isnothing(at) ? _free_slot(ctx, slot) : _field_slot(ctx, slot, at; entry=true))
         if isnothing(ctx.layouts)
             T = get(ctx.types, field, Any)
             T isa Type && isconcretetype(T) && (ctx.types[slot] = T <: AbstractArray ? Array{eltype(T),ndims(T) + 1} : Vector{T})
         else
             sized = capacity isa Symbol ? (field, capacity) : capacity isa _BankPower ? (field, capacity.exponent) : (field,)
-            _layout_rule!(ctx, (slot,), sized) do args
-                n = capacity isa Symbol ? args[2] : capacity isa _BankPower ? capacity.base^args[2] : capacity
-                n isa Integer || throw(ArgumentError("the number of entries of the bank $name must be an integer"))
-                x, n = args[1], max(Int(n), 1)
-                x isa AbstractArray && return zeros(eltype(typeof(x)), n, size(x)...)
-                x isa Number && isbits(x) || throw(ArgumentError(
-                    "an entry of the bank $name must hold numbers and arrays; $(_said_bare(ctx, field)) is a $(typeof(x))"))
-                zeros(typeof(x), n)
-            end
+            _layout_rule!(_BankLayout(capacity, name, ctx, field), ctx, (slot,), sized)
         end
         isnothing(known) || (ctx.build.kept[slot] = known)
         slot
@@ -443,8 +459,8 @@ Base.@nospecializeinfer function _kernel_bank!(s, name::Symbol, @nospecialize(li
     # Each field has an array of its own, but for a quantity of a state (`state`) that has a name for reading in it: that
     # name names the entry's own quantities, as in a copy of the state (`_clone_record!`).
     arrays, read = Dict{Symbol,Symbol}(), _read_in_copy(ctx, like)
-    function slots(@nospecialize(x), path::Symbol, state::Bool=false)
-        x isa Symbol && return state && x in read ? get!(() -> declare(x, path), arrays, x) : declare(x, path)
+    function slots(@nospecialize(x), path::Symbol, state::Bool=false, at::Union{Nothing,Symbol,Int}=nothing)
+        x isa Symbol && return state && x in read ? get!(() -> declare(x, path, at), arrays, x) : declare(x, path, at)
         # A value fixed when the method is built is the same in every entry (`_kernel_bank_transfers!`).
         x isa _Built && return x
         for i in 1:nfields(x)
@@ -454,8 +470,8 @@ Base.@nospecializeinfer function _kernel_bank!(s, name::Symbol, @nospecialize(li
                 "as `(; z.position, z.momentum)`"))
         end
         state = _names_inside(ctx, x) || state && !isnothing(_only_read(ctx, x))
-        values = Tuple(Any[slots(getfield(x, i), Symbol(path, :_, x isa NamedTuple ? fieldname(typeof(x), i) : i), state)
-            for i in 1:nfields(x)])
+        field(i) = x isa NamedTuple ? fieldname(typeof(x), i) : i
+        values = Tuple(Any[slots(getfield(x, i), Symbol(path, :_, field(i)), state, field(i)) for i in 1:nfields(x)])
         x isa NamedTuple ? NamedTuple{fieldnames(typeof(x))}(values) : values
     end
     bank = _KernelBank(slots(like, stem), like, capacity)
@@ -513,7 +529,10 @@ end
 # whose fields the index is computed: the entry is read by a step for each field, and each reads the index.
 Base.@nospecializeinfer function _kernel_bank_load!(s, target::Symbol, name::Symbol, level::Symbol, origin::Int)
     bank = _kernel_bank_of(s, name)
-    dest = _kernel_ref(s, target)
+    dest = _kernel_there(s, target)
+    # A name that held a value of the build takes a quantity again (kernel_known.jl).
+    dest = !(dest isa Union{_Built,_Unlike}) ? _kernel_ref(s, target) :
+        _holds_record(bank.like) ? _leave_known!(s, target, dest; record=true) : _kernel_target(s, target)
     # The entry would go into the fields of what the caller holds. Any other argument is asked by `_kernel_store!`.
     dest isa NamedTuple && _check_state_argument(s, target, dest)
     if _holds_record(bank.like) && (!_entry_fits(bank.slots, dest) || _moves_index(s.source, dest, level))
@@ -527,7 +546,7 @@ Base.@nospecializeinfer function _kernel_bank_load!(s, target::Symbol, name::Sym
         _bind_name!(s, target, dest)
     end
     dest isa Symbol && _own_assigned!(s, target, dest)
-    push!(s.source.build.frame.set, target)
+    _note_set!(s, target)
     _kernel_bank_read(s, target, name, bank, dest, level, origin)
 end
 # Whether a line gives `target`, which stands for `dest`, the first value that it has, and nobody else holds or reads one
@@ -579,6 +598,26 @@ function _kr_bank_declaration(x)
     like.args[2], x.args[3]
 end
 
+# Only for the bank branch, put back the ends that `_with_its_ends` wrote
+# out for ordinary arrays. In `rows[order[end]]` the end belongs to order.
+# Leave an index without such a call intact.
+function _kr_bank_index(bank, i)
+    i isa Expr && i.head ∉ (:quote, :inert) || return i
+    if Meta.isexpr(i, :call, 2) && i.args[2] === bank
+        i.args[1] === GlobalRef(Base, :firstindex) && return :begin
+        i.args[1] === GlobalRef(Base, :lastindex) && return :end
+    end
+    index = i
+    for (j, part) in enumerate(i.args)
+        i.head === :ref && j > 1 && break
+        written = _kr_bank_index(bank, part)
+        written === part && continue
+        index === i && (index = Expr(i.head, i.args...))
+        index.args[j] = written
+    end
+    index
+end
+
 # `bank[i]` or `bank[i + 1]`: the bank, the index and where it counts from. Any
 # other index has no quantity yet, and `nothing` stands for where it counts from.
 function _kr_bank_entry(x)
@@ -586,7 +625,7 @@ function _kr_bank_entry(x)
     i = x.args[2]
     i isa Symbol && !_kr_is_open_index(i) && return x.args[1], i, 1
     Meta.isexpr(i, :call, 3) && i.args[1] === :+ && i.args[2] isa Symbol && i.args[3] === 1 &&
-        !_kr_is_open_index(i) || return x.args[1], i, nothing
+        !_kr_is_open_index(i) || return x.args[1], _kr_bank_index(x.args[1], i), nothing
     x.args[1], i.args[2], 0
 end
 # Does the index need the length of what it indexes, as `end` and `:` do?

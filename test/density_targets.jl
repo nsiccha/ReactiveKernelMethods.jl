@@ -6,6 +6,7 @@ module DensityTargets
 # `control`, which a method without a frame has no other use for, so one method and one preparation serve every dataset
 # of the model.
 using Test, Random, LinearAlgebra, ReactiveKernelMethods
+import ReactiveKernelsJAX
 using ReactiveKernels: @kernel
 import JSON
 

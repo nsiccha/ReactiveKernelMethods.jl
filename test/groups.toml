@@ -27,16 +27,16 @@
 
 [groups]
 
-# 562 s without standin_runs.jl, which was added after the seconds were taken:
-# one Julia process of 23 s, on a busy machine (25 December, one thread).
+# 562 s before standin_runs.jl (23 s alone on 25 December, one thread)
+# and dual_averaging_wrapped.jl were added.
 core = [
     "state.jl", "program.jl", "julia.jl", "julia_data.jl", "wide_records.jl",
     "builder_specializations.jl", "dense_arithmetic.jl", "resolved_program.jl",
     "program_text.jl", "program_check.jl", "standin_runs.jl", "resolved_entry.jl", "resolve_method.jl",
     "runtime_cache.jl", "resolver_methods.jl", "centering.jl", "quorum.jl",
     "streaming.jl", "streaming_host_isolated.jl", "reader.jl", "fixed.jl",
-    "fixed_dense.jl", "resolved_jax.jl", "jax_names.jl", "mapped_kernel.jl",
-    "jax_checks.jl",
+    "fixed_dense.jl", "dual_averaging_wrapped.jl", "resolved_jax.jl", "jax_names.jl",
+    "mapped_kernel.jl", "jax_checks.jl",
 ]
 
 # 475 s without warmup_draws.jl, which was added after the seconds were taken
@@ -52,8 +52,9 @@ warmup = [
 # taken: five small modules, and one Python process that runs them. Without
 # heads_of_calls.jl too, which takes 44 s in a process of its own.
 authoring = [
-    "sampler_authoring.jl", "update_syntax.jl", "loop_variables.jl", "states_together.jl", "bound_call_arguments.jl",
-    "heads_of_calls.jl", "number_types.jl",
+    "sampler_authoring.jl", "update_syntax.jl", "loop_variables.jl", "build_values_of_names.jl",
+    "states_together.jl", "bound_call_arguments.jl",
+    "heads_of_calls.jl", "number_types.jl", "shared_names.jl",
     "jax_static_sizes.jl", "jax_mixed_ranges.jl", "jax_prepared_metadata.jl", "jax_declared_data.jl",
 ]
 
@@ -64,7 +65,8 @@ against-julia = ["against_julia.jl"]
 # 831 s
 samplers = [
     "kernel_methods.jl", "factorizations.jl", "standard_mh_hmc.jl", "builder_new_target.jl",
-    "replica_exchange.jl", "standard_rmhmc.jl", "sampler_entry.jl", "random_draws.jl", "kernel_names.jl",
+    "replica_exchange.jl", "standard_rmhmc.jl", "sampler_entry.jl", "named_axes.jl", "random_draws.jl", "kernel_names.jl",
+    "kernel_forms.jl",
 ]
 
 # No seconds yet: new at 0.1.95. The optimizer, the finite start, Pathfinder and importance resampling.
@@ -88,10 +90,11 @@ programs = [
 # nuts_stream.jl has no seconds yet, and skips one test without RK_JAX_PYTHON
 # and none with it. The two sets of nuts_cpp.jl that draw from a stream were
 # added after its seconds were taken. dhmc_transitions.jl has no seconds yet and
-# skips nothing.
+# skips nothing. nuts_tree.jl has no seconds yet, and skips one test without
+# RK_JAX_PYTHON and none with it.
 nuts = [
     "reactive_nuts.jl", "nuts_reference.jl", "nuts_stream.jl", "dhmc_transitions.jl", "nuts_cpp.jl",
-    "nuts_advance.jl", "extensions.jl",
+    "nuts_advance.jl", "nuts_tree.jl", "extensions.jl",
 ]
 
 # 983 s on 24 December, in a process with other files before it. Of these at

@@ -184,9 +184,13 @@ intervals across seeds. Ratios are paired by seed.
 
 ## Reproduce the JAX panel comparison
 
+Use the [checkout environment](../../README.md#install) with ReactiveKernelsJAX.
+The timing script `emit_jax.jl` also imports JSON. Use an environment with
+both, such as the resolved test project, for that script.
+
 ```bash
 modules=$(mktemp -d)
-julia --project=. examples/emit_nuts.jl "$modules"
+julia --project=.local-env examples/emit_nuts.jl "$modules"
 export PYTHONPATH="$PWD/python:$PWD/test:$modules"
 python3 test/blackjax_oracle.py --backend cpu --candidate reactive_nuts_candidate:kernel
 python3 benchmark/nuts/panel_jax.py blackjax-panel.json
@@ -295,7 +299,7 @@ julia -t1 --project=<env> benchmark/nuts/time_builders.jl
 # `rkm` is `round_quorum` of the module, the round as the module's own operations run it;
 # `rkm-lanes` is the round as a fit pays for it, the chain's `run` of the module written
 # with `runtime_checks = :checkify`, mapped and compiled as `python/rkm_lanes.py` does.
-julia --project=. benchmark/nuts/emit_jax.jl "$modules"
+julia --project=test benchmark/nuts/emit_jax.jl "$modules"
 python3 benchmark/nuts/batched_jax.py batched.json --metric dense \
     --factory blackjax:nuts --factory reactive_nuts_candidate:nuts
 python3 benchmark/nuts/warmup_round_jax.py warmup_rkm.json --arm rkm --modules "$modules"
@@ -330,3 +334,40 @@ python3 benchmark/nuts/hlo_kernels.py hlo/emitted.hlo.txt
 `profile_native.jl` writes the emitted function's text to a file and loads it from there,
 so that the profiler names its lines. `profile_summary.py` assigns each line to a kind of
 work by its text; `--check <driver.jl>` prints that assignment for a driver's text.
+
+## Time a round with adaptive centring
+
+Run from the repository root with Julia 1.10 on x86-64 Linux and a Python environment
+with JAX. The two commits isolate the change to the between-round step and the reuse of
+the target evaluation. Prepare both modules on the CPU.
+
+```bash
+set -euo pipefail
+export OPENBLAS_NUM_THREADS=1
+pair=$(mktemp -d)
+for rev in 423a5ac45 ea1ae26c6; do
+    mkdir "$pair/$rev"
+    git archive "$rev" | tar -x -C "$pair/$rev"
+    julia --startup-file=no -t1 "$pair/$rev/test/environment.jl" "$pair/$rev/env"
+    julia --startup-file=no -t1 --project="$pair/$rev/env" benchmark/nuts/emit_centring.jl "$pair/$rev/out"
+done
+old="$pair/423a5ac45/out"
+new="$pair/ea1ae26c6/out"
+JAX_PLATFORMS=cpu python3 benchmark/nuts/centring_round.py "$old" "$new" "$pair/check.json" \
+    --platform cpu --chains 4 --distinct 8 --repetitions 1
+```
+
+In the same shell, with an idle GPU and a CUDA build of JAX, run
+
+```bash
+python3 benchmark/nuts/centring_round.py "$old" "$new" "$pair/centring.json" \
+    --platform gpu --chains 256 --distinct 64 --repetitions 20
+```
+
+The driver selects a round with nonempty halos. It repeats quiet chains to fill a batch,
+then replaces its last chain with one requesting a change. Check `work` in the JSON for
+accepted and rejected moves, halo sizes and evaluations per lane, including unfinished trees.
+The driver checks both versions before timing. Counts, flags, validity and stream keys must
+match exactly. The largest finite difference divided by `max(1, abs(old))` must be at most
+`1e-7`. NaNs and each sign of infinity must match in place. The timings separate lowering,
+compilation and first calls from repeated rounds with identical starting states.

@@ -8,6 +8,7 @@ module WarmupDraws
 # equal, and the floating-point values agree to a stated tolerance, because two
 # compilers may round the arithmetic between the draws differently.
 using Test, Random, LinearAlgebra, ReactiveKernelMethods
+import ReactiveKernelsJAX
 using ReactiveKernels: random_fold, random_uniform, random_bool, random_normals
 import ReactiveKernelMethods as RKM
 import JSON
@@ -256,6 +257,28 @@ end
     end
 end
 
+# As in Python's loader, replace only the step, leaving a different average.
+# One evaluation stops inside the first tree, before any fit can set the average.
+const PARTIAL_STEP = 0.001 / 2
+@testset "a partial first dense tree keeps the supplied step" begin
+    function partial_start()
+        state = DENSE.fresh()
+        assign!(state, :segment_evaluations, 1)
+        assign!(state, :step_size, PARTIAL_STEP)
+        @test read!(state, :average_step) != PARTIAL_STEP
+        state
+    end
+    case = merge(DENSE, (; fresh=partial_start))
+    @testset "$label" for (label, run_round) in (("interpreter", interpreted), ("compiled Julia", compiled))
+        after = only(run_round(case, 1))
+        @test after.max_depth > 1
+        @test after.evaluations == 1 && after.in_transition
+        @test after.transitions == after.warmup_index == after.da_m == 0
+        @test after.step_size === PARTIAL_STEP
+        @test after.average_step === PARTIAL_STEP
+    end
+end
+
 # Before a call for which the package does not answer, a driver asks of a name that may hold an array which
 # the caller lent whether it does (`_julia_own!`, src/julia.jl). A pass over the finished driver leaves the
 # question only where the name may hold one (src/julia_lent.jl). The momentum's draw of a stream is such a
@@ -323,21 +346,39 @@ state_json(x::Number) = Dict("dtype" => string(typeof(x)), "value" => json_value
 json_value(x::AbstractFloat) = isfinite(x) ? x : isnan(x) ? "nan" : x > 0 ? "inf" : "-inf"
 json_value(x) = x
 
-# The emitted module of a warm-up, a chain's first state, and its state after
-# `rounds` rounds of the interpreter.
-function write_case(directory, name, case, rounds)
-    carried = warmuphmc_carried(case.method)
-    source = jax_source(case.method, carried)
-    # The module imports none of the package's Python functions for draws.
-    @test !occursin("rkm_", source)
-    write(joinpath(directory, "$name.py"), source)
-    state = case.fresh()
-    initial = Dict(String(n) => state_json(read!(state, n)) for n in carried)
+# A chain's first state, and its state after `rounds` rounds of the interpreter.
+function chain_states(case, rounds; state=case.fresh())
+    written() = Dict(String(n) => state_json(read!(state, n)) for n in warmuphmc_carried(case.method))
+    initial = written()
     for _ in 1:rounds
         run!(state, case.method.method)
     end
-    final = Dict(String(n) => state_json(read!(state, n)) for n in carried)
-    Dict{String,Any}("name" => name, "rounds" => rounds, "scales" => SCALES, "initial" => initial, "final" => final)
+    Dict{String,Any}("initial" => initial, "final" => written())
+end
+# The emitted module of a warm-up and the states of a chain.
+function write_case(directory, name, case, rounds)
+    source = jax_source(case.method, warmuphmc_carried(case.method))
+    # The module imports none of the package's Python functions for draws.
+    @test !occursin("rkm_", source)
+    write(joinpath(directory, "$name.py"), source)
+    merge(chain_states(case, rounds), Dict{String,Any}("name" => name, "rounds" => rounds, "scales" => SCALES))
+end
+# The dense warm-up for a batch, in which Python counts the factorizations: the
+# factor's kernel by itself in both modes of the runtime checks, with its result
+# for a metric that changed, and the round in the mode that a batch is exported
+# in, with the states of two chains.
+function write_batch(directory)
+    M = Matrix{Float64}
+    refresh = RKM._typed_kernel(RKM._refresh_factor_kernel, :refreshed; metric=M, factor=M, changed=Bool)
+    for mode in (:raise, :checkify)
+        write(joinpath(directory, "factor_$mode.py"), jax_kernels((; refresh); runtime_checks=mode))
+    end
+    write(joinpath(directory, "dense_batch.py"),
+        jax_source(DENSE.method, warmuphmc_carried(DENSE.method); runtime_checks=:checkify))
+    old = M(I, 3, 3)
+    Dict{String,Any}("metric" => state_json(METRIC), "old" => state_json(old),
+        "new" => state_json(invoke_kernel(refresh, METRIC, old, true)),
+        "chains" => [chain_states(DENSE, ROUNDS.dense; state=DENSE.fresh(; root)) for root in (17, 18)])
 end
 # What Python's `rkm_warmuphmc.warmuphmc_state` builds the same first state from.
 loader(case) = Dict{String,Any}("spec" => warmuphmc_state_spec(case.method, case.prototype), "key" => 17,
@@ -358,6 +399,7 @@ const FOLDS = [(17, 0), (17, 1), (17, 40), (random_fold(17, 0), 1), (-5, 3), (17
     (random_fold(-5, 3), random_fold(17, 2)), (random_fold(17, 2), random_fold(-5, 3))]
 dense_loader(case) = merge(loader(case), Dict{String,Any}("sampling_key" => random_fold(17, 0),
     "inverse_mass" => [METRIC[i, :] for i in axes(METRIC, 1)], "step_size" => 0.4,
+    "partial_step" => PARTIAL_STEP,
     "folds" => [Dict{String,Any}("key" => string(key), "data" => string(data), "bits" => key % Int64,
                     "fold" => random_fold(key, data)) for (key, data) in FOLDS]))
 
@@ -390,7 +432,7 @@ end
             cases = [merge(write_case(directory, "diagonal", DIAGONAL, ROUNDS.diagonal), loader(DIAGONAL),
                     Dict{String,Any}("native_spec" => native_spec(diagonal))),
                 merge(write_case(directory, "dense", DENSE, ROUNDS.dense), dense_loader(DENSE),
-                    Dict{String,Any}("native_spec" => native_spec(dense)))]
+                    Dict{String,Any}("native_spec" => native_spec(dense), "batch" => write_batch(directory)))]
             write(joinpath(directory, "cases.json"), JSON.json(cases))
             emission = try
                 write_float32_case(directory)

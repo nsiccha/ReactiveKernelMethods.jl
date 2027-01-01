@@ -1,6 +1,7 @@
 module WarmupHMCFactor
 
 using Test, LinearAlgebra, ReactiveKernelMethods
+import ReactiveKernelsJAX
 import ReactiveKernelMethods as RKM
 import WarmupHMC as WH
 include("warmuphmc_bundle.jl")
@@ -257,6 +258,22 @@ end
         mktempdir() do directory
             write_gaussian_bundle(directory; dimension=3, SETTINGS..., metric=:pathfinder, starts=true)
             script = joinpath(@__DIR__, "warmuphmc_factor.py")
+            cmd = `$(ENV["RK_JAX_PYTHON"]) -B $script $directory`
+            @test success(pipeline(addenv(cmd, "JAX_PLATFORMS" => "cpu"); stdout, stderr))
+        end
+    else
+        @test_skip "set RK_JAX_PYTHON for the emitted Pathfinder metric"
+    end
+end
+
+@testset "a JAX restart that changes the centring leaves the diagonal's chain" begin
+    if haskey(ENV, "RK_JAX_PYTHON")
+        mktempdir() do directory
+            for metric in (:pathfinder, :diagonal)
+                write_one_cell_bundle(joinpath(directory, string(metric)); SETTINGS..., metric,
+                    starts=metric === :pathfinder)
+            end
+            script = joinpath(@__DIR__, "warmuphmc_factor_centring.py")
             cmd = `$(ENV["RK_JAX_PYTHON"]) -B $script $directory`
             @test success(pipeline(addenv(cmd, "JAX_PLATFORMS" => "cpu"); stdout, stderr))
         end

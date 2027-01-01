@@ -55,10 +55,6 @@ struct _OtherAxis
     second::Int
     name::Union{Nothing,Symbol}
 end
-# The layout of an array with what each axis follows, in place of its size at the example.
-struct _AxesLayout{T,N}
-    axes::NTuple{N,Any}
-end
 
 # A kept layout with what its axes follow. `read` tells it from the numbers of
 # one axis at the two examples, which `a` and `b` are the layouts of.
@@ -194,6 +190,12 @@ Base.@nospecializeinfer function _first_built(b::_NUTSBuild, @nospecialize(added
     for words in (tied == declared ? (declared,) : (declared, tied))
         here = _first_example(added, words)
         source = b.source(_NUTS_EXAMPLE, here)::MethodSource
+        for (name, axes) in pairs(declared)
+            _declare_axes!(source, name) do path, i, n
+                axes[i] === :own && return _EntrySize(path, i, n)
+                axes[i] === :dimension ? _EntrySize(_root_path(:position), 1, n) : _root_path(:max_depth)
+            end
+        end
         try
             return source, _nuts_built(b, source), here, words
         catch err
@@ -361,6 +363,12 @@ function _nuts_source(::Type{T}, metric, record; example=_NUTS_EXAMPLE, chain=(;
         choice_key=key, forward=false, take=false)
     source = _phase_source(T, metric; example, before=(; key, chain...), inputs=merge(entry, inputs),
         hints=merge(results, hints))
+    _coordinate_axes!(source, (:kinetic_velocity, :drift_velocity, :momentum0))
+    for name in keys(tape)
+        _declare_axes!(source, name) do path, i, n
+            i == 1 ? _axis_calculation(:^, 2, _root_path(:max_depth)) : _EntrySize(_root_path(:position), 1, d)
+        end
+    end
     for name in _NUTS_OPAQUE
         (isempty(chain) || name === :control) && (source.types[name] = Any)
     end
@@ -392,8 +400,12 @@ function _phase_source(::Type{T}, metric; example=_NUTS_EXAMPLE, before=(;), inp
     maps = metric === :lowrank ? (; pulled_gradient=q, pushed_velocity=q) : (;)
     results = (; momentum=q, logdensity=zero(T), gradient=q, velocity=q, maps...)
     source = MethodSource(; inputs=merge(before, entry, inputs), hints=merge(results, hints))
+    _coordinate_axes!(source, (:inverse_mass, :momentum, :gradient, :velocity, keys(maps)...))
     source.types[:control] = Any
     if metric === :lowrank
+        _declare_axes!(source, :metric_directions) do path, i, n
+            i == 1 ? _EntrySize(_root_path(:position), 1, d) : _EntrySize(_root_path(:metric_variances), 1, k)
+        end
         parts = _nuts_metric_entry(metric)
         _source_recipe(source, true, _LOWRANK_METRIC, PureKernel(_nuts_lowrank_metric; have=parts, want=:metric), parts)
         _layout_rule!(_layout_tuple, source, (_LOWRANK_METRIC,), parts)
@@ -995,14 +1007,16 @@ nuts_inputs(method::MethodSpec; cached=true, outputs=nuts_outputs(method)) =
 
 _nuts_end(side) = map(n -> Symbol(side, :_, n), (:position, :momentum, :logdensity, :gradient))
 
+# What every transition returns.
+const _NUTS_RETURNS = (:position, :logdensity, :gradient, :energy, :momentum0, :n_states, :depth,
+    :num_doublings, :diverged, :turning, :acceptance_rate, _nuts_end(:left)..., _nuts_end(:right)...)
+
 """
 Selected chain state, transition diagnostics, endpoints, and optional leaf tape. A method with a stream has
 `transition` last, the number of the chain's next transition.
 """
 function nuts_outputs(method::MethodSpec)
-    common = (:position, :logdensity, :gradient, :energy, :momentum0, :n_states, :depth,
-        :num_doublings, :diverged, :turning, :acceptance_rate, _nuts_end(:left)..., _nuts_end(:right)...)
-    recorded = haskey(method.graph.index, :leaf_weights) ? (common..., _NUTS_TAPES...) : common
+    recorded = haskey(method.graph.index, :leaf_weights) ? (_NUTS_RETURNS..., _NUTS_TAPES...) : _NUTS_RETURNS
     _nuts_from_stream(method.graph) ? (recorded..., :transition) : recorded
 end
 
@@ -1097,7 +1111,7 @@ function reactive_nuts_prototypes(method::MethodSpec; key=_NotGiven(), chain_key
     values = _nuts_workspace(graph, d, depth; inputs)
     value = logdensity === nothing ? zero(T) : T(logdensity)
     grad = gradient === nothing ? values[:gradient] : convert(Vector{T}, gradient)
-    injected = key isa Tuple{AbstractVector, AbstractVector{Bool}, AbstractVector, AbstractVector}
+    injected = key isa _NUTSTape
     if injected
         size(key[1]) == (d,) && length(key[2]) >= depth && length(key[3]) >= (1 << depth) - 1 &&
             length(key[4]) >= depth || throw(DimensionMismatch("injected NUTS tape is too short"))
@@ -1105,8 +1119,9 @@ function reactive_nuts_prototypes(method::MethodSpec; key=_NotGiven(), chain_key
             throw(ArgumentError("injected uniforms must be in [0, 1)"))
         eltype(key[1]) === T || throw(ArgumentError("injected momentum must have element type $T"))
     end
-    sub = subtree_key === nothing ? (injected ? (key[3], 1) : key) : subtree_key
-    choice = choice_key === nothing ? (injected ? zero(eltype(key[4])) : key) : choice_key
+    made = _nuts_keys(key)
+    sub = subtree_key === nothing ? made.subtree_key : subtree_key
+    choice = choice_key === nothing ? made.choice_key : choice_key
     haskey(graph.index, :leaf_weights) && merge!(values, pairs(_nuts_tape(T, 1 << depth, d)))
     merge!(values, graph.implicit, pairs((; key, draws..., tree_key, subtree_key=sub, choice_key=choice,
         position=convert(Vector{T}, position), control, step_size=dt, inverse_mass=mass,

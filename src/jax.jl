@@ -20,9 +20,10 @@ struct _StatefulJAXEmitter
     used_kernels::Set{String}
     used_blocks::Set{String}
 end
-function _StatefulJAXEmitter(graph)
+function _StatefulJAXEmitter(graph; has_between=false)
     used = Set(["state", "states", "value", "values", "valid", "iteration", "carry",
         "counted_step", "test_condition", "computed_outputs", "ready", "bindings"])
+    has_between && union!(used, ("requested", "checkify", "_scalar_like"))
     fields = Dict(q.name => ReactiveKernels.Emission.python_identifier(used, q.name) for q in graph.quantities)
     _StatefulJAXEmitter(graph, fields, Any[], String[], Set{String}(), copy(used))
 end
@@ -96,7 +97,17 @@ function _state_body!(e,out,indent,x::Repeat)
     _state_read(e,out,indent,x.count)
     println(out,indent,"if not jnp.issubdtype(jnp.asarray($count).dtype, jnp.integer):")
     println(out,indent,"    raise ValueError('repeat count must be a nonnegative integer')")
-    println(out,indent,"jax.debug.callback(_check_count, $count)")
+    # A mapped cond evaluates both arms. Like the resolved _repeat_count,
+    # put a checked step's test inside the lane, where cond selects its error.
+    # The default callback sees the flag from before any writes in the step.
+    # Mask only its argument so a common loop bound stays common.
+    checks = get(out, :between_checks, nothing)
+    if checks === :checkify
+        println(out,indent,"checkify.debug_check($count >= 0, 'repeat count must be a nonnegative integer')")
+    else
+        argument = checks === :raise ? "jnp.where(requested, $count, 0)" : count
+        println(out,indent,"jax.debug.callback(_check_count, $argument)")
+    end
     println(out,indent,"def $body(iteration, state):")
     child = indent * "    "
     isnothing(x.index) || _state_write(e,out,child,x.index,"iteration + 1")
@@ -147,7 +158,12 @@ function _state_body!(e,out,indent,x::Publish)
     _state_mark_valid(e,out,indent,x.destinations)
 end
 function _state_body!(e,out,indent,x::SetValue)
-    _state_write(e,out,indent,x.destination,"jnp.asarray(" * _python_literal(x.value) * ")")
+    literal = _python_literal(x.value)
+    # Both arms of the step must return the same scalar widths. The storage
+    # supplies the dtype even for an invalid cache, without invoking its reader.
+    rhs = isnothing(get(out, :between_checks, nothing)) ? "jnp.asarray($literal)" :
+        "_scalar_like($literal, state[0][$(e.graph.index[x.destination] - 1)])"
+    _state_write(e,out,indent,x.destination,rhs)
 end
 # Whether statements of a method can call a kernel that no target sees into
 # (see `_runs_always` for the scheduled program). The module of a method
@@ -268,7 +284,8 @@ function _emit_kernel(out, op::_IndexedStorage{D}, id; rk_options...) where D
     if writing
         println(out, "    if jnp.shape(rhs) != shape:")
         println(out, "        raise ValueError('replacement slice shape')")
-        println(out, "    return array.at[selection].set(rhs) if n else array")
+        update = op.add ? "add" : "set"
+        println(out, "    return array.at[selection].$(update)(rhs) if n else array")
     else
         println(out, "    return array[selection] if n else jnp.zeros(shape, dtype=array.dtype)")
     end
@@ -364,12 +381,15 @@ end
 """
     jax_kernels(kernels::NamedTuple; float_type, runtime_checks = :raise)
 
+Load the printer first (`using ReactiveKernelsJAX`).
+
 Emit a named collection of RK kernels as one standalone Python module. With
 `runtime_checks = :checkify` a failed runtime check is a
 `jax.experimental.checkify` check, which each kernel collects
 (see `jax_source(::ResolvedMethod)`).
 """
 function jax_kernels(kernels::NamedTuple; float_type=_kernels_precision(values(kernels)), runtime_checks=:raise)
+    _need_back_end(:jax, :jax_kernels)
     checkify = _jax_checkify(runtime_checks)
     all(k -> k isa PureKernel, kernels) || throw(ArgumentError("jax_kernels expects pure RK kernels"))
     names = Set(String.(keys(kernels)))
@@ -398,6 +418,8 @@ end
 """
     jax_source(method; float_type, runtime_checks = :raise)
 
+Load the printer first (`using ReactiveKernelsJAX`).
+
 Emit a standalone Python module. Pure kernels are emitted by ReactiveKernels;
 black-box kernels keep their target imports. `initialize(**values)` takes every
 source value and optional shape/dtype prototypes for invalid caches. Missing
@@ -410,8 +432,10 @@ types declare (`Float64` if none does). `runtime_checks` is `:raise` or
 JAX leaves low-rank NUTS directions unchecked, so with `D = I` a single
 column `U = [1,1]` and `S = [1/4]` can keep `q₁ + q₂` fixed forever.
 """
-jax_source(method::MethodSpec; float_type=nothing, runtime_checks=:raise) =
+function jax_source(method::MethodSpec; float_type=nothing, runtime_checks=:raise)
+    _need_back_end(:jax, :jax_source)
     _jax_module(method, nothing; float_type, runtime_checks)
+end
 
 function _quorum_precision(q::QuorumMethod)
     q.prototypes !== nothing && return _sampler_precision(q.prototypes)
@@ -420,6 +444,8 @@ end
 
 """
     jax_source(method::QuorumMethod; float_type, runtime_checks = :raise)
+
+Load the printer first (`using ReactiveKernelsJAX`).
 
 Emit the per-chain module of `jax_source(method.method)` plus
 `run_quorum(states, min_completed, thresholds)`. `states` is a batch of chain
@@ -431,6 +457,12 @@ remaining verdicts. `thresholds` is the admission kernel's threshold vector.
 take its target as `value_and_gradient` says so in `TARGET_BINDING`: the name
 that `bind` takes, or `None` for a kernel, which the module has inside.
 `BINDINGS` holds every name that `bind` takes, as a sorted tuple of strings.
+
+`run(state)` executes only one chain's round. The quorum operations then
+read each chain's `between_when` on its updated state, apply `between` where
+requested, synchronize the batch if ready and judge the result. If no chain
+requests the step, the batch skips it. Otherwise `vmap` evaluates it across
+the batch and selects the updated state only for chains that requested it.
 
 `begin_quorum(states, min_completed, thresholds)` creates an explicit carry;
 `advance_quorum(carry, max_rounds)` advances a bounded number of rounds. Its
@@ -445,6 +477,7 @@ operations that run rounds. A method with `data` is refused here: the module
 of `jax_source(::QuorumMethod, ::Tuple)` takes them once.
 """
 function jax_source(method::QuorumMethod; float_type=_quorum_precision(method), runtime_checks=:raise)
+    _need_back_end(:jax, :jax_source)
     isempty(method.data) || throw(ArgumentError(
         "this module keeps every source quantity in a chain's state, and the method has data that stay the same for a " *
         "run ($(join(method.data, ", "))): use `jax_source(method, carried)`, whose module takes them once"))
@@ -454,6 +487,15 @@ end
 const _JAX_CHECK_COUNT = """def _check_count(count):
     if count < 0:
         raise ValueError('repeat count must be a nonnegative integer')
+"""
+const _JAX_SCALAR_LIKE = """def _scalar_like(value, previous):
+    if jnp.isscalar(previous):
+        dtype = jnp.result_type(previous)
+        previous_kind = getattr(dtype, 'kind', None)  # extended dtypes include PRNG keys
+        kind = jnp.result_type(value).kind
+        if previous_kind == kind or previous_kind in ('i', 'u') and kind in ('i', 'u'):
+            return jnp.asarray(value, dtype=dtype)
+    return jnp.asarray(value)
 """
 const _JAX_COPY_FIELDS = """def _copy_fields(state, destinations, sources, stale):
     values, valid = state
@@ -470,24 +512,31 @@ const _JAX_QUORUM_PREAMBLE = "QuorumCarry = namedtuple('QuorumCarry', 'states ad
 const _JAX_QUORUM_OPERATIONS = ("run_quorum", "begin_quorum", "advance_quorum", "round_quorum", "judge_quorum")
 
 # The graph without the derived values that have no name in the text and that
-# nothing reads. A record given to a helper is packed as one value, but the
-# helper mostly takes its fields, and the type of the whole record need not be
-# known. A named value stays: a caller may read it.
-function _without_unread_values(method::MethodSpec)
+# nothing reads. A selected record output of compile_state_transition can
+# have an anonymous equation that only the caller's output list reads.
+# This module has the method body alone and emits a kernel for every
+# remaining equation. A named value stays: a caller may read it.
+function _without_unread_values(method::MethodSpec, body=method.body; between=nothing)
     graph = method.graph
     read = Set{Symbol}(Iterators.flatten((keys(graph.implicit), keys(graph.seconds), values(graph.seconds))))
-    _read_fields!(read, method.body)
-    _each_copy((d, n) -> push!(read, d, n), method.body)
+    _read_fields!(read, body)
+    _each_copy((d, n) -> push!(read, d, n), body)
+    # A step can publish a derived value that no instruction reads.
+    isnothing(between) || _each_write(n -> push!(read, n), between)
     foreach(q -> union!(read, q.dependencies), graph.quantities)
     unread(q) = !isnothing(q.kernel) && first(String(q.name)) == '#' && q.name ∉ read
     any(unread, graph.quantities) || return graph
-    MethodGraph(filter(!unread, graph.quantities); graph.implicit, graph.seconds, graph.layouts, graph.conditions,
+    MethodGraph(filter(!unread, graph.quantities); graph.implicit, graph.seconds, graph.layouts, graph.declared, graph.conditions,
         graph.entry_types, graph.entry_axes, graph.entry_held, graph.lengths, graph.unassigned)
 end
 
 function _jax_module(method::MethodSpec, quorum; float_type, runtime_checks=:raise)
     vmap = _jax_map(runtime_checks)
-    e = _StatefulJAXEmitter(_without_unread_values(method))
+    between = isnothing(quorum) ? nothing : quorum.between
+    # Discover reads and copies across both parts, but keep run(state) a round alone.
+    instructions = isnothing(between) ? method.body :
+        Sequence(method.body, Materialize(quorum.between_when), between)
+    e = _StatefulJAXEmitter(_without_unread_values(method, instructions; between); has_between=!isnothing(between))
     run = IOBuffer()
     println(run, "def run(state):")
     # A branch that the build decided by a size or a type: what this trace
@@ -498,6 +547,19 @@ function _jax_module(method::MethodSpec, quorum; float_type, runtime_checks=:rai
     end
     _state_body!(e,run,"    ",method.body)
     println(run, "    return state\n")
+    if !isnothing(between)
+        # Register the step's kernels before writing bindings. Its nested
+        # blocks inherit the same check mode and the flag at entry.
+        block = IOBuffer()
+        step = _state_block!(e, IOContext(block, :between_checks => runtime_checks), "    ", "between", between)
+        code = String(take!(block))
+        occursin("_scalar_like(", code) && println(run, _JAX_SCALAR_LIKE)
+        occursin("checkify.debug_check(", code) && println(run, "from jax.experimental import checkify\n")
+        println(run, "BETWEEN_WHEN = ", e.graph.index[quorum.between_when] - 1)
+        println(run, "def _after_round(state):\n    requested = state[0][BETWEEN_WHEN]")
+        write(run, code)
+        println(run, "    return jax.lax.cond(requested, $step, lambda s: s, state)\n")
+    end
     for q in e.graph.quantities
         q.kernel === nothing || _state_kernel!(e,q.kernel,q.name)
     end
@@ -508,7 +570,7 @@ function _jax_module(method::MethodSpec, quorum; float_type, runtime_checks=:rai
     out = IOBuffer()
     println(out, "# Generated by ReactiveKernelMethods. Do not edit.\nfrom __future__ import annotations\nimport jax\nimport jax.numpy as jnp\n")
     println(out, _JAX_CHECK_COUNT)
-    _copies_records(method.body) && println(out, _JAX_COPY_FIELDS)
+    _copies_records(instructions) && println(out, _JAX_COPY_FIELDS)
     write(out,take!(run))
     for (name,kernel) in zip(e.kernel_names,e.kernels)
         _emit_kernel(out,kernel,name; float_type, runtime_checks)
@@ -557,8 +619,8 @@ function _jax_module(method::MethodSpec, quorum; float_type, runtime_checks=:rai
         println(out, "PHASES = ", repr(quorum.phases), "\nSTATUSES = ", repr(quorum.statuses), "\n")
         common = !isempty(quorum.common)
         _emit_quorum_common(out, quorum.common, [e.graph.index[n] - 1 for n in quorum.common])
-        println(out, "def _run_batch(states):\n",
-            _quorum_batch_map(vmap, chain -> "run($chain)", "    states = $vmap(run)(states)", common))
+        reader = isnothing(between) ? nothing : "_read_$(e.fields[quorum.between_when])"
+        _emit_quorum_batch(out, vmap, common; between=!isnothing(between), reader)
         if !isnothing(sync_kernel)
             sync = quorum.synchronize
             condition = e.fields[quorum.synchronize_when]
@@ -621,13 +683,26 @@ def _check_common(*agrees):
         raise ValueError('the chains of a batch must hold the same ' + ', '.join(differing))
 """)
 end
-# How the batch's round maps one chain's `step`: with the common quantities of
-# the batch as values that are not mapped, so that a loop counting to one of
-# them has one count under `vmap`. `plain` is the text of a method without a
-# common quantity, which stays as it was.
-function _quorum_batch_map(vmap, step, plain, common::Bool)
-    common || return plain
-    "    common = _common(states)\n    states = $vmap(lambda s: $(step("_with_common(s, common)")))(states)"
+
+# Both quorum modules map a round here. Keep common quantities outside the
+# map so a loop over one of them has a single count for the whole batch.
+function _emit_quorum_batch(out, vmap, common; between, reader=nothing, carried=false)
+    println(out, "def _run_batch(states):")
+    common && println(out, "    common = _common(states)")
+    lane = common ? "_with_common(s, common)" : "s"
+    if carried && !between
+        # Preserve the exported text in which _after_round is the identity.
+        println(out, "    states = $vmap(lambda s: _after_round(run($lane)))(states)\n")
+        return
+    end
+    run = common ? "lambda s: run($lane)" : "run"
+    println(out, "    states = $vmap($run)(states)")
+    between || return
+    # A mapped cond computes both arms. Skip the map when nobody needs it.
+    # Only the stateful module can have a stale flag after the round.
+    isnothing(reader) || println(out, "    states, _ = $vmap($reader)(states)")
+    step = common ? "$vmap(lambda s: _after_round($lane))" : "$vmap(_after_round)"
+    println(out, "    states = jax.lax.cond(jnp.any(states[0][BETWEEN_WHEN]), $step, lambda s: s, states)")
 end
 
 function _emit_quorum_driver(out, judgment; accessors="", common::Bool=false)

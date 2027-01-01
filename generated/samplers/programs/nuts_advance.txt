@@ -97,16 +97,6 @@ quantities
   #condition4 = !diverged & !turning
   #only_saves_work2 = num_doublings > 0
   #only_saves_work3 = num_doublings > 0
-  #record225 = (; first = waiting_first, last = waiting_last, rho = waiting_rho)
-  #record226 = (; position = left_position, momentum = left_momentum, logdensity = left_logdensity, gradient = left_gradient)
-  #record227 = (; first = tree_first, last = tree_last, rho = tree_rho, v_first = tree_v_first, v_last = tree_v_last)
-  #record228 = (; position = right_position, momentum = right_momentum, logdensity = right_logdensity, gradient = right_gradient)
-  #record229 = (; first = joined_first, last = joined_last, rho = joined_rho, v_first = joined_v_first, v_last = joined_v_last)
-  #record230 = (; first = path_first, last = path_last, rho = path_rho)
-  #record231 = (; position = candidate_position, momentum = candidate_momentum, logdensity = candidate_logdensity, gradient = candidate_gradient, energy = candidate_energy)
-  #record232 = (; position = position, momentum = momentum, inverse_mass = inverse_mass, control = control, logdensity = logdensity, gradient = gradient, velocity = velocity, energy = energy)
-  #record233 = (; position = proposal_position, momentum = proposal_momentum, logdensity = proposal_logdensity, gradient = proposal_gradient, energy = proposal_energy)
-  #record234 = (; first = half_first, last = half_last, rho = half_rho)
   example values the method supplies: #condition1 = false, #condition2 = false,
       #only_saves_work1 = false, #condition3 = false, #condition4 = false,
       #only_saves_work2 = false, #only_saves_work3 = false

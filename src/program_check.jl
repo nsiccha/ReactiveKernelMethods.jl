@@ -351,8 +351,57 @@ Base.@nospecializeinfer function _step_writes!(writes, graph, @nospecialize(step
     writes
 end
 
+# Check both ways of projecting a record. A name and a position must
+# address the same field on targets that use different representations.
+function _check_size_path!(check, quantity, axis, at, step)
+    path = axis isa _EntrySize ? axis.array : axis
+    fault(why) = _problem!(check, :size_path, quantity, at, step,
+        "the layout of `$(_said(check, quantity))` uses $(_entry_text(axis)), $why")
+    value = get(check.graph.declared, path.name, nothing)
+    isnothing(value) && return fault("whose source has no declaration")
+    length(path.fields) == length(path.places) || return fault("whose field positions are missing")
+    for (field, i) in zip(path.fields, path.places)
+        value isa Union{NamedTuple,Tuple} && 1 <= i <= nfields(value) &&
+            fieldname(typeof(value), i) === field || return fault("but $field is not field $i")
+        value = getfield(value, i)
+    end
+    if axis isa _EntrySize
+        # A factor and its matrix share the entry path. JAX receives the
+        # triangular matrix itself, including inside a tuple or record.
+        value isa _CholeskyLayout && (value = value.factors)
+        value isa _AxesLayout && 0 <= axis.axis <= length(value.axes) ||
+            fault("which needs an array with that axis")
+    else
+        value isa Type && value <: Integer || fault("which must be an integer")
+    end
+end
+
+# An ordinary copy can constrain two independent inputs at run time. A
+# reserve instead needs a proof of equality before the program runs.
+function _copy_fits(@nospecialize(a), @nospecialize(b))
+    (isnothing(a) || isnothing(b) || a === Any || b === Any) && return true
+    if a isa _AxesLayout && b isa _AxesLayout
+        typeof(a) === typeof(b) || return false
+        for i in 1:nfields(a.axes)
+            x, y = getfield(a.axes, i), getfield(b.axes, i)
+            x isa Int && y isa Int && x != y && return false
+        end
+        return true
+    elseif a isa _CholeskyLayout && b isa _CholeskyLayout
+        return a.uplo == b.uplo && _copy_fits(a.factors, b.factors)
+    elseif (a isa Tuple && b isa Tuple) || (a isa NamedTuple && b isa NamedTuple && keys(a) == keys(b))
+        nfields(a) == nfields(b) || return false
+        for i in 1:nfields(a)
+            _copy_fits(getfield(a, i), getfield(b, i)) || return false
+        end
+        return true
+    end
+    a === b
+end
+
 Base.@nospecializeinfer function _check_names!(check, @nospecialize(step), at)
     graph = check.graph
+    layout(n) = get(graph.declared, n, nothing)
     kind = _step_kind(step)
     known(name, role) = _graph_has(graph, name) ||
         (_problem!(check, :unknown_quantity, name, at, step, "$role `$(_said(check, name))`, which the graph does not have"); false)
@@ -394,14 +443,39 @@ Base.@nospecializeinfer function _check_names!(check, @nospecialize(step), at)
         allunique(moved.destinations) || _problem!(check, :malformed, nothing, at, step, "a copy that names a destination twice")
         foreach(n -> known(n, "reads") && only_tested(n), moved.sources)
         foreach(n -> known(n, "writes") && written(n), moved.destinations)
+        for (d, n) in zip(moved.destinations, moved.sources)
+            _copy_fits(layout(d), layout(n)) || _problem!(check, :copy_layout, d, at, step,
+                "copies $(_layout_text(layout(n))) into $(_layout_text(layout(d)))")
+        end
     elseif kind === :set
         name = _step_set(step).destination
         known(name, "writes") && written(name)
     elseif kind === :reserve
         reserve = _step_reserve(step)
         known(reserve.destination, "reserves") && written(reserve.destination)
-        isnothing(reserve.like) || known(reserve.like, "takes its layout from")
+        foreach(n -> known(n, "takes its layout from"), _reserve_inputs(step))
+        expected = layout(reserve.destination)
+        given = isnothing(reserve.like) ? reserve.layout : layout(reserve.like)
+        if isnothing(expected)
+            _each_size_input(x -> _check_size_path!(check, reserve.destination, x, at, step), given)
+        end
+        if !isnothing(expected) && (!isnothing(reserve.like) || !isnothing(reserve.layout)) &&
+                ((!isnothing(reserve.like) && !_proven_layout(expected)) || expected !== given)
+            _problem!(check, :reserve_layout, reserve.destination, at, step,
+                "needs $(_layout_text(expected)) and has no proof that $(_layout_text(given)) matches it")
+        end
     elseif kind in (:if, :repeat, :peel_repeat, :while)
+        guard = _step_guard(step)
+        type = layout(guard)
+        if !isnothing(type) && type !== Any
+            if kind in (:if, :while)
+                type === Bool || _problem!(check, :condition_layout, guard, at, step,
+                    "tests $(_layout_text(type)) as a Bool")
+            else
+                type isa Type && type <: Integer || _problem!(check, :count_layout, guard, at, step,
+                    "counts with $(_layout_text(type)), which must be an integer")
+            end
+        end
         known(_step_guard(step), kind in (:if, :while) ? "tests" : "counts with") && kind !== :if &&
             only_tested(_step_guard(step))
         index = kind in (:repeat, :peel_repeat) ? _step_index(step) : nothing
@@ -516,8 +590,9 @@ Base.@nospecializeinfer function _flow!(check, cases::Vector{_CheckCase}, @nospe
         reserve = _step_reserve(step)
         replaced = _replaced(check, step)
         for c in cases
-            isnothing(reserve.like) ||
-                _read!(check, c, reserve.like, at, step, :like_unavailable, "takes its layout from")
+            for name in _reserve_inputs(step)
+                _read!(check, c, name, at, step, :like_unavailable, "takes its layout from")
+            end
             reserve.destination in c.current && _problem!(check, :reserve_overwrites, reserve.destination, at, step,
                 "reserves `$(_said(check, reserve.destination))`, which holds a current value on a path to this instruction; emitted code would replace it with an empty one")
             # Emitted code assigns an empty value here, so no value is left.
@@ -643,7 +718,7 @@ Base.@nospecializeinfer function _observed_before!(check, @nospecialize(step), a
         seen = _without(after, _replaced(check, step))
         # It is a fault to reserve a quantity that is current.
         push!(seen.current, reserve.destination)
-        isnothing(reserve.like) || push!(seen.current, reserve.like)
+        union!(seen.current, _reserve_inputs(step))
         return seen
     end
     guard, regions = _step_guard(step), _step_walk(step)
@@ -724,6 +799,9 @@ function _program_check(program; readonly=(), limit::Integer=4096, strict::Bool=
         name in inputs || _problem!(check, :readonly_not_input, name, "program", nothing,
             "`$(_said(check, name))` is declared read-only and is not an input")
     end
+    for n in _graph_names(graph)
+        _each_size_input(x -> _check_size_path!(check, n, x, "program", nothing), get(graph.declared, n, nothing))
+    end
     _check_names!(check, body, "program")
     # A name the graph does not have has no dependents to follow, and a step of
     # the wrong shape has no reads and writes to follow.
@@ -789,6 +867,9 @@ stale, and computing a quantity from its equation makes it current. It checks th
   condition of an `if` or a `while` when it is tested, the count of a `repeat`,
   and the quantity a `reserve` takes its layout from;
 - every output is current at the end on every path;
+- declared sizes refer to existing fields and valid axes, conditions are
+  Boolean, loop counts are integers, copies have compatible layouts and a
+  reserve that names another quantity has a matching layout;
 - no instruction writes a quantity listed in `readonly`, which names inputs
   the program has to leave as they are (the program itself declares none);
 - `carried` and `merged` name only quantities their loop or branch writes;

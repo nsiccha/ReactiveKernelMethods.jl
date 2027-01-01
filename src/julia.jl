@@ -388,6 +388,10 @@ function _julia_store!(::Nothing, value)
     isbitstype(typeof(value)) || throw(ArgumentError("Julia scalar result does not match its prototype"))
     value
 end
+# In `u = f(x); w .= u` with one number `u` whose type Julia cannot infer, the build takes `u` for an array (`_FilledLayout`).
+_julia_store!(::AbstractArray, value::Number) = throw(ArgumentError("a line gave the number $value to a name that the build " *
+    "takes for an array, because Julia cannot infer the type of the right side. If the number fills an array, as in `w .= u`, " *
+    "write its expression there in the place of the name, or convert it, as in `u = Float64(f(x))`"))
 function _julia_store!(buffer::AbstractArray{T}, value::AbstractArray{T}) where T
     axes(buffer) == axes(value) || throw(DimensionMismatch("Julia transition result axes"))
     buffer === value || copyto!(buffer, value)
@@ -1400,7 +1404,7 @@ function _prepare_julia(program::ResolvedMethod, prototypes::Dict{Symbol,Any}, g
     _check_number_types(program, _Prototypes(prototypes))
     p = _JuliaPlan(_resolved_storage_graph(program),prototypes,gradient)
     program = ResolvedMethod(program.graph, program.inputs, program.outputs,
-        _without_needless_copies(p.graph, program.body, program.outputs, prototypes, data), program.cache_flags)
+        _without_needless_copies(p.graph, program.body, program.outputs, prototypes, data), program.cache_flags, program.guarded)
     union!(p.entry, program.inputs)
     for name in data
         name in p.entry || throw(ArgumentError(

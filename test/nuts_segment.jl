@@ -6,11 +6,15 @@ module PortableNUTSSegment
 using Test, Random
 using LinearAlgebra: dot, norm, qr, Diagonal, I
 using ReactiveKernelMethods
+import ReactiveKernelsJAX
 using ReactiveKernelsCpp
 using ReactiveKernels: prepare, random_fold, random_normal, random_uniform, random_bool
 import JSON
 const RKM = ReactiveKernelMethods
 include("nuts_segment_fixtures.jl")
+
+# The C host stores the Float32 search's arrays in single precision.
+ctype(::Type{Float32}) = "float"
 
 single(rule) = reactive_nuts_method(; value_and_gradient=TARGET, rule,
     randomness=nuts_randomness(:injected_graph))
@@ -18,7 +22,9 @@ single(rule) = reactive_nuts_method(; value_and_gradient=TARGET, rule,
 # WarmupHMC's dual averaging (`warmuphmc_method`'s `transition_end!`), in Julia,
 # while the state adapts; a state that does not adapt keeps the step size.
 function dual_averaging(a, step_size, acceptance)
-    a.adapting || return step_size, a
+    if !a.adapting
+        return step_size, a.m == 0 ? merge(a, (; averaged_step_size=step_size)) : a
+    end
     m = a.m + 1
     hbar = a.hbar + (a.target_acceptance - acceptance - a.hbar) / (m + a.t0)
     log_step = a.mu - sqrt(Float64(m)) / a.gamma * hbar
@@ -105,6 +111,33 @@ end
     for f in failures(all_cases[end], native(m, all_cases[end]))
         f.exception === nothing || @test_throws f.exception entry(map(n -> f.args[n], ENTRY)...)
     end
+end
+
+@testset "a segment can freeze before the first update or across a split" begin
+    method = segment(:dynamichmc)
+    args = case(Xoshiro(42), 2, 2, 2)
+    first, rest = halves(args)
+    @test args.adaptation.m === 0
+    @test args.adaptation.averaged_step_size === args.step_size
+
+    # A caller halved the step after finding it, without fitting the rule.
+    half = args.step_size / 2
+    start = merge(args.adaptation, (; adapting=false))
+    fixed = native(method, merge(args, (; step_size=half, adaptation=start)))
+    @test fixed.step_size === half
+    @test fixed.adaptation === merge(start, (; averaged_step_size=half))
+
+    # One fit puts all the weight on its proposal. The next call can
+    # either continue the count or keep exactly that proposal.
+    one_fit = native(method, first)
+    @test one_fit.adaptation.m === 1
+    @test one_fit.step_size === one_fit.adaptation.averaged_step_size
+    tail = rest(one_fit)
+    @test native(method, tail).adaptation.m === 2
+    frozen = merge(one_fit.adaptation, (; adapting=false))
+    kept = native(method, merge(tail, (; adaptation=frozen)))
+    @test kept.step_size === one_fit.step_size
+    @test kept.adaptation === frozen
 end
 
 @testset "Student-t position roundoff near zero" begin
@@ -254,9 +287,13 @@ function check_compiled_search(source, header, cases, expected, failures; kwargs
         @test lines[("search", "$k")] == "status 0"
         for n in keys(out)
             if out[n] isa NamedTuple
-                foreach(f -> @test(parity(lines, k, "search.$n.$f", out[n][f])), keys(out[n]))
+                for (f, value) in pairs(out[n])
+                    # Float32 logarithms can differ by a last bit across libraries.
+                    atol = value isa Float32 && f in (:mu, :log_step) ? 2eps(value) : 0.0
+                    @test parity(lines, k, "search.$n.$f", value; atol)
+                end
             else
-                @test parity(lines, k, "search.$n", out[n])
+                @test parity(lines, k, "search.$n", out[n]; exact=out[n] isa Float32)
             end
         end
     end
@@ -519,6 +556,34 @@ end
         broken = first_step_failures(all_cases[2])
         check_compiled_search(source, header, all_cases, expected, broken; name, entry=FIRST_STEP_ENTRY)
     end
+end
+
+@testset "PreWarmupHMC halves a Float32 step from a stream, compiled" begin
+    m = nuts_step_size_search_method(; value_and_gradient=TARGET, rule=:prewarmuphmc,
+        randomness=nuts_randomness(:stream), float_type=Float32)
+    entry = nuts_step_size_search_inputs(m)
+    @test entry == (:chain_key, FIRST_STEP_ENTRY[2:end]...)
+    # Raise the cached starting log density so even a trial that rounds back
+    # to the origin fails. Both calls start at the default step of 0.1f0.
+    start = (; chain_key=17, position=zeros(Float32, 3), control=ones(Float32, 3),
+        inverse_mass=ones(Float32, 3), logdensity=1000f0, gradient=zeros(Float32, 3))
+    inputs(; settings...) = nuts_step_size_search_prototypes(m; start..., settings...)[entry]
+    defaults = inputs()
+    explicit = inputs(; min_step_size=0.03, step_size_floor=0.04, max_step_size=Inf)
+    @test defaults.min_step_size === defaults.step_size_floor === floatmin(Float32)
+    @test explicit.max_step_size === Inf32
+    # The 123rd halving falls below the normal minimum. With the explicit
+    # bounds the second reaches 0.025, which the floor raises to 0.04.
+    expected(step_size, search_iterations) = (; step_size, adaptation=dual_averaging_state(step_size),
+        crossed=true, search_iterations)
+    results = (expected(floatmin(Float32), 123), expected(0.04f0, 2))
+    @test all(result -> all(isfinite, result.adaptation), results)
+    # Send the invalid values straight to the same entry, past the Julia checks.
+    failures = [(; args=merge(defaults, change)) for change in
+        ((; min_step_size=0f0), (; step_size_floor=0f0))]
+    source = nuts_step_size_search_cpp_source(m; start...)
+    header = nuts_step_size_search_cpp_header(m; start...)
+    check_compiled_search(source, header, (defaults, explicit), results, failures; entry)
 end
 
 # ---------------------------------------------------------------- the segment bound in another closed method
@@ -1053,7 +1118,9 @@ const LOWRANK_SEARCHES = (
 @testset "NUTS step-size search, low-rank metric, native: $(s.rule)" for s in LOWRANK_SEARCHES
     m, diagonal = lowrank_search(s.rule), s.diagonal()
     @test nuts_step_size_search_inputs(m) == s.entry
-    @test nuts_step_size_search_locals(m) == nuts_step_size_search_locals(diagonal)
+    # A name of the shared search carries the number of its call, which moves with the metric.
+    unnumbered(names) = map(name -> replace(String(name), r"(?<=!_)\d+(?=_)" => ""), names)
+    @test unnumbered(nuts_step_size_search_locals(m)) == unnumbered(nuts_step_size_search_locals(diagonal))
     rng = Xoshiro(20261212)
     all_cases = s.cases()
     kernel = nuts_step_size_search_kernel(m; with_directions(rng, all_cases[1], 2)...)

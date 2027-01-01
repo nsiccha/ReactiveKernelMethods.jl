@@ -38,7 +38,7 @@ const _JAX_KEYWORDS = Set(split("""
     return try while with yield"""))
 const _JAX_RESERVED = union(_JAX_KEYWORDS, split("""
     __debug__ float jax jnp checkify bindings callbacks SimpleNamespace transition
-    INPUTS OUTPUTS _outputs _returned _scalar_like _boolean _repeat_count _record_input _check_data _check_handed"""))
+    INPUTS OUTPUTS STATIC_INPUTS STATIC_FIELDS _static_size _outputs _returned _scalar_like _boolean _repeat_count _record_input _check_data _check_handed"""))
 
 # `##joint#225` is `joint`: the number is the session's. So is `##joint#225#2`, the name that the same equation has where
 # the method builds it a second time (`_kernel_scratch!`).
@@ -294,7 +294,7 @@ function _jax_helper!(render, e, outputs; prepare=false)
     _JAXCallee(name, nothing, prepare ? "_prepare_"*id(name) : "")
 end
 function _jax_callee!(e, k::_IndexedStorage{D}, outputs) where D
-    op = k isa _ReplaceSlice ? "store" : "load"
+    op = k isa _ReadSlice ? "load" : k.add ? "add" : "store"
     _jax_helper!(e, ("$(op)_axis_$(D)",)) do io, id
         _emit_kernel(io, k, id)
     end
@@ -983,17 +983,37 @@ function _resolved_jax!(e, out, indent, env, x::ResolvedConst)
     _jax_assign!(e, out, indent, env, (x.destination,),"_scalar_like($(_python_literal(x.value)), $old)")
 end
 
-function _jax_placeholder(e, value)
+_jax_extent(x, read) = _entry_python(x, read)
+_jax_extent(x::_EntryPath, read) = "_static_size($(_entry_python(x,read)), $(_jax_name(_entry_text(x))))"
+function _jax_extent(x::_AxisCalculation, read)
+    a, b = _jax_extent(x.left, read), _jax_extent(x.right, read)
+    x.op === :broadcast && return "jnp.broadcast_shapes(($a,), ($b,))[0]"
+    x.op in (:min, :max) && return "$(x.op)($a, $b)"
+    op = x.op === :^ ? "**" : string(x.op)
+    "($a $op $b)"
+end
+
+function _jax_placeholder(e, value, layout, read, path, fixed)
+    part(i) = isnothing(layout) ? nothing : getfield(layout,i)
     if value isa NamedTuple
-        return "{" * join((_jax_name(n) * ": " * _jax_placeholder(e, v)
+        return "{" * join((_jax_name(n) * ": " * _jax_placeholder(e, v, part(n), read, "$path.$n", fixed)
             for (n, v) in pairs(value)), ", ") * "}"
     elseif value isa Tuple
-        return _jax_pack(map(v -> _jax_placeholder(e, v), value))
+        return _jax_pack(map(i -> _jax_placeholder(e, value[i], part(i), read, "$path[$i]", fixed), eachindex(value)))
     elseif value isa LinearAlgebra.Cholesky
-        return _jax_placeholder(e, value.factors)
+        return _jax_placeholder(e, value.factors, isnothing(layout) ? nothing : layout.factors, read, path, fixed)
     end
     dtype = _jax_dtype(e, value isa AbstractArray ? eltype(value) : typeof(value))
-    shape = value isa AbstractArray ? _jax_pack(string.(size(value))) : "()"
+    shape = "()"
+    if value isa AbstractArray
+        sizes = map(1:ndims(value)) do i
+            axis = layout isa _AxesLayout ? layout.axes[i] : nothing
+            isnothing(axis) || return _jax_extent(axis, read)
+            push!(fixed, "size($path, $i) = $(size(value,i))")
+            string(size(value,i))
+        end
+        shape = _jax_pack(sizes)
+    end
     "jnp.zeros($shape, dtype=$dtype)"
 end
 # The dtype of a module for numbers of the type `T` that it makes. One of 64 bits needs JAX's 64-bit mode.
@@ -1018,10 +1038,19 @@ function _jax_dtype_name(e, @nospecialize(T))
 end
 
 function _resolved_jax!(e, out, indent, env, x::ResolvedPlaceholder)
-    isnothing(x.like) || return _jax_assign!(e, out, indent, env, (x.destination,), "jnp.zeros_like($(only(_jax_values(env, (x.like,)))))")
+    if !isnothing(x.like)
+        like = _jax_read(env, x.like)
+        record = get(e.graph.declared, x.destination, nothing) isa Union{Tuple,NamedTuple}
+        return _jax_assign!(e, out, indent, env, (x.destination,), record ?
+            "jax.tree_util.tree_map(jnp.zeros_like, $like)" : "jnp.zeros_like($like)")
+    end
     haskey(e.prototypes, x.destination) || throw(ArgumentError(
         "JAX runtime cache storage for $(x.destination) needs prototypes=(name=example, ...); no recipe is evaluated to infer it"))
-    _jax_assign!(e, out, indent, env, (x.destination,), _jax_placeholder(e, e.prototypes[x.destination]))
+    value = e.prototypes[x.destination]
+    fixed = String[]
+    zeros = _jax_placeholder(e, value, x.layout, n -> _jax_read(env, n), string(x.destination), fixed)
+    isempty(fixed) || @warn "JAX reserve for $(x.destination) fixes unresolved axes to the example: $(join(fixed, ", "))."
+    _jax_assign!(e, out, indent, env, (x.destination,), zeros)
 end
 function _jax_arm!(body, e, out, indent, env, merged, label)
     f = _jax_label!(e, label)
@@ -1210,6 +1239,8 @@ end
 """
     jax_source(program::ResolvedMethod; float_type=Float64, prototypes=(;), data=(), runtime_checks=:raise)
 
+Load the printer first (`using ReactiveKernelsJAX`).
+
 Emit an executable Python module whose transition inputs and returned tuple
 follow the ordered public names in `INPUTS` and `OUTPUTS`. Local assignments
 retain the original quantity names, with distinct locals for overlapping scopes. Bind
@@ -1221,7 +1252,14 @@ program calls nothing from outside. Transitions support `jax.jit` and
 Runtime-cache programs may carry unavailable values. Supply their shape/type
 examples in `prototypes`; export reserves zero-valued storage without calling
 any recipe or marking that cache current. Authored `SamplerTransition` export
-supplies its inferred layouts and caller hints automatically.
+supplies its inferred layouts and caller hints automatically. A reserve with
+unresolved axes gives a warning naming each such axis and fixes just those
+sizes in the module. Other fields of the same record retain their own sizes.
+When an integer input determines a reserve size, the module lists its name
+in `STATIC_INPUTS`. A record containing such an integer can still have array
+fields. `STATIC_FIELDS` lists just the integer paths (such as `info.count`).
+Pass each of those integers as a static argument to a wrapper that builds
+the record inside the trace. Array axes alone need no static argument.
 JAX leaves low-rank NUTS directions unchecked, so with `D = I` a single
 column `U = [1,1]` and `S = [1/4]` can keep `q₁ + q₂` fixed forever.
 
@@ -1273,14 +1311,19 @@ plain `jax.jit` refuses it. A failed check then raises checkify's
 `JaxRuntimeError`, a `ValueError`, also where a direct call of a `:raise`
 module raises `IndexError`.
 """
-jax_source(program::ResolvedMethod; float_type=Float64, prototypes=(;), data=(), runtime_checks=:raise) =
+function jax_source(program::ResolvedMethod; float_type=Float64, prototypes=(;), data=(), runtime_checks=:raise)
+    _need_back_end(:jax, :jax_source)
     _resolved_jax_module(program; float_type, prototypes, data, runtime_checks)
+end
 
 function _resolved_jax_module(program::ResolvedMethod; data=(), runtime_checks=:raise, kwargs...)
     data = _jax_data_inputs(program, data)
     names = ["transition", "INPUTS", "OUTPUTS"]
+    static = _static_sizes(program.body)
+    isempty(static.inputs) || push!(names, "STATIC_INPUTS")
+    isempty(static.fields) || push!(names, "STATIC_FIELDS")
     isempty(data) || append!(names, ["prepare_data", "DATA"])
-    _bound_jax_module(_resolved_jax_body(program; data, runtime_checks, kwargs...), names; runtime_checks)
+    _bound_jax_module(_resolved_jax_body(program; data, static, runtime_checks, kwargs...), names; runtime_checks)
 end
 
 # The entry inputs `data` declares run-fixed, in the program's input order.
@@ -1387,7 +1430,7 @@ end
 # The module body of a resolved program, before `bind` wraps it; a resolved
 # quorum module composes two of them, and asks the data itself (`casts`).
 function _resolved_jax_body(program::ResolvedMethod; float_type=Float64, output_names=program.outputs, prototypes=(;),
-        data=(), position_vectors=(), runtime_checks=:raise, casts=nothing)
+        data=(), position_vectors=(), runtime_checks=:raise, casts=nothing, static=_static_sizes(program.body))
     _jax_checkify(runtime_checks)
     program = _run_guarded(program)     # JAX does not test an `only_saves_work`
     data = _jax_data_inputs(program, data)
@@ -1442,6 +1485,22 @@ function _resolved_jax_body(program::ResolvedMethod; float_type=Float64, output_
     println(out, "from jax.experimental import checkify\n")
     names = Dict(name => _jax_name(name) for name in (program.inputs..., output_names...))
     println(out, "INPUTS = ", _jax_tuple(names, positional))
+    isempty(static.inputs) || println(out, "STATIC_INPUTS = ", _jax_tuple(names, static.inputs))
+    if !isempty(static.fields)
+        println(out, "# Pass each listed integer as a static argument to a jax.jit wrapper.")
+        println(out, "# Rebuild the enclosing record inside the wrapper, keeping array fields dynamic.")
+        println(out, "STATIC_FIELDS = ", _jax_pack(_jax_name.(static.fields)))
+    end
+    if !isempty(static.inputs) || !isempty(static.fields)
+        println(out, """
+def _static_size(value, name):
+    import operator
+    try:
+        return operator.index(value)
+    except TypeError as error:
+        raise TypeError(f"Reserve size {name} must be a static integer. Pass that integer as a static argument and build any enclosing record inside the traced function.") from error
+""")
+    end
     isempty(data) || println(out, "DATA = ", _jax_tuple(names, data))
     println(out, "OUTPUTS = ", _jax_tuple(names, output_names), "\n")
     !isempty(data) && isnothing(casts) && println(out, _JAX_DATA_CHECK)
@@ -1459,15 +1518,7 @@ def _record_input(value, fields):
     return tuple(_record_input(value[key] if isinstance(value, dict) else value[i], child)
                  for i, (key, child) in enumerate(fields))
 
-def _scalar_like(value, previous):
-    if jnp.isscalar(previous):
-        dtype = jnp.result_type(previous)
-        previous_kind = getattr(dtype, 'kind', None)  # extended dtypes include PRNG keys
-        kind = jnp.result_type(value).kind
-        if previous_kind == kind or previous_kind in ('i', 'u') and kind in ('i', 'u'):
-            return jnp.asarray(value, dtype=dtype)
-    return jnp.asarray(value)
-
+$(_JAX_SCALAR_LIKE)
 def _boolean(value):
     value = jnp.asarray(value)
     if value.shape != () or value.dtype != jnp.bool_:

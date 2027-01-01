@@ -26,7 +26,7 @@ single precision, and `n` has to be a 64-bit integer.
     run!(look; n = 100).rhat                                  # interpreted
     prepared = prepare_julia(look)
     transition!(prepared; draws = later, n = 250).ess_bulk    # compiled Julia
-    jax_source(look)                                          # the same method as a JAX module
+    jax_source(look)                                          # after `using ReactiveKernelsJAX`
     cpp_source(look)                                          # and as portable C++, after `using ReactiveKernelsCpp`
 
 A look changes nothing: the method's update is empty and every output is a field of the state, computed from the
@@ -44,6 +44,5 @@ function ess_rhat_method(; draws::AbstractMatrix, counted::AbstractVector{Bool},
     capacity = size(draws, 2) ÷ chains
     0 <= n <= capacity || throw(ArgumentError("n is $n; a chain has $capacity columns"))
     inputs = (; draws=Matrix{T}(draws), counted=Vector{Bool}(counted), n=Int(n))
-    compile_state_transition(ess_rhat_point, _look!, inputs;
-        hints=(; got=(0.0, 0.0, 0.0, true)), outputs=(:ess_bulk, :ess_tail, :rhat, :finite))
+    compile_state_transition(ess_rhat_point, _look!, inputs; outputs=(:ess_bulk, :ess_tail, :rhat, :finite))
 end

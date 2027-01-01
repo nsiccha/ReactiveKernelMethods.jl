@@ -46,7 +46,8 @@ import ReactiveKernelMethods as RKM
     expected = get(prefs, "precompile_workload", true) ?
         RKM._precompile_nuts(RKM._nuts_preference(), pkgdir(RKM)) : :none
     @test RKM._NUTS_WORKLOAD[] == (expected !== :none)
-    @test RKM._NUTS_JAX_WORKLOAD[] == (expected === :full)
+    @test Base.get_extension(RKM, :ReactiveKernelMethodsJAXExt) === nothing
+    @test !RKM.ReactiveKernels.Emission.has_target(:jax)
     @test isempty(RKM._NUTS_ENTRIES)
     @test RKM._NUTS_VARIATES[] === nothing
 end

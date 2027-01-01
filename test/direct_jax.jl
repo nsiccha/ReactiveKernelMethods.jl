@@ -1,6 +1,7 @@
 module DirectJAX
 
 using Test, Random, LinearAlgebra, ReactiveKernelMethods
+import ReactiveKernelsJAX
 using ReactiveKernels: @kernel
 
 @kernel direct_target(position::Vector{Float64}, control::Vector{Float64}) = begin
@@ -25,6 +26,7 @@ dictionary(x::NamedTuple) = "{" * join(("$(repr(String(k))): $(literal(v))" for 
         record_leaves=record, randomness=nuts_randomness(:injected))
         for (rule, record) in ((:dynamichmc, true), (:stan, false), (:blackjax, false))]
     @testset "$rule is emitted" for ((rule, record), method) in methods
+        @test ReactiveKernelMethods._without_unread_values(method) === method.graph
         @test occursin("_copy_fields", jax_source(method))
     end
     python = get(ENV, "RK_JAX_PYTHON", "")

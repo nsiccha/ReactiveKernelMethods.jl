@@ -10,6 +10,11 @@ A unit-mass particle in a standard normal potential has position `q`, momentum `
 provenance()
 ```
 
+To regenerate the JAX modules shown here, add `ReactiveKernelsJAX` to
+your environment and run `using ReactiveKernelsJAX`. You can load it before
+or after `ReactiveKernelMethods`. Native Julia transitions need neither the
+printer nor Python.
+
 ## Leapfrog integration
 
 Each iteration applies a half kick to momentum, moves the position, and applies the second half kick at that new position. Only the final position and momentum enter the returned energy.
@@ -47,10 +52,11 @@ code("examples/authored_leapfrog.jl"; from=r"^function harmonic_trajectory", to=
 code("examples/authored_leapfrog.jl"; from=r"^\s*sampler = harmonic_trajectory", to=r"@show transition!")
 ```
 
-The script also writes both compiler outputs to the directory you name. From the package checkout, run
+The script writes both compiler outputs to the directory you name. From a
+checkout with the README's `.local-env` and ReactiveKernelsJAX installed, run
 
 ```sh
-julia --project=. examples/authored_leapfrog.jl /tmp/rkm-trajectory
+julia --project=.local-env examples/authored_leapfrog.jl /tmp/rkm-trajectory
 ```
 
 The same inputs can be passed directly to the emitted JAX module.
@@ -68,6 +74,38 @@ Both runs produced the same final state.
 ```@eval kernels
 printed("harmonic_trajectory")
 ```
+
+## Inspect array sizes
+
+Use `method_text(step; layouts=true)` or `program_text(step; layouts=true)`
+to see which input sets each axis. A temporary with two axes such as
+`[4, size(position, 1)]` has four rows at every call and one column per
+coordinate. If an opaque function supplies only an example, an axis can
+read `unresolved`. JAX export warns when a reserve must keep that example
+size and identifies the affected field and axis.
+
+Array shapes are available when JAX traces a call. A reserve that uses an
+integer argument as a size lists its name in `STATIC_INPUTS`. An integer
+inside a record appears in `STATIC_FIELDS` instead. For example, if
+`info.count` gives the exponent in `2^info.count` and `info.x` is an
+array, build the record inside the function that JAX traces.
+
+```python
+def call(count, x, *rest):
+    return transition({"count": count, "x": x}, *rest)
+
+step = jax.jit(call, static_argnums=(0,))
+```
+
+Here `transition` is the exported function, bound to any required callbacks.
+The count is static. The array can change length independently.
+
+The direct JAX printer uses the declared axes for nested records and
+Cholesky factors. With `resolved_procedure`, the ReactiveKernels 0.2.461
+interpreter accepts a record without sizes. To carry a record with array
+fields through a loop, ReactiveKernelsJAX 0.1.31 needs a matching record
+already available. ReactiveKernels accepts a Cholesky input and rejects a
+Cholesky reserve.
 
 ## Samplers
 

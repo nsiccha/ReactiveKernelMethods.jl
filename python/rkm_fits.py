@@ -16,6 +16,7 @@ from pathlib import Path
 import platform
 import re
 import time
+import warnings
 
 import jax
 import jax.numpy as jnp
@@ -336,7 +337,54 @@ def finalize_fit_diagnostics(output):
         return ledger
 
 
-def admitted_draws(output, fit_id):
+def _place(where):
+    return where.get("coordinate", "the log density")
+
+
+def _agreement_words(report):
+    """What a stored report says of how the chains agree, as far as it was computed."""
+    reasons = []
+    # Reports from before the comparison with unfinished chains have no `left_out`.
+    for left in report.get("left_out", ()):
+        if left["result"] == "disagrees":
+            reasons.append(f"chain {left['chain']} (counted from 0), which was left out unfinished, differs from "
+                           f"the kept chains in the {left['worst']['measure']} of {_place(left['worst'])}")
+    rhat, worst = report["max_rhat"], report["worst"]
+    if rhat is not None:
+        words = f"R-hat is {'infinite' if rhat == 'Infinity' else round(rhat, 4)} for {_place(worst['max_rhat'])}"
+        above = float(rhat) > report["rhat_threshold"]
+        reasons.append(words + (f", above {report['rhat_threshold']}" if above else ""))
+    for name in ("bulk", "tail"):
+        ess = report[f"min_{name}_ess"]
+        if ess is not None:
+            reasons.append(f"the smallest {name} ESS is {ess:.0f} for {_place(worst[f'min_{name}_ess'])}")
+    return reasons
+
+
+def _report_warning(fit_id, report):
+    """What ``admitted_draws`` warns of where the stored report of a fit does not read ``ok``."""
+    status = report["status"]
+    if status == "disagree":
+        return (f"The chains of fit {fit_id!r} disagree: {'; '.join(_agreement_words(report))}. Do not rely on a "
+                "summary of these draws. The whole report is in `diagnostics`. The model may need more draws, other "
+                "starts or another parametrization.")
+    if status == "error":  # Such a report has nothing else.
+        reasons = [f"the report failed with {report['error_type']}: {report['error']}"]
+    else:
+        reasons = ["a recorded draw of some chain is not finite"] if status == "nonfinite" else []
+        reasons += [f"chain {left['chain']} (counted from 0), which was left out unfinished, neither clearly agrees "
+                    "nor clearly disagrees with the kept chains"
+                    for left in report.get("left_out", ()) if left["result"] == "unchecked"]
+        if "reason" in report:
+            reasons.append(f"R-hat was not computed ({report['reason']})")
+        reasons += [f"`{name}` is undefined for {_place(undefined['first'])}, the first of {undefined['count']}"
+                    for name, undefined in report.get("undefined", {}).items()]
+        reasons += _agreement_words(report)
+    return (f"The diagnostics of fit {fit_id!r} read `{status}`: {'; '.join(reasons)}. "
+            "The whole report is in `diagnostics`.")
+
+
+def admitted_draws(output, fit_id, *, warn=True):
     """The retained draws of a completed fit's admitted chains, read back from ``output``.
 
     A chain's retained draws are the trace blocks of its final epoch (its
@@ -346,7 +394,13 @@ def admitted_draws(output, fit_id):
     draw), ``chains`` (the admitted chain indices), ``lengths`` (draws per
     admitted chain) and ``outcomes`` (every chain's outcome, admitted or not:
     see ``SELECTION_WARNING``), plus ``batch_timing`` in seconds for the batch
-    containing the fit. Raises unless the fit completed.
+    containing the fit, and ``diagnostics``, the fit's report as it was stored.
+
+    Warns for every ``status`` of the report but ``ok``, and returns the same draws.
+    With ``warn=False`` that is left to the caller.
+
+    Raises unless the fit completed. A fit of ``sample_fits`` has no report and is
+    not complete until ``finalize_fit_diagnostics(output)`` has made it.
     """
     output = Path(output)
     attempt = fit_ledger(output)["attempts"][fit_id]
@@ -357,12 +411,16 @@ def admitted_draws(output, fit_id):
         raise ValueError(f"fit {fit_id!r} is quorum_failed: admitted {quorum['admitted']} "
                          f"of {quorum['required']} required")
     if attempt["status"] != "complete":
-        raise ValueError(f"fit {fit_id!r} is {attempt['status']}, not complete")
+        raise ValueError(f"fit {fit_id!r} is {attempt['status']}, not complete" + (
+            ": finalize_fit_diagnostics(output) makes its report" if attempt["status"] == "sampled" else ""))
     store = Store(output / attempt["group"])
     manifest = store.manifest()
     fit = manifest["fits"][fit_id]
     trace, _, _ = retained_trace(store, fit_id, fit)
-    return dict(trace, outcomes=fit["outcomes"], batch_timing=manifest.get("timing", {}))
+    report = fit["diagnostics"]
+    if warn and report["status"] != "ok":
+        warnings.warn(_report_warning(fit_id, report), stacklevel=2)
+    return dict(trace, outcomes=fit["outcomes"], batch_timing=manifest.get("timing", {}), diagnostics=report)
 
 
 def _run_locked(bundle, jobs, root, batch_size, segment_draws, resume, lanes, finalize):

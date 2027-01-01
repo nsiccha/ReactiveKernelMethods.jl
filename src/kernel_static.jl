@@ -12,9 +12,10 @@
 #      values of the run. A `Symbol` names a field: `values[family.scale]`;
 #   2. `isnothing(x)` and `x isa T`: every quantity has one type, that of its example.
 #      `x === nothing` and `x !== nothing` are `isnothing(x)` and `!isnothing(x)`;
-#   3. a size compared with an integer or with another size: `size(x, d) > 0`,
-#      `length(x) == 0`, `length(rows) < length(gradient)`. A size is an `Int`,
-#      so `length(x) === 0` is `length(x) == 0`.
+#   3. a size compared with a fixed integer: `size(x, d) > 0`, `length(x) == 0`.
+#      With `size_comparisons=:static` this includes two sizes, as in
+#      `length(rows) < length(gradient)`. A size is an `Int`, so `length(x) === 0`
+#      is `length(x) == 0`.
 #      What 2 and 3 decide holds for the example. The method tests at entry
 #      that what it is given decides the same way (`_entry_conditions`);
 #   4. a parameter that the call leaves out and whose default is `nothing`, and
@@ -34,16 +35,15 @@
 # Nothing else is. A `Bool` or an integer of a table that `constants` does not
 # name is a value of the run, and its branch has both arms. So is every name
 # that an update assigns, also from a size or from one of the conditions
-# above, and a literal `true` or `false` that a call hands to an update: the
-# build takes no knowledge from an assignment. What it knows, no text writes
-# while the method runs: an assignment to a name of `constants`, or to a name
-# that an equation of the state fixed, is refused (`_kernel_unfixed`,
-# `_kernel_target`). A parameter that is `nothing` by its default takes a
-# quantity where its update assigns it.
+# above: the build takes no knowledge of a number from an assignment. A literal
+# `true` or `false` that a call hands to an update is known there. An assignment
+# to a name of `constants`, or to a name that an equation of the state fixed, is
+# refused (`_kernel_unfixed`, `_kernel_target`).
 #
-# `nothing` is a value of the build. A name or a field of a record holds it as
-# `_Built(nothing)`, and no quantity stands for it. An update gives no name
-# such a value (`_kernel_bind!`).
+# `nothing` is a value of the build, and so is a `Symbol` of `constants`. A name
+# or a field of a record holds it as `_Built(nothing)`, and no quantity stands
+# for it. A name to which an update gives such a value has it for the lines that
+# every way of the run reaches through that one (kernel_known.jl).
 
 const _BuiltValue = Union{Bool,Integer,Symbol,Nothing}
 
@@ -113,6 +113,10 @@ function _constant_value(s, x::Symbol)
     value = _record_get(s.constants, x, _not_built)
     value isa Union{NamedTuple,Tuple} ? _not_built : value
 end
+
+# Whether `constants` gives the name `x` a `Symbol` or `nothing`, which decides branches and is no value of the run.
+Base.@nospecializeinfer _is_fixed_name(s, @nospecialize(x)) =
+    x isa Symbol && x !== :self && x ∉ s.source.entries && _constant_value(s, x) isa Union{Symbol,Nothing}
 
 # What the build knows of the name `n` for the whole method, or `nothing`: `n` itself where `constants` gives it one
 # value, and a `_Built` where an equation of a held state fixed the field that has this name in the state's record. No
@@ -249,6 +253,8 @@ end
 Base.@nospecializeinfer function _static_compare(s, op, @nospecialize(a), @nospecialize(b))
     (a === _not_built || b === _not_built) && return _not_built       # beside a value of the run, the run compares
     (a isa _LentTest || b isa _LentTest) && return _static_asks(a, b)
+    # Leave both arms in the program. Only a comparison that chose an arm needs an entry check.
+    a isa _BuiltSize && b isa _BuiltSize && s.source.build.size_comparisons === :runtime && return _not_built
     identical = op === (===) || op === (!==)
     if a isa _BuiltSize || b isa _BuiltSize
         if identical
@@ -355,7 +361,7 @@ made from a number of an entry, as `zeros(n)`. The build refuses a branch on it.
 function _entry_conditions(s, bodies)
     out = _EntryCondition[]
     tests = s.build.sizes
-    isempty(tests) && return out
+    isempty(tests) && isempty(s.build.ranges) && return out
     renamed = s.build.renamed
     writes = Dict{Symbol,Vector{Symbol}}()
     foreach(body -> _shape_writes!(writes, body), bodies)
@@ -363,8 +369,10 @@ function _entry_conditions(s, bodies)
     quantity(n) = s.quantities[s.index[n]]
     example(n) = s.layouts.values[n]
     # A field of a record: its quantity => the record and the field.
-    parent = Dict{Symbol,Pair{Symbol,Symbol}}()
+    parent = Dict{Symbol,Pair{Symbol,Union{Symbol,Int}}}()
     for ((x, field), name) in s.projections
+        # A part of a tuple has its place there (`_zip_parts!`).
+        _zipped(s, x) && (field = parse(Int, String(field)))
         x, name = renamed(x), renamed(name)
         haskey(s.index, name) && quantity(name).dependencies == (x,) && (parent[name] = x => field)
     end
@@ -467,6 +475,34 @@ function _entry_conditions(s, bodies)
             for a in arrays
                 keep!(_EntryShape(a, size(_entry_value(a, example)), root))
             end
+        end
+    end
+    isempty(s.build.ranges) || foreach(keep!, _range_conditions(s, bodies, entries))
+    out
+end
+
+# The conditions on the integers that a held state needs in a range. As the length of an array does (`_LengthTrace`), such
+# an integer comes over copies and equations from a number of the text, which is tested here, or from an entry value that
+# nothing writes. One that the run computes could leave the range where nothing tests it, and is refused.
+function _range_conditions(s, bodies, entries::Set{Symbol})
+    writes, out = Dict{Symbol,Vector{Any}}(), _EntryRange[]
+    foreach(body -> _number_writes!(writes, body), bodies)
+    trace = _LengthTrace(s, entries, writes)
+    for (name, range, said) in s.build.ranges
+        found = _length_end(trace, s.build.renamed(name), ())
+        found isa Tuple || throw(ArgumentError("`$said` must be in $range. That is tested when the method is built or at " *
+            "entry, and here an equation or an update computes the value. Give the state a number, or an input that no " *
+            "line assigns"))
+        root, places = first(found), Int[Base.tail(found)...]
+        if root isa Symbol
+            value, fields = s.layouts.values[root], Any[]
+            for k in places
+                push!(fields, value isa NamedTuple ? fieldname(typeof(value), k) : k)
+                value = getfield(value, k)
+            end
+            push!(out, _EntryRange(_EntryPath(root, Tuple(fields), Tuple(places)), range))
+        else
+            root in range || throw(ArgumentError("`$said` must be in $range, and the text gives it $root"))
         end
     end
     out
@@ -966,6 +1002,7 @@ function _text_said(@nospecialize(x))
             isnothing(_kernel_equations(y.value)) && !_is_equation(y.value) || return :a_kernel
             return y.value isa Function ? nameof(y.value) : y
         end
+        y isa GlobalRef && return _short_names(y)
         y isa Expr || return y
         Meta.isexpr(y, :do) && (Meta.isexpr(first(y.args), :call) ? (y = _do_as_call(y)) : return y)
         y = Expr(y.head, Any[named(a) for a in y.args]...)
@@ -1474,12 +1511,16 @@ Base.@nospecializeinfer function _kernel_decide(s, @nospecialize(flag), derived,
     end
     cond = test()
     facts.depth += 1
+    mark = length(facts.changes)
     one = inverted ? no() : yes()
+    known = _undo_known!(facts, mark)
     given, first_given = _own_left!(s), _first_given_left!(facts)
     other = inverted ? yes() : no()
+    other_known = _undo_known!(facts, mark)
     intersect!(given, _own_left!(s))
     intersect!(first_given, _first_given_left!(facts))
     facts.depth -= 1
+    _join_known!(s, known, other_known, _BY_CONDITION)
     foreach(name -> facts.given[name] = facts.depth, first_given)
     # A name that both arms give a value of the method's own has one after them.
     foreach(slot -> _own_given!(s, slot), given)
@@ -1503,11 +1544,19 @@ Base.@nospecializeinfer function _kernel_choice(s, @nospecialize(flag), @nospeci
 end
 
 # The body of a loop of the run.
-_kernel_enter(s) = (s.source.build.depth += 1; nothing)
+function _kernel_enter(s)
+    facts = s.source.build
+    push!(facts.loops, length(facts.changes))
+    facts.depth += 1
+    nothing
+end
 Base.@nospecializeinfer function _kernel_looped(s, ::Nothing, @nospecialize(body))
     _own_left!(s)
     _first_given_left!(s.source.build)
-    s.source.build.depth -= 1
+    facts = s.source.build
+    known = _undo_known!(facts, pop!(facts.loops))
+    facts.depth -= 1
+    _join_known!(s, known, empty(known), _BY_LOOP)
     body
 end
 
@@ -1515,13 +1564,15 @@ end
 
 """
 `name = true` or `name = false`, where the syntax pass made `name` for a
-literal that a call hands to an update, as in `f(x; whole=true)`: the quantity
-is set for the run. The build takes no knowledge from it, nor from any other
-assignment, so nothing writes the table of the frame (`_BuildFrame`), and the
-update that is given the name has both arms of a branch on it.
+literal that a call hands to an update, as in `f(x; whole=true)`: the update
+that is given the name knows the value, and has one arm of a branch on it. A
+name that the author assigns is a value of the run, and so is a parameter that
+its update assigns again.
 """
 Base.@nospecializeinfer function _kernel_noted(s, name::Symbol, @nospecialize(value), @nospecialize(written))
     value isa Bool || return written()
+    # The name of an argument, which one call reads. The value that a method returns goes to a name of the author's.
+    haskey(s.arguments, name) && name ∉ _kernel_update(s).returns && return _bind_known!(s, name, _Built(value, true))
     slot = _kernel_target(s, name)
     slot isa Symbol ? _source_literal(s.source, slot, value) : written()
 end
@@ -1535,38 +1586,22 @@ function _built_refusal(s, name::Symbol, @nospecialize(value), what::String, lin
         "built, as `nothing`, or has a part that is. Which of the two stands there is decided when the method is built. " *
         "Give that place values of the run alone" :
         "$taker, and whether `$name` is $(repr(value)) is decided when the method is built; assign it before the condition " *
-        "or the loop, or give the two cases two names"))
+        "or the loop, or give the two cases two names. What stands after a `return` or a `continue` that the run can take is " *
+        "under a condition"))
 end
 
 """
 `name = nothing`, and a name that takes a value fixed at build from another,
 in the equations of a state: the name is the state's, for every method.
 
-An update gives no name such a value. The run would hold no quantity for it,
-so the build alone would know it, and another update, a condition or a loop of
-the run could leave the name with another value than the build decides by.
-
-The one exception is a name in which the syntax pass holds what a call reads
-before a later step (`_hold!`). The statement after it reads it and nothing
-else does, so it can stand for the value, while it stands for nothing else: a
-condition of the run that gives it two values is refused. `line` is the author's
-line where `name` is one that the syntax pass gave.
+In an update the name holds the value for the lines that every way of the run
+reaches through this one (`_bind_known!`, kernel_known.jl). `line` is the
+author's line where `name` is one that the syntax pass gave.
 """
 Base.@nospecializeinfer function _kernel_bind!(s, name::Symbol, @nospecialize(value), derived::Bool=false, line::String="")
-    held = _kernel_ref(s, name)
     new = _Built(value)
-    held === new && return Sequence()
-    frame = s.source.build.frame
-    if !derived && name in frame.early && held isa Symbol && name ∉ frame.set
-        s.arguments[name] = new
-        return Sequence()
-    end
-    derived || throw(ArgumentError(
-        "$(_said_taker(s, name, line)) takes $(repr(value)) in an update, as a name, as an argument of a call or as a field " *
-        "of a named tuple, and " *
-        "$(repr(value)) is fixed when the method is built: that is not taken yet. A name holds such a value where an " *
-        "equation of the state gives it, or as a parameter with the default `nothing` that the call leaves out. " *
-        "Leave the argument or the field out, or ask where the value is read what decided it"))
+    derived || return _kernel_there(s, name) === new ? Sequence() : _bind_known!(s, name, new, line)
+    _kernel_ref(s, name) === new && return Sequence()
     s.source.build.depth > 0 && _built_refusal(s, name, value, "takes $(repr(value))", line)
     s.records[name] = new
     Sequence()
@@ -1704,7 +1739,11 @@ Base.@nospecializeinfer function _kernel_reads_julia(s, text::String, @nospecial
         name = getfield(names, i)::Symbol
         bound = _kernel_has_binding(s, name)
         given = bound ? getfield(s.bindings, _kernel_called(s, name)::Symbol) : get(place.held, name, _not_built)
-        given === _not_built || given === getfield(theirs, i) || throw(ArgumentError(
+        (given === _not_built || given === getfield(theirs, i)) && continue
+        getfield(theirs, i) isa Type && throw(ArgumentError(
+            "$text uses Julia's type `$name`, but " * (bound ? "`bindings` gives" : "the block around the text gives") *
+            " that name another value. Give that one another name"))
+        throw(ArgumentError(
             "$text calls `$name`, and this package reads that call as one of the function that Julia has under the name: when " *
             "the call runs and what it hands on follow from what that function does. Here " *
             (bound ? "`bindings` gives" : "the block around the text gives") * " the name `$name` another value. Give that " *
@@ -1997,7 +2036,7 @@ end
 # update, until the update assigns it (`_kernel_target`).
 function _kernel_absent!(s, name::Symbol)
     frame = s.source.build.frame
-    haskey(frame.homes, name) || (frame.homes[name] = get(s.arguments, name, nothing))
+    haskey(frame.homes, name) || (frame.homes[name] = _BoundName(get(s.arguments, name, nothing), s.source.build.depth))
     s.arguments[name] = _Built(nothing)
     Sequence()
 end
@@ -2055,7 +2094,9 @@ Base.@nospecializeinfer function _kernel_whole(s, @nospecialize(base), field::Sy
         held = isdefined(base, field) ? _kernel_held(s, base) : nothing
         if !isnothing(held)
             name, member = held
+            _check_told_write(name, member, field)
             fixed = get(member.scope.records, field, nothing)
+            _check_written_whole(member.scope, field)
             _kernel_unfixed(member.scope, Symbol(name, :., field), fixed isa _Built ? fixed : getfield(base, field))
         end
         return base
@@ -2063,12 +2104,14 @@ Base.@nospecializeinfer function _kernel_whole(s, @nospecialize(base), field::Sy
     # The state that handed itself to an update of a state it holds: the name is asked in the scope in which
     # `__self__` was written, as the read of the field is (`_KernelWhole`).
     if base isa _KernelWhole
+        _check_written_whole(base.scope, field)
         _kernel_unfixed(base.scope, field, _kernel_own(base.scope, field))
         return base
     end
     base isa Symbol || return base
     _check_owned_write(s.source, base)
     if base === :self
+        _check_written_whole(s, field)
         _kernel_unfixed(s, field, _kernel_own(s, field))
     else
         table = get(s.records, base, nothing)
@@ -2118,6 +2161,8 @@ end
 # a state that takes the copy, such a name follows the state's quantities.
 Base.@nospecializeinfer function _kernel_copy_asked(s, @nospecialize(dest), @nospecialize(src))
     _check_only_read(s, dest)
+    _check_bound_copy(s, dest)
+    _check_bound_copy(s, src)
     _kernel_fields_asked(s, dest, src)
 end
 Base.@nospecializeinfer function _kernel_fields_asked(s, @nospecialize(dest), @nospecialize(src))
@@ -2134,6 +2179,7 @@ Base.@nospecializeinfer function _kernel_fields_asked(s, @nospecialize(dest), @n
         # A field that the record itself holds as fixed is refused where the fields are paired.
         if !isnothing(held) && !(mine isa _Built)
             name, member = held
+            _check_told_write(name, member, field)
             said = Symbol(name, :., field)
             fixed = get(member.scope.records, field, nothing)
             known = fixed isa _Built ? fixed : mine isa Symbol ? _known_name(s.source, mine) : nothing
@@ -2214,36 +2260,52 @@ function _known_again!(ctx, n::Symbol, @nospecialize(known), said::Symbol)
 end
 
 # The quantity that an assignment to `name` writes. A name that held `nothing`
-# stands for a quantity again from here on.
-function _kernel_target(s, name::Symbol)
-    held = _kernel_refers(s, name)
+# stands for a quantity again from here on. With `part`, the line writes one
+# entry or slice of what the name holds.
+_kernel_part_target(s, name::Symbol) = _kernel_target(s, name; part=true)
+function _kernel_target(s, name::Symbol; part::Bool=false)
+    held = _leave_known!(s, name, _kernel_there(s, name); part)
     _check_only_read(s, held)
     _check_state_argument(s, name, held)
     facts = s.source.build
-    frame = facts.frame
-    push!(frame.set, name)
+    _note_set!(s, name)
     _note_first_given!(s, held)
     held isa Symbol && _own_assigned!(s, name, held)
-    held isa _Built || return _kernel_slots(_kernel_unfixed(s, name, held))
+    if !(held isa _Built)
+        slots = _kernel_unfixed(s, name, held)
+        return _kernel_slots(!part && slots isa Symbol && _starts_anew(s, name) ? _start_anew!(s, name, slots) : slots)
+    end
     isnothing(held.value) || throw(ArgumentError(
         "`$name` is $(repr(held.value)), fixed when the method is built, and takes a value of the run here; " *
         "give the value of the run another name"))
     haskey(s.arguments, name) || throw(ArgumentError(
         "`$name` of the state is `nothing`, fixed when the method is built, and an update gives it a value; " *
         "give the value of the update another name"))
-    facts.depth > frame.floor && _built_refusal(s, name, nothing, "takes a value of the run")
-    home = pop!(frame.homes, name, _not_built)
-    if home isa Symbol
-        s.arguments[name] = home
-    elseif isnothing(home)
-        # A field of the state, which held `nothing` in this update only.
-        delete!(s.arguments, name)
-    else
-        s.arguments[name] = _said_anew!(s, _free_slot(s.source, _anew_name(s, name)), name)
-    end
+    facts.depth > facts.frame.floor && _built_refusal(s, name, nothing, "takes a value of the run")
+    s.arguments[name] = _said_anew!(s, _free_slot(s.source, _anew_name(s, name)), name)
     slots = _kernel_slots(_kernel_refers(s, name))
     slots isa Symbol && push!(facts.rebound, slots)
     slots
+end
+
+# Whether an assignment gives `name` a quantity of its own: in a part of a loop over `zip`, a name that was `nothing`
+# before the loop, as each part can give it a value of another size. Under a condition of the run the name keeps the
+# quantity that it has, as the run can leave the old value there.
+function _starts_anew(s, name::Symbol)
+    facts = s.source.build
+    name in facts.frame.anew && facts.depth == facts.frame.floor
+end
+# The left side is built before the right side, which reads what the name held: `last = last + x`.
+function _start_anew!(s, name::Symbol, held::Symbol)
+    slot = _said_anew!(s, _free_slot(s.source, _anew_name(s, name)), name)
+    s.source.build.frame.before[slot] = held
+    s.arguments[name] = slot
+end
+# What a name stands for that has such a quantity: the one before it, until the line has given the new one its value.
+_until_given(s, @nospecialize(x)) = x
+function _until_given(s, x::Symbol)
+    before = s.source.build.frame.before
+    isempty(before) || !haskey(before, x) || _declared(s.source, x) ? x : before[x]
 end
 
 # What a `Symbol` or `nothing` that the build knows is refused with where it is read as a value. With `alone` it stands
@@ -2258,7 +2320,7 @@ Base.@nospecializeinfer _no_value_said(@nospecialize(value), alone::Bool) = isno
 function _built_quantity(s, @nospecialize(value))
     # Under the name of an argument it names no field, as the field of a table does.
     value isa Union{Bool,Integer} || throw(ArgumentError(
-        _no_value_said(value, any(held -> held isa _Built && held.value === value, values(s.arguments)))))
+        _no_value_said(value, any(held -> held isa _Built && held.value === value, values(s.arguments))) * _holders_said(s, value)))
     ctx = s.source
     get!(ctx.build.literals, (typeof(value), value)) do
         name = _free_slot(ctx, Symbol("#built_", value))

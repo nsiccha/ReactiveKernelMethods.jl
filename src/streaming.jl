@@ -55,27 +55,18 @@ end
 
 @kernel _stream_draw(draws, densities, flags, used, count, limit, divergences,
         model_position, logdensity, log_jacobian, divergent) = begin
-    recorded = _stream_retained(draws, densities, flags, used, count, limit, divergences,
-        model_position, logdensity - log_jacobian, divergent)
-    new_draws = recorded[1]
-    new_densities = recorded[2]
-    new_flags = recorded[3]
-    new_used = recorded[4]
-    new_count = recorded[5]
-    new_divergences = recorded[6]
+    new_draws, new_densities, new_flags, new_used, new_count, new_divergences =
+        _stream_retained(draws, densities, flags, used, count, limit, divergences,
+            model_position, logdensity - log_jacobian, divergent)
     return new_draws, new_densities, new_flags, new_used, new_count, new_divergences
 end
 
 # The retained draw's bookkeeping alone; the caller stores its column.
 @kernel _stream_count(densities, flags, used, count, limit, divergences,
         logdensity, log_jacobian, divergent) = begin
-    counted = _stream_counted(densities, flags, used, count, limit, divergences,
-        logdensity - log_jacobian, divergent)
-    new_densities = counted[1]
-    new_flags = counted[2]
-    new_used = counted[3]
-    new_count = counted[4]
-    new_divergences = counted[5]
+    new_densities, new_flags, new_used, new_count, new_divergences =
+        _stream_counted(densities, flags, used, count, limit, divergences,
+            logdensity - log_jacobian, divergent)
     return new_densities, new_flags, new_used, new_count, new_divergences
 end
 
@@ -166,14 +157,9 @@ end
 
 @kernel _stream_blocks(block_means, block_squares, block_range, density_means, density_squares,
         density_max, draws, densities, used, start, limit, same_epoch) = begin
-    updated = _stream_block_update(block_means, block_squares, block_range, density_means,
-        density_squares, density_max, draws, densities, used, start, limit, same_epoch)
-    new_means = updated[1]
-    new_squares = updated[2]
-    new_range = updated[3]
-    new_density_means = updated[4]
-    new_density_squares = updated[5]
-    new_density_max = updated[6]
+    new_means, new_squares, new_range, new_density_means, new_density_squares, new_density_max =
+        _stream_block_update(block_means, block_squares, block_range, density_means,
+            density_squares, density_max, draws, densities, used, start, limit, same_epoch)
     return new_means, new_squares, new_range, new_density_means, new_density_squares, new_density_max
 end
 

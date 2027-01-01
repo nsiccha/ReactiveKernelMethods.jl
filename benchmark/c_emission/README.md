@@ -62,7 +62,8 @@ replaceable `PureKernel` rule. The first rule is `dual_averaging_rule()`, the
 dual averaging of `warmuphmc_method`, whose state `dual_averaging_state(step;
 ...)` builds. It counts no transitions: it adapts while the state's
 `adapting` flag holds, and the caller ends adaptation on its own evidence by
-copying `adaptation.averaged_step_size` into the step size and clearing the
+setting the step size to `dual_averaging_averaged_step_size(adaptation, step_size)`,
+which keeps the current step before the first fit, and clearing the
 flag. The entry takes the state (`position`, `logdensity`,
 `gradient`, `step_size`, `adaptation`), `inverse_mass`, `control`,
 `n_transitions`, `max_depth`, `divergence_threshold` and `variates`: four

@@ -116,6 +116,7 @@ println("         MCMCDiagnosticTools, chains split, every lag: smallest bulk ",
     minimum(tail_all))
 
 if !isempty(ARGS)
+    import ReactiveKernelsJAX
     directory = mkpath(ARGS[1])
     emit64 = @elapsed source64 = jax_source(look)
     single = ess_rhat_method(; draws=Float32.(draws), counted)

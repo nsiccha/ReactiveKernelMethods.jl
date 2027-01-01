@@ -22,13 +22,12 @@ function _traceable_text(x)
     Expr(:macrocall, Symbol("@traceable"), LineNumberNode(@__LINE__, Symbol(@__FILE__)), x)
 end
 
-# Dual averaging's arithmetic: `dual_averaging_restart`, `dual_averaging_update`
-# and `dual_averaging_update_used`, over the record of its state.
+# The shared restart, both updates and the settled step.
 include(_traceable_text, "dual_averaging.jl")
 
 # Dual averaging of the logarithm of a step size towards the acceptance rate
 # `target` (Hoffman and Gelman 2014, section 3.2.1), as a state. `mu` is the
-# point the iterates shrink to, `m` the iteration, `hbar` the averaged
+# point the iterates shrink to, `m` the completed update count, `hbar` the averaged
 # acceptance error, `log_step` the step of the next transition and
 # `log_step_bar` the average that gives the step size to keep. The arithmetic
 # is that of `dual_averaging.jl`, which each update calls: the text is written
@@ -47,16 +46,17 @@ include(_traceable_text, "dual_averaging.jl")
 @kernel dual_averaging(mu, m, hbar, log_step, log_step_bar; target,
         gamma=oftype(target, 0.05), t0=10, kappa=oftype(target, 0.75)) = begin
     step = exp(log_step)
-    average = exp(log_step_bar)
+    # The log state only knows the proposal. Until the first fit a holder
+    # keeps its actual step, including any halving after the restart.
+    average = exp(ifelse(m == 0, log_step, log_step_bar))
 
     # Start again from `step_size`: the iterates shrink to ten times it.
     restart!(step_size) = begin
         (; mu, m, hbar, log_step, log_step_bar) = dual_averaging_restart(step_size)
+        t = oftype(hbar, m)
     end
 
-    # One transition's acceptance rate. The average takes the step this update
-    # proposes, as in Stan. The count is DynamicHMC's and WarmupHMC's: the
-    # restart was iteration one, so the first update is iteration two.
+    # Give the first proposal weight one.
     fit!(acceptance) = begin
         (; m, hbar, log_step, log_step_bar) = dual_averaging_update(
             (; mu = mu, m = m, hbar = hbar, log_step = log_step, log_step_bar = log_step_bar),
@@ -64,19 +64,17 @@ include(_traceable_text, "dual_averaging.jl")
         t = oftype(hbar, m)
     end
 
-    # The same update as BlackJAX runs it. It differs in two places: the first
-    # update is iteration one, and the average takes the step the transition
-    # used, before this update moves it.
+    # BlackJAX averages the step used before proposing the next step.
     fit_used!(acceptance) = begin
-        t = oftype(hbar, m)
         (; m, hbar, log_step, log_step_bar) = dual_averaging_update_used(
             (; mu = mu, m = m, hbar = hbar, log_step = log_step, log_step_bar = log_step_bar),
             acceptance, target, gamma, t0, kappa)
+        t = oftype(hbar, m)
     end
 end
 # What a chain carries for it before the first restart, by its own names.
 _dual_averaging_fields(::Type{T}) where {T} =
-    (; mu=zero(T), m=1, hbar=zero(T), log_step=zero(T), log_step_bar=zero(T))
+    (; mu=zero(T), m=0, hbar=zero(T), log_step=zero(T), log_step_bar=zero(T))
 
 # What the chain of `warmuphmc_method` uses of the step-size rule it holds. A
 # state that gives these can be held in place of `dual_averaging`

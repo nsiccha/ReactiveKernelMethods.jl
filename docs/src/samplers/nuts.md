@@ -64,7 +64,7 @@ A join tests the run as a whole, and each of the two runs together with the near
 code("src/nuts.jl"; from=r"^\s*join\(a, b, height\) = begin", to=r"^    end$")
 ```
 
-For two single states the three tests are one and the same, on the same numbers. So the two further ones stand under `only_saves_work(height > 0)`: the author's word that they change nothing where the height is zero. Compiled Julia skips them there, which is about half of all joins. Emitted JAX, C, C++ and WebAssembly make all three tests always: written as an ordinary branch on the height, a first call on a GPU took longer at 20 dimensions, and not at 100. `test/claims_samplers.jl` runs every sampler built from this text both ways and holds the outputs to the same bits.
+When joining two single states the three tests use the same numbers. The last two sit under `only_saves_work(height > 0)` because they cannot change the result at height zero. Compiled Julia and the C, C++ and WebAssembly exports from `resolved_kernel` skip those tests at about half of all joins. Emitted JAX runs all three tests. An ordinary branch on the height made the first GPU call slower at 20 dimensions, with no slowdown observed at 100. `test/claims_samplers.jl` runs every sampler built from this text both ways and holds the outputs to the same bits.
 
 The BlackJAX rule, `rule=:blackjax`, subtracts half of each endpoint momentum from the summed momentum. It checks the resulting vector against each endpoint velocity, and only for the run as a whole. A dot product of zero or less at either end is a turn.
 
@@ -121,7 +121,7 @@ The method's `logdensity` is the kernel. A state's `logdensity` is the cached nu
 
 `nuts_segment_method`, `nuts_step_size_search_method` and `nuts_advance_method` take the same two target keywords. Pass `control=data` to their prototype builders. For a portable leaf, pass the built method to `nuts_advance_kernel(method; logdensity=value, gradient, ...)`. The keyword there is the cached number.
 
-`jax_nuts_source(method)` emits the model with the transition. It reads the declared type of the data because it has no example of them. In Python call `step = bind_nuts(module, max_depth=3)` and pass the observations as `control` to `step`. The module differentiates with `jax.value_and_grad`. With a black box, supply the function to `bind_nuts` as `logdensity` or `value_and_gradient`.
+After `using ReactiveKernelsJAX`, `jax_nuts_source(method)` emits the model with the transition. It reads the declared type of the data because it has no example of them. In Python call `step = bind_nuts(module, max_depth=3)` and pass the observations as `control` to `step`. The module differentiates with `jax.value_and_grad`. With a black box, supply the function to `bind_nuts` as `logdensity` or `value_and_gradient`.
 
 ## One stochastic transition
 

@@ -4,8 +4,7 @@ module NUTSAdvanceDevice
 # launched on KernelAbstractions' CPU backend, against the same chains run one by
 # one in compiled Julia (`prepare_julia`).
 #
-# It ran on 29 December 2026, on a CPU, and passed (24 checks). It stands
-# outside `test/runtests.jl` and runs in the project of this directory, as
+# It stands outside `test/runtests.jl` and runs in the project of this directory, as
 # README.md here says:
 #
 #   julia --startup-file=no --project=test/device test/device/nuts_advance.jl
@@ -164,6 +163,16 @@ end
     @test all(iszero, failures)
     got = [NamedTuple{outputs}(map(x -> part(x, s), results)) for s in 1:chains]
     @test [(s, n) for s in 1:chains for n in differing(got[s], wanted[s])] == []
+    @test supplied == [sum(w.gradient_counts) for w in wanted]
+
+    # The same cut through the public entry, with the method's own names.
+    # Use empty destinations and count the waiting chains afresh.
+    named = prepare_device(program, first(prototypes); chains, gradient=:eval)
+    inputs = NamedTuple{program.inputs}(over_chains(map(entry, prototypes)))
+    answers = NamedTuple{outputs}(map(n -> destination(first(prototypes)[n], chains), outputs))
+    fill!(supplied, 0)
+    @test all(iszero, transition!(named, answers, supply!, inputs))
+    @test isequal(Tuple(answers), results)
     @test supplied == [sum(w.gradient_counts) for w in wanted]
 end
 
