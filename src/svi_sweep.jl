@@ -17,9 +17,8 @@
 # point of all coordinates and cells a station's control logits. The joint
 # point of a step holds the global draw and one draw of every station the batch
 # reads. The conventions are those of `svi_fields.jl`. `sweep_*`, `field_*` and
-# `centering_control` are BRM's kernels, called by name as that file says
-# (`centering_control` is bound mapped over an array of logits, as in
-# `svi_station_terms.jl`). The kernel `length_scale` and the state
+# `centering_control` are BRM's kernels, called by name as that file says.
+# `centering_control` takes one logit. The kernel `length_scale` and the state
 # `_field_patterns` are that file's. The model is called by name, and the
 # names are bound where a method is built: `station_logdensity_slope(joint,
 # owner)` gives a station's density with its slope in the joint point, and
@@ -67,6 +66,11 @@ _field_factor_tangent(field_lkj) = _derivative_call(
 # `field.authored` says whether the model authors the field's conditionals.
 @kernel _field_sweep(field, section) = begin
     patterns = _field_patterns(field)
+
+    # For a text that is given a list of these states: the section as a value,
+    # and the field values among what `field_values` returned.
+    current_section() = section
+    mapped_values(at) = at.y
 
     # The slope of the factor of the channel correlation along hyperparameter
     # u, at the hyperparameters x. A known factor has none.
@@ -167,10 +171,7 @@ _field_factor_tangent(field_lkj) = _derivative_call(
     prepare!(; plan, globals, joint, logits) = begin
         ids = plan.ids
         solved = solved_rows(; plan, globals)
-        # `centering_control` takes an array of logits. A fixed control has no logit, and what it gets here is not read.
-        own_logits = [field.control[i] > 0 ? logits[field.control[i]] : zero(eltype(logits)) for i in ids]
-        controls = centering_control(own_logits)
-        c = [field.control[ids[k]] > 0 ? controls[k] : field.fixed[ids[k]] for k in eachindex(ids)]
+        c = [field.control[i] > 0 ? centering_control(logits[field.control[i]]) : field.fixed[i] for i in ids]
         maps = [sweep_map(c[k], solved.values[end, k]) for k in eachindex(ids)]
         raw = joint[field.position[ids]]
         kept = zero(ids)
@@ -349,17 +350,16 @@ end
     joint = joint_point(targets[1], globals)
     values = model_values(joint)
     for (model, station, draw, target) in zip(models, stations, draws, targets)
-        d = size(model.station_entries, 1)
         # A bucket that centers no cell has no centering.
         frame = isnothing(target.centering) ? nothing : centering_frame(target.centering, globals, values)
         for t in eachindex(draw.index)
             i = draw.index[t]
             i > 0 || continue
             before = readers.offset[model.owners[i]]
-            packed = readers.values[before .+ (1:d)]
+            packed = [readers.values[before + c] for c in axes(model.station_entries, 1)]
             if !isnothing(target.centering)
-                packed, _ = recentered(target.centering, packed, centering_control(station.logits[:, i]), frame;
-                    station=i, to_model=true)
+                controls = [centering_control(station.logits[c, i]) for c in axes(station.logits, 1)]
+                packed, _ = recentered(target.centering, packed, controls, frame; station=i, to_model=true)
             end
             joint[model.station_entries[:, i]] = packed
         end
@@ -405,9 +405,9 @@ end
 # model supplies its slope in that point.
 @kernel station_sweep_term!(sweeps; model, target, joint, visits, globals, point, station, logits) = begin
     focus = model.owners[station]
-    sections = map(sweep -> sweep.section, sweeps)
+    sections = map(sweep -> current_section(sweep), sweeps)
     at_point = map(sweep -> field_values(sweep; focus, point), sweeps)
-    mapped = map(at -> at.y, at_point)
+    mapped = map((sweep, at) -> mapped_values(sweep, at), sweeps, at_point)
     (; value, slope) = station_term(target, globals, point, station, logits; sections, mapped)
     # What the fields add to the slopes of the station term. The routines add
     # into a record of zeros that is made here, and the sum with the term's
@@ -431,11 +431,12 @@ end
     for t in eachindex(visits.owner)
         owner, weight = visits.owner[t], visits.weight[t]
         visits.active[t] && owner != focus || continue
-        density, mapped_gradient = zero(value), map(zero, mapped)
+        # The shared coordinates have no model density, so only their conditionals count.
+        density, direction = zero(value), zero(joint)
         if owner > 0
             density, direction = station_logdensity_slope(placed, owner)
-            mapped_gradient = map(sweep -> value_slope(sweep; direction), sweeps)
         end
+        mapped_gradient = map(sweep -> value_slope(sweep; direction), sweeps)
         for (sweep, at, y_gradient) in zip(sweeps, at_point, mapped_gradient)
             if sweep.field.authored
                 theirs = prior(sweep; y=at.y, owner, share=false)

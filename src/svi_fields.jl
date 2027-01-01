@@ -43,7 +43,6 @@
 # (`station_entries`). `bucket` holds the coupled rows and global columns of
 # each station (`rows`, `columns`) and the constant `structured`.
 
-using LinearAlgebra: Diagonal, I
 using ReactiveKernels: ad_value_and_jacobian_kernel
 
 # BRM's kernel `name` as the texts bind it. `kernel` is its entry of
@@ -114,7 +113,6 @@ _field_factor_jacobian(field_lkj) = _derivative_call(
 
 @kernel _packed_field(field) = begin
     channels = length(field.channels)
-    points = size(field.geometry.active, 1)      # a state and its parents
     patterns = _field_patterns(field)
 
     # The conditional of a state given its parents in pattern p,
@@ -141,21 +139,17 @@ _field_factor_jacobian(field_lkj) = _derivative_call(
     law_at(; globals, patterns) = begin
         spatial = length_scale(field.spatial.known, field.spatial.floor, field.spatial.place, globals, field_length)
         temporal = length_scale(field.temporal.known, field.temporal.floor, field.temporal.place, globals, field_length)
-        factor, jacobian = field.known, nothing
-        if isnothing(field.known)
-            factor, jacobian = field_lkj_jacobian(globals[field.places], field.channels)
-        end
-        n, parents = length(patterns), points - 1
-        weights, variance, system = zeros(parents, n), ones(n), zeros(parents, parents, n)
-        Ks, Kt = zeros(points, points, n), zeros(points, points, n)
+        factor, jacobian = isnothing(field.known) ? field_lkj_jacobian(globals[field.places], field.channels) :
+            (field.known, nothing)
+        n, points = length(patterns), size(field.geometry.active, 1)      # a state and its parents
+        weights, variance = zeros(points - 1, n), ones(n)
+        system = [a == b ? 1.0 : 0.0 for a in axes(weights, 1), b in axes(weights, 1), k in eachindex(patterns)]
+        Ks, Kt = fill(0.0, points, points, n), fill(0.0, points, points, n)
         valid = isfinite(spatial.value) && spatial.value > 0 && isfinite(temporal.value) && temporal.value > 0
         # One pattern after the other, in the order of the list. A padding
-        # number is skipped, so nothing is solved for it.
+        # number is skipped, so nothing is solved for it and its entry stays.
         for k in eachindex(patterns)
-            if patterns[k] > size(field.geometry.active, 2)
-                system[:, :, k] = Matrix(1.0I, parents, parents)
-                continue
-            end
+            patterns[k] > size(field.geometry.active, 2) && continue
             solved = pattern_conditional(; p=patterns[k], spatial=spatial.value, temporal=temporal.value)
             weights[:, k] = solved.weights
             variance[k] = solved.variance
@@ -279,7 +273,8 @@ _field_factor_jacobian(field_lkj) = _derivative_call(
             products = [field_channel_bar(products[c, k], x_gradient[c, j], z[k, j])
                 for c in axes(L, 1), k in axes(L, 2)]
         end
-        return tril(products) - Diagonal(owned ./ diag(L))
+        return [c > k ? products[c, k] : c == k ? products[c, c] - owned / L[c, c] : zero(L[c, k])
+            for c in axes(L, 1), k in axes(L, 2)]
     end
 
     # The conditionals of `plan`, the plan of `owner`, at the owner's `point`.
@@ -289,16 +284,24 @@ _field_factor_jacobian(field_lkj) = _derivative_call(
     add_term!(gradient; law, plan, owner, globals, point, readers) = begin
         L = law.factor
         # A state's value comes from the global draw, from the owner's point, or
-        # from this step's draw of the station that owns it.
-        x = [plan.owner[j] == 0 ? globals[plan.slot[c, j]] :
-             plan.owner[j] == owner ? point[plan.slot[c, j]] :
-             readers.values[readers.offset[plan.owner[j]] + plan.slot[c, j]]
-             for c in axes(L, 1), j in eachindex(plan.owner)]
+        # from this step's draw of the station that owns it. The shared states
+        # have owner 0 and an empty point. An index into an empty array is
+        # refused by JAX even where nothing reads it, so the length comes first.
+        others = [plan.owner[j] == 0 ? globals[plan.slot[c, j]] :
+                  plan.owner[j] == owner ? zero(eltype(globals)) :
+                  readers.values[readers.offset[plan.owner[j]] + plan.slot[c, j]]
+                  for c in axes(L, 1), j in eachindex(plan.owner)]
+        x = others
+        if length(point) > 0
+            x = [plan.owner[j] == owner ? point[plan.slot[c, j]] : others[c, j]
+                 for c in axes(L, 1), j in eachindex(plan.owner)]
+        end
         z = whitened(; L, x)
 
         # Entry `at[j]` of the law's conditionals holds the plan's pattern j,
         # and conditional r has the plan's pattern `plan.pattern[r]`.
         conditionals = law.conditionals
+        at = zero(plan.patterns)
         at = [searchsortedfirst(law.patterns, p) for p in plan.patterns]
         terms = [conditional_term(; z, state=plan.state[r], parent=plan.parent[:, r], used=plan.parent_mask[:, r],
             conditionals, k=at[plan.pattern[r]], active=plan.active[r], owned=plan.owned[r])
@@ -321,10 +324,12 @@ _field_factor_jacobian(field_lkj) = _derivative_call(
 
         # The passes only add, so they may run together once adding at repeated indices is one operation.
         for c in 1:channels, j in eachindex(plan.owner)
-            plan.state_mask[j] || continue
-            if plan.owner[j] == 0
-                gradient.globals[plan.slot[c, j]] += own_gradient[c, j]
-            elseif plan.owner[j] == owner
+            plan.state_mask[j] && plan.owner[j] == 0 || continue
+            gradient.globals[plan.slot[c, j]] += own_gradient[c, j]
+        end
+        if length(gradient.point) > 0
+            for c in 1:channels, j in eachindex(plan.owner)
+                plan.state_mask[j] && plan.owner[j] == owner || continue
                 gradient.point[plan.slot[c, j]] += whole_gradient[c, j]
             end
         end
@@ -374,7 +379,8 @@ end
             end
             before = start + (t - 1) * d
             offset[model.owners[i]] = before
-            values[before .+ (1:d)] = field_reader(mean, shift)
+            entries = [before + c for c in eachindex(mean)]
+            values[entries] = field_reader(mean, shift)
         end
         return narrow
     end
@@ -399,7 +405,11 @@ end
         eta) = begin
     narrow = draw_readers!(readers; buckets, models, stations, couplings, draws, epsilon, eta)
     laws = map((field, list) -> law_at(field; globals, patterns=list), fields, patterns)
-    return (; laws, valid=all(law.valid for law in laws), narrow)
+    valid = true
+    for (law,) in zip(laws)
+        valid &= law.valid
+    end
+    return (; laws, valid, narrow)
 end
 
 # The terms of one owner in every field: their value, with their gradients

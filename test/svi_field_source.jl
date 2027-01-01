@@ -258,8 +258,7 @@ const BRM_KERNELS = BRM._rk_svi_kernels()
 # BRM's kernels as the texts bind them, with the names of their results.
 const NAMED = _named_field_kernels(_svi_field_kernels(BRM_KERNELS; sweep=true))
 # With them the derivatives, of which one is built from a kernel of the texts.
-# `centering_control` is mapped over an array of logits, as the texts call it.
-const BOUND = (; NAMED..., centering_control=RKM.MappedKernel(NAMED.centering_control; mapped=(true,)),
+const BOUND = (; NAMED...,
     conditional_row_tangent=_conditional_row_tangent(),
     field_lkj_jacobian=_field_factor_jacobian(BRM_KERNELS.field_lkj),
     field_lkj_tangent=_field_factor_tangent(BRM_KERNELS.field_lkj))
@@ -273,6 +272,12 @@ compiled(state, method, inputs, outputs; constants=(;), hints=(;)) =
 function system_examples(field)
     n = size(field.geometry.active, 1) - 1
     (; field_system=(; weights=zeros(n), variance=0.0, factor=zeros(n, n), pivot=0.0))
+end
+# Those of a step: also the solve for a cotangent, and the factor of the channels with its Jacobian in `field.places`.
+function step_examples(field)
+    n, channels = size(field.geometry.active, 1) - 1, length(field.channels)
+    (; system_examples(field)..., field_solve=zeros(n),
+        field_lkj_jacobian=(zeros(channels, channels), zeros(channels^2, length(field.places))))
 end
 function row_examples(field, plan)
     row, factor = zeros(size(plan.parent, 1) + 1), zeros(2, 2)
@@ -303,7 +308,7 @@ function packed_step(fx, i)
     r = packed_readers(fx)
     compiled(_packed_step, :term!, (; storage=r.drawn, tables=(fx.field,), r.buckets, r.models, r.stations, r.couplings,
         r.draws, patterns=(fx.patterns,), plans=(packed_plan(fx, i),), owner=i, fx.globals, point=point_of(fx, i),
-        epsilon=zeros(0), eta=zeros(0)), PACKED_OUTPUTS; r.constants)
+        epsilon=zeros(0), eta=zeros(0)), PACKED_OUTPUTS; r.constants, hints=step_examples(fx.field))
 end
 
 # The correlation of one pattern of a field, and the conditional that follows from it.
@@ -634,7 +639,7 @@ end
     saved = 0.8 + only(BRM._svi_carried_shift([0.3 -0.2], HYPER[1:2], [0.05, -0.1]))
     s = compiled(_section_pass, :section!, (; table=fx.field, start=blank_section(fx.field, fx.plan), fx.plan,
         globals=HYPER, fx.joint, fx.logits), (:valid, :raw, :kept, :c, :D, :H, :logD, :w, :logsd, :J);
-        hints=(; row_examples(fx.field, fx.plan)..., centering_control=zeros(length(fx.plan.ids))))
+        hints=row_examples(fx.field, fx.plan))
     on_targets(s, "section") do at
         @test at.valid
         @test at.kept == [0, 1, 0]
