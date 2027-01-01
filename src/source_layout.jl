@@ -175,9 +175,9 @@ end
     # In a state's equation `a, b = f(x)`, the build gives the results together a temporary name.
     # A Julia function can give that name a named tuple while the two projections give it a plain tuple.
     if !isempty(parts) && ((held isa NamedTuple && value isa Tuple) || (value isa NamedTuple && held isa Tuple))
-        called = findfirst(rule -> rule.outputs == (name,) && rule.infer isa _MathLayout, rules)
+        called = findfirst(rule -> rule.outputs == (name,) && _own_rule(rule).infer isa _MathLayout, rules)
         if !isnothing(called)
-            rule = rules[called]
+            rule = _own_rule(rules[called])
             text = _equation_text(rule.infer, rule.inputs, map(n -> _text_name(s, n), parts))
             names = fieldnames(typeof(held isa NamedTuple ? held : value))
             isnothing(text) || return _by_place_said(text, names)
@@ -454,7 +454,7 @@ function _refuse_absent(s, rules, missing::Vector{Int}, absent::Vector{Symbol})
     typed = _type_read(s, rules, absent)
     isnothing(typed) || throw(ArgumentError("`$(first(typed))` is the name of a type, and $(last(typed)) reads it as a value. " *
         "An equation reads every name in it as a value of the run, beside those of the functions that it calls, and nothing " *
-        "gives a value to the name of a type. Write the number itself, as `0.0` for `zero(Float64)`, make it from a value " *
+        "gives a value to the name of a type. Write the number itself, as `0.0` for `zero(Float64)` and `fill(0, n)` for `zeros(Int, n)`, make it from a value " *
         "that has the type, as `zero(x)` does for a number `x`, or call a function of your own that names the type, as " *
         "`whole(x) = round(Int, x)` does"))
     # Two calls of one update keep an argument each, and the words for both are the same: they are said once.
@@ -531,6 +531,7 @@ _listed_or_value(s, n::Symbol) = something(_listed(s, n), "a value that has no n
 # another text of the state assigns, is a value of the text, whatever its module has under the name.
 function _type_read(s, rules, absent::Vector{Symbol})
     for rule in rules
+        rule = _own_rule(rule)
         math = rule.infer
         math isa _MathLayout || continue
         for n in rule.inputs
@@ -636,6 +637,17 @@ end
 # example of an input that has nothing to do with it.
 function _more_layouts!(s, waiting, missing, ready)
     rules, values = s.layouts.rules, s.layouts.values
+    for i in eachindex(rules)
+        any(n -> !haskey(values, n), rules[i].outputs) || continue
+        sized = _with_sizes(s, rules[i])
+        # The arrays that a size is read of are operands from here on.
+        for n in sized.inputs[length(rules[i].inputs)+1:end]
+            haskey(values, n) && continue
+            push!(get!(Vector{Int}, waiting, n), i)
+            missing[i] += 1
+        end
+        rules[i] = sized
+    end
     asked = falses(length(rules))
     by_name = Tuple{_LayoutRule,Tuple{Vararg{Symbol}}}[]
     can_ask(i) = !asked[i] && iszero(missing[i]) && rules[i].infer isa _EquationLayout &&
@@ -786,7 +798,7 @@ Base.@nospecializeinfer function _unless_refused(@nospecialize(ask), @nospeciali
 end
 # Whether the text of the rule `infer`, or that of a kernel which it calls, holds a choice.
 _may_choose(@nospecialize(infer)) = infer isa _MathLayout ? any(x -> _has_choice(x, infer.held, infer.author), infer.expressions) :
-    infer isa _ResultsLayout ? _may_choose(infer.call) :
+    infer isa _ResultsLayout ? _may_choose(infer.call) : infer isa _SizedLayout ? _may_choose(infer.own) :
     infer isa _RecipeLayout ? _has_choice(infer.recipe) :
     infer isa _CutLayout ? any(_has_choice, infer.plan.recipes) :
     infer isa _MappedLayout ? _may_choose(infer.cell) :
@@ -1001,9 +1013,10 @@ function _layout_found(s, name::Symbol; again::Bool=false, spare::Bool=true, rou
         for rule in layouts.rules
             n in rule.outputs && !_last_fill(rule) && !(rule in rules) || continue
             push!(rules, rule)
-            append!(pending, rule.inputs)
+            append!(pending, _with_sizes(s, rule).inputs)
         end
     end
+    map!(rule -> _with_sizes(s, rule), rules, rules)
     among = Symbol[n for n in seen if haskey(layouts.spares, n) && (spare || _spare_hinted(s, n))]
     found, unanswered, input = copy(layouts.values), _LayoutRule[], nothing
     # A slice update asks only for the type of the index, which may come
@@ -1382,6 +1395,171 @@ function _layout_call(author, @nospecialize(op), args::Vector{Any}, broadcasted)
     _unknown_layout
 end
 
+# ---- Arrays that are made from sizes ------------------------------------------
+#
+# `zeros(n)`, `ones(d, n)`, `fill(v, n)` and `zeros(size(x))` have a layout in the second pass, where the build knows each size as one of an
+# array: a number of the text, `length(x)`, `size(x, k)`, or a sum, difference or product of these. The layout of a size
+# is `0` and says nothing of its value, here as elsewhere, so the axis is taken from the array `x`, with its origin. At
+# other examples it is that of the other `x`.
+#
+# A name stands for a size where each line that gives it a value gives the same one. Such a name is not looked up by its
+# example: the rule of the equation takes the arrays that the size is read of for its operands too (`_SizedLayout`), so
+# the build asks it again where one of them has another size. A name that is an input, that a loop counts up, or that two
+# arms give different sizes is a number of the run, and there is no layout.
+const _MADE_FROM_SIZES = (:zeros, :ones, :fill)
+const _SIZES = Symbol("#sizes")
+
+# The rule of an equation with the sizes that its names stand for: port => text. The text reads each array under the name
+# of its quantity, `reads`, which are the operands after those of the equation itself.
+struct _SizedLayout <: _EquationLayout
+    own::_MathLayout
+    sizes::Dict{Symbol,Any}
+    reads::Vector{Symbol}
+end
+function (r::_SizedLayout)(args; again::Bool=false, arms=nothing)
+    own = length(args) - length(r.reads)
+    env = _math_values(r.own, args[1:own], again, arms)
+    env[_SIZES] = (r.sizes, Dict{Symbol,Any}(zip(r.reads, args[own+1:end])))
+    results = Any[_layout_of_text(x, env, r.own.author) for x in r.own.expressions]
+    length(results) == 1 ? only(results) : Tuple(results)
+end
+# The rule as the text has it, for what asks about the equation itself.
+_own_rule(rule::_LayoutRule) = rule.infer isa _SizedLayout ?
+    _LayoutRule(rule.inputs[1:end-length(rule.infer.reads)], rule.outputs, rule.infer.own) : rule
+_equation_text(r::_SizedLayout, inputs, outputs) = _equation_text(r.own, inputs[1:end-length(r.reads)], outputs)
+
+# The axis of the size that the text `x` gives, or `nothing`. Its count can be below zero on the way, as in `n - 5 + 6`.
+function _size_axis(@nospecialize(x), env::Dict{Symbol,Any}, author::Module)
+    x isa Integer && !(x isa Bool) && return _NamedExtent(Int(x), Int(x))
+    if x isa Symbol
+        haskey(env, _SIZES) || return nothing
+        sizes, arrays = env[_SIZES]::Tuple{Dict{Symbol,Any},Dict{Symbol,Any}}
+        return haskey(sizes, x) ? _size_axis(sizes[x], arrays, author) : nothing
+    end
+    Meta.isexpr(x, :call) || return nothing
+    fn, operands = _size_function(first(x.args), author), x.args[2:end]
+    if fn === Base.length && length(operands) == 1
+        a = _layout_expr(only(operands), env, author)
+        a isa AbstractArray && return _extent(_flat_extent(a))
+        return a isa Union{Tuple,NamedTuple} ? _NamedExtent(nfields(a), nfields(a)) : nothing
+    elseif fn === Base.size && length(operands) == 2
+        a, k = _layout_expr(first(operands), env, author), last(operands)
+        a isa AbstractArray && k isa Int && k >= 1 || return nothing
+        return k > ndims(a) ? _NamedExtent(1, 1) : _extent(axes(a)[k])
+    elseif fn in (+, -, *) && length(operands) >= 2
+        found = _size_axis(first(operands), env, author)
+        for x in operands[2:end]
+            other = _size_axis(x, env, author)
+            (isnothing(found) || isnothing(other)) && return nothing
+            found = _computed_extent(nameof(fn), found, other)
+        end
+        return found
+    end
+    nothing
+end
+function _computed_extent(op::Symbol, a::_NamedExtent, b::_NamedExtent)
+    n = op === :+ ? a.count + b.count : op === :- ? a.count - b.count : a.count * b.count
+    _NamedExtent(n, a.origin isa Int && b.origin isa Int ? n : _axis_calculation(op, a.origin, b.origin))
+end
+# What the name `f` of a call in a size stands for. A size that a name stands for holds the function itself (`_size_of`).
+_size_function(@nospecialize(f), author::Module) = f isa Union{Symbol,Function} ? _layout_callee(author, f) :
+    f isa GlobalRef ? _layout_callee(f.mod, f.name) : nothing
+
+# `zeros(sizes...)`, `ones(sizes...)` and `fill(value, sizes...)` of Base.
+function _layout_made(f::Symbol, operands, env::Dict{Symbol,Any}, author::Module)
+    any(a -> Meta.isexpr(a, (:parameters, :kw)), operands) && return _unknown_layout
+    value, sizes = 0.0, operands
+    if f === :fill
+        isempty(operands) && return _unknown_layout
+        value, sizes = _layout_expr(first(operands), env, author), operands[2:end]
+        value isa Number && isbitstype(typeof(value)) || return _unknown_layout
+    end
+    isempty(sizes) && return _unknown_layout
+    # `zeros((d, n))`, and `zeros(size(x))`, which takes the axes of `x` over.
+    if length(sizes) == 1 && Meta.isexpr(only(sizes), :tuple)
+        sizes = only(sizes).args
+    elseif length(sizes) == 1 && Meta.isexpr(only(sizes), :call, 2) && _size_function(first(only(sizes).args), author) === Base.size
+        a = _layout_expr(last(only(sizes).args), env, author)
+        return a isa AbstractArray ? _array_example(typeof(value), axes(a), ()) : _unknown_layout
+    end
+    ax = Any[]
+    for x in sizes
+        found = _size_axis(x, env, author)
+        isnothing(found) || found.count < 0 ? (return _unknown_layout) :
+            push!(ax, found.origin isa Int ? Base.OneTo(found.count) : found)
+    end
+    _array_example(typeof(value), Tuple(ax), ())
+end
+_makes_from_sizes(@nospecialize(x)) = x isa Expr && x.head ∉ (:quote, :inert) &&
+    (x.head === :call && (f = first(x.args); (f isa GlobalRef ? f.name : f) in _MADE_FROM_SIZES) || any(_makes_from_sizes, x.args))
+
+# The rule with the sizes that the names in it stand for, as far as the lines written so far say it.
+function _with_sizes(s, rule::_LayoutRule)
+    math = rule.infer
+    math isa _MathLayout && any(_makes_from_sizes, math.expressions) || return rule
+    sizes, reads = Dict{Symbol,Any}(), Symbol[]
+    for (port, n) in zip(math.ports, rule.inputs)
+        size = _size_of(s, n)
+        isnothing(size) || (sizes[port] = size; _size_reads!(reads, size))
+    end
+    isempty(sizes) ? rule : _LayoutRule((rule.inputs..., reads...), rule.outputs, _SizedLayout(math, sizes, reads))
+end
+_size_reads!(reads, @nospecialize(x)) = x isa Symbol ? x in reads || push!(reads, x) :
+    x isa Expr ? foreach(a -> _size_reads!(reads, a), x.args) : nothing
+
+# The size that the quantity `n` stands for, as a text that reads the quantities of arrays: a number, a call of `length` or
+# `size`, or a calculation with them. `nothing` where a line gives the name anything else, or two lines do not agree.
+# Every line that gives a quantity a value has a rule, or hands it an example (`_hand_example!`).
+function _size_of(s, n::Symbol, open::Tuple=())
+    layouts = s.layouts
+    (n in s.entries || n in open || n in s.build.rounds) && return nothing
+    found = nothing
+    agrees(@nospecialize(size)) = !isnothing(size) && (isnothing(found) || found == size) && (found = size; true)
+    for (name, example) in layouts.handed
+        name === n || continue
+        agrees(example isa Returns{Int} ? example.value : nothing) || return nothing
+    end
+    for rules in (layouts.asked, layouts.rules), rule in rules
+        n in rule.outputs && !_goes_back(rule.infer) || continue
+        agrees(_size_in_rule(s, rule, findfirst(==(n), rule.outputs)::Int, (open..., n))) || return nothing
+    end
+    found
+end
+function _size_in_rule(s, rule::_LayoutRule, place::Int, open::Tuple)
+    _gives_same(rule.infer) && return _size_of(s, only(rule.inputs), open)
+    rule = _own_rule(rule)
+    math = rule.infer
+    math isa _MathLayout || return nothing
+    names = Dict{Symbol,Symbol}(zip(math.ports, rule.inputs))
+    length(math.expressions) == length(rule.outputs) && return _size_in_text(s, math.expressions[place], names, math, open)
+    # `d, n = size(M)`.
+    x = only(math.expressions)
+    Meta.isexpr(x, :call, 2) && _size_function(first(x.args), math.author) === Base.size || return nothing
+    array = _size_array(last(x.args), names)
+    isnothing(array) ? nothing : Expr(:call, Base.size, array, place)
+end
+function _size_in_text(s, @nospecialize(x), names::Dict{Symbol,Symbol}, math::_MathLayout, open::Tuple)
+    x isa Integer && !(x isa Bool) && return Int(x)
+    x isa Symbol && return haskey(names, x) ? _size_of(s, names[x], open) : nothing
+    Meta.isexpr(x, :call) || return nothing
+    fn, operands = _size_function(first(x.args), math.author), x.args[2:end]
+    if fn === Base.length && length(operands) == 1 || fn === Base.size && length(operands) == 2 && last(operands) isa Int
+        array = _size_array(first(operands), names)
+        return isnothing(array) ? nothing : Expr(:call, fn, array, operands[2:end]...)
+    elseif fn in (+, -, *) && length(operands) >= 2
+        sizes = Any[_size_in_text(s, a, names, math, open) for a in operands]
+        return any(isnothing, sizes) ? nothing : Expr(:call, fn, sizes...)
+    end
+    nothing
+end
+# The array `x`, a name, or a field or a numbered part of one, as a text that reads quantities.
+function _size_array(@nospecialize(x), names::Dict{Symbol,Symbol})
+    x isa Symbol && return get(names, x, nothing)
+    Meta.isexpr(x, :., 2) && last(x.args) isa QuoteNode || Meta.isexpr(x, :ref, 2) && last(x.args) isa Int || return nothing
+    of = _size_array(first(x.args), names)
+    isnothing(of) ? nothing : Expr(x.head, of, last(x.args))
+end
+
 # The forms that have a layout in the second pass only (`_resolve_layouts!`).
 # It is asked where `_layout_call` has no answer.
 function _layout_call_more(author, @nospecialize(op), args::Vector{Any}, broadcasted)
@@ -1576,6 +1754,7 @@ end
 # names the only way out. Empty where the equation calls no kernel, and where no call lacks one of the two things that
 # are told apart here.
 function _kernel_call_said(s, rule::_LayoutRule)
+    rule = _own_rule(rule)
     own = rule.infer isa _CallLayout ? rule.infer.own : rule.infer
     math = own isa _ResultsLayout ? own.call : own
     math isa _MathLayout || return "", false
@@ -1602,6 +1781,7 @@ end
 # Why the choice in the equation of `rule` has no layout, as a sentence of the refusal, where each arm has one, and whether
 # that sentence has the way out.
 function _choice_said(s, rule::_LayoutRule)
+    rule = _own_rule(rule)
     math = rule.infer
     math isa _MathLayout && length(math.expressions) == 1 || return "", false
     x = _strip_block(only(math.expressions))
@@ -2064,6 +2244,9 @@ function _layout_expr(@nospecialize(x), env::Dict{Symbol,Any}, author::Module)
         end
     end
     held === _not_built || return _layout_plain_call(author, held, operands, env, author, dotted || _kr_undotted(f) !== f, f)
+    if !dotted && f in _MADE_FROM_SIZES && haskey(env, _SECOND_PASS) && _layout_callee(scope, f) === getglobal(Base, f)
+        return _layout_made(f, operands, env, author)
+    end
     if !dotted && haskey(env, _SECOND_PASS) && haskey(_JOINS, f) && isdefined(scope, f) && getglobal(scope, f) === getglobal(Base, f)
         started = _layout_started(scope, f, operands, env, author)
         started === _unknown_layout || return started
