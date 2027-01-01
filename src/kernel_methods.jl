@@ -4800,7 +4800,7 @@ Base.@nospecializeinfer function _kernel_holds(s, @nospecialize(values::Tuple), 
     _holds_record(values) && return true
     for i in 1:nfields(values)
         value = getfield(values, i)
-        value isa _Built && return true
+        value isa Union{_Built,Tuple} && return true
         getfield(targets, i) isa _Name && _is_fixed_name(s, value) && return true
         # A name that is held before a later step stands for what `value` is, if that is no number or array of the
         # run (`_kernel_keeps`): `_kernel_store!` gives it that.
@@ -5151,8 +5151,10 @@ function _part_slot(s, name::Symbol)
     _said_anew!(s, slot, name)
 end
 
-# Build each pass with the corresponding part under each name of the loop.
-function _kernel_zip(f, s, names, lists, assigned)
+# Build each pass with the corresponding part under each name of the loop. What the name `gather` stands for after each of
+# them is kept as a tuple under that name, for the line behind the loop (`_kernel_gathered!`).
+function _kernel_zip(f, s, names, lists, assigned, gather::Union{Nothing,Symbol}=nothing)
+    isnothing(gather) || foreach(x -> _check_mapped_list(s.source, x), lists)
     parts = map(x -> _zip_parts!(s.source, x), lists)
     n = length(first(parts))
     all(xs -> length(xs) == n, parts) || throw(ArgumentError(
@@ -5169,13 +5171,14 @@ function _kernel_zip(f, s, names, lists, assigned)
     absent = filter(name -> name ∉ names && get(s.arguments, name, nothing) === _Built(nothing), assigned)
     frame = s.source.build.frame
     outer = copy(frame.anew)
-    steps = MethodInstruction[]
+    steps, cells = MethodInstruction[], Any[]
     for entries in zip(parts...)
         args = merge(s.arguments, _kernel_arguments(names, entries))
         for name in locals
             args[name] = _part_slot(s, name)
         end
         push!(steps, f(_kernel_subscope(s, args, s.handed)))
+        isnothing(gather) || push!(cells, args[gather])
         # The next part, and the lines after the loop, go on from what this one made of the names around the loop.
         _keep_names!(s, args, (names..., locals...))
         # A name that a part gives its first value has none in the next (`_had_value`, `_kernel_bind!`).
@@ -5186,8 +5189,17 @@ function _kernel_zip(f, s, names, lists, assigned)
         union!(frame.anew, absent)
     end
     frame.anew = outer
+    isnothing(gather) || (s.arguments[gather] = Tuple(cells))
     Sequence(steps...)
 end
+function _check_mapped_list(ctx, x)
+    x isa Symbol || return
+    T = _type_so_far(ctx, x; spare=false)
+    T <: Tuple && isconcretetype(T) || throw(ArgumentError("`map` calls a method for each entry of $(_said_bare(ctx, x)), " *
+        "and the build writes a call for each entry of a tuple of known length only. Over an array write a comprehension, as " *
+        "in `[method(v) for v in x]`"))
+end
+_kernel_gathered!(s, name::Symbol, gather::Symbol) = _kernel_store!(s, (_Name(name),), (pop!(s.arguments, gather),))
 
 # `of` says what the author wrote, where `x` is a statement of the syntax pass (`_Authored`).
 function _kr_block(x, env, line, caller, derived, of=nothing)
@@ -5213,6 +5225,8 @@ function _kr_block(x, env, line, caller, derived, of=nothing)
         return length(items) == 1 ? only(items) : _kr_call(:Sequence,items...)
     elseif x.head === :(=) || x.head === :(.=)
         Meta.isexpr(last(x.args),:kr_map) && return _kr_map(x.args...,env,caller)
+        Meta.isexpr(last(x.args),:kr_gathered) &&
+            return _kr_call(:_kernel_gathered!,env,QuoteNode(first(x.args)),only(last(x.args).args))
         if Meta.isexpr(last(x.args),:kr_collect)
             field, index, source, axis, number = last(x.args).args
             return _kr_call(:_kernel_collect, env, _kr_member(first(x.args),env),
@@ -5387,12 +5401,14 @@ function _kr_block(x, env, line, caller, derived, of=nothing)
         derived && _kr_no_step("a `for` loop stands", "loop")
         (i, range), body = x.args[1].args,x.args[2]
         if Meta.isexpr(range,:call) && first(range.args) === :zip
-            lists = Expr(:tuple, (_kr_member(a, env) for a in range.args[2:end])...)
+            gathers = Meta.isexpr(range.args[2],:parameters)
+            lists = Expr(:tuple, (_kr_member(a, env) for a in range.args[2+gathers:end])...)
             scope = gensym(:part)
             assigned = Symbol[]
             _kernel_locals!(assigned, body)
             return _kr_call(:_kernel_zip, Expr(:->, scope, _kr_block(body,scope,line,caller,false)), env,
-                QuoteNode(Tuple(i.args)), lists, QuoteNode(Tuple(unique(assigned))))
+                QuoteNode(Tuple(i.args)), lists, QuoteNode(Tuple(unique(assigned))),
+                (gathers ? (last(only(range.args[2].args).args),) : ())...)
         end
         Meta.isexpr(range,:call,3) && range.args[1] === :(:) && range.args[2] === 1 ||
             throw(ArgumentError("expected a counted 1:n kernel loop"))
