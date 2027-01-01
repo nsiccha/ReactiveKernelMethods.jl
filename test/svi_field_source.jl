@@ -34,7 +34,7 @@
 #
 # | Piece | Generated | Compared with | Fixture |
 # | --- | --- | --- | --- |
-# | 9, kernels | `length_scale` and `pattern_correlation`, the two kernels that are given BRM's kernel as their last argument, called natively | BRM's native `_svi_field_length` and `_svi_sweep_correlation`, to 1e-12 | the five points, two channels |
+# | 9, parts | `length_scale`, a kernel that is given BRM's as its last argument, called natively, and `correlation` of `_field_patterns`, on three targets | BRM's native `_svi_field_length` and `_svi_sweep_correlation`, to 1e-12 | the five points, two channels |
 # | 9, a conditional | `pattern_conditional` of `_packed_field`, on three targets | BRM's native `_svi_field_pattern_solve` and the slopes of `_svi_sweep_correlation`, to 1e-12 | every pattern of the five points |
 # | 9, readers | `draw_readers!` of `_field_readers`, on three targets | the mean plus BRM's native `_svi_unit_offset`, at the offset of what the model calls the station; a padding slot writes nothing; a structured station that is too narrow to step is reported | a dense bucket and a structured one |
 # | 9, the term of an owner | `prepare_packed_fields!` and then `add_packed_fields!`, as one method of a state that declares the readers and the fields as the fit does, on three targets | BRM's native `_brm_vecchia_local!`: the value and the gradients in the owner's states, the shared states and both length scales to 2e-10, in the factor's coordinate against a difference to 2e-9 | the five points with owners 1, 0, 2, 1, 2, each owner and an owner without states, one channel with a known factor and two with a sampled one |
@@ -76,7 +76,7 @@ import ReactiveKernels
 import Enzyme
 import BayesianRegressionModels as BRM
 import ReactiveKernelMethods: @kernel, PureKernel, _SVI_FIELD_RESULTS, _svi_field_kernels, _named_field_kernels,
-    length_scale, pattern_correlation, conditional_row, _field_factor_jacobian, _field_factor_tangent,
+    length_scale, _field_patterns, conditional_row, _field_factor_jacobian, _field_factor_tangent,
     _conditional_row_tangent, _packed_field, _field_readers, draw_readers!, prepare_packed_fields!, add_packed_fields!,
     _field_sweep, prepare_field_sweeps!, shared_sweep_term!, station_sweep_term!
 const RKM = ReactiveKernelMethods
@@ -241,58 +241,90 @@ const PASSES = ((; focus=1, point=[0.25, -0.6], owner=1, share=true), (; focus=2
 #
 # A method of a state is built with `compile_state_transition`, as the pieces
 # before this one are (src/svi_coupling.jl), with everything the texts call by
-# name bound. The three kernels of the texts that are given a kernel of BRM
-# (`length_scale`, `pattern_correlation`, `conditional_row`) are in the module
-# and need no binding. They are also called on their own, natively.
+# name bound. The two kernels of the texts that are given kernels of BRM
+# (`length_scale`, `conditional_row`) are in the module and need no binding.
+# They are also called on their own, natively.
 #
 # Three things below are written without a tested example. A state that
 # declares another text's state as a part, or a list of them, by an equation
 # and calls its methods (`_packed_step`, `_section_pass`, `_shared_terms`):
 # this is how the fit holds the readers and the fields (`_svi_fit` in
 # src/svi_iteration.jl), because a record that arrives as an input has fields
-# and no methods. A returned record gives one output per field. A derivative
-# kernel is bound as ReactiveKernels returns it.
+# and no methods. The outputs of a build are the plain names that the built
+# method returns, so each state below names the fields of the records it reads.
 
 const BRM_KERNELS = BRM._rk_svi_kernels()
 # BRM's kernels as the texts bind them, with the names of their results.
 const NAMED = _named_field_kernels(_svi_field_kernels(BRM_KERNELS; sweep=true))
 # With them the derivatives, of which one is built from a kernel of the texts.
-const BOUND = (; NAMED..., conditional_row_tangent=_conditional_row_tangent(),
+# `centering_control` is mapped over an array of logits, as the texts call it.
+const BOUND = (; NAMED..., centering_control=RKM.MappedKernel(NAMED.centering_control; mapped=(true,)),
+    conditional_row_tangent=_conditional_row_tangent(),
     field_lkj_jacobian=_field_factor_jacobian(BRM_KERNELS.field_lkj),
     field_lkj_tangent=_field_factor_tangent(BRM_KERNELS.field_lkj))
 # `constants` holds what the build fixes of a table, such as whether the
 # stations of a bucket are structured.
-compiled(state, method, inputs, outputs; constants=(;)) =
-    compile_state_transition(state, method, inputs; bindings=BOUND, outputs, constants)
+compiled(state, method, inputs, outputs; constants=(;), hints=(;)) =
+    compile_state_transition(state, method, inputs; bindings=BOUND, outputs, constants, hints)
+# The build cannot know the shape of what a derivative kernel returns, so `hints` has an example of its results: the
+# factor of two channels and a row of `plan`, each with its slope in one coordinate.
+slope_examples(plan) = (; field_lkj_tangent=(zeros(2, 2), zeros(2, 2)),
+    conditional_row_tangent=(zeros(size(plan.parent, 1) + 1), zeros(size(plan.parent, 1) + 1)))
 
 # What a step computes of the packed fields for one owner, in the order the
 # iteration calls the texts: the draws of the readers, the laws at the global
-# draw, and the owner's term with its gradients. `drawn` holds the storage of
+# draw, and the owner's term with its gradients. `storage` holds the arrays of
 # the readers' draws and `tables` the table of each field.
-@kernel _packed_step(drawn, tables) = begin
-    readers = _field_readers(drawn.offset, drawn.values)
+@kernel _packed_step(storage, tables) = begin
+    readers = _field_readers(storage.offset, storage.values)
     fields = map(_packed_field, tables)
     term!(; buckets, models, stations, couplings, draws, patterns, plans, owner, globals, point, epsilon, eta) = begin
         prepared = prepare_packed_fields!(readers, fields; buckets, models, stations, couplings, draws, patterns,
             globals, epsilon, eta)
         gradient = (; globals=zero(globals), point=zero(point))
         value = add_packed_fields!(gradient, fields; laws=prepared.laws, plans, owner, globals, point, readers)
-        return (; value, globals_slope=gradient.globals, point_slope=gradient.point, valid=prepared.valid,
-            narrow=prepared.narrow, offset=readers.offset, drawn=readers.values)
+        globals_slope, point_slope = gradient.globals, gradient.point
+        valid, narrow = prepared.valid, prepared.narrow
+        offset, drawn = readers.offset, readers.values
+        return value, globals_slope, point_slope, valid, narrow, offset, drawn
     end
 end
 const PACKED_OUTPUTS = (:value, :globals_slope, :point_slope, :valid, :narrow, :offset, :drawn)
 function packed_step(fx, i)
     r = packed_readers(fx)
-    compiled(_packed_step, :term!, (; r.drawn, tables=(fx.field,), r.buckets, r.models, r.stations, r.couplings,
+    compiled(_packed_step, :term!, (; storage=r.drawn, tables=(fx.field,), r.buckets, r.models, r.stations, r.couplings,
         r.draws, patterns=(fx.patterns,), plans=(packed_plan(fx, i),), owner=i, fx.globals, point=point_of(fx, i),
         epsilon=zeros(0), eta=zeros(0)), PACKED_OUTPUTS; r.constants)
 end
 
-# The rows of a plan. No method of the state reads the section before
-# `prepare!` sets it.
-solved_rows_of(fx, plan) = compiled(_field_sweep, :solved_rows, (; fx.field, section=nothing, plan, globals=HYPER),
-    (:values, :slopes, :valid))
+# The correlation of one pattern of a field, and the conditional that follows from it.
+@kernel _pattern_pass(table) = begin
+    packed = _packed_field(table)
+    patterns = _field_patterns(table)
+    correlated(; p, spatial, temporal) = begin
+        K = correlation(patterns; p, spatial, temporal)
+        value, spatial_slope, temporal_slope = K.value, K.spatial_slope, K.temporal_slope
+        return value, spatial_slope, temporal_slope
+    end
+    conditional(; p, spatial, temporal) = begin
+        at = pattern_conditional(packed; p, spatial, temporal)
+        weights, variance, system, solved = at.weights, at.variance, at.system, at.solved
+        spatial_slope, temporal_slope = at.spatial_slope, at.temporal_slope
+        return weights, variance, system, solved, spatial_slope, temporal_slope
+    end
+end
+
+# The rows of a plan. They read no section: `prepare!` is what sets it.
+@kernel _row_pass(table, start) = begin
+    sweep = _field_sweep(table, start)
+    rows(; plan, globals) = begin
+        solved = solved_rows(sweep; plan, globals)
+        values, slopes, valid = solved.values, solved.slopes, solved.valid
+        return values, slopes, valid
+    end
+end
+solved_rows_of(fx, plan) = compiled(_row_pass, :rows, (; table=fx.field, start=blank_section(fx.field, plan), plan,
+    globals=HYPER), (:values, :slopes, :valid); hints=slope_examples(plan))
 
 # The methods of one section in the order a term calls them, with their
 # results under names. `model_slope` stands for the model's slope in the field
@@ -307,21 +339,23 @@ solved_rows_of(fx, plan) = compiled(_field_sweep, :solved_rows, (; fx.field, sec
         gradient = (; globals=zero(globals), point=zero(point), logits=zero(logits))
         pull_back!(sweep, gradient; y_gradient=own.y_gradient .+ model_slope, raw=at.raw, location=at.location, focus,
             share)
-        return (; y=at.y, density=own.density, y_gradient=own.y_gradient, hyper_gradient=own.hyper_gradient,
-            log_jacobian=moved, globals_slope=gradient.globals, point_slope=gradient.point,
-            logits_slope=gradient.logits)
+        y, density, y_gradient, hyper_gradient = at.y, own.density, own.y_gradient, own.hyper_gradient
+        globals_slope, point_slope, logits_slope = gradient.globals, gradient.point, gradient.logits
+        return y, density, y_gradient, hyper_gradient, moved, globals_slope, point_slope, logits_slope
     end
-    slope!(; direction) = begin
-        return (; slope=value_slope(sweep; direction))
+    slope_of(; direction) = begin
+        slope = value_slope(sweep; direction)
+        return slope
     end
     section!(; plan, globals, joint, logits) = begin
         valid = prepare!(sweep; plan, globals, joint, logits)
         made = sweep.section
-        return (; valid, raw=made.raw, kept=made.kept, c=made.c, D=made.D, H=made.H, logD=made.logD, w=made.w,
-            logsd=made.logsd, J=made.J)
+        raw, kept, c, w, logsd, J = made.raw, made.kept, made.c, made.w, made.logsd, made.J
+        D, H, logD = made.D, made.H, made.logD
+        return valid, raw, kept, c, D, H, logD, w, logsd, J
     end
 end
-const PASS_OUTPUTS = (:y, :density, :y_gradient, :hyper_gradient, :log_jacobian, :globals_slope, :point_slope, :logits_slope)
+const PASS_OUTPUTS = (:y, :density, :y_gradient, :hyper_gradient, :moved, :globals_slope, :point_slope, :logits_slope)
 cells_of(focus) = count(==(focus), SECTION.owner[ROWS])
 section_pass(at) = compiled(_section_pass, :pass!, (; table=MAP_FIELD, start=SECTION, at.focus, at.point,
     logits=zeros(focus_cells(at)), at.owner, at.share, globals=MAP_GLOBALS, model_slope=MODEL_SLOPE), PASS_OUTPUTS)
@@ -335,7 +369,8 @@ focus_cells(at) = at.focus > 0 ? cells_of(at.focus) : 0
     shared!(; globals) = begin
         gradient = (; globals=zero(globals), point=zeros(0), logits=zeros(0))
         value = shared_sweep_term!(gradient, sweeps)
-        return (; value, globals_slope=gradient.globals)
+        globals_slope = gradient.globals
+        return value, globals_slope
     end
 end
 
@@ -442,17 +477,15 @@ end
 
 # ---- Piece 9: packed fields ------------------------------------------------------
 
-# The three kernels of the texts that are given a kernel of BRM, prepared so
+# The two kernels of the texts that are given kernels of BRM, prepared so
 # that their results are read by name. Natively the kernel they are given is
 # BRM's as the texts bind it, prepared with the names of its results.
 const LENGTH_SCALE = ReactiveKernels.prepare(length_scale; want=(; value=:value, slope=:slope))
-const PATTERN_CORRELATION = ReactiveKernels.prepare(pattern_correlation;
-    want=(; value=:value, spatial_slope=:spatial_slope, temporal_slope=:temporal_slope))
 const CONDITIONAL_ROW = ReactiveKernels.prepare(conditional_row; want=(; values=:values, valid=:valid))
-correlation_of(geo, spatial, temporal) =
-    PATTERN_CORRELATION(geo.east, geo.north, geo.lag, geo.active, spatial, temporal, NAMED.sweep_correlation.prepared)
+correlation_of(table, p, spatial, temporal) = compiled(_pattern_pass, :correlated, (; table, p, spatial, temporal),
+    (:value, :spatial_slope, :temporal_slope))
 
-@testset "piece 9: a length scale and the correlation of a pattern, as kernels that are given BRM's" begin
+@testset "piece 9: a length scale and the correlation of a pattern" begin
     fx = packed_fixture(2)
     for (scale, native) in ((SPATIAL, BRM._svi_field_length(NaN, 0.1, HYPER[1], true)),
                             (TEMPORAL, BRM._svi_field_length(NaN, 0.0, HYPER[2], true)),
@@ -463,11 +496,12 @@ correlation_of(geo, spatial, temporal) =
     end
     spatial, temporal = 0.1 + exp(HYPER[1]), exp(HYPER[2])
     for p in fx.patterns[1:end-1]
-        geo, pairs = pattern_points(fx, p), native_pairs(fx, p, spatial, temporal)
-        at = correlation_of(geo, spatial, temporal)
-        @test at.value ≈ getindex.(pairs, 1) atol=1e-12
-        @test at.spatial_slope ≈ getindex.(pairs, 2) atol=1e-12
-        @test at.temporal_slope ≈ getindex.(pairs, 3) atol=1e-12
+        pairs = native_pairs(fx, p, spatial, temporal)
+        on_targets(correlation_of(fx.field, p, spatial, temporal), "correlation_$p") do at
+            @test at.value ≈ getindex.(pairs, 1) atol=1e-12
+            @test at.spatial_slope ≈ getindex.(pairs, 2) atol=1e-12
+            @test at.temporal_slope ≈ getindex.(pairs, 3) atol=1e-12
+        end
     end
 end
 
@@ -478,7 +512,7 @@ end
     correlation = getindex.(pairs, 1)
     b, variance, factor, pivot = BRM._svi_field_pattern_solve(correlation[2:end, 2:end], correlation[2:end, 1])
     @test pivot == 1 && variance > 0
-    s = compiled(_packed_field, :pattern_conditional, (; fx.field, p, spatial, temporal),
+    s = compiled(_pattern_pass, :conditional, (; table=fx.field, p, spatial, temporal),
         (:weights, :variance, :system, :solved, :spatial_slope, :temporal_slope))
     on_targets(s, "conditional_$p") do at
         @test at.solved
@@ -550,8 +584,7 @@ end
     given = (NAMED.field_system.prepared, NAMED.sweep_row.prepared)
     row(correlation, factor) = CONDITIONAL_ROW(correlation, factor, fx.count, 2, given...)
     tangent = BOUND.conditional_row_tangent
-    geo = map(a -> a[:, 1], fx.field.geometry)
-    K = correlation_of(geo, 0.1 + exp(HYPER[1]), exp(HYPER[2]))
+    K = run!(correlation_of(fx.field, 1, 0.1 + exp(HYPER[1]), exp(HYPER[2])))
     L = lkj(HYPER[3])
     at = row(K.value, L)
     @test at.valid
@@ -591,7 +624,8 @@ end
     maps = BRM._svi_sweep_map.(control, logsd)
     saved = 0.8 + only(BRM._svi_carried_shift([0.3 -0.2], HYPER[1:2], [0.05, -0.1]))
     s = compiled(_section_pass, :section!, (; table=fx.field, start=blank_section(fx.field, fx.plan), fx.plan,
-        globals=HYPER, fx.joint, fx.logits), (:valid, :raw, :kept, :c, :D, :H, :logD, :w, :logsd, :J))
+        globals=HYPER, fx.joint, fx.logits), (:valid, :raw, :kept, :c, :D, :H, :logD, :w, :logsd, :J);
+        hints=(; slope_examples(fx.plan)..., centering_control=zeros(length(fx.plan.ids))))
     on_targets(s, "section") do at
         @test at.valid
         @test at.kept == [0, 1, 0]
@@ -615,7 +649,7 @@ end
         @test at.y_gradient[ROWS] ≈ reference.y_gradient atol=1e-12
         @test iszero(at.y_gradient[end])
         @test at.hyper_gradient ≈ reference.hyper_gradient atol=1e-12
-        @test at.log_jacobian ≈ reference.log_jacobian atol=1e-12
+        @test at.moved ≈ reference.log_jacobian atol=1e-12
         @test at.globals_slope ≈ reference.globals_slope atol=1e-12
         @test at.point_slope ≈ reference.point_slope atol=1e-12
         @test at.logits_slope ≈ reference.logits_slope atol=1e-12
@@ -629,7 +663,7 @@ end
     # slope is read and not computed, so it is equal on every target.
     slope = zeros(6)
     slope[1:3] = direction[7:9]
-    s = compiled(_section_pass, :slope!, (; table=MAP_FIELD, start=SECTION, direction), (:slope,))
+    s = compiled(_section_pass, :slope_of, (; table=MAP_FIELD, start=SECTION, direction), (:slope,))
     on_targets(s, "slope") do at
         @test at.slope == slope
     end

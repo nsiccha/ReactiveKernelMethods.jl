@@ -18,8 +18,9 @@
 # point of a step holds the global draw and one draw of every station the batch
 # reads. The conventions are those of `svi_fields.jl`. `sweep_*`, `field_*`,
 # `centering_control` and `carried_shift` are BRM's kernels, called by name as
-# that file says, and `length_scale` and `pattern_correlation` are its kernels,
-# which take BRM's as their last argument. The model is called by name, and the
+# that file says (`centering_control` is bound mapped over an array of logits,
+# as in `svi_station_terms.jl`). The kernel `length_scale` and the state
+# `_field_patterns` are that file's. The model is called by name, and the
 # names are bound where a method is built: `station_logdensity_slope(joint,
 # owner)` gives a station's density with its slope in the joint point, and
 # `model_values(joint)` the values that a centering reads. No derivative is
@@ -58,19 +59,21 @@ _conditional_row_tangent() =
 
 # The slope of the factor of the channel correlation along a direction of its
 # segment. Bound as `field_lkj_tangent` where a method is built.
-_field_factor_tangent(field_lkj) =
-    ad_value_and_pushforward_kernel(field_lkj, AutoEnzyme(); active=:segment, want=:result)
+_field_factor_tangent(field_lkj) = _derivative_call(
+    ad_value_and_pushforward_kernel(field_lkj, AutoEnzyme(); active=:segment, want=:result),
+    (:segment, :channels, :direction), (:factor, :slope))
 
 # One field. `section` is the field at the coordinates of the current batch.
 # `field.authored` says whether the model authors the field's conditionals.
 @kernel _field_sweep(field, section) = begin
-    hyper = eachindex(field.hyper)
+    patterns = _field_patterns(field)
 
     # The slope of the factor of the channel correlation along hyperparameter
     # u, at the hyperparameters x. A known factor has none.
     factor_slope(; x, u) = begin
         isnothing(field.known) || return zero(field.known)
-        _, slope = field_lkj_tangent(x[field.places], field.channels, float.(field.places .== u))
+        direction = [place == u ? one(eltype(x)) : zero(eltype(x)) for place in field.places]
+        _, slope = field_lkj_tangent(x[field.places], field.channels, direction)
         return slope
     end
 
@@ -91,18 +94,18 @@ _field_factor_tangent(field_lkj) =
     # slopes in all of its entries, a scale-only row in its scale and any other
     # row none.
     row_with_slopes(; p, spatial, temporal, L, dL, full, scale_only) = begin
-        K = pattern_correlation(field.geometry.east[:, p], field.geometry.north[:, p], field.geometry.lag[:, p],
-            field.geometry.active[:, p], spatial.value, temporal.value, sweep_correlation)
+        K = correlation(patterns; p, spatial=spatial.value, temporal=temporal.value)
         count, c = field.count[p], field.c[p]
         row = conditional_row(K.value, L, count, c, field_system, sweep_row)
         entries = eachindex(row.values)
-        slope = zeros(length(entries), length(hyper))
+        slope = zeros(length(entries), length(field.hyper))
         # A row without slopes takes no derivative.
         if full || scale_only
             # The slope of the whole row along each hyperparameter, one column each.
             along = stack([row_slope(; K, L, dL=dL[:, :, u], spatial=spatial.slope * (u == field.spatial.place),
-                temporal=temporal.slope * (u == field.temporal.place), count, c) for u in hyper])
-            slope = [full || e == last(entries) ? along[e, u] : zero(eltype(row.values)) for e in entries, u in hyper]
+                temporal=temporal.slope * (u == field.temporal.place), count, c) for u in eachindex(field.hyper)])
+            slope = [full || e == last(entries) ? along[e, u] : zero(eltype(row.values))
+                for e in entries, u in eachindex(field.hyper)]
         end
         scale = sweep_logsd(row.values[end], slope[end, :])
         return (; values=[row.values[1:end-1]; scale.logsd], slopes=[slope[1:end-1, :]; transpose(scale.partials)],
@@ -125,8 +128,8 @@ _field_factor_tangent(field_lkj) =
         temporal = length_scale(field.temporal.known, field.temporal.floor, field.temporal.place, x, field_length)
         L = isnothing(field.known) ? field_lkj(x[field.places], field.channels) : field.known
         # The slope of the factor along each hyperparameter, with the hyperparameter as the last axis.
-        dL = stack([factor_slope(; x, u) for u in hyper])
-        values, slopes = zeros(entries, length(rows)), zeros(entries, length(hyper), length(rows))
+        dL = stack([factor_slope(; x, u) for u in eachindex(field.hyper)])
+        values, slopes = zeros(entries, length(rows)), zeros(entries, length(field.hyper), length(rows))
         valid = spatial.value > 0 && isfinite(spatial.value) && temporal.value > 0 && isfinite(temporal.value)
         # One row after the other, in the order of the list. A row that pads
         # the list, or that shares the row of another coordinate, is skipped:
@@ -160,7 +163,10 @@ _field_factor_tangent(field_lkj) =
     prepare!(; plan, globals, joint, logits) = begin
         ids = plan.ids
         solved = solved_rows(; plan, globals)
-        c = [field.control[i] > 0 ? centering_control(logits[field.control[i]]) : field.fixed[i] for i in ids]
+        # `centering_control` takes an array of logits. A fixed control has no logit, and what it gets here is not read.
+        own_logits = [field.control[i] > 0 ? logits[field.control[i]] : zero(eltype(logits)) for i in ids]
+        controls = centering_control(own_logits)
+        c = [field.control[ids[k]] > 0 ? controls[k] : field.fixed[ids[k]] for k in eachindex(ids)]
         maps = [sweep_map(c[k], solved.values[end, k]) for k in eachindex(ids)]
         raw = joint[field.position[ids]]
         kept = zero(ids)
@@ -200,8 +206,8 @@ _field_factor_tangent(field_lkj) =
     # part of the global draw and keep it. So the slope is `direction` at the
     # entries written and 0 at every other coordinate.
     value_slope(; direction) = begin
-        return [section.plan.active[k] && section.owner[k] > 0 ? direction[section.position[k]] : zero(eltype(direction))
-                for k in eachindex(section.position)]
+        return [section.plan.active[k] && section.owner[k] > 0 ? direction[section.position[k]] :
+                zero(eltype(direction)) for k in eachindex(section.position)]
     end
 
     # The log Jacobian of the map at the coordinates of `owner`.
@@ -230,11 +236,11 @@ _field_factor_tangent(field_lkj) =
             used[a, k] || continue
             y_gradient[parent[a, k]] += section.w[a, k] * score[k]
         end
-        hyper_gradient = zeros(length(hyper))
+        hyper_gradient = zeros(length(field.hyper))
         if share
-            mean_slope = [sum(section.J[1:end-1, u, k] .* at_parents[:, k]) for k in rows, u in hyper]
+            mean_slope = [sum(section.J[1:end-1, u, k] .* at_parents[:, k]) for k in rows, u in eachindex(field.hyper)]
             through = [sweep_prior_gradient(score[k], mean_slope[k, u], logsd_bar[k], section.J[end, u, k])
-                       for k in rows, u in hyper]
+                       for k in rows, u in eachindex(field.hyper)]
             hyper_gradient = vec(sum(through; dims=1))
         end
         return (; density=sum(density), y_gradient, hyper_gradient)
@@ -273,9 +279,9 @@ _field_factor_tangent(field_lkj) =
     hyper_pullback(; y_gradient, back) = begin
         rows, parents = eachindex(y_gradient), axes(section.plan.parent, 1)
         parent, J = section.plan.parent, section.J
-        through_rows = [sum(sweep_hyper(y_gradient[k], section.H[k], back.x[a, k], J[a, u, k], back.x_bar[a, k],
-            section.c[parent[a, k]], J[end, u, parent[a, k]], true) for a in parents, k in rows;
-            init=zero(eltype(y_gradient))) for u in hyper]
+        through_rows = [sum([sweep_hyper(y_gradient[k], section.H[k], back.x[a, k], J[a, u, k], back.x_bar[a, k],
+            section.c[parent[a, k]], J[end, u, parent[a, k]], true) for a in parents, k in rows])
+            for u in eachindex(field.hyper)]
         scale_bar = [back.has_map[k] ? back.logsd_bar[k] : zero(eltype(back.logsd_bar)) for k in rows]
         return through_rows .+ J[end, :, :] * scale_bar
     end
@@ -342,7 +348,7 @@ end
             before = readers.offset[model.owners[i]]
             packed = readers.values[before .+ (1:d)]
             if !isnothing(target.centering)
-                packed, _ = recentered(target.centering, packed, centering_control.(station.logits[:, i]), frame;
+                packed, _ = recentered(target.centering, packed, centering_control(station.logits[:, i]), frame;
                     station=i, to_model=true)
             end
             joint[model.station_entries[:, i]] = packed
@@ -362,7 +368,7 @@ end
 # nothing is added to `gradient.point` or to `gradient.logits`.
 @kernel shared_sweep_term!(gradient, sweeps) = begin
     value = zero(eltype(gradient.globals))
-    for sweep in sweeps
+    for (sweep,) in zip(sweeps)
         sweep.field.authored || continue
         at = field_values(sweep; focus=0, point=zeros(0))
         own = prior(sweep; y=at.y, owner=0, share=true)

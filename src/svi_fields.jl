@@ -23,11 +23,12 @@
 # are the same for every field, so they are called by name and bound where a
 # method is built. A method of a state gets bound names and a kernel outside a
 # state does not, so what calls one of BRM's kernels is a method of a state.
-# Two kinds of kernel cannot be that: a kernel that this file and
-# `svi_sweep.jl` both call, and a kernel that a derivative goes through. Such a
-# kernel takes the kernels of BRM that it calls as its last arguments, and the
-# method that calls it passes the bound names:
-# `length_scale(known, floor, place, globals, field_length)`. A function is
+# What this file and `svi_sweep.jl` both need is a method of a state that the
+# states of both hold (`_field_patterns`), or a kernel. A kernel takes the
+# kernels of BRM that it calls as its last arguments, and the method that calls
+# it passes the bound names:
+# `length_scale(known, floor, place, globals, field_length)`. So does a kernel
+# that a derivative goes through, which cannot be a method. A function is
 # fixed when the method is built and is no input of the program. Only the
 # argument that names the function is a plain name. Any other is a path, a
 # slice or an expression, as in a call without a function.
@@ -75,28 +76,46 @@ _named_field_kernels(kernels) =
     (; value, slope) = field_length(known, floor, coordinate, sampled)
 end
 
-# The correlation of the points of one pattern, the state first and then its
-# parents: its `value`, and its slopes in the two length scales
-# (`spatial_slope`, `temporal_slope`). `east`, `north`, `lag` and `active` are
-# those of the pattern's points. Both files call it, with BRM's
-# `sweep_correlation` as the last argument.
-@kernel pattern_correlation(east, north, lag, active, spatial, temporal, sweep_correlation) = begin
-    points = eachindex(active)
-    pairs = [sweep_correlation(east, north, lag, active, i, j, spatial, temporal) for i in points, j in points]
-    value = [pair.value for pair in pairs]
-    spatial_slope = [pair.spatial_slope for pair in pairs]
-    temporal_slope = [pair.temporal_slope for pair in pairs]
+# The points of every pattern of a field: the state first and then its parents.
+# The states of both files hold one.
+@kernel _field_patterns(field) = begin
+    # The correlation of the points of pattern p: its `value`, and its slopes in
+    # the two length scales (`spatial_slope`, `temporal_slope`).
+    correlation(; p, spatial, temporal) = begin
+        geometry = field.geometry
+        east, north, lag, active = geometry.east[:, p], geometry.north[:, p], geometry.lag[:, p], geometry.active[:, p]
+        pairs = [sweep_correlation(east, north, lag, active, i, j, spatial, temporal)
+            for i in eachindex(active), j in eachindex(active)]
+        return (; value=[pair.value for pair in pairs], spatial_slope=[pair.spatial_slope for pair in pairs],
+            temporal_slope=[pair.temporal_slope for pair in pairs])
+    end
+end
+
+# A derivative kernel as the texts bind it: a kernel of one equation that calls
+# it. A target generates that equation, and the derivative in it, as it does any
+# other. A derivative kernel that is bound as it is stays a function that the
+# target has to be given by name. It may return the same arrays at every call,
+# which `_filled_kernel` says.
+function _derivative_call(derivative, inputs, results)
+    definition = :(derivative_call($(inputs...)) = begin
+        $(Expr(:tuple, results...)) = derivative($(inputs...))
+        return $(Expr(:tuple, results...))
+    end)
+    spec = ReactiveKernels.KernelSpec(definition; mod=@__MODULE__, bindings=(; derivative))
+    _filled_kernel(PureKernel(spec; have=inputs, want=results))
 end
 
 # The factor of the channel correlation with its Jacobian in the sampled
 # segment: one row per entry of the factor, column by column, and one column
 # per coordinate. Bound as `field_lkj_jacobian` where a method is built.
-_field_factor_jacobian(field_lkj) =
-    ad_value_and_jacobian_kernel(field_lkj, AutoEnzyme(); active=:segment, want=:result)
+_field_factor_jacobian(field_lkj) = _derivative_call(
+    ad_value_and_jacobian_kernel(field_lkj, AutoEnzyme(); active=:segment, want=:result),
+    (:segment, :channels), (:factor, :jacobian))
 
 @kernel _packed_field(field) = begin
     channels = length(field.channels)
     points = size(field.geometry.active, 1)      # a state and its parents
+    patterns = _field_patterns(field)
 
     # The conditional of a state given its parents in pattern p,
     #
@@ -106,8 +125,7 @@ _field_factor_jacobian(field_lkj) =
     # those of the pattern's correlation in the length scales. An unsolvable
     # pattern gets variance 1 and is reported.
     pattern_conditional(; p, spatial, temporal) = begin
-        K = pattern_correlation(field.geometry.east[:, p], field.geometry.north[:, p], field.geometry.lag[:, p],
-            field.geometry.active[:, p], spatial, temporal, sweep_correlation)
+        K = correlation(patterns; p, spatial, temporal)
         solution = field_system(K.value[2:end, 2:end], K.value[2:end, 1])
         solved = solution.pivot == 1 && solution.variance > 0 && isfinite(solution.variance)
         return (; weights=solution.weights, variance=solved ? solution.variance : one(solution.variance),
@@ -221,7 +239,7 @@ _field_factor_jacobian(field_lkj) =
     # `conditionals` holds the plan's pattern j.
     pattern_densities(; conditionals, at, pattern, owned, square, weight_bar) = begin
         n = length(at)
-        owned_channels, total_square, total_weight_bar = zeros(Int, n), zeros(n), zeros(size(weight_bar, 1), n)
+        owned_channels, total_square, total_weight_bar = fill(0, n), zeros(n), zeros(size(weight_bar, 1), n)
         # The passes only add, so they may run together once adding at repeated indices is one operation.
         for r in eachindex(pattern)
             j = pattern[r]
@@ -259,7 +277,8 @@ _field_factor_jacobian(field_lkj) =
     factor_cotangent(; L, z, x_gradient, owned) = begin
         products = zero(L)
         for j in axes(z, 2)
-            products = [field_channel_bar(products[c, k], x_gradient[c, j], z[k, j]) for c in 1:channels, k in 1:channels]
+            products = [field_channel_bar(products[c, k], x_gradient[c, j], z[k, j])
+                for c in 1:channels, k in 1:channels]
         end
         return tril(products) - Diagonal(owned ./ diag(L))
     end
