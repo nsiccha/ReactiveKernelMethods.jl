@@ -26,11 +26,32 @@ end
 # source of its recipe still spells the called kernel's name (`value`).
 _recipe_parameters(recipe) = ReactiveKernels._recipe_source_names(recipe)
 
-function _field_layout(recipe, args, again::Bool, arms=nothing)
-    env = Dict{Symbol,Any}(n => a for (n,a) in zip(_recipe_parameters(recipe), args))
+function _field_layout(recipe, args, again::Bool, arms=nothing, sizes=())
+    env = _recipe_values(recipe, args, sizes)
     again && (env[_SECOND_PASS] = true)
     isnothing(arms) || (env[_ARMS_APART] = arms)
     _layout_of_text(recipe.source, env, _recipe_module(recipe))
+end
+# The operands of a recipe under the names in its text. `sizes` has the axis of each that stands for a size, or `nothing`.
+function _recipe_values(recipe, args, sizes)
+    names = _recipe_parameters(recipe)
+    env = Dict{Symbol,Any}(n => a for (n,a) in zip(names, args))
+    foreach((n, size) -> isnothing(size) || _know_size!(env, n, size), names, sizes)
+    # A call of a value that the recipe holds itself, which the module of its type does not have under that name.
+    x, op = recipe.source, recipe.op
+    Meta.isexpr(x, :call) && first(x.args) isa Symbol && !hasproperty(op, :mod) && op isa Function &&
+        !isdefined(_recipe_module(recipe), first(x.args)) && (env[_OF_THE_BLOCK] = Dict{Symbol,Any}(first(x.args) => op))
+    env
+end
+# An equation that ReactiveKernels put into another one, for the layouts `args` of its operands.
+function _inner_equation(op, args::Vector{Any}, env::Dict{Symbol,Any})
+    names = ReactiveKernels._source_parameter_names(op, op.source, length(args))
+    isnothing(names) && return _unknown_layout
+    spelled = Set{Symbol}()
+    ReactiveKernels._source_symbols!(spelled, op.source)
+    inner = Dict{Symbol,Any}(ReactiveKernels._spelled_parameter_name(n, spelled) => a for (n, a) in zip(names, args))
+    foreach(k -> haskey(env, k) && (inner[k] = env[k]), (_SECOND_PASS, _ARMS_APART))
+    _layout_of_text(op.source, inner, op.mod)
 end
 # The layout of the values that one recipe of a kernel computes.
 struct _RecipeLayout <: _EquationLayout
@@ -53,20 +74,27 @@ end
 function (c::_CutLayout)(args; again::Bool=false, arms=nothing)
     id(v) = ReactiveKernels.canon_id(c.graph, v.id)
     values = Dict{ReactiveKernels.ValueId,Any}(id(v) => a for (v,a) in zip(c.plan.have, args))
+    # The values that stand for a size, as `d` of `d = length(x)`, each with its axis.
+    sizes = Dict{ReactiveKernels.ValueId,_NamedExtent}()
     for r in c.plan.recipes
         operands = Any[get(values, id(v), _unknown_layout) for v in r.inputs]
         # A choice can stand beside an operand without a layout, and an arm can be the known part of a tuple. So all that is
         # known goes on where the choices are looked for.
         all(_layout_known, operands) || !isnothing(arms) || continue
-        result = _field_layout(r, operands, again, arms)
+        given = Any[get(sizes, id(v), nothing) for v in r.inputs]
+        result = _field_layout(r, operands, again, arms, given)
         _layout_known(result) || !isnothing(arms) || continue
+        if again && result isa Int && length(r.outputs) == 1
+            size = _unless_refused(() -> _size_axis(r.source, _recipe_values(r, operands, given), _recipe_module(r)), nothing)
+            isnothing(size) || get(c.plan.producer, id(only(r.outputs)), nothing) !== r || (sizes[id(only(r.outputs))] = size)
+        end
         fields = length(r.outputs) == 1 ? (result,) : result
         fields isa Tuple && length(fields) == length(r.outputs) || continue
         for (v, value) in zip(r.outputs, fields)
             get(c.plan.producer, id(v), nothing) === r && (values[id(v)] = value)
         end
     end
-    result = Any[get(values, id(c.ports[n]), _unknown_layout) for n in c.wants]
+    result = Any[_for_a_name(get(values, id(c.ports[n]), _unknown_layout)) for n in c.wants]
     c.single ? only(result) : Tuple(result)
 end
 
@@ -91,9 +119,20 @@ Base.@nospecializeinfer function _bound_layout!(ctx, name::Symbol, @nospecialize
     isnothing(ctx.layouts) && return
     outputs, own = _source_names(ctx, dest), nothing
     all(n -> haskey(ctx.layouts.values, n), outputs) || (own = _own_layout(kernel))
-    # `a, b = f(x)` takes the results of a kernel, each by its name.
-    dest isa Symbol || own isa _CutLayout && length(own.wants) == length(outputs) || (own = nothing)
+    # `a, b = f(x)` takes the results of a kernel, each by its name, or the one result that is a tuple.
+    dest isa Symbol || own isa _CutLayout && (own.single || length(own.wants) == length(outputs)) || (own = nothing)
+    dest isa Symbol || own isa _CutLayout && own.single && (own = _PartsLayout(own, length(outputs)))
     _layout_rule!(_CallLayout(name, something(own, kernel), results), ctx, outputs, _source_names(ctx, deps))
+end
+
+# The parts of the one result of a kernel, where a line gives them to `count` names.
+struct _PartsLayout <: _EquationLayout
+    own::_CutLayout
+    count::Int
+end
+function (p::_PartsLayout)(args; again::Bool=false, arms=nothing)
+    result = p.own(args; again, arms)
+    result isa Tuple && length(result) == p.count ? result : _unknown_layout
 end
 
 # The layouts of a mapped kernel's results: those of one cell, over all slices.
@@ -647,8 +686,9 @@ Base.@nospecializeinfer function _state_transition(states, update, inputs, @nosp
     end
     for n in keys(inputs)
         n in bound || haskey(constants,n) || continue
-        # `constants` can fix fields of an input that is a named tuple.
-        n ∉ bound && inputs[n] isa NamedTuple && constants[n] isa NamedTuple && continue
+        # `constants` can fix fields of an input that is a named tuple, and of the named tuples in an input that is a tuple.
+        n ∉ bound && (inputs[n] isa NamedTuple && constants[n] isa NamedTuple ||
+            inputs[n] isa Tuple && constants[n] isa Tuple) && continue
         throw(ArgumentError("numeric input $n was also supplied as a binding or constant"))
     end
     any(n -> haskey(constants,n), bound) && throw(ArgumentError("a name has both a binding and a constant"))

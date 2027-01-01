@@ -7,6 +7,7 @@ import ReactiveKernelsJAX
 # earlier line gives its result a shape. Every text below stands with each of the two in the first arm.
 module ArmsOfAChoice
 using LinearAlgebra: dot
+import ReactiveKernels
 using ReactiveKernelMethods: @kernel
 const choose = Base.ifelse
 unread(xs...) = first(xs)
@@ -83,10 +84,17 @@ end
 end
 
 # What is built: two arms of one kind, and the texts that the refusal and the changelog name in place of a refused one.
+ReactiveKernels.@kernel function twice_or_not(u, A)
+    result = u > 0 ? A : 2 .* A
+    return result
+end
 const BUILT = (
     of_matrices = :(p = ifelse(u > 0, A, 2 .* A) * w; x = sum(p)),
     of_vectors = :(p = ifelse(u > 0, transpose(w), transpose(2 .* w)) * w; x = p),
     with_a_matrix_as_input = :(p = ifelse(u > 0, A, B) * w; x = sum(p)),
+    of_matrices_under_a_name = :(r = u > 0 ? A : 2 .* A; p = r * w; x = sum(p)),
+    of_vectors_under_a_name = :(r = u > 0 ? transpose(w) : transpose(2 .* w); x = sum(r)),
+    of_matrices_in_a_kernel = :(x = sum(twice_or_not(u, A) * w)),
     a_vector_of_a_transposed_one = :(w = u > 0 ? vec(transpose(w)) : 2 .* w; x = sum(w)),
     sums_in_the_arms = :(x = u > 0 ? sum(A) : sum(w)),
     products_in_the_arms = :(p = u > 0 ? sum(A * w) : dot(w, w); x = p == 5.0 ? 1.0 : 2.0))

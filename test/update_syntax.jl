@@ -17989,7 +17989,9 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
     @test holds(longer) == ["length(x) < length(mean)"]
     @test holds(sliced) == ["size(x, 1) > 1"]
     # The state's equation `centering = isnothing(prior) ? ...` is decided for each of its methods.
-    @test holds(field) == ["isnothing(prior)", "size(bucket.loading, 1) > 1"]
+    # What `constants` fixed of an input is tested too: a call can give the record with other fields.
+    chosen_fields = ["bucket.structured == true", "bucket.baseline == false", "bucket.rounds == 3"]
+    @test holds(field) == ["isnothing(prior)", "size(bucket.loading, 1) > 1", chosen_fields...]
     # The size of an array that the method gives a new value, or computes, is
     # not known before it runs: the arrays it is made from keep the example's size.
     @test holds(written) == ["size(x) == (2,)"]
@@ -18001,8 +18003,8 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
     @test holds(absent) == ["isnothing(part)"]
     @test holds(typed) == ["mean isa Number"]
     @test holds(build(:type!, (; chosen..., mean=[1.0, 2.0]))) == ["!(mean isa Number)"]
-    @test holds(part(:equation!)) == ["isnothing(prior)"]
-    @test holds(there) == ["!isnothing(prior)", "typeof(prior.shift) == Float64"]
+    @test holds(part(:equation!)) == ["isnothing(prior)", chosen_fields...]
+    @test holds(there) == ["!isnothing(prior)", "typeof(prior.shift) == Float64", chosen_fields...]
     # Built at 2 for `size(x, 1) > 0`: 3 is taken, 0 is refused.
     @test only(values(run!(sized; x=[1.0, 2.0, 3.0]))) == 12.0
     @test only(values(run!(longer; x=[1.0], mean=[4.0, 5.0]))) == 5.0
@@ -23476,11 +23478,12 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         # An equation of a state for the name, with a value of the run on its right, meets the same words.
         @test_throws no_write("fast", "it") compile_state_transition(S.constant_named_by_run, :add!, (; a=1.0); outputs=(:a,),
             constants=(; fast=true))
-        # The table of `constants`: a list where the input has a value, and fields of an input that is no named tuple.
+        # The table of `constants`: a list whose entries have fields of both kinds (test/constants_of_lists.jl), and
+        # fields of an input that is no named tuple.
         listed = (; without..., bucket=(; without.bucket..., parts=((; flag=true, v=1.0), (; flag=false, v=2.0))))
-        @test_throws "`constants` gives bucket.parts as a list, and bucket.parts is an input too; a list of parts with fields " *
-            "of both kinds is not taken yet" compile_state_transition(S.fixed_parts, :table!, listed; outputs=(:a,),
+        with_list = compile_state_transition(S.fixed_parts, :table!, listed; outputs=(:a,),
             constants=(; fixed..., bucket=(; fixed.bucket..., parts=((; flag=true), (; flag=false)))))
+        @test run!(with_list).a == transition!(prepare_julia(with_list)).a == run!(fixes(:table!)).a
         @test_throws "`constants` fixes fields of bucket.loading, and the input bucket.loading is no named tuple" compile_state_transition(
             S.fixed_parts, :table!, without; outputs=(:a,), constants=(; fixed..., bucket=(; fixed.bucket..., loading=(; first=1))))
         # A size that no array of an entry gives follows from a number of an entry, which
@@ -24808,11 +24811,10 @@ const DECIDED = (
 end
 
 # A matrix of one row and a transposed vector have the same type of entries and the same axes, and Julia gives `r * w` another
-# shape for the one than for the other: `[5.0]` and `5.0`. So a choice with either has no shape, whatever reads it, and
-# whichever arm stands first.
-@testset "a choice with a matrix of one row has no shape: $choice" for (choice, products) in (
+# shape for the one than for the other: `[5.0]` and `5.0`. So a choice between the two has no shape, whatever reads it, and
+# whichever arm stands first. Two of one kind have one (test/arms_of_a_choice.jl).
+@testset "a choice of a matrix of one row and a transposed vector has no shape: $choice" for (choice, products) in (
         (:(u > 0 ? A : transpose(w)), ([5.0], 5.0)), (:(u > 0 ? transpose(w) : A), (5.0, [5.0])),
-        (:(u > 0 ? A : 2 .* A), ([5.0], [10.0])), (:(u > 0 ? transpose(w) : transpose(2 .* w)), (5.0, 10.0)),
         (:(let v = w; u > 0 ? A : transpose(v) end), ([5.0], 5.0)))
     in_julia(u) = Base.invokelatest(Core.eval(UpdateSyntaxPlain, :((u, w, A) -> $choice * w)), u, [1.0, 2.0], [1.0 2.0])
     @test (in_julia(1.0), in_julia(-1.0)) == products
@@ -24828,13 +24830,15 @@ end
         end
         @test occursin("cannot infer sampler layout for r", said)
         # The reason is given where the choice is the whole right side.
-        @test occursin("An arm of this choice is or holds a matrix of one row or a transposed vector. ", said) ==
+        @test occursin("One arm of this choice is or holds a matrix of one row, and the other a transposed vector", said) ==
             Meta.isexpr(choice, :if)
     end
 end
-# The same for a matrix of one row inside a tuple and a named tuple, by the function that the build asks. The last two hold none.
+# The same for a matrix of one row inside a tuple and a named tuple, by the function that the build asks. The last
+# four have arms of one kind.
 @testset "a choice of tuples: $choice" for (choice, shaped) in (
         (:(u > 0 ? (u, A) : (u, transpose(w))), false), (:(u > 0 ? (; k=u, r=transpose(w)) : (; k=u, r=A)), false),
+        (:(u > 0 ? (u, A) : (u, 2 .* A)), true), (:(u > 0 ? (u, transpose(w)) : (u, transpose(2 .* w))), true),
         (:(u > 0 ? (u, w) : (u, 2 .* w)), true), (:(u > 0 ? (; k=u, r=w) : (; k=u, r=2 .* w)), true))
     names = Dict{Symbol,Any}(:u => 1.0, :w => [1.0, 2.0], :A => [1.0 2.0], ReactiveKernelMethods._SECOND_PASS => true)
     found = ReactiveKernelMethods._layout_expr(choice, names, UpdateSyntax)
@@ -26047,8 +26051,8 @@ end
     @test words(() -> R._refuse_absent(ctx, [typed], [1], [:half, :Float64])) == "`Float64` is the name of a type, and " *
         "`half = zero(Float64)` reads it as a value. An equation reads every name in it as a value of the run, beside those " *
         "of the functions that it calls, and nothing gives a value to the name of a type. Write the number itself, as `0.0` " *
-        "for `zero(Float64)`, make it from a value that has the type, as `zero(x)` does for a number `x`, or call a function of " *
-        "your own that names the type, as `whole(x) = round(Int, x)` does"
+        "for `zero(Float64)` and `fill(0, n)` for `zeros(Int, n)`, make it from a value that has the type, as `zero(x)` does " *
+        "for a number `x`, or call a function of your own that names the type, as `whole(x) = round(Int, x)` does"
     nowhere = R._LayoutRule((:Float64,), (:half,), R._MathLayout([:Float64], Any[:(zero(Float64))], Module(:Bare, false, false)))
     @test startswith(words(() -> R._refuse_absent(ctx, [nowhere], [1], [:Float64])), "cannot infer sampler layout for Float64: ")
     # A name that another line gives is a value of the text, also where the module has a type under it.

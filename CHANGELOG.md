@@ -184,6 +184,113 @@ this file. An entry that breaks something a dependant relies on says
   current leaves it out, and the program computes the destination from its own
   equation.
 
+### What a loop wrote into a nested tuple was lost
+
+- **Rerun a method that has such a loop.** A loop over `zip(rows.items)`, or
+  over `zip(row)` inside a loop over `zip(rows)`, could write the entries, and
+  the method then gave `rows` back as it came in. There was no error. Versions
+  up to 0.1.105 do this. A loop over `zip(rows)` itself was right.
+
+### A call with another value than `constants` fixed took the wrong branch
+
+- **Check calls of a method that was built with
+  `constants=(; bucket=(; fast=true))` and the input `bucket`.** A call with
+  `fast=false` in `bucket` ran the branch for `true`, without an error.
+  Versions since 0.1.94 do this. The call is now refused, and the error names
+  the field and both values.
+- The interpreter, compiled Julia and a resolved program check each field. C++,
+  C and wasm check flags and integers. A refused call returns the status 1 there,
+  without a message, and writes no output.
+- JAX checks a value that it can read while it traces. **It cannot see one that
+  `jax.jit` traces or that `jax.vmap` maps.** Leave such a field out of the
+  traced or mapped record, or mark it static. A `Symbol` is not checked there.
+
+### A slice that the interpreter returned changed with its array
+
+- **Rerun code that keeps a slice from `run!` and then writes into the array
+  that the slice came from.** For `y = a[:, k]`, `run!` returned a view of
+  `a`. A later write into `a`, by the caller or by a later run, changed the `y`
+  that was kept. There was no error. Versions up to 0.1.105 do this. The slice
+  is now a copy, as in Julia. Compiled Julia was right.
+- A kernel of `bindings` that declares the types of its inputs takes such a slice
+  in the interpreter too. It was refused.
+
+### JAX read a transposed vector in a tuple as a vector
+
+- **Rerun JAX modules of a method in which a tuple or a named tuple holds a vector
+  first and a transposed vector there later.** With `r = (w, v)` and then
+  `r = (w', v)`, `sum(r[1] .* w)` was the sum of the squares of `w`. Julia adds the
+  products of all pairs. There was no error. Versions up to 0.1.105 do this.
+- `jax_source` now refuses such a line and names the part, as it does for `r = w'`
+  after a vector. Compiled Julia stops there when it runs, and the interpreter has
+  Julia's value.
+
+### Lists of parts, and states that an update makes
+
+- `made = map(part -> scaled(part.x, part), parts)` calls a method for each
+  entry of a tuple. The values can differ in size and can be named tuples.
+  Several lists go side by side: `map((part, w) -> ..., parts, weights)`. For
+  an array the form is a comprehension.
+- A state can hold a list of states: `parts = map(member, xs, ys)` makes one for
+  each entry of the lists. An update runs over them with
+  `for (part, step) in zip(parts, steps)`, and `parts[1]` is the first of them.
+  A part can be an argument of another part's method.
+- A text that gets such a list as an argument can call the parts' methods, also
+  those without `!`: `y = scaled(part; by=step)` or `move!(part; by=step)` in a
+  loop `for (part, step) in zip(parts, steps)`, and
+  `map(part -> scaled(part; by=2.0), parts)`.
+- An update can make a state of its own, as in `c = counter(0, 0.0)`, step it
+  and read it. The line makes the state anew each time it runs. In a loop over
+  `zip`, each part has one of its own. Where the text has a method `counter`
+  itself, `c = counter(x)` calls that method.
+- Define a state above the text that holds it or makes it.
+- `constants` can fix some fields of the named tuples in a tuple that is an
+  input too, as in `constants=(; parts=((; wide=true), (; wide=false)))`. The
+  other fields are values of the run.
+
+### `nothing` and defaults
+
+- An argument of the built method that has a default, as in `step!(; by=2.0)`,
+  takes it where the inputs have no value for it. The build was refused.
+- A kernel of `bindings` can be given `nothing`: written out, by a name that
+  the build knows to be `nothing`, or by a name of `constants`.
+- A method can hand `nothing` on by a name of its own, or by a default that is
+  left out. A branch such as `isnothing(sweeps)` in the method that it calls is
+  decided when the method is built. Where the other arm called an update, the
+  build stopped with "no update `pull!` is defined here".
+
+### More values have a shape without `hints`
+
+- Arrays made from sizes: `zeros(d, length(x))`, `ones(size(x))`,
+  `fill(1.0, 2 * d)`, also with a name that only such a size is given to, as in
+  `d = length(x)`. `zeros(d, d)` with one such name twice has a translation to
+  JAX too.
+- `repeat(x, n)` and `repeat(x, n, m)`.
+- A choice by a size, as in `size(V, 2) == 0 ? a : b`, where the two arms can
+  differ in size. It has the shape of the arm that is taken.
+- A choice between two matrices of one row, or between two transposed vectors.
+  Between one of each there is still no shape.
+- Parts between sizes: `x[d+1:end]`, `T[2:end, 2:end]` and `reshape(x, size(T))`.
+- Linear algebra: triangles, `Diagonal`, `diagm`, `tril`, `triu`, `inv`, `\` and
+  `/`, and the parts of `cholesky`, `qr` and `eigen`. Also `vcat` and `hcat`,
+  `sum(A; dims=2)` and its kin, `only`, and `zero(eltype(x))`.
+- A comprehension that alone gives a name its value, as in
+  `r = [d[p[k]] for k in eachindex(p)]`. A range `1:n` still needs an example,
+  since the run gives `n`.
+- Arrays whose sizes do not go together are refused with both sizes.
+- `zeros(Int, n)` and a size that two arms give differently still have no shape.
+
+### Comprehensions and indices in updates
+
+- The cell of a comprehension can call a function of `bindings`, as in
+  `out = [f(v[j]) for j in eachindex(v)]`. JAX maps the cells and has no loop.
+  `sum(f(x) for x in v)` stays refused for such an `f`.
+- In a loop over `k`, a comprehension can call a method with a column of the
+  round, as in `[cell(data[:, k], s) for s in shifts]`. It was refused.
+- In a loop over `k`, `rows = table[:, k]` followed by `x[rows]` or `x[rows] = y`
+  reads and writes at all these indices. The method was built and stopped with a
+  `MethodError` when it ran.
+
 ## 0.1.105
 
 ### ReactiveKernels 0.2.496

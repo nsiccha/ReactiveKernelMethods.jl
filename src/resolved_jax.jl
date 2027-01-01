@@ -303,11 +303,25 @@ function _check_jax_axes(e, x::ResolvedCall, results::Vector{Any})
         T = only(results)
         T isa Type && T <: Union{Tuple,NamedTuple} || return nothing
         types, told = _types_of_fields(T, examples)
+    elseif length(examples) == 1 && only(examples) isa Union{Tuple,NamedTuple} && all(T -> T isa Type, results) &&
+            !(length(results) == 1 && only(results) <: Union{Tuple,NamedTuple})
+        # `r = (w', v)` has one name for the results of its kernel together.
+        types = Any[Tuple{results...}]
     end
     length(types) == length(examples) || return nothing
     for (q, example, T) in zip(x.outputs, examples, types)
         found = _other_axes(example, T, _value_said(q))
-        isnothing(found) || _refuse_jax_axes(x, found[1], found[2], told ? found[3] : :fields)
+        isnothing(found) || _refuse_jax_axes(_call_said(x), found[1], found[2], told ? found[3] : :fields)
+    end
+end
+# A copy is held to the same. The parts of a named tuple are values of their own: in `r = (; a=w', b=v)`, `w'` has the example of
+# a matrix, and the copy gives it to `r.a`, whose example an earlier line can have made a vector.
+function _check_jax_axes(e, x::ResolvedPublish)
+    for (to, from) in zip(x.destinations, x.sources)
+        held, given = get(e.prototypes, to, nothing), get(e.prototypes, from, nothing)
+        (isnothing(held) || isnothing(given)) && continue
+        found = _other_axes(held, typeof(given), _value_said(to))
+        isnothing(found) || _refuse_jax_axes("the line that gives it a value", found...)
     end
 end
 # The types that `T` gives `fields`, and whether it tells them. RK's type of a choice between two records whose fields
@@ -337,7 +351,7 @@ Base.@nospecializeinfer function _other_axes(@nospecialize(x), @nospecialize(T),
     nothing
 end
 _axes_said(n::Int) = n == 1 ? "a vector" : n == 2 ? "a matrix" : "an array with $n axes"
-function _refuse_jax_axes(x::ResolvedCall, place::String, held::Int, given::Union{Int,Symbol})
+function _refuse_jax_axes(said::String, place::String, held::Int, given::Union{Int,Symbol})
     gives = given === :axes ? "can give arrays with different numbers of axes" :
         given === :fields ? "can give records whose fields differ in type" :
         "gives " * _axes_said(given) * (given == 2 ? " or a transposed vector" : "")
@@ -345,7 +359,7 @@ function _refuse_jax_axes(x::ResolvedCall, place::String, held::Int, given::Unio
         "Give the result the axes of that example"
     more = given === :axes ? "." : given === :fields ? ", and give the numbers of both records one type." :
         ", or give `$place` an example with the axes of the result, in `hints` or on an earlier line."
-    throw(ArgumentError("`$place` has the example of $(_axes_said(held)), and $(_call_said(x)) $gives. JAX keeps a transposed " *
+    throw(ArgumentError("`$place` has the example of $(_axes_said(held)), and $said $gives. JAX keeps a transposed " *
         "vector like a vector, so the module could give another value than Julia. $first_way$more"))
 end
 # The right side of the author's line, with the names of the call for the ports of its kernel.
@@ -723,7 +737,9 @@ end
 # result type, or for an input of the call, the type of the first port that
 # reads it. A port of another type, such as the `n_transitions::Int64` of a
 # bound kernel reading an untyped `size(x, 1)`, reads the quantity through an
-# identity recipe of its own type (`_jax_port_bridge`).
+# identity recipe of its own type (`_jax_port_bridge`). So does a second port
+# of one kernel that reads the same quantity, as in `zeros(d, d)`: two ports
+# of a kernel cannot be renamed to one name.
 function _jax_fused_kernel(e, x::ResolvedCall; producer=q -> _jax_producer(e, q))
     specs = ReactiveKernels.KernelSpec[]
     leaves = Symbol[]
@@ -737,10 +753,10 @@ function _jax_fused_kernel(e, x::ResolvedCall; producer=q -> _jax_producer(e, q)
         k = first(producer(q))
         port_type(k, k.want isa Symbol ? k.want : only(k.want))
     end
-    function reader!(k, kernel, p, q)
+    function reader!(k, kernel, p, q, again)
         T = port_type(kernel, p)
         S = get!(() -> isnothing(producer(q)) ? T : produced_type(q), shared, port(q))
-        S == T && return port(q)
+        S == T && !again && return port(q)
         name = Symbol("_fused", k, "_", p)
         push!(specs, ReactiveKernels.rename(_jax_port_bridge(S, T), :raw => port(q), :value => name))
         name
@@ -751,7 +767,7 @@ function _jax_fused_kernel(e, x::ResolvedCall; producer=q -> _jax_producer(e, q)
         wants = _name_tuple(kernel.want)
         length(wants) == length(results) || return false
         names = Dict{Symbol, Symbol}()
-        foreach((p, q) -> names[p] = reader!(k, kernel, p, q), kernel.have, inputs)
+        foreach((p, q) -> names[p] = reader!(k, kernel, p, q, port(q) in values(names)), kernel.have, inputs)
         foreach((p, r) -> names[p] = r, wants, results)
         foreach(p -> haskey(names, p) || (names[p] = Symbol("_fused", k, "_", p)), kernel.spec.port_order)
         push!(specs, ReactiveKernels.rename(kernel.spec, (p => n for (p, n) in names if p !== n)...))
@@ -1037,6 +1053,7 @@ function _resolved_jax!(e, out, indent, env, original::ResolvedCall)
     _jax_remember_call!(e, env, original, snapshots)
 end
 function _resolved_jax!(e, out, indent, env, x::ResolvedPublish)
+    _check_jax_axes(e, x)
     sources = _jax_values(env.values, x.sources)
     snapshots = isempty(e.data) ? () : Tuple(_jax_snapshot!(e, env, q) for q in x.sources)
     changed = findall(i -> get(env.values, x.destinations[i], nothing) != sources[i], eachindex(sources))
@@ -1472,7 +1489,9 @@ end
 function _entry_python(a::_EntryPath, read)
     x = read(a.name)
     for (f, i) in zip(a.fields, a.places)
-        x = f isa Symbol ? "($x[$(_jax_name(f))] if isinstance($x, dict) else $x[$(i - 1)])" : "$x[$(i - 1)]"
+        # A field that the example did not have (`_EntryFixed`) has no place in a tuple, and `{}[...]` is a `KeyError`.
+        x = f isa Symbol ? "($x[$(_jax_name(f))] if isinstance($x, dict) else $(iszero(i) ? "{}[$(_jax_name(f))]" : "$x[$(i - 1)]"))" :
+            "$x[$(i - 1)]"
     end
     x
 end
@@ -1523,6 +1542,26 @@ function _entry_python_check(io, indent, condition::_EntryRange, read)
     println(io, indent, "if not isinstance($x, jax.core.Tracer) and not $low <= int($x) <= $high:")
     println(io, indent, "    raise ValueError(", _jax_name(_entry_message(condition)), ")")
 end
+
+# A value that `constants` fixed. What is not known while JAX traces is not asked, as above. A `Symbol` is no value of JAX, and
+# a caller who leaves the field out of a dictionary gives no other value.
+function _entry_python_check(io, indent, condition::_EntryFixed, read)
+    x, fixed = _entry_python(condition.value, read), condition.fixed
+    fixed isa Symbol && return
+    println(io, indent, "try:")
+    println(io, indent, "    _entry_given = ", x)
+    println(io, indent, "except (TypeError, KeyError, IndexError):")
+    println(io, indent, "    _entry_given = ", _fixed_python(fixed))
+    # As a number of Python, since a comparison of an array is traced, as above.
+    isnothing(fixed) || println(io, indent, "_entry_given = getattr(_entry_given, 'item', lambda: _entry_given)() ",
+        "if not isinstance(_entry_given, jax.core.Tracer) else ", _fixed_python(fixed))
+    println(io, indent, "if _entry_given ", isnothing(fixed) ? "is not None" : "!= $(_fixed_python(fixed))", ":")
+    before, after = split(_entry_message(condition, "\0"), '\0')
+    println(io, indent, "    raise ValueError(", _jax_name(String(before)), " + str(_entry_given) + ", _jax_name(String(after)), ")")
+end
+_fixed_python(x::Bool) = x ? "True" : "False"
+_fixed_python(x::Integer) = string(x)
+_fixed_python(::Nothing) = "None"
 
 # The module body of a resolved program, before `bind` wraps it; a resolved
 # quorum module composes two of them, and asks the data itself (`casts`).
