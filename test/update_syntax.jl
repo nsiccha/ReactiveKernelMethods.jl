@@ -17989,7 +17989,9 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
     @test holds(longer) == ["length(x) < length(mean)"]
     @test holds(sliced) == ["size(x, 1) > 1"]
     # The state's equation `centering = isnothing(prior) ? ...` is decided for each of its methods.
-    @test holds(field) == ["isnothing(prior)", "size(bucket.loading, 1) > 1"]
+    # What `constants` fixed of an input is tested too: a call can give the record with other fields.
+    chosen_fields = ["bucket.structured == true", "bucket.baseline == false", "bucket.rounds == 3"]
+    @test holds(field) == ["isnothing(prior)", "size(bucket.loading, 1) > 1", chosen_fields...]
     # The size of an array that the method gives a new value, or computes, is
     # not known before it runs: the arrays it is made from keep the example's size.
     @test holds(written) == ["size(x) == (2,)"]
@@ -18001,8 +18003,8 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
     @test holds(absent) == ["isnothing(part)"]
     @test holds(typed) == ["mean isa Number"]
     @test holds(build(:type!, (; chosen..., mean=[1.0, 2.0]))) == ["!(mean isa Number)"]
-    @test holds(part(:equation!)) == ["isnothing(prior)"]
-    @test holds(there) == ["!isnothing(prior)", "typeof(prior.shift) == Float64"]
+    @test holds(part(:equation!)) == ["isnothing(prior)", chosen_fields...]
+    @test holds(there) == ["!isnothing(prior)", "typeof(prior.shift) == Float64", chosen_fields...]
     # Built at 2 for `size(x, 1) > 0`: 3 is taken, 0 is refused.
     @test only(values(run!(sized; x=[1.0, 2.0, 3.0]))) == 12.0
     @test only(values(run!(longer; x=[1.0], mean=[4.0, 5.0]))) == 5.0

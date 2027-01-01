@@ -641,8 +641,8 @@ function _more_layouts!(s, waiting, missing, ready)
         any(n -> !haskey(values, n), rules[i].outputs) || continue
         sized = _with_sizes(s, rules[i])
         # The arrays that a size is read of are operands from here on.
-        for n in sized.inputs[length(rules[i].inputs)+1:end]
-            haskey(values, n) && continue
+        for (j, n) in enumerate(sized.inputs)
+            j > length(rules[i].inputs) && !haskey(values, n) || continue
             push!(get!(Vector{Int}, waiting, n), i)
             missing[i] += 1
         end
@@ -1296,6 +1296,16 @@ end
 const _NUMBERS_OF_AN_ARRAY = (Base.sum, Base.prod, Base.maximum, Base.minimum, Base.all, Base.any, Base.length, Base.firstindex,
     Base.lastindex, LinearAlgebra.norm)
 
+# The operands, with the matrix behind each `Symmetric`. This is a loop because `map` over a `Vector{Any}` is compiled
+# again when another package gives `similar` a method (test/image_invalidation.jl).
+function _plain_matrices(args::Vector{Any})
+    plain = Any[]
+    for a in args
+        push!(plain, a isa LinearAlgebra.Symmetric ? parent(a) : a)
+    end
+    plain
+end
+
 function _layout_call(author, @nospecialize(op), args::Vector{Any}, broadcasted)
     fn = _layout_callee(author, op)
     fn isa Function || fn isa Type || return _unknown_layout
@@ -1380,8 +1390,7 @@ function _layout_call(author, @nospecialize(op), args::Vector{Any}, broadcasted)
         # `2 .* low` is a triangle or a matrix, as the function of its entries gives zero for zero or not.
         any(a -> a isa _Special, arrays) && return _unknown_layout
         # Every other operand is a number, which has no axes to combine.
-        plain(a) = a isa LinearAlgebra.Symmetric ? parent(a) : a
-        return _array_example(T, _broadcast_axes(map(plain, arrays)), map(plain, args))
+        return _array_example(T, _broadcast_axes(_plain_matrices(arrays)), _plain_matrices(args))
     elseif fn === (*) && length(arrays) == 2 && length(args) == 2
         return _product_example(args...)
     elseif fn in ((+),(-)) && length(arrays) == length(args)
