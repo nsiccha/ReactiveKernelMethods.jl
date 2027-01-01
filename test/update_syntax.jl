@@ -26015,8 +26015,8 @@ end
     @test words(() -> R._refuse_absent(ctx, [typed], [1], [:half, :Float64])) == "`Float64` is the name of a type, and " *
         "`half = zero(Float64)` reads it as a value. An equation reads every name in it as a value of the run, beside those " *
         "of the functions that it calls, and nothing gives a value to the name of a type. Write the number itself, as `0.0` " *
-        "for `zero(Float64)`, make it from a value that has the type, as `zero(x)` does for a number `x`, or call a function of " *
-        "your own that names the type, as `whole(x) = round(Int, x)` does"
+        "for `zero(Float64)` and `fill(0, n)` for `zeros(Int, n)`, make it from a value that has the type, as `zero(x)` does " *
+        "for a number `x`, or call a function of your own that names the type, as `whole(x) = round(Int, x)` does"
     nowhere = R._LayoutRule((:Float64,), (:half,), R._MathLayout([:Float64], Any[:(zero(Float64))], Module(:Bare, false, false)))
     @test startswith(words(() -> R._refuse_absent(ctx, [nowhere], [1], [:Float64])), "cannot infer sampler layout for Float64: ")
     # A name that another line gives is a value of the text, also where the module has a type under it.
