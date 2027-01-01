@@ -17,26 +17,29 @@
 # station on the last axis. Indices start at 1. `plan.families`, `plan.blocks`
 # and `plan.laws` are lists that are fixed when the method is built.
 #
-# What chooses a value of the model or a part of a list is a constant of the
-# build, and the build gives it under `constants`:
+# `names` has the same lists with what the build decides by: what chooses a
+# value of the model or a part of a list. The build gives it under `constants`
+# alone, since no value of the run is a name:
 #
-#     plan.families[f]:  scale, correlation    the name of a value of the model, or `nothing`
-#                        margins[k].scale      such a name for each margin whose scale is a value of its own
-#                        spectral              whether the scales are those of a Gaussian process
-#     plan.blocks[b]:    places                for each of `plan.families` its place among those that a station of the
-#                                              block can belong to, or `nothing`; `choice` has a station's place
-#                        correlated            whether its margins are correlated
-#     plan.laws[l]:      mean, scale           the names of two values of the model
+#     names.families[f]:  scale, correlation    the name of a value of the model, or `nothing`
+#                         margins[k].scale      such a name for each margin whose scale is a value of its own
+#                         spectral              whether the scales are those of a Gaussian process
+#     names.blocks[b]:    places                for each family its place among those that a station of the block
+#                                               can belong to, or `nothing`; `plan.blocks[b].choice` has a station's place
+#                         correlated            whether its margins are correlated
+#     names.laws[l]:      mean, scale           the names of two values of the model
 #
-# `plan.families[f].margins` is `nothing` where one value of the model holds the
-# scales of all margins. Otherwise it lists the margins that the model has a
-# value for, `place` says which each is, and the others keep `known_scales`.
+# The `margins` of a family are `nothing` in both tables where one value of the
+# model holds the scales of all margins. Otherwise they list the margins that
+# the model has a value for, `plan.families[f].margins[k].place` says which each
+# is, and the others keep `known_scales`.
 #
-# Every other entry of the plan is a table that the method reads when it
-# runs. What else the build decides: whether an entry is `nothing` (a name
-# above, `family.stratum`, `family.known_correlation`), whether a value of the
-# model is one number (`mean isa Number`), and the direction of a move, which
-# a caller writes as the literal `to_model=true` or `to_model=false`.
+# The two are apart because a method hands `plan` whole to a derivative, which
+# takes numbers and arrays. What else the build decides: whether an entry is
+# `nothing` (a name above, `family.stratum`, `family.known_correlation`),
+# whether a value of the model is one number (`mean isa Number`), and the
+# direction of a move, which a caller writes as the literal `to_model=true` or
+# `to_model=false`.
 
 # A kernel outside a state holds equations only. What branches on the plan or
 # loops over one of its lists is a method of the state that holds the plan.
@@ -56,7 +59,7 @@ end
 # The methods change nothing. The kernel that holds a centering builds it from
 # the plan in its own equations and calls a method with it first:
 # `recentered(centering, point, controls, frame; station, to_model)`.
-@kernel _station_centering(plan) = begin
+@kernel _station_centering(plan, names) = begin
     # ---- What the cells read at a draw of the globals ----------------------
     #
     # `values` are the model's constrained values by name.
@@ -64,39 +67,39 @@ end
     # The scale of each margin of a family of random effects. The model holds
     # them in one value, by stratum for a stratified family, or in one value
     # per margin. A margin without a model value has a known scale.
-    family_scales(values, family) = begin
-        if isnothing(family.margins)
-            scales = isnothing(family.stratum) ? values[family.scale] : values[family.scale][family.stratum, :]
+    family_scales(values, family, reads) = begin
+        if isnothing(reads.margins)
+            scales = isnothing(family.stratum) ? values[reads.scale] : values[reads.scale][family.stratum, :]
         else
             scales = copy(family.known_scales)
-            for (margin,) in zip(family.margins)
-                scales[margin.place] = isnothing(family.stratum) ? values[margin.scale] :
-                    values[margin.scale][family.stratum]
+            for (margin, value) in zip(family.margins, reads.margins)
+                scales[margin.place] = isnothing(family.stratum) ? values[value.scale] :
+                    values[value.scale][family.stratum]
             end
         end
         return scales
     end
 
     # The factor L of a family's correlation: the model's, a known one, or none.
-    family_correlation(values, family) = begin
-        L = isnothing(family.correlation) ? family.known_correlation :
-            isnothing(family.stratum) ? values[family.correlation] : values[family.correlation][:, :, family.stratum]
+    family_correlation(values, family, reads) = begin
+        L = isnothing(reads.correlation) ? family.known_correlation :
+            isnothing(family.stratum) ? values[reads.correlation] : values[reads.correlation][:, :, family.stratum]
         return L
     end
 
     # The natural factor of a family: the scales s of its margins, or
     # diag(s) L. The spectral scales of a Gaussian process have a soft floor:
     # a small s reads as s + floor.
-    natural_factor(values, family) = begin
-        scales = family_scales(values, family)
-        floored = family.spectral ? ifelse.(scales .> plan.exact_scale, scales, scales .+ plan.scale_floor) : scales
-        L = family_correlation(values, family)
+    natural_factor(values, family, reads) = begin
+        scales = family_scales(values, family, reads)
+        floored = reads.spectral ? ifelse.(scales .> plan.exact_scale, scales, scales .+ plan.scale_floor) : scales
+        L = family_correlation(values, family, reads)
         factor = isnothing(L) ? floored : floored .* L
         return factor
     end
 
     centering_frame(globals, values) = (; globals, values,
-        factors=map(family -> natural_factor(values, family), plan.families))
+        factors=map((family, reads) -> natural_factor(values, family, reads), plan.families, names.families))
 
     # ---- The moves ---------------------------------------------------------
 
@@ -130,9 +133,9 @@ end
 
     # The factor of the family that `station` belongs to, of those that a
     # station of the block can. With one such family there is nothing to choose.
-    station_factor(frame, block, station) = begin
+    station_factor(frame, block, reads, station) = begin
         factor = nothing
-        for (candidate, place) in zip(frame.factors, block.places)
+        for (candidate, place) in zip(frame.factors, reads.places)
             if !isnothing(place)
                 factor = isnothing(factor) ? candidate :
                     ifelse.(block.choice[station] .== place, candidate, factor)
@@ -142,11 +145,11 @@ end
     end
 
     # The margins of one block of random effects of `station`.
-    block_cells(point, controls, frame, block; station, to_model) = begin
+    block_cells(point, controls, frame, block, reads; station, to_model) = begin
         x, control = point[block.positions[:, station]], controls[block.cells[:, station]]
         population = block.constant[:, station] .+ block.location[:, :, station] * frame.globals
-        factor = station_factor(frame, block, station)
-        if block.correlated
+        factor = station_factor(frame, block, reads, station)
+        if reads.correlated
             moved, change = correlated_cells(x, control, population, factor; to_model)
             return moved, change
         end
@@ -156,9 +159,9 @@ end
 
     # The elements of one authored Gaussian vector of `station`. A mean or scale
     # that is one number is shared by every element.
-    law_cells(point, controls, frame, law; station, to_model) = begin
+    law_cells(point, controls, frame, law, reads; station, to_model) = begin
         x, control = point[law.positions[:, station]], controls[law.cells[:, station]]
-        mean, scale = frame.values[law.mean], frame.values[law.scale]
+        mean, scale = frame.values[reads.mean], frame.values[reads.scale]
         elements = law.elements[:, station]
         location = mean isa Number ? mean : mean[elements]
         log_scale = log.(scale isa Number ? scale : scale[elements])
@@ -171,12 +174,12 @@ end
     recentered(point, controls, frame; station, to_model) = begin
         moved = copy(point)
         log_jacobian = 0.0
-        for (block,) in zip(plan.blocks)
-            moved[block.positions[:, station]], change = block_cells(point, controls, frame, block; station, to_model)
+        for (block, reads) in zip(plan.blocks, names.blocks)
+            moved[block.positions[:, station]], change = block_cells(point, controls, frame, block, reads; station, to_model)
             log_jacobian += change
         end
-        for (law,) in zip(plan.laws)
-            moved[law.positions[:, station]], change = law_cells(point, controls, frame, law; station, to_model)
+        for (law, reads) in zip(plan.laws, names.laws)
+            moved[law.positions[:, station]], change = law_cells(point, controls, frame, law, reads; station, to_model)
             log_jacobian += change
         end
         return moved, log_jacobian

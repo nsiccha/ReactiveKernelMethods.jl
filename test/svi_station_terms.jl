@@ -243,16 +243,15 @@ const LAW = hosted("law", law_values, law_station, law_global; names=(:mu, :sigm
 # - a method of `_stations` that changes nothing builds with
 #   `compile_state_transition`, with the tables `model`, `plan` and `prior`
 #   as its first inputs and its named results as outputs;
-# - the constants of a plan are a record with the plan's paths
-#   (`plan_constants`), as `constants=(; buckets=((; structured=true), ...))`
-#   fixes fields of each bucket. Its values are names, `nothing`, a `Bool`,
-#   and tuples of integers or of names;
+# - what the build decides by is the table `names`, which has the lists of the
+#   plan (`plan_constants`). It is given in `constants` alone. Its values are
+#   names, `nothing`, a `Bool` and tuples of integers;
 # - `station_pull` as one kernel is `resolved_kernel` of its build. Its inputs
 #   are the tables and then the arguments of the method, in their order, and
 #   its one result is `result`. Its derivative is bound under the name
 #   `station_pull_slope`. A derivative takes numbers and arrays, and records
-#   and tuples of them. How the names and the `nothing` of a table reach it is
-#   open until it is first built;
+#   and tuples of them, also with `nothing` in a field. `names` is no input of
+#   it, so it gets no name;
 # - a method that is built without mapped values does not reach the call of
 #   `swept_pull_slope` in `station_term`, because the build decides
 #   `isnothing(mapped)`, so that name needs no binding here;
@@ -260,9 +259,9 @@ const LAW = hosted("law", law_values, law_station, law_global; names=(:mu, :sigm
 
 const BRM_KERNELS = (; centering_control=RKM._mapped_control(K), carried_density,
     coupling_baseline=K.coupling_baseline, factor_precision=K.factor_precision, streaming_global=K.streaming_global)
-const TABLES = (:model, :plan, :prior)
-# The tables of a plan that a method reads when it runs. The names of values of
-# the model are `constants` alone: an input holds no `Symbol`.
+const TABLES = (:model, :plan, :prior)         # `names` is in `constants` alone
+# The tables of a plan that a method reads when it runs. `PLAN` and `LAW_PLAN`
+# hold both parts of a plan in one place, and these two functions take them apart.
 plan_tables(::Nothing) = nothing
 plan_tables(plan) = (;
     families=map(f -> (; f.stratum, f.known_scales, f.known_correlation,
@@ -273,9 +272,9 @@ plan_tables(plan) = (;
 
 joint_at(model, globals) = setindex!(copy(model.base), globals, model.global_entries)
 
-# The constants of a plan. The head of src/svi_centering.jl lists them.
-plan_constants(::Nothing) = (;)
-plan_constants(plan) = (; plan=(;
+# The names of a plan. The head of src/svi_centering.jl lists them.
+plan_constants(::Nothing) = (; names=nothing)
+plan_constants(plan) = (; names=(;
     families=map(f -> (; f.scale, f.correlation, f.spectral,
         margins=isnothing(f.margins) ? nothing : map(m -> (; m.scale), f.margins)), plan.families),
     blocks=map(b -> (; b.places, b.correlated), plan.blocks),
@@ -285,8 +284,8 @@ plan_constants(plan) = (; plan=(;
 # (`targets = map(_stations, models, plans, priors)`), and reads the term as a
 # group of the fit reads it: at one point, and mapped over the points of a
 # design.
-RKM.@kernel held_terms(model, plan, prior) = begin
-    target = _stations(model, plan, prior)
+RKM.@kernel held_terms(model, plan, prior, names) = begin
+    target = _stations(model, plan, prior, names)
     at_globals(globals) = begin
         term = global_term(target, globals)
         value, slope = term.value, term.slope
@@ -471,8 +470,8 @@ end
 # the move of one station's point with its log Jacobian: `there` to the model,
 # `back` from it. The direction of a move is a literal where a method is
 # called, as in `_stations`.
-RKM.@kernel moved_station(plan) = begin
-    centering = _station_centering(plan)
+RKM.@kernel moved_station(plan, names) = begin
+    centering = _station_centering(plan, names)
     there(globals, values, point, logits, station) = begin
         frame = centering_frame(centering, globals, values)
         controls = centering_control(logits)

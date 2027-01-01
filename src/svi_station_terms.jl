@@ -76,10 +76,13 @@
 # - A derivative takes numbers and tables, so the method that calls it passes
 #   `model`, `plan` and `prior` first. A bound name takes no keywords: its
 #   arguments go by position, in the order of `station_pull`.
-# - The centering is held: the equations of `_stations` build it from `plan`.
+# - The centering is held: the equations of `_stations` build it from `plan`
+#   and `names`.
 # - Whether `plan`, `prior`, `prior.logits`, `prior.coupling` and the mapped
-#   values of fields are `nothing` is fixed when a method is built. So are the
-#   constants of the plan that src/svi_centering.jl lists.
+#   values of fields are `nothing` is fixed when a method is built. So is
+#   `names`, the table that src/svi_centering.jl describes: the build gives it
+#   under `constants` alone, also as `nothing` for a bucket without a plan. It
+#   is no input, and a derivative does not take it.
 # - Another text calls a method of `_stations` with the state first:
 #   `station_term(target, globals, point, station, logits; sections, mapped)`,
 #   `with_field_values(target, joint, sections, mapped)`. The fit holds one
@@ -91,10 +94,10 @@
 using DifferentiationInterface: AutoEnzyme
 using ReactiveKernels: ad_value_and_gradient_kernel
 
-@kernel _stations(model, plan, prior) = begin
+@kernel _stations(model, plan, prior, names) = begin
     shared = _svi_globals()
     # The centering of the bucket's stations, or none.
-    centering = isnothing(plan) ? nothing : _station_centering(plan)
+    centering = isnothing(plan) ? nothing : _station_centering(plan, names)
 
     # The model's joint point at a draw of the globals. The entries of a
     # station keep the base point until the station fills them in.

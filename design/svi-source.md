@@ -220,6 +220,11 @@ Every derivative in the three files is first order.
    tables before step 1 and is an input of both, because BRM's rule for the
    density of that prior takes it as data.
 
+   A derivative takes numbers and arrays, and no names. So a table that it
+   reads holds none: the names by which a text picks a value of the model are
+   in a table of their own, which the build gives under `constants` alone
+   (`plan` and `names` of `_stations`).
+
    Where the text only writes entries of the joint point (the global term,
    the mapped values of a field), step 3 is a read of `direction` at those
    entries.
