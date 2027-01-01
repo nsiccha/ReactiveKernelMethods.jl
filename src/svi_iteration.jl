@@ -165,7 +165,7 @@ end
         design = noise
         if bucket.structured
             offsets = reshape(structured_offset(factor.log_scale, factor.loading, noise[1:d], noise[d+1:end]), d, 1)
-        elseif d == 0
+        elseif length(center) == 0
             offsets = noise
         else
             if bucket.orthogonal
@@ -405,7 +405,7 @@ end
                 stations.entropy[i] = stepped.entropy
                 finite[k] = finite[k] & all(isfinite.(stepped.moment)) & all(isfinite.(stepped.variance)) &
                     all(isfinite.(next.log_scale)) & all(isfinite.(next.loading))
-            elseif d > 0
+            elseif size(stations.mean, 1) > 0
                 noise = batch.normals[:, :, k]
                 stepped = dense_step(mean, factor, terms.local_gradient[:, k], terms.half_difference[:, :, k],
                     terms.curvature[:, :, k], noise, positive, rate, trust, mean_trust)
@@ -514,7 +514,7 @@ end
     step_scale = global_step_scale(log_scale, loading, mean_scale, rank_step)
     n = length(step_scale)
     scaled = step_scale .* gradient
-    if r > 0
+    if size(loading, 2) > 0
         along = whiten ? global_mean_projection(loading, gradient[1:D]) : zeros(r)
         scaled = vcat(scaled, along)
     end
@@ -530,7 +530,7 @@ end
 
     x = vcat(mean, log_scale, vec(loading)) .+ step_scale .* step[1:n]
     next_mean = x[1:D]
-    if r > 0 && whiten
+    if size(loading, 2) > 0 && whiten
         next_mean = next_mean .+ global_mean_displacement(loading, step[n+1:end], rate)
     end
     factor.mean = next_mean
@@ -616,7 +616,7 @@ end
         refused_global_value, refused_global_gradient = false, false
         bad_value, bad_gradient = fill(false, B), fill(false, B)
         narrow_factor, narrow_slots, narrow_reader = false, fill(false, B), 0
-        trials, globals_record, stations_record = zeros(Int, B), zeros(2 * D), zeros(record_width, B)
+        trials, globals_record, stations_record = fill(0, B), zeros(2 * D), zeros(record_width, B)
         if refused
             return (; elbo, finite, valid, refused_global_value, refused_global_gradient, refused_station_value=bad_value,
                 refused_station_gradient=bad_gradient, narrow_factor, narrow_slots, narrow_reader, trials,
@@ -768,8 +768,8 @@ end
         trace = (; elbo=zeros(T), finite=fill(true, T), valid=fill(true, T),
             refused_global_value=fill(false, T), refused_global_gradient=fill(false, T),
             refused_station_value=fill(false, B, T), refused_station_gradient=fill(false, B, T),
-            narrow_factor=fill(false, T), narrow_slots=fill(false, B, T), narrow_reader=zeros(Int, T),
-            trials=zeros(Int, B, T), globals=zeros(2 * D, T), stations=zeros(record_width, B, T))
+            narrow_factor=fill(false, T), narrow_slots=fill(false, B, T), narrow_reader=fill(0, T),
+            trials=fill(0, B, T), globals=zeros(2 * D, T), stations=zeros(record_width, B, T))
         for t in 1:T
             row = iteration!(; batches=map(batch -> at(batch, t), batches), weights=weights[:, t],
                 epsilon=epsilon[:, t], eta=eta[:, t], sites_batch=isnothing(sites_batch) ? nothing : at(sites_batch, t),
