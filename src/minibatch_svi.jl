@@ -488,7 +488,7 @@ end
 
 # The same BRM primitives used for the checkpoint histories and the
 # control-logit gradient through the target's change of coordinates.
-function _svi_auxiliary_source(K; sites=false, streaming=false)
+function _svi_auxiliary_source(K; sites=false, streaming=false, runtime_checks=:raise)
     T, V, M = Float64, Vector{Float64}, Matrix{Float64}
     specs = (
         center_cell=(_svi_center_cell, (; position=T, control=T, packed=T, location=T, log_scale=T)),
@@ -520,7 +520,7 @@ function _svi_auxiliary_source(K; sites=false, streaming=false)
     kernels = map(specs) do (spec, types)
         _typed_kernel(spec, :result, types)
     end
-    jax_kernels(kernels)
+    jax_kernels(kernels; runtime_checks)
 end
 
 # The shared global update sees the original order and weights of all selected

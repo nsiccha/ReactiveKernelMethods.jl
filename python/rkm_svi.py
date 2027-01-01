@@ -10,6 +10,7 @@ from functools import partial as _partial
 import jax
 import jax.numpy as jnp
 
+from rkm_checks import collected, compiled
 from rkm_jax import compiler_options
 
 
@@ -44,6 +45,16 @@ def by_name(module, *, mapped=None, **bindings):
 
 # The reader sites' state, in the order in which the host uploads and reads it.
 SITE_STATE = ("precision", "pull", "seen", "precision_sum", "pull_sum")
+
+
+def _compiled_block(block):
+    """`block` under `jax.jit`. A runtime check of its modules that fails is raised after the call.
+
+    The generated modules are emitted with `runtime_checks = :checkify`, so their
+    checks are values that the program returns. A module emitted with `:raise`, as
+    the model's is, calls the host from the program.
+    """
+    return compiled(collected(block), static_argnames=("history", "polish"), compiler_options=compiler_options())
 
 
 class Block:
@@ -312,7 +323,7 @@ def bind(model, method, raw, owners, point, global_indices, unit_indices, metada
 
     def block(bound, carry, draws, settings, *, history, polish):
         return build(bound)[0](carry, draws, settings, history=history, polish=polish)
-    return Block(jax.jit(block, static_argnames=("history", "polish"), compiler_options=compiler_options()), bound)
+    return Block(_compiled_block(block), bound)
 
 
 def _build(model, method, bound, metadata, coupling, kernels, structured, partial, field,
@@ -709,4 +720,4 @@ def bind_buckets(step, buckets, kernels, *, sites=None, visit=None, fields=None,
             return (tuple(combined), entropy_sum, *site_state), result + ((sum(trials),) if sweep else ())
         return jax.lax.scan(one, carry, draws)
 
-    return Block(jax.jit(block, static_argnames=("history", "polish"), compiler_options=compiler_options()), bound)
+    return Block(_compiled_block(block), bound)
