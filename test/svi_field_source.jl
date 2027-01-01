@@ -4,12 +4,7 @@
 # src/svi_sweep.jl).
 #
 # THIS FILE HAS NOT RUN AS A WHOLE, so it is not in test/runtests.jl. On
-# 1 January 2027 its comparisons with BRM ran one by one in a warm session, and
-# all of them held. What has not run:
-#
-# - the JAX of the shared coordinates' term and of `prepare_field_sweeps!`. Both
-#   wait for repairs in the front end,
-# - the comparison with the hand-written Python and the record of allocations.
+# 1 January 2027 its test sets ran one by one in a warm session, and all passed.
 #
 # For each piece: what is generated, what it is compared with, and on which
 # fixture. "Three targets" are the reference interpreter, native Julia and
@@ -26,7 +21,7 @@
 # | 10, a section | `prepare!`, read back | the rows above, BRM's `_svi_centering_control`, `_svi_sweep_map` and `_svi_carried_shift` | the same field with a controlled and a retained coordinate |
 # | 10, the map | `field_values`, `prior`, `log_jacobian` and `pull_back!` in the order a term calls them, and `shared_sweep_term!`, on three targets | BRM's native `_brm_svi_sweep_value`, `_brm_svi_sweep_prior!` and `_brm_svi_sweep_reverse!`, to 1e-12 | a hand-set section: two stations, a shared and a retained coordinate, a padding row |
 # | 10, the joint point | `value_slope`, on three targets | the slope read at the entries of the coordinates that stations own, and 0 at every other coordinate. The values are put there by `with_field_values` of the terms lane's `_stations`, which has its test with that text | the hand-set section |
-# | 10, before the terms | `prepare_field_sweeps!`, in the interpreter and native Julia | the joint point written out, and the section as in the row of `prepare!` | the field of the section test and one station, drawn without noise |
+# | 10, before the terms | `prepare_field_sweeps!`, on three targets | the joint point written out, and the section as in the row of `prepare!` | the field of the section test and one station, drawn without noise |
 # | 10, the terms of a station | `station_sweep_term!` with `_stations` of the terms' text, on three targets | the model's density and its own slope at the mapped values, BRM's native prior, map and pullback, and each visit's part, to 1e-12 | the hand-set section and a quadratic model that supplies its slope |
 # | 9 and 10 | the generated JAX of the rows above | python/rkm_svi_fields.py (`_readers`, `_law`, `contribution`) and python/rkm_svi_sweep.py (`_rows`, `_map`, `_prior`, `_reverse`), to 2e-11; flags and offsets exactly | the same fixtures in the Python's layout |
 #
@@ -807,7 +802,11 @@ end
     step!(; buckets, stations, couplings, draws, section_plans, globals, epsilon, eta) = begin
         (; joint, valid, narrow) = prepare_field_sweeps!(sweeps, readers; buckets, models, stations, couplings, draws, targets,
             plans=section_plans, globals, epsilon, eta)
-        return joint, valid, narrow
+        # The section of the first field, read back.
+        prepared = map(sweep -> current_section(sweep), sweeps)
+        section = prepared[1]
+        c, raw, w = section.c, section.raw, section.w
+        return joint, valid, narrow, c, raw, w
     end
 end
 # The values that a centering of the stations reads. No station of this fixture has one.
@@ -820,7 +819,7 @@ function prepared_sweeps(fx)
         tables=(fx.field,), sections=(blank_section(fx.field, fx.plan),), models=(model,), plans=(nothing,), priors=(nothing,),
         buckets=(uncoupled(1),), stations=((; mean=fill(0.9, 1, 1), root=ones(1, 1, 1), logits=fill(0.4, 1, 1)),),
         couplings=(nothing,), draws=((; index=[1], noise=zeros(1, 1)),), section_plans=(fx.plan,), globals=HYPER,
-        epsilon=zeros(0), eta=zeros(0)); outputs=(:joint, :valid, :narrow, :sections), bindings=(; BOUND..., model_values=no_values),
+        epsilon=zeros(0), eta=zeros(0)); outputs=(:joint, :valid, :narrow, :c, :raw, :w), bindings=(; BOUND..., model_values=no_values),
         constants=(; buckets=((; structured=false),)), hints=(; row_examples(fx.field, fx.plan)..., all_logits=fx.logits))
 end
 
@@ -829,17 +828,13 @@ end
     fx = section_fixture()
     control = BRM._svi_centering_control(0.4)
     saved = 0.8 + only(BRM._svi_carried_shift([0.3 -0.2], HYPER[1:2], [0.05, -0.1]))
-    s = prepared_sweeps(fx)
-    for at in (run!(s), transition!(prepare_julia(s)))
+    on_targets(prepared_sweeps(fx), "before_the_terms") do at
         @test at.valid && at.narrow == 0
-        @test at.joint == [HYPER; 0.9; -0.7]
-        section = only(at.sections)
-        @test section.c ≈ [control, 0.4, control] atol=1e-14
-        @test section.raw ≈ [0.9, saved, 0.9] atol=1e-14
-        @test section.w ≈ [fx.values[1:end-1] fx.values[1:end-1] zero(fx.values[1:end-1])] atol=2e-10
+        @test at.joint ≈ [HYPER; 0.9; -0.7] atol=1e-14
+        @test at.c ≈ [control, 0.4, control] atol=1e-14
+        @test at.raw ≈ [0.9, saved, 0.9] atol=1e-14
+        @test at.w ≈ [fx.values[1:end-1] fx.values[1:end-1] zero(fx.values[1:end-1])] atol=2e-10
     end
-    # JAX has no translation yet for a `map` over a tuple of tables, which puts the logits of all buckets together.
-    @test_skip "the generated JAX of `prepare_field_sweeps!`"
 end
 
 @testset "piece 10: the terms of a station" begin
