@@ -23747,6 +23747,39 @@ end
     @test run!(s; take=true).total == [3.0, 9.0]
 end
 
+# Two functions that ask for a `Symbol` which an equation of the held state fixed. ReactiveKernelsCpp 0.1.28 takes `===` of
+# such a field and a `Symbol` of the text as `false`, and gives the wrong number without an error. Its `==` is right.
+module FixedSymbol
+using ReactiveKernelMethods: @kernel
+same_mode(t) = t.mode === :plain ? 10.0 * t.a : 20.0 * t.a
+equal_mode(t) = t.mode == :plain ? 10.0 * t.a : 20.0 * t.a
+@kernel moded(a, cfg) = begin
+    mode = cfg.mode
+    add!() = begin
+        a += 1
+    end
+end
+@kernel holds_moded(a, r) = begin
+    inner = moded(; a, cfg=rule)
+    go!() = begin
+        add!(inner)
+        r = same_mode(inner)
+    end
+    equal!() = begin
+        add!(inner)
+        r = equal_mode(inner)
+    end
+end
+end
+@testset "an emitted C++ entry compares a held state's `Symbol`: $mode" for (mode, expected) in ((:plain, 25.0), (:other, 50.0))
+    built(update) = compile_state_transition(FixedSymbol.holds_moded, update, (; a=1.5, r=0.0); outputs=(:r,),
+        constants=(; rule=(; mode)))
+    same, equal = built(:go!), built(:equal!)
+    @test only(values(run!(same))) == only(values(run!(equal))) == expected
+    @test ArgumentCpp.check(equal, :equal_mode_of_inner, expected)
+    @test ArgumentCpp.check(same, :same_mode_of_inner, expected) broken=(mode === :plain)
+end
+
 @testset "an emitted C++ entry adds to a slice" begin
     U = UpdateSyntax
     for (name, state, inputs, output, expected) in (

@@ -8,7 +8,6 @@ module TestHeldFixedFields
 
 using Test, ReactiveKernelMethods
 import ReactiveKernelsJAX
-using ReactiveKernelsCpp
 using ReactiveKernelMethods: @kernel
 
 @kernel part(n, prior) = begin
@@ -303,7 +302,7 @@ end
     gives(text("n, r", "", "rec = (; n, at=rule.mode)\nn += 1"), inputs, (; n=2.0, rec=(; n=1.0, at=mode)); constants)
 end
 
-# A function on the other targets gets such a field too, and one that the function does not use is no harm.
+# A function on JAX gets such a field too, and one that the function does not use is no harm. C++ is in `update_syntax.jl`.
 const JAX_RUN = """
 import importlib, sys
 sys.dont_write_bytecode = True
@@ -318,7 +317,7 @@ print("the modules agree")
 """
 twice(t) = 2.0 * t.n
 says(t) = t.on ? 10.0 : 20.0
-@testset "a function that is given the whole state, on JAX and in C++" begin
+@testset "a function that is given the whole state, on JAX" begin
     constants = (; rule=(; mode=:plain, on=true))
     moding(update) = text("n, r", "inner = moded(; n, cfg=rule)", update)
     inputs = (; n=1.0, r=0.0)
@@ -328,7 +327,6 @@ says(t) = t.on ? 10.0 : 20.0
     for (method, r) in ((asking, 10.0), (unused, 2.0), (decided, 10.0))
         @test NamedTuple(Base.invokelatest(run!, method)) == (; n=1.0, r)
     end
-    @test occursin("mode_of_inner", Base.invokelatest(cpp_source, decided; name=:mode_of_inner))
     # JAX gets the record as a value of the run, and cannot compare a `Symbol` of it inside the function.
     @test_throws "`===` of values that depend on data in recipe `r = mode_of(inner)`" Base.invokelatest(jax_source, decided)
     mktempdir() do dir

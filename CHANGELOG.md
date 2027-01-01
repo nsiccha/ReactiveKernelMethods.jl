@@ -56,6 +56,11 @@ this file. An entry that breaks something a dependant relies on says
   fields or asked `hasproperty` gave a wrong result without an error. Rerun a
   method with such a function. A named tuple among the `outputs` has the same
   fields as before, without this one.
+- **Known fault in C++:** a function that compares such a `Symbol` by `===` or
+  `!==`, as `t.mode === :plain`, gets the wrong answer in the code of
+  `cpp_source`, without an error. The fault is in ReactiveKernelsCpp 0.1.28.
+  Write `t.mode == :plain` in the function, which is right, or ask in the
+  update itself, as `inner.mode === :plain`, which the build decides.
 - Compiled Julia runs a function that is given a record with a `Symbol` in
   it, as `f(inner)` where `inner` was given the table `cfg = (; mode=:plain)`
   of `constants`, and gives such a record back as an output. The method was
