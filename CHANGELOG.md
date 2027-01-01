@@ -9,6 +9,71 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.106
+
+### What a loop wrote into a nested tuple was lost
+
+- **Rerun a method that has such a loop.** A loop over `zip(rows.items)`, or
+  over `zip(row)` inside a loop over `zip(rows)`, could write the entries, and
+  the method then gave `rows` back as it came in. There was no error. Versions
+  up to 0.1.105 do this. A loop over `zip(rows)` itself was right.
+
+### Lists of parts, and states that an update makes
+
+- `made = map(part -> scaled(part.x, part), parts)` calls a method for each
+  entry of a tuple. The values can differ in size and can be named tuples.
+  Several lists go side by side: `map((part, w) -> ..., parts, weights)`. For
+  an array the form is a comprehension.
+- A state can hold a list of states: `parts = map(member, xs, ys)` makes one for
+  each entry of the lists. An update runs over them with
+  `for (part, step) in zip(parts, steps)`, and `parts[1]` is the first of them.
+  A part can be an argument of another part's method.
+- An update can make a state of its own, as in `c = counter(0, 0.0)`, step it
+  and read it. The line makes the state anew each time it runs. In a loop over
+  `zip`, each part has one of its own.
+- Define a state above the text that holds it or makes it.
+- `constants` can fix some fields of the named tuples in a tuple that is an
+  input too, as in `constants=(; parts=((; wide=true), (; wide=false)))`. The
+  other fields are values of the run.
+
+### `nothing` and defaults
+
+- An argument of the built method that has a default, as in `step!(; by=2.0)`,
+  takes it where the inputs have no value for it. The build was refused.
+- A kernel of `bindings` can be given `nothing`: written out, by a name that
+  the build knows to be `nothing`, or by a name of `constants`.
+- A method can hand `nothing` on by a name of its own, or by a default that is
+  left out. A branch such as `isnothing(sweeps)` in the method that it calls is
+  decided when the method is built. Where the other arm called an update, the
+  build stopped with "no update `pull!` is defined here".
+
+### More values have a shape without `hints`
+
+- Arrays made from sizes: `zeros(d, length(x))`, `ones(size(x))`,
+  `fill(1.0, 2 * d)`, also with a name that only such a size is given to, as in
+  `d = length(x)`.
+- Parts between sizes: `x[d+1:end]`, `T[2:end, 2:end]` and `reshape(x, size(T))`.
+- Linear algebra: triangles, `Diagonal`, `diagm`, `tril`, `triu`, `inv`, `\` and
+  `/`, and the parts of `cholesky`, `qr` and `eigen`. Also `vcat` and `hcat`,
+  `sum(A; dims=2)` and its kin, `only`, and `zero(eltype(x))`.
+- A comprehension that alone gives a name its value, as in
+  `r = [d[p[k]] for k in eachindex(p)]`. A range `1:n` still needs an example,
+  since the run gives `n`.
+- Arrays whose sizes do not go together are refused with both sizes.
+- `zeros(Int, n)`, `repeat` and a size that two arms give differently still have
+  no shape.
+
+### Comprehensions and indices in updates
+
+- The cell of a comprehension can call a function of `bindings`, as in
+  `out = [f(v[j]) for j in eachindex(v)]`. JAX maps the cells and has no loop.
+  `sum(f(x) for x in v)` stays refused for such an `f`.
+- In a loop over `k`, a comprehension can call a method with a column of the
+  round, as in `[cell(data[:, k], s) for s in shifts]`. It was refused.
+- In a loop over `k`, `rows = table[:, k]` followed by `x[rows]` or `x[rows] = y`
+  reads and writes at all these indices. The method was built and stopped with a
+  `MethodError` when it ran.
+
 ## 0.1.104
 
 ### A name that a held value already has
