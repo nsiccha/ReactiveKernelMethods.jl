@@ -20,6 +20,8 @@ Base.@nospecializeinfer function _holds_record(@nospecialize(x))
     end
     false
 end
+# The same for the value of one name, which is a list where it is a tuple: of numbers and arrays too (`_kernel_zip`).
+_is_held_apart(@nospecialize(x)) = x isa Tuple || _holds_record(x)
 _record_slots(@nospecialize(x)) = unique!(_record_slots!(Symbol[], x))
 function _record_slots!(out, @nospecialize(x))
     x isa Symbol && return push!(out, x)
@@ -1424,7 +1426,7 @@ Base.@nospecializeinfer function _kernel_store!(s, @nospecialize(targets::Tuple)
         value isa _Built && value.value isa Union{Bool,Integer} && (value = _built_quantity(s, value.value))
         dest = target isa _Name ? _kernel_there(s, target.name) : target
         # A name that held a value of the build takes its quantity again (kernel_known.jl).
-        target isa _Name && !(value isa _Built) && (dest = _leave_known!(s, target.name, dest; record=_holds_record(value)))
+        target isa _Name && !(value isa _Built) && (dest = _leave_known!(s, target.name, dest; record=_is_held_apart(value)))
         _check_only_read(s, dest)
         target isa _Name && _check_state_argument(s, target.name, dest, value)
         target isa _Name && value !== dest && _check_second_name(s, target.name, dest)
@@ -1445,11 +1447,11 @@ Base.@nospecializeinfer function _kernel_store!(s, @nospecialize(targets::Tuple)
         other_built = target isa _Name && !haskey(s.arguments, target.name) && _takes_other_built(s, target.name)
         target isa _Name && _note_set!(s, target.name)
         # A name for which a call gave a value of the build, or that starts anew, takes a quantity of its own.
-        target isa _Name && !_holds_record(value) && (dest isa _Built || dest isa Symbol && _starts_anew(s, target.name)) &&
+        target isa _Name && !_is_held_apart(value) && (dest isa _Built || dest isa Symbol && _starts_anew(s, target.name)) &&
             (dest = _kernel_target(s, target.name))
         # `rec = p`, where the quantity `p` holds a named tuple as one value.
         dest isa NamedTuple && value isa Symbol && (value = _kernel_paired(s, value, dest))
-        if _holds_record(value)
+        if _is_held_apart(value)
             records = true
             _read_rounds!(s.source, value)
             # Whether the line gives the name a record of its own, which has the fields of the value. `before` is

@@ -8,6 +8,8 @@
 #                                       With lookup, the first argument decides between a method and a function.
 #   Expr(:kr_cells, generator, paths, numbers)  compute the requested fields together
 #   Expr(:kr_collect, value, index, range, axis, number)  store one result of this round
+#   Expr(:kr_gathered, cell)            the values that the name `cell` had in the parts of the loop over `zip` before
+#                                       it, as a tuple (`_map_list!`)
 #   Expr(:kr_beside, statement, asked, said)
 #                                       the statement of a step, with what the build is
 #                                       asked of the names that stand before the step in
@@ -328,8 +330,12 @@ _holds_step(s, x) = _holds_call(s, x) || _holds_assigning_choice(x)
 function _holds_call(s, x)
     x isa Expr || return false
     x.head === :-> && return false
-    _is_method_call(s, x) || _broadcasts_method(s, x) || _is_entry_field(x) || any(a -> _holds_call(s, a), x.args)
+    _is_method_call(s, x) || _broadcasts_method(s, x) || _is_entry_field(x) || _maps_method(s, x) ||
+        any(a -> _holds_call(s, a), x.args)
 end
+# `map(part -> method(part), parts)`. A method runs as a statement, so the build writes one for each part (`_map_list!`).
+_maps_method(s, x) = Meta.isexpr(x, :call) && length(x.args) >= 3 && first(x.args) === :map &&
+    Meta.isexpr(x.args[2], :->, 2) && _holds_call(s, last(x.args[2].args))
 # The arms of such a choice are statements in front of the line (`_lower_choices!`). Every other assignment that stays in
 # an expression is refused.
 _holds_assigning_choice(x) = x isa Expr && !_binds_within(x) && x.head ∉ _KEEPS_CHOICES &&
@@ -3095,6 +3101,7 @@ function _lift!(s, out, x, joined::Bool=_is_joined(x))
             return stack ? collected : Expr(:call, x.args[1:end-1]..., collected)
         end
     end
+    _maps_method(s, x) && return _map_list!(s, out, x)
     if _binds_within(x) && x.head !== :generator
         opened = _open_let!(s, out, x)
         isnothing(opened) || return opened
@@ -3586,6 +3593,17 @@ function _cell_counted_range(s, out, var, upper)
     var, last(upper.args), 0
 end
 
+# The receiver of a call may be a held state. Only the build knows
+# which method it calls and whether that method advances a stream.
+function _check_cell_call!(x)
+    x isa Expr || return
+    if x.head === :kr_call
+        x.args[3] = true
+    elseif x.head !== :quote
+        foreach(_check_cell_call!, x.args)
+    end
+end
+
 # Read all requested fields in the same round. The record returned by
 # the call has one cell's lifetime, even when several fields are kept.
 function _collect_cells!(s, out, generator, paths, numbers)
@@ -3613,17 +3631,7 @@ function _collect_cells!(s, out, generator, paths, numbers)
     cell = _put_names(cell, Dict(var => (isnothing(slice) ? v : i)))
     term = _fresh!(s, :cell)
     _lower_assignment!(s, body, Expr(:(=), term, cell))
-    # The receiver of a call may be a held state. Only the build knows
-    # which method it calls and whether that method advances a stream.
-    function check_call!(x)
-        x isa Expr || return
-        if x.head === :kr_call
-            x.args[3] = true
-        elseif x.head !== :quote
-            foreach(check_call!, x.args)
-        end
-    end
-    foreach(check_call!, body)
+    foreach(_check_cell_call!, body)
     results = map(paths, numbers) do path, number
         field = isnothing(path) ? term : foldl((x, key) -> Expr(:., x, QuoteNode(key)),
             path isa Symbol ? (path,) : path; init=term)
@@ -3633,6 +3641,32 @@ function _collect_cells!(s, out, generator, paths, numbers)
     end
     push!(out, Expr(:for, Expr(:(=), i, Expr(:call, :(:), 1, n)), _block(body)))
     results
+end
+
+# `map((x, y) -> cell, xs, ys)` whose cell calls a method, over tuples whose length the build knows: the loop
+# `for (x, y) in zip(xs, ys)`, which the build writes once for each entry (`_kernel_zip`), with the cell as its body. The
+# name of the cell stands for another value in each of them, and the loop hands these on as a tuple. So the cells can
+# differ in size, be records, and hold what the build fixed.
+function _map_list!(s, out, x)
+    (header, cell), lists = x.args[2].args, x.args[3:end]
+    names, cell = Meta.isexpr(header, :tuple) ? header.args : Any[header], _strip_block(cell)
+    said = "`$(_as_written(s, Expr(:call, :map, Expr(:->, header, cell), lists...)))`"
+    length(names) == length(lists) && all(n -> n isa Symbol, names) && all(_is_dotted_name, lists) ||
+        _refuse("a method in $said", "give the function one name for each list, and each list a name of its own")
+    Meta.isexpr(cell, :block) && _refuse("a method in a function of several lines in `map`",
+        "make these lines a method of the state, and call it for each entry")
+    _kr_calls_update(cell, false) && _refuse("an update or a draw in $said",
+        "write a loop over `zip` and make the call a statement there")
+    parts = Symbol[_fresh!(s, n === :_ ? :part : n) for n in names]
+    term, body = _fresh!(s, :cell), Any[]
+    _lower_assignment!(s, body, Expr(:(=), term, _put_names(cell, Dict{Symbol,Any}(zip(names, parts)))))
+    foreach(_check_cell_call!, body)
+    range = Expr(:call, :zip, Expr(:parameters, Expr(:kw, :gather, QuoteNode(term))), lists...)
+    push!(out, Expr(:for, Expr(:(=), Expr(:tuple, parts...), range), _block(body)))
+    made = _fresh!(s, :mapped)
+    s.texts[made] = x
+    push!(out, Expr(:(=), made, Expr(:kr_gathered, QuoteNode(term))))
+    made
 end
 
 function _slice_map(s, x, results)
