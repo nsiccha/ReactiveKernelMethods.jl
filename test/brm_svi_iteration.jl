@@ -7,6 +7,25 @@ import ReactiveKernels
 import BayesianRegressionModels as BRM
 const RKM = ReactiveKernelMethods
 
+# Runs `f` with the hand-written station term of a fit, and with the generated one,
+# whose derivative is built with Enzyme. It is loaded here and not above: the sets
+# before the first of these show that a fit by default does not need it.
+function with_both_terms(f)
+    chosen = Base.get_extension(RKM, :ReactiveKernelMethodsBRMPythonCallExt)._SVI_GENERATED_TERMS
+    before = chosen[]
+    try
+        for generated in (false, true)
+            generated && @eval import Enzyme
+            chosen[] = generated
+            @testset "$(generated ? "generated" : "hand-written") station term" begin
+                Base.invokelatest(f)
+            end
+        end
+    finally
+        chosen[] = before
+    end
+end
+
 struct GaussianStations{T<:NamedTuple,P}
     globals::Vector{Int}
     units::Vector{Vector{Int}}
@@ -285,13 +304,16 @@ end
 @testset "global density and slope" begin
     # The joint point keeps its station entries. Both writes and slope reads
     # use the order of the globals, which can differ from their joint order.
+    # Each entry has a weight of its own, its position: with equal weights, the
+    # same wrong order in the write and in the read would leave both results
+    # unchanged. With the entries sorted the value is 20.1 and the slope [1, 3, 5].
     base, entries, globals = collect(1.0:5.0), [5, 1, 3], [0.3, -0.4, 0.2]
-    density = BlackBoxKernel(:global_logdensity_slope; native=NativeBinding(global_term))
+    weighted(p) = (sum(i * p[i] for i in eachindex(p)), collect(float.(eachindex(p))))
+    density = BlackBoxKernel(:global_logdensity_slope; native=NativeBinding(weighted))
     model = RKM._svi_model_term(density; base, entries, globals)
-    joint = [-0.4, 2.0, 0.2, 4.0, 0.3]
     for term in (run!(model), transition!(prepare_julia(model)))
-        @test term.value ≈ -sum(abs2, joint) / 2
-        @test term.slope ≈ -globals
+        @test term.value ≈ 21.7
+        @test term.slope ≈ [5, 1, 3]
         @test base == 1:5
     end
 
@@ -927,19 +949,27 @@ pyimport("jax").config.update("jax_enable_x64", true)
         end
     end
     @testset "mixed station buckets" begin
-        check_buckets()
+        with_both_terms() do
+            check_buckets()
+        end
     end
     @testset "no baseline while the coupling is held at zero" begin
-        check_idle_baseline()
+        with_both_terms() do
+            check_idle_baseline()
+        end
     end
     @testset "carried and new stations" begin
-        check_buckets(; streaming=true, sites=true, dimensions=[3,1,0,3,2,1,2,1,2], expected_buckets=6)
+        with_both_terms() do
+            check_buckets(; streaming=true, sites=true, dimensions=[3,1,0,3,2,1,2,1,2], expected_buckets=6)
+        end
     end
     @testset "dense Newton copies" begin
-        check_newton_trials()
-        check_buckets(; unit_reoptimize=1, dimensions=fill(2, 5), expected_buckets=1)
-        check_buckets(; sites=true, streaming=true, unit_reoptimize=3,
-                      dimensions=[3,1,0,3,2,1,2,1,2], expected_buckets=6)
+        with_both_terms() do
+            check_newton_trials()
+            check_buckets(; unit_reoptimize=1, dimensions=fill(2, 5), expected_buckets=1)
+            check_buckets(; sites=true, streaming=true, unit_reoptimize=3,
+                          dimensions=[3,1,0,3,2,1,2,1,2], expected_buckets=6)
+        end
     end
     @testset "narrow geometry stops the device runner" begin
         check_narrow_geometry()

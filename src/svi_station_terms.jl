@@ -55,6 +55,8 @@
 # control's by its value, c (1 − c), which is exactly 0 at a logit of ±Inf, and
 # the carried prior's in its point and in the coupled globals from its
 # Gaussian, for reverse mode. A derivative through them has BRM's numbers.
+# `centering_control` takes one logit, and a text maps it over the logits of a
+# station.
 #
 # What this text calls and does not define (design/svi-source.md, point 16):
 #
@@ -74,10 +76,13 @@
 # - A derivative takes numbers and tables, so the method that calls it passes
 #   `model`, `plan` and `prior` first. A bound name takes no keywords: its
 #   arguments go by position, in the order of `station_pull`.
-# - The centering is held: the equations of `_stations` build it from `plan`.
+# - The centering is held: the equations of `_stations` build it from `plan`
+#   and `names`.
 # - Whether `plan`, `prior`, `prior.logits`, `prior.coupling` and the mapped
-#   values of fields are `nothing` is fixed when a method is built. So are the
-#   constants of the plan that src/svi_centering.jl lists.
+#   values of fields are `nothing` is fixed when a method is built. So is
+#   `names`, the table that src/svi_centering.jl describes: the build gives it
+#   under `constants` alone, also as `nothing` for a bucket without a plan. It
+#   is no input, and a derivative does not take it.
 # - Another text calls a method of `_stations` with the state first:
 #   `station_term(target, globals, point, station, logits; sections, mapped)`,
 #   `with_field_values(target, joint, sections, mapped)`. The fit holds one
@@ -89,10 +94,10 @@
 using DifferentiationInterface: AutoEnzyme
 using ReactiveKernels: ad_value_and_gradient_kernel
 
-@kernel _stations(model, plan, prior) = begin
+@kernel _stations(model, plan, prior, names) = begin
     shared = _svi_globals()
     # The centering of the bucket's stations, or none.
-    centering = isnothing(plan) ? nothing : _station_centering(plan)
+    centering = isnothing(plan) ? nothing : _station_centering(plan, names)
 
     # The model's joint point at a draw of the globals. The entries of a
     # station keep the base point until the station fills them in.
@@ -103,15 +108,14 @@ using ReactiveKernels: ad_value_and_gradient_kernel
     # fills `precision` and `root`, a structured one `log_scale` and `loading`;
     # the other two are `nothing`, and so is `coupling` without coupled globals.
     carried_unit(station) = begin
-        dense = isnothing(prior.log_scale)
         coupling = isnothing(prior.coupling) ? nothing :
             (; rows=prior.coupling.rows[:, station], weights=prior.coupling.weights[:, :, station],
                center=prior.coupling.center[:, station])
         unit = (; mean=prior.mean[:, station], coupling,
-            precision=dense ? prior.precision[:, :, station] : nothing,
-            root=dense ? prior.root[:, :, station] : nothing,
-            log_scale=dense ? nothing : prior.log_scale[:, station],
-            loading=dense ? nothing : prior.loading[:, :, station])
+            precision=isnothing(prior.log_scale) ? prior.precision[:, :, station] : nothing,
+            root=isnothing(prior.log_scale) ? prior.root[:, :, station] : nothing,
+            log_scale=isnothing(prior.log_scale) ? nothing : prior.log_scale[:, station],
+            loading=isnothing(prior.log_scale) ? nothing : prior.loading[:, :, station])
         return unit
     end
 
@@ -152,18 +156,33 @@ using ReactiveKernels: ad_value_and_gradient_kernel
         return placed
     end
 
+    # BRM's control of each logit of a station. This is a loop because it
+    # stands inside `station_pull`, which its derivative takes as one recipe.
+    # There the JAX backend of ReactiveKernels 0.2.461 refuses a comprehension
+    # over an array, and one over its indices that calls this kernel.
+    controls_of(logits) = begin
+        controls = zero(logits)
+        for j in eachindex(logits)
+            controls[j] = centering_control(logits[j])
+        end
+        return controls
+    end
+
     # Step 1. The joint point that the model is asked at for `station` at its
     # learned point, and what the term adds to the model's density there: the
     # log Jacobians of centering and the carried prior. `values` are the
     # model's values at the globals, and `nothing` for a bucket without
-    # centering.
-    station_point(globals, point, station, logits, values; sections=nothing, mapped=nothing) = begin
+    # centering. `unit` is `carried_unit(station)`, and `nothing` without a
+    # carried prior. It is an input because BRM's rule for `carried_density`
+    # takes it as data: a derivative must see that it depends on no slope.
+    station_point(globals, point, station, logits, values, unit; sections=nothing, mapped=nothing) = begin
         joint = joint_point(globals)
         if isnothing(plan)
-            packed, added = point, zero(eltype(point))
+            packed = point
+            added = 0.0
         else
             frame = centering_frame(centering, globals, values)
-            controls = centering_control.(logits)
+            controls = controls_of(logits)
             packed, added = recentered(centering, point, controls, frame; station, to_model=true)
         end
         joint[model.station_entries[:, station]] = packed
@@ -173,20 +192,20 @@ using ReactiveKernels: ad_value_and_gradient_kernel
 
         previous = packed
         if !isnothing(plan) && !isnothing(prior.logits)
-            previous_controls = centering_control.(prior.logits[:, station])
+            previous_controls = controls_of(prior.logits[:, station])
             previous, return_jacobian = recentered(centering, packed, previous_controls, frame;
                 station, to_model=false)
             added += return_jacobian
         end
         coupled = isnothing(prior.coupling) ? nothing : globals[prior.coupling.columns[:, station]]
-        added += carried_density(previous, coupled, carried_unit(station))
+        added += carried_density(previous, coupled, unit)
         return (; joint, added)
     end
 
     # Step 3, as the kernel that is differentiated. `direction` is the slope
     # of the model's density in its joint point and is held fixed.
-    station_pull(globals, point, station, logits, values, direction; sections=nothing, mapped=nothing) = begin
-        (; joint, added) = station_point(globals, point, station, logits, values; sections, mapped)
+    station_pull(globals, point, station, logits, values, unit, direction; sections=nothing, mapped=nothing) = begin
+        (; joint, added) = station_point(globals, point, station, logits, values, unit; sections, mapped)
         pulled = dot(joint, direction) + added
         return pulled
     end
@@ -198,8 +217,9 @@ using ReactiveKernels: ad_value_and_gradient_kernel
     station_term(globals, point, station, logits; sections=nothing, mapped=nothing) = begin
         base = joint_point(globals)
         values = isnothing(plan) ? nothing : model_values(base)
+        unit = isnothing(prior) ? nothing : carried_unit(station)
         # 1. The point the model is asked at, and what the text adds to its density.
-        (; joint, added) = station_point(globals, point, station, logits, values; sections, mapped)
+        (; joint, added) = station_point(globals, point, station, logits, values, unit; sections, mapped)
         # 2. The model.
         density, direction = station_logdensity_slope(joint, model.owners[station])
         # 3. The chain rule. With the mapped values of fields it is the second
@@ -207,10 +227,10 @@ using ReactiveKernels: ad_value_and_gradient_kernel
         # gives a slope in them.
         if !isnothing(mapped)
             pulled, pull_slope = swept_pull_slope(model, plan, prior, globals, point, station, logits, values,
-                direction, sections, mapped)
+                unit, direction, sections, mapped)
         else
             pulled, pull_slope = station_pull_slope(model, plan, prior, globals, point, station, logits, values,
-                direction)
+                unit, direction)
         end
         value = density + added
         global_slope = pull_slope.globals
@@ -250,5 +270,55 @@ end
 #   `mapped`, active in the inputs below;
 # - `swept_pull_slope` from `station_pull` built with `sections` and `mapped`
 #   as its last two inputs, active also in `:mapped`.
-_station_pull_slope(station_pull; active=(:point, :globals, :logits, :values)) =
-    ad_value_and_gradient_kernel(station_pull, AutoEnzyme(); active, want=:result)
+#
+# The derivative stands in a kernel of one equation. Bound by itself it would
+# be a function of the host, and a generated module would ask for it.
+function _station_pull_slope(station_pull; active=(:point, :globals, :logits, :values))
+    differentiated = ad_value_and_gradient_kernel(station_pull, AutoEnzyme(); active, want=:result)
+    inputs = Tuple(getfield(station_pull, :have_names))
+    definition = :(station_pull_slope($(inputs...)) = begin
+        value, slope = differentiated($(inputs...))
+    end)
+    PureKernel(ReactiveKernels.KernelSpec(definition; mod=@__MODULE__, bindings=(; differentiated));
+        have=inputs, want=(:value, :slope))
+end
+
+# ---- The term as a method of its own ------------------------------------------
+
+# One bucket's stations, held by a kernel whose one method is the term of one
+# station. The hand-written block (python/rkm_svi.py) calls the term this way
+# until the iteration is generated. The iteration holds `_stations` itself.
+@kernel _station_terms(model, plan, prior, names) = begin
+    target = _stations(model, plan, prior, names)
+    term_slopes(globals, point, station, logits) = begin
+        term = station_term(target, globals, point, station, logits)
+        value, point_slope = term.value, term.slope.point
+        global_slope, logit_slope = term.slope.globals, term.slope.logits
+        return value, point_slope, global_slope, logit_slope
+    end
+end
+
+# That method for one bucket. `tables` are `model`, `plan` and `prior`, and
+# `names` is what the build decides by. `target` binds the model's three names
+# (`station_logdensity_slope`, `model_values`, `model_values_slope`). `values`
+# is an example of the model's values, and `nothing` without centering.
+# `globals`, `point` and `logits` are examples of one station's inputs.
+function _svi_station_method(kernels, target; tables, names, values, globals, point, logits)
+    (; model, plan, prior) = tables
+    station, constants = 1, (; names)
+    brm = (; kernels.centering_control, kernels.carried_density)
+    # A kernel that chooses by what is `nothing` has no shape of its own.
+    of_prior = isnothing(prior) ? (;) : (; carried_density=0.0)
+    unit = isnothing(prior) ? nothing :
+        run!(compile_state_transition(_stations, :carried_unit, (; tables..., station); constants, outputs=(:unit,))).unit
+    pull = compile_state_transition(_stations, :station_pull,
+        (; tables..., globals, point, station, logits, values, unit, direction=zero(model.base));
+        bindings=brm, constants, hints=of_prior, outputs=(:pulled,))
+    slopes = isnothing(plan) ? (; point, globals, logits) : (; point, globals, logits, values)
+    station_pull_slope = _station_pull_slope(resolved_kernel(pull); active=keys(slopes))
+    of_values = isnothing(plan) ? (;) : (; model_values=values, model_values_slope=model.base)
+    compile_state_transition(_station_terms, :term_slopes, (; tables..., globals, point, station, logits);
+        bindings=(; brm..., target..., station_pull_slope), constants,
+        hints=(; station_logdensity_slope=(0.0, model.base), station_pull_slope=(0.0, slopes), of_prior..., of_values...),
+        outputs=(:value, :point_slope, :global_slope, :logit_slope))
+end

@@ -88,6 +88,12 @@ end
 
 _svi_device_only(args...) = error("the device SVI method binds its station and global terms in JAX")
 
+# The generated modules of a fit return a failed runtime check as a value, and
+# the block of python/rkm_svi.py raises it after the call. A check that calls the
+# host makes the GPU wait for it at every check of every station. The model's own
+# module still does: the export of a partitioned density takes no `runtime_checks`.
+_svi_source(program) = jax_source(program; runtime_checks=:checkify)
+
 function _svi_compile(py, problem, run, c, dir)
     part = problem.partition
     ports = isnothing(problem.centering) ? () : problem.centering.ports
@@ -104,7 +110,15 @@ function _svi_compile(py, problem, run, c, dir)
     _svi_bind(py, py.modules.load_module(path), raw, _py(density.partition_data), problem, run, c, dir)
 end
 
-function _svi_bind(py, model, raw, owners, problem, run, c, dir)
+# Whether a fit takes the generated station term (src/svi_station_terms.jl) in the
+# place of the hand-written one of python/rkm_svi.py. It is off: the generated
+# term is the slower one on a GPU, and its derivative is built with Enzyme, which
+# the caller has to load. The tests run fits with both. A learned field sweep has
+# the hand-written term either way.
+const _SVI_GENERATED_TERMS = Ref(false)
+
+function _svi_bind(py, model, raw, owners, problem, run, c, dir;
+        generated_terms=_SVI_GENERATED_TERMS[] && isnothing(get(problem, :field_sweep, nothing)))
     function load(name, source)
         path = joinpath(dir, name * ".py")
         write(path, source)
@@ -128,7 +142,7 @@ function _svi_bind(py, model, raw, owners, problem, run, c, dir)
         RKM._svi_model_term(BlackBoxKernel(:global_logdensity_slope; native);
             base=problem.point, entries=collect(Int, problem.globals), globals)
     end
-    global_step = load("global_term", jax_source(term))
+    global_step = load("global_term", _svi_source(term))
     buckets = _svi_buckets(problem, run.q)
     first_units = BRM.brm_svi_state(run; groups=[[first(bucket.ids)] for bucket in buckets])
     # Reader sites need unweighted gradients in original batch order. Fields
@@ -161,25 +175,28 @@ function _svi_bind(py, model, raw, owners, problem, run, c, dir)
                 outputs=(method.outputs..., extra..., :unit_value, :unit_global), locals)
             if isnothing(shared)
                 global_method = RKM._svi_global_method(sites ? build(; sites=true) : method)
-                shared = load("shared", jax_source(global_method))
+                shared = load("shared", _svi_source(global_method))
             end
         end
-        step = load("step_$i", jax_source(program))
-        helpers = load("helpers_$i", RKM._svi_auxiliary_source(problem.kernels; sites, streaming))
+        step = load("step_$i", _svi_source(program))
+        helpers = load("helpers_$i", RKM._svi_auxiliary_source(problem.kernels; sites, streaming, runtime_checks=:checkify))
         coupling_step = isnothing(unit.coupling) ? nothing :
-            load("coupling_$i", jax_source(_svi_coupling_step(unit, problem, first(ids))))
-        newton = copies ? load("newton_$i", jax_source(_svi_newton_copies(unit, problem, c; sweep=!isnothing(sweep)))) : nothing
+            load("coupling_$i", _svi_source(_svi_coupling_step(unit, problem, first(ids))))
+        newton = copies ? load("newton_$i", _svi_source(_svi_newton_copies(unit, problem, c; sweep=!isnothing(sweep)))) : nothing
         metadata = _svi_centering_metadata(problem, ids)
+        station = generated_terms ? _svi_station_step(problem, ids) : nothing
+        station_step = isnothing(station) ? nothing : load("station_$i", station.source)
         block = runtime.bind(model, step, raw, owners, py.np.asarray(problem.point),
             py.np.asarray(problem.globals .- 1), py.np.asarray(permutedims(stack(problem.units[ids])) .- 1),
             _input(py.np, metadata), _input(py.np, _svi_coupling_metadata(unit, problem, c, ids)), helpers, structured,
             py.np.asarray(ids), partial; data, frozen, carried=_input(py.np, _svi_carried(prior, ids)),
-            global_step, coupling_step, newton)
+            global_step, coupling_step, newton, station_step,
+            station_data=isnothing(station) ? nothing : _input(py.np, station.data))
         partial || return block
         push!(methods, block)
     end
     layout = sites ? _input(py.np, _svi_site_layout(problem)) : nothing
-    visit = sites ? load("sites", jax_source(_svi_site_visits(problem, c.batch_size))) : nothing
+    visit = sites ? load("sites", _svi_source(_svi_site_visits(problem, c.batch_size))) : nothing
     field_data = limits = field_kernels = nothing
     if !isnothing(sweep)
         limits = _svi_sweep_limits(sweep, something(fields, problem.field_geometry), buckets, c.batch_size)
@@ -190,7 +207,7 @@ function _svi_bind(py, model, raw, owners, problem, run, c, dir)
     end
     if !isnothing(field_data)
         kernels = RKM._svi_field_kernels(problem.kernels; sweep=!isnothing(sweep))
-        field_kernels = load("field_kernels", RKM.jax_kernels(kernels))
+        field_kernels = load("field_kernels", RKM.jax_kernels(kernels; runtime_checks=:checkify))
     end
     block = runtime.bind_buckets(shared, pytuple(methods), helpers; sites=layout, visit, fields=field_data,
         field_kernels, sweep=!isnothing(sweep), authored=!isnothing(fields))
@@ -500,6 +517,7 @@ function _svi_fit(advance, problem, run, c)
 end
 
 include("brm_svi_buckets.jl")
+include("brm_svi_station_tables.jl")
 include("brm_svi_fields.jl")
 include("brm_svi_sweep.jl")
 

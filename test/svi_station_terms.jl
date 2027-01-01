@@ -2,27 +2,8 @@
 # station, its carried prior, and the station and global terms with their
 # slopes (src/svi_centering.jl, src/svi_station_terms.jl).
 #
-# THIS FILE HAS NOT RUN. It was written by reading, on 23 December 2026, before
-# any environment could build the two source files. It is not in
-# test/runtests.jl and goes there only after it has run. It needs
-#
-# - ReactiveKernels 0.2.261, which has the derivative kernels in several
-#   inputs, with records and tuples among the active ones, and records in
-#   comprehensions,
-# - BayesianRegressionModels 0.3.146 or later, which has `carried_density` and
-#   the slope of `centering_control`,
-# - the two source files included by the module, which needs constructs that
-#   the port adds to the front end (the end of src/svi_iteration.jl lists
-#   them): a state held by a state, also one whose methods all change
-#   nothing; a loop over a list of parts; a branch that the build decides; a
-#   method called in a comprehension; an open call that gives or takes a
-#   record.
-#
-# What is certain here and what is not. The fixtures, the references and the
-# comparisons with their tolerances are the content of this file. The lines
-# that build a piece and call it on a target are in the sections "The model"
-# and "What is generated". They follow documentation and the existing tests,
-# not a run: expect to change them first.
+# It is not in test/runtests.jl yet. Its sets take about 25 minutes in one
+# process, most of them in the slopes by central differences on the interpreter.
 #
 # The model supplies value and gradient, and the text writes the chain rule
 # around it (design/svi-source.md, point 3). So every test of a term also
@@ -134,16 +115,16 @@ ReactiveKernels.@kernel no_station(joint, owner) = begin
 end
 
 const FAMILIES = (
-    (; spectral=false, stratum=nothing, scale=:sd1, margin_scales=nothing, known_scales=[1.0, 1.0],
+    (; spectral=false, stratum=nothing, scale=:sd1, margins=nothing, known_scales=[1.0, 1.0],
        correlation=:L1, known_correlation=nothing),
-    (; spectral=true, stratum=2, scale=nothing, margin_scales=(:s2a, nothing), known_scales=[1.0, 0.9],
+    (; spectral=true, stratum=2, scale=nothing, margins=((; scale=:s2a, place=1),), known_scales=[1.0, 0.9],
        correlation=nothing, known_correlation=nothing),
-    (; spectral=false, stratum=1, scale=:sd3, margin_scales=nothing, known_scales=[1.0, 1.0],
+    (; spectral=false, stratum=1, scale=:sd3, margins=nothing, known_scales=[1.0, 1.0],
        correlation=nothing, known_correlation=nothing))
 const BLOCKS = (
-    (; positions=[1 2; 2 1], cells=[1 1; 2 2], families=(1,), choice=[1, 1], correlated=true,
+    (; positions=[1 2; 2 1], cells=[1 1; 2 2], places=(1, nothing, nothing), choice=[1, 1], correlated=true,
        location=randn(RNG, 2, D, N), constant=randn(RNG, 2, N)),
-    (; positions=[3 4; 4 5], cells=[3 3; 4 4], families=(2, 3), choice=[1, 2], correlated=false,
+    (; positions=[3 4; 4 5], cells=[3 3; 4 4], places=(nothing, 1, 2), choice=[1, 2], correlated=false,
        location=randn(RNG, 2, D, N), constant=randn(RNG, 2, N)))
 const LAWS = ((; positions=[5 3], cells=[5 5], mean=:mu, scale=:sigma, elements=[3 1]),)
 const PLAN = (; families=FAMILIES, blocks=BLOCKS, laws=LAWS, scale_floor=0.01, exact_scale=1.5)
@@ -243,40 +224,49 @@ const LAW = hosted("law", law_values, law_station, law_global; names=(:mu, :sigm
 # - a method of `_stations` that changes nothing builds with
 #   `compile_state_transition`, with the tables `model`, `plan` and `prior`
 #   as its first inputs and its named results as outputs;
-# - the constants of a plan are a record with the plan's paths
-#   (`plan_constants`), as `constants=(; buckets=((; structured=true), ...))`
-#   fixes fields of each bucket. Its values are names, `nothing`, a `Bool`,
-#   and tuples of integers or of names;
+# - what the build decides by is the table `names`, which has the lists of the
+#   plan (`plan_constants`). It is given in `constants` alone. Its values are
+#   names, `nothing`, a `Bool` and tuples of integers;
 # - `station_pull` as one kernel is `resolved_kernel` of its build. Its inputs
 #   are the tables and then the arguments of the method, in their order, and
 #   its one result is `result`. Its derivative is bound under the name
 #   `station_pull_slope`. A derivative takes numbers and arrays, and records
-#   and tuples of them. How the names and the `nothing` of a table reach it is
-#   open until it is first built;
+#   and tuples of them, also with `nothing` in a field. `names` is no input of
+#   it, so it gets no name;
 # - a method that is built without mapped values does not reach the call of
 #   `swept_pull_slope` in `station_term`, because the build decides
 #   `isnothing(mapped)`, so that name needs no binding here;
 # - the tables are data of a generated module (`jax_source(s; data)`).
 
-const BRM_KERNELS = (; centering_control=K.centering_control, carried_density,
+const BRM_KERNELS = (; K.centering_control, carried_density,
     coupling_baseline=K.coupling_baseline, factor_precision=K.factor_precision, streaming_global=K.streaming_global)
-const TABLES = (:model, :plan, :prior)
+const TABLES = (:model, :plan, :prior)         # `names` is in `constants` alone
+# The tables of a plan that a method reads when it runs. `PLAN` and `LAW_PLAN`
+# hold both parts of a plan in one place, and these two functions take them apart.
+plan_tables(::Nothing) = nothing
+plan_tables(plan) = (;
+    families=map(f -> (; f.stratum, f.known_scales, f.known_correlation,
+        margins=isnothing(f.margins) ? nothing : map(m -> (; m.place), f.margins)), plan.families),
+    blocks=map(b -> (; b.positions, b.cells, b.choice, b.location, b.constant), plan.blocks),
+    laws=map(l -> (; l.positions, l.cells, l.elements), plan.laws),
+    plan.scale_floor, plan.exact_scale)
 
 joint_at(model, globals) = setindex!(copy(model.base), globals, model.global_entries)
 
-# The constants of a plan. The head of src/svi_centering.jl lists them.
-plan_constants(::Nothing) = (;)
-plan_constants(plan) = (; plan=(;
-    families=map(f -> (; f.scale, f.correlation, f.margin_scales, f.spectral), plan.families),
-    blocks=map(b -> (; b.families, b.correlated), plan.blocks),
+# The names of a plan. The head of src/svi_centering.jl lists them.
+plan_constants(::Nothing) = (; names=nothing)
+plan_constants(plan) = (; names=(;
+    families=map(f -> (; f.scale, f.correlation, f.spectral,
+        margins=isnothing(f.margins) ? nothing : map(m -> (; m.scale), f.margins)), plan.families),
+    blocks=map(b -> (; b.places, b.correlated), plan.blocks),
     laws=map(l -> (; l.mean, l.scale), plan.laws)))
 
 # A kernel that holds the stations of a bucket as the fit holds them
 # (`targets = map(_stations, models, plans, priors)`), and reads the term as a
 # group of the fit reads it: at one point, and mapped over the points of a
 # design.
-RKM.@kernel held_terms(model, plan, prior) = begin
-    target = _stations(model, plan, prior)
+RKM.@kernel held_terms(model, plan, prior, names) = begin
+    target = _stations(model, plan, prior, names)
     at_globals(globals) = begin
         term = global_term(target, globals)
         value, slope = term.value, term.slope
@@ -291,7 +281,7 @@ RKM.@kernel held_terms(model, plan, prior) = begin
         term = station_term(target, globals, point, station, logits)
         value, point_slope = term.value, term.slope.point
         global_slope, logit_slope = term.slope.globals, term.slope.logits
-        return (; value, point_slope, global_slope, logit_slope)
+        return value, point_slope, global_slope, logit_slope
     end
     # The last axis of each result is the design point.
     at_points(globals, points, station, logits) = begin
@@ -300,7 +290,12 @@ RKM.@kernel held_terms(model, plan, prior) = begin
         point_slopes = stack(cell.slope.point for cell in cells)
         global_slopes = stack(cell.slope.globals for cell in cells)
         logit_slopes = stack(cell.slope.logits for cell in cells)
-        return (; values, point_slopes, global_slopes, logit_slopes)
+        return values, point_slopes, global_slopes, logit_slopes
+    end
+    at_mean(globals, point, station, logits) = begin
+        result = station_baseline(target, globals, point, station, logits)
+        baseline = result.baseline
+        return baseline
     end
 end
 
@@ -318,15 +313,22 @@ terms(host; model, plan, prior, example...) =
     get!(() -> built_terms(host; model, plan, prior, example...), BUILT,
         (host.label, objectid(model), objectid(plan), objectid(prior)))
 function built_terms(host; model, plan, prior, globals, point, station, logits)
-    tables, constants = (; model, plan, prior), plan_constants(plan)
+    tables, constants = (; model, plan=plan_tables(plan), prior), plan_constants(plan)
     points = repeat(point, 1, size(DESIGNS, 2))
     compiled = Dict{Symbol,Any}()
     without_slope = (; host.bindings..., BRM_KERNELS...)
+    # Examples of what the bound functions return.
+    values = isnothing(plan) ? nothing : host.values(joint_at(model, globals))
+    slopes = isnothing(plan) ? (; point, globals, logits) : (; point, globals, logits, values)
+    # The kernel chooses by what is `nothing`, and such a choice has no shape of its own.
+    of_prior = isnothing(prior) ? (;) : (; carried_density=0.0)
+    of_term = (; station_logdensity_slope=(0.0, model.base), station_pull_slope=(0.0, slopes), of_prior...,
+        (isnothing(plan) ? (;) : (; model_values=values, model_values_slope=model.base))...)
     with_slope() = get!(compiled, :bindings) do
-        values = isnothing(plan) ? nothing : host.values(joint_at(model, globals))
         pull = compile_state_transition(_stations, :station_pull,
-            (; tables..., globals, point, station, logits, values, direction=zero(model.base));
-            bindings=(; BRM_KERNELS.centering_control, carried_density), constants, outputs=(:pulled,))
+            (; tables..., globals, point, station, logits, values, unit=isnothing(prior) ? nothing : carried_unit(prior, station),
+               direction=zero(model.base));
+            bindings=(; BRM_KERNELS.centering_control, carried_density), constants, hints=of_prior, outputs=(:pulled,))
         active = isnothing(plan) ? (:point, :globals, :logits) : (:point, :globals, :logits, :values)
         (; without_slope..., station_pull_slope=_station_pull_slope(resolved_kernel(pull); active))
     end
@@ -334,11 +336,11 @@ function built_terms(host; model, plan, prior, globals, point, station, logits)
         compile_state_transition(state, method, (; tables..., inputs...); bindings, constants, outputs, hints)
     recipes = (;
         term=() -> build(held_terms, :at_point, (; globals, point, station, logits),
-            (:value, :point_slope, :global_slope, :logit_slope), with_slope()),
+            (:value, :point_slope, :global_slope, :logit_slope), with_slope(); hints=of_term),
         design_terms=() -> build(held_terms, :at_points, (; globals, points, station, logits),
-            (:values, :point_slopes, :global_slopes, :logit_slopes), with_slope()),
-        station_baseline=() -> build(_stations, :station_baseline, (; globals, point, station, logits), (:baseline,),
-            with_slope()),
+            (:values, :point_slopes, :global_slopes, :logit_slopes), with_slope(); hints=of_term),
+        station_baseline=() -> build(held_terms, :at_mean, (; globals, point, station, logits), (:baseline,),
+            with_slope(); hints=of_term),
         global_term=() -> build(held_terms, :at_globals, (; globals), (:value, :slope), without_slope;
             hints=(; global_logdensity_slope=(0.0, model.base))),
         frozen_global_term=() -> build(held_terms, :at_frozen, (; globals, frozen=FROZEN), (:value, :slope),
@@ -353,13 +355,12 @@ const PREPARED = IdDict{Any,Any}()      # one native preparation per compiled me
 native(s; inputs...) = transition!(get!(() -> prepare_julia(s), PREPARED, s); inputs...)
 
 # One compiled method as generated JAX. `data` are its tables. Of the model of
-# `host` the module is given what the method's program calls, bound as a
-# consumer binds a target. `bind` refuses a name that the module does not take,
-# and the methods differ in what they call: a bucket without centering reads
-# no values of the model, and the frozen global term calls nothing. The names
-# are read off the program (`host_calls`), and `taken` gives what the module
-# itself says that its `bind` takes, for the tests that state the names.
-host_calls(s) = unique!([site.kernel for site in resolved_kernel_sites(s.program)])
+# `host` the module is given what its `bind` takes, bound as a consumer binds a
+# target. `bind` refuses any other name, and the methods differ in what they
+# call: a bucket without centering reads no values of the model, and the frozen
+# global term calls nothing. The module lists the names in `BINDINGS`, and
+# `taken` gives them to the tests that state them. The derivative of
+# `station_pull` is not among them, because the module holds it.
 python_value(x::AbstractArray) = pyimport("numpy").asarray(x)
 python_value(x::NamedTuple) = pydict(Dict(String(k) => python_value(v) for (k, v) in pairs(x)))
 python_value(x::Tuple) = pytuple(map(python_value, x))
@@ -375,17 +376,19 @@ function device(s, dir, name; data, host=nothing, inputs...)
         write(path, jax_source(s; data=keys(data)))
         generated = py.modules.load_module(path)
         takes = Tuple(Symbol(pyconvert(String, n)) for n in generated.BINDINGS)
-        calls = host_calls(s)
-        if !isempty(calls)
+        if !isempty(takes)
             model_path = joinpath(dir, host.label * "_model.py")
             write(model_path, host.source)
             supplied = side.host(py.modules.load_module(model_path))
-            generated = generated.bind(; (call => supplied[String(call)] for call in calls)...)
+            generated = generated.bind(; (call => supplied[String(call)] for call in takes)...)
         end
         (; takes, outputs=Tuple(Symbol(pyconvert(String, n)) for n in generated.OUTPUTS),
            call=side.runner(generated, python_value(data)))
     end
-    result = runner.call(python_value(NamedTuple(inputs)))
+    # As in Julia, an input that is not given keeps the value the method was built with. The arrays that a comprehension
+    # collects its cells in are such inputs, and no caller names them.
+    kept = NamedTuple(n => x for (n, x) in pairs(s.inputs) if !haskey(data, n))
+    result = runner.call(python_value(merge(kept, NamedTuple(inputs))))
     NamedTuple{runner.outputs}(Tuple(julia_value(r) for r in result))
 end
 # The methods of one bucket on JAX, as a function with the shape of `interpreted`.
@@ -448,27 +451,27 @@ end
 # the move of one station's point with its log Jacobian: `there` to the model,
 # `back` from it. The direction of a move is a literal where a method is
 # called, as in `_stations`.
-RKM.@kernel moved_station(plan) = begin
-    centering = _station_centering(plan)
+RKM.@kernel moved_station(plan, names) = begin
+    centering = _station_centering(plan, names)
     there(globals, values, point, logits, station) = begin
         frame = centering_frame(centering, globals, values)
-        controls = centering_control.(logits)
+        controls = [centering_control(x) for x in logits]
         moved, log_jacobian = recentered(centering, point, controls, frame; station, to_model=true)
-        return (; moved, log_jacobian)
+        return moved, log_jacobian
     end
     back(globals, values, point, logits, station) = begin
         frame = centering_frame(centering, globals, values)
-        controls = centering_control.(logits)
+        controls = [centering_control(x) for x in logits]
         moved, log_jacobian = recentered(centering, point, controls, frame; station, to_model=false)
-        return (; moved, log_jacobian)
+        return moved, log_jacobian
     end
 end
 
 @testset "centering: the move, undone, and its log Jacobian" begin
     values = TOY.values(joint_at(MODEL, GLOBALS))
     move(method) = compile_state_transition(moved_station, method,
-        (; plan=PLAN, globals=GLOBALS, values, point=POINTS[:, 1], logits=LOGITS[:, 1], station=1);
-        bindings=(; centering_control=K.centering_control), constants=plan_constants(PLAN),
+        (; plan=plan_tables(PLAN), globals=GLOBALS, values, point=POINTS[:, 1], logits=LOGITS[:, 1], station=1);
+        bindings=(; BRM_KERNELS.centering_control), constants=plan_constants(PLAN),
         outputs=(:moved, :log_jacobian))
     forth, back = move(:there), move(:back)
     # With a station density of 0 the term of a station is the log Jacobian of
@@ -486,7 +489,7 @@ end
             J = reduce(hcat, [central(z -> interpreted(forth; at..., point=z).moved[i], at.point) for i in 1:d])
             @test there.log_jacobian ≈ log(abs(det(J))) atol=1e-7
             for other in (native(forth; at...),
-                          device(forth, dir, "move"; data=(; plan=PLAN), globals=GLOBALS, values, at...))
+                          device(forth, dir, "move"; data=(; plan=plan_tables(PLAN)), globals=GLOBALS, values, at...))
                 @test other.moved ≈ there.moved rtol=ROUNDING atol=ROUNDING
                 @test other.log_jacobian ≈ there.log_jacobian rtol=ROUNDING atol=ROUNDING
             end
@@ -510,7 +513,7 @@ RKM.@kernel running_cells(x, scale) = begin
     locate!() = begin
         y = zero(x)
         for j in eachindex(x)
-            y[j] = x[j] * scale[j] + (j > 1 ? y[j-1] : zero(eltype(x)))
+            y[j] = x[j] * scale[j] + (j > 1 ? y[j-1] : 0.0)
         end
         total = sum(y)
     end
@@ -589,7 +592,7 @@ end
             @test term.globals ≈ central(g -> value(g, at.point, station, at.logits), GLOBALS) atol=1e-6
             finite = isfinite.(at.logits)
             @test all(iszero, term.logits[.!finite])
-            @test term.logits[finite] ≈ central(l -> value(GLOBALS, at.point, station, setindex!(copy(at.logits), l, finite)),
+            any(finite) && @test term.logits[finite] ≈ central(l -> value(GLOBALS, at.point, station, setindex!(copy(at.logits), l, finite)),
                 at.logits[finite]) atol=1e-6
         end
     end
@@ -676,14 +679,15 @@ from_zero(x) = first_station(x) .- 1
 function python_layout()
     names = [:sd1, :L1, :s2a, :sd3, :mu, :sigma]
     port(name) = isnothing(name) ? nothing : findfirst(==(name), names) - 1
+    margin_name(f, j) = (k = findfirst(m -> m.place == j, f.margins); isnothing(k) ? nothing : f.margins[k].scale)
     spec = (; paths=[[n] for n in names],
         families=[(; stratum=isnothing(f.stratum) ? nothing : f.stratum - 1, scale=port(f.scale),
-                     scales=isnothing(f.margin_scales) ? nothing : [port(k) for k in f.margin_scales],
+                     scales=isnothing(f.margins) ? nothing : [port(margin_name(f, j)) for j in eachindex(f.known_scales)],
                      spectral=f.spectral, L=port(f.correlation),
-                     known=isnothing(f.margin_scales) ? nothing : f.known_scales, cor=f.known_correlation)
+                     known=isnothing(f.margins) ? nothing : f.known_scales, cor=f.known_correlation)
                   for f in FAMILIES],
         instances=[
-            [(; families=collect(b.families .- 1), positions=from_zero(b.positions), cells=from_zero(b.cells),
+            [(; families=[findfirst(==(k), b.places) - 1 for k in 1:count(!isnothing, b.places)], positions=from_zero(b.positions), cells=from_zero(b.cells),
                 constant=first_station(b.constant), location=first_station(b.location), family_index=b.choice .- 1)
              for b in BLOCKS]...,
             [(; mean=port(l.mean), scale=port(l.scale), positions=from_zero(l.positions), cells=from_zero(l.cells),

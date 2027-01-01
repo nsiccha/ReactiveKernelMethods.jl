@@ -10,6 +10,7 @@ from functools import partial as _partial
 import jax
 import jax.numpy as jnp
 
+from rkm_checks import collected, compiled
 from rkm_jax import compiler_options
 
 
@@ -44,6 +45,16 @@ def by_name(module, *, mapped=None, **bindings):
 
 # The reader sites' state, in the order in which the host uploads and reads it.
 SITE_STATE = ("precision", "pull", "seen", "precision_sum", "pull_sum")
+
+
+def _compiled_block(block):
+    """`block` under `jax.jit`. A runtime check of its modules that fails is raised after the call.
+
+    The generated modules are emitted with `runtime_checks = :checkify`, so their
+    checks are values that the program returns. A module emitted with `:raise`, as
+    the model's is, calls the host from the program.
+    """
+    return compiled(collected(block), static_argnames=("history", "polish"), compiler_options=compiler_options())
 
 
 class Block:
@@ -251,21 +262,51 @@ def _global_term(module, model, partition, base, gx, frozen):
     return evaluate
 
 
+def _station_term(module, model, partition, prepared, paths, data):
+    """One station's term and its slopes from the generated text (src/svi_station_terms.jl).
+
+    `data` holds, by name, the tables of the bucket and the arrays that the
+    module collects its cells in. `paths` say where the model's output holds
+    the values that centering reads, in their order.
+    """
+    density = jax.value_and_grad(lambda joint, owner: model.unit_log_density(joint, owner, **partition))
+    calls = dict(station_logdensity_slope=density)
+    if paths is not None:
+        def values(joint):
+            out = model.constrain(joint, **prepared)
+            return tuple(_port(out, path) for path in paths)
+
+        def values_slope(joint, weights):
+            weights = weights.values() if isinstance(weights, dict) else weights
+            return jax.vjp(values, joint)[1](tuple(weights))[0]
+        calls.update(model_values=values, model_values_slope=values_slope)
+    step = by_name(module, **calls)
+
+    def evaluate(g, z, label, logits):
+        term = step(globals=g, point=z, station=label, logits=logits, **data)
+        return term["value"], (term["point_slope"], term["global_slope"], term["logit_slope"])
+    return evaluate
+
+
 def bind(model, method, raw, owners, point, global_indices, unit_indices, metadata,
          coupling, kernels, structured=False, labels=None, partial=False, *, global_step, data=None,
-         frozen=None, carried=None, coupling_step=None, newton=None):
+         frozen=None, carried=None, coupling_step=None, newton=None, station_step=None,
+         station_data=None):
     """The compiled block of one station bucket, as a `Block` over its device values.
 
     With `partial`, returns the block's builder and those values for `bind_buckets`.
     `global_step` is the generated global term shared by the buckets.
     `coupling_step` and `newton` are the generated modules of one station's coupling
     update (`station_coupling_step`) and of a batch's Newton copies (`newton_copies`).
+    `station_step` is the generated term of one station, and `station_data` the
+    tables it reads. Without it the block differentiates the hand-written term.
     """
     prepared, partition = prepare(model, raw, owners) if data is None else data
     bound = dict(partition=partition, frozen=frozen, carried=jax.device_put(carried),
                  base=jnp.asarray(point), gx=jnp.asarray(global_indices),
                  ux=jnp.asarray(unit_indices),
-                 labels=jnp.arange(1, len(unit_indices) + 1) if labels is None else jnp.asarray(labels))
+                 labels=jnp.arange(1, len(unit_indices) + 1) if labels is None else jnp.asarray(labels),
+                 station_data=jax.device_put(station_data))
     if metadata is not None:
         bound.update(prepared=prepared, centering=_centering_values(metadata))
     if coupling is not None:
@@ -274,7 +315,7 @@ def bind(model, method, raw, owners, point, global_indices, unit_indices, metada
 
     def build(bound, field=None):
         return _build(model, method, bound, metadata, coupling, kernels, structured, partial, field,
-                      global_step, coupling_step, newton)
+                      global_step, coupling_step, newton, station_step)
     build.centering = lambda b: _centering(model, b["prepared"], b["base"], b["gx"],
                                             metadata, b["centering"], kernels)
     if partial:
@@ -282,11 +323,11 @@ def bind(model, method, raw, owners, point, global_indices, unit_indices, metada
 
     def block(bound, carry, draws, settings, *, history, polish):
         return build(bound)[0](carry, draws, settings, history=history, polish=polish)
-    return Block(jax.jit(block, static_argnames=("history", "polish"), compiler_options=compiler_options()), bound)
+    return Block(_compiled_block(block), bound)
 
 
 def _build(model, method, bound, metadata, coupling, kernels, structured, partial, field,
-           global_step, coupling_step, newton):
+           global_step, coupling_step, newton, station_step):
     # Called while a block is traced: `bound` holds that block's arguments, so
     # the densities and updates below read the data as inputs.
     partition, base, gx, ux, labels = (bound[k] for k in ("partition", "base", "gx", "ux", "labels"))
@@ -316,7 +357,13 @@ def _build(model, method, bound, metadata, coupling, kernels, structured, partia
             value += previous_density(i, g, old)
         return value
 
-    per_draw = jax.value_and_grad(unit_density, argnums=(1, 0, 3))
+    if station_step is None:
+        per_draw = jax.value_and_grad(unit_density, argnums=(1, 0, 3))
+    else:
+        per_draw = _station_term(station_step, model, partition, bound.get("prepared"),
+                                 None if metadata is None else metadata["paths"], bound["station_data"])
+    # The baseline of the coupling update reads the term without any field term, which is noisy.
+    plain_draw = per_draw
 
     sweep = field is not None and "sweep" in field
     if sweep:
@@ -343,7 +390,6 @@ def _build(model, method, bound, metadata, coupling, kernels, structured, partia
             return value + part, gg + shared
 
         # Packed field coordinates are unchanged by non-field centering.
-        # The baseline below deliberately excludes the noisy field term.
         def per_draw(g, z, label, logits):
             value, (local, shared, control) = base_draw(g, z, label, logits)
             part, gg, gz = contribution(fk, frame, group, label - 1, labels[label - 1], g, z)
@@ -386,12 +432,10 @@ def _build(model, method, bound, metadata, coupling, kernels, structured, partia
     step = method.bind(**bindings).transition
     unit_ids = jnp.arange(1, units + 1)
 
-    baseline_vg = jax.value_and_grad(unit_density, 1)
-
     def baseline(g, means, batch, logits):
         def evaluate(slot):
             m, i, x = slot
-            value, gradient = baseline_vg(g, m, i, x)
+            value, (gradient, _, _) = plain_draw(g, m, i, x)
             return kernels.coupling_baseline(value, gradient)
         return jax.lax.map(evaluate, (means.T, batch, logits.T)).T
 
@@ -676,4 +720,4 @@ def bind_buckets(step, buckets, kernels, *, sites=None, visit=None, fields=None,
             return (tuple(combined), entropy_sum, *site_state), result + ((sum(trials),) if sweep else ())
         return jax.lax.scan(one, carry, draws)
 
-    return Block(jax.jit(block, static_argnames=("history", "polish"), compiler_options=compiler_options()), bound)
+    return Block(_compiled_block(block), bound)

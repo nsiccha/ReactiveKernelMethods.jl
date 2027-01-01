@@ -178,4 +178,5 @@ svi-fields = ["svi_field_source.jl"]
 
 # The SVI port's texts. These test files have not run as a whole on any machine.
 "svi_iteration_cases.jl" = "the package loads the text, and its methods do not all build yet"
-"svi_station_terms.jl" = "the package loads the text, and its methods do not all build yet"
+"svi_station_terms.jl" = "about 25 minutes with a Python that has JAX; brm_svi_iteration.jl runs fits that call the text"
+"brm_svi_station_tables.jl" = "about 30 minutes, and it needs PythonCall; brm_svi_iteration.jl runs fits that read the tables"
