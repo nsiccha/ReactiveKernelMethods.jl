@@ -1531,7 +1531,10 @@ Base.@nospecializeinfer function _kernel_store!(s, @nospecialize(targets::Tuple)
                         _line_said(s, wrote, isempty(said) && one ? right : "", line), fieldnames(typeof(before)))
                 end
             end
-            # A record that was there before the line takes the same fields, and no others.
+            # A tuple has no names for the fields of a record that was there before the line, nor the other way round.
+            fresh || (dest isa Tuple) == (value isa Tuple) ||
+                throw(ArgumentError("cannot assign one value to a record; assign its fields, or a record with the same fields"))
+            # Such a record takes the same fields, and no others.
             fresh || _check_assigned_fields(s, target, dest, value, !isempty(said) ? said : one ? left : "",
                 isempty(said) && one ? right : "", line, !isempty(said))
             fresh || _note_given_state!(s, target isa _Name ? String(target.name) : one && !isempty(left) ? left : "the field", dest, value)

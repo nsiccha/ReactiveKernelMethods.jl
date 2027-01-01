@@ -3269,7 +3269,8 @@ Base.@nospecializeinfer function _kernel_bound_record(s, home, @nospecialize(des
     flat = _by_position(kernel)
     # `a, b = f(x)` and `s.r = f(x)` have no `r` here.
     named = target isa _Name ? _NamedResults(_called_here(s,target.name),fields,actual,false) : nothing
-    _bound_layout!(ctx,name,results,args,flat,named)
+    # A call with one result gives it as it is, where several are taken apart.
+    _bound_layout!(ctx,name,length(results) == 1 ? only(results) : results,args,flat,named)
     _source_recipe(ctx,false,results,flat,args)
 end
 

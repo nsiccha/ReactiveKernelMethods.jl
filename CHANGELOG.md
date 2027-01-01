@@ -28,16 +28,16 @@ this file. An entry that breaks something a dependant relies on says
 - The interpreter, compiled Julia and a resolved program check each field. C++,
   C and wasm check flags and integers, and name only the fixed value.
 - JAX checks a value that it can read while it traces. **It cannot see one that
-  `jax.jit` traces.** Leave such a field out of the traced record, or mark it
-  static. A `Symbol` is not checked there.
+  `jax.jit` traces or that `jax.vmap` maps.** Leave such a field out of the
+  traced or mapped record, or mark it static. A `Symbol` is not checked there.
 
 ### A slice that the interpreter returned changed with its array
 
 - **Rerun code that keeps a slice from `run!` and then writes into the array
   that the slice came from.** For `y = a[:, k]`, `run!` returned a view of
   `a`. A later write into `a`, by the caller or by a later run, changed the `y`
-  that was kept. There was no error. 0.1.105 does this. The slice is now a copy,
-  as in Julia. Compiled Julia was right.
+  that was kept. There was no error. Versions up to 0.1.105 do this. The slice
+  is now a copy, as in Julia. Compiled Julia was right.
 - A kernel of `bindings` that declares the types of its inputs takes such a slice
   in the interpreter too. It was refused.
 
