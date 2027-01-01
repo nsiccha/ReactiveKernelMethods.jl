@@ -54,12 +54,13 @@ struct _SyntaxScope
     within::Vector{Pair{Any,Bool}}     # the arms around the part of an operand that is read, for `_arm_by_arm`
     unheld::Vector{Any}           # the names before a later step that `_hold!` left as they are, for `_ask_unheld!`
     outside::Set{Symbol}          # the names that the text knows outside of a `let` and a `do` block (`_names_outside`)
+    entries::Set{Symbol}          # the names that the text gives the entries of its arguments (`_entries_given`)
 end
 _SyntaxScope(caller, formals; methods=Set{Symbol}(), pure=Set{Symbol}(), given=Set{Symbol}(formals), used=Set{Symbol}(),
-        state=_StateTexts(), outside=Set{Symbol}()) =
+        state=_StateTexts(), outside=Set{Symbol}(), entries=Set{Symbol}()) =
     _SyntaxScope(caller, Set{Symbol}(formals), methods, pure, given, used, Symbol[], Symbol[], Symbol[], Symbol[], Symbol[],
         Ref{Union{Nothing,Symbol}}(nothing), Dict{Any,Any}(), Ref{Union{Nothing,Expr}}(nothing), IdDict{Any,Expr}(), state,
-        collect(Symbol, formals), Any[], Dict{Symbol,Vector{Any}}(), Pair{Any,Bool}[], Any[], outside)
+        collect(Symbol, formals), Any[], Dict{Symbol,Vector{Any}}(), Pair{Any,Bool}[], Any[], outside, entries)
 
 # The flags of the loop around a statement: `more` ends it, `skip` leaves the
 # rest of one iteration.
@@ -312,7 +313,7 @@ function _may_call_member(s, x)
     receiver = _call_receiver(x)
     _is_dotted_name(receiver) || return false
     root = _kr_root(receiver)
-    root in s.formals && return _method_of_a_state(s.caller, name)
+    (root in s.formals || root in s.entries) && return _method_of_a_state(s.caller, name)
     root in s.state.held || return false
     # A phase point has fields but no methods. In particular a binding
     # applied to `p.position` stays in the expression that called it.
@@ -354,7 +355,7 @@ _calls_writer(s, x) = x isa Expr && x.head !== :-> &&
 # such a call. The statements keep the order that they have for the state's own method, and the build, which knows the
 # method, refuses the text where that order gives another value than Julia's (`_note_late!`, `_late_beside`).
 _can_run_held(s, x, formals=s.formals) = first(x.args) in s.pure &&
-    (first(x.args) in s.state.on_held || _can_be_on_held(x, formals, s.state.held))
+    (first(x.args) in s.state.on_held || _can_be_on_held(x, formals, s.state.held) || _call_receiver(x) in s.entries)
 _holds_held_call(s, x) = x isa Expr && x.head !== :-> &&
     (_is_method_call(s, x) && _can_run_held(s, x) || any(a -> _holds_held_call(s, a), x.args))
 # The first positional argument, also when the call has keywords.
@@ -364,8 +365,8 @@ function _call_receiver(x)
     isnothing(i) ? nothing : x.args[i]
 end
 # Can the first argument of the call `x` be a state that this one holds? So it is with a name that an equation gives a
-# state (`held`), with an argument of the method, and with a field, as in `peek(m.inner)`. An input of the state is none
-# by its own name, and neither is a value that the method computes.
+# state (`held`), with an argument of the method or the name of an entry of one (`_entries_given`), and with a field, as in
+# `peek(m.inner)`. An input of the state is none by its own name, and neither is a value that the method computes.
 function _can_be_on_held(x, formals, held)
     a = _call_receiver(x)
     a isa Symbol ? a in formals || a in held : _is_dotted_name(a)
@@ -1712,9 +1713,10 @@ function _state_texts(caller, defs, layered=(), equations=(), defaults=(), field
     foreach(m -> part!(m.body, [m.positional; m.keywords]), values(texts.methods))
     calls_held(x, own) = x isa Expr && x.head !== :-> && (Meta.isexpr(x, :call) && haskey(texts.methods, first(x.args)) &&
         (first(x.args) in texts.on_held || _can_be_on_held(x, own, texts.held)) || any(a -> calls_held(a, own), x.args))
+    own_names(m) = (own = [m.positional; m.keywords]; [own; collect(_entries_given(own, m.body))])
     while true
         found = [f for (f, m) in texts.methods if f ∉ texts.on_held &&
-            any(x -> calls_held(x, [m.positional; m.keywords]), Any[m.body; collect(values(m.defaults))])]
+            any(x -> calls_held(x, own_names(m)), Any[m.body; collect(values(m.defaults))])]
         isempty(found) && return texts
         union!(texts.on_held, found)
     end
@@ -1797,6 +1799,10 @@ function _note_entries!(held::Set{Symbol}, x)
     foreach(a -> _note_entries!(held, a), x.args)
     held
 end
+
+# The names that the text `x` gives the entries of the lists among `formals`, its arguments. Such a list can hold states, as
+# an argument can be one. A call on such a name is asked of the build where a call on an argument is (`_method_of_a_state`).
+_entries_given(formals, x) = setdiff!(_note_entries!(Set{Symbol}(formals), x), formals)
 
 # The parts of an expression that Julia hands on without a copy. The value of `c ? a : b` is that of `a` or of `b`, a
 # tuple and a named tuple hold what stands in them, and `vec(a)`, `a'` and `@view a[1:2]` are other views of `a`.
@@ -2394,7 +2400,7 @@ _gives_all(names) = _Gives(@__MODULE__, collect(Symbol, names), [[Int[]] for _ i
 function _returned_arguments(caller, name, positional, keywords, body, defaults; methods, pure, state, free::Bool, fields=(), own=())
     formals = [positional; keywords]
     given = _given_names!(union!(Set{Symbol}(formals), fields), body)
-    s, t = _SyntaxScope(caller, formals; methods, pure, given, state), _WayText()
+    s, t = _SyntaxScope(caller, formals; methods, pure, given, state, entries=_entries_given(formals, body)), _WayText()
     foreach(n -> t.given[n] = [_Way(n)], s.formals)
     for (n, value) in defaults
         t.given[n] = [_Way(n); _ways(s, value, t)]
@@ -3734,7 +3740,9 @@ function _map_list!(s, out, x)
     _kr_calls_update(cell, false) && _refuse("an update or a draw in $said",
         "write a loop over `zip` and make the call a statement there")
     parts = Symbol[_fresh!(s, n === :_ ? :part : n) for n in names]
-    foreach((n, part) -> n in s.state.held && push!(s.state.held, part), names, parts)
+    for of_list in (s.state.held, s.entries), (n, part) in zip(names, parts)
+        n in of_list && push!(of_list, part)
+    end
     term, body = _fresh!(s, :cell), Any[]
     _lower_assignment!(s, body, Expr(:(=), term, _put_names(cell, Dict{Symbol,Any}(zip(names, parts)))))
     foreach(_check_cell_call!, body)
@@ -4930,7 +4938,7 @@ function _lower_method(caller, name, formals, body; methods=Set{Symbol}(), pure=
         changes=false, state=_StateTexts(), declared=(;))
     used = union!(_syntax_names!(Set{Symbol}(formals), body), reserved)
     s = _SyntaxScope(caller, formals; methods, pure, given=_given_names!(union!(Set{Symbol}(formals), fields), body), used, state,
-        outside=_names_outside(fields, formals, body))
+        outside=_names_outside(fields, formals, body), entries=_entries_given(formals, body))
     identity = _holds_identity(body)
     _check_guards(body)
     # A name that a loop counts and nothing else assigns is one index, in every pass of the loop.
