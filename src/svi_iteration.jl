@@ -2,7 +2,8 @@
 # (design/svi-source.md, pieces 4 and 5, with the optimizer step that
 # src/minibatch_svi.jl composes today from 81 `step!` entries).
 #
-# Not yet included by the module, and never run. Written by reading `block`
+# The module loads this text, and nothing builds it yet: the front end has no
+# list of states (`groups = map(_group, ...)`). Written by reading `block`
 # and `one` in `_build` and in `bind_buckets` of python/rkm_svi.py and
 # `minibatch_svi_method`. This text replaces them, the gather, scatter and
 # one-line kernels of src/minibatch_svi.jl, and the Python that joins the

@@ -1,8 +1,5 @@
 # Learned centering of the stations of a minibatch SVI fit.
 #
-# Not yet included by the module: the text uses constructs that the generators
-# do not have yet (design/svi-source.md, needs A, C, D, H and J).
-#
 # A cell is a coordinate of a station that has a location μ and a log scale ℓ.
 # Its centering c lies between 0 and 1: at c = 0 the coordinate is
 # standardized, at c = 1 it is the model's own value. Moving a cell from
@@ -38,6 +35,8 @@
 
 # A kernel outside a state holds equations only. What branches on the plan or
 # loops over one of its lists is a method of the state that holds the plan.
+
+using LinearAlgebra: tril
 
 # One cell, or a vector of cells that do not read each other, moved from
 # centering `from` to centering `to`.

@@ -70,24 +70,16 @@
 # records the bytes.
 module SVIFieldSourceTests
 using Test, Random, LinearAlgebra
-using ReactiveKernelMethods, PythonCall
+using ReactiveKernelMethods, ReactiveKernelsPPL, ReactiveKernelsDistributionKernels, PythonCall
 import ReactiveKernelsJAX
 import ReactiveKernels
-import ReactiveKernels: ad_value_and_jacobian_kernel, ad_value_and_pushforward_kernel
-import DifferentiationInterface: AutoEnzyme
 import Enzyme
 import BayesianRegressionModels as BRM
-import ReactiveKernelMethods: @kernel, PureKernel, _SVI_FIELD_RESULTS, _svi_field_kernels
+import ReactiveKernelMethods: @kernel, PureKernel, _SVI_FIELD_RESULTS, _svi_field_kernels, _named_field_kernels,
+    length_scale, pattern_correlation, conditional_row, _field_factor_jacobian, _field_factor_tangent,
+    _conditional_row_tangent, _packed_field, _field_readers, draw_readers!, prepare_packed_fields!, add_packed_fields!,
+    _field_sweep, prepare_field_sweeps!, shared_sweep_term!, station_sweep_term!
 const RKM = ReactiveKernelMethods
-
-# ---- The texts -----------------------------------------------------------------
-#
-# The module does not include the two files yet, so this file reads them, with
-# the names above in scope. The module itself imports neither the derivative
-# kernels nor `AutoEnzyme` today. When it includes the files, these two lines
-# go and the names of the texts are imported from it.
-include(joinpath(@__DIR__, "..", "src", "svi_fields.jl"))
-include(joinpath(@__DIR__, "..", "src", "svi_sweep.jl"))
 
 # ---- Fixtures ------------------------------------------------------------------
 

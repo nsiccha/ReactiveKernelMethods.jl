@@ -42,6 +42,9 @@
 # (`station_entries`). `bucket` holds the coupled rows and global columns of
 # each station (`rows`, `columns`) and the constant `structured`.
 
+using LinearAlgebra: Diagonal, I
+using ReactiveKernels: ad_value_and_jacobian_kernel
+
 # BRM's kernel `name` as the texts bind it. `kernel` is its entry of
 # `_svi_field_kernels`. Where BRM returns several numbers as one tuple, the
 # result is prepared with one result per name of `_SVI_FIELD_RESULTS`. Its
