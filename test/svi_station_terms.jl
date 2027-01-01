@@ -2,8 +2,8 @@
 # station, its carried prior, and the station and global terms with their
 # slopes (src/svi_centering.jl, src/svi_station_terms.jl).
 #
-# It is not in test/runtests.jl yet: the comparison with the hand-written
-# Python has not passed.
+# It is not in test/runtests.jl yet. Its sets take about 25 minutes in one
+# process, most of them in the slopes by central differences on the interpreter.
 #
 # The model supplies value and gradient, and the text writes the chain rule
 # around it (design/svi-source.md, point 3). So every test of a term also
@@ -386,7 +386,10 @@ function device(s, dir, name; data, host=nothing, inputs...)
         (; takes, outputs=Tuple(Symbol(pyconvert(String, n)) for n in generated.OUTPUTS),
            call=side.runner(generated, python_value(data)))
     end
-    result = runner.call(python_value(NamedTuple(inputs)))
+    # As in Julia, an input that is not given keeps the value the method was built with. The arrays that a comprehension
+    # collects its cells in are such inputs, and no caller names them.
+    kept = NamedTuple(n => x for (n, x) in pairs(s.inputs) if !haskey(data, n))
+    result = runner.call(python_value(merge(kept, NamedTuple(inputs))))
     NamedTuple{runner.outputs}(Tuple(julia_value(r) for r in result))
 end
 # The methods of one bucket on JAX, as a function with the shape of `interpreted`.
