@@ -9,6 +9,300 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.106
+
+### ReactiveKernels 0.2.531
+
+- **Breaking:** use ReactiveKernels 0.2.531 or later in the 0.2 series,
+  ReactiveKernelsJAX 0.1.69 or later in the 0.1 series and, for C++,
+  ReactiveKernelsCpp 0.1.36 or later in the 0.1 series. `export_brm_method`
+  needs ReactiveKernelsPPL 0.2.188 or later in the 0.2 series. Take the commits
+  from [Install](README.md#install); earlier commits numbered 0.2.531 lack the
+  loop running-time repair below.
+- **Breaking:** `jax_source` and `jax_kernels` refuse a method whose functions
+  read a global that is not `const`, as `scaled(w) = scale .* w` does after
+  `scale = 2.0`. Before, the module kept the value that the global had at the
+  export, also after it had changed. Declare it `const`, or make it an input of
+  the method. This also holds for functions that a BRM model calls. Methods are
+  built for Julia as before.
+- **Breaking:** in a kernel, a name that is an input or a local value now always
+  means that value. A kernel with an input `beta` that also calls the
+  distribution `beta(a, b).logpdf(x)` stops with a `MethodError`. Rename the
+  input, or write the distribution with its module.
+- **Breaking:** `@kernel` finds more writes into inputs and shared values, and
+  refuses them: through a tuple assignment, a splatted argument, a local
+  function that assigns a name again, and `dropdims`. Make the array in the
+  statement that writes into it. Where the module has a `copy` or `similar` of
+  its own, write `Base.copy` or `Base.similar` there.
+- **Breaking:** a size check that a kernel makes of its inputs
+  (`input_check!`) now runs at each call from another kernel, also in a `plate`
+  or a `scan`, and in JAX and C++. A call with a wrong size gave a wrong number
+  there and now stops. An export stops if the check has no translation.
+- **Breaking, with `prepare_device`:** for a target with a derivative rule of
+  its own, two inputs that share memory are refused, and so is a write into an
+  input by a function that the target calls. Pass a `copy`. `launch!` no longer
+  compiles such a gradient for a device. Without a backend it runs on the CPU.
+- **Breaking, on Julia 1.12:** the gradient of a dense regression with bound
+  data can stop with an error that asks for Enzyme's `dogfood` line. Without
+  that repair slopes could silently be zero. Enzyme also stops on gradients
+  through a scaled `Diagonal` (`2.0 .* Diagonal(u)`; write `Diagonal(2.0 .* u)`)
+  and through `Diagonal(u) .+ c` at `c = 0.0`, where slopes were wrong.
+- **Breaking, for C++:** comparing a computed tuple with a constant one by
+  `===`, or a field that holds `π` with `π`, now stops export with a
+  `CppEmissionError`. Both were false without an error where Julia can give
+  true.
+- Prepared procedures with loops run faster (in measurements by the repair's
+  handler, NUTS and HMC steps are at 0.90 to 1.06 of RKM's own Julia emitter's
+  time, where NUTS took about twice as long with 0.2.496), and such a method
+  starts with room for 4,096 numbers of each element type instead of 256.
+- A prepared kernel that computes a `Bidiagonal` or a matrix whose type depends
+  on input values (`Diagonal(u) .+ c`), and a gradient through any matrix that
+  is not a plain array (`Diagonal`, triangular, tridiagonal, sparse or static),
+  now allocates anew on each call instead of reusing a dense buffer (also in
+  cells of a `plate` that return arrays).
+- Preparing a fit with Householder reflections (`max_reflections`) no longer
+  emits the false type-stability warnings about KrylovKit's solver
+  (`rk_try_largest_eigenvalue`); ReactiveKernels 0.2.524 no longer counts
+  untyped storage inside Julia's own inlined `deepcopy` and `@sync` as the
+  caller's.
+- More JAX modules written with `runtime_checks = :checkify` need the JAX fork
+  that `test/requirements-jax.txt` names, and refuse another JAX on import:
+  those that write into rows that the kernel computes, or read a slice of them
+  whose ends are data.
+- **Recompute results** of a model or kernel of yours in these cases. Earlier
+  versions could give a wrong number without an error.
+  - It calls `D.logpdf(z)` or `Mod.child(x)` with an input or a local value `D`
+    or `Mod`, while a kernel object or a module of that name was in scope.
+  - Several threads call one prepared kernel that was defined inside a
+    function, and a statement assigns a name that the function also has.
+  - It is prepared without allocations, and a declaration converts an array, as
+    `p::Vector{Float32} = x + w` does for `Float64` vectors.
+  - It is prepared (`prepare_nonallocating` or `prepare_ad`) and computes a
+    `Diagonal`, triangular, tridiagonal, sparse or static array (such as
+    `2.0 .* Diagonal(u)` or `SVector(1.0, 2.0) .* u`), or a matrix whose type
+    depends on input values (`Diagonal(u) .+ c`), and passes it to a function
+    with different methods for those types.
+  - A prepared `Procedure` or device method passes a tuple or named tuple that
+    holds one array twice, as `(n, n)`, to a helper that writes into it, or a
+    kernel does so with one view held twice, as `(v, v)`.
+  - It has the gradient of an ODE solve in the start time or in an output time
+    at which the right-hand side jumps.
+  - It is a Gaussian regression with bound data that divides by a very small
+    scale, or whose bound integers can wrap.
+- **Export C++ again** if a kernel or method compares a `Symbol` held in C++
+  (from a named tuple, a tuple, a vector or a condition) with a literal
+  `Symbol` by `===` or `!==`, as in `t.mode === :plain`, or compares a `Symbol`
+  with a string of the same text by `==`. Before ReactiveKernelsCpp 0.1.36,
+  `===` was always false (`!==` always true) and `==` with a string was true,
+  without an error. C++ printed by 0.1.105 or earlier versions stays wrong
+  until it is printed again. Two held `Symbol`s can now be compared by `===`
+  as well.
+- **Export JAX modules again** in these cases, and recompute what they gave.
+  - A `plate` takes one argument with a single entry beside others with
+    several.
+  - It reads or writes `rows[k]` of rows that the kernel computes, with an index
+    that can lie outside them.
+  - A check of an input's size was left out where `prepare_data` alone read the
+    input.
+  - Its gradient passes `sqrt` at 0. The slope there is now 0, as in Julia, and
+    was infinite.
+
+### A field that a held state fixes when the method is built
+
+- A state can hold another one whose equation the build decides, as
+  `centering = isnothing(prior) ? nothing : prior.shift`. Without a prior,
+  `centering` is `nothing`. The state that holds it as `inner` can now ask for
+  the field: `isnothing(inner.centering)` is decided when the method is built,
+  as in the held state's own text. The same holds for `outer.inner.centering`,
+  for an update that is handed the state, for the field as an input of another
+  state or as an argument, and for a `Symbol` and a `Bool` from a table of
+  `constants`. Earlier versions stopped with "cannot infer sampler layout for
+  inner_centering".
+- A wrong result without an error is repaired. Where the call gave an input
+  `inner_centering` and there was no prior, the held state took the arm for
+  `nothing` and its holder the arm for a value. Both take the arm for `nothing`
+  now, and the input has no effect, as where no state holds `centering`. Rerun
+  a method that was given such an input. An input with that name in the header
+  of the text itself is the text's own value, as before.
+- `isnothing(inner.seen)` is decided too where an update of `inner` has given
+  `seen` the value `nothing`. It was refused.
+- A field of this kind among the `outputs` is refused in words that say why.
+  For a state that nobody holds, the call ended in a `TypeError`.
+- A copy has such a field too: `isnothing(snap.centering)` after
+  `snap = inner` or `snap = copy(inner)`, and `isnothing(rec.centering)`
+  after `rec = (; inner..., extra)`. Once a line has given the copy's field a
+  value of the run, as `snap.centering = 3.0` does, it has that value.
+- **Breaking:** The field of a copy cannot be `nothing` or a `Symbol` in one
+  place and a value of the run in another. A text that reads it before the
+  line that writes it, or after a line that the run can leave out, is refused
+  when the method is built. Read `inner.centering`, or give the value of the
+  run a name of its own. Most of these texts were refused before. One kind
+  gave a wrong result without an error: after
+  `if n > 5; snap.centering = 3.0; end`, the question
+  `isnothing(snap.centering)` was answered with `false` where the run had
+  left that line out. Rerun a method with such a text. Giving the copy to a
+  function, copying it again and returning it among the `outputs` each count
+  as a read of the field, also where nothing uses it.
+- The method keeps the field under the name `snap_centering`, and a text
+  that asks for that name gets the same answer and the same refusals.
+- A function of Julia that is given the whole state, as in `f(inner)`, gets
+  such a field too, `nothing` or a `Symbol`. The field was left out of the
+  named tuple that the function got: a function that read it stopped the run
+  with "type NamedTuple has no field centering", and one that only counted the
+  fields or asked `hasproperty` gave a wrong result without an error. Rerun a
+  method with such a function. A named tuple among the `outputs` has the same
+  fields as before, without this one.
+- Compiled Julia runs a function that is given a record with a `Symbol` in
+  it, as `f(inner)` where `inner` was given the table `cfg = (; mode=:plain)`
+  of `constants`, and gives such a record back as an output. The method was
+  built, and the run stopped with "Julia scalar result does not match its
+  prototype" or "unsupported Julia quantity Symbol".
+- A line that only asks whether a value is there, as `on = isnothing(prior)`,
+  `on = !isnothing(prior)` or `on = prior !== nothing`, gets the answer when
+  the method is built. Without a prior it was refused with "cannot infer
+  sampler layout for on", and so was the comparison of a prior that is a named
+  tuple, and the question for an argument that a call leaves out.
+  `on = isnothing(prior) ? true : false` was the way around it.
+- Where a held state holds another one as `inner` and the call gives a value
+  `outer_inner`, the refusal "names two things here" says `outer_inner`, and
+  not `inner`.
+
+### `check_program` accepts a copy of which the scheduler left out one half
+
+- With `cache_mode=:auto`, a copy of fields carries a field and its cache
+  flag, and the scheduler leaves out the half that nothing needs.
+  `check_program` refused some programs with such a copy, although they give
+  the right values: "tests the cache flag ..., which is true on a path where
+  ... is not current" where nothing reads the field any more, and "copies ...,
+  which is not available on every path" where the flag is written again before
+  a branch tests it. It now accepts both. An instruction or an output that
+  reads a stale field is refused as before.
+- In return, `check_program` no longer reports a cache flag that is wrongly true
+  where nothing reads its field any more. Such a program reads no stale value,
+  but it can leave out an evaluation that the method asks for, and its result
+  can differ from the method's: a later copy of fields that finds a field not
+  current leaves it out, and the program computes the destination from its own
+  equation.
+
+### What a loop wrote into a nested tuple was lost
+
+- **Rerun a method that has such a loop.** A loop over `zip(rows.items)`, or
+  over `zip(row)` inside a loop over `zip(rows)`, could write the entries, and
+  the method then gave `rows` back as it came in. There was no error. Versions
+  up to 0.1.105 do this. A loop over `zip(rows)` itself was right.
+
+### A call with another value than `constants` fixed took the wrong branch
+
+- **Check calls of a method that was built with
+  `constants=(; bucket=(; fast=true))` and the input `bucket`.** A call with
+  `fast=false` in `bucket` ran the branch for `true`, without an error.
+  Versions since 0.1.94 do this. The call is now refused, and the error names
+  the field and both values.
+- The interpreter, compiled Julia and a resolved program check each field. C++,
+  C and wasm check flags and integers. A refused call returns the status 1 there,
+  without a message, and writes no output.
+- JAX checks a value that it can read while it traces. **It cannot see one that
+  `jax.jit` traces or that `jax.vmap` maps.** Leave such a field out of the
+  traced or mapped record, or mark it static. A `Symbol` is not checked there.
+
+### A slice that the interpreter returned changed with its array
+
+- **Rerun code that keeps a slice from `run!` and then writes into the array
+  that the slice came from.** For `y = a[:, k]`, `run!` returned a view of
+  `a`. A later write into `a`, by the caller or by a later run, changed the `y`
+  that was kept. There was no error. Versions up to 0.1.105 do this. The slice
+  is now a copy, as in Julia. Compiled Julia was right.
+- A kernel of `bindings` that declares the types of its inputs takes such a slice
+  in the interpreter too. It was refused.
+
+### JAX read a transposed vector in a tuple as a vector
+
+- **Rerun JAX modules of a method in which a tuple or a named tuple holds a vector
+  first and a transposed vector there later.** With `r = (w, v)` and then
+  `r = (w', v)`, `sum(r[1] .* w)` was the sum of the squares of `w`. Julia adds the
+  products of all pairs. There was no error. Versions up to 0.1.105 do this.
+- `jax_source` now refuses such a line and names the part, as it does for `r = w'`
+  after a vector. Compiled Julia stops there when it runs, and the interpreter has
+  Julia's value.
+
+### A tuple with one part was read as the part
+
+- **Rerun methods that give a tuple with one part to a name, as in `r = (w,)` or
+  `r, q = (w,), v`, or that return one, as in `return (w,)`.** `r` was `w` itself,
+  so `r[1]` was the first entry of `w`: with `w = [2.0, 3.0]`, `sum(r[1] .* w)` was
+  10.0, where Julia has 13.0. There was no error. Versions up to 0.1.105 do this in
+  the interpreter, in compiled Julia and in JAX.
+- `r` is now the tuple. An equation of a state, a tuple with two or more parts and a
+  named tuple were right.
+- An update that is written outside a state now also takes `r = (w, v)` and
+  `a, b = r`. Both stopped with "method tuple assignment".
+
+### Lists of parts, and states that an update makes
+
+- `made = map(part -> scaled(part.x, part), parts)` calls a method for each
+  entry of a tuple. The values can differ in size and can be named tuples.
+  Several lists go side by side: `map((part, w) -> ..., parts, weights)`. For
+  an array the form is a comprehension.
+- A state can hold a list of states: `parts = map(member, xs, ys)` makes one for
+  each entry of the lists. An update runs over them with
+  `for (part, step) in zip(parts, steps)`, and `parts[1]` is the first of them.
+  A part can be an argument of another part's method.
+- A text that gets such a list as an argument can call the parts' methods, also
+  those without `!`: `y = scaled(part; by=step)` or `move!(part; by=step)` in a
+  loop `for (part, step) in zip(parts, steps)`, and
+  `map(part -> scaled(part; by=2.0), parts)`.
+- An update can make a state of its own, as in `c = counter(0, 0.0)`, step it
+  and read it. The line makes the state anew each time it runs. In a loop over
+  `zip`, each part has one of its own. Where the text has a method `counter`
+  itself, `c = counter(x)` calls that method.
+- Define a state above the text that holds it or makes it.
+- `constants` can fix some fields of the named tuples in a tuple that is an
+  input too, as in `constants=(; parts=((; wide=true), (; wide=false)))`. The
+  other fields are values of the run.
+
+### `nothing` and defaults
+
+- An argument of the built method that has a default, as in `step!(; by=2.0)`,
+  takes it where the inputs have no value for it. The build was refused.
+- A kernel of `bindings` can be given `nothing`: written out, by a name that
+  the build knows to be `nothing`, or by a name of `constants`.
+- A method can hand `nothing` on by a name of its own, or by a default that is
+  left out. A branch such as `isnothing(sweeps)` in the method that it calls is
+  decided when the method is built. Where the other arm called an update, the
+  build stopped with "no update `pull!` is defined here".
+
+### More values have a shape without `hints`
+
+- Arrays made from sizes: `zeros(d, length(x))`, `ones(size(x))`,
+  `fill(1.0, 2 * d)`, also with a name that only such a size is given to, as in
+  `d = length(x)`. `zeros(d, d)` with one such name twice has a translation to
+  JAX too.
+- `repeat(x, n)` and `repeat(x, n, m)`.
+- A choice by a size, as in `size(V, 2) == 0 ? a : b`, where the two arms can
+  differ in size. It has the shape of the arm that is taken.
+- A choice between two matrices of one row, or between two transposed vectors.
+  Between one of each there is still no shape.
+- Parts between sizes: `x[d+1:end]`, `T[2:end, 2:end]` and `reshape(x, size(T))`.
+- Linear algebra: triangles, `Diagonal`, `diagm`, `tril`, `triu`, `inv`, `\` and
+  `/`, and the parts of `cholesky`, `qr` and `eigen`. Also `vcat` and `hcat`,
+  `sum(A; dims=2)` and its kin, `only`, and `zero(eltype(x))`.
+- A comprehension that alone gives a name its value, as in
+  `r = [d[p[k]] for k in eachindex(p)]`. A range `1:n` still needs an example,
+  since the run gives `n`.
+- Arrays whose sizes do not go together are refused with both sizes.
+- `zeros(Int, n)` and a size that two arms give differently still have no shape.
+
+### Comprehensions and indices in updates
+
+- The cell of a comprehension can call a function of `bindings`, as in
+  `out = [f(v[j]) for j in eachindex(v)]`. JAX maps the cells and has no loop.
+  `sum(f(x) for x in v)` stays refused for such an `f`.
+- In a loop over `k`, a comprehension can call a method with a column of the
+  round, as in `[cell(data[:, k], s) for s in shifts]`. It was refused.
+- In a loop over `k`, `rows = table[:, k]` followed by `x[rows]` or `x[rows] = y`
+  reads and writes at all these indices. The method was built and stopped with a
+  `MethodError` when it ran.
+
 ## 0.1.105
 
 ### ReactiveKernels 0.2.496

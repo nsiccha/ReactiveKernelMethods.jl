@@ -164,6 +164,25 @@ end
     refused(within, :inner_total, (; n=1), (:again,), "Write `inner.total = ...` to change what `inner` holds")
 end
 
+# The call gives a value under the name that the inner state has in the method, and a line above that state reads its field.
+# The text of `outer` has the name `inner` for the state, and the value is `outer_inner`, for the text that reads it too.
+@testset "a given value with the name of a state that a held state holds" begin
+    words = "`outer_inner` names two things here: a value that the method is given, of which `outer_inner.total` is read " *
+        "above the line `inner = ...`, and the state that this line makes. Give one of the two another name"
+    text = :(@kernel t(n, OWN) = begin
+        before = 1 * OWN.total
+        outer = middle(n)
+        step!() = begin
+            go!(outer)
+            again = outer.kept
+            old = before
+        end
+    end)
+    inputs = (; n=1, OWN=(; total=50))
+    gives(text, inputs, (; again=4, old=50))
+    @test_throws words built(text, :outer_inner, inputs, (:again, :old))
+end
+
 @testset "a field of a named tuple, of a phase point and of a copy" begin
     dotted(path) = "Write `$path = ...` to change"
     tuple = :(@kernel t(z) = begin
