@@ -647,7 +647,9 @@ end
 # result type, or for an input of the call, the type of the first port that
 # reads it. A port of another type, such as the `n_transitions::Int64` of a
 # bound kernel reading an untyped `size(x, 1)`, reads the quantity through an
-# identity recipe of its own type (`_jax_port_bridge`).
+# identity recipe of its own type (`_jax_port_bridge`). So does a second port
+# of one kernel that reads the same quantity, as in `zeros(d, d)`: two ports
+# of a kernel cannot be renamed to one name.
 function _jax_fused_kernel(e, x::ResolvedCall; producer=q -> _jax_producer(e, q))
     specs = ReactiveKernels.KernelSpec[]
     leaves = Symbol[]
@@ -661,10 +663,10 @@ function _jax_fused_kernel(e, x::ResolvedCall; producer=q -> _jax_producer(e, q)
         k = first(producer(q))
         port_type(k, k.want isa Symbol ? k.want : only(k.want))
     end
-    function reader!(k, kernel, p, q)
+    function reader!(k, kernel, p, q, again)
         T = port_type(kernel, p)
         S = get!(() -> isnothing(producer(q)) ? T : produced_type(q), shared, port(q))
-        S == T && return port(q)
+        S == T && !again && return port(q)
         name = Symbol("_fused", k, "_", p)
         push!(specs, ReactiveKernels.rename(_jax_port_bridge(S, T), :raw => port(q), :value => name))
         name
@@ -675,7 +677,7 @@ function _jax_fused_kernel(e, x::ResolvedCall; producer=q -> _jax_producer(e, q)
         wants = _name_tuple(kernel.want)
         length(wants) == length(results) || return false
         names = Dict{Symbol, Symbol}()
-        foreach((p, q) -> names[p] = reader!(k, kernel, p, q), kernel.have, inputs)
+        foreach((p, q) -> names[p] = reader!(k, kernel, p, q, port(q) in values(names)), kernel.have, inputs)
         foreach((p, r) -> names[p] = r, wants, results)
         foreach(p -> haskey(names, p) || (names[p] = Symbol("_fused", k, "_", p)), kernel.spec.port_order)
         push!(specs, ReactiveKernels.rename(kernel.spec, (p => n for (p, n) in names if p !== n)...))

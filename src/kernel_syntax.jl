@@ -307,16 +307,16 @@ end
 # A function of the module keeps its ordinary lowering. The build checks
 # for a collision there too (`_kernel_operand`).
 function _may_call_member(s, x)
-    isempty(s.state.held) && return false
     name = first(x.args)
     name isa Symbol && name ∉ s.formals && !isdefined(s.caller, name) && Base.isidentifier(name) || return false
     receiver = _call_receiver(x)
     _is_dotted_name(receiver) || return false
     root = _kr_root(receiver)
-    root in s.state.held && root ∉ s.formals || return false
+    root in s.formals && return _method_of_a_state(s.caller, name)
+    root in s.state.held || return false
     # A phase point has fields but no methods. In particular a binding
     # applied to `p.position` stays in the expression that called it.
-    eq = s.state.computed[root]
+    eq = get(s.state.computed, root, nothing)
     !(Meta.isexpr(eq, :call) && first(eq.args) isa Symbol &&
         _named_there(s.caller, first(eq.args)) isa ReactiveKernels.KernelSpec)
 end
@@ -334,8 +334,10 @@ function _holds_call(s, x)
         any(a -> _holds_call(s, a), x.args)
 end
 # `map(part -> method(part), parts)`. A method runs as a statement, so the build writes one for each part (`_map_list!`).
+# So it does where the function only reads fields of states that this one holds as a list: an equation takes no state.
 _maps_method(s, x) = Meta.isexpr(x, :call) && length(x.args) >= 3 && first(x.args) === :map &&
-    Meta.isexpr(x.args[2], :->, 2) && _holds_call(s, last(x.args[2].args))
+    Meta.isexpr(x.args[2], :->, 2) &&
+    (_holds_call(s, last(x.args[2].args)) || any(list -> list isa Symbol && list ∉ s.formals && list in s.state.held, x.args[3:end]))
 # The arms of such a choice are statements in front of the line (`_lower_choices!`). Every other assignment that stays in
 # an expression is refused.
 _holds_assigning_choice(x) = x isa Expr && !_binds_within(x) && x.head ∉ _KEEPS_CHOICES &&
@@ -1655,7 +1657,8 @@ struct _StateTexts
 end
 _StateTexts(names=(), around=()) = _StateTexts(Dict{Symbol,_MethodText}(), Dict{Symbol,Any}(), Set{Symbol}(), Set{Symbol}(),
     Set{Symbol}(names), Dict{Symbol,Any}(), Set{Symbol}(around))
-function _state_texts(caller, defs, layered=(), equations=(), defaults=(), fields=(), around=())
+# `entries` are the names of the states that a text takes out of a list (`_name_entries`).
+function _state_texts(caller, defs, layered=(), equations=(), defaults=(), fields=(), around=(), entries=())
     # A field with the name of a function of the module is a quantity.
     texts, s = _StateTexts(fields, around), _SyntaxScope(caller, Symbol[]; given=Set{Symbol}(fields))
     for d in defs
@@ -1686,6 +1689,7 @@ function _state_texts(caller, defs, layered=(), equations=(), defaults=(), field
         foreach(n -> n isa Symbol && (texts.computed[n] = rhs), Meta.isexpr(lhs, :tuple) ? lhs.args : Any[lhs])
         make!(n, v) = n isa Symbol && _can_make_state(caller, v) && push!(texts.held, n)
         make!(lhs, rhs)
+        lhs isa Symbol && _makes_states(caller, rhs) && push!(texts.held, lhs)
         if Meta.isexpr(lhs, :tuple) && Meta.isexpr(rhs, :tuple) && length(lhs.args) == length(rhs.args)
             foreach((n, v) -> (make!(n, v); share!(n, v, true)), lhs.args, rhs.args)
         else
@@ -1693,6 +1697,9 @@ function _state_texts(caller, defs, layered=(), equations=(), defaults=(), field
         end
     end
     foreach(((n, x),) -> share!(n, x, false), defaults)
+    union!(texts.held, entries)
+    foreach(m -> union!(texts.held, _made_here!(Symbol[], m.body, caller, keys(texts.methods))), values(texts.methods))
+    isempty(texts.held) || foreach(m -> _note_entries!(texts.held, m.body), values(texts.methods))
     function part!(x, own)
         x isa Expr || return
         if _is_assigning(x) && !startswith(String(x.head), ".")
@@ -1720,6 +1727,75 @@ function _can_make_state(caller, x)
     x.head === :block && return !isempty(x.args) && _can_make_state(caller, last(x.args))
     x.head in (:if, :elseif) && return any(a -> _can_make_state(caller, a), x.args[2:end])
     x.head === :call && first(x.args) isa Symbol && isnothing(_julias_name(first(x.args), caller))
+end
+
+# Does `x` make a list of states, as `map(member, xs)` does where the module has the state `member`? The build holds one state
+# for each entry (`_kernel_instances!`), entry 2 of the list `parts` as `parts_2`. It can choose such a list, as it can a state.
+function _makes_states(caller, x)
+    x isa Expr || return false
+    x.head === :block && return !isempty(x.args) && _makes_states(caller, last(x.args))
+    x.head in (:if, :elseif) && return any(a -> _makes_states(caller, a), x.args[2:end])
+    x.head === :call && length(x.args) >= 3 && first(x.args) === :map && _named_state(caller, x.args[2])
+end
+_named_state(caller, f) = f isa Symbol && isdefined(caller, f) && getglobal(caller, f) isa _KernelState
+# Is `x` the call of such a state, as `counter(0, 0.0)`? In an update the line `c = counter(0, 0.0)` makes one (`_kr_state_here`).
+_makes_one_state(caller, x) = Meta.isexpr(x, :call) && _named_state(caller, first(x.args))
+# Each name that an assignment in `x` gives a value, as often as one does. A write into a part, as `c.sum = 0.0`, is none.
+function _names_given!(names::Vector{Symbol}, x)
+    x isa Expr && x.head ∉ (:quote, :inert, :->) || return names
+    _is_assigning(x) && foreach(t -> t isa Symbol && push!(names, t),
+        Meta.isexpr(first(x.args), :tuple) ? first(x.args).args : x.args[1:1])
+    foreach(a -> _names_given!(names, a), x.args)
+    names
+end
+# The names that the lines of `x` give such a state. `own` are the methods of the text, where its calls still have the names
+# that the author wrote: a method goes before a state of the module that has the same name.
+function _made_here!(names::Vector{Symbol}, x, caller, own=())
+    x isa Expr && x.head ∉ (:quote, :inert, :->) || return names
+    Meta.isexpr(x, :(=), 2) && first(x.args) isa Symbol && _makes_one_state(caller, last(x.args)) &&
+        first(last(x.args).args) ∉ own && push!(names, first(x.args))
+    foreach(a -> _made_here!(names, a, caller, own), x.args)
+    names
+end
+# The same text with `parts_2` for `parts[2]`, where `parts` is such a list and nothing in the text gives it another value.
+# The names go to `found`.
+function _name_entries(x, lists, found::Set{Symbol})
+    x isa Expr && x.head ∉ (:quote, :inert) && !isempty(lists) || return x
+    Meta.isexpr(x, :ref, 2) && first(x.args) in lists && last(x.args) isa Int &&
+        return (push!(found, Symbol(first(x.args), :_, last(x.args))); Symbol(first(x.args), :_, last(x.args)))
+    own = x.head === :-> ? _arrow_names(x) : x.head === :generator ? _generator_names(x) : Symbol[]
+    any(in(lists), own) && return x
+    _binds_names(x) && return _walk_names((part, names) -> _name_entries(part, setdiff(lists, names), found), x)
+    Expr(x.head, Any[_name_entries(a, lists, found) for a in x.args]...)
+end
+# Has a state of the module a method `name`? Then the call of it on an argument, as `scaled(unit, x)`, can be that of a state
+# which the method was handed, and the build is asked. A call of any other name keeps its place in its expression.
+function _method_of_a_state(caller::Module, name::Symbol)
+    for n in names(caller; all=true, imported=true)
+        isdefined(caller, n) && !Base.isdeprecated(caller, n) || continue
+        state = getglobal(caller, n)
+        state isa _KernelState && isdefined(state.methods, name) && return true
+    end
+    false
+end
+# The names that the text `x` gives the entries of the lists in `held`: those of a loop over `zip` and of the function in a
+# `map`. A call on such a name is asked of the build, as a call on the name of a held state is (`_may_call_member`).
+function _note_entries!(held::Set{Symbol}, x)
+    x isa Expr || return held
+    names, lists = if x.head === :for && Meta.isexpr(first(x.args), :(=), 2) && Meta.isexpr(last(first(x.args).args), :call) &&
+            first(last(first(x.args).args).args) === :zip
+        first(first(x.args).args), last(first(x.args).args).args[2:end]
+    elseif Meta.isexpr(x, :call) && length(x.args) >= 3 && first(x.args) === :map && Meta.isexpr(x.args[2], :->, 2)
+        first(x.args[2].args), x.args[3:end]
+    else
+        nothing, ()
+    end
+    names = Meta.isexpr(names, :tuple) ? names.args : Any[names]
+    for (n, list) in zip(names, lists)
+        n isa Symbol && list isa Symbol && list in held && push!(held, n)
+    end
+    foreach(a -> _note_entries!(held, a), x.args)
+    held
 end
 
 # The parts of an expression that Julia hands on without a copy. The value of `c ? a : b` is that of `a` or of `b`, a
@@ -3658,6 +3734,7 @@ function _map_list!(s, out, x)
     _kr_calls_update(cell, false) && _refuse("an update or a draw in $said",
         "write a loop over `zip` and make the call a statement there")
     parts = Symbol[_fresh!(s, n === :_ ? :part : n) for n in names]
+    foreach((n, part) -> n in s.state.held && push!(s.state.held, part), names, parts)
     term, body = _fresh!(s, :cell), Any[]
     _lower_assignment!(s, body, Expr(:(=), term, _put_names(cell, Dict{Symbol,Any}(zip(names, parts)))))
     foreach(_check_cell_call!, body)

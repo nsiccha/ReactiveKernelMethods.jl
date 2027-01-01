@@ -53,7 +53,7 @@ warmup = [
 # heads_of_calls.jl too, which takes 44 s in a process of its own.
 authoring = [
     "sampler_authoring.jl", "update_syntax.jl", "loop_variables.jl", "build_values_of_names.jl", "entry_defaults.jl",
-    "states_together.jl", "bound_call_arguments.jl",
+    "states_together.jl", "bound_call_arguments.jl", "comprehension_shapes.jl", "bound_cells.jl",
     "heads_of_calls.jl", "number_types.jl", "shared_names.jl",
     "jax_static_sizes.jl", "jax_mixed_ranges.jl", "jax_prepared_metadata.jl", "jax_declared_data.jl",
 ]

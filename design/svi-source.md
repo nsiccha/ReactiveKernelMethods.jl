@@ -475,7 +475,7 @@ Every derivative in the three files is first order.
     as outputs. A part, or a list of parts, is an argument of a method or of
     a routine and is handed on, always the same part; it is not assigned to
     another name in an update, stored in a record or returned. An entry of a
-    list of parts is that part at an index that the build knows. A part may
+    list of parts is that part at an index written as a number. A part may
     be there or not by a choice of the build. A method without `!` owns the
     names it assigns, one set for each call, and may call a routine with `!`
     that writes only into a name of the caller's own. In a loop over a list

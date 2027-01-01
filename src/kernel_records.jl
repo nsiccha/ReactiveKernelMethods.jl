@@ -838,6 +838,8 @@ end
 # caller's value, and has been refused before this (`_check_state_argument`).
 Base.@nospecializeinfer function _kernel_taking(s, @nospecialize(target), dest::Symbol, @nospecialize(value))
     ctx = s.source
+    # A tuple that the method is given takes a list of its length entry by entry.
+    value isa Tuple && return dest in ctx.entries && _type_so_far(ctx, dest) <: NTuple{nfields(value),Any} ? _zip_parts!(ctx, dest) : dest
     value isa NamedTuple && dest !== :self || return dest
     placed = _one_place(s, target, dest)
     # A value that a held state was given and that no line has made so far has its quantity from here on.
@@ -2065,6 +2067,75 @@ Base.@nospecializeinfer function _hold_state!(s, name::Symbol, @nospecialize(sta
     Sequence()
 end
 
+"""
+`parts = map(state, xs, ys)` in a state's equations: a held state for each entry of the lists, which are tuples of one length.
+Entry n of each list is given to part n by position, and the part is held as `parts_n`. The name stands for the tuple of their
+records, so a loop over `zip(parts, ...)` gives its name each of them in turn, and a call finds the state by its record.
+"""
+Base.@nospecializeinfer function _kernel_instances!(s, name::Symbol, @nospecialize(state), place::_TextPlace, @nospecialize(lists::Tuple))
+    entries = Any[_zip_parts!(s.source, x) for x in lists]
+    n = length(first(entries))
+    all(xs -> length(xs) == n, entries) || throw(ArgumentError("`$name = map($(state.name), ...)` needs lists of the same " *
+        "length, got $(join(length.(entries), ", "))"))
+    records = Any[]
+    for i in 1:n
+        part = Symbol(name, :_, i)
+        _kernel_instance!(s, part, state, place, Tuple(Any[xs[i] for xs in entries]), (;))
+        push!(records, _member_record(s.members[part]))
+    end
+    s.records[name] = Tuple(records)
+    Sequence()
+end
+
+# `c = counter(x, 0.0)` in an update (`_kr_state_here`). The build asks here when it writes the line, and before that when it
+# collects what the update writes, so a state that is there under the name is taken where it was given the same.
+# `values` are the values of the inputs `names` as far as the build can know them. One that the state does not assign and
+# that the build knows is given to it, and can choose a branch of its updates. Every other input is a value of its own.
+# In a part of a loop over `zip` the name is that of the part (`_part_slot`), and so is the state.
+Base.@nospecializeinfer function _kernel_make_here!(s, name::Symbol, @nospecialize(state), @nospecialize(names::Tuple),
+        @nospecialize(values::Tuple))
+    isnothing(s.reader) && isnothing(_bound_state(s, state.name)) || throw(ArgumentError("`$name = $(state.name)(...)` in an " *
+        "update makes a state of the module. In the text of an extension, and for a state that `bindings` gives, hold it with " *
+        "an equation"))
+    assigned = _assigned_names(state)
+    known = Dict{Symbol,Any}(n => v for (n, v) in zip(names, values) if n ∉ assigned && _known_input(s, v))
+    for (n, v) in zip(names, values)
+        v isa _Built && isnothing(v.value) && n in assigned && throw(ArgumentError("`$name = $(state.name)(...)` gives `$n` the " *
+            "value `nothing`, and the state assigns `$n`: the run holds no `nothing`, so give it a value of its kind"))
+    end
+    was = _state_by_name(s, name)
+    isnothing(was) || was.state !== state || !all(names) do n
+        value = getfield(was.record, n)
+        haskey(known, n) ? value === known[n] : !_known_input(s, value)
+    end || return nothing
+    slot = get(s.arguments, name, nothing)
+    key = slot isa Symbol ? slot : name
+    taken(k) = haskey(s.members, k) || haskey(s.arguments, k) || k !== name && any(h -> first(h) === k, s.source.build.held_states)
+    while taken(key)
+        key = Symbol(key, :_)
+    end
+    stem = _kernel_ref(s, key)::Symbol
+    _hold_state!(s, key, state, nothing, (),
+        NamedTuple{names}(Tuple(Any[get(() -> _own_slot(s, Symbol(stem, :_, n)), known, n) for n in names])), ())
+    member = s.members[key]
+    if haskey(s.arguments, name)
+        s.arguments[name] = _member_record(member)
+        s.source.build.frame.states[name] = member
+        delete!(s.members, key)
+    elseif key !== name
+        s.members[name] = member
+        delete!(s.members, key)
+    end
+    nothing
+end
+_known_input(s, @nospecialize(x)) = x isa _Built || x isa Symbol && x !== :self && !isnothing(_known_name(s.source, x))
+# Is the input `n` of the state `name` that an update makes a value of its own?
+_takes_own(s, name::Symbol, n::Symbol) = !_known_input(s, getfield(_state_by_name(s, name).record, n))
+function _kernel_made_writes!(writes, s, name::Symbol)
+    record = _state_by_name(s, name).record
+    foreach(n -> _takes_own(s, name, n) && _kernel_assign!(writes, getfield(record, n)), keys(record))
+end
+
 # `name.field` was read above the line `name = state(...)` that makes `name` a state which this one holds. There the
 # name was no state yet, so the dot read a field of the quantity `stem` (`_kernel_field`, `_project!`): another value
 # under the same name, which nothing has unless the call that builds the method gives one. Whoever was given
@@ -3187,7 +3258,14 @@ end
 # One quantity with the fields of `x` as they are. `x` itself, where nothing says what fields it has: a source that has
 # types alone knows none of a value which the method computes, and one with examples refuses such a method
 # (`_resolve_layouts!`).
-_joined!(ctx, x::Symbol) = _pack!(ctx, _parts!(ctx, x))
+_joined!(ctx, x::Symbol) = _pack!(ctx, _parts_within!(ctx, _parts!(ctx, x)))
+# An entry or a field that is a tuple with parts of its own (`_zip_parts!`) is the tuple of these.
+Base.@nospecializeinfer function _parts_within!(ctx, @nospecialize(x))
+    x isa Symbol && return _zipped(ctx, x) ? _parts_within!(ctx, _zip_parts!(ctx, x)) : x
+    x isa Union{Tuple,NamedTuple} || return x
+    parts = Tuple(Any[_parts_within!(ctx, getfield(x, i)) for i in 1:nfields(x)])
+    x isa NamedTuple ? NamedTuple{fieldnames(typeof(x))}(parts) : parts
+end
 # The type of a value whose fields are written and that is no named tuple, as a `struct` that a function returned, or
 # `nothing`. This is asked when the bodies are built, so every equation that can give an example of `x` is there.
 function _no_parts(ctx, x::Symbol)
