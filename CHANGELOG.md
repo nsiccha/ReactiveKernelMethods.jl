@@ -42,6 +42,16 @@ this file. An entry that breaks something a dependant relies on says
 - A kernel of `bindings` that declares the types of its inputs takes such a slice
   in the interpreter too. It was refused.
 
+### JAX read a transposed vector in a tuple as a vector
+
+- **Rerun JAX modules of a method in which a tuple or a named tuple holds a vector
+  first and a transposed vector there later.** With `r = (w, v)` and then
+  `r = (w', v)`, `sum(r[1] .* w)` was the sum of the squares of `w`. Julia adds the
+  products of all pairs. There was no error. Versions up to 0.1.105 do this.
+- `jax_source` now refuses such a line and names the part, as it does for `r = w'`
+  after a vector. Compiled Julia stops there when it runs, and the interpreter has
+  Julia's value.
+
 ### Lists of parts, and states that an update makes
 
 - `made = map(part -> scaled(part.x, part), parts)` calls a method for each

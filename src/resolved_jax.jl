@@ -303,11 +303,25 @@ function _check_jax_axes(e, x::ResolvedCall, results::Vector{Any})
         T = only(results)
         T isa Type && T <: Union{Tuple,NamedTuple} || return nothing
         types, told = _types_of_fields(T, examples)
+    elseif length(examples) == 1 && only(examples) isa Union{Tuple,NamedTuple} && all(T -> T isa Type, results) &&
+            !(length(results) == 1 && only(results) <: Union{Tuple,NamedTuple})
+        # `r = (w', v)` has one name for the results of its kernel together.
+        types = Any[Tuple{results...}]
     end
     length(types) == length(examples) || return nothing
     for (q, example, T) in zip(x.outputs, examples, types)
         found = _other_axes(example, T, _value_said(q))
-        isnothing(found) || _refuse_jax_axes(x, found[1], found[2], told ? found[3] : :fields)
+        isnothing(found) || _refuse_jax_axes(_call_said(x), found[1], found[2], told ? found[3] : :fields)
+    end
+end
+# A copy is held to the same. The parts of a named tuple are values of their own: in `r = (; a=w', b=v)`, `w'` has the example of
+# a matrix, and the copy gives it to `r.a`, whose example an earlier line can have made a vector.
+function _check_jax_axes(e, x::ResolvedPublish)
+    for (to, from) in zip(x.destinations, x.sources)
+        held, given = get(e.prototypes, to, nothing), get(e.prototypes, from, nothing)
+        (isnothing(held) || isnothing(given)) && continue
+        found = _other_axes(held, typeof(given), _value_said(to))
+        isnothing(found) || _refuse_jax_axes("the line that gives it a value", found...)
     end
 end
 # The types that `T` gives `fields`, and whether it tells them. RK's type of a choice between two records whose fields
@@ -337,7 +351,7 @@ Base.@nospecializeinfer function _other_axes(@nospecialize(x), @nospecialize(T),
     nothing
 end
 _axes_said(n::Int) = n == 1 ? "a vector" : n == 2 ? "a matrix" : "an array with $n axes"
-function _refuse_jax_axes(x::ResolvedCall, place::String, held::Int, given::Union{Int,Symbol})
+function _refuse_jax_axes(said::String, place::String, held::Int, given::Union{Int,Symbol})
     gives = given === :axes ? "can give arrays with different numbers of axes" :
         given === :fields ? "can give records whose fields differ in type" :
         "gives " * _axes_said(given) * (given == 2 ? " or a transposed vector" : "")
@@ -345,7 +359,7 @@ function _refuse_jax_axes(x::ResolvedCall, place::String, held::Int, given::Unio
         "Give the result the axes of that example"
     more = given === :axes ? "." : given === :fields ? ", and give the numbers of both records one type." :
         ", or give `$place` an example with the axes of the result, in `hints` or on an earlier line."
-    throw(ArgumentError("`$place` has the example of $(_axes_said(held)), and $(_call_said(x)) $gives. JAX keeps a transposed " *
+    throw(ArgumentError("`$place` has the example of $(_axes_said(held)), and $said $gives. JAX keeps a transposed " *
         "vector like a vector, so the module could give another value than Julia. $first_way$more"))
 end
 # The right side of the author's line, with the names of the call for the ports of its kernel.
@@ -1039,6 +1053,7 @@ function _resolved_jax!(e, out, indent, env, original::ResolvedCall)
     _jax_remember_call!(e, env, original, snapshots)
 end
 function _resolved_jax!(e, out, indent, env, x::ResolvedPublish)
+    _check_jax_axes(e, x)
     sources = _jax_values(env.values, x.sources)
     snapshots = isempty(e.data) ? () : Tuple(_jax_snapshot!(e, env, q) for q in x.sources)
     changed = findall(i -> get(env.values, x.destinations[i], nothing) != sources[i], eachindex(sources))
