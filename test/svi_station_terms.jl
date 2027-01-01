@@ -258,7 +258,7 @@ const LAW = hosted("law", law_values, law_station, law_global; names=(:mu, :sigm
 #   `isnothing(mapped)`, so that name needs no binding here;
 # - the tables are data of a generated module (`jax_source(s; data)`).
 
-const BRM_KERNELS = (; centering_control=K.centering_control, carried_density,
+const BRM_KERNELS = (; centering_control=RKM._mapped_control(K), carried_density,
     coupling_baseline=K.coupling_baseline, factor_precision=K.factor_precision, streaming_global=K.streaming_global)
 const TABLES = (:model, :plan, :prior)
 # The tables of a plan that a method reads when it runs. The names of values of
@@ -335,11 +335,16 @@ function built_terms(host; model, plan, prior, globals, point, station, logits)
     points = repeat(point, 1, size(DESIGNS, 2))
     compiled = Dict{Symbol,Any}()
     without_slope = (; host.bindings..., BRM_KERNELS...)
+    # Examples of what the bound functions return.
+    values = isnothing(plan) ? nothing : host.values(joint_at(model, globals))
+    of_plan = isnothing(plan) ? (;) : (; centering_control=logits)
+    slopes = isnothing(plan) ? (; point, globals, logits) : (; point, globals, logits, values)
+    of_term = (; station_logdensity_slope=(0.0, model.base), station_pull_slope=(0.0, slopes), of_plan...,
+        (isnothing(plan) ? (;) : (; model_values=values, model_values_slope=model.base))...)
     with_slope() = get!(compiled, :bindings) do
-        values = isnothing(plan) ? nothing : host.values(joint_at(model, globals))
         pull = compile_state_transition(_stations, :station_pull,
             (; tables..., globals, point, station, logits, values, direction=zero(model.base));
-            bindings=(; BRM_KERNELS.centering_control, carried_density), constants, outputs=(:pulled,))
+            bindings=(; BRM_KERNELS.centering_control, carried_density), constants, hints=of_plan, outputs=(:pulled,))
         active = isnothing(plan) ? (:point, :globals, :logits) : (:point, :globals, :logits, :values)
         (; without_slope..., station_pull_slope=_station_pull_slope(resolved_kernel(pull); active))
     end
@@ -347,11 +352,11 @@ function built_terms(host; model, plan, prior, globals, point, station, logits)
         compile_state_transition(state, method, (; tables..., inputs...); bindings, constants, outputs, hints)
     recipes = (;
         term=() -> build(held_terms, :at_point, (; globals, point, station, logits),
-            (:value, :point_slope, :global_slope, :logit_slope), with_slope()),
+            (:value, :point_slope, :global_slope, :logit_slope), with_slope(); hints=of_term),
         design_terms=() -> build(held_terms, :at_points, (; globals, points, station, logits),
-            (:values, :point_slopes, :global_slopes, :logit_slopes), with_slope()),
+            (:values, :point_slopes, :global_slopes, :logit_slopes), with_slope(); hints=of_term),
         station_baseline=() -> build(held_terms, :at_mean, (; globals, point, station, logits), (:baseline,),
-            with_slope()),
+            with_slope(); hints=of_term),
         global_term=() -> build(held_terms, :at_globals, (; globals), (:value, :slope), without_slope;
             hints=(; global_logdensity_slope=(0.0, model.base))),
         frozen_global_term=() -> build(held_terms, :at_frozen, (; globals, frozen=FROZEN), (:value, :slope),
@@ -465,13 +470,13 @@ RKM.@kernel moved_station(plan) = begin
     centering = _station_centering(plan)
     there(globals, values, point, logits, station) = begin
         frame = centering_frame(centering, globals, values)
-        controls = centering_control.(logits)
+        controls = centering_control(logits)
         moved, log_jacobian = recentered(centering, point, controls, frame; station, to_model=true)
         return moved, log_jacobian
     end
     back(globals, values, point, logits, station) = begin
         frame = centering_frame(centering, globals, values)
-        controls = centering_control.(logits)
+        controls = centering_control(logits)
         moved, log_jacobian = recentered(centering, point, controls, frame; station, to_model=false)
         return moved, log_jacobian
     end
@@ -481,7 +486,7 @@ end
     values = TOY.values(joint_at(MODEL, GLOBALS))
     move(method) = compile_state_transition(moved_station, method,
         (; plan=plan_tables(PLAN), globals=GLOBALS, values, point=POINTS[:, 1], logits=LOGITS[:, 1], station=1);
-        bindings=(; centering_control=K.centering_control), constants=plan_constants(PLAN),
+        bindings=(; BRM_KERNELS.centering_control), constants=plan_constants(PLAN), hints=(; centering_control=LOGITS[:, 1]),
         outputs=(:moved, :log_jacobian))
     forth, back = move(:there), move(:back)
     # With a station density of 0 the term of a station is the log Jacobian of

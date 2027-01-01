@@ -55,6 +55,8 @@
 # control's by its value, c (1 − c), which is exactly 0 at a logit of ±Inf, and
 # the carried prior's in its point and in the coupled globals from its
 # Gaussian, for reverse mode. A derivative through them has BRM's numbers.
+# `centering_control` is bound mapped over the logits of a station
+# (`_mapped_control` below), so it takes them as one array.
 #
 # What this text calls and does not define (design/svi-source.md, point 16):
 #
@@ -164,7 +166,7 @@ using ReactiveKernels: ad_value_and_gradient_kernel
             added = zero(eltype(point))
         else
             frame = centering_frame(centering, globals, values)
-            controls = centering_control.(logits)
+            controls = centering_control(logits)
             packed, added = recentered(centering, point, controls, frame; station, to_model=true)
         end
         joint[model.station_entries[:, station]] = packed
@@ -174,7 +176,7 @@ using ReactiveKernels: ad_value_and_gradient_kernel
 
         previous = packed
         if !isnothing(plan) && !isnothing(prior.logits)
-            previous_controls = centering_control.(prior.logits[:, station])
+            previous_controls = centering_control(prior.logits[:, station])
             previous, return_jacobian = recentered(centering, packed, previous_controls, frame;
                 station, to_model=false)
             added += return_jacobian
@@ -238,6 +240,10 @@ using ReactiveKernels: ad_value_and_gradient_kernel
         return (; baseline)
     end
 end
+
+# BRM's control of one logit, mapped over an array of them, as the texts call it.
+_mapped_control(kernels) =
+    MappedKernel(_typed_kernel(kernels.centering_control, :result, (; x=Float64)); mapped=(true,))
 
 # The derivative of the term: `station_pull` of `_stations` as one kernel,
 # differentiated in the inputs named. Its inputs are the tables `model`, `plan`
