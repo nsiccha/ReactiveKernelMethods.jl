@@ -23747,8 +23747,8 @@ end
     @test run!(s; take=true).total == [3.0, 9.0]
 end
 
-# Two functions that ask for a `Symbol` which an equation of the held state fixed. ReactiveKernelsCpp 0.1.28 takes `===` of
-# such a field and a `Symbol` of the text as `false`, and gives the wrong number without an error. Its `==` is right.
+# Two functions that ask for a `Symbol` which an equation of the held state fixed. ReactiveKernelsCpp 0.1.36 gives Julia's
+# answer for both `===` and `==` (0.1.28 through 0.1.35 took `===` of such a field and a `Symbol` of the text as `false`).
 module FixedSymbol
 using ReactiveKernelMethods: @kernel
 same_mode(t) = t.mode === :plain ? 10.0 * t.a : 20.0 * t.a
@@ -23777,7 +23777,7 @@ end
     same, equal = built(:go!), built(:equal!)
     @test only(values(run!(same))) == only(values(run!(equal))) == expected
     @test ArgumentCpp.check(equal, :equal_mode_of_inner, expected)
-    @test ArgumentCpp.check(same, :same_mode_of_inner, expected) broken=(mode === :plain)
+    @test ArgumentCpp.check(same, :same_mode_of_inner, expected)
 end
 
 @testset "an emitted C++ entry adds to a slice" begin

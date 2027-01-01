@@ -94,7 +94,9 @@ this file. An entry that breaks something a dependant relies on says
   `Symbol` by `===` or `!==`, as in `t.mode === :plain`, or compares a `Symbol`
   with a string of the same text by `==`. Before ReactiveKernelsCpp 0.1.36,
   `===` was always false (`!==` always true) and `==` with a string was true,
-  without an error. Two held `Symbol`s can now be compared by `===` as well.
+  without an error. C++ printed by 0.1.105 or earlier versions stays wrong
+  until it is printed again. Two held `Symbol`s can now be compared by `===`
+  as well.
 - **Export JAX modules again** in these cases, and recompute what they gave.
   - A `plate` takes one argument with a single entry beside others with
     several.
@@ -150,11 +152,6 @@ this file. An entry that breaks something a dependant relies on says
   fields or asked `hasproperty` gave a wrong result without an error. Rerun a
   method with such a function. A named tuple among the `outputs` has the same
   fields as before, without this one.
-- **Known fault in C++:** a function that compares such a `Symbol` by `===` or
-  `!==`, as `t.mode === :plain`, gets the wrong answer in the code of
-  `cpp_source`, without an error. The fault is in ReactiveKernelsCpp 0.1.28.
-  Write `t.mode == :plain` in the function, which is right, or ask in the
-  update itself, as `inner.mode === :plain`, which the build decides.
 - Compiled Julia runs a function that is given a record with a `Symbol` in
   it, as `f(inner)` where `inner` was given the table `cfg = (; mode=:plain)`
   of `constants`, and gives such a record back as an output. The method was
