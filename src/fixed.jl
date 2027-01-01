@@ -303,9 +303,9 @@ function fixed_dense_state(method, prototype; key, sampling_key, position=protot
     T = eltype(prototype.position)
     position, step_size, inverse_mass = T.(position), T(step_size), T.(inverse_mass)
     size(position) == size(prototype.position) && all(isfinite, position) &&
-        isfinite(step_size) && step_size > 0 && size(inverse_mass) == size(prototype.inverse_mass) &&
-        LinearAlgebra.issymmetric(inverse_mass) && LinearAlgebra.isposdef(inverse_mass) ||
+        isfinite(step_size) && step_size > 0 && size(inverse_mass) == size(prototype.inverse_mass) ||
         throw(ArgumentError("invalid dense chain start"))
+    _check_inverse_mass(inverse_mass)
     _whmc_check_inputs(method, prototype)
     _whmc_start(method, merge(_whmc_workspace(method), _whmc_added(method, prototype),
         (; chain_key=_whmc_root_key(prototype.chain_key, key),

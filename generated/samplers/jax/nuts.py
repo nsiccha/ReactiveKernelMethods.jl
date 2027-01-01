@@ -27,6 +27,14 @@ def bind(**bindings):
     ):
         if not isinstance(max_depth, jax.core.Tracer) and not 1 <= int(max_depth) <= 62:
             raise ValueError("max_depth must be in 1:62")
+        if isinstance(max_depth, jax.core.Tracer):
+            checkify.debug_check(max_depth <= jnp.shape(pending_first)[0], "`max_depth` needs more entries in `pending_first` than the array has. The array was made for a smaller `max_depth`. Make a new state, or build again, with the larger one. In a state that you keep, write the larger arrays first and `max_depth` after them")
+        elif int(max_depth) > jnp.shape(pending_first)[0]:
+            raise ValueError("`max_depth` is " + str(int(max_depth)) + " in this call, which needs " + str(int(max_depth)) + " entries in `pending_first`, and the array has " + str(jnp.shape(pending_first)[0]) + ". The array was made for a smaller `max_depth`. Make a new state, or build again, with the larger one. In a state that you keep, write the larger arrays first and `max_depth` after them")
+        if isinstance(max_depth, jax.core.Tracer):
+            checkify.debug_check(max_depth <= jnp.shape(pending_sum)[0], "`max_depth` needs more entries in `pending_sum` than the array has. The array was made for a smaller `max_depth`. Make a new state, or build again, with the larger one. In a state that you keep, write the larger arrays first and `max_depth` after them")
+        elif int(max_depth) > jnp.shape(pending_sum)[0]:
+            raise ValueError("`max_depth` is " + str(int(max_depth)) + " in this call, which needs " + str(int(max_depth)) + " entries in `pending_sum`, and the array has " + str(jnp.shape(pending_sum)[0]) + ". The array was made for a smaller `max_depth`. Make a new state, or build again, with the larger one. In a state that you keep, write the larger arrays first and `max_depth` after them")
         (momentum0, tree_key) = _outputs(callbacks.momentum_and_tree(key, position, inverse_mass), 2)
         momentum = momentum0
         momentum0 = momentum

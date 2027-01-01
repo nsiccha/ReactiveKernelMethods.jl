@@ -1,4 +1,4 @@
-using LinearAlgebra: dot
+using LinearAlgebra: Symmetric, dot, isposdef
 using Random: Xoshiro
 using Test
 using ReactiveKernelMethods
@@ -118,6 +118,56 @@ end
     @test read!(s, :depth) == 2
     @test read!(s, :leaf_weights) == [1.0, 0.0, 0.0, 0.0]
 
+end
+
+@testset "a depth limit above the levels that a state has arrays for" begin
+    for rule in (:stan, :dynamichmc, :blackjax)
+        calls = Ref(0)
+        target = _nuts_test_target((q, c) -> (calls[] += 1; _nuts_gaussian(q, c)))
+        m = reactive_nuts_method(; value_and_gradient=target, rule)
+        at(depth) = reactive_nuts_state(m; key=UInt64(3), position=[0.3, -0.2], control=(), step_size=0.02,
+            inverse_mass=ones(2), max_depth=depth)
+        names = filter(n -> startswith(String(n), "pending_"), nuts_inputs(m))
+        @test !isempty(names)
+        s = at(3)
+        assign!(s, :max_depth, 6)
+        calls[] = 0
+        @test_throws DimensionMismatch run!(s, m)
+        @test_throws "`max_depth` is 6 in this call, which needs 6 entries in `$(first(names))`, and the array has 3" run!(s, m)
+        @test_throws "write the larger arrays first and `max_depth` after them" run!(s, m)
+        @test calls[] == 0 && read!(s, :position) == [0.3, -0.2]
+        # A smaller limit fits, and so does the larger one with the larger arrays.
+        assign!(s, :max_depth, 2)
+        run!(s, m)
+        @test read!(s, :depth) == 2
+        s, fresh = at(3), at(6)
+        foreach(n -> assign!(s, n, read!(fresh, n)), names)
+        assign!(s, :max_depth, 6)
+        run!(s, m)
+        run!(fresh, m)
+        @test read!(s, :depth) == read!(fresh, :depth) > 3
+        @test read!(s, :position) == read!(fresh, :position)
+    end
+end
+
+@testset "a dense metric that is not symmetric is refused as such" begin
+    m = reactive_nuts_method(; value_and_gradient=_nuts_test_target(_nuts_gaussian), metric=:dense)
+    start(mass) = reactive_nuts_prototypes(m; key=UInt64(1), position=zeros(2), control=(), step_size=0.25,
+        inverse_mass=mass, max_depth=2)
+    # What a product `L * L'` can be: symmetric but for the last digit of one entry.
+    rounded = [1.0 0.5; nextfloat(0.5) 1.0]
+    @test isposdef(Symmetric(rounded))
+    @test_throws ArgumentError start(rounded)
+    for said in ("inverse_mass must be symmetric", "`Symmetric(M)`", "`Symmetric(M, :L)`",
+            "inverse_mass[2, 1] is 0.5000000000000001 and inverse_mass[1, 2] is 0.5")
+        @test_throws said start(rounded)
+    end
+    # The ways out that the refusal names, each with its half of the matrix.
+    @test start(Symmetric(rounded)).inverse_mass == [1.0 0.5; 0.5 1.0]
+    @test start(Symmetric(rounded, :L)).inverse_mass == [1.0 nextfloat(0.5); nextfloat(0.5) 1.0]
+    for mass in ([1.0 2.0; 2.0 1.0], [1.0 NaN; NaN 1.0], [1.0 Inf; 0.0 1.0])
+        @test_throws "inverse_mass must be positive definite" start(mass)
+    end
 end
 
 @testset "a known gradient that is the target's own array" begin

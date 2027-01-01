@@ -1421,6 +1421,48 @@ end
     @test_throws "n must be in 1:3" run_resolved(asked, 4, 1.5)
 end
 
+@testset "an array whose length is an input has room for the number of each call" begin
+    twice = PureKernel(double_value; have=(:x,), want=:result)
+    for (base, fits, over, needs) in ((0, (-1, 0, 1, 5), (6, 62), ""), (2, (-1, 0, 1, 2), (3, 62, 63, 64, typemax(Int)), "2^"))
+        room = R._EntryRoom(R._EntryPath(:n, (), ()), base, :rows)
+        sized = MethodGraph([Quantity(:n), Quantity(:x), Quantity(:rows)]; conditions=R._EntryCondition[room])
+        method = MethodSpec(sized, Transition(:x, twice, (:x,)))
+        given = (; n=2, x=1.5, rows=zeros(5, 2))
+        program = resolve_method(method; valid=(:n, :x, :rows), outputs=(:x,))
+        @test occursin("\n  holds at entry: size(rows, 1) >= $(needs)n\n", program_text(program))
+        prepared = prepare_julia(program, given)
+        procedure = resolved_procedure(program, given).procedure
+        RK = R.ReactiveKernels
+        nonallocating = RK.prepare_nonallocating(RK.Procedures.update_in_place(procedure))
+        function on_a_state(n, x, rows)
+            state = MethodState(sized; n, x, rows)
+            run!(state, method)
+            (read!(state, :x),)
+        end
+        ways = (on_a_state, (args...) -> run_resolved(program, args...),
+            (args...) -> transition!(prepared, (nothing,), nothing; inputs=args))
+        for n in fits, run in ways
+            @test only(run(n, 1.5, given.rows)) == 3.0
+        end
+        for n in over, run in ways
+            @test_throws DimensionMismatch run(n, 1.5, given.rows)
+            @test_throws "`n` is $n in this call, which needs $needs$n entries in `rows`, and the array has 5" run(n, 1.5, given.rows)
+        end
+        # A procedure has the words without the numbers.
+        for n in fits
+            @test only(nonallocating(n, 1.5, given.rows)) == 3.0
+        end
+        for n in over
+            @test_throws DimensionMismatch nonallocating(n, 1.5, given.rows)
+            @test_throws "`n` needs more entries in `rows` than the array has" nonallocating(n, 1.5, given.rows)
+        end
+        # A program without the array never writes one of its entries, so it asks nothing and takes no input for it.
+        without = resolve_method(method; valid=(:n, :x), outputs=(:x,))
+        @test run_resolved(without, last(over), 1.5) == (3.0,)
+        @test !occursin("holds at entry", program_text(without))
+    end
+end
+
 @testset "a copy of fields asks for a field without an equation" begin
     # `p` has an equation and takes the value of `scratch`, which has none.
     double = PureKernel(double_value; have=(:x,), want=:result)

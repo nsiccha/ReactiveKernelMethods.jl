@@ -46,6 +46,14 @@ def bind(**bindings):
             half_weight, half_accept, n_states, half_size, forward, subtree_key, choice_key,
             signed_step, leaf, depth, acceptance_rate, logdensity, gradient,
         ):
+            if isinstance(max_depth, jax.core.Tracer):
+                checkify.debug_check(max_depth <= jnp.shape(pending_first)[0], "`max_depth` needs more entries in `pending_first` than the array has. The array was made for a smaller `max_depth`. Make a new state, or build again, with the larger one. In a state that you keep, write the larger arrays first and `max_depth` after them")
+            elif int(max_depth) > jnp.shape(pending_first)[0]:
+                raise ValueError("`max_depth` is " + str(int(max_depth)) + " in this call, which needs " + str(int(max_depth)) + " entries in `pending_first`, and the array has " + str(jnp.shape(pending_first)[0]) + ". The array was made for a smaller `max_depth`. Make a new state, or build again, with the larger one. In a state that you keep, write the larger arrays first and `max_depth` after them")
+            if isinstance(max_depth, jax.core.Tracer):
+                checkify.debug_check(max_depth <= jnp.shape(pending_sum)[0], "`max_depth` needs more entries in `pending_sum` than the array has. The array was made for a smaller `max_depth`. Make a new state, or build again, with the larger one. In a state that you keep, write the larger arrays first and `max_depth` after them")
+            elif int(max_depth) > jnp.shape(pending_sum)[0]:
+                raise ValueError("`max_depth` is " + str(int(max_depth)) + " in this call, which needs " + str(int(max_depth)) + " entries in `pending_sum`, and the array has " + str(jnp.shape(pending_sum)[0]) + ". The array was made for a smaller `max_depth`. Make a new state, or build again, with the larger one. In a state that you keep, write the larger arrays first and `max_depth` after them")
             trace_count = _scalar_like(0, trace_count)
             trace_start = draw_index
             trace_transition_start = transitions
@@ -2248,6 +2256,14 @@ def bind(**bindings):
             half_weight, half_accept, n_states, half_size, forward, subtree_key, choice_key,
             signed_step, leaf, depth, acceptance_rate, logdensity, gradient,
         ):
+            if isinstance(max_depth, jax.core.Tracer):
+                checkify.debug_check(max_depth <= jnp.shape(pending_first)[0], "`max_depth` needs more entries in `pending_first` than the array has. The array was made for a smaller `max_depth`. Make a new state, or build again, with the larger one. In a state that you keep, write the larger arrays first and `max_depth` after them")
+            elif int(max_depth) > jnp.shape(pending_first)[0]:
+                raise ValueError("`max_depth` is " + str(int(max_depth)) + " in this call, which needs " + str(int(max_depth)) + " entries in `pending_first`, and the array has " + str(jnp.shape(pending_first)[0]) + ". The array was made for a smaller `max_depth`. Make a new state, or build again, with the larger one. In a state that you keep, write the larger arrays first and `max_depth` after them")
+            if isinstance(max_depth, jax.core.Tracer):
+                checkify.debug_check(max_depth <= jnp.shape(pending_sum)[0], "`max_depth` needs more entries in `pending_sum` than the array has. The array was made for a smaller `max_depth`. Make a new state, or build again, with the larger one. In a state that you keep, write the larger arrays first and `max_depth` after them")
+            elif int(max_depth) > jnp.shape(pending_sum)[0]:
+                raise ValueError("`max_depth` is " + str(int(max_depth)) + " in this call, which needs " + str(int(max_depth)) + " entries in `pending_sum`, and the array has " + str(jnp.shape(pending_sum)[0]) + ". The array was made for a smaller `max_depth`. Make a new state, or build again, with the larger one. In a state that you keep, write the larger arrays first and `max_depth` after them")
             summary = _kernel_summary(phase, step_size, sampling_divergences, draw_index, position)
             return (summary,)
 
@@ -2715,11 +2731,24 @@ def bind(**bindings):
             return lambda state: (state, _read_summary_value(state))
         return lambda state: (state, state[0][i])
 
+    def _room_16(state, value):
+        if not isinstance(value, jax.core.Tracer) and jnp.ndim(value) == 0 and int(value) > jnp.shape(state[0][80])[0]:
+            raise ValueError("`max_depth` is " + str(int(value)) + " in this call, which needs " + str(int(value)) + " entries in `pending_first`, and the array has " + str(jnp.shape(state[0][80])[0]) + ". The array was made for a smaller `max_depth`. Make a new state, or build again, with the larger one. In a state that you keep, write the larger arrays first and `max_depth` after them")
+        if not isinstance(value, jax.core.Tracer) and jnp.ndim(value) == 0 and int(value) > jnp.shape(state[0][81])[0]:
+            raise ValueError("`max_depth` is " + str(int(value)) + " in this call, which needs " + str(int(value)) + " entries in `pending_sum`, and the array has " + str(jnp.shape(state[0][81])[0]) + ". The array was made for a smaller `max_depth`. Make a new state, or build again, with the larger one. In a state that you keep, write the larger arrays first and `max_depth` after them")
+
+    _ROOM = {16: _room_16}
+
     def _writer(i):
         if i == _CARRIED:
             def refuse(state, value):
                 raise ValueError('the summary is computed from the carried state')
             return refuse
+        if i in _ROOM:
+            def write(state, value):
+                _ROOM[i](state, value)
+                return (state[0][:i] + (value,) + state[0][i + 1:], state[1])
+            return write
         return lambda state, value: (state[0][:i] + (value,) + state[0][i + 1:], state[1])
 
     READERS = tuple(_reader(i) for i in range(_CARRIED + 1))

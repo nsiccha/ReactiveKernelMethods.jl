@@ -4363,6 +4363,9 @@ end
     fixed_start = (; key=UInt64(5), sampling_key=UInt64(6), position=[0.25, -0.5])
     @test read!(fixed_dense_state(counted, dense; fixed_start...), :limit) === 0.5
     @test read!(fixed_dense_state(counted, merge(dense, (; limit=0.25f0)); fixed_start...), :limit) === 0.25
+    # A start with a metric that is symmetric but for its last digit is refused as that.
+    @test occursin("inverse_mass must be symmetric",
+        refused(() -> fixed_dense_state(counted, dense; fixed_start..., inverse_mass=[1.0 0.5; nextfloat(0.5) 1.0])))
     @test occursin("the prototype has no `warmup`, which is an input of this method",
         refused(() -> fixed_dense_state(counted, Base.structdiff(dense, (; warmup=0)); fixed_start...)))
     # The caller gives no example of a field of the prototype: not of the

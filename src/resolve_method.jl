@@ -1591,10 +1591,11 @@ function resolve_method(method::MethodSpec; valid::Tuple{Vararg{Symbol}}, output
 end
 
 # The entries that a condition of the build names (`MethodGraph.conditions`):
-# those whose values the code of its test reads.
+# those whose values the code of its test reads. One of room is tested where a
+# program has its two entries anyway (`_conditions_at_entry`).
 function _condition_entries(graph::MethodGraph)
     names = Symbol[]
-    foreach(c -> _entry_expr(c, name -> (push!(names, name); name)), graph.conditions)
+    foreach(c -> c isa _EntryRoom || _entry_expr(c, name -> (push!(names, name); name)), graph.conditions)
     unique!(names)
 end
 
