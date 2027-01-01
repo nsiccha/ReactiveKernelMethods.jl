@@ -89,11 +89,11 @@ end
 
 # What `x.field` stands for. This declares nothing: a condition that the build
 # decides leaves no quantity behind.
-Base.@nospecializeinfer function _kernel_known_field(s, @nospecialize(x), field::Symbol)
+Base.@nospecializeinfer function _kernel_known_field(s, @nospecialize(x), field::Symbol, reads::Bool=true)
     # A state that handed itself to an update of a state it holds: its own value of the name (`_KernelWhole`).
     x isa _KernelWhole && return _kernel_own(x.scope, field)
     if x isa NamedTuple
-        return isdefined(x, field) ? getfield(x, field) : _not_built
+        return isdefined(x, field) ? _record_field(s, x, field, reads) : _not_built
     elseif x isa Symbol
         # The state's own value of the name, as where the field is read (`_kernel_own`): in a text that is
         # read as an extension's the reader is asked, and a field of a held state is that state's slot.
@@ -106,6 +106,15 @@ Base.@nospecializeinfer function _kernel_known_field(s, @nospecialize(x), field:
     isnothing(x.lent) || return _Example(nothing, x.root, (x.fields..., field), x.lent)
     x.value isa NamedTuple && isdefined(x.value, field) || return _not_built
     _Example(getfield(x.value, field), x.root, (x.fields..., field), nothing)
+end
+
+# The same while the writes of lines are collected that are not built yet: one of them can give the field of a copy a value
+# of the run, so what the build knows of that field decides nothing there, and both arms are collected (`_kr_effects`).
+Base.@nospecializeinfer _kernel_known_early(s, @nospecialize(x), field::Symbol) = _kernel_known_field(s, x, field, false)
+# And for a name alone. `()` is a name of which the build knows nothing so far.
+function _kernel_ref_early(s, n::Symbol)
+    x = _kernel_ref(s, n)
+    x isa Symbol && _is_kept(s.source, x) ? () : x
 end
 
 # What `constants` gives by name. A table of it is a record (`_bind_tables!`).
@@ -144,6 +153,11 @@ end
 Base.@nospecializeinfer function _kernel_static(s, @nospecialize(x))
     x isa _Built && return x.value
     x isa Symbol || return _not_built
+    # The field of a copy under the name that the method gives it, as `snap_centering` for `snap.centering`.
+    if _is_kept(s.source, x)
+        kept = _copied_field(s, x)
+        kept isa _Built && return kept.value
+    end
     facts = s.source.build
     known = facts.frame.values
     if haskey(known, x)
@@ -357,11 +371,13 @@ follows from their types. A length that follows from their values, as that of
 a filtered array does, the build cannot tell apart, and no condition covers it.
 One such case it can tell: a size that no array of an entry gives, of a value
 made from a number of an entry, as `zeros(n)`. The build refuses a branch on it.
+
+A field that a table of `constants` fixed has to keep that value.
 """
 function _entry_conditions(s, bodies)
     out = _EntryCondition[]
-    tests = s.build.sizes
-    isempty(tests) && isempty(s.build.ranges) && return out
+    tests, tables = s.build.sizes, s.build.tables
+    isempty(tests) && isempty(s.build.ranges) && isempty(tables) && return out
     renamed = s.build.renamed
     writes = Dict{Symbol,Vector{Symbol}}()
     foreach(body -> _shape_writes!(writes, body), bodies)
@@ -478,6 +494,18 @@ function _entry_conditions(s, bodies)
         end
     end
     isempty(s.build.ranges) || foreach(keep!, _range_conditions(s, bodies, entries))
+    # Each field that a table of `constants` fixed. The example can leave it out where a call gives it, and has no place for it.
+    function fixed!(at::_EntryPath, @nospecialize(fixed), @nospecialize(given))
+        fixed isa Union{NamedTuple,Tuple} || return keep!(_EntryFixed(at, fixed))
+        for i in 1:nfields(fixed)
+            key = fixed isa NamedTuple ? fieldname(typeof(fixed), i) : i
+            there = given isa Union{NamedTuple,Tuple} && isdefined(given, key)
+            k = key isa Int ? key : there ? Base.fieldindex(typeof(given), key) : 0
+            fixed!(_EntryPath(at.name, (at.fields..., key), (at.places..., k)), getfield(fixed, i),
+                there ? getfield(given, key) : _EntryMissing())
+        end
+    end
+    foreach(((name, table),) -> (q = renamed(name); fixed!(_EntryPath(q, (), ()), table, example(q))), tables)
     out
 end
 
@@ -563,6 +591,10 @@ function _kr_static(x, env)
     unknown
 end
 _kr_begin_static(env, code) = Expr(:block, _kr_call(:_static_begin, env), code)
+# The code of a condition for a place that stands before the lines which it asks about (`_kernel_known_early`).
+_kr_early(x) = x isa Expr ? Expr(x.head, Any[_kr_early(a) for a in x.args]...) : !(x isa GlobalRef) ? x :
+    x.name === :_kernel_known_field ? GlobalRef(x.mod, :_kernel_known_early) :
+    x.name === :_kernel_ref ? GlobalRef(x.mod, :_kernel_ref_early) : x
 
 # The parts of `a && b && c` or `a || b || c`, when the build could know one.
 function _kr_leaves(c)
@@ -1543,6 +1575,36 @@ Base.@nospecializeinfer function _kernel_choice(s, @nospecialize(flag), @nospeci
     written()
 end
 
+# `on = isnothing(prior)`, which only asks whether a value is there. Where the build knows, the line gives the answer
+# itself: the run has no value to ask where none is there, and cannot compare a record with `nothing`. Where the build does
+# not know, the run asks, as the line says.
+Base.@nospecializeinfer function _kernel_presence(s, @nospecialize(flag), @nospecialize(yes), @nospecialize(no),
+        @nospecialize(written))
+    facts = s.source.build
+    if flag isa Bool
+        _keep_sizes!(facts)
+        return flag ? yes() : no()
+    end
+    empty!(facts.reading)
+    written()
+end
+# What `x` asks, as `isnothing(name)`, and what `x` is where that holds: `false` for `!isnothing(name)` and for
+# `name !== nothing`. `nothing` where `x` is no such question alone.
+function _kr_asks_nothing(x)
+    x = _strip_block(x)
+    Meta.isexpr(x, :call) || return nothing
+    f, args = x.args[1], x.args[2:end]
+    if f === :! && length(args) == 1
+        inner = _kr_asks_nothing(args[1])
+        return isnothing(inner) ? nothing : (inner[1], !inner[2])
+    elseif f === :isnothing && length(args) == 1 && _is_dotted_name(args[1])
+        return x, true
+    elseif f in _IDENTITY_COMPARISONS && length(args) == 2 && :nothing in args && any(_is_dotted_name, args)
+        return Expr(:call, :isnothing, args[findfirst(_is_dotted_name, args)]), f in (:(===), :≡)
+    end
+    nothing
+end
+
 # The body of a loop of the run.
 function _kernel_enter(s)
     facts = s.source.build
@@ -2098,6 +2160,9 @@ end
 # handed the record.
 Base.@nospecializeinfer function _kernel_whole(s, @nospecialize(base), field::Symbol)
     if base isa NamedTuple
+        # The line gives the field of a copy a value of the run, so the name has a quantity from here on (`_kept_built`).
+        slot = isdefined(base, field) ? getfield(base, field) : nothing
+        slot isa Symbol && _note_kept_given!(s, slot)
         held = isdefined(base, field) ? _kernel_held(s, base) : nothing
         if !isnothing(held)
             name, member = held
@@ -2236,7 +2301,12 @@ function _kernel_copied(s, d::Symbol, n::Symbol)
     if isnothing(known) || (_declared(ctx, n) && isnothing(_known_name(ctx, n)))
         # A quantity of the run, or a name that nothing has given a value. The field of a copy that was made
         # without a quantity takes one here, as where a text assigns it.
-        _declared(ctx, n) && !_declared(ctx, d) && haskey(ctx.build.kept, d) && _slot_like!(ctx, d, n)
+        if _declared(ctx, n) && haskey(ctx.build.kept, d)
+            _check_kept_given(ctx, n)
+            fresh = !_declared(ctx, d)
+            _note_kept_given!(s, d)
+            fresh && _slot_like!(ctx, d, n)
+        end
         return n
     end
     value = _known_value(ctx, known)
@@ -2371,38 +2441,36 @@ function _bind_tables!(s)
     for name in _julia_names(fieldnames(typeof(s.constants)))
         table = getfield(s.constants, name)
         table isa Union{NamedTuple,Tuple} || (ctx.build.constants[name] = table; continue)
-        s.records[name] = _built_record(ctx, name in ctx.entries ? name : nothing, table, String(name))
+        given = name in ctx.entries
+        s.records[name] = _built_record(ctx, given ? name : nothing, table, String(name))
+        given && push!(ctx.build.tables, name => table)
     end
 end
 
 Base.@nospecializeinfer function _built_record(ctx, slot, @nospecialize(table), path::String)
     if table isa Tuple
-        isnothing(slot) || throw(ArgumentError(
-            "`constants` gives $path as a list, and $path is an input too; a list of parts with fields of both kinds is not taken yet"))
-        return Tuple(Any[_built_field(ctx, nothing, getfield(table, i), "$path[$i]") for i in 1:nfields(table)])
+        isnothing(slot) && return Tuple(Any[_built_field(ctx, nothing, getfield(table, i), "$path[$i]") for i in 1:nfields(table)])
+        # One entry of the input for each entry of the list. An entry with fields of both kinds is a record as a table is.
+        T = get(ctx.types, slot, Any)
+        T <: Tuple && isconcretetype(T) || throw(ArgumentError(
+            "`constants` fixes entries of $path, and the input $path is no tuple"))
+        fieldcount(T) == nfields(table) || throw(ArgumentError(
+            "`constants` gives $path $(nfields(table)) entries, and the input gives it $(fieldcount(T)); give one for each"))
+        example = _table_example(ctx, slot)
+        return Tuple(Any[_fixed_part(ctx, () -> _tuple_entry!(ctx, slot, T, i), getfield(table, i),
+            example isa Tuple ? getfield(example, i) : getfield(table, i), "$path[$i]") for i in 1:nfields(table)])
     end
     names, values = Symbol[], Any[]
     if !isnothing(slot)
         T = get(ctx.types, slot, Any)
         T <: NamedTuple && isconcretetype(T) || throw(ArgumentError(
             "`constants` fixes fields of $path, and the input $path is no named tuple"))
-        found = isnothing(ctx.layouts) ? nothing : _layout_found(ctx, slot)
-        example = isnothing(found) ? nothing : something(found)
+        example = _table_example(ctx, slot)
         for field in fieldnames(T)
             push!(names, field)
-            if !isdefined(table, field)
-                push!(values, _project!(ctx, slot, field))
-                continue
-            end
-            fixed = getfield(table, field)
-            if fixed isa Union{NamedTuple,Tuple}
-                push!(values, _built_record(ctx, _project!(ctx, slot, field), fixed, "$path.$field"))
-            else
-                given = example isa NamedTuple ? getfield(example, field) : fixed
-                isequal(given, fixed) || throw(ArgumentError(
-                    "`constants` fixes $path.$field to $(repr(fixed)), and the input gives $(repr(given))"))
-                push!(values, _built_leaf(fixed, "$path.$field"))
-            end
+            push!(values, !isdefined(table, field) ? _project!(ctx, slot, field) :
+                _fixed_part(ctx, () -> _project!(ctx, slot, field), getfield(table, field),
+                    example isa NamedTuple ? getfield(example, field) : getfield(table, field), "$path.$field"))
         end
     end
     for field in _julia_names(fieldnames(typeof(table)))
@@ -2411,6 +2479,19 @@ Base.@nospecializeinfer function _built_record(ctx, slot, @nospecialize(table), 
         push!(values, _built_field(ctx, nothing, getfield(table, field), "$path.$field"))
     end
     NamedTuple{Tuple(names)}(Tuple(values))
+end
+# What the build knows of the value of an input that a table of `constants` has too, or `nothing`.
+function _table_example(ctx, slot::Symbol)
+    found = isnothing(ctx.layouts) ? nothing : _layout_found(ctx, slot)
+    isnothing(found) ? nothing : something(found)
+end
+# A field or an entry that the table fixes, of an input that gives it `given`. `quantity` makes the quantity for it, which only
+# a table or a list inside needs.
+Base.@nospecializeinfer function _fixed_part(ctx, quantity::Function, @nospecialize(fixed), @nospecialize(given), path::String)
+    fixed isa Union{NamedTuple,Tuple} && return _built_record(ctx, quantity(), fixed, path)
+    isequal(given, fixed) || throw(ArgumentError(
+        "`constants` fixes $path to $(repr(fixed)), and the input gives $(repr(given))"))
+    _built_leaf(fixed, path)
 end
 _built_field(ctx, slot, @nospecialize(value), path) = value isa Union{NamedTuple,Tuple} ?
     _built_record(ctx, slot, value, path) : _built_leaf(value, path)

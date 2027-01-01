@@ -76,7 +76,13 @@ struct _EntryRange
     value::_EntryPath
     range::UnitRange{Int}
 end
-const _EntryCondition = Union{_EntryComparison,_EntryShape,_EntryType,_EntryKind,_EntryRange}
+# The value is the one that `constants` fixed when the method was built, as `bucket.fast` of the input `bucket` by
+# `constants=(; bucket=(; fast=true))`. The method has no branch for another one. A call that leaves the field out gives none.
+struct _EntryFixed
+    value::_EntryPath
+    fixed::Union{Bool,Integer,Symbol,Nothing}
+end
+const _EntryCondition = Union{_EntryComparison,_EntryShape,_EntryType,_EntryKind,_EntryRange,_EntryFixed}
 
 _entry_text(a::_EntryPath) = string(a.name, (f isa Symbol ? ".$f" : "[$f]" for f in a.fields)...)
 _entry_text(x::Int) = string(x)
@@ -90,6 +96,7 @@ function _entry_text(c::_EntryType)
 end
 _entry_text(c::_EntryKind) = string("typeof(", _entry_text(c.value), ") == ", c.type)
 _entry_text(c::_EntryRange) = string(_entry_text(c.value), " in ", c.range)
+_entry_text(c::_EntryFixed) = string(_entry_text(c.value), " == ", repr(c.fixed))
 
 const _ENTRY_ADVICE = "build the method with an example of the sizes it runs at"
 const _ENTRY_TYPE_ADVICE = "build the method with an example of what it runs on (`nothing` or a value, and its type)"
@@ -105,13 +112,18 @@ _entry_message(c::_EntryType) = "this method was built for $(_entry_text(c)), wh
 _entry_message(c::_EntryKind) = "this method was built for $(_entry_text(c)): the type of $(c.of), which the method " *
     "computes, decided a branch when it was built; " * _ENTRY_TYPE_ADVICE
 _entry_message(c::_EntryRange) = "$(_entry_text(c.value)) must be in $(c.range)"
+# `given` says what the call gives, where the target can.
+_entry_message(c::_EntryFixed, given::String="another value") = "`constants` fixed $(_entry_text(c.value)) to " *
+    "$(repr(c.fixed)) when this method was built, and the call gives $given. Build a method for that value, or leave the " *
+    "field out of `constants`"
 # A size that does not fit is a `DimensionMismatch`, a value of another kind or out of its range an `ArgumentError`.
 _entry_error(::Union{_EntryComparison,_EntryShape}) = DimensionMismatch
-_entry_error(::Union{_EntryType,_EntryKind,_EntryRange}) = ArgumentError
+_entry_error(::Union{_EntryType,_EntryKind,_EntryRange,_EntryFixed}) = ArgumentError
 # Why a program takes the entry `name` as an input though it may read it nowhere.
 function _entry_reason(conditions, name::Symbol)
-    ranged = any(c -> c isa _EntryRange && c.value.name === name, conditions)
-    ranged ? "the method asks at entry whether $name is in its range" :
+    asks(T) = any(c -> c isa T && c.value.name === name, conditions)
+    asks(_EntryRange) ? "the method asks at entry whether $name is in its range" :
+        asks(_EntryFixed) ? "`constants` fixed a part of $name, and the method asks at entry whether that part has this value" :
         "a size or the type of $name decided a branch when the method was built"
 end
 
@@ -141,12 +153,20 @@ _entry_holds(c::_EntryShape, get) = (x = _entry_value(c.array, get); x isa Abstr
 _entry_holds(c::_EntryType, get) = (x = _entry_value(c.value, get); !(x isa _EntryMissing) && (x isa c.type) == c.holds)
 _entry_holds(c::_EntryKind, get) = typeof(_entry_value(c.value, get)) === c.type
 _entry_holds(c::_EntryRange, get) = (x = _entry_value(c.value, get); x isa Integer && x in c.range)
+function _entry_holds(c::_EntryFixed, get)
+    x = _entry_value(c.value, get)
+    x isa _EntryMissing || isequal(x, c.fixed)
+end
 function _check_entry(conditions, get)
     for c in conditions
-        _entry_holds(c, get) || throw(_entry_error(c)(_entry_message(c)))
+        _entry_holds(c, get) && continue
+        c isa _EntryFixed && _refuse_fixed(c, _entry_value(c.value, get))
+        throw(_entry_error(c)(_entry_message(c)))
     end
     nothing
 end
+@noinline Base.@nospecializeinfer _refuse_fixed(c::_EntryFixed, @nospecialize(given)) =
+    throw(_entry_error(c)(_entry_message(c, repr(given))))
 
 # As Julia code, for a call whose records were checked against their
 # prototypes: `access(name)` is the code that gives the value of an entry.
@@ -159,8 +179,10 @@ _entry_expr(c::_EntryShape, access) = :(size($(_entry_expr(c.array, access))) ==
 _entry_expr(c::_EntryType, access) = :(($(_entry_expr(c.value, access)) isa $(c.type)) == $(c.holds))
 _entry_expr(c::_EntryKind, access) = :(typeof($(_entry_expr(c.value, access))) === $(c.type))
 _entry_expr(c::_EntryRange, access) = :($(_entry_expr(c.value, access)) in $(first(c.range)):$(last(c.range)))
+_entry_expr(c::_EntryFixed, access) = :(isequal($(_entry_expr(c.value, access)), $(QuoteNode(c.fixed))))
 _entry_check(c::_EntryCondition, access) =
     :($(_entry_expr(c, access)) || throw($(_entry_error(c))($(_entry_message(c)))))
+_entry_check(c::_EntryFixed, access) = :($(_entry_expr(c, access)) || $_refuse_fixed($c, $(_entry_expr(c.value, access))))
 
 # A field of a NUTS method that keeps the size which it had at the examples of
 # its builder: `axis` of the added array `input` had `number` entries there. The

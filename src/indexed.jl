@@ -45,6 +45,11 @@ end
     end
     dst
 end
-invoke_kernel(k::_ReadSlice, a, i) = k(a, i)
+# A slice that an interpreter reads is a copy, as `a[:, i]` is in Julia. The view would reach a bound kernel, and one that
+# declares the types of its inputs takes an array and no view. Compiled Julia stores the slice in an array of that type.
+function invoke_kernel(k::_ReadSlice, a, i)
+    slice = k(a, i)
+    slice isa AbstractArray ? copy(slice) : slice
+end
 invoke_kernel(k::_ReplaceSlice, a, i, rhs) = _replace_slice!(k, similar(a), a, i, rhs)
 const _MethodKernel = Union{PureKernel, BlackBoxKernel, MappedKernel, _IndexedStorage}
