@@ -184,6 +184,34 @@ this file. An entry that breaks something a dependant relies on says
   every such export changes. Finish a fit with the export that began it:
   `resume=True` checks the files and refuses another export.
 
+### BRM's minibatch SVI on a GPU
+
+- **A failed runtime check of `brm_svi_fit(...; device=:gpu)` is now raised after
+  the block of iterations in which it failed.** Before, every check called the
+  host from inside the compiled program, in the loop over the stations. The
+  checks of the model's own module still do.
+- The term of the globals is generated from the package's source, also where
+  BRM's Gaussian of an earlier window takes its place. The baseline of the
+  coupling update comes from the station term that the fit already has. Both give
+  the numbers of BRM's own fit as before, within the tolerance of the tests, `1e-9`.
+- **The term of one station can be generated too, and this is switched off.** On a
+  GPU the generated term took 1.2 to 2.1 times as long as the hand-written one,
+  and its derivative needs Enzyme loaded. A fit takes the hand-written one, and
+  there is no public option for the other.
+- Nothing changes in your call. The time of a fit against 0.1.106 is not measured.
+
+### `map` over a tuple, and sizes that the build knows
+
+- `map(f, xs)` over a tuple of known length, with an `f` that calls no method of
+  the state, now works in JAX, as in `xs = map(r -> r.x, records)`. The build
+  writes the call out for each entry. A `map` over an array stays as it was.
+- A condition on the size of an array that is made from sizes is decided when the
+  method is built: `if length(v) > 0` after `v = zeros(0)`. Before, both arms
+  stayed, and JAX refused `v[1]` in the arm that never runs. This holds where
+  every line that gives `v` a value is `zeros`, `ones` or `fill` of sizes.
+- `jax_source` takes a state that holds a record with a part that is `nothing`. It
+  stopped there.
+
 ## 0.1.106
 
 ### ReactiveKernels 0.2.531
