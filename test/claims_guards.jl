@@ -212,8 +212,9 @@ const RK_FIELD_READS = Dict(
     # `_kr_several`, which asks for the names of a kernel's results, and `_kr_results_call`, which asks how many inputs it
     # has; and the reads of a kernel that a text calls: in a phase point (`_renamed_ports`), in the cell of a comprehension
     # (`_kernel_map`), by name (`_kernel_calls_named`, `_kernel_named_call`) and with a function of `bindings` among its
-    # arguments (`_kernel_passed_call`).
-    "src/kernel_methods.jl" => [:graph => 1, :have_names => 4, :port_order => 2, :ports => 6, :want_names => 3],
+    # arguments (`_kernel_passed_call`). `_kernel_with_nothing` and `_cell_function` ask whether a binding takes the inputs
+    # and the results that the kernel declares.
+    "src/kernel_methods.jl" => [:graph => 1, :have_names => 6, :port_order => 2, :ports => 6, :want_names => 5],
     # A phase point inside a state: `_kernel_instance!` and `_phase_record`.
     "src/kernel_records.jl" => [:have_names => 2, :port_order => 1, :ports => 3],
     # `_kernel_equations`, which asks a kernel that an equation calls for its
@@ -479,7 +480,7 @@ end
 # Before you add one, read what it does with the question.
 const NAMES_LOWERED = (
     # `:none` is the constant `_WITHOUT_VALUE`, the forms of a statement that has no value.
-    kr_call=(:_step_statement, [:_assignment_within, :_assignments!, :_collect_cells!, :_is_value_part, :_kernel_locals!,
+    kr_call=(:_step_statement, [:_assignment_within, :_assignments!, :_check_cell_call!, :_is_value_part, :_kernel_locals!,
         :_kr_block, :_kr_effects, :_kr_own_expr!, :_kr_written_arguments!, :_own_statements, :_read_names!,
         :_step_statement, :_values_said!, :_written_records!, :none]),
     kr_beside=(:_ask_beside, [:_ask_beside, :_assignment_within, :_kr_block, :_kr_effects, :_read_names!]))
