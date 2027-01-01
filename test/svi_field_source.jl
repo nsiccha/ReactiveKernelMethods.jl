@@ -3,8 +3,8 @@
 # coordinates, and the learned centering of a field (src/svi_fields.jl,
 # src/svi_sweep.jl).
 #
-# THIS FILE HAS NOT RUN AS A WHOLE, so it is not in test/runtests.jl. On
-# 1 January 2027 its test sets ran one by one in a warm session, and all passed.
+# It needs PythonCall with a Python that has JAX, and no card, so it stands in
+# test/runtests.jl behind RKM_PYTHON_TESTS.
 #
 # For each piece: what is generated, what it is compared with, and on which
 # fixture. "Three targets" are the reference interpreter, native Julia and
@@ -46,7 +46,8 @@
 # that is called in a loop or a comprehension of a kernel allocates on every
 # call, also with `prepare_nonallocating` (measured for ReactiveKernels on
 # 23 December: 6,000 to 7,360 bytes a call on its example). The last testset
-# records the bytes.
+# records the bytes: 13,544 on 1 January 2027, for six such calls and the rest
+# of `solved_rows`.
 module SVIFieldSourceTests
 using Test, Random, LinearAlgebra
 using ReactiveKernelMethods, ReactiveKernelsPPL, ReactiveKernelsDistributionKernels, PythonCall

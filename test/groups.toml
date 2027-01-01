@@ -134,6 +134,11 @@ brm-export = ["python_imports.jl", "gpu_diagnostics.jl", "brm_export.jl", "panel
 # RKM_PYTHON_TESTS.
 svi-iteration = ["brm_svi_iteration.jl"]
 
+# The source of the fields of SVI against BRM and against the hand-written
+# Python, on the CPU: 588 s in a warm process (1 January 2027, one thread, on a
+# busy machine). In test/runtests.jl behind RKM_PYTHON_TESTS.
+svi-fields = ["svi_field_source.jl"]
+
 # The files whose test sets stand behind RK_CPP_ENZYME_PLUGIN or RKM_ENZYME_PLUGIN
 # (Enzyme built for clang), RKM_ISYSTEM (wasm32) or RKM_GPU_TESTS are under [local] and run once,
 # where those are. So no file of a group skips a test for want of a tool.
@@ -170,8 +175,6 @@ svi-iteration = ["brm_svi_iteration.jl"]
 "warmuphmc_pathfinder.jl" = "run by hand: the starts from Pathfinder beside WarmupHMC's, in distribution"
 "orchestration_export.jl" = "writes the bundles that orchestration_stored.jl compares and the Python fit checks run"
 
-# The SVI port's texts that nothing loads yet (CHANGELOG, 0.1.94). Their test
-# files have not run as a whole on any machine.
-"svi_field_source.jl" = "the package loads the text, and its methods do not all build yet"
+# The SVI port's texts. These test files have not run as a whole on any machine.
 "svi_iteration_cases.jl" = "the package loads the text, and its methods do not all build yet"
 "svi_station_terms.jl" = "the package loads the text, and its methods do not all build yet"

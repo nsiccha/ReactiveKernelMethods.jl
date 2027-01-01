@@ -131,11 +131,12 @@ include("image_invalidation.jl")
 include("back_ends.jl")
 include("jax_back_end.jl")
 include("rendered_manual.jl")
-# These three need PythonCall with a Python that has JAX, and no card.
+# These four need PythonCall with a Python that has JAX, and no card.
 if haskey(ENV, "RKM_PYTHON_TESTS")
     include("python_imports.jl")
     include("gpu_diagnostics.jl")
     include("brm_svi_iteration.jl")
+    include("svi_field_source.jl")
 end
 
 if haskey(ENV, "RKM_GPU_TESTS")
