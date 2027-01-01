@@ -185,12 +185,17 @@
     # The new half takes the draw with `probability`. The states before it keep
     # their shares of the rest, and its own states share `probability` in
     # proportion to exp(-energy).
+    #
+    # From a start without a density the first state with one has the weight
+    # Inf. It is the draw and stays it: against a later half, which has the
+    # weight Inf too, `log_switch` is NaN, and no draw is below that.
     reweight_tape!() = begin
-        stay_probability = -expm1(log_switch)
+        stay_probability = ifelse(isnan(log_switch), one(log_switch), -expm1(log_switch))
         for old_row in 1:half_size
             leaf_weights[old_row] = leaf_weights[old_row] * stay_probability
             new_row = old_row + half_size
-            leaf_weights[new_row] = ifelse(probability > 0, probability * exp(energy_errors[new_row] - half_weight), zero(probability))
+            share = ifelse(energy_errors[new_row] == half_weight, one(half_weight), exp(energy_errors[new_row] - half_weight))
+            leaf_weights[new_row] = ifelse(probability > 0, probability * share, zero(probability))
         end
     end
 end
