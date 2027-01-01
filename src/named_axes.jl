@@ -139,7 +139,7 @@ function _axis_results(s, lengths, rule, args)
         return (_bank_shape(f, args, () -> _count_origin(s, lengths, last(rule.inputs))),)
     end
     f isa _CallLayout && !(f.own isa _EquationLayout) && return ()
-    result = f isa _EquationLayout ? f(args; again=true) : f(args)
+    result = _for_a_name(f isa _EquationLayout ? f(args; again=true) : f(args))
     length(rule.outputs) == 1 ? (result,) : result isa Tuple ? result : ()
 end
 
