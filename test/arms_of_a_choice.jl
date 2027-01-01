@@ -7,6 +7,7 @@ import ReactiveKernelsJAX
 # earlier line gives its result a shape. Every text below stands with each of the two in the first arm.
 module ArmsOfAChoice
 using LinearAlgebra: dot
+import ReactiveKernels
 using ReactiveKernelMethods: @kernel
 const choose = Base.ifelse
 unread(xs...) = first(xs)
@@ -83,10 +84,17 @@ end
 end
 
 # What is built: two arms of one kind, and the texts that the refusal and the changelog name in place of a refused one.
+ReactiveKernels.@kernel function twice_or_not(u, A)
+    result = u > 0 ? A : 2 .* A
+    return result
+end
 const BUILT = (
     of_matrices = :(p = ifelse(u > 0, A, 2 .* A) * w; x = sum(p)),
     of_vectors = :(p = ifelse(u > 0, transpose(w), transpose(2 .* w)) * w; x = p),
     with_a_matrix_as_input = :(p = ifelse(u > 0, A, B) * w; x = sum(p)),
+    of_matrices_under_a_name = :(r = u > 0 ? A : 2 .* A; p = r * w; x = sum(p)),
+    of_vectors_under_a_name = :(r = u > 0 ? transpose(w) : transpose(2 .* w); x = sum(r)),
+    of_matrices_in_a_kernel = :(x = sum(twice_or_not(u, A) * w)),
     a_vector_of_a_transposed_one = :(w = u > 0 ? vec(transpose(w)) : 2 .* w; x = sum(w)),
     sums_in_the_arms = :(x = u > 0 ? sum(A) : sum(w)),
     products_in_the_arms = :(p = u > 0 ? sum(A * w) : dot(w, w); x = p == 5.0 ? 1.0 : 2.0))
@@ -181,44 +189,61 @@ const BUILT_UNSIZED = (
     a_vector_transposed_later = ("r = vec(opaque(w)); x = transpose(r) * w", A_VECTOR),
     a_filled_matrix = ("r = zero(A); r .= opaque(w); x = sum(r * w)", (;)),
     a_matrix_filled_with_one = ("r = zero(A); r .= opaque_row(w); x = sum(r * w)", (;)))
-# Functions that read a global without `const`. Julia infers no type for them, so the build cannot tell what they give. The
-# JAX module kept the transposed vector like a vector: up to 0.1.102 `x = sum(r .* w)` was 10.0 there, where Julia has 18.0.
-factor = 2.0
-turned_by_a_global(w) = transpose(factor .* w)
-scaled_by_a_global(w) = factor .* w
-record_by_a_global(w) = (; a=turned_by_a_global(w), b=1.0)
-right_record_by_a_global(w) = (; a=scaled_by_a_global(w), b=1.0)
-two_by_a_global(w) = (turned_by_a_global(w), 1.0)
+# Functions whose branches return different number types, past Julia's union-splitting limit. Julia infers `Any` for them, so
+# the build cannot tell what they give, while ReactiveKernelsJAX promotes the numeric arms to `Float64`. Up to 0.1.102 the
+# JAX module kept the transposed vector like a vector: `x = sum(r .* w)` was 10.0 there, where Julia has 18.0.
+const _FACTOR_F64 = 2.0
+const _FACTOR_F32 = 2.0f0
+const _FACTOR_I64 = Int64(2)
+const _FACTOR_I32 = Int32(2)
+const _FACTOR_I16 = Int16(2)
+picked_factor(n) = n == 1 ? _FACTOR_F64 : n == 2 ? _FACTOR_F32 : n == 3 ? _FACTOR_I64 : n == 4 ? _FACTOR_I32 : _FACTOR_I16
+turned_by_a_union(w) = transpose(picked_factor(length(w) > 0 ? 1 : 5) .* w)
+scaled_by_a_union(w) = picked_factor(length(w) > 0 ? 1 : 5) .* w
+record_by_a_union(w) = (; a=turned_by_a_union(w), b=1.0)
+right_record_by_a_union(w) = (; a=scaled_by_a_union(w), b=1.0)
+two_by_a_union(w) = (turned_by_a_union(w), 1.0)
 const A_RECORD = (; p=(; a=[1.0, 2.0], b=1.0))
 # The lines, the examples, the inputs declared data, and words of the refusal by `jax_source`.
 const UNTYPED = (
-    a_choice = ("r = u > 0 ? w : turned_by_a_global(w); x = sum(r .* w)", A_VECTOR, (),
-        "`r` has the example of a vector, and `u > 0 ? w : turned_by_a_global(w)` can give arrays with different numbers of axes. "),
-    its_size = ("r = u > 0 ? turned_by_a_global(w) : w; x = 1.0 * size(r, 1)", A_VECTOR, (),
-        "and `u > 0 ? turned_by_a_global(w) : w` can give arrays"),
-    beside_data = ("r = u > 0 ? w : turned_by_a_global(w); x = sum(r .* w)", A_VECTOR, (:w,), "can give arrays with different"),
-    no_choice = ("r = turned_by_a_global(w); x = sum(r .* w)", A_VECTOR, (),
-        "`r` has the example of a vector, and `turned_by_a_global(w)` gives a matrix or a transposed vector. "),
-    in_an_if = ("r = zero(w); if u > 0; r = w; else; r = turned_by_a_global(w); end; x = sum(r .* w)", (;), (),
+    a_choice = ("r = u > 0 ? w : turned_by_a_union(w); x = sum(r .* w)", A_VECTOR, (),
+        "`r` has the example of a vector, and `u > 0 ? w : turned_by_a_union(w)` can give arrays with different numbers of axes. "),
+    its_size = ("r = u > 0 ? turned_by_a_union(w) : w; x = 1.0 * size(r, 1)", A_VECTOR, (),
+        "and `u > 0 ? turned_by_a_union(w) : w` can give arrays"),
+    beside_data = ("r = u > 0 ? w : turned_by_a_union(w); x = sum(r .* w)", A_VECTOR, (:w,), "can give arrays with different"),
+    no_choice = ("r = turned_by_a_union(w); x = sum(r .* w)", A_VECTOR, (),
+        "`r` has the example of a vector, and `turned_by_a_union(w)` gives a matrix or a transposed vector. "),
+    in_an_if = ("r = zero(w); if u > 0; r = w; else; r = turned_by_a_union(w); end; x = sum(r .* w)", (;), (),
         "gives a matrix or a transposed vector. "),
-    in_a_record = ("p = record_by_a_global(w); x = sum(p.a .* w)", A_RECORD, (),
-        "`p.a` has the example of a vector, and `record_by_a_global(w)` gives a matrix or a transposed vector. "),
-    two_records = ("p = u > 0 ? right_record_by_a_global(w) : record_by_a_global(w); x = sum(p.a .* w)", A_RECORD, (),
-        "`p.a` has the example of a vector, and `u > 0 ? right_record_by_a_global(w) : record_by_a_global(w)` can give records"),
-    in_a_tuple = ("t = u > 0 ? (w, 1.0) : two_by_a_global(w); x = sum(first(t) .* w)", (; t=([1.0, 2.0], 1.0)), (),
-        "`t[1]` has the example of a vector, and `u > 0 ? (w, 1.0) : two_by_a_global(w)` can give arrays"),
-    two_names = ("r, q = two_by_a_global(w); x = sum(r .* w) + q", (; r=[1.0, 2.0], q=1.0), (), "`r` has the example of a vector, and "),
-    a_vector_for_a_matrix = ("r = scaled_by_a_global(w); x = sum(r .* w)", A_ROW, (),
-        "`r` has the example of a matrix, and `scaled_by_a_global(w)` gives a vector. "))
+    in_a_record = ("p = record_by_a_union(w); x = sum(p.a .* w)", A_RECORD, (),
+        "`p.a` has the example of a vector, and `record_by_a_union(w)` gives a matrix or a transposed vector. "),
+    two_records = ("p = u > 0 ? right_record_by_a_union(w) : record_by_a_union(w); x = sum(p.a .* w)", A_RECORD, (),
+        "`p.a` has the example of a vector, and `u > 0 ? right_record_by_a_union(w) : record_by_a_union(w)` can give records"),
+    in_a_tuple = ("t = u > 0 ? (w, 1.0) : two_by_a_union(w); x = sum(first(t) .* w)", (; t=([1.0, 2.0], 1.0)), (),
+        "`t[1]` has the example of a vector, and `u > 0 ? (w, 1.0) : two_by_a_union(w)` can give arrays"),
+    two_names = ("r, q = two_by_a_union(w); x = sum(r .* w) + q", (; r=[1.0, 2.0], q=1.0), (), "`r` has the example of a vector, and "),
+    a_vector_for_a_matrix = ("r = scaled_by_a_union(w); x = sum(r .* w)", A_ROW, (),
+        "`r` has the example of a matrix, and `scaled_by_a_union(w)` gives a vector. "))
 # The ways out that the refusals name, and functions without a type that give the shape of the example. JAX has Julia's value.
 const UNTYPED_RIGHT = (
-    a_vector = ("r = u > 0 ? w : scaled_by_a_global(w); x = sum(r .* w)", A_VECTOR, ()),
-    beside_data = ("r = u > 0 ? w : scaled_by_a_global(w); x = sum(r .* w)", A_VECTOR, (:w,)),
-    vec_in_the_arm = ("r = u > 0 ? w : vec(turned_by_a_global(w)); x = sum(r .* w)", A_VECTOR, ()),
-    vec_alone = ("r = vec(turned_by_a_global(w)); x = sum(r .* w)", A_VECTOR, ()),
-    two_right_records = ("p = u > 0 ? right_record_by_a_global(w) : right_record_by_a_global(2 .* w); x = sum(p.a .* w)", A_RECORD, ()),
-    an_example_with_its_axes = ("r = turned_by_a_global(w); x = sum(r .* w)", A_ROW, ()),
-    an_earlier_line = ("r = zero(A); r = turned_by_a_global(w); x = sum(r .* w)", (;), ()))
+    a_vector = ("r = u > 0 ? w : scaled_by_a_union(w); x = sum(r .* w)", A_VECTOR, ()),
+    beside_data = ("r = u > 0 ? w : scaled_by_a_union(w); x = sum(r .* w)", A_VECTOR, (:w,)),
+    vec_in_the_arm = ("r = u > 0 ? w : vec(turned_by_a_union(w)); x = sum(r .* w)", A_VECTOR, ()),
+    vec_alone = ("r = vec(turned_by_a_union(w)); x = sum(r .* w)", A_VECTOR, ()),
+    two_right_records = ("p = u > 0 ? right_record_by_a_union(w) : right_record_by_a_union(2 .* w); x = sum(p.a .* w)", A_RECORD, ()),
+    an_example_with_its_axes = ("r = turned_by_a_union(w); x = sum(r .* w)", A_ROW, ()),
+    an_earlier_line = ("r = zero(A); r = turned_by_a_union(w); x = sum(r .* w)", (;), ()))
+# A global without `const`: Julia reads it at each call, and the JAX module of a method has no input for it.
+factor = 2.0
+offset = 1.0
+by_a_global(w) = factor .* w
+by_two_globals(w) = factor .* w .+ offset
+# The lines, the inputs declared data, and the start of the refusal by `jax_source`.
+const GLOBALS = (
+    one = ("r = by_a_global(w); x = sum(r .* w)", (), "the global `factor` is not `const`. "),
+    in_an_arm = ("r = u > 0 ? w : by_a_global(w); x = sum(r .* w)", (), "the global `factor` is not `const`. "),
+    on_data = ("r = by_a_global(w); x = u * sum(r .* w)", (:w,), "the global `factor` is not `const`. "),
+    two = ("r = by_two_globals(w); x = sum(r .* w)", (), "the globals `factor` and `offset` are not `const`. "))
 state(name, lines) = Core.eval(@__MODULE__, :(@kernel $name(x, u, w, A, B) = begin
     go!() = $lines
 end))
@@ -339,8 +364,15 @@ end
         s = build(C.state(:built, Meta.parse("begin; $text; end")), inputs(-1.0); hints)
         @test_throws told jax_source(s; data)
     end
+    @testset "a global without `const`: $name" for (name, (text, data, told)) in pairs(C.GLOBALS)
+        lines = Meta.parse("begin; $text; end")
+        s = build(C.state(:built, lines), inputs(-1.0); hints=C.A_VECTOR)
+        value = Base.invokelatest(C.in_julia(lines), inputs(-1.0)...)
+        @test (only(values(run!(s))), only(values(transition!(prepare_julia(s))))) == (value, value)
+        @test_throws told jax_source(s; data)
+    end
     # The kernel of both lines is one, and only the second name has another shape.
-    s = build(C.state(:built, :(r = turned_by_a_global(w); q = turned_by_a_global(w); x = sum(r .* w) + sum(q .* w))), inputs(1.0);
+    s = build(C.state(:built, :(r = turned_by_a_union(w); q = turned_by_a_union(w); x = sum(r .* w) + sum(q .* w))), inputs(1.0);
         hints=(; r=[1.0 2.0], q=[1.0, 2.0]))
     @test_throws "`q` has the example of a vector" jax_source(s)
     python = get(ENV, "RK_JAX_PYTHON", "")

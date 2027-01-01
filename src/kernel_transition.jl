@@ -26,11 +26,16 @@ function _field_recipe(recipe)
     PureKernel(spec; have, want=length(want) == 1 ? only(want) : want)
 end
 
+function _source_parameter_names(src)::Vector{Symbol}
+    names = src.names
+    names isa Vector{Symbol} ? names : names isa Tuple ? _julia_names(names) :
+        Symbol[n::Symbol for n in (names::AbstractVector)]
+end
+
 # The names a recipe's source spells for its inputs. A value that comes from a
 # kernel called by a kernel is named after that call (`line.value`), and the
 # source of its recipe still spells the called kernel's name (`value`).
-function _recipe_parameters(recipe)::Vector{Symbol}
-    src = ReactiveKernels.recipe_source(recipe)
+function _recipe_parameters(recipe, src=ReactiveKernels.recipe_source(recipe))::Vector{Symbol}
     if src === nothing
         out = Vector{Symbol}(undef, length(recipe.inputs))
         for i in eachindex(recipe.inputs)
@@ -38,27 +43,16 @@ function _recipe_parameters(recipe)::Vector{Symbol}
         end
         return out
     end
-    names = src.names
-    names isa Vector{Symbol} ? names : names isa Tuple ? _julia_names(names) :
-        Symbol[n::Symbol for n in (names::AbstractVector)]
+    _source_parameter_names(src)
 end
 
-function _field_layout(recipe, args, again::Bool, arms=nothing)
-    src = ReactiveKernels.recipe_source(recipe)
-    params = if src === nothing
-        out = Vector{Symbol}(undef, length(recipe.inputs))
-        for i in eachindex(recipe.inputs)
-            out[i] = recipe.inputs[i].name
-        end
-        out
-    else
-        ns = src.names
-        ns isa Vector{Symbol} ? ns : ns isa Tuple ? _julia_names(ns) :
-            Symbol[n::Symbol for n in (ns::AbstractVector)]
-    end
+# Build the layout environment for a recipe from `recipe_source`'s result:
+# parameter values, captured and unassigned locals (in both `env` and
+# `_OF_THE_BLOCK`), and `_MODULE_VALUES` for module constants.
+function _recipe_source_env(names::Vector{Symbol}, args, src)::Dict{Symbol,Any}
     env = Dict{Symbol,Any}()
-    for i in eachindex(params)
-        env[params[i]] = args[i]
+    for i in eachindex(names)
+        env[names[i]] = args[i]
     end
     if src !== nothing
         caps = src.captures::NamedTuple
@@ -80,10 +74,43 @@ function _field_layout(recipe, args, again::Bool, arms=nothing)
         end
     end
     env[_MODULE_VALUES] = true
+    env
+end
+
+function _field_layout(recipe, args, again::Bool, arms=nothing, sizes=())
+    src = ReactiveKernels.recipe_source(recipe)
+    env = _recipe_values(recipe, args, sizes, src)
     again && (env[_SECOND_PASS] = true)
     isnothing(arms) || (env[_ARMS_APART] = arms)
     mod = src !== nothing && src.mod isa Module ? src.mod : _recipe_module(recipe)
     _layout_of_text(recipe.source, env, mod)
+end
+# The operands of a recipe under the names in its text. `sizes` has the axis of each that stands for a size, or `nothing`.
+function _recipe_values(recipe, args, sizes=(), src=ReactiveKernels.recipe_source(recipe))
+    names = _recipe_parameters(recipe, src)
+    env = _recipe_source_env(names, args, src)
+    for i in 1:min(length(names), length(sizes))
+        size = sizes[i]
+        isnothing(size) || _know_size!(env, names[i], size)
+    end
+    # A call of a value that the recipe holds itself, which the module of its type does not have under that name.
+    x, op = recipe.source, recipe.op
+    mod = src !== nothing && src.mod isa Module ? src.mod : _recipe_module(recipe)
+    if Meta.isexpr(x, :call) && first(x.args) isa Symbol && !hasproperty(op, :mod) && op isa Function &&
+            !isdefined(mod, first(x.args))
+        block = haskey(env, _OF_THE_BLOCK) ? env[_OF_THE_BLOCK]::Dict{Symbol,Any} :
+            (env[_OF_THE_BLOCK] = Dict{Symbol,Any}())
+        block[first(x.args)] = op
+    end
+    env
+end
+# An equation that ReactiveKernels put into another one, for the layouts `args` of its operands.
+function _inner_equation(op, args::Vector{Any}, env::Dict{Symbol,Any})
+    text = ReactiveKernels.recipe_source(op, length(args))
+    isnothing(text) && return _unknown_layout
+    inner = _recipe_source_env(_source_parameter_names(text), args, text)
+    foreach(k -> haskey(env, k) && (inner[k] = env[k]), (_SECOND_PASS, _ARMS_APART))
+    _layout_of_text(text.body, inner, text.mod::Module)
 end
 # The layout of the values that one recipe of a kernel computes.
 struct _RecipeLayout <: _EquationLayout
@@ -106,20 +133,29 @@ end
 function (c::_CutLayout)(args; again::Bool=false, arms=nothing)
     id(v) = ReactiveKernels.canon_id(c.graph, v.id)
     values = Dict{ReactiveKernels.ValueId,Any}(id(v) => a for (v,a) in zip(c.plan.have, args))
+    # The values that stand for a size, as `d` of `d = length(x)`, each with its axis.
+    sizes = Dict{ReactiveKernels.ValueId,_NamedExtent}()
     for r in c.plan.recipes
         operands = Any[get(values, id(v), _unknown_layout) for v in r.inputs]
         # A choice can stand beside an operand without a layout, and an arm can be the known part of a tuple. So all that is
         # known goes on where the choices are looked for.
         all(_layout_known, operands) || !isnothing(arms) || continue
-        result = _field_layout(r, operands, again, arms)
+        given = Any[get(sizes, id(v), nothing) for v in r.inputs]
+        result = _field_layout(r, operands, again, arms, given)
         _layout_known(result) || !isnothing(arms) || continue
+        if again && result isa Int && length(r.outputs) == 1
+            src = ReactiveKernels.recipe_source(r)
+            mod = src !== nothing && src.mod isa Module ? src.mod : _recipe_module(r)
+            size = _unless_refused(() -> _size_axis(r.source, _recipe_values(r, operands, given, src), mod), nothing)
+            isnothing(size) || get(c.plan.producer, id(only(r.outputs)), nothing) !== r || (sizes[id(only(r.outputs))] = size)
+        end
         fields = length(r.outputs) == 1 ? (result,) : result
         fields isa Tuple && length(fields) == length(r.outputs) || continue
         for (v, value) in zip(r.outputs, fields)
             get(c.plan.producer, id(v), nothing) === r && (values[id(v)] = value)
         end
     end
-    result = Any[get(values, id(c.ports[n]), _unknown_layout) for n in c.wants]
+    result = Any[_for_a_name(get(values, id(c.ports[n]), _unknown_layout)) for n in c.wants]
     c.single ? only(result) : Tuple(result)
 end
 
@@ -144,9 +180,20 @@ Base.@nospecializeinfer function _bound_layout!(ctx, name::Symbol, @nospecialize
     isnothing(ctx.layouts) && return
     outputs, own = _source_names(ctx, dest), nothing
     all(n -> haskey(ctx.layouts.values, n), outputs) || (own = _own_layout(kernel))
-    # `a, b = f(x)` takes the results of a kernel, each by its name.
-    dest isa Symbol || own isa _CutLayout && length(own.wants) == length(outputs) || (own = nothing)
+    # `a, b = f(x)` takes the results of a kernel, each by its name, or the one result that is a tuple.
+    dest isa Symbol || own isa _CutLayout && (own.single || length(own.wants) == length(outputs)) || (own = nothing)
+    dest isa Symbol || own isa _CutLayout && own.single && (own = _PartsLayout(own, length(outputs)))
     _layout_rule!(_CallLayout(name, something(own, kernel), results), ctx, outputs, _source_names(ctx, deps))
+end
+
+# The parts of the one result of a kernel, where a line gives them to `count` names.
+struct _PartsLayout <: _EquationLayout
+    own::_CutLayout
+    count::Int
+end
+function (p::_PartsLayout)(args; again::Bool=false, arms=nothing)
+    result = p.own(args; again, arms)
+    result isa Tuple && length(result) == p.count ? result : _unknown_layout
 end
 
 # The layouts of a mapped kernel's results: those of one cell, over all slices.
@@ -724,8 +771,9 @@ Base.@nospecializeinfer function _state_transition(states, update, inputs, @nosp
     end
     for n in keys(inputs)
         n in bound || haskey(constants,n) || continue
-        # `constants` can fix fields of an input that is a named tuple.
-        n ∉ bound && inputs[n] isa NamedTuple && constants[n] isa NamedTuple && continue
+        # `constants` can fix fields of an input that is a named tuple, and of the named tuples in an input that is a tuple.
+        n ∉ bound && (inputs[n] isa NamedTuple && constants[n] isa NamedTuple ||
+            inputs[n] isa Tuple && constants[n] isa Tuple) && continue
         throw(ArgumentError("numeric input $n was also supplied as a binding or constant"))
     end
     any(n -> haskey(constants,n), bound) && throw(ArgumentError("a name has both a binding and a constant"))

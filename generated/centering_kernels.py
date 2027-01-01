@@ -360,6 +360,11 @@ def _build_kernel_6():
         return (((acc[:, 0] if acc.shape[1] != 0 else jnp.zeros((acc.shape[0], 1,), dtype=acc.dtype)[:, 0]), (acc[:, 1] if acc.shape[1] != 0 else jnp.zeros((acc.shape[0], 1,), dtype=acc.dtype)[:, 0]), (acc[:, 2] if acc.shape[1] != 0 else jnp.zeros((acc.shape[0], 1,), dtype=acc.dtype)[:, 0]), (acc[:, 3] if acc.shape[1] != 0 else jnp.zeros((acc.shape[0], 1,), dtype=acc.dtype)[:, 0]), (acc[:, 4] if acc.shape[1] != 0 else jnp.zeros((acc.shape[0], 1,), dtype=acc.dtype)[:, 0]), (acc[:, 5] if acc.shape[1] != 0 else jnp.zeros((acc.shape[0], 1,), dtype=acc.dtype)[:, 0]), (acc[:, 6] if acc.shape[1] != 0 else jnp.zeros((acc.shape[0], 1,), dtype=acc.dtype)[:, 0]), (acc[:, 7] if acc.shape[1] != 0 else jnp.zeros((acc.shape[0], 1,), dtype=acc.dtype)[:, 0])),)
 
 
+    def _rk_sqrt(x):
+        zero = x == 0
+        return jnp.where(zero, jax.lax.stop_gradient(x), jnp.sqrt(jnp.where(zero, 1, x)))
+
+
     def _candidate_losses(acc: ArrayLike, variance_weight: ArrayLike) -> jax.Array:
         """Compute `_candidate_losses` from its authored source."""
         candidate_moments = _candidate_moments(acc)
@@ -367,7 +372,7 @@ def _build_kernel_6():
         scored = m[7] > 2
         variance_q = m[3] / m[0]
         holds = jnp.all(jnp.logical_not((m[3] * m[4]) < 0))
-        correlation = m[5] / jnp.sqrt(m[3] * m[4])
+        correlation = m[5] / _rk_sqrt(m[3] * m[4])
         holds_2 = jnp.all(jnp.logical_not(jnp.where(scored, variance_q, 1.0) < 0))
         log_variance = jnp.log(jnp.where(scored, variance_q, 1.0))
         loss = variance_weight * (-m[6] + log_variance / 2) + (1 - variance_weight) * correlation

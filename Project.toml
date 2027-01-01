@@ -1,7 +1,7 @@
 name = "ReactiveKernelMethods"
 uuid = "5337a054-8c84-4baa-b1c0-323172177eff"
 authors = ["Nikolas Siccha <nikolassiccha@gmail.com>"]
-version = "0.1.105"
+version = "0.1.106"
 
 [deps]
 DifferentiationInterface = "a0c0ee7d-e4b9-4e03-894e-1c5f64a51d63"
@@ -22,9 +22,9 @@ Treebars = "e1e568c4-3a56-40a4-95fa-9b9c6c16fccb"
 LogExpFunctions = {url = "https://github.com/nsiccha/LogExpFunctions.jl.git", rev = "e6105c2f6238776e6e78883deea2820479eb267b"}
 MutatingFunctions = {url = "https://github.com/nsiccha/MutatingFunctions.jl.git", rev = "5f87cfd65561ce9bfdd771f8b9dd75f82fd31457"}
 # The optional printers use the same revision as the core.
-ReactiveKernels = {url = "https://github.com/nsiccha/ReactiveKernels.jl.git", rev = "511b578a7d5bd234346c0530d1517007f0faf2b6", subdir = "packages/ReactiveKernels"}
-ReactiveKernelsCpp = {url = "https://github.com/nsiccha/ReactiveKernels.jl.git", rev = "511b578a7d5bd234346c0530d1517007f0faf2b6", subdir = "packages/ReactiveKernelsCpp"}
-ReactiveKernelsJAX = {url = "https://github.com/nsiccha/ReactiveKernels.jl.git", rev = "511b578a7d5bd234346c0530d1517007f0faf2b6", subdir = "packages/ReactiveKernelsJAX"}
+ReactiveKernels = {url = "https://github.com/nsiccha/ReactiveKernels.jl.git", rev = "1ef178f038a61459ea5451896fe643df12a20671", subdir = "packages/ReactiveKernels"}
+ReactiveKernelsCpp = {url = "https://github.com/nsiccha/ReactiveKernels.jl.git", rev = "1ef178f038a61459ea5451896fe643df12a20671", subdir = "packages/ReactiveKernelsCpp"}
+ReactiveKernelsJAX = {url = "https://github.com/nsiccha/ReactiveKernels.jl.git", rev = "1ef178f038a61459ea5451896fe643df12a20671", subdir = "packages/ReactiveKernelsJAX"}
 # BayesianRegressionModels and its pinned Distributions fork declare this as
 # `rev = "dogfood"`. A consumer's resolver reads every table, so this one must
 # name the same url and rev, or it stops with `[sources] conflict`.
@@ -61,19 +61,30 @@ PythonCall = "0.9.37"
 # Before 0.2.405 a model's log density and gradient could come out wrong,
 # without an error, where a loop's step reads the array of the pass before in
 # another order than it fills the new one (test/loop_gradients.jl). Before
-# 0.2.494 so could a kernel with `let a = exp(a)`.
-ReactiveKernels = "0.2.496"
+# 0.2.494 so could a kernel with `let a = exp(a)`, before 0.2.521 one that
+# calls `D.logpdf(z)` with an input `D` while a kernel object `D` is in scope,
+# before 0.2.528 a prepared kernel or gradient computing a Diagonal,
+# triangular, tridiagonal, sparse or static array, and before 0.2.531 a
+# prepared Procedure copying a tuple holding one array twice for a writing
+# helper. The pinned commit (`1ef178f038`) also carries the loop runtime
+# repair (`3b43a7c830`, which shares version 0.2.531 with earlier commits).
+ReactiveKernels = "0.2.531"
 # The portable NUTS stream checks call a helper that always throws on the
 # invalid branch. Earlier C++ printers could inspect its nonexistent result.
-ReactiveKernelsCpp = "0.1.32"
+# Before 0.1.36, `===` and `!==` on a `Symbol` held in C++ against a literal
+# one (as in `t.mode === :plain`) always returned false/true without an error,
+# and `==` with a string of the same text returned true.
+ReactiveKernelsCpp = "0.1.36"
 # Use the matching JAX printer for assignment order and runtime dimensions.
-# The stored modules hold the guards of empty arrays of 0.1.41 and 0.1.45.
-ReactiveKernelsJAX = "0.1.58"
+# The stored modules hold the guards of empty arrays of 0.1.41 and 0.1.45. From
+# 0.1.68 on a global that is not `const` is an input of a module, which
+# `_refuse_global_inputs` (src/jax.jl) relies on.
+ReactiveKernelsJAX = "0.1.69"
 # The emission of a model takes `runtime_checks` in every 0.2 (first in
-# 0.1.410), and `coordinate_names` is exported. 0.2.150 is the first that
-# loads beside ReactiveKernels 0.2.346 or later, whose C++ back end is a
-# package of its own (ReactiveKernels' changelog, 0.2.346).
-ReactiveKernelsPPL = "0.2.150"
+# 0.1.410), and `coordinate_names` is exported. 0.2.188 is the first whose
+# kernels name each distribution with its module. From ReactiveKernels 0.2.521
+# on, a model with a parameter called `beta` stops without that.
+ReactiveKernelsPPL = "0.2.188"
 # 0.5.27 holds two repairs that the Julia driver needs. Before its pull
 # request 157, bodies that differ only in leaves which print alike had one id
 # and ran one body. Before 158, a local named `id`, `argnames` or `cache_tag`
