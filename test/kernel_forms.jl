@@ -74,7 +74,9 @@ end
         ("in an arm of the run", "take!((x, z))", "take!(p) = begin\nmade = p\nif z > 0\nmade = p\nelse\nmade = (w, z)\nend\nx[1] = 8.0\ny = sum(made[1])\nend"),
         ("written in an arm", "take!((x, z))", "take!(p) = begin\nmade = p\nif z > 0\nx[1] = 8.0\nend\ny = sum(made[1])\nend"),
         ("in an arm of the build", "take!((x, z))", "take!(p) = begin\nif length(x) > 2\nmade = p\nelse\nmade = (w, z)\nend\nx[1] = 8.0\ny = sum(made[1])\nend"),
-        ("in a loop over `zip`", "take!(((x, z), (w, z)))", "take!(ps) = begin\nfor (part,) in zip(ps)\nmade = part\nx[1] = 8.0\nw[1] = 8.0\ny += sum(made[1])\nend\nend"),
+        ("its entries in a loop over `zip`", "take!((x, w))", "take!(p) = begin\nmade = p\nfor (v,) in zip(made)\nx[1] = 8.0\ny += sum(v)\nend\nend"),
+        ("an entry in a loop over `zip`", "take!((x, w))", "take!(p) = begin\nfor (v,) in zip(p)\nmade = v\nx[1] = 8.0\ny += sum(made)\nend\nend"),
+        ("made in a loop over `zip`", "take!((x, w))", "take!(p) = begin\nfor (v,) in zip(p)\nmade = (v, z)\nx[1] = 8.0\ny += sum(made[1])\nend\nend"),
         ("made by the line", "pair = (x, z)\nx[1] = 8.0\ny = sum(pair[1])", ""),
         ("in a named tuple", "q = (; pair=(x, z))\nx[1] = 8.0\ny = sum(q.pair[1])", ""))
     said = refusal(body, equations)
@@ -87,6 +89,7 @@ end
         ("a copy in the tuple", "a = copy(x)\ntake!((a, z))", "take!(p) = begin\nmade = p\nx[1] = 8.0\ny = sum(made[1])\nend"),
         ("new entries of a `map`", "take!((x, w))", "doubled(v) = begin\nreturn 2 .* v\nend\ntake!(p) = begin\n" *
             "made = map(v -> doubled(v), p)\nx[1] = 8.0\ny = sum(made[1]) + sum(made[2])\nend"),
+        ("another array for the entry", "take!((x, z))", "take!(p) = begin\nmade = p\nx = 2x\nx[1] = 8.0\ny = sum(made[1])\nend"),
         ("another value for the name", "take!((x, z))", "take!(p) = begin\nmade = p\nmade = (w, z)\nx[1] = 8.0\ny = sum(made[1])\nend"))
     right(body, equations)
 end

@@ -883,7 +883,8 @@ function _link_in!(w::_NameWalk, link::Int, d::Symbol, n::Symbol, field::Symbol)
     _link!(w, _ValueLink(d, n, x.left, x.right, "$(x.path).$field", x.made, x.callers, x.told, x.update, x.place, x.equation, x.inside))
 end
 function _link!(w::_NameWalk, x::_ValueLink)
-    x.made || for (n, side) in ((x.new, x.left), (x.old, x.right))
+    # An entry of the tuple `p` of `made = p` is a value with a name of its own, as `x` for `p = (x, z)`.
+    x.made || for (n, side) in ((x.new, x.left), (x.old, _in_tuple(x.path) ? "" : x.right))
         isempty(side) || get!(w.said, (n, x.update), side * x.path)
     end
     at = findfirst(==(x), w.links)
@@ -892,12 +893,18 @@ function _link!(w::_NameWalk, x::_ValueLink)
     length(w.links)
 end
 
+# Whether `path` leads first into a tuple, and how many named tuples both names have around its end. No line gives an entry of a
+# tuple another value: after `made = p` with `p = (x, z)`, a new array for `x` is not seen in `made`, and a new value for `r.a` is
+# seen in `made` with `p = (r, z)`.
+_in_tuple(path::String) = occursin(r"^\.\d", path)
+_levels(path::String) = count('.', replace(path, r"^(?:\.\d+(?=\.|$))+" => ""))
+
 # The entries of `w.links` for what the line with the mark `at` copies.
 function _line_links!(w::_NameWalk, facts::_NameLineFacts, pairs)
     map(pairs, _sides(w.uses, facts, pairs)) do (d, n), side
         isnothing(side) && return nothing
         (k, path) = side
-        _SameValue(n in facts.computed ? 0 : count('.', path),
+        _SameValue(n in facts.computed ? 0 : _levels(path),
             _link!(w, _ValueLink(d, n, facts.left[k], facts.right[k], path, false, facts.callers, facts.told, facts.update, facts.place, false, false)))
     end
 end
@@ -1497,7 +1504,7 @@ function _missed_said(w::_NameWalk, x::_Missed, read::Symbol, back::Bool, what::
         end
     end
     by, sides = isnothing(l.update) ? "a line" : "`$(l.update)`", (l.new, l.old, old)
-    of_tuple = occursin(r"^\.\d", path)
+    of_tuple = _in_tuple(path)
     isempty(path) || (what = of_tuple ? "tuple" : "named tuple")
     # A name that the line itself does not have.
     beside(n) = n in sides || l.made ? "" : isempty(path) && !any(side -> _is_part_of(w, n, side), sides) ?
