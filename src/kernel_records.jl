@@ -213,7 +213,7 @@ function _shared_said(own::_TextName, field::Union{Symbol,Int}, entry::Bool=fals
     what = field isa Int ? "part $field of `$holder`" : entry ? "the `$field` of the entries of `$holder`" :
         occursin('_', between) ? "the `$field` that `$holder` holds" : nothing
     isnothing(what) || return "$also $what, $both. $(uppercasefirst(ends))"
-    way = isempty(between) ? "$holder.$field" : "$holder.$between.$field"
+    way = isempty(between) ? "$holder.$field" : all(isdigit, between) ? "$holder[$between].$field" : "$holder.$between.$field"
     "$also `$way`, $both. Write `$way = ...` to change what `$holder` holds, or $ends"
 end
 # The quantity `name` with the type and the layout of `like`, from which a copy gives it a value.

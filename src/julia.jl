@@ -1472,6 +1472,8 @@ function _prepare_julia(program::ResolvedMethod, prototypes::Dict{Symbol,Any}, g
     end
     # A branch that the build decided by a size: the sizes of this call decide it the same way.
     for condition in program.graph.conditions
+        # A record with a field that the example did not have was refused above.
+        condition isa _EntryFixed && _entry_value(condition.value, n -> prototypes[n]) isa _EntryMissing && continue
         push!(setup, _entry_check(condition, name -> :(args[$(_entry_index(program, name))])))
     end
     direct = _julia_direct_outputs(program, prototypes, data, _destinations)
