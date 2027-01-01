@@ -2283,7 +2283,9 @@ shared inputs as `shared_prepared_bytes`.
 
 The Julia sampler workload builds the NUTS method, resolves it, prepares
 its driver, runs a transition under each stopping rule and prepares and runs
-an adapting segment. The optional JAX work generates code for diagonal and
+an adapting segment. It also prepares one transition for a target kernel as a
+procedure that allocates nothing (`resolved_procedure`, then ReactiveKernels'
+`prepare_nonallocating`). The optional JAX work generates code for diagonal and
 dense NUTS and for the warm-up. It runs only in the extension that Julia
 builds when ReactiveKernelsJAX is installed. It needs no Python. The setting
 controls precompilation alone. Load the printer for JAX exports with any setting.

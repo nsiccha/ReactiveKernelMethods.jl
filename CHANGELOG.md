@@ -182,6 +182,16 @@ or a JAX module then gave another value than plain Julia, without a message.
 - A caller that runs single rounds must run the method's `between` step
   when `window_pending` is set. `run_fits` and the quorum driver do so.
 
+### Faster first use of NUTS as a procedure
+
+- An installed copy also precompiles a NUTS transition that is prepared as
+  one procedure without allocations (`resolved_procedure`, then
+  ReactiveKernels' `prepare_nonallocating`). On 0.1.103 with one CPU, preparing
+  one and calling it once in a new session took 6 to 8 seconds with this step,
+  and 44 without it. Building the package took 47 seconds of CPU time more, and
+  its image 21 MiB more. Checkouts, and copies with `nuts_workload = false`,
+  are built as before.
+
 ## 0.1.104
 
 ### A name that a held value already has
