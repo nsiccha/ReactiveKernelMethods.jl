@@ -56,8 +56,22 @@ end
 const PLAIN = Launch("a plain loop", (;), identity)
 const ON_CPU = Launch("the CPU backend", (; backend=CPU()), identity)
 
-for test in (test_answers, test_derived_gradient, test_streams), l in (PLAIN, ON_CPU)
+for test in (test_answers, test_derived_gradient, test_streams, test_parts_in_a_list), l in (PLAIN, ON_CPU)
     test(l)
+end
+
+# ReactiveKernels takes the form for a card where `to` gives no `Array`. A view is none.
+a_card(x) = view(x, axes(x)...)
+
+@testset "the storage is worked out for the device that `to` names" begin
+    on_processor, on_card = gatherer(PLAIN), gatherer(PLAIN; to=a_card)
+    # The copy of a part of 200 numbers.
+    @test on_card.storage[Float64] >= on_processor.storage[Float64] + 200
+    inputs = stacked([Base.structdiff(c, (; total=0)) for c in GATHERERS])
+    by_position = map(n -> inputs[n], gathering().inputs)
+    launched(device) = (failures = fill(7, CHAINS); launch!(device.method, failures, (fill(NaN, CHAINS),), by_position); failures)
+    @test launched(on_card) == zeros(Int, CHAINS)
+    @test launched(gatherer(PLAIN; to=a_card, storage=on_processor.storage)) == fill(-1, CHAINS)
 end
 
 @testset "only waiting chains need an answer between kernels on $(l.name)" for l in (PLAIN, ON_CPU)

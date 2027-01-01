@@ -108,7 +108,8 @@ host waits for the device at every step.
   that a chain gets, such as `[Float64 => 200, Int => 20, Bool => 10]`.
   Without it ReactiveKernels works
   it out from the method's steps, for every branch of the method and any number
-  of passes (`storage_bound`), with the sizes and the integers of `prototypes`.
+  of passes (`storage_bound`), with the sizes and the integers of `prototypes`
+  and for the device that `to` gives.
   For a method whose steps do not say, one run on `prototypes` is measured and
   doubled. Both ways run the kernels and the functions of `bindings` on the host,
   several times and also with other numbers than those of `prototypes`. A chain
@@ -297,8 +298,8 @@ function _device_answers(program::ResolvedMethod, @nospecialize(gradient), @nosp
     NamedTuple{kernels}(bindings), NamedTuple{functions}(bindings), get(called, cut, nothing)
 end
 
-# `to` says whether the chains run on a processor or on a card. Beside a step that keeps state, the two give some kernels
-# their arrays in different places, and so need different storage.
+# `to` tells a processor from a card. Beside a function of `bindings`, which could keep state, a processor gives some kernels
+# Julia's own arrays, and a card runs them in the chain's storage, so the two need different storage.
 function _device_storage(procedure, inputs::Tuple, keep::NamedTuple, externals::NamedTuple, to)
     try
         ProceduresDevice.storage_bound(procedure, inputs...; keep, externals, to)

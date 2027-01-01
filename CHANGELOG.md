@@ -9,6 +9,76 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.107
+
+### ReactiveKernels 0.2.538
+
+- **Breaking:** use ReactiveKernels 0.2.538 or later in the 0.2 series and
+  ReactiveKernelsJAX 0.1.73 or later in the 0.1 series. The minimum versions of
+  ReactiveKernelsCpp (0.1.36) and ReactiveKernelsPPL (0.2.188) stay. Take the
+  commits from [Install](README.md#install), which now selects
+  ReactiveKernelsCpp 0.1.39.
+- **Breaking, for JAX:** a slice whose end lies outside the array now raises a
+  `BoundsError` where the module gave numbers: `z[1:4]` of three rows that a
+  `plate` computes, and `a[1:k]` of prepared rows, `z[1:k]` of a plate's rows or
+  `A[:, 1:k]` of a matrix where `k` is data. With `runtime_checks = :nan` or
+  `:checkify`, a module with a slice whose ends are data, or with a slice of a
+  group's rows, now needs the JAX fork that `test/requirements-jax.txt` names.
+- **Breaking, for C++ with ReactiveKernelsCpp 0.1.37 or later:** an exported
+  function cannot have a name that the headers of macOS or Windows use, such as
+  `time`, `signal`, `wait` or `itoa`. Give it another `name`, as `time_kernel`.
+- **Breaking:** in a kernel, a `@traceable` helper with `on_error = :ignore`
+  converts its result to the type that it declares. `f(x)::Int = x[1]` returned
+  `1.5` for `[1.5]` and now stops with an `InexactError`.
+- **Recompute results** of a model or kernel of yours in these cases. Earlier
+  versions could give a number without an error.
+  - It is prepared without allocations, and a `@traceable` helper takes an
+    integer to a power that stands under a name and is negative, as
+    `f(x, p) = x[1]^p` called with `p = -1`. It gave `0.5` for `x = [2, 3]` and
+    now stops with Julia's `DomainError`. `x[1]^-1` is allowed as before.
+  - A cell of a `plate` with bound data calls a method with an argument of the
+    wrong type in an arm below a condition on a live value, as
+    `x > 0 ? part(x, k / 2) : -x` for a `part(s::Float64, k::Int)`. It now stops
+    with a `MethodError`, as in Julia.
+  - A prepared `Procedure`, or a method from `prepare_device` on a processor,
+    calls a function that draws from a generator, counts or assigns a global,
+    and a later kernel collects parts of several vectors in a list. The function
+    could run twice for one chain.
+- **Export JAX modules again** in these cases, and recompute what they gave.
+  - It has one of the slices above.
+  - It takes `sqrt`, a logarithm, `asin`, `acos`, `atanh`, `acosh`, `logit`,
+    `erfinv`, a fractional power or `Int` of a sum or difference of products, as
+    `sqrt(a*a - b*b)`. On a CPU, JAX rounded such a product together with the sum:
+    for `a == b` the root was `NaN` or about `1e-8` and is now 0, as in Julia.
+  - An operand of a chain of comparisons gives a name of the chain another value,
+    as in `n < (n = 9.0; 5.0) < 10.0`. The module compared with the old value.
+  - It has an ODE whose right-hand side takes a `sqrt` without a domain check,
+    as `sqrt(abs(x))`, and runs on a graphics card. Its numbers were right. A
+    module of ReactiveKernelsJAX 0.1.66 to 0.1.69 takes the slower solver.
+- **Export C++ again** if an operand of a chain of comparisons gives a name of
+  the chain another value, as in `0 < k < (k = 50; 3) < 9`. The C++ read the name
+  once and compared with the old value.
+- C++ export takes a kernel that reads, after a `while true` loop, a local that
+  only the loop assigns (ReactiveKernelsCpp 0.1.39). It stopped with "read before
+  assignment".
+- A kernel prepared without allocations no longer allocates for `sum(m; dims)`,
+  `cumsum`, `maximum` or `dropdims` in a `@traceable` helper where the axis
+  stands under a name. Copy such a result before you keep it. Column sums of
+  `abs2` of a difference of two matrices are as fast again as before
+  ReactiveKernels 0.2.510.
+- On Julia 1.10, loading a package such as CategoricalArrays, DataStructures or
+  NLopt after the first export or preparation no longer makes Julia compile parts
+  of ReactiveKernels again.
+
+### `prepare_device` measured a card's storage as a processor's
+
+- `prepare_device(program, prototypes; to = CuArray)` without `storage` now
+  works out the storage that a chain needs on the card. It took the number of a
+  processor. Where `bindings` has a Julia function and a kernel of the method
+  collects parts of several vectors in a list, a card can need more, and the
+  chains then failed with the number -1, which `device_failure` explains. No
+  result was wrong. A `storage` that you gave by hand for this reason can go.
+
 ## 0.1.106
 
 ### ReactiveKernels 0.2.531
