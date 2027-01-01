@@ -346,44 +346,44 @@ _field_factor_jacobian(field_lkj) = _derivative_call(
     end
 end
 
-# One draw of every station whose states a batch's conditionals read. The draw
-# of the station that the model calls `owner`, of d coordinates, is
-# `values[offset[owner] .+ (1:d)]`. A bucket holds stations with points of one
-# layout. `model.owners` says what the model calls each.
-@kernel _field_readers(offset, values) = begin
-    # The stations `index` of one bucket, drawn with `noise[:, t]` and written
-    # after `start`. An index of 0 pads the list. A bucket's stations share
-    # the shape of their factor: a root, or with `bucket.structured` a log
-    # scale with a loading. Returns the largest owner among the drawn stations
-    # whose factor is too narrow to step, or 0.
-    draw!(; bucket, model, stations, coupling, index, noise, epsilon, eta, start) = begin
-        d = size(stations.mean, 1)
-        narrow = 0
-        for t in eachindex(index)
-            i = index[t]
-            i > 0 || continue
-            mean = stations.mean[:, i]
-            if !isnothing(coupling)
-                rows = bucket.rows[:, i]
-                zeta = coupling_noise(epsilon, bucket.columns[:, i], eta)
-                mean[rows] = coupled_mean(mean[rows], coupling.loading[:, :, i], zeta)
-            end
-            if bucket.structured
-                log_scale, loading = stations.log_scale[:, i], stations.loading[:, :, i]
-                shift = structured_offset(log_scale, loading, noise[1:d, t], noise[d+1:end, t])
-                if narrow_geometry(log_scale, loading)
-                    narrow = max(narrow, model.owners[i])
-                end
-            else
-                shift = unit_offset(stations.root[:, :, i], noise[:, t])
-            end
-            before = start + (t - 1) * d
-            offset[model.owners[i]] = before
-            entries = [before + c for c in eachindex(mean)]
-            values[entries] = field_reader(mean, shift)
+# The readers of a step are the stations whose states a batch's conditionals
+# read, each with one draw. `readers` holds them as two arrays: the draw of the
+# station that the model calls `owner`, of d coordinates, is
+# `values[offset[owner] .+ (1:d)]`.
+#
+# This draws the stations `index` of one bucket with `noise[:, t]` and writes
+# them after `start`. An index of 0 pads the list. A bucket holds stations with
+# points of one layout, and `model.owners` says what the model calls each. They
+# share the shape of their factor: a root, or with `bucket.structured` a log
+# scale with a loading. Returns the largest owner among the drawn stations whose
+# factor is too narrow to step, or 0.
+@kernel draw_bucket!(readers; bucket, model, stations, coupling, index, noise, epsilon, eta, start) = begin
+    d = size(stations.mean, 1)
+    narrow = 0
+    for t in eachindex(index)
+        i = index[t]
+        i > 0 || continue
+        mean = stations.mean[:, i]
+        if !isnothing(coupling)
+            rows = bucket.rows[:, i]
+            zeta = coupling_noise(epsilon, bucket.columns[:, i], eta)
+            mean[rows] = coupled_mean(mean[rows], coupling.loading[:, :, i], zeta)
         end
-        return narrow
+        if bucket.structured
+            log_scale, loading = stations.log_scale[:, i], stations.loading[:, :, i]
+            shift = structured_offset(log_scale, loading, noise[1:d, t], noise[d+1:end, t])
+            if narrow_geometry(log_scale, loading)
+                narrow = max(narrow, model.owners[i])
+            end
+        else
+            shift = unit_offset(stations.root[:, :, i], noise[:, t])
+        end
+        before = start + (t - 1) * d
+        readers.offset[model.owners[i]] = before
+        entries = [before + c for c in eachindex(mean)]
+        readers.values[entries] = field_reader(mean, shift)
     end
+    return narrow
 end
 
 # One draw of every reader of a step, bucket after bucket. Returns the largest
@@ -391,7 +391,7 @@ end
 @kernel draw_readers!(readers; buckets, models, stations, couplings, draws, epsilon, eta) = begin
     narrow, start = 0, 0
     for (bucket, model, station, coupling, draw) in zip(buckets, models, stations, couplings, draws)
-        drawn = draw!(readers; bucket, model, stations=station, coupling, index=draw.index, noise=draw.noise, epsilon,
+        drawn = draw_bucket!(readers; bucket, model, stations=station, coupling, index=draw.index, noise=draw.noise, epsilon,
             eta, start)
         narrow = max(narrow, drawn)
         start += length(draw.index) * size(station.mean, 1)

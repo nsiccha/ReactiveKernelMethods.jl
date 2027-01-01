@@ -3,30 +3,13 @@
 # coordinates, and the learned centering of a field (src/svi_fields.jl,
 # src/svi_sweep.jl).
 #
-# THIS FILE HAS NOT RUN. It was written by reading, on 23 December 2026, before
-# any environment could build the two source files. It is not in
-# test/runtests.jl and goes there only after it has run. It needs
+# THIS FILE HAS NOT RUN AS A WHOLE, so it is not in test/runtests.jl. On
+# 1 January 2027 its comparisons with BRM ran one by one in a warm session, and
+# all of them held. What has not run:
 #
-# - ReactiveKernels 0.2.261: a record from a called kernel, a kernel as an
-#   input of a derivative kernel that no derivative is taken for,
-#   comprehensions over several ranges, and a choice in a cell,
-# - in the front end the constructs whose spelling was decided on
-#   23 December (the end of src/svi_iteration.jl lists them): a list of parts with
-#   `map` and `zip`, a part that an equation declares, a branch decided at
-#   build with `constants`, a method in a comprehension, `continue` over
-#   several ranges, a kernel that is given a function, a write at a vector of
-#   indices and into an array that a record holds, and `&=`,
-# - for the terms of a station in piece 10, src/svi_centering.jl and
-#   src/svi_station_terms.jl, the terms' texts.
-#
-# What is certain here and what is not. The fixtures, the references and the
-# comparisons with their tolerances are the content of this file. The lines
-# that build a method and run it on a target are in the section "What is
-# generated", and they follow that note, documentation and
-# test/update_syntax.jl, not a run: expect to change them first. The build of
-# the terms of a station is not written at all, because it needs the state of
-# the terms' stations, whose methods it calls (the section of that
-# testset says what is open).
+# - the JAX of the shared coordinates' term and of `prepare_field_sweeps!`. Both
+#   wait for repairs in the front end,
+# - the comparison with the hand-written Python and the record of allocations.
 #
 # For each piece: what is generated, what it is compared with, and on which
 # fixture. "Three targets" are the reference interpreter, native Julia and
@@ -36,14 +19,15 @@
 # | --- | --- | --- | --- |
 # | 9, parts | `length_scale`, a kernel that is given BRM's as its last argument, called natively, and `correlation` of `_field_patterns`, on three targets | BRM's native `_svi_field_length` and `_svi_sweep_correlation`, to 1e-12 | the five points, two channels |
 # | 9, a conditional | `pattern_conditional` of `_packed_field`, on three targets | BRM's native `_svi_field_pattern_solve` and the slopes of `_svi_sweep_correlation`, to 1e-12 | every pattern of the five points |
-# | 9, readers | `draw_readers!` of `_field_readers`, on three targets | the mean plus BRM's native `_svi_unit_offset`, at the offset of what the model calls the station; a padding slot writes nothing; a structured station that is too narrow to step is reported | a dense bucket and a structured one |
+# | 9, readers | `draw_readers!`, on three targets | the mean plus BRM's native `_svi_unit_offset`, at the offset of what the model calls the station; a padding slot writes nothing; a structured station that is too narrow to step is reported | a dense bucket and a structured one |
 # | 9, the term of an owner | `prepare_packed_fields!` and then `add_packed_fields!`, as one method of a state that declares the readers and the fields as the fit does, on three targets | BRM's native `_brm_vecchia_local!`: the value and the gradients in the owner's states, the shared states and both length scales to 2e-10, in the factor's coordinate against a difference to 2e-9 | the five points with owners 1, 0, 2, 1, 2, each owner and an owner without states, one channel with a known factor and two with a sampled one |
 # | 10, a row | `conditional_row`, the kernel that is given BRM's `field_system` and `sweep_row`, and its derivative `conditional_row_tangent`, called natively | BRM's native row to 2e-10; the slope along a direction against a central difference of the kernel to 2e-8 | the pattern with the most parents, two channels |
 # | 10, rows | `solved_rows` of `_field_sweep`, on three targets | BRM's native row to 2e-10 and its central differences in the hyperparameters to 2e-8; a row that shares another's is equal to it; a row that pads is 0 | the same pattern as a plan of three rows; a full row, a scale-only row and a row without slopes |
 # | 10, a section | `prepare!`, read back | the rows above, BRM's `_svi_centering_control`, `_svi_sweep_map` and `_svi_carried_shift` | the same field with a controlled and a retained coordinate |
 # | 10, the map | `field_values`, `prior`, `log_jacobian` and `pull_back!` in the order a term calls them, and `shared_sweep_term!`, on three targets | BRM's native `_brm_svi_sweep_value`, `_brm_svi_sweep_prior!` and `_brm_svi_sweep_reverse!`, to 1e-12 | a hand-set section: two stations, a shared and a retained coordinate, a padding row |
 # | 10, the joint point | `value_slope`, on three targets | the slope read at the entries of the coordinates that stations own, and 0 at every other coordinate. The values are put there by `with_field_values` of the terms lane's `_stations`, which has its test with that text | the hand-set section |
-# | 10, the terms of a station | `prepare_field_sweeps!` and `station_sweep_term!`: NOT WRITTEN | the reference is written: the model's density and its own slope at the mapped values, BRM's native prior, map and pullback, and each visit's part | the hand-set section and a quadratic model that supplies its slope |
+# | 10, before the terms | `prepare_field_sweeps!`, in the interpreter and native Julia | the joint point written out, and the section as in the row of `prepare!` | the field of the section test and one station, drawn without noise |
+# | 10, the terms of a station | `station_sweep_term!` with `_stations` of the terms' text, on three targets | the model's density and its own slope at the mapped values, BRM's native prior, map and pullback, and each visit's part, to 1e-12 | the hand-set section and a quadratic model that supplies its slope |
 # | 9 and 10 | the generated JAX of the rows above | python/rkm_svi_fields.py (`_readers`, `_law`, `contribution`) and python/rkm_svi_sweep.py (`_rows`, `_map`, `_prior`, `_reverse`), to 2e-11; flags and offsets exactly | the same fixtures in the Python's layout |
 #
 # The comparison with the hand-written Python reads the two files in the
@@ -77,8 +61,9 @@ import Enzyme
 import BayesianRegressionModels as BRM
 import ReactiveKernelMethods: @kernel, PureKernel, _SVI_FIELD_RESULTS, _svi_field_kernels, _named_field_kernels,
     length_scale, _field_patterns, conditional_row, _field_factor_jacobian, _field_factor_tangent,
-    _conditional_row_tangent, _packed_field, _field_readers, draw_readers!, prepare_packed_fields!, add_packed_fields!,
-    _field_sweep, prepare_field_sweeps!, shared_sweep_term!, station_sweep_term!
+    _conditional_row_tangent, _packed_field, draw_readers!, prepare_packed_fields!, add_packed_fields!,
+    _field_sweep, prepare_field_sweeps!, shared_sweep_term!, station_sweep_term!, _stations, _station_pull_slope,
+    _derivative_call
 const RKM = ReactiveKernelMethods
 
 # ---- Fixtures ------------------------------------------------------------------
@@ -285,12 +270,20 @@ function row_examples(field, plan)
         conditional_row_tangent=(row, row))
 end
 
+# The draws of the readers, as the fit has them: a record of two arrays that is an input of the state.
+@kernel _drawn_readers(readers) = begin
+    draw!(; buckets, models, stations, couplings, draws, epsilon, eta) = begin
+        narrow = draw_readers!(readers; buckets, models, stations, couplings, draws, epsilon, eta)
+        offset, values = readers.offset, readers.values
+        return offset, values, narrow
+    end
+end
+
 # What a step computes of the packed fields for one owner, in the order the
 # iteration calls the texts: the draws of the readers, the laws at the global
-# draw, and the owner's term with its gradients. `storage` holds the arrays of
+# draw, and the owner's term with its gradients. `readers` holds the arrays of
 # the readers' draws and `tables` the table of each field.
-@kernel _packed_step(storage, tables) = begin
-    readers = _field_readers(storage.offset, storage.values)
+@kernel _packed_step(readers, tables) = begin
     fields = map(_packed_field, tables)
     term!(; buckets, models, stations, couplings, draws, patterns, plans, owner, globals, point, epsilon, eta) = begin
         prepared = prepare_packed_fields!(readers, fields; buckets, models, stations, couplings, draws, patterns,
@@ -306,7 +299,7 @@ end
 const PACKED_OUTPUTS = (:value, :globals_slope, :point_slope, :valid, :narrow, :offset, :drawn)
 function packed_step(fx, i)
     r = packed_readers(fx)
-    compiled(_packed_step, :term!, (; storage=r.drawn, tables=(fx.field,), r.buckets, r.models, r.stations, r.couplings,
+    compiled(_packed_step, :term!, (; readers=r.drawn, tables=(fx.field,), r.buckets, r.models, r.stations, r.couplings,
         r.draws, patterns=(fx.patterns,), plans=(packed_plan(fx, i),), owner=i, fx.globals, point=point_of(fx, i),
         epsilon=zeros(0), eta=zeros(0)), PACKED_OUTPUTS; r.constants, hints=step_examples(fx.field))
 end
@@ -546,7 +539,7 @@ end
     # slot pads. In the structured bucket the first station, which the model
     # calls 2, has a factor that is too narrow to step, and the second is not
     # drawn (test/brm_svi_iteration.jl, "narrow").
-    s = compile_state_transition(_field_readers, draw_readers!, (; offset=zeros(Int, 4), values=zeros(8),
+    s = compile_state_transition(_drawn_readers, :draw!, (; readers=(; offset=zeros(Int, 4), values=zeros(8)),
         buckets=(uncoupled(2), uncoupled(2)), models=((; owners=[3, 1]), (; owners=[2, 4])),
         couplings=(nothing, nothing),
         stations=((; mean, root), (; mean=zeros(1, 2), log_scale=[-20.0 0.0], loading=ones(1, 1, 2))),
@@ -708,7 +701,7 @@ end
 
 # ---- Piece 10: the terms of a station ----------------------------------------------
 #
-# The reference is written and the build is not. A quadratic model on a joint
+# A quadratic model on a joint
 # point of 11 entries: the globals at 1:6, station 1 at 7:8, which are its two
 # field coordinates, station 2 at 9:10, of which 9 is its field coordinate,
 # and the retained coordinate at 11. A station's density reads the globals,
@@ -775,33 +768,90 @@ function native_station_term(point; focus=1)
     (; value, globals_slope=globals, point_slope, logits_slope=logit_slopes(control_slope, focus), neighbour)
 end
 
+# The term as the fit reads it, with the fields and the bucket's stations held in one state. The stations have no centering
+# of their own and no carried prior, so what moves here is the sweep of the fields.
+@kernel _swept_stations(tables, sections, model, plan, prior) = begin
+    sweeps = map(_field_sweep, tables, sections)
+    target = _stations(model, plan, prior)
+    term!(; joint, visits, globals, point, station, logits) = begin
+        (; value, gradient, neighbour) = station_sweep_term!(sweeps; model, target, joint, visits, globals, point, station,
+            logits)
+        globals_slope, point_slope, logits_slope = gradient.globals, gradient.point, gradient.logits
+        return value, globals_slope, point_slope, logits_slope, neighbour
+    end
+end
+const TERM_TABLES = (; model=TERM_MODEL, plan=nothing, prior=nothing)
+# The derivative of the term with the mapped values of fields: a kernel of `station_pull`, as `station_term` calls it.
+function swept_pull_slope(; globals, point, station, logits)
+    pull = compile_state_transition(_stations, :station_pull, (; TERM_TABLES..., globals, point, station, logits,
+        values=nothing, direction=zero(TERM_MODEL.base), sections=(SECTION,), mapped=(zero(SECTION.raw),));
+        bindings=(; BOUND.centering_control), outputs=(:pulled,))
+    slope = _station_pull_slope(RKM.resolved_kernel(pull); active=(:point, :globals, :logits, :mapped))
+    _derivative_call(slope, (:model, :plan, :prior, :globals, :point, :station, :logits, :values, :direction, :sections,
+        :mapped), (:value, :slope))
+end
+function swept_station(point; station=1)
+    inputs = (; globals=MAP_GLOBALS, point, station, logits=zeros(cells_of(station)))
+    compile_state_transition(_swept_stations, :term!, (; tables=(MAP_FIELD,), sections=(SECTION,), TERM_TABLES...,
+        joint=TERM_JOINT, visits=VISITS, inputs...); outputs=(:value, :globals_slope, :point_slope, :logits_slope, :neighbour),
+        bindings=(; BOUND..., station_logdensity_slope=toy_station_slope, swept_pull_slope=swept_pull_slope(; inputs...)),
+        hints=(; station_logdensity_slope=(0.0, TERM_JOINT),
+            swept_pull_slope=(0.0, (; point, inputs.globals, inputs.logits, mapped=(SECTION.raw,)))))
+end
+
+# What a step computes before any term, with the section of each field read back. One station, which draws without noise
+# at its mean, and the field of `section_fixture`: coordinate 4 of the joint point is the station's, and 5 is retained.
+@kernel _prepared_sweeps(readers, tables, sections, models, plans, priors) = begin
+    sweeps = map(_field_sweep, tables, sections)
+    targets = map(_stations, models, plans, priors)
+    step!(; buckets, stations, couplings, draws, section_plans, globals, epsilon, eta) = begin
+        (; joint, valid, narrow) = prepare_field_sweeps!(sweeps, readers; buckets, models, stations, couplings, draws, targets,
+            plans=section_plans, globals, epsilon, eta)
+        return joint, valid, narrow
+    end
+end
+# The values that a centering of the stations reads. No station of this fixture has one.
+ReactiveKernels.@kernel no_values(joint) = begin
+    total = sum(joint)
+end
+function prepared_sweeps(fx)
+    model = (; base=[zeros(4); -0.7], global_entries=[1, 2, 3], station_entries=fill(4, 1, 1), owners=[1])
+    compile_state_transition(_prepared_sweeps, :step!, (; readers=(; offset=zeros(Int, 1), values=zeros(1)),
+        tables=(fx.field,), sections=(blank_section(fx.field, fx.plan),), models=(model,), plans=(nothing,), priors=(nothing,),
+        buckets=(uncoupled(1),), stations=((; mean=fill(0.9, 1, 1), root=ones(1, 1, 1), logits=fill(0.4, 1, 1)),),
+        couplings=(nothing,), draws=((; index=[1], noise=zeros(1, 1)),), section_plans=(fx.plan,), globals=HYPER,
+        epsilon=zeros(0), eta=zeros(0)); outputs=(:joint, :valid, :narrow, :sections), bindings=(; BOUND..., model_values=no_values),
+        constants=(; buckets=((; structured=false),)), hints=(; row_examples(fx.field, fx.plan)..., all_logits=fx.logits))
+end
+
+@testset "piece 10: what a step computes before its terms" begin
+    # The joint point holds the global draw, the station's draw and the base value. The section is that of `prepare!`.
+    fx = section_fixture()
+    control = BRM._svi_centering_control(0.4)
+    saved = 0.8 + only(BRM._svi_carried_shift([0.3 -0.2], HYPER[1:2], [0.05, -0.1]))
+    s = prepared_sweeps(fx)
+    for at in (run!(s), transition!(prepare_julia(s)))
+        @test at.valid && at.narrow == 0
+        @test at.joint == [HYPER; 0.9; -0.7]
+        section = only(at.sections)
+        @test section.c ≈ [control, 0.4, control] atol=1e-14
+        @test section.raw ≈ [0.9, saved, 0.9] atol=1e-14
+        @test section.w ≈ [fx.values[1:end-1] fx.values[1:end-1] zero(fx.values[1:end-1])] atol=2e-10
+    end
+    # JAX has no translation yet for a `map` over a tuple of tables, which puts the logits of all buckets together.
+    @test_skip "the generated JAX of `prepare_field_sweeps!`"
+end
+
 @testset "piece 10: the terms of a station" begin
-    # NOT WRITTEN: the build of `prepare_field_sweeps!` and of
-    # `station_sweep_term!` with `model=TERM_MODEL`, `joint=TERM_JOINT`,
-    # `visits=VISITS`, `globals=MAP_GLOBALS`, `station=1`, the section above
-    # and `toy_station_slope` bound as `station_logdensity_slope`. It needs
-    # `target`, the state `_stations` of the terms' text (`targets` holds one
-    # per bucket), of which the text calls three methods: `joint_point(target,
-    # globals)`, `station_term(target, globals, point, station, logits;
-    # sections, mapped)`, of which it reads `value` and `slope` with `point`,
-    # `globals`, `logits` and `mapped`, and `with_field_values(target, joint,
-    # sections, mapped)`. It also calls `centering_frame` and `recentered` of
-    # `target.centering`. The term with mapped values goes through the
-    # derivative of the terms' `station_pull` that takes them, which a build
-    # with learned field centering binds as `swept_pull_slope` beside
-    # `station_pull_slope`. That state and its tables come with the terms'
-    # text (src/svi_station_terms.jl), and this build
-    # is written when the two texts meet.
-    #
-    # When it is built: the outputs `value`, `gradient.globals`,
-    # `gradient.point`, `gradient.logits` and `neighbour` at each of these
-    # points against `native_station_term(point)`, to 1e-12, on three targets;
-    # and `joint` of `prepare_field_sweeps!` against `TERM_JOINT`, with the
-    # readers drawn without noise at `SECTION.raw[1:2]` and `[SECTION.raw[3], 0.15]`.
-    for point in ([0.25, -0.6], [-1.3, 0.8])
+    for (n, point) in enumerate(([0.25, -0.6], [-1.3, 0.8]))
         reference = native_station_term(point)
-        @test isfinite(reference.value) && isfinite(reference.neighbour)
-        @test_skip "the terms of a station at $point are not built"
+        on_targets(swept_station(point), "station_$n") do at
+            @test at.value ≈ reference.value atol=1e-12
+            @test at.globals_slope ≈ reference.globals_slope atol=1e-12
+            @test at.point_slope ≈ reference.point_slope atol=1e-12
+            @test at.logits_slope ≈ reference.logits_slope atol=1e-12
+            @test at.neighbour ≈ reference.neighbour atol=1e-12
+        end
     end
 end
 

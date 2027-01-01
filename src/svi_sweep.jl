@@ -347,27 +347,29 @@ end
 @kernel prepare_field_sweeps!(sweeps, readers; buckets, models, stations, couplings, draws, targets, plans, globals,
         epsilon, eta) = begin
     narrow = draw_readers!(readers; buckets, models, stations, couplings, draws, epsilon, eta)
-    joint = joint_point(targets[1], globals)
+    joints = map(target -> joint_point(target, globals), targets)
+    joint = joints[1]
     values = model_values(joint)
     for (model, station, draw, target) in zip(models, stations, draws, targets)
         # A bucket that centers no cell has no centering.
-        frame = isnothing(target.centering) ? nothing : centering_frame(target.centering, globals, values)
+        frame = isnothing(target.plan) ? nothing : centering_frame(target.centering, globals, values)
         for t in eachindex(draw.index)
             i = draw.index[t]
             i > 0 || continue
             before = readers.offset[model.owners[i]]
             packed = [readers.values[before + c] for c in axes(model.station_entries, 1)]
-            if !isnothing(target.centering)
+            if !isnothing(target.plan)
                 controls = [centering_control(station.logits[c, i]) for c in axes(station.logits, 1)]
                 packed, _ = recentered(target.centering, packed, controls, frame; station=i, to_model=true)
             end
             joint[model.station_entries[:, i]] = packed
         end
     end
-    logits = reduce(vcat, map(station -> vec(station.logits), stations))
+    # The build knows no shape for this one, so `hints` has an example of `all_logits`.
+    all_logits = vcat(map(station -> vec(station.logits), stations)...)
     valid = true
     for (sweep, plan) in zip(sweeps, plans)
-        valid &= prepare!(sweep; plan, globals, joint, logits)
+        valid &= prepare!(sweep; plan, globals, joint, logits=all_logits)
     end
     return (; joint, valid, narrow)
 end

@@ -560,7 +560,7 @@ end
 # under the names of BRM's kernels (`scale`, `V`, `lower`, `logdet_cov`).
 # `site_tables` holds the arrays of the reader sites and
 # `site_slot[p]` the sparse coordinate of global p or 0; both are `nothing`
-# without sites. `drawn` holds the storage of the readers' draws: `offset`
+# without sites. `readers` holds the storage of the readers' draws: `offset`
 # has one entry per station that the model names and is read at
 # `model.owners[i]`, and `values` holds the draws of the slots in turn.
 # `packed_tables` and `shared_plans` belong to packed fields: the table of
@@ -572,14 +572,13 @@ end
 # (src/svi_sweep.jl). A fit has fields of one kind or none, and what it does
 # not have is `nothing`.
 @kernel _svi_fit(factor, average, entropy_sum, refused, buckets, models, stations, couplings, controls, optimizers,
-        averages, plans, priors, frozen, site_tables, site_slot, drawn, packed_tables, shared_plans, swept_tables,
+        averages, plans, priors, frozen, site_tables, site_slot, readers, packed_tables, shared_plans, swept_tables,
         sections) = begin
     groups = map(_group, buckets, models, stations, couplings, controls, optimizers, averages)
     targets = map(_stations, models, plans, priors)
     sites = isnothing(site_tables) ? nothing : _reader_sites(site_tables.precision, site_tables.pull, site_tables.seen,
         site_tables.precision_sum, site_tables.pull_sum, site_tables.offsets, site_tables.coordinate,
         site_tables.position)
-    readers = isnothing(drawn) ? nothing : _field_readers(drawn.offset, drawn.values)
     packed = isnothing(packed_tables) ? nothing : map(_packed_field, packed_tables)
     sweeps = isnothing(swept_tables) ? nothing : map(_field_sweep, swept_tables, sections)
 
