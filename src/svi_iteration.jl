@@ -361,7 +361,7 @@ end
         else
             widths = dense_logsd(factor.precision)
         end
-        controls = centering_control.(stations.logits[:, i])
+        controls = centering_control(stations.logits[:, i])
         if isnothing(coupling)
             return vcat(mean, widths, controls)
         else
@@ -825,9 +825,9 @@ end
 #   given). The build goes by what the call can write, not by the `!`, and
 #   refuses a cell whose call writes a field of a part or an argument.
 #   Construct 5;
-# - an entry of a list of parts at a literal index, or at an integer given in
-#   `constants`, is that part (`targets[1]`). An index of the run is refused.
-#   Construct 1;
+# - an entry of a list of parts at a literal index is that part
+#   (`targets[1]`). Any other index is refused, also an integer given in
+#   `constants`, which no text here needs. Construct 1;
 # - a part that is there or not by a choice of the build
 #   (`sites = isnothing(site_tables) ? nothing : _reader_sites(...)`), with
 #   fields of a record of its holder as inputs. Construct 4;
