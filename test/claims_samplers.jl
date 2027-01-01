@@ -50,11 +50,9 @@ include("claims_fixtures.jl")
 
 const DIMENSIONS = (2, 5)
 
-# Bytes per warm call on Julia 1.10.12 with ReactiveKernels 0.2.396.
-# The four rows with adaptive centring are of Julia 1.10.14 and ReactiveKernels
-# 0.2.461, since dual averaging counts completed updates: the first fit gives
-# another step, which leads the chain through other rounds, and a label names
-# their number.
+# Bytes per warm call on Julia 1.10.12 with ReactiveKernels 0.2.496.
+# The label of a warm-up names its number of rounds. A change of its steps can
+# lead the chain through other rounds, and then changes the label too.
 # A case without an entry must allocate nothing. This includes the leaf score
 # alone at two cells and eleven candidates (336 bytes on 0.2.267 for the
 # unit weights and a permutedims), and rounds with draws at fixed centring.
@@ -122,6 +120,9 @@ const KNOWN_UNPREPARED = Set{String}()
 # function outside the plain assignments that _jax_inline accepts. Only
 # restart! reads the new mu. With adaptive centring the gradient at the
 # moved position also calls a function of its own (jax.value_and_grad).
+# The two residuals and the reverse error of the Riemannian sampler take the
+# `max` of an array. Since ReactiveKernelsJAX 0.1.45 RK's source guards it
+# against an array without entries, with functions of its own.
 const DA_RECORDS = [Symbol("#fit!_record"), Symbol("#restart!_record"), Symbol("#restart!_record")]
 const JAX_DA = [DA_RECORDS...,
     (Symbol(record, "_", field) for record in DA_RECORDS for field in (:m, :hbar, :log_step, :log_step_bar))...,
@@ -143,9 +144,10 @@ const EMITTER_FALLBACKS = Dict{String,Any}(
         julia = [Symbol("#generalized_leapfrog!_residual"), Symbol("#generalized_leapfrog!_result"),
             Symbol("#generalized_leapfrog!_residual"), Symbol("#generalized_leapfrog!_result"), Symbol("#joint"),
             Symbol("#riemannian_hmc!_finite_gradient"), Symbol("#riemannian_hmc!_reverse_error"), :dH_dq],
-        jax = [Symbol("#joint"), Symbol("#riemannian_hmc!_accepted"), Symbol("#riemannian_hmc!_holds"),
-            Symbol("#riemannian_hmc!_log_acceptance"), :dH_dq, :factor, :gradient, :log_volume,
-            :logdensity, :metric, :metric_jacobian, :precision]),
+        jax = [Symbol("#generalized_leapfrog!_residual"), Symbol("#generalized_leapfrog!_residual"),
+            Symbol("#joint"), Symbol("#riemannian_hmc!_accepted"), Symbol("#riemannian_hmc!_holds"),
+            Symbol("#riemannian_hmc!_log_acceptance"), Symbol("#riemannian_hmc!_reverse_error"), :dH_dq,
+            :factor, :gradient, :log_volume, :logdensity, :metric, :metric_jacobian, :precision]),
     "nuts segment of 4, dynamichmc, diagonal" => (;
         julia = [:choice_key, :forward, :key, :momentum0, :step_size, :subtree_key, :take],
         jax = "refused: ArgumentError"),

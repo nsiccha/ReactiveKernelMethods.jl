@@ -3376,7 +3376,10 @@ end
 # The type that the equation or the copy `rule` gives its output `x`. It is `Union{}` while that of an input is.
 function _given_type(ctx, rule::_LayoutRule, x::Symbol, held::Dict{Symbol,Any}, again::Set{Symbol})
     types = Any[_made_type(ctx, n, held, again) for n in rule.inputs]
-    any(==(Union{}), types) && return Union{}
+    any(==(Union{}), types) ? Union{} : _type_given(ctx, rule, x, types)
+end
+# The same from the types of the inputs.
+function _type_given(ctx, rule::_LayoutRule, x::Symbol, types::Vector{Any})
     infer, k = rule.infer, findfirst(==(x), rule.outputs)
     _gives_same(infer) && return only(types)
     if infer isa _MathLayout
