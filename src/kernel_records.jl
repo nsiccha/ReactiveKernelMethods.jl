@@ -2087,6 +2087,55 @@ Base.@nospecializeinfer function _kernel_instances!(s, name::Symbol, @nospeciali
     Sequence()
 end
 
+# `c = counter(x, 0.0)` in an update (`_kr_state_here`). The build asks here when it writes the line, and before that when it
+# collects what the update writes, so a state that is there under the name is taken where it was given the same.
+# `values` are the values of the inputs `names` as far as the build can know them. One that the state does not assign and
+# that the build knows is given to it, and can choose a branch of its updates. Every other input is a value of its own.
+# In a part of a loop over `zip` the name is that of the part (`_part_slot`), and so is the state.
+Base.@nospecializeinfer function _kernel_make_here!(s, name::Symbol, @nospecialize(state), @nospecialize(names::Tuple),
+        @nospecialize(values::Tuple))
+    isnothing(s.reader) && isnothing(_bound_state(s, state.name)) || throw(ArgumentError("`$name = $(state.name)(...)` in an " *
+        "update makes a state of the module. In the text of an extension, and for a state that `bindings` gives, hold it with " *
+        "an equation"))
+    assigned = _assigned_names(state)
+    known = Dict{Symbol,Any}(n => v for (n, v) in zip(names, values) if n ∉ assigned && _known_input(s, v))
+    for (n, v) in zip(names, values)
+        v isa _Built && isnothing(v.value) && n in assigned && throw(ArgumentError("`$name = $(state.name)(...)` gives `$n` the " *
+            "value `nothing`, and the state assigns `$n`: the run holds no `nothing`, so give it a value of its kind"))
+    end
+    was = _state_by_name(s, name)
+    isnothing(was) || was.state !== state || !all(names) do n
+        value = getfield(was.record, n)
+        haskey(known, n) ? value === known[n] : !_known_input(s, value)
+    end || return nothing
+    slot = get(s.arguments, name, nothing)
+    key = slot isa Symbol ? slot : name
+    taken(k) = haskey(s.members, k) || haskey(s.arguments, k) || k !== name && any(h -> first(h) === k, s.source.build.held_states)
+    while taken(key)
+        key = Symbol(key, :_)
+    end
+    stem = _kernel_ref(s, key)::Symbol
+    _hold_state!(s, key, state, nothing, (),
+        NamedTuple{names}(Tuple(Any[get(() -> _own_slot(s, Symbol(stem, :_, n)), known, n) for n in names])), ())
+    member = s.members[key]
+    if haskey(s.arguments, name)
+        s.arguments[name] = _member_record(member)
+        s.source.build.frame.states[name] = member
+        delete!(s.members, key)
+    elseif key !== name
+        s.members[name] = member
+        delete!(s.members, key)
+    end
+    nothing
+end
+_known_input(s, @nospecialize(x)) = x isa _Built || x isa Symbol && x !== :self && !isnothing(_known_name(s.source, x))
+# Is the input `n` of the state `name` that an update makes a value of its own?
+_takes_own(s, name::Symbol, n::Symbol) = !_known_input(s, getfield(_state_by_name(s, name).record, n))
+function _kernel_made_writes!(writes, s, name::Symbol)
+    record = _state_by_name(s, name).record
+    foreach(n -> _takes_own(s, name, n) && _kernel_assign!(writes, getfield(record, n)), keys(record))
+end
+
 # `name.field` was read above the line `name = state(...)` that makes `name` a state which this one holds. There the
 # name was no state yet, so the dot read a field of the quantity `stem` (`_kernel_field`, `_project!`): another value
 # under the same name, which nothing has unless the call that builds the method gives one. Whoever was given
