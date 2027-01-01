@@ -104,8 +104,7 @@ const BEYOND, WITHIN, N = [1.3, 0.3], [0.9, -0.4], 12
 end
 
 # A gradient that is not finite there is another matter: it makes the momentum so at the first half step, and no
-# trajectory leads away. Each transition counts as a divergence and returns the state, without an error, until its
-# caller moves the chain, as an exchange between replicas does.
+# trajectory leads away. Each transition counts as a divergence and returns the state, without an error.
 @testset "a state whose gradient is not finite is kept, as a divergence: $rule" for rule in (:dynamichmc, :stan, :blackjax)
     target = BlackBoxKernel(:eval; native=NativeBinding((q, _) -> q[1] > EDGE ? (NaN, [NaN, NaN]) : edged_value(q, [EDGE, NaN])))
     m = reactive_nuts_method(; value_and_gradient=target, rule)

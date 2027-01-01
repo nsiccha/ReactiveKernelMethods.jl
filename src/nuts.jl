@@ -60,10 +60,9 @@
 
     # A trajectory of one state: both ends, the draw and the new half's draw are z.
     #
-    # The chain may stand where the log density is NaN or Inf: at a start that its caller gave, or where an
-    # exchange put it. Measured from the energy there, no other state would ever have weight, and the chain would
-    # stay for good. It counts as a state of density zero, as one at -Inf does: the first state with a density
-    # takes the draw.
+    # A caller can start a chain, or move it, to where the log density is NaN or Inf. Measured from the energy
+    # there, no other state would ever have weight, and the chain would stay for good. It counts as a state of
+    # density zero, as one at -Inf does: the first state with a density takes the draw.
     seed_ends!() = begin
         momentum0 = z.momentum
         without_density = isnan(z.energy) | (z.logdensity == oftype(z.logdensity, Inf))
