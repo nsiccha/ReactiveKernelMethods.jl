@@ -1698,6 +1698,7 @@ function _state_texts(caller, defs, layered=(), equations=(), defaults=(), field
     end
     foreach(((n, x),) -> share!(n, x, false), defaults)
     union!(texts.held, entries)
+    foreach(m -> union!(texts.held, _made_here!(Symbol[], m.body, caller)), values(texts.methods))
     isempty(texts.held) || foreach(m -> _note_entries!(texts.held, m.body), values(texts.methods))
     function part!(x, own)
         x isa Expr || return
@@ -1737,6 +1738,23 @@ function _makes_states(caller, x)
     x.head === :call && length(x.args) >= 3 && first(x.args) === :map && _named_state(caller, x.args[2])
 end
 _named_state(caller, f) = f isa Symbol && isdefined(caller, f) && getglobal(caller, f) isa _KernelState
+# Is `x` the call of such a state, as `counter(0, 0.0)`? In an update the line `c = counter(0, 0.0)` makes one (`_kr_state_here`).
+_makes_one_state(caller, x) = Meta.isexpr(x, :call) && _named_state(caller, first(x.args))
+# Each name that an assignment in `x` gives a value, as often as one does. A write into a part, as `c.sum = 0.0`, is none.
+function _names_given!(names::Vector{Symbol}, x)
+    x isa Expr && x.head ∉ (:quote, :inert, :->) || return names
+    _is_assigning(x) && foreach(t -> t isa Symbol && push!(names, t),
+        Meta.isexpr(first(x.args), :tuple) ? first(x.args).args : x.args[1:1])
+    foreach(a -> _names_given!(names, a), x.args)
+    names
+end
+# The names that the lines of `x` give such a state.
+function _made_here!(names::Vector{Symbol}, x, caller)
+    x isa Expr && x.head ∉ (:quote, :inert, :->) || return names
+    Meta.isexpr(x, :(=), 2) && first(x.args) isa Symbol && _makes_one_state(caller, last(x.args)) && push!(names, first(x.args))
+    foreach(a -> _made_here!(names, a, caller), x.args)
+    names
+end
 # The same text with `parts_2` for `parts[2]`, where `parts` is such a list and nothing in the text gives it another value.
 # The names go to `found`.
 function _name_entries(x, lists, found::Set{Symbol})
