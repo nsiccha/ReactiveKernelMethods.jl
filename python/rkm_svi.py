@@ -351,6 +351,8 @@ def _build(model, method, bound, metadata, coupling, kernels, structured, partia
     else:
         per_draw = _station_term(station_step, model, partition, bound.get("prepared"),
                                  None if metadata is None else metadata["paths"], bound["station_data"])
+    # The baseline of the coupling update reads the term without any field term, which is noisy.
+    plain_draw = per_draw
 
     sweep = field is not None and "sweep" in field
     if sweep:
@@ -377,7 +379,6 @@ def _build(model, method, bound, metadata, coupling, kernels, structured, partia
             return value + part, gg + shared
 
         # Packed field coordinates are unchanged by non-field centering.
-        # The baseline below deliberately excludes the noisy field term.
         def per_draw(g, z, label, logits):
             value, (local, shared, control) = base_draw(g, z, label, logits)
             part, gg, gz = contribution(fk, frame, group, label - 1, labels[label - 1], g, z)
@@ -420,12 +421,10 @@ def _build(model, method, bound, metadata, coupling, kernels, structured, partia
     step = method.bind(**bindings).transition
     unit_ids = jnp.arange(1, units + 1)
 
-    baseline_vg = jax.value_and_grad(unit_density, 1)
-
     def baseline(g, means, batch, logits):
         def evaluate(slot):
             m, i, x = slot
-            value, gradient = baseline_vg(g, m, i, x)
+            value, (gradient, _, _) = plain_draw(g, m, i, x)
             return kernels.coupling_baseline(value, gradient)
         return jax.lax.map(evaluate, (means.T, batch, logits.T)).T
 
