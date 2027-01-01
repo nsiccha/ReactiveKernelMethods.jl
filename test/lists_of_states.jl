@@ -214,10 +214,28 @@ end
     set_in_a_method!(; steps) = each!(parts; steps)
     set_of_arrays!(; steps) = (total = of_arrays!(xs; steps))
 end
+# A tuple that `map` made is one argument of a function of `bindings`, beside a `nothing` too. A list of states is none.
+@kernel handed(xs, out) = begin
+    parts = map(sample, xs)
+    whole!(; by) = begin
+        made = map(part -> scaled(part; by).value, parts)
+        out = joined(made, by, 1.0)
+    end
+    beside_nothing!(; by) = begin
+        made = map(part -> scaled(part; by).value, parts)
+        out = joined(made, by, nothing)
+    end
+    states!(; by) = begin
+        out = joined(parts, by, nothing)
+    end
+end
 module Bound
 using ReactiveKernelMethods: @kernel
 @kernel scaled_and_raised(x, by) = begin
     y = by .* x .+ 1
+end
+@kernel joined(parts, by, extra) = begin
+    y = by .* parts[1] .+ sum(parts[2])
 end
 end
 
@@ -251,6 +269,16 @@ const GIVEN = (
     @test both(given(method)) == (expected, expected)
 end
 
+to_bound(method) = compile_state_transition(handed, method, (; xs=XS[1:2], out=zeros(2), by=2.0); outputs=(:out,),
+    bindings=(; Bound.joined), hints=(; joined=zeros(2)))
+const JOINED = ([10.0, 14.0],)    # 2 * (2 * [1, 2]) + 2 * 3
+@testset "a mapped tuple for a bound function: $method" for method in (:whole!, :beside_nothing!)
+    @test both(to_bound(method)) == (JOINED, JOINED)
+end
+@testset "refused: a list of states for a bound function" begin
+    @test_throws "entry 1 of the tuple argument holds a state" to_bound(:states!)
+end
+
 several() = compile_state_transition(network, :sweep!, (; tables=TABLES, xs=XS[1:2], scale=10.0, total=0.0, seen=1.0);
     outputs=(:xs, :total), constants=(; tables=map(t -> (; t.wide), TABLES)))
 const SEVERAL = (([3.0, 6.0], [2.0]), 222.5)
@@ -279,7 +307,8 @@ end
     test_jax((string("ensemble_", chop(string(m))) => (build(m, inputs), (xs, total)) for (m, inputs, xs, total) in CASES)...,
         "several" => (several(), SEVERAL), "street" => (streets(), STREET),
         (string("store_", chop(string(m))) => (stores(m), expected) for (m, expected) in STORES)...,
-        (string("given_", chop(string(m))) => (given(m), expected) for (m, expected) in GIVEN)...)
+        (string("given_", chop(string(m))) => (given(m), expected) for (m, expected) in GIVEN)...,
+        (string("bound_", chop(string(m))) => (to_bound(m), JOINED) for m in (:whole!, :beside_nothing!))...)
 end
 
 # A part is called by a name that stands for it. What else a text may write in its place is refused, with the ways there are.
