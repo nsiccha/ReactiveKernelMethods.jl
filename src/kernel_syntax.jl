@@ -1616,13 +1616,17 @@ struct _Done
     unread::Bool       # a step on one of them cannot be read for the name
     as_own::Bool       # a call made on the name is read by the text of the state's own method. Where the name is a state
                        # that this one holds, the call runs that state's update (`_kernel_callee`)
+    handed::Bool       # an update whose text the state does not have is given the name: where that is an array, the
+                       # update can write into it
 end
-const _NOTHING_DONE = _Done(_UNTOUCHED, 0x00, false, false)
-const _UNREAD = _Done(_UNTOUCHED, 0x00, true, false)
-_done(what::UInt8) = _Done(what, 0x00, false, false)
+const _NOTHING_DONE = _Done(_UNTOUCHED, 0x00, false, false, false)
+const _UNREAD = _Done(_UNTOUCHED, 0x00, true, false, false)
+const _HANDED = _Done(_UNTOUCHED, 0x00, false, false, true)
+_done(what::UInt8) = _Done(what, 0x00, false, false, false)
 _then(a::_Done, b::_Done) = _Done(_then(a.falls, b.falls), a.leaves | _then(a.falls, b.leaves),
-    a.unread | (a.falls != 0x00 && b.unread), a.as_own | (a.falls != 0x00 && b.as_own))
-_or(a::_Done, b::_Done) = _Done(a.falls | b.falls, a.leaves | b.leaves, a.unread | b.unread, a.as_own | b.as_own)
+    a.unread | (a.falls != 0x00 && b.unread), a.as_own | (a.falls != 0x00 && b.as_own), a.handed | (a.falls != 0x00 && b.handed))
+_or(a::_Done, b::_Done) = _Done(a.falls | b.falls, a.leaves | b.leaves, a.unread | b.unread, a.as_own | b.as_own,
+    a.handed | b.handed)
 # A loop makes no round, or one after another. A round that is cut short is taken as one that goes on, which adds
 # paths and takes none away.
 function _rounds(round::_Done)
@@ -1632,7 +1636,7 @@ function _rounds(round::_Done)
         next == done && break
         done = next
     end
-    _Done(done, round.leaves == 0x00 ? 0x00 : done, round.unread, round.as_own)
+    _Done(done, round.leaves == 0x00 ? 0x00 : done, round.unread, round.as_own, round.handed)
 end
 
 # A method of the state as it is read for this: its arguments, their defaults and its text.
@@ -2493,11 +2497,11 @@ function _touched(s, q::_AskedName, target, kind::Symbol, r::_Reading)
     isnothing(parts) && return _NOTHING_DONE
     parts === :unread && return _UNREAD
     # What a method does to its own argument, by an assignment or by a write into it, reaches the caller where the
-    # call gave a record, which is handed on as itself: there the build writes what the call gave. A number or an
-    # array is the method's own copy, and nothing of it reaches the caller. The pass cannot tell which the name is,
-    # so every name is read both ways (`_beside`).
+    # call gave a record, which is handed on as itself: there the build writes what the call gave. Of a number or an
+    # array the method has a copy where it assigns the name, and nothing of that reaches the caller. A write into an array
+    # does (`_shares_array`). The pass cannot tell which the name is, so every name is read both ways (`_beside`).
     own = argument && target isa Symbol && kind in (:anew, :written)
-    own && !q.record && return _NOTHING_DONE
+    own && !q.record && kind === :anew && return _NOTHING_DONE
     p = q.name
     _apart!(q, parts) && return _NOTHING_DONE
     below, above = length(p) > length(parts), length(p) < length(parts)
@@ -2630,13 +2634,15 @@ function _called(s, q::_AskedName, x, r::_Reading, statement::Bool)
         # On a state that this one holds the call runs that state's update, whatever this one calls so.
         on = isempty(text.positional) || (q.result && f in s.pure && !(q.on_held && _can_run_held(s, x, formals))) ? nothing :
             given[first(text.positional)]
-        return _Done(done.falls | done.leaves, 0x00, done.unread, done.as_own | (on isa Vector{Symbol} && !_apart!(q, on)))
+        return _Done(done.falls | done.leaves, 0x00, done.unread, done.as_own | (on isa Vector{Symbol} && !_apart!(q, on)),
+            done.handed)
     end
     is_update ? _handed_over(s, q, x, r) : _NOTHING_DONE
 end
 # What the call `x` does of an update whose text the state does not have: one from outside, or one of a state that it
-# holds. The update knows a name of this state only by what it is given. A record it can write into, on some path; a
-# number or an array is its own copy. A method of this state that it is given can write each of the state's fields.
+# holds. The update knows a name of this state only by what it is given. A record it can write into, on some path. So it can
+# into an array, and a number it cannot change: which of the two the name is, and what the update writes, the build knows
+# (`_HANDED`). A method of this state that it is given can write each of the state's fields.
 function _handed_over(s, q::_AskedName, x, r::_Reading)
     done = _NOTHING_DONE
     function hand!(a)
@@ -2657,7 +2663,7 @@ function _handed_over(s, q::_AskedName, x, r::_Reading)
             _apart!(q, parts) && return
             # What holds the name: whether the update writes into the value or assigns the field anew, its text says.
             length(q.name) > length(parts) && return done = _then(done, _UNREAD)
-            q.record && (done = _then(done, _done(_UNTOUCHED | _WRITTEN)))
+            done = _then(done, q.record ? _done(_UNTOUCHED | _WRITTEN) : _HANDED)
         end
         nothing
     end
@@ -2697,9 +2703,9 @@ function _does(s, q::_AskedName, x, r::_Reading, statement::Bool=false)
         return _then(does(x.args[1]), _rounds(does(x.args[2], true)))
     elseif h === :return
         done = seq(x.args)
-        return _Done(0x00, done.falls | done.leaves, done.unread, done.as_own)
+        return _Done(0x00, done.falls | done.leaves, done.unread, done.as_own, done.handed)
     elseif h in (:break, :continue)
-        return _Done(0x00, _UNTOUCHED, false, false)
+        return _Done(0x00, _UNTOUCHED, false, false, false)
     elseif h === :macrocall && x.args[1] === Symbol("@__dot__")
         return does(_statement_form(s, x), statement)       # `@. w = w / 2` is `w .= w ./ 2`
     elseif _is_assigning(x)
@@ -2748,8 +2754,8 @@ _say_fill_after(a) = "give the step's result a name in a statement before the li
 # `plain` is what that is where the name is a number or an array, and `what` where it is a record, which a method also
 # writes through its argument. `given` says that a record is written and also assigned anew where a number or an array
 # is only assigned anew: `what` is then the same as `plain`, and the name goes to the build, which knows which it is.
-# `asks` says that the build is asked in any case: a step cannot be read for the name, or does something to another
-# name, which can stand for the same value.
+# `asks` says that the build is asked in any case: a step cannot be read for the name, hands it to an update that it cannot
+# read, or does something to another name, which can stand for the same value.
 function _beside(s, a, later, x, instead::String=_say_which(a))
     r, others = _own_reading(s), Vector{Symbol}[]
     name = first(_outer_parts(s, a, r))
@@ -2759,7 +2765,7 @@ function _beside(s, a, later, x, instead::String=_say_which(a))
         all = done.falls | done.leaves
         what = all & _WRITTEN_THEN_ANEW != 0x00 || (all & _ANEW != 0x00 && all & _WRITTEN != 0x00) ? :both :
             all & _WRITTEN != 0x00 ? :itself : all == _ANEW ? :before : all & _ANEW != 0x00 ? :maybe : :tip
-        what, done.unread | done.as_own
+        what, done.unread | done.as_own | done.handed
     end
     (plain, asks_plain), (what, asks) = read(false), read(true)
     if plain === :both
@@ -3019,6 +3025,7 @@ end
 #   layer that leaves this out (`_note_beside!`);
 # - `unread`: the pass cannot say what the step does to the name's value;
 # - `as_own`: it can, if the name is no state that this one holds with an update of the same name;
+# - `handed`: it gives the name to an update whose text the pass does not have, which can write into an array;
 # - `through`: an equation of the state can give the name the value of another one, and which one is not known here;
 # - `assigned`: the step gives the name another value on some path, which is wrong for a record;
 # - `others`: the other names that the step writes or hands on. Where one of them stands for the same value, the pass
@@ -3032,8 +3039,8 @@ function _asked_beside(s, x)
     r = _own_reading(s)
     for e in s.beside
         if e.held in (:late, :moved)
-            question = (; e.name, e.held, unread=true, as_own=false, through=false, assigned=false, others=(), e.result, e.call,
-                e.within)
+            question = (; e.name, e.held, unread=true, as_own=false, handed=false, through=false, assigned=false, others=(),
+                e.result, e.call, e.within)
             Meta.isexpr(x, :call) && _can_run_held(s, x) && all(o -> first(o) != question, found) &&
                 push!(found, question => Any[])
             continue
@@ -3043,21 +3050,21 @@ function _asked_beside(s, x)
             q = _AskedName(name, Symbol[], record, others, e.held === :result, true)
             _is_assigning(x) ? _assigns(s, q, x, r) : _called(s, q, x, r, true)
         end
-        unread, as_own = any(d -> d.unread, done), any(d -> d.as_own, done)
+        unread, as_own, handed = any(d -> d.unread, done), any(d -> d.as_own, done), any(d -> d.handed, done)
         if _is_held_anew(e.held)
             any(d -> (d.falls | d.leaves) & (_ANEW | _WRITTEN_THEN_ANEW) != 0x00, done) || continue
-            question = (; e.name, e.held, unread=false, as_own=false, through=false, assigned=true, others=(), e.result, e.call,
-                e.within)
+            question = (; e.name, e.held, unread=false, as_own=false, handed=false, through=false, assigned=true, others=(),
+                e.result, e.call, e.within)
             all(o -> first(o) != question, found) && push!(found, question => Any[])
             continue
         end
         # Whether a result is the name's value itself, the pass does not know, so what the step does goes to the build.
-        e.held === :result && (unread |= any(_writes_into, done))
+        e.held === :result && (unread |= handed | any(_writes_into, done))
         assigned = e.assigned && any(d -> (d.falls | d.leaves) != _UNTOUCHED, done)
-        unread || as_own || assigned || !isempty(others) || continue
+        unread || as_own || handed || assigned || !isempty(others) || continue
         through = !isempty(name) && get(s.state.shared, first(name), nothing) === :some
-        question = (; e.name, e.held, unread, as_own, through, assigned, others=Tuple(Any[_parts_said(s, o) for o in others]),
-            e.result, e.call, e.within)
+        question = (; e.name, e.held, unread, as_own, handed, through, assigned,
+            others=Tuple(Any[_parts_said(s, o) for o in others]), e.result, e.call, e.within)
         i = findfirst(o -> first(o) == question, found)
         isnothing(i) ? push!(found, question => Any[e.calls]) : push!(last(found[i]), e.calls)
     end

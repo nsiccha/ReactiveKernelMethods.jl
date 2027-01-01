@@ -97,6 +97,34 @@ this file. An entry that breaks something a dependant relies on says
 - A named tuple written without a semicolon in a pure `@kernel` equation, as in
   `r = (a=x, b=2.0)`, now has a shape without `hints`. It was refused before.
 
+### The arguments of an update mean what they mean in Julia
+
+- An update that writes into an array argument, as `x[i] = v`, `x .= v` or
+  `copy!(x, v)`, writes into the caller's array. Up to 0.1.106 the update had a
+  copy, and the method was refused if anything read the caller's array after the
+  write. Write `add!(x, y)` where a refusal had you write `x = add!(x, y)`; the
+  second form works as before.
+- An update can give an argument that holds a named tuple or a random stream
+  another value, as `r = (; r..., counter=0)` or `r = q`. The name stands for the
+  new value from there on, and the caller's value stays as it is. Up to 0.1.106
+  such a line was refused.
+- Still refused, with the line to write instead:
+  - An update writes into an array argument, and in another line gives the
+    argument or the caller's name another array. The same holds for an array that
+    the call shows through an expression, as `view(w, 1:2)` or `c ? w : y`, if the
+    caller's array is read afterwards.
+  - An update writes a field of a named tuple, copies onto it or draws from a
+    stream, and gives the argument another value in a later line.
+  - A line gives the name of an argument that holds a state another value.
+  - A line gives the name of an argument a named tuple, and the build does not know
+    the fields of what the call gave. Name them with `hints`.
+- **Still another value than in Julia,** without an error, as in earlier versions.
+  Read the field in a line before the write:
+  - An update that is called as `act!(inner)` and assigns `inner = other`, both of
+    them states, reads from its argument what `other` has.
+  - An update that is told a named tuple with a field that an equation computes,
+    and writes what the equation reads, reads the new value of the field.
+
 ## 0.1.106
 
 ### ReactiveKernels 0.2.531
