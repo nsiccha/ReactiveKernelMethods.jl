@@ -4886,7 +4886,8 @@ end
 # the names of `(; a, b) = r`, an entry that takes one of several results.
 function _kr_line_words(lhs, rhs, said)
     one(x) = Meta.isexpr(x,:tuple,1) && !_is_record(x) ? only(x.args) : x
-    line = _said_where(_kr_written(said))
+    said = _kr_written(said)
+    line = _said_where(said)
     left, right = string(one(lhs)), _statement_said(_said_written(one(rhs),said))
     line == "`$left = $right`" ? (left,right) : (left,right,line)
 end
