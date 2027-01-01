@@ -838,6 +838,8 @@ end
 # caller's value, and has been refused before this (`_check_state_argument`).
 Base.@nospecializeinfer function _kernel_taking(s, @nospecialize(target), dest::Symbol, @nospecialize(value))
     ctx = s.source
+    # A tuple that the method is given takes a list of its length entry by entry.
+    value isa Tuple && return dest in ctx.entries && _type_so_far(ctx, dest) <: NTuple{nfields(value),Any} ? _zip_parts!(ctx, dest) : dest
     value isa NamedTuple && dest !== :self || return dest
     placed = _one_place(s, target, dest)
     # A value that a held state was given and that no line has made so far has its quantity from here on.
@@ -2062,6 +2064,26 @@ Base.@nospecializeinfer function _hold_state!(s, name::Symbol, @nospecialize(sta
     # A text that is handed the record finds the state by it, and asks that state's own scope what the
     # build knows of a field (`_kernel_held`).
     push!(ctx.build.held_states, name => s.members[name])
+    Sequence()
+end
+
+"""
+`parts = map(state, xs, ys)` in a state's equations: a held state for each entry of the lists, which are tuples of one length.
+Entry n of each list is given to part n by position, and the part is held as `parts_n`. The name stands for the tuple of their
+records, so a loop over `zip(parts, ...)` gives its name each of them in turn, and a call finds the state by its record.
+"""
+Base.@nospecializeinfer function _kernel_instances!(s, name::Symbol, @nospecialize(state), place::_TextPlace, @nospecialize(lists::Tuple))
+    entries = Any[_zip_parts!(s.source, x) for x in lists]
+    n = length(first(entries))
+    all(xs -> length(xs) == n, entries) || throw(ArgumentError("`$name = map($(state.name), ...)` needs lists of the same " *
+        "length, got $(join(length.(entries), ", "))"))
+    records = Any[]
+    for i in 1:n
+        part = Symbol(name, :_, i)
+        _kernel_instance!(s, part, state, place, Tuple(Any[xs[i] for xs in entries]), (;))
+        push!(records, _member_record(s.members[part]))
+    end
+    s.records[name] = Tuple(records)
     Sequence()
 end
 

@@ -4117,10 +4117,16 @@ function _undefined_advice(s, caller::Module, @nospecialize(name), @nospecialize
     if !isnothing(owner)
         # The updates of a state call its functions, each call a statement of its own (`_lift!`).
         inside = isnothing(update) || any(f -> f === update,values(getfield(owner,:methods)))
+        # A state that this text holds has its functions called on it, where the text has it by a name of its own.
+        held = !inside && any(m -> m.state === owner,values(s.members))
         return "`$name` is a function of the state `$(owner.name)`. " * (inside ?
             "The statements of that state's updates call it, and an equation or an anonymous function does not. " :
-            "A function without `!` that a state's text defines is a name of that text alone. ") *
-            "Make it a function of the module, marked `@traceable` for JAX and C++, and call that from both."
+            "A function without `!` that a state's text defines is a name of that text alone. ") * (held ?
+            "To call it on a state that is held here, give the state first, by the name that an equation gives it, as " *
+            "`parts[1]` with the number written out if it is in a list, by its name in a loop over `zip(parts)` or in the " *
+            "function of a `map`, or by an argument that was handed it. Another name for it, a field of a record and an " *
+            "index that the run computes do not stand for it. Otherwise make" : "Make") *
+            " it a function of the module, marked `@traceable` for JAX and C++, and call that from both."
     end
     # The text of an extension names no function of `bindings` (`_kernel_reads`).
     open = isnothing(s.reader)
@@ -4830,6 +4836,13 @@ Base.@nospecializeinfer _kernel_is_tuple(@nospecialize(x)) = x isa Tuple
 function _kr_instance(otherwise, lhs, rhs, env, line, caller)
     lhs isa Symbol && Meta.isexpr(rhs,:call) && first(rhs.args) isa Symbol || return otherwise()
     f = first(rhs.args)
+    # `parts = map(member, xs)`, where the module has the state `member`.
+    if _makes_states(caller,rhs)
+        g, lists = rhs.args[2], rhs.args[3:end]
+        return _kr_call(:_kernel_instances!,env,QuoteNode(lhs),
+            _kr_call(:_kernel_maker,QuoteNode(g),_src_held(g),GlobalRef(caller,g)),_src_place_of(Symbol[],caller),
+            Expr(:tuple,(_kr_member(a,env) for a in lists)...))
+    end
     if isdefined(caller,f) && _makes_state(getglobal(caller,f))
         return _kr_make_instance(lhs,rhs,env,caller,_kr_call(:_kernel_maker,QuoteNode(f),_src_held(f),GlobalRef(caller,f)))
     end
@@ -5151,6 +5164,32 @@ function _part_slot(s, name::Symbol)
     _said_anew!(s, slot, name)
 end
 
+# The states that the names `names` of a loop over `zip` are handed in one pass, beside those of the scope: an entry of a
+# list of states (`_kernel_instances!`) is that state, as an argument is that was given one.
+Base.@nospecializeinfer function _handed_entries(s, @nospecialize(names), @nospecialize(entries))
+    isempty(s.source.build.held_states) && return s.handed
+    handed = s.handed
+    for (name, entry) in zip(names, entries)
+        held = entry isa NamedTuple ? _kernel_held(s, entry) : nothing
+        isnothing(held) && continue
+        handed === s.handed && (handed = isnothing(handed) ? Dict{Symbol,Any}() : copy(handed))
+        handed[name] = last(held)
+    end
+    handed
+end
+# What the body of such a loop writes (`_kr_effects`). Over a list of states it is collected once for each of them, since
+# an update that the body calls on the name of the loop writes the values of that state. Over other lists the names of the
+# loop stand for nothing here, and the body is read once.
+function _kernel_zip_effects(f, s, names, lists)
+    of_states(x) = x isa Tuple && any(e -> e isa NamedTuple && !isnothing(_kernel_held(s, e)), x)
+    any(of_states, lists) || return f(s)
+    known = filter(i -> lists[i] isa Tuple, eachindex(lists))
+    for i in 1:minimum(k -> length(lists[k]), known)
+        here, entries = Any[names[k] for k in known], Any[lists[k][i] for k in known]
+        f(_kernel_subscope(s, merge(s.arguments, _kernel_arguments(here, entries)), _handed_entries(s, here, entries)))
+    end
+    nothing
+end
 # Build each pass with the corresponding part under each name of the loop. What the name `gather` stands for after each of
 # them is kept as a tuple under that name, for the line behind the loop (`_kernel_gathered!`).
 function _kernel_zip(f, s, names, lists, assigned, gather::Union{Nothing,Symbol}=nothing)
@@ -5177,7 +5216,7 @@ function _kernel_zip(f, s, names, lists, assigned, gather::Union{Nothing,Symbol}
         for name in locals
             args[name] = _part_slot(s, name)
         end
-        push!(steps, f(_kernel_subscope(s, args, s.handed)))
+        push!(steps, f(_kernel_subscope(s, args, _handed_entries(s, names, entries))))
         isnothing(gather) || push!(cells, args[gather])
         # The next part, and the lines after the loop, go on from what this one made of the names around the loop.
         _keep_names!(s, args, (names..., locals...))
@@ -5581,8 +5620,13 @@ function _kr_effects(x, env, writes, caller; call_only=false)
     elseif x.head === :kr_beside
         return _kr_effects(first(x.args),env,writes,caller)
     elseif x.head === :for
-        return Expr(:block,_kr_effects(first(x.args),env,writes,caller),
-            _kr_effects(last(x.args),env,writes,caller))
+        (target, range), body = first(x.args).args,last(x.args)
+        if Meta.isexpr(range,:call) && first(range.args) === :zip
+            scope, lists = gensym(:part), filter(a -> !Meta.isexpr(a,:parameters),range.args[2:end])
+            return _kr_call(:_kernel_zip_effects,Expr(:->,scope,_kr_effects(body,scope,writes,caller)),env,
+                QuoteNode(Tuple(target.args)),Expr(:tuple,(_kr_member(a,env) for a in lists)...))
+        end
+        return Expr(:block,_kr_effects(first(x.args),env,writes,caller),_kr_effects(body,env,writes,caller))
     elseif x.head === :call
         return _kr_invoke(x,env,caller; writes)
     end
@@ -6724,7 +6768,16 @@ function _kr_kernel(given, def, __source__, __module__, forms)
         declared[first(header.args)] = bindings
         union!(private,keys(bindings))
     end
-    defs = scoped
+    # `parts[2]`, an entry of a list of states, is the state that the build holds as `parts_2`.
+    lists = Set{Symbol}(first(x.args) for x in equations.args if Meta.isexpr(x,:(=),2) && _makes_states(__module__,last(x.args)))
+    for list in lists, n in used
+        entry = match(r"^(.+)_([0-9]+)$",string(n))
+        isnothing(entry) || entry[1] != string(list) || throw(ArgumentError("`$n` is the name of entry " *
+            "$(entry[2]) of the list of states `$list`; give the other value another name"))
+    end
+    entries = Set{Symbol}()
+    defs = isempty(lists) ? scoped :
+        Any[Expr(d.head,first(d.args),_name_entries(last(d.args),setdiff(lists,arguments(d)),entries)) for d in scoped]
     methods, pure_methods = _pure_methods(defs,layered)
     texts = Expr(:block,equations,(Expr(:(=),n,x) for (n,x) in defaults)...)
     given = _assigned_outside!(Set{Symbol}((pos...,keywords...)),equations)
@@ -6748,7 +6801,7 @@ function _kr_kernel(given, def, __source__, __module__, forms)
     foreach(d -> _assignments!(counts,last(d.args)),defs)
     single = Set{Symbol}(n for (n,count) in counts if count == 1 && n ∉ pos && n ∉ keywords)
     state_names = setdiff!(names_of_state(defs),private)
-    state = _state_texts(__module__,defs,layered,equations.args,defaults,state_names,known)
+    state = _state_texts(__module__,defs,layered,equations.args,defaults,state_names,known,entries)
     # In the routine that a layer puts in place of another, `next` is the routine it replaces, also where the
     # state has a method of that name. In every other method `next` is a name as any other.
     named(x) = first(first(x.args).args) in first.(replaces) ?
