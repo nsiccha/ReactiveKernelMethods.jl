@@ -73,13 +73,21 @@ struct _JAXInline
 end
 
 # `prepare` names the RK `prepare_data` of a kernel emitted with run-fixed data
-# ports (`jax_source(...; data)`), or is empty.
+# ports (`jax_source(...; data)`), or is empty. `results` are the types that RK
+# gives the results of a kernel, and empty for a callee of another kind.
 struct _JAXCallee
     name::String
     inline::Union{Nothing, _JAXInline}
     prepare::String
+    results::Vector{Any}
 end
-_JAXCallee(name, inline) = _JAXCallee(name, inline, "")
+_JAXCallee(name, inline, prepare="") = _JAXCallee(name, inline, prepare, Any[])
+_with_results(f::_JAXCallee, source) = _JAXCallee(f.name, f.inline, f.prepare, _jax_results(source))
+_jax_results(::Nothing) = Any[]
+function _jax_results(source)
+    k = findfirst(f -> f.name == "kernel", source.functions)
+    isnothing(k) ? Any[] : Any[last(output) for output in source.functions[k].outputs]
+end
 
 # The prepared data of the calls of one kernel whose data ports read the same
 # run-fixed inputs: the module's `prepare_data` computes it as `key`, by the
@@ -265,20 +273,88 @@ Base.@nospecializeinfer function _jax_callee!(e, @nospecialize(k::PureKernel), @
     if !isempty(data)
         _emitter_fallback!(:jax_inline, isempty(outputs) ? :effect : first(outputs))
         source = _method_jax_source(k; float_type=e.float_type, runtime_checks=e.runtime_checks, data)
-        return _jax_helper!(e, outputs; prepare=true) do io, id
+        prepared = _jax_helper!(e, outputs; prepare=true) do io, id
             _emit_pure_jax_source(io, source, id; prepare=true)
         end
+        return _with_results(prepared, source)
     end
     source = _method_jax_source(k; float_type=e.float_type, runtime_checks=e.runtime_checks)
     recipe = _jax_inline(source)
     if !isnothing(recipe)
         e.enable_x64 |= occursin("jax.config.update(\"jax_enable_x64\", True)", source.text)
-        return _JAXCallee("", recipe)
+        return _with_results(_JAXCallee("", recipe), source)
     end
     _emitter_fallback!(:jax_inline, isempty(outputs) ? :effect : first(outputs))
-    _jax_helper!(e, outputs) do io, id
+    helper = _jax_helper!(e, outputs) do io, id
         _emit_pure_jax_source(io, source, id)
     end
+    _with_results(helper, source)
+end
+
+# Each result of a call is held to the example of its name. A transposed vector and a vector are both stored with one axis
+# in JAX, so nothing in the module would tell them apart. Where Julia infers a type, the build has compared the two
+# (`_check_arms`, `_check_rows`). RK reads the text of a called function with the values that it holds, so it has a type also
+# where Julia infers none, as for a function that reads a global without `const`. Compiled Julia asks at each run.
+function _check_jax_axes(e, x::ResolvedCall, results::Vector{Any})
+    isempty(results) && return nothing
+    examples, types, told = Any[get(e.prototypes, q, nothing) for q in x.outputs], results, true
+    # `r, q = f(w)` has one type for its results together.
+    if length(results) == 1 && length(examples) > 1
+        T = only(results)
+        T isa Type && T <: Union{Tuple,NamedTuple} || return nothing
+        types, told = _types_of_fields(T, examples)
+    end
+    length(types) == length(examples) || return nothing
+    for (q, example, T) in zip(x.outputs, examples, types)
+        found = _other_axes(example, T, _value_said(q))
+        isnothing(found) || _refuse_jax_axes(x, found[1], found[2], told ? found[3] : :fields)
+    end
+end
+# The types that `T` gives `fields`, and whether it tells them. RK's type of a choice between two records whose fields
+# differ in type has the names alone. An array can then be of any kind.
+Base.@nospecializeinfer function _types_of_fields(@nospecialize(T::Type), fields::Vector{Any})
+    T isa DataType && !Base.isvatuple(T) && return Any[fieldtypes(T)...], true
+    Any[x isa AbstractArray ? AbstractArray : x isa NamedTuple ? NamedTuple : x isa Tuple ? Tuple : Any for x in fields], false
+end
+# The first array of the example `x`, which stands at `place`, that has another number of axes in the type `T`: its place,
+# its axes and those of the type. These are `:axes` where `T` leaves the number open, as for a choice between a vector and
+# a transposed one, and `:fields` where `T` tells no types for the fields of a record.
+Base.@nospecializeinfer function _other_axes(@nospecialize(x), @nospecialize(T),
+        place::String)::Union{Nothing,Tuple{String,Int,Union{Int,Symbol}}}
+    T isa Type || return nothing
+    if x isa AbstractArray
+        T <: AbstractArray && !(T <: AbstractArray{<:Any,ndims(x)}) || return nothing
+        return place, ndims(x), T <: AbstractVector ? 1 : T <: AbstractMatrix ? 2 : isconcretetype(T) ? ndims(T) : :axes
+    end
+    x isa Union{Tuple,NamedTuple} && T <: Union{Tuple,NamedTuple} || return nothing
+    fields = Any[getfield(x, i) for i in 1:nfields(x)]
+    types, told = _types_of_fields(T, fields)
+    length(types) == length(fields) || return nothing
+    for i in eachindex(fields)
+        found = _other_axes(fields[i], types[i], place * (x isa NamedTuple ? ".$(fieldname(typeof(x), i))" : "[$i]"))
+        isnothing(found) || return told ? found : (found[1], found[2], :fields)
+    end
+    nothing
+end
+_axes_said(n::Int) = n == 1 ? "a vector" : n == 2 ? "a matrix" : "an array with $n axes"
+function _refuse_jax_axes(x::ResolvedCall, place::String, held::Int, given::Union{Int,Symbol})
+    gives = given === :axes ? "can give arrays with different numbers of axes" :
+        given === :fields ? "can give records whose fields differ in type" :
+        "gives " * _axes_said(given) * (given == 2 ? " or a transposed vector" : "")
+    first_way = held == 1 ? "Write `vec(...)` around what gives a transposed vector" :
+        "Give the result the axes of that example"
+    more = given === :axes ? "." : given === :fields ? ", and give the numbers of both records one type." :
+        ", or give `$place` an example with the axes of the result, in `hints` or on an earlier line."
+    throw(ArgumentError("`$place` has the example of $(_axes_said(held)), and $(_call_said(x)) $gives. JAX keeps a transposed " *
+        "vector like a vector, so the module could give another value than Julia. $first_way$more"))
+end
+# The right side of the author's line, with the names of the call for the ports of its kernel.
+function _call_said(x::ResolvedCall)
+    line = _kernel_line(x.kernel)
+    isnothing(line) && return "the line that computes it"
+    said = Dict{Symbol,Any}(p => n for (p, n) in zip(_taken_ports(x.kernel), x.inputs) if _plain_name(n))
+    text = _said_text(_said_replaced(line, said))
+    length(text) <= 100 && !occursin('\n', text) ? "`$text`" : "the line that computes it"
 end
 
 function _jax_helper!(render, e, outputs; prepare=false)
@@ -840,6 +916,7 @@ function _jax_call_target!(e, x)
         isempty(data) ? _jax_callee!(e, x.kernel, x.outputs) :
             _jax_callee!(e, x.kernel, x.outputs, data)
     end
+    _check_jax_axes(e, x, f.results)
     f, ports
 end
 
@@ -1063,8 +1140,24 @@ function _jax_arm!(body, e, out, indent, env, merged, label)
     println(out, inner,"return ", _jax_return(branch, merged, inner))
     f
 end
-function _jax_cond!(e, out, indent, env, condition, yes, no, merged)
-    _jax_assign!(e, out, indent, env, merged,"jax.lax.cond($condition, $yes, $no)";destructure=true)
+# `x` is the branch that is printed. Under `jax.vmap` with a condition that
+# differs between chains, `jax.lax.cond` copies all that an arm reads once per
+# chain. The caller's target closes over its data, which chains share, so a
+# branch that calls it is `rkm_checks.guarded`, which copies no shared value.
+# A module of `runtime_checks=:raise` does not import that helper.
+function _jax_cond!(e, out, indent, env, x, condition, yes, no, merged)
+    branch = _jax_checkify(e.runtime_checks) && _jax_calls_target(e, x) ? "rkm_checks.guarded" : "jax.lax.cond"
+    _jax_assign!(e, out, indent, env, merged,"$branch($condition, $yes, $no)";destructure=true)
+end
+# Whether `x` calls the kernel that gives a chain its log density and gradient, at any depth.
+function _jax_calls_target(e, x)
+    target = _quorum_target(e.graph)
+    isnothing(target) && return false
+    found = false
+    _each_instruction(x) do i
+        i isa _ResolvedCalling && (found |= _resolved_call(e.graph, i).kernel === target)
+    end
+    found
 end
 
 # Let RK decide whether two producers compute the same function of their
@@ -1158,7 +1251,7 @@ function _resolved_jax!(e, out, indent, env, x::ResolvedIf)
         println(out, indent, "    return ", _jax_return(arm.branch, results, indent * "    "))
     end
     merged = (x.merged..., (first(extra) for extra in extras)...)
-    _jax_cond!(e, out, indent, env, "_boolean($(_jax_read(env, x.condition)))", arms[1].name, arms[2].name, merged)
+    _jax_cond!(e, out, indent, env, x, "_boolean($(_jax_read(env, x.condition)))", arms[1].name, arms[2].name, merged)
     for (q, key) in joined
         e.mixed[_jax_snapshot!(e, env, q)] = e.mixed[key]
     end
@@ -1213,7 +1306,7 @@ function _resolved_jax!(e, out, indent, env, x::ResolvedPeelRepeat)
     empty = _jax_arm!(e, out, indent, env, x.merged,"without_"*e.names[x.count]) do inner, branch
         _resolved_jax!(e, out, inner, branch, x.empty)
     end
-    _jax_cond!(e, out, indent, env,"$count > 0", positive, empty, x.merged)
+    _jax_cond!(e, out, indent, env, x,"$count > 0", positive, empty, x.merged)
 end
 function _resolved_jax!(e, out, indent, env, x::ResolvedWhile)
     slots = Tuple(unique((x.condition, x.carried...)))

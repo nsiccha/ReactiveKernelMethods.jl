@@ -1,4 +1,5 @@
 using Test, ReactiveKernelMethods
+import ReactiveKernelsJAX
 
 # A matrix of one row and a transposed vector have the same type of entries and the same axes. Julia calculates in different
 # ways with the two: with `A = [1.0 2.0]` and `w = [1.0, 2.0]`, `A * w` is `[5.0]` and `transpose(w) * w` is `5.0`. A method
@@ -97,6 +98,135 @@ const BUILT = (
     a_vector_of_a_transposed_one = :(w = u > 0 ? vec(transpose(w)) : 2 .* w; x = sum(w)),
     sums_in_the_arms = :(x = u > 0 ? sum(A) : sum(w)),
     products_in_the_arms = :(p = u > 0 ? sum(A * w) : dot(w, w); x = p == 5.0 ? 1.0 : 2.0))
+# Functions of an author, for whose results the build has no shape. Julia infers one type for the results of the first three.
+doubled(w) = 2 .* w
+turned(w) = transpose(w)
+row_of(w) = reshape(w, 1, :)
+either(u, w, A) = u > 0 ? transpose(w) : A
+opaque(w) = Base.inferencebarrier(transpose(w))
+opaque_row(w) = Base.inferencebarrier(reshape(copy(w), 1, :))
+@kernel row_kernel(w) = begin
+    t = sort(w)
+    r = reshape(t, 1, :)
+end
+@kernel turned_kernel(w) = begin
+    t = sort(w)
+    r = transpose(t)
+end
+const A_ROW, A_VECTOR = (; r=[1.0 2.0]), (; r=[1.0, 2.0])
+# The lines, what gives `r` a shape beside them, and words of the refusal. Up to 0.1.102 each of these was built. Compiled Julia
+# then read a matrix where Julia has the transposed vector. With a vector in the other arm `size(r, 1)` was that of the vector.
+const UNSIZED = (
+    a_choice = ("r = u > 0 ? A : transpose(doubled(w)); x = r * w == 10.0 ? 1.0 : 2.0", A_ROW,
+        "One arm of `u > 0 ? A : transpose(doubled(w))` is a matrix and the other a transposed vector"),
+    the_other_order = ("r = ifelse(u > 0, transpose(doubled(w)), A); x = r * w == 10.0 ? 1.0 : 2.0", A_ROW,
+        "One arm of `ifelse(u > 0, transpose(doubled(w)), A)` is a matrix and the other a transposed vector"),
+    turned_by_a_function = ("r = u > 0 ? A : turned(w); x = r * w == 5.0 ? 1.0 : 2.0", A_ROW, "One arm of `u > 0 ? A : turned(w)`"),
+    after_a_line = ("r = zero(A); r = u > 0 ? A : transpose(sort(w)); x = r * w == 5.0 ? 1.0 : 2.0", (;),
+        "One arm of `u > 0 ? A : transpose(sort(w))`"),
+    beside_a_vector = ("r = u > 0 ? w : transpose(doubled(w)); x = size(r, 1) == 1 ? 1.0 : 2.0", A_VECTOR,
+        "One arm of `u > 0 ? w : transpose(doubled(w))` is a vector and the other a transposed vector"),
+    a_row_beside_a_vector = ("r = u > 0 ? w : row_of(w); x = size(r, 1) == 1 ? 1.0 : 2.0", A_VECTOR,
+        "One arm of `u > 0 ? w : row_of(w)` is a vector and the other a matrix"),
+    no_choice = ("r = zero(A); r = transpose(doubled(w)); x = r * w == 10.0 ? 1.0 : 2.0", (;), "`r` is given a transposed vector. "),
+    in_an_if = ("r = zero(A); if u > 0; r = A; else; r = turned(w); end; x = r * w == 5.0 ? 1.0 : 2.0", (;),
+        "`r` is given a transposed vector. "),
+    from_a_kernel = ("r = turned_kernel(w); x = r * w == 5.0 ? 1.0 : 2.0", A_ROW, "`r` is given a transposed vector. "),
+    below_a_name = ("r = let t = doubled(w); u > 0 ? A : transpose(t) end; x = r * w == 10.0 ? 1.0 : 2.0", A_ROW,
+        "`r` can be given a transposed vector or a matrix of one row, and the types do not tell which. "),
+    a_function_with_two = ("r = either(u, w, A); x = r * w == 5.0 ? 1.0 : 2.0", A_ROW, "`r` can be given a transposed vector or a matrix"),
+    beside_a_part_without_a_shape = ("r = (doubled(w), transpose(w)); p = last(r) * w; x = p == 5.0 ? 1.0 : 2.0",
+        (; r=([1.0, 2.0], [1.0 2.0]), p=5.0), "`r` is given a transposed vector. "),
+    without_a_type = ("r = opaque(w); x = r * w == 5.0 ? 1.0 : 2.0", A_ROW, "`r` can be given a transposed vector or a matrix"),
+    # The line reads a transposed vector first, for which it is the same.
+    beside_a_known_one = ("t = transpose(w); r = opaque(w); x = sum(t * w) + (r * w == 5.0 ? 1.0 : 2.0)", A_ROW,
+        "`r` can be given a transposed vector or a matrix"))
+# Lines that read the transposed vector `r = transpose(w)` and have one shape for it and for a matrix of one row, while their
+# answer depends on the kind, and words of the refusal. Up to 0.1.102 the first gave another value in compiled Julia.
+const COMPARED = (
+    a_number = ("x = r * w == 5.0 ? 1.0 : 2.0", "so `r * w == 5.0` can have another answer"),
+    two_vectors = ("x = isequal(transpose(r), w) ? 1.0 : 2.0", "so `isequal(transpose(r), w)` can have another answer"),
+    a_chain = ("x = 3.0 < r * w < 7.0 ? 1.0 : 2.0", "so `3.0 < r * w < 7.0` can have another answer"),
+    # Only the second pair of the chain sees the shape.
+    late_in_a_chain = ("x = u + 4.0 == 5.0 == r * w ? 1.0 : 2.0", "so `u + 4.0 == 5.0 == r * w` can have another answer"),
+    late_in_an_ordered_chain = ("x = u < 3.0 < r * w ? 1.0 : 2.0", "so `u < 3.0 < r * w` can have another answer"),
+    among_numbers = ("x = r * w in (5.0, 6.0) ? 1.0 : 2.0", "so `r * w in (5.0, 6.0)` can have another answer"),
+    among_the_entries_of_a_vector = ("x = r * w in w ? 1.0 : 2.0", "so `r * w in w` can have another answer"),
+    before_a_number = ("x = cmp(r * w, 5.0) == 0 ? 1.0 : 2.0", "so `cmp(r * w, 5.0)` can have another answer"),
+    entries_with_each_other = ("x = allequal((r * w, 5.0)) ? 1.0 : 2.0", "so `allequal((r * w, 5.0))` can have another answer"),
+    one_of_the_entries = ("x = 5.0 in (r * w, u) ? 1.0 : 2.0", "Julia gives `(r * w, u)` another shape"),
+    in_a_let = ("x = let q = r * w; q == 5.0 ? 1.0 : 2.0 end", "Julia gives `q` another shape"),
+    in_a_kernel = ("x = comparing_kernel(r, w)", "so `q == 5.0` can have another answer"),
+    in_the_second_call_of_a_kernel = ("x = comparing_kernel(A, w) + comparing_kernel(r, w)", "so `q == 5.0` can have another answer"),
+    in_an_if = ("if r * w == 5.0; x = 1.0; else; x = 2.0; end", "`r` is given a transposed vector. "))
+@kernel comparing_kernel(r, w) = begin
+    q = r * w
+    y = q == 5.0 ? 1.0 : 2.0
+end
+const COMPARED_ALIKE = (
+    two_products = "x = r * w == r * (2 .* w) ? 1.0 : 2.0",
+    in_order = "x = r * w < r * (2 .* w) ? 1.0 : 2.0",
+    a_matrix = "x = r == A ? 1.0 : 2.0",
+    # The pairs of a chain have operands of other kinds.
+    a_chain = "x = u == r == A ? 1.0 : 2.0",
+    a_number_among_the_entries = "x = 5.0 in r * w ? 1.0 : 2.0",
+    numbers_among_the_entries = "x = any(in(r * w), (5.0, 6.0)) ? 1.0 : 2.0",
+    a_set_of_the_entries = "x = issubset(r * w, (5.0, 6.0)) ? 1.0 : 2.0",
+    among_matrices = "x = r in (B, A) ? 1.0 : 2.0",
+    a_sum = "x = sum(r * w) == 5.0 ? 1.0 : 2.0",
+    a_length = "x = 1.0 * length(r * w)",
+    an_outer_product = "x = sum(transpose(r) * r)",
+    entries = "x = all((r .* A) .> 0.0) ? 1.0 : 2.0")
+# Texts of the same functions that agree with Julia, among them those that the refusals name.
+const BUILT_UNSIZED = (
+    two_vectors = ("r = u > 0 ? w : doubled(w); x = sum(r)", A_VECTOR),
+    two_matrices = ("r = u > 0 ? A : row_of(w); x = sum(r * w)", A_ROW),
+    a_kernel_with_a_matrix = ("r = u > 0 ? A : row_kernel(w); x = sum(r * w)", A_ROW),
+    a_vector_of_a_transposed_one = ("r = u > 0 ? w : vec(transpose(doubled(w))); x = sum(r)", A_VECTOR),
+    read_alike = ("r = zero(A); r = transpose(doubled(w)); x = sum(r .* A)", (;)),
+    read_alike_without_a_type = ("r = opaque(w); x = sum(r)", A_ROW),
+    in_the_line_that_reads_it = ("x = opaque(w) * w", (;)),
+    a_vector_transposed_later = ("r = vec(opaque(w)); x = transpose(r) * w", A_VECTOR),
+    a_filled_matrix = ("r = zero(A); r .= opaque(w); x = sum(r * w)", (;)),
+    a_matrix_filled_with_one = ("r = zero(A); r .= opaque_row(w); x = sum(r * w)", (;)))
+# Functions that read a global without `const`. Julia infers no type for them, so the build cannot tell what they give. The
+# JAX module kept the transposed vector like a vector: up to 0.1.102 `x = sum(r .* w)` was 10.0 there, where Julia has 18.0.
+factor = 2.0
+turned_by_a_global(w) = transpose(factor .* w)
+scaled_by_a_global(w) = factor .* w
+record_by_a_global(w) = (; a=turned_by_a_global(w), b=1.0)
+right_record_by_a_global(w) = (; a=scaled_by_a_global(w), b=1.0)
+two_by_a_global(w) = (turned_by_a_global(w), 1.0)
+const A_RECORD = (; p=(; a=[1.0, 2.0], b=1.0))
+# The lines, the examples, the inputs declared data, and words of the refusal by `jax_source`.
+const UNTYPED = (
+    a_choice = ("r = u > 0 ? w : turned_by_a_global(w); x = sum(r .* w)", A_VECTOR, (),
+        "`r` has the example of a vector, and `u > 0 ? w : turned_by_a_global(w)` can give arrays with different numbers of axes. "),
+    its_size = ("r = u > 0 ? turned_by_a_global(w) : w; x = 1.0 * size(r, 1)", A_VECTOR, (),
+        "and `u > 0 ? turned_by_a_global(w) : w` can give arrays"),
+    beside_data = ("r = u > 0 ? w : turned_by_a_global(w); x = sum(r .* w)", A_VECTOR, (:w,), "can give arrays with different"),
+    no_choice = ("r = turned_by_a_global(w); x = sum(r .* w)", A_VECTOR, (),
+        "`r` has the example of a vector, and `turned_by_a_global(w)` gives a matrix or a transposed vector. "),
+    in_an_if = ("r = zero(w); if u > 0; r = w; else; r = turned_by_a_global(w); end; x = sum(r .* w)", (;), (),
+        "gives a matrix or a transposed vector. "),
+    in_a_record = ("p = record_by_a_global(w); x = sum(p.a .* w)", A_RECORD, (),
+        "`p.a` has the example of a vector, and `record_by_a_global(w)` gives a matrix or a transposed vector. "),
+    two_records = ("p = u > 0 ? right_record_by_a_global(w) : record_by_a_global(w); x = sum(p.a .* w)", A_RECORD, (),
+        "`p.a` has the example of a vector, and `u > 0 ? right_record_by_a_global(w) : record_by_a_global(w)` can give records"),
+    in_a_tuple = ("t = u > 0 ? (w, 1.0) : two_by_a_global(w); x = sum(first(t) .* w)", (; t=([1.0, 2.0], 1.0)), (),
+        "`t[1]` has the example of a vector, and `u > 0 ? (w, 1.0) : two_by_a_global(w)` can give arrays"),
+    two_names = ("r, q = two_by_a_global(w); x = sum(r .* w) + q", (; r=[1.0, 2.0], q=1.0), (), "`r` has the example of a vector, and "),
+    a_vector_for_a_matrix = ("r = scaled_by_a_global(w); x = sum(r .* w)", A_ROW, (),
+        "`r` has the example of a matrix, and `scaled_by_a_global(w)` gives a vector. "))
+# The ways out that the refusals name, and functions without a type that give the shape of the example. JAX has Julia's value.
+const UNTYPED_RIGHT = (
+    a_vector = ("r = u > 0 ? w : scaled_by_a_global(w); x = sum(r .* w)", A_VECTOR, ()),
+    beside_data = ("r = u > 0 ? w : scaled_by_a_global(w); x = sum(r .* w)", A_VECTOR, (:w,)),
+    vec_in_the_arm = ("r = u > 0 ? w : vec(turned_by_a_global(w)); x = sum(r .* w)", A_VECTOR, ()),
+    vec_alone = ("r = vec(turned_by_a_global(w)); x = sum(r .* w)", A_VECTOR, ()),
+    two_right_records = ("p = u > 0 ? right_record_by_a_global(w) : right_record_by_a_global(2 .* w); x = sum(p.a .* w)", A_RECORD, ()),
+    an_example_with_its_axes = ("r = turned_by_a_global(w); x = sum(r .* w)", A_ROW, ()),
+    an_earlier_line = ("r = zero(A); r = turned_by_a_global(w); x = sum(r .* w)", (;), ()))
 state(name, lines) = Core.eval(@__MODULE__, :(@kernel $name(x, u, w, A, B) = begin
     go!() = $lines
 end))
@@ -190,6 +320,51 @@ end
         value = Base.invokelatest(C.in_julia(lines), inputs(u)...)
         s = build(C.state(:built, lines), inputs(u))
         @test (only(values(run!(s))), only(values(transition!(prepare_julia(s))))) == (value, value)
+    end
+    @testset "an arm or a line without a shape: $name" for (name, (text, hints, told)) in pairs(C.UNSIZED)
+        lines = Meta.parse("begin; $text; end")
+        @test all(u -> Base.invokelatest(C.in_julia(lines), inputs(u)...) isa Float64, (1.0, -1.0))
+        @test_throws told build(C.state(:refused, lines), inputs(1.0); hints)
+    end
+    @testset "a comparison that sees the shape: $name" for (name, (text, told)) in pairs(C.COMPARED)
+        lines = Meta.parse("begin; r = transpose(w); $text; end")
+        @test Base.invokelatest(C.in_julia(lines), inputs(1.0)...) isa Float64
+        @test_throws told build(C.state(:refused, lines), inputs(1.0))
+    end
+    @testset "a comparison that does not: $name" for (name, text) in pairs(C.COMPARED_ALIKE)
+        lines = Meta.parse("begin; r = transpose(w); $text; end")
+        value = Base.invokelatest(C.in_julia(lines), inputs(1.0)...)
+        s = build(C.state(:built, lines), inputs(1.0))
+        @test (only(values(run!(s))), only(values(transition!(prepare_julia(s))))) == (value, value)
+    end
+    @testset "built without a shape: $name, u = $u" for (name, (text, hints)) in pairs(C.BUILT_UNSIZED), u in (1.0, -1.0)
+        lines = Meta.parse("begin; $text; end")
+        value = Base.invokelatest(C.in_julia(lines), inputs(u)...)
+        s = build(C.state(:built, lines), inputs(u); hints)
+        @test (only(values(run!(s))), only(values(transition!(prepare_julia(s))))) == (value, value)
+    end
+    @testset "refused by jax_source: $name" for (name, (text, hints, data, told)) in pairs(C.UNTYPED)
+        s = build(C.state(:built, Meta.parse("begin; $text; end")), inputs(-1.0); hints)
+        @test_throws told jax_source(s; data)
+    end
+    # The kernel of both lines is one, and only the second name has another shape.
+    s = build(C.state(:built, :(r = turned_by_a_global(w); q = turned_by_a_global(w); x = sum(r .* w) + sum(q .* w))), inputs(1.0);
+        hints=(; r=[1.0 2.0], q=[1.0, 2.0]))
+    @test_throws "`q` has the example of a vector" jax_source(s)
+    python = get(ENV, "RK_JAX_PYTHON", "")
+    if isempty(python)
+        @test_skip "set RK_JAX_PYTHON to compare the texts without a type in JAX"
+    else
+        mktempdir() do dir
+            for (name, (text, hints, data)) in pairs(C.UNTYPED_RIGHT), u in (1.0, -1.0)
+                lines = Meta.parse("begin; $text; end")
+                value = Base.invokelatest(C.in_julia(lines), inputs(u)...)
+                s = build(C.state(:built, lines), inputs(u); hints)
+                write(joinpath(dir, "$(name)_$(u > 0 ? "first" : "second").py"), jax_source(s; data))
+                write(joinpath(dir, "$(name)_$(u > 0 ? "first" : "second").txt"), "$u $value")
+            end
+            @test success(pipeline(`$python $(joinpath(@__DIR__, "arms_of_a_choice.py")) $dir`; stdout, stderr))
+        end
     end
     # The build decides this choice, so only one arm is there.
     @testset "built: a choice by a name of `constants`, $flag" for flag in (true, false)
