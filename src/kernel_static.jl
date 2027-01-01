@@ -366,11 +366,13 @@ follows from their types. A length that follows from their values, as that of
 a filtered array does, the build cannot tell apart, and no condition covers it.
 One such case it can tell: a size that no array of an entry gives, of a value
 made from a number of an entry, as `zeros(n)`. The build refuses a branch on it.
+
+A field that a table of `constants` fixed has to keep that value.
 """
 function _entry_conditions(s, bodies)
     out = _EntryCondition[]
-    tests = s.build.sizes
-    isempty(tests) && isempty(s.build.ranges) && return out
+    tests, tables = s.build.sizes, s.build.tables
+    isempty(tests) && isempty(s.build.ranges) && isempty(tables) && return out
     renamed = s.build.renamed
     writes = Dict{Symbol,Vector{Symbol}}()
     foreach(body -> _shape_writes!(writes, body), bodies)
@@ -487,6 +489,18 @@ function _entry_conditions(s, bodies)
         end
     end
     isempty(s.build.ranges) || foreach(keep!, _range_conditions(s, bodies, entries))
+    # Each field that a table of `constants` fixed. The example can leave it out where a call gives it, and has no place for it.
+    function fixed!(at::_EntryPath, @nospecialize(fixed), @nospecialize(given))
+        fixed isa Union{NamedTuple,Tuple} || return keep!(_EntryFixed(at, fixed))
+        for i in 1:nfields(fixed)
+            key = fixed isa NamedTuple ? fieldname(typeof(fixed), i) : i
+            there = given isa Union{NamedTuple,Tuple} && isdefined(given, key)
+            k = key isa Int ? key : there ? Base.fieldindex(typeof(given), key) : 0
+            fixed!(_EntryPath(at.name, (at.fields..., key), (at.places..., k)), getfield(fixed, i),
+                there ? getfield(given, key) : _EntryMissing())
+        end
+    end
+    foreach(((name, table),) -> (q = renamed(name); fixed!(_EntryPath(q, (), ()), table, example(q))), tables)
     out
 end
 
@@ -2372,7 +2386,9 @@ function _bind_tables!(s)
     for name in _julia_names(fieldnames(typeof(s.constants)))
         table = getfield(s.constants, name)
         table isa Union{NamedTuple,Tuple} || (ctx.build.constants[name] = table; continue)
-        s.records[name] = _built_record(ctx, name in ctx.entries ? name : nothing, table, String(name))
+        given = name in ctx.entries
+        s.records[name] = _built_record(ctx, given ? name : nothing, table, String(name))
+        given && push!(ctx.build.tables, name => table)
     end
 end
 

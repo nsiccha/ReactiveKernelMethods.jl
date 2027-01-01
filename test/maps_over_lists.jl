@@ -64,6 +64,25 @@ using ReactiveKernelMethods: @kernel
             a += sum(m) + part
         end
     end
+    # The cells are the arrays of the parts, and no copies.
+    same(x) = begin
+        return x
+    end
+    aliased!() = begin
+        made = map(part -> same(part.x), parts)
+        for (part,) in zip(parts)
+            part.x[1] = 100.0
+        end
+        for (m,) in zip(made)
+            a += sum(m)
+        end
+    end
+    unwritten!() = begin
+        made = map(part -> same(part.x), parts)
+        for (m,) in zip(made)
+            a += sum(m)
+        end
+    end
     # Once for each round of a loop of the run.
     rounds!(n) = begin
         for k in 1:n
@@ -87,6 +106,7 @@ both(s; kw...) = (only(run!(s; kw...)), only(transition!(prepare_julia(s); kw...
         (:two!, (; weights=(0.5, 2.0)), 90.0),   # 1 + (2 + 4) + (21 + 29 + 33)
         (:framed!, (;), 30.0),
         (:kept!, (;), 630.0),                    # 30 + 100 + 500
+        (:unwritten!, (;), 24.0),                # 1 + 3 + 20
         (:inside!, (;), 74.0),                   # 1 + (5 + 9 + 5) + (13 + 17 + 19 + 5)
         (:rounds!, (; n=3), 166.0))              # 1 + 29 + (12 + 43) + (18 + 63)
     @test both(build(method; inputs)) == (value, value)
@@ -122,6 +142,9 @@ end
     end
     @test !isempty(said) && all(w -> occursin(w, said), words)
 end
+
+# Julia gives 1 + (100 + 2) + (100 + 7 + 8) = 218. The build has copies, so it refuses the write that they would miss.
+@test_throws "writes into `" build(:aliased!)
 
 # The parts of the run are those of the call.
 @test both(build(:go!); parts=((; wide=true, x=[10.0, 20.0]), PARTS[2])) == (84.0, 84.0)

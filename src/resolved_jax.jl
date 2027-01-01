@@ -1377,7 +1377,9 @@ end
 function _entry_python(a::_EntryPath, read)
     x = read(a.name)
     for (f, i) in zip(a.fields, a.places)
-        x = f isa Symbol ? "($x[$(_jax_name(f))] if isinstance($x, dict) else $x[$(i - 1)])" : "$x[$(i - 1)]"
+        # A field that the example did not have (`_EntryFixed`) has no place in a tuple, and `{}[...]` is a `KeyError`.
+        x = f isa Symbol ? "($x[$(_jax_name(f))] if isinstance($x, dict) else $(iszero(i) ? "{}[$(_jax_name(f))]" : "$x[$(i - 1)]"))" :
+            "$x[$(i - 1)]"
     end
     x
 end
@@ -1428,6 +1430,26 @@ function _entry_python_check(io, indent, condition::_EntryRange, read)
     println(io, indent, "if not isinstance($x, jax.core.Tracer) and not $low <= int($x) <= $high:")
     println(io, indent, "    raise ValueError(", _jax_name(_entry_message(condition)), ")")
 end
+
+# A value that `constants` fixed. What is not known while JAX traces is not asked, as above. A `Symbol` is no value of JAX, and
+# a caller who leaves the field out of a dictionary gives no other value.
+function _entry_python_check(io, indent, condition::_EntryFixed, read)
+    x, fixed = _entry_python(condition.value, read), condition.fixed
+    fixed isa Symbol && return
+    println(io, indent, "try:")
+    println(io, indent, "    _entry_given = ", x)
+    println(io, indent, "except (TypeError, KeyError, IndexError):")
+    println(io, indent, "    _entry_given = ", _fixed_python(fixed))
+    # As a number of Python, since a comparison of an array is traced, as above.
+    isnothing(fixed) || println(io, indent, "_entry_given = getattr(_entry_given, 'item', lambda: _entry_given)() ",
+        "if not isinstance(_entry_given, jax.core.Tracer) else ", _fixed_python(fixed))
+    println(io, indent, "if _entry_given ", isnothing(fixed) ? "is not None" : "!= $(_fixed_python(fixed))", ":")
+    before, after = split(_entry_message(condition, "\0"), '\0')
+    println(io, indent, "    raise ValueError(", _jax_name(String(before)), " + str(_entry_given) + ", _jax_name(String(after)), ")")
+end
+_fixed_python(x::Bool) = x ? "True" : "False"
+_fixed_python(x::Integer) = string(x)
+_fixed_python(::Nothing) = "None"
 
 # The module body of a resolved program, before `bind` wraps it; a resolved
 # quorum module composes two of them, and asks the data itself (`casts`).
