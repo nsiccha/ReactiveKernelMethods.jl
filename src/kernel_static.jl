@@ -93,7 +93,7 @@ Base.@nospecializeinfer function _kernel_known_field(s, @nospecialize(x), field:
     # A state that handed itself to an update of a state it holds: its own value of the name (`_KernelWhole`).
     x isa _KernelWhole && return _kernel_own(x.scope, field)
     if x isa NamedTuple
-        return isdefined(x, field) ? getfield(x, field) : _not_built
+        return isdefined(x, field) ? _record_field(s, x, field) : _not_built
     elseif x isa Symbol
         # The state's own value of the name, as where the field is read (`_kernel_own`): in a text that is
         # read as an extension's the reader is asked, and a field of a held state is that state's slot.

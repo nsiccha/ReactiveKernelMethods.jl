@@ -2026,11 +2026,17 @@ Base.@nospecializeinfer function _hold_state!(s, name::Symbol, @nospecialize(sta
         _holds_record(_kernel_named(scope, n)) || throw(ArgumentError(_shared_said(own, n)))
     end
     # What an equation of the state fixed stays with the state's scope, and the name that its record has for the field
-    # has no quantity. A copy that meets the name in another text asks for it here (`_known_name`).
+    # has no quantity. A text that reads the field asks for it here (`_held_fixed`), and so does a copy (`_known_name`).
+    # The call can give an input under that very name. No equation of the state reads it, as where a state that nobody
+    # holds fixes a name that the call gives, and no other text may take it for the field. So the record that the texts
+    # around the state read has another name for the field, which no quantity has.
+    beside = ctx.build.beside_input
     for n in names
         slot = getfield(record, n)
         fixed = get(scope.records, n, nothing)
-        fixed isa _Built && !haskey(actual, n) && !_declared(ctx, slot) && (ctx.build.fixed[slot] = fixed)
+        fixed isa _Built && !haskey(actual, n) || continue
+        _declared(ctx, slot) && (slot = beside[slot] = _free_slot(ctx, slot))
+        ctx.build.fixed[slot] = fixed
     end
     own = Symbol[getfield(record, n) for n in names if !haskey(actual, n)]
     foreach(m -> append!(own, m.own), values(scope.members))
@@ -2051,7 +2057,8 @@ Base.@nospecializeinfer function _hold_state!(s, name::Symbol, @nospecialize(sta
     # the record's values with it (`_kernel_outward`).
     # The state's own scope keeps the record it was set up with: there the inner state is found first.
     outward = isempty(scope.members) && isempty(scope.records) ? record : NamedTuple{Tuple(names)}(Tuple(Any[
-        _kernel_outward(scope, actual, n, getfield(record, n)) for n in names]))
+        _kernel_outward(scope, actual, n, haskey(actual, n) ? getfield(record, n) :
+            get(beside, getfield(record, n), getfield(record, n))) for n in names]))
     s.members[name] = _KernelMember(scope, isnothing(held) ? state : _holders_view(held), outward, own, held)
     # A text that is handed the record finds the state by it, and asks that state's own scope what the
     # build knows of a field (`_kernel_held`).
@@ -2075,6 +2082,9 @@ end
 # (`_kr_fields_of!`): where no other was read, nothing stands above the line, as in `name = part(name.a)`. And where
 # the method is given a value under the name, as it is for an input of the text itself, Julia reads that value's field
 # before the line and the state's after it: the name is two things, and one of them takes another name.
+#
+# In the text of a state that another holds, the stem is no name of that text: `outer_inner` for the `inner` of `outer`. The
+# call gives the value under the stem, and the text around `outer` can have read it under that name as well.
 function _check_read_above(s, name::Symbol, stem::Symbol, held::Bool, @nospecialize(inline::Tuple), own::Vector{Symbol})
     fields = Symbol[]
     for key in keys(s.source.projections)
@@ -2086,8 +2096,9 @@ function _check_read_above(s, name::Symbol, stem::Symbol, held::Bool, @nospecial
     read = join(("`$name.$f`" for f in fields), ", ")
     is = length(fields) == 1 ? "is" : "are"
     what = held ? "state" : "phase point"
-    stem in s.source.entries && throw(ArgumentError("`$name` names two things here: a value that the method is given, of " *
-        "which $read $is read $(isempty(above) ? "in" : "above") the line `$name = ...`, and the $what that this line " *
+    given = join(("`$stem.$f`" for f in fields), ", ")
+    stem in s.source.entries && throw(ArgumentError("`$stem` names two things here: a value that the method is given, of " *
+        "which $given $is read $(isempty(above) ? "in" : "above") the line `$name = ...`, and the $what that this line " *
         "makes. Give one of the two another name"))
     here = "that makes `$name` a $what$(held ? " held" : "") here"
     isempty(above) && throw(ArgumentError("$read $is read in the line `$name = ...` $here. In that line `$name` is no " *

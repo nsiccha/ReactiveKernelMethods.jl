@@ -404,7 +404,8 @@ and a method's name says what the method does:
 A method is built for the example it is given. Where its text asks
 `isnothing(x)` or `x === nothing`, `x isa T`, or compares `size(x, d)` or
 `length(x)`, the build decides the branch for that example and builds only
-the chosen arm.
+the chosen arm. A field of a state that the text holds can be asked in the
+same way, as in `isnothing(inner.centering)`.
 `program_text` prints each such decision as `holds at entry: ...`, and every
 way of running the method refuses inputs that decide it the other way (a
 `DimensionMismatch` for a size, an `ArgumentError` for a type). Build one

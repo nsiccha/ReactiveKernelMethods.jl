@@ -451,6 +451,7 @@ mutable struct _BuildFacts
     collecting::Int                  # above 0 while the writes of a call are collected, before it is built
     call::String                     # the text of the call that is built next
     text_names::Dict{Symbol,_TextName} # the quantity of each name that a text assigns => the name (`_field_slot`)
+    beside_input::Dict{Symbol,Symbol} # an input of the method with the name of such a field of `fixed` => the name that the field has (`_held_named`)
 end
 _BuildFacts() = _BuildFacts(_BuildFrame(), Dict{Any,Symbol}(), Any[], Any[], :static, 0, Set{Symbol}(), identity, Set{Symbol}(), Symbol[],
     Dict{Symbol,Vector{Symbol}}(), _BankLength[], Any[], IdDict{Any,Any}(), Dict{Symbol,Any}(), Dict{Symbol,Any}(), Dict{Symbol,Any}(), Any[],
@@ -459,7 +460,7 @@ _BuildFacts() = _BuildFacts(_BuildFrame(), Dict{Any,Symbol}(), Any[], Any[], :st
     Set{Symbol}(), Set{Symbol}(), Any[], Dict{Symbol,Pair{Symbol,Symbol}}(), Any[], Pair{String,Symbol}[], Any[], Any[], Any[], Any[], nothing,
     IdDict{Any,Vector{Any}}(), Set{Symbol}(), Any[], Any[], Any[], (), Tuple{Symbol,UnitRange{Int},Symbol}[],
     IdDict{Dict{Symbol,Any},Dict{Symbol,_BoundName}}(), IdDict{Dict{Symbol,Any},Dict{Symbol,_GivenBy}}(), _KnownChange[], Int[],
-    Dict{Symbol,Any}(), Dict{Symbol,Tuple{Symbol,Symbol}}(), 0, "", Dict{Symbol,_TextName}())
+    Dict{Symbol,Any}(), Dict{Symbol,Tuple{Symbol,Symbol}}(), 0, "", Dict{Symbol,_TextName}(), Dict{Symbol,Symbol}())
 
 # The arguments are a dictionary, since each call and each lifted operand adds
 # names: a `NamedTuple` of them would be a new type, and new code, every time.
@@ -555,7 +556,7 @@ function _kernel_named(s, n::Symbol)
     end
     haskey(s.members, n) && return _member_record(s.members[n])
     held = _until_given(s, _record_get(s.groups, n, n === :__self__ ? :self : _scratch_slot(s, n)))
-    held isa _Unlike ? _unlike_read(s, held) : held
+    held isa _Unlike ? _unlike_read(s, held) : _held_named(s, n, held)
 end
 # What a holder reads of a state inside it: its inputs and fields, and the
 # records that its equations and its updates have made so far, as in
@@ -718,10 +719,26 @@ Base.@nospecializeinfer function _kernel_field(s, @nospecialize(x::NamedTuple), 
     isdefined(x,field) || throw(ArgumentError(
         "no reactive field $field declared by the state kernel; available fields: $(keys(x)). " *
         "Declare a state field, or use a local and export it with a terminal return; adding an input alone does not declare a field."))
-    # A field of a held state to which an update of that state gave a value of the build (kernel_known.jl).
-    member = _bound_member(s, x)
-    isnothing(member) || !_is_bound(member.scope, field) ? getfield(x,field) : _kernel_ref(member.scope, field)
+    _record_field(s, x, field)
 end
+# What the field `field`, which the record `x` has, stands for where a text reads it or asks a condition about it. The
+# record of a held state names a quantity for each field, and what the build knows of a field stays with that state: what
+# an update of it gave the field (kernel_known.jl), and what an equation of it fixed (`_held_fixed`).
+Base.@nospecializeinfer function _record_field(s, @nospecialize(x::NamedTuple), field::Symbol)
+    member = _bound_member(s, x)
+    isnothing(member) || !_is_bound(member.scope, field) || return _kernel_ref(member.scope, field)
+    _held_fixed(s.source, getfield(x, field))
+end
+# The value that an equation of a held state fixed for the field with the name `slot`, as `nothing` for `centering` of
+# `inner` under `inner_centering`. No quantity has that name, so a text that reads it, with the dot or as the name alone,
+# reads the value, and a condition that asks for it is decided as in the held state's own text. Any other name is itself.
+_held_fixed(ctx, slot::Symbol) = get(ctx.build.fixed, slot, slot)
+Base.@nospecializeinfer _held_fixed(ctx, @nospecialize(x)) = x
+# The same for the name `n` of a text, whose quantity would be `slot`. Where the call gives an input under the name of the
+# field, the field has another name (`_hold_state!`). A name of the text's own header is no name of the field.
+_held_named(s, n::Symbol, slot::Symbol) = _held_fixed(s.source,
+    haskey(s.source.build.beside_input, slot) && !_in_header(s, n) ? s.source.build.beside_input[slot] : slot)
+Base.@nospecializeinfer _held_named(s, n::Symbol, @nospecialize(x)) = x
 _kernel_field(s, x::Symbol, field::Symbol) = x === :self ? _kernel_own(s, field) : _project!(s.source, x, field)
 # A field of the state that handed itself to an update of a state it holds: what the name is in that
 # state's text, whatever the text that reads it has under the same name. The pass that collects what an
@@ -2466,9 +2483,16 @@ end
 # Whether the state whose text the scope reads has a value `name`. Of a state that another holds, and of an extension, the
 # text says it. The method's own states are not kept apart: what one of them has, the other can read.
 function _state_has(s, name::Symbol)
-    state = get(s.source.build.texts,s.records,isnothing(s.reader) ? nothing : s.reader.owner)
+    state = _state_read(s)
     state isa _KernelState && return name in state.inputs || name in state.fields
     name in s.source.entries || name in s.source.build.assigned || _declared(s.source,name)
+end
+# The state that another holds, or the extension, whose text the scope reads, and `nothing` for the method's own states.
+_state_read(s) = get(s.source.build.texts,s.records,isnothing(s.reader) ? nothing : s.reader.owner)
+# Whether the header of the text that the scope reads has the input `name`.
+function _in_header(s, name::Symbol)
+    state = _state_read(s)
+    any(x -> x isa _KernelState && name in x.inputs, isnothing(state) ? s.source.build.states : (state,))
 end
 
 # The local names of the fields, the requested ports and the original inputs.
@@ -2613,7 +2637,7 @@ Base.@nospecializeinfer function _kernel_bodies(ctx, @nospecialize(states::Tuple
     if !isnothing(selected)
         # An entry's return takes precedence over a record of the same name.
         for n in selected
-            haskey(returned, n) || _check_known_output(ctx.build, n)
+            haskey(returned, n) || _check_known_output(env, n)
             if haskey(returned, n)
                 value = returned[n]
             elseif haskey(env.records, n) && !(env.records[n] isa Union{_KernelBank,_NamedQuantities})

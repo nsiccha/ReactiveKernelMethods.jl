@@ -54,7 +54,7 @@ warmup = [
 authoring = [
     "sampler_authoring.jl", "update_syntax.jl", "loop_variables.jl", "build_values_of_names.jl",
     "states_together.jl", "bound_call_arguments.jl",
-    "heads_of_calls.jl", "number_types.jl", "shared_names.jl",
+    "heads_of_calls.jl", "number_types.jl", "shared_names.jl", "held_fixed_fields.jl",
     "jax_static_sizes.jl", "jax_mixed_ranges.jl", "jax_prepared_metadata.jl", "jax_declared_data.jl",
 ]
 

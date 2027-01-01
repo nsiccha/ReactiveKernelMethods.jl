@@ -9,6 +9,37 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.106
+
+### A field that a held state fixes when the method is built
+
+- A state can hold another one whose equation the build decides, as
+  `centering = isnothing(prior) ? nothing : prior.shift`. Without a prior,
+  `centering` is `nothing`. The state that holds it as `inner` can now ask for
+  the field: `isnothing(inner.centering)` is decided when the method is built,
+  as in the held state's own text. The same holds for `outer.inner.centering`,
+  for an update that is handed the state, for the field as an input of another
+  state or as an argument, and for a `Symbol` and a `Bool` from a table of
+  `constants`. Earlier versions stopped with "cannot infer sampler layout for
+  inner_centering".
+- A wrong result without an error is repaired. Where the call gave an input
+  `inner_centering` and there was no prior, the held state took the arm for
+  `nothing` and its holder the arm for a value. Both take the arm for `nothing`
+  now, and the input has no effect, as where no state holds `centering`. Rerun
+  a method that was given such an input. An input with that name in the header
+  of the text itself is the text's own value, as before.
+- `isnothing(inner.seen)` is decided too where an update of `inner` has given
+  `seen` the value `nothing`. It was refused.
+- A field of this kind among the `outputs` is refused in words that say why.
+  For a state that nobody holds, the call ended in a `TypeError`.
+- Still refused: such a field of a copy, `snap.centering` after
+  `snap = inner`, and of `(; inner..., extra)`. Read `inner.centering`. A
+  function that is given the whole state does not get a field that is `nothing`
+  or a `Symbol`, and fails when it reads it.
+- Where a held state holds another one as `inner` and the call gives a value
+  `outer_inner`, the refusal "names two things here" says `outer_inner`, and
+  not `inner`.
+
 ## 0.1.104
 
 ### A name that a held value already has

@@ -1,0 +1,225 @@
+# A field that an equation of a held state fixes when the method is built: `centering` of `inner`, which is `nothing` where
+# the method is given no prior. The run has no quantity for it. The held state's own text was always built for the value.
+# The text that holds the state read `inner.centering` as a quantity `inner_centering`. Up to 0.1.105 the build stopped
+# there, and where the call gave an input of that name, the holder took the arm for a value and the held state the other.
+#
+# Each text is built with a prior and without one. The numbers are those of Julia, written down by hand.
+module TestHeldFixedFields
+
+using Test, ReactiveKernelMethods
+using ReactiveKernelMethods: @kernel
+
+@kernel part(n, prior) = begin
+    centering = isnothing(prior) ? nothing : prior.shift
+    add!() = begin
+        if isnothing(centering)
+            n += 1
+        else
+            n += centering
+        end
+    end
+end
+@kernel middle(n, prior) = begin
+    inner = part(n, prior)
+    go!() = begin
+        add!(inner)
+    end
+end
+@kernel taker(m, by) = begin
+    bump!() = begin
+        if isnothing(by)
+            m += 1
+        else
+            m += by
+        end
+    end
+end
+@kernel tell!(t, out) = begin
+    if isnothing(t.centering)
+        out.v = 10.0
+    else
+        out.v = 20.0 + t.centering
+    end
+end
+@kernel moded(n, cfg) = begin
+    mode = cfg.mode
+    enabled = cfg.on
+    add!() = begin
+        if mode === :plain
+            n += 1
+        else
+            n += 100
+        end
+        n += enabled ? 0.25 : 0.5
+    end
+end
+@kernel switched(n, cfg) = begin
+    enabled = cfg.on
+    add!() = begin
+        n += enabled ? 1 : 100
+    end
+end
+@kernel optional(n; by=nothing) = begin
+    add!() = begin
+        if isnothing(by)
+            n += 1
+        else
+            n += by
+        end
+    end
+end
+@kernel clears(n) = begin
+    clear!() = begin
+        n += 1
+        seen = nothing
+    end
+end
+# The header has an input with the name that the field of `inner` has in the method.
+@kernel names_it(n, prior, inner_centering) = begin
+    inner = part(n, prior)
+    go!() = begin
+        add!(inner)
+        kept = isnothing(inner.centering) ? 10.0 + inner_centering : 20.0
+    end
+end
+whole(t) = t.enabled ? 10.0 : 20.0
+
+# The state `t` of the lines `equations` and of an update `step!` of the lines `update`.
+const TEXTS = Ref(0)
+text(header, equations, update) = Core.eval(@__MODULE__, Meta.parse(
+    "@kernel text_$(TEXTS[] += 1)($header) = begin\n$equations\nstep!() = begin\n$update\nend\nend"))
+built(state, inputs, outputs; options...) =
+    Base.invokelatest(compile_state_transition, state, :step!, inputs; outputs, options...)
+# What the method gives, by the interpreter and as compiled Julia.
+function gives(state, inputs, expected; options...)
+    method = built(state, inputs, keys(expected); options...)
+    @test isequal(NamedTuple(Base.invokelatest(run!, method)), expected)
+    @test isequal(NamedTuple(Base.invokelatest(transition!, Base.invokelatest(prepare_julia, method))), expected)
+end
+const PART = "inner = part(n, prior)"
+const ASKS = """
+    if isnothing(READ)
+        r = 10.0
+    else
+        r = 20.0 + READ
+    end"""
+asks(read) = replace(ASKS, "READ" => read)
+# A text, the name that the field has in `inputs` and `outputs`, and `(n, r)` without a prior and with the shift 0.5.
+const ARMS = [
+    "a condition in an update" => (PART, "add!(inner)\n$(asks("inner.centering"))", :inner_centering, (2.0, 10.0), (1.5, 20.5)),
+    "`!== nothing`" => (PART, "add!(inner)\nr = inner.centering !== nothing ? 20.0 + inner.centering : 10.0",
+        :inner_centering, (2.0, 10.0), (1.5, 20.5)),
+    "an equation" => ("$PART\nshown = isnothing(inner.centering) ? 1.0 : 2.0 * inner.centering", "add!(inner)\nr = shown",
+        :inner_centering, (2.0, 1.0), (1.5, 1.0)),
+    "two dots deep" => ("outer = middle(n, prior)", "go!(outer)\n$(asks("outer.inner.centering"))", :outer_inner_centering,
+        (2.0, 10.0), (1.5, 20.5)),
+    "the input of another state" => ("$PART\nm = 3.0\nother = taker(m, inner.centering)",
+        "add!(inner)\nbump!(other)\nr = other.m", :inner_centering, (2.0, 4.0), (1.5, 3.5)),
+    "a name that an equation gives the field" => ("$PART\nmine = inner.centering", "add!(inner)\n$(asks("mine"))",
+        :inner_centering, (2.0, 10.0), (1.5, 20.5)),
+    "a name that an update gives the field" => (PART, "add!(inner)\nmine = inner.centering\n$(asks("mine"))",
+        :inner_centering, (2.0, 10.0), (1.5, 20.5)),
+    "a field of a named tuple" => (PART, "add!(inner)\nrec = (; at=inner.centering, more=1.0)\n$(asks("rec.at"))",
+        :inner_centering, (2.0, 10.0), (1.5, 20.5)),
+    "an argument" => ("$PART\nshow!(by) = begin\n$(asks("by"))\nend", "add!(inner)\nshow!(inner.centering)",
+        :inner_centering, (2.0, 10.0), (1.5, 20.5)),
+    "the name alone" => (PART, "add!(inner)\n$(asks("inner_centering"))", :inner_centering, (2.0, 10.0), (1.5, 20.5)),
+    "a write that the other arm has" => (PART, """
+        add!(inner)
+        r = 1.0
+        if !isnothing(inner.centering)
+            inner.centering = 3.0
+            r = 2.0
+        end""", :inner_centering, (2.0, 1.0), (1.5, 2.0)),
+    "a copy that is written back" => (PART, "snap = inner\nadd!(inner)\nadd!(inner)\ninner = snap\nadd!(inner)\n" *
+        asks("inner.centering"), :inner_centering, (2.0, 10.0), (1.5, 20.5)),
+]
+const NONE, SOME = (; n=1.0, r=0.0, prior=nothing), (; n=1.0, r=0.0, prior=(; shift=0.5))
+
+@testset "the holder reads what its held state fixed: $name" for (name, (equations, update, slot, none, some)) in ARMS
+    state = text("n, prior, r", equations, update)
+    gives(state, NONE, NamedTuple{(:n, :r)}(none))
+    gives(state, SOME, NamedTuple{(:n, :r)}(some))
+    # An input with the name of the field changes nothing, as where the state is held by none (below).
+    gives(state, merge(NONE, NamedTuple{(slot,)}((7.0,))), NamedTuple{(:n, :r)}(none))
+end
+
+@testset "a state that is held by none" begin
+    state = text("prior, r", "centering = isnothing(prior) ? nothing : prior.shift", asks("centering"))
+    gives(state, (; r=0.0, prior=nothing), (; r=10.0))
+    gives(state, (; r=0.0, prior=nothing, centering=7.0), (; r=10.0))
+end
+
+@testset "an update that is handed the held state" begin
+    state = text("n, prior, out", PART, "add!(inner)\ntell!(inner, out)")
+    gives(state, (; n=1.0, prior=nothing, out=(; v=0.0)), (; n=2.0, out=(; v=10.0)))
+    gives(state, (; n=1.0, prior=nothing, out=(; v=0.0), inner_centering=7.0), (; n=2.0, out=(; v=10.0)))
+    gives(state, (; n=1.0, prior=(; shift=0.5), out=(; v=0.0)), (; n=1.5, out=(; v=20.5)))
+end
+
+@testset "a `Symbol` and a `Bool` of a table of `constants`" begin
+    state = text("n, r", "inner = moded(; n, cfg=rule)", """
+        add!(inner)
+        if inner.mode === :plain
+            r = 10.0
+        else
+            r = 20.0
+        end
+        r += inner.enabled ? 1.0 : 2.0""")
+    inputs = (; n=1.0, r=0.0)
+    for (mode, on, expected) in ((:plain, true, (; n=2.25, r=11.0)), (:plain, false, (; n=2.5, r=12.0)),
+            (:other, true, (; n=101.25, r=21.0)), (:other, false, (; n=101.5, r=22.0)))
+        constants = (; rule=(; mode, on))
+        gives(state, inputs, expected; constants)
+        gives(state, merge(inputs, (; inner_enabled=!on)), expected; constants)
+    end
+    # The same value in a copy, for a function that takes the state whole, and as a number.
+    for (update, r) in ("snap = inner\nadd!(inner)\nr = snap.enabled ? 10.0 : 20.0" => 10.0,
+            "add!(inner)\nr = whole(inner)" => 10.0, "add!(inner)\nr = 3.0 * inner.enabled" => 3.0)
+        state = text("n, r", "inner = switched(; n, cfg=rule)", update)
+        for more in ((;), (; inner_enabled=false))
+            gives(state, merge(inputs, more), (; n=2.0, r); constants=(; rule=(; on=true)))
+        end
+    end
+end
+
+@testset "an input of the held state that is left out" begin
+    state = text("n, r", "inner = optional(n)", "add!(inner)\n$(asks("inner.by"))")
+    gives(state, (; n=1.0, r=0.0), (; n=2.0, r=10.0))
+    # Here the name is that of an input, and the call gives it.
+    gives(state, (; n=1.0, r=0.0, inner_by=3.0), (; n=4.0, r=23.0))
+end
+
+@testset "a field to which an update of the held state gives `nothing`" begin
+    state = text("n, r", "inner = clears(n)", "clear!(inner)\nr = isnothing(inner.seen) ? 10.0 : 20.0")
+    gives(state, (; n=1.0, r=0.0), (; n=2.0, r=10.0))
+end
+
+@testset "an input of the text's own header with the name of the field" begin
+    update = "add!(inner)\nr = isnothing(inner.centering) ? 10.0 + inner_centering : 20.0"
+    given = merge(NONE, (; inner_centering=7.0))
+    gives(text("n, prior, r, inner_centering", PART, update), given, (; n=2.0, r=17.0))
+    gives(text("n, prior, r; inner_centering=3.0", PART, update), NONE, (; n=2.0, r=13.0))
+    # In the text of a state that is held in turn.
+    state = text("n, prior, r, x", "outer = names_it(n, prior, x)", "go!(outer)\nr = outer.kept")
+    gives(state, merge(NONE, (; x=7.0)), (; n=2.0, r=17.0))
+end
+
+@testset "refused: $name" for (name, update, outputs, words) in (
+        ("read as a number", "add!(inner)\nr = n + inner.centering", (:n, :r),
+            "a part that is `nothing` here is read as a value"),
+        ("written", "add!(inner)\ninner.centering = 3.0", (:n, :r),
+            "`inner.centering` is nothing, fixed when the method is built"),
+        ("an output", "add!(inner)", (:n, :inner_centering), "the output `inner_centering` is nothing, fixed when the " *
+            "method is built, and the run has no value to give back for it. Leave it out of `outputs`"))
+    for more in ((;), (; inner_centering=7.0))
+        @test_throws words built(text("n, prior, r", PART, update), merge(NONE, more), outputs)
+    end
+end
+@testset "refused: an output that an equation of the state itself fixed" begin
+    state = text("prior, r", "centering = isnothing(prior) ? nothing : prior.shift", "r = 1.0")
+    @test_throws "the output `centering` is nothing, fixed when the method is built" built(state, (; r=0.0, prior=nothing),
+        (:r, :centering))
+end
+
+end
