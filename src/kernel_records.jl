@@ -1650,6 +1650,18 @@ function _whole_type(ctx, x::Symbol; spare::Bool=false)
     isnothing(found) ? nothing : _whole_type(typeof(something(found)))
 end
 _whole_type(@nospecialize(T)) = T <: NamedTuple && isconcretetype(T) ? T : nothing
+"""The quantity for entry `i` of the quantity `x`, which holds a tuple of the type `T`."""
+function _tuple_entry!(ctx, x::Symbol, @nospecialize(T), i::Int)
+    get!(ctx.projections, x => Symbol(i)) do
+        name = _source_slot(ctx, _field_slot(ctx, Symbol(x, :_, i), i))
+        value = Expr(:ref, :x, i)
+        ctx.quantities[ctx.index[name]] = Quantity(name, (x,), _record_equation(ctx, [:x], value, (x,)))
+        ctx.types[name] = fieldtype(T, i)
+        push!(ctx.roots, name)
+        _layout_rule!(_MathLayout([:x], Any[value], @__MODULE__), ctx, (name,), (x,))
+        name
+    end
+end
 # A tuple used by zip has one projection per part. As with named tuples,
 # reads of the whole after a write must see the newly assembled value.
 function _zip_parts!(ctx, x::Symbol)
@@ -1659,15 +1671,7 @@ function _zip_parts!(ctx, x::Symbol)
     get!(ctx.types, x, T)
     items = Any[]
     for i in 1:fieldcount(T)
-        entry = get!(ctx.projections, x => Symbol(i)) do
-            name = _source_slot(ctx, _field_slot(ctx, Symbol(x, :_, i), i))
-            value = Expr(:ref, :x, i)
-            ctx.quantities[ctx.index[name]] = Quantity(name, (x,), _record_equation(ctx, [:x], value, (x,)))
-            ctx.types[name] = fieldtype(T, i)
-            push!(ctx.roots, name)
-            _layout_rule!(_MathLayout([:x], Any[value], @__MODULE__), ctx, (name,), (x,))
-            name
-        end
+        entry = _tuple_entry!(ctx, x, T, i)
         push!(items, _unpack!(ctx, entry))
     end
     parts = Tuple(items)

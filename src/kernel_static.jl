@@ -2369,32 +2369,28 @@ end
 
 Base.@nospecializeinfer function _built_record(ctx, slot, @nospecialize(table), path::String)
     if table isa Tuple
-        isnothing(slot) || throw(ArgumentError(
-            "`constants` gives $path as a list, and $path is an input too; a list of parts with fields of both kinds is not taken yet"))
-        return Tuple(Any[_built_field(ctx, nothing, getfield(table, i), "$path[$i]") for i in 1:nfields(table)])
+        isnothing(slot) && return Tuple(Any[_built_field(ctx, nothing, getfield(table, i), "$path[$i]") for i in 1:nfields(table)])
+        # One entry of the input for each entry of the list. An entry with fields of both kinds is a record as a table is.
+        T = get(ctx.types, slot, Any)
+        T <: Tuple && isconcretetype(T) || throw(ArgumentError(
+            "`constants` fixes entries of $path, and the input $path is no tuple"))
+        fieldcount(T) == nfields(table) || throw(ArgumentError(
+            "`constants` gives $path $(nfields(table)) entries, and the input gives it $(fieldcount(T)); give one for each"))
+        example = _table_example(ctx, slot)
+        return Tuple(Any[_fixed_part(ctx, () -> _tuple_entry!(ctx, slot, T, i), getfield(table, i),
+            example isa Tuple ? getfield(example, i) : getfield(table, i), "$path[$i]") for i in 1:nfields(table)])
     end
     names, values = Symbol[], Any[]
     if !isnothing(slot)
         T = get(ctx.types, slot, Any)
         T <: NamedTuple && isconcretetype(T) || throw(ArgumentError(
             "`constants` fixes fields of $path, and the input $path is no named tuple"))
-        found = isnothing(ctx.layouts) ? nothing : _layout_found(ctx, slot)
-        example = isnothing(found) ? nothing : something(found)
+        example = _table_example(ctx, slot)
         for field in fieldnames(T)
             push!(names, field)
-            if !isdefined(table, field)
-                push!(values, _project!(ctx, slot, field))
-                continue
-            end
-            fixed = getfield(table, field)
-            if fixed isa Union{NamedTuple,Tuple}
-                push!(values, _built_record(ctx, _project!(ctx, slot, field), fixed, "$path.$field"))
-            else
-                given = example isa NamedTuple ? getfield(example, field) : fixed
-                isequal(given, fixed) || throw(ArgumentError(
-                    "`constants` fixes $path.$field to $(repr(fixed)), and the input gives $(repr(given))"))
-                push!(values, _built_leaf(fixed, "$path.$field"))
-            end
+            push!(values, !isdefined(table, field) ? _project!(ctx, slot, field) :
+                _fixed_part(ctx, () -> _project!(ctx, slot, field), getfield(table, field),
+                    example isa NamedTuple ? getfield(example, field) : getfield(table, field), "$path.$field"))
         end
     end
     for field in _julia_names(fieldnames(typeof(table)))
@@ -2403,6 +2399,19 @@ Base.@nospecializeinfer function _built_record(ctx, slot, @nospecialize(table), 
         push!(values, _built_field(ctx, nothing, getfield(table, field), "$path.$field"))
     end
     NamedTuple{Tuple(names)}(Tuple(values))
+end
+# What the build knows of the value of an input that a table of `constants` has too, or `nothing`.
+function _table_example(ctx, slot::Symbol)
+    found = isnothing(ctx.layouts) ? nothing : _layout_found(ctx, slot)
+    isnothing(found) ? nothing : something(found)
+end
+# A field or an entry that the table fixes, of an input that gives it `given`. `quantity` makes the quantity for it, which only
+# a table or a list inside needs.
+Base.@nospecializeinfer function _fixed_part(ctx, quantity::Function, @nospecialize(fixed), @nospecialize(given), path::String)
+    fixed isa Union{NamedTuple,Tuple} && return _built_record(ctx, quantity(), fixed, path)
+    isequal(given, fixed) || throw(ArgumentError(
+        "`constants` fixes $path to $(repr(fixed)), and the input gives $(repr(given))"))
+    _built_leaf(fixed, path)
 end
 _built_field(ctx, slot, @nospecialize(value), path) = value isa Union{NamedTuple,Tuple} ?
     _built_record(ctx, slot, value, path) : _built_leaf(value, path)
