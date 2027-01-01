@@ -180,7 +180,8 @@ function row_fixture()
     (; geo, m, count=counts[p], field, plan, values=native(HYPER), slopes)
 end
 const ROW_CASES = (("full", true, false), ("scale", false, true), ("none", false, false))
-row_plan(fx, full, scale_only) = (; fx.plan..., full=fx.plan.active .& full, scale_only=fx.plan.active .& scale_only)
+row_plan(fx, full, scale_only) = (; fx.plan..., full=[a && full for a in fx.plan.active],
+    scale_only=[a && scale_only for a in fx.plan.active])
 
 # The same field with what a section reads of it. Coordinate 1 belongs to
 # station 1 and has the first of all control logits. Coordinate 2 is retained
@@ -266,10 +267,18 @@ const BOUND = (; NAMED..., centering_control=RKM.MappedKernel(NAMED.centering_co
 # stations of a bucket are structured.
 compiled(state, method, inputs, outputs; constants=(;), hints=(;)) =
     compile_state_transition(state, method, inputs; bindings=BOUND, outputs, constants, hints)
-# The build cannot know the shape of what a derivative kernel returns, so `hints` has an example of its results: the
-# factor of two channels and a row of `plan`, each with its slope in one coordinate.
-slope_examples(plan) = (; field_lkj_tangent=(zeros(2, 2), zeros(2, 2)),
-    conditional_row_tangent=(zeros(size(plan.parent, 1) + 1), zeros(size(plan.parent, 1) + 1)))
+# The build cannot know the shape of what a derivative kernel returns, nor that of BRM's kernels that run loops of their
+# own. So `hints` has an example of their results: the solve of a pattern of `field`, the factor of two channels and a
+# row of `plan`, and the last two with their slope in one coordinate.
+function system_examples(field)
+    n = size(field.geometry.active, 1) - 1
+    (; field_system=(; weights=zeros(n), variance=0.0, factor=zeros(n, n), pivot=0.0))
+end
+function row_examples(field, plan)
+    row, factor = zeros(size(plan.parent, 1) + 1), zeros(2, 2)
+    (; system_examples(field)..., field_lkj=factor, field_lkj_tangent=(factor, factor), sweep_row=row,
+        conditional_row_tangent=(row, row))
+end
 
 # What a step computes of the packed fields for one owner, in the order the
 # iteration calls the texts: the draws of the readers, the laws at the global
@@ -324,7 +333,7 @@ end
     end
 end
 solved_rows_of(fx, plan) = compiled(_row_pass, :rows, (; table=fx.field, start=blank_section(fx.field, plan), plan,
-    globals=HYPER), (:values, :slopes, :valid); hints=slope_examples(plan))
+    globals=HYPER), (:values, :slopes, :valid); hints=row_examples(fx.field, plan))
 
 # The methods of one section in the order a term calls them, with their
 # results under names. `model_slope` stands for the model's slope in the field
@@ -513,7 +522,7 @@ end
     b, variance, factor, pivot = BRM._svi_field_pattern_solve(correlation[2:end, 2:end], correlation[2:end, 1])
     @test pivot == 1 && variance > 0
     s = compiled(_pattern_pass, :conditional, (; table=fx.field, p, spatial, temporal),
-        (:weights, :variance, :system, :solved, :spatial_slope, :temporal_slope))
+        (:weights, :variance, :system, :solved, :spatial_slope, :temporal_slope); hints=system_examples(fx.field))
     on_targets(s, "conditional_$p") do at
         @test at.solved
         @test at.weights ≈ b atol=1e-12
@@ -625,7 +634,7 @@ end
     saved = 0.8 + only(BRM._svi_carried_shift([0.3 -0.2], HYPER[1:2], [0.05, -0.1]))
     s = compiled(_section_pass, :section!, (; table=fx.field, start=blank_section(fx.field, fx.plan), fx.plan,
         globals=HYPER, fx.joint, fx.logits), (:valid, :raw, :kept, :c, :D, :H, :logD, :w, :logsd, :J);
-        hints=(; slope_examples(fx.plan)..., centering_control=zeros(length(fx.plan.ids))))
+        hints=(; row_examples(fx.field, fx.plan)..., centering_control=zeros(length(fx.plan.ids))))
     on_targets(s, "section") do at
         @test at.valid
         @test at.kept == [0, 1, 0]

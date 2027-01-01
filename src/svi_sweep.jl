@@ -16,10 +16,10 @@
 # index the rows of the section, slots a station's point, positions the joint
 # point of all coordinates and cells a station's control logits. The joint
 # point of a step holds the global draw and one draw of every station the batch
-# reads. The conventions are those of `svi_fields.jl`. `sweep_*`, `field_*`,
-# `centering_control` and `carried_shift` are BRM's kernels, called by name as
-# that file says (`centering_control` is bound mapped over an array of logits,
-# as in `svi_station_terms.jl`). The kernel `length_scale` and the state
+# reads. The conventions are those of `svi_fields.jl`. `sweep_*`, `field_*` and
+# `centering_control` are BRM's kernels, called by name as that file says
+# (`centering_control` is bound mapped over an array of logits, as in
+# `svi_station_terms.jl`). The kernel `length_scale` and the state
 # `_field_patterns` are that file's. The model is called by name, and the
 # names are bound where a method is built: `station_logdensity_slope(joint,
 # owner)` gives a station's density with its slope in the joint point, and
@@ -97,19 +97,22 @@ _field_factor_tangent(field_lkj) = _derivative_call(
         K = correlation(patterns; p, spatial=spatial.value, temporal=temporal.value)
         count, c = field.count[p], field.c[p]
         row = conditional_row(K.value, L, count, c, field_system, sweep_row)
-        entries = eachindex(row.values)
-        slope = zeros(length(entries), length(field.hyper))
+        last_entry = length(row.values)
+        slope = zeros(length(row.values), length(field.hyper))
         # A row without slopes takes no derivative.
         if full || scale_only
             # The slope of the whole row along each hyperparameter, one column each.
             along = stack([row_slope(; K, L, dL=dL[:, :, u], spatial=spatial.slope * (u == field.spatial.place),
                 temporal=temporal.slope * (u == field.temporal.place), count, c) for u in eachindex(field.hyper)])
-            slope = [full || e == last(entries) ? along[e, u] : zero(eltype(row.values))
-                for e in entries, u in eachindex(field.hyper)]
+            slope = [full || e == last_entry ? along[e, u] : zero(eltype(row.values))
+                for e in eachindex(row.values), u in eachindex(field.hyper)]
         end
+        # The last entry becomes the log of the scale, and its slopes those of the log.
         scale = sweep_logsd(row.values[end], slope[end, :])
-        return (; values=[row.values[1:end-1]; scale.logsd], slopes=[slope[1:end-1, :]; transpose(scale.partials)],
-            valid=row.valid)
+        values = [e == last_entry ? scale.logsd : row.values[e] for e in eachindex(row.values)]
+        slopes = [e == last_entry ? scale.partials[u] : slope[e, u]
+            for e in eachindex(row.values), u in eachindex(field.hyper)]
+        return (; values, slopes, valid=row.valid)
     end
 
     # The rows of the coordinates `plan.ids`, with their slopes in the field's
@@ -118,9 +121,9 @@ _field_factor_tangent(field_lkj) = _derivative_call(
     # field without hyperparameters has its rows in `field.values`, so a field
     # whose rows are solved has at least one.
     solved_rows(; plan, globals) = begin
-        rows, entries = eachindex(plan.ids), size(plan.parent, 1) + 1
+        entries = size(plan.parent, 1) + 1
         if !isnothing(field.values)
-            return (; values=field.values[:, field.pattern[plan.ids]], slopes=zeros(entries, 0, length(rows)),
+            return (; values=field.values[:, field.pattern[plan.ids]], slopes=zeros(entries, 0, length(plan.ids)),
                 valid=true)
         end
         x = globals[field.hyper]
@@ -129,13 +132,14 @@ _field_factor_tangent(field_lkj) = _derivative_call(
         L = isnothing(field.known) ? field_lkj(x[field.places], field.channels) : field.known
         # The slope of the factor along each hyperparameter, with the hyperparameter as the last axis.
         dL = stack([factor_slope(; x, u) for u in eachindex(field.hyper)])
-        values, slopes = zeros(entries, length(rows)), zeros(entries, length(field.hyper), length(rows))
+        values = zeros(entries, length(plan.ids))
+        slopes = zeros(entries, length(field.hyper), length(plan.ids))
         valid = spatial.value > 0 && isfinite(spatial.value) && temporal.value > 0 && isfinite(temporal.value)
         # One row after the other, in the order of the list. A row that pads
         # the list, or that shares the row of another coordinate, is skipped:
         # nothing is solved for it, and its entry stays 0 until the shared rows
         # are read below.
-        for r in rows
+        for r in eachindex(plan.ids)
             plan.active[r] && plan.row[r] == r || continue
             row = row_with_slopes(; p=field.pattern[plan.ids[r]], spatial, temporal, L, dL, full=plan.full[r],
                 scale_only=plan.scale_only[r])
@@ -149,8 +153,8 @@ _field_factor_tangent(field_lkj) = _derivative_call(
     # The raw value of a coordinate retained from an earlier window: its saved
     # value, shifted with the global coordinates it was fitted with.
     retained_raw(; saved, weights, at_columns, center) = begin
-        length(weights) == 0 && return saved
-        return saved + only(carried_shift(transpose(weights), at_columns, center))
+        shifts = [sweep_slope(weights[m], at_columns[m] - center[m], true) for m in eachindex(weights)]
+        return saved + sum(shifts)
     end
 
     # Sets the section of a batch: its rows, the control and the map of each
@@ -187,13 +191,13 @@ _field_factor_tangent(field_lkj) = _derivative_call(
     # reads of its parents. The shared coordinates have focus 0 and an empty
     # point.
     field_values(; focus, point) = begin
-        rows, parents = eachindex(section.raw), axes(section.plan.parent, 1)
         parent, used = section.plan.parent, section.plan.parent_mask
-        raw = [focus > 0 && section.owner[k] == focus ? point[section.slot[k]] : section.raw[k] for k in rows]
+        raw = [focus > 0 && section.owner[k] == focus ? point[section.slot[k]] : section.raw[k]
+               for k in eachindex(section.raw)]
         from_parents = [sweep_location(section.w[a, k], section.D[parent[a, k]], raw[parent[a, k]], used[a, k])
-                        for a in parents, k in rows]
+                        for a in axes(parent, 1), k in eachindex(raw)]
         location = vec(sum(from_parents; dims=1))
-        y = [sweep_value(section.D[k], section.H[k], raw[k], location[k]) for k in rows]
+        y = [sweep_value(section.D[k], section.H[k], raw[k], location[k]) for k in eachindex(raw)]
         return (; y, raw, location)
     end
 
@@ -220,27 +224,27 @@ _field_factor_tangent(field_lkj) = _derivative_call(
     # The conditionals of `owner`'s coordinates at the field values y: their
     # sum, its gradient in y and, if `share`, in the hyperparameters.
     prior(; y, owner, share) = begin
-        rows, parents = eachindex(y), axes(section.plan.parent, 1)
         parent, used = section.plan.parent, section.plan.parent_mask
-        mine = [section.plan.active[k] && section.owner[k] == owner for k in rows]
-        at_parents = [used[a, k] ? y[parent[a, k]] : zero(eltype(y)) for a in parents, k in rows]
+        mine = [section.plan.active[k] && section.owner[k] == owner for k in eachindex(y)]
+        at_parents = [used[a, k] ? y[parent[a, k]] : zero(eltype(y)) for a in axes(parent, 1), k in eachindex(y)]
         mean = vec(sum(section.w .* at_parents; dims=1))
-        terms = [sweep_prior(y[k], mean[k], section.logsd[k], mine[k]) for k in rows]
+        terms = [sweep_prior(y[k], mean[k], section.logsd[k], mine[k]) for k in eachindex(y)]
         density = [term.density for term in terms]
         score = [term.score for term in terms]
         logsd_bar = [term.logsd_bar for term in terms]
         # A row sends its score to each of its parents.
         y_gradient = -score
         # The passes only add, so they may run together once adding at repeated indices is one operation.
-        for k in rows, a in parents
+        for k in eachindex(y), a in axes(parent, 1)
             used[a, k] || continue
             y_gradient[parent[a, k]] += section.w[a, k] * score[k]
         end
         hyper_gradient = zeros(length(field.hyper))
         if share
-            mean_slope = [sum(section.J[1:end-1, u, k] .* at_parents[:, k]) for k in rows, u in eachindex(field.hyper)]
+            mean_slope = [sum(section.J[1:end-1, u, k] .* at_parents[:, k])
+                          for k in eachindex(y), u in eachindex(field.hyper)]
             through = [sweep_prior_gradient(score[k], mean_slope[k, u], logsd_bar[k], section.J[end, u, k])
-                       for k in rows, u in eachindex(field.hyper)]
+                       for k in eachindex(y), u in eachindex(field.hyper)]
             hyper_gradient = vec(sum(through; dims=1))
         end
         return (; density=sum(density), y_gradient, hyper_gradient)
@@ -251,20 +255,20 @@ _field_factor_tangent(field_lkj) = _derivative_call(
     # part and what each of its parents receives from it. `counted[k]` is 1
     # where the Jacobian of the map counts and 0 elsewhere.
     map_pullback(; y_gradient, raw, location, counted) = begin
-        rows, parents = eachindex(raw), axes(section.plan.parent, 1)
         parent, used = section.plan.parent, section.plan.parent_mask
         (; w, c, D, H, logsd) = section
         # A coordinate has a map if it has a control cell or no slot in a point.
-        has_map = [section.cell[k] > 0 || section.slot[k] == 0 for k in rows]
+        has_map = [section.cell[k] > 0 || section.slot[k] == 0 for k in eachindex(raw)]
         sent = [sweep_parent(y_gradient[k], H[k], w[a, k], D[parent[a, k]], raw[parent[a, k]], logsd[parent[a, k]],
-            used[a, k] && has_map[k]) for a in parents, k in rows]
-        own = [sweep_control(y_gradient[k], raw[k], location[k], c[k], D[k], logsd[k], counted[k]) for k in rows]
+            used[a, k] && has_map[k]) for a in axes(parent, 1), k in eachindex(raw)]
+        own = [sweep_control(y_gradient[k], raw[k], location[k], c[k], D[k], logsd[k], counted[k])
+               for k in eachindex(raw)]
         raw_bar = [entry.raw_bar for entry in sent]
         control_bar = [entry.control_bar for entry in sent]
         raw_gradient = D .* y_gradient
         control_gradient = [entry.control_bar for entry in own]
         # The passes only add, so they may run together once adding at repeated indices is one operation.
-        for k in rows, a in parents
+        for k in eachindex(raw), a in axes(parent, 1)
             used[a, k] && has_map[k] || continue
             raw_gradient[parent[a, k]] += raw_bar[a, k]
             control_gradient[parent[a, k]] += control_bar[a, k]
@@ -277,12 +281,12 @@ _field_factor_tangent(field_lkj) = _derivative_call(
     # through the weights and the parents' scales of every row, and through
     # the scale of every coordinate that has a map.
     hyper_pullback(; y_gradient, back) = begin
-        rows, parents = eachindex(y_gradient), axes(section.plan.parent, 1)
         parent, J = section.plan.parent, section.J
         through_rows = [sum([sweep_hyper(y_gradient[k], section.H[k], back.x[a, k], J[a, u, k], back.x_bar[a, k],
-            section.c[parent[a, k]], J[end, u, parent[a, k]], true) for a in parents, k in rows])
+            section.c[parent[a, k]], J[end, u, parent[a, k]], true)
+            for a in axes(parent, 1), k in eachindex(y_gradient)])
             for u in eachindex(field.hyper)]
-        scale_bar = [back.has_map[k] ? back.logsd_bar[k] : zero(eltype(back.logsd_bar)) for k in rows]
+        scale_bar = [back.has_map[k] ? back.logsd_bar[k] : zero(eltype(back.logsd_bar)) for k in eachindex(y_gradient)]
         return through_rows .+ J[end, :, :] * scale_bar
     end
 
@@ -290,30 +294,30 @@ _field_factor_tangent(field_lkj) = _derivative_call(
     # point and the control logits of station `focus` and, if `share`, to the
     # global coordinates, the retained columns and the hyperparameters.
     pull_back!(gradient; y_gradient, raw, location, focus, share) = begin
-        rows, active = eachindex(raw), section.plan.active
-        mine = [active[k] && focus > 0 && section.owner[k] == focus for k in rows]
+        active = section.plan.active
+        mine = [active[k] && focus > 0 && section.owner[k] == focus for k in eachindex(raw)]
         # The Jacobian of an authored map counts once, in the focal term.
-        counted = [float(mine[k] && field.authored && share) for k in rows]
+        counted = [float(mine[k] && field.authored && share) for k in eachindex(raw)]
         back = map_pullback(; y_gradient, raw, location, counted)
         # Each loop below only adds, so its passes may run together once adding at repeated indices is one operation.
-        for k in rows
+        for k in eachindex(raw)
             mine[k] || continue
             gradient.point[section.slot[k]] += back.raw[k]
         end
         if field.authored
-            for k in rows
+            for k in eachindex(raw)
                 mine[k] && back.has_map[k] || continue
                 gradient.logits[section.cell[k]] += back.control[k] * section.c[k] * (1 - section.c[k])
             end
         end
         if share
-            for k in rows
+            for k in eachindex(raw)
                 active[k] && section.owner[k] == 0 && section.slot[k] > 0 || continue
                 gradient.globals[section.slot[k]] += back.raw[k]
             end
             if !isnothing(field.retained)
                 (; columns, weights) = field.retained
-                for k in rows, m in axes(columns, 1)
+                for k in eachindex(raw), m in axes(columns, 1)
                     section.kept[k] > 0 || continue
                     gradient.globals[columns[m, section.kept[k]]] +=
                         sweep_slope(weights[m, section.kept[k]], back.raw[k], active[k])

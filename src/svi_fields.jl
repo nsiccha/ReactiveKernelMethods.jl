@@ -202,16 +202,15 @@ _field_factor_jacobian(field_lkj) = _derivative_call(
     # score, and the cotangent of each parent's value. Summed over the
     # channels: the square and the cotangents of the weights.
     conditional_term(; z, state, parent, used, conditionals, k, active, owned) = begin
-        parents = eachindex(parent)
         b, F = conditionals.weights[:, k], conditionals.variance[k]
         residual = z[:, state]
-        for a in parents
-            residual = [field_residual(residual[c], b[a], z[c, parent[a]], used[a]) for c in 1:channels]
+        for a in eachindex(parent)
+            residual = [field_residual(residual[c], b[a], z[c, parent[a]], used[a]) for c in eachindex(residual)]
         end
-        scored = [field_score(residual[c], F, active, owned) for c in 1:channels]
+        scored = [field_score(residual[c], F, active, owned) for c in eachindex(residual)]
         score = [entry.score for entry in scored]
         sent = [field_parent(b[a], score[c], residual[c], z[c, parent[a]], used[a], owned)
-                for c in 1:channels, a in parents]
+                for c in eachindex(residual), a in eachindex(parent)]
         squares = [entry.square for entry in scored]
         weight_bars = [entry.weight_bar for entry in sent]
         return (; square=sum(squares), score, parent_bar=[entry.parent_bar for entry in sent],
@@ -278,7 +277,7 @@ _field_factor_jacobian(field_lkj) = _derivative_call(
         products = zero(L)
         for j in axes(z, 2)
             products = [field_channel_bar(products[c, k], x_gradient[c, j], z[k, j])
-                for c in 1:channels, k in 1:channels]
+                for c in axes(L, 1), k in axes(L, 2)]
         end
         return tril(products) - Diagonal(owned ./ diag(L))
     end
@@ -294,7 +293,7 @@ _field_factor_jacobian(field_lkj) = _derivative_call(
         x = [plan.owner[j] == 0 ? globals[plan.slot[c, j]] :
              plan.owner[j] == owner ? point[plan.slot[c, j]] :
              readers.values[readers.offset[plan.owner[j]] + plan.slot[c, j]]
-             for c in 1:channels, j in eachindex(plan.owner)]
+             for c in axes(L, 1), j in eachindex(plan.owner)]
         z = whitened(; L, x)
 
         # Entry `at[j]` of the law's conditionals holds the plan's pattern j,
