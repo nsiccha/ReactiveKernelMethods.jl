@@ -270,9 +270,20 @@ Base.@nospecializeinfer function _source_equation(s, derived, @nospecialize(dest
     _source_recipe(s,derived,dest,_pure_kernel(spec,ports,want,types),names)
 end
 
+# Whether a part of `dest` is one name where `src` has a written tuple, or the other way round. A group is a name that
+# stands for several slots, which a tuple fills one by one.
+Base.@nospecializeinfer function _packs_or_unpacks(s, @nospecialize(dest), @nospecialize(src))
+    if dest isa Tuple && src isa Tuple
+        return length(dest) == length(src) && any(i -> _packs_or_unpacks(s,dest[i],src[i]), eachindex(dest))
+    end
+    dest isa Tuple && return !isdefined(s.groups,src::Symbol)
+    src isa Tuple && return !isdefined(s.groups,dest::Symbol)
+    false
+end
 Base.@nospecializeinfer function _source_copy(s,@nospecialize(dest),@nospecialize(src), @nospecialize(tuple_expression=nothing))
     lhs,rhs = _source_names(s,dest),_source_names(s,src)
-    if length(lhs) != length(rhs)
+    # `r = (w,)` and `r, q = (w,), v` have as many names on the left as on the right, and are no copies.
+    if length(lhs) != length(rhs) || !isnothing(tuple_expression) && _packs_or_unpacks(s,dest,src)
         if !isnothing(s.layouts) && !isnothing(tuple_expression)
             return tuple_expression()
         end
@@ -303,6 +314,10 @@ function _src_name(x)
     Meta.isexpr(x,:tuple) && return Expr(:tuple,_src_name.(x.args)...)
     throw(ArgumentError("expected a quantity name or tuple, got $x"))
 end
+# Whether `lhs` and `rhs` are names, or tuples with the same parts at every depth.
+_src_same_parts(lhs, rhs) = Meta.isexpr(lhs,:tuple) && Meta.isexpr(rhs,:tuple) ?
+    length(lhs.args) == length(rhs.args) && all(splat(_src_same_parts), zip(lhs.args,rhs.args)) :
+    !Meta.isexpr(lhs,:tuple) && !Meta.isexpr(rhs,:tuple)
 _src_isname(x) = x isa Symbol || _src_splice(x) || (Meta.isexpr(x,:tuple) && all(_src_isname,x.args))
 
 # A call to a captured free method resolves its field dynamically. Keep the
@@ -444,7 +459,8 @@ end
 function _src_math(ctx,dest,rhs,derived,line,caller)
     names,ports = Any[], Symbol[]
     # `a, b` is a result for each of its parts. `(; a, b)` is a `:tuple` too, and one value.
-    values = Meta.isexpr(rhs,:tuple) && !_is_record(rhs) ? rhs.args : Any[rhs]
+    # A tuple with one part that is given to one name, as in `r = (w,)`, is one value too: `r` is not `w`.
+    values = Meta.isexpr(rhs,:tuple) && !_is_record(rhs) && !(length(rhs.args) == 1 && !Meta.isexpr(dest,:tuple)) ? rhs.args : Any[rhs]
     used = Set{Symbol}()
     _src_globals!(used,rhs)
     operands = Any[_src_operands(x,names,ports,used,caller) for x in values]
@@ -533,7 +549,7 @@ function _src_assignment(ctx,lhs,rhs,derived,line,caller)
     if !derived
         if _src_isname(rhs)
             copy = _src_call(:_source_copy,ctx,dest,_src_name(rhs))
-            if Meta.isexpr(lhs,:tuple) != Meta.isexpr(rhs,:tuple)
+            if !_src_same_parts(lhs,rhs)
                 # A group expands into separate slots. An ordinary tuple-valued
                 # quantity is packed or unpacked by one pure RK expression.
                 push!(copy.args, Expr(:->,Expr(:tuple),_src_math(ctx,dest,rhs,false,line,caller)))

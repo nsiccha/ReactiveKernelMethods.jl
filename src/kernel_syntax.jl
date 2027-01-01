@@ -4380,8 +4380,9 @@ end
 
 # ---- Return --------------------------------------------------------------
 
+# `return a, b` gives two results. `return (a,)` gives one, the tuple with that part, and `return (; a)` a named tuple.
 _return_values(x) = isempty(x.args) || only(x.args) === nothing ? Any[] :
-    Meta.isexpr(only(x.args), :tuple) && !_is_record(only(x.args)) ? only(x.args).args : Any[only(x.args)]
+    Meta.isexpr(only(x.args), :tuple) && length(only(x.args).args) != 1 && !_is_record(only(x.args)) ? only(x.args).args : Any[only(x.args)]
 
 function _lower_return!(s, out, x)
     values = _return_values(x)

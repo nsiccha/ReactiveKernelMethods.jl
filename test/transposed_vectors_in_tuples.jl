@@ -57,6 +57,102 @@ const LATER = (
     @test_throws " gives a matrix or a transposed vector. JAX keeps a transposed vector like a vector" jax_source(s)
 end
 
+# A tuple with one part. Up to 0.1.105 `r = (w,)` gave `r` the value `w`, so `r[1]` was the first entry of `w`.
+const ONE_PART = (entries="r = (w,); x = sum(r[1] .* v)", an_entry="r = (w,); x = r[1][2]", its_length="r = (w,); x = 1.0 * length(r)",
+    a_matrix="r = (A,); x = sum(r[1] * w)", computed="r = (2 .* w,); x = sum(r[1] .* v)", given_again="r = (w,); r = (v,); x = sum(r[1] .* w)",
+    inside="r = ((w,),); x = sum(r[1][1] .* v)", a_number="r = (u,); x = r[1] + length(r)",
+    copied="r = (w,); q = r; x = sum(q[1] .* v)", beside="r, q = (w,), v; x = sum(r[1] .* q)", behind="r, q = v, (w,); x = sum(q[1] .* r)",
+    both="r, q = (w,), (v,); x = sum(r[1] .* q[1])", two_beside="r, q = (w, v), v; x = sum(r[1] .* r[2]) + sum(q)",
+    inside_beside="r, q = ((w,), v), v; x = sum(r[1][1] .* q)", in_a_named_tuple="r = (; a=(w,), b=v); x = sum(r.a[1] .* r.b)",
+    a_transposed_vector="r = (w',); x = sum(r[1] .* v)", in_an_arm="r = (w,); if u > 0; r = (v,); end; x = sum(r[1] .* w)",
+    one_name_each="(r, q) = (w, v); x = sum(r .* q)")
+@testset "one part: $name" for (name, text) in pairs(ONE_PART), u in (1.0, -1.0)
+    value = in_julia(text, u)
+    @test in_both(build(text, u)) == (value, value)
+end
+Main.JAXOfCases.test_jax((name => (build(text, 1.0), (in_julia(text, 1.0),)) for (name, text) in pairs(ONE_PART))...)
+@testset "one part, a transposed vector: $name" for (name, text) in (later="r = (w,); r = (w',); x = sum(r[1] .* w)",
+        inside="r = ((w,),); r = ((w',),); x = sum(r[1][1] .* w)") |> pairs
+    s = build(text, 1.0)
+    @test only(values(run!(s))) == in_julia(text, 1.0) == 9.0
+    @test_throws (name === :later ? "`r[1]`" : "`r[1][1]`") * " has the example of a vector, and " jax_source(s)
+end
+@testset "one part, a number where Julia has one" begin
+    @test_throws "`r` is given a transposed vector. " build("r = (w',); x = r[1] * w", 1.0)
+end
+# In the equations of a state, and as what a method returns.
+module OnePart
+using ReactiveKernelMethods: @kernel
+@kernel held(x, u, w, v) = begin
+    r = (2 .* w,)
+    returned(p) = begin
+        return (p,)
+    end
+    short(p) = (p,)
+    last_line(p) = begin
+        y = 2 .* p
+        (y,)
+    end
+    in_arms(p) = begin
+        if u > 0
+            return (p,)
+        end
+        return (2 .* p,)
+    end
+    update!(p) = begin
+        v .= p
+        return (v,)
+    end
+    a_record(p) = begin
+        return (a=p, b=v)
+    end
+    two_results(p) = begin
+        return p, v
+    end
+    equation!() = begin
+        x = sum(r[1]) + 10 * length(r)
+    end
+    returned!() = begin
+        q = returned(w)
+        x = sum(q[1]) + 10 * length(q)
+    end
+    at_once!() = begin
+        x = returned(w)[1][2]
+    end
+    short!() = begin
+        q = short(w)
+        x = sum(q[1]) + 10 * length(q)
+    end
+    last_line!() = begin
+        q = last_line(w)
+        x = sum(q[1]) + 10 * length(q)
+    end
+    in_arms!() = begin
+        q = in_arms(w)
+        x = sum(q[1]) + 10 * length(q)
+    end
+    of_an_update!() = begin
+        q = update!(w)
+        x = sum(q[1]) + 10 * length(q)
+    end
+    a_record!() = begin
+        q = a_record(w)
+        x = sum(q.a) + 10 * sum(q.b)
+    end
+    two_results!() = begin
+        a, b = two_results(w)
+        x = sum(a) + 10 * sum(b)
+    end
+end
+end
+const RETURNED = (equation! = 16.0, returned! = 13.0, at_once! = 2.0, short! = 13.0, last_line! = 16.0, in_arms! = 13.0, of_an_update! = 13.0,
+    a_record! = 73.0, two_results! = 73.0)
+of_held(name) = compile_state_transition(OnePart.held, name, (; x=0.0, u=1.0, w=[1.0, 2.0], v=[3.0, 4.0]); outputs=(:x,))
+@testset "one part, in a state's equation or returned: $name" for (name, value) in pairs(RETURNED)
+    @test in_both(of_held(name)) == (value, value)
+end
+Main.JAXOfCases.test_jax((Symbol(chop(string(name))) => (of_held(name), (value,)) for (name, value) in pairs(RETURNED))...)
+
 Main.JAXOfCases.test_jax((Symbol(start, :_, name, u > 0 ? :_first : :_second) =>
     (build("$first_line; $text", u), (in_julia("$first_line; $text", u),))
     for (start, first_line) in pairs(STARTS) for (name, text) in pairs(READ) for u in (1.0, -1.0))...)
