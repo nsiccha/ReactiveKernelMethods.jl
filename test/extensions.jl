@@ -473,6 +473,38 @@ end
     end
 end
 
+# Two sums of the positions in an array of the observer's own, which an accumulator writes into through its argument. The
+# second accumulator also reads the array there. Up to 0.1.106 both were refused. An accumulator as the second one that is
+# called at the start of each tree alone, as for `started` here, was built, and left the field at zero without a word.
+@kernel adds_into(n) = begin
+    add!(r, x) = begin
+        r .= r .+ x
+        n += 1
+    end
+end
+@kernel adds_into_and_reads(n, newest) = begin
+    add!(r, x) = begin
+        r .+= x
+        newest = sum(r)
+        n += 1
+    end
+end
+@kernel sums_through_arguments() = begin
+    adds = adds_into(n_added)
+    reads = adds_into_and_reads(n_read, newest)
+    starts = adds_into_and_reads(n_started, at_start)
+    observe_initial!(; z) = begin
+        n_added, n_read, n_started, newest, at_start = 0, 0, 0, 0.0, 0.0
+        by_line, added, added_and_read, started = zero(z.position), zero(z.position), zero(z.position), zero(z.position)
+        add!(starts, started, z.position)
+    end
+    observe_leaf!(; z) = begin
+        by_line = by_line .+ z.position
+        add!(adds, added, z.position)
+        add!(reads, added_and_read, z.position)
+    end
+end
+
 # `leaf_count` without its start: the observer updates a field that its text never starts.
 @kernel counts_unstarted() = begin
     observe_leaf!() = begin
@@ -603,6 +635,15 @@ end
     @test length(energies) == 1 << EXT_ARGS.max_depth
     @test energies[1] == read!(b, :energy0)
     @test energies[1:n + 1] ≈ read!(b, :energy0) .- errors[1:n + 1]
+
+    # An accumulator that writes into the array that it is told writes the observer's field.
+    told = reactive_nuts_method(; value_and_gradient=target, observers=(sums_through_arguments,))
+    summed = reactive_nuts_state(told; EXT_ARGS...)
+    run!(summed, told)
+    by_line = read!(summed, :by_line)
+    @test !iszero(by_line) && read!(summed, :added) == read!(summed, :added_and_read) == by_line
+    @test read!(summed, :n_added) == read!(summed, :n_read) == n && read!(summed, :newest) == sum(by_line)
+    @test read!(summed, :started) == EXT_ARGS.position && read!(summed, :at_start) == sum(EXT_ARGS.position)
 
     # An observer's own input is an input of the method.
     counted = reactive_nuts_method(; value_and_gradient=target, record_leaves=true,

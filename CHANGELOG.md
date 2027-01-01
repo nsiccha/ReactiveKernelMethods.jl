@@ -101,9 +101,17 @@ this file. An entry that breaks something a dependant relies on says
 
 - An update that writes into an array argument, as `x[i] = v`, `x .= v` or
   `copy!(x, v)`, writes into the caller's array. Up to 0.1.106 the update had a
-  copy, and the method was refused if anything read the caller's array after the
-  write. Write `add!(x, y)` where a refusal had you write `x = add!(x, y)`; the
-  second form works as before.
+  copy, and the method was refused if nothing in the update read the array after
+  the write, or if anything else did. Write `add!(x, y)` where a refusal had you
+  write `x = add!(x, y)`; the second form works as before.
+- **Another value than before, now Julia's:** up to 0.1.106 the write was lost
+  without an error where the update also read the array after it, as in
+  `r[1] = 9.0; out = sum(r)`, and no line of the method read the caller's array
+  after the call. The array then kept its old value in a `MethodState` that you
+  use for several calls of `run!`, and so did an observer's field that is written
+  once per tree, also on a chain. Now it has the new value, and the next run goes
+  on from that. An update that returns its new array is not affected, nor is a
+  result of `compile_state_transition`, which starts from its inputs at each call.
 - An update can give an argument that holds a named tuple or a random stream
   another value, as `r = (; r..., counter=0)` or `r = q`. The name stands for the
   new value from there on, and the caller's value stays as it is. Up to 0.1.106
