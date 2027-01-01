@@ -294,7 +294,7 @@ end
 # Each result of a call is held to the example of its name. A transposed vector and a vector are both stored with one axis
 # in JAX, so nothing in the module would tell them apart. Where Julia infers a type, the build has compared the two
 # (`_check_arms`, `_check_rows`). RK reads the text of a called function with the values that it holds, so it has a type also
-# where Julia infers none, as for a function that reads a global without `const`. Compiled Julia asks at each run.
+# where Julia infers none, as for a function whose branches return different number types. Compiled Julia asks at each run.
 function _check_jax_axes(e, x::ResolvedCall, results::Vector{Any})
     isempty(results) && return nothing
     examples, types, told = Any[get(e.prototypes, q, nothing) for q in x.outputs], results, true

@@ -315,19 +315,19 @@ Base.@nospecializeinfer function _pure_jax_source(@nospecialize(kernel::PureKern
     end
     source = ReactiveKernels.jax_source(getfield(kernel, :spec); have=getfield(kernel, :have), want=getfield(kernel, :want),
         types, rk_options...)
-    _refuse_global_inputs(source, kernel, get(rk_options, :data, ()))
+    _refuse_global_inputs(source, length(_name_tuple(getfield(kernel, :have))), getfield(kernel, :spec).ports,
+        get(rk_options, :data, ()))
     source
 end
 
 # Julia reads a global that is not `const` at each call. From ReactiveKernelsJAX 0.1.68 on such a global is an input of the
 # kernel's module, behind the kernel's own or, with `data`, one of its `prepare_data`. The module of a method hands a kernel
 # the quantities of the method alone, so its call would stop in Python for a missing argument.
-function _refuse_global_inputs(source, kernel, data)
+Base.@nospecializeinfer function _refuse_global_inputs(source, have_count::Int, @nospecialize(ports), @nospecialize(data))
     found = if isempty(data)
         k = findfirst(f -> f.name == "kernel", source.functions)
-        isnothing(k) ? String[] : first.(source.functions[k].inputs)[length(_name_tuple(getfield(kernel, :have)))+1:end]
+        isnothing(k) ? String[] : first.(source.functions[k].inputs)[have_count+1:end]
     else
-        ports = getfield(kernel, :spec).ports
         String[String(name) for (_, name) in ReactiveKernels.jax_data_inputs(source) if name ∉ data && !haskey(ports, name)]
     end
     isempty(found) && return nothing

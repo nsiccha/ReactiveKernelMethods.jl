@@ -181,47 +181,50 @@ const BUILT_UNSIZED = (
     a_vector_transposed_later = ("r = vec(opaque(w)); x = transpose(r) * w", A_VECTOR),
     a_filled_matrix = ("r = zero(A); r .= opaque(w); x = sum(r * w)", (;)),
     a_matrix_filled_with_one = ("r = zero(A); r .= opaque_row(w); x = sum(r * w)", (;)))
-# Functions that read a field without a type. Julia infers no type for them, so the build cannot tell what they give. The
-# JAX module kept the transposed vector like a vector: up to 0.1.102 `x = sum(r .* w)` was 10.0 there, where Julia has 18.0.
-mutable struct Held
-    factor
-end
-const HELD = Held(2.0)
-turned_by_a_field(w) = transpose(HELD.factor .* w)
-scaled_by_a_field(w) = HELD.factor .* w
-record_by_a_field(w) = (; a=turned_by_a_field(w), b=1.0)
-right_record_by_a_field(w) = (; a=scaled_by_a_field(w), b=1.0)
-two_by_a_field(w) = (turned_by_a_field(w), 1.0)
+# Functions whose branches return different number types, past Julia's union-splitting limit. Julia infers `Any` for them, so
+# the build cannot tell what they give, while ReactiveKernelsJAX promotes the numeric arms to `Float64`. Up to 0.1.102 the
+# JAX module kept the transposed vector like a vector: `x = sum(r .* w)` was 10.0 there, where Julia has 18.0.
+const _FACTOR_F64 = 2.0
+const _FACTOR_F32 = 2.0f0
+const _FACTOR_I64 = Int64(2)
+const _FACTOR_I32 = Int32(2)
+const _FACTOR_I16 = Int16(2)
+picked_factor(n) = n == 1 ? _FACTOR_F64 : n == 2 ? _FACTOR_F32 : n == 3 ? _FACTOR_I64 : n == 4 ? _FACTOR_I32 : _FACTOR_I16
+turned_by_a_union(w) = transpose(picked_factor(length(w) > 0 ? 1 : 5) .* w)
+scaled_by_a_union(w) = picked_factor(length(w) > 0 ? 1 : 5) .* w
+record_by_a_union(w) = (; a=turned_by_a_union(w), b=1.0)
+right_record_by_a_union(w) = (; a=scaled_by_a_union(w), b=1.0)
+two_by_a_union(w) = (turned_by_a_union(w), 1.0)
 const A_RECORD = (; p=(; a=[1.0, 2.0], b=1.0))
 # The lines, the examples, the inputs declared data, and words of the refusal by `jax_source`.
 const UNTYPED = (
-    a_choice = ("r = u > 0 ? w : turned_by_a_field(w); x = sum(r .* w)", A_VECTOR, (),
-        "`r` has the example of a vector, and `u > 0 ? w : turned_by_a_field(w)` can give arrays with different numbers of axes. "),
-    its_size = ("r = u > 0 ? turned_by_a_field(w) : w; x = 1.0 * size(r, 1)", A_VECTOR, (),
-        "and `u > 0 ? turned_by_a_field(w) : w` can give arrays"),
-    beside_data = ("r = u > 0 ? w : turned_by_a_field(w); x = sum(r .* w)", A_VECTOR, (:w,), "can give arrays with different"),
-    no_choice = ("r = turned_by_a_field(w); x = sum(r .* w)", A_VECTOR, (),
-        "`r` has the example of a vector, and `turned_by_a_field(w)` gives a matrix or a transposed vector. "),
-    in_an_if = ("r = zero(w); if u > 0; r = w; else; r = turned_by_a_field(w); end; x = sum(r .* w)", (;), (),
+    a_choice = ("r = u > 0 ? w : turned_by_a_union(w); x = sum(r .* w)", A_VECTOR, (),
+        "`r` has the example of a vector, and `u > 0 ? w : turned_by_a_union(w)` can give arrays with different numbers of axes. "),
+    its_size = ("r = u > 0 ? turned_by_a_union(w) : w; x = 1.0 * size(r, 1)", A_VECTOR, (),
+        "and `u > 0 ? turned_by_a_union(w) : w` can give arrays"),
+    beside_data = ("r = u > 0 ? w : turned_by_a_union(w); x = sum(r .* w)", A_VECTOR, (:w,), "can give arrays with different"),
+    no_choice = ("r = turned_by_a_union(w); x = sum(r .* w)", A_VECTOR, (),
+        "`r` has the example of a vector, and `turned_by_a_union(w)` gives a matrix or a transposed vector. "),
+    in_an_if = ("r = zero(w); if u > 0; r = w; else; r = turned_by_a_union(w); end; x = sum(r .* w)", (;), (),
         "gives a matrix or a transposed vector. "),
-    in_a_record = ("p = record_by_a_field(w); x = sum(p.a .* w)", A_RECORD, (),
-        "`p.a` has the example of a vector, and `record_by_a_field(w)` gives a matrix or a transposed vector. "),
-    two_records = ("p = u > 0 ? right_record_by_a_field(w) : record_by_a_field(w); x = sum(p.a .* w)", A_RECORD, (),
-        "`p.a` has the example of a vector, and `u > 0 ? right_record_by_a_field(w) : record_by_a_field(w)` can give records"),
-    in_a_tuple = ("t = u > 0 ? (w, 1.0) : two_by_a_field(w); x = sum(first(t) .* w)", (; t=([1.0, 2.0], 1.0)), (),
-        "`t[1]` has the example of a vector, and `u > 0 ? (w, 1.0) : two_by_a_field(w)` can give arrays"),
-    two_names = ("r, q = two_by_a_field(w); x = sum(r .* w) + q", (; r=[1.0, 2.0], q=1.0), (), "`r` has the example of a vector, and "),
-    a_vector_for_a_matrix = ("r = scaled_by_a_field(w); x = sum(r .* w)", A_ROW, (),
-        "`r` has the example of a matrix, and `scaled_by_a_field(w)` gives a vector. "))
+    in_a_record = ("p = record_by_a_union(w); x = sum(p.a .* w)", A_RECORD, (),
+        "`p.a` has the example of a vector, and `record_by_a_union(w)` gives a matrix or a transposed vector. "),
+    two_records = ("p = u > 0 ? right_record_by_a_union(w) : record_by_a_union(w); x = sum(p.a .* w)", A_RECORD, (),
+        "`p.a` has the example of a vector, and `u > 0 ? right_record_by_a_union(w) : record_by_a_union(w)` can give records"),
+    in_a_tuple = ("t = u > 0 ? (w, 1.0) : two_by_a_union(w); x = sum(first(t) .* w)", (; t=([1.0, 2.0], 1.0)), (),
+        "`t[1]` has the example of a vector, and `u > 0 ? (w, 1.0) : two_by_a_union(w)` can give arrays"),
+    two_names = ("r, q = two_by_a_union(w); x = sum(r .* w) + q", (; r=[1.0, 2.0], q=1.0), (), "`r` has the example of a vector, and "),
+    a_vector_for_a_matrix = ("r = scaled_by_a_union(w); x = sum(r .* w)", A_ROW, (),
+        "`r` has the example of a matrix, and `scaled_by_a_union(w)` gives a vector. "))
 # The ways out that the refusals name, and functions without a type that give the shape of the example. JAX has Julia's value.
 const UNTYPED_RIGHT = (
-    a_vector = ("r = u > 0 ? w : scaled_by_a_field(w); x = sum(r .* w)", A_VECTOR, ()),
-    beside_data = ("r = u > 0 ? w : scaled_by_a_field(w); x = sum(r .* w)", A_VECTOR, (:w,)),
-    vec_in_the_arm = ("r = u > 0 ? w : vec(turned_by_a_field(w)); x = sum(r .* w)", A_VECTOR, ()),
-    vec_alone = ("r = vec(turned_by_a_field(w)); x = sum(r .* w)", A_VECTOR, ()),
-    two_right_records = ("p = u > 0 ? right_record_by_a_field(w) : right_record_by_a_field(2 .* w); x = sum(p.a .* w)", A_RECORD, ()),
-    an_example_with_its_axes = ("r = turned_by_a_field(w); x = sum(r .* w)", A_ROW, ()),
-    an_earlier_line = ("r = zero(A); r = turned_by_a_field(w); x = sum(r .* w)", (;), ()))
+    a_vector = ("r = u > 0 ? w : scaled_by_a_union(w); x = sum(r .* w)", A_VECTOR, ()),
+    beside_data = ("r = u > 0 ? w : scaled_by_a_union(w); x = sum(r .* w)", A_VECTOR, (:w,)),
+    vec_in_the_arm = ("r = u > 0 ? w : vec(turned_by_a_union(w)); x = sum(r .* w)", A_VECTOR, ()),
+    vec_alone = ("r = vec(turned_by_a_union(w)); x = sum(r .* w)", A_VECTOR, ()),
+    two_right_records = ("p = u > 0 ? right_record_by_a_union(w) : right_record_by_a_union(2 .* w); x = sum(p.a .* w)", A_RECORD, ()),
+    an_example_with_its_axes = ("r = turned_by_a_union(w); x = sum(r .* w)", A_ROW, ()),
+    an_earlier_line = ("r = zero(A); r = turned_by_a_union(w); x = sum(r .* w)", (;), ()))
 # A global without `const`: Julia reads it at each call, and the JAX module of a method has no input for it.
 factor = 2.0
 offset = 1.0
@@ -361,7 +364,7 @@ end
         @test_throws told jax_source(s; data)
     end
     # The kernel of both lines is one, and only the second name has another shape.
-    s = build(C.state(:built, :(r = turned_by_a_field(w); q = turned_by_a_field(w); x = sum(r .* w) + sum(q .* w))), inputs(1.0);
+    s = build(C.state(:built, :(r = turned_by_a_union(w); q = turned_by_a_union(w); x = sum(r .* w) + sum(q .* w))), inputs(1.0);
         hints=(; r=[1.0 2.0], q=[1.0, 2.0]))
     @test_throws "`q` has the example of a vector" jax_source(s)
     python = get(ENV, "RK_JAX_PYTHON", "")

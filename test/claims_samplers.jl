@@ -50,7 +50,7 @@ include("claims_fixtures.jl")
 
 const DIMENSIONS = (2, 5)
 
-# Bytes per warm call on Julia 1.10.12 with ReactiveKernels 0.2.525.
+# Bytes per warm call on Julia 1.10.12 with ReactiveKernels 0.2.531.
 # The label of a warm-up names its number of rounds. A change of its steps can
 # lead the chain through other rounds, and then changes the label too.
 # A case without an entry must allocate nothing. This includes the leaf score
