@@ -507,7 +507,7 @@ end
         of_mean, of_log_scale = gradient[1:D], gradient[D+1:2*D]
         of_loading = reshape(gradient[2*D+1:end], size(loading))
         moved = [site_gradient(mean[p], log_scale[p], totals.precision[p], totals.pull[p], of_mean[p], of_log_scale[p])
-                 for p in 1:D]
+                 for p in eachindex(mean)]
         gradient = vcat([m.mean for m in moved], [m.log_scale for m in moved],
             vec(site_loading_gradient(loading, totals.precision, of_loading)))
     end
@@ -517,14 +517,16 @@ end
     mean_scale = ifelse.(whiten, exp.(log_scale), 1.0)
     step_scale = global_step_scale(log_scale, loading, mean_scale, rank_step)
     n = length(step_scale)
-    scaled = step_scale .* gradient
+    own = step_scale .* gradient
     if size(loading, 2) > 0
         if whiten
             along = global_mean_projection(loading, gradient[1:D])
         else
             along = zeros(r)
         end
-        scaled = vcat(scaled, along)
+        scaled = vcat(own, along)
+    else
+        scaled = own
     end
 
     # Adam's variance bounds the step from the second step on.
@@ -761,7 +763,7 @@ end
             average.loading = running_average(average.loading, factor.loading, rates.count)
         end
         if history
-            widths = [marginal_logsd(factor.log_scale[p], factor.loading[p, :]) for p in 1:D]
+            widths = [marginal_logsd(factor.log_scale[p], factor.loading[p, :]) for p in eachindex(factor.mean)]
             globals_record = vcat(factor.mean, widths)
         end
         return (; elbo, finite, valid, refused_global_value, refused_global_gradient, refused_station_value=bad_value,
