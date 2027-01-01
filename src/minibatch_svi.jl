@@ -507,8 +507,6 @@ function _svi_auxiliary_source(K; sites=false, streaming=false)
     end
     if streaming
         specs = merge(specs, (;
-            factor_precision=(K.factor_precision, (; scale=V, V=M, lower=M, x=V)),
-            streaming_global=(K.streaming_global, (; delta=V, precision_delta=V, logdet_cov=T)),
             carried_shift=(K.carried_shift, (; weights=M, globals=V, center=V)),
             carried_gradient=(K.carried_gradient, (; weights=M, gradient=V)),
             streaming_dense=(K.streaming_dense, (; delta=V, precision=M, root=M)),

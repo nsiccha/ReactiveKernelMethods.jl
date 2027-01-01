@@ -285,13 +285,16 @@ end
 @testset "global density and slope" begin
     # The joint point keeps its station entries. Both writes and slope reads
     # use the order of the globals, which can differ from their joint order.
+    # Each entry has a weight of its own, its position: with equal weights, the
+    # same wrong order in the write and in the read would leave both results
+    # unchanged. With the entries sorted the value is 20.1 and the slope [1, 3, 5].
     base, entries, globals = collect(1.0:5.0), [5, 1, 3], [0.3, -0.4, 0.2]
-    density = BlackBoxKernel(:global_logdensity_slope; native=NativeBinding(global_term))
+    weighted(p) = (sum(i * p[i] for i in eachindex(p)), collect(float.(eachindex(p))))
+    density = BlackBoxKernel(:global_logdensity_slope; native=NativeBinding(weighted))
     model = RKM._svi_model_term(density; base, entries, globals)
-    joint = [-0.4, 2.0, 0.2, 4.0, 0.3]
     for term in (run!(model), transition!(prepare_julia(model)))
-        @test term.value ≈ -sum(abs2, joint) / 2
-        @test term.slope ≈ -globals
+        @test term.value ≈ 21.7
+        @test term.slope ≈ [5, 1, 3]
         @test base == 1:5
     end
 
