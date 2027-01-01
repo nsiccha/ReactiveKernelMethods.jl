@@ -9,6 +9,34 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.107
+
+### NUTS where the log density is `+Inf` or NaN
+
+- **Fixed: with `rule=:blackjax`, and so in `fixed_dense_method`, a chain could
+  draw a state whose log density is `+Inf`, and then never moved again.** Every
+  later transition diverged and returned that state. Such a state now has no
+  weight, and the trajectory ends there as a divergence, as under `:dynamichmc`
+  and `:stan` since 0.1.91. An observer gets the energy error `-Inf` there,
+  which was `+Inf`, and the state no longer counts as accepted in
+  `acceptance_rate`.
+- **This is the one departure of `:blackjax` from BlackJAX,** which accepts
+  such a state. For a target that never returns `+Inf` the draws are BlackJAX's,
+  as before.
+- **Fixed under every rule: a chain that stands at a log density of `+Inf` or
+  NaN now leaves it.** Its caller may have started it there or moved it there.
+  Before, no other state had weight against it, so each transition diverged and
+  returned it. It now counts as a start at `-Inf` always has: the first state
+  with a finite log density takes the draw. In the tree of
+  `nuts_advance_state`, `energy0` is then `+Inf`, which was `-Inf` or NaN.
+- **Not changed:** at a state whose gradient is not finite either, each
+  transition diverges and returns that state. Give another start.
+- **What changes for you:** for a target that never returns `+Inf`, with starts
+  whose log density is not NaN, every draw stays the same to the last bit.
+  Export a module or C++ source of NUTS again to get the repair. The text of
+  every such export changes. Finish a fit with the export that began it:
+  `resume=True` checks the files and refuses another export.
+
 ## 0.1.106
 
 ### ReactiveKernels 0.2.531

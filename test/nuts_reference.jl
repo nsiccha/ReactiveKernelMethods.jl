@@ -49,6 +49,8 @@ function nuts!(z; draws, step_size, max_depth, divergence_threshold, against=<)
     join(a, b) = TestNUTSReference.join(against, z.inverse_mass, a, b)
     z.momentum = draws.momentum
     energy0, log_weight, log_accept = energy(z), 0.0, -Inf
+    # A first state that the target cannot evaluate has no density, as at -Inf.
+    (isnan(energy0) || z.logdensity == Inf) && (energy0 = Inf)
     fwd, bwd, proposal, path = copy(z), copy(z), copy(z), span(z)
     n, depth, diverged, turning = 0, 0, false, false
     local sub                   # the new half: weight, acceptance, proposal, size
@@ -130,11 +132,12 @@ end
 wall(q) = (q[1] > 1.2 ? Inf : -dot(q, q) / 2, -q)
 
 # How many of `n` consecutive transitions agree, and what the trees were like.
-function agreement(f, d, step_size, max_depth, n; divergence_threshold=1000.0, rule=:dynamichmc)
+function agreement(f, d, step_size, max_depth, n; divergence_threshold=1000.0, rule=:dynamichmc,
+        position=collect(range(0.3, -0.4; length=d)))
     target = BlackBoxKernel(:eval; native=NativeBinding((q, _) -> f(q)), jax=JAXBinding("target", "value_and_gradient"))
     method = reactive_nuts_method(; value_and_gradient=target, rule)
     inputs, outputs = nuts_inputs(method), nuts_outputs(method)
-    position, inverse_mass = collect(range(0.3, -0.4; length=d)), collect(range(0.7, 1.6; length=d))
+    inverse_mass = collect(range(0.7, 1.6; length=d))
     cached = f(position)
     entry(key) = reactive_nuts_prototypes(method; key, position, logdensity=cached[1], gradient=cached[2],
         inverse_mass, step_size, max_depth, divergence_threshold, control=())
@@ -203,14 +206,20 @@ end
     @test 0 < found.divergent < n
     @test agreement(gaussian, 2, 0.4, 10, n).divergent == 0
     @test agreement(wall, 2, 0.4, 10, n; rule=:stan) == found
+    # So is a start there: the chain leaves it, and then goes on as from elsewhere.
+    for rule in (:dynamichmc, :stan)
+        beyond = agreement(wall, 2, 0.4, 10, n; rule, position=[1.3, 0.3])
+        @test beyond.same == n && 0 < beyond.divergent < n
+    end
     # One leapfrog step from the origin onto a state with a log density of +Inf.
-    # Its weight is infinite under BlackJAX's rule, so the transition moves there.
+    # BlackJAX gives it all the weight, and a chain that takes it never moves
+    # again. Under that rule too the transition stays where it was.
     onto(q) = (iszero(q) ? 0.0 : Inf, zero(q))
     momentum = [1.0, -2.0]
     for rule in (:dynamichmc, :stan, :blackjax)
         out = one_transition(onto, rule, momentum, 1)
-        @test (out.n_states, out.diverged) == (1, rule !== :blackjax)
-        @test out.position == (rule === :blackjax ? 0.4 .* momentum : zeros(2))
+        @test (out.n_states, out.diverged) == (1, true)
+        @test out.position == zeros(2)
     end
 end
 
