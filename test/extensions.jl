@@ -7690,17 +7690,17 @@ end
     build(; kwargs...) = reactive_nuts_method(; value_and_gradient=ext_target(), kwargs...)
 
     # The energy error at a state whose log density is not finite. One doubling from the start makes one such state.
-    # Under `:blackjax` a log density of `Inf` gives the error `Inf`, and the state counts as accepted.
+    # Under every rule a log density that is not finite gives the error `-Inf`, and the state counts as rejected.
     unbounded = BlackBoxKernel(:eval; native=NativeBinding(beyond_start))
-    for (rule, errors) in (:dynamichmc => (-Inf, -Inf, -Inf), :stan => (-Inf, -Inf, -Inf), :blackjax => (-Inf, -Inf, Inf))
+    for rule in (:dynamichmc, :stan, :blackjax)
         method = reactive_nuts_method(; value_and_gradient=unbounded, rule, observers=(last_error,))
-        for (value, error) in zip((NaN, -Inf, Inf), errors)
+        for value in (NaN, -Inf, Inf)
             BEYOND[] = value
             state = reactive_nuts_state(method; EXT_ARGS..., max_depth=1)
             run!(state, method)
             @test read!(state, :n_states) == 1
-            @test read!(state, :last_seen_error) == error
-            @test read!(state, :acceptance_rate) == (error == Inf ? 1.0 : 0.0)
+            @test read!(state, :last_seen_error) == -Inf
+            @test read!(state, :acceptance_rate) == 0.0
         end
     end
     # Over several states the rate is their mean. From the mode of this target a leapfrog step only gains energy,
