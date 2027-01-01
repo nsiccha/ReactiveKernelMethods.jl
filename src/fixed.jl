@@ -213,7 +213,8 @@ end
     fixed_dense_method(; value_and_gradient=nothing, prototype, logdensity=nothing, ad_backend=nothing,
                        randomness=warmuphmc_randomness(), observers=(), inputs=(;))
 
-Run one BlackJAX-rule NUTS leaf per evaluation. Each chain finishes the
+Run one BlackJAX-rule NUTS leaf per evaluation. A log density of `+Inf` counts as
+`-Inf`, which is not so in BlackJAX ([`reactive_nuts_method`](@ref)). Each chain finishes the
 Stan windows and continues step-size adaptation until the fit can freeze
 its mean inverse mass and minimum averaged step. All chains contribute.
 `value_and_gradient` is a function or a kernel, as for [`warmuphmc_method`](@ref).

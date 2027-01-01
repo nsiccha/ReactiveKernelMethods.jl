@@ -59,9 +59,14 @@
     end
 
     # A trajectory of one state: both ends, the draw and the new half's draw are z.
+    #
+    # A caller can start a chain, or move it, to where the log density is NaN or Inf. Measured from the energy
+    # there, no other state would ever have weight, and the chain would stay for good. It counts as a state of
+    # density zero, as one at -Inf does: the first state with a density takes the draw.
     seed_ends!() = begin
         momentum0 = z.momentum
-        energy0 = z.energy
+        without_density = isnan(z.energy) | (z.logdensity == oftype(z.logdensity, Inf))
+        energy0 = ifelse(without_density, oftype(z.energy, Inf), z.energy)
         left = (; z.position, z.momentum, z.logdensity, z.gradient)
         right = copy(left)
         proposal = (; z.position, z.momentum, z.logdensity, z.gradient, z.energy)
@@ -112,9 +117,17 @@
         leaf = 0
     end
 
-    # What the state z counts for: its share of the acceptance rate, whether it
-    # diverged, and its row of the tape.
+    # What the state z counts for: its energy error, its share of the
+    # acceptance rate, whether it diverged, and its row of the tape.
+    #
+    # A state that the target cannot evaluate has no weight. DynamicHMC reads
+    # every log density that is not finite as -Inf, also one of +Inf. BlackJAX
+    # reads only NaN so, and gives a state at +Inf all the weight: a chain that
+    # takes it never moves again. Here both rules do as DynamicHMC does.
     weigh_state!() = begin
+        energy_error = energy0 - z.energy
+        unusable = isnan(energy_error) | (z.logdensity == oftype(z.logdensity, Inf))
+        energy_error = ifelse(unusable, oftype(energy_error, -Inf), energy_error)
         log_accept = min(energy_error, zero(energy_error))
         diverged = energy_error < -divergence_threshold
         if record
@@ -245,11 +258,6 @@ end
     extend!(leaf) = begin
         leapfrog!(z; step_size=signed_step)
         n_states += 1
-        energy_error = energy0 - z.energy
-        # A state that the target cannot evaluate has no weight. DynamicHMC
-        # reads every log density that is not finite as -Inf, also one of +Inf.
-        unusable = isnan(energy_error) | (z.logdensity == oftype(z.logdensity, Inf))
-        energy_error = ifelse(unusable, oftype(energy_error, -Inf), energy_error)
         weigh_state!()
         if leaf == 0
             propose_first!()
@@ -320,7 +328,8 @@ end
     end
 end
 
-# The same sampler with the stopping rule and the arithmetic of BlackJAX. It
+# The same sampler with the stopping rule and the arithmetic of BlackJAX, but for
+# a log density of +Inf, which has no weight here (`weigh_state!`). It
 # differs from `nuts` in four ways. A waiting subtree is kept as its first
 # momentum and the sum of the half up to that state, so the momenta of a joined
 # run are summed as a difference of two running sums. A run turns when it moves
@@ -354,8 +363,6 @@ end
             z.momentum = z.momentum .+ (signed_step / 2) .* z.gradient
         end
         n_states += 1
-        energy_error = energy0 - z.energy
-        energy_error = ifelse(isnan(energy_error), oftype(energy_error, -Inf), energy_error)
         weigh_state!()
         if leaf == 0
             propose_first!()
@@ -469,7 +476,9 @@ _nuts_constants(rule, metric; record, observe, keep_velocities=_nuts_keeps_veloc
 # other inputs are the method's, the metric and the control; a point does not
 # pass them, and a chain that keeps its metric does not offer it.
 # `energy_error` is the energy of the transition's first state less the energy
-# of this one, and `-Inf` where that difference is NaN. The
+# of this one, and `-Inf` where that difference is NaN or the log density is
+# `+Inf`. A first state whose log density is NaN or `+Inf` counts with the
+# energy `+Inf`. The
 # transition's `acceptance_rate` is the mean of `exp(min(energy_error, 0))` over
 # these states: NUTS accepts no single state.
 const _NUTS_POINTS = (:observe_initial!, :observe_leaf!)
@@ -534,7 +543,10 @@ abstract type NUTSRule end
 struct DynamicHMCRule <: NUTSRule end
 """`StanRule()`: the stopping rule of `rule=:stan`, as a [`NUTSRule`](@ref)."""
 struct StanRule <: NUTSRule end
-"""`BlackJAXRule()`: the stopping rule of `rule=:blackjax`, as a [`NUTSRule`](@ref)."""
+"""
+`BlackJAXRule()`: the stopping rule of `rule=:blackjax`, as a [`NUTSRule`](@ref). The draws are BlackJAX's, but for a
+target that returns a log density of `+Inf` ([`reactive_nuts_method`](@ref)).
+"""
 struct BlackJAXRule <: NUTSRule end
 
 """
@@ -684,7 +696,15 @@ position. It accompanies the cached gradient.
 `rule` is `:dynamichmc`, which it is where it is left out, `:stan` or
 `:blackjax`, and `metric` is `:diagonal` or `:dense`. `:stan` makes the three
 turn tests of `:dynamichmc` and also counts a dot product of exactly zero as a
-turn, as Stan does.
+turn, as Stan does. `:blackjax` gives BlackJAX's draws, but for a target that
+returns a log density of `+Inf`. BlackJAX draws such a state and then never
+moves again.
+
+Under every rule a state whose log density is NaN or `+Inf` counts as one at
+`-Inf`: it is never drawn, and the trajectory ends there as a divergence. A
+chain that starts at one leaves it with the first state whose log density is
+finite, if the gradient at the start is finite.
+
 `pieces` are the texts of the method, as [`nuts_pieces`](@ref) gives them, in
 place of those of `rule`. They say which rule they are of. With pieces of
 `:dynamichmc` or `:stan`, leave `rule` out: beside Stan's pieces,

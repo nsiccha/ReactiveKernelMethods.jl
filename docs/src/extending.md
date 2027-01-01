@@ -27,7 +27,7 @@ A NUTS transition names two points, and a chain names a third. A point is a rout
 | `observe_chain_start!` | once in a chain of `warmuphmc_method` or `fixed_dense_method`, before its first transition | `position` |
 
 - `z` is the phase point: `z.position`, `z.momentum`, `z.logdensity`, `z.gradient`, `z.velocity` and `z.energy`.
-- `energy_error` is the energy of the transition's first state less the energy of this one. Under `:dynamichmc` and `:stan` it is `-Inf` for every state whose log density is not finite. Under `:blackjax`, which is also the rule of `fixed_dense_method`, it is `-Inf` where that difference is NaN, and `+Inf` for a state whose log density is `+Inf`. The transition's output `acceptance_rate` is the mean of `exp(min(energy_error, 0))` over these states, so under `:blackjax` such a state counts there as accepted.
+- `energy_error` is the energy of the transition's first state less the energy of this one. Under every rule it is `-Inf` for a state whose log density is not finite. A first state whose log density is not finite counts with the energy `+Inf`, so there the energy error is `+Inf` for every state with a finite energy. The transition's output `acceptance_rate` is the mean of `exp(min(energy_error, 0))` over these states.
 - `index` is the number of the state in the order of integration, counted from 1. The first state of the transition is number 0.
 - `position` is where the chain starts, in the coordinates of `z.position`. No momentum is drawn there yet, so this point passes no phase point.
 
