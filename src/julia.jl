@@ -216,6 +216,12 @@ function _julia_layout(x::T) where T
     _JuliaScalar{T}()
 end
 
+# An output can have a `Symbol` in a named tuple, where a table of `constants` or a held state gave it. An input has none:
+# the build decided by the one of the example, and nothing asks the value of another.
+_julia_output_layout(x) = _julia_layout(x)
+_julia_output_layout(::Symbol) = _JuliaScalar{Symbol}()
+_julia_output_layout(@nospecialize(x::_JuliaProduct)) = _julia_map_fields(_julia_output_layout, x)
+
 # One kernel called with one list of inputs. Its methods compare the kernel by
 # identity, as `==` does for every kernel type.
 struct _JuliaKey
@@ -385,9 +391,14 @@ _julia_check(l::NamedTuple{K}, v::NamedTuple{K}, place, leaves) where K = _julia
 # Return the retained value. Scalars stay in locals, including the scalar
 # components of a joint (value, gradient) recipe.
 function _julia_store!(::Nothing, value)
-    isbitstype(typeof(value)) || throw(ArgumentError("Julia scalar result does not match its prototype"))
+    _julia_immutable(typeof(value)) || throw(ArgumentError("Julia scalar result does not match its prototype"))
     value
 end
+# Whether no line can change a value of the type `T`, so that a name keeps the value itself. A `Symbol` is such a value
+# and no `isbits` one. A named tuple has one where a table of `constants` gives it, as `(; mode=:plain, on=true)`.
+_julia_keeps(@nospecialize(T)) = isbitstype(T) || T === Symbol ||
+    T <: _JuliaProduct && isconcretetype(T) && all(_julia_keeps, fieldtypes(T))
+@generated _julia_immutable(::Type{T}) where T = _julia_keeps(T)
 # In `u = f(x); w .= u` with one number `u` whose type Julia cannot infer, the build takes `u` for an array (`_FilledLayout`).
 _julia_store!(::AbstractArray, value::Number) = throw(ArgumentError("a line gave the number $value to a name that the build " *
     "takes for an array, because Julia cannot infer the type of the right side. If the number fills an array, as in `w .= u`, " *
@@ -1530,7 +1541,7 @@ function _prepare_julia(program::ResolvedMethod, prototypes::Dict{Symbol,Any}, g
     seen = length(destinations) > 1 ? sizehint!(Set{UInt}(), length(destinations)) : nothing
     validate = (ws, out, args) -> check(ws, out, args, seen)
     inputs = Any[n in data ? _julia_data(n, prototypes[n]) : _julia_layout(prototypes[n]) for n in program.inputs]
-    outputs = Any[_julia_layout(prototypes[n]) for n in program.outputs]
+    outputs = Any[_julia_output_layout(prototypes[n]) for n in program.outputs]
     JuliaWorkspace(f,banks,NamedTuple{Tuple(p.kernel_names)}(Tuple(p.kernels)),
         Tuple(inputs),Tuple(outputs),Tuple(p.oracle_frames),validate,_BoundJuliaOracle(nothing))
 end

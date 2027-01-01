@@ -647,6 +647,24 @@ end
     end
 end
 
+# A branch that evaluates the target copies no data that chains share, also where the target is a kernel inside the module
+# and the data are given apart. The chains are mapped as the fit drivers map them.
+@testset "the chains of a JAX module share the data of a log density" begin
+    modules = map(WARMUPS) do (label, build)
+        (; method, prototype) = build(; data=observations(6), logdensity=regression, ad_backend=AD)
+        (; label, text=jax_source(method, warmuphmc_carried(method); runtime_checks=:checkify),
+            spec=warmuphmc_state_spec(method, prototype))
+    end
+    @test map(one -> one.label => count("rkm_checks.guarded(", one.text), modules) == ("diagonal" => 3, "dense" => 1)
+    in_jax() do directory
+        for (; label, text, spec) in modules
+            write(joinpath(directory, "shared_$label.py"), text)
+            write(joinpath(directory, "shared_$label.json"), JSON.json(spec))
+        end
+        write(joinpath(directory, "shared.json"), JSON.json(in_rows(observations(11))))
+    end
+end
+
 @testset "a JAX module refuses data of another kind" begin
     in_jax() do directory
         data = counts(6)

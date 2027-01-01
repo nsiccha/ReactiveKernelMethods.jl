@@ -45,13 +45,11 @@ function _recipe_values(recipe, args, sizes)
 end
 # An equation that ReactiveKernels put into another one, for the layouts `args` of its operands.
 function _inner_equation(op, args::Vector{Any}, env::Dict{Symbol,Any})
-    names = ReactiveKernels._source_parameter_names(op, op.source, length(args))
-    isnothing(names) && return _unknown_layout
-    spelled = Set{Symbol}()
-    ReactiveKernels._source_symbols!(spelled, op.source)
-    inner = Dict{Symbol,Any}(ReactiveKernels._spelled_parameter_name(n, spelled) => a for (n, a) in zip(names, args))
+    text = ReactiveKernels.recipe_source(op, length(args))
+    isnothing(text) && return _unknown_layout
+    inner = Dict{Symbol,Any}(n => a for (n, a) in zip(text.names::Vector{Symbol}, args))
     foreach(k -> haskey(env, k) && (inner[k] = env[k]), (_SECOND_PASS, _ARMS_APART))
-    _layout_of_text(op.source, inner, op.mod)
+    _layout_of_text(text.body, inner, text.mod::Module)
 end
 # The layout of the values that one recipe of a kernel computes.
 struct _RecipeLayout <: _EquationLayout

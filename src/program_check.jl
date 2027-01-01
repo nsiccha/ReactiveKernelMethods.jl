@@ -14,7 +14,8 @@
 # or a loop can test it before it is written again, and whether a quantity is
 # current while an instruction can ask that before a write or a computation
 # settles it. A pass over the program from its end finds both for every place
-# where paths meet (`_observed_before!`), before the paths are followed. In a
+# where paths meet (`_observed_before!`), before the paths are followed. It also
+# finds the cache flags whose quantity can still be read where they are tested. In a
 # round of a sampler every condition is computed before it is tested, so most
 # of what the paths differ in is settled anew before anything asks for it.
 
@@ -67,16 +68,23 @@ Base.copy(c::_CheckCase) = _CheckCase(copy(c.known), copy(c.current), copy(c.hel
 # Booleans whose fixed value a branch or a loop can test before they are
 # written again (`flags`), and the quantities of which an instruction can ask
 # whether they are current before a write or a computation settles that
-# (`current`). No function changes one that it was given.
+# (`current`). `read` is the part of `current` whose value is used: it leaves
+# out a `reserve`, and a `compute` under the strict check, which ask only
+# whether the quantity they replace was current. No function changes one that
+# it was given.
 struct _Observable
     flags::Set{Symbol}
     current::Set{Symbol}
+    read::Set{Symbol}
 end
-_Observable() = _Observable(Set{Symbol}(), Set{Symbol}())
-Base.copy(o::_Observable) = _Observable(copy(o.flags), copy(o.current))
-_with(o::_Observable, more::_Observable) = _Observable(union(o.flags, more.flags), union(o.current, more.current))
-_without(o::_Observable, names) = _Observable(setdiff(o.flags, names), setdiff(o.current, names))
-_holds(o::_Observable, part::_Observable) = issubset(part.flags, o.flags) && issubset(part.current, o.current)
+_Observable(read=()) = _Observable(Set{Symbol}(), Set{Symbol}(read), Set{Symbol}(read))
+Base.copy(o::_Observable) = _Observable(copy(o.flags), copy(o.current), copy(o.read))
+_with(o::_Observable, more::_Observable) =
+    _Observable(union(o.flags, more.flags), union(o.current, more.current), union(o.read, more.read))
+_without(o::_Observable, names) = _Observable(setdiff(o.flags, names), setdiff(o.current, names), setdiff(o.read, names))
+_holds(o::_Observable, part::_Observable) =
+    issubset(part.flags, o.flags) && issubset(part.current, o.current) && issubset(part.read, o.read)
+_reads!(o::_Observable, names) = (union!(o.current, names); union!(o.read, names); o)
 
 # What keeps two paths apart at a place: of the fixed Booleans and the current
 # quantities only those that can be observed from there, and all of `assigned`.
@@ -104,6 +112,9 @@ struct _Check
     # a loop, by the place of the step. Empty with `all_facts`.
     after::Dict{String,_Observable}
     heads::Dict{String,_Observable}
+    # The branches on a cache flag after which, where the flag is true, the
+    # value of the quantity it guards can be read before it is replaced.
+    relied::Set{String}
 end
 
 Base.@nospecializeinfer function _problem!(check, rule, quantity, at, @nospecialize(step), message)
@@ -561,11 +572,12 @@ Base.@nospecializeinfer function _flow!(check, cases::Vector{_CheckCase}, @nospe
             current = Bool[n in c.current for n in moved.sources]
             for (k, source) in enumerate(moved.sources)
                 current[k] && continue
-                # A field that is current on some paths only is copied together
-                # with its cache flag, and the copy is then as stale as it was.
-                from, to = get(check.flag_of, source, nothing), get(check.flag_of, moved.destinations[k], nothing)
-                !isnothing(from) && !isnothing(to) &&
-                    any(j -> moved.sources[j] === from && moved.destinations[j] === to, eachindex(moved.sources)) && continue
+                # A field that is current on some paths only is copied whether
+                # or not it is current, and the copy is then as stale as it was:
+                # what reads it is at fault, not the copy. Its cache flag goes
+                # with it, except where the scheduler has left that half out,
+                # because the flag is written again before anything tests it.
+                haskey(check.flag_of, source) && haskey(check.flag_of, moved.destinations[k]) && continue
                 _read!(check, c, source, at, step, :read_unavailable, "copies")
                 current[k] = true
             end
@@ -609,7 +621,9 @@ Base.@nospecializeinfer function _flow!(check, cases::Vector{_CheckCase}, @nospe
             _read!(check, c, guard, at, step, :condition_unavailable, "tests")
             value = get(c.known, guard, nothing)
             guarded = get(check.flags, guard, nothing)
-            value === true && !isnothing(guarded) && guarded ∉ c.current && _problem!(check, :flag_without_value, guarded, at, step,
+            # Where nothing reads the quantity any more, the scheduler leaves
+            # out the copy that gave it its value, and keeps that of its flag.
+            value === true && at in check.relied && guarded ∉ c.current && _problem!(check, :flag_without_value, guarded, at, step,
                 "tests the cache flag `$(_said(check, guard))`, which is true on a path where `$(_said(check, guarded))` is not current")
             if value !== false
                 arm = copy(c)
@@ -696,8 +710,7 @@ Base.@nospecializeinfer function _observed_before!(check, @nospecialize(step), a
         return seen
     elseif kind === :compute || kind === :call
         call = _step_call(graph, step)
-        seen = _without(after, _replaced(check, step))
-        union!(seen.current, call.inputs)
+        seen = _reads!(_without(after, _replaced(check, step)), call.inputs)
         # The strict check asks whether the computed quantity was current.
         kind === :compute && check.strict && union!(seen.current, call.outputs)
         return seen
@@ -708,6 +721,7 @@ Base.@nospecializeinfer function _observed_before!(check, @nospecialize(step), a
         # and is as current as its source was.
         for (destination, source) in zip(moved.destinations, moved.sources)
             destination in after.flags && push!(seen.flags, source)
+            destination in after.read && push!(seen.read, source)
         end
         union!(seen.current, moved.sources)
         return seen
@@ -718,20 +732,19 @@ Base.@nospecializeinfer function _observed_before!(check, @nospecialize(step), a
         seen = _without(after, _replaced(check, step))
         # It is a fault to reserve a quantity that is current.
         push!(seen.current, reserve.destination)
-        union!(seen.current, _reserve_inputs(step))
-        return seen
+        return _reads!(seen, _reserve_inputs(step))
     end
     guard, regions = _step_guard(step), _step_walk(step)
     inside(name, seen) = _observed_before!(check, _region(regions, name), _region_at(at, name), seen)
     if kind === :if
         check.after[at] = after
-        seen = _with(inside(:if_true, after), inside(:if_false, after))
+        yes = inside(:if_true, after)
+        seen = _with(yes, inside(:if_false, after))
         push!(seen.flags, guard)
-        push!(seen.current, guard)
-        # A cache flag that is true asks whether the quantity it guards is current.
-        guarded = get(check.flags, guard, nothing)
-        isnothing(guarded) || push!(seen.current, guarded)
-        return seen
+        # A cache flag that is true asks whether the quantity it guards is
+        # current, if its value is read from there: `seen.current` then has it.
+        get(check.flags, guard, nothing) in yes.read && push!(check.relied, at)
+        return _reads!(seen, (guard,))
     elseif kind === :while
         check.after[at] = after
         head = _Observable()
@@ -739,8 +752,7 @@ Base.@nospecializeinfer function _observed_before!(check, @nospecialize(step), a
             # After the test a path leaves the loop, or runs the body and is at the head again.
             tested = _with(after, inside(:while_body, head))
             push!(tested.flags, guard)
-            push!(tested.current, guard)
-            seen = inside(:while_test, tested)
+            seen = inside(:while_test, _reads!(tested, (guard,)))
             _holds(head, seen) && break
             head = _with(head, seen)
         end
@@ -766,8 +778,7 @@ Base.@nospecializeinfer function _observed_before!(check, @nospecialize(step), a
             check.after[at] = after
             _with(inside(:empty, after), trip(:first, head))
         end
-        push!(seen.current, guard)
-        return seen
+        return _reads!(seen, (guard,))
     end
     throw(ArgumentError("the checker has no rule for a step of kind $kind"))
 end
@@ -784,7 +795,7 @@ function _program_check(program; readonly=(), limit::Integer=4096, strict::Bool=
     check = _Check(graph, _program_names(program), flags, Dict{Symbol,Symbol}(guarded => flag for (flag, guarded) in flags),
         Set{Symbol}(readonly), _tested_names(body), _CheckProblem[],
         Set{Tuple{Symbol,Union{Nothing,Symbol},String}}(), Dict{Symbol,Vector{Symbol}}(), Int(limit), strict, Set{Symbol}(),
-        _CheckProblem[], Dict{String,_Observable}(), Dict{String,_Observable}())
+        _CheckProblem[], Dict{String,_Observable}(), Dict{String,_Observable}(), Set{String}())
     inputs, outputs = _program_inputs(program), _program_outputs(program)
     for (names, role) in ((inputs, "input"), (outputs, "output"), (collect(check.readonly), "read-only input"))
         for name in names
@@ -813,7 +824,8 @@ function _program_check(program; readonly=(), limit::Integer=4096, strict::Bool=
         end
     end
     # At the end, each output is asked for.
-    all_facts || _observed_before!(check, body, "program", _Observable(Set{Symbol}(), Set{Symbol}(outputs)))
+    _observed_before!(check, body, "program", _Observable(outputs))
+    all_facts && (empty!(check.after); empty!(check.heads))
     # An input holds the value it was given.
     entry = _CheckCase(Dict{Symbol,Bool}(), Set{Symbol}(inputs), Set{Symbol}(inputs), Set{Symbol}(),
         Set{Symbol}(name for name in inputs if name in check.repeatable))
@@ -865,7 +877,9 @@ stale, and computing a quantity from its equation makes it current. It checks th
 - every value an instruction reads is current on every path that reaches it:
   the arguments of a `compute` or an `update`, the sources of a `copy`, the
   condition of an `if` or a `while` when it is tested, the count of a `repeat`,
-  and the quantity a `reserve` takes its layout from;
+  and the quantity a `reserve` takes its layout from. A `copy` between two
+  quantities that have cache flags reads nothing in this sense: the copy is as
+  stale as its source, and an instruction that reads it there is at fault;
 - every output is current at the end on every path;
 - declared sizes refer to existing fields and valid axes, conditions are
   Boolean, loop counts are integers, copies have compatible layouts and a
@@ -875,8 +889,13 @@ stale, and computing a quantity from its equation makes it current. It checks th
 - `carried` and `merged` name only quantities their loop or branch writes;
 - the condition of an [`only_saves_work`](@ref) is read by nothing but the
   `if` it guards, so that a target may run that branch always;
-- a `reserve` does not replace a current value, and a cache flag is not true
-  where the quantity it guards is stale.
+- a `reserve` does not replace a current value, and a cache flag that is tested
+  is not true where the quantity it guards is stale and can still be read.
+  Where nothing reads the quantity any more, a flag that is wrongly true is not
+  reported. The program then reads no stale value, but it can leave out an
+  evaluation that the method asks for, and its result can differ from the
+  method's: a later copy of fields that finds a field not current leaves it
+  out, and the program computes the destination from its own equation.
 
 A path is followed with the values it fixes for Booleans (`set`, a `copy` of a
 fixed one, an equation that is `true` or `false`, and the test just taken), so

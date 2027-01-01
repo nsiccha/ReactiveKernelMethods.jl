@@ -83,7 +83,7 @@ def bind(**bindings):
                     dH_dq = _kernel_dH_dq(gradient, precision, velocity, metric_jacobian)
                     dH_dq_array = jnp.asarray(dH_dq)
                     p_3 = p0 - half_step * dH_dq_array
-                    residual = jnp.asarray(jnp.max(jnp.abs(p_3 - momentum)), dtype=jnp.float64)
+                    residual = _kernel_residual(p_3, momentum)
                     condition1 = jnp.asarray(jnp.isnan(residual), dtype=jnp.bool_)
                     def when_condition1():
                         result_5 = _scalar_like(False, result)
@@ -120,7 +120,7 @@ def bind(**bindings):
                             dH_dq = _kernel_dH_dq(gradient, precision, velocity_2, metric_jacobian)
                             dH_dq_array_2 = jnp.asarray(dH_dq)
                             p_5 = p0 - half_step * dH_dq_array_2
-                            residual = jnp.asarray(jnp.max(jnp.abs(p_5 - momentum_array)), dtype=jnp.float64)
+                            residual = _kernel_residual(p_5, momentum)
                             condition1 = jnp.asarray(jnp.isnan(residual), dtype=jnp.bool_)
                             def when_condition1_2():
                                 result_8 = _scalar_like(False, result)
@@ -187,8 +187,7 @@ def bind(**bindings):
                             v0_array = jnp.asarray(v0)
                             velocity_4_array = jnp.asarray(velocity_4)
                             q_3 = q0_array + half_step * (v0_array + velocity_4_array)
-                            position_array = jnp.asarray(position)
-                            residual = jnp.asarray(jnp.max(jnp.abs(q_3 - position_array)), dtype=jnp.float64)
+                            residual = _kernel_residual_2(q_3, position)
                             condition2 = jnp.asarray(jnp.isnan(residual), dtype=jnp.bool_)
                             def when_condition2():
                                 result_11 = _scalar_like(False, result_7)
@@ -234,8 +233,7 @@ def bind(**bindings):
                                     q0_array_2 = jnp.asarray(q0)
                                     v0_array_2 = jnp.asarray(v0)
                                     q_5 = q0_array_2 + half_step * (v0_array_2 + velocity_5)
-                                    position_array_2 = jnp.asarray(position)
-                                    residual = jnp.asarray(jnp.max(jnp.abs(q_5 - position_array_2)), dtype=jnp.float64)
+                                    residual = _kernel_residual_2(q_5, position)
                                     condition2 = jnp.asarray(jnp.isnan(residual), dtype=jnp.bool_)
                                     def when_condition2_2():
                                         result_14 = _scalar_like(False, result)
@@ -407,7 +405,7 @@ def bind(**bindings):
                             p0_3_array = jnp.asarray(p0_3)
                             dH_dq_array_5 = jnp.asarray(dH_dq)
                             p_7 = p0_3_array - half_step_3 * dH_dq_array_5
-                            residual = jnp.asarray(jnp.max(jnp.abs(p_7 - momentum_array_2)), dtype=jnp.float64)
+                            residual = _kernel_residual(p_7, momentum)
                             condition1 = jnp.asarray(jnp.isnan(residual), dtype=jnp.bool_)
                             def when_condition1_3():
                                 result_26 = _scalar_like(False, result)
@@ -470,8 +468,7 @@ def bind(**bindings):
                                 v0_array_3 = jnp.asarray(v0)
                                 velocity_array = jnp.asarray(velocity)
                                 q_9 = q0_3_array + half_step_3 * (v0_array_3 + velocity_array)
-                                position_array_3 = jnp.asarray(position)
-                                residual = jnp.asarray(jnp.max(jnp.abs(q_9 - position_array_3)), dtype=jnp.float64)
+                                residual = _kernel_residual_2(q_9, position)
                                 condition2 = jnp.asarray(jnp.isnan(residual), dtype=jnp.bool_)
                                 def when_condition2_3():
                                     result_28 = _scalar_like(False, result)
@@ -520,8 +517,7 @@ def bind(**bindings):
                                         q0_3_array_2 = jnp.asarray(q0_3)
                                         v0_array_4 = jnp.asarray(v0)
                                         q_11 = q0_3_array_2 + half_step_3 * (v0_array_4 + velocity_10)
-                                        position_array_4 = jnp.asarray(position)
-                                        residual = jnp.asarray(jnp.max(jnp.abs(q_11 - position_array_4)), dtype=jnp.float64)
+                                        residual = _kernel_residual_2(q_11, position)
                                         condition2 = jnp.asarray(jnp.isnan(residual), dtype=jnp.bool_)
                                         def when_condition2_4():
                                             result_31 = _scalar_like(False, result)
@@ -734,7 +730,7 @@ def bind(**bindings):
                                 p0_2_array = jnp.asarray(p0_2)
                                 dH_dq_array_8 = jnp.asarray(dH_dq)
                                 p_2_2 = p0_2_array - half_step_2 * dH_dq_array_8
-                                residual_2 = jnp.asarray(jnp.max(jnp.abs(p_2_2 - momentum_array_6)), dtype=jnp.float64)
+                                residual_2 = _kernel_residual_3(p_2_2, momentum)
                                 condition3 = jnp.asarray(jnp.isnan(residual_2), dtype=jnp.bool_)
                                 def when_condition3():
                                     result_3_2 = _scalar_like(False, result_3)
@@ -800,8 +796,7 @@ def bind(**bindings):
                                     v0_2_array = jnp.asarray(v0_2)
                                     velocity_array_2 = jnp.asarray(velocity)
                                     q_2_2 = q0_2_array + half_step_2 * (v0_2_array + velocity_array_2)
-                                    position_array_5 = jnp.asarray(position)
-                                    residual_2 = jnp.asarray(jnp.max(jnp.abs(q_2_2 - position_array_5)), dtype=jnp.float64)
+                                    residual_2 = _kernel_residual_4(q_2_2, position)
                                     condition4 = jnp.asarray(jnp.isnan(residual_2), dtype=jnp.bool_)
                                     def when_condition4():
                                         result_3_4 = _scalar_like(False, result_3)
@@ -855,8 +850,7 @@ def bind(**bindings):
                                             q0_2_array_2 = jnp.asarray(q0_2)
                                             v0_2_array_2 = jnp.asarray(v0_2)
                                             q_2_4 = q0_2_array_2 + half_step_2 * (v0_2_array_2 + velocity_15)
-                                            position_array_6 = jnp.asarray(position)
-                                            residual_2 = jnp.asarray(jnp.max(jnp.abs(q_2_4 - position_array_6)), dtype=jnp.float64)
+                                            residual_2 = _kernel_residual_4(q_2_4, position)
                                             condition4 = jnp.asarray(jnp.isnan(residual_2), dtype=jnp.bool_)
                                             def when_condition4_2():
                                                 result_3_7 = _scalar_like(False, result_3)
@@ -1032,10 +1026,7 @@ def bind(**bindings):
                     (result_4_3,) = jax.lax.cond(_boolean(returned_3), when_returned_3, unless_returned_3)
                     reverse_converged_2 = result_4_3
                     def when_reverse_converged():
-                        position_12_array = jnp.asarray(position_12)
-                        z0_position_array = jnp.asarray(z0_position)
-                        momentum_20_array = jnp.asarray(momentum_20)
-                        reverse_error_2 = jnp.asarray(jnp.maximum(jnp.max(jnp.abs(position_12_array - z0_position_array)), jnp.max(jnp.abs(momentum_20_array + z0_momentum))), dtype=jnp.float64)
+                        reverse_error_2 = _kernel_reverse_error(position_12, z0_position, momentum_20, z0_momentum)
                         reversible_2 = jnp.asarray(reverse_error_2 <= reverse_tolerance, dtype=jnp.bool_)
                         return (reversible_2, reverse_error_2)
                     def unless_reverse_converged():
@@ -1125,7 +1116,7 @@ def bind(**bindings):
                             p0_2_array_2 = jnp.asarray(p0_2)
                             dH_dq_array_11 = jnp.asarray(dH_dq)
                             p_2_4 = p0_2_array_2 - half_step_2 * dH_dq_array_11
-                            residual_2 = jnp.asarray(jnp.max(jnp.abs(p_2_4 - momentum_array_10)), dtype=jnp.float64)
+                            residual_2 = _kernel_residual_3(p_2_4, momentum)
                             condition3 = jnp.asarray(jnp.isnan(residual_2), dtype=jnp.bool_)
                             def when_condition3_2():
                                 result_3_20 = _scalar_like(False, result_3)
@@ -1185,8 +1176,7 @@ def bind(**bindings):
                                 v0_2_array_3 = jnp.asarray(v0_2)
                                 velocity_array_3 = jnp.asarray(velocity)
                                 q_2_8 = q0_2_array_3 + half_step_2 * (v0_2_array_3 + velocity_array_3)
-                                position_array_7 = jnp.asarray(position)
-                                residual_2 = jnp.asarray(jnp.max(jnp.abs(q_2_8 - position_array_7)), dtype=jnp.float64)
+                                residual_2 = _kernel_residual_4(q_2_8, position)
                                 condition4 = jnp.asarray(jnp.isnan(residual_2), dtype=jnp.bool_)
                                 def when_condition4_3():
                                     result_3_22 = _scalar_like(False, result_3)
@@ -1238,8 +1228,7 @@ def bind(**bindings):
                                         q0_2_array_4 = jnp.asarray(q0_2)
                                         v0_2_array_4 = jnp.asarray(v0_2)
                                         q_2_10 = q0_2_array_4 + half_step_2 * (v0_2_array_4 + velocity_21)
-                                        position_array_8 = jnp.asarray(position)
-                                        residual_2 = jnp.asarray(jnp.max(jnp.abs(q_2_10 - position_array_8)), dtype=jnp.float64)
+                                        residual_2 = _kernel_residual_4(q_2_10, position)
                                         condition4 = jnp.asarray(jnp.isnan(residual_2), dtype=jnp.bool_)
                                         def when_condition4_4():
                                             result_3_25 = _scalar_like(False, result_3)
@@ -1407,10 +1396,7 @@ def bind(**bindings):
                 (result_4_6,) = jax.lax.cond(_boolean(returned_3), when_returned_3_2, unless_returned_3_2)
                 reverse_converged_4 = result_4_6
                 def when_reverse_converged_2():
-                    position_16_array = jnp.asarray(position_16)
-                    z0_position_array_2 = jnp.asarray(z0_position)
-                    momentum_29_array = jnp.asarray(momentum_29)
-                    reverse_error_5 = jnp.asarray(jnp.maximum(jnp.max(jnp.abs(position_16_array - z0_position_array_2)), jnp.max(jnp.abs(momentum_29_array + z0_momentum))), dtype=jnp.float64)
+                    reverse_error_5 = _kernel_reverse_error(position_16, z0_position, momentum_29, z0_momentum)
                     reversible_5 = jnp.asarray(reverse_error_5 <= reverse_tolerance, dtype=jnp.bool_)
                     return (reversible_5, reverse_error_5)
                 def unless_reverse_converged_2():
@@ -1822,6 +1808,126 @@ def bind(**bindings):
 
     _kernel_dH_dq = _build_kernel_dH_dq()
 
+    def _build_kernel_residual():
+        """Generated by ReactiveKernels.jax_source; do not edit."""
+        import numpy as np
+        import scipy.special as ssp
+        from typing import Any
+
+        import jax
+        import jax.numpy as jnp
+        import jax.scipy.linalg
+        import jax.scipy.special as jsp
+        from jax.typing import ArrayLike
+
+        jax.config.update("jax_enable_x64", True)
+
+
+        def _rk_empty_reduction(value: Any, valid: ArrayLike, message: str) -> Any:
+            # A reduction of an array without entries, which JAX cannot trace: `value`
+            # stands in for it, and the module raises `message` wherever the
+            # reduction runs (`valid` is false).
+            _rk_check(valid, message)
+            return value
+
+
+        def _rk_check(valid: ArrayLike, message: str) -> None:
+            # ReactiveKernels._runtime_check: raises when the program runs on values
+            # that fail the check.
+            def check(v):
+                import numpy as np
+                if not np.all(v):
+                    raise ValueError(message)
+            # A plate checks all active lanes together. Re-entering checked
+            # batches outer vmap axes too; an empty axis executes no checks.
+            @jax.custom_batching.custom_vmap
+            def checked(v):
+                # Keep a successful check on the device, including inside scans.
+                jax.lax.cond(jnp.all(v), lambda: None, lambda: jax.debug.callback(check, v))
+                return ()
+            @checked.def_vmap
+            def checked_batch(axis_size, in_batched, v):
+                if axis_size:
+                    # The lanes' flags are stored first. Without the barrier the GPU
+                    # compiler puts what computes them into the reducing kernel.
+                    checked(jnp.all(jax.lax.optimization_barrier(v)))
+                return (), ()
+            # Indexed reads may batch this call: every lane shares its failure guard.
+            checked_batch._rk_checks_all_lanes = True
+            checked(valid)
+
+
+        def kernel(p: ArrayLike, momentum: ArrayLike) -> jax.Array:
+            """Compute `residual` from the inputs."""
+            p = jnp.asarray(p)
+            momentum = jnp.asarray(momentum)
+            residual = (lambda entries: jnp.max(entries) if entries.size != 0 else _rk_empty_reduction(jnp.zeros((), dtype=entries.dtype), False, "reducing over an empty collection is not allowed"))(jnp.abs(p - momentum))
+            return jnp.asarray(residual, dtype=jnp.float64)
+
+        return kernel
+
+    _kernel_residual = _build_kernel_residual()
+
+    def _build_kernel_residual_2():
+        """Generated by ReactiveKernels.jax_source; do not edit."""
+        import numpy as np
+        import scipy.special as ssp
+        from typing import Any
+
+        import jax
+        import jax.numpy as jnp
+        import jax.scipy.linalg
+        import jax.scipy.special as jsp
+        from jax.typing import ArrayLike
+
+        jax.config.update("jax_enable_x64", True)
+
+
+        def _rk_empty_reduction(value: Any, valid: ArrayLike, message: str) -> Any:
+            # A reduction of an array without entries, which JAX cannot trace: `value`
+            # stands in for it, and the module raises `message` wherever the
+            # reduction runs (`valid` is false).
+            _rk_check(valid, message)
+            return value
+
+
+        def _rk_check(valid: ArrayLike, message: str) -> None:
+            # ReactiveKernels._runtime_check: raises when the program runs on values
+            # that fail the check.
+            def check(v):
+                import numpy as np
+                if not np.all(v):
+                    raise ValueError(message)
+            # A plate checks all active lanes together. Re-entering checked
+            # batches outer vmap axes too; an empty axis executes no checks.
+            @jax.custom_batching.custom_vmap
+            def checked(v):
+                # Keep a successful check on the device, including inside scans.
+                jax.lax.cond(jnp.all(v), lambda: None, lambda: jax.debug.callback(check, v))
+                return ()
+            @checked.def_vmap
+            def checked_batch(axis_size, in_batched, v):
+                if axis_size:
+                    # The lanes' flags are stored first. Without the barrier the GPU
+                    # compiler puts what computes them into the reducing kernel.
+                    checked(jnp.all(jax.lax.optimization_barrier(v)))
+                return (), ()
+            # Indexed reads may batch this call: every lane shares its failure guard.
+            checked_batch._rk_checks_all_lanes = True
+            checked(valid)
+
+
+        def kernel(q: ArrayLike, position: ArrayLike) -> jax.Array:
+            """Compute `residual` from the inputs."""
+            q = jnp.asarray(q)
+            position = jnp.asarray(position)
+            residual = (lambda entries: jnp.max(entries) if entries.size != 0 else _rk_empty_reduction(jnp.zeros((), dtype=entries.dtype), False, "reducing over an empty collection is not allowed"))(jnp.abs(q - position))
+            return jnp.asarray(residual, dtype=jnp.float64)
+
+        return kernel
+
+    _kernel_residual_2 = _build_kernel_residual_2()
+
     def default_value_and_gradient(*args):
         raise ValueError("supply the JAX callback \U00000022value_and_gradient\U00000022 to module.bind(...)")
     callbacks.value_and_gradient = bindings.get("value_and_gradient", default_value_and_gradient)
@@ -1871,6 +1977,188 @@ def bind(**bindings):
         return kernel
 
     _kernel_logdensity = _build_kernel_logdensity()
+
+    def _build_kernel_residual_3():
+        """Generated by ReactiveKernels.jax_source; do not edit."""
+        import numpy as np
+        import scipy.special as ssp
+        from typing import Any
+
+        import jax
+        import jax.numpy as jnp
+        import jax.scipy.linalg
+        import jax.scipy.special as jsp
+        from jax.typing import ArrayLike
+
+        jax.config.update("jax_enable_x64", True)
+
+
+        def _rk_empty_reduction(value: Any, valid: ArrayLike, message: str) -> Any:
+            # A reduction of an array without entries, which JAX cannot trace: `value`
+            # stands in for it, and the module raises `message` wherever the
+            # reduction runs (`valid` is false).
+            _rk_check(valid, message)
+            return value
+
+
+        def _rk_check(valid: ArrayLike, message: str) -> None:
+            # ReactiveKernels._runtime_check: raises when the program runs on values
+            # that fail the check.
+            def check(v):
+                import numpy as np
+                if not np.all(v):
+                    raise ValueError(message)
+            # A plate checks all active lanes together. Re-entering checked
+            # batches outer vmap axes too; an empty axis executes no checks.
+            @jax.custom_batching.custom_vmap
+            def checked(v):
+                # Keep a successful check on the device, including inside scans.
+                jax.lax.cond(jnp.all(v), lambda: None, lambda: jax.debug.callback(check, v))
+                return ()
+            @checked.def_vmap
+            def checked_batch(axis_size, in_batched, v):
+                if axis_size:
+                    # The lanes' flags are stored first. Without the barrier the GPU
+                    # compiler puts what computes them into the reducing kernel.
+                    checked(jnp.all(jax.lax.optimization_barrier(v)))
+                return (), ()
+            # Indexed reads may batch this call: every lane shares its failure guard.
+            checked_batch._rk_checks_all_lanes = True
+            checked(valid)
+
+
+        def kernel(p: ArrayLike, momentum: ArrayLike) -> jax.Array:
+            """Compute `residual` from the inputs."""
+            p = jnp.asarray(p)
+            momentum = jnp.asarray(momentum)
+            residual = (lambda entries: jnp.max(entries) if entries.size != 0 else _rk_empty_reduction(jnp.zeros((), dtype=entries.dtype), False, "reducing over an empty collection is not allowed"))(jnp.abs(p - momentum))
+            return jnp.asarray(residual, dtype=jnp.float64)
+
+        return kernel
+
+    _kernel_residual_3 = _build_kernel_residual_3()
+
+    def _build_kernel_residual_4():
+        """Generated by ReactiveKernels.jax_source; do not edit."""
+        import numpy as np
+        import scipy.special as ssp
+        from typing import Any
+
+        import jax
+        import jax.numpy as jnp
+        import jax.scipy.linalg
+        import jax.scipy.special as jsp
+        from jax.typing import ArrayLike
+
+        jax.config.update("jax_enable_x64", True)
+
+
+        def _rk_empty_reduction(value: Any, valid: ArrayLike, message: str) -> Any:
+            # A reduction of an array without entries, which JAX cannot trace: `value`
+            # stands in for it, and the module raises `message` wherever the
+            # reduction runs (`valid` is false).
+            _rk_check(valid, message)
+            return value
+
+
+        def _rk_check(valid: ArrayLike, message: str) -> None:
+            # ReactiveKernels._runtime_check: raises when the program runs on values
+            # that fail the check.
+            def check(v):
+                import numpy as np
+                if not np.all(v):
+                    raise ValueError(message)
+            # A plate checks all active lanes together. Re-entering checked
+            # batches outer vmap axes too; an empty axis executes no checks.
+            @jax.custom_batching.custom_vmap
+            def checked(v):
+                # Keep a successful check on the device, including inside scans.
+                jax.lax.cond(jnp.all(v), lambda: None, lambda: jax.debug.callback(check, v))
+                return ()
+            @checked.def_vmap
+            def checked_batch(axis_size, in_batched, v):
+                if axis_size:
+                    # The lanes' flags are stored first. Without the barrier the GPU
+                    # compiler puts what computes them into the reducing kernel.
+                    checked(jnp.all(jax.lax.optimization_barrier(v)))
+                return (), ()
+            # Indexed reads may batch this call: every lane shares its failure guard.
+            checked_batch._rk_checks_all_lanes = True
+            checked(valid)
+
+
+        def kernel(q: ArrayLike, position: ArrayLike) -> jax.Array:
+            """Compute `residual` from the inputs."""
+            q = jnp.asarray(q)
+            position = jnp.asarray(position)
+            residual = (lambda entries: jnp.max(entries) if entries.size != 0 else _rk_empty_reduction(jnp.zeros((), dtype=entries.dtype), False, "reducing over an empty collection is not allowed"))(jnp.abs(q - position))
+            return jnp.asarray(residual, dtype=jnp.float64)
+
+        return kernel
+
+    _kernel_residual_4 = _build_kernel_residual_4()
+
+    def _build_kernel_reverse_error():
+        """Generated by ReactiveKernels.jax_source; do not edit."""
+        import numpy as np
+        import scipy.special as ssp
+        from typing import Any
+
+        import jax
+        import jax.numpy as jnp
+        import jax.scipy.linalg
+        import jax.scipy.special as jsp
+        from jax.typing import ArrayLike
+
+        jax.config.update("jax_enable_x64", True)
+
+
+        def _rk_empty_reduction(value: Any, valid: ArrayLike, message: str) -> Any:
+            # A reduction of an array without entries, which JAX cannot trace: `value`
+            # stands in for it, and the module raises `message` wherever the
+            # reduction runs (`valid` is false).
+            _rk_check(valid, message)
+            return value
+
+
+        def _rk_check(valid: ArrayLike, message: str) -> None:
+            # ReactiveKernels._runtime_check: raises when the program runs on values
+            # that fail the check.
+            def check(v):
+                import numpy as np
+                if not np.all(v):
+                    raise ValueError(message)
+            # A plate checks all active lanes together. Re-entering checked
+            # batches outer vmap axes too; an empty axis executes no checks.
+            @jax.custom_batching.custom_vmap
+            def checked(v):
+                # Keep a successful check on the device, including inside scans.
+                jax.lax.cond(jnp.all(v), lambda: None, lambda: jax.debug.callback(check, v))
+                return ()
+            @checked.def_vmap
+            def checked_batch(axis_size, in_batched, v):
+                if axis_size:
+                    # The lanes' flags are stored first. Without the barrier the GPU
+                    # compiler puts what computes them into the reducing kernel.
+                    checked(jnp.all(jax.lax.optimization_barrier(v)))
+                return (), ()
+            # Indexed reads may batch this call: every lane shares its failure guard.
+            checked_batch._rk_checks_all_lanes = True
+            checked(valid)
+
+
+        def kernel(position: ArrayLike, input_position: ArrayLike, momentum: ArrayLike, input_momentum: ArrayLike) -> jax.Array:
+            """Compute `reverse_error` from the inputs."""
+            position = jnp.asarray(position)
+            input_position = jnp.asarray(input_position)
+            momentum = jnp.asarray(momentum)
+            input_momentum = jnp.asarray(input_momentum)
+            reverse_error = jnp.maximum((lambda entries: jnp.max(entries) if entries.size != 0 else _rk_empty_reduction(jnp.zeros((), dtype=entries.dtype), False, "reducing over an empty collection is not allowed"))(jnp.abs(position - input_position)), (lambda entries_2: jnp.max(entries_2) if entries_2.size != 0 else _rk_empty_reduction(jnp.zeros((), dtype=entries_2.dtype), False, "reducing over an empty collection is not allowed"))(jnp.abs(momentum + input_momentum)))
+            return jnp.asarray(reverse_error, dtype=jnp.float64)
+
+        return kernel
+
+    _kernel_reverse_error = _build_kernel_reverse_error()
 
     def _build_kernel_log_acceptance():
         """Generated by ReactiveKernels.jax_source; do not edit."""

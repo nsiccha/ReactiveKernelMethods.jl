@@ -54,8 +54,12 @@ const PYTHON_NUMERICS = Dict(
             "own points with zeros",
         names=["jax.value_and_grad", "jnp.zeros"]),
     "rkm_checks.py" => (computes="reduces the runtime checks an emitted program returns to one flag, failed in " *
-            "any lane or not, for the host to raise on; it computes nothing of a method",
-        names=["jnp.any", "jnp.logical_or"]),
+            "any lane or not, for the host to raise on, and runs the two arms of a branch around the target, " *
+            "selecting each lane's results and tangents; it computes nothing of a method",
+        names=["jax.core.Tracer", "jax.core.eval_jaxpr", "jax.custom_batching.custom_vmap",
+            "jax.custom_derivatives.SymbolicZero", "jax.custom_derivatives.zero_from_primal", "jax.custom_jvp",
+            "jax.jvp", "jax.lax.cond", "jax.make_jaxpr", "jnp.any", "jnp.inexact", "jnp.issubdtype",
+            "jnp.logical_or", "jnp.where", "jnp.zeros", "jnp.zeros_like"]),
     "rkm_fits.py" => (computes="derives each chain's key by folding the seed, fit, chain and purpose into one key",
         names=["jax.random.fold_in"]),
     "rkm_lanes.py" => (computes="schedules chains on lanes: evaluates a refilled lane's start density and " *
@@ -208,8 +212,9 @@ const RK_FIELD_READS = Dict(
     # `_kr_several`, which asks for the names of a kernel's results, and `_kr_results_call`, which asks how many inputs it
     # has; and the reads of a kernel that a text calls: in a phase point (`_renamed_ports`), in the cell of a comprehension
     # (`_kernel_map`), by name (`_kernel_calls_named`, `_kernel_named_call`) and with a function of `bindings` among its
-    # arguments (`_kernel_passed_call`).
-    "src/kernel_methods.jl" => [:graph => 1, :have_names => 4, :port_order => 2, :ports => 6, :want_names => 3],
+    # arguments (`_kernel_passed_call`). `_kernel_with_nothing` and `_cell_function` ask whether a binding takes the inputs
+    # and the results that the kernel declares.
+    "src/kernel_methods.jl" => [:graph => 1, :have_names => 6, :port_order => 2, :ports => 6, :want_names => 5],
     # A phase point inside a state: `_kernel_instance!` and `_phase_record`.
     "src/kernel_records.jl" => [:have_names => 2, :port_order => 1, :ports => 3],
     # `_kernel_equations`, which asks a kernel that an equation calls for its
@@ -220,7 +225,7 @@ const RK_FIELD_READS = Dict(
     "src/kernel_transition.jl" => [:graph => 4, :have_names => 5, :port_order => 4, :ports => 5, :want_names => 1],
     # `_is_dead_literal_compute`, which asks whether a kernel is one literal.
     "src/resolve_liveness.jl" => [:graph => 1],
-    # `_maker_said`, which reads the line of a kernel of one equation for the words of a refusal.
+    # `_kernel_line`, which reads the line of a kernel of one equation for the words of a refusal.
     "src/number_types.jl" => [:graph => 1],
     # `_jax_same_static_kernel` and `_jax_static_kernel`, which ask for the values behind a kernel's ports.
     "src/resolved_jax.jl" => [:ports => 3],
@@ -230,7 +235,7 @@ const RK_FIELD_READS = Dict(
     "src/resolve_method.jl" => [:graph => 2, :ports => 1],
     # `_sampler_binding`, which makes a kernel of the module a kernel of a method, with its inputs and results.
     "src/sampler_transition.jl" => [:have_names => 1, :want_names => 1],
-    # `_kernel_example`, which asks a kernel for the layouts of its results; `_default_wanted`, which names an argument
+    # `_kernel_parts`, for the layouts and the types of a kernel's results; `_default_wanted`, which names an argument
     # that a call leaves out; `_without_names`, which asks whether a kernel has several results; and `_kernel_inputs`,
     # which reads the default of an argument that a call leaves out. `_has_choice`, which asks whether a kernel's
     # equations hold a choice.
@@ -475,7 +480,7 @@ end
 # Before you add one, read what it does with the question.
 const NAMES_LOWERED = (
     # `:none` is the constant `_WITHOUT_VALUE`, the forms of a statement that has no value.
-    kr_call=(:_step_statement, [:_assignment_within, :_assignments!, :_collect_cells!, :_is_value_part, :_kernel_locals!,
+    kr_call=(:_step_statement, [:_assignment_within, :_assignments!, :_check_cell_call!, :_is_value_part, :_kernel_locals!,
         :_kr_block, :_kr_effects, :_kr_own_expr!, :_kr_written_arguments!, :_own_statements, :_read_names!,
         :_step_statement, :_values_said!, :_written_records!, :none]),
     kr_beside=(:_ask_beside, [:_ask_beside, :_assignment_within, :_kr_block, :_kr_effects, :_read_names!]))

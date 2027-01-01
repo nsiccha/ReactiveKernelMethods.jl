@@ -4171,8 +4171,7 @@ end
 # What to write in its place depends on what stands on the right, which only the build knows. The words name, for
 # each kind of right side, a form that the tests build, and none that stops for one of them: `a, _ = ...` stops for
 # an array and for values under names whose target has no shape, `a = r[1]` has no shape for one number, one name
-# does not take the several results of an update, and several names do not take a tuple under a name apart
-# (`a, b = r`, see below).
+# does not take the several results of an update.
 function _refuse_first_entry(lhs)
     name = only(lhs.args)
     throw(ArgumentError("`$name, = ...` is not built. In Julia it gives `$name` the first entry of what stands on the " *
@@ -4184,9 +4183,8 @@ function _refuse_first_entry(lhs)
 end
 # `part` is `(b,)` in the left side `lhs`, as the text has it. The words name a form for a part that is an array and
 # for one that is one number. A part that holds several values is not taken apart by the build: what a function of
-# Julia returns together has a shape only where each of its parts is a number (`_joint_example`), and a tuple under a
-# name that several names take apart, `b, c = r`, stops in the first reading of a free update (`_source_copy` with
-# types alone) and is built by no test elsewhere. For such a part the words name the form with a name for each value.
+# Julia returns together has a shape only where each of its parts is a number (`_joint_example`). For such a part the
+# words name the form with a name for each value.
 # A part that stands inside another part, as `(c,)` in `a, (b, (c,)) = ...`, is inside a part with several values,
 # and a name in its place would leave that one: the words name the same form alone.
 function _refuse_first_entry(part, lhs)
@@ -4429,8 +4427,9 @@ end
 
 # ---- Return --------------------------------------------------------------
 
+# `return a, b` gives two results. `return (a,)` gives one, the tuple with that part, and `return (; a)` a named tuple.
 _return_values(x) = isempty(x.args) || only(x.args) === nothing ? Any[] :
-    Meta.isexpr(only(x.args), :tuple) && !_is_record(only(x.args)) ? only(x.args).args : Any[only(x.args)]
+    Meta.isexpr(only(x.args), :tuple) && length(only(x.args).args) != 1 && !_is_record(only(x.args)) ? only(x.args).args : Any[only(x.args)]
 
 function _lower_return!(s, out, x)
     values = _return_values(x)

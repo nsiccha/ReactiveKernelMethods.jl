@@ -50,10 +50,10 @@ OffsetArrays = "1.18.0"
 OutputSignatures = "0.1.7, 0.2"
 Pathfinder = "0.10.9"
 PythonCall = "0.9.37"
-ReactiveKernels = "0.2.461"
-ReactiveKernelsCpp = "0.1.28"
-ReactiveKernelsJAX = "0.1.31"
-ReactiveKernelsPPL = "0.2.135"
+ReactiveKernels = "0.2.531"
+ReactiveKernelsCpp = "0.1.36"
+ReactiveKernelsJAX = "0.1.69"
+ReactiveKernelsPPL = "0.2.188"
 ReactiveKernelsDistributionKernels = "0.1.30"
 ReparametrizableDistributions = "0.3.1, 0.4"
 SelectedInversion = "0.2.2"
@@ -65,7 +65,7 @@ SpecialFunctions = "2.9.2"
 StatsFuns = "2.3.1"
 CompilerCaching = "0.6.1"
 EnzymeCore = "0.8.29"
-MutatingFunctions = "0.1.15"
+MutatingFunctions = "0.1.16"
 PowerScaling = "0.1.4"
 
 # WarmupHMC's bounded-memory initialization is not in the registered release.
@@ -108,12 +108,12 @@ rev = "12e056b8a3c84f77bd773361f986d5dad3dcc1ab"
 
 [sources.ReactiveKernels]
 url = "https://github.com/nsiccha/ReactiveKernels.jl.git"
-rev = "34efd4b62b3a4d737a7f282fb195fb2ffb856921"
+rev = "1ef178f038a61459ea5451896fe643df12a20671"
 subdir = "packages/ReactiveKernels"
 
 [sources.ReactiveKernelsJAX]
 url = "https://github.com/nsiccha/ReactiveKernels.jl.git"
-rev = "34efd4b62b3a4d737a7f282fb195fb2ffb856921"
+rev = "1ef178f038a61459ea5451896fe643df12a20671"
 subdir = "packages/ReactiveKernelsJAX"
 
 [sources.BayesianRegressionModels]
@@ -122,11 +122,11 @@ rev = "faf017d08e67ef7658a9086b42034de24252b3bf"
 
 [sources.ReactiveKernelsPPL]
 url = "https://github.com/nsiccha/ReactiveKernelsPPL.jl.git"
-rev = "b54f3fa8b8a285dbbda60019a0b682349863f236"
+rev = "09630f8216f4a1ade7de295ca3aaf039851a358f"
 
 [sources.ReactiveKernelsDistributionKernels]
 url = "https://github.com/nsiccha/ReactiveKernels.jl.git"
-rev = "34efd4b62b3a4d737a7f282fb195fb2ffb856921"
+rev = "1ef178f038a61459ea5451896fe643df12a20671"
 subdir = "packages/ReactiveKernelsDistributionKernels"
 
 # The four packages below are at their published heads. Without a pin here, the
@@ -134,7 +134,7 @@ subdir = "packages/ReactiveKernelsDistributionKernels"
 # package's tables, and our own hosts took the heads.
 [sources.MutatingFunctions]
 url = "https://github.com/nsiccha/MutatingFunctions.jl.git"
-rev = "9a8d312faaf6a66f5e3ecb5d1e2d47b053aa12e8"
+rev = "5f87cfd65561ce9bfdd771f8b9dd75f82fd31457"
 
 [sources.WarmupHMC]
 url = "https://github.com/nsiccha/WarmupHMC.jl.git"

@@ -18099,9 +18099,8 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         @test julia_compared(update) == value
         @test both_values(compared(update; more...)) == (value, value)
     end
-    # `x === nothing` as the value of a name. An input that is given as `nothing` is one of the run's values, and the
-    # answer there is true. What the build alone knows to be `nothing`, as an argument that the call leaves out, has no
-    # value in the run: the text is refused, and never gives false.
+    # `x === nothing` as the value of a name. The build gives the answer: true for an input that is given as `nothing` and
+    # for an argument that the call leaves out, which has no value in the run.
     asks_nothing(update, absent=nothing) = compile_state_transition(S.identical, update, (; identical_inputs..., part=absent);
         outputs=(:a,), constants=identical_constants, hints=(; gone=false))
     julia_asks_nothing(update, absent=nothing) = S.julia_identical(update, identical_inputs.a, identical_inputs.b,
@@ -18111,7 +18110,7 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         @test both_values(asks_nothing(update, absent)) == (value, value)
     end
     @test julia_asks_nothing(:left_out_named!) == (6.0,)
-    @test_throws "a part that is `nothing` here is read as a value; read it under `if !isnothing(...)`" asks_nothing(:left_out_named!)
+    @test both_values(asks_nothing(:left_out_named!)) == (6.0, 6.0)
     one_object(text, what) = "`$text` asks whether $what are one object, and a kernel text has no answer to that"
     @testset "compared_$(chop(string(update)))" for (update, value, words, advised) in (
             (:of_method_array!, 2.0, one_object("doubled(w) === y", "two arrays"), "as in `doubled(w) == y`"),
@@ -23749,6 +23748,39 @@ end
     @test !occursin("add = true", program_text(s.program))
     @test run!(s).total == [3.0, 2.0]
     @test run!(s; take=true).total == [3.0, 9.0]
+end
+
+# Two functions that ask for a `Symbol` which an equation of the held state fixed. ReactiveKernelsCpp 0.1.36 gives Julia's
+# answer for both `===` and `==` (0.1.28 through 0.1.35 took `===` of such a field and a `Symbol` of the text as `false`).
+module FixedSymbol
+using ReactiveKernelMethods: @kernel
+same_mode(t) = t.mode === :plain ? 10.0 * t.a : 20.0 * t.a
+equal_mode(t) = t.mode == :plain ? 10.0 * t.a : 20.0 * t.a
+@kernel moded(a, cfg) = begin
+    mode = cfg.mode
+    add!() = begin
+        a += 1
+    end
+end
+@kernel holds_moded(a, r) = begin
+    inner = moded(; a, cfg=rule)
+    go!() = begin
+        add!(inner)
+        r = same_mode(inner)
+    end
+    equal!() = begin
+        add!(inner)
+        r = equal_mode(inner)
+    end
+end
+end
+@testset "an emitted C++ entry compares a held state's `Symbol`: $mode" for (mode, expected) in ((:plain, 25.0), (:other, 50.0))
+    built(update) = compile_state_transition(FixedSymbol.holds_moded, update, (; a=1.5, r=0.0); outputs=(:r,),
+        constants=(; rule=(; mode)))
+    same, equal = built(:go!), built(:equal!)
+    @test only(values(run!(same))) == only(values(run!(equal))) == expected
+    @test ArgumentCpp.check(equal, :equal_mode_of_inner, expected)
+    @test ArgumentCpp.check(same, :same_mode_of_inner, expected)
 end
 
 @testset "an emitted C++ entry adds to a slice" begin

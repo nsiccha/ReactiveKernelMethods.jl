@@ -194,6 +194,12 @@ end for line in split(output, '\n'; keepempty=false))
 # (counter-based uniforms). A test can also supply an absolute roundoff
 # allowance near zero. Counts, flags, shapes and statuses are always exact.
 const PARITY_RTOL = 1e-12
+# A NUTS log-weight, and a probability made from one, comes from differences of energies. Its rounding error is some
+# steps of 2^-53 for energies of order 1, however near zero it is itself. On a Xeon 8573C native Julia was two
+# steps from the C, 3.6e-8 of a log-weight of 6.1e-9. So `parity` gives these fields an absolute allowance.
+const ENERGY_ATOL = 1e-14
+const FROM_ENERGIES = ("energy_errors", "weight", "half_weight", "half_accept", "sum_log_accept", "leaf_weights")
+energy_atol(label) = last(split(label, '.')) in FROM_ENERGIES ? ENERGY_ATOL : 0.0
 parse_float(w) = w == "NaN" ? NaN : w == "Inf" ? Inf : w == "-Inf" ? -Inf : parse(Float64, w)
 close_to(got, want, exact, atol=0.0) = isequal(got, want) ||
     (!exact && isfinite(want) && abs(got - want) <= max(atol, PARITY_RTOL * abs(want)))
@@ -211,7 +217,7 @@ agrees(words, want::AbstractFloat, exact, atol=0.0) = close_to(parse_float(only(
 agrees(words, want, exact, atol=0.0) = parse(Int, only(words)) == Int(want)
 
 # `agrees` for the printed line `(k, label)`, naming both sides when it fails.
-function parity(lines, k, label, want; exact=false, atol=0.0)
+function parity(lines, k, label, want; exact=false, atol=energy_atol(label))
     got = lines[("$k", label)]
     ok = agrees(split(got), want, exact, atol)
     ok || @error "case $k $label: C differs from native" exact atol got want

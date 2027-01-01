@@ -83,6 +83,30 @@ end
     @test all(w -> occursin(w, refused), words[1:2])
 end
 
+# The printed C++, compiled and called from C. A refused call returns the status 1, which has no message, and writes no output.
+module FixedFieldsCpp
+using ReactiveKernelMethods: cpp_source, cpp_header
+import ReactiveKernels, ReactiveKernelsCpp
+include("portable_c_host.jl")
+function calls(s, name, given)
+    decl, body = String[], IOBuffer()
+    println(body, "static void check(void) {")
+    for (k, more) in enumerate(given)
+        println(body, "  { $(name)_inputs in = {0}; $(name)_outputs out = {0}; out.rk_result = -1.0;")
+        assign!(body, decl, "in", NamedTuple(n => get(more, n, s.inputs[n]) for n in s.program.inputs))
+        println(body, "  int status = $name(&in, &out); printf(\"call $k %d\", status); print_double(out.rk_result); printf(\"\\n\"); }")
+    end
+    println(body, "}")
+    lines = output_lines(compile_and_run(cpp_source(s; name), cpp_header(s; name), host_program(decl, String(take!(body)), ["check"])))
+    map(k -> (w = split(lines["call", "$k"]); (parse(Int, w[1]), parse(Float64, w[2]))), eachindex(given))
+end
+end
+@testset "$method, compiled C++" for (method, field, expected, other) in CASES[[1, 2]]
+    s = built(method, field)
+    @test FixedFieldsCpp.calls(s, chop(string(method)), [(;), again(field), other]) ==
+        [(0, expected), (0, 2 * expected - 1), (1, -1.0)]
+end
+
 # The method takes every input of its example, so a record that none of its steps reads is asked too.
 @testset "a record that nothing reads" begin
     s = compile_state_transition(tabled, :apart!, (; a=1.0, bucket=(; fast=true), parts=PARTS); outputs=(:a,),

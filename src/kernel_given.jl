@@ -1361,7 +1361,8 @@ Base.@nospecializeinfer function _followed_field(t::_HeldText, @nospecialize(x),
     x isa _HeldPlace || return Expr(:., x, QuoteNode(field))
     s, of = t.scope, x.of
     part = of === :self ? _kernel_named(s, field) : of isa _KernelWhole ? _kernel_named(of.scope, field) :
-        of isa NamedTuple ? _record_get(of, field, ()) : of isa Union{Symbol,_Part} ? _kernel_peek(s, of, field) :
+        of isa NamedTuple ? _held_fixed(s.source, _record_get(of, field, ())) :
+        of isa Union{Symbol,_Part} ? _kernel_peek(s, of, field) :
         of isa _Built && of.value isa NamedTuple && isdefined(of.value, field) ? _Built(getfield(of.value, field)) : ()
     _HeldPlace(Expr(:., x.said, QuoteNode(field)), part)
 end

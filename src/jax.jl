@@ -313,8 +313,28 @@ Base.@nospecializeinfer function _pure_jax_source(@nospecialize(kernel::PureKern
         return ReactiveKernels.jax_source(_jax_factor_logdet; have=(:lower,), want=:result,
             types=(lower=Matrix{eltype(only(types))},), rk_options...)
     end
-    ReactiveKernels.jax_source(getfield(kernel, :spec); have=getfield(kernel, :have), want=getfield(kernel, :want),
+    source = ReactiveKernels.jax_source(getfield(kernel, :spec); have=getfield(kernel, :have), want=getfield(kernel, :want),
         types, rk_options...)
+    _refuse_global_inputs(source, length(_name_tuple(getfield(kernel, :have))), getfield(kernel, :spec).ports,
+        get(rk_options, :data, ()))
+    source
+end
+
+# Julia reads a global that is not `const` at each call. From ReactiveKernelsJAX 0.1.68 on such a global is an input of the
+# kernel's module, behind the kernel's own or, with `data`, one of its `prepare_data`. The module of a method hands a kernel
+# the quantities of the method alone, so its call would stop in Python for a missing argument.
+Base.@nospecializeinfer function _refuse_global_inputs(source, have_count::Int, @nospecialize(ports), @nospecialize(data))
+    found = if isempty(data)
+        k = findfirst(f -> f.name == "kernel", source.functions)
+        isnothing(k) ? String[] : first.(source.functions[k].inputs)[have_count+1:end]
+    else
+        String[String(name) for (_, name) in ReactiveKernels.jax_data_inputs(source) if name ∉ data && !haskey(ports, name)]
+    end
+    isempty(found) && return nothing
+    one = length(found) == 1
+    throw(ReactiveKernels.JAXEmissionError(string(one ? "the global " : "the globals ", join(("`$n`" for n in found), ", ", " and "),
+        one ? " is" : " are", " not `const`. Julia reads ", one ? "it" : "them", " at each call, and the JAX module of a method has no input for ",
+        one ? "it" : "them", ". Declare ", one ? "it" : "them", " `const`, or make ", one ? "it an input" : "them inputs", " of the method")))
 end
 
 # The kernel as a method calls it. One result is handed to the method as it is, whether `want` names it alone or in a
