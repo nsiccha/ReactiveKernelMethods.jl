@@ -535,19 +535,21 @@ Base.@nospecializeinfer function _kernel_bank_load!(s, target::Symbol, name::Sym
         _holds_record(bank.like) ? _leave_known!(s, target, dest; record=true) : _kernel_target(s, target)
     # The entry would go into the fields of what the caller holds. Any other argument is asked by `_kernel_store!`.
     dest isa NamedTuple && _check_state_argument(s, target, dest)
+    # The line gives the name a new value, as `target = (; ...)` does, and writes no field of the one that it had.
+    renews(line) = _kernel_second!(s, (_Name(target),), Any[], String[], String[], line)
     if _holds_record(bank.like) && (!_entry_fits(bank.slots, dest) || _moves_index(s.source, dest, level))
         dest === :self && throw(ArgumentError("cannot assign an entry of $name to the state"))
         if !_first_value(s, target, dest)
             entry = _clone_record!(s, _said_anew!(s, _anew_name(s, target), target), bank.like)
             return Sequence(_kernel_bank_read(s, target, name, bank, entry, level, origin),
-                _kernel_store!(s, (_Name(target),), (entry,), "", String(target), "$name[...]"))
+                renews(_kernel_store!(s, (_Name(target),), (entry,), "", String(target), "$name[...]")))
         end
         dest = _clone_record!(s, dest, bank.like)
         _bind_name!(s, target, dest)
     end
     dest isa Symbol && _own_assigned!(s, target, dest)
     _note_set!(s, target)
-    _kernel_bank_read(s, target, name, bank, dest, level, origin)
+    renews(_kernel_bank_read(s, target, name, bank, dest, level, origin))
 end
 # Whether a line gives `target`, which stands for `dest`, the first value that it has, and nobody else holds or reads one
 # there: an argument that the call gave, an input, or a value with one place (`_one_place`).

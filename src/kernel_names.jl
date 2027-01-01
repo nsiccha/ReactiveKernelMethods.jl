@@ -1917,8 +1917,9 @@ const _NAMES = (;
     # An update writes into an argument, as `a[1] = 5.0`, `a .= b` or `copy!(a, b)`. In Julia the name is a second one for the
     # caller's value.
     told_written=(;
-        # The update has a copy. The line of the call that makes it has the mark of a line that gives a second name
-        # (`_kernel_told!`), so the rule of the first column asks it.
+        # The name is the caller's own where no line gives one of the two names another value (`_shares_array`). Otherwise, and
+        # for the value of an equation, the update has a copy. The line of the call that makes it has the mark of a line that
+        # gives a second name (`_kernel_told!`), so the rule of the first column asks it.
         array=:elsewhere,
         unknown=:elsewhere,
         # The same for `copy!` onto the whole of a factor, which Julia does not have. A write to a field of it reaches the
@@ -1940,12 +1941,15 @@ const _NAMES = (;
         array=:built,
         factor=:built,
         function_name=:built,
-        # The name is the caller's own, since a write to a field of it reaches the caller. So the line is refused where it is
-        # built (`_check_state_argument`), and for an update outside a state where the call is (`_check_free_argument`).
+        # The update has a copy for the whole call (`_hold_given!`). A write to a field, a `copy!` or a draw that can come before
+        # the line would be lost for the caller, and is refused (`_check_owned_write`).
         stream=:elsewhere,
         named_tuple=:elsewhere,
+        # The name is the caller's own, and a state has no second value here: the line is refused (`_check_state_argument`, and
+        # `_check_free_argument` for an update outside a state).
         state=:elsewhere,
-        # Refused as well where the line gives a named tuple (`_check_told_unknown`): the caller's can be one too.
+        # Refused where the line gives a named tuple (`_check_told_unknown`): the caller's can be one too, and the build cannot
+        # tell then which writes are the caller's.
         unknown=:elsewhere,
     ),
 )

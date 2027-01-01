@@ -1648,6 +1648,8 @@ that the step can write. The rest is what the syntax pass found (`_asked_beside`
 - **`unread`:** the pass cannot say what the step does to the value, so whatever the step can write counts. So it is with
   `as_own` where the name stands for a state that this one holds and that has an update of its own by a name of this one's
   (`_runs_theirs`).
+- **`handed`:** the step gives the name to an update whose text the pass does not have. That can write into an array, and
+  then the step counts with what it writes into the values that it was given (`reach` in `_Writes`).
 - **Otherwise** the pass has read what the step does under this name, and what counts is what the step writes under one of
   `others` that stands for the same value: a record under a second name, an input of a held state.
 
@@ -1669,7 +1671,7 @@ there, since the line writes after it, and only another array counts (`_Writes`)
 give the name another array and the others leave it alone. What the step writes says whether the build has one of the first.
 """
 Base.@nospecializeinfer function _kernel_beside(s, collected::_Writes, @nospecialize(name), @nospecialize(values::Tuple),
-        held::Symbol, unread::Bool, as_own::Bool, through::Bool, assigned::Bool, @nospecialize(others::Tuple), step::String,
+        held::Symbol, unread::Bool, as_own::Bool, handed::Bool, through::Bool, assigned::Bool, @nospecialize(others::Tuple), step::String,
         @nospecialize(result=nothing), call::String="")
     value = getfield(values, 1)
     held in (:late, :moved) && return _late_beside(s, collected.slots, name, value, held, step)
@@ -1696,6 +1698,9 @@ Base.@nospecializeinfer function _kernel_beside(s, collected::_Writes, @nospecia
     of_call = held === :result
     slots, whole = _slots_of(s, value), _wholes(s.source)
     counts = unread || maybe || as_own && _runs_theirs(s, values) ? writes : _written_as(writes, others, slots, whole)
+    # An array has one place, so a line of the update that writes into it is there among the writes under the name itself.
+    into = handed && !filled && any(in(collected.reach), slots) && is_of_run()
+    into && (counts = union(counts, intersect(collected.reach, slots)))
     isempty(counts) && return nothing
     of_run = !of_call && is_of_run()
     # A place that keeps a name has the record, the stream or the state itself (`_kernel_keeps`).
@@ -1713,6 +1718,8 @@ Base.@nospecializeinfer function _kernel_beside(s, collected::_Writes, @nospecia
     # A result that can be any quantity of the state, for which the name is the state itself.
     any_quantity = of_call && (value === :self || value isa _KernelWhole)
     computed || any_quantity || any(written, slots) || return nothing
+    # Where the name stands as it is, the call reads the array after the step, with what the step wrote into it.
+    into && !copied && !computed && isdisjoint(collected.anew, slots) && return nothing
     # An assignment gives a record all its fields. A step that leaves one of them alone writes into the record, and the
     # call, which has the record itself, sees that.
     !computed && !copied && _kernel_keeps(s, value) && !all(assigned_anew, slots) && return nothing
@@ -2099,6 +2106,7 @@ Base.@nospecializeinfer function _kernel_whole(s, @nospecialize(base), field::Sy
             _check_written_whole(member.scope, field)
             _kernel_unfixed(member.scope, Symbol(name, :., field), fixed isa _Built ? fixed : getfield(base, field))
         end
+        isdefined(base, field) && _check_owned_record(s.source, getfield(base, field))
         return base
     end
     # The state that handed itself to an update of a state it holds: the name is asked in the scope in which

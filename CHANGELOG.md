@@ -9,6 +9,30 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.107
+
+### The arguments of an update mean what they mean in Julia
+
+- An update that writes into an array argument, as `x[i] = v`, `x .= v` or
+  `copy!(x, v)`, writes into the caller's array. Up to 0.1.105 the update had a
+  copy, and the method was refused if anything read the caller's array after the
+  write. Write `add!(x, y)` where a refusal had you write `x = add!(x, y)`; the
+  second form works as before.
+- An update can give an argument that holds a named tuple or a random stream
+  another value, as `r = (; r..., counter=0)` or `r = q`. The name stands for the
+  new value from there on, and the caller's value stays as it is. Up to 0.1.105
+  such a line was refused.
+- Still refused, with the line to write instead:
+  - An update writes into an array argument, and in another line gives the
+    argument or the caller's name another array. The same holds for an array that
+    the call shows through an expression, as `view(w, 1:2)` or `c ? w : y`, if the
+    caller's array is read afterwards.
+  - An update writes a field of a named tuple, copies onto it or draws from a
+    stream, and gives the argument another value in a later line.
+  - A line gives the name of an argument that holds a state another value.
+  - A line gives the name of an argument a named tuple, and the build does not know
+    the fields of what the call gave. Name them with `hints`.
+
 ## 0.1.105
 
 ### ReactiveKernels 0.2.496

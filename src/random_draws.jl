@@ -227,6 +227,7 @@ end
 # can cut the arm that it stands in.
 Base.@nospecializeinfer function _check_unsure_draw(s, name::Symbol, @nospecialize(generator))
     ctx = s.source
+    generator isa NamedTuple && _check_owned_record(ctx, generator)
     generator isa Symbol && !isnothing(ctx.layouts) || return
     # A draw writes the stream, so it is asked as every write into the copy of a method without `!` is.
     _check_owned_write(ctx, generator)

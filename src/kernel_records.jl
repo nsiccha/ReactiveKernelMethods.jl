@@ -599,9 +599,8 @@ Base.@nospecializeinfer function _check_copied_whole(s, @nospecialize(to), @nosp
 end
 # At the end of the build: an update wrote the whole of the argument `name` that it was told, and had a copy of what `slot`
 # holds, of which the build knew nothing at the call. That is right for an array and a number. A named tuple is the
-# caller's. With `hints` the same line writes it, or is refused in a free update (`_check_free_argument`). `how` is
-# `:copied` for `copy!` (`_hands_unknown!`), and `:given` for a line that gives the name another value, `:free` in a free
-# update (`_note_given!`).
+# caller's. With `hints` the same line is built. `how` is `:copied` for `copy!` (`_hands_unknown!`), and `:given` for a line
+# that gives the name another value (`_note_given!`).
 function _check_copied_onto(layouts, slot::Symbol, update::Symbol, name::Symbol, how::Symbol)
     held = get(layouts.values, slot, nothing)
     held isa NamedTuple || return
@@ -614,8 +613,7 @@ function _check_copied_onto(layouts, slot::Symbol, update::Symbol, name::Symbol,
         "caller's value would stay as it is. $(_name_or_hint_said(slot))"))
     begins = "`$update` gives another value to its argument `$name`, $whose. That is a named tuple with the fields " *
         "$fields, and the build did not know them where the update was called"
-    how === :free && throw(ArgumentError("$begins. $(_free_name_said(name, slot))"))
-    throw(ArgumentError("$begins. $(_hints_or_name_said(name, slot))"))
+    throw(ArgumentError("$begins. Give the new value a name of its own"))
 end
 # `to = from`, where `to` held the record `dest` before the line and takes the record `value` with other fields, as
 # far down as the build knows them. In Julia the name stands for the other value from there on, whole. By reading its
@@ -871,9 +869,9 @@ end
 
 # Whether the update that is being built holds `name` under a name of its own: a name that it assigns and that is no
 # argument, or an argument that the text of a free update or of a method of a state without `!` assigns
-# (`_kernel_expanded`).
+# (`_kernel_expanded`), or one that holds a copy of the caller's named tuple since a line gives it another (`_hold_given!`).
 function _own_name(s, name::Symbol)
-    haskey(s.source.build.frame.own, name) && return true
+    (haskey(s.source.build.frame.own, name) || haskey(s.source.build.frame.mine, name)) && return true
     update = _kernel_update(s)
     !isnothing(update) && name in update.locals
 end
@@ -957,7 +955,7 @@ Base.@nospecializeinfer _unknown_fields_said(line::String, said::String, dest::S
 # Such a name takes the fields that it has, and no others: with fewer, the fields that the new value has would be
 # written and the others would stay, and one more would be left out. Nor does it take another value in a field that
 # is fixed when the method is built, or come to stand for a named tuple of the state's own: the holder's would stay as it
-# is. The name of an argument that was told a named tuple takes no other at all (`_check_state_argument`).
+# is. The name of an argument that was told a named tuple stands for a copy of the update's own (`_hold_given!`) and takes any.
 Base.@nospecializeinfer function _check_other_record(s, name::Symbol, @nospecialize(dest), @nospecialize(value))
     value isa NamedTuple || return
     _given_name(s, name) || return
@@ -1137,8 +1135,8 @@ Base.@nospecializeinfer function _check_dropped_field(s, @nospecialize(x::NamedT
 end
 # `name = ...` gives the record `value` to the name of an argument, in an update that was told a quantity of the
 # caller's for it of which the build knows nothing: no type, no example. If that value is a named tuple, the line is
-# refused once `hints` says the fields (`_check_state_argument`, `_check_free_argument`), so it is refused here too: one
-# text is not to depend on them. The words name the caller's quantity, for which `hints` says the fields.
+# built once `hints` says the fields (`_hold_given!`). Without them the build cannot tell a write to the caller's fields from
+# one to the new value. The words name the caller's quantity, for which `hints` says the fields.
 # Not asked: what the call itself made, which nobody else holds (`_kernel_made!`); a method without `!`, which changes
 # nothing that it is given; and a line that nothing reads the name after, which is refused before the body is built
 # in words that are true here (`_kernel_unread`).
@@ -1153,15 +1151,11 @@ Base.@nospecializeinfer function _check_told_unknown(s, name::Symbol, @nospecial
     whose = Base.isidentifier(caller) ? "an argument that was told `$caller`" : "an argument that the call gave"
     begins = "$said gives a named tuple with the fields $(fieldnames(typeof(value))) to `$name`, $whose. The build does " *
         "not know that the value there is a named tuple with these fields"
-    throw(ArgumentError("$begins. $(_own_name(s, name) ? _free_name_said(name, caller) : _hints_or_name_said(name, caller))"))
+    throw(ArgumentError("$begins. $(_hints_or_name_said(caller))"))
 end
 
-# The words for a free update, which has every name that it assigns to itself. With `hints` the line is refused too
-# (`_check_free_argument`, `_check_state_argument`), so they say what to write besides.
-_free_name_said(name::Symbol, caller::Symbol) = "A free update has every name that it assigns to itself, so the caller's " *
-    "value would stay as it is. $(_hints_or_name_said(name, caller))"
-_hints_or_name_said(name::Symbol, caller::Symbol) = "$(_hints_said(caller)), and write `copy!($name, ...)` or assign the " *
-    "fields that change, as in `$name.field = value`; or give the new value a name of its own"
+# With `hints` the line is built: the name stands for the new value, and the caller's stays as it is (`_hold_given!`).
+_hints_or_name_said(caller::Symbol) = "$(_hints_said(caller)), or give the new value a name of its own"
 
 # The same where a line of the update has found the fields since: `copy!(stats, a)` asks the equations of `a`. The name is a
 # copy of the caller's value, since the build did not know at the call that this is a named tuple (`_keep_unsure!`). As long
@@ -1173,7 +1167,7 @@ Base.@nospecializeinfer function _check_unsure(s, name::Symbol, dest::Symbol, @n
     update, caller = _kernel_update(s), ctx.layouts.unsure[dest]
     begins = "`$name = ...`$(isnothing(update) ? "" : " in `$(update.name)`") gives a named tuple with the fields " *
         "$(fieldnames(typeof(value))) to `$name`, an argument that $(_unsure_said(caller))"
-    throw(ArgumentError("$begins. $(_own_name(s, name) ? _free_name_said(name, caller) : _hints_or_name_said(name, caller))"))
+    throw(ArgumentError("$begins. $(_hints_or_name_said(caller))"))
 end
 # What is said of such a copy of the quantity `caller`, here and where a draw would move it (`_check_unsure_draw`).
 function _unsure_said(caller::Symbol)
