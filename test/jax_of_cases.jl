@@ -10,6 +10,7 @@ python(x::Integer) = "np.int64($x)"
 python(x::AbstractFloat) = "np.float64($(repr(Float64(x))))"
 python(x::AbstractVector) = "np.array([$(join(map(python, x), ","))])"
 python(x::AbstractMatrix) = "np.array([$(join(map(python, eachrow(x)), ","))])"
+python(x::AbstractArray{<:Any,3}) = "np.array([$(join(map(python, eachslice(x; dims=1)), ","))])"
 python(x::Union{Tuple,NamedTuple}) = "($(join(map(python, Tuple(x)), ","))$(isempty(x) ? "" : ","))"
 python(::Nothing) = "None"
 # The generated module takes a named tuple as its values, and returns one as a dictionary.

@@ -3409,11 +3409,13 @@ function _kernel_collect(s, target, value, index, source, axis, number)
         _layout_rule!(ctx, (index,), ()) do _
             1
         end
-        example = _layout_so_far(ctx, value)
-        isnothing(example) || (T = typeof(example))
+        # Only the rank and the type of the entries are asked, so a loop around this one can give the number of its round.
+        example = _layout_found(ctx, value; again=true, rounds=true)
+        isnothing(example) || (T = typeof(something(example)))
     end
     rank = number || T <: Number ? 1 : T <: AbstractArray && isconcretetype(T) ? ndims(T) + 1 :
-        throw(ArgumentError("the shape of the result to stack must be known when the method is built"))
+        throw(ArgumentError("a comprehension collects $(_said_name(ctx, value)), and the shape of the result to stack must be " *
+            "known when the method is built"))
     if isnothing(ctx.layouts)
         isconcretetype(T) && (ctx.types[slot] = Array{T <: AbstractArray ? eltype(T) : T,rank})
     else
