@@ -1427,6 +1427,18 @@ plain `jax.jit` refuses it. A failed check then raises checkify's
 `JaxRuntimeError`, a `ValueError`, also where a direct call of a `:raise`
 module raises `IndexError`.
 
+With `:debug_check` a check is a `checkify.debug_check`, for a compiled loop
+that must not wait for the host: on a graphics card each call of the host does.
+`jax.jit` and `jax.vmap` compile the module's functions as if there were no
+check, and **a failed check then goes unnoticed**: an index outside an array
+reads another entry, and a NUTS transition under number 0 repeats the draws of
+the step-size search. The checks count where the caller collects them, inside
+the map: `jax.vmap(checkify.checkify(module.transition))` returns each lane's
+error beside its result. The module imports nothing of this package, says its
+mode in `RUNTIME_CHECKS`, and gives the same numbers as the other two. The fit
+drivers in `python/` refuse it. The checks that a quorum's own operations make
+once per call stay as they are.
+
 An array whose length is an input, as those of NUTS with `max_depth` levels, has
 to have room for the number of each call. A number that is known while JAX traces
 is refused with a `ValueError`. A traced one is a `checkify` check also with

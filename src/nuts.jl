@@ -106,7 +106,7 @@
 
     # The new half starts at one end of the trajectory and doubles its length.
     begin_doubling!() = begin
-        half_size = 2^num_doublings
+        half_size = 1 << num_doublings          # 2^num_doublings, which would check the sign of its exponent
         forward, subtree_key, choice_key = doubling(tree_key, num_doublings)
         signed_step = ifelse(forward, step_size, -step_size)
         if forward
@@ -269,9 +269,7 @@ end
         else
             propose_next!(leaf)
         end
-        if !diverged
-            join_pending!(leaf)
-        end
+        join_pending!(leaf)
     end
 
     # The new state as a subtree of its own, joined with every waiting subtree
@@ -279,10 +277,14 @@ end
     # of a state are here, so that a program for many chains can do them in one
     # pass over the waiting subtrees without a change elsewhere. The sum of the
     # momenta goes from height to height, in this order of addition.
+    #
+    # A diverged state joins nothing, and the trajectory ends with it. It is
+    # stored all the same, where nothing reads it: a store under `if !diverged`
+    # makes `jax.vmap` choose between two copies of all the waiting subtrees.
     join_pending!(leaf) = begin
         tree = (; first=z.momentum, last=z.momentum, rho=z.momentum, v_first=z.velocity, v_last=z.velocity)
         height = 0
-        while isodd(leaf >> height) & !turning
+        while isodd(leaf >> height) & !turning & !diverged
             waiting = pending[height + 1]
             tree, turning = join(moving(waiting), tree, height)
             height += 1
@@ -449,11 +451,10 @@ end
 # runs the chain folds no key and counts nothing.
 @kernel _nuts_chain_step(chain_key, transition) = begin
     chain_step!() = begin
-        transition = counted_from_one(transition)
+        following = number_after(transition, 1)
         key = transition_key(chain_key, transition)
         step!()
-        transition += 1
-        transition = counted_from_one(transition)
+        transition = following
     end
 end
 

@@ -56,6 +56,10 @@ end
     @test occursin("RUNTIME_CHECKS = \"checkify\"", checked)
     @test occursin("transition=rkm_checks.collected(transition)", checked)
     @test_throws ArgumentError jax_source(program; prototypes, runtime_checks=:nan)
+    # Checks on request: the functions of the default, no call of the host and no import of the helper.
+    on_request = jax_source(program; prototypes, runtime_checks=:debug_check)
+    @test occursin("RUNTIME_CHECKS = \"debug_check\"", on_request) && occursin("checkify.debug_check(", on_request)
+    @test !occursin("rkm_checks", on_request) && !occursin("callback(", on_request)
 
     double = PureKernel(checked_double; have=(:s,), want=:y, types=(s=Float64,))
     kernels = (; pick, double)
@@ -64,6 +68,7 @@ end
     @test occursin("pick = rkm_checks.collected(_kernel_1)", jax_kernels(kernels; runtime_checks=:checkify))
     @test occursin("double = rkm_checks.collected(_kernel_2)", jax_kernels(kernels; runtime_checks=:checkify))
     @test_throws ArgumentError jax_kernels(kernels; runtime_checks=:nan)
+    @test !occursin("rkm_checks", jax_kernels(kernels; runtime_checks=:debug_check))
     # A caller in Python takes the results as `want` has them: a tuple of one for one name in a tuple, which a method
     # takes as the result itself.
     alone(want) = jax_kernels((; double=PureKernel(checked_double; have=(:s,), want, types=(s=Float64,))))
@@ -78,6 +83,7 @@ end
     @test occursin("= jax.vmap(", jax_source(mapped))
     @test jax_source(mapped; runtime_checks=:raise) == jax_source(mapped)
     @test occursin("= rkm_checks.lanes(", jax_source(mapped; runtime_checks=:checkify))
+    @test occursin("= jax.vmap(", jax_source(mapped; runtime_checks=:debug_check))
 
     # A branch that evaluates the target goes through the helper, which copies no data that chains share. Every other
     # branch, and every module of `:raise`, keeps JAX's own.

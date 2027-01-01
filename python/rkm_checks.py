@@ -35,6 +35,9 @@ function. Called directly, it raises.
 An emitted module says its mode in ``RUNTIME_CHECKS`` (absent for ``:raise``),
 and so does what its ``bind`` returns. ``Checks.of(module)`` gives the map and
 the compilation for it: these, or ``jax.vmap`` and ``jax.jit`` for ``:raise``.
+It refuses a module of ``:debug_check``, whose failed checks nobody would see:
+map and compile such a module yourself, and collect its checks where you want
+them, as in ``jax.vmap(checkify.checkify(module.transition))``.
 """
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -338,7 +341,8 @@ class Checks:
 
     def __init__(self, mode, name="the module"):
         if mode not in MODES:
-            raise ValueError(f"runtime_checks is one of {MODES}; got {mode!r}")
+            unseen = " (a fit would not see its failed checks)" if mode == "debug_check" else ""
+            raise ValueError(f"runtime_checks is one of {MODES} for {name}; got {mode!r}{unseen}")
         self.mode, self.name = mode, name
         self.lanes, self.compiled = (lanes, compiled) if mode == "checkify" else (jax.vmap, jax.jit)
 

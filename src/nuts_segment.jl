@@ -245,10 +245,9 @@ end
     # The number is checked here and not in the loop, whose body a batch in JAX
     # also runs for the chains that have finished.
     chain_segment!() = begin
-        first_transition = counted_from_one(first_transition)
+        following = number_after(first_transition, n_transitions)
         segment!()
-        first_transition += n_transitions
-        first_transition = counted_from_one(first_transition)
+        first_transition = following
     end
 end
 

@@ -307,10 +307,8 @@ end
             for n in (0, -3)
                 @test_throws "counts a chain's transitions from 1" call(n)
             end
-            # A single leapfrog step can leave the number unchanged.
-            if method !== step
-                @test_throws "Leave room for the next number" call(typemax(Int))
-            end
+            # Also for one leapfrog step, which can leave the number as it is: the check comes before the work.
+            @test_throws "Leave room for the next number" call(typemax(Int))
             # The same call runs with a number that a chain has.
             @test call(1) isa Tuple
         end
@@ -685,7 +683,10 @@ function write_batch(directory, n)
         example = (; position0=options.position, first(lanes)..., same...)
         step, fields = caller_step(kernel, example)
         # A check that fails is one of its chain alone, as the README has it for a map over chains.
-        write(joinpath(directory, "$name.py"), jax_source(step; data=(:max_depth,), runtime_checks=:checkify))
+        # The other two modes are for the count of a compiled step's calls of the host.
+        for (suffix, runtime_checks) in (("", :checkify), ("_raising", :raise), ("_on_request", :debug_check))
+            write(joinpath(directory, "$name$suffix.py"), jax_source(step; data=(:max_depth,), runtime_checks))
+        end
         Dict("name" => name, "fields" => collect(String.(fields)),
             "lanes" => [by_name(merge(example, lane)) for lane in lanes])
     end

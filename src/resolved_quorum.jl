@@ -46,7 +46,7 @@ argument of that function:
 
 JAX compiles it again for data of another size.
 
-`runtime_checks` is `:raise` or `:checkify` (see
+`runtime_checks` is `:raise`, `:checkify` or `:debug_check` (see
 `jax_source(::ResolvedMethod)`). A caller that schedules chains on its own
 lanes exports with `:checkify` and maps `run`, `summary`, `admit` and
 `between` with `rkm_checks.lanes`. The operations that run rounds themselves

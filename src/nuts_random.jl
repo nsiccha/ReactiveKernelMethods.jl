@@ -118,13 +118,16 @@ end
 @kernel _stream_transition_key(chain_key, transition) = begin
     key = random_fold(chain_key, transition)
 end
-# The number of a transition as the caller of a call gives it. Under number 0 a
-# transition would repeat the momentum of the search, and nothing would show it,
-# so the program itself refuses it: compiled code of every target does too.
-# Check the number returned as well. If the count overflows a signed integer
-# (in particular, a 32-bit JAX counter), it is no longer positive.
-@kernel _nuts_counted(transition) = begin
-    counted = transition >= 1 ? transition : throw(ArgumentError(
+# The number that a chain goes on from after `taken` transitions, from the one
+# that the caller of a call gives. Under number 0 a transition would repeat the
+# momentum of the search, and nothing would show it, so the program itself
+# refuses it: compiled code of every target does too. If the count overflows a
+# signed integer (in particular, a 32-bit JAX counter), the next number is no
+# longer positive. Both are one check, before the call does any work: on a
+# graphics card each check of a compiled step waits for the host.
+@kernel _nuts_number_after(transition, taken) = begin
+    following = transition + taken
+    number = (transition >= 1) & (following >= 1) ? following : throw(ArgumentError(
         "the number given counts a chain's transitions from 1. Number 0 is the place of the chain's step-size search. Leave room for the next number (at most 2147483647 in 32 bits)"))
 end
 
@@ -163,7 +166,7 @@ function _nuts_draws(randomness::NamedTuple, ::Type{T}, metric::Symbol) where {T
         randomness = merge(randomness, (; momentum_and_tree=draw))
     end
     merge(_typed_randomness(randomness, T)::NamedTuple,
-        (; counted_from_one=_typed_kernel(_nuts_counted, :counted; transition=Int)))
+        (; number_after=_typed_kernel(_nuts_number_after, :number; transition=Int, taken=Int)))
 end
 
 # A chain's key as a method with a stream holds it, the `Int64` with the bits
