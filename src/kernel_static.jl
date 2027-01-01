@@ -87,6 +87,15 @@ function _known_example(s, x::Symbol)
     _Example(something(found), root, fields, lender)
 end
 
+# The same where a condition asks for a size. An array that is made from sizes, as `zeros(0)` is, has its example in the
+# second pass alone. No other example of that pass decides a condition: a length can follow from values there.
+function _sized_example(s, x::Symbol)
+    known = _known_example(s, x)
+    known === _not_built && _all_from_sizes(s.source, x) || return known
+    found = _layout_found(s.source, x; again=true, spare=false)
+    isnothing(found) ? known : _Example(something(found), x, (), nothing)
+end
+
 # What `x.field` stands for. This declares nothing: a condition that the build
 # decides leaves no quantity behind.
 Base.@nospecializeinfer function _kernel_known_field(s, @nospecialize(x), field::Symbol)
@@ -243,7 +252,7 @@ const _SIZE_OPPOSITES = Dict(:(==) => :(!=), :(!=) => :(==), :< => :(>=), :(>=) 
 _size_number(@nospecialize(x)) = x isa _BuiltSize ? x.n : x
 
 Base.@nospecializeinfer function _static_size(s, @nospecialize(x), axis::Int)
-    x isa Symbol && (x = _known_example(s, x))
+    x isa Symbol && (x = _sized_example(s, x))
     x isa _Example && !isnothing(x.lent) &&
         return _LentTest(x, "for a size of ", "", axis > 1 ? "zeros($(join(2:axis+1, ", ")))" : "zeros(3)")
     x isa _Example && x.value isa AbstractArray && 0 <= axis <= ndims(x.value) || return _not_built
