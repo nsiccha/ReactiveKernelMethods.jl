@@ -261,6 +261,14 @@ const LAW = hosted("law", law_values, law_station, law_global; names=(:mu, :sigm
 const BRM_KERNELS = (; centering_control=K.centering_control, carried_density,
     coupling_baseline=K.coupling_baseline, factor_precision=K.factor_precision, streaming_global=K.streaming_global)
 const TABLES = (:model, :plan, :prior)
+# The tables of a plan that a method reads when it runs. The names of values of
+# the model are `constants` alone: an input holds no `Symbol`.
+plan_tables(::Nothing) = nothing
+plan_tables(plan) = (;
+    families=map(f -> (; f.stratum, f.known_scales, f.known_correlation), plan.families),
+    blocks=plan.blocks,
+    laws=map(l -> (; l.positions, l.cells, l.elements), plan.laws),
+    plan.scale_floor, plan.exact_scale)
 
 joint_at(model, globals) = setindex!(copy(model.base), globals, model.global_entries)
 
@@ -323,7 +331,7 @@ terms(host; model, plan, prior, example...) =
     get!(() -> built_terms(host; model, plan, prior, example...), BUILT,
         (host.label, objectid(model), objectid(plan), objectid(prior)))
 function built_terms(host; model, plan, prior, globals, point, station, logits)
-    tables, constants = (; model, plan, prior), plan_constants(plan)
+    tables, constants = (; model, plan=plan_tables(plan), prior), plan_constants(plan)
     points = repeat(point, 1, size(DESIGNS, 2))
     compiled = Dict{Symbol,Any}()
     without_slope = (; host.bindings..., BRM_KERNELS...)
@@ -472,7 +480,7 @@ end
 @testset "centering: the move, undone, and its log Jacobian" begin
     values = TOY.values(joint_at(MODEL, GLOBALS))
     move(method) = compile_state_transition(moved_station, method,
-        (; plan=PLAN, globals=GLOBALS, values, point=POINTS[:, 1], logits=LOGITS[:, 1], station=1);
+        (; plan=plan_tables(PLAN), globals=GLOBALS, values, point=POINTS[:, 1], logits=LOGITS[:, 1], station=1);
         bindings=(; centering_control=K.centering_control), constants=plan_constants(PLAN),
         outputs=(:moved, :log_jacobian))
     forth, back = move(:there), move(:back)
@@ -491,7 +499,7 @@ end
             J = reduce(hcat, [central(z -> interpreted(forth; at..., point=z).moved[i], at.point) for i in 1:d])
             @test there.log_jacobian ≈ log(abs(det(J))) atol=1e-7
             for other in (native(forth; at...),
-                          device(forth, dir, "move"; data=(; plan=PLAN), globals=GLOBALS, values, at...))
+                          device(forth, dir, "move"; data=(; plan=plan_tables(PLAN)), globals=GLOBALS, values, at...))
                 @test other.moved ≈ there.moved rtol=ROUNDING atol=ROUNDING
                 @test other.log_jacobian ≈ there.log_jacobian rtol=ROUNDING atol=ROUNDING
             end

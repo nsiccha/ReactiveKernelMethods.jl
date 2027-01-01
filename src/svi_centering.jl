@@ -152,11 +152,11 @@ end
     recentered(point, controls, frame; station, to_model) = begin
         moved = copy(point)
         log_jacobian = zero(eltype(point))
-        for block in plan.blocks
+        for (block,) in zip(plan.blocks)
             moved[block.positions[:, station]], change = block_cells(point, controls, frame, block; station, to_model)
             log_jacobian += change
         end
-        for law in plan.laws
+        for (law,) in zip(plan.laws)
             moved[law.positions[:, station]], change = law_cells(point, controls, frame, law; station, to_model)
             log_jacobian += change
         end

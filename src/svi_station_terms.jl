@@ -160,7 +160,8 @@ using ReactiveKernels: ad_value_and_gradient_kernel
     station_point(globals, point, station, logits, values; sections=nothing, mapped=nothing) = begin
         joint = joint_point(globals)
         if isnothing(plan)
-            packed, added = point, zero(eltype(point))
+            packed = point
+            added = zero(eltype(point))
         else
             frame = centering_frame(centering, globals, values)
             controls = centering_control.(logits)
