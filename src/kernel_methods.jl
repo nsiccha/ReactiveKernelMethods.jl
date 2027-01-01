@@ -767,12 +767,11 @@ end
 # reads the field too: a function or an output (`_pack!`), and another copy (`_kernel_copied`).
 _is_kept_left(ctx, slot::Symbol) = _is_kept(ctx, slot) && _declared(ctx, slot) &&
     get(ctx.build.given, slot, _LEFT) < 0 && slot ∉ ctx.build.kept_given
-# The fields of copies that the method just built gives a value in every run, for the outputs, which are made when what
-# the build noted of its lines is gone (`_note_shared!`). A field that another method can leave out is none.
-function _note_kept_sure!(sure::Set{Symbol}, ctx)
-    for (slot, depth) in ctx.build.given
-        _is_kept(ctx, slot) && (depth < 0 ? delete!(sure, slot) : push!(sure, slot))
-    end
+# The fields of copies that every method gives a value in every run, for the outputs, which are made when what the build
+# noted of its lines is gone (`_note_shared!`). The `first` method names them, and each later one leaves those it writes too.
+function _note_kept_sure!(sure::Set{Symbol}, ctx, first::Bool)
+    written(slot) = _is_kept(ctx, slot) && get(ctx.build.given, slot, _LEFT) >= 0
+    first ? union!(sure, filter(written, keys(ctx.build.given))) : filter!(written, sure)
 end
 function _check_kept_given(ctx, slot::Symbol)
     _is_kept_left(ctx, slot) || return
@@ -2682,7 +2681,7 @@ Base.@nospecializeinfer function _kernel_bodies(ctx, @nospecialize(states::Tuple
         else
             push!(bodies, _kernel_invoke(env, method, actuals...))
         end
-        _note_kept_sure!(sure, ctx)
+        _note_kept_sure!(sure, ctx, length(bodies) == 1)
         _note_shared!(env)
         _end_known!(ctx.build)
     end

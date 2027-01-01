@@ -275,6 +275,64 @@ end
     gives(text("n, prior, r", PART, first_write * "r = snap.n"), NONE, (; r=1.0))
 end
 
+# The copy is made a second time, after a line gave its field a value of the run. Julia's field is the one of `inner` again,
+# which is `nothing` without a prior. The run has no value for that, so the second copy is refused.
+@testset "a copy that is made a second time, $name: $(rsplit(make, " = "; limit=2)[2])" for
+        make in ("snap = inner", "snap = copy(inner)", "snap = (; inner..., extra=2.0)"),
+        (name, again, centering) in (
+            ("after the write", make, 0.5),
+            ("and written again", "$make\nsnap.centering = 4.0", 4.0),
+            ("in an arm that the run takes", "if n < 5\n$make\nend", 0.5),
+            ("in an arm that the run does not take", "if n > 5\n$make\nend", 3.0),
+            ("in both arms", "if n > 5\n$make\nelse\n$make\nend", 0.5))
+    lines = "$make\nsnap.centering = 3.0\n$again\n"
+    for (use, r) in (("r = asked(snap)", 20.0 + centering), ("r = isnothing(snap.centering) ? 1.0 : 2.0", 2.0),
+            ("r = isnothing(snap_centering) ? 1.0 : 2.0", 2.0))
+        state = text("n, prior, r", PART, lines * use)
+        @test_throws "`inner_centering`, which is nothing, fixed when the method is built" built(state, NONE, (:r,))
+        gives(state, SOME, (; r))
+    end
+    state = text("n, prior, r", PART, lines)
+    @test_throws "`inner_centering`, which is nothing, fixed when the method is built" built(state, NONE, (:snap,))
+    @test Base.invokelatest(run!, built(state, SOME, (:snap,))).snap.centering == centering
+end
+@testset "a copy that each round of a loop makes again, $name" for (name, round, r) in (
+        ("before the write", "snap = inner\nsnap.centering = 3.0", 23.0), ("after the write", "snap.centering = 3.0\nsnap = inner", 20.5))
+    state = text("n, prior, r", PART, "snap = inner\nfor i in 1:2\n$round\nend\nr = asked(snap)")
+    @test_throws r"which is nothing|is nothing, which the build knew" built(state, NONE, (:r,))
+    gives(state, SOME, (; r))
+end
+
+# Two entries of one method, as the warm-up chain has them (src/warmuphmc.jl). Each is run by itself here.
+function two_entries(state, inputs, output)
+    R = ReactiveKernelMethods
+    ctx = R._transition_source(inputs, (;), (output,), :runtime)
+    bodies, records, storage = R._kernel_bodies(ctx, (state,), (:first!, :second!), (;), (;), (;); phases=(;), stored_outside=())
+    kept = get(records, output, output)
+    graph = R.method_graph(ctx, bodies...; outputs=filter(n -> n isa Symbol, Any[kept]))
+    map(bodies) do body
+        R._sampler_transition(R.MethodSpec(graph, body), R.method_prototypes(ctx), R._entry_with_storage(keys(inputs), storage),
+            (R._output_slot(records, output),); names=(output,), cache_mode=:auto, hinted=(), listed=n -> R._listed(ctx, n))
+    end
+end
+@testset "two entries make the copy, $name" for (name, first_lines, second_lines, centerings) in (
+        ("the first writes its field", "snap = inner\nsnap.centering = 3.0", "snap = inner", (3.0, 0.5)),
+        ("the second writes its field", "snap = inner", "snap = inner\nsnap.centering = 3.0", (0.5, 3.0)),
+        ("both write its field", "snap = inner\nsnap.centering = 3.0", "snap = inner\nsnap.centering = 4.0", (3.0, 4.0)),
+        ("the second writes it under a condition", "snap = inner\nsnap.centering = 3.0",
+            "snap = inner\nif n > 5\nsnap.centering = 4.0\nend", (3.0, 0.5)))
+    for (use, output, value) in (("r = asked(snap)", :r, c -> 20.0 + c), ("r = isnothing(snap.centering) ? 1.0 : 2.0", :r, c -> 2.0),
+            ("", :snap, c -> (; n=1.0, prior=(; shift=0.5), centering=c)))
+        name = "two_$(TEXTS[] += 1)"
+        state = Core.eval(@__MODULE__, Meta.parse("@kernel $name(n, prior, r) = begin\n$PART\n" *
+            "first!() = begin\n$first_lines\n$use\nend\nsecond!() = begin\n$second_lines\n$use\nend\nend"))
+        @test_throws r"which is nothing|read as nothing|is nothing, which the build knew" two_entries(state, NONE, output)
+        for (method, centering) in zip(two_entries(state, SOME, output), centerings)
+            @test only(Base.invokelatest(run!, method)) == value(centering)
+        end
+    end
+end
+
 @testset "a function that is given the whole state" begin
     state = text("n, prior, r", PART, "add!(inner)\nr = asked(inner)")
     gives(state, NONE, (; n=2.0, r=10.0))
