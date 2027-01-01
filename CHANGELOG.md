@@ -76,6 +76,23 @@ this file. An entry that breaks something a dependant relies on says
   `outer_inner`, the refusal "names two things here" says `outer_inner`, and
   not `inner`.
 
+### `check_program` accepts a copy of which the scheduler left out one half
+
+- With `cache_mode=:auto`, a copy of fields carries a field and its cache
+  flag, and the scheduler leaves out the half that nothing needs.
+  `check_program` refused some programs with such a copy, although they give
+  the right values: "tests the cache flag ..., which is true on a path where
+  ... is not current" where nothing reads the field any more, and "copies ...,
+  which is not available on every path" where the flag is written again before
+  a branch tests it. It now accepts both. An instruction or an output that
+  reads a stale field is refused as before.
+- In return, `check_program` no longer reports a cache flag that is wrongly true
+  where nothing reads its field any more. Such a program reads no stale value,
+  but it can leave out an evaluation that the method asks for, and its result
+  can differ from the method's: a later copy of fields that finds a field not
+  current leaves it out, and the program computes the destination from its own
+  equation.
+
 ## 0.1.105
 
 ### ReactiveKernels 0.2.496
