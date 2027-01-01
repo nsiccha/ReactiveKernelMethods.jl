@@ -3187,7 +3187,14 @@ end
 # One quantity with the fields of `x` as they are. `x` itself, where nothing says what fields it has: a source that has
 # types alone knows none of a value which the method computes, and one with examples refuses such a method
 # (`_resolve_layouts!`).
-_joined!(ctx, x::Symbol) = _pack!(ctx, _parts!(ctx, x))
+_joined!(ctx, x::Symbol) = _pack!(ctx, _parts_within!(ctx, _parts!(ctx, x)))
+# An entry or a field that is a tuple with parts of its own (`_zip_parts!`) is the tuple of these.
+Base.@nospecializeinfer function _parts_within!(ctx, @nospecialize(x))
+    x isa Symbol && return _zipped(ctx, x) ? _parts_within!(ctx, _zip_parts!(ctx, x)) : x
+    x isa Union{Tuple,NamedTuple} || return x
+    parts = Tuple(Any[_parts_within!(ctx, getfield(x, i)) for i in 1:nfields(x)])
+    x isa NamedTuple ? NamedTuple{fieldnames(typeof(x))}(parts) : parts
+end
 # The type of a value whose fields are written and that is no named tuple, as a `struct` that a function returned, or
 # `nothing`. This is asked when the bodies are built, so every equation that can give an example of `x` is there.
 function _no_parts(ctx, x::Symbol)
