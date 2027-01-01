@@ -262,7 +262,9 @@ end
     # too. So the list is read here for a small state that has one.
     held = compile_state_transition(decided, :absent!, (; a=1.0, part=nothing); outputs=(:a,))
     @test !isempty(held.method.graph.conditions)
-    @test all(map(R._entry_text, x.graph.conditions) == ["max_depth in 1:62"] for x in (m, dense))
+    # The depth limit in its range, and in the arrays of the waiting subtrees.
+    @test all(map(R._entry_text, x.graph.conditions) ==
+        ["max_depth in 1:62"; ["size($n, 1) >= max_depth" for k in x.graph.lengths for n in k.slots]] for x in (m, dense))
     @test R._nuts_entry_list(held.method, (:a,), false) == (:a, :part) == held.program.inputs
     # The lists asked last are kept, and no more: a method that is asked
     # again after many others gets the same list.

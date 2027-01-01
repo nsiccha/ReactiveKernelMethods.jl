@@ -654,7 +654,9 @@ _procedure_step!(out, b::_ProcedureBuilder, node::ResolvedWhile) = push!(out,
 #   - a number that has a range (`_EntryRange`): two comparisons, and a failed
 #     one is an `ArgumentError`;
 #   - a field that `constants` fixed (`_EntryFixed`): one comparison of a
-#     number, and a failed one is an `ArgumentError`.
+#     number, and a failed one is an `ArgumentError`;
+#   - the room of an array whose length is an entry (`_EntryRoom`): one
+#     comparison with its size, for a program that takes both.
 # A condition names an entry, and the conditions are those of everything the
 # method was built from. A program that does not take that entry as an input
 # cannot test it and is refused (`_entry_index`), also where this method reads
@@ -735,6 +737,22 @@ function _procedure_condition!(out, b::_ProcedureBuilder, program::ResolvedMetho
     end
     out
 end
+function _procedure_condition!(out, b::_ProcedureBuilder, program::ResolvedMethod, c::_EntryRoom)
+    needed, _ = _procedure_entry_value!(out, b, program, c, c.value, T -> T <: Integer)
+    array, T = _procedure_entry_value!(out, b, program, c, _EntryPath(c.array, (), ()), E -> _array_rank(E)::Int >= 1)
+    if c.base != 0
+        # A power past the integers is refused before it is computed, and a number below 0 counts one entry as 0 does.
+        literal(n) = _procedure_size!(out, b, program, c, n)
+        _procedure_check!(out, b, c, :(<=), needed, literal(_most_for(typemax(Int), c.base)))
+        for (op, left) in (:max => 0, :^ => c.base)
+            name = _procedure_fresh!(b, :entries_needed)
+            push!(out, Procedures.Call(name, _own_callee(:extent, op), Symbol[literal(left), needed]))
+            needed = name
+        end
+    end
+    _procedure_check!(out, b, c, :(<=), needed, _procedure_axis!(out, b, array, T, 1))
+    out
+end
 function _procedure_condition!(out, b::_ProcedureBuilder, program::ResolvedMethod, c::Union{_EntryType,_EntryKind})
     _entry_index(program, c.value.name)
     _entry_holds(c, n -> b.prototypes[n]) || throw(_entry_error(c)(_entry_message(c)))
@@ -754,7 +772,7 @@ function _procedure_condition!(out, b::_ProcedureBuilder, program::ResolvedMetho
 end
 function _procedure_conditions(b::_ProcedureBuilder, program::ResolvedMethod)
     out = Procedures.Step[]
-    foreach(c -> _procedure_condition!(out, b, program, c), program.graph.conditions)
+    foreach(c -> _procedure_condition!(out, b, program, c), _conditions_at_entry(program.graph, program.inputs))
     out
 end
 

@@ -125,6 +125,39 @@ this file. An entry that breaks something a dependant relies on says
   - An update that is told a named tuple with a field that an equation computes,
     and writes what the equation reads, reads the new value of the field.
 
+### A depth limit above the arrays of a state
+
+- **Breaking:** a call whose `max_depth` is above the number of levels that the
+  given arrays were made for is refused at its start, before anything is
+  written. Before, Julia stopped with a `BoundsError`, and only once a
+  trajectory got that deep. The JAX module of a NUTS transition did not stop
+  under plain `jax.jit`: it read and wrote the last level in place of the missing
+  one, and went on with wrong trees and finite numbers. 0.1.105 and 0.1.106 do
+  this. A dense chain stopped with "index outside array axis 1", since its counts
+  of the depths were too short as well, and went on where only those were longer.
+- **Who is affected:** whoever raises `max_depth` in a state that exists, or
+  calls a resolved program or its JAX module with arrays made for a smaller one.
+  `reactive_nuts_state`, `jax_nuts_source`, `bind_nuts` and the fit runners make
+  the arrays from the same limit.
+- **What to do:** make a new state, or build again, with the larger limit. In a
+  state that you keep, write the larger arrays first and `max_depth` after them.
+- The same holds for every array that an author's text declares with an input as
+  its length, as `Vector{typeof(x)}(undef, n)` or `2^n`. `program_text` lists
+  each as a line such as `holds at entry: size(pending_first, 1) >= max_depth`.
+- In a JAX module the writer of `max_depth` in `WRITERS` refuses a known number,
+  and so does a round. A traced number is a `checkify` check, which a module of
+  `runtime_checks=:checkify` reports. Under plain `jax.jit`, a traced
+  `max_depth` that did not come through the writer is still not refused.
+
+### A dense metric that is not symmetric
+
+- A dense `inverse_mass` that is not symmetric is refused with words of its own.
+  They name two entries that differ and the ways out, `Symmetric(M)` for the
+  upper half and `Symmetric(M, :L)` for the lower one. Before, the refusal was
+  "must be positive definite", also for a product `L * L'` that is symmetric but
+  for the last digit. This holds for NUTS, for `hamiltonian_monte_carlo` and for
+  the start of a dense chain.
+
 ## 0.1.106
 
 ### ReactiveKernels 0.2.531

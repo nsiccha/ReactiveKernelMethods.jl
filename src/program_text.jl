@@ -499,7 +499,8 @@ function _program_lines(program; quantities=true, graph_names=false, layouts=fal
     lines = String["scheduled program: " * _count_text(counted.instructions, "instruction")]
     _list_lines!(lines, "  ", "inputs:", _printed(names, _program_inputs(program)))
     _list_lines!(lines, "  ", "outputs:", _printed(names, _program_outputs(program)))
-    foreach(c -> push!(lines, "  holds at entry: " * _entry_text(c)), _program_method_graph(program).conditions)
+    foreach(c -> push!(lines, "  holds at entry: " * _entry_text(c)),
+        _conditions_at_entry(_program_method_graph(program), _program_inputs(program)))
     isempty(flags) || _list_lines!(lines, "  ", "cache flags:",
         String[string(_printed(names, flag), " (true while ", _printed(names, guarded), " is current)") for (flag, guarded) in flags])
     _list_lines!(lines, "  ", "call sites:", String[string(label, " ", n) for (label, n) in counted.sites])

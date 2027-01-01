@@ -1424,6 +1424,13 @@ such a module over chains with `rkm_checks.lanes` and compile with
 plain `jax.jit` refuses it. A failed check then raises checkify's
 `JaxRuntimeError`, a `ValueError`, also where a direct call of a `:raise`
 module raises `IndexError`.
+
+An array whose length is an input, as those of NUTS with `max_depth` levels, has
+to have room for the number of each call. A number that is known while JAX traces
+is refused with a `ValueError`. A traced one is a `checkify` check also with
+`:raise`, so plain `jax.jit` does not report it, and JAX then uses the last entry
+in place of a missing one: pass such a number as a static argument, or make the
+arrays from it.
 """
 function jax_source(program::ResolvedMethod; float_type=Float64, prototypes=(;), data=(), runtime_checks=:raise)
     _need_back_end(:jax, :jax_source)
@@ -1559,6 +1566,37 @@ function _entry_python_check(io, indent, condition::_EntryFixed, read)
     before, after = split(_entry_message(condition, "\0"), '\0')
     println(io, indent, "    raise ValueError(", _jax_name(String(before)), " + str(_entry_given) + ", _jax_name(String(after)), ")")
 end
+# The room of an array. JAX stops at no index outside an array: it reads the last entry, and writes that one or none. The
+# number of entries is known while JAX traces. A number that is not known then is a `checkify` check, as a repeat count
+# is, and under plain `jax.jit` nothing asks it.
+function _entry_python_check(io, indent, condition::_EntryRoom, read)
+    x, most = _entry_python(condition.value, read), _room_python(condition, read)
+    println(io, indent, "if isinstance($x, jax.core.Tracer):")
+    println(io, indent, "    checkify.debug_check($x <= $most, ", _jax_name(_entry_message(condition)), ")")
+    println(io, indent, "elif int($x) > $most:")
+    _entry_python_refusal(io, indent * "    ", condition, x, read)
+end
+# The largest number whose entries the array has room for, as a number of Python.
+function _room_python(condition::_EntryRoom, read)
+    rows = "jnp.shape($(read(condition.array)))[0]"
+    condition.base == 0 ? rows : "next(k for k in range(64) if $(condition.base) ** (k + 1) > $rows)"
+end
+function _entry_python_refusal(io, indent, condition::_EntryRoom, x, read)
+    # The places of the two numbers in the words: 0 for the one that the call gives, 1 for the entries of the array.
+    said = _entry_message(condition, _room_found(condition, "\0", "\x01"))
+    parts = map(m -> m.match == "\0" ? "str(int($x))" : m.match == "\x01" ? "str(jnp.shape($(read(condition.array)))[0])" :
+        _jax_name(String(m.match)), eachmatch(r"\x00|\x01|[^\x00\x01]+", said))
+    println(io, indent, "raise ValueError(", join(parts, " + "), ")")
+end
+# The same refusal where a caller writes `name` into a state that it keeps, for a number that is known there. A traced one is
+# left to the run: a caller who makes a state inside `jax.jit` can still write the larger arrays. `read` gives the value
+# that is written for `name`, and the arrays of the state.
+function _written_python_check(io, indent, condition::_EntryRoom, read)
+    x = _entry_python(condition.value, read)
+    println(io, indent, "if not isinstance($x, jax.core.Tracer) and jnp.ndim($x) == 0 and int($x) > $(_room_python(condition, read)):")
+    _entry_python_refusal(io, indent * "    ", condition, x, read)
+end
+_rooms_of(graph, name) = _EntryRoom[c for c in graph.conditions if c isa _EntryRoom && c.value.name === name]
 _fixed_python(x::Bool) = x ? "True" : "False"
 _fixed_python(x::Integer) = string(x)
 _fixed_python(::Nothing) = "None"
@@ -1597,7 +1635,7 @@ function _resolved_jax_body(program::ResolvedMethod; float_type=Float64, output_
     # A branch that the build decided by a size or a type: what this trace is
     # given decides it the same way. A record that is not there, or an array
     # without the axis, does not.
-    for condition in program.graph.conditions
+    for condition in _conditions_at_entry(program.graph, program.inputs)
         _entry_python_check(code, "    ", condition, name -> (_entry_index(program, name); _jax_read(env, name)))
     end
     _resolved_jax!(e, code,"    ", env, program.body)

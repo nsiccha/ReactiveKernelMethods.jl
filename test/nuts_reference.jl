@@ -254,8 +254,10 @@ end
         (leaf, nuts_advance_inputs, nuts_advance_outputs, nuts_advance_prototypes(leaf; start..., variates)))
     for (method, inputs, outputs, values) in cases
         program = resolve_method(method; valid=inputs(method), outputs=outputs(method))
-        @test count("holds at entry: ", program_text(program)) == 1
-        @test occursin("\n  holds at entry: max_depth in 1:62\n", program_text(program))
+        waiting = filter(n -> startswith(String(n), "pending_"), program.inputs)
+        @test !isempty(waiting)
+        @test [m.captures[1] for m in eachmatch(r"holds at entry: (.*)", program_text(program))] ==
+            ["max_depth in 1:62"; ["size($n, 1) >= max_depth" for n in waiting]]
         given(limit) = map(n -> n === :max_depth ? limit : values[n], program.inputs)
         prepared = prepare_julia(program, values)
         room = map(n -> place(values[n]), program.outputs)
@@ -267,6 +269,11 @@ end
                 @test_throws ArgumentError run(given(limit))
                 @test_throws "max_depth must be in 1:62" run(given(limit))
             end
+            # The arrays of the waiting subtrees have the one level of the example. A tree on this flat target turns
+            # at once, so without the test at entry the larger limit would go unnoticed.
+            @test_throws DimensionMismatch run(given(2))
+            @test_throws "`max_depth` is 2 in this call, which needs 2 entries in `$(first(waiting))`, and the array has 1. " *
+                "The array was made for a smaller `max_depth`. Make a new state, or build again, with the larger one." run(given(2))
             @test calls[] == 0
         end
     end
@@ -282,6 +289,10 @@ end
         source = jax_source(resolve_method(method; valid=inputs(method), outputs=outputs(method)); prototypes=values)
         @test occursin("if not isinstance(max_depth, jax.core.Tracer) and not 1 <= int(max_depth) <= 62:\n", source)
         @test occursin("raise ValueError(\"max_depth must be in 1:62\")", source)
+        for n in filter(n -> startswith(String(n), "pending_"), inputs(method))
+            @test occursin("elif int(max_depth) > jnp.shape($n)[0]:\n", source)
+            @test occursin("checkify.debug_check(max_depth <= jnp.shape($n)[0], ", source)
+        end
     end
 end
 

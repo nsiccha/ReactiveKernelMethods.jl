@@ -521,14 +521,9 @@ function _range_conditions(s, bodies, entries::Set{Symbol})
         found isa Tuple || throw(ArgumentError("`$said` must be in $range. That is tested when the method is built or at " *
             "entry, and here an equation or an update computes the value. Give the state a number, or an input that no " *
             "line assigns"))
-        root, places = first(found), Int[Base.tail(found)...]
+        root = first(found)
         if root isa Symbol
-            value, fields = s.layouts.values[root], Any[]
-            for k in places
-                push!(fields, value isa NamedTuple ? fieldname(typeof(value), k) : k)
-                value = getfield(value, k)
-            end
-            push!(out, _EntryRange(_EntryPath(root, Tuple(fields), Tuple(places)), range))
+            push!(out, _EntryRange(_end_path(s, found), range))
         else
             root in range || throw(ArgumentError("`$said` must be in $range, and the text gives it $root"))
         end
