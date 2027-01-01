@@ -2228,10 +2228,13 @@ function _layout_expr(@nospecialize(x), env::Dict{Symbol,Any}, author::Module)
         # A field of a factor too: a copy of the factor that an update holds has no name that `hints` could give.
         return a isa Union{NamedTuple,_DenseCholesky} && key in fieldnames(typeof(a)) ? getfield(a, key) : _unknown_layout
     elseif x.head === :tuple && !isempty(x.args) && Meta.isexpr(first(x.args), :parameters)
-        length(x.args) == 1 && all(kw -> Meta.isexpr(kw, :kw), first(x.args).args) || return _unknown_layout
+        length(x.args) == 1 && all(kw -> kw isa Symbol || (Meta.isexpr(kw, :kw, 2) && first(kw.args) isa Symbol), first(x.args).args) || return _unknown_layout
         fields = first(x.args).args
-        return NamedTuple{Tuple(Symbol[first(kw.args) for kw in fields])}(
-            Tuple(Any[_layout_expr(last(kw.args),env,author) for kw in fields]))
+        return NamedTuple{Tuple(Symbol[kw isa Symbol ? kw : first(kw.args) for kw in fields])}(
+            Tuple(Any[_layout_expr(kw isa Symbol ? kw : last(kw.args),env,author) for kw in fields]))
+    elseif x.head === :tuple && !isempty(x.args) && all(a -> Meta.isexpr(a, :(=), 2) && first(a.args) isa Symbol, x.args)
+        return NamedTuple{Tuple(Symbol[first(a.args) for a in x.args])}(
+            Tuple(Any[_layout_expr(last(a.args),env,author) for a in x.args]))
     elseif x.head === :tuple
         return Tuple(Any[_layout_expr(y,env,author) for y in x.args])
     elseif x.head === :block

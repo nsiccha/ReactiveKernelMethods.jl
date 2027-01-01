@@ -39,16 +39,22 @@ function _recipe_parameters(recipe)::Vector{Symbol}
         return out
     end
     names = src.names
-    names isa Vector{Symbol} ? names : Symbol[names[i]::Symbol for i in eachindex(names)]
+    names isa Vector{Symbol} ? names : names isa Tuple ? _julia_names(names) :
+        Symbol[n::Symbol for n in (names::AbstractVector)]
 end
 
 function _field_layout(recipe, args, again::Bool, arms=nothing)
     src = ReactiveKernels.recipe_source(recipe)
     params = if src === nothing
-        Symbol[v.name for v in recipe.inputs]
+        out = Vector{Symbol}(undef, length(recipe.inputs))
+        for i in eachindex(recipe.inputs)
+            out[i] = recipe.inputs[i].name
+        end
+        out
     else
         ns = src.names
-        ns isa Vector{Symbol} ? ns : Symbol[ns[i]::Symbol for i in eachindex(ns)]
+        ns isa Vector{Symbol} ? ns : ns isa Tuple ? _julia_names(ns) :
+            Symbol[n::Symbol for n in (ns::AbstractVector)]
     end
     env = Dict{Symbol,Any}()
     for i in eachindex(params)
@@ -210,7 +216,7 @@ end
 # as a quantity slot in `ctx`: a graph `Value` resolves directly to its slot,
 # a `KernelSpec` (expression, capture, or nested bound call) is attached through
 # `_attach_kernel!`, and any literal becomes a constant derived quantity.
-Base.@nospecializeinfer function _attach_field_argument!(ctx, recipe, inputs, param_to_slot::Dict{Symbol,Symbol},
+Base.@nospecializeinfer function _attach_field_argument!(ctx, recipe, inputs, param_to_slot::Dict{Symbol,Any},
         @nospecialize(arg), @nospecialize(bindings::NamedTuple))
     if arg isa ReactiveKernels.Value
         rinputs = recipe.inputs
@@ -225,7 +231,7 @@ Base.@nospecializeinfer function _attach_field_argument!(ctx, recipe, inputs, pa
         ports = _spec_ports(arg)
         arg_names = Dict{ReactiveKernels.ValueId,Symbol}()
         for n in _spec_have(arg)
-            arg_names[_field_id(arg, ports[n])] = param_to_slot[n]
+            arg_names[_field_id(arg, ports[n])] = param_to_slot[n]::Symbol
         end
         want_names = _spec_want(arg)
         want_name = only(want_names)
@@ -252,7 +258,7 @@ Base.@nospecializeinfer function _attach_field_call!(ctx, recipe, inputs, dest, 
     params = _recipe_parameters(recipe)
     arguments = _kernel_arguments(params, inputs)
     callee = first(params)
-    raw = ReactiveKernels.call_arguments(recipe)
+    raw = ReactiveKernels.call_arguments(recipe)::Vector
     arg_slots = Symbol[]
     for arg in raw
         arg isa Pair && _kernel_no_keywords(callee, false)
