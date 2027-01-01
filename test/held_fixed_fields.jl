@@ -7,6 +7,8 @@
 module TestHeldFixedFields
 
 using Test, ReactiveKernelMethods
+import ReactiveKernelsJAX
+using ReactiveKernelsCpp
 using ReactiveKernelMethods: @kernel
 
 @kernel part(n, prior) = begin
@@ -299,6 +301,47 @@ end
     # As an output, in a named tuple of the run and by itself in one.
     gives(text("n, r", "", "rec = (; n, cfg=rule)\nn += 1"), inputs, (; n=2.0, rec=(; n=1.0, cfg)); constants)
     gives(text("n, r", "", "rec = (; n, at=rule.mode)\nn += 1"), inputs, (; n=2.0, rec=(; n=1.0, at=mode)); constants)
+end
+
+# A function on the other targets gets such a field too, and one that the function does not use is no harm.
+const JAX_RUN = """
+import importlib, sys
+sys.dont_write_bytecode = True
+sys.path.insert(0, sys.argv[1])
+import jax
+for name, given, expected in CASES:
+    transition = importlib.import_module(name).transition
+    for run in (transition, jax.jit(transition)):
+        result = tuple(float(x) for x in run(*given))
+        assert result == expected, (name, result, expected)
+print("the modules agree")
+"""
+twice(t) = 2.0 * t.n
+@testset "a function that is given the whole state, on JAX and in C++" begin
+    constants = (; rule=(; mode=:plain, on=true))
+    moding(update) = text("n, r", "inner = moded(; n, cfg=rule)", update)
+    inputs = (; n=1.0, r=0.0)
+    asking = built(text("n, r, prior", PART, "r = asked(inner)"), (; n=1.0, r=0.0, prior=nothing), (:n, :r))
+    unused = built(moding("r = twice(inner)"), inputs, (:n, :r); constants)
+    decided = built(moding("r = mode_of(inner)"), inputs, (:n, :r); constants)
+    for (method, r) in ((asking, 10.0), (unused, 2.0), (decided, 10.0))
+        @test NamedTuple(Base.invokelatest(run!, method)) == (; n=1.0, r)
+    end
+    @test occursin("mode_of_inner", Base.invokelatest(cpp_source, decided; name=:mode_of_inner))
+    # JAX gets the record as a value of the run, and cannot compare a `Symbol` of it inside the function.
+    @test_throws "`===` of values that depend on data in recipe `r = mode_of(inner)`" Base.invokelatest(jax_source, decided)
+    mktempdir() do dir
+        write(joinpath(dir, "asking.py"), Base.invokelatest(jax_source, asking))
+        write(joinpath(dir, "unused.py"), Base.invokelatest(jax_source, unused))
+        cases = "[('asking', (1.0, 0.0, None), (1.0, 10.0)), ('unused', (1.0, 0.0), (1.0, 2.0))]"
+        write(joinpath(dir, "run.py"), replace(JAX_RUN, "CASES" => cases))
+        python = get(ENV, "RK_JAX_PYTHON", "")
+        if isempty(python)
+            @test_skip "set RK_JAX_PYTHON to run the modules"
+        else
+            @test occursin("the modules agree", read(`$python -I $(joinpath(dir, "run.py")) $dir`, String))
+        end
+    end
 end
 
 @testset "an input of the held state that is left out" begin
