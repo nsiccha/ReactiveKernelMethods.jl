@@ -3323,11 +3323,67 @@ Base.@nospecializeinfer function _kernel_joint_call(s, dest::Symbol, count::Int,
     _source_recipe(ctx,true,dest,_pure_kernel(kernel,ports,results,nothing),names)
 end
 
+# What an argument of a call stands for that the build makes itself: a quantity, or `nothing`. No value of the run is
+# `nothing`, so it stays what the build knows. The text writes it out, or reads it by a name that is known to be it or
+# that `constants` gives.
+Base.@nospecializeinfer function _kernel_argument(s, @nospecialize(x))
+    absent = x isa Symbol ? x === :nothing ||
+        isdefined(s.constants,x) && x ∉ s.source.entries && isnothing(getfield(s.constants,x)) :
+        x isa _Built && isnothing(x.value)
+    absent ? _Built(nothing) : _kernel_operand(s,x)
+end
+
+# The kernel and the arguments of a call that hands `kernel` a `nothing` among `args`: a kernel of one equation that
+# calls `kernel` with each `nothing` written out, as an equation that calls a kernel of the module has it, and takes the
+# other arguments. Its results have the names that those of `kernel` have.
+Base.@nospecializeinfer function _kernel_with_nothing(s, @nospecialize(dest), name, @nospecialize(kernel),
+        @nospecialize(args::Tuple))
+    data, inputs, call, kept = Any[], Symbol[], Any[:called], Int[]
+    for a in args
+        a isa _Built && (push!(call,:nothing); continue)
+        push!(data,a)
+        for _ in _source_names(s.source,a)
+            push!(inputs,Symbol(:given_,length(inputs) + 1))
+            push!(call,last(inputs))
+            push!(kept,length(call) - 1)
+        end
+    end
+    inner = kernel isa MappedKernel ? getfield(kernel,:kernel) : kernel
+    if inner isa PureKernel
+        have, want = getfield(inner,:have), getfield(inner,:want)
+        length(call) - 1 == length(have) || throw(ArgumentError(
+            "$name takes the arguments $(Tuple(have)); the call gives $(length(call) - 1)"))
+        wanted = want isa Symbol ? (want,) : Tuple(want)
+        spec = getfield(inner,:spec)
+        # A kernel whose inputs and results are those of its definition is called as the module's is.
+        whole = spec isa ReactiveKernels.KernelSpec && Tuple(getfield(spec,:have_names)) == have &&
+            Tuple(getfield(spec,:want_names)) == wanted
+        called = whole ? spec : getfield(want isa NamedTuple ? _by_position(inner) : inner,:prepared)
+        results = ntuple(i -> Symbol(:result_,i),length(wanted))
+        want = want isa Symbol ? only(results) : want isa NamedTuple ? NamedTuple{keys(want)}(results) : results
+    elseif inner isa BlackBoxKernel && isnothing(getfield(inner,:jax)) && isnothing(getfield(getfield(inner,:native),:into!))
+        called = getfield(getfield(inner,:native),:callable)
+        results = ntuple(i -> Symbol(:result_,i),length(_source_names(s.source,dest)))
+        want = length(results) == 1 ? only(results) : results
+    else
+        # An implementation of its own takes values of the run alone.
+        _kernel_slots(s,_Built(nothing))
+    end
+    taken = length(results) == 1 ? only(results) : Expr(:tuple,results...)
+    definition = Expr(:(=),Expr(:call,name,inputs...),Expr(:block,Expr(:(=),taken,Expr(:call,call...))))
+    one = PureKernel(ReactiveKernels.KernelSpec(definition; mod=@__MODULE__, bindings=(; called)); have=Tuple(inputs),want)
+    # What a function returns can be the same array at every call (`_kernel_filled_call`).
+    inner isa BlackBoxKernel && (one = _filled_kernel(one))
+    kernel isa MappedKernel && (one = MappedKernel(one; mapped=getfield(kernel,:mapped)[kept]))
+    one, Tuple(data)
+end
+
 # The call of the bound `kernel` that `name` stands for, whose hint is that of `actual`. `line` is the author's line for
 # one target of an update (`_check_one_value`), which takes the results of a function that names them and no one value.
 Base.@nospecializeinfer function _kernel_bound_kernel(s, home, derived, @nospecialize(dest), name, actual::Symbol,
         @nospecialize(kernel), @nospecialize(args::Tuple), @nospecialize(target), @nospecialize(line=nothing))
-    _whole_identities!(s.source,name,kernel,args)
+    _whole_identities!(s.source,name,kernel,Tuple(Any[a isa _Built ? QuoteNode(a.value) : a for a in args]))
+    any(a -> a isa _Built,args) && ((kernel,args) = _kernel_with_nothing(s,dest,name,kernel,args))
     if _names_results(kernel)
         derived || return _kernel_bound_record(s,home,dest,target,name,actual,kernel,args)
         dest isa Symbol && return _kernel_bound_equation(s,dest,name,actual,kernel,args)
@@ -3801,6 +3857,8 @@ Base.@nospecializeinfer function _kernel_named_call(s, home, caller::Module, @no
     passed = Bool[a isa Symbol && _kernel_is_function(s,a) for a in operands]
     bound = _kernel_has_binding(s,f)
     bound && !any(passed) && return _kernel_bound_call(s,false,dest,f,args,target,home,line)
+    # Beside a function, every other argument is a value of the run.
+    any(passed) && foreach(a -> a isa _Built && _kernel_slots(s,a),operands)
     actual = bound ? _kernel_called(s,f)::Symbol : f
     given = bound ? getfield(s.bindings,actual) : _kernel_of_module(s,outer,f)
     # A kernel given in `bindings` arrives with its inputs and results chosen.
@@ -4543,7 +4601,7 @@ function _kr_leaf(lhs,rhs,env,line,caller,derived,said,joint::Int)
         operands = Any[]
         for a in args
             if _kr_isfield(a)
-                push!(operands,_kr_call(:_kernel_operand,scope,_kr_member(a,scope)))
+                push!(operands,_kr_call(:_kernel_argument,scope,_kr_member(a,scope)))
                 continue
             end
             n = gensym(:operand)
