@@ -2,14 +2,14 @@
 # (design/svi-source.md, pieces 4 and 5, with the optimizer step that
 # src/minibatch_svi.jl composes today from 81 `step!` entries).
 #
-# The module loads this text, and nothing builds it yet: the front end has no
-# list of states (`groups = map(_group, ...)`). Written by reading `block`
-# and `one` in `_build` and in `bind_buckets` of python/rkm_svi.py and
-# `minibatch_svi_method`. This text replaces them, the gather, scatter and
-# one-line kernels of src/minibatch_svi.jl, and the Python that joins the
-# terms, the fields and the Newton copies to an iteration. What it needs that
-# RKM does not have yet, and what is open where the pieces meet, is listed at
-# the end of the file.
+# No fit runs this text yet. The whole iteration builds for the Gaussian
+# stations of test/brm_svi_iteration.jl while the fit explores. Written by
+# reading `block` and `one` in `_build` and in `bind_buckets` of
+# python/rkm_svi.py and `minibatch_svi_method`. This text is to replace them,
+# the gather, scatter and one-line kernels of src/minibatch_svi.jl, and the
+# Python that joins the terms, the fields and the Newton copies to an
+# iteration. What is open where the pieces meet is listed at the end of the
+# file.
 #
 # The fit is a state (`_svi_fit`). It holds a Gaussian factor of the D globals,
 #
@@ -851,15 +851,6 @@ end
 #   A name assigned before the loop is the method's and keeps one shape.
 #   Construct 1.
 #
-# From the same reading, for which no line of this text changes: a
-# slice inside an expression in a round (`terms.local_gradient[:, k] .-
-# terms.baseline[:, k]`) and `x[i] += v` do not build in RKM 0.1.91 and are
-# repaired in the front end; and the build calls the rounds of a counted loop
-# `count` and `index`, which a state's input of that name breaks. No state of
-# this text has such an input: `count` of `batch_step!` is an argument and
-# `count` of `_global_step!` a name of its text, and the build's names avoid
-# both.
-#
 # The loop of `batch_step!` runs in order until ReactiveKernels can run the
 # rounds of such a loop together (decided on 23 December: an author
 # writes nothing). The loop of `batch_terms` stays in
@@ -892,12 +883,6 @@ end
 #   fields for the baseline, and with them for the sweep's term. A bound name
 #   is one kernel, so they have two names: `station_pull_slope` and
 #   `swept_pull_slope` (src/svi_station_terms.jl).
-# - The names that a method without `!` assigns. In RKM 0.1.91 they are fields
-#   of the state, shared by its methods. `point_term`, `station_terms` and
-#   `batch_terms` are written as if such a name lives for one call, as in the
-#   terms' centering text, and that is the decided rule: such a method owns
-#   the names it assigns, one set for each call. The front end gets it in
-#   a commit of its own, which this text needs before it is first built.
 # - Where a BRM kernel returns several numbers without names
 #   (`dense_update`, `structured_adam`), this text reads them by position in
 #   one destructuring; `site_gradient` it reads by name. RKM names them once

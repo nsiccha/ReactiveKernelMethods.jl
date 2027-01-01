@@ -3,7 +3,7 @@
 # here. A file that includes this one skips its JAX part without `RK_JAX_PYTHON`.
 module JAXOfCases
 
-using Test, ReactiveKernelMethods
+using Test, ReactiveKernelMethods, ReactiveKernelsJAX
 
 python(x::Bool) = x ? "True" : "False"
 python(x::Integer) = "np.int64($x)"
