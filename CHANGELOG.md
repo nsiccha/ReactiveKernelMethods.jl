@@ -105,6 +105,88 @@ this file. An entry that breaks something a dependant relies on says
   - Its gradient passes `sqrt` at 0. The slope there is now 0, as in Julia, and
     was infinite.
 
+### A field that a held state fixes when the method is built
+
+- A state can hold another one whose equation the build decides, as
+  `centering = isnothing(prior) ? nothing : prior.shift`. Without a prior,
+  `centering` is `nothing`. The state that holds it as `inner` can now ask for
+  the field: `isnothing(inner.centering)` is decided when the method is built,
+  as in the held state's own text. The same holds for `outer.inner.centering`,
+  for an update that is handed the state, for the field as an input of another
+  state or as an argument, and for a `Symbol` and a `Bool` from a table of
+  `constants`. Earlier versions stopped with "cannot infer sampler layout for
+  inner_centering".
+- A wrong result without an error is repaired. Where the call gave an input
+  `inner_centering` and there was no prior, the held state took the arm for
+  `nothing` and its holder the arm for a value. Both take the arm for `nothing`
+  now, and the input has no effect, as where no state holds `centering`. Rerun
+  a method that was given such an input. An input with that name in the header
+  of the text itself is the text's own value, as before.
+- `isnothing(inner.seen)` is decided too where an update of `inner` has given
+  `seen` the value `nothing`. It was refused.
+- A field of this kind among the `outputs` is refused in words that say why.
+  For a state that nobody holds, the call ended in a `TypeError`.
+- A copy has such a field too: `isnothing(snap.centering)` after
+  `snap = inner` or `snap = copy(inner)`, and `isnothing(rec.centering)`
+  after `rec = (; inner..., extra)`. Once a line has given the copy's field a
+  value of the run, as `snap.centering = 3.0` does, it has that value.
+- **Breaking:** The field of a copy cannot be `nothing` or a `Symbol` in one
+  place and a value of the run in another. A text that reads it before the
+  line that writes it, or after a line that the run can leave out, is refused
+  when the method is built. Read `inner.centering`, or give the value of the
+  run a name of its own. Most of these texts were refused before. One kind
+  gave a wrong result without an error: after
+  `if n > 5; snap.centering = 3.0; end`, the question
+  `isnothing(snap.centering)` was answered with `false` where the run had
+  left that line out. Rerun a method with such a text. Giving the copy to a
+  function, copying it again and returning it among the `outputs` each count
+  as a read of the field, also where nothing uses it.
+- The method keeps the field under the name `snap_centering`, and a text
+  that asks for that name gets the same answer and the same refusals.
+- A function of Julia that is given the whole state, as in `f(inner)`, gets
+  such a field too, `nothing` or a `Symbol`. The field was left out of the
+  named tuple that the function got: a function that read it stopped the run
+  with "type NamedTuple has no field centering", and one that only counted the
+  fields or asked `hasproperty` gave a wrong result without an error. Rerun a
+  method with such a function. A named tuple among the `outputs` has the same
+  fields as before, without this one.
+- **Known fault in C++:** a function that compares such a `Symbol` by `===` or
+  `!==`, as `t.mode === :plain`, gets the wrong answer in the code of
+  `cpp_source`, without an error. The fault is in ReactiveKernelsCpp 0.1.28.
+  Write `t.mode == :plain` in the function, which is right, or ask in the
+  update itself, as `inner.mode === :plain`, which the build decides.
+- Compiled Julia runs a function that is given a record with a `Symbol` in
+  it, as `f(inner)` where `inner` was given the table `cfg = (; mode=:plain)`
+  of `constants`, and gives such a record back as an output. The method was
+  built, and the run stopped with "Julia scalar result does not match its
+  prototype" or "unsupported Julia quantity Symbol".
+- A line that only asks whether a value is there, as `on = isnothing(prior)`,
+  `on = !isnothing(prior)` or `on = prior !== nothing`, gets the answer when
+  the method is built. Without a prior it was refused with "cannot infer
+  sampler layout for on", and so was the comparison of a prior that is a named
+  tuple, and the question for an argument that a call leaves out.
+  `on = isnothing(prior) ? true : false` was the way around it.
+- Where a held state holds another one as `inner` and the call gives a value
+  `outer_inner`, the refusal "names two things here" says `outer_inner`, and
+  not `inner`.
+
+### `check_program` accepts a copy of which the scheduler left out one half
+
+- With `cache_mode=:auto`, a copy of fields carries a field and its cache
+  flag, and the scheduler leaves out the half that nothing needs.
+  `check_program` refused some programs with such a copy, although they give
+  the right values: "tests the cache flag ..., which is true on a path where
+  ... is not current" where nothing reads the field any more, and "copies ...,
+  which is not available on every path" where the flag is written again before
+  a branch tests it. It now accepts both. An instruction or an output that
+  reads a stale field is refused as before.
+- In return, `check_program` no longer reports a cache flag that is wrongly true
+  where nothing reads its field any more. Such a program reads no stale value,
+  but it can leave out an evaluation that the method asks for, and its result
+  can differ from the method's: a later copy of fields that finds a field not
+  current leaves it out, and the program computes the destination from its own
+  equation.
+
 ## 0.1.105
 
 ### ReactiveKernels 0.2.496

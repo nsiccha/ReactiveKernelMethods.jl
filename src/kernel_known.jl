@@ -299,7 +299,12 @@ function _end_known!(facts)
     nothing
 end
 # An output that the method leaves with a value of the build has none in the run.
-function _check_known_output(facts, name::Symbol)
+function _check_known_output(s, name::Symbol)
+    facts = s.source.build
+    # What an equation fixed, of the state itself or of one that it holds.
+    fixed = get(() -> _held_named(s, name, _record_get(s.groups, name, name)), s.records, name)
+    fixed isa _Built && !haskey(facts.ended, name) && throw(ArgumentError("the output `$name` is $(repr(fixed.value)), fixed " *
+        "when the method is built, and the run has no value to give back for it. Leave it out of `outputs`"))
     haskey(facts.ended, name) || return
     value = facts.ended[name]
     throw(ArgumentError("the output `$name` " * (value isa _Unlike ? "can end as a value that is fixed when the method is " *

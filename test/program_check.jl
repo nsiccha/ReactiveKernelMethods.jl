@@ -296,6 +296,64 @@ include("program_form_fixture.jl")
         @test occursin("stale", found.message)
     end
 
+    # `a` is current on some paths only, so the copy of it to `a2` takes the two cache flags along. The scheduler
+    # then leaves out the half of a copy that nothing needs. What is left is right as long as nothing reads `a2`
+    # where its source was not current.
+    @testset "a copy of a field of which one half is left out" begin
+        kernel = program_form_kernel
+        computed = Ref(0)
+        one_more = kernel(:one_more, x -> (computed[] += 1; x + 1))
+        graph = MethodGraph([Quantity(:x), Quantity(:x2), Quantity(:n), Quantity(:change),
+            Quantity(:a, (:x,), one_more), Quantity(:a2, (:x2,), one_more)])
+        inputs = (:x, :x2, :n, :change)
+        sometimes(quantity) = Repeat(:n, Choose(:change, Materialize(quantity), Sequence()))
+        function scheduled(steps, outputs)
+            method = MethodSpec(graph, Sequence(steps...))
+            program = resolve_method(method; valid=inputs, outputs, cache_mode=:auto)
+            for n in 0:2, change in (false, true)
+                state = MethodState(graph, Any[nothing for _ in graph.quantities], falses(length(graph.quantities)))
+                assign!(state, inputs, (1, 5, n, change))
+                computed[] = 0
+                run!(state, method)
+                expected = map(name -> read!(state, name), outputs)
+                evaluations = computed[]
+                computed[] = 0
+                @test (n, change, run_resolved(program, 1, 5, n, change)) == (n, change, expected)
+                @test (n, change, computed[]) == (n, change, evaluations)
+            end
+            program, Dict(quantity => flag for (flag, quantity) in R._program_flags(program))
+        end
+        copies(program, at) = R._program_body(program).instructions[at]
+        changed(program, outputs, change) = R.ResolvedMethod(program.graph, program.inputs, outputs,
+            R.ResolvedSequence(R.ResolvedInstruction[change(step) for step in program.body.instructions]), program.cache_flags)
+
+        # Nothing reads the value of `a2`, so only its flag is copied. Where the flag is true, `a2` has no value.
+        program, flags = scheduled((sometimes(:a), R.CopyFields((:a2,), (:a,)), Materialize(:a2)), (:x,))
+        @test copies(program, 3) == R.ResolvedPublish((flags[:a2],), (flags[:a],))
+        @test check_program(program) === program
+        @test check_program(program; strict=true) === program
+        # The same instructions do not give `a2` to a caller.
+        asked = changed(program, (:a2,), identity)
+        @test rules(asked) == [:flag_without_value, :output_unavailable]
+        @test problem(asked, :flag_without_value).at == "program[4]"
+
+        # The flag of `a2` is written again before a branch tests it, so only the value is copied, on every path.
+        program, flags = scheduled((sometimes(:a), R.CopyFields((:a2,), (:a,)), SetValue(:x2, 3), sometimes(:a2)), (:a2,))
+        @test copies(program, 4) == R.ResolvedPublish((:a2,), (:a,))
+        @test check_program(program) === program
+        @test check_program(program; strict=true) === program
+        # A flag that says that the copy is current makes the loop leave `a2` as it is.
+        trusted = changed(program, (:a2,), step -> step == R.ResolvedConst(flags[:a2], false) ?
+            R.ResolvedConst(flags[:a2], true) : step)
+        @test :flag_without_value in rules(trusted)
+        @test problem(trusted, :output_unavailable).quantity === :a2
+        # `x2` has no cache flag to say that it is stale, so it cannot take `a`.
+        stored = changed(program, (:a2,), step -> step == R.ResolvedPublish((:a2,), (:a,)) ?
+            R.ResolvedPublish((:x2,), (:a,)) : step)
+        @test problem(stored, :read_unavailable).quantity === :a
+        @test problem(stored, :read_unavailable).at == "program[4]"
+    end
+
     @testset "a method that assigns a quantity to itself" begin
         kernel = program_form_kernel
         graph = MethodGraph([Quantity(:x), Quantity(:n), Quantity(:i),

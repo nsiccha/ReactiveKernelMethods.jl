@@ -411,7 +411,8 @@ and a method's name says what the method does:
 A method is built for the example it is given. Where its text asks
 `isnothing(x)` or `x === nothing`, `x isa T`, or compares `size(x, d)` or
 `length(x)`, the build decides the branch for that example and builds only
-the chosen arm.
+the chosen arm. A field of a state that the text holds can be asked in the
+same way, as in `isnothing(inner.centering)`.
 `program_text` prints each such decision as `holds at entry: ...`, and every
 way of running the method refuses inputs that decide it the other way (a
 `DimensionMismatch` for a size, an `ArgumentError` for a type). Build one
@@ -657,7 +658,12 @@ fault, for example `at program[6].body[3]`. The faults are
 - a `reserve` that takes its layout from a quantity without a value;
 - a missing field or invalid array axis in a layout, a reserve with
   mismatched layouts, or an incompatible copy, condition or loop count;
-- a cache flag that is true where its quantity is stale.
+- a cache flag that is true where its quantity is stale and can still be read.
+  Where nothing reads the quantity any more, a wrong flag is not reported. The
+  program then reads no stale value, but it can leave out an evaluation, and
+  its result can differ from the method's: a later copy of fields that finds a
+  field not current leaves it out, and the program computes the destination
+  from its own equation.
 
 `check_program(step; readonly=(:control,))` also refuses a write to a listed
 input. `check_program(step; strict=true)` also refuses an instruction that
