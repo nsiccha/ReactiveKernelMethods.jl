@@ -90,10 +90,9 @@
 #
 # A text calls a method of another state with that state first. The fit hands
 # the parts that a group's methods call (`target`, `packed`, `readers`,
-# `sweeps`) to those methods. BRM's kernels (`problem.kernels`) and the two
-# kernels of this file without methods (`_pair_terms` as `pair_terms`,
-# `_site_totals` as `site_totals`) are the same for the whole build: they are
-# called by name and bound where the method is built.
+# `sweeps`) to those methods. BRM's kernels (`problem.kernels`) are the same
+# for the whole build: they are called by name and bound where the method is
+# built.
 #
 # The fit holds no equation besides the ones that declare its parts. A
 # quantity over several groups, such as `entropy_sum`, is a stored value that
@@ -106,8 +105,7 @@
 # half the difference of the slopes in its coordinates, which estimates the
 # curvature; and its slope in its control logits, averaged over the 2J points.
 # (`_brm_svi_unit_design_terms`. It replaces `_svi_design_terms` and
-# `_svi_center_gradient` of src/minibatch_svi.jl, with names for the results.
-# A method calls it as `pair_terms`.)
+# `_svi_center_gradient` of src/minibatch_svi.jl, with names for the results.)
 @kernel _pair_terms(at_plus, at_minus) = begin
     pairs = length(at_plus.values)
     value = sum(at_plus.values .+ at_minus.values) / (2 * pairs)
@@ -254,8 +252,9 @@ end
         half_difference, curvature, center = zeros(d, pairs, B), zeros(d, d, B), zeros(d, B)
         logits = stations.logits[:, batch.index]
         control_gradient = zero(logits)
-        zeta = zeros(0, B)
-        if !isnothing(coupling)
+        if isnothing(coupling)
+            zeta = zeros(0, B)
+        else
             zeta = zeros(size(coupling.loading, 2), B)
         end
         baseline = zeros(d, B)
@@ -292,7 +291,7 @@ end
             points = slot_design(around, factor, noise)
             at_plus = station_terms(g, points.plus, i, logits[:, k], k; target, packed, readers, sweeps, frame)
             at_minus = station_terms(g, points.minus, i, logits[:, k], k; target, packed, readers, sweeps, frame)
-            summed = pair_terms(at_plus, at_minus)
+            summed = _pair_terms(at_plus, at_minus)
             value[k], local_gradient[:, k], global_gradient[:, k] = summed.value, summed.local_gradient, summed.global_gradient
             half_difference[:, :, k], control_gradient[:, k] = summed.half_difference, summed.control_gradient
             finite_value[k], finite_gradient[k] = summed.finite_value, summed.finite_gradient
