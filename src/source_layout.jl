@@ -342,7 +342,7 @@ const _LAYOUTS_ASKED_AGAIN = Threads.Atomic{Int}(0)
 
 function _ask_again(rule::_LayoutRule, args::Vector{Any})
     Threads.atomic_add!(_LAYOUTS_ASKED_AGAIN, 1)
-    rule.infer(args; again=true)
+    _for_a_name(rule.infer(args; again=true))
 end
 _operands(rule::_LayoutRule, values::Dict{Symbol,Any}) = Any[values[n] for n in rule.inputs]
 
@@ -801,6 +801,7 @@ _may_choose(@nospecialize(infer)) = infer isa _MathLayout ? any(x -> _has_choice
     infer isa _ResultsLayout ? _may_choose(infer.call) : infer isa _SizedLayout ? _may_choose(infer.own) :
     infer isa _RecipeLayout ? _has_choice(infer.recipe) :
     infer isa _CutLayout ? any(_has_choice, infer.plan.recipes) :
+    infer isa _PartsLayout ? _may_choose(infer.own) :
     infer isa _MappedLayout ? _may_choose(infer.cell) :
     infer isa _CallLayout ? infer.own isa PureKernel ? _has_choice(getfield(infer.own, :spec)) : _may_choose(infer.own) : false
 _has_choice(recipe::ReactiveKernels.Recipe) = _has_choice(recipe.source, Dict{Symbol,Any}(), _recipe_module(recipe))
@@ -1248,6 +1249,7 @@ _layout_eltype(@nospecialize(x)) = x isa AbstractArray ? eltype(typeof(x)) : typ
 # The result of `+` and `-` over arrays, and of `*` and `/` with a number. A row
 # stays one there, and so do rows of one kind.
 function _linear_example(@nospecialize(fn), T, ax, args::Vector{Any})
+    any(a -> a isa Union{_Special,LinearAlgebra.Symmetric}, args) && return _inferred_example(fn, args, ax)
     at = findfirst(a -> a isa _Row, args)
     if !isnothing(at)
         R = Base.promote_op(fn, Any[_storage_type(a) for a in args]...)
@@ -1258,13 +1260,15 @@ end
 
 function _product_example(@nospecialize(a), @nospecialize(b))
     a isa AbstractMatrix && b isa Union{AbstractMatrix,AbstractVector} || return _unknown_layout
-    axes(a,2) == axes(b,1) || throw(DimensionMismatch("sampler matrix product contracted axes"))
-    ax = b isa AbstractVector ? (axes(a,1),) : (axes(a,1), axes(b,2))
+    of_a, of_b = _array_axes(a), _array_axes(b)
+    of_a[2] == of_b[1] || throw(DimensionMismatch("the product of arrays of the sizes $(map(length, of_a)) and $(map(length, of_b))"))
+    ax = b isa AbstractVector ? (of_a[1],) : (of_a[1], of_b[2])
     T = Base.promote_op(*, _storage_type(a), _storage_type(b))
     T === Union{} && return _unknown_layout
     a isa _Row && b isa AbstractVector && return isconcretetype(T) && T <: Number ? zero(T) : _unknown_layout
     T <: AbstractArray && isconcretetype(eltype(T)) || return _unknown_layout
-    T <: _Row && return _row_extent(a isa LinearAlgebra.Adjoint, eltype(T), axes(b, 2))
+    T <: _Row && return _row_extent(a isa LinearAlgebra.Adjoint, eltype(T), of_b[2])
+    any(x -> x isa Union{_Special,LinearAlgebra.Symmetric}, (a, b)) && return _inferred_example(*, Any[a, b], ax)
     _array_example(eltype(T),ax,(a,b))
 end
 
@@ -1319,12 +1323,12 @@ function _layout_call(author, @nospecialize(op), args::Vector{Any}, broadcasted)
         size(m,1) == size(m,2) || throw(DimensionMismatch("Symmetric requires a square matrix"))
         return LinearAlgebra.Symmetric(m)
     elseif !broadcasted && (fn === LinearAlgebra.transpose || fn === LinearAlgebra.adjoint) &&
-            length(args) == 1 && only(args) isa AbstractVecOrMat
+            length(args) == 1 && only(args) isa AbstractVecOrMat && !(only(args) isa _Special)
         a = only(args)
         a isa AbstractVector && _layout_eltype(a) <: Number &&
             return _row_extent(fn === LinearAlgebra.adjoint, _layout_eltype(a), axes(a,1))
         # The transpose of a row is a vector again.
-        ax = a isa _Row ? (axes(a, 2),) : a isa AbstractVector ? (Base.OneTo(1), axes(a, 1)) : (axes(a, 2), axes(a, 1))
+        ax = a isa _Row ? (axes(a, 2),) : a isa AbstractVector ? (Base.OneTo(1), axes(a, 1)) : reverse(_array_axes(a))
         return _array_example(eltype(a), ax, ())
     elseif !broadcasted && (fn === Base.zero || fn === Base.copy || fn === Base.similar) &&
             length(args) == 1 && only(args) isa AbstractArray
@@ -1346,12 +1350,7 @@ function _layout_call(author, @nospecialize(op), args::Vector{Any}, broadcasted)
         return _array_example(eltype(a), (_flat_extent(a),), (a,))
     elseif !broadcasted && fn === LinearAlgebra.diag && length(args) == 1 && only(args) isa AbstractMatrix
         a = only(args)
-        n = min(size(a,1), size(a,2))
-        if a isa _ShapeArray
-            x, y = map(r -> r.origin, axes(a))
-            return _shape_array(eltype(a), (_NamedExtent(n, x === y ? x : _axis_calculation(:min, x, y)),))
-        end
-        return _array_example(eltype(a), (Base.OneTo(n),), ())
+        return _array_example(eltype(a), (_shorter(_array_axes(a)...),), ())
     elseif !broadcasted && fn === LinearAlgebra.logdet && length(args) == 1 && only(args) isa LinearAlgebra.Cholesky
         return zero(eltype(only(args)))
     elseif !broadcasted && fn === (\) && length(args) == 2 && first(args) isa LinearAlgebra.Cholesky
@@ -1381,183 +1380,21 @@ function _layout_call(author, @nospecialize(op), args::Vector{Any}, broadcasted)
     isnothing(T) && return _unknown_layout
     isempty(arrays) && return zero(T)
     if broadcasted
+        # `2 .* low` is a triangle or a matrix, as the function of its entries gives zero for zero or not.
+        any(a -> a isa _Special, arrays) && return _unknown_layout
         # Every other operand is a number, which has no axes to combine.
-        return _array_example(T, _broadcast_axes(arrays), args)
+        plain(a) = a isa LinearAlgebra.Symmetric ? parent(a) : a
+        return _array_example(T, _broadcast_axes(map(plain, arrays)), map(plain, args))
     elseif fn === (*) && length(arrays) == 2 && length(args) == 2
         return _product_example(args...)
     elseif fn in ((+),(-)) && length(arrays) == length(args)
-        ax = axes(first(arrays))
-        all(a -> axes(a) == ax, arrays) || throw(DimensionMismatch("sampler array addition or subtraction axes"))
+        ax = _array_axes(first(arrays))
+        all(a -> _array_axes(a) == ax, arrays) || throw(DimensionMismatch("sampler array addition or subtraction axes"))
         return _linear_example(fn, T, ax, args)
     elseif length(args) == 2 && length(arrays) == 1 && (fn === (*) || (fn === (/) && first(args) isa AbstractArray))
-        return _linear_example(fn, T, axes(only(arrays)), args)
+        return _linear_example(fn, T, _array_axes(only(arrays)), args)
     end
     _unknown_layout
-end
-
-# ---- Arrays that are made from sizes ------------------------------------------
-#
-# `zeros(n)`, `ones(d, n)`, `fill(v, n)` and `zeros(size(x))` have a layout in the second pass, where the build knows each size as one of an
-# array: a number of the text, `length(x)`, `size(x, k)`, or a sum, difference or product of these. The layout of a size
-# is `0` and says nothing of its value, here as elsewhere, so the axis is taken from the array `x`, with its origin. At
-# other examples it is that of the other `x`.
-#
-# A name stands for a size where each line that gives it a value gives the same one. Such a name is not looked up by its
-# example: the rule of the equation takes the arrays that the size is read of for its operands too (`_SizedLayout`), so
-# the build asks it again where one of them has another size. A name that is an input, that a loop counts up, or that two
-# arms give different sizes is a number of the run, and there is no layout.
-const _MADE_FROM_SIZES = (:zeros, :ones, :fill)
-const _SIZES = Symbol("#sizes")
-
-# The rule of an equation with the sizes that its names stand for: port => text. The text reads each array under the name
-# of its quantity, `reads`, which are the operands after those of the equation itself.
-struct _SizedLayout <: _EquationLayout
-    own::_MathLayout
-    sizes::Dict{Symbol,Any}
-    reads::Vector{Symbol}
-end
-function (r::_SizedLayout)(args; again::Bool=false, arms=nothing)
-    own = length(args) - length(r.reads)
-    env = _math_values(r.own, args[1:own], again, arms)
-    env[_SIZES] = (r.sizes, Dict{Symbol,Any}(zip(r.reads, args[own+1:end])))
-    results = Any[_layout_of_text(x, env, r.own.author) for x in r.own.expressions]
-    length(results) == 1 ? only(results) : Tuple(results)
-end
-# The rule as the text has it, for what asks about the equation itself.
-_own_rule(rule::_LayoutRule) = rule.infer isa _SizedLayout ?
-    _LayoutRule(rule.inputs[1:end-length(rule.infer.reads)], rule.outputs, rule.infer.own) : rule
-_equation_text(r::_SizedLayout, inputs, outputs) = _equation_text(r.own, inputs[1:end-length(r.reads)], outputs)
-
-# The axis of the size that the text `x` gives, or `nothing`. Its count can be below zero on the way, as in `n - 5 + 6`.
-function _size_axis(@nospecialize(x), env::Dict{Symbol,Any}, author::Module)
-    x isa Integer && !(x isa Bool) && return _NamedExtent(Int(x), Int(x))
-    if x isa Symbol
-        haskey(env, _SIZES) || return nothing
-        sizes, arrays = env[_SIZES]::Tuple{Dict{Symbol,Any},Dict{Symbol,Any}}
-        return haskey(sizes, x) ? _size_axis(sizes[x], arrays, author) : nothing
-    end
-    Meta.isexpr(x, :call) || return nothing
-    fn, operands = _size_function(first(x.args), author), x.args[2:end]
-    if fn === Base.length && length(operands) == 1
-        a = _layout_expr(only(operands), env, author)
-        a isa AbstractArray && return _extent(_flat_extent(a))
-        return a isa Union{Tuple,NamedTuple} ? _NamedExtent(nfields(a), nfields(a)) : nothing
-    elseif fn === Base.size && length(operands) == 2
-        a, k = _layout_expr(first(operands), env, author), last(operands)
-        a isa AbstractArray && k isa Int && k >= 1 || return nothing
-        return k > ndims(a) ? _NamedExtent(1, 1) : _extent(axes(a)[k])
-    elseif fn in (+, -, *) && length(operands) >= 2
-        found = _size_axis(first(operands), env, author)
-        for x in operands[2:end]
-            other = _size_axis(x, env, author)
-            (isnothing(found) || isnothing(other)) && return nothing
-            found = _computed_extent(nameof(fn), found, other)
-        end
-        return found
-    end
-    nothing
-end
-function _computed_extent(op::Symbol, a::_NamedExtent, b::_NamedExtent)
-    n = op === :+ ? a.count + b.count : op === :- ? a.count - b.count : a.count * b.count
-    _NamedExtent(n, a.origin isa Int && b.origin isa Int ? n : _axis_calculation(op, a.origin, b.origin))
-end
-# What the name `f` of a call in a size stands for. A size that a name stands for holds the function itself (`_size_of`).
-_size_function(@nospecialize(f), author::Module) = f isa Union{Symbol,Function} ? _layout_callee(author, f) :
-    f isa GlobalRef ? _layout_callee(f.mod, f.name) : nothing
-
-# `zeros(sizes...)`, `ones(sizes...)` and `fill(value, sizes...)` of Base.
-function _layout_made(f::Symbol, operands, env::Dict{Symbol,Any}, author::Module)
-    any(a -> Meta.isexpr(a, (:parameters, :kw)), operands) && return _unknown_layout
-    value, sizes = 0.0, operands
-    if f === :fill
-        isempty(operands) && return _unknown_layout
-        value, sizes = _layout_expr(first(operands), env, author), operands[2:end]
-        value isa Number && isbitstype(typeof(value)) || return _unknown_layout
-    end
-    isempty(sizes) && return _unknown_layout
-    # `zeros((d, n))`, and `zeros(size(x))`, which takes the axes of `x` over.
-    if length(sizes) == 1 && Meta.isexpr(only(sizes), :tuple)
-        sizes = only(sizes).args
-    elseif length(sizes) == 1 && Meta.isexpr(only(sizes), :call, 2) && _size_function(first(only(sizes).args), author) === Base.size
-        a = _layout_expr(last(only(sizes).args), env, author)
-        return a isa AbstractArray ? _array_example(typeof(value), axes(a), ()) : _unknown_layout
-    end
-    ax = Any[]
-    for x in sizes
-        found = _size_axis(x, env, author)
-        isnothing(found) || found.count < 0 ? (return _unknown_layout) :
-            push!(ax, found.origin isa Int ? Base.OneTo(found.count) : found)
-    end
-    _array_example(typeof(value), Tuple(ax), ())
-end
-_makes_from_sizes(@nospecialize(x)) = x isa Expr && x.head ∉ (:quote, :inert) &&
-    (x.head === :call && (f = first(x.args); (f isa GlobalRef ? f.name : f) in _MADE_FROM_SIZES) || any(_makes_from_sizes, x.args))
-
-# The rule with the sizes that the names in it stand for, as far as the lines written so far say it.
-function _with_sizes(s, rule::_LayoutRule)
-    math = rule.infer
-    math isa _MathLayout && any(_makes_from_sizes, math.expressions) || return rule
-    sizes, reads = Dict{Symbol,Any}(), Symbol[]
-    for (port, n) in zip(math.ports, rule.inputs)
-        size = _size_of(s, n)
-        isnothing(size) || (sizes[port] = size; _size_reads!(reads, size))
-    end
-    isempty(sizes) ? rule : _LayoutRule((rule.inputs..., reads...), rule.outputs, _SizedLayout(math, sizes, reads))
-end
-_size_reads!(reads, @nospecialize(x)) = x isa Symbol ? x in reads || push!(reads, x) :
-    x isa Expr ? foreach(a -> _size_reads!(reads, a), x.args) : nothing
-
-# The size that the quantity `n` stands for, as a text that reads the quantities of arrays: a number, a call of `length` or
-# `size`, or a calculation with them. `nothing` where a line gives the name anything else, or two lines do not agree.
-# Every line that gives a quantity a value has a rule, or hands it an example (`_hand_example!`).
-function _size_of(s, n::Symbol, open::Tuple=())
-    layouts = s.layouts
-    (n in s.entries || n in open || n in s.build.rounds) && return nothing
-    found = nothing
-    agrees(@nospecialize(size)) = !isnothing(size) && (isnothing(found) || found == size) && (found = size; true)
-    for (name, example) in layouts.handed
-        name === n || continue
-        agrees(example isa Returns{Int} ? example.value : nothing) || return nothing
-    end
-    for rules in (layouts.asked, layouts.rules), rule in rules
-        n in rule.outputs && !_goes_back(rule.infer) || continue
-        agrees(_size_in_rule(s, rule, findfirst(==(n), rule.outputs)::Int, (open..., n))) || return nothing
-    end
-    found
-end
-function _size_in_rule(s, rule::_LayoutRule, place::Int, open::Tuple)
-    _gives_same(rule.infer) && return _size_of(s, only(rule.inputs), open)
-    rule = _own_rule(rule)
-    math = rule.infer
-    math isa _MathLayout || return nothing
-    names = Dict{Symbol,Symbol}(zip(math.ports, rule.inputs))
-    length(math.expressions) == length(rule.outputs) && return _size_in_text(s, math.expressions[place], names, math, open)
-    # `d, n = size(M)`.
-    x = only(math.expressions)
-    Meta.isexpr(x, :call, 2) && _size_function(first(x.args), math.author) === Base.size || return nothing
-    array = _size_array(last(x.args), names)
-    isnothing(array) ? nothing : Expr(:call, Base.size, array, place)
-end
-function _size_in_text(s, @nospecialize(x), names::Dict{Symbol,Symbol}, math::_MathLayout, open::Tuple)
-    x isa Integer && !(x isa Bool) && return Int(x)
-    x isa Symbol && return haskey(names, x) ? _size_of(s, names[x], open) : nothing
-    Meta.isexpr(x, :call) || return nothing
-    fn, operands = _size_function(first(x.args), math.author), x.args[2:end]
-    if fn === Base.length && length(operands) == 1 || fn === Base.size && length(operands) == 2 && last(operands) isa Int
-        array = _size_array(first(operands), names)
-        return isnothing(array) ? nothing : Expr(:call, fn, array, operands[2:end]...)
-    elseif fn in (+, -, *) && length(operands) >= 2
-        sizes = Any[_size_in_text(s, a, names, math, open) for a in operands]
-        return any(isnothing, sizes) ? nothing : Expr(:call, fn, sizes...)
-    end
-    nothing
-end
-# The array `x`, a name, or a field or a numbered part of one, as a text that reads quantities.
-function _size_array(@nospecialize(x), names::Dict{Symbol,Symbol})
-    x isa Symbol && return get(names, x, nothing)
-    Meta.isexpr(x, :., 2) && last(x.args) isa QuoteNode || Meta.isexpr(x, :ref, 2) && last(x.args) isa Int || return nothing
-    of = _size_array(first(x.args), names)
-    isnothing(of) ? nothing : Expr(x.head, of, last(x.args))
 end
 
 # The forms that have a layout in the second pass only (`_resolve_layouts!`).
@@ -1565,6 +1402,11 @@ end
 function _layout_call_more(author, @nospecialize(op), args::Vector{Any}, broadcasted)
     fn = _layout_callee(author, op)
     broadcasted && return _unknown_layout
+    algebra = _algebra_layout(fn, args)
+    isnothing(algebra) || return algebra
+    # The value of such a rule is that of its own equation (ReactiveKernels).
+    fn isa ReactiveKernels.ScalarDerivativeRule && all(a -> a isa Number, args) &&
+        return _number_or_unknown(Base.promote_op(fn, Any[typeof(a) for a in args]...))
     fn === (*) && length(args) == 2 && return _outer_example(args[1], args[2])
     # Three factors and more, two at a time from the left. Julia can take another order, with the same shape.
     fn === (*) && length(args) > 2 && return foldl(args) do product, factor
@@ -1893,6 +1735,7 @@ function _layout_entry(@nospecialize(f::Expr), arrays::Vector{Any}, env, author)
     for (n, a) in zip(names, arrays)
         eltype(a) <: Number && isbitstype(eltype(a)) || return _unknown_layout
         inner[n] = zero(eltype(a))
+        _know_size!(inner, n, nothing)
     end
     value = _layout_expr(last(f.args), inner, author)
     value isa Number ? value : _unknown_layout
@@ -1980,6 +1823,7 @@ function _layout_generator_sum(operands::Vector{Any}, env::Dict{Symbol,Any}, aut
         variable, entry = variables[i], _layout_range_entry(ranges[i], env, author)
         variable isa Symbol && entry isa Number || return _unknown_layout
         inner[variable] = entry
+        _know_size!(inner, variable, nothing)
     end
     value = _layout_expr(term, inner, author)
     value isa Number && isbitstype(typeof(value)) || return _unknown_layout
@@ -2058,7 +1902,7 @@ function _find_apart!(@nospecialize(x), env::Dict{Symbol,Any}, author::Module)
     end
     for (part, names) in _unless_refused(() -> _parts_with_names(x, Symbol[]), ())
         inner = isempty(names) ? env : copy(env)
-        foreach(n -> inner[n] = _unknown_layout, names)
+        foreach(n -> (inner[n] = _unknown_layout; _know_size!(inner, n, nothing)), names)
         _find_apart!(part, inner, author)
     end
     held = get(Dict{Symbol,Any}, env, _OF_THE_BLOCK)::Dict{Symbol,Any}
@@ -2096,7 +1940,7 @@ end
 # names of such a line have no layout from it on.
 function _layout_of_lines(x::Expr, env::Dict{Symbol,Any}, author::Module; look::Bool=false)
     names, value = copy(env), _unknown_layout
-    hide!(declared) = foreach(n -> names[n] = _unknown_layout, declared)
+    hide!(declared) = foreach(n -> (names[n] = _unknown_layout; _know_size!(names, n, nothing)), declared)
     x.head === :block && hide!(_declared_names!(Symbol[], x))
     lines = Tuple{Bool,Any}[(x.head === :let && i == 1, line) for (i, part) in enumerate(x.args)
         for line in (Meta.isexpr(part, :block) ? part.args : Any[part])]
@@ -2116,8 +1960,9 @@ function _layout_of_lines(x::Expr, env::Dict{Symbol,Any}, author::Module; look::
         look && _find_apart!(given, names, author)
         value = !look ? _layout_expr(given, names, author) : isnothing(name) ? _unknown_layout :
             _unless_refused(() -> _layout_expr(given, names, author))
+        size = isnothing(name) ? nothing : _unless_refused(() -> _size_axis(given, names, author), nothing)
         in_order && forget()
-        isnothing(name) || (names[name] = value)
+        isnothing(name) || (names[name] = value; _know_size!(names, name, size))
         isnothing(others) || hide!(others)
     end
     value
@@ -2160,8 +2005,13 @@ function _layout_expr(@nospecialize(x), env::Dict{Symbol,Any}, author::Module)
             # One index drops its axis, a vector of indices brings its own,
             # and a colon keeps the array's.
             kept = Any[]
+            # `end` and `begin` are whole numbers there.
+            again = haskey(env, _SECOND_PASS)
+            inner = again ? merge(env, Dict{Symbol,Any}(:end => 0, :begin => 0)) : env
             for (d, i) in enumerate(idx)
-                at = i === Symbol(":") ? Colon() : _layout_expr(i,env,author)
+                part = again ? _range_axis(i, length(idx) == 1 ? _flat_extent(a) : axes(a, d), env, author) : nothing
+                isnothing(part) || (push!(kept, _plain_axis(part)); continue)
+                at = i === Symbol(":") ? Colon() : _layout_expr(i,inner,author)
                 if at isa Colon
                     push!(kept, length(idx) == 1 ? _flat_extent(a) : axes(a, d))
                 elseif at isa AbstractVector{<:Integer} && !(at isa AbstractVector{Bool})
@@ -2182,6 +2032,8 @@ function _layout_expr(@nospecialize(x), env::Dict{Symbol,Any}, author::Module)
     elseif x.head === :. && last(x.args) isa QuoteNode
         a = _layout_expr(first(x.args),env,author)
         key = last(x.args).value
+        part = haskey(env, _SECOND_PASS) && key isa Symbol ? _part_of_factor(a, key) : nothing
+        isnothing(part) || return part
         # A field of a factor too: a copy of the factor that an update holds has no name that `hints` could give.
         return a isa Union{NamedTuple,_DenseCholesky} && key in fieldnames(typeof(a)) ? getfield(a, key) : _unknown_layout
     elseif x.head === :tuple && !isempty(x.args) && Meta.isexpr(first(x.args), :parameters)
@@ -2205,6 +2057,8 @@ function _layout_expr(@nospecialize(x), env::Dict{Symbol,Any}, author::Module)
     (x.head === :call || dotted) || return _unknown_layout
     f = first(x.args)
     f isa Symbol && haskey(env, f) && return _unknown_layout
+    f isa QuoteNode && _is_equation(f.value) && !dotted && haskey(env, _SECOND_PASS) &&
+        return _inner_equation(f.value, Any[_layout_expr(a, env, author) for a in x.args[2:end]], env)
     # The default of an argument that a kernel's own text leaves out of a call (`_default_example`).
     f isa QuoteNode && f.value isa Function && !dotted && haskey(env, _SECOND_PASS) &&
         return _default_example(f.value, Any[_layout_expr(a, env, author) for a in x.args[2:end]])
@@ -2246,6 +2100,11 @@ function _layout_expr(@nospecialize(x), env::Dict{Symbol,Any}, author::Module)
     held === _not_built || return _layout_plain_call(author, held, operands, env, author, dotted || _kr_undotted(f) !== f, f)
     if !dotted && f in _MADE_FROM_SIZES && haskey(env, _SECOND_PASS) && _layout_callee(scope, f) === getglobal(Base, f)
         return _layout_made(f, operands, env, author)
+    elseif !dotted && f === :reshape && haskey(env, _SECOND_PASS) && _layout_callee(scope, f) === Base.reshape
+        return _reshaped_layout(operands, env, author)
+    elseif !dotted && length(operands) == 1 && haskey(env, _SECOND_PASS) && _layout_callee(scope, f) === LinearAlgebra.I
+        axis = _size_axis(only(operands), env, author)
+        return isnothing(axis) ? _unknown_layout : LinearAlgebra.Diagonal(_array_example(Bool, (_plain_axis(axis),), ()))
     end
     if !dotted && haskey(env, _SECOND_PASS) && haskey(_JOINS, f) && isdefined(scope, f) && getglobal(scope, f) === getglobal(Base, f)
         started = _layout_started(scope, f, operands, env, author)
@@ -2326,6 +2185,11 @@ function _layout_plain_call(scope::Module, @nospecialize(f), operands, env::Dict
     all(_layout_known,args) || return _unknown_layout
     if !isempty(named)
         all(a -> Meta.isexpr(a,:kw),named) || return _unknown_layout
+        # `sum(A; dims=2)`, with the axis written out.
+        if !dotted && haskey(env, _SECOND_PASS) && length(args) == length(named) == 1 && first(only(named).args) === :dims
+            reduced = _reduced_layout(_layout_callee(scope, f), only(args), last(only(named).args))
+            isnothing(reduced) || return reduced
+        end
         given = Any[_layout_expr(last(a.args),env,author) for a in named]
         return _layout_keyword_call(scope,f,args,NamedTuple{Tuple(Symbol[first(a.args) for a in named])}(Tuple(given)),dotted)
     end

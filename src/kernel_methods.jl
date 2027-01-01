@@ -3509,10 +3509,16 @@ function _kr_lift_calls!(eqs, callees, x; top=false, own=())
         end
         return call
     end
+    # A range stays the index that it is, as in `x[1:d]`, so that the build sees which part of `x` it takes. Its ends are
+    # lifted like any other operand.
+    ends(a) = Expr(:call,:(:),(_kr_lift_calls!(eqs,callees,end_; own) for end_ in a.args[2:end])...)
+    x.head === :ref && any(_is_range,x.args[2:end]) &&
+        return Expr(:ref,(i > 1 && _is_range(a) ? ends(a) : _kr_lift_calls!(eqs,callees,a; own) for (i,a) in enumerate(x.args))...)
     # A later operand of `a < b < c` stays, as the right side of `&&` does: Julia may not compute it.
     Expr(x.head,(_can_be_skipped(x,i) ? a : _kr_lift_calls!(eqs,callees,a; own) for (i,a) in enumerate(x.args))...)
 end
 
+_is_range(x) = Meta.isexpr(x,:call,3) && first(x.args) === :(:)
 # Whether `x` is an assignment inside a larger expression, as `x[1] = b`, `x .+= b` or `a, b = c`.
 _writes_left(x) = x isa Expr && (x.head in (:(=),:.=) || haskey(_kr_updates,x.head))
 
