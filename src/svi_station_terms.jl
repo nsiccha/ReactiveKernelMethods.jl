@@ -55,8 +55,8 @@
 # control's by its value, c (1 − c), which is exactly 0 at a logit of ±Inf, and
 # the carried prior's in its point and in the coupled globals from its
 # Gaussian, for reverse mode. A derivative through them has BRM's numbers.
-# `centering_control` is bound mapped over the logits of a station
-# (`_mapped_control` below), so it takes them as one array.
+# `centering_control` takes one logit, and a text maps it over the logits of a
+# station.
 #
 # What this text calls and does not define (design/svi-source.md, point 16):
 #
@@ -156,6 +156,18 @@ using ReactiveKernels: ad_value_and_gradient_kernel
         return placed
     end
 
+    # BRM's control of each logit of a station. This is a loop because it
+    # stands inside `station_pull`: the JAX backend of ReactiveKernels 0.2.461
+    # does not differentiate a comprehension whose cells call a kernel with a
+    # derivative of its own.
+    controls_of(logits) = begin
+        controls = zero(logits)
+        for j in eachindex(logits)
+            controls[j] = centering_control(logits[j])
+        end
+        return controls
+    end
+
     # Step 1. The joint point that the model is asked at for `station` at its
     # learned point, and what the term adds to the model's density there: the
     # log Jacobians of centering and the carried prior. `values` are the
@@ -170,7 +182,7 @@ using ReactiveKernels: ad_value_and_gradient_kernel
             added = 0.0
         else
             frame = centering_frame(centering, globals, values)
-            controls = centering_control(logits)
+            controls = controls_of(logits)
             packed, added = recentered(centering, point, controls, frame; station, to_model=true)
         end
         joint[model.station_entries[:, station]] = packed
@@ -180,7 +192,7 @@ using ReactiveKernels: ad_value_and_gradient_kernel
 
         previous = packed
         if !isnothing(plan) && !isnothing(prior.logits)
-            previous_controls = centering_control(prior.logits[:, station])
+            previous_controls = controls_of(prior.logits[:, station])
             previous, return_jacobian = recentered(centering, packed, previous_controls, frame;
                 station, to_model=false)
             added += return_jacobian
@@ -245,10 +257,6 @@ using ReactiveKernels: ad_value_and_gradient_kernel
         return (; baseline)
     end
 end
-
-# BRM's control of one logit, mapped over an array of them, as the texts call it.
-_mapped_control(kernels) =
-    MappedKernel(_typed_kernel(kernels.centering_control, :result, (; x=Float64)); mapped=(true,))
 
 # The derivative of the term: `station_pull` of `_stations` as one kernel,
 # differentiated in the inputs named. Its inputs are the tables `model`, `plan`
