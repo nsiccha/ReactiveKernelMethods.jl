@@ -893,7 +893,9 @@ stale, and computing a quantity from its equation makes it current. It checks th
   is not true where the quantity it guards is stale and can still be read.
   Where nothing reads the quantity any more, a flag that is wrongly true is not
   reported. The program then reads no stale value, but it can leave out an
-  evaluation that the method asks for.
+  evaluation that the method asks for, and its result can differ from the
+  method's: a later copy of fields that finds a field not current leaves it
+  out, and the program computes the destination from its own equation.
 
 A path is followed with the values it fixes for Booleans (`set`, a `copy` of a
 fixed one, an equation that is `true` or `false`, and the test just taken), so

@@ -23,7 +23,10 @@ this file. An entry that breaks something a dependant relies on says
   reads a stale field is refused as before.
 - In return, `check_program` no longer reports a cache flag that is wrongly true
   where nothing reads its field any more. Such a program reads no stale value,
-  but it can leave out an evaluation that the method asks for.
+  but it can leave out an evaluation that the method asks for, and its result
+  can differ from the method's: a later copy of fields that finds a field not
+  current leaves it out, and the program computes the destination from its own
+  equation.
 
 ## 0.1.105
 
