@@ -3685,7 +3685,8 @@ function _kr_assign(lhs, rhs, env, line, caller, derived, said=Expr(:(=),lhs,rhs
     end
     unsupported = Symbol[]
     _kr_unsupported_bindings!(unsupported,rhs)
-    isempty(unsupported) && return asked(lowered)
+    # The cells of a comprehension call them (`_kernel_cells`).
+    (isempty(unsupported) || _is_cells(rhs)) && return asked(lowered)
     asked(Expr(:block,_kr_call(:_kernel_check_calls,env,QuoteNode(Tuple(unique(unsupported)))),lowered))
 end
 
@@ -3966,6 +3967,65 @@ Base.@nospecializeinfer function _kernel_filled_call(s, home, @nospecialize(dest
         for (i,a) in enumerate(operands)]))
     _kernel_bound_kernel(s,home,false,dest,f,actual,filled,Tuple(data),target)
 end
+
+# `out = [f(v[j]) for j in eachindex(v)]` in an update, for a function `f` of `bindings`: the cell stays in its equation,
+# which ReactiveKernels maps over the ranges for every target. An equation finds the functions that it calls in the module
+# of the text, so this one is a kernel made by the build, with the functions of `bindings` beside those of the module.
+_is_cells(x) = Meta.isexpr(x,:comprehension,1) && Meta.isexpr(only(x.args),:generator)
+# The code `equation` of the comprehension `rhs` (`_src_math`), as the call of `_kernel_cells`. What makes the equation
+# without functions of `bindings` is handed as a function, since the module may not have these names.
+function _kr_cells(equation, rhs, env)
+    called = Symbol[]
+    _kr_unsupported_bindings!(called,rhs)
+    isempty(called) && return equation
+    names = QuoteNode(Tuple(unique(called)))
+    Meta.isexpr(equation,:call) && first(equation.args) == _src_ref(:_source_math) ||
+        return Expr(:block,_kr_call(:_kernel_check_calls,env,names),equation)
+    ctx, derived, dest, spec, rest... = equation.args[2:end]
+    _kr_call(:_kernel_cells,env,names,ctx,derived,dest,Expr(:->,Expr(:tuple),spec),rest...)
+end
+Base.@nospecializeinfer function _kernel_cells(s, @nospecialize(called::Tuple), ctx, derived, @nospecialize(dest),
+        @nospecialize(equation), @nospecialize(ports::Tuple), @nospecialize(names::Tuple), want::Symbol,
+        @nospecialize(expressions::Tuple), @nospecialize(spelling::Tuple), place::_TextPlace, @nospecialize(later::Tuple=()))
+    functions, held = Dict{Symbol,Any}(), copy(place.held)
+    for f in _julia_names(called)
+        actual = _kernel_called(s,f)
+        isnothing(actual) && continue
+        given = getfield(s.bindings,actual)
+        given isa Union{_KernelRoutine,_KernelLayer} && throw(ArgumentError(
+            "$f is an update passed as an argument, and the cell of a comprehension calls it; call it in a loop"))
+        kernel = _sampler_binding(actual,given)
+        functions[f] = _cell_function(kernel)
+        # The shape of a kernel's results comes from its equations.
+        held[f] = kernel isa PureKernel ? kernel : functions[f]
+    end
+    isempty(functions) && return _source_math(ctx,derived,dest,equation(),ports,names,want,expressions,spelling,place,later)
+    cells = only(expressions)
+    _holds_generator(cells) && throw(ArgumentError(
+        "the cell of a comprehension calls $(first(sort!(collect(keys(functions))))), a function given in `bindings`, and holds a " *
+        "generator; write the generator as a comprehension, as `sum([f(x) for x in v])` for `sum(f(x) for x in v)`"))
+    _check_kernels_there(place)
+    definition = Expr(:(=),Expr(:call,:cells,ports...),Expr(:block,Expr(:(=),want,cells)))
+    spec = ReactiveKernels.KernelSpec(definition; mod=place.author, bindings=(; functions...))
+    # A function of `bindings` goes before one of the module and of the block, here as in any call.
+    _source_equation(ctx,derived,dest,spec,ports,names,want,expressions,spelling,
+        _TextPlace(place.author,held),later)
+end
+# What the equation of a cell calls for a kernel of `bindings`. Of a specification ReactiveKernels writes the equations into
+# the loop over the cells, which then allocates nothing. So a kernel is handed as its specification where the binding takes
+# its inputs and its results as the kernel declares them, and as it was prepared otherwise.
+function _cell_function(@nospecialize(kernel))
+    kernel isa PureKernel || return _kernel_function(kernel)
+    spec, want = getfield(kernel,:spec), getfield(kernel,:want)
+    spec isa ReactiveKernels.KernelSpec && (want isa Symbol || _names_results(kernel)) || return _kernel_function(kernel)
+    named = want isa Symbol ? (want,) : fieldnames(typeof(want))
+    declared = named == (want isa Symbol ? named : Tuple(want)) == Tuple(getfield(spec,:want_names)) &&
+        Tuple(getfield(kernel,:have)) == Tuple(getfield(spec,:have_names))
+    declared ? spec : _kernel_function(kernel)
+end
+# Whether `x` has a generator that is no comprehension. ReactiveKernels takes none in a kernel that is made at the build.
+_holds_generator(@nospecialize(x)) = x isa Expr && x.head ∉ (:quote,:inert) && (x.head === :generator ||
+    any(_holds_generator,_is_cells(x) ? only(x.args).args : x.args))
 
 # ---- A called name that nothing defines ------------------------------------
 #
@@ -4495,6 +4555,7 @@ function _kr_leaf(lhs,rhs,env,line,caller,derived,said,joint::Int)
     end
     asked = _kr_asked(rhs,said,line,caller)
     equation = joint > 0 ? _kr_results_call(lhs,rhs,env,line,caller,joint) : _src_assignment(ctx,l,r,derived,line,caller)
+    _is_cells(rhs) && (equation = _kr_cells(equation,rhs,env))
     # The value of the line is one, however many fields a target has. A call by a name can give several: that of a
     # function which names its results, for which the build asks where it knows the function (`_kernel_named_call`).
     one = derived ? nothing : _kr_one_value(lhs,said,env)

@@ -244,6 +244,11 @@ Base.@nospecializeinfer function _source_math(s, derived, @nospecialize(dest), @
         @nospecialize(names::Tuple), @nospecialize(want), @nospecialize(expressions::Tuple), @nospecialize(spelling::Tuple),
         place, @nospecialize(later::Tuple=()))
     _check_kernels_there(place)
+    _source_equation(s,derived,dest,spec,ports,names,want,expressions,spelling,place,later)
+end
+Base.@nospecializeinfer function _source_equation(s, derived, @nospecialize(dest), @nospecialize(spec), @nospecialize(ports::Tuple),
+        @nospecialize(names::Tuple), @nospecialize(want), @nospecialize(expressions::Tuple), @nospecialize(spelling::Tuple),
+        place, @nospecialize(later::Tuple))
     types = _source_ports(s,ports,names)
     if !isnothing(s.layouts)
         _called_identities!(s,expressions,ports,names,place)

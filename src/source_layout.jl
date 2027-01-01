@@ -2140,6 +2140,7 @@ function _layout_expr(@nospecialize(x), env::Dict{Symbol,Any}, author::Module)
             return isnothing(inputs) ? _unknown_layout : _kernel_example(kernel, inputs, _arms_of(env))
         end
     end
+    held isa PureKernel && !dotted && return _layout_bound_kernel(held, Any[_layout_expr(a, env, author) for a in operands], env)
     held === _not_built || return _layout_plain_call(author, held, operands, env, author, dotted || _kr_undotted(f) !== f, f)
     if !dotted && f in _MADE_FROM_SIZES && haskey(env, _SECOND_PASS) && _layout_callee(scope, f) === getglobal(Base, f)
         return _layout_made(f, operands, env, author)
@@ -2199,6 +2200,20 @@ function _layout_expr(@nospecialize(x), env::Dict{Symbol,Any}, author::Module)
         dotted = true
     end
     _layout_plain_call(scope, f, operands, env, author, dotted)
+end
+# The layout of `f(args...)` for a kernel `f` of `bindings`, which the cell of a comprehension calls (`_kernel_cells`): that
+# which the kernel's equations give, or else the type that Julia's inference has for the call, which has a layout where it
+# is a number or a record of numbers. Results with names are a named tuple, as they are where the cell reads them.
+function _layout_bound_kernel(f::PureKernel, args::Vector{Any}, env::Dict{Symbol,Any})
+    all(_layout_known, args) && length(args) == length(getfield(f, :have)) || return _unknown_layout
+    own = _own_layout(_names_results(f) ? _by_position(f) : f)
+    results = isnothing(own) ? _unknown_layout : own(args; again=true, arms=_arms_of(env))
+    if _names_results(f) && results !== _unknown_layout
+        fields = fieldnames(typeof(getfield(f, :want)))
+        results = NamedTuple{fields}(length(fields) == 1 ? (results,) : results)
+    end
+    _layout_known(results) ? results :
+        _typed_example(Base.promote_op(getfield(f, :prepared), Any[typeof(a) for a in args]...))
 end
 # The layout of `a < b < c`. It is `a < b && b < c` to Julia, so each pair must be true or false. `a .< b .< c` is
 # `(a .< b) .& (b .< c)`. One with operators of both kinds has none.
