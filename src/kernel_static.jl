@@ -89,11 +89,11 @@ end
 
 # What `x.field` stands for. This declares nothing: a condition that the build
 # decides leaves no quantity behind.
-Base.@nospecializeinfer function _kernel_known_field(s, @nospecialize(x), field::Symbol)
+Base.@nospecializeinfer function _kernel_known_field(s, @nospecialize(x), field::Symbol, reads::Bool=true)
     # A state that handed itself to an update of a state it holds: its own value of the name (`_KernelWhole`).
     x isa _KernelWhole && return _kernel_own(x.scope, field)
     if x isa NamedTuple
-        return isdefined(x, field) ? _record_field(s, x, field) : _not_built
+        return isdefined(x, field) ? _record_field(s, x, field, reads) : _not_built
     elseif x isa Symbol
         # The state's own value of the name, as where the field is read (`_kernel_own`): in a text that is
         # read as an extension's the reader is asked, and a field of a held state is that state's slot.
@@ -107,6 +107,10 @@ Base.@nospecializeinfer function _kernel_known_field(s, @nospecialize(x), field:
     x.value isa NamedTuple && isdefined(x.value, field) || return _not_built
     _Example(getfield(x.value, field), x.root, (x.fields..., field), nothing)
 end
+
+# The same while the writes of lines are collected that are not built yet: one of them can give the field of a copy a value
+# of the run, so what the build knows of that field decides nothing there, and both arms are collected (`_kr_effects`).
+Base.@nospecializeinfer _kernel_known_early(s, @nospecialize(x), field::Symbol) = _kernel_known_field(s, x, field, false)
 
 # What `constants` gives by name. A table of it is a record (`_bind_tables!`).
 function _constant_value(s, x::Symbol)
@@ -563,6 +567,9 @@ function _kr_static(x, env)
     unknown
 end
 _kr_begin_static(env, code) = Expr(:block, _kr_call(:_static_begin, env), code)
+# The code of a condition for a place that stands before the lines which it asks about (`_kernel_known_early`).
+_kr_early(x) = x isa Expr ? Expr(x.head, Any[_kr_early(a) for a in x.args]...) :
+    x isa GlobalRef && x.name === :_kernel_known_field ? GlobalRef(x.mod, :_kernel_known_early) : x
 
 # The parts of `a && b && c` or `a || b || c`, when the build could know one.
 function _kr_leaves(c)
@@ -2091,6 +2098,9 @@ end
 # handed the record.
 Base.@nospecializeinfer function _kernel_whole(s, @nospecialize(base), field::Symbol)
     if base isa NamedTuple
+        # The line gives the field of a copy a value of the run, so the name has a quantity from here on (`_kept_built`).
+        slot = isdefined(base, field) ? getfield(base, field) : nothing
+        slot isa Symbol && _note_kept_given!(s, slot)
         held = isdefined(base, field) ? _kernel_held(s, base) : nothing
         if !isnothing(held)
             name, member = held
@@ -2228,7 +2238,11 @@ function _kernel_copied(s, d::Symbol, n::Symbol)
     if isnothing(known) || (_declared(ctx, n) && isnothing(_known_name(ctx, n)))
         # A quantity of the run, or a name that nothing has given a value. The field of a copy that was made
         # without a quantity takes one here, as where a text assigns it.
-        _declared(ctx, n) && !_declared(ctx, d) && haskey(ctx.build.kept, d) && _slot_like!(ctx, d, n)
+        if _declared(ctx, n) && haskey(ctx.build.kept, d)
+            fresh = !_declared(ctx, d)
+            _note_kept_given!(s, d)
+            fresh && _slot_like!(ctx, d, n)
+        end
         return n
     end
     value = _known_value(ctx, known)

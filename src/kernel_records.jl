@@ -326,6 +326,9 @@ Base.@nospecializeinfer function _clone_record!(s, stem::Symbol, @nospecialize(r
                     slot_at(path)
             end
             isnothing(known) || (ctx.build.kept[to] = known)
+            # A copy of a copy whose field a line gave a value of the run before this one (`_copied_field`).
+            haskey(copies, x) && _is_kept(ctx, to) && get(ctx.build.given, x, _LEFT) != _LEFT &&
+                (ctx.build.given[to] = ctx.build.depth)
             return to
         end
         x isa Union{_Built,_KernelWhole} && return x
@@ -1725,7 +1728,8 @@ Base.@nospecializeinfer function _pack!(ctx, @nospecialize(record))
         function fixed(x)
             x isa Symbol && !haskey(port, x) || return nothing
             known = _known_name(ctx, x)
-            value = isnothing(known) ? _not_built : _known_value(ctx, known)
+            isnothing(known) && return _kept_built(ctx, x)
+            value = _known_value(ctx, known)
             value isa Union{Bool,Integer,Symbol,Nothing} ? _Built(value) : nothing
         end
         function build(x)

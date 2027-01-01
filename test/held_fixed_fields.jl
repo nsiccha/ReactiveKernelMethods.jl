@@ -84,6 +84,7 @@ end
 end
 whole(t) = t.enabled ? 10.0 : 20.0
 asked(t) = isnothing(t.centering) ? 10.0 : 20.0 + t.centering
+first_asked(t) = asked(t[1]) + t[2]
 fields(t) = Float64(length(t))
 mode_of(t) = t.mode === :plain ? 10.0 : 20.0
 tabled(t) = t.cfg.mode === :plain ? 10.0 : 20.0
@@ -185,6 +186,56 @@ end
             gives(state, merge(inputs, more), (; n=2.0, r); constants=(; rule=(; on=true)))
         end
     end
+end
+
+# A copy and a splat have names of their own for the fields, and a line can give one a value of the run.
+@testset "a copy of the held state: $name" for (name, equations, update, none, some) in (
+        ("asked", PART, "snap = inner\nadd!(inner)\n$(asks("snap.centering"))", 10.0, 20.5),
+        ("`copy(inner)`", PART, "snap = copy(inner)\nadd!(inner)\n$(asks("snap.centering"))", 10.0, 20.5),
+        ("of a copy", PART, "snap = inner\nlast = snap\n$(asks("last.centering"))", 10.0, 20.5),
+        ("as an argument", "$PART\nshow!(by) = begin\n$(asks("by"))\nend", "snap = inner\nshow!(snap.centering)", 10.0, 20.5),
+        ("to a function", PART, "snap = inner\nadd!(inner)\nr = asked(snap)", 10.0, 20.5),
+        ("to a function that counts its fields", PART, "snap = inner\nr = fields(snap)", 3.0, 3.0),
+        ("in a tuple", PART, "snap = inner\nr = first_asked((snap, 1.0))", 11.0, 21.5),
+        ("a splat", PART, "rec = (; inner..., extra=2.0)\nadd!(inner)\n$(asks("rec.centering"))", 10.0, 20.5),
+        ("a splat to a function", PART, "rec = (; inner..., extra=2.0)\nr = asked(rec)", 10.0, 20.5),
+        ("a splat that the line gives a value", PART, "rec = (; inner..., centering=3.0)\n$(asks("rec.centering"))", 23.0, 23.0),
+        # A line before the read gives the field a value of the run.
+        ("written, then read", PART, "snap = inner\nsnap.centering = 3.0\nr = snap.centering", 3.0, 3.0),
+        ("written, then asked", PART, "snap = inner\nsnap.centering = 3.0\n$(asks("snap.centering"))", 23.0, 23.0),
+        ("written in both arms", PART, "snap = inner\nif n > 5\nsnap.centering = 3.0\nelse\nsnap.centering = 4.0\nend\n" *
+            asks("snap.centering"), 24.0, 24.0),
+        ("written and asked in one arm", PART, "snap = inner\nif n < 5\nsnap.centering = 3.0\n$(asks("snap.centering"))\nend",
+            23.0, 23.0),
+        ("of a copy that was written", PART, "snap = inner\nsnap.centering = 3.0\nlast = snap\n$(asks("last.centering"))",
+            23.0, 23.0),
+        ("written by an update that asks it then", "$PART\nset!(t) = begin\nt.centering = 3.0\n$(asks("t.centering"))\nend",
+            "snap = inner\nset!(snap)", 23.0, 23.0))
+    state = text("n, prior, r", equations, update)
+    gives(state, NONE, (; r=none))
+    gives(state, SOME, (; r=some))
+end
+@testset "a copy of a held state with a `Symbol`" for (mode, r) in ((:plain, 10.0), (:other, 20.0))
+    for update in ("snap = inner\nif snap.mode === :plain\nr = 10.0\nelse\nr = 20.0\nend", "snap = inner\nr = mode_of(snap)")
+        gives(text("n, r", "inner = moded(; n, cfg=rule)", update), (; n=1.0, r=0.0), (; r); constants=(; rule=(; mode, on=true)))
+    end
+end
+# The fourth gave 20 without an error up to 0.1.105, where Julia gives 10: its read asks only whether the field is `nothing`.
+@testset "refused, a copy's field that holds both: $name" for (name, update, words) in (
+        ("asked, then written", "snap = inner\n$(asks("snap.centering"))\nsnap.centering = 3.0", "another line gives"),
+        ("in a loop", "snap = inner\nfor i in 1:2\n$(asks("snap.centering"))\nsnap.centering = 3.0\nend", "another line gives"),
+        ("to a function, then written", "snap = inner\nr = asked(snap)\nsnap.centering = 3.0", "another line gives"),
+        ("written under a condition", "snap = inner\nif n > 5\nsnap.centering = 3.0\nend\n" *
+            "r = isnothing(snap.centering) ? 10.0 : 20.0", "under a condition or in a loop"),
+        ("written under a condition, asked under another", "snap = inner\nif n > 5\nsnap.centering = 3.0\nend\nif n < 5\n" *
+            "r = isnothing(snap.centering) ? 10.0 : 20.0\nend", "under a condition or in a loop"),
+        ("asked in the line that writes it", "snap = inner\nsnap.centering = isnothing(snap.centering) ? 1.0 : 2.0\n" *
+            "r = snap.centering", "another line gives"))
+    state = text("n, prior, r", PART, update)
+    @test_throws words built(state, NONE, (:r,))
+    @test_throws "`inner.field`" built(state, NONE, (:r,))
+    # With a prior the field is a value of the run in the copy too.
+    @test built(state, SOME, (:r,)) isa Any
 end
 
 @testset "a function that is given the whole state" begin
