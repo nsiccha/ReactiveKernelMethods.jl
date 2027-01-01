@@ -225,6 +225,18 @@ this file. An entry that breaks something a dependant relies on says
   after a vector. Compiled Julia stops there when it runs, and the interpreter has
   Julia's value.
 
+### A tuple with one part was read as the part
+
+- **Rerun methods that give a tuple with one part to a name, as in `r = (w,)` or
+  `r, q = (w,), v`, or that return one, as in `return (w,)`.** `r` was `w` itself,
+  so `r[1]` was the first entry of `w`: with `w = [2.0, 3.0]`, `sum(r[1] .* w)` was
+  10.0, where Julia has 13.0. There was no error. Versions up to 0.1.105 do this in
+  the interpreter, in compiled Julia and in JAX.
+- `r` is now the tuple. An equation of a state, a tuple with two or more parts and a
+  named tuple were right.
+- An update that is written outside a state now also takes `r = (w, v)` and
+  `a, b = r`. Both stopped with "method tuple assignment".
+
 ### Lists of parts, and states that an update makes
 
 - `made = map(part -> scaled(part.x, part), parts)` calls a method for each
