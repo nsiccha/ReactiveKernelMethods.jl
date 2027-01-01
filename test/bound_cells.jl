@@ -129,13 +129,10 @@ end
     bytes(c) = (transition!(c); transition!(c); @allocated transition!(c))
     @testset "$name allocates nothing" for name in keys(C.LINES)
         c = prepare_julia(build(getfield(C, name), of(name), deepcopy(inputs), called(name)))
-        # ReactiveKernels (0.2.461) makes a new array at every call where the kernel in the cell takes two arguments, for a
-        # kernel of the module too.
-        if name in (:record_two_ranges, :record_at_an_index)
-            @test_broken Base.invokelatest(bytes, c) == 0
-        else
-            @test Base.invokelatest(bytes, c) == 0
-        end
+        # Before 0.2.525, ReactiveKernels makes a new array at every call where the kernel in the cell takes two arguments, for
+        # a kernel of the module too.
+        before = pkgversion(ReactiveKernelMethods.ReactiveKernels) < v"0.2.525"
+        @test Base.invokelatest(bytes, c) == 0 broken=(before && name in (:record_two_ranges, :record_at_an_index))
     end
     # A binding that takes some of a kernel's results, or gives them other names, calls the kernel that was prepared for it.
     @testset "the results of a binding: $want" for want in ((; a=:a, b=:b), (; a=:b, b=:a))
