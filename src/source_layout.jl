@@ -988,7 +988,7 @@ end
 # An equation can have one shape for both and yet another value: `r * w == 5.0` is `true` or `false`, and compares a number for
 # the row and a vector of one entry for the matrix. So the comparisons in the text of the rule are asked for the shapes of
 # their operands with both. Returned are the first whose answer can depend on that and the operand that has two shapes.
-# A comparison inside a function, also one that the text hands to `any`, is not seen.
+# A comparison inside a function, also one that the text hands to `any`, is not seen, nor one of the variable of a generator.
 struct _Comparisons
     found::Vector{Any}    # `(x, f, operands, layouts)`, in the order of the text
 end

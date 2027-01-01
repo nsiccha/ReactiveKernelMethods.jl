@@ -127,8 +127,9 @@ or a JAX module then gave another value than plain Julia, without a message.
   - The build does not see a comparison inside a function, as before. With
     `seen(v) = v == 5.0`, the calls `seen(r * w)` and `any(seen, (r * w, u))`
     are built, and compiled Julia can give another value than Julia, without an
-    error. The same holds for `any(v -> v == 5.0, (r * w, u))`. Give such a
-    function `dot(w, w)` in place of `r * w`, and `w` in place of `r`.
+    error. The same holds for `any(v -> v == 5.0, (r * w, u))` and for the
+    generator in `any(v == 5.0 for v in (r * w, u))`. Write `dot(w, w)` there in
+    place of `r * w`, and give a function `w` in place of `r`.
 - **Breaking:** the build finds a transposed vector by the type of a result, as
   in `r = transpose(f(w))` with a function `f` of your own. Before, `r` could
   take its shape from `hints` or from an earlier `r = zero(A)`. A later
