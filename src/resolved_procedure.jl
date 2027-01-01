@@ -204,12 +204,36 @@ end
 
 # --- callees ------------------------------------------------------------------------
 
+# Whether `prepared` is a `PreparedKernel` whose input and output ports match
+# `have` and `want` in order, so `KernelCallee` can reuse it without preparing
+# the cut again.
+Base.@nospecializeinfer function _same_port_names(@nospecialize(values::Tuple), names::Vector{Symbol})
+    nfields(values) == length(names) || return false
+    for i in eachindex(names)
+        (getfield(values, i)::ReactiveKernels.Value).name === names[i] || return false
+    end
+    true
+end
+function _same_port_names(values::Vector, names::Vector{Symbol})
+    length(values) == length(names) || return false
+    for i in eachindex(names)
+        (values[i]::ReactiveKernels.Value).name === names[i] || return false
+    end
+    true
+end
+_same_port_names(@nospecialize(values), names::Vector{Symbol}) = false
+
+Base.@nospecializeinfer function _prepared_matches(@nospecialize(prepared), have::Vector{Symbol}, want::Vector{Symbol})
+    prepared isa ReactiveKernels.PreparedKernel || return false
+    _same_port_names(ReactiveKernels.inputs(prepared), have) &&
+        _same_port_names(ReactiveKernels.outputs(prepared), want)
+end
+
 # A kernel of the method is the cut of its specification from its HAVE names to
-# its WANT names. ReactiveKernels prepares that cut and infers the types of its
-# results, which costs as much as preparing the kernel did. So a kernel is made
-# a callee once and keeps it (`PureKernel.callee`): every later procedure that
-# calls the kernel takes the callee it has, whichever entry builds the
-# procedure. Its name is its WANT names.
+# its WANT names. Passing `k.prepared` to `KernelCallee` reuses the kernel that
+# `PureKernel` already prepared instead of preparing that cut again; caching the
+# resulting callee in `PureKernel.callee` preserves callee identity across
+# procedures and avoids repeated cut extraction.
 #
 # These functions handle a kernel of every type a method has. As the builders
 # in bindings.jl, they take one as `@nospecialize`, let no closure capture it
@@ -220,7 +244,10 @@ Base.@nospecializeinfer function _kernel_callee(@nospecialize(k::PureKernel), @n
     slot = getfield(k, :callee)
     kept = @atomic slot.callee
     kept === nothing || return kept::Procedures.Callee
-    callee = ReactiveKernels.KernelCallee(spec; have=Tuple(have), want=Tuple(want))::Procedures.Callee
+    prepared = getfield(k, :prepared)
+    reused = _prepared_matches(prepared, have, want) ? prepared : nothing
+    callee = ReactiveKernels.KernelCallee(spec; have=Tuple(have), want=Tuple(want),
+        prepared=reused)::Procedures.Callee
     @atomic slot.callee = callee
     callee
 end
@@ -789,9 +816,10 @@ its word characters, and numbered where that is a name already. Pass and read
 such a value under `names[n]` wherever a target goes by name: a kernel's
 ports, the fields of a C record, the keys of a result.
 
-A kernel of the method is a `ReactiveKernels.KernelCallee`, and ReactiveKernels
-finds the types of its results. The callee is made at the kernel's first use
-and kept with the kernel, so a second procedure that calls it prepares nothing.
+A kernel of the method is a `ReactiveKernels.KernelCallee` backed by the
+kernel's already-prepared `PreparedKernel`, and ReactiveKernels finds the types
+of its results. The callee is made at the kernel's first use and kept with the
+kernel, so later procedures reuse it.
 A `MappedKernel` is a `Procedures.Mapped` callee. A black box named in
 `bindings` is the `PureKernel` given there. Every other black box stays an open
 call under its binding name, a `Procedures.External`, however many there are:
