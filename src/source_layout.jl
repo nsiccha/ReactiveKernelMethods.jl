@@ -1023,7 +1023,7 @@ function _shapes_differ(@nospecialize(a), @nospecialize(b))
 end
 # Whether `f` can give the operands `one` and `other` two answers, of which the entry `i` has two shapes. An array has one
 # length in both. Two arrays or numbers that change together compare as before, as in `r * w == r * v`.
-function _answers_apart(@nospecialize(f), one, other, i::Int)
+function _answers_apart(@nospecialize(f), one::Vector{Any}, other::Vector{Any}, i::Int)
     f === length && return one[i] isa Tuple
     any(g -> f === g, _COMPARING_ENTRIES) && return any(((a, b),) -> _entries_differ(_entries(a), _entries(b)), zip(one, other))
     f === (===) || f === (!==) || length(one) > 2 && return true
