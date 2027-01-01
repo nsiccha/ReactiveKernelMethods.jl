@@ -480,15 +480,18 @@ function _entry_conditions(s, bodies)
         end
     end
     isempty(s.build.ranges) || foreach(keep!, _range_conditions(s, bodies, entries))
-    # Each field that a table of `constants` fixed and that the input has too.
-    function fixed!(name, fields, @nospecialize(fixed), @nospecialize(given))
-        fixed isa Union{NamedTuple,Tuple} || return keep!(_EntryFixed(first(array(name, fields)), fixed))
+    # Each field that a table of `constants` fixed. The example can leave it out where a call gives it, and has no place for it.
+    function fixed!(at::_EntryPath, @nospecialize(fixed), @nospecialize(given))
+        fixed isa Union{NamedTuple,Tuple} || return keep!(_EntryFixed(at, fixed))
         for i in 1:nfields(fixed)
             key = fixed isa NamedTuple ? fieldname(typeof(fixed), i) : i
-            isdefined(given, key) && fixed!(name, Any[fields..., key], getfield(fixed, i), getfield(given, key))
+            there = given isa Union{NamedTuple,Tuple} && isdefined(given, key)
+            k = key isa Int ? key : there ? Base.fieldindex(typeof(given), key) : 0
+            fixed!(_EntryPath(at.name, (at.fields..., key), (at.places..., k)), getfield(fixed, i),
+                there ? getfield(given, key) : _EntryMissing())
         end
     end
-    foreach(((name, table),) -> (q = renamed(name); fixed!(q, Any[], table, example(q))), tables)
+    foreach(((name, table),) -> (q = renamed(name); fixed!(_EntryPath(q, (), ()), table, example(q))), tables)
     out
 end
 

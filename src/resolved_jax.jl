@@ -1377,7 +1377,9 @@ end
 function _entry_python(a::_EntryPath, read)
     x = read(a.name)
     for (f, i) in zip(a.fields, a.places)
-        x = f isa Symbol ? "($x[$(_jax_name(f))] if isinstance($x, dict) else $x[$(i - 1)])" : "$x[$(i - 1)]"
+        # A field that the example did not have (`_EntryFixed`) has no place in a tuple, and `{}[...]` is a `KeyError`.
+        x = f isa Symbol ? "($x[$(_jax_name(f))] if isinstance($x, dict) else $(iszero(i) ? "{}[$(_jax_name(f))]" : "$x[$(i - 1)]"))" :
+            "$x[$(i - 1)]"
     end
     x
 end

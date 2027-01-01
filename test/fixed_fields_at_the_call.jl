@@ -59,12 +59,16 @@ again(field) = field === :parts ? (; parts=map(p -> (; p.wide, w=2 * p.w), PARTS
     (; bucket=merge(BUCKET[(field, :w)], (; w=4.0)))
 said(f) = try f(); "" catch e; e isa ArgumentError ? sprint(showerror, e) : rethrow() end
 @testset "$method, $run" for (method, field, expected, other, words) in CASES, run in (interpreted, compiled, resolved)
+    # Compiled Julia takes no record with a `Symbol` in it.
+    method === :chosen! && run === compiled && continue
     s = built(method, field)
     @test run(s) == expected
     # The same value, in a record with another value of the run.
     @test run(s; again(field)...) == 2 * expected - 1
     refused = said(() -> run(s; other...))
-    @test all(w -> occursin(w, refused), words)
+    # Compiled Julia asks first whether each input has the types of the build, and a number for `nothing` has not.
+    @test method === :absent! && run === compiled ? occursin("`bucket`: expected a scalar of type Nothing", refused) :
+        all(w -> occursin(w, refused), words)
 end
 
 # The procedure, from which C++, C and wasm are printed, says which value was fixed. A `Symbol` and `nothing` are in the type of
@@ -79,14 +83,29 @@ end
     @test all(w -> occursin(w, refused), words[1:2])
 end
 
-# A field that the input does not have is fixed by `constants` alone, and no line has to read the input.
-@testset "what else `constants` can hold" begin
-    used = (; a=1.0, bucket=(; fast=true), parts=PARTS)
-    s = compile_state_transition(tabled, :apart!, used; outputs=(:a,), constants=(; bucket=(; fast=true, rounds=3)))
+# The method takes every input of its example, so a record that none of its steps reads is asked too.
+@testset "a record that nothing reads" begin
+    s = compile_state_transition(tabled, :apart!, (; a=1.0, bucket=(; fast=true), parts=PARTS); outputs=(:a,),
+        constants=(; bucket=(; fast=true, rounds=3)))
     for run in (interpreted, compiled, resolved)
         @test run(s) == 2.0
         @test occursin("bucket.fast", said(() -> run(s; bucket=(; fast=false))))
     end
+end
+
+# A field that the example does not have is fixed by `constants` alone, and a call can give it all the same.
+without_rounds() = compile_state_transition(tabled, :count!, (; a=1.0, bucket=(; w=2.0), parts=PARTS); outputs=(:a,),
+    constants=(; bucket=(; rounds=3)))
+@testset "a field that the example does not have" begin
+    s = without_rounds()
+    for run in (interpreted, compiled, resolved)
+        @test run(s) == 7.0
+        @test run(s; bucket=(; w=4.0)) == 13.0
+        refused = said(() -> run(s; bucket=(; w=4.0, rounds=4)))
+        @test run === compiled ? occursin("`bucket`: the tuple or record does not match its prototype", refused) :
+            all(w -> occursin(w, refused), ("bucket.rounds", "3", "4"))
+    end
+    @test only(Procedures.interpret(resolved_procedure(s).procedure, (s.inputs[n] for n in s.program.inputs)...)) == 7.0
 end
 
 # JAX knows a value where the caller gives a number or an array. It does not know one that `jax.jit` traces.
@@ -116,12 +135,21 @@ end
                     s, name = built(method, field), chop(string(method))
                     write(joinpath(dir, "$name.py"), jax_source(s))
                     inputs(given) = python(Tuple(merge(s.inputs, given)[n] for n in s.program.inputs))
-                    spoken = (words[1], python.((field === :fast ? (true, false) : field === :rounds ? (3, 4) :
-                        field === :inner ? (true, false) : field === :prior ? (nothing, 5.0) : (false, true)))...)
+                    # The module has the fixed value in Julia's spelling, and Python gives the other one.
+                    spoken = (words[1:2]..., words[3] in ("true", "false") ? uppercasefirst(words[3]) : words[3])
                     println(io, "import $name\nassert float($name.transition(*$(inputs((;))))[0]) == $expected")
                     println(io, "assert float(jax.jit($name.transition)(*$(inputs(again(field))))[0]) == $(2 * expected - 1)")
                     println(io, "refused($name.transition, $(inputs(other)), [$(join(repr.(spoken), ", "))])")
                 end
+                s = without_rounds()
+                write(joinpath(dir, "without.py"), jax_source(s))
+                given(bucket) = python(Tuple(merge(s.inputs, (; bucket))[n] for n in s.program.inputs))
+                println(io, "import without\nassert float(without.transition(*$(given((; w=4.0))))[0]) == 13.0")
+                println(io, "refused(without.transition, $(given((; w=4.0, rounds=4))), ['bucket.rounds', '3', '4'])")
+                # A record as a tuple, in the order of the example's fields.
+                n = findfirst(==(:bucket), s.program.inputs)
+                println(io, "assert float(without.transition(*[$(join((i == n ? "(4.0,)" : python(s.inputs[name])
+                    for (i, name) in enumerate(s.program.inputs)), ", "))])[0]) == 13.0")
             end
             @test success(pipeline(`$command $(joinpath(dir, "run.py"))`; stdout, stderr))
         end
