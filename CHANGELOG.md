@@ -61,6 +61,12 @@ this file. An entry that breaks something a dependant relies on says
   of `constants`, and gives such a record back as an output. The method was
   built, and the run stopped with "Julia scalar result does not match its
   prototype" or "unsupported Julia quantity Symbol".
+- A line that only asks whether a value is there, as `on = isnothing(prior)`,
+  `on = !isnothing(prior)` or `on = prior !== nothing`, gets the answer when
+  the method is built. Without a prior it was refused with "cannot infer
+  sampler layout for on", and so was the comparison of a prior that is a named
+  tuple, and the question for an argument that a call leaves out.
+  `on = isnothing(prior) ? true : false` was the way around it.
 - Where a held state holds another one as `inner` and the call gives a value
   `outer_inner`, the refusal "names two things here" says `outer_inner`, and
   not `inner`.

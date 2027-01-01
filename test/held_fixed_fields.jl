@@ -317,6 +317,7 @@ for name, given, expected in CASES:
 print("the modules agree")
 """
 twice(t) = 2.0 * t.n
+says(t) = t.on ? 10.0 : 20.0
 @testset "a function that is given the whole state, on JAX and in C++" begin
     constants = (; rule=(; mode=:plain, on=true))
     moding(update) = text("n, r", "inner = moded(; n, cfg=rule)", update)
@@ -341,6 +342,30 @@ twice(t) = 2.0 * t.n
         else
             @test occursin("the modules agree", read(`$python -I $(joinpath(dir, "run.py")) $dir`, String))
         end
+    end
+end
+
+# The line only asks whether a value is there, which the build knows.
+@testset "`on = $question`" for (question, none) in ("isnothing(prior)" => true, "!isnothing(prior)" => false,
+        "prior === nothing" => true, "prior !== nothing" => false, "nothing === prior" => true)
+    held = "asking_$(TEXTS[] += 1)"
+    Core.eval(@__MODULE__, Meta.parse(
+        "@kernel $held(n, prior) = begin\non = $question\nadd!() = begin\nn += 1\nend\nend"))
+    for (given, on) in ((NONE, none), (SOME, !none))
+        # By itself, in a state that is held, and in an update.
+        gives(text("n, prior, r", "on = $question", "r = on ? 1.0 : 2.0"), given, (; r=on ? 1.0 : 2.0))
+        gives(text("n, prior, r", "on = $question", "r = 3.0 * on"), given, (; r=3.0 * on))
+        gives(text("n, prior, r", "", "on = $question\nr = on ? 1.0 : 2.0"), given, (; r=on ? 1.0 : 2.0))
+        gives(text("n, prior, r", "inner = $held(n, prior)", "r = inner.on ? 1.0 : 2.0"), given, (; r=on ? 1.0 : 2.0))
+        gives(text("n, prior, r", "inner = $held(n, prior)", "r = says(inner)"), given, (; r=on ? 10.0 : 20.0))
+    end
+end
+@testset "`on = isnothing(...)` of a field that the build fixed" begin
+    for (equations, update) in (("$PART\non = isnothing(inner.centering)", "r = on ? 1.0 : 2.0"),
+            (PART, "on = isnothing(inner.centering)\nr = on ? 1.0 : 2.0"),
+            (PART, "snap = inner\non = isnothing(snap.centering)\nr = on ? 1.0 : 2.0"))
+        gives(text("n, prior, r", equations, update), NONE, (; r=1.0))
+        gives(text("n, prior, r", equations, update), SOME, (; r=2.0))
     end
 end
 

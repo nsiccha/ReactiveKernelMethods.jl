@@ -5043,6 +5043,15 @@ function _kr_chosen(plainly, x, env, derived, tried=(), of=nothing, decided=())
         words = derived ? () : _kr_line_words(lhs,rhs,_kr_said(x,of))
         return _kr_call(:_kernel_bind!,env,QuoteNode(lhs),nothing,derived,(length(words) == 3 ? (words[3],) : ())...)
     end
+    asks = x.head === :(=) ? _kr_asks_nothing(rhs) : nothing
+    if !isnothing(asks)
+        # `on = isnothing(prior)` is `on = true` or `on = false` where the build knows which, as with a choice `c ? a : b`.
+        question, answer = asks
+        whole, names = isnothing(of) ? (x,()) : (first((of::Expr).args),(of::Expr).args[3:end])
+        said(value) = Expr(:->,Expr(:tuple),plainly(Expr(:(=),lhs,value),Expr(:kr_arm,whole,value,names...)))
+        return _kr_call(:_kernel_presence,env,_kr_begin_static(env,_kr_static(question,env)),said(answer),said(!answer),
+            Expr(:->,Expr(:tuple),plainly(x,of)))
+    end
     found = count(d -> last(d) === :written,decided) < 3 ? _kr_find_choice(rhs,env,tried) : nothing
     isnothing(found) && return plainly(x,of)
     node, flag = found

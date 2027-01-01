@@ -18097,9 +18097,8 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         @test julia_compared(update) == value
         @test both_values(compared(update; more...)) == (value, value)
     end
-    # `x === nothing` as the value of a name. An input that is given as `nothing` is one of the run's values, and the
-    # answer there is true. What the build alone knows to be `nothing`, as an argument that the call leaves out, has no
-    # value in the run: the text is refused, and never gives false.
+    # `x === nothing` as the value of a name. The build gives the answer: true for an input that is given as `nothing` and
+    # for an argument that the call leaves out, which has no value in the run.
     asks_nothing(update, absent=nothing) = compile_state_transition(S.identical, update, (; identical_inputs..., part=absent);
         outputs=(:a,), constants=identical_constants, hints=(; gone=false))
     julia_asks_nothing(update, absent=nothing) = S.julia_identical(update, identical_inputs.a, identical_inputs.b,
@@ -18109,7 +18108,7 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         @test both_values(asks_nothing(update, absent)) == (value, value)
     end
     @test julia_asks_nothing(:left_out_named!) == (6.0,)
-    @test_throws "a part that is `nothing` here is read as a value; read it under `if !isnothing(...)`" asks_nothing(:left_out_named!)
+    @test both_values(asks_nothing(:left_out_named!)) == (6.0, 6.0)
     one_object(text, what) = "`$text` asks whether $what are one object, and a kernel text has no answer to that"
     @testset "compared_$(chop(string(update)))" for (update, value, words, advised) in (
             (:of_method_array!, 2.0, one_object("doubled(w) === y", "two arrays"), "as in `doubled(w) == y`"),

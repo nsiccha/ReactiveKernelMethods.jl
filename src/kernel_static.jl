@@ -1561,6 +1561,36 @@ Base.@nospecializeinfer function _kernel_choice(s, @nospecialize(flag), @nospeci
     written()
 end
 
+# `on = isnothing(prior)`, which only asks whether a value is there. Where the build knows, the line gives the answer
+# itself: the run has no value to ask where none is there, and cannot compare a record with `nothing`. Where the build does
+# not know, the run asks, as the line says.
+Base.@nospecializeinfer function _kernel_presence(s, @nospecialize(flag), @nospecialize(yes), @nospecialize(no),
+        @nospecialize(written))
+    facts = s.source.build
+    if flag isa Bool
+        _keep_sizes!(facts)
+        return flag ? yes() : no()
+    end
+    empty!(facts.reading)
+    written()
+end
+# What `x` asks, as `isnothing(name)`, and what `x` is where that holds: `false` for `!isnothing(name)` and for
+# `name !== nothing`. `nothing` where `x` is no such question alone.
+function _kr_asks_nothing(x)
+    x = _strip_block(x)
+    Meta.isexpr(x, :call) || return nothing
+    f, args = x.args[1], x.args[2:end]
+    if f === :! && length(args) == 1
+        inner = _kr_asks_nothing(args[1])
+        return isnothing(inner) ? nothing : (inner[1], !inner[2])
+    elseif f === :isnothing && length(args) == 1 && _is_dotted_name(args[1])
+        return x, true
+    elseif f in _IDENTITY_COMPARISONS && length(args) == 2 && :nothing in args && any(_is_dotted_name, args)
+        return Expr(:call, :isnothing, args[findfirst(_is_dotted_name, args)]), f in (:(===), :≡)
+    end
+    nothing
+end
+
 # The body of a loop of the run.
 function _kernel_enter(s)
     facts = s.source.build
