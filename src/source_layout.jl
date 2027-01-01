@@ -2190,9 +2190,13 @@ function _layout_expr(@nospecialize(x), env::Dict{Symbol,Any}, author::Module)
     if x.head === :ref
         a = _layout_expr(first(x.args),env,author)
         idx = x.args[2:end]
-        if a isa Union{Tuple,NamedTuple} && length(idx) == 1 && only(idx) isa Int
-            # Julia stops at `(u, v)[3]`, and only where it gets there.
-            return 1 <= only(idx)::Int <= nfields(a) ? getfield(a, only(idx)::Int) : _unknown_layout
+        if a isa Union{Tuple,NamedTuple} && length(idx) == 1
+            at = only(idx)
+            at isa Symbol && (at = _layout_of_block(env, at))
+            if at isa Int
+                # Julia stops at `(u, v)[3]`, and only where it gets there.
+                return 1 <= at <= nfields(a) ? getfield(a, at) : _unknown_layout
+            end
         elseif a isa AbstractArray && (length(idx) == 1 || length(idx) == ndims(a))
             T = eltype(typeof(a))
             isbitstype(T) && T <: Number || return _unknown_layout

@@ -2697,6 +2697,18 @@ end
         s = width
     end
 end
+function recorded_named_tuple(high)
+    ReactiveKernels.@kernel with_semi(low, s, told) = begin
+        value = told((; low=low, high=s, gap_of=1.0), s)
+    end
+    ReactiveKernels.@kernel without_semi(low, s, told) = begin
+        value = told((low=low, high=s, gap_of=1.0), s)
+    end
+    with_semi, without_semi
+end
+@kernel keep_told!(st) = begin
+    st.s = st.value
+end
 # The forms that the refusal of `a, = ...` names and that no other text of the tests has: a `_` beside the results of
 # a method and beside a tuple that a Julia function returns, an array that is a part of the results under a name of
 # its own, and an array that a line computes under a name.
@@ -26555,13 +26567,15 @@ end
     @test table[:((; low=a, high=b))] == :((low=a, high=b))
     @test table[:(w = (h((; r=1)), 2))] == :(w = (h((r=1,)), 2))
     @test !haskey(table, :(z = g((; low=a, high=b)))) && length(table) == 8
-    # The text of a call that comes from ReactiveKernels' record of a kernel passes the rewrite before its names are
-    # looked up. A field named like an argument of the kernel, like a value that the kernel captured or like a name of
-    # the module stays the name of a field, as with the `;`.
-    recorded(text) = ReactiveKernelMethods._field_call_text(text, (:low, :s), Dict{Symbol,Any}(:high => 2.0), UpdateSyntax)
-    with, without = recorded(:(told((; low=low, high=s, gap_of=1.0), s))), recorded(:(told((low=low, high=s, gap_of=1.0), s)))
-    @test with == without
-    @test [field.args[1] for field in without.args[2].args[1].args] == [:low, :high, :gap_of]
+    # A call recorded in a ReactiveKernels `@kernel` keeps the field names of a named tuple written without `;` even when
+    # a field is named like an argument of the kernel, a captured variable, or a global of the defining module.
+    with_semi, without_semi = UpdateSyntax.recorded_named_tuple(2.0)
+    told(r, s) = r.low + 10.0 * r.high + 100.0 * r.gap_of + 1000.0 * s
+    entry = (; low=3.0, s=5.0)
+    a = compile_state_transition(with_semi, UpdateSyntax.keep_told!, entry; bindings=(; told), outputs=(:s,))
+    b = compile_state_transition(without_semi, UpdateSyntax.keep_told!, entry; bindings=(; told), outputs=(:s,))
+    @test run!(a) == run!(b) == (; s=5153.0)
+    @test transition!(prepare_julia(a)) == transition!(prepare_julia(b)) == (; s=5153.0)
 end
 
 # In 0.1.97 the first two were built for the first time. The build kept one quantity for a copy and for what it was made
