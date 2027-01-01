@@ -230,6 +230,14 @@ Base.@nospecializeinfer function _static_isa(s, @nospecialize(x), @nospecialize(
     example isa _Example ? _example_isa(s, example, T) : _not_built
 end
 
+# Whether each of `xs` is a tuple whose entries the build knows, for the front end's own question about a `map` (`_maps_names`).
+Base.@nospecializeinfer _static_lists(s, @nospecialize(xs::Tuple)) = all(xs) do x
+    x isa _Example && return x.value isa Tuple
+    x isa Symbol || return x isa Tuple
+    T = _type_so_far(s.source, x; spare=false)
+    T <: Tuple && isconcretetype(T)
+end
+
 # `size(x, axis)`, and `length(x)` as axis 0, of an array of the run, at the
 # example: of the quantity `root`, or of the field `fields` of the named tuple
 # it holds. The number goes nowhere into the program: a name assigned from a
@@ -558,7 +566,9 @@ function _kr_static(x, env)
     x isa Expr || return unknown
     if x.head === :call
         f, args = x.args[1], x.args[2:end]
-        if f === :! && length(args) == 1
+        if f === _ALL_LISTS
+            return _kr_call(:_static_lists, env, Expr(:tuple, (_kr_known(a, env) for a in args)...))
+        elseif f === :! && length(args) == 1
             inner = _kr_static(args[1], env)
             return _is_not_built(inner) ? unknown : _kr_call(:_static_not, inner)
         elseif f === :isnothing && length(args) == 1 && _is_dotted_name(args[1])
