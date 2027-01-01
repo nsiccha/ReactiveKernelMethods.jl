@@ -229,7 +229,7 @@ const _DenseCholesky = LinearAlgebra.Cholesky{T,Matrix{T}} where {T<:Union{Float
 # Base's scalar functions that layout derivation and native emission take as
 # pure on numbers, whatever inference proves of them.
 const _SCALAR_FUNCTIONS = ( +, -, *, /, ^, ÷, %, &, |, !, <, <=, >, >=, ==, !=,
-    abs, abs2, sqrt, exp, expm1, log, log1p, min, max, clamp, zero, one, oftype,
+    abs, abs2, sqrt, exp, expm1, log, log1p, hypot, min, max, clamp, zero, one, oftype,
     sign, iszero, isone, isodd, iseven, isfinite, isnan, sin, cos, tanh, div, mod, ifelse )
 
 # The concrete result type of a pure call on scalars of types `ts`, `nothing`

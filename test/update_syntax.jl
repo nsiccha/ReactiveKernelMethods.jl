@@ -23477,11 +23477,12 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         # An equation of a state for the name, with a value of the run on its right, meets the same words.
         @test_throws no_write("fast", "it") compile_state_transition(S.constant_named_by_run, :add!, (; a=1.0); outputs=(:a,),
             constants=(; fast=true))
-        # The table of `constants`: a list where the input has a value, and fields of an input that is no named tuple.
+        # The table of `constants`: a list whose entries have fields of both kinds (test/constants_of_lists.jl), and
+        # fields of an input that is no named tuple.
         listed = (; without..., bucket=(; without.bucket..., parts=((; flag=true, v=1.0), (; flag=false, v=2.0))))
-        @test_throws "`constants` gives bucket.parts as a list, and bucket.parts is an input too; a list of parts with fields " *
-            "of both kinds is not taken yet" compile_state_transition(S.fixed_parts, :table!, listed; outputs=(:a,),
+        with_list = compile_state_transition(S.fixed_parts, :table!, listed; outputs=(:a,),
             constants=(; fixed..., bucket=(; fixed.bucket..., parts=((; flag=true), (; flag=false)))))
+        @test run!(with_list).a == transition!(prepare_julia(with_list)).a == run!(fixes(:table!)).a
         @test_throws "`constants` fixes fields of bucket.loading, and the input bucket.loading is no named tuple" compile_state_transition(
             S.fixed_parts, :table!, without; outputs=(:a,), constants=(; fixed..., bucket=(; fixed.bucket..., loading=(; first=1))))
         # A size that no array of an entry gives follows from a number of an entry, which
@@ -26015,8 +26016,8 @@ end
     @test words(() -> R._refuse_absent(ctx, [typed], [1], [:half, :Float64])) == "`Float64` is the name of a type, and " *
         "`half = zero(Float64)` reads it as a value. An equation reads every name in it as a value of the run, beside those " *
         "of the functions that it calls, and nothing gives a value to the name of a type. Write the number itself, as `0.0` " *
-        "for `zero(Float64)`, make it from a value that has the type, as `zero(x)` does for a number `x`, or call a function of " *
-        "your own that names the type, as `whole(x) = round(Int, x)` does"
+        "for `zero(Float64)` and `fill(0, n)` for `zeros(Int, n)`, make it from a value that has the type, as `zero(x)` does " *
+        "for a number `x`, or call a function of your own that names the type, as `whole(x) = round(Int, x)` does"
     nowhere = R._LayoutRule((:Float64,), (:half,), R._MathLayout([:Float64], Any[:(zero(Float64))], Module(:Bare, false, false)))
     @test startswith(words(() -> R._refuse_absent(ctx, [nowhere], [1], [:Float64])), "cannot infer sampler layout for Float64: ")
     # A name that another line gives is a value of the text, also where the module has a type under it.

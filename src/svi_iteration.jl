@@ -90,10 +90,9 @@
 #
 # A text calls a method of another state with that state first. The fit hands
 # the parts that a group's methods call (`target`, `packed`, `readers`,
-# `sweeps`) to those methods. BRM's kernels (`problem.kernels`) and the two
-# kernels of this file without methods (`_pair_terms` as `pair_terms`,
-# `_site_totals` as `site_totals`) are the same for the whole build: they are
-# called by name and bound where the method is built.
+# `sweeps`) to those methods. BRM's kernels (`problem.kernels`) are the same
+# for the whole build: they are called by name and bound where the method is
+# built.
 #
 # The fit holds no equation besides the ones that declare its parts. A
 # quantity over several groups, such as `entropy_sum`, is a stored value that
@@ -106,8 +105,7 @@
 # half the difference of the slopes in its coordinates, which estimates the
 # curvature; and its slope in its control logits, averaged over the 2J points.
 # (`_brm_svi_unit_design_terms`. It replaces `_svi_design_terms` and
-# `_svi_center_gradient` of src/minibatch_svi.jl, with names for the results.
-# A method calls it as `pair_terms`.)
+# `_svi_center_gradient` of src/minibatch_svi.jl, with names for the results.)
 @kernel _pair_terms(at_plus, at_minus) = begin
     pairs = length(at_plus.values)
     value = sum(at_plus.values .+ at_minus.values) / (2 * pairs)
@@ -165,7 +163,7 @@ end
         design = noise
         if bucket.structured
             offsets = reshape(structured_offset(factor.log_scale, factor.loading, noise[1:d], noise[d+1:end]), d, 1)
-        elseif d == 0
+        elseif length(center) == 0
             offsets = noise
         else
             if bucket.orthogonal
@@ -254,8 +252,9 @@ end
         half_difference, curvature, center = zeros(d, pairs, B), zeros(d, d, B), zeros(d, B)
         logits = stations.logits[:, batch.index]
         control_gradient = zero(logits)
-        zeta = zeros(0, B)
-        if !isnothing(coupling)
+        if isnothing(coupling)
+            zeta = zeros(0, B)
+        else
             zeta = zeros(size(coupling.loading, 2), B)
         end
         baseline = zeros(d, B)
@@ -292,7 +291,7 @@ end
             points = slot_design(around, factor, noise)
             at_plus = station_terms(g, points.plus, i, logits[:, k], k; target, packed, readers, sweeps, frame)
             at_minus = station_terms(g, points.minus, i, logits[:, k], k; target, packed, readers, sweeps, frame)
-            summed = pair_terms(at_plus, at_minus)
+            summed = _pair_terms(at_plus, at_minus)
             value[k], local_gradient[:, k], global_gradient[:, k] = summed.value, summed.local_gradient, summed.global_gradient
             half_difference[:, :, k], control_gradient[:, k] = summed.half_difference, summed.control_gradient
             finite_value[k], finite_gradient[k] = summed.finite_value, summed.finite_gradient
@@ -361,7 +360,7 @@ end
         else
             widths = dense_logsd(factor.precision)
         end
-        controls = centering_control.(stations.logits[:, i])
+        controls = centering_control(stations.logits[:, i])
         if isnothing(coupling)
             return vcat(mean, widths, controls)
         else
@@ -405,7 +404,7 @@ end
                 stations.entropy[i] = stepped.entropy
                 finite[k] = finite[k] & all(isfinite.(stepped.moment)) & all(isfinite.(stepped.variance)) &
                     all(isfinite.(next.log_scale)) & all(isfinite.(next.loading))
-            elseif d > 0
+            elseif size(stations.mean, 1) > 0
                 noise = batch.normals[:, :, k]
                 stepped = dense_step(mean, factor, terms.local_gradient[:, k], terms.half_difference[:, :, k],
                     terms.curvature[:, :, k], noise, positive, rate, trust, mean_trust)
@@ -514,7 +513,7 @@ end
     step_scale = global_step_scale(log_scale, loading, mean_scale, rank_step)
     n = length(step_scale)
     scaled = step_scale .* gradient
-    if r > 0
+    if size(loading, 2) > 0
         along = whiten ? global_mean_projection(loading, gradient[1:D]) : zeros(r)
         scaled = vcat(scaled, along)
     end
@@ -530,7 +529,7 @@ end
 
     x = vcat(mean, log_scale, vec(loading)) .+ step_scale .* step[1:n]
     next_mean = x[1:D]
-    if r > 0 && whiten
+    if size(loading, 2) > 0 && whiten
         next_mean = next_mean .+ global_mean_displacement(loading, step[n+1:end], rate)
     end
     factor.mean = next_mean
@@ -616,7 +615,7 @@ end
         refused_global_value, refused_global_gradient = false, false
         bad_value, bad_gradient = fill(false, B), fill(false, B)
         narrow_factor, narrow_slots, narrow_reader = false, fill(false, B), 0
-        trials, globals_record, stations_record = zeros(Int, B), zeros(2 * D), zeros(record_width, B)
+        trials, globals_record, stations_record = fill(0, B), zeros(2 * D), zeros(record_width, B)
         if refused
             return (; elbo, finite, valid, refused_global_value, refused_global_gradient, refused_station_value=bad_value,
                 refused_station_gradient=bad_gradient, narrow_factor, narrow_slots, narrow_reader, trials,
@@ -768,8 +767,8 @@ end
         trace = (; elbo=zeros(T), finite=fill(true, T), valid=fill(true, T),
             refused_global_value=fill(false, T), refused_global_gradient=fill(false, T),
             refused_station_value=fill(false, B, T), refused_station_gradient=fill(false, B, T),
-            narrow_factor=fill(false, T), narrow_slots=fill(false, B, T), narrow_reader=zeros(Int, T),
-            trials=zeros(Int, B, T), globals=zeros(2 * D, T), stations=zeros(record_width, B, T))
+            narrow_factor=fill(false, T), narrow_slots=fill(false, B, T), narrow_reader=fill(0, T),
+            trials=fill(0, B, T), globals=zeros(2 * D, T), stations=zeros(record_width, B, T))
         for t in 1:T
             row = iteration!(; batches=map(batch -> at(batch, t), batches), weights=weights[:, t],
                 epsilon=epsilon[:, t], eta=eta[:, t], sites_batch=isnothing(sites_batch) ? nothing : at(sites_batch, t),
@@ -825,9 +824,9 @@ end
 #   given). The build goes by what the call can write, not by the `!`, and
 #   refuses a cell whose call writes a field of a part or an argument.
 #   Construct 5;
-# - an entry of a list of parts at a literal index, or at an integer given in
-#   `constants`, is that part (`targets[1]`). An index of the run is refused.
-#   Construct 1;
+# - an entry of a list of parts at a literal index is that part
+#   (`targets[1]`). Any other index is refused, also an integer given in
+#   `constants`, which no text here needs. Construct 1;
 # - a part that is there or not by a choice of the build
 #   (`sites = isnothing(site_tables) ? nothing : _reader_sites(...)`), with
 #   fields of a record of its holder as inputs. Construct 4;

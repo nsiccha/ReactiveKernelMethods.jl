@@ -545,14 +545,19 @@ function _src_assignment(ctx,lhs,rhs,derived,line,caller)
     _src_math(ctx,dest,rhs,derived,line,caller)
 end
 
+# Whether `index` is a vector of indices. In a loop it can come from the number of the round, as `rows = table[:, k]`
+# does, which has no layout while the body of the loop is built (`_layout_found`).
+function _is_index_list(s, index::Symbol)
+    found = _layout_found(s, index; again=true, rounds=true)
+    !isnothing(found) && something(found) isa AbstractVector{<:Integer} && !(something(found) isa AbstractVector{Bool})
+end
 # `x[i]` reads one slice of `x`. With a vector of indices, as in `x[rows]` or
 # `A[rows, :]`, the read is an ordinary array expression, which ReactiveKernels
 # compiles for every target. `rank` is the number of indices as written.
 Base.@nospecializeinfer function _source_read(s, derived, @nospecialize(dest), kernel::_ReadSlice{D},
         @nospecialize(operands::Tuple), rank::Int) where D
     array, index = operands
-    at = kernel.origin == 1 && array isa Symbol && index isa Symbol ? _layout_so_far(s, index) : nothing
-    if at isa AbstractVector{<:Integer} && !(at isa AbstractVector{Bool})
+    if kernel.origin == 1 && array isa Symbol && index isa Symbol && _is_index_list(s, index)
         ports = [:x, :i]
         value = Expr(:ref, :x, (k == D ? :i : :(:) for k in 1:rank)...)
         _layout_rule!(_MathLayout(ports, Any[value], @__MODULE__), s, _source_names(s, dest), operands)
@@ -570,9 +575,7 @@ end
 Base.@nospecializeinfer function _source_write(s, @nospecialize(dest), kernel::_ReplaceSlice{D},
         @nospecialize(operands::Tuple), rank::Int) where D
     array, index, value = operands
-    at = kernel.origin == 1 && array isa Symbol && index isa Symbol && value isa Symbol ?
-        _layout_so_far(s, index) : nothing
-    if at isa AbstractVector{<:Integer} && !(at isa AbstractVector{Bool})
+    if kernel.origin == 1 && array isa Symbol && index isa Symbol && value isa Symbol && _is_index_list(s, index)
         rank <= 2 || throw(ArgumentError(
             "a write at a vector of indices takes the entries of a vector, or the rows or columns of a matrix"))
         replace = rank == 1 ? :_replace_entries : D == 1 ? :_replace_rows : :_replace_columns
