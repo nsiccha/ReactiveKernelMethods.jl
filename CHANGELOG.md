@@ -79,6 +79,24 @@ this file. An entry that breaks something a dependant relies on says
   chains then failed with the number -1, which `device_failure` explains. No
   result was wrong. A `storage` that you gave by hand for this reason can go.
 
+### A variable reassigned around a kernel in an argument of a bound call
+
+- **Breaking:** an argument of a call to a function of `bindings` inside a pure
+  `@kernel` that reads a local variable assigned more than once around the
+  kernel is now refused when the method is built, as in
+  `value = told(c > 0 ? s : -s, s)` with `c` reassigned in the enclosing
+  function. Up to 0.1.106, cases whose shape was known from the other operands
+  built and read the variable's value when the method ran, whereas the method
+  would now keep the value from the build instead. Give the value a name of its
+  own before the kernel, as in `c_now = c`. A plain equation without a bound
+  call, such as `value = 2 * c + s` with `hints`, still builds and reads the
+  variable at the run.
+
+### Shapes in pure `@kernel` equations
+
+- A named tuple written without a semicolon in a pure `@kernel` equation, as in
+  `r = (a=x, b=2.0)`, now has a shape without `hints`. It was refused before.
+
 ## 0.1.106
 
 ### ReactiveKernels 0.2.531

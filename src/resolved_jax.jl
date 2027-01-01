@@ -593,7 +593,7 @@ Base.@nospecializeinfer function _jax_same_static_kernel(@nospecialize(a::PureKe
         (r.effectful || s.effectful) && return false
         length(r.inputs) == length(s.inputs) && length(r.outputs) == length(s.outputs) || return false
         r.source == s.source && _recipe_module(r) === _recipe_module(s) || return false
-        ReactiveKernels._recipe_source_names(r) == ReactiveKernels._recipe_source_names(s) || return false
+        _recipe_parameters(r) == _recipe_parameters(s) || return false
         all(((v, w),) -> get(same, ida(v), nothing) == idb(w), zip(r.inputs, s.inputs)) || return false
         for (v, w) in zip(r.outputs, s.outputs)
             get!(same, ida(v), idb(w)) == idb(w) || return false
@@ -675,7 +675,7 @@ Base.@nospecializeinfer function _jax_static_kernel(@nospecialize(kernel::PureKe
     end
     for r in p.recipes
         r.effectful && return false
-        names = ReactiveKernels._recipe_source_names(r)
+        names = _recipe_parameters(r)
         env = Dict{Symbol, Symbol}(n => get(known, id(v), :data) for (n, v) in zip(names, r.inputs))
         _jax_static_expr(r.source, env, _recipe_module(r)) || return false
         foreach(v -> known[id(v)] = :static, r.outputs)

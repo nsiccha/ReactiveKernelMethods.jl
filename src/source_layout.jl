@@ -2110,6 +2110,11 @@ const _CALLED_LATER = Symbol("#called later")
 # So does this one, where the block around the text binds a name that the equation calls: what stands under it is a
 # dictionary of these names. Such a name goes before one of the module, as in Julia.
 const _OF_THE_BLOCK = Symbol("#of the block")
+# A recipe from a pure ReactiveKernels `@kernel` leaves module constants as bare
+# symbols in its source AST, whereas an update `@kernel` rewrites them ahead of
+# layout inference. `_field_layout` sets this key so `_layout_expr` resolves them
+# in the recipe's module when no local or parameter binds the name.
+const _MODULE_VALUES = Symbol("#module values")
 # And so does this one, for `_check_arms` alone: what stands under it is a list, which gets the choices whose arms do not go
 # together, each once and with what its arms are (`_arms_apart`).
 const _ARMS_APART = Symbol("#arms apart")
@@ -2256,6 +2261,7 @@ function _layout_expr(@nospecialize(x), env::Dict{Symbol,Any}, author::Module)
     if x isa Symbol
         haskey(env,x) && return env[x]
         x in (:Inf,:NaN,:π,:nothing,:missing) && return getfield(Base,x)
+        haskey(env, _MODULE_VALUES) && isdefined(author, x) && isconst(author, x) && return getglobal(author, x)
     end
     x isa Expr || return _unknown_layout
     form = haskey(env, _SECOND_PASS) ? _layout_of_form(x, env, author) : nothing
@@ -2263,9 +2269,18 @@ function _layout_expr(@nospecialize(x), env::Dict{Symbol,Any}, author::Module)
     if x.head === :ref
         a = _layout_expr(first(x.args),env,author)
         idx = x.args[2:end]
-        if a isa Union{Tuple,NamedTuple} && length(idx) == 1 && only(idx) isa Int
-            # Julia stops at `(u, v)[3]`, and only where it gets there.
-            return 1 <= only(idx)::Int <= nfields(a) ? getfield(a, only(idx)::Int) : _unknown_layout
+        if a isa Union{Tuple,NamedTuple} && length(idx) == 1
+            at = only(idx)
+            if at isa Symbol
+                held = _layout_of_block(env, at)
+                at = held !== _not_built ? held :
+                    (haskey(env, _MODULE_VALUES) && !haskey(env, at) && isdefined(author, at) && isconst(author, at) ?
+                        getglobal(author, at) : _not_built)
+            end
+            if at isa Int
+                # Julia stops at `(u, v)[3]`, and only where it gets there.
+                return 1 <= at <= nfields(a) ? getfield(a, at) : _unknown_layout
+            end
         elseif a isa AbstractArray && (length(idx) == 1 || length(idx) == ndims(a))
             T = eltype(typeof(a))
             isbitstype(T) && T <: Number || return _unknown_layout
@@ -2304,10 +2319,13 @@ function _layout_expr(@nospecialize(x), env::Dict{Symbol,Any}, author::Module)
         # A field of a factor too: a copy of the factor that an update holds has no name that `hints` could give.
         return a isa Union{NamedTuple,_DenseCholesky} && key in fieldnames(typeof(a)) ? getfield(a, key) : _unknown_layout
     elseif x.head === :tuple && !isempty(x.args) && Meta.isexpr(first(x.args), :parameters)
-        length(x.args) == 1 && all(kw -> Meta.isexpr(kw, :kw), first(x.args).args) || return _unknown_layout
+        length(x.args) == 1 && all(kw -> kw isa Symbol || (Meta.isexpr(kw, :kw, 2) && first(kw.args) isa Symbol), first(x.args).args) || return _unknown_layout
         fields = first(x.args).args
-        return NamedTuple{Tuple(Symbol[first(kw.args) for kw in fields])}(
-            Tuple(Any[_layout_expr(last(kw.args),env,author) for kw in fields]))
+        return NamedTuple{Tuple(Symbol[kw isa Symbol ? kw : first(kw.args) for kw in fields])}(
+            Tuple(Any[_layout_expr(kw isa Symbol ? kw : last(kw.args),env,author) for kw in fields]))
+    elseif x.head === :tuple && !isempty(x.args) && all(a -> Meta.isexpr(a, :(=), 2) && first(a.args) isa Symbol, x.args)
+        return NamedTuple{Tuple(Symbol[first(a.args) for a in x.args])}(
+            Tuple(Any[_layout_expr(last(a.args),env,author) for a in x.args]))
     elseif x.head === :tuple
         return Tuple(Any[_layout_expr(y,env,author) for y in x.args])
     elseif x.head === :block

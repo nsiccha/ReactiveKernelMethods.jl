@@ -1325,18 +1325,27 @@ function _asked_module(@nospecialize(op))
     mod = getfield(op, :mod)
     mod isa Module ? mod : Base
 end
+# The names that an equation captured from the block around its kernel: the
+# values read now (unassigned `Core.Box` as `_unknown_layout`) and the set of
+# names held in a `Core.Box` (assigned more than once around the kernel).
+function _equation_captures(@nospecialize(op))
+    held, boxed = Dict{Symbol,Any}(), Set{Symbol}()
+    isnothing(op) && return held, boxed
+    record = ReactiveKernels._source_record(_is_equation(op) ? getfield(op, :f) : op)
+    isnothing(record) && return held, boxed
+    for (name, value) in pairs(ReactiveKernels._source_captures(record))
+        if value isa Core.Box
+            push!(boxed, name)
+            value = isdefined(value, :contents) ? value.contents : _unknown_layout
+        end
+        held[name] = value
+    end
+    held, boxed
+end
 # Where the text of a recipe or of an equation stands. The equation has captured each name that it reads of the block
 # around the kernel. One that the block gives more than one value is in a `Core.Box`.
 _asked_place(recipe::ReactiveKernels.Recipe) = _is_equation(recipe.op) ? _asked_place(recipe.op) : _TextPlace(_asked_module(recipe))
-function _asked_place(@nospecialize(op))
-    place, record = _TextPlace(_asked_module(op)), ReactiveKernels._source_record(getfield(op, :f))
-    isnothing(record) && return place
-    for (name, value) in pairs(ReactiveKernels._source_captures(record))
-        value isa Core.Box && (value = isdefined(value, :contents) ? value.contents : _unknown_layout)
-        place.held[name] = value
-    end
-    place
-end
+_asked_place(@nospecialize(op)) = _TextPlace(_asked_module(op), first(_equation_captures(op)))
 
 # The text `x` of the equation `op` with what each macro in it stands for, as ReactiveKernels runs it.
 function _without_macros(@nospecialize(x), op)

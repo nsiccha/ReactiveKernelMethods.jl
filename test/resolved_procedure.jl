@@ -347,8 +347,10 @@ end
     @test length(named.procedure.body[1].outputs) == 2
     @test !any(v -> v.name === named.names[:joint], named.procedure.variables)
     @test agrees(fields, proto, 2.0, 3.0)
-    # A second procedure that calls a kernel takes the callee the kernel has.
+    # A second procedure that calls a kernel takes the callee the kernel has,
+    # and the callee reuses the PureKernel's already-prepared kernel.
     @test resolved_procedure(fields, proto).procedure.body[1].callee === named.procedure.body[1].callee
+    @test Procedures.callable(named.procedure.body[1].callee, (;)) === spring.prepared
     # The joint of a loop, as HMC keeps its target's value and gradient: it is
     # assigned before the loop and in it, one field is read in the loop and
     # both after it. The scheduler's list names the joint; the form's check is

@@ -3,11 +3,12 @@ module ResolvedFrontEndTests
 # Ordinary Julia in updates on the converter's route. Each construct that the
 # front end takes since 0.1.92 is here once as ReactiveKernels' structured
 # method form (`resolved_procedure`), which the form's interpreter runs against
-# the stated value, and once as the kernel of that form (`resolved_kernel`)
-# printed as C++ text. The text is not compiled, and only the cases that say so
-# compile the kernel for native Julia (five do). Each case builds and reports
-# alone, so a form that the converter or a printer does not take shows under
-# its name.
+# the stated value, once printed as JAX from that form (`jax_source(procedure)`,
+# executed in one Python process when `RK_JAX_PYTHON` is set), and once as the
+# kernel of that form (`resolved_kernel`) printed as C++ text. The C++ text is
+# not compiled, and only the cases that say so compile the kernel for native
+# Julia (five do). Each case builds and reports alone, so a form that the
+# converter or a printer does not take shows under its name.
 #
 # The kernels are those of update_syntax.jl, with its inputs and values: the
 # ones in front_end_fixtures.jl whole, the ones below with fewer methods. That
@@ -15,12 +16,14 @@ module ResolvedFrontEndTests
 using Test
 using ReactiveKernelMethods
 using ReactiveKernelsCpp
+import ReactiveKernelsJAX
 using ReactiveKernelMethods: @kernel, PureKernel, compile_state_transition, resolved_procedure, resolved_kernel
 using LinearAlgebra
 import ReactiveKernels
 using ReactiveKernels: prepare
 
 const Procedures = ReactiveKernels.Procedures
+const ProceduresJAX = ReactiveKernelsJAX.ProceduresJAX
 
 # The kernels this file shares with update_syntax.jl.
 include("front_end_fixtures.jl")
@@ -277,18 +280,70 @@ end
 # a prepared kernel it was handed as a value, which is what a filled call makes.
 const NO_CPP_TEXT_YET = "has no C++ translation or captured source yet"
 
+# Collected procedure JAX modules and entry-check modules, all executed in one
+# Python process at the end of the file when RK_JAX_PYTHON is set.
+const JAX_CASES = Any[]
+const JAX_CHECKS = Any[]
+
+python_value(::Nothing; static::Bool=false) = "None"
+python_value(x::Bool; static::Bool=false) = static ? (x ? "True" : "False") : (x ? "np.bool_(True)" : "np.bool_(False)")
+python_value(x::Integer; static::Bool=false) = static ? string(Int(x)) : "np.int64($(Int(x)))"
+python_value(x::AbstractFloat; static::Bool=false) = "np.float64($(repr(Float64(x))))"
+python_value(x::AbstractString; static::Bool=false) = repr(String(x))
+python_value(x::Symbol; static::Bool=false) = repr(String(x))
+python_dtype(::Type{Bool}) = "np.bool_"
+python_dtype(::Type{<:Integer}) = "np.int64"
+python_dtype(::Type{<:AbstractFloat}) = "np.float64"
+function python_array_data(x::AbstractVector)
+    "[" * join((x[i] isa Bool ? (x[i] ? "True" : "False") : repr(x[i]) for i in eachindex(x)), ", ") * "]"
+end
+function python_array_data(x::AbstractMatrix)
+    rows = ("[" * join((x[i, j] isa Bool ? (x[i, j] ? "True" : "False") : repr(x[i, j]) for j in axes(x, 2)), ", ") * "]"
+        for i in axes(x, 1))
+    "[" * join(rows, ", ") * "]"
+end
+python_value(x::AbstractArray; static::Bool=false) =
+    "np.asarray($(python_array_data(x)), dtype=$(python_dtype(eltype(x))))"
+function python_value(x::NamedTuple; static::Bool=false)
+    "{" * join(("$(repr(String(k))): $(python_value(v))" for (k, v) in pairs(x)), ", ") * "}"
+end
+function python_value(x::Tuple; static::Bool=false)
+    "(" * join((python_value(v) for v in x), ", ") * (length(x) == 1 ? ",)" : ")")
+end
+function python_arguments(values::Tuple, static_indices::Set{Int})
+    items = (python_value(v; static=(i - 1) in static_indices) for (i, v) in enumerate(values))
+    "(" * join(items, ", ") * (length(values) == 1 ? ",)" : ")")
+end
+function static_argnums(p::Procedures.Procedure)
+    fixed = Set{Symbol}(ProceduresJAX.jax_static(p))
+    Tuple(i - 1 for (i, n) in enumerate(p.inputs) if n in fixed)
+end
+
 # With `refused`, the C++ text of the case is expected to be refused with those
 # words. The case then fails as soon as the printer gives a text, so the mark
 # does not outlive its reason: take `refused` away there, and the text is held
-# like every other.
-function on_route(build, name::String, expected::Tuple; native::Bool=false, refused::Union{Nothing,String}=nothing)
+# like every other. `jax_refused` plays the same role for `jax_source(procedure)`.
+function on_route(build, name::String, expected::Tuple; native::Bool=false,
+        refused::Union{Nothing,String}=nothing, jax_refused::Union{Nothing,String}=nothing)
     @testset "$name" begin
         s = timed(build, "the build")
         given = arguments(s)
+        lowered = nothing
         @testset "the form and its interpreter" begin
             lowered = timed(() -> resolved_procedure(s), "the form")
             @test isempty(Procedures.externals(lowered.procedure))
             holds(timed(() -> Procedures.interpret(lowered.procedure, given...), "the form's interpreter"), expected)
+        end
+        @testset "the form's JAX text" begin
+            printed() = string(ReactiveKernels.jax_source(lowered.procedure; name=Symbol(name)))
+            if jax_refused === nothing
+                text = timed(printed, "the JAX text")
+                @test text isa String && occursin("def $name(", text)
+                push!(JAX_CASES, (name, text, Tuple(String.(lowered.procedure.output_names)),
+                    static_argnums(lowered.procedure), given, expected))
+            else
+                @test_throws jax_refused timed(printed, "the JAX text")
+            end
         end
         @testset "the kernel and its C++ text" begin
             spec = timed(() -> resolved_kernel(s), "the kernel")
@@ -461,6 +516,11 @@ end
         kernel = timed(() -> prepare(resolved_kernel(s); want=:result), "the kernel in native Julia")
         @test kernel(given(s; x=[1.0, 2.0, 3.0])...) == 12.0
         @test_throws DimensionMismatch kernel(given(s; x=Float64[])...)
+        jax_text = timed(() -> string(ReactiveKernels.jax_source(p; name=:check_size)), "the JAX text")
+        @test occursin("def check_size(", jax_text)
+        push!(JAX_CHECKS, ("check_size", jax_text, Tuple(String.(p.output_names)), static_argnums(p),
+            given(s; x=[1.0, 2.0, 3.0]), (12.0,), given(s; x=Float64[]),
+            "built for size(x, 1) > 0, which decided a branch when it was built (size(x, 1) was 2 at its example)"))
     end
     @testset "a size compared with another size" begin
         dynamic, both = form(:longer!)
@@ -472,6 +532,11 @@ end
         @test Procedures.interpret(p, given(s; x=[1.0], mean=[4.0, 5.0])...) == 5.0
         @test_throws "built for length(x) < length(mean)" Procedures.interpret(p, given(s; mean=[4.0, 5.0])...)
         @test_throws "size_comparisons" form(:longer!; size_comparisons=:auto)
+        jax_text = timed(() -> string(ReactiveKernels.jax_source(p; name=:check_longer)), "the JAX text")
+        @test occursin("def check_longer(", jax_text)
+        push!(JAX_CHECKS, ("check_longer", jax_text, Tuple(String.(p.output_names)), static_argnums(p),
+            given(s; x=[1.0], mean=[4.0, 5.0]), (5.0,), given(s; mean=[4.0, 5.0]),
+            "built for length(x) < length(mean)"))
     end
     @testset "only a static comparison can omit a read of a missing field" begin
         equal = (; a=1.0, x=(; values=[1.0, 2.0]), mean=[4.0, 5.0])
@@ -495,6 +560,11 @@ end
         @test_throws DimensionMismatch Procedures.interpret(p, given(s; x=[1.0, 2.0, 3.0])...)
         @test_throws "built for size(x) == (2,): a size of x, which the method computes, decided a branch" Procedures.interpret(
             p, given(s; x=[1.0, 2.0, 3.0])...)
+        jax_text = timed(() -> string(ReactiveKernels.jax_source(p; name=:check_written)), "the JAX text")
+        @test occursin("def check_written(", jax_text)
+        push!(JAX_CHECKS, ("check_written", jax_text, Tuple(String.(p.output_names)), static_argnums(p),
+            given(s), (3.0,), given(s; x=[1.0, 2.0, 3.0]),
+            "built for size(x) == (2,): a size of x, which the method computes, decided a branch"))
     end
     fixed = (; bucket=(; structured=true))
     bucket = (; loading=[1.0, 2.0], weight=0.5)
@@ -506,6 +576,12 @@ end
         @test Procedures.interpret(p, given(s; bucket=(; loading=[1.0, 5.0, 7.0], weight=0.5))...) == 6.0
         @test_throws "built for size(bucket.loading, 1) > 1" Procedures.interpret(
             p, given(s; bucket=(; loading=[1.0], weight=0.5))...)
+        jax_text = timed(() -> string(ReactiveKernels.jax_source(p; name=:check_field_size)), "the JAX text")
+        @test occursin("def check_field_size(", jax_text)
+        push!(JAX_CHECKS, ("check_field_size", jax_text, Tuple(String.(p.output_names)), static_argnums(p),
+            given(s; bucket=(; loading=[1.0, 5.0, 7.0], weight=0.5)), (6.0,),
+            given(s; bucket=(; loading=[1.0], weight=0.5)),
+            "built for size(bucket.loading, 1) > 1"))
     end
     @testset "a type" begin
         # Built with `part = nothing`. The form has no step for it: its input
@@ -567,7 +643,11 @@ end
     on_route("filled_two", (line(0.5, 1.5), exp(0.75)); refused=NO_CPP_TEXT_YET) do
         owned(chorded, :two!, at, (:y, :height); bindings=(; curve, chord_and_height))
     end
-    on_route("filled_held", (2.5 * exp(0.75),); refused=NO_CPP_TEXT_YET) do
+    # `filled_one` and `filled_two` call plain Julia functions, which
+    # ReactiveKernelsJAX lowers directly; `Weighted` is a non-`Function`
+    # callable struct without a `ReactiveKernelsJAX.translate_positional`
+    # method, so JAX emission refuses it until one is supplied or supported.
+    on_route("filled_held", (2.5 * exp(0.75),); refused=NO_CPP_TEXT_YET, jax_refused="has no JAX translation") do
         owned(chorded, :held!, at, (:y,); bindings=(; curve, weighted=Weighted([1.0, 2.0])))
     end
     # In a method that is cut at a call. The filled calls stand before and
@@ -606,6 +686,49 @@ end
             # the three above do. When the printer takes it, hold the text:
             # `text = timed(printed, "the C++ text")`, a `String` that names `filled_cut`.
             @test_throws NO_CPP_TEXT_YET timed(printed, "the C++ text")
+        end
+    end
+end
+
+@testset "the form's JAX modules run and match the interpreter" begin
+    jax_python = get(ENV, "RK_JAX_PYTHON", "")
+    if isempty(jax_python)
+        @test_skip "set RK_JAX_PYTHON to run the form's JAX modules"
+    else
+        mktempdir() do dir
+            case_lines = String[]
+            for (name, text, output_names, statics, given, expected) in JAX_CASES
+                write(joinpath(dir, "$name.py"), text)
+                sargs = "(" * join(string.(statics), ", ") * (length(statics) == 1 ? ",)" : ")")
+                push!(case_lines, "(" * join((
+                    repr(name),
+                    python_value(output_names),
+                    sargs,
+                    python_arguments(given, Set{Int}(statics)),
+                    python_value(expected),
+                ), ", ") * ")")
+            end
+            check_lines = String[]
+            for (name, text, output_names, statics, valid_given, valid_expected, invalid_given, err_msg) in JAX_CHECKS
+                write(joinpath(dir, "$name.py"), text)
+                sargs = "(" * join(string.(statics), ", ") * (length(statics) == 1 ? ",)" : ")")
+                sset = Set{Int}(statics)
+                push!(check_lines, "(" * join((
+                    repr(name),
+                    python_value(output_names),
+                    sargs,
+                    valid_given === nothing ? "None" : python_arguments(valid_given, sset),
+                    valid_expected === nothing ? "None" : python_value(valid_expected),
+                    python_arguments(invalid_given, sset),
+                    repr(err_msg),
+                ), ", ") * ")")
+            end
+            write(joinpath(dir, "cases.py"),
+                "import numpy as np\n\n" *
+                "CASES = [\n" * join(("    " * line * "," for line in case_lines), "\n") * "\n]\n\n" *
+                "CHECKS = [\n" * join(("    " * line * "," for line in check_lines), "\n") * "\n]\n")
+            script = joinpath(@__DIR__, "resolved_front_end.py")
+            @test timed(() -> success(pipeline(`$jax_python $script $dir`; stdout, stderr)), "the JAX runs")
         end
     end
 end
