@@ -176,6 +176,9 @@ this file. An entry that breaks something a dependant relies on says
   returned it. It now counts as a start at `-Inf` always has: the first state
   with a finite log density takes the draw. In the tree of
   `nuts_advance_state`, `energy0` is then `+Inf`, which was `-Inf` or NaN.
+- **Fixed: `record_leaves=true` gave NaN in `leaf_weights` for a transition
+  that leaves a start at `-Inf`.** All the probability now stands on the state
+  that became the draw, also for a start at `+Inf` or NaN.
 - **Not changed:** at a state whose gradient is not finite either, each
   transition diverges and returns that state. Give another start.
 - **What changes for you:** for a target that never returns `+Inf`, with starts

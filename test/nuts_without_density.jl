@@ -103,6 +103,29 @@ const BEYOND, WITHIN, N = [1.3, 0.3], [0.9, -0.4], 12
     end
 end
 
+# With `record_leaves`, the recorded probabilities are those of the draw: from a state without a density, all on the
+# first state that has one.
+@testset "recorded weights from a start without a density: $rule" for rule in (:dynamichmc, :stan, :blackjax)
+    for value in (Inf, NaN, -Inf)
+        target = BlackBoxKernel(:eval; native=NativeBinding((q, _) -> edged_value(q, [EDGE, value])))
+        m = reactive_nuts_method(; value_and_gradient=target, rule, record_leaves=true)
+        state = reactive_nuts_state(m; key=UInt64(1), position=BEYOND, control=(), step_size=0.4, inverse_mass=ones(2), max_depth=DEPTH)
+        left = 0
+        for key in 1:20
+            assign!(state, :position, BEYOND)
+            assign!(state, :key, UInt64(key))
+            run!(state, m)
+            n = read!(state, :n_states)
+            weights = read!(state, :leaf_weights)[1:n+1]
+            leaves = read!(state, :position) != BEYOND
+            @test weights == [k == (leaves ? 2 : 1) for k in 1:n+1]
+            left += leaves && n > 1
+        end
+        # Some of these trees grew past the state that became the draw.
+        @test left > 0
+    end
+end
+
 # A gradient that is not finite there is another matter: it makes the momentum so at the first half step, and no
 # trajectory leads away. Each transition counts as a divergence and returns the state, without an error.
 @testset "a state whose gradient is not finite is kept, as a divergence: $rule" for rule in (:dynamichmc, :stan, :blackjax)
