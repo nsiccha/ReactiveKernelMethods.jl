@@ -28,9 +28,14 @@ this file. An entry that breaks something a dependant relies on says
   each entry of the lists. An update runs over them with
   `for (part, step) in zip(parts, steps)`, and `parts[1]` is the first of them.
   A part can be an argument of another part's method.
+- A text that gets such a list as an argument can call the parts' methods, also
+  those without `!`: `y = scaled(part; by=step)` or `move!(part; by=step)` in a
+  loop `for (part, step) in zip(parts, steps)`, and
+  `map(part -> scaled(part; by=2.0), parts)`.
 - An update can make a state of its own, as in `c = counter(0, 0.0)`, step it
   and read it. The line makes the state anew each time it runs. In a loop over
-  `zip`, each part has one of its own.
+  `zip`, each part has one of its own. Where the text has a method `counter`
+  itself, `c = counter(x)` calls that method.
 - Define a state above the text that holds it or makes it.
 - `constants` can fix some fields of the named tuples in a tuple that is an
   input too, as in `constants=(; parts=((; wide=true), (; wide=false)))`. The
@@ -51,7 +56,13 @@ this file. An entry that breaks something a dependant relies on says
 
 - Arrays made from sizes: `zeros(d, length(x))`, `ones(size(x))`,
   `fill(1.0, 2 * d)`, also with a name that only such a size is given to, as in
-  `d = length(x)`.
+  `d = length(x)`. `zeros(d, d)` with one such name twice has a translation to
+  JAX too.
+- `repeat(x, n)` and `repeat(x, n, m)`.
+- A choice by a size, as in `size(V, 2) == 0 ? a : b`, where the two arms can
+  differ in size. It has the shape of the arm that is taken.
+- A choice between two matrices of one row, or between two transposed vectors.
+  Between one of each there is still no shape.
 - Parts between sizes: `x[d+1:end]`, `T[2:end, 2:end]` and `reshape(x, size(T))`.
 - Linear algebra: triangles, `Diagonal`, `diagm`, `tril`, `triu`, `inv`, `\` and
   `/`, and the parts of `cholesky`, `qr` and `eigen`. Also `vcat` and `hcat`,
@@ -60,8 +71,7 @@ this file. An entry that breaks something a dependant relies on says
   `r = [d[p[k]] for k in eachindex(p)]`. A range `1:n` still needs an example,
   since the run gives `n`.
 - Arrays whose sizes do not go together are refused with both sizes.
-- `zeros(Int, n)`, `repeat` and a size that two arms give differently still have
-  no shape.
+- `zeros(Int, n)` and a size that two arms give differently still have no shape.
 
 ### Comprehensions and indices in updates
 
