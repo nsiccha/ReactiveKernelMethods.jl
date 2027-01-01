@@ -291,7 +291,7 @@ RKM.@kernel held_terms(model, plan, prior) = begin
         term = station_term(target, globals, point, station, logits)
         value, point_slope = term.value, term.slope.point
         global_slope, logit_slope = term.slope.globals, term.slope.logits
-        return (; value, point_slope, global_slope, logit_slope)
+        return value, point_slope, global_slope, logit_slope
     end
     # The last axis of each result is the design point.
     at_points(globals, points, station, logits) = begin
@@ -300,7 +300,12 @@ RKM.@kernel held_terms(model, plan, prior) = begin
         point_slopes = stack(cell.slope.point for cell in cells)
         global_slopes = stack(cell.slope.globals for cell in cells)
         logit_slopes = stack(cell.slope.logits for cell in cells)
-        return (; values, point_slopes, global_slopes, logit_slopes)
+        return values, point_slopes, global_slopes, logit_slopes
+    end
+    at_mean(globals, point, station, logits) = begin
+        result = station_baseline(target, globals, point, station, logits)
+        baseline = result.baseline
+        return baseline
     end
 end
 
@@ -337,7 +342,7 @@ function built_terms(host; model, plan, prior, globals, point, station, logits)
             (:value, :point_slope, :global_slope, :logit_slope), with_slope()),
         design_terms=() -> build(held_terms, :at_points, (; globals, points, station, logits),
             (:values, :point_slopes, :global_slopes, :logit_slopes), with_slope()),
-        station_baseline=() -> build(_stations, :station_baseline, (; globals, point, station, logits), (:baseline,),
+        station_baseline=() -> build(held_terms, :at_mean, (; globals, point, station, logits), (:baseline,),
             with_slope()),
         global_term=() -> build(held_terms, :at_globals, (; globals), (:value, :slope), without_slope;
             hints=(; global_logdensity_slope=(0.0, model.base))),
@@ -454,13 +459,13 @@ RKM.@kernel moved_station(plan) = begin
         frame = centering_frame(centering, globals, values)
         controls = centering_control.(logits)
         moved, log_jacobian = recentered(centering, point, controls, frame; station, to_model=true)
-        return (; moved, log_jacobian)
+        return moved, log_jacobian
     end
     back(globals, values, point, logits, station) = begin
         frame = centering_frame(centering, globals, values)
         controls = centering_control.(logits)
         moved, log_jacobian = recentered(centering, point, controls, frame; station, to_model=false)
-        return (; moved, log_jacobian)
+        return moved, log_jacobian
     end
 end
 
