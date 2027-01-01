@@ -9,6 +9,67 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.106
+
+### ReactiveKernels 0.2.525
+
+- **Breaking:** use ReactiveKernels 0.2.525 or later in the 0.2 series,
+  ReactiveKernelsJAX 0.1.68 or later in the 0.1 series and, for C++,
+  ReactiveKernelsCpp 0.1.34 or later in the 0.1 series. `export_brm_method`
+  needs ReactiveKernelsPPL 0.2.188 or later in the 0.2 series. Take the commits
+  from [Install](README.md#install).
+- **Breaking:** `jax_source` and `jax_kernels` refuse a method whose functions
+  read a global that is not `const`, as `scaled(w) = scale .* w` does after
+  `scale = 2.0`. Before, the module kept the value that the global had at the
+  export, also after it had changed. Declare it `const`, or make it an input of
+  the method. This also holds for functions that a BRM model calls. Methods are
+  built for Julia as before.
+- **Breaking:** in a kernel, a name that is an input or a local value now always
+  means that value. A kernel with an input `beta` that also calls the
+  distribution `beta(a, b).logpdf(x)` stops with a `MethodError`. Rename the
+  input, or write the distribution with its module.
+- **Breaking:** `@kernel` finds more writes into inputs and shared values, and
+  refuses them: through a tuple assignment, a splatted argument, a local
+  function that assigns a name again, and `dropdims`. Make the array in the
+  statement that writes into it. Where the module has a `copy` or `similar` of
+  its own, write `Base.copy` or `Base.similar` there.
+- **Breaking:** a size check that a kernel makes of its inputs
+  (`input_check!`) now runs at each call from another kernel, also in a `plate`
+  or a `scan`, and in JAX and C++. A call with a wrong size gave a wrong number
+  there and now stops. An export stops if the check has no translation.
+- **Breaking, with `prepare_device`:** for a target with a derivative rule of
+  its own, two inputs that share memory are refused, and so is a write into an
+  input by a function that the target calls. Pass a `copy`. `launch!` no longer
+  compiles such a gradient for a device. Without a backend it runs on the CPU.
+- **Breaking, on Julia 1.12:** the gradient of a dense regression with bound
+  data can stop with an error that asks for Enzyme's `dogfood` line. Without
+  that repair slopes could silently be zero.
+- More JAX modules written with `runtime_checks = :checkify` need the JAX fork
+  that `test/requirements-jax.txt` names, and refuse another JAX on import:
+  those that write into rows that the kernel computes, or read a slice of them
+  whose ends are data.
+- **Recompute results** of a model or kernel of yours in these cases. Earlier
+  versions could give a wrong number without an error.
+  - It calls `D.logpdf(z)` or `Mod.child(x)` with an input or a local value `D`
+    or `Mod`, while a kernel object or a module of that name was in scope.
+  - Several threads call one prepared kernel that was defined inside a
+    function, and a statement assigns a name that the function also has.
+  - It is prepared without allocations, and a declaration converts an array, as
+    `p::Vector{Float32} = x + w` does for `Float64` vectors.
+  - It has the gradient of an ODE solve in the start time or in an output time
+    at which the right-hand side jumps.
+  - It is a Gaussian regression with bound data that divides by a very small
+    scale, or whose bound integers can wrap.
+- **Export JAX modules again** in these cases, and recompute what they gave.
+  - A `plate` takes one argument with a single entry beside others with
+    several.
+  - It reads or writes `rows[k]` of rows that the kernel computes, with an index
+    that can lie outside them.
+  - A check of an input's size was left out where `prepare_data` alone read the
+    input.
+  - Its gradient passes `sqrt` at 0. The slope there is now 0, as in Julia, and
+    was infinite.
+
 ## 0.1.105
 
 ### ReactiveKernels 0.2.496

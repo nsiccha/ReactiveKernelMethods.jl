@@ -101,9 +101,9 @@ Here `transition` is the exported function, bound to any required callbacks.
 The count is static. The array can change length independently.
 
 The direct JAX printer uses the declared axes for nested records and
-Cholesky factors. With `resolved_procedure`, the ReactiveKernels 0.2.496
+Cholesky factors. With `resolved_procedure`, the ReactiveKernels 0.2.525
 interpreter accepts a record without sizes. To carry a record with array
-fields through a loop, ReactiveKernelsJAX 0.1.58 needs a matching record
+fields through a loop, ReactiveKernelsJAX 0.1.68 needs a matching record
 already available. ReactiveKernels accepts a Cholesky input and rejects a
 Cholesky reserve.
 

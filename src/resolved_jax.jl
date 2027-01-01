@@ -1356,6 +1356,10 @@ the record inside the trace. Array axes alone need no static argument.
 JAX leaves low-rank NUTS directions unchecked, so with `D = I` a single
 column `U = [1,1]` and `S = [1/4]` can keep `q₁ + q₂` fixed forever.
 
+A function that a kernel calls may read a global only if that is `const`. The
+module holds the value of such a global. Export stops for another one and names
+it: declare it `const`, or make it an input of the method.
+
 A number that a bound function returns has the type of its prototype, where
 `prototypes` has one. The module raises a `TypeError` for another type while JAX
 traces it, with the names of the function and the value and both types. A plain

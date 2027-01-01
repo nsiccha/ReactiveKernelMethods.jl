@@ -33,8 +33,8 @@ JSON = "1.13.4"
 LogDensityProblems = "2.2.1"
 Pathfinder = "0.10.9"
 PrecompileTools = "1.2"
-ReactiveKernels = "0.2.496"
-ReactiveKernelsPPL = "0.2.135"
+ReactiveKernels = "0.2.525"
+ReactiveKernelsPPL = "0.2.188"
 Treebars = "0.1.14"
 WarmupHMC = "0.3.33"
 SpecialFunctions = "2.9.2"
@@ -70,7 +70,7 @@ rev = "12e056b8a3c84f77bd773361f986d5dad3dcc1ab"
 
 [sources.ReactiveKernels]
 url = "https://github.com/nsiccha/ReactiveKernels.jl.git"
-rev = "511b578a7d5bd234346c0530d1517007f0faf2b6"
+rev = "891901aeb941c4322794dbfbf26ae3ed997e2d36"
 subdir = "packages/ReactiveKernels"
 
 [sources.BayesianRegressionModels]
@@ -79,7 +79,7 @@ rev = "faf017d08e67ef7658a9086b42034de24252b3bf"
 
 [sources.ReactiveKernelsPPL]
 url = "https://github.com/nsiccha/ReactiveKernelsPPL.jl.git"
-rev = "b54f3fa8b8a285dbbda60019a0b682349863f236"
+rev = "f2f9f53edc3f45ee2deda855421104e12e50ccec"
 
 [extras]
 Enzyme_jll = "7cc45869-7501-5eee-bdea-0790c847d4ef"
