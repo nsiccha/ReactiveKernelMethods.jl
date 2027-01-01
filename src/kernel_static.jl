@@ -111,6 +111,11 @@ end
 # The same while the writes of lines are collected that are not built yet: one of them can give the field of a copy a value
 # of the run, so what the build knows of that field decides nothing there, and both arms are collected (`_kr_effects`).
 Base.@nospecializeinfer _kernel_known_early(s, @nospecialize(x), field::Symbol) = _kernel_known_field(s, x, field, false)
+# And for a name alone. `()` is a name of which the build knows nothing so far.
+function _kernel_ref_early(s, n::Symbol)
+    x = _kernel_ref(s, n)
+    x isa Symbol && _is_kept(s.source, x) ? () : x
+end
 
 # What `constants` gives by name. A table of it is a record (`_bind_tables!`).
 function _constant_value(s, x::Symbol)
@@ -148,6 +153,11 @@ end
 Base.@nospecializeinfer function _kernel_static(s, @nospecialize(x))
     x isa _Built && return x.value
     x isa Symbol || return _not_built
+    # The field of a copy under the name that the method gives it, as `snap_centering` for `snap.centering`.
+    if _is_kept(s.source, x)
+        kept = _copied_field(s, x)
+        kept isa _Built && return kept.value
+    end
     facts = s.source.build
     known = facts.frame.values
     if haskey(known, x)
@@ -568,8 +578,9 @@ function _kr_static(x, env)
 end
 _kr_begin_static(env, code) = Expr(:block, _kr_call(:_static_begin, env), code)
 # The code of a condition for a place that stands before the lines which it asks about (`_kernel_known_early`).
-_kr_early(x) = x isa Expr ? Expr(x.head, Any[_kr_early(a) for a in x.args]...) :
-    x isa GlobalRef && x.name === :_kernel_known_field ? GlobalRef(x.mod, :_kernel_known_early) : x
+_kr_early(x) = x isa Expr ? Expr(x.head, Any[_kr_early(a) for a in x.args]...) : !(x isa GlobalRef) ? x :
+    x.name === :_kernel_known_field ? GlobalRef(x.mod, :_kernel_known_early) :
+    x.name === :_kernel_ref ? GlobalRef(x.mod, :_kernel_ref_early) : x
 
 # The parts of `a && b && c` or `a || b || c`, when the build could know one.
 function _kr_leaves(c)
@@ -2239,6 +2250,7 @@ function _kernel_copied(s, d::Symbol, n::Symbol)
         # A quantity of the run, or a name that nothing has given a value. The field of a copy that was made
         # without a quantity takes one here, as where a text assigns it.
         if _declared(ctx, n) && haskey(ctx.build.kept, d)
+            _check_kept_given(ctx, n)
             fresh = !_declared(ctx, d)
             _note_kept_given!(s, d)
             fresh && _slot_like!(ctx, d, n)

@@ -453,6 +453,7 @@ mutable struct _BuildFacts
     text_names::Dict{Symbol,_TextName} # the quantity of each name that a text assigns => the name (`_field_slot`)
     beside_input::Dict{Symbol,Symbol} # an input of the method with the name of such a field of `fixed` => the name that the field has (`_held_named`)
     kept_read::Set{Symbol}           # the names of `kept` that were read as what the build knows (`_kept_built`)
+    kept_given::Set{Symbol}          # once the methods are built: the names of `kept` that they give a value of the run in every run (`_is_kept_left`)
 end
 _BuildFacts() = _BuildFacts(_BuildFrame(), Dict{Any,Symbol}(), Any[], Any[], :static, 0, Set{Symbol}(), identity, Set{Symbol}(), Symbol[],
     Dict{Symbol,Vector{Symbol}}(), _BankLength[], Any[], IdDict{Any,Any}(), Dict{Symbol,Any}(), Dict{Symbol,Any}(), Dict{Symbol,Any}(), Any[],
@@ -461,7 +462,7 @@ _BuildFacts() = _BuildFacts(_BuildFrame(), Dict{Any,Symbol}(), Any[], Any[], :st
     Set{Symbol}(), Set{Symbol}(), Any[], Dict{Symbol,Pair{Symbol,Symbol}}(), Any[], Pair{String,Symbol}[], Any[], Any[], Any[], Any[], nothing,
     IdDict{Any,Vector{Any}}(), Set{Symbol}(), Any[], Any[], Any[], (), Tuple{Symbol,UnitRange{Int},Symbol}[],
     IdDict{Dict{Symbol,Any},Dict{Symbol,_BoundName}}(), IdDict{Dict{Symbol,Any},Dict{Symbol,_GivenBy}}(), _KnownChange[], Int[],
-    Dict{Symbol,Any}(), Dict{Symbol,Tuple{Symbol,Symbol}}(), 0, "", Dict{Symbol,_TextName}(), Dict{Symbol,Symbol}(), Set{Symbol}())
+    Dict{Symbol,Any}(), Dict{Symbol,Tuple{Symbol,Symbol}}(), 0, "", Dict{Symbol,_TextName}(), Dict{Symbol,Symbol}(), Set{Symbol}(), Set{Symbol}())
 
 # The arguments are a dictionary, since each call and each lifted operand adds
 # names: a `NamedTuple` of them would be a new type, and new code, every time.
@@ -759,7 +760,22 @@ function _copied_field(s, slot::Symbol)
     ctx = s.source
     known = _kept_built(ctx, slot)
     isnothing(known) || return known
-    _is_kept(ctx, slot) && get(ctx.build.given, slot, _LEFT) == _LEFT || return slot
+    _check_kept_given(ctx, slot)
+    slot
+end
+# Whether only an arm or a loop that has ended gave the field `slot` of a copy a value of the run. What takes the copy whole
+# reads the field too: a function or an output (`_pack!`), and another copy (`_kernel_copied`).
+_is_kept_left(ctx, slot::Symbol) = _is_kept(ctx, slot) && _declared(ctx, slot) &&
+    get(ctx.build.given, slot, _LEFT) < 0 && slot ∉ ctx.build.kept_given
+# The fields of copies that the method just built gives a value in every run, for the outputs, which are made when what
+# the build noted of its lines is gone (`_note_shared!`). A field that another method can leave out is none.
+function _note_kept_sure!(sure::Set{Symbol}, ctx)
+    for (slot, depth) in ctx.build.given
+        _is_kept(ctx, slot) && (depth < 0 ? delete!(sure, slot) : push!(sure, slot))
+    end
+end
+function _check_kept_given(ctx, slot::Symbol)
+    _is_kept_left(ctx, slot) || return
     name, value = _said_name(ctx, slot), repr(_known_value(ctx, ctx.build.kept[slot]))
     throw(ArgumentError("$name is read here, and a line gives it a value of the run under a condition or in a loop. Where " *
         "the run leaves that line out, $name is $value, which the build knew when the copy was made, and the run cannot " *
@@ -2649,6 +2665,7 @@ Base.@nospecializeinfer function _kernel_bodies(ctx, @nospecialize(states::Tuple
     # What an entry without `!` returns of the names that its text assigns. They are the method's own
     # (`_kr_owns`), so none of them is a quantity of the state that a caller could select.
     returned = Dict{Symbol,Any}()
+    sure = Set{Symbol}()
     for name in _julia_names(entries)
         isdefined(members,name) && getfield(members,name) isa _KernelRoutine ||
             throw(ArgumentError("unknown reactive method $name"))
@@ -2665,9 +2682,11 @@ Base.@nospecializeinfer function _kernel_bodies(ctx, @nospecialize(states::Tuple
         else
             push!(bodies, _kernel_invoke(env, method, actuals...))
         end
+        _note_kept_sure!(sure, ctx)
         _note_shared!(env)
         _end_known!(ctx.build)
     end
+    union!(ctx.build.kept_given, sure)
     # No text that was read as an extension's named a value that the method came to have (kernel_extensions.jl).
     _check_named(env, readers)
     # Nor is an input that the builder's caller added for an extension such a value. A text of an extension reads it.

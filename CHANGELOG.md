@@ -45,10 +45,10 @@ this file. An entry that breaks something a dependant relies on says
   `if n > 5; snap.centering = 3.0; end`, the question
   `isnothing(snap.centering)` was answered with `false` where the run had
   left that line out. Rerun a method with such a text. Giving the copy to a
-  function counts as a read of the field, also where the function does not
-  use it.
-- The field of a copy under the name that the method gives it,
-  `snap_centering`, is still refused. Write `snap.centering`.
+  function, copying it again and returning it among the `outputs` each count
+  as a read of the field, also where nothing uses it.
+- The method keeps the field under the name `snap_centering`, and a text
+  that asks for that name gets the same answer and the same refusals.
 - A function of Julia that is given the whole state, as in `f(inner)`, gets
   such a field too, `nothing` or a `Symbol`. The field was left out of the
   named tuple that the function got: a function that read it stopped the run

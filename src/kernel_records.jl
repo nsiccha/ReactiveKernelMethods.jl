@@ -1718,6 +1718,7 @@ end
 Base.@nospecializeinfer function _pack!(ctx, @nospecialize(record))
     record isa Symbol && return record
     record isa _KernelWhole && _kernel_slots(record)
+    foreach(slot -> _check_kept_given(ctx, slot), _record_slots(record))
     get!(ctx.packs, record) do
         slots = filter(n -> _declared(ctx, n), _record_slots(record))
         ports = Symbol[Symbol(:field_, i) for i in eachindex(slots)]

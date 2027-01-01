@@ -193,6 +193,7 @@ end
         ("asked", PART, "snap = inner\nadd!(inner)\n$(asks("snap.centering"))", 10.0, 20.5),
         ("`copy(inner)`", PART, "snap = copy(inner)\nadd!(inner)\n$(asks("snap.centering"))", 10.0, 20.5),
         ("of a copy", PART, "snap = inner\nlast = snap\n$(asks("last.centering"))", 10.0, 20.5),
+        ("asked by the name that the method gives the field", PART, "snap = inner\n$(asks("snap_centering"))", 10.0, 20.5),
         ("as an argument", "$PART\nshow!(by) = begin\n$(asks("by"))\nend", "snap = inner\nshow!(snap.centering)", 10.0, 20.5),
         ("to a function", PART, "snap = inner\nadd!(inner)\nr = asked(snap)", 10.0, 20.5),
         ("to a function that counts its fields", PART, "snap = inner\nr = fields(snap)", 3.0, 3.0),
@@ -207,6 +208,10 @@ end
             asks("snap.centering"), 24.0, 24.0),
         ("written and asked in one arm", PART, "snap = inner\nif n < 5\nsnap.centering = 3.0\n$(asks("snap.centering"))\nend",
             23.0, 23.0),
+        ("written and asked in a loop", PART, "snap = inner\nfor i in 1:2\nsnap.centering = 3.0\n$(asks("snap.centering"))\nend",
+            23.0, 23.0),
+        ("written and asked by that name in a loop", PART, "snap = inner\nfor i in 1:2\nsnap.centering = 3.0\n" *
+            "$(asks("snap_centering"))\nend", 23.0, 23.0),
         ("of a copy that was written", PART, "snap = inner\nsnap.centering = 3.0\nlast = snap\n$(asks("last.centering"))",
             23.0, 23.0),
         ("written by an update that asks it then", "$PART\nset!(t) = begin\nt.centering = 3.0\n$(asks("t.centering"))\nend",
@@ -236,6 +241,37 @@ end
     @test_throws "`inner.field`" built(state, NONE, (:r,))
     # With a prior the field is a value of the run in the copy too.
     @test built(state, SOME, (:r,)) isa Any
+end
+
+# A line writes the copy's field in some runs only, here in none, and the copy is used as a whole after it. The field is
+# `nothing` in Julia then, and the run has no value for it.
+@testset "a copy's field that only some runs write: $(said), $name" for (said, write) in (
+            ("under a condition", "if n > 5\nsnap.centering = 3.0\nend"),
+            ("in a loop that takes no step", "for i in 1:m\nsnap.centering = 3.0\nend")),
+        (name, use, out) in (
+            ("asked", "r = isnothing(snap.centering) ? 10.0 : 20.0", :r),
+            ("asked by the name that the method gives the field", "r = isnothing(snap_centering) ? 10.0 : 20.0", :r),
+            ("to a function", "r = asked(snap)", :r),
+            ("to a function that counts its fields", "r = fields(snap)", :r),
+            ("in a tuple", "r = first_asked((snap, 1.0))", :r),
+            ("a copy of it, asked", "last = snap\nr = isnothing(last.centering) ? 10.0 : 20.0", :r),
+            ("a copy of it, to a function", "last = snap\nr = asked(last)", :r),
+            ("a splat of it, asked", "rec = (; snap..., extra=2.0)\nr = isnothing(rec.centering) ? 10.0 : 20.0", :r),
+            ("a splat of it, to a function", "rec = (; snap..., extra=2.0)\nr = asked(rec)", :r),
+            ("an output", "r = 1.0", :snap),
+            ("a copy of it as an output", "last = snap", :last),
+            ("a splat of it as an output", "rec = (; snap..., extra=2.0)", :rec))
+    state = text("n, prior, r, m", PART, "snap = inner\n$write\n$use")
+    none, some = merge(NONE, (; m=0)), merge(SOME, (; m=0))
+    @test_throws "under a condition or in a loop" built(state, none, (out,))
+    @test built(state, some, (out,)) isa Any
+end
+@testset "a copy's field that a line writes in every run after that" begin
+    first_write = "snap = inner\nif n > 5\nsnap.centering = 3.0\nend\n"
+    state = text("n, prior, r", PART, first_write * "snap.centering = 4.0\nr = asked(snap)")
+    gives(state, NONE, (; r=24.0, snap=(; n=1.0, prior=nothing, centering=4.0)))
+    # A field of the copy that is a value of the run in every run can be read beside it.
+    gives(text("n, prior, r", PART, first_write * "r = snap.n"), NONE, (; r=1.0))
 end
 
 @testset "a function that is given the whole state" begin
