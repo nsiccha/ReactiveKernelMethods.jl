@@ -8,9 +8,12 @@ using Test, ReactiveKernelMethods
 python(x::Bool) = x ? "True" : "False"
 python(x::Integer) = "np.int64($x)"
 python(x::AbstractFloat) = "np.float64($(repr(Float64(x))))"
-python(x::AbstractVector) = "np.array([$(join(map(python, x), ","))])"
-python(x::AbstractMatrix) = "np.array([$(join(map(python, eachrow(x)), ","))])"
-python(x::AbstractArray{<:Any,3}) = "np.array([$(join(map(python, eachslice(x; dims=1)), ","))])"
+# An array without an entry keeps its axes, as the matrix with no row and three columns.
+python(x::AbstractArray) = isempty(x) ? "np.zeros($(size(x)), np.$(numpy_type(eltype(x))))" :
+    "np.array([$(join(map(python, ndims(x) == 1 ? x : eachslice(x; dims=1)), ","))])"
+numpy_type(::Type{Bool}) = "bool_"
+numpy_type(::Type{<:Integer}) = "int64"
+numpy_type(::Type{<:AbstractFloat}) = "float64"
 python(x::Union{Tuple,NamedTuple}) = "($(join(map(python, Tuple(x)), ","))$(isempty(x) ? "" : ","))"
 python(::Nothing) = "None"
 # The generated module takes a named tuple as its values, and returns one as a dictionary.

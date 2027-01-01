@@ -1194,9 +1194,6 @@ function _has_flat(@nospecialize(x))
     end
     false
 end
-# Whether `x` is or holds a matrix of one row of any kind, a transposed vector among them.
-_has_one_row(@nospecialize(x)) = x isa Union{Tuple,NamedTuple} ? any(i -> _has_one_row(getfield(x, i)), 1:nfields(x)) :
-    x isa AbstractMatrix && size(x, 1) == 1
 function _kept_example(@nospecialize(x), entries::Bool=false)
     _has_row(x) || return x
     x isa _Row && return entries ? _row_matrix(x) : _array_example(_layout_eltype(x), axes(x), ())
@@ -1639,8 +1636,8 @@ function _choice_said(s, rule::_LayoutRule)
             "built. Instead, $advice. ", true
     end
     _layout_known(a) && _layout_known(b) || return "", false
-    _same_layout(a, b) && return "An arm of this choice is or holds a matrix of one row or a transposed vector. Julia can " *
-        "calculate in different ways with the two, so the build gives such a choice no shape. ", false
+    _same_layout(a, b) && return "One arm of this choice is or holds a matrix of one row, and the other a transposed vector " *
+        "in its place. Julia can calculate in different ways with the two, so the build gives such a choice no shape. ", false
     "The arms of this choice, $(typeof(a)) and $(typeof(b)), must agree in type and array axes. ", false
 end
 
@@ -1951,19 +1948,23 @@ end
 # the second pass asks, so no name that has a shape from elsewhere is given another one by these.
 # - The arms of a choice must have one layout, which is then that of the choice, whichever arm runs or is built. For the
 #   question whether the value is one number, two numbers of any type are enough.
-#   No arm may be a matrix of one row: a transposed vector has the same layout (`_same_layout`), and Julia can give what
-#   reads the choice another shape for the two, as `A * w` and `transpose(v) * w`. `_check_rows` knows a name as the one or
-#   the other, and not as either. Only `_check_arms` goes on with two of one kind.
+#   A matrix of one row does not go with a transposed vector, although both have the same layout (`_same_layout`): Julia can
+#   give what reads the choice another shape for the two, as `A * w` and `transpose(v) * w`, and `_check_rows` knows a name
+#   as the one or the other, and not as either. It asks again where a name that an arm reads holds a transposed vector.
+#   Where the condition asks sizes alone, as `size(V, 2) == 0`, its answer is known, and the choice has the layout of the arm
+#   that is taken (`_size_answer`). The other arm can be of another size, or have no value at this one.
 # - What a `let` or a block binds has the layout of its value there. A function that it defines has none, also where the
 #   module has one of that name, and neither has a name that a loop or an arm gives a value.
 function _layout_of_form(x::Expr, env::Dict{Symbol,Any}, author::Module)
     if x.head === :do && Meta.isexpr(first(x.args), :call)
         return _layout_expr(_do_as_call(x), env, author)
     elseif x.head in (:if, :elseif) && length(x.args) == 3
+        taken = _asks_arms(env) ? nothing : _size_answer(first(x.args), env, author)
+        isnothing(taken) || return _layout_expr(x.args[taken ? 2 : 3], env, author)
         a, b = _layout_expr(x.args[2], env, author), _layout_expr(x.args[3], env, author)
         _tell_apart!(env, x, a, b)
         _layout_known(a) && _layout_known(b) && _same_layout(a, b) || return _unknown_layout
-        return !_has_one_row(a) || _asks_arms(env) && isnothing(_arms_apart(a, b)) ? a : _unknown_layout
+        return isnothing(_arms_apart(a, b)) ? a : _unknown_layout
     elseif x.head in (:&&, :||)
         return all(a -> _layout_expr(a, env, author) isa Bool, x.args) ? false : _unknown_layout
     elseif x.head in (:let, :block)
@@ -2146,6 +2147,8 @@ function _layout_expr(@nospecialize(x), env::Dict{Symbol,Any}, author::Module)
         return _layout_made(f, operands, env, author)
     elseif !dotted && f === :reshape && haskey(env, _SECOND_PASS) && _layout_callee(scope, f) === Base.reshape
         return _reshaped_layout(operands, env, author)
+    elseif !dotted && f === :repeat && haskey(env, _SECOND_PASS) && _layout_callee(scope, f) === Base.repeat
+        return _repeated_layout(operands, env, author)
     elseif !dotted && length(operands) == 1 && haskey(env, _SECOND_PASS) && _layout_callee(scope, f) === LinearAlgebra.I
         axis = _size_axis(only(operands), env, author)
         return isnothing(axis) ? _unknown_layout : LinearAlgebra.Diagonal(_array_example(Bool, (_plain_axis(axis),), ()))

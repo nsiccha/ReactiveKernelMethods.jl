@@ -24777,11 +24777,10 @@ const DECIDED = (
 end
 
 # A matrix of one row and a transposed vector have the same type of entries and the same axes, and Julia gives `r * w` another
-# shape for the one than for the other: `[5.0]` and `5.0`. So a choice with either has no shape, whatever reads it, and
-# whichever arm stands first.
-@testset "a choice with a matrix of one row has no shape: $choice" for (choice, products) in (
+# shape for the one than for the other: `[5.0]` and `5.0`. So a choice between the two has no shape, whatever reads it, and
+# whichever arm stands first. Two of one kind have one (test/arms_of_a_choice.jl).
+@testset "a choice of a matrix of one row and a transposed vector has no shape: $choice" for (choice, products) in (
         (:(u > 0 ? A : transpose(w)), ([5.0], 5.0)), (:(u > 0 ? transpose(w) : A), (5.0, [5.0])),
-        (:(u > 0 ? A : 2 .* A), ([5.0], [10.0])), (:(u > 0 ? transpose(w) : transpose(2 .* w)), (5.0, 10.0)),
         (:(let v = w; u > 0 ? A : transpose(v) end), ([5.0], 5.0)))
     in_julia(u) = Base.invokelatest(Core.eval(UpdateSyntaxPlain, :((u, w, A) -> $choice * w)), u, [1.0, 2.0], [1.0 2.0])
     @test (in_julia(1.0), in_julia(-1.0)) == products
@@ -24797,13 +24796,15 @@ end
         end
         @test occursin("cannot infer sampler layout for r", said)
         # The reason is given where the choice is the whole right side.
-        @test occursin("An arm of this choice is or holds a matrix of one row or a transposed vector. ", said) ==
+        @test occursin("One arm of this choice is or holds a matrix of one row, and the other a transposed vector", said) ==
             Meta.isexpr(choice, :if)
     end
 end
-# The same for a matrix of one row inside a tuple and a named tuple, by the function that the build asks. The last two hold none.
+# The same for a matrix of one row inside a tuple and a named tuple, by the function that the build asks. The last
+# four have arms of one kind.
 @testset "a choice of tuples: $choice" for (choice, shaped) in (
         (:(u > 0 ? (u, A) : (u, transpose(w))), false), (:(u > 0 ? (; k=u, r=transpose(w)) : (; k=u, r=A)), false),
+        (:(u > 0 ? (u, A) : (u, 2 .* A)), true), (:(u > 0 ? (u, transpose(w)) : (u, transpose(2 .* w))), true),
         (:(u > 0 ? (u, w) : (u, 2 .* w)), true), (:(u > 0 ? (; k=u, r=w) : (; k=u, r=2 .* w)), true))
     names = Dict{Symbol,Any}(:u => 1.0, :w => [1.0, 2.0], :A => [1.0 2.0], ReactiveKernelMethods._SECOND_PASS => true)
     found = ReactiveKernelMethods._layout_expr(choice, names, UpdateSyntax)

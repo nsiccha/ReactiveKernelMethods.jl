@@ -31,7 +31,11 @@ const LINES = Any[
     :(if length(x) == 0; x; else; low = LowerTriangular(L); low \ x; end),
     :(log(hypot(lambda, norm(x)))), :(sum(T; dims=2)), :(vec(sum(T .* T; dims=1))), :(maximum(T; dims=1)), :(all(T .> 2; dims=2)),
     :(sum(x; dims=1)), :(sum(x; dims=2)),
-    :(1 + only(x[1:1])), :(T[2:end, 2:end]), :(T[2:end, 1]), :(x[2:end]),
+    :(repeat(x, size(T, 1))), :(repeat(x, 2, 3)), :(repeat(T, 2, length(x))), :(0.5 .* repeat(x, 1)),
+    :(length(x) == 2 ? x : vcat(x, 1.0)), :(size(T, 2) > 2 && length(z) != 4 ? T : A), :(!(length(x) >= 3) || size(A, 1) == 5 ? 1.0 : x),
+    :(let d = length(x); if d == 2; (x, 1.0); elseif d < 2; x; else; (A, x); end; end),
+    :(size(T, 2) == 3 ? x[3] : x[1]), :(lambda > 0 && length(x) == 7 ? 1 : x),
+    :(x[1] > 0 ? T[1:1, 1:1] : 2 .* T[1:1, 1:1]), :(1 + only(x[1:1])), :(T[2:end, 2:end]), :(T[2:end, 1]), :(x[2:end]),
 ]
 shape(@nospecialize(x)) = x isa AbstractArray ? (eltype(x), size(x)) : x isa Tuple ? map(shape, x) : typeof(x)
 function shapes(line, d, n)
@@ -136,6 +140,36 @@ end for (d, r) in ((3, 2), (2, 1))]
 end
 @testset "JAX" begin
     Main.JAXOfCases.test_jax((string("walker_", join(size, "_")) => case for (size, case) in CASES)...)
+end
+
+# A choice by a size has the shape of the arm that is taken. The other arm has another size here, and for a loading without a
+# column Julia has no decomposition.
+ReactiveKernels.@kernel function spread_of(loading)
+    result = if size(loading, 2) == 0
+        (loading, zeros(0))
+    else
+        factor = eigen(Symmetric(transpose(loading) * loading))
+        (loading * factor.vectors, 1 ./ (1 .+ factor.values))
+    end
+    return result
+end
+@kernel spread_state(total) = begin
+    step!(; loading) = begin
+        basis, weights = spread_of(loading)
+        total = (basis .* transpose(weights)) * transpose(basis)
+    end
+end
+const SPREADS = [r => let loading = [0.1 * i + j^2 for i in 1:3, j in 1:r], factor = eigen(Symmetric(transpose(loading) * loading))
+    want = r == 0 ? zeros(3, 3) : loading * factor.vectors * Diagonal(1 ./ (1 .+ factor.values)) * transpose(loading * factor.vectors)
+    (compile_state_transition(spread_state, :step!, (; total=zeros(3, 3), loading); outputs=(:total,), bindings=(; spread_of)), (want,))
+end for r in (0, 1, 2)]
+@testset "a choice by a size, $r columns" for (r, (s, want)) in SPREADS
+    for got in (run!(s), transition!(prepare_julia(s)))
+        @test got.total ≈ only(want)
+    end
+end
+@testset "JAX of a choice by a size" begin
+    Main.JAXOfCases.test_jax((string("spread_", r) => case for (r, case) in SPREADS)...)
 end
 
 # What Julia keeps in a type of its own has no quantity to stand in.
