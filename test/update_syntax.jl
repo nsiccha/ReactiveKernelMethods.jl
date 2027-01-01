@@ -23477,11 +23477,12 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         # An equation of a state for the name, with a value of the run on its right, meets the same words.
         @test_throws no_write("fast", "it") compile_state_transition(S.constant_named_by_run, :add!, (; a=1.0); outputs=(:a,),
             constants=(; fast=true))
-        # The table of `constants`: a list where the input has a value, and fields of an input that is no named tuple.
+        # The table of `constants`: a list whose entries have fields of both kinds (test/constants_of_lists.jl), and
+        # fields of an input that is no named tuple.
         listed = (; without..., bucket=(; without.bucket..., parts=((; flag=true, v=1.0), (; flag=false, v=2.0))))
-        @test_throws "`constants` gives bucket.parts as a list, and bucket.parts is an input too; a list of parts with fields " *
-            "of both kinds is not taken yet" compile_state_transition(S.fixed_parts, :table!, listed; outputs=(:a,),
+        with_list = compile_state_transition(S.fixed_parts, :table!, listed; outputs=(:a,),
             constants=(; fixed..., bucket=(; fixed.bucket..., parts=((; flag=true), (; flag=false)))))
+        @test run!(with_list).a == transition!(prepare_julia(with_list)).a == run!(fixes(:table!)).a
         @test_throws "`constants` fixes fields of bucket.loading, and the input bucket.loading is no named tuple" compile_state_transition(
             S.fixed_parts, :table!, without; outputs=(:a,), constants=(; fixed..., bucket=(; fixed.bucket..., loading=(; first=1))))
         # A size that no array of an entry gives follows from a number of an entry, which
