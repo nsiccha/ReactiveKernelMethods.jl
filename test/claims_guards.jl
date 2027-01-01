@@ -87,7 +87,7 @@ const PYTHON_NUMERICS = Dict(
             "tangents, the carried density terms, Newton re-optimization of unit copies, the loading update " *
             "and the optimizer's loop",
         names=["jax.custom_jvp", "jax.lax.cond", "jax.lax.fori_loop", "jax.lax.map", "jax.lax.scan",
-            "jax.value_and_grad", "jnp.all", "jnp.any", "jnp.arange", "jnp.argmax", "jnp.array",
+            "jax.value_and_grad", "jax.vjp", "jnp.all", "jnp.any", "jnp.arange", "jnp.argmax", "jnp.array",
             "jnp.atleast_1d", "jnp.concatenate", "jnp.dot", "jnp.empty", "jnp.full_like", "jnp.isfinite",
             "jnp.isnan", "jnp.log", "jnp.maximum", "jnp.moveaxis", "jnp.ndim", "jnp.pad", "jnp.reshape",
             "jnp.sum", "jnp.tril", "jnp.vdot", "jnp.where", "jnp.zeros", "jnp.zeros_like"]),
@@ -228,6 +228,8 @@ const RK_FIELD_READS = Dict(
     # ReactiveKernels' own `getproperty`, which Julia compiles once for each
     # kernel's specification.
     "src/resolve_method.jl" => [:graph => 2, :ports => 1],
+    # `_station_pull_slope`, which gives the derivative of a kernel the kernel's inputs.
+    "src/svi_station_terms.jl" => [:have_names => 1],
     # `_sampler_binding`, which makes a kernel of the module a kernel of a method, with its inputs and results.
     "src/sampler_transition.jl" => [:have_names => 1, :want_names => 1],
     # `_kernel_example`, which asks a kernel for the layouts of its results; `_default_wanted`, which names an argument

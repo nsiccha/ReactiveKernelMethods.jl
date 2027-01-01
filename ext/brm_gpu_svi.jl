@@ -110,9 +110,15 @@ function _svi_compile(py, problem, run, c, dir)
     _svi_bind(py, py.modules.load_module(path), raw, _py(density.partition_data), problem, run, c, dir)
 end
 
-# `generated_terms=false` keeps the hand-written station term of python/rkm_svi.py,
-# for the comparison of the two. The term of a learned field sweep is still that one.
-function _svi_bind(py, model, raw, owners, problem, run, c, dir; generated_terms=isnothing(get(problem, :field_sweep, nothing)))
+# Whether a fit takes the generated station term (src/svi_station_terms.jl) in the
+# place of the hand-written one of python/rkm_svi.py. It is off: the generated
+# term is the slower one on a GPU, and its derivative is built with Enzyme, which
+# the caller has to load. The tests run fits with both. A learned field sweep has
+# the hand-written term either way.
+const _SVI_GENERATED_TERMS = Ref(false)
+
+function _svi_bind(py, model, raw, owners, problem, run, c, dir;
+        generated_terms=_SVI_GENERATED_TERMS[] && isnothing(get(problem, :field_sweep, nothing)))
     function load(name, source)
         path = joinpath(dir, name * ".py")
         write(path, source)
