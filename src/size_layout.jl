@@ -99,7 +99,7 @@ function _axes_from_sizes(sizes, env::Dict{Symbol,Any}, author::Module)
 end
 # Whether a shape in `x` follows from a size, so that the names which stand for one are to be looked up.
 _makes_from_sizes(@nospecialize(x)) = x isa Expr && x.head ∉ (:quote, :inert) &&
-    (x.head === :call && (f = first(x.args); (f isa GlobalRef ? f.name : f) in (_MADE_FROM_SIZES..., :reshape, :I)) ||
+    (x.head === :call && (f = first(x.args); (f isa GlobalRef ? f.name : f) in (_MADE_FROM_SIZES..., :reshape, :repeat, :I)) ||
      x.head === :ref && any(i -> Meta.isexpr(i, :call, 3) && first(i.args) in (:(:), GlobalRef(Base, :(:)), Base.Colon()), x.args[2:end]) ||
      any(_makes_from_sizes, x.args))
 
@@ -134,6 +134,21 @@ function _size_of(s, n::Symbol, open::Tuple=())
         agrees(_size_in_rule(s, rule, findfirst(==(n), rule.outputs)::Int, (open..., n))) || return nothing
     end
     found
+end
+# Whether each line that gives the quantity `n` a value makes an array from sizes, as `zeros(0)` and `fill(v, length(x))` do,
+# or copies one that is made so.
+function _all_from_sizes(s, n::Symbol, open::Tuple=())
+    layouts = s.layouts
+    (isnothing(layouts) || n in s.entries || n in open || any(h -> first(h) === n, layouts.handed)) && return false
+    lines = Any[rule for rules in (layouts.asked, layouts.rules) for rule in rules if n in rule.outputs && !_goes_back(rule.infer)]
+    !isempty(lines) && all(lines) do rule
+        _gives_same(rule.infer) && return _all_from_sizes(s, only(rule.inputs), (open..., n))
+        rule = _own_rule(rule)
+        math = rule.infer
+        math isa _MathLayout && length(math.expressions) == length(rule.outputs) || return false
+        x = math.expressions[findfirst(==(n), rule.outputs)::Int]
+        Meta.isexpr(x, :call) && _size_function(first(x.args), math.author) in (zeros, ones, fill)
+    end
 end
 function _size_in_rule(s, rule::_LayoutRule, place::Int, open::Tuple)
     _gives_same(rule.infer) && return _size_of(s, only(rule.inputs), open)
@@ -202,6 +217,27 @@ end
 _subtracts(@nospecialize(x)) = x isa _AxisCalculation && (x.op === :- || _subtracts(x.left) || _subtracts(x.right))
 _plain_axis(x::_NamedExtent) = x.origin isa Int ? Base.OneTo(x.count) : x
 
+# What the condition `x` of a choice says where it compares sizes, as `size(V, 2) == 0` and `length(x) > 1 && d != 0` do.
+# `nothing` for any other condition, whose answer the run has.
+function _size_answer(@nospecialize(x), env::Dict{Symbol,Any}, author::Module)
+    haskey(env, _SECOND_PASS) || return nothing
+    x = _strip_block(x)
+    if Meta.isexpr(x, (:&&, :||), 2)
+        # One `false` decides `&&` and one `true` decides `||`, whatever the other part says.
+        a, b, one = _size_answer(x.args[1], env, author), _size_answer(x.args[2], env, author), x.head === :||
+        return a === one || b === one ? one : isnothing(a) || isnothing(b) ? nothing : !one
+    end
+    Meta.isexpr(x, :call) || return nothing
+    fn, operands = _size_function(first(x.args), author), x.args[2:end]
+    if fn === (!) && length(operands) == 1
+        found = _size_answer(only(operands), env, author)
+        return isnothing(found) ? nothing : !found
+    end
+    fn in (==, !=, <, <=, >, >=, ===, !==) && length(operands) == 2 || return nothing
+    a, b = _size_axis(first(operands), env, author), _size_axis(last(operands), env, author)
+    isnothing(a) || isnothing(b) ? nothing : fn(a.count, b.count)::Bool
+end
+
 # `reshape(x, sizes...)`.
 function _reshaped_layout(operands, env::Dict{Symbol,Any}, author::Module)
     length(operands) >= 2 || return _unknown_layout
@@ -219,4 +255,17 @@ function _reshaped_layout(operands, env::Dict{Symbol,Any}, author::Module)
     isnothing(ax) && return _unknown_layout
     prod(length, ax) == length(whole) || throw(DimensionMismatch("`reshape` of $(length(whole)) entries to $(join(map(length, ax), "×"))"))
     _array_example(T, ax, ())
+end
+# `repeat(x, sizes...)`, with a size for each axis of `x` or more. The keywords `inner` and `outer` have no layout.
+function _repeated_layout(operands, env::Dict{Symbol,Any}, author::Module)
+    length(operands) >= 2 && !any(a -> Meta.isexpr(a, (:parameters, :kw)), operands) || return _unknown_layout
+    x = _layout_expr(first(operands), env, author)
+    x isa AbstractVecOrMat && length(operands) - 1 >= ndims(x) || return _unknown_layout
+    ax = Any[]
+    for (k, size) in enumerate(operands[2:end])
+        times = _size_axis(size, env, author)
+        isnothing(times) || times.count < 0 ? (return _unknown_layout) :
+            push!(ax, _plain_axis(k > ndims(x) ? times : _computed_extent(:*, _extent(axes(x, k)), times)))
+    end
+    _array_example(_layout_eltype(x), Tuple(ax), ())
 end

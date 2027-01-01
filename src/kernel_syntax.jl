@@ -1699,7 +1699,7 @@ function _state_texts(caller, defs, layered=(), equations=(), defaults=(), field
     end
     foreach(((n, x),) -> share!(n, x, false), defaults)
     union!(texts.held, entries)
-    foreach(m -> union!(texts.held, _made_here!(Symbol[], m.body, caller)), values(texts.methods))
+    foreach(m -> union!(texts.held, _made_here!(Symbol[], m.body, caller, keys(texts.methods))), values(texts.methods))
     isempty(texts.held) || foreach(m -> _note_entries!(texts.held, m.body), values(texts.methods))
     function part!(x, own)
         x isa Expr || return
@@ -1750,11 +1750,13 @@ function _names_given!(names::Vector{Symbol}, x)
     foreach(a -> _names_given!(names, a), x.args)
     names
 end
-# The names that the lines of `x` give such a state.
-function _made_here!(names::Vector{Symbol}, x, caller)
+# The names that the lines of `x` give such a state. `own` are the methods of the text, where its calls still have the names
+# that the author wrote: a method goes before a state of the module that has the same name.
+function _made_here!(names::Vector{Symbol}, x, caller, own=())
     x isa Expr && x.head ∉ (:quote, :inert, :->) || return names
-    Meta.isexpr(x, :(=), 2) && first(x.args) isa Symbol && _makes_one_state(caller, last(x.args)) && push!(names, first(x.args))
-    foreach(a -> _made_here!(names, a, caller), x.args)
+    Meta.isexpr(x, :(=), 2) && first(x.args) isa Symbol && _makes_one_state(caller, last(x.args)) &&
+        first(last(x.args).args) ∉ own && push!(names, first(x.args))
+    foreach(a -> _made_here!(names, a, caller, own), x.args)
     names
 end
 # The same text with `parts_2` for `parts[2]`, where `parts` is such a list and nothing in the text gives it another value.

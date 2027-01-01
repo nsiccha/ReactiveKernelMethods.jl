@@ -360,7 +360,7 @@ end
         else
             widths = dense_logsd(factor.precision)
         end
-        controls = centering_control(stations.logits[:, i])
+        controls = [centering_control(x) for x in stations.logits[:, i]]
         if isnothing(coupling)
             return vcat(mean, widths, controls)
         else
@@ -388,15 +388,18 @@ end
         for k in eachindex(batch.index)
             batch.mask[k] || continue
             i = batch.index[k]
-            mean, factor = stations.mean[:, i], station_factor(i)
-            next_mean, next = mean, factor
+            mean = stations.mean[:, i]
+            factor = station_factor(i)
+            next_mean = mean
+            next = factor
 
             if bucket.structured
                 noise = batch.normals[:, k]
                 moments = (; moment=optimizer.moment[:, i], variance=optimizer.variance[:, i], count=optimizer.count[i])
                 stepped = structured_step(mean, factor, moments, terms.local_gradient[:, k], terms.half_difference[:, :, k],
                     noise, beta1, beta2, structured_rate, structured_rank, clip_multiplier)
-                next_mean, next = stepped.next_mean, stepped.factor
+                next_mean = stepped.next_mean
+                next = stepped.factor
                 stations.log_scale[:, i], stations.loading[:, :, i] = next.log_scale, next.loading
                 optimizer.moment[:, i], optimizer.variance[:, i] = stepped.moment, stepped.variance
                 optimizer.count[i] = stepped.count
@@ -408,7 +411,8 @@ end
                 noise = batch.normals[:, :, k]
                 stepped = dense_step(mean, factor, terms.local_gradient[:, k], terms.half_difference[:, :, k],
                     terms.curvature[:, :, k], noise, positive, rate, trust, mean_trust)
-                next_mean, next = stepped.next_mean, stepped.factor
+                next_mean = stepped.next_mean
+                next = stepped.factor
                 stations.root[:, :, i], stations.precision[:, :, i] = next.root, next.precision
                 stations.entropy[i] = stepped.entropy
                 finite[k] = finite[k] & all(isfinite.(next.root)) & all(isfinite.(next.precision))
@@ -433,7 +437,8 @@ end
             # before its step.
             if !isnothing(coupling)
                 tie = coupling.loading[:, :, i]
-                link = _station_coupling(tie, coupling.noise[:, i], coupling.updates[i], bucket.rows[:, i])
+                link = _station_coupling(tie, coupling.noise[:, i], coupling.updates[i], bucket.rows[:, i], bucket.structured,
+                    bucket.scaled, bucket.subset)
                 # The coupling's text calls a structured factor's loading `low_rank`.
                 if bucket.structured
                     before = (; log_scale=factor.log_scale, low_rank=factor.loading)

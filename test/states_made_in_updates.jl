@@ -144,6 +144,29 @@ end
     test_jax((name => (build(), expected) for (name, (build, expected)) in CASES)...)
 end
 
+# A method of the text goes before a state of the module that has its name, here `counter`. So these lines make no state, and
+# a name that gets the value can be an input and can get another one.
+@kernel own_counter(total, parts) = begin
+    counter(x) = begin
+        return 2 * x
+    end
+    line!(; x) = begin
+        total = counter(x)
+        more = counter(total)
+        total = more + 1
+    end
+    loop!(; x) = begin
+        for (p,) in zip(parts)
+            once = counter(p[1])
+            total += once * x
+        end
+    end
+end
+@testset "a method with the name of a state, $method" for (method, expected) in ((:line!, 13.0), (:loop!, 31.0))
+    s = compile_state_transition(own_counter, method, (; total=1.0, parts=([1.0], [4.0, 9.0]), x=3.0); outputs=(:total,))
+    @test only(values(run!(s))) == only(values(transition!(prepare_julia(s)))) == expected
+end
+
 # What the line has to give, and what is refused.
 @testset "refused: $line" for (line, words) in (
         ("c = counter(0)\n add!(c; x=1.0)", "gives each input of `counter` a value, also one with a default: count, sum"),

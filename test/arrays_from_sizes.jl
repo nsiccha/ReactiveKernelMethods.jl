@@ -81,6 +81,13 @@ end
     handed!() = begin
         out = vcat(zeros(wide), counted!(part; slots, n=length(slots)))
     end
+    # One size for two axes.
+    square!() = begin
+        d, B = size(M, 1), length(slots)
+        both = zeros(d, d, B)
+        both[:, :, 1] = M
+        out = [sum(both), sum(ones(d, d)), sum(fill(0.5, 2 * d, d))]
+    end
     # Each way through the branch leaves an array of the one shape.
     branched!() = begin
         B = length(slots)
@@ -126,6 +133,7 @@ const CASES = (
     # 2 * 1 + 1 + 3 and 2 * 5 + 2 + 6.
     (:rounds!, [24.0]),
     (:handed!, [0.0, 0.0, 0.0, 9.0, 3.0, 6.0]),
+    (:square!, [10.0, 4.0, 4.0]),
     (:branched!, [2.0, 2.0, 2.0]),
 )
 
@@ -150,6 +158,47 @@ end
     inputs = (; INPUTS..., slots=[3, 1, 2, 5], out=zeros(4))
     @test run!(built(:named!; inputs)).out == [11.0, 2.0, 8.0, 17.0]
     @test transition!(prepare_julia(built(:named!; inputs))).out == [11.0, 2.0, 8.0, 17.0]
+end
+
+# The build decides a condition on the size of such an array, and the method has no other arm. JAX cannot read an entry of
+# an array without one, also not in an arm that never runs.
+@kernel decided(w, point, out) = begin
+    with_first(v, x) = begin
+        y = x
+        if length(v) > 0
+            y = x .+ v[1]
+        end
+        return y
+    end
+    none!() = (v = zeros(0); out = with_first(v, w))
+    one!() = (v = ones(1); out = with_first(v, w))
+    sized!() = (v = zeros(length(point)); out = with_first(v, w))
+    named!() = (d = length(point); v = fill(2.0, d); out = with_first(v, w))
+    columns!() = begin
+        v = zeros(2, 0)
+        out = w
+        if size(v, 2) > 0
+            out = w .+ v[1, 1]
+        end
+    end
+    # Both lines give `v` the same size.
+    either!() = begin
+        v = zeros(1)
+        if w[1] > 0
+            v = ones(1)
+        end
+        out = with_first(v, w)
+    end
+end
+@testset "a condition on the size of an array made from sizes" begin
+    cases = ((:none!, [1.0, 2.0]), (:one!, [2.0, 3.0]), (:sized!, [1.0, 2.0]), (:named!, [1.0, 2.0]), (:columns!, [1.0, 2.0]),
+        (:either!, [2.0, 3.0]))
+    build(method) = compile_state_transition(decided, method, (; w=[1.0, 2.0], point=Float64[], out=zeros(2)); outputs=(:out,))
+    for (method, expected) in cases
+        s = build(method)
+        @test run!(s).out == transition!(prepare_julia(s)).out == expected
+    end
+    Main.JAXOfCases.test_jax((string(method)[1:end-1] => (build(method), (expected,)) for (method, expected) in cases)...)
 end
 
 @testset "a size that the build does not know" begin
