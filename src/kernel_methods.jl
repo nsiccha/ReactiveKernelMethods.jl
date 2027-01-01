@@ -1086,6 +1086,8 @@ Base.@nospecializeinfer function _stand_formals!(s, @nospecialize(f), formals::D
     # the build knows nothing (`_unknown_default`), or another value with fields (`_fielded_default`).
     for n in _julia_names(fieldnames(typeof(f.defaults)))
         haskey(formals, n) && continue
+        # It is `nothing`, which decides what the text asks about it.
+        getfield(f.defaults, n) isa _NothingDefault && (formals[n] = _Built(nothing); continue)
         named = _named_default(s, f, formals, n, true)
         isnothing(named) && (named = _unknown_default(s, f, formals, n, true))
         isnothing(named) && (named = _fielded_default(s, f, formals, n, true))
@@ -1174,6 +1176,10 @@ end
 
 # The default of an argument that is a name, as in `noisy(; r=rng) = randn(r)`: `root` and the fields `path` read of
 # it. `build` is the assignment that gives the argument a copy, as every default is (`_kr_routine`).
+struct _NothingDefault <: Function     # the default is `nothing`
+    build::Function
+end
+(d::_NothingDefault)(scope) = d.build(scope)
 struct _NamedDefault <: Function
     root::Symbol
     path::Tuple{Vararg{Symbol}}
@@ -6307,6 +6313,18 @@ function _kr_mark_known(x, names, added, env)
     Expr(x.head,(_kr_mark_known(a,names,added,env) for a in x.args)...)
 end
 
+# The names that lines of `x` give `nothing`.
+function _kr_given_nothing!(names::Vector{Symbol}, x)
+    x isa Expr && x.head ∉ (:->,:generator,:quote) || return names
+    x.head === :(=) && length(x.args) == 2 && first(x.args) isa Symbol && last(x.args) in (:nothing,nothing,QuoteNode(nothing)) &&
+        push!(names,first(x.args))
+    foreach(a -> _kr_given_nothing!(names,a),x.args)
+    names
+end
+function _kernel_holds_nothing!(s, names::Tuple)
+    foreach(n -> s.arguments[n] = _Built(nothing), names)
+end
+
 # Whether the method `def` of a state owns the names it assigns: its name has no `!`, and it is no routine
 # that the state's text puts in place of another state's (`state.routine(...) = ...`, kernel_extensions.jl).
 # Such a routine stands in a method that is not its own and assigns the fields of the state it is written in,
@@ -6611,6 +6629,10 @@ function _kr_routine(def, line, caller; free=false, own=false, methods=Set{Symbo
     once = Set{Symbol}(n for (n,count) in _assignments!(Dict{Symbol,Int}(),body)
         if count == 1 && n ∉ pos && n ∉ kw && (free || own || n in added || n in single))
     built = _kr_mark_known(body,once,added,env)
+    # Such a name of the routine's own that is given `nothing` holds nothing else wherever the text reads it, as the name
+    # that the syntax pass makes for `f(x; part=nothing)`. What the build leaves out by that is not collected either.
+    nothings = Tuple(n for n in _kr_given_nothing!(Symbol[],named_again) if n in once && n in locals)
+    isempty(nothings) || pushfirst!(effects,_kr_call(:_kernel_holds_nothing!,env,QuoteNode(nothings)))
     # The text is read whole before an argument that nothing reads is refused, by whoever builds a method with it.
     built = _kr_told_written(wrote,env,_kr_block(Expr(:kr_early,early,built,kept,made),env,line,caller,false))
     # The names that hold a value in the text of a default, as in the body.
@@ -6626,7 +6648,8 @@ function _kr_routine(def, line, caller; free=false, own=false, methods=Set{Symbo
     followed = isempty(values) ? Pair{Symbol,Any}[] :
         Pair{Symbol,Any}[n => _as_followed(_value_in!(_TextValues(caller,_ -> true,_choices(x)),x)) for (n,x) in stated]
     built = Expr(:block,_kr_reads_julia("`$name`",Any[authored;last.(stated)],(pos...,kw...,methods...),env,caller,fields),built)
-    with_name(n,build) = haskey(named,n) ? _kr_call(:_NamedDefault,QuoteNode.(named[n])...,build) : build
+    with_name(n,build) = haskey(named,n) ? _kr_call(:_NamedDefault,QuoteNode.(named[n])...,build) :
+        any(d -> first(d) === n && isnothing(last(d)),defaults) ? _kr_call(:_NothingDefault,build) : build
     _kr_call(:_KernelRoutine,QuoteNode(name),QuoteNode(Tuple(pos)),QuoteNode(Tuple(kw)),QuoteNode(Tuple(unique(locals))),
         QuoteNode(returns),
         Expr(:->,env,built),
