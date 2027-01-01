@@ -206,7 +206,7 @@ function prepare_device(program::ResolvedMethod, @nospecialize(prototypes::Named
         if storage === nothing
             # A shared array is no storage of a chain, whatever its size.
             inputs = map(n -> n in shared ? _device_shared(examples[n]) : examples[n], program.inputs)
-            storage = _device_storage(procedure, inputs, kept_examples, functions)
+            storage = _device_storage(procedure, inputs, kept_examples, functions, to)
         end
         storage = Dict{Type,Int}(storage)
         # Leave derivative storage to ReactiveKernels, which sees all the callees.
@@ -297,12 +297,14 @@ function _device_answers(program::ResolvedMethod, @nospecialize(gradient), @nosp
     NamedTuple{kernels}(bindings), NamedTuple{functions}(bindings), get(called, cut, nothing)
 end
 
-function _device_storage(procedure, inputs::Tuple, keep::NamedTuple, externals::NamedTuple)
+# `to` says whether the chains run on a processor or on a card. Beside a step that keeps state, the two give some kernels
+# their arrays in different places, and so need different storage.
+function _device_storage(procedure, inputs::Tuple, keep::NamedTuple, externals::NamedTuple, to)
     try
-        ProceduresDevice.storage_bound(procedure, inputs...; keep, externals)
+        ProceduresDevice.storage_bound(procedure, inputs...; keep, externals, to)
     catch e
         e isa Procedures.ProcedureError || rethrow()
-        needed = ProceduresDevice.storage_needed(procedure, inputs...; keep, externals)
+        needed = ProceduresDevice.storage_needed(procedure, inputs...; keep, externals, to)
         [T => 2 * entries + 64 for (T, entries) in needed]
     end
 end
