@@ -9,6 +9,19 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.106
+
+### `check_program` accepts a copy of which the scheduler left out one half
+
+- With `cache_mode=:auto`, a copy of fields carries a field and its cache
+  flag, and the scheduler leaves out the half that nothing needs.
+  `check_program` refused some programs with such a copy, although they give
+  the right values: "tests the cache flag ..., which is true on a path where
+  ... is not current" where nothing reads the field any more, and "copies ...,
+  which is not available on every path" where the flag is written again before
+  a branch tests it. It now accepts both. An instruction or an output that
+  reads a stale field is refused as before.
+
 ## 0.1.105
 
 ### ReactiveKernels 0.2.496

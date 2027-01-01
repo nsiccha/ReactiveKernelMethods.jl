@@ -657,7 +657,7 @@ fault, for example `at program[6].body[3]`. The faults are
 - a `reserve` that takes its layout from a quantity without a value;
 - a missing field or invalid array axis in a layout, a reserve with
   mismatched layouts, or an incompatible copy, condition or loop count;
-- a cache flag that is true where its quantity is stale.
+- a cache flag that is true where its quantity is stale and can still be read.
 
 `check_program(step; readonly=(:control,))` also refuses a write to a listed
 input. `check_program(step; strict=true)` also refuses an instruction that
