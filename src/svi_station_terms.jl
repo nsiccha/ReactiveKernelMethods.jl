@@ -262,5 +262,15 @@ _mapped_control(kernels) =
 #   `mapped`, active in the inputs below;
 # - `swept_pull_slope` from `station_pull` built with `sections` and `mapped`
 #   as its last two inputs, active also in `:mapped`.
-_station_pull_slope(station_pull; active=(:point, :globals, :logits, :values)) =
-    ad_value_and_gradient_kernel(station_pull, AutoEnzyme(); active, want=:result)
+#
+# The derivative stands in a kernel of one equation. Bound by itself it would
+# be a function of the host, and a generated module would ask for it.
+function _station_pull_slope(station_pull; active=(:point, :globals, :logits, :values))
+    differentiated = ad_value_and_gradient_kernel(station_pull, AutoEnzyme(); active, want=:result)
+    inputs = Tuple(getfield(station_pull, :have_names))
+    definition = :(station_pull_slope($(inputs...)) = begin
+        value, slope = differentiated($(inputs...))
+    end)
+    PureKernel(ReactiveKernels.KernelSpec(definition; mod=@__MODULE__, bindings=(; differentiated));
+        have=inputs, want=(:value, :slope))
+end

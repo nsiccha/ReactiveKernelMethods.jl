@@ -2,27 +2,8 @@
 # station, its carried prior, and the station and global terms with their
 # slopes (src/svi_centering.jl, src/svi_station_terms.jl).
 #
-# THIS FILE HAS NOT RUN. It was written by reading, on 23 December 2026, before
-# any environment could build the two source files. It is not in
-# test/runtests.jl and goes there only after it has run. It needs
-#
-# - ReactiveKernels 0.2.261, which has the derivative kernels in several
-#   inputs, with records and tuples among the active ones, and records in
-#   comprehensions,
-# - BayesianRegressionModels 0.3.146 or later, which has `carried_density` and
-#   the slope of `centering_control`,
-# - the two source files included by the module, which needs constructs that
-#   the port adds to the front end (the end of src/svi_iteration.jl lists
-#   them): a state held by a state, also one whose methods all change
-#   nothing; a loop over a list of parts; a branch that the build decides; a
-#   method called in a comprehension; an open call that gives or takes a
-#   record.
-#
-# What is certain here and what is not. The fixtures, the references and the
-# comparisons with their tolerances are the content of this file. The lines
-# that build a piece and call it on a target are in the sections "The model"
-# and "What is generated". They follow documentation and the existing tests,
-# not a run: expect to change them first.
+# It is not in test/runtests.jl yet: the comparison with the hand-written
+# Python has not passed.
 #
 # The model supplies value and gradient, and the text writes the chain rule
 # around it (design/svi-source.md, point 3). So every test of a term also
@@ -375,13 +356,12 @@ const PREPARED = IdDict{Any,Any}()      # one native preparation per compiled me
 native(s; inputs...) = transition!(get!(() -> prepare_julia(s), PREPARED, s); inputs...)
 
 # One compiled method as generated JAX. `data` are its tables. Of the model of
-# `host` the module is given what the method's program calls, bound as a
-# consumer binds a target. `bind` refuses a name that the module does not take,
-# and the methods differ in what they call: a bucket without centering reads
-# no values of the model, and the frozen global term calls nothing. The names
-# are read off the program (`host_calls`), and `taken` gives what the module
-# itself says that its `bind` takes, for the tests that state the names.
-host_calls(s) = unique!([site.kernel for site in resolved_kernel_sites(s.program)])
+# `host` the module is given what its `bind` takes, bound as a consumer binds a
+# target. `bind` refuses any other name, and the methods differ in what they
+# call: a bucket without centering reads no values of the model, and the frozen
+# global term calls nothing. The module lists the names in `BINDINGS`, and
+# `taken` gives them to the tests that state them. The derivative of
+# `station_pull` is not among them, because the module holds it.
 python_value(x::AbstractArray) = pyimport("numpy").asarray(x)
 python_value(x::NamedTuple) = pydict(Dict(String(k) => python_value(v) for (k, v) in pairs(x)))
 python_value(x::Tuple) = pytuple(map(python_value, x))
@@ -397,12 +377,11 @@ function device(s, dir, name; data, host=nothing, inputs...)
         write(path, jax_source(s; data=keys(data)))
         generated = py.modules.load_module(path)
         takes = Tuple(Symbol(pyconvert(String, n)) for n in generated.BINDINGS)
-        calls = host_calls(s)
-        if !isempty(calls)
+        if !isempty(takes)
             model_path = joinpath(dir, host.label * "_model.py")
             write(model_path, host.source)
             supplied = side.host(py.modules.load_module(model_path))
-            generated = generated.bind(; (call => supplied[String(call)] for call in calls)...)
+            generated = generated.bind(; (call => supplied[String(call)] for call in takes)...)
         end
         (; takes, outputs=Tuple(Symbol(pyconvert(String, n)) for n in generated.OUTPUTS),
            call=side.runner(generated, python_value(data)))
@@ -532,7 +511,7 @@ RKM.@kernel running_cells(x, scale) = begin
     locate!() = begin
         y = zero(x)
         for j in eachindex(x)
-            y[j] = x[j] * scale[j] + (j > 1 ? y[j-1] : zero(eltype(x)))
+            y[j] = x[j] * scale[j] + (j > 1 ? y[j-1] : 0.0)
         end
         total = sum(y)
     end
@@ -611,7 +590,7 @@ end
             @test term.globals ≈ central(g -> value(g, at.point, station, at.logits), GLOBALS) atol=1e-6
             finite = isfinite.(at.logits)
             @test all(iszero, term.logits[.!finite])
-            @test term.logits[finite] ≈ central(l -> value(GLOBALS, at.point, station, setindex!(copy(at.logits), l, finite)),
+            any(finite) && @test term.logits[finite] ≈ central(l -> value(GLOBALS, at.point, station, setindex!(copy(at.logits), l, finite)),
                 at.logits[finite]) atol=1e-6
         end
     end

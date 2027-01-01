@@ -1,10 +1,5 @@
 """The Python side of test/svi_station_terms.jl.
 
-THIS FILE HAS NOT RUN in this form. Its comparisons with the hand-written
-Python ran on 22 December 2026 against the source text as ordinary Julia, with
-stand-ins for the model and for BRM's kernels and with slopes by central
-differences.
-
 It holds two things.
 
 - The host's part of a generated term (`host`) and one compiled call of a
@@ -52,11 +47,12 @@ ROUNDING = 1e-9
 def host(model):
     """The four names that a generated term calls of the model, from the model's module.
 
-    A generated module holds a record as a tuple in the order of its names, so
-    the values and the weights of their slope are tuples in the order in which
-    `model.constrain` returns them.
+    `model.constrain` returns its values as a tuple. A generated module gives
+    the weights of their slope as a record, in a dict by name or as a tuple,
+    and both are in the order of those values.
     """
     def model_values_slope(joint, weights):
+        weights = weights.values() if isinstance(weights, dict) else weights
         return jax.vjp(model.constrain, joint)[1](tuple(weights))[0]
 
     return dict(station_logdensity_slope=jax.value_and_grad(model.unit_log_density),
