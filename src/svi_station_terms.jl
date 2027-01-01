@@ -1,7 +1,5 @@
 # The global term and the station terms of a minibatch SVI fit.
 #
-# Not yet included by the module (see src/svi_centering.jl).
-#
 # The model is the target. It supplies value and gradient at its joint point,
 # which holds the globals and the packed coordinates of every station, under
 # four names (design/svi-source.md, point 3):
@@ -87,6 +85,9 @@
 #   over the points of a station's design.
 # - A kernel outside a state holds equations only. What calls a bound name,
 #   branches on a table or loops is a method of `_stations`.
+
+using DifferentiationInterface: AutoEnzyme
+using ReactiveKernels: ad_value_and_gradient_kernel
 
 @kernel _stations(model, plan, prior) = begin
     shared = _svi_globals()

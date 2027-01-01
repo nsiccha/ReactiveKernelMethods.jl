@@ -33,6 +33,8 @@
 # Where the joint point holds the globals and each station is its table
 # `model`.
 
+using ReactiveKernels: ad_value_and_pushforward_kernel
+
 # The row of channel c of a pattern, from the correlation of its points and the
 # factor of the channel correlation: `values` holds its weights on the parents
 # and, last, its scale, and `valid` says whether the pattern could be solved.

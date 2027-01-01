@@ -172,6 +172,6 @@ svi-iteration = ["brm_svi_iteration.jl"]
 
 # The SVI port's texts that nothing loads yet (CHANGELOG, 0.1.94). Their test
 # files have not run as a whole on any machine.
-"svi_field_source.jl" = "tests a text that the package does not load yet"
-"svi_iteration_cases.jl" = "tests a text that the package does not load yet"
-"svi_station_terms.jl" = "tests a text that the package does not load yet"
+"svi_field_source.jl" = "the package loads the text, and its methods do not all build yet"
+"svi_iteration_cases.jl" = "the package loads the text, and its methods do not all build yet"
+"svi_station_terms.jl" = "the package loads the text, and its methods do not all build yet"

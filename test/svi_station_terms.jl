@@ -84,7 +84,7 @@
 # testset records the bytes.
 module SVIStationTermsTests
 using Test, Random, LinearAlgebra
-using ReactiveKernelMethods, PythonCall
+using ReactiveKernelMethods, ReactiveKernelsPPL, ReactiveKernelsDistributionKernels, PythonCall
 import ReactiveKernelsJAX
 import ReactiveKernels
 import ReactiveKernels: prepare, ad_value_and_gradient_kernel, ad_value_and_pullback_kernel
