@@ -2042,6 +2042,11 @@ const _CALLED_LATER = Symbol("#called later")
 # So does this one, where the block around the text binds a name that the equation calls: what stands under it is a
 # dictionary of these names. Such a name goes before one of the module, as in Julia.
 const _OF_THE_BLOCK = Symbol("#of the block")
+# A recipe from a pure ReactiveKernels `@kernel` leaves module constants as bare
+# symbols in its source AST, whereas an update `@kernel` rewrites them ahead of
+# layout inference. `_field_layout` sets this key so `_layout_expr` resolves them
+# in the recipe's module when no local or parameter binds the name.
+const _MODULE_VALUES = Symbol("#module values")
 # And so does this one, for `_check_arms` alone: what stands under it is a list, which gets the choices whose arms do not go
 # together, each once and with what its arms are (`_arms_apart`).
 const _ARMS_APART = Symbol("#arms apart")
@@ -2183,6 +2188,7 @@ function _layout_expr(@nospecialize(x), env::Dict{Symbol,Any}, author::Module)
     if x isa Symbol
         haskey(env,x) && return env[x]
         x in (:Inf,:NaN,:π,:nothing,:missing) && return getfield(Base,x)
+        haskey(env, _MODULE_VALUES) && isdefined(author, x) && isconst(author, x) && return getglobal(author, x)
     end
     x isa Expr || return _unknown_layout
     form = haskey(env, _SECOND_PASS) ? _layout_of_form(x, env, author) : nothing
@@ -2192,7 +2198,12 @@ function _layout_expr(@nospecialize(x), env::Dict{Symbol,Any}, author::Module)
         idx = x.args[2:end]
         if a isa Union{Tuple,NamedTuple} && length(idx) == 1
             at = only(idx)
-            at isa Symbol && (at = _layout_of_block(env, at))
+            if at isa Symbol
+                held = _layout_of_block(env, at)
+                at = held !== _not_built ? held :
+                    (haskey(env, _MODULE_VALUES) && !haskey(env, at) && isdefined(author, at) && isconst(author, at) ?
+                        getglobal(author, at) : _not_built)
+            end
             if at isa Int
                 # Julia stops at `(u, v)[3]`, and only where it gets there.
                 return 1 <= at <= nfields(a) ? getfield(a, at) : _unknown_layout

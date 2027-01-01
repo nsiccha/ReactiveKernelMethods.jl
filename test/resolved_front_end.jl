@@ -643,7 +643,11 @@ end
     on_route("filled_two", (line(0.5, 1.5), exp(0.75)); refused=NO_CPP_TEXT_YET) do
         owned(chorded, :two!, at, (:y, :height); bindings=(; curve, chord_and_height))
     end
-    on_route("filled_held", (2.5 * exp(0.75),); refused=NO_CPP_TEXT_YET) do
+    # `filled_one` and `filled_two` call plain Julia functions, which
+    # ReactiveKernelsJAX lowers directly; `Weighted` is a non-`Function`
+    # callable struct without a `ReactiveKernelsJAX.translate_positional`
+    # method, so JAX emission refuses it until one is supplied or supported.
+    on_route("filled_held", (2.5 * exp(0.75),); refused=NO_CPP_TEXT_YET, jax_refused="has no JAX translation") do
         owned(chorded, :held!, at, (:y,); bindings=(; curve, weighted=Weighted([1.0, 2.0])))
     end
     # In a method that is cut at a call. The filled calls stand before and
