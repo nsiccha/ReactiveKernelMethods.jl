@@ -647,8 +647,9 @@ Base.@nospecializeinfer function _state_transition(states, update, inputs, @nosp
     end
     for n in keys(inputs)
         n in bound || haskey(constants,n) || continue
-        # `constants` can fix fields of an input that is a named tuple.
-        n ∉ bound && inputs[n] isa NamedTuple && constants[n] isa NamedTuple && continue
+        # `constants` can fix fields of an input that is a named tuple, and of the named tuples in an input that is a tuple.
+        n ∉ bound && (inputs[n] isa NamedTuple && constants[n] isa NamedTuple ||
+            inputs[n] isa Tuple && constants[n] isa Tuple) && continue
         throw(ArgumentError("numeric input $n was also supplied as a binding or constant"))
     end
     any(n -> haskey(constants,n), bound) && throw(ArgumentError("a name has both a binding and a constant"))
