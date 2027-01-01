@@ -519,7 +519,11 @@ end
     n = length(step_scale)
     scaled = step_scale .* gradient
     if size(loading, 2) > 0
-        along = whiten ? global_mean_projection(loading, gradient[1:D]) : zeros(r)
+        if whiten
+            along = global_mean_projection(loading, gradient[1:D])
+        else
+            along = zeros(r)
+        end
         scaled = vcat(scaled, along)
     end
 
@@ -728,7 +732,7 @@ end
         else
             visit!(sites; batch=sites_batch.batch, mean=factor.mean, log_scale=factor.log_scale, draw=g, epsilon,
                 gradient=slope, step=sites_batch.step, scale=sites_batch.scale)
-            totals = site_totals(sites.precision_sum, sites.pull_sum, site_slot)
+            totals = _site_totals(sites.precision_sum, sites.pull_sum, site_slot)
         end
 
         # The globals step on the global term's slope plus the batch's weighted
