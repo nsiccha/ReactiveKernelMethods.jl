@@ -5434,7 +5434,11 @@ function _check_mapped_list(ctx, x)
         "and the build writes a call for each entry of a tuple of known length only. Over an array write a comprehension, as " *
         "in `[method(v) for v in x]`"))
 end
-_kernel_gathered!(s, name::Symbol, gather::Symbol) = _kernel_store!(s, (_Name(name),), (pop!(s.arguments, gather),))
+# An entry can be a value that has a name already, as `x` of an entry in `map(part -> part.x, parts)` (kernel_names.jl).
+function _kernel_gathered!(s, name::Symbol, gather::Symbol)
+    targets, cells = (_Name(name),), pop!(s.arguments, gather)
+    _kernel_second!(s, targets, Any[cells], [_name_of_text(s, name)], [""], _kernel_store!(s, targets, (cells,)))
+end
 
 # `of` says what the author wrote, where `x` is a statement of the syntax pass (`_Authored`).
 function _kr_block(x, env, line, caller, derived, of=nothing)

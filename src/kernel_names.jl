@@ -109,12 +109,9 @@ end
 Base.@nospecializeinfer function _kernel_second!(s, @nospecialize(targets::Tuple), values::Vector{Any}, left::Vector{String},
         right::Vector{String}, line::MethodInstruction, place::String=""; fields::Vector{Symbol}=Symbol[])
     isnothing(s.source.layouts) && return line
-    # In `made = p` the source of the assignment is the quantity that holds the tuple argument.
-    if length(values) == 1 && only(values) isa Tuple && line isa Assign
-        values = Any[line.source]
-    end
     isempty(fields) && (values = Any[_made_copy(s, t) ? _CopyOf(x) : x for (t, x) in zip(targets, values)])
-    hands(x) = x isa Union{Symbol,NamedTuple} && x !== :self && !_holds_state(s, x)
+    # A tuple is held by its entries, as a named tuple is by its fields: in `made = p` each of them has two names.
+    hands(x) = x isa Union{Symbol,NamedTuple,Tuple} && x !== :self && x !== () && !_holds_state(s, x)
     kept = [i for i in eachindex(values) if hands(values[i]) || values[i] isa _CopyOf && hands(values[i].value)]
     all(i -> values[i] isa _CopyOf, kept) && empty!(kept)
     # What the names on the left stand for once the line is built.
@@ -405,7 +402,8 @@ _place_of_stream(ctx, n::Symbol) = get(ctx.projections, n => :counter, n)
 _is_stream_quantity(ctx, n::Symbol) = haskey(ctx.projections, n => :counter) && haskey(ctx.projections, n => :key) ||
     _declared(ctx, n) && _has_stream_fields(_whole_type(ctx, n; spare=true))
 # The values that a line hands on with `x`, each by its quantity, with its path from `x`: `x` itself and what is in its
-# fields. With `streams`, a stream that is held field by field is its counter, and is noted there.
+# fields, or in the entries of a tuple, where the path has `.1` for `[1]` (`_entries_said`). With `streams`, a stream that is
+# held field by field is its counter, and is noted there.
 function _values_in!(found, streams, @nospecialize(x), path::String="")
     if x isa Symbol
         x === :self || (found[x] = path)
@@ -419,6 +417,8 @@ function _values_in!(found, streams, @nospecialize(x), path::String="")
                 _values_in!(found, streams, getfield(x, f), "$path.$f")
             end
         end
+    elseif x isa Tuple
+        foreach(i -> _values_in!(found, streams, getfield(x, i), "$path.$i"), 1:nfields(x))
     end
     found
 end
@@ -1407,7 +1407,13 @@ function _refuses!(w::_NameWalk, x::_Missed, read::Symbol, back::Bool)
     # What the line gives a second name comes first: what misses the write can be a part of it, as the array `F.factors`.
     l = w.links[x.link]
     of_the_line = (_type_at_end(w, l.new), _type_at_end(w, l.old))
-    throw(ArgumentError(_missed_said(w, x, read, back, _what_holds(all(==(Any), of_the_line) ? types : of_the_line))))
+    said, at = _missed_said(w, x, read, back, _what_holds(all(==(Any), of_the_line) ? types : of_the_line)), _said_at(l.place)
+    throw(ArgumentError(_entries_said(String(chopsuffix(said, at))) * at))
+end
+# `p[1].a` for the path `p.1.a`. A number in the words, as in `2.5x`, stays as it is.
+function _entries_said(said::String)
+    put = replace(said, r"\b([A-Za-z_]\w*!?(?:\.[A-Za-z_]\w*|\[\d+\])*)\.(\d+)\b" => s"\1[\2]")
+    put == said ? said : _entries_said(put)
 end
 _what_holds(types) = any(T -> T <: NamedTuple, types) ? "named tuple" : any(T -> T <: AbstractArray, types) ? "array" : "value"
 _writes_entries(x::Transition) = x.kernel isa _ReplaceSlice
@@ -1491,7 +1497,8 @@ function _missed_said(w::_NameWalk, x::_Missed, read::Symbol, back::Bool, what::
         end
     end
     by, sides = isnothing(l.update) ? "a line" : "`$(l.update)`", (l.new, l.old, old)
-    isempty(path) || (what = "named tuple")
+    of_tuple = occursin(r"^\.\d", path)
+    isempty(path) || (what = of_tuple ? "tuple" : "named tuple")
     # A name that the line itself does not have.
     beside(n) = n in sides || l.made ? "" : isempty(path) && !any(side -> _is_part_of(w, n, side), sides) ?
         ", which is that $what too," : ", which stands for a part of it,"
@@ -1530,7 +1537,8 @@ function _missed_said(w::_NameWalk, x::_Missed, read::Symbol, back::Bool, what::
     within = something(findfirst(y -> y.made && y.new === l.old && y.old in (x.written, x.name), w.links), 0)
     # The syntax pass has no text for a choice, and the walk has one.
     within > 0 && a == l.right && get(w.uses.ctx.build.said, l.old, nothing) isa String && (a = w.links[within].right)
-    way = _has_parts(a) && within > 0 ? "Put a copy into it, `copy($(text(w.links[within].old)))`" :
+    way = of_tuple ? "Use $(quoted(a)) under that name alone, or make the tuple with a copy, `copy($(text(old)))`" :
+        _has_parts(a) && within > 0 ? "Put a copy into it, `copy($(text(w.links[within].old)))`" :
         (_is_expression(a) ? "Take a copy" : "Use $(quoted(a)) under that name alone, or take a copy") *
         " where $(quoted(b)) gets its value, `copy($a)`"
     "$by gives the $what $(quoted(a)) a second name, $(quoted(b)), $uses. In Julia both names are one $what. Here each has a " *

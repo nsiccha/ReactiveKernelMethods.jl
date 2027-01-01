@@ -36,6 +36,7 @@ function refusal(body, equations="")
 end
 
 @traceable weighted(p) = p[1] + 10p[2]
+@traceable first_sum(p) = sum(p[1])
 @testset "an update takes a tuple of names" begin
     right("take!((z, n))", "take!(p) = begin\ny = p[1] + p[2]\nend")
     right("take!((n, z))", "take!(p) = begin\ny = weighted(p)\nend")
@@ -55,6 +56,35 @@ end
     @test plain("take!((x, z))", saved).y == 11
     @test occursin("writes into `x`", refusal("take!((x, z))", saved))
     @test occursin("the tuple argument names `absent`", refusal("take!((absent, n, z))", "take!(p) = begin\ny = p[1] + p[2]\nend"))
+end
+
+# The entries of a tuple under a second name are the arrays and named tuples that it was made of. The build copies each, so a
+# write that the other name would miss is refused. A text that is built gives Julia's values.
+@testset "a tuple with two names, $name" for (name, body, equations) in (
+        ("one entry", "take!((x,))", "take!(p) = begin\nmade = p\nx[1] = 8.0\ny = sum(made[1])\nend"),
+        ("written in the tuple", "take!((x, z))", "take!(p) = begin\nmade = p\na = made[1]\na[1] = 8.0\ny = sum(x)\nend"),
+        ("over two lines", "take!((x, z))", "take!(p) = begin\nmade = p\nother = made\nx[1] = 8.0\ny = sum(other[1])\nend"),
+        ("a named tuple in it", "take!((r, z))", "take!(p) = begin\nmade = p\nr.low[1] = 8.0\na = made[1]\ny = sum(a.low)\nend"),
+        ("read by a function", "take!((x, z))", "take!(p) = begin\nmade = p\nx[1] = 8.0\ny = first_sum(made)\nend"),
+        ("in a loop", "take!((x, z))", "take!(p) = begin\nmade = p\nfor i in 1:n\ny += sum(made[1])\nx[1] = 8.0\nend\nend"),
+        ("made by the line", "pair = (x, z)\nx[1] = 8.0\ny = sum(pair[1])", ""),
+        ("in a named tuple", "q = (; pair=(x, z))\nx[1] = 8.0\ny = sum(q.pair[1])", ""))
+    said = refusal(body, equations)
+    said == "a method was built" ? right(body, equations) : @test occursin("writes into `", said)
+end
+@testset "a tuple with two names is right, $name" for (name, body, equations) in (
+        ("read before the write", "take!((x, z))", "take!(p) = begin\nmade = p\ny = sum(made[1])\nx[1] = 8.0\nend"),
+        ("another array written", "take!((x, z))", "take!(p) = begin\nmade = p\nw[1] = 8.0\ny = sum(made[1])\nend"),
+        ("numbers", "take!((n, z))", "take!(p) = begin\nmade = p\nx[1] = 8.0\ny = made[1] + made[2]\nend"),
+        ("a copy in the tuple", "a = copy(x)\ntake!((a, z))", "take!(p) = begin\nmade = p\nx[1] = 8.0\ny = sum(made[1])\nend"),
+        ("another value for the name", "take!((x, z))", "take!(p) = begin\nmade = p\nmade = (w, z)\nx[1] = 8.0\ny = sum(made[1])\nend"))
+    right(body, equations)
+end
+@testset "the words for a tuple with two names" begin
+    said = refusal("take!((x, z))", "take!(p) = begin\nmade = p\nx[1] = 8.0\ny = sum(made[1])\nend")
+    @test occursin("`take!` gives the tuple `p` a second name, `made`, writes into `x`", said)
+    @test occursin("and reads `made[1]` after that", said)
+    @test occursin("make the tuple with a copy, `copy(x)`", said)
 end
 
 @testset "Julia's own macros in an update: $body" for body in ("y = (@inbounds w[2]) + 1", "@inbounds y = w[2]", "@inbounds w[2] = 9.0",
