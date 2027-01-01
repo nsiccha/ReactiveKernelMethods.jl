@@ -328,6 +328,9 @@ Base.@nospecializeinfer function _clone_record!(s, stem::Symbol, @nospecialize(r
                     slot_at(path)
             end
             isnothing(known) || (ctx.build.kept[to] = known)
+            # A copy of a copy whose field a line gave a value of the run before this one (`_copied_field`).
+            haskey(copies, x) && _is_kept(ctx, to) && get(ctx.build.given, x, _LEFT) != _LEFT &&
+                (ctx.build.given[to] = ctx.build.depth)
             return to
         end
         x isa Union{_Built,_KernelWhole} && return x
@@ -1726,24 +1729,29 @@ end
 Base.@nospecializeinfer function _pack!(ctx, @nospecialize(record))
     record isa Symbol && return record
     record isa _KernelWhole && _kernel_slots(record)
+    foreach(slot -> _check_kept_given(ctx, slot), _record_slots(record))
     get!(ctx.packs, record) do
         slots = filter(n -> _declared(ctx, n), _record_slots(record))
         ports = Symbol[Symbol(:field_, i) for i in eachindex(slots)]
         port = Dict(zip(slots, ports))
-        # A name of `constants` with a number has that value in the named tuple, whether or not an equation reads it too.
-        function number(x)
-            known = x isa Symbol && !haskey(port, x) ? _known_name(ctx, x) : nothing
-            value = isnothing(known) ? nothing : _known_value(ctx, known)
-            value isa Union{Bool,Integer} ? value : nothing
+        # What the build knows of a name without a quantity has its place in the named tuple: a number that `constants`
+        # gives, whether or not an equation reads it too, and what an equation of a held state fixed, `nothing` and a
+        # `Symbol` among it. `nothing` here stands for a name that no text has given a value.
+        function fixed(x)
+            x isa Symbol && !haskey(port, x) || return nothing
+            known = _known_name(ctx, x)
+            isnothing(known) && return _kept_built(ctx, x)
+            value = _known_value(ctx, known)
+            value isa Union{Bool,Integer,Symbol,Nothing} ? _Built(value) : nothing
         end
         function build(x)
-            x isa Symbol && return haskey(port, x) ? port[x] : number(x)
+            x isa Symbol && return haskey(port, x) ? port[x] : build(fixed(x))
             # A field fixed at build has that value in the named tuple.
             x isa _Built && return isnothing(x.value) ? :nothing : x.value isa Symbol ? QuoteNode(x.value) : x.value
             fields = Any[(x isa NamedTuple ? fieldname(typeof(x), i) : i) => getfield(x, i) for i in 1:nfields(x)]
             # The holder that a held state was given whole is no value that a function takes.
             filter!(f -> !(last(f) isa _KernelWhole) &&
-                (!(last(f) isa Symbol) || haskey(port, last(f)) || !isnothing(number(last(f)))), fields)
+                (!(last(f) isa Symbol) || haskey(port, last(f)) || !isnothing(fixed(last(f)))), fields)
             x isa NamedTuple ? Expr(:tuple, Expr(:parameters, (Expr(:kw, k, build(v)) for (k, v) in fields)...)) :
                 Expr(:tuple, (build(v) for (_, v) in fields)...)
         end
@@ -1759,6 +1767,23 @@ Base.@nospecializeinfer function _pack!(ctx, @nospecialize(record))
         end
         name
     end
+end
+# The record of an output without the fields that are `nothing` or a `Symbol` of the build, unless an equation reads them
+# as a quantity. An output has no such field, as JAX cannot give a `Symbol` back from a compiled method.
+Base.@nospecializeinfer function _output_fields(ctx, @nospecialize(record))
+    record isa Union{NamedTuple,Tuple} || return record
+    function left_out(x)
+        x isa Symbol && !_declared(ctx, x) || return false
+        known = _known_origin(ctx, x)
+        !isnothing(known) && _known_value(ctx, known) isa Union{Symbol,Nothing}
+    end
+    fields = Any[getfield(record, i) for i in 1:nfields(record)]
+    given = Any[_output_fields(ctx, x) for x in fields]
+    kept = findall(!left_out, given)
+    # The record itself where it has no such field: a function that takes it reads the same quantity.
+    length(kept) == length(fields) && all(i -> given[i] === fields[i], kept) && return record
+    values = Tuple(given[kept])
+    record isa Tuple ? values : NamedTuple{Tuple(Symbol[fieldname(typeof(record), i) for i in kept])}(values)
 end
 # An argument such as `(x, y)` names two quantities. An equation that reads the argument needs one port.
 # A call to a bound function or a comprehension cell still checks the group itself (`_kernel_operand`).
@@ -2037,11 +2062,17 @@ Base.@nospecializeinfer function _hold_state!(s, name::Symbol, @nospecialize(sta
         _holds_record(_kernel_named(scope, n)) || throw(ArgumentError(_shared_said(own, n)))
     end
     # What an equation of the state fixed stays with the state's scope, and the name that its record has for the field
-    # has no quantity. A copy that meets the name in another text asks for it here (`_known_name`).
+    # has no quantity. A text that reads the field asks for it here (`_held_fixed`), and so does a copy (`_known_name`).
+    # The call can give an input under that very name. No equation of the state reads it, as where a state that nobody
+    # holds fixes a name that the call gives, and no other text may take it for the field. So the record that the texts
+    # around the state read has another name for the field, which no quantity has.
+    beside = ctx.build.beside_input
     for n in names
         slot = getfield(record, n)
         fixed = get(scope.records, n, nothing)
-        fixed isa _Built && !haskey(actual, n) && !_declared(ctx, slot) && (ctx.build.fixed[slot] = fixed)
+        fixed isa _Built && !haskey(actual, n) || continue
+        _declared(ctx, slot) && (slot = beside[slot] = _free_slot(ctx, slot))
+        ctx.build.fixed[slot] = fixed
     end
     own = Symbol[getfield(record, n) for n in names if !haskey(actual, n)]
     foreach(m -> append!(own, m.own), values(scope.members))
@@ -2062,7 +2093,8 @@ Base.@nospecializeinfer function _hold_state!(s, name::Symbol, @nospecialize(sta
     # the record's values with it (`_kernel_outward`).
     # The state's own scope keeps the record it was set up with: there the inner state is found first.
     outward = isempty(scope.members) && isempty(scope.records) ? record : NamedTuple{Tuple(names)}(Tuple(Any[
-        _kernel_outward(scope, actual, n, getfield(record, n)) for n in names]))
+        _kernel_outward(scope, actual, n, haskey(actual, n) ? getfield(record, n) :
+            get(beside, getfield(record, n), getfield(record, n))) for n in names]))
     s.members[name] = _KernelMember(scope, isnothing(held) ? state : _holders_view(held), outward, own, held)
     # A text that is handed the record finds the state by it, and asks that state's own scope what the
     # build knows of a field (`_kernel_held`).
@@ -2155,6 +2187,9 @@ end
 # (`_kr_fields_of!`): where no other was read, nothing stands above the line, as in `name = part(name.a)`. And where
 # the method is given a value under the name, as it is for an input of the text itself, Julia reads that value's field
 # before the line and the state's after it: the name is two things, and one of them takes another name.
+#
+# In the text of a state that another holds, the stem is no name of that text: `outer_inner` for the `inner` of `outer`. The
+# call gives the value under the stem, and the text around `outer` can have read it under that name as well.
 function _check_read_above(s, name::Symbol, stem::Symbol, held::Bool, @nospecialize(inline::Tuple), own::Vector{Symbol})
     fields = Symbol[]
     for key in keys(s.source.projections)
@@ -2166,8 +2201,9 @@ function _check_read_above(s, name::Symbol, stem::Symbol, held::Bool, @nospecial
     read = join(("`$name.$f`" for f in fields), ", ")
     is = length(fields) == 1 ? "is" : "are"
     what = held ? "state" : "phase point"
-    stem in s.source.entries && throw(ArgumentError("`$name` names two things here: a value that the method is given, of " *
-        "which $read $is read $(isempty(above) ? "in" : "above") the line `$name = ...`, and the $what that this line " *
+    given = join(("`$stem.$f`" for f in fields), ", ")
+    stem in s.source.entries && throw(ArgumentError("`$stem` names two things here: a value that the method is given, of " *
+        "which $given $is read $(isempty(above) ? "in" : "above") the line `$name = ...`, and the $what that this line " *
         "makes. Give one of the two another name"))
     here = "that makes `$name` a $what$(held ? " held" : "") here"
     isempty(above) && throw(ArgumentError("$read $is read in the line `$name = ...` $here. In that line `$name` is no " *

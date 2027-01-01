@@ -2507,6 +2507,11 @@ def bind(**bindings):
                 checked(valid)
 
 
+            def _rk_sqrt(x):
+                zero = x == 0
+                return jnp.where(zero, jax.lax.stop_gradient(x), jnp.sqrt(jnp.where(zero, 1, x)))
+
+
             def _rk_key_or_integer(x):
                 # A 64-bit key as it is, any other integer as a JAX integer.
                 if jnp.issubdtype(getattr(x, "dtype", int), jax.dtypes.prng_key):
@@ -2538,7 +2543,7 @@ def bind(**bindings):
                     holds = jnp.all(jnp.logical_not((t < 0) & (jnp.isfinite((-da_kappa)) & (jnp.trunc((-da_kappa)) != (-da_kappa)))))
                     log_step_bar = da_log_step_bar + t ** (-da_kappa) * (da_log_step - da_log_step_bar)
                     holds_2 = jnp.all(jnp.logical_not(t < 0))
-                    log_step = da_mu - jnp.sqrt(t) / da_gamma * hbar
+                    log_step = da_mu - _rk_sqrt(t) / da_gamma * hbar
                     _rk_check((holds, holds_2), ("DomainError: negative base with a fractional power", "DomainError: sqrt of a negative real value"))
                     return ((da_mu, m, hbar, log_step, log_step_bar),)
                 dual_averaging_update_used_2 = dual_averaging_update_used()

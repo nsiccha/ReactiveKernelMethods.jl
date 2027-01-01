@@ -452,6 +452,9 @@ mutable struct _BuildFacts
     collecting::Int                  # above 0 while the writes of a call are collected, before it is built
     call::String                     # the text of the call that is built next
     text_names::Dict{Symbol,_TextName} # the quantity of each name that a text assigns => the name (`_field_slot`)
+    beside_input::Dict{Symbol,Symbol} # an input of the method with the name of such a field of `fixed` => the name that the field has (`_held_named`)
+    kept_read::Set{Symbol}           # the names of `kept` that were read as what the build knows (`_kept_built`)
+    kept_given::Set{Symbol}          # once the methods are built: the names of `kept` that they give a value of the run in every run (`_is_kept_left`)
 end
 _BuildFacts() = _BuildFacts(_BuildFrame(), Dict{Any,Symbol}(), Any[], Any[], :static, 0, Set{Symbol}(), identity, Set{Symbol}(), Symbol[],
     Dict{Symbol,Vector{Symbol}}(), _BankLength[], Any[], IdDict{Any,Any}(), Dict{Symbol,Any}(), Dict{Symbol,Any}(), Dict{Symbol,Any}(), Any[],
@@ -460,7 +463,7 @@ _BuildFacts() = _BuildFacts(_BuildFrame(), Dict{Any,Symbol}(), Any[], Any[], :st
     Set{Symbol}(), Set{Symbol}(), Any[], Dict{Symbol,Pair{Symbol,Symbol}}(), Any[], Pair{String,Symbol}[], Any[], Any[], Any[], Any[], nothing,
     IdDict{Any,Vector{Any}}(), Set{Symbol}(), Any[], Any[], Any[], (), Tuple{Symbol,UnitRange{Int},Symbol}[], Pair{Symbol,Any}[],
     IdDict{Dict{Symbol,Any},Dict{Symbol,_BoundName}}(), IdDict{Dict{Symbol,Any},Dict{Symbol,_GivenBy}}(), _KnownChange[], Int[],
-    Dict{Symbol,Any}(), Dict{Symbol,Tuple{Symbol,Symbol}}(), 0, "", Dict{Symbol,_TextName}())
+    Dict{Symbol,Any}(), Dict{Symbol,Tuple{Symbol,Symbol}}(), 0, "", Dict{Symbol,_TextName}(), Dict{Symbol,Symbol}(), Set{Symbol}(), Set{Symbol}())
 
 # The arguments are a dictionary, since each call and each lifted operand adds
 # names: a `NamedTuple` of them would be a new type, and new code, every time.
@@ -556,7 +559,7 @@ function _kernel_named(s, n::Symbol)
     end
     haskey(s.members, n) && return _member_record(s.members[n])
     held = _until_given(s, _record_get(s.groups, n, n === :__self__ ? :self : _scratch_slot(s, n)))
-    held isa _Unlike ? _unlike_read(s, held) : held
+    held isa _Unlike ? _unlike_read(s, held) : _held_named(s, n, held)
 end
 # What a holder reads of a state inside it: its inputs and fields, and the
 # records that its equations and its updates have made so far, as in
@@ -712,16 +715,90 @@ Base.@nospecializeinfer function _reads_member(member::_KernelMember, @nospecial
     end
     true
 end
-Base.@nospecializeinfer function _kernel_field(s, @nospecialize(x::NamedTuple), field::Symbol)
+Base.@nospecializeinfer function _kernel_field(s, @nospecialize(x::NamedTuple), field::Symbol, reads::Bool=true)
     isdefined(x,field) || _check_told_field(s, x, field)
     isdefined(x,field) || _check_dropped_field(s, x, field)
     isdefined(x,field) || isnothing(s.reader) || _kernel_no_field(s, x, field)
     isdefined(x,field) || throw(ArgumentError(
         "no reactive field $field declared by the state kernel; available fields: $(keys(x)). " *
         "Declare a state field, or use a local and export it with a terminal return; adding an input alone does not declare a field."))
-    # A field of a held state to which an update of that state gave a value of the build (kernel_known.jl).
+    _record_field(s, x, field, reads)
+end
+# What the field `field`, which the record `x` has, stands for where a text reads it or asks a condition about it. The
+# record of a held state names a quantity for each field, and what the build knows of a field stays with that state: what
+# an update of it gave the field (kernel_known.jl), and what an equation of it fixed (`_held_fixed`). A copy has names of
+# its own, and a line can give one a value of the run. Without `reads` the field is none that is read here: a line writes
+# it, or the writes of lines are collected that are not built yet. Then the copy's name stands for itself (`_kept_built`).
+Base.@nospecializeinfer function _record_field(s, @nospecialize(x::NamedTuple), field::Symbol, reads::Bool=true)
     member = _bound_member(s, x)
-    isnothing(member) || !_is_bound(member.scope, field) ? getfield(x,field) : _kernel_ref(member.scope, field)
+    isnothing(member) || !_is_bound(member.scope, field) || return _kernel_ref(member.scope, field)
+    held = _held_fixed(s.source, getfield(x, field))
+    reads && held isa Symbol ? _copied_field(s, held) : held
+end
+# The value that an equation of a held state fixed for the field with the name `slot`, as `nothing` for `centering` of
+# `inner` under `inner_centering`. No quantity has that name, so a text that reads it, with the dot or as the name alone,
+# reads the value, and a condition that asks for it is decided as in the held state's own text. Any other name is itself.
+_held_fixed(ctx, slot::Symbol) = get(ctx.build.fixed, slot, slot)
+Base.@nospecializeinfer _held_fixed(ctx, @nospecialize(x)) = x
+# The same for the name `n` of a text, whose quantity would be `slot`. Where the call gives an input under the name of the
+# field, the field has another name (`_hold_state!`). A name of the text's own header is no name of the field.
+_held_named(s, n::Symbol, slot::Symbol) = _held_fixed(s.source,
+    haskey(s.source.build.beside_input, slot) && !_in_header(s, n) ? s.source.build.beside_input[slot] : slot)
+Base.@nospecializeinfer _held_named(s, n::Symbol, @nospecialize(x)) = x
+# The `Symbol` or `nothing` that a copy took over for its field with the name `slot`, as `snap_centering` after
+# `snap = inner`, or `nothing` where the name has a quantity or the build knows nothing of it. The text is built line by
+# line, and a line further down can give the field a value of the run, which a loop or another update brings here. So the
+# read is noted, and the finished method is asked whether the field has a quantity (`_check_kept_read`).
+function _kept_built(ctx, slot::Symbol)
+    _is_kept(ctx, slot) && !_declared(ctx, slot) || return nothing
+    push!(ctx.build.kept_read, slot)
+    _Built(_known_value(ctx, ctx.build.kept[slot]))
+end
+# What the field of a copy with the name `slot` stands for where it is read. A line that gives it a value of the run is noted
+# as one that gives a name its first value is (`_note_kept_given!`). Where that line stands in an arm or a loop that has
+# ended, the run can have left it out, and then the field still has what the build knew.
+function _copied_field(s, slot::Symbol)
+    ctx = s.source
+    known = _kept_built(ctx, slot)
+    isnothing(known) || return known
+    _check_kept_given(ctx, slot)
+    slot
+end
+# Whether only an arm or a loop that has ended gave the field `slot` of a copy a value of the run. What takes the copy whole
+# reads the field too: a function or an output (`_pack!`), and another copy (`_kernel_copied`).
+_is_kept_left(ctx, slot::Symbol) = _is_kept(ctx, slot) && _declared(ctx, slot) &&
+    get(ctx.build.given, slot, _LEFT) < 0 && slot ∉ ctx.build.kept_given
+# The fields of copies that every method gives a value in every run, for the outputs, which are made when what the build
+# noted of its lines is gone (`_note_shared!`). The `first` method names them, and each later one leaves those it writes too.
+function _note_kept_sure!(sure::Set{Symbol}, ctx, first::Bool)
+    written(slot) = _is_kept(ctx, slot) && get(ctx.build.given, slot, _LEFT) >= 0
+    first ? union!(sure, filter(written, keys(ctx.build.given))) : filter!(written, sure)
+end
+function _check_kept_given(ctx, slot::Symbol)
+    _is_kept_left(ctx, slot) || return
+    name, value = _said_name(ctx, slot), repr(_known_value(ctx, ctx.build.kept[slot]))
+    throw(ArgumentError("$name is read here, and a line gives it a value of the run under a condition or in a loop. Where " *
+        "the run leaves that line out, $name is $value, which the build knew when the copy was made, and the run cannot " *
+        "tell the two apart. Give the value of the run a name of its own, and read the field of the state that was " *
+        "copied, as in `inner.field`"))
+end
+_is_kept(ctx, slot::Symbol) = haskey(ctx.build.kept, slot) && _known_value(ctx, ctx.build.kept[slot]) isa Union{Symbol,Nothing}
+# A line gives the field `slot` of a copy a value of the run, and the name has a quantity from here on.
+function _note_kept_given!(s, slot::Symbol)
+    _is_kept(s.source, slot) || return
+    _note_first_given!(s, slot)
+    _source_slot(s.source, slot)
+    nothing
+end
+function _check_kept_read(ctx)
+    for slot in ctx.build.kept_read
+        _declared(ctx, slot) || continue
+        name = _said_name(ctx, slot)
+        throw(ArgumentError("$name is read as $(repr(_known_value(ctx, ctx.build.kept[slot]))), which the build knew when the " *
+            "copy was made, and another line gives $name a value of the run. The build decides by the one value, so " *
+            "the field cannot hold both. Read the field of the state that was copied, as in `inner.field`, or give the " *
+            "value of the run a name of its own"))
+    end
 end
 _kernel_field(s, x::Symbol, field::Symbol) = x === :self ? _kernel_own(s, field) : _project!(s.source, x, field)
 # A field of the state that handed itself to an update of a state it holds: what the name is in that
@@ -776,12 +853,14 @@ end
 _kernel_peek(s, ::_Built, field::Symbol) = ()
 _kernel_field(s, x::_Part, field::Symbol) = _Part(x.of, _part_type(x.type, field), (x.way..., field))
 Base.@nospecializeinfer _kernel_peek(s, @nospecialize(x), field::Symbol) = _kernel_field(s, x, field)
+Base.@nospecializeinfer _kernel_peek(s, @nospecialize(x::NamedTuple), field::Symbol) = _kernel_field(s, x, field, false)
 # The field that a statement writes, in the same pass. A name that no line has given a value so far has no field yet, and
 # nothing has read one. A quantity for it would stay without a shape where the update makes a named tuple under the name,
 # as in `fresh = (; a=1.0)` and `fresh.a = 2.0`.
 _kernel_aim(s, x::Symbol, field::Symbol) = x === :self || _declared(s.source, x) || x in s.source.entries ?
     _kernel_field(s, x, field) : ()
 Base.@nospecializeinfer _kernel_aim(s, @nospecialize(x), field::Symbol) = _kernel_field(s, x, field)
+Base.@nospecializeinfer _kernel_aim(s, @nospecialize(x::NamedTuple), field::Symbol) = _kernel_field(s, x, field, false)
 Base.@nospecializeinfer function _kernel_item(s, @nospecialize(x), i::Int)
     x === () && return ()
     x isa _Part && return x.type === _Fielded ? () : _Part(x.of, _part_type(x.type, i), (x.way..., i))
@@ -2473,9 +2552,16 @@ end
 # Whether the state whose text the scope reads has a value `name`. Of a state that another holds, and of an extension, the
 # text says it. The method's own states are not kept apart: what one of them has, the other can read.
 function _state_has(s, name::Symbol)
-    state = get(s.source.build.texts,s.records,isnothing(s.reader) ? nothing : s.reader.owner)
+    state = _state_read(s)
     state isa _KernelState && return name in state.inputs || name in state.fields
     name in s.source.entries || name in s.source.build.assigned || _declared(s.source,name)
+end
+# The state that another holds, or the extension, whose text the scope reads, and `nothing` for the method's own states.
+_state_read(s) = get(s.source.build.texts,s.records,isnothing(s.reader) ? nothing : s.reader.owner)
+# Whether the header of the text that the scope reads has the input `name`.
+function _in_header(s, name::Symbol)
+    state = _state_read(s)
+    any(x -> x isa _KernelState && name in x.inputs, isnothing(state) ? s.source.build.states : (state,))
 end
 
 # The local names of the fields, the requested ports and the original inputs.
@@ -2585,6 +2671,7 @@ Base.@nospecializeinfer function _kernel_bodies(ctx, @nospecialize(states::Tuple
     # What an entry without `!` returns of the names that its text assigns. They are the method's own
     # (`_kr_owns`), so none of them is a quantity of the state that a caller could select.
     returned = Dict{Symbol,Any}()
+    sure = Set{Symbol}()
     for name in _julia_names(entries)
         isdefined(members,name) && getfield(members,name) isa _KernelRoutine ||
             throw(ArgumentError("unknown reactive method $name"))
@@ -2602,9 +2689,11 @@ Base.@nospecializeinfer function _kernel_bodies(ctx, @nospecialize(states::Tuple
         else
             push!(bodies, _kernel_invoke(env, method, actuals...))
         end
+        _note_kept_sure!(sure, ctx, length(bodies) == 1)
         _note_shared!(env)
         _end_known!(ctx.build)
     end
+    union!(ctx.build.kept_given, sure)
     # No text that was read as an extension's named a value that the method came to have (kernel_extensions.jl).
     _check_named(env, readers)
     # Nor is an input that the builder's caller added for an extension such a value. A text of an extension reads it.
@@ -2612,6 +2701,7 @@ Base.@nospecializeinfer function _kernel_bodies(ctx, @nospecialize(states::Tuple
     # Nor does an extension assign a field of its own where the method only saves work.
     isnothing(pieces) || _check_guarded(env, pieces, bodies)
     isempty(env.prologue) || map!(body -> Sequence(env.prologue..., body), bodies, bodies)
+    _check_kept_read(ctx)
     bodies = _check_returned(ctx, bodies)
     # Only compile_state_transition takes the record outputs. kernel_method
     # returns the graph with its individual fields. Packing every record here
@@ -2621,7 +2711,7 @@ Base.@nospecializeinfer function _kernel_bodies(ctx, @nospecialize(states::Tuple
     if !isnothing(selected)
         # An entry's return takes precedence over a record of the same name.
         for n in selected
-            haskey(returned, n) || _check_known_output(ctx.build, n)
+            haskey(returned, n) || _check_known_output(env, n)
             if haskey(returned, n)
                 value = returned[n]
             elseif haskey(env.records, n) && !(env.records[n] isa Union{_KernelBank,_NamedQuantities})
@@ -2629,7 +2719,7 @@ Base.@nospecializeinfer function _kernel_bodies(ctx, @nospecialize(states::Tuple
             else
                 continue
             end
-            outputs[n] = _runs(value) ? _pack!(ctx, value) : value
+            outputs[n] = _runs(value) ? _pack!(ctx, _output_fields(ctx, value)) : value
         end
         _member_outputs!(outputs, ctx, env)
     end
@@ -2672,7 +2762,7 @@ function _member_outputs!(outputs, ctx, s)
             # A text can assign the name itself, `outer_p` beside a point `p` of the state `outer`: that is what it gives.
             own = get(ctx.build.text_names, slot, nothing)
             !isnothing(own) && own.name === slot && _declared(ctx, slot) && continue
-            outputs[slot] = _pack!(ctx, record)
+            outputs[slot] = _pack!(ctx, _output_fields(ctx, record))
         end
         _member_outputs!(outputs, ctx, member.scope)
     end
@@ -2749,7 +2839,7 @@ Base.@nospecializeinfer function _kernel_entry(ctx, f::_KernelRoutine, @nospecia
     for (n, record) in env.records
         record isa Union{_KernelBank,_NamedQuantities} || get!(results, n, record)
     end
-    results = Dict{Symbol,Any}(n => _runs(x) ? _pack!(ctx, x) : x for (n, x) in results)
+    results = Dict{Symbol,Any}(n => _runs(x) ? _pack!(ctx, _output_fields(ctx, x)) : x for (n, x) in results)
     bodies = _join_parts!(ctx, _ask_names!(ctx, _check_left_out!(ctx, MethodInstruction[body], results), results), results)
     (body,), rename = _merge_copies!(ctx, bodies)
     ctx.build.renamed = rename
@@ -5172,6 +5262,15 @@ function _kr_chosen(plainly, x, env, derived, tried=(), of=nothing, decided=())
         words = derived ? () : _kr_line_words(lhs,rhs,_kr_said(x,of))
         return _kr_call(:_kernel_bind!,env,QuoteNode(lhs),nothing,derived,(length(words) == 3 ? (words[3],) : ())...)
     end
+    asks = x.head === :(=) ? _kr_asks_nothing(rhs) : nothing
+    if !isnothing(asks)
+        # `on = isnothing(prior)` is `on = true` or `on = false` where the build knows which, as with a choice `c ? a : b`.
+        question, answer = asks
+        whole, names = isnothing(of) ? (x,()) : (first((of::Expr).args),(of::Expr).args[3:end])
+        said(value) = Expr(:->,Expr(:tuple),plainly(Expr(:(=),lhs,value),Expr(:kr_arm,whole,value,names...)))
+        return _kr_call(:_kernel_presence,env,_kr_begin_static(env,_kr_static(question,env)),said(answer),said(!answer),
+            Expr(:->,Expr(:tuple),plainly(x,of)))
+    end
     found = count(d -> last(d) === :written,decided) < 3 ? _kr_find_choice(rhs,env,tried) : nothing
     isnothing(found) && return plainly(x,of)
     node, flag = found
@@ -5798,7 +5897,7 @@ function _kr_effects(x, env, writes, caller; call_only=false)
         flag = gensym(:constant)
         a = _kr_effects(x.args[2],env,writes,caller)
         b = length(x.args)==3 ? _kr_effects(x.args[3],env,writes,caller) : nothing
-        known = _kr_static(first(x.args),env)
+        known = _kr_early(_kr_static(first(x.args),env))
         # The arm that the build leaves out is not collected. Where it draws or calls a routine, a build that takes it
         # may change something (`_kernel_may_change!`).
         left_out(arm) = _kr_asks_call(arm) ? _kr_call(:_kernel_may_change!,writes) : nothing
