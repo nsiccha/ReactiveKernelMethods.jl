@@ -107,6 +107,39 @@ function check_streaming(prefix, ad_backend)
     @test rand(copy(saved.run.rng), UInt64, 64) == rand(copy(native.run.rng), UInt64, 64)
 end
 
+# Two correlated coefficients per subject, so that centering moves a block of
+# two cells by a learned correlation. The second window brings four subjects
+# back with their saved conditionals and controls, and one that is new.
+function correlated_model(data)
+    @brm data begin
+        sigma ~ Exponential(1)
+        mu ~ 1 + x + (1 + x | p | subject)
+        y .~ Normal.(mu, sigma)
+    end
+end
+
+function check_correlated(ad_backend)
+    rng = Xoshiro(1)
+    data = (; subject=repeat(["s$i" for i in 1:5], inner=4), x=randn(rng, 20), y=randn(rng, 20))
+    options = (; ad_backend, subject_group=:subject, batch_size=3, stop_after=4, ndraws=0, threads=1)
+    function compare(cpu, gpu)
+        @test gpu.diagnostics.execution.device === :gpu
+        native, saved = brm_svi_optimizer_checkpoint.((cpu, gpu))
+        @test saved.run.iteration == 4
+        compare_state(saved.run, native.run)
+    end
+    fit(device) = brm_svi_fit(RKBRMI(correlated_model(data)); device, options...,
+        centering=BRM.LearnedCentering(; delay=false), rng=Xoshiro(3))
+    cpu = fit(:cpu)
+    compare(cpu, fit(:gpu))
+    prior = brm_svi_checkpoint(cpu)
+    @test all(u -> count(isfinite, u.centering) == 2, values(prior.units))
+    later = merge(data, (; subject=replace(data.subject, "s1" => "s9")))
+    @test haskey(prior.units, "s2") && !haskey(prior.units, "s9")
+    window(device) = brm_svi_fit(prior, correlated_model(later); device, options..., rng=Xoshiro(4))
+    compare(window(:cpu), window(:gpu))
+end
+
 # Two co-located stations share the states at times 0 and 1. Their
 # remaining states and those of the other stations are local.
 function field_model(seed=502; omit=nothing)
@@ -189,6 +222,9 @@ function check()
     end
     @testset "GPU learned field centering, neighbors and retained owner" begin
         check_fields(ad_backend; learned=true)
+    end
+    @testset "GPU correlated coefficients and a second window" begin
+        check_correlated(ad_backend)
     end
     for dense_limit in (64, 0)
         prefix = brm_svi_fit(rk; device=:cpu, ad_backend, subject_group=:g,
