@@ -111,7 +111,9 @@ end
         bindings)
     # The functions that the lines of a case call.
     called(name) = NamedTuple{Tuple(f for f in keys(bindings) if occursin("$f(", string(C.LINES[name])))}(bindings)
-    both_values(s) = (only(values(run!(s))), only(values(transition!(prepare_julia(s)))))
+    both_values(s, c=prepare_julia(s)) = (only(values(run!(s))), only(values(transition!(c))))
+    # The first call checks the value. Count allocations on the third call of that same driver.
+    bytes(c) = (transition!(c); @allocated transition!(c))
     # `beside_the_module` calls `double` by its name in Julia, where a kernel is no function.
     expected(name) = name === :beside_the_module ? 4 .* inputs.v :
         getfield(getfield(C, Symbol(:julia_, name))(deepcopy(inputs), in_julia), of(name))
@@ -119,20 +121,13 @@ end
         s = build(getfield(C, name), of(name), deepcopy(inputs), called(name))
         value = expected(name)
         @test value != getfield(inputs, of(name))
-        @test both_values(s) == (value, value)
+        c = prepare_julia(s)
+        @test both_values(s, c) == (value, value)
+        @test bytes(c) == 0
         @test check_program(s) === s
         text = sprint(io -> write(io, jax_source(s)))
         @test occursin("vmap", text)
         @test !any(loop -> occursin(loop, text), ("fori_loop", "while_loop", "lax.scan", "lax.map"))
-    end
-    # The equations of a kernel stand in the loop over the cells, which writes into the method's own array.
-    bytes(c) = (transition!(c); transition!(c); @allocated transition!(c))
-    @testset "$name allocates nothing" for name in keys(C.LINES)
-        c = prepare_julia(build(getfield(C, name), of(name), deepcopy(inputs), called(name)))
-        # Before 0.2.525, ReactiveKernels makes a new array at every call where the kernel in the cell takes two arguments, for
-        # a kernel of the module too.
-        before = pkgversion(ReactiveKernelMethods.ReactiveKernels) < v"0.2.525"
-        @test Base.invokelatest(bytes, c) == 0 broken=(before && name in (:record_two_ranges, :record_at_an_index))
     end
     # A binding that takes some of a kernel's results, or gives them other names, calls the kernel that was prepared for it.
     @testset "the results of a binding: $want" for want in ((; a=:a, b=:b), (; a=:b, b=:a))
@@ -170,7 +165,7 @@ end
         kernel = resolved_kernel(compile_state_transition(C.sums, name, (; v, inputs.A, inputs.at, c); outputs=(:total,),
             bindings=functions))
         slope_of = ad_value_and_gradient_kernel(kernel, AutoEnzyme(); active=:c, want=:result)
-        total, gradient = Base.invokelatest(slope_of, v, inputs.A, inputs.at, c)
+        total, gradient = slope_of(v, inputs.A, inputs.at, c)
         @test total ≈ value(v, inputs.A, c)
         @test gradient ≈ slope(v, inputs.A, c)
     end
