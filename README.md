@@ -214,6 +214,29 @@ from 0), or is `None`, and `error.throw()` raises it without the chain. Collect
 inside the map, as here: around it JAX reports branches that no chain took. The
 fit drivers in `python/` refuse a module of this mode.
 
+The host also tests every loop and every `jax.lax.cond` of a program on a
+graphics card, unless XLA records them as part of one CUDA graph. Ask for that
+where you compile:
+
+```python
+step = jax.jit(jax.vmap(module.transition), compiler_options={
+    "xla_gpu_enable_command_buffer": "FUSION,CUBLAS,CUBLASLT,CUSTOM_CALL,CUDNN,WHILE,CONDITIONAL",
+    "xla_gpu_graph_min_graph_size": 1,
+})
+```
+
+Give the options to the outermost `jax.jit`. The fit drivers in `python/` set
+them for their rounds. They took 30 to 51 percent off the time of a whole NUTS
+transition, for 1 to 1,024 chains. For one leapfrog step inside a compiled loop
+they took 13 to 27 percent off that of a `:debug_check` module. The results were
+the same bits. That was one card (RTX 5060 Ti) and a cheap target; an expensive
+target gains less.
+
+XLA also times several forms of some operations when it compiles for a card, and
+keeps the fastest. So one program can give another last digit, for example of a
+log density, when another process compiles it. The option
+`"xla_gpu_autotune_level": 0` leaves the timing out.
+
 Where chains differ in the condition of a `jax.lax.cond`, `jax.vmap` first
 copies everything that an arm reads once per chain, also the data of a target
 that all chains share. A resolved module of `:checkify` therefore writes a
