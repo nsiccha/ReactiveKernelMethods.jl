@@ -25,6 +25,22 @@ this file. An entry that breaks something a dependant relies on says
   Julia's own broadcast, with its check of the lengths and its copy of an operand
   that overlaps the destination. Nothing changes for a caller.
 
+### A function on JAX that compares a fixed `Symbol`
+
+- `jax_source` prints a method whose Julia function is given a whole state, or
+  another record, and compares a `Symbol` in it that the build fixed. An
+  example is `mode_of(inner)` with `mode_of(t) = t.mode === :plain ? 1.0 : 2.0`,
+  where `inner` was given the table `(; mode=:plain)` of `constants`. It was
+  refused with "`===` of values that depend on data". A length that the build
+  fixed, as in `zeros(t.k)`, is known to the function in the same way.
+- A method that JAX refused is printed a second time, with the calls that built
+  its records. If that is refused too, the message can name both refusals. The
+  text of a method that printed before does not change.
+- The refusal of a size, a loop bound or a branch no longer advises to declare an
+  input as `data` that the method assigns. Such an input cannot be declared.
+- Python 3.8 and later can print a `SyntaxWarning` about `is` when it first loads
+  such a module. The comparison is right, and the warning does no harm.
+
 ## 0.1.107
 
 ### ReactiveKernels 0.2.538
