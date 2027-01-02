@@ -107,6 +107,11 @@ this file. An entry that breaks something a dependant relies on says
   where it diverged, and nothing reads it. Under `jax.vmap` the step therefore
   no longer copies the arrays of the waiting subtrees.
 - Every draw and count is as before, to the last bit.
+- **On a graphics card, also pass XLA's options for recorded loops** when you
+  compile a module yourself. The README names them under "Author a sampler". A
+  leapfrog step for many chains then took 18 to 45 percent less time than in
+  0.1.108 by default, and 21 to 47 percent less with `:debug_check`. That was one
+  card and a cheap target.
 
 ### Emitted C++, C and WebAssembly hold the round of a counted loop once
 
