@@ -17,8 +17,8 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from rkm_bundle import ExportBundle, FitJob, WarmupHMCBundle
-from rkm_fits import fit_key
+from rkm_bundle import ExportBundle, FitJob, WarmupHMCBundle, export_sources
+from rkm_fits import fit_key, fit_ledger, run_fits
 from rkm_replica import ReplicaExchangeBundle
 
 jax.config.update("jax_enable_x64", True)
@@ -98,6 +98,7 @@ class BundleContract(unittest.TestCase):
                         expected_files.add("centering.py")
                     checksums = {name: hashlib.sha256((path / name).read_bytes()).hexdigest()
                                  for name in expected_files}
+                    self.assertEqual(export_sources(tmp, kind=kind), checksums)
                     self.assertEqual(bundle.identity, dict(sources=checksums, coordinates=("a", "b"),
                         frame="model", dtype=np.dtype(dtype).str, settings=bundle.settings))
                     self.assertEqual(bundle.identity, other.identity)
@@ -129,11 +130,14 @@ class BundleContract(unittest.TestCase):
                         self.assertEqual(replica.identity["coordinates"], ("a", "b"))
                         self.assertTrue(expected_files.issubset(replica.identity["sources"]))
                         self.assertIn("replica_kernels.py", replica.identity["sources"])
+                        self.assertEqual(export_sources(path, kind=kind), checksums)
                         self.assertIn("replica_exchange", replica.identity["settings"])
                         np.testing.assert_array_equal(replica.prepare(inputs)["floating"], inputs["floating"])
 
                     if centered:
                         (path / "centering.py").unlink()
+                        with self.assertRaises(FileNotFoundError):
+                            export_sources(path, kind=kind)
                         with self.assertRaises(FileNotFoundError):
                             load()
 
@@ -257,6 +261,72 @@ class BundleContract(unittest.TestCase):
             (path / name).write_text(START + mark)
         return path
 
+    def check_ledger_sources(self, bundle, sources):
+        self.assertEqual(sources, bundle.identity["sources"])
+        # An empty job list commits the runner's real identity without sampling.
+        with TemporaryDirectory() as output:
+            run_fits(bundle, [], output, batch_size=1, segment_draws=5)
+            self.assertEqual(sources, fit_ledger(output)["identity"]["bundle"]["sources"])
+
+    def test_export_sources_match_the_ledger(self):
+        for mode, cells in (("fixed", []), ("fixed", [1]), ("adapt", [1])):
+            with self.subTest(mode=mode, cells=cells), TemporaryDirectory() as tmp:
+                path = self.start_export(tmp, indices=cells,
+                    settings=dict(segment_evaluations=3, n_draws=5, centering=mode))
+                (path / "centering.py").write_text("def inverse(q, control):\n    return q\n")
+                names = {"export.json", "model.py", "method.py", "start.py", "start_at_point.py"}
+                if cells:
+                    names.add("centering.py")
+                expected = {name: hashlib.sha256((path / name).read_bytes()).hexdigest() for name in names}
+                sources = export_sources(path, kind="warmuphmc")
+                self.assertEqual(sources, expected)
+                self.check_ledger_sources(WarmupHMCBundle(path, init="start"), sources)
+
+    def test_export_sources_follow_the_declared_starts(self):
+        with TemporaryDirectory() as tmp:
+            path = self.start_export(tmp)
+            original = export_sources(path, kind="warmuphmc")
+            for name in ("start.py", "start_at_point.py"):
+                with self.subTest(name=name):
+                    (path / name).write_text(START + "# changed\n")
+                    changed = export_sources(path, kind="warmuphmc")
+                    self.assertEqual({key for key in original if changed[key] != original[key]}, {name})
+                    self.assertEqual(changed, WarmupHMCBundle(path).sources)
+                    (path / name).write_text(START)
+            # A custom export may declare a different set and leave old files behind.
+            path = self.start_export(tmp, pathfinder={"custom.py": []})
+            with self.assertRaises(FileNotFoundError):
+                export_sources(path, kind="warmuphmc")
+            (path / "custom.py").write_text(START)
+            sources = export_sources(path, kind="warmuphmc")
+            self.assertEqual(set(sources), {"model.py", "method.py", "export.json", "custom.py"})
+            self.assertEqual(sources, WarmupHMCBundle(path, init="start").sources)
+
+    def test_export_sources_do_not_load_the_model(self):
+        with TemporaryDirectory() as tmp:
+            path = self.start_export(tmp)
+            (path / "model.py").write_text("raise RuntimeError('model imported')\n")
+            sources = export_sources(path, kind="warmuphmc")
+            self.assertEqual(sources["model.py"], hashlib.sha256((path / "model.py").read_bytes()).hexdigest())
+            with self.assertRaisesRegex(RuntimeError, "model imported"):
+                WarmupHMCBundle(path)
+            with self.assertRaisesRegex(ValueError, "kind differs"):
+                export_sources(path, kind="fixed_dense")
+            with self.assertRaisesRegex(ValueError, "unknown export kind"):
+                export_sources(path, kind="other")
+
+    def test_export_sources_of_legacy_dense_export(self):
+        with TemporaryDirectory() as tmp:
+            path = self.start_export(tmp, indices=[1])
+            metadata = json.loads((path / "export.json").read_text())
+            del metadata["kind"]
+            (path / "export.json").write_text(json.dumps(metadata))
+            sources = export_sources(path, kind="fixed_dense")
+            self.assertEqual(set(sources), {"model.py", "method.py", "export.json"})
+            self.check_ledger_sources(ExportBundle(path, kind="fixed_dense"), sources)
+            with self.assertRaisesRegex(ValueError, "not a warmuphmc method"):
+                export_sources(path, kind="warmuphmc")
+
     def test_starts_from_pathfinder_take_the_exports_modules(self):
         for dtype in ("float32", "float64"):
             with self.subTest(dtype=dtype), TemporaryDirectory() as tmp:
@@ -317,7 +387,9 @@ class BundleContract(unittest.TestCase):
             for init in ("pathfinder", "pathfinder_from_start"):
                 with self.subTest(init=init), self.assertRaisesRegex(ValueError, "export it again.*init=\"start\""):
                     WarmupHMCBundle(path, chains=2, init=init)
-            WarmupHMCBundle(path, chains=2, init="start")
+            sources = export_sources(path, kind="warmuphmc")
+            self.assertEqual(set(sources), {"model.py", "method.py", "export.json"})
+            self.assertEqual(sources, WarmupHMCBundle(path, chains=2, init="start").sources)
 
     def test_malformed_exports_are_refused_alike(self):
         cases = ((dict(kind="other"), "kind differs|not a warmuphmc method"),
