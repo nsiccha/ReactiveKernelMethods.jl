@@ -1,4 +1,4 @@
-method: 235 instructions
+method: 234 instructions
 
 quantities
   stored: key, position, inverse_mass, control, step_size, max_depth, divergence_threshold,
@@ -58,7 +58,7 @@ quantities
   energy = dot(momentum, velocity) / 2 - logdensity
   expanding = ((num_doublings < max_depth) & !diverged) & !turning
   #condition1 = leaf == 0
-  #condition2 = isodd(leaf >> height) & !turning
+  #condition2 = (isodd(leaf >> height) & !turning) & !diverged
   #only_saves_work1 = height > 0
   #condition3 = ((leaf == half_size) | diverged) | turning
   #condition4 = !diverged & !turning
@@ -125,7 +125,7 @@ body
       set num_joined = 0
       set diverged = false
       set turning = false
-      update half_size = 2 ^ num_doublings
+      update half_size = 1 << num_doublings
       update forward = ((tree_key[1])[2])[num_doublings + 1, tree_key[2]]
       update subtree_key = ((tree_key[1])[3], tree_key[2], 1 << num_doublings)
       update choice_key = ((tree_key[1])[4])[num_doublings + 1, tree_key[2]]
@@ -185,89 +185,86 @@ body
         else: (nothing)
       update half_weight = LogExpFunctions.logaddexp(half_weight, energy_error)
       update half_accept = LogExpFunctions.logaddexp(half_accept, log_accept)
-  if diverged
-    then: (nothing)
-    else:
-      materialize leaf  # compute it unless it is current
+  materialize leaf  # compute it unless it is current
+  copy fields in parallel:  # a field with an equation is copied only if it is current
+      tree_first = momentum
+      tree_last = momentum
+      tree_rho = momentum
+      tree_v_first = velocity
+      tree_v_last = velocity
+  set height = 0
+  while #condition2
+    body:
+      update waiting_first = read_slice(pending_first; dim = 1, index = height + 1)
+      update waiting_last = read_slice(pending_last; dim = 1, index = height + 1)
+      update waiting_rho = read_slice(pending_rho; dim = 1, index = height + 1)
+      materialize waiting_first  # compute it unless it is current
+      update #velocity_of_80_result = inverse_mass .* waiting_first
+      copy #moving_80_value = #velocity_of_80_result
+      materialize waiting_last  # compute it unless it is current
+      update #velocity_of_82_result = inverse_mass .* waiting_last
+      copy #moving_80_value_2 = #velocity_of_82_result
       copy fields in parallel:  # a field with an equation is copied only if it is current
-          tree_first = momentum
-          tree_last = momentum
-          tree_rho = momentum
-          tree_v_first = velocity
-          tree_v_last = velocity
-      set height = 0
-      while #condition2
-        body:
-          update waiting_first = read_slice(pending_first; dim = 1, index = height + 1)
-          update waiting_last = read_slice(pending_last; dim = 1, index = height + 1)
-          update waiting_rho = read_slice(pending_rho; dim = 1, index = height + 1)
-          materialize waiting_first  # compute it unless it is current
-          update #velocity_of_80_result = inverse_mass .* waiting_first
-          copy #moving_80_value = #velocity_of_80_result
-          materialize waiting_last  # compute it unless it is current
-          update #velocity_of_82_result = inverse_mass .* waiting_last
-          copy #moving_80_value_2 = #velocity_of_82_result
-          copy fields in parallel:  # a field with an equation is copied only if it is current
-              #moving_80_result_first = waiting_first
-              #moving_80_result_last = waiting_last
-              #moving_80_result_rho = waiting_rho
-              #moving_80_result_v_first = #moving_80_value
-              #moving_80_result_v_last = #moving_80_value_2
-          copy fields in parallel:  # a field with an equation is copied only if it is current
-              #join_pending!_70_value_first = #moving_80_result_first
-              #join_pending!_70_value_last = #moving_80_result_last
-              #join_pending!_70_value_rho = #moving_80_result_rho
-              #join_pending!_70_value_v_first = #moving_80_result_v_first
-              #join_pending!_70_value_v_last = #moving_80_result_v_last
-          materialize height  # compute it unless it is current
-          update #join_94_rho = #join_pending!_70_value_rho .+ tree_rho
+          #moving_80_result_first = waiting_first
+          #moving_80_result_last = waiting_last
+          #moving_80_result_rho = waiting_rho
+          #moving_80_result_v_first = #moving_80_value
+          #moving_80_result_v_last = #moving_80_value_2
+      copy fields in parallel:  # a field with an equation is copied only if it is current
+          #join_pending!_70_value_first = #moving_80_result_first
+          #join_pending!_70_value_last = #moving_80_result_last
+          #join_pending!_70_value_rho = #moving_80_result_rho
+          #join_pending!_70_value_v_first = #moving_80_result_v_first
+          #join_pending!_70_value_v_last = #moving_80_result_v_last
+      materialize height  # compute it unless it is current
+      update #join_94_rho = #join_pending!_70_value_rho .+ tree_rho
+      materialize #join_pending!_70_value_v_first  # compute it unless it is current
+      materialize tree_v_last  # compute it unless it is current
+      materialize #join_94_rho  # compute it unless it is current
+      update #turns_95_result = (dot(#join_pending!_70_value_v_first, #join_94_rho) < 0) | (dot(tree_v_last, #join_94_rho) < 0)
+      copy #join_94_turned = #turns_95_result
+      if #only_saves_work1  # only_saves_work: skipping `then` only saves work
+        then:
+          update #join_94_argument = #join_pending!_70_value_rho .+ tree_first
           materialize #join_pending!_70_value_v_first  # compute it unless it is current
+          materialize tree_v_first  # compute it unless it is current
+          materialize #join_94_argument  # compute it unless it is current
+          update #turns_99_result = (dot(#join_pending!_70_value_v_first, #join_94_argument) < 0) | (dot(tree_v_first, #join_94_argument) < 0)
+          copy #join_94_value = #turns_99_result
+          update #join_94_argument_2 = #join_pending!_70_value_last .+ tree_rho
+          materialize #join_pending!_70_value_v_last  # compute it unless it is current
           materialize tree_v_last  # compute it unless it is current
-          materialize #join_94_rho  # compute it unless it is current
-          update #turns_95_result = (dot(#join_pending!_70_value_v_first, #join_94_rho) < 0) | (dot(tree_v_last, #join_94_rho) < 0)
-          copy #join_94_turned = #turns_95_result
-          if #only_saves_work1  # only_saves_work: skipping `then` only saves work
-            then:
-              update #join_94_argument = #join_pending!_70_value_rho .+ tree_first
-              materialize #join_pending!_70_value_v_first  # compute it unless it is current
-              materialize tree_v_first  # compute it unless it is current
-              materialize #join_94_argument  # compute it unless it is current
-              update #turns_99_result = (dot(#join_pending!_70_value_v_first, #join_94_argument) < 0) | (dot(tree_v_first, #join_94_argument) < 0)
-              copy #join_94_value = #turns_99_result
-              update #join_94_argument_2 = #join_pending!_70_value_last .+ tree_rho
-              materialize #join_pending!_70_value_v_last  # compute it unless it is current
-              materialize tree_v_last  # compute it unless it is current
-              materialize #join_94_argument_2  # compute it unless it is current
-              update #turns_102_result = (dot(#join_pending!_70_value_v_last, #join_94_argument_2) < 0) | (dot(tree_v_last, #join_94_argument_2) < 0)
-              copy #join_94_value_2 = #turns_102_result
-              update #join_94_turned = (#join_94_turned | #join_94_value) | #join_94_value_2
-            else: (nothing)
-          copy fields in parallel:  # a field with an equation is copied only if it is current
-              #join_94_joined_first = #join_pending!_70_value_first
-              #join_94_joined_last = tree_last
-              #join_94_joined_rho = #join_94_rho
-              #join_94_joined_v_first = #join_pending!_70_value_v_first
-              #join_94_joined_v_last = tree_v_last
-          materialize #join_94_turned  # compute it unless it is current
-          copy fields in parallel:  # a field with an equation is copied only if it is current
-              tree_first = #join_94_joined_first
-              tree_last = #join_94_joined_last
-              tree_rho = #join_94_joined_rho
-              tree_v_first = #join_94_joined_v_first
-              tree_v_last = #join_94_joined_v_last
-              turning = #join_94_turned
-          update height = height + 1
+          materialize #join_94_argument_2  # compute it unless it is current
+          update #turns_102_result = (dot(#join_pending!_70_value_v_last, #join_94_argument_2) < 0) | (dot(tree_v_last, #join_94_argument_2) < 0)
+          copy #join_94_value_2 = #turns_102_result
+          update #join_94_turned = (#join_94_turned | #join_94_value) | #join_94_value_2
+        else: (nothing)
       copy fields in parallel:  # a field with an equation is copied only if it is current
-          #kept_109_result_first = tree_first
-          #kept_109_result_last = tree_last
-          #kept_109_result_rho = tree_rho
+          #join_94_joined_first = #join_pending!_70_value_first
+          #join_94_joined_last = tree_last
+          #join_94_joined_rho = #join_94_rho
+          #join_94_joined_v_first = #join_pending!_70_value_v_first
+          #join_94_joined_v_last = tree_v_last
+      materialize #join_94_turned  # compute it unless it is current
       copy fields in parallel:  # a field with an equation is copied only if it is current
-          #join_pending!_70_value_2_first = #kept_109_result_first
-          #join_pending!_70_value_2_last = #kept_109_result_last
-          #join_pending!_70_value_2_rho = #kept_109_result_rho
-      update pending_first = replace_slice(pending_first; dim = 1, index = height + 1, with = #join_pending!_70_value_2_first)
-      update pending_last = replace_slice(pending_last; dim = 1, index = height + 1, with = #join_pending!_70_value_2_last)
-      update pending_rho = replace_slice(pending_rho; dim = 1, index = height + 1, with = #join_pending!_70_value_2_rho)
+          tree_first = #join_94_joined_first
+          tree_last = #join_94_joined_last
+          tree_rho = #join_94_joined_rho
+          tree_v_first = #join_94_joined_v_first
+          tree_v_last = #join_94_joined_v_last
+          turning = #join_94_turned
+      update height = height + 1
+  copy fields in parallel:  # a field with an equation is copied only if it is current
+      #kept_109_result_first = tree_first
+      #kept_109_result_last = tree_last
+      #kept_109_result_rho = tree_rho
+  copy fields in parallel:  # a field with an equation is copied only if it is current
+      #join_pending!_70_value_2_first = #kept_109_result_first
+      #join_pending!_70_value_2_last = #kept_109_result_last
+      #join_pending!_70_value_2_rho = #kept_109_result_rho
+  update pending_first = replace_slice(pending_first; dim = 1, index = height + 1, with = #join_pending!_70_value_2_first)
+  update pending_last = replace_slice(pending_last; dim = 1, index = height + 1, with = #join_pending!_70_value_2_last)
+  update pending_rho = replace_slice(pending_rho; dim = 1, index = height + 1, with = #join_pending!_70_value_2_rho)
   update leaf = leaf + 1
   if #condition3
     then:
@@ -478,7 +475,7 @@ body
       update num_doublings = num_doublings + 1
       if expanding
         then:
-          update half_size = 2 ^ num_doublings
+          update half_size = 1 << num_doublings
           update forward = ((tree_key[1])[2])[num_doublings + 1, tree_key[2]]
           update subtree_key = ((tree_key[1])[3], tree_key[2], 1 << num_doublings)
           update choice_key = ((tree_key[1])[4])[num_doublings + 1, tree_key[2]]

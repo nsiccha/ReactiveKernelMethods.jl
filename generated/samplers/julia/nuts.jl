@@ -66,7 +66,7 @@
         while true
             expanding = ((num_doublings < max_depth) & !diverged) & !turning
             expanding || break
-            half_size = 2 ^ num_doublings
+            half_size = 1 << num_doublings
             (forward, subtree_key, choice_key) = _julia_results!((nothing, nothing, nothing), ws.kernels.doubling(tree_key, num_doublings))
             signed_step = ifelse(forward, step_size, -step_size)
             if forward

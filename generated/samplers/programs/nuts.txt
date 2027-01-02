@@ -92,7 +92,7 @@ program
     test:  # runs before every test of expanding, the last one too
       compute expanding = ((num_doublings < max_depth) & !diverged) & !turning
     body:
-      update half_size = 2 ^ num_doublings
+      update half_size = 1 << num_doublings
       update (forward, subtree_key, choice_key) = doubling(tree_key, num_doublings)
       update signed_step = ifelse(forward, step_size, -step_size)
       if forward
