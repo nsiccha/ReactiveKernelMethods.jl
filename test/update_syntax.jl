@@ -5107,6 +5107,7 @@ const LENT_BUILT = (;
     other_fields_copied=(:(x = count_all(copy(summed_up(r)), nudge!(r))), 4.0),
     of_a_new_array=(:(x = total_with(same_array(2 .* w), poke!())), 7.0),
     copied=(:(x = total_with(copy(same_array(w)), poke!())), 4.0), copied_record=(:(x = count_with(copy(same(m)), nudge!(m))), 2.0),
+    copied_first=(:(x = total_with(copy(first((w, v))), poke!())), 4.0),
     step_before=(:(c = poke!(); x = total_with(handed_back(w), c)), 8.0),
     step_before_record=(:(c = nudge!(m); x = count_with(same(m), c)), 3.0),
     arm_not_built=(:(x = total_with(isnothing(part) ? 2 .* w : handed_back(part), poke!())), 7.0),
@@ -5129,12 +5130,13 @@ const LENT_REFUSED = (;
     update=(:(x = total_with(same_outside!(w), poke!())), "same_outside!(w)", "w", "poke!"),
     function_argument=(:(x = count_with(handed_back(r), nudge!(r))), "handed_back(r)", "r", "nudge!"),
     function_new_record=(:(x = count_with(one_more(r), nudge!(r))), "one_more(r)", "r", "nudge!"),
-    other_fields=(:(x = count_all(summed_up(r), nudge!(r))), "summed_up(r)", "r", "nudge!"))
+    other_fields=(:(x = count_all(summed_up(r), nudge!(r))), "summed_up(r)", "r", "nudge!"),
+    first_of_a_tuple=(:(x = total_with(first((w, v)), poke!())), "first((w, v))", "w", "poke!"))
 # The same for calls whose result has no shape for the build, so that a copy of it would have none either.
 const LENT_WITHOUT_SHAPE = (;
     argument=(:(x = total_with(handed_back(w), poke!())), "handed_back(w)", "w", "poke!"),
     new_array=(:(x = total_with(twice_as_much(w), poke!())), "twice_as_much(w)", "w", "poke!"),
-    of_base=(:(x = total_with(first((w, v)), poke!())), "first((w, v))", "w", "poke!"),
+    of_base=(:(x = total_with(only((w,)), poke!())), "only((w,))", "w", "poke!"),
     of_a_record=(:(x = count_with(handed_back(m), nudge!(m))), "handed_back(m)", "m", "nudge!"),
     array_in_other_fields=(:(x = count_all(summed_beside(m), nudge!(m))), "summed_beside(m)", "m", "nudge!"),
     do_block=(:(x = total_with(given_to(w) do a
@@ -19356,7 +19358,7 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
     @testset "lent_$(name)_julia" for (name, x) in ((:refused_method_argument, 3.0), (:refused_method_quantity, 8.0),
             (:refused_kernel, 8.0), (:refused_function_argument, 3.0), (:without_shape_argument, 8.0), (:without_shape_of_base, 8.0),
             (:without_shape_of_a_record, 3.0), (:without_shape_array_in_other_fields, 2.0), (:refused_update, 4.0), (:refused_function_new_record, 3.0),
-            (:refused_other_fields, 4.0),
+            (:refused_other_fields, 4.0), (:refused_first_of_a_tuple, 8.0),
             (:without_shape_new_array, 7.0), (:without_shape_do_block, 8.0),
             (:computed_function_in_place, 3.0), (:without_shape_function_with_a_name, 8.0),
             (:without_shape_function_for_each, 8.0), (:without_shape_tuple_with_a_name, 8.0))

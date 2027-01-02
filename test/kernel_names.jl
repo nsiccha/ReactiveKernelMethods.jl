@@ -191,9 +191,11 @@ second(what, old, new, wrote, read; by="go!", back=false) = "`$by` gives the $wh
         end
     end
     # Reading an entry under the name that missed a write still needs its old value.
-    for write in ("y .= y .+ 1.0", "y .+= 1.0", "y .= w .+ y[1]", "y .= sum(y)", "y .= y", "y[1:1] .= 0.0", "if c\ny .= w\nend")
+    for write in ("y .= y .+ 1.0", "y .+= 1.0", "y .= w .+ y[1]", "y .= sum(y)", "y .= y", "y[2] = 0.0", "if c\ny .= w\nend")
         refused("y", "z2", "z2", "y", "z2 = y\nz2[1] = 9.0\n$write\nout = sum(y)")
     end
+    # A write into a range is refused by itself, before the build looks at the two names.
+    @test_throws "`y[1:1] = ...` writes a range of entries at once" build("", "z2 = y\nz2[1] = 9.0\ny[1:1] .= 0.0\nout = sum(y)", (:out,))
     refused("y", "z2", "y", "z2", "z2 = y\nz2[1] = 9.0\ny .= w\nout = sum(z2)")
     # What the update returns has no name in the text, and goes by the one that it had.
     refused("y", "t.a", "y", "t.a", "t = both(y)\ny[1] = 5.0\nout = sum(t.a)";
