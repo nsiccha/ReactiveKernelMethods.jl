@@ -6,6 +6,7 @@ using OffsetArrays: OffsetArray
 using ReactiveKernelMethods
 using ReactiveKernels: @kernel, @traceable, prepare, prepare_into, writes_directly
 import ReactiveKernelMethods as R
+using ReactiveKernelMethods: _julia_apart
 
 box(name, f; kwargs...) = BlackBoxKernel(name; native=NativeBinding(f; kwargs...),
     jax=JAXBinding("fixture", String(name)))
@@ -1086,6 +1087,33 @@ end
 end
 @kernel inline_side_at(sides, left) = begin
     r = sides[left] + 1.0
+end
+
+# The driver gives each broadcast to a small function of its own. It is Julia's broadcast there as well.
+@testset "a broadcast of the driver has a function of its own" begin
+    kick = PureKernel(momentum_step; have=(:p, :dt, :g), want=:updated)
+    names = (:momentum, :dt, :gradient)
+    method = R.ResolvedMethod(sources(names...), names, (:momentum,),
+        sequence(R.ResolvedCall((:momentum,), kick, (:momentum, :dt, :gradient))))
+    p, g = randn(Xoshiro(3), 100), randn(Xoshiro(4), 100)
+    ws = prepare_julia(method, (momentum=p, dt=0.25, gradient=g))
+    @test occursin(r"_julia_apart\(\w+\) \.= momentum \.\+ dt \.\* gradient", string(julia_expr(ws)))
+    @test transition!(ws, (similar(p),), nothing, p, 0.25, g) == (p .+ 0.25 .* g,)
+    @test warmbytes(ws, (similar(p),), nothing, (p, 0.25, g)) == 0
+
+    apart!(z, x, s, y) = (_julia_apart(z) .= x .+ s .* y)
+    plain!(z, x, s, y) = (z .= x .+ s .* y)
+    z = zeros(100)
+    @test apart!(z, p, 0.25, g) === z && z == plain!(zeros(100), p, 0.25, g)
+    # Lengths that do not fit stop, and one number in the place of an array is taken, as Julia does.
+    outcome(f, lengths) = try f(zeros(lengths[1]), ones(lengths[2]), 0.25, ones(lengths[3])) catch e; typeof(e) end
+    for lengths in ((9, 10, 10), (10, 9, 10), (10, 10, 9), (10, 1, 10))
+        @test outcome(apart!, lengths) == outcome(plain!, lengths)
+    end
+    @test outcome(apart!, (9, 10, 10)) === outcome(apart!, (10, 10, 9)) === DimensionMismatch
+    # A destination that overlaps its operands in part: they are read as they were before the call.
+    shifted(f) = (v = collect(1.0:6.0); f(view(v, 2:6), view(v, 1:5), 2.0, view(v, 1:5)); v)
+    @test shifted(apart!) == shifted(plain!) == [1.0, 3.0, 6.0, 9.0, 12.0, 15.0]
 end
 
 # `length(position)` and `verdict[1]` are the author's texts for the number of

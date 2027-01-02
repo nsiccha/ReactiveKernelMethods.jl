@@ -17,8 +17,8 @@
 #     may hold one stands in what is assigned.
 # It holds none after a store into a slot that does not ask (its result is the
 # slot, or with declared data the data's own array), after `_julia_own!`, and
-# after a call that fills its destination and returns it (`slot .= ...`,
-# `_JULIA_FILLS`). A value may be a lent array if a name that may hold one
+# after a call that fills its destination and returns it
+# (`_julia_apart(slot) .= ...`, `_JULIA_FILLS`). A value may be a lent array if a name that may hold one
 # stands in it: a kernel can return its argument. A branch gives the union of
 # its arms, and a loop the union over any number of passes.
 #

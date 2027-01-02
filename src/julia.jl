@@ -655,7 +655,7 @@ function _JuliaPlan(graph, prototypes, gradient)
     used = Set((:ws,:out,:oracle,:args,:results,:nothing,:missing,Symbol("true"),Symbol("false"),
                 :length,:throw,:Val,:iszero,:first,:typeof,:Base,:LinearAlgebra,:_julia_argument!,
                 :_julia_store!,:_oracle_value!,:_repeat_count,:_julia_results!,:_julia_outputs!,
-                :_julia_data_argument!,:_julia_data_leaves,:_julia_keep!,:_julia_own!,:_results_by_place))
+                :_julia_data_argument!,:_julia_data_leaves,:_julia_keep!,:_julia_own!,:_results_by_place,:_julia_apart))
     names = Dict{Symbol,Symbol}()
     # Original Julia identifiers win over compiler-generated names.
     for q in sort(graph.quantities;by=q -> _julia_identifier(q.name) != q.name)

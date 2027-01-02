@@ -377,6 +377,18 @@ function _julia_math_wrap_lets(let_bindings, expr)
     Expr(:let, Expr(:block, let_bindings...), expr)
 end
 
+# The destination of a broadcast that runs in a function of its own, as `_julia_apart(bank) .= x .+ s .* y`. The driver of a
+# method is one large function, and LLVM's code for a broadcast written out in it is slower than that of the broadcast alone.
+# It is Julia's own broadcast all the same, which checks the lengths and copies an operand that overlaps the destination in
+# part. Its value is the array.
+struct _JuliaApart{A<:AbstractArray}
+    array::A
+end
+_julia_apart(array::AbstractArray) = _JuliaApart(array)
+@noinline _julia_broadcast!(array, source) = Base.Broadcast.materialize!(array, source)
+@inline Base.Broadcast.materialize!(d::_JuliaApart, source::Base.Broadcast.Broadcasted{<:Any}) = _julia_broadcast!(d.array, source)
+@inline Base.Broadcast.materialize!(d::_JuliaApart, source) = _julia_broadcast!(d.array, source)
+
 # Store `rhs(bank)`, an expression filling `bank`, in `dest`. A staged fill can
 # fail partway or read `dest`, so it writes the spare and the banks then swap.
 function _julia_math_fill!(p, dest, staged, let_bindings, @nospecialize(rhs))
@@ -492,7 +504,7 @@ function _julia_math(p,@nospecialize(f),inputs::Vector{Symbol},dest::Symbol,vouc
                 return _julia_math_wrap_lets(let_bindings, _julia_publish(p, Symbol[dest], term.expression, slots, rotations))
             elseif (term.kind === :materialize || term.kind === :broadcast) && output isa Array{term.element} && axes(output) == term.axes
                 return _julia_math_fill!(p, dest, term.fallible_broadcast, let_bindings,
-                    bank -> :($bank .= $(term.expression)))
+                    bank -> :(_julia_apart($bank) .= $(term.expression)))
             elseif term.kind === :matmul && output isa Array{term.element} && axes(output) == term.axes
                 a_expr, b_expr = term.expression
                 # LinearAlgebra.mul! works on StridedArray; ensure inputs are dense Vector/Matrix if SubArray might be non-strided, or use _julia_example!
