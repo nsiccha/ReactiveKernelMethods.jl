@@ -21,11 +21,12 @@ include("nuts_cpp_fixtures.jl")
     gradient = -(1.0 .* position)
 end
 edged_value(q, c) = (q[1] > c[1] ? c[2] : -dot(q, q) / 2, -q)
-const EDGED = (; target=PureKernel(edged; have=(:position, :control), want=(:logdensity, :gradient)))
+const EDGED = (; target=PureKernel(edged; have=(:position, :control), want=(:logdensity, :gradient),
+    types=(; position=Vector{Float64}, control=Vector{Float64})))
 const EDGE, DEPTH = 1.2, 4
 
 # `n` transitions of one chain on the interpreter: the arguments of each, and what it returned.
-function played(program, m, value, position, n; seed=7)
+function played(program, m, value, position, n; seed=3)
     rng, control = Xoshiro(seed), [EDGE, value]
     map(1:n) do _
         logdensity, gradient = edged_value(position, control)
@@ -41,6 +42,11 @@ end
 # What a transition returns apart from the energy and the log densities, which are the target's own at a state that
 # the chain did not leave.
 moved(out) = Base.structdiff(out, NamedTuple{(:energy, :logdensity, :left_logdensity, :right_logdensity)})
+# A compiled program against the interpreter. Both make the same trajectory, and a log density, with what is computed from
+# it, can differ in its last digit: the program's `dot` rounds each product and its sum once, and that of BLAS does so on
+# some processors only.
+const FROM_DENSITY = (:energy, :logdensity, :left_logdensity, :right_logdensity, :acceptance_rate)
+same(name, a, b) = name in FROM_DENSITY ? isapprox(a, b; rtol=1e-12, nans=true) : isequal(a, b)
 
 place(x) = x isa AbstractArray ? similar(x) : nothing
 rows(x::Tuple) = map(rows, x)
@@ -66,8 +72,9 @@ const BEYOND, WITHIN, N = [1.3, 0.3], [0.9, -0.4], 12
         # It goes on from there: the chain is not held at the place it came to.
         @test length(unique(out.position for out in draws)) > 3
     end
-    # A chain within met the edge, or nothing above was asked.
-    @test any(step -> step.out.diverged, chains[(Inf, WITHIN)])
+    # A chain within met the edge, and one beyond did not leave at once, or nothing above was asked.
+    @test count(step -> step.out.diverged, chains[(Inf, WITHIN)]) > 1
+    @test first(chains[(Inf, BEYOND)]).out.diverged
     # +Inf, NaN and -Inf are one and the same to the sampler.
     for start in (BEYOND, WITHIN), value in (Inf, NaN)
         @test all(((a, b),) -> isequal(moved(a.out), moved(b.out)), zip(chains[(value, start)], chains[(-Inf, start)]))
@@ -80,7 +87,7 @@ const BEYOND, WITHIN, N = [1.3, 0.3], [0.9, -0.4], 12
     for (value, out) in zip(values, expected)
         compiled = transition!(prepared, map(n -> place(value[n]), program.outputs), nothing;
             inputs=map(n -> value[n], program.inputs))
-        @test isequal(NamedTuple{program.outputs}(compiled), out)
+        @test all(same(n, a, out[n]) for (n, a) in zip(program.outputs, compiled))
     end
 
     source, header = nuts_cpp_source(m; all_cases[1]...), nuts_cpp_header(m; all_cases[1]...)
@@ -95,7 +102,9 @@ const BEYOND, WITHIN, N = [1.3, 0.3], [0.9, -0.4], 12
         @test_skip "set RK_JAX_PYTHON to run these transitions in JAX"
     else
         mktempdir() do directory
-            write(joinpath(directory, "emitted.py"), jax_nuts_source(m))
+            # The same numbers through the functions of `python/rkm_nuts_replay.py`: the kernels of `:injected_graph`
+            # do not say the type of their key, which a module in JAX needs.
+            write(joinpath(directory, "emitted.py"), jax_nuts_source(method(rule, :diagonal, :injected; model=EDGED)))
             write(joinpath(directory, "cases.json"), JSON.json((; max_depth=DEPTH, inputs=map(rows, all_cases),
                 expected=map(rows, expected)); allownan=true))
             @test success(pipeline(`$python -B $(joinpath(@__DIR__, "nuts_without_density.py")) $directory`; stdout, stderr))
@@ -112,8 +121,8 @@ end
         state = reactive_nuts_state(m; key=UInt64(1), position=BEYOND, control=(), step_size=0.4, inverse_mass=ones(2), max_depth=DEPTH)
         left = 0
         for key in 1:20
-            assign!(state, :position, BEYOND)
-            assign!(state, :key, UInt64(key))
+            RKM.assign!(state, :position, BEYOND)        # the C host has an `assign!` of its own
+            RKM.assign!(state, :key, UInt64(key))
             run!(state, m)
             n = read!(state, :n_states)
             weights = read!(state, :leaf_weights)[1:n+1]
@@ -133,26 +142,35 @@ end
     m = reactive_nuts_method(; value_and_gradient=target, rule)
     state = reactive_nuts_state(m; key=UInt64(1), position=BEYOND, control=(), step_size=0.4, inverse_mass=ones(2), max_depth=DEPTH)
     for key in 1:5
-        assign!(state, :key, UInt64(key))
+        RKM.assign!(state, :key, UInt64(key))
         run!(state, m)
         @test read!(state, :position) == BEYOND && read!(state, :diverged) && read!(state, :n_states) == 1
     end
 end
 
-# The chain with a dense metric has BlackJAX's rule in a text of its own.
-@testset "a chain of `fixed_dense_method` leaves such a start" begin
-    for value in (Inf, NaN)
+# The chain with a dense metric has BlackJAX's rule in a text of its own. The warm-up shortens the step after each
+# transition that fails, so a chain has about three tries, and with the key 3 it never leaves, at -Inf neither.
+@testset "a chain of `fixed_dense_method` takes +Inf and NaN as it takes -Inf" begin
+    names = (:position, :transitions, :warmup_divergences, :step_size, :inverse_mass)
+    ends = map((Inf, NaN, -Inf)) do value
         target = BlackBoxKernel(:value_and_gradient; native=NativeBinding((q, _) -> edged_value(q, [EDGE, value])))
         prototype = fixed_dense_prototype(Float64, 2; warmup=40, n_draws=8, segment_evaluations=50, max_tree_depth=DEPTH)
         m = fixed_dense_method(; value_and_gradient=target, prototype)
-        state = fixed_dense_state(m, prototype; key=UInt64(3), sampling_key=UInt64(4), position=BEYOND, step_size=0.4)
-        for _ in 1:4
-            RKM._run!(state, m.method.body)
+        map(1:5) do key
+            state = fixed_dense_state(m, prototype; key=UInt64(key), sampling_key=UInt64(4), position=BEYOND, step_size=0.4)
+            for _ in 1:4
+                RKM._run!(state, m.method.body)
+            end
+            @test read!(state, :transitions) > 4
+            if key != 3
+                @test read!(state, :position)[1] <= EDGE && isfinite(read!(state, :logdensity))
+                @test read!(state, :warmup_divergences) < read!(state, :transitions)
+            end
+            map(n -> copy(read!(state, n)), names)
         end
-        @test read!(state, :transitions) > 4
-        @test read!(state, :position)[1] <= EDGE && isfinite(read!(state, :logdensity))
-        @test read!(state, :warmup_divergences) < read!(state, :transitions)
     end
+    @test isequal(ends[1], ends[3]) && isequal(ends[2], ends[3])
+    @test ends[3][3][1] == BEYOND
 end
 
 end

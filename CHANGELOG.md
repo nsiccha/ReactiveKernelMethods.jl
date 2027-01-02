@@ -179,7 +179,7 @@ this file. An entry that breaks something a dependant relies on says
   such a state. For a target that never returns `+Inf` the draws are BlackJAX's,
   as before.
 - **Fixed under every rule: a chain that stands at a log density of `+Inf` or
-  NaN now leaves it.** Its caller may have started it there or moved it there.
+  NaN can now leave it.** Its caller may have started it there or moved it there.
   Before, no other state had weight against it, so each transition diverged and
   returned it. It now counts as a start at `-Inf` always has: the first state
   with a finite log density takes the draw. In the tree of
@@ -189,6 +189,11 @@ this file. An entry that breaks something a dependant relies on says
   that became the draw, also for a start at `+Inf` or NaN.
 - **Not changed:** at a state whose gradient is not finite either, each
   transition diverges and returns that state. Give another start.
+- **Not changed: the warm-up of `fixed_dense_method` can fail to leave such a
+  start, also one at `-Inf`.** The step-size rule shortens the step after every
+  transition that fails, so a chain that is still there after about three
+  transitions stays for good, and every transition diverges. Start each chain
+  where the log density is finite.
 - **What changes for you:** for a target that never returns `+Inf`, with starts
   whose log density is not NaN, every draw stays the same to the last bit.
   Export a module or C++ source of NUTS again to get the repair. The text of
