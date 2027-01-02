@@ -141,7 +141,8 @@ def bind(**bindings):
                         inverse_mass_array = jnp.asarray(inverse_mass)
                         velocity = inverse_mass_array @ momentum_2
                         energy = jnp.asarray(jnp.vdot(momentum_2, velocity) / 2 - logdensity, dtype=jnp.float64)
-                        energy0_2 = energy
+                        without_density = jnp.asarray(jnp.isnan(energy) | (logdensity == jnp.inf), dtype=jnp.bool_)
+                        energy0_2 = jnp.asarray(jnp.where(without_density, jnp.inf, energy), dtype=jnp.float64)
                         (left_position_2, left_momentum_2, left_logdensity_2, left_gradient_2) = (position, momentum_2, logdensity, gradient)
                         (right_position_2, right_momentum_2, right_logdensity_2, right_gradient_2) = (left_position_2, left_momentum_2, left_logdensity_2, left_gradient_2)
                         (
@@ -216,7 +217,8 @@ def bind(**bindings):
                     logdensity_2 = _kernel_logdensity(_record_input(joint56, ((0, None), (1, None))))
                     energy = jnp.asarray(jnp.vdot(momentum_5, velocity) / 2 - logdensity_2, dtype=jnp.float64)
                     energy_error = jnp.asarray(energy0_3 - energy, dtype=jnp.float64)
-                    energy_error = jnp.asarray(jnp.where(jnp.isnan(energy_error), -jnp.inf, energy_error), dtype=jnp.float64)
+                    unusable = jnp.asarray(jnp.isnan(energy_error) | (logdensity_2 == jnp.inf), dtype=jnp.bool_)
+                    energy_error = jnp.asarray(jnp.where(unusable, -jnp.inf, energy_error), dtype=jnp.float64)
                     log_accept = jnp.asarray(jnp.minimum(energy_error, jnp.zeros_like(energy_error)), dtype=jnp.float64)
                     diverged = jnp.asarray(energy_error < -divergence_threshold, dtype=jnp.bool_)
                     condition3 = jnp.asarray(leaf_3 == 0, dtype=jnp.bool_)
@@ -282,10 +284,10 @@ def bind(**bindings):
                         waiting_sum_array = jnp.asarray(waiting_sum)
                         waiting_first_array = jnp.asarray(waiting_first)
                         rho = half_sum_3_array_2 - waiting_sum_array + waiting_first_array
-                        turns_142_inner = rho - (waiting_first_array + momentum_5) / 2
-                        turns_142_v_a = inverse_mass_array_2 @ waiting_first_array
-                        turns_142_result = jnp.asarray((jnp.vdot(turns_142_v_a, turns_142_inner) <= 0) | (jnp.vdot(velocity, turns_142_inner) <= 0), dtype=jnp.bool_)
-                        turning = turns_142_result
+                        turns_144_inner = rho - (waiting_first_array + momentum_5) / 2
+                        turns_144_v_a = inverse_mass_array_2 @ waiting_first_array
+                        turns_144_result = jnp.asarray((jnp.vdot(turns_144_v_a, turns_144_inner) <= 0) | (jnp.vdot(velocity, turns_144_inner) <= 0), dtype=jnp.bool_)
+                        turning = turns_144_result
                         (tree_first, tree_sum) = (waiting_first, waiting_sum)
                         height = jnp.asarray(height + 1, dtype=jnp.int64)
                         return test_condition4((turning, tree_first, tree_sum, height))
@@ -342,10 +344,10 @@ def bind(**bindings):
                         total_4 = total_3_array + half_sum_3_array_3
                         def when_forward_2():
                             left_momentum_3_array = jnp.asarray(left_momentum_3)
-                            turns_148_inner = total_4 - (left_momentum_3_array + momentum_5) / 2
-                            turns_148_v_a = inverse_mass_array_2 @ left_momentum_3_array
-                            turns_148_result = jnp.asarray((jnp.vdot(turns_148_v_a, turns_148_inner) <= 0) | (jnp.vdot(velocity, turns_148_inner) <= 0), dtype=jnp.bool_)
-                            far_turn = turns_148_result
+                            turns_150_inner = total_4 - (left_momentum_3_array + momentum_5) / 2
+                            turns_150_v_a = inverse_mass_array_2 @ left_momentum_3_array
+                            turns_150_result = jnp.asarray((jnp.vdot(turns_150_v_a, turns_150_inner) <= 0) | (jnp.vdot(velocity, turns_150_inner) <= 0), dtype=jnp.bool_)
+                            far_turn = turns_150_result
                             (
                                 right_position_4, right_momentum_4, right_logdensity_4,
                                 right_gradient_4,
@@ -357,10 +359,10 @@ def bind(**bindings):
                             )
                         def unless_forward_2():
                             right_momentum_3_array = jnp.asarray(right_momentum_3)
-                            turns_152_inner = total_4 - (right_momentum_3_array + momentum_5) / 2
-                            turns_152_v_a = inverse_mass_array_2 @ right_momentum_3_array
-                            turns_152_result = jnp.asarray((jnp.vdot(turns_152_v_a, turns_152_inner) <= 0) | (jnp.vdot(velocity, turns_152_inner) <= 0), dtype=jnp.bool_)
-                            far_turn = turns_152_result
+                            turns_154_inner = total_4 - (right_momentum_3_array + momentum_5) / 2
+                            turns_154_v_a = inverse_mass_array_2 @ right_momentum_3_array
+                            turns_154_result = jnp.asarray((jnp.vdot(turns_154_v_a, turns_154_inner) <= 0) | (jnp.vdot(velocity, turns_154_inner) <= 0), dtype=jnp.bool_)
+                            far_turn = turns_154_result
                             (left_position_4, left_momentum_4, left_logdensity_4, left_gradient_4) = (position_5, momentum_5, logdensity_2, gradient_5)
                             return (
                                 left_position_4, left_momentum_4, left_logdensity_4,
@@ -1533,7 +1535,7 @@ def bind(**bindings):
 
             def _rk_sqrt(x):
                 zero = x == 0
-                return jnp.where(zero, jax.lax.stop_gradient(x), jnp.sqrt(jnp.where(zero, 1, x)))
+                return jnp.where(zero, jnp.sign(x), jnp.sqrt(jnp.where(zero, 1, x)))
 
 
             def kernel(da_mu: ArrayLike, da_m: ArrayLike, da_hbar: ArrayLike, da_log_step: ArrayLike, da_log_step_bar: ArrayLike, acceptance_rate: ArrayLike, target_acceptance: ArrayLike, da_gamma: ArrayLike, da_kappa: ArrayLike) -> dict:

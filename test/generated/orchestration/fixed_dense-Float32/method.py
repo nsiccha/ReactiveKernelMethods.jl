@@ -138,7 +138,8 @@ def bind(**bindings):
                         momentum0 = momentum_2
                         velocity = _kernel_momentum0(inverse_mass, momentum_2)
                         energy = _kernel_energy(momentum_2, velocity, logdensity)
-                        energy0_2 = energy
+                        without_density = _kernel_without_density(energy, logdensity, logdensity)
+                        energy0_2 = _kernel_energy0(without_density, energy, energy)
                         (left_position_2, left_momentum_2, left_logdensity_2, left_gradient_2) = (position, momentum_2, logdensity, gradient)
                         (right_position_2, right_momentum_2, right_logdensity_2, right_gradient_2) = (left_position_2, left_momentum_2, left_logdensity_2, left_gradient_2)
                         (
@@ -208,7 +209,8 @@ def bind(**bindings):
                     logdensity_2 = _kernel_logdensity(_record_input(joint56, ((0, None), (1, None))))
                     energy = _kernel_energy(momentum_5, velocity, logdensity_2)
                     energy_error = _kernel_energy_error(energy0_3, energy)
-                    energy_error = _kernel_energy_error_2(energy_error, energy_error, energy_error)
+                    unusable = _kernel_unusable(energy_error, logdensity_2, logdensity_2)
+                    energy_error = _kernel_energy_error_2(unusable, energy_error, energy_error)
                     log_accept = _kernel_log_accept(energy_error, energy_error)
                     diverged = _kernel_diverged(energy_error, divergence_threshold)
                     condition3 = jnp.asarray(leaf_3 == 0, dtype=jnp.bool_)
@@ -270,10 +272,10 @@ def bind(**bindings):
                         waiting_first = _kernel_load_axis_1(pending_first, height)
                         waiting_sum = _kernel_load_axis_1(pending_sum, height)
                         rho = _kernel_rho(half_sum_3, waiting_sum, waiting_first)
-                        turns_142_inner = _kernel__turns_142_inner(rho, waiting_first, momentum_5)
-                        turns_142_v_a = _kernel_momentum0(inverse_mass, waiting_first)
-                        turns_142_result = _kernel__turns_142_result(turns_142_v_a, turns_142_inner, velocity)
-                        turning = turns_142_result
+                        turns_144_inner = _kernel__turns_144_inner(rho, waiting_first, momentum_5)
+                        turns_144_v_a = _kernel_momentum0(inverse_mass, waiting_first)
+                        turns_144_result = _kernel__turns_144_result(turns_144_v_a, turns_144_inner, velocity)
+                        turning = turns_144_result
                         (tree_first, tree_sum) = (waiting_first, waiting_sum)
                         height = _kernel_height(height)
                         return test_condition4((turning, tree_first, tree_sum, height))
@@ -327,10 +329,10 @@ def bind(**bindings):
                         ) = jax.lax.cond(_boolean(condition6), when_condition6, unless_condition6)
                         total_4 = _kernel_total(total_3, half_sum_3)
                         def when_forward_2():
-                            turns_148_inner = _kernel__turns_148_inner(total_4, left_momentum_3, momentum_5)
-                            turns_148_v_a = _kernel_momentum0(inverse_mass, left_momentum_3)
-                            turns_148_result = _kernel__turns_148_result(turns_148_v_a, turns_148_inner, velocity)
-                            far_turn = turns_148_result
+                            turns_150_inner = _kernel__turns_150_inner(total_4, left_momentum_3, momentum_5)
+                            turns_150_v_a = _kernel_momentum0(inverse_mass, left_momentum_3)
+                            turns_150_result = _kernel__turns_150_result(turns_150_v_a, turns_150_inner, velocity)
+                            far_turn = turns_150_result
                             (
                                 right_position_4, right_momentum_4, right_logdensity_4,
                                 right_gradient_4,
@@ -341,10 +343,10 @@ def bind(**bindings):
                                 right_logdensity_4, right_gradient_4, far_turn,
                             )
                         def unless_forward_2():
-                            turns_152_inner = _kernel__turns_152_inner(total_4, right_momentum_3, momentum_5)
-                            turns_152_v_a = _kernel_momentum0(inverse_mass, right_momentum_3)
-                            turns_152_result = _kernel__turns_152_result(turns_152_v_a, turns_152_inner, velocity)
-                            far_turn = turns_152_result
+                            turns_154_inner = _kernel__turns_154_inner(total_4, right_momentum_3, momentum_5)
+                            turns_154_v_a = _kernel_momentum0(inverse_mass, right_momentum_3)
+                            turns_154_result = _kernel__turns_154_result(turns_154_v_a, turns_154_inner, velocity)
+                            far_turn = turns_154_result
                             (left_position_4, left_momentum_4, left_logdensity_4, left_gradient_4) = (position_5, momentum_5, logdensity_2, gradient_5)
                             return (
                                 left_position_4, left_momentum_4, left_logdensity_4,
@@ -1230,6 +1232,55 @@ def bind(**bindings):
 
         _kernel_energy = _build_kernel_energy()
 
+        def _build_kernel_without_density():
+            """Generated by ReactiveKernels.jax_source; do not edit."""
+            import numpy as np
+            import scipy.special as ssp
+            from typing import Any
+
+            import jax
+            import jax.numpy as jnp
+            import jax.scipy.linalg
+            import jax.scipy.special as jsp
+            from jax.typing import ArrayLike
+
+
+            def kernel(energy: ArrayLike, logdensity: ArrayLike, input_logdensity: ArrayLike) -> jax.Array:
+                """Compute `without_density` from the inputs."""
+                energy = jnp.asarray(energy, dtype=jnp.float32)
+                logdensity = jnp.asarray(logdensity, dtype=jnp.float32)
+                input_logdensity = jnp.asarray(input_logdensity, dtype=jnp.float32)
+                without_density = jnp.isnan(energy) | (logdensity == np.float32(np.asarray(np.inf, dtype=np.float32)))
+                return jnp.asarray(without_density, dtype=jnp.bool_)
+
+            return kernel
+
+        _kernel_without_density = _build_kernel_without_density()
+
+        def _build_kernel_energy0():
+            """Generated by ReactiveKernels.jax_source; do not edit."""
+            import numpy as np
+            import scipy.special as ssp
+            from typing import Any
+
+            import jax
+            import jax.numpy as jnp
+            import jax.scipy.linalg
+            import jax.scipy.special as jsp
+            from jax.typing import ArrayLike
+
+
+            def kernel(without_density: ArrayLike, energy: ArrayLike, input_energy: ArrayLike) -> jax.Array:
+                """Compute `energy0` from the inputs."""
+                energy = jnp.asarray(energy, dtype=jnp.float32)
+                input_energy = jnp.asarray(input_energy, dtype=jnp.float32)
+                energy0 = jnp.where(without_density, np.float32(np.asarray(np.inf, dtype=np.float32)), input_energy)
+                return jnp.asarray(energy0, dtype=jnp.float32)
+
+            return kernel
+
+        _kernel_energy0 = _build_kernel_energy0()
+
         def _build_kernel_weight():
             """Generated by ReactiveKernels.jax_source; do not edit."""
             from typing import Any
@@ -1582,6 +1633,31 @@ def bind(**bindings):
 
         _kernel_energy_error = _build_kernel_energy_error()
 
+        def _build_kernel_unusable():
+            """Generated by ReactiveKernels.jax_source; do not edit."""
+            import numpy as np
+            import scipy.special as ssp
+            from typing import Any
+
+            import jax
+            import jax.numpy as jnp
+            import jax.scipy.linalg
+            import jax.scipy.special as jsp
+            from jax.typing import ArrayLike
+
+
+            def kernel(energy_error: ArrayLike, logdensity: ArrayLike, input_logdensity: ArrayLike) -> jax.Array:
+                """Compute `unusable` from the inputs."""
+                energy_error = jnp.asarray(energy_error, dtype=jnp.float32)
+                logdensity = jnp.asarray(logdensity, dtype=jnp.float32)
+                input_logdensity = jnp.asarray(input_logdensity, dtype=jnp.float32)
+                unusable = jnp.isnan(energy_error) | (logdensity == np.float32(np.asarray(np.inf, dtype=np.float32)))
+                return jnp.asarray(unusable, dtype=jnp.bool_)
+
+            return kernel
+
+        _kernel_unusable = _build_kernel_unusable()
+
         def _build_kernel_energy_error_2():
             """Generated by ReactiveKernels.jax_source; do not edit."""
             import numpy as np
@@ -1595,12 +1671,11 @@ def bind(**bindings):
             from jax.typing import ArrayLike
 
 
-            def kernel(energy_error: ArrayLike, input_energy_error: ArrayLike, input_energy_error_2: ArrayLike) -> jax.Array:
+            def kernel(unusable: ArrayLike, energy_error: ArrayLike, input_energy_error: ArrayLike) -> jax.Array:
                 """Compute `updated_energy_error` from the inputs."""
                 energy_error = jnp.asarray(energy_error, dtype=jnp.float32)
                 input_energy_error = jnp.asarray(input_energy_error, dtype=jnp.float32)
-                input_energy_error_2 = jnp.asarray(input_energy_error_2, dtype=jnp.float32)
-                updated_energy_error = jnp.where(jnp.isnan(energy_error), np.float32(np.asarray(-np.inf, dtype=np.float32)), input_energy_error_2)
+                updated_energy_error = jnp.where(unusable, np.float32(np.asarray(-np.inf, dtype=np.float32)), input_energy_error)
                 return jnp.asarray(updated_energy_error, dtype=jnp.float32)
 
             return kernel
@@ -1821,7 +1896,7 @@ def bind(**bindings):
 
         _kernel_rho = _build_kernel_rho()
 
-        def _build_kernel__turns_142_inner():
+        def _build_kernel__turns_144_inner():
             """Generated by ReactiveKernels.jax_source; do not edit."""
             from typing import Any
 
@@ -1842,9 +1917,9 @@ def bind(**bindings):
 
             return kernel
 
-        _kernel__turns_142_inner = _build_kernel__turns_142_inner()
+        _kernel__turns_144_inner = _build_kernel__turns_144_inner()
 
-        def _build_kernel__turns_142_result():
+        def _build_kernel__turns_144_result():
             """Generated by ReactiveKernels.jax_source; do not edit."""
             from typing import Any
 
@@ -1865,7 +1940,7 @@ def bind(**bindings):
 
             return kernel
 
-        _kernel__turns_142_result = _build_kernel__turns_142_result()
+        _kernel__turns_144_result = _build_kernel__turns_144_result()
 
         def _build_kernel_height():
             """Generated by ReactiveKernels.jax_source; do not edit."""
@@ -2011,7 +2086,7 @@ def bind(**bindings):
 
         _kernel_total = _build_kernel_total()
 
-        def _build_kernel__turns_148_inner():
+        def _build_kernel__turns_150_inner():
             """Generated by ReactiveKernels.jax_source; do not edit."""
             from typing import Any
 
@@ -2032,9 +2107,9 @@ def bind(**bindings):
 
             return kernel
 
-        _kernel__turns_148_inner = _build_kernel__turns_148_inner()
+        _kernel__turns_150_inner = _build_kernel__turns_150_inner()
 
-        def _build_kernel__turns_148_result():
+        def _build_kernel__turns_150_result():
             """Generated by ReactiveKernels.jax_source; do not edit."""
             from typing import Any
 
@@ -2055,9 +2130,9 @@ def bind(**bindings):
 
             return kernel
 
-        _kernel__turns_148_result = _build_kernel__turns_148_result()
+        _kernel__turns_150_result = _build_kernel__turns_150_result()
 
-        def _build_kernel__turns_152_inner():
+        def _build_kernel__turns_154_inner():
             """Generated by ReactiveKernels.jax_source; do not edit."""
             from typing import Any
 
@@ -2078,9 +2153,9 @@ def bind(**bindings):
 
             return kernel
 
-        _kernel__turns_152_inner = _build_kernel__turns_152_inner()
+        _kernel__turns_154_inner = _build_kernel__turns_154_inner()
 
-        def _build_kernel__turns_152_result():
+        def _build_kernel__turns_154_result():
             """Generated by ReactiveKernels.jax_source; do not edit."""
             from typing import Any
 
@@ -2101,7 +2176,7 @@ def bind(**bindings):
 
             return kernel
 
-        _kernel__turns_152_result = _build_kernel__turns_152_result()
+        _kernel__turns_154_result = _build_kernel__turns_154_result()
 
         def _build_kernel_num_doublings():
             """Generated by ReactiveKernels.jax_source; do not edit."""
@@ -2517,7 +2592,7 @@ def bind(**bindings):
 
             def _rk_sqrt(x):
                 zero = x == 0
-                return jnp.where(zero, jax.lax.stop_gradient(x), jnp.sqrt(jnp.where(zero, 1, x)))
+                return jnp.where(zero, jnp.sign(x), jnp.sqrt(jnp.where(zero, 1, x)))
 
 
             def _rk_key_or_integer(x):

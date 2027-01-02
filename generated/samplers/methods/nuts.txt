@@ -1,18 +1,18 @@
-method: 112 instructions
+method: 114 instructions
 
 quantities
   stored: key, position, inverse_mass, control, step_size, max_depth, divergence_threshold,
-      momentum, num_doublings, diverged, turning, momentum0, tree_key, energy0, left_position,
-      left_momentum, left_logdensity, left_gradient, right_position, right_momentum,
+      momentum, num_doublings, diverged, turning, momentum0, tree_key, without_density, energy0,
+      left_position, left_momentum, left_logdensity, left_gradient, right_position, right_momentum,
       right_logdensity, right_gradient, proposal_position, proposal_momentum, proposal_logdensity,
       proposal_gradient, proposal_energy, candidate_position, candidate_momentum,
       candidate_logdensity, candidate_gradient, candidate_energy, total, half_sum, tree_first,
       tree_sum, pending_first, pending_sum, weight, sum_log_accept, half_weight, half_accept,
       n_states, half_size, forward, subtree_key, choice_key, signed_step, leaf, count, index, more,
-      loop_leaf, drift_velocity, energy_error, log_accept, probability, take, height, waiting_first,
-      waiting_sum, rho, #turns_71_inner, #turns_71_v_a, #turns_71_result, log_switch,
-      #turns_77_inner, #turns_77_v_a, #turns_77_result, far_turn, #turns_81_inner, #turns_81_v_a,
-      #turns_81_result, depth, acceptance_rate
+      loop_leaf, drift_velocity, energy_error, unusable, log_accept, probability, take, height,
+      waiting_first, waiting_sum, rho, #turns_73_inner, #turns_73_v_a, #turns_73_result, log_switch,
+      #turns_79_inner, #turns_79_v_a, #turns_79_result, far_turn, #turns_83_inner, #turns_83_v_a,
+      #turns_83_result, depth, acceptance_rate
   #joint8 = eval(position, control)
   logdensity = #joint8[1]
   gradient = #joint8[2]
@@ -30,7 +30,8 @@ body
   update (momentum0, tree_key) = momentum_and_tree(key, position, inverse_mass)
   copy momentum = momentum0
   copy momentum0 = momentum
-  copy energy0 = energy
+  update without_density = isnan(energy) | (logdensity == oftype(logdensity, Inf))
+  update energy0 = ifelse(without_density, oftype(energy, Inf), energy)
   copy fields in parallel:  # a field with an equation is copied only if it is current
       left_position = position
       left_momentum = momentum
@@ -102,7 +103,8 @@ body
           update momentum = momentum .+ (signed_step / 2) .* gradient
           update n_states = n_states + 1
           update energy_error = energy0 - energy
-          update energy_error = ifelse(isnan(energy_error), oftype(energy_error, -Inf), energy_error)
+          update unusable = isnan(energy_error) | (logdensity == oftype(logdensity, Inf))
+          update energy_error = ifelse(unusable, oftype(energy_error, -Inf), energy_error)
           update log_accept = min(energy_error, zero(energy_error))
           update diverged = energy_error < -divergence_threshold
           if #condition1
@@ -142,10 +144,10 @@ body
               update rho = (half_sum .- waiting_sum) .+ waiting_first
               materialize waiting_first  # compute it unless it is current
               materialize rho  # compute it unless it is current
-              update #turns_71_inner = rho .- (waiting_first .+ momentum) ./ 2
-              update #turns_71_v_a = inverse_mass .* waiting_first
-              update #turns_71_result = (dot(#turns_71_v_a, #turns_71_inner) <= 0) | (dot(velocity, #turns_71_inner) <= 0)
-              copy turning = #turns_71_result
+              update #turns_73_inner = rho .- (waiting_first .+ momentum) ./ 2
+              update #turns_73_v_a = inverse_mass .* waiting_first
+              update #turns_73_result = (dot(#turns_73_v_a, #turns_73_inner) <= 0) | (dot(velocity, #turns_73_inner) <= 0)
+              copy turning = #turns_73_result
               copy fields (tree_first, tree_sum) = (waiting_first, waiting_sum)  # a field with an equation is copied only if it is current
               update height = height + 1
           update pending_first = replace_slice(pending_first; dim = 1, index = height + 1, with = tree_first)
@@ -176,10 +178,10 @@ body
         then:
           materialize left_momentum  # compute it unless it is current
           materialize total  # compute it unless it is current
-          update #turns_77_inner = total .- (left_momentum .+ momentum) ./ 2
-          update #turns_77_v_a = inverse_mass .* left_momentum
-          update #turns_77_result = (dot(#turns_77_v_a, #turns_77_inner) <= 0) | (dot(velocity, #turns_77_inner) <= 0)
-          copy far_turn = #turns_77_result
+          update #turns_79_inner = total .- (left_momentum .+ momentum) ./ 2
+          update #turns_79_v_a = inverse_mass .* left_momentum
+          update #turns_79_result = (dot(#turns_79_v_a, #turns_79_inner) <= 0) | (dot(velocity, #turns_79_inner) <= 0)
+          copy far_turn = #turns_79_result
           copy fields in parallel:  # a field with an equation is copied only if it is current
               right_position = position
               right_momentum = momentum
@@ -188,10 +190,10 @@ body
         else:
           materialize right_momentum  # compute it unless it is current
           materialize total  # compute it unless it is current
-          update #turns_81_inner = total .- (right_momentum .+ momentum) ./ 2
-          update #turns_81_v_a = inverse_mass .* right_momentum
-          update #turns_81_result = (dot(#turns_81_v_a, #turns_81_inner) <= 0) | (dot(velocity, #turns_81_inner) <= 0)
-          copy far_turn = #turns_81_result
+          update #turns_83_inner = total .- (right_momentum .+ momentum) ./ 2
+          update #turns_83_v_a = inverse_mass .* right_momentum
+          update #turns_83_result = (dot(#turns_83_v_a, #turns_83_inner) <= 0) | (dot(velocity, #turns_83_inner) <= 0)
+          copy far_turn = #turns_83_result
           copy fields in parallel:  # a field with an equation is copied only if it is current
               left_position = position
               left_momentum = momentum
