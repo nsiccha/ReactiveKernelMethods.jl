@@ -33,7 +33,7 @@ import{at as e,it as t,n,tt as r,yt as i}from"./chunks/framework.Dv6LW42v.js";va
 <span class="line"><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">    end</span></span>
 <span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">    joined </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;"> (; a</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">.</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">first, b</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">.</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">last, rho, a</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">.</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">v_first, b</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">.</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">v_last)</span></span>
 <span class="line"><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">    return</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;"> joined, turned</span></span>
-<span class="line"><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">end</span></span></code></pre></div><p>When joining two single states the three tests use the same numbers. The last two sit under <code>only_saves_work(height &gt; 0)</code> because they cannot change the result at height zero. Compiled Julia and the C, C++ and WebAssembly exports from <code>resolved_kernel</code> skip those tests at about half of all joins. Emitted JAX runs all three tests. An ordinary branch on the height made the first GPU call slower at 20 dimensions, with no slowdown observed at 100. <code>test/claims_samplers.jl</code> runs every sampler built from this text both ways and holds the outputs to the same bits.</p><p>The BlackJAX rule, <code>rule=:blackjax</code>, subtracts half of each endpoint momentum from the summed momentum. It checks the resulting vector against each endpoint velocity, and only for the run as a whole. A dot product of zero or less at either end is a turn.</p><div class="backend-comparison" data-backend-comparison data-comparison-title="Stop when an endpoint turns back"><div data-backend-pane="source" data-label="Authored method"><div class="language-julia" dir="ltr"><button title="Copy code" data-copied="Copied" class="copy"></button><span class="lang">julia</span><pre class="shiki shiki-themes github-light github-dark" style="--shiki-light:#24292e;--shiki-dark:#e1e4e8;--shiki-light-bg:#fff;--shiki-dark-bg:#24292e;" tabindex="0" dir="ltr"><code><span class="line"><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0;">turns</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(p, rho) </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;"> begin</span></span>
+<span class="line"><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">end</span></span></code></pre></div><p>When joining two single states the three tests use the same numbers. The last two sit under <code>only_saves_work(height &gt; 0)</code> because they cannot change the result at height zero. Compiled Julia and the C, C++ and WebAssembly exports from <code>resolved_kernel</code> skip those tests at about half of all joins. Emitted JAX runs all three tests. An ordinary branch on the height made the first GPU call slower at 20 dimensions, with no slowdown observed at 100. <code>test/claims_samplers.jl</code> runs every sampler built from this text both ways and holds the outputs to the same bits.</p><p>The BlackJAX rule, <code>rule=:blackjax</code>, subtracts half of each endpoint momentum from the summed momentum. It checks the resulting vector against each endpoint velocity, and only for the run as a whole. A dot product of zero or less at either end is a turn.</p><p>The rule departs from BlackJAX in one place, a log density of <code>+Inf</code>. BlackJAX gives such a state all the weight, and a chain that draws it never moves again. Here it has no weight under any rule, and the trajectory ends there as a divergence. This is how DynamicHMC reads every log density that is not finite. For a target that never returns <code>+Inf</code> the draws are BlackJAX&#39;s.</p><p>A chain can also stand at a state whose log density is <code>+Inf</code> or NaN, where its caller started it or moved it. That state counts as one at <code>-Inf</code> does: the first state with a finite log density takes the draw. If the gradient there is not finite either, no trajectory leads away. Each transition then returns the same state and reports a divergence.</p><p>A chain leaves such a start only if the first step of some transition ends at a finite log density. A warm-up gives it few tries. Each failed transition has the acceptance rate 0, and the step-size rule answers with a much shorter step: from a step of 0.4 the next ones are 0.93, 0.09 and 0.007. A chain that is still there after about three transitions then stays. So start every chain where the log density is finite.</p><div class="backend-comparison" data-backend-comparison data-comparison-title="Stop when an endpoint turns back"><div data-backend-pane="source" data-label="Authored method"><div class="language-julia" dir="ltr"><button title="Copy code" data-copied="Copied" class="copy"></button><span class="lang">julia</span><pre class="shiki shiki-themes github-light github-dark" style="--shiki-light:#24292e;--shiki-dark:#e1e4e8;--shiki-light-bg:#fff;--shiki-dark-bg:#24292e;" tabindex="0" dir="ltr"><code><span class="line"><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0;">turns</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(p, rho) </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;"> begin</span></span>
 <span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">    inner </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;"> rho </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">.-</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;"> (p </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">.+</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;"> z</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">.</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">momentum) </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">./</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;"> 2</span></span>
 <span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">    v_a </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;"> kinetic_velocity</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(z</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">.</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">inverse_mass, p)</span></span>
 <span class="line"><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">    return</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;"> (</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;">dot</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(v_a, inner) </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">&lt;=</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;"> 0</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">) </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">|</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;"> (</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;">dot</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(z</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">.</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">velocity, inner) </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">&lt;=</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;"> 0</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">)</span></span>
@@ -212,9 +212,14 @@ end
     end
 
     # A trajectory of one state: both ends, the draw and the new half&#39;s draw are z.
+    #
+    # A caller can start a chain, or move it, to where the log density is NaN or Inf. Measured from the energy
+    # there, no other state would ever have weight, and the chain would stay for good. It counts as a state of
+    # density zero, as one at -Inf does: the first state with a density takes the draw.
     seed_ends!() = begin
         momentum0 = z.momentum
-        energy0 = z.energy
+        without_density = isnan(z.energy) | (z.logdensity == oftype(z.logdensity, Inf))
+        energy0 = ifelse(without_density, oftype(z.energy, Inf), z.energy)
         left = (; z.position, z.momentum, z.logdensity, z.gradient)
         right = copy(left)
         proposal = (; z.position, z.momentum, z.logdensity, z.gradient, z.energy)
@@ -265,9 +270,17 @@ end
         leaf = 0
     end
 
-    # What the state z counts for: its share of the acceptance rate, whether it
-    # diverged, and its row of the tape.
+    # What the state z counts for: its energy error, its share of the
+    # acceptance rate, whether it diverged, and its row of the tape.
+    #
+    # A state that the target cannot evaluate has no weight. DynamicHMC reads
+    # every log density that is not finite as -Inf, also one of +Inf. BlackJAX
+    # reads only NaN so, and gives a state at +Inf all the weight: a chain that
+    # takes it never moves again. Here both rules do as DynamicHMC does.
     weigh_state!() = begin
+        energy_error = energy0 - z.energy
+        unusable = isnan(energy_error) | (z.logdensity == oftype(z.logdensity, Inf))
+        energy_error = ifelse(unusable, oftype(energy_error, -Inf), energy_error)
         log_accept = min(energy_error, zero(energy_error))
         diverged = energy_error &lt; -divergence_threshold
         if record
@@ -325,12 +338,17 @@ end
     # The new half takes the draw with \`probability\`. The states before it keep
     # their shares of the rest, and its own states share \`probability\` in
     # proportion to exp(-energy).
+    #
+    # From a start without a density the first state with one has the weight
+    # Inf. It is the draw and stays it: against a later half, which has the
+    # weight Inf too, \`log_switch\` is NaN, and no draw is below that.
     reweight_tape!() = begin
-        stay_probability = -expm1(log_switch)
+        stay_probability = ifelse(isnan(log_switch), one(log_switch), -expm1(log_switch))
         for old_row in 1:half_size
             leaf_weights[old_row] = leaf_weights[old_row] * stay_probability
             new_row = old_row + half_size
-            leaf_weights[new_row] = ifelse(probability &gt; 0, probability * exp(energy_errors[new_row] - half_weight), zero(probability))
+            share = ifelse(energy_errors[new_row] == half_weight, one(half_weight), exp(energy_errors[new_row] - half_weight))
+            leaf_weights[new_row] = ifelse(probability &gt; 0, probability * share, zero(probability))
         end
     end
 end
@@ -398,11 +416,6 @@ end
     extend!(leaf) = begin
         leapfrog!(z; step_size=signed_step)
         n_states += 1
-        energy_error = energy0 - z.energy
-        # A state that the target cannot evaluate has no weight. DynamicHMC
-        # reads every log density that is not finite as -Inf, also one of +Inf.
-        unusable = isnan(energy_error) | (z.logdensity == oftype(z.logdensity, Inf))
-        energy_error = ifelse(unusable, oftype(energy_error, -Inf), energy_error)
         weigh_state!()
         if leaf == 0
             propose_first!()
@@ -473,7 +486,8 @@ end
     end
 end
 
-# The same sampler with the stopping rule and the arithmetic of BlackJAX. It
+# The same sampler with the stopping rule and the arithmetic of BlackJAX, but for
+# a log density of +Inf, which has no weight here (\`weigh_state!\`). It
 # differs from \`nuts\` in four ways. A waiting subtree is kept as its first
 # momentum and the sum of the half up to that state, so the momenta of a joined
 # run are summed as a difference of two running sums. A run turns when it moves
@@ -507,8 +521,6 @@ end
             z.momentum = z.momentum .+ (signed_step / 2) .* z.gradient
         end
         n_states += 1
-        energy_error = energy0 - z.energy
-        energy_error = ifelse(isnan(energy_error), oftype(energy_error, -Inf), energy_error)
         weigh_state!()
         if leaf == 0
             propose_first!()
@@ -622,7 +634,9 @@ _nuts_constants(rule, metric; record, observe, keep_velocities=_nuts_keeps_veloc
 # other inputs are the method&#39;s, the metric and the control; a point does not
 # pass them, and a chain that keeps its metric does not offer it.
 # \`energy_error\` is the energy of the transition&#39;s first state less the energy
-# of this one, and \`-Inf\` where that difference is NaN. The
+# of this one, and \`-Inf\` where that difference is NaN or the log density is
+# \`+Inf\`. A first state whose log density is NaN or \`+Inf\` counts with the
+# energy \`+Inf\`. The
 # transition&#39;s \`acceptance_rate\` is the mean of \`exp(min(energy_error, 0))\` over
 # these states: NUTS accepts no single state.
 const _NUTS_POINTS = (:observe_initial!, :observe_leaf!)
@@ -687,7 +701,10 @@ abstract type NUTSRule end
 struct DynamicHMCRule &lt;: NUTSRule end
 &quot;&quot;&quot;\`StanRule()\`: the stopping rule of \`rule=:stan\`, as a [\`NUTSRule\`](@ref).&quot;&quot;&quot;
 struct StanRule &lt;: NUTSRule end
-&quot;&quot;&quot;\`BlackJAXRule()\`: the stopping rule of \`rule=:blackjax\`, as a [\`NUTSRule\`](@ref).&quot;&quot;&quot;
+&quot;&quot;&quot;
+\`BlackJAXRule()\`: the stopping rule of \`rule=:blackjax\`, as a [\`NUTSRule\`](@ref). The draws are BlackJAX&#39;s, but for a
+target that returns a log density of \`+Inf\` ([\`reactive_nuts_method\`](@ref)).
+&quot;&quot;&quot;
 struct BlackJAXRule &lt;: NUTSRule end
 
 &quot;&quot;&quot;
@@ -837,7 +854,15 @@ position. It accompanies the cached gradient.
 \`rule\` is \`:dynamichmc\`, which it is where it is left out, \`:stan\` or
 \`:blackjax\`, and \`metric\` is \`:diagonal\` or \`:dense\`. \`:stan\` makes the three
 turn tests of \`:dynamichmc\` and also counts a dot product of exactly zero as a
-turn, as Stan does.
+turn, as Stan does. \`:blackjax\` gives BlackJAX&#39;s draws, but for a target that
+returns a log density of \`+Inf\`. BlackJAX draws such a state and then never
+moves again.
+
+Under every rule a state whose log density is NaN or \`+Inf\` counts as one at
+\`-Inf\`: it is never drawn, and the trajectory ends there as a divergence. A
+chain that starts at one leaves it with the first state whose log density is
+finite, if the gradient at the start is finite.
+
 \`pieces\` are the texts of the method, as [\`nuts_pieces\`](@ref) gives them, in
 place of those of \`rule\`. They say which rule they are of. With pieces of
 \`:dynamichmc\` or \`:stan\`, leave \`rule\` out: beside Stan&#39;s pieces,
@@ -916,10 +941,10 @@ Base.@nospecializeinfer function _nuts_method(::Type{T}, @nospecialize(value_and
         (; point=_POINT), ()), added, extended, declared)
 end
 </code></pre></details></div><div data-backend-pane="julia" data-label="Generated Julia"><div class="language-julia" dir="ltr"><button title="Copy code" data-copied="Copied" class="copy"></button><span class="lang">julia</span><pre class="shiki shiki-themes github-light github-dark" style="--shiki-light:#24292e;--shiki-dark:#e1e4e8;--shiki-light-bg:#fff;--shiki-dark-bg:#24292e;" tabindex="0" dir="ltr"><code><span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">rho </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;"> (rho_buffer .</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;"> (half_sum </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">.-</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;"> waiting_sum) </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">.+</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;"> waiting_first)</span></span>
-<span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">turns_71_inner </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;"> (turns_71_inner_buffer .</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;"> rho </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">.-</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;"> (waiting_first </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">.+</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;"> momentum) </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">./</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;"> 2</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">)</span></span>
-<span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">turns_71_v_a </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;"> (turns_71_v_a_buffer .</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;"> inverse_mass </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">.*</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;"> waiting_first)</span></span>
-<span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">turns_71_result </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;"> (</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;">dot</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(turns_71_v_a, turns_71_inner) </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">&lt;=</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;"> 0</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">) </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">|</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;"> (</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;">dot</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(velocity, turns_71_inner) </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">&lt;=</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;"> 0</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">)</span></span></code></pre></div><details class="kernel-full-source"><summary>Complete generated Julia transition</summary><a href="/ReactiveKernelMethods.jl/dev/files/generated/samplers/julia/nuts.jl" download="nuts.jl">Download nuts.jl</a><pre tabindex="0" aria-label="nuts.jl"><code>((ws, out, oracle, args)-&gt;begin
-        local joint8, momentum, expanding, tree_first, tree_sum, half_size, forward, subtree_key, choice_key, signed_step, count, index, more, loop_leaf, drift_velocity, energy_error, log_accept, condition1, probability, take, height, condition2, waiting_first, waiting_sum, rho, turns_71_inner, turns_71_v_a, turns_71_result, condition3, condition4, log_switch, turns_77_inner, turns_77_v_a, turns_77_result, far_turn, turns_81_inner, turns_81_v_a, turns_81_result
+<span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">turns_73_inner </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;"> (turns_73_inner_buffer .</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;"> rho </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">.-</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;"> (waiting_first </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">.+</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;"> momentum) </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">./</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;"> 2</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">)</span></span>
+<span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">turns_73_v_a </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;"> (turns_73_v_a_buffer .</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;"> inverse_mass </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">.*</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;"> waiting_first)</span></span>
+<span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">turns_73_result </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;"> (</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;">dot</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(turns_73_v_a, turns_73_inner) </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">&lt;=</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;"> 0</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">) </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">|</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;"> (</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;">dot</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">(velocity, turns_73_inner) </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">&lt;=</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;"> 0</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">)</span></span></code></pre></div><details class="kernel-full-source"><summary>Complete generated Julia transition</summary><a href="/ReactiveKernelMethods.jl/dev/files/generated/samplers/julia/nuts.jl" download="nuts.jl">Download nuts.jl</a><pre tabindex="0" aria-label="nuts.jl"><code>((ws, out, oracle, args)-&gt;begin
+        local joint8, momentum, expanding, tree_first, tree_sum, half_size, forward, subtree_key, choice_key, signed_step, count, index, more, loop_leaf, drift_velocity, energy_error, unusable, log_accept, condition1, probability, take, height, condition2, waiting_first, waiting_sum, rho, turns_73_inner, turns_73_v_a, turns_73_result, condition3, condition4, log_switch, turns_79_inner, turns_79_v_a, turns_79_result, far_turn, turns_83_inner, turns_83_v_a, turns_83_result
         local momentum0_buffer = ws.banks.momentum0_buffer
         local velocity_buffer = ws.banks.velocity_buffer
         local left_position_buffer = ws.banks.left_position_buffer
@@ -944,14 +969,14 @@ end
         local waiting_first_buffer = ws.banks.waiting_first_buffer
         local waiting_sum_buffer = ws.banks.waiting_sum_buffer
         local rho_buffer = ws.banks.rho_buffer
-        local turns_71_inner_buffer = ws.banks.turns_71_inner_buffer
-        local turns_71_v_a_buffer = ws.banks.turns_71_v_a_buffer
+        local turns_73_inner_buffer = ws.banks.turns_73_inner_buffer
+        local turns_73_v_a_buffer = ws.banks.turns_73_v_a_buffer
         local pending_first_buffer = ws.banks.pending_first_buffer
         local pending_sum_buffer = ws.banks.pending_sum_buffer
-        local turns_77_inner_buffer = ws.banks.turns_77_inner_buffer
-        local turns_77_v_a_buffer = ws.banks.turns_77_v_a_buffer
-        local turns_81_inner_buffer = ws.banks.turns_81_inner_buffer
-        local turns_81_v_a_buffer = ws.banks.turns_81_v_a_buffer
+        local turns_79_inner_buffer = ws.banks.turns_79_inner_buffer
+        local turns_79_v_a_buffer = ws.banks.turns_79_v_a_buffer
+        local turns_83_inner_buffer = ws.banks.turns_83_inner_buffer
+        local turns_83_v_a_buffer = ws.banks.turns_83_v_a_buffer
         key = args[1]
         position = args[2]
         inverse_mass = args[3]
@@ -967,7 +992,8 @@ end
         (momentum0, tree_key) = _julia_results!((momentum0_buffer, nothing), ws.kernels.momentum_and_tree((momentum0_buffer, nothing), key, position, inverse_mass), input_leaves, ())
         velocity = (velocity_buffer .= inverse_mass .* momentum0)
         energy = dot(momentum0, velocity) / 2 - logdensity
-        energy0 = energy
+        without_density = isnan(energy) | (logdensity == oftype(logdensity, Inf))
+        energy0 = ifelse(without_density, oftype(energy, Inf), energy)
         (left_position, left_momentum, left_logdensity, left_gradient) = (_julia_store!(left_position_buffer, position), _julia_keep!(left_momentum_buffer, momentum0, input_leaves, ()), logdensity, _julia_store!(left_gradient_buffer, gradient))
         (right_position, right_momentum, right_logdensity, right_gradient) = (_julia_store!(right_position_buffer, position), _julia_keep!(right_momentum_buffer, momentum0, input_leaves, ()), logdensity, _julia_store!(right_gradient_buffer, gradient))
         (proposal_position, proposal_logdensity, proposal_gradient, proposal_energy) = (_julia_store!(proposal_position_buffer, position), logdensity, _julia_store!(proposal_gradient_buffer, gradient), energy)
@@ -1012,7 +1038,8 @@ end
                 logdensity = joint8[1]
                 energy = dot(momentum, velocity) / 2 - logdensity
                 energy_error = energy0 - energy
-                energy_error = ifelse(isnan(energy_error), oftype(energy_error, -Inf), energy_error)
+                unusable = isnan(energy_error) | (logdensity == oftype(logdensity, Inf))
+                energy_error = ifelse(unusable, oftype(energy_error, -Inf), energy_error)
                 log_accept = min(energy_error, zero(energy_error))
                 diverged = energy_error &lt; -divergence_threshold
                 condition1 = loop_leaf == 0
@@ -1039,10 +1066,10 @@ end
                     waiting_first = _julia_store!(waiting_first_buffer, ws.kernels.compute_waiting_first(pending_first, height))
                     waiting_sum = _julia_store!(waiting_sum_buffer, ws.kernels.compute_waiting_sum(pending_sum, height))
                     rho = (rho_buffer .= (half_sum .- waiting_sum) .+ waiting_first)
-                    turns_71_inner = (turns_71_inner_buffer .= rho .- (waiting_first .+ momentum) ./ 2)
-                    turns_71_v_a = (turns_71_v_a_buffer .= inverse_mass .* waiting_first)
-                    turns_71_result = (dot(turns_71_v_a, turns_71_inner) &lt;= 0) | (dot(velocity, turns_71_inner) &lt;= 0)
-                    turning = turns_71_result
+                    turns_73_inner = (turns_73_inner_buffer .= rho .- (waiting_first .+ momentum) ./ 2)
+                    turns_73_v_a = (turns_73_v_a_buffer .= inverse_mass .* waiting_first)
+                    turns_73_result = (dot(turns_73_v_a, turns_73_inner) &lt;= 0) | (dot(velocity, turns_73_inner) &lt;= 0)
+                    turning = turns_73_result
                     (tree_first, tree_sum) = (_julia_store!(tree_first_buffer, waiting_first), _julia_store!(tree_sum_buffer, waiting_sum))
                     height = height + 1
                 end
@@ -1072,18 +1099,18 @@ end
             end
             total = (total_buffer .= total .+ half_sum)
             if forward
-                turns_77_inner = (turns_77_inner_buffer .= total .- (left_momentum .+ momentum) ./ 2)
-                turns_77_v_a = (turns_77_v_a_buffer .= inverse_mass .* left_momentum)
+                turns_79_inner = (turns_79_inner_buffer .= total .- (left_momentum .+ momentum) ./ 2)
+                turns_79_v_a = (turns_79_v_a_buffer .= inverse_mass .* left_momentum)
                 velocity = (velocity_buffer .= inverse_mass .* momentum)
-                turns_77_result = (dot(turns_77_v_a, turns_77_inner) &lt;= 0) | (dot(velocity, turns_77_inner) &lt;= 0)
-                far_turn = turns_77_result
+                turns_79_result = (dot(turns_79_v_a, turns_79_inner) &lt;= 0) | (dot(velocity, turns_79_inner) &lt;= 0)
+                far_turn = turns_79_result
                 (right_position, right_momentum, right_logdensity, right_gradient) = (_julia_store!(right_position_buffer, position), _julia_keep!(right_momentum_buffer, momentum, input_leaves, ()), logdensity, _julia_store!(right_gradient_buffer, gradient))
             else
-                turns_81_inner = (turns_81_inner_buffer .= total .- (right_momentum .+ momentum) ./ 2)
-                turns_81_v_a = (turns_81_v_a_buffer .= inverse_mass .* right_momentum)
+                turns_83_inner = (turns_83_inner_buffer .= total .- (right_momentum .+ momentum) ./ 2)
+                turns_83_v_a = (turns_83_v_a_buffer .= inverse_mass .* right_momentum)
                 velocity = (velocity_buffer .= inverse_mass .* momentum)
-                turns_81_result = (dot(turns_81_v_a, turns_81_inner) &lt;= 0) | (dot(velocity, turns_81_inner) &lt;= 0)
-                far_turn = turns_81_result
+                turns_83_result = (dot(turns_83_v_a, turns_83_inner) &lt;= 0) | (dot(velocity, turns_83_inner) &lt;= 0)
+                far_turn = turns_83_result
                 (left_position, left_momentum, left_logdensity, left_gradient) = (_julia_store!(left_position_buffer, position), _julia_keep!(left_momentum_buffer, momentum, input_leaves, ()), logdensity, _julia_store!(left_gradient_buffer, gradient))
             end
             turning = turning | far_turn
@@ -1095,9 +1122,9 @@ end
         return _julia_outputs!(ws.outputs, out, (position, logdensity, gradient, energy, momentum0, n_states, depth, num_doublings, diverged, turning, acceptance_rate, left_position, left_momentum, left_logdensity, left_gradient, right_position, right_momentum, right_logdensity, right_gradient))
     end)
 </code></pre></details></div><div data-backend-pane="jax" data-label="Generated JAX"><div class="language-python" dir="ltr"><button title="Copy code" data-copied="Copied" class="copy"></button><span class="lang">python</span><pre class="shiki shiki-themes github-light github-dark" style="--shiki-light:#24292e;--shiki-dark:#e1e4e8;--shiki-light-bg:#fff;--shiki-dark-bg:#24292e;" tabindex="0" dir="ltr"><code><span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">rho </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;"> half_sum_array_2 </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">-</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;"> waiting_sum_array </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">+</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;"> waiting_first_array</span></span>
-<span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">turns_71_inner </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;"> rho </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">-</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;"> (waiting_first_array </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">+</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;"> momentum) </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">/</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;"> 2</span></span>
-<span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">turns_71_v_a </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;"> inverse_mass_array </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">*</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;"> waiting_first_array</span></span>
-<span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">turns_71_result </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;"> jnp.asarray((jnp.vdot(turns_71_v_a, turns_71_inner) </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">&lt;=</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;"> 0</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">) </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">|</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;"> (jnp.vdot(velocity_2, turns_71_inner) </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">&lt;=</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;"> 0</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">), </span><span style="--shiki-light:#c13617;--shiki-dark:#FFAB70;">dtype</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">jnp.bool_)</span></span></code></pre></div><details class="kernel-full-source"><summary>Complete generated JAX module</summary><a href="/ReactiveKernelMethods.jl/dev/files/generated/samplers/jax/nuts.py" download="nuts.py">Download nuts.py</a><pre tabindex="0" aria-label="nuts.py"><code># Generated by ReactiveKernelMethods. Do not edit.
+<span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">turns_73_inner </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;"> rho </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">-</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;"> (waiting_first_array </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">+</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;"> momentum) </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">/</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;"> 2</span></span>
+<span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">turns_73_v_a </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;"> inverse_mass_array </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">*</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;"> waiting_first_array</span></span>
+<span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">turns_73_result </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;"> jnp.asarray((jnp.vdot(turns_73_v_a, turns_73_inner) </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">&lt;=</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;"> 0</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">) </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">|</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;"> (jnp.vdot(velocity_2, turns_73_inner) </span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">&lt;=</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;"> 0</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">), </span><span style="--shiki-light:#c13617;--shiki-dark:#FFAB70;">dtype</span><span style="--shiki-light:#c62739;--shiki-dark:#F97583;">=</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">jnp.bool_)</span></span></code></pre></div><details class="kernel-full-source"><summary>Complete generated JAX module</summary><a href="/ReactiveKernelMethods.jl/dev/files/generated/samplers/jax/nuts.py" download="nuts.py">Download nuts.py</a><pre tabindex="0" aria-label="nuts.py"><code># Generated by ReactiveKernelMethods. Do not edit.
 from __future__ import annotations
 from types import SimpleNamespace
 from collections import namedtuple
@@ -1126,6 +1153,14 @@ def bind(**bindings):
     ):
         if not isinstance(max_depth, jax.core.Tracer) and not 1 &lt;= int(max_depth) &lt;= 62:
             raise ValueError(&quot;max_depth must be in 1:62&quot;)
+        if isinstance(max_depth, jax.core.Tracer):
+            checkify.debug_check(max_depth &lt;= jnp.shape(pending_first)[0], &quot;\`max_depth\` needs more entries in \`pending_first\` than the array has. The array was made for a smaller \`max_depth\`. Make a new state, or build again, with the larger one. In a state that you keep, write the larger arrays first and \`max_depth\` after them&quot;)
+        elif int(max_depth) &gt; jnp.shape(pending_first)[0]:
+            raise ValueError(&quot;\`max_depth\` is &quot; + str(int(max_depth)) + &quot; in this call, which needs &quot; + str(int(max_depth)) + &quot; entries in \`pending_first\`, and the array has &quot; + str(jnp.shape(pending_first)[0]) + &quot;. The array was made for a smaller \`max_depth\`. Make a new state, or build again, with the larger one. In a state that you keep, write the larger arrays first and \`max_depth\` after them&quot;)
+        if isinstance(max_depth, jax.core.Tracer):
+            checkify.debug_check(max_depth &lt;= jnp.shape(pending_sum)[0], &quot;\`max_depth\` needs more entries in \`pending_sum\` than the array has. The array was made for a smaller \`max_depth\`. Make a new state, or build again, with the larger one. In a state that you keep, write the larger arrays first and \`max_depth\` after them&quot;)
+        elif int(max_depth) &gt; jnp.shape(pending_sum)[0]:
+            raise ValueError(&quot;\`max_depth\` is &quot; + str(int(max_depth)) + &quot; in this call, which needs &quot; + str(int(max_depth)) + &quot; entries in \`pending_sum\`, and the array has &quot; + str(jnp.shape(pending_sum)[0]) + &quot;. The array was made for a smaller \`max_depth\`. Make a new state, or build again, with the larger one. In a state that you keep, write the larger arrays first and \`max_depth\` after them&quot;)
         (momentum0, tree_key) = _outputs(callbacks.momentum_and_tree(key, position, inverse_mass), 2)
         momentum = momentum0
         momentum0 = momentum
@@ -1133,7 +1168,8 @@ def bind(**bindings):
         momentum_array = jnp.asarray(momentum)
         velocity = inverse_mass_array * momentum_array
         energy = jnp.asarray(jnp.vdot(momentum_array, velocity) / 2 - logdensity, dtype=jnp.float64)
-        energy0 = energy
+        without_density = jnp.asarray(jnp.isnan(energy) | (logdensity == jnp.inf), dtype=jnp.bool_)
+        energy0 = jnp.asarray(jnp.where(without_density, jnp.inf, energy), dtype=jnp.float64)
         (left_position, left_momentum, left_logdensity, left_gradient) = (position, momentum, logdensity, gradient)
         (right_position, right_momentum, right_logdensity, right_gradient) = (left_position, left_momentum, left_logdensity, left_gradient)
         (proposal_position, proposal_logdensity, proposal_gradient, proposal_energy) = (position, logdensity, gradient, energy)
@@ -1226,7 +1262,8 @@ def bind(**bindings):
                 logdensity = _kernel_logdensity(_record_input(joint8, ((0, None), (1, None))))
                 energy_2 = jnp.asarray(jnp.vdot(momentum, velocity_2) / 2 - logdensity, dtype=jnp.float64)
                 energy_error = jnp.asarray(energy0 - energy_2, dtype=jnp.float64)
-                energy_error = jnp.asarray(jnp.where(jnp.isnan(energy_error), -jnp.inf, energy_error), dtype=jnp.float64)
+                unusable = jnp.asarray(jnp.isnan(energy_error) | (logdensity == jnp.inf), dtype=jnp.bool_)
+                energy_error = jnp.asarray(jnp.where(unusable, -jnp.inf, energy_error), dtype=jnp.float64)
                 log_accept = jnp.asarray(jnp.minimum(energy_error, jnp.zeros_like(energy_error)), dtype=jnp.float64)
                 diverged = jnp.asarray(energy_error &lt; -divergence_threshold, dtype=jnp.bool_)
                 condition1 = jnp.asarray(loop_leaf == 0, dtype=jnp.bool_)
@@ -1289,10 +1326,10 @@ def bind(**bindings):
                     waiting_sum_array = jnp.asarray(waiting_sum)
                     waiting_first_array = jnp.asarray(waiting_first)
                     rho = half_sum_array_2 - waiting_sum_array + waiting_first_array
-                    turns_71_inner = rho - (waiting_first_array + momentum) / 2
-                    turns_71_v_a = inverse_mass_array * waiting_first_array
-                    turns_71_result = jnp.asarray((jnp.vdot(turns_71_v_a, turns_71_inner) &lt;= 0) | (jnp.vdot(velocity_2, turns_71_inner) &lt;= 0), dtype=jnp.bool_)
-                    turning = turns_71_result
+                    turns_73_inner = rho - (waiting_first_array + momentum) / 2
+                    turns_73_v_a = inverse_mass_array * waiting_first_array
+                    turns_73_result = jnp.asarray((jnp.vdot(turns_73_v_a, turns_73_inner) &lt;= 0) | (jnp.vdot(velocity_2, turns_73_inner) &lt;= 0), dtype=jnp.bool_)
+                    turning = turns_73_result
                     (tree_first, tree_sum) = (waiting_first, waiting_sum)
                     height = jnp.asarray(height + 1, dtype=jnp.int64)
                     return test_condition2((turning, tree_first, tree_sum, height))
@@ -1370,11 +1407,11 @@ def bind(**bindings):
             def when_forward_2():
                 left_momentum_array = jnp.asarray(left_momentum)
                 momentum_4_array = jnp.asarray(momentum_4)
-                turns_77_inner = total - (left_momentum_array + momentum_4_array) / 2
-                turns_77_v_a = inverse_mass_array * left_momentum_array
+                turns_79_inner = total - (left_momentum_array + momentum_4_array) / 2
+                turns_79_v_a = inverse_mass_array * left_momentum_array
                 velocity_3 = inverse_mass_array * momentum_4_array
-                turns_77_result = jnp.asarray((jnp.vdot(turns_77_v_a, turns_77_inner) &lt;= 0) | (jnp.vdot(velocity_3, turns_77_inner) &lt;= 0), dtype=jnp.bool_)
-                far_turn = turns_77_result
+                turns_79_result = jnp.asarray((jnp.vdot(turns_79_v_a, turns_79_inner) &lt;= 0) | (jnp.vdot(velocity_3, turns_79_inner) &lt;= 0), dtype=jnp.bool_)
+                far_turn = turns_79_result
                 (right_position_2, right_momentum_2, right_logdensity_2, right_gradient_2) = (position_4, momentum_4, logdensity_4, gradient_4)
                 return (
                     left_position, left_momentum, left_logdensity, left_gradient,
@@ -1384,11 +1421,11 @@ def bind(**bindings):
             def unless_forward_2():
                 right_momentum_array = jnp.asarray(right_momentum)
                 momentum_4_array_2 = jnp.asarray(momentum_4)
-                turns_81_inner = total - (right_momentum_array + momentum_4_array_2) / 2
-                turns_81_v_a = inverse_mass_array * right_momentum_array
+                turns_83_inner = total - (right_momentum_array + momentum_4_array_2) / 2
+                turns_83_v_a = inverse_mass_array * right_momentum_array
                 velocity_4 = inverse_mass_array * momentum_4_array_2
-                turns_81_result = jnp.asarray((jnp.vdot(turns_81_v_a, turns_81_inner) &lt;= 0) | (jnp.vdot(velocity_4, turns_81_inner) &lt;= 0), dtype=jnp.bool_)
-                far_turn = turns_81_result
+                turns_83_result = jnp.asarray((jnp.vdot(turns_83_v_a, turns_83_inner) &lt;= 0) | (jnp.vdot(velocity_4, turns_83_inner) &lt;= 0), dtype=jnp.bool_)
+                far_turn = turns_83_result
                 (left_position_2, left_momentum_2, left_logdensity_2, left_gradient_2) = (position_4, momentum_4, logdensity_4, gradient_4)
                 return (
                     left_position_2, left_momentum_2, left_logdensity_2, left_gradient_2,
@@ -1834,4 +1871,4 @@ args = nuts.pack_inputs(jax.random.key(731), q, 0.0, -q, 0.25, jnp.ones_like(q),
 out = dict(zip(compiled.OUTPUTS, jax.jit(compiled.transition)(*args)))
 for name in (&quot;position&quot;, &quot;logdensity&quot;, &quot;n_states&quot;, &quot;depth&quot;, &quot;turning&quot;, &quot;diverged&quot;, &quot;acceptance_rate&quot;):
     print(name, out[name].tolist())
-</code></pre></details>`,51)])}]]);export{a as __pageData,u as default};
+</code></pre></details>`,54)])}]]);export{a as __pageData,u as default};

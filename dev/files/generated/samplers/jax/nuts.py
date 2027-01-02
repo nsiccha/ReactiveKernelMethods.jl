@@ -27,6 +27,14 @@ def bind(**bindings):
     ):
         if not isinstance(max_depth, jax.core.Tracer) and not 1 <= int(max_depth) <= 62:
             raise ValueError("max_depth must be in 1:62")
+        if isinstance(max_depth, jax.core.Tracer):
+            checkify.debug_check(max_depth <= jnp.shape(pending_first)[0], "`max_depth` needs more entries in `pending_first` than the array has. The array was made for a smaller `max_depth`. Make a new state, or build again, with the larger one. In a state that you keep, write the larger arrays first and `max_depth` after them")
+        elif int(max_depth) > jnp.shape(pending_first)[0]:
+            raise ValueError("`max_depth` is " + str(int(max_depth)) + " in this call, which needs " + str(int(max_depth)) + " entries in `pending_first`, and the array has " + str(jnp.shape(pending_first)[0]) + ". The array was made for a smaller `max_depth`. Make a new state, or build again, with the larger one. In a state that you keep, write the larger arrays first and `max_depth` after them")
+        if isinstance(max_depth, jax.core.Tracer):
+            checkify.debug_check(max_depth <= jnp.shape(pending_sum)[0], "`max_depth` needs more entries in `pending_sum` than the array has. The array was made for a smaller `max_depth`. Make a new state, or build again, with the larger one. In a state that you keep, write the larger arrays first and `max_depth` after them")
+        elif int(max_depth) > jnp.shape(pending_sum)[0]:
+            raise ValueError("`max_depth` is " + str(int(max_depth)) + " in this call, which needs " + str(int(max_depth)) + " entries in `pending_sum`, and the array has " + str(jnp.shape(pending_sum)[0]) + ". The array was made for a smaller `max_depth`. Make a new state, or build again, with the larger one. In a state that you keep, write the larger arrays first and `max_depth` after them")
         (momentum0, tree_key) = _outputs(callbacks.momentum_and_tree(key, position, inverse_mass), 2)
         momentum = momentum0
         momentum0 = momentum
@@ -34,7 +42,8 @@ def bind(**bindings):
         momentum_array = jnp.asarray(momentum)
         velocity = inverse_mass_array * momentum_array
         energy = jnp.asarray(jnp.vdot(momentum_array, velocity) / 2 - logdensity, dtype=jnp.float64)
-        energy0 = energy
+        without_density = jnp.asarray(jnp.isnan(energy) | (logdensity == jnp.inf), dtype=jnp.bool_)
+        energy0 = jnp.asarray(jnp.where(without_density, jnp.inf, energy), dtype=jnp.float64)
         (left_position, left_momentum, left_logdensity, left_gradient) = (position, momentum, logdensity, gradient)
         (right_position, right_momentum, right_logdensity, right_gradient) = (left_position, left_momentum, left_logdensity, left_gradient)
         (proposal_position, proposal_logdensity, proposal_gradient, proposal_energy) = (position, logdensity, gradient, energy)
@@ -127,7 +136,8 @@ def bind(**bindings):
                 logdensity = _kernel_logdensity(_record_input(joint8, ((0, None), (1, None))))
                 energy_2 = jnp.asarray(jnp.vdot(momentum, velocity_2) / 2 - logdensity, dtype=jnp.float64)
                 energy_error = jnp.asarray(energy0 - energy_2, dtype=jnp.float64)
-                energy_error = jnp.asarray(jnp.where(jnp.isnan(energy_error), -jnp.inf, energy_error), dtype=jnp.float64)
+                unusable = jnp.asarray(jnp.isnan(energy_error) | (logdensity == jnp.inf), dtype=jnp.bool_)
+                energy_error = jnp.asarray(jnp.where(unusable, -jnp.inf, energy_error), dtype=jnp.float64)
                 log_accept = jnp.asarray(jnp.minimum(energy_error, jnp.zeros_like(energy_error)), dtype=jnp.float64)
                 diverged = jnp.asarray(energy_error < -divergence_threshold, dtype=jnp.bool_)
                 condition1 = jnp.asarray(loop_leaf == 0, dtype=jnp.bool_)
@@ -190,10 +200,10 @@ def bind(**bindings):
                     waiting_sum_array = jnp.asarray(waiting_sum)
                     waiting_first_array = jnp.asarray(waiting_first)
                     rho = half_sum_array_2 - waiting_sum_array + waiting_first_array
-                    turns_71_inner = rho - (waiting_first_array + momentum) / 2
-                    turns_71_v_a = inverse_mass_array * waiting_first_array
-                    turns_71_result = jnp.asarray((jnp.vdot(turns_71_v_a, turns_71_inner) <= 0) | (jnp.vdot(velocity_2, turns_71_inner) <= 0), dtype=jnp.bool_)
-                    turning = turns_71_result
+                    turns_73_inner = rho - (waiting_first_array + momentum) / 2
+                    turns_73_v_a = inverse_mass_array * waiting_first_array
+                    turns_73_result = jnp.asarray((jnp.vdot(turns_73_v_a, turns_73_inner) <= 0) | (jnp.vdot(velocity_2, turns_73_inner) <= 0), dtype=jnp.bool_)
+                    turning = turns_73_result
                     (tree_first, tree_sum) = (waiting_first, waiting_sum)
                     height = jnp.asarray(height + 1, dtype=jnp.int64)
                     return test_condition2((turning, tree_first, tree_sum, height))
@@ -271,11 +281,11 @@ def bind(**bindings):
             def when_forward_2():
                 left_momentum_array = jnp.asarray(left_momentum)
                 momentum_4_array = jnp.asarray(momentum_4)
-                turns_77_inner = total - (left_momentum_array + momentum_4_array) / 2
-                turns_77_v_a = inverse_mass_array * left_momentum_array
+                turns_79_inner = total - (left_momentum_array + momentum_4_array) / 2
+                turns_79_v_a = inverse_mass_array * left_momentum_array
                 velocity_3 = inverse_mass_array * momentum_4_array
-                turns_77_result = jnp.asarray((jnp.vdot(turns_77_v_a, turns_77_inner) <= 0) | (jnp.vdot(velocity_3, turns_77_inner) <= 0), dtype=jnp.bool_)
-                far_turn = turns_77_result
+                turns_79_result = jnp.asarray((jnp.vdot(turns_79_v_a, turns_79_inner) <= 0) | (jnp.vdot(velocity_3, turns_79_inner) <= 0), dtype=jnp.bool_)
+                far_turn = turns_79_result
                 (right_position_2, right_momentum_2, right_logdensity_2, right_gradient_2) = (position_4, momentum_4, logdensity_4, gradient_4)
                 return (
                     left_position, left_momentum, left_logdensity, left_gradient,
@@ -285,11 +295,11 @@ def bind(**bindings):
             def unless_forward_2():
                 right_momentum_array = jnp.asarray(right_momentum)
                 momentum_4_array_2 = jnp.asarray(momentum_4)
-                turns_81_inner = total - (right_momentum_array + momentum_4_array_2) / 2
-                turns_81_v_a = inverse_mass_array * right_momentum_array
+                turns_83_inner = total - (right_momentum_array + momentum_4_array_2) / 2
+                turns_83_v_a = inverse_mass_array * right_momentum_array
                 velocity_4 = inverse_mass_array * momentum_4_array_2
-                turns_81_result = jnp.asarray((jnp.vdot(turns_81_v_a, turns_81_inner) <= 0) | (jnp.vdot(velocity_4, turns_81_inner) <= 0), dtype=jnp.bool_)
-                far_turn = turns_81_result
+                turns_83_result = jnp.asarray((jnp.vdot(turns_83_v_a, turns_83_inner) <= 0) | (jnp.vdot(velocity_4, turns_83_inner) <= 0), dtype=jnp.bool_)
+                far_turn = turns_83_result
                 (left_position_2, left_momentum_2, left_logdensity_2, left_gradient_2) = (position_4, momentum_4, logdensity_4, gradient_4)
                 return (
                     left_position_2, left_momentum_2, left_logdensity_2, left_gradient_2,
