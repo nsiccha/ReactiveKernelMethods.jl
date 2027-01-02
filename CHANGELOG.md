@@ -38,9 +38,10 @@ this file. An entry that breaks something a dependant relies on says
   text of a method that printed before does not change.
 - The refusal of a size, a loop bound or a branch no longer advises to declare an
   input as `data` that the method assigns. Such an input cannot be declared.
-- Python prints a `SyntaxWarning` about `is` when it first loads such a module.
-  The numbers are right. Where warnings are errors, as with `python -W error`,
-  the module does not load. This is reported to ReactiveKernels.
+- Use ReactiveKernelsJAX 0.1.81 or later to print such a module. With an earlier
+  one, Python prints a `SyntaxWarning` about `is` when it first loads the module,
+  and does not load it where warnings are errors, as with `python -W error`. Print
+  a module again if you have one from an earlier version.
 
 ## 0.1.107
 
