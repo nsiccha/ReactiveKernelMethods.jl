@@ -58,8 +58,7 @@ import BayesianRegressionModels as BRM
 import ReactiveKernelMethods: @kernel, PureKernel, _SVI_FIELD_RESULTS, _svi_field_kernels, _named_field_kernels,
     length_scale, _field_patterns, conditional_row, _field_factor_jacobian, _field_factor_tangent,
     _conditional_row_tangent, _packed_field, draw_readers!, prepare_packed_fields!, add_packed_fields!,
-    _field_sweep, prepare_field_sweeps!, shared_sweep_term!, station_sweep_term!, _stations, _station_pull_slope,
-    _derivative_call
+    _field_sweep, prepare_field_sweeps!, shared_sweep_term!, station_sweep_term!, _stations, _station_pull_slope
 const RKM = ReactiveKernelMethods
 
 # ---- Fixtures ------------------------------------------------------------------
@@ -766,9 +765,9 @@ end
 
 # The term as the fit reads it, with the fields and the bucket's stations held in one state. The stations have no centering
 # of their own and no carried prior, so what moves here is the sweep of the fields.
-@kernel _swept_stations(tables, sections, model, plan, prior) = begin
+@kernel _swept_stations(tables, sections, model, plan, prior, names) = begin
     sweeps = map(_field_sweep, tables, sections)
-    target = _stations(model, plan, prior)
+    target = _stations(model, plan, prior, names)
     term!(; joint, visits, globals, point, station, logits) = begin
         (; value, gradient, neighbour) = station_sweep_term!(sweeps; model, target, joint, visits, globals, point, station,
             logits)
@@ -777,19 +776,19 @@ end
     end
 end
 const TERM_TABLES = (; model=TERM_MODEL, plan=nothing, prior=nothing)
+const TERM_CONSTANTS = (; names=nothing)
 # The derivative of the term with the mapped values of fields: a kernel of `station_pull`, as `station_term` calls it.
 function swept_pull_slope(; globals, point, station, logits)
     pull = compile_state_transition(_stations, :station_pull, (; TERM_TABLES..., globals, point, station, logits,
-        values=nothing, direction=zero(TERM_MODEL.base), sections=(SECTION,), mapped=(zero(SECTION.raw),));
-        bindings=(; BOUND.centering_control), outputs=(:pulled,))
-    slope = _station_pull_slope(RKM.resolved_kernel(pull); active=(:point, :globals, :logits, :mapped))
-    _derivative_call(slope, (:model, :plan, :prior, :globals, :point, :station, :logits, :values, :direction, :sections,
-        :mapped), (:value, :slope))
+        values=nothing, unit=nothing, direction=zero(TERM_MODEL.base), sections=(SECTION,), mapped=(zero(SECTION.raw),));
+        constants=TERM_CONSTANTS, bindings=(; BOUND.centering_control), outputs=(:pulled,))
+    _station_pull_slope(RKM.resolved_kernel(pull); active=(:point, :globals, :logits, :mapped))
 end
 function swept_station(point; station=1)
     inputs = (; globals=MAP_GLOBALS, point, station, logits=zeros(cells_of(station)))
     compile_state_transition(_swept_stations, :term!, (; tables=(MAP_FIELD,), sections=(SECTION,), TERM_TABLES...,
         joint=TERM_JOINT, visits=VISITS, inputs...); outputs=(:value, :globals_slope, :point_slope, :logits_slope, :neighbour),
+        constants=TERM_CONSTANTS,
         bindings=(; BOUND..., station_logdensity_slope=toy_station_slope, swept_pull_slope=swept_pull_slope(; inputs...)),
         hints=(; station_logdensity_slope=(0.0, TERM_JOINT),
             swept_pull_slope=(0.0, (; point, inputs.globals, inputs.logits, mapped=(SECTION.raw,)))))
@@ -797,9 +796,9 @@ end
 
 # What a step computes before any term, with the section of each field read back. One station, which draws without noise
 # at its mean, and the field of `section_fixture`: coordinate 4 of the joint point is the station's, and 5 is retained.
-@kernel _prepared_sweeps(readers, tables, sections, models, plans, priors) = begin
+@kernel _prepared_sweeps(readers, tables, sections, models, plans, priors, names) = begin
     sweeps = map(_field_sweep, tables, sections)
-    targets = map(_stations, models, plans, priors)
+    targets = map(_stations, models, plans, priors, names)
     step!(; buckets, stations, couplings, draws, section_plans, globals, epsilon, eta) = begin
         (; joint, valid, narrow) = prepare_field_sweeps!(sweeps, readers; buckets, models, stations, couplings, draws, targets,
             plans=section_plans, globals, epsilon, eta)
@@ -821,7 +820,8 @@ function prepared_sweeps(fx)
         buckets=(uncoupled(1),), stations=((; mean=fill(0.9, 1, 1), root=ones(1, 1, 1), logits=fill(0.4, 1, 1)),),
         couplings=(nothing,), draws=((; index=[1], noise=zeros(1, 1)),), section_plans=(fx.plan,), globals=HYPER,
         epsilon=zeros(0), eta=zeros(0)); outputs=(:joint, :valid, :narrow, :c, :raw, :w), bindings=(; BOUND..., model_values=no_values),
-        constants=(; buckets=((; structured=false),)), hints=(; row_examples(fx.field, fx.plan)..., all_logits=fx.logits))
+        constants=(; buckets=((; structured=false),), names=(nothing,)),
+        hints=(; row_examples(fx.field, fx.plan)..., all_logits=fx.logits))
 end
 
 @testset "piece 10: what a step computes before its terms" begin

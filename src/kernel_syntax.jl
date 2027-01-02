@@ -3803,6 +3803,11 @@ function _map_list!(s, out, x)
     made
 end
 
+# A field is a name or a path of names. Collect both in one element type:
+# widening a vector as the first path appears calls Base.similar on an
+# unknown type, so loading a new method of similar can invalidate the builder.
+_slice_paths(results) = Tuple(Union{Symbol,Tuple}[r[1] for r in results])
+
 function _slice_map(s, x, results)
     name, generator = x.args[1], only(x.args[2].args)
     # A numerical comprehension is one equation. It can index any
@@ -3810,7 +3815,7 @@ function _slice_map(s, x, results)
     isempty(results) && return x
     if _holds_call(s, first(generator.args)) || any(r -> r[1] isa Tuple, results)
         return Expr(:(=), Expr(:tuple, (r[2] for r in results)...),
-            Expr(:kr_cells, generator, Tuple(r[1] for r in results), Tuple(r[3] for r in results)))
+            Expr(:kr_cells, generator, _slice_paths(results), Tuple(r[3] for r in results)))
     end
     # Fold reads of individual numbers into the cell expression before
     # handing the comprehension to ReactiveKernels. No array of records
@@ -3848,7 +3853,7 @@ function _slice_map(s, x, results)
     targets = [r[2] for r in results]
     Expr(:(=), length(targets) == 1 ? only(targets) : Expr(:tuple, targets...),
         Expr(:kr_map, cell.args[1], Expr(:tuple, arguments...), Tuple(ranks),
-            Tuple(r[1] for r in results), Tuple(r[3] for r in results)))
+            _slice_paths(results), Tuple(r[3] for r in results)))
 end
 
 function _lower_comprehensions(s, body)

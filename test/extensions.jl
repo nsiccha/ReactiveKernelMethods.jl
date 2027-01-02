@@ -474,7 +474,7 @@ end
 end
 
 # Two sums of the positions in an array of the observer's own, which an accumulator writes into through its argument. The
-# second accumulator also reads the array there. Up to 0.1.106 both were refused. An accumulator as the second one that is
+# second accumulator also reads the array there. Earlier versions refused both. An accumulator as the second one that is
 # called at the start of each tree alone, as for `started` here, was built, and left the field at zero without a word.
 @kernel adds_into(n) = begin
     add!(r, x) = begin

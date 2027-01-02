@@ -8964,6 +8964,11 @@ end
 end
 # A kernel that an update calls by name, and a function it is given.
 along(x, f; shift=0.0) = x + shift
+along(pair::Tuple, f; shift=0.0) = f(pair[1], pair[2]).slope + shift
+ReactiveKernels.@kernel slope_at_pair(pair, curve) = begin
+    r = curve(pair[1], pair[2])
+    slope = r.slope
+end
 @kernel tangent_or_default(x, curve, rate=1.5) = begin
     r = curve(x, rate)
     line = r.value + r.slope * (1 - x)
@@ -8989,12 +8994,12 @@ end
     keywords!() = begin
         y = along(x, curve; shift=rate)
     end
-    # Two values under one name, where the call takes one value for each argument.
-    tangent_of!(pair) = begin
-        y = tangent(pair, rate, curve)
+    # The tuple is one argument beside the function in both calls.
+    slope_of!(pair) = begin
+        y = slope_at_pair(pair, curve)
     end
     group_to_a_kernel!() = begin
-        tangent_of!((x, rate))
+        slope_of!((x, rate))
     end
     along_of!(pair) = begin
         y = along(pair, curve)
@@ -22315,6 +22320,13 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         @test only(values(run!(s))) ≈ 4 * exp(1.5)
         @test only(values(transition!(prepare_julia(s)))) ≈ 4 * exp(1.5)
     end
+    @testset "a tuple beside a function of `bindings`: $update" for (update, bindings) in (
+            (:group_to_a_kernel!, (; curve)), (:group_to_a_function!, (; curve, along=S.along)))
+        s = compile_state_transition(S.called, update, (; x=0.5, rate=1.5, y=0.0); bindings, outputs=(:y,))
+        # Swapping the entries would keep the exponential but change its slope.
+        @test only(values(run!(s))) ≈ 1.5 * exp(0.75)
+        @test only(values(transition!(prepare_julia(s)))) ≈ 1.5 * exp(0.75)
+    end
     @test_throws r"curve returns the record \(; value, slope\); give it a name of its own" traced(:in_expression!)
     # A function can be given to a kernel, and to nothing else.
     @test_throws r"exp is given a function of `bindings`, which a kernel defined with `@kernel` can take" compile_state_transition(
@@ -23380,10 +23392,6 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
             "of them out, without `...`" called(:splat_to_a_kernel!)
         @test_throws "along is a function given in `bindings`, which takes its arguments by position; write each of them " *
             "out, without `...`" called(:splat_to_a_function!; bindings=(; curve, along=S.along))
-        @test_throws "tangent is given a function of `bindings`, and one of its other arguments is a group of values; give it " *
-            "one value for each of (:x, :rate, :curve)" called(:group_to_a_kernel!)
-        @test_throws "along is given a function of `bindings`, and one of its other arguments is a group of values; give it " *
-            "one value for each" called(:group_to_a_function!; bindings=(; curve, along=S.along))
         @test_throws "the hint for curve describes (:value,), but it returns (; value, slope)" compile_state_transition(
             S.traced, :by_field!, (; x=0.5, rate=1.5, y=0.0); bindings=(; curve), hints=(; curve=(; value=0.0)), outputs=(:y,))
         @test_throws "the hint for curve describes Float64, but it returns (; value, slope)" compile_state_transition(
@@ -27643,7 +27651,7 @@ end
     end
 end
 
-# Up to 0.1.106 the array had its old value here without a word, if the method read it in the update alone: the second run
+# In earlier versions the array had its old value here without a word, if the method read it in the update alone: the second run
 # began with it again.
 @testset "a state that is kept from one run to the next has the write into an argument" begin
     s = compile_state_transition(UpdateSyntax.told_parts, :raises_and_sums!, (; a=1.0, xs=[1.0, 2.0], ys=[3.0, 4.0]); outputs=(:a,))

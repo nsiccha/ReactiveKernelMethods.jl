@@ -581,12 +581,13 @@ end
 # whole, so the section that a fit starts from holds every field that the
 # sweep's `prepare!` assigns, in the shapes of a batch's plan
 # (src/svi_sweep.jl). A fit has fields of one kind or none, and what it does
-# not have is `nothing`.
+# not have is `nothing`. The build takes the centering names of each bucket
+# from `constants.names`, with `nothing` for a bucket without a plan.
 @kernel _svi_fit(factor, average, entropy_sum, refused, buckets, models, stations, couplings, controls, optimizers,
-        averages, plans, priors, frozen, site_tables, site_slot, readers, packed_tables, shared_plans, swept_tables,
+        averages, plans, priors, names, frozen, site_tables, site_slot, readers, packed_tables, shared_plans, swept_tables,
         sections) = begin
     groups = map(_group, buckets, models, stations, couplings, controls, optimizers, averages)
-    targets = map(_stations, models, plans, priors)
+    targets = map(_stations, models, plans, priors, names)
     sites = isnothing(site_tables) ? nothing : _reader_sites(site_tables.precision, site_tables.pull, site_tables.seen,
         site_tables.precision_sum, site_tables.pull_sum, site_tables.offsets, site_tables.coordinate,
         site_tables.position)

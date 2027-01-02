@@ -262,7 +262,7 @@ plan_constants(plan) = (; names=(;
     laws=map(l -> (; l.mean, l.scale), plan.laws)))
 
 # A kernel that holds the stations of a bucket as the fit holds them
-# (`targets = map(_stations, models, plans, priors)`), and reads the term as a
+# (`targets = map(_stations, models, plans, priors, names)`), and reads the term as a
 # group of the fit reads it: at one point, and mapped over the points of a
 # design.
 RKM.@kernel held_terms(model, plan, prior, names) = begin

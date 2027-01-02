@@ -9,7 +9,7 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
-## 0.1.108
+## 0.1.109
 
 ### Faster steps of `prepare_julia`
 
@@ -43,7 +43,7 @@ this file. An entry that breaks something a dependant relies on says
   and does not load it where warnings are errors, as with `python -W error`. Print
   a module again if you have one from an earlier version.
 
-## 0.1.107
+## 0.1.108
 
 ### ReactiveKernels 0.2.538
 
@@ -119,9 +119,9 @@ this file. An entry that breaks something a dependant relies on says
   `@kernel` that reads a local variable assigned more than once around the
   kernel is now refused when the method is built, as in
   `value = told(c > 0 ? s : -s, s)` with `c` reassigned in the enclosing
-  function. Up to 0.1.106, cases whose shape was known from the other operands
-  built and read the variable's value when the method ran, whereas the method
-  would now keep the value from the build instead. Give the value a name of its
+  function. In earlier versions, cases whose shape was known from the other
+  operands built and read the variable's value when the method ran, whereas the
+  method would now keep the value from the build instead. Give the value a name of its
   own before the kernel, as in `c_now = c`. A plain equation without a bound
   call, such as `value = 2 * c + s` with `hints`, still builds and reads the
   variable at the run.
@@ -134,11 +134,11 @@ this file. An entry that breaks something a dependant relies on says
 ### The arguments of an update mean what they mean in Julia
 
 - An update that writes into an array argument, as `x[i] = v`, `x .= v` or
-  `copy!(x, v)`, writes into the caller's array. Up to 0.1.106 the update had a
+  `copy!(x, v)`, writes into the caller's array. In earlier versions the update had a
   copy, and the method was refused if nothing in the update read the array after
   the write, or if anything else did. Write `add!(x, y)` where a refusal had you
   write `x = add!(x, y)`; the second form works as before.
-- **Another value than before, now Julia's:** up to 0.1.106 the write was lost
+- **Another value than before, now Julia's:** in earlier versions the write was lost
   without an error where the update also read the array after it, as in
   `r[1] = 9.0; out = sum(r)`, and no line of the method read the caller's array
   after the call. The array then kept its old value in a `MethodState` that you
@@ -148,8 +148,8 @@ this file. An entry that breaks something a dependant relies on says
   result of `compile_state_transition`, which starts from its inputs at each call.
 - An update can give an argument that holds a named tuple or a random stream
   another value, as `r = (; r..., counter=0)` or `r = q`. The name stands for the
-  new value from there on, and the caller's value stays as it is. Up to 0.1.106
-  such a line was refused.
+  new value from there on, and the caller's value stays as it is. Earlier
+  versions refused such a line.
 - Still refused, with the line to write instead:
   - An update writes into an array argument, and in another line gives the
     argument or the caller's name another array. The same holds for an array that
@@ -174,7 +174,7 @@ this file. An entry that breaks something a dependant relies on says
   written. Before, Julia stopped with a `BoundsError`, and only once a
   trajectory got that deep. The JAX module of a NUTS transition did not stop
   under plain `jax.jit`: it read and wrote the last level in place of the missing
-  one, and went on with wrong trees and finite numbers. 0.1.105 and 0.1.106 do
+  one, and went on with wrong trees and finite numbers. 0.1.105–0.1.107 do
   this. A dense chain stopped with "index outside array axis 1", since its counts
   of the depths were too short as well, and went on where only those were longer.
 - **Who is affected:** whoever raises `max_depth` in a state that exists, or
@@ -261,6 +261,14 @@ this file. An entry that breaks something a dependant relies on says
   every line that gives `v` a value is `zeros`, `ones` or `fill` of sizes.
 - `jax_source` takes a state that holds a record with a part that is `nothing`. It
   stopped there.
+
+## 0.1.107
+
+- `rkm_bundle.export_sources(directory, *, kind)` returns the export file
+  digests recorded by WarmupHMC and fixed dense fits without importing
+  generated Python. See [Shared fit orchestration](README.md#shared-fit-orchestration).
+  To resume an interrupted fit, keep its original runtime. The restart
+  identity includes `rkm_bundle.py`, which changed in this version.
 
 ## 0.1.106
 
