@@ -451,10 +451,10 @@ end
 # runs the chain folds no key and counts nothing.
 @kernel _nuts_chain_step(chain_key, transition) = begin
     chain_step!() = begin
-        following = number_after(transition, 1)
+        next_transition = number_after(transition, 1)
         key = transition_key(chain_key, transition)
         step!()
-        transition = following
+        transition = next_transition
     end
 end
 

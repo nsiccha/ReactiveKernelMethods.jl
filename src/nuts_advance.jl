@@ -24,9 +24,9 @@ end
         key = transition_key(chain_key, number)
     end
     chain_advance!() = begin
-        following = number_after(transition, 1)
+        next_transition = number_after(transition, 1)
         advance!()
-        transition = ifelse(in_transition, transition, following)
+        transition = ifelse(in_transition, transition, next_transition)
     end
 end
 

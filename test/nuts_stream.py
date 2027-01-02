@@ -269,11 +269,14 @@ def host_calls(compiled_step):
 
 
 def check_host_calls(case, directory):
-    """A compiled step of many chains calls the host for its one check by default, and never with checks on request.
+    """A compiled step of many chains calls the host for its checks by default, and never with checks on request.
 
-    On a graphics card each such call is a wait, in every step of a compiled loop.
+    On a graphics card each such call is a wait, in every step of a compiled loop. How many there are by default is
+    for ReactiveKernels to say, which also checks every index of this kernel. nuts_stream.jl holds that the number of
+    a transition is checked once.
     """
     name, (advance, state) = case["stream"]["name"], batch(case, "stream", directory)
+    state, _ = advance(state)                   # a tree that a step returns, as every later one is
     steps, compiled_steps = {}, {}
     for mode in ("raising", "on_request"):
         module = load(directory, f"{name}_{mode}")
@@ -282,7 +285,7 @@ def check_host_calls(case, directory):
         inputs = [state[name] for name in module.INPUTS]
         compiled_steps[mode] = jax.jit(jax.vmap(steps[mode])).lower(*inputs).compile()
     found = {mode: host_calls(step) for mode, step in compiled_steps.items()}
-    assert found == {"raising": 1, "on_request": 0}, found
+    assert found["on_request"] == 0 < found["raising"], found
     # The same numbers, over the end of a transition.
     for _ in range(2 ** case["max_depth"]):
         inputs = [state[name] for name in module.INPUTS]

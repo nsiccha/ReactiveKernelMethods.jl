@@ -749,7 +749,10 @@ end
             (search, nuts_step_size_search_inputs, (:step_size, :momentum),
                 nuts_step_size_search_prototypes(search; search_start(T, :diagonal)..., chain_key=KEY)))
         program = resolve_method(method; valid=inputs(method), outputs)
-        @test occursin("def transition(", jax_source(program; prototypes, float_type=T))
+        text = jax_source(program; prototypes, float_type=T)
+        @test occursin("def transition(", text)
+        # The number is checked once per call, and the search has none: by default each check is a call of the host.
+        @test count("counts a chain's transitions from 1", text) == (method === single)
     end
     if T === Float32
         @test occursin("def pack_inputs(chain_key,", jax_nuts_source(single))
@@ -760,7 +763,8 @@ end
             tree=nuts_advance_state(options.position, DEPTH), options.logdensity, options.gradient,
             options.step_size, options.inverse_mass, options.control, options.max_depth,
             divergence_threshold=T(1000)))
-        @test occursin("def transition(", jax_source(called; data=(:max_depth,), float_type=T))
+        text = jax_source(called; data=(:max_depth,), float_type=T)
+        @test occursin("def transition(", text) && count("counts a chain's transitions from 1", text) == 1
     end
 end
 
