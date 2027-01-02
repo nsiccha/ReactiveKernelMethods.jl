@@ -401,8 +401,9 @@ Every derivative in the three files is first order.
     December). `rkm_svi.py`, `rkm_svi_fields.py` and `rkm_svi_sweep.py` are
     its stated exception while this port rewrites them. When the rewritten
     drivers land, their map and compile sites go through that helper and the
-    three names leave the exception list in `test/jax_checks.py`. The SVI
-    exports stay on `runtime_checks = :raise`. A mapped SVI branch that runs
+    three names leave the exception list in `test/jax_checks.py`. Every
+    module of a fit, the model's too, is exported with
+    `runtime_checks = :checkify`. A mapped SVI branch that runs
     a checked call is the case the helper exists for.
 16. **How a text calls what it does not define.** Something that is the
     same for the whole build is called by its name, and the name is bound

@@ -53,7 +53,7 @@ PythonCall = "0.9.37"
 ReactiveKernels = "0.2.555"
 ReactiveKernelsCpp = "0.1.45"
 ReactiveKernelsJAX = "0.1.82"
-ReactiveKernelsPPL = "0.2.188"
+ReactiveKernelsPPL = "0.2.197"
 ReactiveKernelsDistributionKernels = "0.1.30"
 ReparametrizableDistributions = "0.3.1, 0.4"
 SelectedInversion = "0.2.2"
@@ -122,7 +122,7 @@ rev = "faf017d08e67ef7658a9086b42034de24252b3bf"
 
 [sources.ReactiveKernelsPPL]
 url = "https://github.com/nsiccha/ReactiveKernelsPPL.jl.git"
-rev = "09630f8216f4a1ade7de295ca3aaf039851a358f"
+rev = "f6468e40ff874f9542e3ef5ce461aebf13124bab"
 
 [sources.ReactiveKernelsDistributionKernels]
 url = "https://github.com/nsiccha/ReactiveKernels.jl.git"

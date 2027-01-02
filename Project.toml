@@ -95,8 +95,10 @@ ReactiveKernelsJAX = "0.1.82"
 # The emission of a model takes `runtime_checks` in every 0.2 (first in
 # 0.1.410), and `coordinate_names` is exported. 0.2.188 is the first whose
 # kernels name each distribution with its module. From ReactiveKernels 0.2.521
-# on, a model with a parameter called `beta` stops without that.
-ReactiveKernelsPPL = "0.2.188"
+# on, a model with a parameter called `beta` stops without that. 0.2.197 is the
+# first whose export of a partitioned model takes `runtime_checks`, which a GPU
+# SVI fit passes.
+ReactiveKernelsPPL = "0.2.197"
 # 0.5.27 holds two repairs that the Julia driver needs. Before its pull
 # request 157, bodies that differ only in leaves which print alike had one id
 # and ran one body. Before 158, a local named `id`, `argnames` or `cache_tag`

@@ -173,8 +173,8 @@ def main(hand_written, directory):
         check(f"{name}: slopes in the globals", shared, toy.design_global_slopes[unit], ROUNDING)
         check(f"{name}: slopes in the logits", control, toy.design_logit_slopes[unit], ROUNDING)
 
-    baseline = defined_in_build("baseline", dict(jax=jax, kernels=kernels,
-                                                   baseline_vg=jax.value_and_grad(unit_density, 1)))
+    plain_draw = jax.value_and_grad(unit_density, argnums=(1, 0, 3))
+    baseline = defined_in_build("baseline", dict(jax=jax, kernels=kernels, plain_draw=plain_draw))
     every_station = jnp.arange(1, finite_logits.shape[1] + 1)
     check("baselines", baseline(g, jnp.asarray(toy.means), every_station, finite_logits), toy.baselines, ROUNDING)
 

@@ -2,7 +2,8 @@
 # station, its carried prior, and the station and global terms with their
 # slopes (src/svi_centering.jl, src/svi_station_terms.jl).
 #
-# It is not in test/runtests.jl yet. Its sets take about 25 minutes in one
+# It needs PythonCall with a Python that has JAX, and no card, so it stands in
+# test/runtests.jl behind RKM_PYTHON_TESTS. Its sets take about 25 minutes in one
 # process, most of them in the slopes by central differences on the interpreter.
 #
 # The model supplies value and gradient, and the text writes the chain rule
@@ -36,9 +37,9 @@
 # mapped values, so this file builds and binds `station_pull_slope` only.
 #
 # The comparison with the hand-written Python is against python/rkm_svi.py of
-# the commit before the port deletes those lines. Export that directory
-# (`git archive <commit> python | tar -x -C <dir>`) and name `<dir>/python` in
-# `RKM_SVI_HAND_WRITTEN`. Without it that comparison is skipped and says so.
+# this checkout. Once the port has deleted those lines, export the directory of
+# the commit before (`git archive <commit> python | tar -x -C <dir>`) and name
+# `<dir>/python` in `RKM_SVI_HAND_WRITTEN`.
 # test/svi_station_terms.py is its Python side, and it holds the host's part
 # of every run on JAX.
 #
@@ -707,53 +708,48 @@ function python_layout()
 end
 
 @testset "generated JAX against the hand-written Python" begin
-    hand_written = get(ENV, "RKM_SVI_HAND_WRITTEN", "")
-    if isempty(hand_written)
-        @info "RKM_SVI_HAND_WRITTEN is not set: the comparison with the hand-written Python is skipped"
-        @test_skip false
-    else
-        mktempdir() do dir
-            # The term of each station at its point, on JAX. One build serves the stations.
-            term_cases(plan, prior, name) = begin
-                logits = isnothing(plan) ? zeros(0, N) : LOGITS
-                built = terms(TOY; model=MODEL, plan, prior, globals=GLOBALS, point=POINTS[:, 1], station=1,
-                    logits=logits[:, 1])
-                on_jax = on_device(built, dir, name)
-                map(1:N) do station
-                    term = term_at(on_jax, built; globals=GLOBALS, point=POINTS[:, station], station,
-                        logits=logits[:, station])
-                    (; unit=station - 1, z=POINTS[:, station], logits=logits[:, station], term.value,
-                       point_slope=term.point, global_slope=term.globals, logit_slope=term.logits)
-                end
+    hand_written = get(ENV, "RKM_SVI_HAND_WRITTEN", joinpath(pkgdir(RKM), "python"))
+    mktempdir() do dir
+        # The term of each station at its point, on JAX. One build serves the stations.
+        term_cases(plan, prior, name) = begin
+            logits = isnothing(plan) ? zeros(0, N) : LOGITS
+            built = terms(TOY; model=MODEL, plan, prior, globals=GLOBALS, point=POINTS[:, 1], station=1,
+                logits=logits[:, 1])
+            on_jax = on_device(built, dir, name)
+            map(1:N) do station
+                term = term_at(on_jax, built; globals=GLOBALS, point=POINTS[:, station], station,
+                    logits=logits[:, station])
+                (; unit=station - 1, z=POINTS[:, station], logits=logits[:, station], term.value,
+                   point_slope=term.point, global_slope=term.globals, logit_slope=term.logits)
             end
-            # Each station at its design points and its baseline at its mean.
-            built = terms(TOY; model=MODEL, plan=PLAN, prior=DENSE, globals=GLOBALS, point=DESIGNS[:, 1, 1], station=1,
-                logits=FINITE_LOGITS[:, 1])
-            on_jax = on_device(built, dir, "design_terms")
-            at_designs = map(1:N) do station
-                on_jax(built.method(:design_terms); globals=GLOBALS, points=DESIGNS[:, :, station], station,
-                    logits=FINITE_LOGITS[:, station])
-            end
-            baselines = stack(on_jax(built.method(:station_baseline); globals=GLOBALS, point=DENSE.mean[:, station],
-                station, logits=FINITE_LOGITS[:, station]).baseline for station in 1:N)
-            toy = (; python_layout()...,
-                terms_centered_carried=term_cases(PLAN, DENSE, "term_centered_carried"),
-                terms_centered=term_cases(PLAN, nothing, "term_centered"),
-                terms_carried=term_cases(nothing, DENSE, "term_carried"),
-                design_values=[t.values for t in at_designs], design_point_slopes=[t.point_slopes for t in at_designs],
-                design_global_slopes=[t.global_slopes for t in at_designs],
-                design_logit_slopes=[t.logit_slopes for t in at_designs],
-                baselines)
-            open(joinpath(dir, "toy.py"), "w") do io
-                foreach(((name, value),) -> println(io, name, " = ", to_python(value)), pairs(toy))
-            end
-            # The toy model and BRM's kernels as modules, so that the hand-written
-            # Python runs the same code as the generated terms for what neither is.
-            write(joinpath(dir, "toy_model.py"), TOY.source)
-            write(joinpath(dir, "helpers.py"), RKM._svi_auxiliary_source(K; streaming=true))
-            python = get(ENV, "RK_JAX_PYTHON", "python3")
-            @test success(run(ignorestatus(`$python -I $(joinpath(@__DIR__, "svi_station_terms.py")) $hand_written $dir`)))
         end
+        # Each station at its design points and its baseline at its mean.
+        built = terms(TOY; model=MODEL, plan=PLAN, prior=DENSE, globals=GLOBALS, point=DESIGNS[:, 1, 1], station=1,
+            logits=FINITE_LOGITS[:, 1])
+        on_jax = on_device(built, dir, "design_terms")
+        at_designs = map(1:N) do station
+            on_jax(built.method(:design_terms); globals=GLOBALS, points=DESIGNS[:, :, station], station,
+                logits=FINITE_LOGITS[:, station])
+        end
+        baselines = stack(on_jax(built.method(:station_baseline); globals=GLOBALS, point=DENSE.mean[:, station],
+            station, logits=FINITE_LOGITS[:, station]).baseline for station in 1:N)
+        toy = (; python_layout()...,
+            terms_centered_carried=term_cases(PLAN, DENSE, "term_centered_carried"),
+            terms_centered=term_cases(PLAN, nothing, "term_centered"),
+            terms_carried=term_cases(nothing, DENSE, "term_carried"),
+            design_values=[t.values for t in at_designs], design_point_slopes=[t.point_slopes for t in at_designs],
+            design_global_slopes=[t.global_slopes for t in at_designs],
+            design_logit_slopes=[t.logit_slopes for t in at_designs],
+            baselines)
+        open(joinpath(dir, "toy.py"), "w") do io
+            foreach(((name, value),) -> println(io, name, " = ", to_python(value)), pairs(toy))
+        end
+        # The toy model and BRM's kernels as modules, so that the hand-written
+        # Python runs the same code as the generated terms for what neither is.
+        write(joinpath(dir, "toy_model.py"), TOY.source)
+        write(joinpath(dir, "helpers.py"), RKM._svi_auxiliary_source(K; streaming=true))
+        python = get(ENV, "RK_JAX_PYTHON", "python3")
+        @test success(run(ignorestatus(`$python -I $(joinpath(@__DIR__, "svi_station_terms.py")) $hand_written $dir`)))
     end
 end
 
