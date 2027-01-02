@@ -23405,7 +23405,7 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         @test_throws "the condition of `c ? a : b` is 3, fixed when the method is built, and is no `Bool`" fixes(:count_as_condition!)
         @test_throws "`centering` of the state is `nothing`, fixed when the method is built, and an update gives it a value; " *
             "give the value of the update another name" fixes(:state_nothing!)
-        @test_throws "a name or a field that is fixed when the method is built stands where a quantity of the run is written; " *
+        @test_throws "`bucket.rounds` is 3, fixed when the method is built, and takes a value of the run here; " *
             "give the value of the run another name" fixes(:fixed_field!)
         @test_throws "a part that is `nothing` here is read as a value; read it under `if !isnothing(...)`, which the build " *
             "decides. The argument `frame` of `own_first!` holds it until this line gives it its first value of the run" fixes(
@@ -23440,7 +23440,7 @@ two_plain_calls(go, start...) = (one = go(start...); (one, go(one...)))
         # of a table of `constants`.
         @test_throws "`centering` is nothing, fixed when the method is built, and takes a value of the run here; " *
             "give the value of the run another name" fixes(:whole_state!)
-        @test_throws "a name or a field that is fixed when the method is built stands where a quantity of the run is written; " *
+        @test_throws "`t.bucket.rounds` is 3, fixed when the method is built, and takes a value of the run here; " *
             "give the value of the run another name" fixes(:whole_table!)
         # A state that another state holds, handed to a free update: the held state's own scope is asked.
         # The field that an equation of the held state fixed, and the field that stands for a name of

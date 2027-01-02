@@ -2211,7 +2211,8 @@ Base.@nospecializeinfer function _kernel_whole(s, @nospecialize(base), field::Sy
         _kernel_unfixed(s, field, _kernel_own(s, field))
     else
         table = get(s.records, base, nothing)
-        table isa NamedTuple && isdefined(table, field) && getfield(table, field) isa _Built && _kernel_slots(getfield(table, field))
+        table isa NamedTuple && isdefined(table, field) && getfield(table, field) isa _Built &&
+            _kernel_unfixed(s, Symbol(base, :., field), getfield(table, field))
     end
     base
 end
@@ -2432,6 +2433,11 @@ end
 _kernel_slots(::_Built) = throw(ArgumentError(
     "a name or a field that is fixed when the method is built stands where a quantity of the run is written; " *
     "give the value of the run another name"))
+# The same for the field that the text writes as `said`, as `t.inner.fast` in `t.inner.fast = value`.
+Base.@nospecializeinfer _kernel_written_slots(said::String, @nospecialize(x)) =
+    x isa _Built && !occursin('#', said) ? throw(ArgumentError(
+        "`$said` is $(repr(x.value)), fixed when the method is built, and takes a value of the run here; " *
+        "give the value of the run another name")) : _kernel_slots(x)
 
 # A quantity where an equation reads it, and one of `constants` where a call is told its name (`_kernel_expand`).
 function _read_quantity(s, x::Symbol)

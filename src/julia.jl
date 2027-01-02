@@ -222,6 +222,27 @@ _julia_output_layout(x) = _julia_layout(x)
 _julia_output_layout(::Symbol) = _JuliaScalar{Symbol}()
 _julia_output_layout(@nospecialize(x::_JuliaProduct)) = _julia_map_fields(_julia_output_layout, x)
 
+function _julia_input_layout(name::Symbol, @nospecialize(x))
+    way = _way_to_symbol(x)
+    isnothing(way) && return _julia_layout(x)
+    value = foldl(getfield, way; init=x)
+    place = string(name, (k isa Symbol ? ".$k" : "[$k]" for k in way)...)
+    fixed = foldr((k, v) -> "(; $k=$v)", (name, way...); init=repr(value))
+    throw(ArgumentError("the input `$place` is the `Symbol` $(repr(value)), and compiled Julia takes none as an input. Give it in " *
+        "`constants` when the method is built" * (all(k -> k isa Symbol, way) ? ", as in `constants=$fixed`" : "") *
+        ", and leave it out of the inputs"))
+end
+# The fields that lead to the first `Symbol` in `x`, or `nothing`.
+function _way_to_symbol(@nospecialize(x))
+    x isa Symbol && return ()
+    x isa _JuliaProduct || return nothing
+    for i in 1:nfields(x)
+        way = _way_to_symbol(getfield(x, i))
+        isnothing(way) || return (x isa NamedTuple ? fieldname(typeof(x), i) : i, way...)
+    end
+    nothing
+end
+
 # One kernel called with one list of inputs. Its methods compare the kernel by
 # identity, as `==` does for every kernel type.
 struct _JuliaKey
@@ -399,12 +420,15 @@ end
 _julia_keeps(@nospecialize(T)) = isbitstype(T) || T === Symbol ||
     T <: _JuliaProduct && isconcretetype(T) && all(_julia_keeps, fieldtypes(T))
 @generated _julia_immutable(::Type{T}) where T = _julia_keeps(T)
+@noinline _julia_refuse_result(held, value) = throw(DimensionMismatch("Julia transition result axes: a line gives an array " *
+    "of size $(size(value)) to a name that holds one of size $(size(held)). Compiled Julia keeps the size that each name has when " *
+    "the method is built. Give the new array a name of its own"))
 # In `u = f(x); w .= u` with one number `u` whose type Julia cannot infer, the build takes `u` for an array (`_FilledLayout`).
 _julia_store!(::AbstractArray, value::Number) = throw(ArgumentError("a line gave the number $value to a name that the build " *
     "takes for an array, because Julia cannot infer the type of the right side. If the number fills an array, as in `w .= u`, " *
     "write its expression there in the place of the name, or convert it, as in `u = Float64(f(x))`"))
 function _julia_store!(buffer::AbstractArray{T}, value::AbstractArray{T}) where T
-    axes(buffer) == axes(value) || throw(DimensionMismatch("Julia transition result axes"))
+    axes(buffer) == axes(value) || _julia_refuse_result(buffer, value)
     buffer === value || copyto!(buffer, value)
     buffer
 end
@@ -416,7 +440,7 @@ function _julia_store!(buffer::_DenseCholesky, value::_DenseCholesky)
 end
 
 function _julia_copy_vector!(dst::StridedVector{T}, src::StridedVector{T}) where T
-    axes(dst) == axes(src) || throw(DimensionMismatch("Julia transition result axes"))
+    axes(dst) == axes(src) || _julia_refuse_result(dst, src)
     dst === src && return dst
     n = length(src)
     n == 0 && return dst
@@ -1540,7 +1564,7 @@ function _prepare_julia(program::ResolvedMethod, prototypes::Dict{Symbol,Any}, g
     check = RuntimeGeneratedFunctions.@RuntimeGeneratedFunction(validator)
     seen = length(destinations) > 1 ? sizehint!(Set{UInt}(), length(destinations)) : nothing
     validate = (ws, out, args) -> check(ws, out, args, seen)
-    inputs = Any[n in data ? _julia_data(n, prototypes[n]) : _julia_layout(prototypes[n]) for n in program.inputs]
+    inputs = Any[n in data ? _julia_data(n, prototypes[n]) : _julia_input_layout(n, prototypes[n]) for n in program.inputs]
     outputs = Any[_julia_output_layout(prototypes[n]) for n in program.outputs]
     JuliaWorkspace(f,banks,NamedTuple{Tuple(p.kernel_names)}(Tuple(p.kernels)),
         Tuple(inputs),Tuple(outputs),Tuple(p.oracle_frames),validate,_BoundJuliaOracle(nothing))

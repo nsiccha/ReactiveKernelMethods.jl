@@ -114,6 +114,9 @@ Base.@nospecializeinfer function _source_recipe(s, derived, @nospecialize(dest),
     parts = derived || length(outputs) == 1 || !(kernel isa PureKernel) ? nothing : _separate_results(s, kernel, outputs, deps)
     isnothing(parts) || return Sequence(parts...)
     if derived
+        length(outputs) == 1 || throw(ArgumentError("one line among the equations of a state gives values to " *
+            join((_said_name(s, n) for n in outputs), ", ", " and ") * ", and the build cannot take it apart. Give each " *
+            "name a line of its own"))
         name = only(outputs)
         i = s.index[name]
         isnothing(s.quantities[i].kernel) || throw(ArgumentError("duplicate recipe for $(_said_bare(s, name))"))
@@ -327,8 +330,9 @@ function _src_port_hint(x, fields=true)
     _src_splice(x) && return _src_port_hint(only(x.args), fields)
     Meta.isexpr(x, :call) || return nothing
     op = first(x.args)
-    op in (_src_ref(:_kernel_slots), _src_ref(:_kernel_operand), _src_ref(:_kernel_target), _src_ref(:_kernel_part_target),
-        _src_ref(:_kernel_single_slot), _src_ref(:_kernel_expression_value)) && return _src_port_hint(last(x.args), fields)
+    op in (_src_ref(:_kernel_slots), _src_ref(:_kernel_written_slots), _src_ref(:_kernel_operand), _src_ref(:_kernel_target),
+        _src_ref(:_kernel_part_target), _src_ref(:_kernel_single_slot), _src_ref(:_kernel_expression_value)) &&
+        return _src_port_hint(last(x.args), fields)
     op === _src_ref(:_kernel_ref) || fields && op === _src_ref(:_kernel_field) || return nothing
     _src_port_hint(last(x.args), fields)
 end

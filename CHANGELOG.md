@@ -9,6 +9,40 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.109
+
+### More lines that a method can have
+
+Earlier versions refused each of these. No number changes in a method that built
+before.
+
+- **A comprehension over `a:b`** where both ends are sizes or numbers of the text:
+  `D = length(v)` and `[f(v[k]) for k in 1:D]`, `[v[k] - v[k - 1] for k in 2:D]`
+  or `[v[i] * p[j] for i in 1:n, j in 1:m]`. Over a number that the run gives it
+  is still refused, since the build does not know how long the result is.
+- **`zip` over tuples of tuples or of named tuples** that the update makes:
+  `ps = ((v, w), (w, v))` and `for (a,) in zip(ps)`. The refusal asked for a tuple,
+  which the text had.
+- **Several names in one equation of a state:** `r, q = (w,), v` or
+  `r, q = 2 .* w, v .+ 1`.
+- **`first(x)` and `last(x)`** of a tuple or an array inside a value that is
+  written to an entry, as in `out[2] = sum(first(pair))`.
+
+### Refusals that name the cause
+
+- A write to a field that `constants` fixes names the field and its value:
+  "`t.inner.fast` is true, fixed when the method is built".
+- `prepare_julia` names the input field that holds a `Symbol`, and shows the
+  `constants` that take its place.
+- `out[4:5] .+= v[1:2]` is refused as a range of entries, with the loop to write
+  instead. It was "cannot infer sampler layout for a value that has no name".
+- `r = 1:2` is refused as a range under a name. The advice to start the name from
+  `zero(x)` is gone there.
+- An array of another size than its name holds is refused with both sizes.
+- `q = pair!()` for an update that returns two values, and
+  `for (a, y) in zip((v, w), ps)` with a tuple written out in `zip`, say how to
+  write the line.
+
 ## 0.1.108
 
 ### ReactiveKernels 0.2.538

@@ -1670,6 +1670,11 @@ end
 # reads of the whole after a write must see the newly assembled value.
 function _zip_parts!(ctx, x::Symbol)
     T = _type_so_far(ctx, x; spare=false)
+    # No example that `x` was given says what it is, as for `x = ((v, w), (w, v))`: its line does.
+    if T === Any && _declared(ctx, x)
+        found = _layout_found(ctx, x; again=true, spare=false)
+        isnothing(found) || (T = typeof(something(found)))
+    end
     T <: Tuple && isconcretetype(T) || throw(ArgumentError(
         "`zip` needs tuples of parts of known length. Give $(_said_bare(ctx, x)) as a tuple"))
     get!(ctx.types, x, T)

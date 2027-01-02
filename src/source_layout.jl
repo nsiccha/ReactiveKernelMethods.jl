@@ -485,6 +485,7 @@ function _refuse_absent(s, rules, missing::Vector{Int}, absent::Vector{Symbol})
         name, shown = rule.outputs[at], "the result of `$text`"
         reason, elsewhere = _kernel_call_said(s, rule)
         isempty(reason) && ((reason, elsewhere) = _choice_said(s, rule))
+        isempty(reason) && ((reason, elsewhere) = _range_said(rule))
         break
     end
     what = isempty(listed) ? "a value that has no name in the text" : join(listed, ", ")
@@ -1622,6 +1623,11 @@ function _layout_call_more(author, @nospecialize(op), args::Vector{Any}, broadca
         fn in (Base.size, Base.firstindex, Base.lastindex) && length(args) == 2 && args[2] isa Integer && return 0
     end
     fn isa Function || return _unknown_layout
+    if (fn === Base.first || fn === Base.last) && length(args) == 1
+        x = only(args)
+        x isa Tuple && !isempty(x) && return fn === Base.first ? x[1] : x[end]
+        x isa AbstractArray && _layout_eltype(x) <: Number && return _number_or_unknown(_layout_eltype(x))
+    end
     joint = _joint_example(fn, args)
     joint === _unknown_layout ? _traced_example(fn, args) : joint
 end
@@ -1796,6 +1802,13 @@ function _called_later(@nospecialize(x), env, author::Module)
         isnothing(found) || return found
     end
     nothing
+end
+# The same pair as `_kernel_call_said` has, for an equation that gives a range, as `r = 1:n`.
+function _range_said(rule::_LayoutRule)
+    math = _own_rule(rule).infer
+    math isa _MathLayout && length(math.expressions) == 1 && _from_to(only(math.expressions)) || return "", false
+    "A name holds a number, an array, a tuple or a named tuple, and no range. Write the range where it is used, as in " *
+        "`x[a:b]` or `for i in a:b`", true
 end
 # What the call of a kernel in the equation of `rule` lacks for a layout, as a sentence of the refusal, and whether it
 # names the only way out. Empty where the equation calls no kernel, and where no call lacks one of the two things that
@@ -1985,12 +1998,14 @@ function _layout_range_entry(@nospecialize(range), env::Dict{Symbol,Any}, author
 end
 
 # The axis that a comprehension gets from one of its ranges, and `nothing` where the build cannot know it: `1:n` has the
-# length that the run gives `n`.
+# length that the run gives `n`, unless `n` is a size, as in `1:length(v)` (`_size_axis`).
 function _layout_range_axis(@nospecialize(range), env::Dict{Symbol,Any}, author::Module)
     if Meta.isexpr(range, :call) && range.args[1] isa Symbol && _layout_names_base(range.args[1], env, author)
         f, operands = range.args[1], range.args[2:end]
-        f === :(:) && return nothing
-        if f === :eachindex && length(operands) == 1
+        if f === :(:)
+            axis = length(operands) == 2 ? _axis_between(range, env, author) : nothing
+            return isnothing(axis) ? nothing : _plain_axis(axis)
+        elseif f === :eachindex && length(operands) == 1
             over = _layout_expr(only(operands), env, author)
             return over isa Array ? _flat_extent(over) : nothing
         elseif f === :axes && length(operands) == 2 && operands[2] isa Integer

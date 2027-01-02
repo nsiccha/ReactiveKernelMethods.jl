@@ -4649,9 +4649,11 @@ function _lower_loop!(s, out, x, outer)
         target, range = head.args
         if Meta.isexpr(range, :call) && first(range.args) === :zip
             lists = range.args[2:end]
-            Meta.isexpr(target, :tuple, length(lists)) && !isempty(lists) &&
-                all(t -> t isa Symbol, target.args) && all(_is_dotted_name, lists) ||
+            Meta.isexpr(target, :tuple, length(lists)) && !isempty(lists) && all(t -> t isa Symbol, target.args) ||
                 _refuse("`$target in $range`", "give one loop name per tuple, as in `(x, y) in zip(xs, ys)`")
+            at = findfirst(!_is_dotted_name, lists)
+            isnothing(at) || _refuse("`$target in $range`", "`zip` takes names, so give `$(lists[at])` one before the loop, as in " *
+                "`xs = $(lists[at])`")
             leaves && _refuse("`break` or `return` in a loop over `zip`", "skip a part with `continue`")
             _zip_rebindings!(s, statements, target.args)
             push!(out, Expr(:for, head, body_block()))
