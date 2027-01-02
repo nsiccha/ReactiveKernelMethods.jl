@@ -198,14 +198,15 @@ draw = step(17, jnp.asarray(1, dtype=jnp.int64), position, value, gradient, step
 draw = step(17, draw["transition"], draw["position"], draw["logdensity"], draw["gradient"], step_size, inverse_mass)
 ```
 
-On a graphics card, pass XLA's options for recorded loops to the `jax.jit` that you call. Without them the host tests each loop of the transition on every pass. On one card, with a cheap target, a transition took 0.5 to 0.7 of the time with them, and the results were the same bits.
+On a graphics card, pass XLA's options for recorded loops to the `jax.jit` of a step for two chains or more. Without them the host tests each loop of the transition on every pass. On one card, with a cheap target, a transition took 0.5 to 0.7 of the time with them, and the results were the same bits. Compile a step for one chain without them: an old note says that they can corrupt a result there, which we have neither seen nor ruled out.
 
 ```python
 recorded = {
     "xla_gpu_enable_command_buffer": "FUSION,CUBLAS,CUBLASLT,CUSTOM_CALL,CUDNN,WHILE,CONDITIONAL",
     "xla_gpu_graph_min_graph_size": 1,
 }
-step = jax.jit(bind_nuts(module, logdensity=logdensity, max_depth=10), compiler_options=recorded)
+step = bind_nuts(module, logdensity=logdensity, max_depth=10)
+chains = jax.jit(jax.vmap(step, in_axes=(0, 0, 0, 0, 0, None, None)), compiler_options=recorded)
 ```
 
 With 64-bit mode off, a `Float32` step takes one typed Threefry key. For a seed from 0 through `2**31 - 1`, `jax.random.key(seed, impl="threefry2x32")` starts the same chain as the integer in Julia. A key you have already split or folded starts its own chain.

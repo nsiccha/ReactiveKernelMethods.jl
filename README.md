@@ -225,8 +225,10 @@ step = jax.jit(jax.vmap(module.transition), compiler_options={
 })
 ```
 
-Give the options to the outermost `jax.jit`. The fit drivers in `python/` set
-them for their rounds. They took 30 to 51 percent off the time of a whole NUTS
+Give the options to the outermost `jax.jit`, and map over two chains or more. The
+fit drivers in `python/` set them for their rounds, and never for a round of one
+chain: an old note says that such a program can corrupt a result there. We have
+not seen that, and one short comparison does not rule it out. They took 30 to 51 percent off the time of a whole NUTS
 transition, for 1 to 1,024 chains. For one leapfrog step inside a compiled loop
 they took 13 to 27 percent off that of a `:debug_check` module. The results were
 the same bits. That was one card (RTX 5060 Ti) and a cheap target; an expensive
