@@ -22,9 +22,9 @@ Treebars = "e1e568c4-3a56-40a4-95fa-9b9c6c16fccb"
 LogExpFunctions = {url = "https://github.com/nsiccha/LogExpFunctions.jl.git", rev = "e6105c2f6238776e6e78883deea2820479eb267b"}
 MutatingFunctions = {url = "https://github.com/nsiccha/MutatingFunctions.jl.git", rev = "5f87cfd65561ce9bfdd771f8b9dd75f82fd31457"}
 # The optional printers use the same revision as the core.
-ReactiveKernels = {url = "https://github.com/nsiccha/ReactiveKernels.jl.git", rev = "8429d13a7abfa21de5f75a1acf63220d4b92d449", subdir = "packages/ReactiveKernels"}
-ReactiveKernelsCpp = {url = "https://github.com/nsiccha/ReactiveKernels.jl.git", rev = "8429d13a7abfa21de5f75a1acf63220d4b92d449", subdir = "packages/ReactiveKernelsCpp"}
-ReactiveKernelsJAX = {url = "https://github.com/nsiccha/ReactiveKernels.jl.git", rev = "8429d13a7abfa21de5f75a1acf63220d4b92d449", subdir = "packages/ReactiveKernelsJAX"}
+ReactiveKernels = {url = "https://github.com/nsiccha/ReactiveKernels.jl.git", rev = "9d851c9999f1346d22f8209ae6960ec34d0d0bdd", subdir = "packages/ReactiveKernels"}
+ReactiveKernelsCpp = {url = "https://github.com/nsiccha/ReactiveKernels.jl.git", rev = "9d851c9999f1346d22f8209ae6960ec34d0d0bdd", subdir = "packages/ReactiveKernelsCpp"}
+ReactiveKernelsJAX = {url = "https://github.com/nsiccha/ReactiveKernels.jl.git", rev = "9d851c9999f1346d22f8209ae6960ec34d0d0bdd", subdir = "packages/ReactiveKernelsJAX"}
 # BayesianRegressionModels and its pinned Distributions fork declare this as
 # `rev = "dogfood"`. A consumer's resolver reads every table, so this one must
 # name the same url and rev, or it stops with `[sources] conflict`.
@@ -67,22 +67,29 @@ PythonCall = "0.9.37"
 # triangular, tridiagonal, sparse or static array, before 0.2.531 a
 # prepared Procedure copying a tuple holding one array twice for a writing
 # helper, and before 0.2.538 a prepared helper that is given the exponent -1
-# of an integer as an argument. `prepare_device` passes `to` on to
+# of an integer as an argument. Before 0.2.539 a prepared helper could read
+# a name that a condition or an arm of its branch sets as another value, and
+# before 0.2.552 one that is given a struct with an array could take the
+# method for another type of array. `prepare_device` passes `to` on to
 # `storage_needed` and `storage_bound`, which take it from 0.2.533 on.
-ReactiveKernels = "0.2.538"
+ReactiveKernels = "0.2.555"
 # The portable NUTS stream checks call a helper that always throws on the
 # invalid branch. Earlier C++ printers could inspect its nonexistent result.
 # Before 0.1.36, `===` and `!==` on a `Symbol` held in C++ against a literal
 # one (as in `t.mode === :plain`) always returned false/true without an error,
-# and `==` with a string of the same text returned true.
-ReactiveKernelsCpp = "0.1.36"
+# and `==` with a string of the same text returned true. Before 0.1.39 it
+# refused a loop whose round stands once and makes a value that is read after
+# the loop, as in a step of HMC.
+ReactiveKernelsCpp = "0.1.45"
 # Use the matching JAX printer for assignment order and runtime dimensions.
 # The stored modules hold the guards of empty arrays of 0.1.41 and 0.1.45. From
 # 0.1.68 on a global that is not `const` is an input of a module, which
 # `_refuse_global_inputs` (src/jax.jl) relies on. Before 0.1.70 a slice past
 # the end of computed rows, and before 0.1.73 the root of a difference of
-# equal products, could be wrong in a module without an error.
-ReactiveKernelsJAX = "0.1.73"
+# equal products, could be wrong in a module without an error. So could,
+# before 0.1.80, a branch with a comprehension in its condition, in a kernel
+# that a procedure calls.
+ReactiveKernelsJAX = "0.1.82"
 # The emission of a model takes `runtime_checks` in every 0.2 (first in
 # 0.1.410), and `coordinate_names` is exported. 0.2.188 is the first whose
 # kernels name each distribution with its module. From ReactiveKernels 0.2.521

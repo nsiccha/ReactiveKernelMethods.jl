@@ -33,7 +33,7 @@ JSON = "1.13.4"
 LogDensityProblems = "2.2.1"
 Pathfinder = "0.10.9"
 PrecompileTools = "1.2"
-ReactiveKernels = "0.2.538"
+ReactiveKernels = "0.2.555"
 ReactiveKernelsPPL = "0.2.188"
 Treebars = "0.1.14"
 WarmupHMC = "0.3.33"
@@ -70,7 +70,7 @@ rev = "12e056b8a3c84f77bd773361f986d5dad3dcc1ab"
 
 [sources.ReactiveKernels]
 url = "https://github.com/nsiccha/ReactiveKernels.jl.git"
-rev = "8429d13a7abfa21de5f75a1acf63220d4b92d449"
+rev = "9d851c9999f1346d22f8209ae6960ec34d0d0bdd"
 subdir = "packages/ReactiveKernels"
 
 [sources.BayesianRegressionModels]

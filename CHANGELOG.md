@@ -11,6 +11,33 @@ this file. An entry that breaks something a dependant relies on says
 
 ## 0.1.109
 
+### ReactiveKernels 0.2.555
+
+- **Breaking:** use ReactiveKernels 0.2.555 or later in the 0.2 series,
+  ReactiveKernelsCpp 0.1.45 or later and ReactiveKernelsJAX 0.1.82 or later, both
+  in the 0.1 series. Take the commits from [Install](README.md#install).
+- **Breaking:** ReactiveKernels' `merge` and `compose` refuse two kernels that
+  define one name by different callables, also where the callables say that they
+  are equal. Use the same object in both, or choose one with `replace = (:name,)`.
+- **Recompute results** of a model or kernel of yours in these cases. Earlier
+  versions could give a number without an error.
+  - It is prepared without allocations, and a condition or an arm of a branch
+    gives a name its value, as `f(x) = (m = x[1]; m > 0) ? m : 0.0`.
+  - It is prepared without allocations or for `prepare_device`, and a struct that
+    holds an array asks for the array's type or has methods of its own, such as
+    `length`. It now runs on Julia's own arrays and can allocate.
+  - It calls a callable of yours that has an `==` or a `hash` of its own.
+- **Print again, for JAX,** a module with one of these, which could be wrong
+  without an error: a branch whose condition has a comprehension, in a kernel that
+  a `Procedure` calls; the slope of `hypot` at the origin, or of `acosh` and
+  `asech` at 1; a plate inside a plate over rows of which some have one entry.
+  Then run `prepare_data` again.
+- **Print again, for C++,** a file that you compile with GCC and
+  `-march=native`, or for arm64. A product is now rounded before it is added, as in
+  Julia. Before, `sqrt(a * a - b * b)` with `a == b` could give `NaN`. The functions
+  for R and JavaScript evaluate the C++ once per call, where they did it up to three
+  times.
+
 ### Faster steps of `prepare_julia`
 
 - Each broadcast of a compiled method runs in a small function of its own, and

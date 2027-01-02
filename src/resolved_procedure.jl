@@ -884,8 +884,8 @@ which is an `Int`.
 
 A reserved array takes its sizes from a value of the same layout or from
 its declared axes. A reserve keeps a record whole. The ReactiveKernels
-0.2.538 interpreter accepts a record without sizes. ReactiveKernelsJAX
-0.1.73 needs an available matching value (`like`) for a record with array
+0.2.555 interpreter accepts a record without sizes. ReactiveKernelsJAX
+0.1.82 needs an available matching value (`like`) for a record with array
 fields carried by a loop. ReactiveKernels accepts Cholesky inputs and
 rejects a reserve of a Cholesky factor.
 
