@@ -38,8 +38,9 @@ this file. An entry that breaks something a dependant relies on says
   text of a method that printed before does not change.
 - The refusal of a size, a loop bound or a branch no longer advises to declare an
   input as `data` that the method assigns. Such an input cannot be declared.
-- Python 3.8 and later can print a `SyntaxWarning` about `is` when it first loads
-  such a module. The comparison is right, and the warning does no harm.
+- Python prints a `SyntaxWarning` about `is` when it first loads such a module.
+  The numbers are right. Where warnings are errors, as with `python -W error`,
+  the module does not load. This is reported to ReactiveKernels.
 
 ## 0.1.107
 
