@@ -34,7 +34,7 @@ LogDensityProblems = "2.2.1"
 Pathfinder = "0.10.9"
 PrecompileTools = "1.2"
 ReactiveKernels = "0.2.555"
-ReactiveKernelsPPL = "0.2.188"
+ReactiveKernelsPPL = "0.2.197"
 Treebars = "0.1.14"
 WarmupHMC = "0.3.33"
 SpecialFunctions = "2.9.2"
@@ -79,7 +79,7 @@ rev = "faf017d08e67ef7658a9086b42034de24252b3bf"
 
 [sources.ReactiveKernelsPPL]
 url = "https://github.com/nsiccha/ReactiveKernelsPPL.jl.git"
-rev = "09630f8216f4a1ade7de295ca3aaf039851a358f"
+rev = "f6468e40ff874f9542e3ef5ce461aebf13124bab"
 
 [extras]
 Enzyme_jll = "7cc45869-7501-5eee-bdea-0790c847d4ef"

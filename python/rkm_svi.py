@@ -50,9 +50,9 @@ SITE_STATE = ("precision", "pull", "seen", "precision_sum", "pull_sum")
 def _compiled_block(block):
     """`block` under `jax.jit`. A runtime check of its modules that fails is raised after the call.
 
-    The generated modules are emitted with `runtime_checks = :checkify`, so their
-    checks are values that the program returns. A module emitted with `:raise`, as
-    the model's is, calls the host from the program.
+    The generated modules and the model's are emitted with
+    `runtime_checks = :checkify`, so their checks are values that the program
+    returns. A module emitted with `:raise` would call the host from the program.
     """
     return compiled(collected(block), static_argnames=("history", "polish"), compiler_options=compiler_options())
 

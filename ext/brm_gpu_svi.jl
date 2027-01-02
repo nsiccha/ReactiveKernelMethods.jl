@@ -91,7 +91,7 @@ _svi_device_only(args...) = error("the device SVI method binds its station and g
 # The generated modules of a fit return a failed runtime check as a value, and
 # the block of python/rkm_svi.py raises it after the call. A check that calls the
 # host makes the GPU wait for it at every check of every station. The model's own
-# module still does: the export of a partitioned density takes no `runtime_checks`.
+# module is exported in the same way, in `_svi_compile`.
 _svi_source(program) = jax_source(program; runtime_checks=:checkify)
 
 function _svi_compile(py, problem, run, c, dir)
@@ -103,7 +103,7 @@ function _svi_compile(py, problem, run, c, dir)
     options = packed ? (; partition_only=true) : (;)
     density = ReactiveKernels.jax_source(part.built, part.bound, part.observations; values=ports,
         part.by, part.partitioned, problem.global_factors, problem.unit_factors, problem.expected_layout,
-        options...)
+        runtime_checks=:checkify, options...)
     path = joinpath(dir, "model.py")
     write(path, density.source)
     raw = _inputs(py.np, problem.bound_data(density.source))

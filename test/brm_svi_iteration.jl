@@ -1052,4 +1052,88 @@ end
 @testset "a law argument shared by the elements of a vector" begin
     check_shared_law_argument()
 end
+
+# The fits above bind a model written by hand. This one exports BRM's own model
+# with its stations apart, as a GPU fit does, and runs it on the CPU: two
+# correlated coefficients per subject with learned centering, so the program also
+# reads the model's constrained values. The iterations equal BRM's, and the
+# compiled program never calls the host: a failed check is a value it returns.
+# BRM's own iterations take their gradients with Enzyme.
+import Enzyme
+using DifferentiationInterface: AutoEnzyme
+using Distributions: Exponential, Normal
+function check_exported_model()
+    ext = Base.get_extension(RKM, :ReactiveKernelMethodsBRMPythonCallExt)
+    py = ext._jax_runtime()
+    rng = Xoshiro(1)
+    data = (; subject=repeat(1:5, inner=4), x=randn(rng, 20), y=randn(rng, 20))
+    backend = BRM.RKBRMI(BRM.@brm data begin
+        sigma ~ Exponential(1)
+        mu ~ 1 + x + (1 + x | p | subject)
+        y .~ Normal.(mu, sigma)
+    end)
+    model = BRM.brm_nlme_model(backend; ad_backend=AutoEnzyme(; mode=Enzyme.Reverse), subject_group=:subject)
+    t = BRM._brm_svi_target(model)
+    q = BRM._brm_svi_params(t, model.unit[t.globals], BRM.LowRankGlobal(1); global_scale=0.1, unit_scale=0.5)
+    t, q = BRM._brm_svi_with_centering(t, q, BRM.LearnedCentering(; delay=false))
+    t, q = BRM._brm_svi_with_coupling(t, q, BRM.LinearCoupling())
+    c = BRM._brm_svi_controls(length(t.units); batch_size=3, max_iterations=100, lr_global=0.02, unit_step=0.1,
+        polish_lr=0.01, window=10, patience=2, min_windows=10, polish_windows=5, unit_curvature=:orthogonal)
+    run = BRM._brm_svi_run(Xoshiro(3), q, c, t)
+    ref = deepcopy(run)
+    problem = BRM._brm_svi_device_problem(t, run, c)
+    @test !isempty(problem.centering.ports)
+    scope = pydict()
+    pybuiltins.exec("""
+import jax
+
+# A block that keeps the text of each program it lowers.
+class Recorded:
+    def __init__(self, block):
+        self.block, self.programs = block, []
+
+    def lower(self, *args, **static):
+        lowered = self.block.lower(*args, **static)
+        self.programs.append(lowered.as_text())
+        return lowered
+
+    def calls_host(self):
+        return ["callback" in program for program in self.programs]
+
+def control(x):
+    jax.debug.callback(lambda: None)
+    return x
+CONTROL = "callback" in jax.jit(control).lower(1.0).as_text()
+""", scope)
+    # The word that the test looks for is the one JAX writes for such a call.
+    @test pyconvert(Bool, scope["CONTROL"])
+    mktempdir() do dir
+        block = ext._svi_compile(py, problem, run, c, dir)
+        @test !(block isa NamedTuple)
+        recorded = scope["Recorded"](block)
+        ext._svi_advance(recorded, py, problem, run, c) do step!, sync!
+            for (phase, count) in ((:exploring, 2), (:polishing, 2))
+                phase === :polishing && foreach(r -> BRM._brm_svi_start_polishing!(r, r.q, r.iteration), (run, ref))
+                foreach(_ -> BRM._brm_svi_numerical_step!(ref, t, c, phase), 1:count)
+                step!(count, phase)
+                sync!(:state)
+                @testset "$phase" begin
+                    near(a, b) = isapprox(a, b; atol=1e-9, rtol=1e-9)
+                    @test near(run.trace, ref.trace)
+                    @test near(run.q.μ, ref.q.μ) && near(run.q.ρ, ref.q.ρ) && near(run.q.Β, ref.q.Β)
+                    @test all(map(near, run.q.M, ref.q.M)) && all(map(near, run.q.Λ, ref.q.Λ))
+                    @test all(map(near, run.q.coupling.V, ref.q.coupling.V))
+                    @test near(run.adam.m, ref.adam.m) && near(run.adam.v, ref.adam.v)
+                    @test rand(copy(run.rng), UInt64, 64) == rand(copy(ref.rng), UInt64, 64)
+                end
+            end
+        end
+        @test run.iteration == 4
+        # One program for each phase.
+        @test pyconvert(Vector{Bool}, recorded.calls_host()) == [false, false]
+    end
+end
+@testset "the exported model returns its failed checks" begin
+    with_both_terms(check_exported_model)
+end
 end

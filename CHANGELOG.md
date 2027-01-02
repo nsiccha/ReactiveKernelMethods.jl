@@ -16,6 +16,7 @@ this file. An entry that breaks something a dependant relies on says
 - **Breaking:** use ReactiveKernels 0.2.555 or later in the 0.2 series,
   ReactiveKernelsCpp 0.1.45 or later and ReactiveKernelsJAX 0.1.82 or later, both
   in the 0.1 series. Take the commits from [Install](README.md#install).
+- **Breaking:** with ReactiveKernelsPPL, use 0.2.197 or later in the 0.2 series.
 - **Breaking:** ReactiveKernels' `merge` and `compose` refuse two kernels that
   define one name by different callables, also where the callables say that they
   are equal. Use the same object in both, or choose one with `replace = (:name,)`.
@@ -80,6 +81,14 @@ this file. An entry that breaks something a dependant relies on says
   called it at two, as the printed program and compiled Julia do since 0.1.97.
 - The rounds that run are the same, so the values and the number of target
   evaluations are too. A first round that is other code still stands apart.
+
+### BRM's minibatch SVI on a GPU
+
+- No check of a fit with `brm_svi_fit(...; device=:gpu)` calls the host from the
+  compiled program any more. The checks of the model's own module still did. One
+  that fails is now raised after the block of iterations, as the others are since
+  0.1.108. Nothing changes in your call, and the numbers are the same. What this
+  does to the time of a fit is not measured.
 
 ### The gradient of a field's hyperparameters in native Julia
 
