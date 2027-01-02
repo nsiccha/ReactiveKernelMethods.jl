@@ -375,23 +375,48 @@ print("the modules agree")
 """
 twice(t) = 2.0 * t.n
 says(t) = t.on ? 10.0 : 20.0
+both(t) = t.mode === :plain ? 10.0 * t.n : 20.0 + t.n
+sized(t) = sum(zeros(t.k) .+ t.n)
+count_to(t, k) = sum(zeros(Int(k)) .+ t.n)
+# A name, the equations and the update, and `(n, r)` from `n = 1` for the modes `:plain` and `:other`.
+const HOLDS = "inner = moded(; n, cfg=rule)"
+const DECIDED = (
+    ("field", HOLDS, "r = mode_of(inner)", (1.0, 10.0), (1.0, 20.0)),
+    ("nested", HOLDS, "r = tabled(inner)", (1.0, 10.0), (1.0, 20.0)),
+    ("updated", HOLDS, "add!(inner)\nr = both(inner)", (2.25, 22.5), (101.25, 121.25)),
+    # The copy keeps the number that it was made with.
+    ("copied", HOLDS, "snap = inner\nadd!(inner)\nr = both(snap)", (2.25, 10.0), (101.25, 21.0)),
+    ("joined", HOLDS, "if n > 0\nadd!(inner)\nend\nr = both(inner)", (2.25, 22.5), (101.25, 121.25)),
+    ("looped", HOLDS, "i = 0\nwhile i < 2\nadd!(inner)\nr += both(inner)\ni += 1\nend", (3.5, 57.5), (201.5, 342.75)),
+    ("record", "", "rec = (; n, mode=rule.mode)\nn += 1\nr = both(rec)", (2.0, 10.0), (2.0, 21.0)),
+    # A size that the build fixed is known to the function in the same way.
+    ("sized", "", "rec = (; n, k=rule.k)\nn += 1\nr = sized(rec)", (2.0, 3.0), (2.0, 3.0)))
 @testset "a function that is given the whole state, on JAX" begin
     constants = (; rule=(; mode=:plain, on=true))
     moding(update) = text("n, r", "inner = moded(; n, cfg=rule)", update)
     inputs = (; n=1.0, r=0.0)
     asking = built(text("n, r, prior", PART, "r = asked(inner)"), (; n=1.0, r=0.0, prior=nothing), (:n, :r))
     unused = built(moding("r = twice(inner)"), inputs, (:n, :r); constants)
-    decided = built(moding("r = mode_of(inner)"), inputs, (:n, :r); constants)
-    for (method, r) in ((asking, 10.0), (unused, 2.0), (decided, 10.0))
+    for (method, r) in ((asking, 10.0), (unused, 2.0))
         @test NamedTuple(Base.invokelatest(run!, method)) == (; n=1.0, r)
     end
-    # JAX gets the record as a value of the run, and cannot compare a `Symbol` of it inside the function.
-    @test_throws "`===` of values that depend on data in recipe `r = mode_of(inner)`" Base.invokelatest(jax_source, decided)
+    # JAX holds no `Symbol`, so the function is printed together with the call that built the record.
+    decided = map(DECIDED) do (name, equations, update, plain, other)
+        map((:plain => plain, :other => other)) do (mode, expected)
+            method = built(text("n, r", equations, update), inputs, (:n, :r); constants=(; rule=(; mode, on=true, k=3)))
+            @test Tuple(Base.invokelatest(run!, method)) == expected
+            "$(name)_$mode" => (method, expected)
+        end
+    end
     mktempdir() do dir
         write(joinpath(dir, "asking.py"), Base.invokelatest(jax_source, asking))
         write(joinpath(dir, "unused.py"), Base.invokelatest(jax_source, unused))
-        cases = "[('asking', (1.0, 0.0, None), (1.0, 10.0)), ('unused', (1.0, 0.0), (1.0, 2.0))]"
-        write(joinpath(dir, "run.py"), replace(JAX_RUN, "CASES" => cases))
+        cases = ["('asking', (1.0, 0.0, None), (1.0, 10.0))", "('unused', (1.0, 0.0), (1.0, 2.0))"]
+        for (name, (method, expected)) in Iterators.flatten(decided)
+            write(joinpath(dir, "$name.py"), Base.invokelatest(jax_source, method))
+            push!(cases, "('$name', (1.0, 0.0), $expected)")
+        end
+        write(joinpath(dir, "run.py"), replace(JAX_RUN, "CASES" => "[" * join(cases, ", ") * "]"))
         python = get(ENV, "RK_JAX_PYTHON", "")
         if isempty(python)
             @test_skip "set RK_JAX_PYTHON to run the modules"
@@ -399,6 +424,19 @@ says(t) = t.on ? 10.0 : 20.0
             @test occursin("the modules agree", read(`$python -I $(joinpath(dir, "run.py")) $dir`, String))
         end
     end
+end
+
+# An input that stays the same for a run can be declared data, which makes the size known. One that the method assigns
+# cannot, so the refusal does not advise it.
+@testset "what a refused size on JAX advises" begin
+    constants = (; rule=(; mode=:plain, on=true))
+    assigned = built(text("n, r", HOLDS, "n += 1\nr = count_to(inner, n)"), (; n=1.0, r=0.0), (:n, :r); constants)
+    refusal = try; Base.invokelatest(jax_source, assigned); "" catch err; sprint(showerror, err) end
+    @test occursin("an array whose length depends on data", refusal)
+    @test !occursin("declared data", refusal)
+    given = built(text("n, r, k", HOLDS, "n += 1\nr = count_to(inner, k)"), (; n=1.0, r=0.0, k=2), (:n, :r); constants)
+    @test_throws "computed from the entry inputs `k`." Base.invokelatest(jax_source, given)
+    @test Base.invokelatest(jax_source, given; data=(:k,)) isa String
 end
 
 # The line only asks whether a value is there, which the build knows.

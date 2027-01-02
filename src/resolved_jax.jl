@@ -130,12 +130,15 @@ mutable struct _ResolvedJAX
     # Pure producers of individual value snapshots that depend partly on data.
     # Unlike `fixed`, these describe values at one point in one lexical scope.
     mixed::Dict{Symbol, Tuple{PureKernel, Tuple{Vararg{Symbol}}}}
+    # Whether `mixed` also holds the calls that build a record, where no data
+    # is declared (`_resolved_jax_body`).
+    records::Bool
 end
 
 const _JAXProducers = Dict{Symbol, Tuple{PureKernel, Tuple{Vararg{Symbol}}}}
 
 function _ResolvedJAX(graph, float_type, prototypes=(;); statics=_JAXProducers(), program=nothing, data=(),
-        fixed=_JAXProducers(), aliases=Dict{Symbol, Symbol}(), runtime_checks=:raise)
+        fixed=_JAXProducers(), aliases=Dict{Symbol, Symbol}(), runtime_checks=:raise, records=false)
     used = Set{String}(_JAX_RESERVED)
     push!(used, "jsp")
     # The names of inputs and state fields win over those of an update's locals.
@@ -143,7 +146,7 @@ function _ResolvedJAX(graph, float_type, prototypes=(;); statics=_JAXProducers()
         for q in sort(graph.quantities; by=q -> _local_name(q.name) !== q.name))
     _ResolvedJAX(graph, names, used, IdDict{Any, _JAXCallee}(),
         IOBuffer(), float_type, runtime_checks, false, prototypes, statics, IdDict{Any, Dict{Any, Any}}(),
-        program, Tuple(data), fixed, aliases, _JAXPrepared[], Dict{Any, String}(), _JAXProducers())
+        program, Tuple(data), fixed, aliases, _JAXPrepared[], Dict{Any, String}(), _JAXProducers(), records)
 end
 function _jax_value!(e, scope, q; local_input=false)
     old = get(scope.values, q, nothing)
@@ -843,12 +846,13 @@ end
 # RK refuses a size, loop bound or branch whose value it traces. One that an
 # entry input fixed for a run sets is known while JAX traces once that input is
 # declared data (`jax_source(...; data)`), so the refusal names the entry
-# inputs the call reads that are not.
+# inputs the call reads that are not. An input that the method assigns cannot
+# be declared (`_refuse_assigned_data`), so the refusal does not name it.
 function _jax_emission_error(e, x::ResolvedCall, err)
     call = "(" * join(x.outputs, ", ") * ") from (" * join(x.inputs, ", ") * ")"
     inputs = isnothing(e.program) ? () : e.program.inputs
-    sources = _jax_sources(e, x.inputs)
-    undeclared = [q for q in inputs if q in sources && !(q in e.data)]
+    sources, written = _jax_sources(e, x.inputs)
+    undeclared = [q for q in inputs if q in sources && !(q in e.data) && !(q in written)]
     hint = isempty(undeclared) ? "" :
         " It is computed from the entry inputs " * join(("`" * String(q) * "`" for q in undeclared), ", ") *
         ". Those of them that are the same for every call of a run can be declared data, for example " *
@@ -863,8 +867,9 @@ end
 # The quantities that `names` are computed from, themselves included: what
 # each write reads, followed back through the program to the entry inputs,
 # but not past an integer known while JAX traces (`_jax_static_integers`).
+# The second result is every quantity that the program writes.
 function _jax_sources(e, names)
-    isnothing(e.program) && return Set{Symbol}(names)
+    isnothing(e.program) && return Set{Symbol}(names), Set{Symbol}()
     reads = Dict{Symbol, Set{Symbol}}()
     record!(output, inputs) = union!(get!(Set{Symbol}, reads, output), inputs)
     _each_instruction(e.program.body) do x
@@ -883,7 +888,7 @@ function _jax_sources(e, names)
         push!(seen, q)
         haskey(e.statics, q) || append!(pending, get(reads, q, ()))
     end
-    seen
+    seen, Set{Symbol}(keys(reads))
 end
 
 # A mixed record is not run-fixed. Retain the pure call that built it and
@@ -905,6 +910,9 @@ function _jax_snapshot!(e, env, q)
 end
 
 _jax_has_data(e, q) = q in e.data || haskey(e.fixed, q) || haskey(e.mixed, q)
+# Whether the printer keeps what built a value, for a call that needs to know more of it than its numbers.
+_jax_remembers(e) = !isempty(e.data) || e.records
+_jax_builds_record(e, q) = e.records && get(e.prototypes, q, nothing) isa Union{Tuple, NamedTuple}
 
 function _jax_remember_call!(e, env, x, inputs)
     isempty(inputs) && return
@@ -913,7 +921,7 @@ function _jax_remember_call!(e, env, x, inputs)
     # A tuple that bundles several kernel outputs has no single result port
     # for composition; ordinary tuple-valued ports still have one `want`.
     (x.kernel.want isa Symbol || length(x.kernel.want) == 1) || return
-    any(q -> _jax_has_data(e, q), inputs) || return
+    any(q -> _jax_has_data(e, q), inputs) || _jax_builds_record(e, only(x.outputs)) || return
     p = ReactiveKernels.plan(x.kernel.spec; have=x.kernel.have, want=x.kernel.want)
     any(r -> r.effectful, p.recipes) && return
     q = only(x.outputs)
@@ -1012,7 +1020,7 @@ function _jax_mixed_error(x, inputs, included, original, latest)
 end
 
 function _resolved_jax!(e, out, indent, env, original::ResolvedCall)
-    snapshots = isempty(e.data) ? () : Tuple(_jax_snapshot!(e, env, q) for q in original.inputs)
+    snapshots = _jax_remembers(e) ? Tuple(_jax_snapshot!(e, env, q) for q in original.inputs) : ()
     x = _jax_fused_call(e, env, original)
     f, ports = try
         _jax_call_target!(e, x)
@@ -1055,7 +1063,7 @@ end
 function _resolved_jax!(e, out, indent, env, x::ResolvedPublish)
     _check_jax_axes(e, x)
     sources = _jax_values(env.values, x.sources)
-    snapshots = isempty(e.data) ? () : Tuple(_jax_snapshot!(e, env, q) for q in x.sources)
+    snapshots = _jax_remembers(e) ? Tuple(_jax_snapshot!(e, env, q) for q in x.sources) : ()
     changed = findall(i -> get(env.values, x.destinations[i], nothing) != sources[i], eachindex(sources))
     isempty(changed) && return
     foreach(i -> _jax_read(env, x.sources[i]), changed)
@@ -1605,8 +1613,23 @@ _fixed_python(::Nothing) = "None"
 
 # The module body of a resolved program, before `bind` wraps it; a resolved
 # quorum module composes two of them, and asks the data itself (`casts`).
-function _resolved_jax_body(program::ResolvedMethod; float_type=Float64, output_names=program.outputs, prototypes=(;),
-        data=(), position_vectors=(), runtime_checks=:raise, casts=nothing, static=_static_sizes(program.body))
+#
+# JAX holds the numbers of a record and no `Symbol`, so a function that is
+# handed a record cannot compare one. Printed together with the call that built
+# the record, the function knows each field that the build fixed. To keep these
+# calls changes names in the text. A method that prints without them keeps its
+# text, so only one that is refused is printed a second time, with them.
+function _resolved_jax_body(program::ResolvedMethod; prototypes=(;), options...)
+    try
+        return _resolved_jax_text(program; prototypes, options...)
+    catch err
+        err isa ReactiveKernels.JAXEmissionError && any(x -> x isa Union{Tuple, NamedTuple}, values(prototypes)) || rethrow()
+    end
+    _resolved_jax_text(program; prototypes, options..., records=true)
+end
+
+function _resolved_jax_text(program::ResolvedMethod; float_type=Float64, output_names=program.outputs, prototypes=(;),
+        data=(), position_vectors=(), runtime_checks=:raise, casts=nothing, static=_static_sizes(program.body), records=false)
     _jax_checkify(runtime_checks)
     program = _run_guarded(program)     # JAX does not test an `only_saves_work`
     data = _jax_data_inputs(program, data)
@@ -1621,7 +1644,7 @@ function _resolved_jax_body(program::ResolvedMethod; float_type=Float64, output_
     e = _ResolvedJAX(graph, float_type, prototypes;
         statics=_jax_static_integers(program, graph, prototypes, writes, data), program, data,
         fixed=_jax_run_fixed(program, writes, data),
-        aliases=_jax_data_aliases(writes, program.inputs, data), runtime_checks)
+        aliases=_jax_data_aliases(writes, program.inputs, data), runtime_checks, records)
     python(names) = map(n -> e.names[n], names)
     positional = Tuple(n for n in program.inputs if !(n in data))
     env = _JAXScope(Dict{Symbol, String}(zip(program.inputs, python(program.inputs))), Set(program.inputs),
