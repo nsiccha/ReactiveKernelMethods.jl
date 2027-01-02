@@ -621,8 +621,7 @@ function leaf_score_bytes()
         [1, 2], candidates, 1.0)
     prepared = RKM.ReactiveKernels.prepare_nonallocating(
         RKM._julia_source_plan(kernel), arguments...)
-    # In the newest world: the preparation may have defined the code that it returns.
-    Base.invokelatest(alone_bytes, prepared, arguments...)
+    alone_bytes(prepared, arguments...)
 end
 function leaf_score_claims()
     label = "warmuphmc leaf score alone, 2 cells, 11 candidates"
