@@ -485,6 +485,7 @@ function _refuse_absent(s, rules, missing::Vector{Int}, absent::Vector{Symbol})
         name, shown = rule.outputs[at], "the result of `$text`"
         reason, elsewhere = _kernel_call_said(s, rule)
         isempty(reason) && ((reason, elsewhere) = _choice_said(s, rule))
+        isempty(reason) && ((reason, elsewhere) = _reassigned_said(rule, isnothing(_listed(s, name))))
         break
     end
     what = isempty(listed) ? "a value that has no name in the text" : join(listed, ", ")
@@ -1823,6 +1824,22 @@ function _kernel_call_said(s, rule::_LayoutRule)
             "the argument over, as in `$whole`. ", false
     end
     "", false
+end
+
+# That the equation of `rule` reads a local variable which the code around its kernel assigns again, as a sentence of the
+# refusal, and whether that has the way out. The value of now says nothing about the shape at a run. An argument of a
+# bound call is `unnamed`: `hints` can name no example for it before it has an equation of its own.
+function _reassigned_said(rule::_LayoutRule, unnamed::Bool)
+    infer = _own_rule(rule).infer
+    src = infer isa _RecipeLayout ? ReactiveKernels.recipe_source(infer.recipe) : nothing
+    (isnothing(src) || isempty(src.reassigned)) && return "", false
+    name = first(src.reassigned)
+    said = "It reads `$name`, which gets more than one value around the kernel, so the build cannot take a shape from the " *
+        "value that it has now. "
+    unnamed || return said, false
+    said * "Give the argument an equation of its own before the call, as in `a = $(_text_said(src.body))`, and an example of it " *
+        "in `hints`, as in `hints=(; a=0.0)` for a number. Where the method is to keep the value of now, give that a name before " *
+        "the kernel, as in `$(name)_now = $name`", true
 end
 
 # Why the choice in the equation of `rule` has no layout, as a sentence of the refusal, where each arm has one, and whether

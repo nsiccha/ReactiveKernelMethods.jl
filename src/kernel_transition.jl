@@ -49,9 +49,9 @@ end
 # Build the layout environment for a recipe from `recipe_source`'s result:
 # parameter values, captured and unassigned locals (in both `env` and
 # `_OF_THE_BLOCK`), and `_MODULE_VALUES` for module constants. A captured local
-# held in a `Core.Box` (assigned more than once around the kernel) has no fixed
-# build-time value and gets `_unknown_layout`, as an unassigned one does.
-function _recipe_source_env(names::Vector{Symbol}, args, src, @nospecialize(op=nothing))::Dict{Symbol,Any}
+# that the code around the kernel can assign again (`reassigned`) has no value
+# that is fixed at the build and gets `_unknown_layout`, as an unassigned one does.
+function _recipe_source_env(names::Vector{Symbol}, args, src)::Dict{Symbol,Any}
     env = Dict{Symbol,Any}()
     for i in eachindex(names)
         env[names[i]] = args[i]
@@ -59,13 +59,13 @@ function _recipe_source_env(names::Vector{Symbol}, args, src, @nospecialize(op=n
     if src !== nothing
         caps = src.captures::NamedTuple
         unassigned = src.unassigned::Vector{Symbol}
-        _, boxed = nfields(caps) > 0 ? _equation_captures(op) : (nothing, nothing)
+        reassigned = src.reassigned::Vector{Symbol}
         if nfields(caps) > 0 || !isempty(unassigned)
             block = Dict{Symbol,Any}()
             cnames = fieldnames(typeof(caps))
             for i in 1:nfields(caps)
                 k = getfield(cnames, i)::Symbol
-                v = boxed !== nothing && k in boxed ? _unknown_layout : getfield(caps, i)
+                v = k in reassigned ? _unknown_layout : getfield(caps, i)
                 block[k] = v
                 haskey(env, k) || (env[k] = v)
             end
@@ -91,7 +91,7 @@ end
 # The operands of a recipe under the names in its text. `sizes` has the axis of each that stands for a size, or `nothing`.
 function _recipe_values(recipe, args, sizes=(), src=ReactiveKernels.recipe_source(recipe))
     names = _recipe_parameters(recipe, src)
-    env = _recipe_source_env(names, args, src, recipe.op)
+    env = _recipe_source_env(names, args, src)
     for i in 1:min(length(names), length(sizes))
         size = sizes[i]
         isnothing(size) || _know_size!(env, names[i], size)
@@ -111,7 +111,7 @@ end
 function _inner_equation(op, args::Vector{Any}, env::Dict{Symbol,Any})
     text = ReactiveKernels.recipe_source(op, length(args))
     isnothing(text) && return _unknown_layout
-    inner = _recipe_source_env(_source_parameter_names(text), args, text, op)
+    inner = _recipe_source_env(_source_parameter_names(text), args, text)
     foreach(k -> haskey(env, k) && (inner[k] = env[k]), (_SECOND_PASS, _ARMS_APART))
     _layout_of_text(text.body, inner, text.mod::Module)
 end
@@ -309,67 +309,14 @@ Base.@nospecializeinfer function _attach_field_argument!(ctx, recipe, slots::Vec
     tmp
 end
 
-# Symbols read by an argument expression of a bound call, in source order,
-# skipping quoted literals, property names, and keyword or named-tuple keys.
-function _call_arg_symbols!(out::Vector{Symbol}, @nospecialize(x))
-    if x isa Symbol
-        x in out || push!(out, x)
-    elseif x isa Expr && x.head ∉ (:quote, :inert)
-        if x.head === :kw && length(x.args) == 2
-            _call_arg_symbols!(out, x.args[2])
-        elseif x.head === :. && length(x.args) == 2 && x.args[2] isa QuoteNode
-            _call_arg_symbols!(out, x.args[1])
-        elseif x.head === :tuple
-            for a in x.args
-                if Meta.isexpr(a, :(=), 2)
-                    _call_arg_symbols!(out, a.args[2])
-                elseif Meta.isexpr(a, :parameters)
-                    for p in a.args
-                        _call_arg_symbols!(out, Meta.isexpr(p, (:(=), :kw), 2) ? p.args[2] : p)
-                    end
-                else
-                    _call_arg_symbols!(out, a)
-                end
-            end
-        else
-            for a in x.args
-                _call_arg_symbols!(out, a)
-            end
-        end
-    end
-    out
-end
-
-# Refuse a bound-call argument that reads a captured local reassigned in the
-# enclosing block (`Core.Box`): `call_arguments` would keep its build-time value
-# (or throw `UndefRefError` when unassigned). Check only names spelled in the
-# arguments that are not inputs of the recipe.
-function _check_boxed_call_arguments(recipe, params::Vector{Symbol})
-    call = recipe.source
-    Meta.isexpr(call, :call) || return nothing
-    _, boxed = _equation_captures(recipe.op)
-    isempty(boxed) && return nothing
-    spelled = Symbol[]
-    for arg in Iterators.drop(call.args, 1)
-        _call_arg_symbols!(spelled, arg)
-    end
-    for name in spelled
-        name in boxed && !(name in params) || continue
-        throw(ArgumentError(
-            "`$name` in `$(_text_said(call))` gets more than one value around the kernel, " *
-            "and the method would keep the one it has now. " *
-            "Give the value a name of its own before the kernel, as in `$(name)_now = $name`."))
-    end
-    nothing
-end
-
 # A recipe's inputs are its unique dependencies, not the positional arguments
 # of a call. Ask `ReactiveKernels.call_arguments(recipe)` for each argument in
 # call order and materialize expressions, captures, literals, and nested bound
-# calls as derived quantities before calling the bound callable.
+# calls as derived quantities before calling the bound callable. An argument reads
+# a variable that the code around the kernel assigns again when it runs, as the
+# equation does (ReactiveKernels 0.2.540).
 Base.@nospecializeinfer function _attach_field_call!(ctx, recipe, inputs, dest, @nospecialize(bindings::NamedTuple))
     params = _recipe_parameters(recipe)
-    _check_boxed_call_arguments(recipe, params)
     slots = inputs isa Vector{Symbol} ? inputs : _julia_names(inputs::Tuple)
     arguments = _kernel_arguments(params, slots)
     callee = first(params)

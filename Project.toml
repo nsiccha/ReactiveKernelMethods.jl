@@ -1,7 +1,7 @@
 name = "ReactiveKernelMethods"
 uuid = "5337a054-8c84-4baa-b1c0-323172177eff"
 authors = ["Nikolas Siccha <nikolassiccha@gmail.com>"]
-version = "0.1.108"
+version = "0.1.109"
 
 [deps]
 DifferentiationInterface = "a0c0ee7d-e4b9-4e03-894e-1c5f64a51d63"
@@ -68,9 +68,11 @@ PythonCall = "0.9.37"
 # prepared Procedure copying a tuple holding one array twice for a writing
 # helper, and before 0.2.538 a prepared helper that is given the exponent -1
 # of an integer as an argument. Before 0.2.539 a prepared helper could read
-# a name that a condition or an arm of its branch sets as another value, and
-# before 0.2.552 one that is given a struct with an array could take the
-# method for another type of array. `prepare_device` passes `to` on to
+# a name that a condition or an arm of its branch sets as another value, before
+# 0.2.540 an argument of a bound call kept the value that a reassigned variable
+# had at the build (test/bound_call_arguments.jl), and before 0.2.552 a prepared
+# helper that is given a struct with an array could take the method for another
+# type of array. `prepare_device` passes `to` on to
 # `storage_needed` and `storage_bound`, which take it from 0.2.533 on.
 ReactiveKernels = "0.2.555"
 # The portable NUTS stream checks call a helper that always throws on the

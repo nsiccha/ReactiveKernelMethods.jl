@@ -108,6 +108,7 @@ Load ReactiveKernelsCpp first (`using ReactiveKernelsCpp`). Emitted sources take
 function cpp_source(program::ResolvedMethod, prototypes::NamedTuple;
         bindings::NamedTuple=(;), outputs=program.outputs, output_names=outputs, name=:transition)
     _need_back_end(:cpp, :cpp_source)
+    _refuse_reassigned(program, "the C++ function")
     _portable_cpp_source(resolved_kernel(program, prototypes; bindings, outputs, output_names), name)
 end
 
@@ -120,5 +121,6 @@ ReactiveKernelsCpp loaded as that does.
 function cpp_header(program::ResolvedMethod, prototypes::NamedTuple;
         bindings::NamedTuple=(;), outputs=program.outputs, output_names=outputs, name=:transition)
     _need_back_end(:cpp, :cpp_header)
+    _refuse_reassigned(program, "the C++ function")
     _portable_cpp_header(resolved_kernel(program, prototypes; bindings, outputs, output_names), name)
 end
