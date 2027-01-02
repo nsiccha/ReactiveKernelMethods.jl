@@ -156,8 +156,17 @@ using ReactiveKernels: ad_value_and_gradient_kernel
         return placed
     end
 
-    # BRM's control of each logit of a station.
-    controls_of(logits) = [centering_control(x) for x in logits]
+    # BRM's control of each logit of a station. This is a loop because it
+    # stands inside `station_pull`, which its derivative takes as one recipe.
+    # There the JAX backend of ReactiveKernels 0.2.461 refuses a comprehension
+    # over an array, and one over its indices that calls this kernel.
+    controls_of(logits) = begin
+        controls = zero(logits)
+        for j in eachindex(logits)
+            controls[j] = centering_control(logits[j])
+        end
+        return controls
+    end
 
     # Step 1. The joint point that the model is asked at for `station` at its
     # learned point, and what the term adds to the model's density there: the
