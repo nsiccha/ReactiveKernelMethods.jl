@@ -287,10 +287,12 @@ _field_factor_tangent(field_lkj) = _derivative_call(
     # the scale of every coordinate that has a map.
     hyper_pullback(; y_gradient, back) = begin
         parent, J = section.plan.parent, section.J
-        through_rows = [sum([sweep_hyper(y_gradient[k], section.H[k], back.x[a, k], J[a, u, k], back.x_bar[a, k],
+        # The terms have a name of their own: Julia 1.10 infers no element type for a comprehension over two ranges inside
+        # another, and gives a `Vector{Any}` where the field has no hyperparameter.
+        row_terms = [sweep_hyper(y_gradient[k], section.H[k], back.x[a, k], J[a, u, k], back.x_bar[a, k],
             section.c[parent[a, k]], J[end, u, parent[a, k]], true)
-            for a in axes(parent, 1), k in eachindex(y_gradient)])
-            for u in eachindex(field.hyper)]
+            for a in axes(parent, 1), k in eachindex(y_gradient), u in eachindex(field.hyper)]
+        through_rows = [sum(row_terms[:, :, u]) for u in eachindex(field.hyper)]
         scale_bar = [back.has_map[k] ? back.logsd_bar[k] : zero(eltype(back.logsd_bar)) for k in eachindex(y_gradient)]
         return through_rows .+ J[end, :, :] * scale_bar
     end

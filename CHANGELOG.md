@@ -54,6 +54,13 @@ this file. An entry that breaks something a dependant relies on says
 - The rounds that run are the same, so the values and the number of target
   evaluations are too. A first round that is other code still stands apart.
 
+### The gradient of a field's hyperparameters in native Julia
+
+- The step of the SVI fit with learned field centering no longer warns that
+  `through_rows` is not concretely typed. Julia 1.10 infers no element type for a
+  comprehension over two ranges inside another comprehension, so the terms now
+  stand in an array of their own. They are added in the same order as before.
+
 ## 0.1.108
 
 ### ReactiveKernels 0.2.538
